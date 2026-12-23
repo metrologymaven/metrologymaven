@@ -25,7 +25,7 @@
 //!   verified entry with the highest sequence whose header `branch` is the branch and whose
 //!   kind is `command` or `head_move` (session headers and principal upgrades are not logical
 //!   states); a branch with no such entry is at its `created_from`, which must name a verified
-//!   entry (else `internal/invariant_violated`); a `created_from` naming a session header or
+//!   entry or be the start of the journal, sixty-four zeros (else `internal/invariant_violated`); a `created_from` naming a session header or
 //!   principal upgrade resolves to the last state entry of that entry's branch at or before it
 //!   (none: the empty state); `main` with neither has no head (the empty state). The table's own `head` column is not used.
 //! - **Logical DAG.** Each verified entry's parent is its header `logical_parent`, which must
@@ -672,6 +672,8 @@ where
         }
         match b.created_from {
             None => Ok(None),
+            // It began when the project had no entry.
+            Some(d) if d.to_bytes() == GENESIS_PREV.0 => Ok(None),
             Some(d) => {
                 let i = w.lookup(&d).ok_or_else(|| {
                     tampered(format!("branch {} was created from {d}, which is no verified entry", b.name))

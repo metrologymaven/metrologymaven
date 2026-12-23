@@ -190,3 +190,23 @@ fn ac11_a_damaged_journal_with_an_undo_is_for_reading_only() {
     let report = ask(&mut reader, "journal.verify_chain@1", &[]).result.unwrap();
     assert!(format!("{report:?}").contains("\"ok\": Bool(false)"), "{report:?}");
 }
+
+/// A branch that began when the project had no entry compares like any other.
+#[test]
+fn a_branch_of_an_empty_project_is_compared() {
+    let base = temp_dir("branch-genesis");
+    new_project(&base);
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let text = |x: &str| CValue::Str(x.into());
+    let from = format!("sha256:{}", "0".repeat(64));
+    let made = send(&mut t, "journal.create_branch@1", obj(&[("name", text("a")), ("from", text(&from))]));
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    for (source, target) in [("a", "a"), ("a", "main"), ("main", "a")] {
+        let diff = send(&mut t, "journal.diff_branch@1", obj(&[("source", text(source)), ("target", text(target))]));
+        assert_eq!(diff.outcome, Outcome::Computed, "{source} {target}: {diff:?}");
+    }
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
+}

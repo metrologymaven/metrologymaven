@@ -44,6 +44,11 @@
       "id": "journal.request_promote_branch",
       "major": 1,
       "side_effect": "W1"
+    },
+    {
+      "id": "settings.set_admin_value",
+      "major": 1,
+      "side_effect": "A0"
     }
   ],
   "format": 1,

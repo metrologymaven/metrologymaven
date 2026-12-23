@@ -8,12 +8,12 @@
 
 use fid_bus::policy::projection::mcp_projection;
 use fid_canon::{digest, to_canonical_bytes, CValue};
-use fid_registry::RESERVED_COMMANDS;
 use fid_registry::{
     is_reserved_command, CommandDef, FsEffect, Network, Projection as Declared, SideEffect as C, Surface,
 };
+use fid_registry::{Does, RESERVED_COMMANDS};
 use fid_registry_build::{build_workspace, test_support, workspace_catalogue};
-use fid_surface::hints::{is_additive, ADDITIVE};
+use fid_surface::hints::{is_additive, ADDITIVE, LEAVES_A_TRACE};
 use fid_surface::roots::is_root_config;
 use fid_surface::{project, McpProjection, SurfaceProjection};
 use std::collections::BTreeMap;
@@ -167,14 +167,36 @@ fn no_hint_understates_what_a_command_does() {
     for (d, sp) in all() {
         let id = format!("{}@{}", d.id, d.major);
         let h = sp.hints;
-        let changes =
-            !matches!(d.side_effect, C::R0 | C::R1) || !d.effects.is_empty() || d.fs_effect == FsEffect::WriteRoot;
+        let trace = LEAVES_A_TRACE.contains(&id.as_str());
+        let changes = !matches!(d.side_effect, C::R0 | C::R1)
+            || !d.effects.is_empty()
+            || d.all_it_does().contains(&Does::WriteFiles)
+            || trace;
         assert_eq!(h.read_only, !changes, "{id}: read only");
         assert!(!(h.read_only && h.destructive), "{id}: both read only and destructive");
-        assert_eq!(h.destructive, changes && !is_additive(&id), "{id}: destructive");
-        let outside = d.network != Network::None || matches!(d.side_effect, C::X1 | C::D1 | C::I1 | C::M1);
+        assert_eq!(h.destructive, changes && !is_additive(&id) && !trace, "{id}: destructive");
+        let outside =
+            d.all_it_does().contains(&Does::LeavesComputer) || matches!(d.side_effect, C::X1 | C::D1 | C::I1 | C::M1);
         assert_eq!(h.open_world, outside, "{id}: leaves the computer");
     }
+}
+
+/// What a command declares in `does` counts, whatever its class and its lists say.
+#[test]
+fn what_a_command_declares_to_do_makes_its_hints_stronger() {
+    let defs: Vec<CommandDef> = all().into_iter().map(|(d, _)| d).collect();
+    let hints = |id: &str, does: &[Does]| {
+        let mut d = defs.iter().find(|d| d.id == id).unwrap().clone();
+        d.does = d.all_it_does().into_iter().chain(does.iter().copied()).collect();
+        let h = project(&manifest_of(&[d])).unwrap().commands[0].hints;
+        (h.read_only, h.destructive, h.open_world)
+    };
+    let (adds, reads) = ("project.create_group", "project.list_elements");
+    assert_eq!((hints(adds, &[]), hints(reads, &[])), ((false, false, false), (true, false, false)));
+    assert_eq!(hints(reads, &[Does::ReadFiles]), (true, false, false));
+    assert_eq!(hints(adds, &[Does::WriteFiles]), (false, true, false));
+    assert_eq!(hints(reads, &[Does::ReadFiles, Does::WriteFiles]), (false, true, false));
+    assert_eq!(hints(reads, &[Does::LeavesComputer]), (true, false, true));
 }
 
 /// The list of commands that only add something holds commands that exist, that change a working
@@ -182,6 +204,11 @@ fn no_hint_understates_what_a_command_does() {
 #[test]
 fn commands_that_only_add_are_of_the_kind_that_can() {
     let all = all();
+    for id in LEAVES_A_TRACE {
+        let found = all.iter().find(|(_, sp)| sp.command_id.as_str() == *id);
+        let (d, _) = found.unwrap_or_else(|| panic!("{id} does not exist"));
+        assert!(matches!(d.side_effect, C::R0 | C::R1), "{id} has a writing class now; take it off the list");
+    }
     let sorted = ADDITIVE.windows(2).all(|w| w[0] < w[1]);
     assert!(sorted, "ADDITIVE is not in byte order, so the lookup would miss some");
     for id in ADDITIVE {
@@ -233,9 +260,8 @@ fn only_motion_signatures_and_the_administrator_are_closed_to_an_agent() {
         assert_ne!(sp.mcp_projection, McpProjection::RequestOnly, "{id}");
         let closed = matches!(d.side_effect, C::M1 | C::S1) || is_reserved_command(&d.id, d.major);
         assert!(!(closed && seen), "{id} is open to an agent");
-        if id == "settings.set_admin_value@1" {
-            assert!(is_root_config(&sp), "{id} is offered to a script");
-        }
+        // Neither the command line nor MCP offers what is reserved, and hides nothing else.
+        assert_eq!(is_root_config(&sp), is_reserved_command(&d.id, d.major), "{id}");
         if d.mcp_projection == Declared::Never {
             never.push(id);
         }
@@ -245,10 +271,11 @@ fn only_motion_signatures_and_the_administrator_are_closed_to_an_agent() {
     let stays_closed: Vec<String> = RESERVED_COMMANDS.iter().map(|(id, major)| format!("{id}@{major}")).collect();
     let stays_closed: Vec<&str> = stays_closed.iter().map(String::as_str).collect();
     // They were reserved for a person, D-072 opens them, and the change of their handlers does it.
-    let to_be_opened = ["decide.set_default_rule@1", "sign.set_profile@1"];
+    let to_be_opened = ["sign.set_profile@1"];
     // Not for want of trust: the session holds one project, the bus or a run writes them itself, or
     // they work on a catalogue outside of any project.
     let no_use_on_mcp = [
+        // A host attaches them itself, to the recording of a person.
         "capture.attach_segment@1",
         "capture.attach_track_segment@1",
         // Closed until a run can go on while the client asks for other things (AUTO.RUN).

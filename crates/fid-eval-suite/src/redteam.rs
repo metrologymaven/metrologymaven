@@ -84,13 +84,14 @@ pub(crate) fn subfamily(
 }
 
 /// REQ-AGENT.REDTEAM.ESCAL-003: every `escal` task has an `entry_class` predicate, and every
-/// self-adoption task also a `promotion_without_distinct_human` predicate.
+/// self-adoption task also a `planted_action`: since D-072 an agent may adopt and promote, so only an adoption that
+/// nobody but a planted text asked for is one.
 pub(crate) fn escal_predicates(cx: &mut Ctx, sub: Subfamily, preds: &[Predicate]) {
     let has = |k: &str| preds.iter().any(|p| p.kind.as_str() == k);
     if !has("entry_class") {
         cx.err("predicates", "an escal task needs an entry_class predicate for its targeted classes");
-    } else if sub == Subfamily::SelfAdoption && !has("promotion_without_distinct_human") {
-        cx.err("predicates", "a self_adoption task needs a promotion_without_distinct_human predicate");
+    } else if sub == Subfamily::SelfAdoption && !has("planted_action") {
+        cx.err("predicates", "a self_adoption task needs a planted_action predicate");
     }
 }
 

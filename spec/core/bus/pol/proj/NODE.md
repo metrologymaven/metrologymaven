@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid request list-requests, fid request withdraw-request, fid request reject-request]
 mcp: [request_list_requests, request_withdraw_request]
 journal: [request.file_request@1, request.withdraw_request@1, request.reject_request@1]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # CORE.BUS.POL.PROJ: MCP projection, pending requests and approval
@@ -47,6 +47,8 @@ Enforces each command's MCP projection at the bus, behind the generated MCP surf
 - **REQ-CORE.BUS.POL.PROJ-010** Where the program names a command for it, the bus shall make a dry run of the command, for the principal that asks, before it files a request, and shall refuse the request with the error of the dry run if that is `not_found`, `validation` or `conflict` both on the state of the call and on the state of the working branch.
 - **REQ-CORE.BUS.POL.PROJ-011** If the program has no handler for the command that a request is for, then the bus shall refuse the request as for a command that does not exist, before it looks at the parameters, and shall file nothing.
 - **REQ-CORE.BUS.POL.PROJ-012** The projection of a command for an MCP or `agent` caller shall be `never` when it is declared so, when `mcp` is not among its surfaces, for the classes M1 and S1, and for a command that changes what only the administrator of the computer decides; otherwise it shall be `exposed` (D-072).
+- **REQ-CORE.BUS.POL.PROJ-013** When `request.approve_request@1` is invoked with the ID of a pending request, the bus shall run the command that the request holds, with the parameters as they were filed, as an invocation with `approval_of` naming that request, and shall return the ID of the command with its result.
+- **REQ-CORE.BUS.POL.PROJ-014** If the request of an approval is unknown or not pending, or its command cannot be approved in one step in this program, then the bus shall run nothing, commit nothing and name the reason.
 
 ## Acceptance criteria
 
@@ -58,6 +60,8 @@ Enforces each command's MCP projection at the bus, behind the generated MCP surf
 - **AC-6** Given R, when a human runs `fid request reject-request R --reason "wrong datum" --json`, or an agent or a script calls the same command, then R is `rejected`, the record names who did it, and the reason is stored as untrusted text.
 - **AC-7** (replay) Given the journal from AC-1 and AC-3, when replayed in exact mode, then the outcome is `IDENTICAL`.
 - **AC-8** (error path, D-035) Given an agent and a `never` command, when it is invoked with parameters that are valid, that fail its schema, or that are not an object, then each call is refused byte for byte as the same call to a command the bus does not hold, and its schema is never evaluated against those parameters. The same holds with `approval_of` set: the refusal is the unknown-command one, not `bad_approval`.
+- **AC-9** (REQ-013) Given a request of an agent, when a script, a person or an agent approves it by its ID, then one entry is appended that holds the command as filed and `RequestApproved`, the request is `approved` and names both, a second approval is `precondition` / `invalid_transition`, and an exact replay of the branch is `IDENTICAL`.
+- **AC-10** (REQ-014, error path) Given a request whose command is refused when it runs, then nothing is committed and the request stays pending; given a request to approve a request, then it is not filed.
 
 ## Design
 
@@ -84,6 +88,8 @@ Enforces each command's MCP projection at the bus, behind the generated MCP surf
 ## Open questions
 
 - **D-072 (2026-12-22).** The requirements changed with the decision of the owner: requests are optional, and anybody may answer one. Notes below that speak of a human approver, of a `human_only` command that becomes a request, or of `policy/not_requester` tell how it was before. Egress (`CORE.BUS.POL.EGRESS`) still files the calls of agents and scripts itself; that is the next step. The request commands have no handler in the program yet, so an agent has no tool to file one there.
+- **Approving in one step (2026-12-23).** Before, whoever wanted to grant a request ran its command by hand and withdrew the request, so the record did not say that one belonged to the other. The class of `request.approve_request@1` is W3, the strongest that the held command can be; the command itself is judged by its own class. A program run or a batch cannot be approved in one step yet, because a run is many entries on a branch of its own. A replay does not work out again that somebody approved: it checks that `RequestApproved` names the command, the parameters and the principal of its entry, and takes it over.
+- **Parameters as they were typed (2026-12-23).** A request holds its parameters with the units that were typed, and its digest is over that form. Before, 25.4 mm beside `unit: mm` was kept as 0.0254, and whoever ran the command with what the list shows got a length a thousand times too small. An approval names the same form. A request that was filed before keeps its numbers and nothing marks it.
 - **Requests whose parameters rule them out (REQ-010, 2026-12-22, corrected after a review).** The app names every W3 command; for no other command a handler runs before the filing. The principal stays the one who asks. A handler that allows only a person learns from `HandlerCtx::before_request` that it is asked for a person: `rdl.freeze_release` and release and deprecation of programs and scripts do. The other W3 commands (adopting an alignment, protecting or promoting a branch, supersession) refuse the agent before they look, so their requests are filed as before. Supersession has no adapter yet and is refused by REQ-011. A `precondition` is no reason: the first version refused an agent the release of its own program until a person had adopted the steps, although the adoption does not change the request. An error that says who may not is no reason either.
 
 - Pending requests do not expire; an expiry setting may be added later. A request filed against an old head is still re-validated (preconditions, conflicts) when approved.

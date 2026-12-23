@@ -25,6 +25,7 @@ pub mod frame;
 pub mod msg;
 pub mod server;
 pub mod token;
+mod wake;
 
 pub use auth::{AuthError, Nonce, Proof, Token};
 pub use client::{ClientError, CtrlClient, Status, Target};

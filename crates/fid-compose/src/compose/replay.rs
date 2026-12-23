@@ -24,7 +24,9 @@
 //! # What is not replayed
 //!
 //! A command that is not [audited](crate::observe::AUDITED) in this program, whatever its entry says
-//! of itself, and one whose entry lacks an input. Each is `NOT_REPLAYABLE` with the reason.
+//! of itself, and one whose entry lacks an input. Each is `NOT_REPLAYABLE` with the reason. Versions from before
+//! there were replay records kept no input. Where the only ones are new IDs, those stand in the event
+//! ([`found_in_events`]).
 
 use super::proof::{copied_at, makes_a_project, not_as_written, refused_parameters, Proof};
 use super::*;
@@ -36,9 +38,10 @@ use fid_bus::route::BranchState;
 use fid_journal::replay::REPORT_SCHEMA;
 use fid_journal::{EntryDraft, EntryHeader, EntryKind, EntryPayload, Field, HeaderBody, ReplayRecord, VerifiedEntry};
 use fid_journal_cmd::{ReplayQuery, ReplaySource as ReplayHost};
+use fid_project::id::{Bits, Observation, V7_RANDOM_BITS};
 use fid_registry::lifecycle::LifecycleDecl;
 use fid_replay::run::{
-    replay_span, span_to_recorded_span, BusStepError, CancelCheck, DispatchOutput, RecordedOutput, ReplayBus,
+    replay_span, span_to_recorded_span_but, BusStepError, CancelCheck, DispatchOutput, RecordedOutput, ReplayBus,
     ReplayCatalog, ReplayConfig, ReplayDispatchContext, ReplayEntry, ReplayLimits, Requester, RunError, ScratchSink,
     Span, SpanSource, StepError, StepRecord, StoreBlobSource, StoreSpanSource,
 };
@@ -239,6 +242,8 @@ struct Steps {
     states: VecDeque<(Digest, Held)>,
     /// The commands whose whole entry came out with the recorded hash.
     whole: BTreeSet<u64>,
+    /// The entries without a replay record that ran again, with the number of new IDs taken from their events.
+    from_events: BTreeMap<u64, usize>,
     /// The entry that the replay was at when it was cancelled.
     stopped: Option<u64>,
     /// The entries since the branch table was read may have changed it.
@@ -281,7 +286,69 @@ struct Replay<'a> {
     /// Of the entries in the scratch project.
     tree: Arc<Mutex<UndoTree>>,
     sessions: BTreeMap<u64, Session>,
+    /// The first entry of this project itself ([`Proof::own_from`]).
+    own_from: u64,
 }
+
+/// The commands of these domains read nothing outside their project but the clock and random bits of the new IDs that
+/// they make, and each of those IDs is in the event.
+const ONLY_IDS: [&str; 4] = ["construct", "fit", "geo", "project"];
+
+/// Whether `entry` is of a version of the program that kept no inputs, and of a command whose inputs can be found in
+/// its event. An entry of this very program without a replay record is none: it always writes one.
+fn found_in_events(entry: &ReplayEntry, own: &Manifests) -> bool {
+    let HeaderBody::Command(c) = &entry.header.body else { return false };
+    let command = format!("{}@{}", c.id, c.major);
+    entry.payload.as_ref().is_some_and(|p| !p.values.contains_key(&Field::Replay))
+        && entry.header.manifests.registry != own.registry
+        && c.id.split('.').next().is_some_and(|domain| ONLY_IDS.contains(&domain))
+        && !makes_a_project(&command)
+        && crate::observe::AUDITED.binary_search(&command.as_str()).is_ok()
+}
+
+/// The UUIDv7 texts in `value`, in the order of its canonical form, each once.
+fn ids_in(value: &CValue, out: &mut Vec<Uuid>) {
+    match value {
+        CValue::Str(s) => {
+            if let Ok(id) = Uuid::parse(s) {
+                if (id.as_u128() >> 76) & 0xf == 7 && !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+        CValue::Arr(items) => items.iter().for_each(|v| ids_in(v, out)),
+        CValue::Obj(o) => o.values().for_each(|v| ids_in(v, out)),
+        _ => {}
+    }
+}
+
+/// The replay record that the command of an older entry would have: the clock and the random bits of the IDs in its
+/// events that neither its parameters nor the project before it have, and how many IDs these are.
+///
+/// This makes no match out of another result. Only an ID is taken over; every number is calculated again, and an event
+/// with any other difference still differs.
+fn drawn(args: &CValue, events: &[Event], before: &Held) -> Result<(ReplayRecord, usize), BusStepError> {
+    let (mut known, mut ids) = (Vec::new(), Vec::new());
+    ids_in(args, &mut known);
+    events.iter().for_each(|e| ids_in(e.body(), &mut ids));
+    ids.retain(|id| !known.contains(id) && before.body(id).is_none());
+    let mut record = ReplayRecord::default();
+    for id in &ids {
+        let n = id.as_u128();
+        let random = (((n >> 64) & 0xfff) << 62) | (n & ((1 << 62) - 1));
+        let ms = u64::try_from(n >> 80).map_err(cannot)?;
+        let bits = Bits::new(V7_RANDOM_BITS, random).map_err(cannot)?;
+        for (kind, value) in [
+            (crate::observe::CLOCK, Observation::NowMs(ms).to_cvalue()),
+            (crate::observe::RANDOM_BITS, Observation::RandomBits(bits).to_cvalue()),
+        ] {
+            record.observations.push(fid_journal::ObservedInput::Inline { kind: kind.to_string(), value });
+        }
+    }
+    Ok((record, ids.len()))
+}
+
+const NOT_KEPT: &str = "the program that recorded the entry did not keep its inputs";
 
 /// What a session header says that a replay needs of it.
 #[derive(Clone, Default)]
@@ -348,6 +415,10 @@ fn cannot(why: impl fmt::Display) -> BusStepError {
     BusStepError::new(BusStepError::NOT_REPLAYABLE, why.to_string())
 }
 
+/// What a difference says besides, if another version of the program recorded the entry.
+const OTHER_PROGRAM: &str =
+    ". Another version of the program recorded the entry: the difference may be one between the \
+versions";
 const OF_THE_REPLAY: &str = "This is a limit of the replay, not damage in the project";
 
 /// A bound of this module that stops the replay of an entry. It says nothing against the project.
@@ -440,6 +511,7 @@ impl<'a> Replay<'a> {
                 broken: None,
                 states: VecDeque::new(),
                 whole: BTreeSet::new(),
+                from_events: BTreeMap::new(),
                 stopped: None,
                 branched: true,
                 refolded: 0,
@@ -451,6 +523,7 @@ impl<'a> Replay<'a> {
             table,
             tree,
             sessions: BTreeMap::new(),
+            own_from: 0,
         })
     }
 
@@ -653,17 +726,10 @@ impl<'a> Replay<'a> {
                 steps.stopped = Some(entry.header().seq);
                 Err(cannot(CANCELLED))
             }
-            (Err(NotRun::NotAllowed(why)), _) => {
-                let kind = entry.header().principal.kind;
-                let why = format!("a {kind} principal cannot have made the entry: {why}");
-                // Under other rules it may have been allowed.
-                let same = entry.header().manifests.registry == self.composition.manifests.registry
-                    && record.context.get(POLICY) == Some(&policy_rules());
-                Err(if same {
-                    differs(NOT_ALLOWED, why)
-                } else {
-                    cannot(format!("{why}, by the rules of this program"))
-                })
+            (Err(NotRun::NotAllowed(why)), _) => Err(self.not_allowed(entry.header(), record, &why)),
+            // Another version of the program took this call. That this one refuses it says nothing about the entry.
+            (Err(NotRun::Failed(e)), _) if self.other_program(entry.header()) => {
+                Err(cannot(format!("another version of the program recorded the call, and this one refuses it: {e}")))
             }
             // What the command gave means nothing if it did not read what was recorded.
             (Err(NotRun::Failed(e)), Err(_)) => Err(differs(MISMATCH, failed(&e))),
@@ -712,6 +778,24 @@ impl<'a> Replay<'a> {
         Ok(out)
     }
 
+    /// The principal that `header` names cannot have made its entry. That is a difference under the rules that the
+    /// entry names. Under other rules it may have been allowed.
+    fn not_allowed(&self, header: &EntryHeader, record: &ReplayRecord, why: &str) -> BusStepError {
+        let why = format!("a {} principal cannot have made the entry: {why}", header.principal.kind);
+        let same = header.manifests.registry == self.composition.manifests.registry
+            && record.context.get(POLICY) == Some(&policy_rules());
+        if same {
+            differs(NOT_ALLOWED, why)
+        } else {
+            cannot(format!("{why}, by the rules of this program"))
+        }
+    }
+
+    /// Whether the entry names other commands than this program has.
+    fn other_program(&self, header: &EntryHeader) -> bool {
+        header.manifests.registry != self.composition.manifests.registry
+    }
+
     /// Runs the recorded command of `ctx` and compares all of its entry that the loop does not.
     fn step(&self, ctx: ReplayDispatchContext<'_, '_>) -> Result<DispatchOutput, BusStepError> {
         let command = &ctx.call.command;
@@ -720,8 +804,13 @@ impl<'a> Replay<'a> {
         let entry = entries.get(&seq).ok_or_else(|| cannot("the entry is not in the span"))?;
         let payload = entry.payload.as_ref().ok_or_else(|| cannot("the payload is not in the project"))?;
         let HeaderBody::Command(recorded) = &entry.header.body else { return Err(cannot("not a command")) };
-        let record = payload.values.get(&Field::Replay).ok_or_else(|| cannot("the entry has no replay record"))?;
-        let record = ReplayRecord::from_value(record).map_err(cannot)?;
+        let older = found_in_events(entry, &self.composition.manifests);
+        let mut record = match payload.values.get(&Field::Replay) {
+            Some(record) => ReplayRecord::from_value(record).map_err(cannot)?,
+            // Its inputs are looked for below, once it is known what the project was before it.
+            None if older => ReplayRecord::default(),
+            None => return Err(cannot("the entry has no replay record")),
+        };
         // First: an observation that nobody has asked for counts as a difference.
         let mut files = BTreeMap::new();
         for o in &record.observations {
@@ -735,6 +824,10 @@ impl<'a> Replay<'a> {
         if ctx.call.command != ctx.call.recorded_command {
             return Err(cannot("the command was changed since, and no change of old arguments is known here"));
         }
+        // Before what this program does not run: what is closed to a principal is among that.
+        if let Err(NotRun::NotAllowed(why)) = self.run.may(&verified(entry, payload)?, command) {
+            return Err(self.not_allowed(&entry.header, &record, &why));
+        }
         // The loop has asked for a complete record. The program has to know the command as one whose
         // record can be complete.
         if crate::observe::AUDITED.binary_search(&command.as_str()).is_err() {
@@ -743,7 +836,8 @@ impl<'a> Replay<'a> {
         if let Some(gap) = self.composition.host_gaps().first() {
             return Err(cannot(format!("this program was started with inputs of its own ({gap})")));
         }
-        if record.context.get("namespace") != Some(&self.past.namespace.to_string()) {
+        // An older entry does not name it. If it was copied from another project, a difference shows nothing (below).
+        if !older && record.context.get("namespace") != Some(&self.past.namespace.to_string()) {
             return Err(cannot("the project had another namespace when the command ran"));
         }
 
@@ -753,6 +847,10 @@ impl<'a> Replay<'a> {
         let parent = entry.header.logical_parent.unwrap_or(GENESIS_PREV);
         let before = self.state_at(steps, parent)?;
         let events = events_of(payload.values.get(&Field::Events))?;
+        let mut taken = 0;
+        if older {
+            (record, taken) = drawn(&ctx.call.args, &events, &before)?;
+        }
         // The next entry starts from what was recorded, whatever this replay gives.
         let mut after = before.clone();
         after
@@ -773,6 +871,14 @@ impl<'a> Replay<'a> {
                 return Err(cannot("the entry holds a whole path; the program that recorded it did not shorten it"));
             }
         }
+        let actor = match entry.payload().values.get(&Field::Events) {
+            Some(CValue::Arr(events)) => events.iter().find_map(crate::observe::NamedActor::of),
+            _ => None,
+        };
+        // Only other versions of the program named a script as an agent. This one does not, so such an entry of its
+        // own is a difference.
+        let is_agent = entry.header().principal.kind == fid_types::PrincipalKind::Agent;
+        let actor = actor.filter(|a| a.agent == is_agent || self.other_program(entry.header()));
         let version = session_of(&self.sessions, seq).and_then(|session| session.version.clone());
         // An entry that names the registry of this program has the form of this program.
         let elsewhere = entry.header().manifests.registry != self.composition.manifests.registry;
@@ -782,7 +888,7 @@ impl<'a> Replay<'a> {
             _ => None,
         };
         let roots = self.roots(steps, def, &ctx.call.args)?;
-        let outside = Outside { files, roots, version, reports, ..Outside::default() };
+        let outside = Outside { files, roots, actor, version, reports, ..Outside::default() };
         // Where the program and the entry cannot be compared, a difference is no finding.
         let unread = Arc::clone(&outside.unread);
         let other = outside.reports.clone();
@@ -810,12 +916,29 @@ impl<'a> Replay<'a> {
         let writes = def.fs_effect == fid_registry::FsEffect::WriteRoot;
         let on = self.made_on(entry.header())?.or_else(|| promoted_by_agent(&entry));
         let run = || self.run.command(&entry, on.as_ref(), self.cancel);
-        let made = self.again(steps, &entry, &record, outside, writes, run).map_err(excused)?;
+        let made = match self.again(steps, &entry, &record, outside, writes, run) {
+            // With inputs that nobody has recorded, a command that fails or asks for others shows nothing.
+            Err(e) if older && e.code != BusStepError::NOT_REPLAYABLE => {
+                return Err(cannot(format!("{NOT_KEPT}, and with what its event shows: {}", e.message)))
+            }
+            made => made.map_err(excused)?,
+        };
         let same = made.outputs == recorded.outputs
             && made.decisions == record.decisions
             && entry.payload().values.get(&Field::Events) == Some(&CValue::Arr(made.events.clone()));
         // With other events, outputs or decisions the loop has the finding. All of them are in the member
         // `command` of the header or in none, so any other member is a finding of its own.
+        if older {
+            if !same && seq < self.own_from {
+                return Err(cannot("the events differ, and the project had another namespace when the command ran"));
+            }
+            if !same && taken > 1 {
+                return Err(cannot(format!(
+                    "{NOT_KEPT}. The events differ, and in which order the command drew its {taken} new IDs is not known"
+                )));
+            }
+            steps.from_events.insert(seq, taken);
+        }
         if !made.differs.is_empty() && (same || made.differs.iter().any(|name| name != "command")) {
             return Err(header_differs(&made.differs));
         }
@@ -1033,22 +1156,13 @@ fn run_error(e: &RunError) -> BusError {
     }
 }
 
-/// The geometry of a replayed state, in which a name means what it meant when it was recorded.
-pub(super) struct Recorded(pub(super) Arc<ProjectState>);
-
-impl GeometryHost for Recorded {
-    fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError> {
-        self.0.snapshot(view)
-    }
-
-    fn replays(&self) -> bool {
-        true
-    }
-}
-
 /// What the entries of a span gave, in the order of their sequence.
 #[derive(Default)]
 struct Findings {
+    /// See [`Steps::from_events`].
+    from_events: BTreeMap<u64, usize>,
+    /// The entries that another version of the program recorded.
+    of_others: BTreeSet<u64>,
     /// By sequence: the outcome and the item of the report.
     items: BTreeMap<u64, (ReplayOutcome, CValue)>,
     /// Entries that hold no change: they say who wrote and since when.
@@ -1172,7 +1286,7 @@ fn incomplete(entry: &ReplayEntry) -> Option<String> {
     let HeaderBody::Command(_) = &entry.header.body else { return None };
     let payload = entry.payload.as_ref()?;
     let Some(record) = payload.values.get(&Field::Replay) else {
-        return Some("the program that recorded the entry did not keep its inputs".to_string());
+        return Some(NOT_KEPT.to_string());
     };
     let gaps = ReplayRecord::from_value(record).ok()?.gaps;
     let names: Vec<&str> = gaps.iter().map(String::as_str).collect();
@@ -1190,6 +1304,9 @@ impl Findings {
                 self.unreleased.insert(m.kernel.to_string());
             }
             self.attested &= fid_journal::same_attested_kernel(m, own);
+            if m.registry != own.registry {
+                self.of_others.insert(e.header.seq);
+            }
             self.any = true;
             if let Some(session) = session_of(&self.sessions, e.header.seq) {
                 self.profiles.extend(session.profile.clone());
@@ -1212,8 +1329,16 @@ impl Findings {
         if step.events_compared {
             item.push(("events_differ", CValue::Bool(step.events_differ)));
         }
+        if let Some(ids) = self.from_events.get(&step.seq) {
+            item.push(("ids_from_events", number(*ids as u64)));
+        }
         if outcome != ReplayOutcome::Identical {
-            item.push(("reason", text(&why.unwrap_or_else(|| reason(step)))));
+            let mut why = why.unwrap_or_else(|| reason(step));
+            if outcome == ReplayOutcome::Divergent && self.of_others.contains(&step.seq) {
+                // It may compute otherwise since, with nobody at fault.
+                why.push_str(OTHER_PROGRAM);
+            }
+            item.push(("reason", text(&why)));
         }
         self.items.insert(step.seq, (outcome, object(item)));
     }
@@ -1244,7 +1369,8 @@ impl Findings {
             ("events_compared", CValue::Bool(false)),
         ];
         if let Some(why) = &moved.reason {
-            item.push(("reason", text(why)));
+            let other = moved.outcome == ReplayOutcome::Divergent && self.of_others.contains(&moved.seq);
+            item.push(("reason", text(&format!("{why}{}", if other { OTHER_PROGRAM } else { "" }))));
         }
         self.items.insert(moved.seq, (moved.outcome, object(item)));
     }
@@ -1604,6 +1730,7 @@ impl Replayer {
         composition.free.catalog_path = None;
         let mut bus = Replay::new(&composition, &self.past, cancel, self.max_reread, span, self.scratch.as_deref())?;
         bus.sessions.clone_from(&found.sessions);
+        bus.own_from = found.proof.own_from();
         // No quantity has a tolerance here: exact is exact.
         let exact: BTreeMap<String, Tolerance> = BTreeMap::new();
         let mut sound: BTreeSet<fid_types::Digest> = BTreeSet::new();
@@ -1625,9 +1752,10 @@ impl Replayer {
             }
             found.note(&entries, &composition.manifests);
             let headers = headers(&entries);
+            let older = |e: &ReplayEntry| found_in_events(e, &composition.manifests);
             let lacking: BTreeMap<u64, String> =
-                entries.iter().filter_map(|e| Some((e.header.seq, incomplete(e)?))).collect();
-            let recorded = span_to_recorded_span(&entries).map_err(|e| run_error(&e))?;
+                entries.iter().filter(|e| !older(e)).filter_map(|e| Some((e.header.seq, incomplete(e)?))).collect();
+            let recorded = span_to_recorded_span_but(&entries, &older).map_err(|e| run_error(&e))?;
             let blobs = StoreBlobSource::new(self.past.store.blobs());
             let observations = Observations::new(&recorded, &blobs);
             *bus.entries.borrow_mut() = entries.iter().map(|e| (e.header.seq, e.clone())).collect();
@@ -1652,6 +1780,7 @@ impl Replayer {
             let outcomes =
                 run.classify_all(&exact, Some(&observations)).map_err(|e| invariant(&format!("replay: {e}")))?;
             let whole = std::mem::take(&mut bus.steps.borrow_mut().whole);
+            found.from_events.append(&mut bus.steps.borrow_mut().from_events);
             // A command that was stopped is no finding, and nor is one after it.
             let stopped = bus.steps.borrow().stopped.unwrap_or(u64::MAX);
             for (step, result) in run.steps.iter().zip(&outcomes).filter(|(s, _)| s.seq < stopped) {
@@ -1951,7 +2080,7 @@ impl Replayer {
             ("signature", text("not_checked")),
             ("trusted_head", text(trusted)),
             ("journal", found.proof.to_value()),
-            ("does_not_show", found.proof.limits(query, (trusted == "same").then_some(seq))),
+            ("does_not_show", found.proof.limits(query, (trusted == "same").then_some(seq), found.from_events.len())),
             ("recorded_by", recorded_by),
             ("aggregate", text(aggregate.as_str())),
             ("summary", text(&summary)),

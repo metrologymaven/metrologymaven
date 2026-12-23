@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
-use fid_compose::ProjectRef;
+use fid_compose::{Composition, InProcessHost, ProjectRef};
 use fid_pkg::reader::{FileOpener, PackageReader};
 use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
@@ -20,6 +20,12 @@ fn s(text: &str) -> CValue {
     CValue::Str(text.to_string())
 }
 
+fn export_roots(base: &Path) -> fid_bus::policy::fs::Roots {
+    let row = |id: &str, path: &Path| obj(&[("id", s(id)), ("kind", s("export")), ("path", s(path.to_str().unwrap()))]);
+    let roots = CValue::Arr(vec![row("work", base), row("out", &base.join("out"))]);
+    fid_bus::policy::fs::Roots::from_value(&roots).unwrap()
+}
+
 struct Project {
     base: PathBuf,
     t: Track,
@@ -30,19 +36,27 @@ impl Project {
         let base = temp_dir(name);
         std::fs::create_dir_all(&base).unwrap();
         std::fs::create_dir(base.join("out")).unwrap();
-        let row =
-            |id: &str, path: &Path| obj(&[("id", s(id)), ("kind", s("export")), ("path", s(path.to_str().unwrap()))]);
-        let roots = CValue::Arr(vec![row("work", &base), row("out", &base.join("out"))]);
-        let h = host(plain_host(), PortKind::Cli, fid_bus::policy::fs::Roots::from_value(&roots).unwrap());
+        let h = host(plain_host(), PortKind::Cli, export_roots(&base));
         // As a person does it: the journal of a new project begins with a session.
         let mut p = Project { base, t: tracker(h.into_transport()) };
         p.done("project.create_project@1", &[("target", s("root:work/p")), ("label", s("Bracket"))]);
         p.t = tracker({
-            let mut h = host(plain_host(), PortKind::Cli, fid_bus::policy::fs::Roots::from_value(&roots).unwrap());
+            let mut h = host(plain_host(), PortKind::Cli, export_roots(&p.base));
             h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
             h.into_transport()
         });
         p
+    }
+
+    /// The same project with an agent at work.
+    fn into_agent(mut self) -> Project {
+        drop(self.t);
+        let roots = export_roots(&self.base);
+        let mut h =
+            InProcessHost::with_agent(plain_host(), "Claude", roots, Composition::workspace().unwrap()).unwrap();
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        self.t = tracker(h.into_transport());
+        self
     }
 
     fn done(&mut self, command: &str, params: &[(&str, CValue)]) -> CValue {
@@ -166,6 +180,50 @@ fn ac9_the_package_does_not_say_who_measured() {
     assert!(events >= 2);
     let user = os_user();
     assert!(!segment.contains(&format!("\"{}\"", user.as_str())), "the user stands in the package");
+}
+
+/// AC-11: a value that an agent made is exported like any other, on its own branch and after the promotion, also
+/// when others have worked on other branches since. The points may come from main and the fit from the agent.
+#[test]
+fn ac11_a_promoted_value_of_an_agent_is_exported() {
+    let mut p = Project::new("package-agent");
+    let (points, mine) = p.bore("Bore A");
+    let mut p = p.into_agent();
+    let (_, theirs) = p.bore("Bore B");
+    let mixed = p.done("fit.ls_cylinder@1", &[("element", s(&points)), ("name", s("Bore A again"))]);
+    let mixed = text_at(&mixed, &["element"]).unwrap();
+    let all = [mine.as_str(), theirs.as_str(), mixed.as_str()];
+    let same = |file: &Path| {
+        let j = judged(file);
+        assert_eq!((j.values.len(), j.unread), (3, 0));
+        assert!(j.values.iter().all(|v| matches!(v.answer, Answer::Same { .. }) && v.later.is_none()), "{j:?}");
+    };
+    let e = p.export(&all, "branch.fidpkg");
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    same(&p.file("branch.fidpkg"));
+
+    let diff = p.done("journal.diff_branch@1", &[("source", s("agent/claude/1")), ("target", s("main"))]);
+    let digest = fid_canon::digest(&diff).unwrap().to_string();
+    let head = |side: &str| s(&text_at(&diff, &[side, "head"]).unwrap());
+    p.done(
+        "journal.promote_branch@1",
+        &[
+            ("source", s("agent/claude/1")),
+            ("target", s("main")),
+            ("source_head", head("source")),
+            ("target_head", head("target")),
+            ("diff", s(&digest)),
+        ],
+    );
+    // The agent goes on elsewhere, so the last step of the journal is on a branch that main knows nothing of.
+    p.bore("Bore C");
+    drop(p.t);
+    let mut h = host(plain_host(), PortKind::Cli, export_roots(&p.base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut p = Project { base: p.base, t: tracker(h.into_transport()) };
+    let e = p.export(&all, "main.fidpkg");
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    same(&p.file("main.fidpkg"));
 }
 
 /// AC-10: refusals say what is wrong, and leave neither a file nor an entry.

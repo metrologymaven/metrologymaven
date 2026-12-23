@@ -602,10 +602,11 @@ fn a_verifier_that_fails_is_no_success() {
     assert_eq!((exit, &envelope.outcome), (ExitCode::Failed, &Outcome::Failed), "{envelope:?}");
 }
 
-/// A whole project folder of a program that kept no inputs: it opens, nothing in it is called a match
-/// but the undo, and nothing in it changes.
+/// A whole project folder of a program that kept no inputs: it opens, its entries are calculated again with the IDs of
+/// their events, and nothing in it changes. The fit differs, and is not called a match: that program did not write yet
+/// that the optimum is not proven to be the best one. All its numbers are the same.
 #[test]
-fn an_older_project_is_not_checkable() {
+fn an_older_project_is_calculated_again() {
     let _one = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
     let base = temp_dir("cli-older");
     let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/core/rpl/exec/report/older/p");
@@ -620,13 +621,34 @@ fn an_older_project_is_not_checkable() {
     let before = listing(&base);
     for command in ["replay-exact", "replay-verify"] {
         let (exit, envelope) = sent(&base, &["journal", command]);
-        assert_eq!(exit, 10, "{envelope:?}");
+        assert_eq!(exit, 9, "{envelope:?}");
         let report = envelope.result.unwrap();
         let count = |name: &str| text_at(&report, &["counts", name]).unwrap();
-        assert_eq!((count("identical").as_str(), count("not_replayable").as_str()), ("1", "3"), "{report:?}");
-        assert_eq!(count("divergent"), "0");
+        assert_eq!([count("identical"), count("divergent"), count("not_replayable")], ["3", "1", "0"], "{report:?}");
+        let fid_canon::CValue::Obj(o) = &report else { panic!("{report:?}") };
+        let fid_canon::CValue::Arr(entries) = &o["entries"] else { panic!("{report:?}") };
+        let outcomes: Vec<_> =
+            entries.iter().map(|e| ["command", "outcome"].map(|k| text_at(e, &[k]).unwrap())).collect();
+        let expected = [
+            ["geo.create_point_set@1", "IDENTICAL"],
+            ["fit.ls_circle3@1", "DIVERGENT"],
+            ["project.create_part@1", "IDENTICAL"],
+            ["journal.undo@1", "IDENTICAL"],
+        ];
+        assert_eq!(outcomes, expected);
+        let why = text_at(&entries[1], &["reason"]).unwrap();
+        assert!(why.contains("Another version of the program recorded the entry"), "{why}");
     }
     assert_eq!(listing(&base), before);
+
+    // The same fit of the same points now: the digest of its result, which holds every number, is the recorded one.
+    let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let points = "01a29cfe-df40-7e45-8c0f-1305ba26c463";
+    let fit = ["fit", "ls-circle3", "--project", "root:work/p", "--element", points, "--name", "again"];
+    let (_, envelope) = fid(script, &fit);
+    assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
+    let result = format!("{:?}", envelope.result);
+    assert!(result.contains("sha256:e172bf6a355dbcea371c61b7904bb0d77d805733c0f7093713d27c46b4216e72"), "{result}");
 }
 
 /// VIZ.VIEW.VISIB.CMD AC-1, AC-2 and AC-4 on the project bus: the same call as typed on the command

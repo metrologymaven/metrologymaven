@@ -110,7 +110,7 @@ impl Stop {
     fn text(&self, port: PortKind) -> String {
         let why = match port {
             PortKind::Mcp => FOR_AN_AGENT,
-            PortKind::Cli | PortKind::Python | PortKind::Control => &self.0,
+            PortKind::Cli | PortKind::Python | PortKind::Control | PortKind::Gui => &self.0,
         };
         format!(
             "{why} Until that is mended no command runs but fid doctor and fid settings list-values; nothing was run"

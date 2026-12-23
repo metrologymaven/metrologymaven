@@ -1382,11 +1382,9 @@
   {
    "id": "align.adopt_alignment",
    "title": "Adopt a proposed alignment",
-   "description": "A person takes over an alignment that an agent or a script made or changed. The digest is that of the content the person looked at, as list-alignments shows it. A later change makes the alignment a proposal again.",
+   "description": "Takes over an alignment that an agent or a script made or changed, so that results behind it can be released. A person, an agent or a script may do it, and the record says which. The digest is that of the content that was looked at, as list-alignments shows it. A later change ends the adoption.",
    "algorithms": [],
    "side_effect": "W3",
-   "mcp_projection": "request_only",
-   "human_only": true,
    "params": {
     "alignment": {
      "type": "string",
@@ -1400,7 +1398,7 @@
     "note": {
      "type": "string",
      "maxLength": 1024,
-     "description": "Why the person adopts it, in their own words: at most 1024 bytes, kept in the journal with the adoption."
+     "description": "Why it is adopted: at most 1024 bytes, kept in the journal with the adoption."
     }
    },
    "required": [
@@ -1420,6 +1418,14 @@
     "adopted_by": {
      "type": "string"
     },
+    "adopted_by_kind": {
+     "type": "string",
+     "enum": [
+      "human",
+      "agent",
+      "script"
+     ]
+    },
     "adopted_at": {
      "type": "string"
     },
@@ -1430,6 +1436,7 @@
    "gives": [
     "adopted_at",
     "adopted_by",
+    "adopted_by_kind",
     "adopted_digest",
     "alignment",
     "state"

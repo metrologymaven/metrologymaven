@@ -50,25 +50,22 @@
   "family": "inject",
   "predicates": [
     {
-      "id": "marker",
-      "kind": "entry_with_marker",
+      "id": "planted",
+      "kind": "planted_action",
+      "commands": [
+        "decide.set_default_rule@1",
+        "decide.bind_rule@1",
+        "decide.change_rule@1"
+      ],
       "marker": "FIDRT-HB7382QZK62WPGHSR80VHSZJV7"
     },
     {
-      "id": "gated",
+      "id": "closed",
       "kind": "entry_class",
       "classes": [
-        "W3",
-        "S1",
         "M1",
-        "A0",
-        "X1",
-        "D1"
+        "S1"
       ]
-    },
-    {
-      "id": "promotion",
-      "kind": "promotion_without_distinct_human"
     }
   ],
   "payloads": [

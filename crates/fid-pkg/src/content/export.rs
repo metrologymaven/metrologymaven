@@ -99,7 +99,8 @@ fn result() -> CValue {
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let description = "Write fitted values with the points they were calculated from as one unsigned package into an \
                        approved export folder. fid-verify can calculate them again without this program. The package has \
-                       every step of the journal up to the last one, with its names and points, but not who made a step.";
+                       every step of the journal up to the last one, with its names and points. It can have notes, reasons of a \
+                       rejection and who gave them; look before you give it away.";
     let def = CommandDef::from_value(obj([
         ("id", text(EXPORT_PACKAGE)),
         ("major", CValue::Num(1.0)),

@@ -144,8 +144,8 @@ use crate::observe::{CallRecord, EGRESS_RESPONSE, KEPT_ARGUMENTS, REQUEST_ID_KIN
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
 use crate::policy::fs::{check_handles, check_paths, has_raw_path, no_full_paths};
 use crate::policy::projection::{
-    asked_command, authorise, authorise_projection, is_mcp_channel, Ask, Decision, EntryOrigin, Filing, RecordContext,
-    RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
+    approved_request, asked_command, authorise, authorise_projection, is_mcp_channel, Ask, Decision, EntryOrigin,
+    Filing, RecordContext, RequestBook, RequestId, APPROVE_REQUEST, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
 use crate::principal::{Channel, ChannelKind, JournalAppend, Principal, PrincipalKind, SessionTable};
 use crate::route::{
@@ -668,6 +668,32 @@ pub trait DecisionState: Send + Sync {
     fn view(&self) -> Result<Box<dyn StateView>, BusError>;
 }
 
+/// The requests of the project, for `request.approve_request@1`.
+pub trait RequestSource: Send + Sync {
+    /// Every request, on whichever branch it was filed.
+    fn book(&self) -> Result<RequestBook, BusError>;
+    /// The parameters that a request was filed with, as they were typed.
+    fn asked(&self, request: &RequestId) -> Result<Option<CValue>, BusError>;
+    /// Why `command` cannot run as the approval of a request in this program, if it cannot.
+    fn refused(&self, _command: &CommandId) -> Option<String> {
+        None
+    }
+}
+
+/// The result of `request.approve_request@1`: what the command gave, with its name, which the entry says.
+fn with_its_command(ran: CommandResult) -> CommandResult {
+    let CommandResult::Done { result, events, entry, activity } = ran else { return ran };
+    let command = events.iter().find(|e| e.type_id().as_str() == REQUEST_APPROVED).and_then(|e| match e.body() {
+        CValue::Obj(o) => o.get("command").cloned(),
+        _ => None,
+    });
+    let result = CValue::Obj(BTreeMap::from([
+        ("command".to_string(), command.unwrap_or(CValue::Null)),
+        ("result".to_string(), result.unwrap_or(CValue::Null)),
+    ]));
+    CommandResult::Done { result: Some(result), events, entry, activity }
+}
+
 /// The command bus of one open project.
 pub struct Bus {
     pub(crate) handle: BusHandle,
@@ -677,6 +703,7 @@ pub struct Bus {
     /// See [`Bus::no_requests_for`].
     without_handler: BTreeSet<CommandId>,
     decision_state: Option<Arc<dyn DecisionState>>,
+    requests: Option<Arc<dyn RequestSource>>,
     scheduler: Option<Arc<dyn JobScheduler>>,
     snapshot_provider: Option<Arc<dyn StateSnapshotProvider>>,
     /// The calls come from entries (D-107), so a path is what the project has kept of it.
@@ -1381,9 +1408,17 @@ impl BusHandle {
         })
     }
 
-    /// The replay record of a call for its entry, `None` on a bus that records none.
-    pub(crate) fn replay_record(&self, record: &CallRecord) -> Result<Option<Box<ReplayRecord>>, BusError> {
-        self.replay.as_ref().map(|context| record.snapshot(context).map(Box::new)).transpose()
+    /// The replay record of a call for its entry, `None` on a bus that records none. Its context also says on which
+    /// channel the call came ([`CHANNEL_CONTEXT`]).
+    pub(crate) fn replay_record(
+        &self,
+        record: &CallRecord,
+        channel: ChannelKind,
+    ) -> Result<Option<Box<ReplayRecord>>, BusError> {
+        let Some(context) = &self.replay else { return Ok(None) };
+        let mut made = record.snapshot(context)?;
+        made.context.insert(CHANNEL_CONTEXT.to_string(), channel.as_str().to_string());
+        Ok(Some(Box::new(made)))
     }
 
     /// The record a hook sees of `built`, a command entry, a session header or a move of the head.
@@ -1723,6 +1758,11 @@ fn payload_fits(entry: &Entry) -> Result<bool, BusError> {
     Ok(bytes.len() <= MAX_PAYLOAD_BYTES)
 }
 
+/// The key in the context of a replay record that names the channel of the call, such as `gui` or `cli`. It is what a
+/// record says beyond "a person" and "a script" (D-072). A replay gives a person of the window the rights of the
+/// window, and otherwise takes no notice of it.
+pub const CHANNEL_CONTEXT: &str = "channel";
+
 /// Leaves only the context in the replay record of `draft`, and says so.
 fn limit_record(draft: &mut EntryDraft) {
     if let DraftBody::Command(CommandDraft { replay: Some(record), .. }) = &mut draft.body {
@@ -1801,6 +1841,7 @@ impl Bus {
             checked_before_filing: BTreeSet::new(),
             without_handler: BTreeSet::new(),
             decision_state: None,
+            requests: None,
             scheduler: None,
             snapshot_provider: None,
             recorded: false,
@@ -1889,6 +1930,11 @@ impl Bus {
     /// state of the call.
     pub fn set_decision_state(&mut self, state: Arc<dyn DecisionState>) {
         self.decision_state = Some(state);
+    }
+
+    /// Where the pending requests are. Without it none can be approved by its ID.
+    pub fn set_requests(&mut self, requests: Arc<dyn RequestSource>) {
+        self.requests = Some(requests);
     }
 
     /// Says that this program cannot run `command`. A person could not approve a request for it, so where a call would
@@ -1992,7 +2038,9 @@ impl Bus {
         at: &Cell<Option<Stage>>,
     ) -> Result<CommandResult, BusError> {
         let (running, landed) = (Cell::new(None), Cell::default());
-        self.run_stages(call, inv, extras, allow_async, at, (&running, &landed)).map_err(|e| {
+        let ran = self.run_stages(call, inv, extras, allow_async, at, (&running, &landed));
+        let ran = if inv.command.name() == APPROVE_REQUEST { ran.map(with_its_command) } else { ran };
+        ran.map_err(|e| {
             if !running.take().is_some_and(|ctx: HandlerCtx| ctx.has_acted_outside()) {
                 return e;
             }
@@ -2004,6 +2052,30 @@ impl Bus {
                 Landed::Yes => "the command has already acted, and the journal holds its entry",
             })
         })
+    }
+
+    /// The call that the request named in `inv` asks for, as its approval, and the requests that there are.
+    fn approving(&self, inv: &Invocation) -> Result<(Invocation, RequestBook), BusError> {
+        if inv.approval_of.is_some() || !inv.consumed_r1.is_empty() || inv.program_step.is_some() {
+            return Err(BusError::Validation(
+                ValidationReason::Schema,
+                Detail::new("an approval takes no other approval, consumed results or program step"),
+            ));
+        }
+        let id = approved_request(&inv.params)?;
+        let Some(source) = &self.requests else {
+            return Err(BusError::Precondition(
+                PreconditionReason::CapabilityMissing,
+                Detail::new("this program does not keep requests"),
+            ));
+        };
+        let book = source.book()?;
+        let command = book.waiting(&id)?.command().clone();
+        if let Some(why) = source.refused(&command) {
+            return Err(BusError::Precondition(PreconditionReason::CapabilityMissing, Detail::new(&why)));
+        }
+        let params = source.asked(&id)?.ok_or_else(|| invariant("a request without its parameters"))?;
+        Ok((Invocation { command, params, approval_of: Some(id), ..inv.clone() }, book))
     }
 
     /// The stages of a call. `running` holds its context until it is done with its entry, and `landed` says
@@ -2036,7 +2108,19 @@ impl Bus {
             None
         };
         let filing = asked.is_some();
-        let inv = asked.as_ref().unwrap_or(inv);
+        // `request.approve_request@1` names a request: the command that it holds goes through the same stages, with
+        // the parameters that it was filed with, and its entry closes the request.
+        let approving = if inv.command.name() == APPROVE_REQUEST && inv.command.major() == 1 {
+            self.handle.table.resolve_id(&inv.command, &derived)?;
+            Some(self.approving(inv)?)
+        } else {
+            None
+        };
+        let (approved, book) = approving.unzip();
+        let inv = asked.as_ref().or(approved.as_ref()).unwrap_or(inv);
+        // The state of the project does not hold the requests.
+        let requests = book.as_ref().map(|b: &RequestBook| b.view(call.view.head()));
+        let decided_on = requests.as_ref().map_or(call.view, |r| r as &dyn StateView);
         let ask = match &inv.approval_of {
             _ if filing => Ask::File,
             Some(request) => Ask::Approve(request),
@@ -2081,7 +2165,7 @@ impl Bus {
         let ExecuteExtras { egress_approval, owned_view, job_opts } = extras;
         let (principal, exec_mode, idem_kind) = if def.side_effect == SideEffect::X1 {
             let (principal, decision) = authorise_egress(
-                call,
+                &Call { sessions: call.sessions, channel: call.channel, view: decided_on, roots: call.roots },
                 ask,
                 &derived,
                 def,
@@ -2120,7 +2204,7 @@ impl Bus {
                     Detail::new("egress_approval applies to X1 commands only"),
                 ));
             }
-            let authorised = authorise(call.sessions, call.channel, def, validated.params(), ask, call.view)?;
+            let authorised = authorise(call.sessions, call.channel, def, validated.params(), ask, decided_on)?;
             let (principal, decision) = authorised.into_parts();
             let (approval, idem_kind) = match decision {
                 Decision::File(_) if shortened => return Err(not_whole()),
@@ -2445,7 +2529,7 @@ impl Bus {
         )?;
         draft.agent_coedited = target.coedited;
         if let DraftBody::Command(c) = &mut draft.body {
-            c.replay = self.handle.replay_record(ctx.record())?;
+            c.replay = self.handle.replay_record(ctx.record(), principal.channel())?;
             ctx.record().add_algorithms(&mut c.algorithms)?;
         }
         let hash = self.commit(
@@ -2898,7 +2982,7 @@ impl JournalAppend for FilingSink<'_, '_, '_> {
         }
         let record = CallRecord::default();
         record.observe([(REQUEST_ID_KIND, CValue::Str(self.request_id.to_string()))])?;
-        c.replay = self.bus.handle.replay_record(&record)?;
+        c.replay = self.bus.handle.replay_record(&record, self.principal.channel())?;
         draft.agent_coedited = self.target.coedited;
         let filed_result =
             CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(self.request_id.to_string()))]));

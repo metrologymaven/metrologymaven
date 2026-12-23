@@ -58,8 +58,7 @@ impl Handler for InboxHandler {
     }
 }
 
-/// Register the manifest's R0 queries and its W2 command. The bus routes
-/// agent and script calls to its pending-request machinery before running the handler.
+/// Register the manifest's R0 queries and its W2 command.
 pub fn register(
     set: &mut HandlerSet,
     branches: Arc<dyn BranchSource>,

@@ -1,4 +1,4 @@
-//! ALN.MODEL.ADOPT: what an agent makes or changes is a proposal until a person adopts that content.
+//! ALN.MODEL.ADOPT: what an agent or a script makes or changes is a proposal until somebody adopts that content.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use fid_align::{
@@ -11,6 +11,7 @@ use fid_uuid::Uuid;
 use std::collections::BTreeSet;
 
 const AGENT: Actor<'static> = Actor { principal: "agent-1", kind: PrincipalKind::Agent, session: Some(7) };
+const SCRIPT: Actor<'static> = Actor { principal: "uid:7", kind: PrincipalKind::Script, session: None };
 const PERSON: Actor<'static> = Actor { principal: "qa-1", kind: PrincipalKind::Human, session: None };
 const AT: &str = "2026-12-22T08:00:00Z";
 const DELETE: &str = "align.delete_alignment@1";
@@ -100,11 +101,10 @@ fn a_person_adopts_what_an_agent_made() {
     assert_eq!(w.custody(key(3)).unwrap().session, Some(7));
     assert_eq!((blocks(&w, 0x13), blocks(&w, 0x12)), (vec![key(3)], vec![]));
 
-    // Refused: an agent, a stale digest, an unknown alignment, a digest that is none.
+    // Refused: a stale digest, an unknown alignment, a digest that is none.
     let events = w.journal().len();
     let (good, before) = (adoption(&w, 3), w.model.clone());
     let refused = |w: &mut Workspace, p: &V, by: &Actor<'_>| w.adopt(p, by, AT).unwrap_err().code;
-    assert_eq!(refused(&mut w, &good, &AGENT), "adopter_not_human");
     let stale = json(&format!(r#"{{"alignment":"{}","expected_digest":"sha256:{}"}}"#, key(3), "0".repeat(64)));
     assert_eq!(refused(&mut w, &stale, &PERSON), "digest_mismatch");
     let V::Obj(mut other) = good.clone() else { panic!() };
@@ -126,6 +126,56 @@ fn a_person_adopts_what_an_agent_made() {
     assert_eq!((state(&w, 3), blocks(&w, 0x13)), (ProvenanceState::Proposed, vec![key(3)]));
     assert_eq!(w.custody(key(3)).unwrap().adopted, None);
     replays(&w);
+}
+
+/// An adoption that the version before D-072 recorded, byte for byte: it still reads, and the same call by a person
+/// still gives it.
+#[test]
+fn an_adoption_recorded_before_reads_back() {
+    let mut w = chain();
+    let digest = w.model.get(&key(3)).unwrap().digest();
+    let old = format!(
+        r#"{{"actor":{{"kind":"human","principal":"qa-1"}},"command":"align.adopt_alignment@1","entity":null,"params":{{"alignment":"{0}","expected_digest":"{1}"}},"result":{{"adopted_at":"{AT}","adopted_by":"qa-1","adopted_digest":"{1}","alignment":"{0}","state":"adopted"}}}}"#,
+        key(3),
+        digest.as_str()
+    );
+    let mut opened = w.clone();
+    opened.replay(old.as_bytes()).unwrap();
+    assert_eq!(state(&opened, 3), ProvenanceState::Adopted);
+    w.adopt(&adoption(&w, 3), &PERSON, AT).unwrap();
+    assert_eq!(String::from_utf8(w.journal().last().unwrap().clone()).unwrap(), old);
+}
+
+/// D-072: whoever may make an alignment may adopt it, also their own, and the record says who and what they are.
+#[test]
+fn an_agent_and_a_script_adopt_and_are_named() {
+    for (by, kind) in [(AGENT, "agent"), (SCRIPT, "script"), (PERSON, "human")] {
+        let mut w = chain();
+        let V::Obj(result) = w.adopt(&adoption(&w, 3), &by, AT).unwrap() else { panic!() };
+        assert_eq!(
+            (&result["adopted_by"], &result["adopted_by_kind"]),
+            (&V::Str(by.principal.into()), &V::Str(kind.into()))
+        );
+        assert_eq!((state(&w, 3), blocks(&w, 0x13)), (ProvenanceState::Adopted, vec![]));
+        let V::Obj(shown) = w.read("align.get_alignment@1", &json(&format!(r#"{{"id":"{}"}}"#, key(3)))).unwrap()
+        else {
+            panic!()
+        };
+        let V::Obj(custody) = &shown["custody"] else { panic!("{shown:?}") };
+        assert_eq!((&custody["kind"], &custody["adopted_by_kind"]), (&V::Str("agent".into()), &V::Str(kind.into())));
+        replays(&w);
+    }
+    // What a script makes is of a script, and never of an agent or a person.
+    let mut w = Workspace::default();
+    matrix(&mut w, 0, None, SCRIPT);
+    let from = w.model.get(&key(0)).unwrap().provenance();
+    assert_eq!((from.kind().as_str(), from.principal(), from.state().as_str()), ("script", "uid:7", "proposed"));
+    assert_eq!(w.custody(key(0)).unwrap().session, None);
+    // It changes what a person made: a proposal of the script, as with an agent.
+    matrix(&mut w, 1, None, PERSON);
+    put(&mut w, 1, &key(0).to_string(), &SCRIPT);
+    let from = w.model.get(&key(1)).unwrap().provenance();
+    assert_eq!((from.kind().as_str(), from.state().as_str()), ("script", "proposed"));
 }
 
 /// REQ-001, REQ-002: who changes decides, and an adoption holds only for the content that was adopted.

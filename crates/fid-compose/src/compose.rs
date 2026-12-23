@@ -44,7 +44,7 @@ use fid_bus::pipeline::{
 use fid_bus::policy::fs::ReadGuard;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{CallParts, JournalId, LocalBus, UpgradeJournal};
-use fid_bus::principal::{Channel, JournalAppend, Principal, UpgradeClock, UpgradeContext};
+use fid_bus::principal::{Channel, Principal, UpgradeClock, UpgradeContext};
 use fid_bus::route::{branch_session_id, BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_bus_api::BusCall;
@@ -387,9 +387,9 @@ impl Composition {
             video_encoder: None,
             live: Default::default(),
             life: LifeParts::default(),
+            version: Arc::from(env!("CARGO_PKG_VERSION")),
             settings: Default::default(),
             jobs: Default::default(),
-            version: Arc::from(env!("CARGO_PKG_VERSION")),
         };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &context_types())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
@@ -923,7 +923,17 @@ impl Composition {
             namespace: open.namespace,
         }));
         if open.journal.is_some() {
-            bus.register_hook(Arc::new(crate::requests::Answers(Arc::clone(&open.history.folds))));
+            let folds = &open.history.folds;
+            bus.register_hook(Arc::new(crate::requests::Answers(Arc::clone(folds))));
+            bus.set_requests(Arc::new(crate::requests::Asked(Arc::clone(folds))));
+        }
+        bus.register_hook(Arc::new(crate::ledger::Guard(Arc::clone(&open.ledger))));
+        bus.register_hook(Arc::new(crate::jobs::CancelHook(self.free.jobs.clone())));
+        if let Some(files) = self.free.settings.files.as_ref().filter(|_| self.free.settings.user_journal) {
+            // A replay writes no settings file.
+            if !open.replays {
+                bus.register_hook(Arc::new(crate::settings::FileHook(Arc::clone(files))));
+            }
         }
         bus.register_hook(Arc::new(crate::ledger::Guard(Arc::clone(&open.ledger))));
         bus.register_hook(Arc::new(crate::jobs::CancelHook(self.free.jobs.clone())));
@@ -969,17 +979,16 @@ impl Composition {
             branch: branch.to_string(),
             unborn: if pins.is_some() { at } else { GENESIS_PREV },
             past: Some(past.clone()),
-            reads_only: open.journal.is_none(),
-            jobs: self.free.jobs.clone(),
             // A replay sets the state itself.
             reads_only: open.journal.is_none() && !open.replays,
+            jobs: self.free.jobs.clone(),
         });
         let mut parts = ProjectParts {
             namespace: open.namespace,
             project: open.project,
             revisions: Some(state.clone()),
             scan: Some(Arc::clone(&open.scan)),
-            geometry: if open.replays { Arc::new(replay::Recorded(state.clone())) } else { state.clone() },
+            geometry: if open.replays { Arc::new(Recorded(Arc::clone(&state))) } else { state.clone() },
             tree: Some({
                 let source = Arc::clone(&state);
                 Arc::new(move |view| {
@@ -1058,6 +1067,19 @@ impl Composition {
         let from = Digest(from.to_bytes());
         let (bus, state) = self.branch_bus(open, branch, held, from, Some(pins))?;
         Ok(ForkedBus { bus, state })
+    }
+}
+
+/// The geometry of a replayed state, in which a name means what it meant when it was recorded.
+struct Recorded(Arc<ProjectState>);
+
+impl GeometryHost for Recorded {
+    fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError> {
+        self.0.snapshot(view)
+    }
+
+    fn replays(&self) -> bool {
+        true
     }
 }
 

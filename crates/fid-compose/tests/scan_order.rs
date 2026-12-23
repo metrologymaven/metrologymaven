@@ -348,7 +348,7 @@ fn what_cannot_be_read_can_be_made_again() {
     record(&folder, compared, other(compared, Other::Digest).unwrap());
     let head = entries(&folder).pop().unwrap().header().hash;
     let Some(V::Arr(events)) = mapped.payload().values.get(&Field::Events).cloned() else { panic!() };
-    record_after(&folder, mapped, Some(head), events);
+    record_after(&folder, mapped, events, Some(head));
     shop.past.last_mut().unwrap().unread.insert(field.clone());
     shop.run(&compare).expect("the comparison again");
     if shop.made(&["compare", "extreme-search", "--field", &field, "--count", "1", "--separation", "5mm"]).is_none() {

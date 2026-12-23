@@ -213,7 +213,8 @@ def shown(p, cid):
             out[key] = {k: shown(x, cid) for k, x in v.items()}
     if "x-quantity" in p and "x-unit" in p:
         plain = UNITLESS if p["x-unit"] == "1" else (
-            PLAIN_TEMPLATE.replace("{kind}", p["x-quantity"]).replace("{unit}", p["x-unit"]))
+            PLAIN_TEMPLATE.replace("{kind}", p["x-quantity"]).replace(
+                "{unit}", {"m": "metres", "rad": "radians"}.get(p["x-unit"], p["x-unit"])))
         out["description"] = sentences(p.get("description"), plain)
     return out
 

@@ -819,3 +819,51 @@ fn a_params_document_is_read_from_an_approved_folder_only() {
     std::os::unix::fs::symlink("plain.json", c.base.join("in/link.json")).unwrap();
     c.done(Some("root:work/p"), &["project", "create-part", "--params", "root:in/link.json"]);
 }
+
+/// AUTO.MCP.MODES.HEADLESS: from the start of the program to its answer to the first `tools/list`, with a small
+/// project. The budget is 500 ms; a machine that has other work to do gets twice that, for the best of its starts.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "the budget is that of an optimised build (cargo test --release)")]
+fn a_session_starts_within_twice_its_budget() {
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let to = to.join(entry.file_name());
+            match entry.file_type().unwrap().is_dir() {
+                true => copy(&entry.path(), &to),
+                false => std::fs::write(to, std::fs::read(entry.path()).unwrap()).unwrap(),
+            }
+        }
+    }
+    let pc = Computer::new("start");
+    let work = pc.base.join("work");
+    copy(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/projects/min.fid"), &work.join("min.fid"));
+    pc.approve(&[("work", "export", &work)]);
+    let start = || {
+        let began = Instant::now();
+        let mut command = pc.program(&["mcp", "--headless", "--project", "root:work/min.fid"]);
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut to = child.stdin.take().unwrap();
+        for line in [
+            r#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"clientInfo":{"name":"t","version":"1"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"id":2,"jsonrpc":"2.0","method":"tools/list"}"#,
+        ] {
+            writeln!(to, "{line}").unwrap();
+        }
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
+        let answer = lines.find(|l| l.contains(r#""id":2"#)).expect("the session ended without an answer");
+        let took = began.elapsed();
+        assert!(answer.contains(r#""tools":[{"#), "{answer}");
+        drop(to);
+        assert!(child.wait().unwrap().success());
+        took
+    };
+    let mut took: Vec<Duration> = (0..7).map(|_| start()).collect();
+    took.sort();
+    println!("best {:?}, middle {:?}", took[0], took[3]);
+    assert!(took[0] < Duration::from_millis(1000), "{took:?}");
+}

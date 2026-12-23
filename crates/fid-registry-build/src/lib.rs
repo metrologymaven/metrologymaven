@@ -189,8 +189,8 @@ fn report_forms_defs() -> Result<Vec<CommandDef>, DefError> {
 }
 
 /// Every crate on main that declares commands, sorted by crate name. `fid-bus` declares the
-/// four request commands of CORE.BUS.POL.PROJ (`request.list_requests@1`,
-/// `request.withdraw_request@1`, `request.reject_request@1`, internal `request.file_request@1`).
+/// five request commands of CORE.BUS.POL.PROJ (`request.list_requests@1`, `request.withdraw_request@1`,
+/// `request.reject_request@1`, `request.file_request@1`, `request.approve_request@1`).
 /// `fid-journal` declares the four branch commands of CORE.JRN.BR.NAME and the branch diff of
 /// CORE.JRN.BR.DIFF (handlers in `fid-journal-cmd`). `fid-profile-cmd` declares
 /// `sign.set_profile@1` and `sign.show_profile@1` of TRUST.PROFILE.SELECT. `fid-mig` declares

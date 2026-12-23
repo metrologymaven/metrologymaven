@@ -19,6 +19,7 @@ fn text(s: &str) -> V {
 }
 fn entry(seq: u64, prev: fid_canon::Digest, id: &str, args: V, events: Vec<V>) -> Entry {
     let draft = EntryDraft {
+        promoted: None,
         stream: "record".into(),
         branch: "main".into(),
         logical_parent: (seq > 1).then_some(prev),
@@ -46,6 +47,7 @@ fn entry(seq: u64, prev: fid_canon::Digest, id: &str, args: V, events: Vec<V>) -
             consumed_r1: vec![],
             outputs: vec![],
             algorithms: vec![],
+            replay: None,
             event_sources: vec![],
             replay: None,
         }),

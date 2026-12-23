@@ -1178,11 +1178,11 @@ pub(crate) fn check_paths(
         match values.get(&name) {
             None => {}
             Some(CValue::Str(s)) => {
-                if recorded && s.starts_with(FILE_LABEL) && may_pass_raw(principal.kind()) {
+                if recorded && s.starts_with(FILE_LABEL) && may_pass_raw(principal.rights()) {
                     continue;
                 }
                 if !is_handle(s) {
-                    check_raw(principal.kind(), s)?;
+                    check_raw(principal.rights(), s)?;
                 }
             }
             Some(_) => return Err(bad_handle("a path_like parameter must be a string")),
@@ -1615,7 +1615,7 @@ pub fn resolve(
 ) -> Result<ResolvedPath, BusError> {
     no_nested_path_like(def)?;
     let allowed = param_extensions(def, param)?;
-    let kind = principal.kind();
+    let kind = principal.rights();
     let access = Access::from_fs_effect(def.fs_effect);
     if !is_handle(value) {
         check_raw(kind, value)?;
@@ -2277,7 +2277,7 @@ fn resolve_folder_for(
     folder_use: FolderUse,
 ) -> Result<FolderTarget, BusError> {
     folder_param(def, param)?;
-    let kind = principal.kind();
+    let kind = principal.rights();
     let (dir, canon, root_key, rel, root_kind, root_exts) = if is_handle(value) {
         let handle = FileHandle::parse(value)?;
         if handle.rel.segments().iter().any(|s| is_copy_name(s)) {

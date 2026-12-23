@@ -1,7 +1,8 @@
 //! The checks before anything is sent (spec node `AUTO.CLI.GATE`).
 //!
-//! 1. The class of the command. Motion (M1), signing (S1) and admin settings (A0) are refused
-//!    whoever asks, and the message says where that action is done instead.
+//! 1. What no terminal does. Motion (M1), signing (S1) and the settings of the administrator
+//!    ([`CliMajor::root_config`]) are refused whoever asks, and the message says where that action is done
+//!    instead. The class A0 alone closes nothing (D-072).
 //! 2. `--dry-run`, only for a command that declares it.
 //! 3. Raw paths, by the rule that every surface shares ([`fid_surface::roots`]).
 //!
@@ -25,19 +26,20 @@ pub enum Hint {
     ApprovalStation,
     /// S1.
     OutOfBandSigning,
-    /// A0.
+    /// A0, for a setting of the administrator of the computer or the approved folders.
     AdminSettings,
 }
 
 impl Hint {
-    /// The hint for a class that no terminal may run; `None` for every other class. One arm per
+    /// The hint for a command that no terminal may run; `None` for every other. One arm per
     /// class and no wildcard, so that a new class cannot pass unseen.
-    pub const fn of(class: SideEffect) -> Option<Hint> {
+    pub const fn of(class: SideEffect, root_config: bool) -> Option<Hint> {
         match class {
+            SideEffect::A0 if root_config => Some(Hint::AdminSettings),
             SideEffect::M1 => Some(Hint::ApprovalStation),
             SideEffect::S1 => Some(Hint::OutOfBandSigning),
-            SideEffect::A0 => Some(Hint::AdminSettings),
-            SideEffect::R0
+            SideEffect::A0
+            | SideEffect::R0
             | SideEffect::R1
             | SideEffect::I1
             | SideEffect::W1
@@ -78,7 +80,7 @@ pub struct PreSend;
 impl Gate for PreSend {
     fn class_and_dry_run(&self, major: &CliMajor, dry_run: bool) -> Result<(), Box<Envelope>> {
         let id = major.command_id.as_str();
-        if let Some(hint) = Hint::of(major.side_effect) {
+        if let Some(hint) = Hint::of(major.side_effect, major.root_config) {
             let details = CValue::Obj(BTreeMap::from([("hint".to_owned(), CValue::Str(hint.code().to_owned()))]));
             return Err(Box::new(Envelope::failed(id, ErrorCode::PolicyRefused, hint.text(), Some(details))));
         }

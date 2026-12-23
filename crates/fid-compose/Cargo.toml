@@ -157,12 +157,12 @@ fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 fid-canon = { path = "../fid-canon" }
 
 [dev-dependencies]
-# CAD bodies of a host for the selection queries (GEO.SEL.QUERY.CMD).
-fid-geo-cad = { path = "../fid-geo-cad" }
-fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 # A package of the real program is calculated again by the verifier (TRUST.REPLAY.VALUE).
 fid-verify = { path = "../fid-verify" }
 fid-vreplay = { path = "../fid-vreplay" }
+# CAD bodies of a host for the selection queries (GEO.SEL.QUERY.CMD).
+fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 # A program run through the kiosk logic on a real project (VIZ.KIOSK). Test-only.
 fid-kiosk = { path = "../fid-kiosk" }
 # The synthetic parts of fid-scan-cmd's tests.

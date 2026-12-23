@@ -1,4 +1,5 @@
 //! The journal of a project on disk, and entries that are recorded in it once more.
+#![allow(dead_code)]
 use fid_canon::CValue as V;
 use fid_journal::{
     AppendRequest, CommandDraft, DraftBody, EntryDraft, EventSource, Field, HeaderBody, Journal, PrincipalDraft,
@@ -19,14 +20,14 @@ pub fn entries(folder: &Path) -> Vec<VerifiedEntry> {
     all
 }
 
-/// Records `entry` once more with `events`.
+/// Records `entry`, which was undone, once more with `events`.
 pub fn record(folder: &Path, entry: &VerifiedEntry, events: Vec<V>) {
-    record_after(folder, entry, entry.header().logical_parent, events);
+    record_after(folder, entry, events, entry.header().logical_parent);
 }
 
-/// The same after another entry than before.
+/// The same behind another entry than the one that it stood behind.
 #[allow(dead_code)]
-pub fn record_after(folder: &Path, entry: &VerifiedEntry, parent: Option<fid_canon::Digest>, events: Vec<V>) {
+pub fn record_after(folder: &Path, entry: &VerifiedEntry, events: Vec<V>, parent: Option<fid_canon::Digest>) {
     let HeaderBody::Command(h) = &entry.header().body else { panic!() };
     let payload = |field| entry.payload().values.get(&field).cloned().unwrap();
     let draft = EntryDraft {
@@ -59,6 +60,7 @@ pub fn record_after(folder: &Path, entry: &VerifiedEntry, parent: Option<fid_can
             algorithms: h.algorithms.clone(),
             replay: None,
             event_sources: h.event_sources.clone().unwrap_or_else(|| vec![EventSource::Handler]),
+            replay: None,
         }),
     };
     let (location, lock) = ProjectLocation::open(folder, OpenMode::Write).unwrap();

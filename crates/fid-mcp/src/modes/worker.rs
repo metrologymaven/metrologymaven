@@ -3,11 +3,12 @@
 //! The bus in this process runs most commands inside the send, which returns when they are over.
 //! Behind a [`WorkerTransport`] the session goes on reading and answering meanwhile. Commands are
 //! sent one after the other, in the order in which they came. One that has not been sent can be
-//! withdrawn. One inside the send cannot be interrupted, and a cancellation says so. One that the
-//! bus runs as a job of its own is cancelled there.
+//! withdrawn. One inside the send is asked to stop through its [`RunningCall`]; it ends where it can,
+//! and one that has begun to commit does not stop. One that the bus runs as a job of its own is
+//! cancelled there.
 //!
-//! Dropping the transport withdraws what was not sent, waits for the send that is under way and
-//! then drops the bus, which releases the project and its lock.
+//! Dropping the transport withdraws what was not sent, asks the send that is under way to stop, waits
+//! for it and then drops the bus, which releases the project and its lock.
 
 use crate::session::{AgentPrincipal, BranchRef, McpTransport, MAX_PENDING_CALLS};
 use fid_canon::CValue;
@@ -20,6 +21,21 @@ use std::io;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+/// Is told how far a call is: a fraction from 0 to 1, and what it does.
+pub type Report = dyn Fn(f64, &str) + Send + Sync;
+
+/// The command inside a send, for other threads than the one that runs it.
+pub trait RunningCall: Send + Sync {
+    /// The next send begins. What was asked of an earlier one is forgotten.
+    fn begin(&self);
+    /// The send is over.
+    fn end(&self);
+    /// Asks the command to stop. False if none runs.
+    fn cancel(&self) -> bool;
+    /// Who is told how far the command is.
+    fn set_report(&self, report: Box<Report>);
+}
 
 /// Why a cancellation or a wait is refused.
 const RUNNING: &str = "the command is running and cannot be interrupted";
@@ -34,6 +50,7 @@ struct Shared {
     about: VecDeque<(BusRequest, Uuid)>,
     /// The job whose command is inside the send.
     sending: Option<Uuid>,
+    running: Option<Arc<dyn RunningCall>>,
     events: VecDeque<BusEvent>,
     wake: Option<Box<dyn Fn() + Send>>,
     /// The keys of the commands that the bus runs as jobs of its own.
@@ -50,6 +67,14 @@ impl Desk {
     /// The state holds whole values only, so that of a thread that panicked is still good.
     fn lock(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sent(&self) {
+        let mut shared = self.lock();
+        shared.sending = None;
+        if let Some(running) = &shared.running {
+            running.end();
+        }
     }
 
     fn note_jobs(&self, open: &[Sent]) {
@@ -80,6 +105,9 @@ impl Desk {
             }
             if let Some((request, job)) = shared.queue.pop_front() {
                 shared.sending = Some(job);
+                if let Some(running) = &shared.running {
+                    running.begin();
+                }
                 return Next::Send(request, job);
             }
             if jobs {
@@ -120,6 +148,17 @@ impl WorkerTransport {
     pub fn new<T: McpTransport + Send + 'static>(bus: T) -> io::Result<WorkerTransport> {
         let desk = Arc::new(Desk { shared: Mutex::default(), work: Condvar::new() });
         let principal = bus.principal_kind();
+        if let Some(running) = bus.running_call() {
+            let about = Arc::downgrade(&desk);
+            running.set_report(Box::new(move |fraction, stage| {
+                let Some(desk) = about.upgrade() else { return };
+                let job = desk.lock().sending;
+                if let Some(job) = job {
+                    desk.tell(vec![BusEvent::Progress { job, fraction, stage: stage.to_owned() }]);
+                }
+            }));
+            desk.lock().running = Some(running);
+        }
         let theirs = Arc::clone(&desk);
         let worker = thread::Builder::new().name("fid-mcp-bus".into()).spawn(move || work(bus, &theirs))?;
         Ok(WorkerTransport { desk, worker: Some(worker), principal, keys: SystemKeySource::new(), told_gone: false })
@@ -147,7 +186,7 @@ fn work<T: McpTransport>(mut bus: T, desk: &Desk) {
             Next::Look => bus.idle(),
             Next::Send(request, job) if request.purpose == Purpose::Submit => {
                 let sent = bus.send(&request);
-                desk.lock().sending = None;
+                desk.sent();
                 match sent {
                     Ok(()) => open.push(Sent { key: request.key, command: request.command, job, theirs: None }),
                     Err(e) => {
@@ -256,7 +295,13 @@ impl BusTransport for WorkerTransport {
                 shared.about.push_back((request.clone(), job));
                 self.desk.work.notify_one();
             }
-            _ => shared.events.push_back(refused(request, RUNNING)),
+            _ => {
+                // Under the lock, under which calls begin and end: else the next call could be the one that is stopped.
+                let running = shared.running.as_ref().filter(|_| request.purpose == Purpose::Cancel);
+                if !running.is_some_and(|running| running.cancel()) {
+                    shared.events.push_back(refused(request, RUNNING));
+                }
+            }
         }
         Ok(())
     }
@@ -314,10 +359,14 @@ impl McpTransport for WorkerTransport {
 
 impl Drop for WorkerTransport {
     fn drop(&mut self) {
-        {
+        let running = {
             let mut shared = self.desk.lock();
             shared.stop = true;
             shared.queue.clear();
+            shared.running.clone()
+        };
+        if let Some(running) = running {
+            running.cancel();
         }
         self.desk.work.notify_one();
         if let Some(worker) = self.worker.take() {

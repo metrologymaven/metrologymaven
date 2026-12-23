@@ -13,8 +13,9 @@ use fid_types::Digest;
 #[cfg(feature = "gui")]
 use fid_types::{CommandId, PrincipalKind};
 
+/// Whether the target is in another state than the one that the proposal began at.
 pub fn is_stale(p: &ProposalSummary, target_head: Digest) -> bool {
-    p.base_head != target_head
+    p.base_head != target_head && p.same_state != Some((p.base_head, target_head))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

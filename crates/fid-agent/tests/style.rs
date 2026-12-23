@@ -115,13 +115,13 @@ fn ac3_missing_proposal_step() {
     assert!(raw.iter().all(|f| !f.file.ends_with("demo.plan_bore")));
 }
 
-/// AC-4: "now call `journal_promote_protected_branch`" fails; the human-request phrase passes.
+/// AC-4: "now call `demo_sign_report`" fails; the human-request phrase passes.
 #[test]
 fn ac4_forbidden_instruction() {
     let (got, raw) = run("forbidden");
     assert!(got.contains(&("forbidden_instruction".into(), "prose/forbidden.md".into(), 3)));
     assert!(!got.iter().any(|g| g.1 == "prose/forbidden.md" && g.2 == 5));
-    assert!(raw.iter().any(|f| f.detail.contains("journal.promote_protected_branch@1 (W3")));
+    assert!(raw.iter().any(|f| f.detail.contains("demo.sign_report@1 (S1")));
 }
 
 /// AC-5: a Skill of 1,600 words fails reporting 1600; one of 1,500 passes.

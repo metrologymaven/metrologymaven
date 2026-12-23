@@ -14,9 +14,9 @@
 
 use crate::compose::RECORD_STREAM;
 use crate::programs::meta_of;
+use crate::requests::{about, Requests};
 use fid_bus::error::{BusError, Detail, InternalReason};
 use fid_bus::pipeline::journal_error;
-use fid_bus::policy::projection::{RequestBook, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED, REQUEST_WITHDRAWN};
 use fid_canon::{CValue, Digest as EntryDigest};
 use fid_journal::branch::{
     BranchEvent, BranchName, Branches, EntryOrigin, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET,
@@ -47,7 +47,7 @@ struct Read {
     metas: Arc<BTreeMap<Digest, EntryMeta>>,
     runs: Arc<BTreeMap<Uuid7, RunRecord>>,
     /// What was asked of a person; the error of the first entry that does not follow from the others.
-    requests: Result<Arc<RequestBook>, BusError>,
+    requests: Result<Arc<Requests>, BusError>,
     branches: Option<Branches>,
     tree: Option<UndoTree>,
     /// The identities in each command that is not a run's own.
@@ -117,7 +117,7 @@ impl Seen {
     }
 
     /// The requests of the project, on whichever branch they were filed.
-    pub(crate) fn requests(&self) -> Result<Arc<RequestBook>, BusError> {
+    pub(crate) fn requests(&self) -> Result<Arc<Requests>, BusError> {
         self.with(|r| r.requests.clone())?
     }
 
@@ -204,7 +204,8 @@ impl Read {
             }
             Arc::make_mut(&mut self.metas).insert(hash, meta);
             if let Ok(book) = &mut self.requests {
-                if let Err(e) = add_requests(book, e) {
+                // A copy is made only while somebody holds the book as it was.
+                if let Err(e) = about(e).map_or(Ok(()), |_| Arc::make_mut(book).note(e)) {
                     self.requests = Err(e);
                 }
             }
@@ -232,20 +233,6 @@ impl Read {
         }
         Ok(())
     }
-}
-
-/// Notes what `e` says of requests. Any command can carry an approval, so the events are looked at.
-fn add_requests(book: &mut Arc<RequestBook>, e: &VerifiedEntry) -> Result<(), BusError> {
-    const KINDS: [&str; 4] = [REQUEST_FILED, REQUEST_APPROVED, REQUEST_WITHDRAWN, REQUEST_REJECTED];
-    let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) else { return Ok(()) };
-    let kind = |e: &CValue| match e {
-        CValue::Obj(o) => matches!(o.get("type"), Some(CValue::Str(kind)) if KINDS.contains(&kind.as_str())),
-        _ => false,
-    };
-    if !events.iter().any(kind) {
-        return Ok(());
-    }
-    Arc::make_mut(book).apply_verified(e)
 }
 
 /// `table` after `e`, by the rules of [`fid_journal::replay_branches_store`]; `None` when it breaks one.

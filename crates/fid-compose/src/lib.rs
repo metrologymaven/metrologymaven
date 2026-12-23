@@ -29,6 +29,7 @@ mod audited;
 mod capture;
 mod cli;
 mod compose;
+mod control;
 mod decisions;
 mod delete;
 mod depend;
@@ -79,7 +80,9 @@ pub use compose::{
     host_time, replay_worker, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard,
     SystemUpgradeClock, NO_KERNEL_MANIFEST, RECORD_STREAM, REPLAY_WORKER, UNFOLDED_EVENTS, WORKING_BRANCH,
 };
-pub use fid_bus::port::CallCanceller;
+pub use control::CallControl;
+/// What stops a call of a port from another thread.
+pub use control::CallControl as CallCanceller;
 pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NEIGHBOUR_COLOUR, NO_DATA_COLOURS};
 pub use fid_scan_cmd::default_number;
 pub use host::{

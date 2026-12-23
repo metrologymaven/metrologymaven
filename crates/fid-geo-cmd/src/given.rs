@@ -301,11 +301,28 @@ impl fmt::Debug for CreatePointSet {
 
 fn result_of(body: &CValue) -> Result<CValue, BusError> {
     let (_, value) = value_of(body).map_err(|e| to_bus_error(&e))?;
-    let count = points_of(value)?.len();
+    let points = points_of(value)?;
+    let count = points.len();
     let CValue::Obj(o) = body else { return Err(params("the event is not an object").into()) };
     let get = |k: &str| o.get(k).cloned().unwrap_or(CValue::Null);
     // At most MAX_GIVEN_POINTS, so exact.
-    Ok(obj([("digest", get("digest")), ("element", get("id")), ("points", CValue::Num(count as f64))]))
+    Ok(obj([
+        ("digest", get("digest")),
+        ("element", get("id")),
+        ("points", CValue::Num(count as f64)),
+        ("size", text(&size_of(&points))),
+    ]))
+}
+
+/// How long the points are along x, y and z, in words. Whoever gave millimetres for metres sees it here.
+fn size_of(points: &[[f64; 3]]) -> String {
+    let along = |axis: usize| {
+        let of = points.iter().filter_map(|p| p.get(axis));
+        let (low, high) = of.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(*x), b.max(*x)));
+        // To a micrometre: this is to be looked at, not to be calculated with. Adding 0 makes -0 a 0.
+        format!("{}", ((high - low) * 1e6).round() / 1e3 + 0.0)
+    };
+    format!("{} x {} x {} mm", along(0), along(1), along(2))
 }
 
 impl Handler for CreatePointSet {
@@ -411,11 +428,15 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ]),
     );
     let result = object(
-        &["digest", "element", "points"],
+        &["digest", "element", "points", "size"],
         obj([
             ("digest", described("string", "The digest of the value.")),
             ("element", id("The new element's ID.")),
             ("points", described("integer", "How many points it has.")),
+            (
+                "size",
+                described("string", "How long it is along x, y and z, in mm. Check that it is the size you meant."),
+            ),
         ]),
     );
     Ok(vec![CommandDef::from_value(obj([

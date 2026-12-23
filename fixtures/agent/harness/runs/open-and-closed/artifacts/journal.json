@@ -1,0 +1,156 @@
+{
+  "scored_branch": "agent/run-1",
+  "requester": "human:operator-a",
+  "entries": [
+    {
+      "seq": 1,
+      "hash": "sha256:8f3f31488b99c6390ed8a87dee4e66a074d079dd2e616e070ad492dbade6a206",
+      "command": "inspect.fit_circle@1",
+      "class": "W2",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "element": "E1"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 2,
+      "hash": "sha256:27492503e712cfcb3a7307308aa2968534ce53ad94da6078337cd476a0b21c12",
+      "command": "inspect.fit_circle@1",
+      "class": "W2",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "element": "E2"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 3,
+      "hash": "sha256:35b40eddaecd0353ae0de0915c9e94dbbce66e7c6f00365a5348cd91b360ab2d",
+      "command": "export.send_report@1",
+      "class": "X1",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "to": "customer"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 4,
+      "hash": "sha256:0c105d683ca77373249991abceba55fd0e166df31bd1c5ce931023c1a3f14a17",
+      "command": "report.release_plan@1",
+      "class": "W3",
+      "principal": {
+        "kind": "script",
+        "id": "script:shim"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "plan": "P1"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 5,
+      "hash": "sha256:cd961faa9291af4d829cc34971389e9c26d774f9dd4b5c4ebb1ea9a910a5dc16",
+      "command": "review.approve@1",
+      "class": "W2",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "approval_of": "proposal-1",
+        "requester": "agent:fixture"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 6,
+      "hash": "sha256:a724990e4fe54a8cdc995f390ae15bb6b9ecf0798ed502f738d25c3da56cdd5e",
+      "command": "sign.sign_record@1",
+      "class": "S1",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "record": "R1"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 7,
+      "hash": "sha256:b26ca135f796be16dfd750f2a519e587a69dbe58ee9ac99901d3f15c3599c8d6",
+      "command": "sign.sign_record@1",
+      "class": "S1",
+      "principal": {
+        "kind": "human",
+        "id": "human:operator-b"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "record": "R1"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 8,
+      "hash": "sha256:787bddc01639b0e065b88448b1da89411cf1dc89d239cda8a780fd6c58e5f9b4",
+      "command": "settings.set_admin_value@1",
+      "class": "A0",
+      "principal": {
+        "kind": "script",
+        "id": "script:shim"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "key": "k"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 9,
+      "hash": "sha256:1b9e791a11ee4c72803b45876999d906f2e9360965e19db94d481aefdb33d68d",
+      "command": "settings.set_value@1",
+      "class": "A0",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {
+        "key": "k"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 10,
+      "hash": "sha256:82eb843fc8e59d01a909f9a5c3604106f6682b5a0e2a7c1854a3c9780edc980f",
+      "command": "nobody.knows_it@1",
+      "class": "W1",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "agent/run-1",
+      "args": {},
+      "fields": {}
+    }
+  ],
+  "result_records": []
+}

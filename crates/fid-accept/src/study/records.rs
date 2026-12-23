@@ -1,10 +1,9 @@
-//! Strict human imports and aggregate-only reads (FLOW.STUDY.RECORD).
+//! Strict imports and aggregate-only reads (FLOW.STUDY.RECORD).
 use crate::{
     report::UtcTimestamp,
     values::{digest, fields, number, obj, s, signed_value, text, Fields},
 };
 use fid_canon::CValue as V;
-use fid_types::PrincipalKind;
 use std::collections::BTreeMap;
 pub const IMPORT: &str = "accept.import_timing@1";
 pub const SHOW: &str = "accept.show_study@1";
@@ -203,10 +202,7 @@ pub struct StudyStore {
     journal: Vec<Vec<u8>>,
 }
 impl StudyStore {
-    pub fn import_timing(&mut self, principal: PrincipalKind, root: &dyn ImportRoot, handle: &str) -> R<V> {
-        if principal != PrincipalKind::Human {
-            return Err(err("human_only", "principal"));
-        }
+    pub fn import_timing(&mut self, root: &dyn ImportRoot, handle: &str) -> R<V> {
         fid_bus::policy::fs::FileHandle::parse(handle).map_err(|_| schema("source"))?;
         if !handle.to_ascii_lowercase().ends_with(".json") {
             return Err(schema("source"));

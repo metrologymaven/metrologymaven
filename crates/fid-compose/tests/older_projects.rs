@@ -137,7 +137,7 @@ fn a_project_with_every_result_twice_is_read() {
         for entry in entries(&folder).into_iter().filter(|e| !scans(e).is_empty()) {
             let Some(V::Arr(events)) = entry.payload().values.get(&Field::Events).cloned() else { panic!() };
             let head = entries(&folder).pop().unwrap().header().hash;
-            record_after(&folder, &entry, Some(head), events);
+            record_after(&folder, &entry, events, Some(head));
         }
         assert_eq!(all_readable(&pc, &name).len(), before.len(), "{name}");
         reported(&pc, &name);
@@ -175,7 +175,7 @@ fn a_result_in_its_older_and_its_newer_form_is_read() {
         for entry in &newer {
             let head = entries(&folder).pop().unwrap().header().hash;
             let Some(V::Arr(events)) = entry.payload().values.get(&Field::Events).cloned() else { panic!() };
-            record_after(&folder, entry, Some(head), events);
+            record_after(&folder, entry, events, Some(head));
         }
         all_readable(&pc, &name);
         reported(&pc, &name);
@@ -242,7 +242,7 @@ fn differing(name: &str, version: &str, differs: &str) -> (Computer, Vec<Verifie
             row.insert("digest".into(), V::Str(format!("sha256:{}", "7".repeat(64))));
         }
         let head = entries(&folder).pop().unwrap().header().hash;
-        record_after(&folder, entry, Some(head), events);
+        record_after(&folder, entry, events, Some(head));
     }
     (pc, all)
 }

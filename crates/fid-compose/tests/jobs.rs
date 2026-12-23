@@ -159,7 +159,7 @@ fn the_jobs_of_another_agent_are_not_shown() {
     };
     let (mut alice, mut bob) = (agent("alice"), agent("bob"));
     let owner = |client: &str| {
-        let id = fid_canon::digest_bytes(format!("{}\0{client}", alice.channel().identity).as_bytes()).to_string();
+        let id = fid_canon::digest_bytes(format!("{client}\0{client}").as_bytes()).to_string();
         Caller::new(PrincipalKind::Agent, PrincipalId::parse(id.trim_start_matches("sha256:")).unwrap())
     };
     let alices = owner("alice");

@@ -118,6 +118,26 @@ fn the_work_of_agents_on_their_branches_replays() {
     assert_eq!(journal_headers(&base.join("p")), headers);
 }
 
+/// What somebody did in the window of the app is a person's in the record, and replays with the rights of the window.
+#[test]
+fn the_work_in_the_window_replays() {
+    let base = temp_dir("replay-window");
+    let project = new_project(&base);
+    let window = host(plain_host(), PortKind::Gui, roots("work", "export", &base));
+    let mut t = tracker(opened(window, OpenMode::Write).into_transport());
+    part(&mut t);
+    let id = group(&mut t, "G");
+    rename(&mut t, &id, "H");
+    committed(&mut t, "journal.undo@1", &[]);
+    drop(t);
+    let headers = journal_headers(&project);
+    let kinds: Vec<_> = headers.iter().filter(|h| text_at(h, &["kind"]).as_deref() == Some("command")).collect();
+    assert!(kinds.len() == 3 && kinds.iter().all(|h| text_at(h, &["principal", "kind"]).as_deref() == Some("human")));
+    let (outcomes, aggregate, report) = replay(&base, "main");
+    assert_eq!((outcomes, aggregate.as_str()), (vec!["IDENTICAL".to_string(); 4], "IDENTICAL"), "{report:?}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// The proposals of the project by branch: whether main has moved since, and where the branch began.
 fn proposals(base: &Path) -> Vec<(String, bool, String)> {
     let mut t = tracker(script(base, OpenMode::Read).into_transport());

@@ -50,6 +50,7 @@ use crate::msg::{
     PROTOCOL_VERSIONS, SCREENSHOT_OP,
 };
 use crate::token::TokenFile;
+use crate::wake;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, Purpose, SendError};
 use fid_uuid::Uuid;
@@ -58,7 +59,9 @@ use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -206,24 +209,13 @@ pub fn is_allowed_address(ip: IpAddr) -> bool {
 struct Timed {
     stream: TcpStream,
     deadline: Option<Instant>,
+    /// The client closes the connection.
+    over: Arc<AtomicBool>,
 }
 
 impl Read for Timed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self.deadline {
-            Some(d) => {
-                let left = d.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err(ErrorKind::TimedOut.into());
-                }
-                self.stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
-            }
-            None => self.stream.set_read_timeout(None)?,
-        }
-        match self.stream.read(buf) {
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Err(ErrorKind::TimedOut.into()),
-            other => other,
-        }
+        wake::read(&mut self.stream, buf, self.deadline, &self.over)
     }
 }
 
@@ -366,6 +358,8 @@ fn bump(c: &mut u64) {
 /// An authenticated connection to a running app.
 pub struct CtrlClient {
     writer: TcpStream,
+    /// Ends the reader.
+    over: Arc<AtomicBool>,
     inbox: Option<Receiver<Inbound>>,
     reader: Option<JoinHandle<()>>,
     discovery: Discovery,
@@ -432,7 +426,9 @@ impl CtrlClient {
         let _ = stream.set_nodelay(true);
         stream.set_write_timeout(Some(WRITE_TIMEOUT)).map_err(|e| transport(&e))?;
         let read_half = stream.try_clone().map_err(|e| transport(&e))?;
-        let mut reader = LineReader::new(Timed { stream: read_half, deadline: Some(deadline) });
+        let over = Arc::new(AtomicBool::new(false));
+        let mut reader =
+            LineReader::new(Timed { stream: read_half, deadline: Some(deadline), over: Arc::clone(&over) });
         let mut writer = stream;
         match handshake(&mut reader, &mut writer, &record, token_path) {
             Ok(version) => {
@@ -449,6 +445,7 @@ impl CtrlClient {
                 };
                 Ok(CtrlClient {
                     writer,
+                    over,
                     inbox: Some(rx),
                     reader: Some(handle),
                     discovery: record,
@@ -580,6 +577,8 @@ impl CtrlClient {
     }
 
     fn shutdown(&mut self) {
+        // The reader is waited for below, also when the server does not close its side.
+        self.over.store(true, Ordering::SeqCst);
         let _ = self.writer.shutdown(Shutdown::Both);
         self.closed = true;
         // Dropping the receiver first unblocks a reader waiting on a full queue.

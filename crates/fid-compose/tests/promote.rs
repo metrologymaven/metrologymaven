@@ -276,6 +276,149 @@ fn a_promotion_is_bound_to_what_was_approved() {
     assert_eq!(reason(&send(&mut t, PROTECTED, now)), "capability_missing");
 }
 
+fn state_of(t: &mut Track, branch: &str) -> String {
+    let listed = send(t, "view.list_proposals@1", obj(&[("include_closed", CValue::Bool(true))]));
+    let Some(CValue::Arr(rows)) = &listed.result else { panic!("{listed:?}") };
+    let row = rows.iter().find(|r| text_at(r, &["branch"]).as_deref() == Some(branch));
+    row.map_or_else(|| "none".into(), |r| text_at(r, &["state"]).unwrap())
+}
+
+fn moves(t: &mut Track, command: &str) -> (String, String) {
+    let moved = committed(send(t, command, obj(&[])));
+    (text_at(&moved, &["from"]).unwrap(), text_at(&moved, &["to"]).unwrap())
+}
+
+/// AC-6: one undo takes a whole promotion back, also with a request inside the branch, and one redo brings it again.
+/// The proposal is open in between, and everybody sees the same, also in a later process.
+#[test]
+fn ac6_a_promotion_is_undone_and_done_again_in_one_step() {
+    let base = temp_dir("promote-undo");
+    new_project(&base);
+    let shared = group(&mut script(&base, OpenMode::Write), "shared");
+    let mut t = agent(&base);
+    let first = group(&mut t, "first");
+    let filed = send(
+        &mut t,
+        FILE_REQUEST,
+        asked("migrate.adopt_form_map@1", obj(&[("template", s("t")), ("expected_digest", s("x"))])),
+    );
+    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+    let second = group(&mut t, "second");
+    drop(t);
+
+    let mut t = script(&base, OpenMode::Write);
+    let params = binding(&mut t, BRANCH);
+    committed(send(&mut t, PROMOTE, params.clone()));
+    assert_eq!(state_of(&mut t, BRANCH), "applied");
+    let entry = text_at(on_main(&base.join("p")).last().unwrap(), &["hash"]).unwrap();
+    let before = text_at(&params, &["target_head"]).unwrap();
+
+    assert_eq!(moves(&mut t, "journal.undo@1"), (entry.clone(), before.clone()));
+    assert_eq!((rename(&mut t, &first), rename(&mut t, &second)), (Outcome::Failed, Outcome::Failed));
+    assert_eq!(state_of(&mut t, BRANCH), "open");
+    drop(t);
+    let mut t = script(&base, OpenMode::Write);
+    assert_eq!(rename(&mut t, &first), Outcome::Failed);
+    assert_eq!(moves(&mut t, "journal.redo@1"), (before.clone(), entry.clone()));
+    assert_eq!(state_of(&mut t, BRANCH), "applied");
+    drop(t);
+    let mut t = script(&base, OpenMode::Write);
+    for id in [&shared, &first, &second] {
+        assert_eq!(rename(&mut t, id), Outcome::Committed);
+    }
+    // Three renames and the promotion, in one step each.
+    for _ in 0..3 {
+        moves(&mut t, "journal.undo@1");
+    }
+    assert_eq!(moves(&mut t, "journal.undo@1"), (entry, before));
+    // What was taken back can be adopted anew, for main is where it was.
+    let listed = send(&mut t, "view.list_proposals@1", obj(&[]));
+    let Some(CValue::Arr(rows)) = &listed.result else { panic!("{listed:?}") };
+    assert!(matches!(&rows[..], [CValue::Obj(row)] if row["stale"] == CValue::Bool(false)), "{rows:?}");
+    let again = binding(&mut t, BRANCH);
+    committed(send(&mut t, PROMOTE, again));
+    assert_eq!(rename(&mut t, &second), Outcome::Committed);
+    assert_eq!(send(&mut t, "journal.verify_chain@1", obj(&[])).outcome, Outcome::Computed);
+}
+
+/// D-072: the rejection of an agent stands on its own branch and counts all the same, for its own work and for
+/// that of another one. New work on the branch is a new proposal.
+#[test]
+fn an_agent_rejects_a_proposal() {
+    let base = temp_dir("promote-reject");
+    let (_, _) = proposal(&base);
+    let reject = |t: &mut Track, branch: &str| {
+        let listed = send(t, "view.list_proposals@1", obj(&[]));
+        let Some(CValue::Arr(rows)) = &listed.result else { panic!("{listed:?}") };
+        let row = rows.iter().find(|r| text_at(r, &["branch"]).as_deref() == Some(branch)).unwrap();
+        let part = |key: &str| s(&text_at(row, &[key]).unwrap());
+        let params = obj(&[("id", part("id")), ("head", part("head")), ("reason", s("not needed"))]);
+        committed(send(t, "view.reject_proposal@1", params));
+    };
+    // By another session of an agent, which has done nothing else and so proposes nothing.
+    let mut t = agent(&base);
+    reject(&mut t, BRANCH);
+    assert_eq!((state_of(&mut t, BRANCH), state_of(&mut t, "agent/claude/2")), ("rejected".into(), "none".into()));
+    // By the one that made it, on the very branch.
+    let more = group(&mut t, "more");
+    assert_eq!(state_of(&mut t, "agent/claude/2"), "open");
+    reject(&mut t, "agent/claude/2");
+    assert_eq!(state_of(&mut t, "agent/claude/2"), "rejected");
+    drop(t);
+    let mut t = script(&base, OpenMode::Write);
+    assert_eq!((state_of(&mut t, BRANCH), state_of(&mut t, "agent/claude/2")), ("rejected".into(), "rejected".into()));
+    drop(t);
+    // The session goes on, and what it adds has not been rejected by anybody.
+    let mut t = agent(&base);
+    let other = group(&mut t, "other");
+    reject(&mut t, "agent/claude/3");
+    assert_eq!(rename(&mut t, &other), Outcome::Committed);
+    assert_eq!(state_of(&mut t, "agent/claude/3"), "open");
+    assert_eq!(rename(&mut t, &more), Outcome::Failed, "on another branch");
+}
+
+/// Between the undo of a promotion and its redo another agent works on: redo brings back the promotion and not what
+/// nobody approved. Work that was begun on top of the promotion does not bring it back either.
+#[test]
+fn others_do_not_change_what_an_undo_and_a_redo_do() {
+    let base = temp_dir("promote-others");
+    let (_, first) = proposal(&base);
+    let mut t = script(&base, OpenMode::Write);
+    let params = binding(&mut t, BRANCH);
+    committed(send(&mut t, PROMOTE, params));
+    drop(t);
+    let on_top = group(&mut agent(&base), "on top");
+    let mut t = script(&base, OpenMode::Write);
+    let (promoted, before) = moves(&mut t, "journal.undo@1");
+    let params = binding(&mut t, "agent/claude/2");
+    assert_eq!(reason(&send(&mut t, PROMOTE, params)), "capability_missing");
+    assert_eq!(rename(&mut t, &first), Outcome::Failed);
+    drop(t);
+    let own = group(&mut agent(&base), "unapproved");
+    let mut t = script(&base, OpenMode::Write);
+    assert_eq!(moves(&mut t, "journal.redo@1"), (before, promoted));
+    assert_eq!((rename(&mut t, &own), rename(&mut t, &on_top)), (Outcome::Failed, Outcome::Failed));
+    assert_eq!(rename(&mut t, &first), Outcome::Committed);
+}
+
+/// A rejection is a step like any other: it can be undone, and then the proposal is open again.
+#[test]
+fn a_rejection_is_undone() {
+    let base = temp_dir("reject-undone");
+    proposal(&base);
+    let mut t = script(&base, OpenMode::Write);
+    let listed = send(&mut t, "view.list_proposals@1", obj(&[]));
+    let Some(CValue::Arr(rows)) = &listed.result else { panic!("{listed:?}") };
+    let part = |key: &str| s(&text_at(&rows[0], &[key]).unwrap());
+    let params = obj(&[("id", part("id")), ("head", part("head")), ("reason", s("wrong part"))]);
+    committed(send(&mut t, "view.reject_proposal@1", params));
+    assert_eq!(state_of(&mut t, BRANCH), "rejected");
+    moves(&mut t, "journal.undo@1");
+    assert_eq!(state_of(&mut t, BRANCH), "open");
+    moves(&mut t, "journal.redo@1");
+    assert_eq!(state_of(&mut t, BRANCH), "rejected");
+}
+
 /// AC-5, REQ-008 (D-072): a script promotes as a person does, and the entry says that it was a script. One
 /// undo takes the whole promotion back.
 #[test]

@@ -100,6 +100,36 @@ fn a_request_is_read_and_answered_by_anybody() {
         .all(|h| text_at(h, &["command", "id"]).as_deref() != Some("project.create_group")));
 }
 
+/// Whoever approves sees what a plain number counts: 25.4 is metres here, however large that is.
+#[test]
+fn a_plain_number_is_told_with_its_unit() {
+    let base = temp_dir("requests-units");
+    new_project(&base);
+    let mut t = agent(&base);
+    let row = |x: f64| CValue::Arr(vec![CValue::Num(x), CValue::Num(0.0), CValue::Num(0.0)]);
+    for points in [vec![row(25.4)], vec![row(1.0); 30]] {
+        let call = obj(&[("name", s("= 3 mm")), ("points", CValue::Arr(points))]);
+        assert_eq!(send(&mut t, FILE_REQUEST, asked("geo.create_point_set@1", call)).outcome, Outcome::RequestFiled);
+    }
+    file(&mut t, "no numbers");
+    let told = |r: &CValue| match r {
+        CValue::Obj(o) => match o.get("quantities") {
+            Some(CValue::Arr(all)) => all.clone(),
+            None => Vec::new(),
+            other => panic!("{other:?}"),
+        },
+        _ => panic!(),
+    };
+    let rows = list(&mut t, &[]);
+    assert_eq!(told(&rows[0]), ["points[0][0] = 25.4 m", "points[0][1] = 0 m", "points[0][2] = 0 m"].map(s));
+    // Many are cut, and it says so.
+    let many = told(&rows[1]);
+    assert_eq!((many.len(), &many[60]), (61, &s("and 30 more, in the same units")));
+    assert!(told(&rows[2]).is_empty());
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// A request that could not be carried out is refused, and one that nobody knows is not answered.
 #[test]
 fn only_what_could_run_is_filed() {
@@ -120,4 +150,134 @@ fn only_what_could_run_is_filed() {
     assert_eq!(reason(&send(&mut t, WITHDRAW, unknown)), "unknown_request");
     assert!(list(&mut t, &[]).is_empty());
     assert_eq!(journal_headers(&base.join("p")).len(), before);
+}
+
+const APPROVE: &str = "request.approve_request@1";
+
+/// One step: the command runs as it was filed, its entry closes the request and names who approved and who asked.
+#[test]
+fn an_approval_runs_the_command_and_closes_the_request() {
+    let base = temp_dir("requests-approved");
+    new_project(&base);
+    let dir = base.join("p");
+    let mut t = agent(&base);
+    let (first, second) = (file(&mut t, "bores"), file(&mut t, "slots"));
+    drop(t);
+
+    let mut t = script(&base);
+    let id = |id: &str| obj(&[("request", s(id))]);
+    let before = journal_headers(&dir).len();
+    let done = send(&mut t, APPROVE, id(&first));
+    assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
+    let result = done.result.unwrap();
+    assert_eq!(text_at(&result, &["command"]).as_deref(), Some(GROUP));
+    let group = text_at(&result, &["result", "group"]).unwrap();
+    let headers = journal_headers(&dir);
+    let entry = headers.last().unwrap();
+    assert_eq!(headers.len(), before + 1, "one entry for both");
+    assert_eq!(text_at(entry, &["command", "id"]).as_deref(), Some("project.create_group"));
+    assert_eq!(text_at(entry, &["principal", "kind"]).as_deref(), Some("script"));
+    assert_eq!(text_at(entry, &["branch"]).as_deref(), Some("main"));
+    let rename = |t: &mut Track, name: &str| {
+        send(t, "project.rename_element@1", obj(&[("id", s(&group)), ("name", s(name))])).outcome
+    };
+    assert_eq!(rename(&mut t, "there"), Outcome::Committed);
+    let of = |t: &mut Track, id: &str| {
+        list(t, &[]).into_iter().find(|r| text_at(r, &["request"]).as_deref() == Some(id)).unwrap()
+    };
+    let row = of(&mut t, &first);
+    assert_eq!(text_at(&row, &["state"]).as_deref(), Some("approved"));
+    assert_eq!(text_at(&row, &["resolved_by", "kind"]).as_deref(), Some("script"));
+    assert_eq!(text_at(&row, &["requester", "kind"]).as_deref(), Some("agent"));
+    // Once.
+    for command in [APPROVE, WITHDRAW] {
+        assert_eq!(reason(&send(&mut t, command, id(&first))), "invalid_transition", "{command}");
+    }
+    let nobody = "0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b";
+    assert_eq!(reason(&send(&mut t, APPROVE, id(nobody))), "unknown_request");
+    // What is approved is what was filed: the call takes no other parameters.
+    let more = obj(&[("request", s(&second)), ("params", obj(&[("name", s("mine"))]))]);
+    assert_eq!(reason(&send(&mut t, APPROVE, more)), "schema");
+    let replayed = send(&mut t, "journal.replay_exact@1", obj(&[("branch", s("main"))]));
+    let report = replayed.result.unwrap();
+    assert_eq!(text_at(&report, &["aggregate"]).as_deref(), Some("IDENTICAL"), "{report:?}");
+    drop(t);
+
+    // An agent approves as well, also its own, and the record says that it was the agent.
+    let mut t = agent(&base);
+    assert_eq!(send(&mut t, APPROVE, id(&second)).outcome, Outcome::Committed);
+    let row = of(&mut t, &second);
+    assert_eq!(text_at(&row, &["resolved_by", "kind"]).as_deref(), Some("agent"));
+    drop(t);
+    let headers = journal_headers(&dir);
+    assert_eq!(text_at(headers.last().unwrap(), &["branch"]).as_deref(), Some("agent/claude/2"));
+}
+
+/// An approval opens nothing: what its command refuses it refuses, and the request goes on waiting.
+#[test]
+fn an_approval_that_is_refused_leaves_the_request() {
+    let base = temp_dir("requests-refused-late");
+    new_project(&base);
+    let mut t = script(&base);
+    let made = send(&mut t, GROUP, obj(&[("name", s("here"))])).result.unwrap();
+    let group = text_at(&made, &["group"]).unwrap();
+    let ask = |t: &mut Track, command: &str, params: CValue| {
+        let filed = send(t, FILE_REQUEST, asked(command, params));
+        assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+        filed.request_id.unwrap()
+    };
+    let made = send(&mut t, GROUP, obj(&[("name", s("goes"))])).result.unwrap();
+    let goes = text_at(&made, &["group"]).unwrap();
+    let late = ask(&mut t, "project.rename_element@1", obj(&[("id", s(&group)), ("name", s("late"))]));
+    assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Failed, "a request is a barrier");
+    drop(t);
+    // On the branch of an agent that has renamed it away nothing is different, but a group that is gone is.
+    let before = journal_headers(&base.join("p")).len();
+    let mut t = script(&base);
+    // What names nothing is refused at once. What names something waits, and that can be deleted meanwhile.
+    let rename = |id: &str| asked("project.rename_element@1", obj(&[("id", s(id)), ("name", s("x"))]));
+    let nothing = send(&mut t, FILE_REQUEST, rename("0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"));
+    assert_eq!((nothing.outcome.clone(), reason(&nothing).as_str()), (Outcome::Failed, "bad_reference"), "{nothing:?}");
+    let gone = ask(&mut t, "project.rename_element@1", obj(&[("id", s(&goes)), ("name", s("x"))]));
+    let deleted = send(&mut t, "project.delete_element@1", obj(&[("ids", CValue::Arr(vec![s(&goes)]))]));
+    assert_eq!(deleted.outcome, Outcome::Committed, "{deleted:?}");
+    let refused = send(&mut t, APPROVE, obj(&[("request", s(&gone))]));
+    assert_eq!(refused.outcome, Outcome::Failed, "{refused:?}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before + 2, "only the request itself and the deletion");
+    assert_eq!(list(&mut t, &[("state", s("pending"))]).len(), 2);
+    assert_eq!(send(&mut t, APPROVE, obj(&[("request", s(&late))])).outcome, Outcome::Committed);
+    // Nobody asks for an approval, which could go round in circles.
+    let loop_ = send(&mut t, FILE_REQUEST, asked(APPROVE, obj(&[("request", s(&gone))])));
+    assert_eq!(reason(&loop_), "schema");
+}
+
+/// Whoever reads a request gets the parameters as they were typed, units and all, so running the command with them
+/// does what was asked.
+#[test]
+fn a_request_keeps_the_units_that_were_typed() {
+    let base = temp_dir("requests-units");
+    new_project(&base);
+    // One length with its own unit and two plain numbers in the unit of the call.
+    let stated = obj(&[("value", s("25.4")), ("unit", s("mm"))]);
+    let moved = CValue::Arr(vec![stated, CValue::Num(2.0), CValue::Num(0.0)]);
+    let frame = obj(&[("name", s("fixture")), ("mode", s("nested")), ("translate", moved), ("unit", s("mm"))]);
+    let command = "align.create_frame@1";
+    let mut t = agent(&base);
+    let filed = send(&mut t, FILE_REQUEST, asked(command, frame.clone()));
+    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+    drop(t);
+    let mut t = script(&base);
+    let waiting = list(&mut t, &[]);
+    let CValue::Obj(row) = &waiting[0] else { panic!() };
+    let CValue::Obj(params) = &row["params"] else { panic!() };
+    assert_eq!(params["untrusted"], frame);
+    let bits = |x: f64| s(&format!("0x{:016x}", x.to_bits()));
+    let moved = CValue::Arr([0.0254, 0.002, 0.0].map(bits).to_vec());
+    let done = send(&mut t, APPROVE, obj(&[("request", row["request"].clone())]));
+    assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
+    assert_eq!(text_at(done.result.as_ref().unwrap(), &["command"]).as_deref(), Some(command));
+    let Some(CValue::Obj(result)) = &done.result else { panic!() };
+    let CValue::Obj(result) = &result["result"] else { panic!() };
+    let CValue::Obj(transform) = &result["transform"] else { panic!() };
+    assert_eq!(transform["t"], moved);
 }

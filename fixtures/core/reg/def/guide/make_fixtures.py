@@ -73,7 +73,7 @@ COMMANDS = [
     command("demo.export_report", 1, "X1"),
     command("demo.move_axis", 1, "M1"),
     command("demo.sign_report", 1, "S1"),
-    command("demo.set_safety_limits", 1, "A0"),
+    command("settings.set_admin_value", 1, "A0"),
     command("demo.old_import", 1, "R0", state="removed"),
     command("demo.legacy_fit", 1, "R1", state="deprecated"),
     command("demo.retired_export", 1, "R0", state="hidden"),
@@ -147,7 +147,7 @@ bad("129-byte command name", [guide(steps=[step("d." + "a" * 127 + "@1", "Too lo
 # AC-3, REQ-003
 bad("M1 step", [guide(steps=[step("demo.load_scan@1", "Load."), step("demo.move_axis@1", "Move an axis.")])])
 bad("S1 step", [guide(steps=[step("demo.sign_report@1", "Sign the report.")])])
-bad("A0 step", [guide(steps=[step("demo.set_safety_limits@1", "Change the safety limits.")])])
+bad("reserved command as a step", [guide(steps=[step("settings.set_admin_value@1", "Change what the administrator set.")])])
 bad("unknown then forbidden, in step order",
     [guide(steps=[step("demo.move_axis@1", "Move."), step("demo.ghost_cmd@1", "Ghost."),
                   step("demo.load_scan@1", "Load.")])])

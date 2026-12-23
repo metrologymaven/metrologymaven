@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
-use fid_registry::{command_def_schema, CommandDef, Network, Projection, SideEffect};
+use fid_registry::{command_def_schema, CommandDef, Does, FsEffect, Network, Projection, SideEffect};
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -75,6 +75,30 @@ fn ac4_defaults() {
     o.remove("cli_bare");
     let d = CommandDef::from_value(CValue::Obj(o)).unwrap();
     assert_eq!((d.network, d.human_only, d.cli_bare), (Network::None, false, false));
+}
+
+/// AC-6, REQ-011: `does` says what the other fields cannot, never less than they do, and a definition
+/// without it is written as before.
+#[test]
+fn ac6_what_a_command_does_is_never_less_than_its_other_fields_say() {
+    let mut d = base();
+    let CValue::Obj(plain) = d.to_value() else { panic!() };
+    assert!(!plain.contains_key("does"));
+    (d.fs_effect, d.network) = (FsEffect::ReadRoot, Network::Egress);
+    assert_eq!(d.all_it_does().into_iter().collect::<Vec<_>>(), [Does::ReadFiles, Does::LeavesComputer]);
+    d.does = [Does::ReadFiles, Does::WriteFiles, Does::LeavesComputer].into();
+    let again = CommandDef::from_value(d.to_value()).unwrap();
+    assert_eq!(again, d);
+    assert_eq!(again.all_it_does(), d.does);
+    for less in [vec![Does::WriteFiles], vec![Does::ReadFiles], vec![Does::LeavesComputer, Does::WriteFiles]] {
+        d.does = less.into_iter().collect();
+        assert_eq!(CommandDef::from_value(d.to_value()).unwrap_err().code(), "bad_type", "{:?}", d.does);
+    }
+    for bad in [CValue::Str("write_files".into()), CValue::Arr(vec![CValue::Str("deletes".into())])] {
+        let CValue::Obj(mut o) = base().to_value() else { panic!() };
+        o.insert("does".into(), bad.clone());
+        assert!(CommandDef::from_value(CValue::Obj(o)).is_err(), "{bad:?}");
+    }
 }
 
 /// AC-5 / REQ-010: the checked-in schema is generated from the Rust types.

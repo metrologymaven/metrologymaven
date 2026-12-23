@@ -17,7 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-15
+updated: 2026-12-23
 built_in: [fid-cli]
 built_pr: 856
 ---
@@ -26,14 +26,14 @@ built_pr: 856
 
 ## Purpose
 
-The checks the CLI makes before it sends anything to the bus: whether `--dry-run` is allowed for this command, whether the command's class can be executed from a terminal at all (M1, S1 and A0 cannot), and whether raw paths are allowed for the current principal. It refuses early with a message that tells the user where the action must happen instead.
+The checks the CLI makes before it sends anything to the bus: whether `--dry-run` is allowed for this command, whether the command's class can be executed from a terminal at all (M1, S1 and the settings of the administrator cannot), and whether raw paths are allowed for the current principal. It refuses early with a message that tells the user where the action must happen instead.
 
 ## Scope
 
 **In:**
 - `--dry-run` acceptance or refusal from the projection's dry-run flag
 - Forwarding dry run to the bus as the dry-run invocation mode
-- Refusal of M1, S1 and A0 commands with a pointer to the approval station, the out-of-band signing path or the GUI admin settings
+- Refusal of M1 and S1 commands and of the settings of the administrator with a pointer to the approval station, the out-of-band signing path or the GUI admin settings
 - Calling the raw-path gate from `AUTO.SURF.ROOTS`
 
 **Out:**
@@ -46,7 +46,7 @@ The checks the CLI makes before it sends anything to the bus: whether `--dry-run
 - **REQ-AUTO.CLI.GATE-001** When `--dry-run` is given and the projection declares dry-run support, the CLI shall invoke the command in dry-run mode and shall render the reported changes with outcome `dry_run`.
 - **REQ-AUTO.CLI.GATE-002** If `--dry-run` is given and the projection does not declare dry-run support, then the CLI shall exit 2 with `dry_run_unsupported` and send nothing to the bus.
 - **REQ-AUTO.CLI.GATE-003** If the command's class is M1, then the CLI shall exit 3 without contacting the bus and shall tell the user that motion runs only through the approval station.
-- **REQ-AUTO.CLI.GATE-004** If the command's class is S1, then the CLI shall exit 3 without contacting the bus and shall name the out-of-band signing path; if it is A0, then the CLI shall exit 3 and name the settings page of the app.
+- **REQ-AUTO.CLI.GATE-004** If the command's class is S1, then the CLI shall exit 3 without contacting the bus and shall name the out-of-band signing path; if it is A0 and changes a setting of the administrator or the roots (`is_root_config`), then the CLI shall exit 3 and name the settings page of the app.
 - **REQ-AUTO.CLI.GATE-005** Before sending, the CLI shall pass every raw-path value to the `AUTO.SURF.ROOTS` gate with the session's principal kind and shall exit 3 on `raw_path_refused`.
 
 ## Acceptance criteria
@@ -54,7 +54,7 @@ The checks the CLI makes before it sends anything to the bus: whether `--dry-run
 - **AC-1** Given fixture command `demo.set_offset@1` (W2, dry-run declared), when `fid demo set-offset --offset 1mm --dry-run --json` runs on the fake bus, then the bus receives one request, marked as a dry run, and the envelope outcome is `dry_run`; without `--dry-run` the request is not marked.
 - **AC-2** (error path) Given a command without dry-run support, when run with `--dry-run`, then exit 2 with `dry_run_unsupported` and the fake bus receives nothing.
 - **AC-3** (error path) Given a fixture command of class M1, when invoked by any principal kind, with or without `--dry-run`, then exit 3, the message names the approval station, and the fake bus receives nothing.
-- **AC-4** (error path) Given one of class S1 and, for a `human`, one of class A0, then each exits 3 with its named path and the fake bus receives nothing. For every other principal kind the A0 command is absent (`AUTO.CLI.DISPATCH` REQ-010).
+- **AC-4** (error path) Given one of class S1 and, for a `human`, a setting of the administrator, then each exits 3 with its named path and the fake bus receives nothing. For every other principal kind that command is absent (`AUTO.CLI.DISPATCH` REQ-010).
 - **AC-5** (error path) Given principal kind `script` and a raw path value for a `path_like` parameter, then exit 3 with `raw_path_refused`.
 
 ## Design

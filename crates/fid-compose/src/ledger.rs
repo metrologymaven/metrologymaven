@@ -1,10 +1,8 @@
-//! What the whole Record Journal of a project says, whatever the branch: the requests that agents
-//! filed (`CORE.BUS.POL.PROJ`), the governance profile (`TRUST.PROFILE.SELECT`) with the signature
-//! meanings it brings (`TRUST.ESIG.MEANING`), and the qualification records (`QUAL.VALPACK.RECORD`).
+//! What the whole Record Journal of a project says, whatever the branch: the governance profile
+//! (`TRUST.PROFILE.SELECT`) with the signature meanings it brings (`TRUST.ESIG.MEANING`), and the
+//! qualification records (`QUAL.VALPACK.RECORD`). The requests are in [`crate::requests`].
 //!
-//! These are facts of the journal and not of the document: a request filed on the branch of an
-//! agent is there for the person on `main`, and an undo takes back neither a request nor a
-//! profile. So they are folded from every entry in the order of the journal ([`Ledger::book`]),
+//! These are facts of the journal and not of the document: an undo takes back no profile. So they are folded from every entry in the order of the journal ([`Ledger::book`]),
 //! again when the journal has grown, also by another process. The fold rules are those of the
 //! crates; [`Ledger`] as a commit hook applies them to an entry before it is appended, so that
 //! none that a later fold would refuse gets in.
@@ -13,13 +11,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use fid_bus::error::{BusError, ConflictReason, Detail, NotFoundReason, ValidationReason};
+use fid_bus::error::{BusError, Detail, NotFoundReason, ValidationReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::pipeline::{CommitHook, CommitRecord, StagedFold, Watch};
-use fid_bus::policy::projection::{
-    params_commitment, EntryOrigin, RequestBook, REJECT_REQUEST, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED,
-    REQUEST_WITHDRAWN, WITHDRAW_REQUEST,
-};
+use fid_bus::policy::projection::{params_commitment, EntryOrigin};
 use fid_bus::principal::{PrincipalId, PrincipalRef};
 use fid_canon::CValue;
 use fid_esig::meaning::{list_meanings, EsigCtx, ListMeaningsParams, MeaningCatalogue};
@@ -34,12 +29,9 @@ use fid_types::{CommandId, Digest};
 use crate::compose::{invariant, WORKING_BRANCH};
 use crate::sources::ProjectParts;
 
-const REQUEST_EVENTS: [&str; 4] = [REQUEST_FILED, REQUEST_APPROVED, REQUEST_WITHDRAWN, REQUEST_REJECTED];
-
 /// The state after the entries up to one of them.
 #[derive(Clone, Default)]
 struct Book {
-    requests: RequestBook,
     profile: ProfileState,
 }
 
@@ -81,37 +73,33 @@ struct Origin {
 }
 
 fn origin(e: &VerifiedEntry) -> Result<Option<Origin>, BusError> {
-    let HeaderBody::Command(c) = &e.header.body else { return Ok(None) };
-    let bad = |what: &str| invariant(&format!("journal entry {}: {what}", e.header.seq));
-    let value = |field| e.payload.values.get(&field);
+    let HeaderBody::Command(c) = &e.header().body else { return Ok(None) };
+    let bad = |what: &str| invariant(&format!("journal entry {}: {what}", e.header().seq));
+    let value = |field| e.payload().values.get(&field);
     let Some(CValue::Str(identity)) = value(Field::Identity) else { return Err(bad("no identity")) };
     let id = PrincipalId::new(identity).map_err(|_| bad("malformed identity"))?;
     let command = CommandId::parse(&format!("{}@{}", c.id, c.major)).map_err(|_| bad("malformed command"))?;
     let args = params_commitment(value(Field::Args).ok_or_else(|| bad("no arguments"))?)?;
-    let kind = e.header.principal.kind;
+    let kind = e.header().principal.kind;
     Ok(Some(Origin {
         bus: EntryOrigin::new(PrincipalRef { kind, id }, command, args),
-        journal: JournalOrigin::of_event(&e.header, 0).map_err(|e| bad(&e.to_string()))?,
+        journal: JournalOrigin::of_event(e.header(), 0).map_err(|e| bad(&e.to_string()))?,
     }))
 }
 
 impl Book {
-    fn apply(&mut self, entry: &Origin, hash: Digest, events: &[Event]) -> Result<(), BusError> {
-        self.requests.apply_entry(&entry.bus, events)?;
-        // The header of an entry has no `promoted_from` yet; no promoted copies are written.
-        let entry =
-            ProfileEntry { origin: entry.bus.clone(), journal: entry.journal.clone(), promoted_from: None, hash };
-        self.profile.apply_entry(&entry, events)
+    fn apply(&mut self, entry: &ProfileEntry, events: &[Event]) -> Result<(), BusError> {
+        self.profile.apply_entry(entry, events)
     }
 }
 
 fn is_watched(kind: &str) -> bool {
-    REQUEST_EVENTS.contains(&kind) || kind == PROFILE_SET
+    kind == PROFILE_SET
 }
 
 /// The events of an entry; none when it has none of those that count here.
 fn watched_events(e: &VerifiedEntry) -> Result<Vec<Event>, BusError> {
-    let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) else { return Ok(Vec::new()) };
+    let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) else { return Ok(Vec::new()) };
     let watched = |v: &CValue| {
         let CValue::Obj(o) = v else { return false };
         matches!(o.get("type"), Some(CValue::Str(kind)) if is_watched(kind))
@@ -147,7 +135,9 @@ impl Ledger {
                 return Ok(());
             }
             let origin = origin(&e)?.ok_or_else(|| invariant("events outside a command entry"))?;
-            book.apply(&origin, Digest::from_bytes(e.header.hash.0), &events)
+            let promoted_from = e.header().promoted.as_ref().map(|p| Digest::from_bytes(p.entry.0));
+            let hash = Digest::from_bytes(e.header().hash.0);
+            book.apply(&ProfileEntry { origin: origin.bus, journal: origin.journal, promoted_from, hash }, &events)
         })?;
         let book = Arc::new(book);
         *seen = Some((newest, Arc::clone(&book)));
@@ -159,8 +149,8 @@ impl Ledger {
         let mut runs = Vec::new();
         self.entries.visit(&mut |e| {
             let run = |c: &str| c == fid_qual::record::RUN_IQ_COMMAND || c == fid_qual::record::RUN_OQ_COMMAND;
-            if matches!(&e.header.body, HeaderBody::Command(c) if run(&c.id)) {
-                runs.push(Entry { header: e.header, payload: e.payload });
+            if matches!(&e.header().body, HeaderBody::Command(c) if run(&c.id)) {
+                runs.push(Entry { header: e.header().clone(), payload: e.payload().clone() });
             }
             Ok(())
         })?;
@@ -186,11 +176,11 @@ pub(crate) struct Guard(pub Arc<Ledger>);
 
 impl CommitHook for Guard {
     fn name(&self) -> &str {
-        "fid-compose requests and profile"
+        "fid-compose profile"
     }
 
     fn watch(&self) -> Watch {
-        Watch::Effects(REQUEST_EVENTS.into_iter().chain([PROFILE_SET]).map(str::to_string).collect::<BTreeSet<_>>())
+        Watch::Effects(BTreeSet::from([PROFILE_SET.to_string()]))
     }
 
     fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
@@ -205,23 +195,11 @@ struct Staged {
 impl StagedFold for Staged {
     fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
         let (Some(bus), Some(journal)) = (record.origin(), record.journal()) else { return Ok(()) };
-        let entry = Origin { bus: bus.clone(), journal: journal.clone() };
-        // The handlers looked at the same rules before. What they accepted and the journal does
-        // not, somebody else has changed in between.
-        let ends = [WITHDRAW_REQUEST, REJECT_REQUEST].contains(&bus.command().name());
-        let changed = |_| {
-            BusError::Conflict(ConflictReason::HeadMoved, Detail::new("the request was changed meanwhile; look again"))
-        };
         let hash = Digest::from_bytes(record.hash().0);
         let promoted_from = record.promoted_from().map(|d| Digest::from_bytes(d.0));
-        let profile = ProfileEntry { origin: entry.bus.clone(), journal: entry.journal.clone(), promoted_from, hash };
+        let profile = ProfileEntry { origin: bus.clone(), journal: journal.clone(), promoted_from, hash };
         self.book.profile.precommit(&profile, events)?;
-        let applied = self.book.apply(&entry, hash, events);
-        if ends {
-            applied.map_err(changed)
-        } else {
-            applied
-        }
+        self.book.apply(&profile, events)
     }
 
     /// The next call sees that the journal has grown.

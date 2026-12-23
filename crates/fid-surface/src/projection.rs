@@ -577,7 +577,7 @@ fn count_path_like(v: &CValue) -> usize {
 }
 
 /// Every field a CORE.REG.DEF.FIELD definition may carry.
-const DEF_FIELDS: [&str; 22] = [
+const DEF_FIELDS: [&str; 23] = [
     "id",
     "major",
     "title",
@@ -597,6 +597,7 @@ const DEF_FIELDS: [&str; 22] = [
     "lifecycle",
     "human_only",
     "network",
+    "does",
     "web",
     "web_note",
     "cli_bare",
@@ -698,6 +699,14 @@ fn read_def(index: usize, mut o: BTreeMap<String, CValue>, definition_digest: Di
     };
     let writes_files = word(o.get("fs_effect"), &["none", "read_root"]);
     let network = word(o.get("network"), &["none"]);
+    // What a command declares to do beyond that; a word that is not known here counts as both.
+    let does = |known: &[&str]| match o.get("does") {
+        None => false,
+        Some(CValue::Arr(items)) => items.iter().any(|item| word(Some(item), known)),
+        Some(_) => true,
+    };
+    let writes_files = writes_files || does(&["read_files", "leaves_computer"]);
+    let network = network || does(&["read_files", "write_files"]);
     let mut strings = |k: &str| -> Result<Vec<String>, ProjError> {
         match o.remove(k) {
             Some(CValue::Arr(items)) => {

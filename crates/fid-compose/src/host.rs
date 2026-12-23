@@ -37,6 +37,7 @@
 
 use crate::compose::damaged::{tell, Rest};
 use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
+use crate::control::CallControl;
 use crate::lifecycle::Warnings;
 use crate::managed::{Administrator, Stop};
 use crate::runs::{Quiet, RunDesk};
@@ -45,7 +46,7 @@ use fid_bus::error::{
     BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason, ValidationReason,
 };
 use fid_bus::policy::fs::{resolve_folder, Root, RootKind, Roots, MAX_RAW_PATH_BYTES};
-use fid_bus::port::{channel_kind, to_api_error, CallCanceller, LocalBus, LocalPort, SessionHost};
+use fid_bus::port::{channel_kind, to_api_error, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
     Channel, ChannelKind, ClientId, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey,
     SessionTable, UpgradeGrant,
@@ -403,6 +404,18 @@ impl fmt::Debug for InProcessHost {
     }
 }
 
+/// The shipped composition, with the recording policy of this machine.
+pub(crate) fn shipped() -> Result<Composition, HostError> {
+    let computer = Administrator::read()?;
+    let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
+    Ok(composition.with_capture_policy(capture_policy(&computer)))
+}
+
+/// Whether a person has confirmed that they are at `port`. The window of the app only claims one.
+fn confirmed(port: &LocalPort) -> bool {
+    port.principal().is_ok_and(|p| p.rights() == PrincipalKind::Human)
+}
+
 impl InProcessHost {
     /// The host of this process (REQ-007, REQ-008, REQ-016): the OS user of the process, the
     /// provider [`PRESENCE_PROVIDERS`] lists for the platform (none today), the shipped
@@ -413,23 +426,30 @@ impl InProcessHost {
     /// that a person needs to see and mend that (`PLAT.DEPLOY.MCONF`), and no project opens
     /// ([`crate::MACHINE_SETTINGS_ERROR`]).
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
-        InProcessHost::of_process(kind, None)
+        InProcessHost::of_process(kind, None, shipped()?)
     }
 
     /// The host of a process that serves the agent `client`, as the person who configured it named
     /// it: [`InProcessHost::for_process`] with an `mcp` port whose commits go to
     /// `agent/<client>/<n>` (CORE.BUS.ROUTE).
     pub fn for_agent(client: &str) -> Result<InProcessHost, HostError> {
-        InProcessHost::of_process(PortKind::Mcp, Some(client))
+        InProcessHost::for_agent_over(client, shipped()?)
     }
 
-    fn of_process(kind: PortKind, agent: Option<&str>) -> Result<InProcessHost, HostError> {
+    /// [`InProcessHost::for_agent`] over a composition that is made already.
+    pub(crate) fn for_agent_over(client: &str, composition: Composition) -> Result<InProcessHost, HostError> {
+        InProcessHost::of_process(PortKind::Mcp, Some(client), composition)
+    }
+
+    fn of_process(
+        kind: PortKind,
+        agent: Option<&str>,
+        mut composition: Composition,
+    ) -> Result<InProcessHost, HostError> {
         let computer = Administrator::read()?;
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
-        let mut composition =
-            Composition::workspace().map_err(|e| HostError::bus(&e))?.with_capture_policy(capture_policy(&computer));
         if kind == PortKind::Cli {
             composition.set_one_command();
         }
@@ -758,7 +778,7 @@ impl InProcessHost {
         }
         let Some(port) = self.port.as_ref() else { return Err(HostError::Bus(self.closed.clone())) };
         let raw = matches!(project, ProjectRef::RawPath(_));
-        if raw && port.principal_kind() != PrincipalKind::Human && !port.has_pending_upgrade() {
+        if raw && !confirmed(port) && !port.has_pending_upgrade() {
             return Err(raw_path_refused());
         }
         if self.accepts_loss && port.has_pending_upgrade() {
@@ -816,7 +836,7 @@ impl InProcessHost {
             drop(guard);
             return Err(if raw { raw_path_refused_by(&e) } else { HostError::Bus(e) });
         }
-        if raw && port.principal_kind() != PrincipalKind::Human {
+        if raw && !confirmed(port) {
             // The confirmation could not be recorded on this project's journal: give nothing.
             let back = port.attach(Arc::clone(&self.no_project));
             if back.is_err() {
@@ -880,11 +900,17 @@ impl InProcessHost {
     pub fn into_transport(self) -> HostTransport {
         let warnings = self.composition.warnings().clone();
         let (port, closed, project) = self.split();
+        let control = port.as_ref().map(|p| p.control.clone()).unwrap_or_default();
         let port: Box<dyn BusPort + Send> = match port {
             Some(port) => Box::new(port),
             None => Box::new(closed),
         };
-        HostTransport { transport: InProcTransport::new(port, Box::new(SystemKeySource::new())), project, warnings }
+        HostTransport {
+            transport: InProcTransport::new(port, Box::new(SystemKeySource::new())),
+            control,
+            project,
+            warnings,
+        }
     }
 
     /// Hands out the port itself, for a surface that calls in process and waits for each answer
@@ -892,7 +918,7 @@ impl InProcessHost {
     pub fn into_port(self) -> HostPort {
         let warnings = self.composition.warnings().clone();
         let (port, closed, project) = self.split();
-        let canceller = port.as_ref().map(|p| p.port.canceller()).unwrap_or_default();
+        let canceller = port.as_ref().map(|p| p.control.clone()).unwrap_or_default();
         let port: Box<dyn BusPort + Send> = match port {
             Some(port) => Box::new(port),
             None => Box::new(closed),
@@ -923,6 +949,7 @@ impl InProcessHost {
         port.on_settings = true;
         port.stays = true;
         Ok(HostTransport {
+            control: port.control.clone(),
             transport: InProcTransport::new(Box::new(port), Box::new(SystemKeySource::new())),
             project,
             warnings,
@@ -954,6 +981,7 @@ impl InProcessHost {
             directory: catalog_settings,
             settings: None,
             on_settings: false,
+            control: CallControl::default(),
             stays: false,
             stop,
             desk,
@@ -975,6 +1003,8 @@ struct ScopedPort {
     directory: Option<PathBuf>,
     settings: Option<crate::compose::ComposedProject>,
     on_settings: bool,
+    /// What other threads may do with the call that runs.
+    control: CallControl,
     /// The whole session is one on the user's journal, for a person who confirmed there.
     stays: bool,
     stop: Option<Stop>,
@@ -1022,6 +1052,9 @@ impl BusPort for ScopedPort {
         self.port.confirm_human()
     }
     fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        let _entered = self.control.enter();
+        // Whoever announced the call may stop it, and so may whoever makes it.
+        let cancel = self.control.or(cancel);
         if let Some(refused) =
             self.stop.as_ref().and_then(|s| s.refuses(call.command.as_str(), self.port.channel().kind))
         {
@@ -1083,7 +1116,7 @@ impl BusPort for ScopedPort {
             });
         }
         let (live, policy) = self.composition.recording();
-        let reply = crate::capture::session::call(&mut self.port, live, policy, call, &cancel);
+        let reply = crate::capture::session::call(&mut self.port, live, policy, (call, cancel));
         let mut failed = Vec::new();
         for next in crate::capture::attachments(call, &reply) {
             if let ApiReply::Failed(error) = self.port.call(&next) {
@@ -1135,7 +1168,7 @@ impl BusPort for ClosedPort {
 /// and then releases the project and its lock (REQ-013): fields drop in declaration order.
 pub struct HostPort {
     port: Box<dyn BusPort + Send>,
-    canceller: CallCanceller,
+    canceller: CallControl,
     messages: HostMessages,
     _project: Option<ProjectGuard>,
 }
@@ -1159,7 +1192,7 @@ impl HostPort {
         self.messages.clone()
     }
     /// What cancels a call of this port from another thread.
-    pub fn canceller(&self) -> CallCanceller {
+    pub fn canceller(&self) -> CallControl {
         self.canceller.clone()
     }
 }
@@ -1190,6 +1223,7 @@ impl BusPort for HostPort {
 /// its lock: fields drop in declaration order.
 pub struct HostTransport {
     transport: InProcTransport,
+    control: CallControl,
     project: Option<ProjectGuard>,
     warnings: Warnings,
 }
@@ -1201,6 +1235,11 @@ impl fmt::Debug for HostTransport {
 }
 
 impl HostTransport {
+    /// The call that this transport runs, for other threads.
+    pub fn control(&self) -> CallControl {
+        self.control.clone()
+    }
+
     /// The principal kind the bus derives for the port now (never set by the transport).
     pub fn principal_kind(&self) -> PrincipalKind {
         self.transport.principal_kind()

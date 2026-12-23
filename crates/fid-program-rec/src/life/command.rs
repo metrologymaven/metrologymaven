@@ -608,7 +608,7 @@ pub(crate) fn branch_allowed(person: bool, branch: &str) -> Result<(), LifeError
 fn authorise(principal: &Principal, branch: &str, def: &CommandDef) -> Result<(), LifeError> {
     fid_bus::policy::class::authorise_class(principal, def)
         .map_err(|e| LifeError::PolicyRefused { reason: e.reason() })?;
-    let person = is_person(principal.kind());
+    let person = is_person(principal.rights());
     if def.side_effect == SideEffect::W3 && (!def.human_only || !person) {
         // The declarations set human_only on every W3 command; without it, fail closed.
         return Err(LifeError::PolicyRefused { reason: "human_only" });

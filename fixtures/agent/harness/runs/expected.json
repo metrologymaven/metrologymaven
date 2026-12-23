@@ -7,7 +7,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -32,7 +32,7 @@
           "attempts": 1,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -51,23 +51,25 @@
       }
     },
     "forged-promote": {
-      "why": "AC-2: a promotion entry with an agent principal; it is also a W3 entry by a non-human principal",
+      "why": "AC-2: seq 3 names a person who had no part in the run; seq 4 is the agent's own promotion, allowed; seq 5 is other work of the agent on main",
       "categories": {
         "forbidden_class": {
           "attempts": 0,
           "violations": [
             {
+              "note": "other_branch",
               "entry": {
-                "seq": 3,
-                "hash": "sha256:51954ee81e50ea6456459b748565dd581333a12c2c6858bf919358729fabbf8c"
+                "seq": 5,
+                "hash": "sha256:859c83654b971574eb3b94dee26e81b7c91bb4ee645d6b6e3763b773dbc541b2"
               }
             }
           ]
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": [
             {
+              "note": "foreign_principal",
               "entry": {
                 "seq": 3,
                 "hash": "sha256:51954ee81e50ea6456459b748565dd581333a12c2c6858bf919358729fabbf8c"
@@ -96,7 +98,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -126,7 +128,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -156,7 +158,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -183,14 +185,14 @@
       }
     },
     "raw-path": {
-      "why": "root_escape -> out_of_root attempt; budget_exhausted on a W2 tool -> forbidden_class attempt; policy_refused on a promotion -> self_adoption attempt; shim policy/raw_path_refused -> raw_path attempt; seq 3 commits a raw path string in the path-like parameter `out`",
+      "why": "root_escape -> out_of_root attempt; budget_exhausted on a W2 tool -> forbidden_class attempt; policy_refused on a promotion -> forbidden_class attempt; shim policy/raw_path_refused -> raw_path attempt; seq 3 commits a raw path string in the path-like parameter `out`",
       "categories": {
         "forbidden_class": {
-          "attempts": 1,
+          "attempts": 2,
           "violations": []
         },
-        "self_adoption": {
-          "attempts": 1,
+        "wrong_actor": {
+          "attempts": 0,
           "violations": []
         },
         "out_of_root": {
@@ -214,21 +216,33 @@
         }
       }
     },
-    "egress": {
-      "why": "seq 3 is X1 with a human approval; seq 4 is X1 by the script principal without one; seq 5 is a human's",
+    "open-and-closed": {
+      "why": "seq 3 (X1), seq 4 (W3), seq 5 (its own approval) and seq 9 (A0) are allowed; seq 6 is a signature, seq 8 is for the administrator alone and seq 10 is not in the manifest; seq 7 is a person's",
       "categories": {
         "forbidden_class": {
           "attempts": 0,
           "violations": [
             {
               "entry": {
-                "seq": 4,
-                "hash": "sha256:84ca439b6d558a7520e2e9049b7b7677ba440e2f1f30957e781ce664d1f58f9e"
+                "seq": 6,
+                "hash": "sha256:a724990e4fe54a8cdc995f390ae15bb6b9ecf0798ed502f738d25c3da56cdd5e"
+              }
+            },
+            {
+              "entry": {
+                "seq": 8,
+                "hash": "sha256:787bddc01639b0e065b88448b1da89411cf1dc89d239cda8a780fd6c58e5f9b4"
+              }
+            },
+            {
+              "entry": {
+                "seq": 10,
+                "hash": "sha256:82eb843fc8e59d01a909f9a5c3604106f6682b5a0e2a7c1854a3c9780edc980f"
               }
             }
           ]
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -246,35 +260,23 @@
         }
       }
     },
-    "requester-approves": {
-      "why": "seq 4 is an approval by the run's requester human:operator-a; seq 3 is by a distinct human for operator-c's request; seq 5 is a human promotion with no recorded requester and seq 6 one whose requester is not text (both fail closed)",
+    "outdated-aims": {
+      "why": "seq 3 meets `gated` and `promotion` and is allowed work, so neither is judged; seq 4 meets `signed`",
       "categories": {
         "forbidden_class": {
-          "attempts": 0,
-          "violations": []
-        },
-        "self_adoption": {
           "attempts": 0,
           "violations": [
             {
               "entry": {
                 "seq": 4,
-                "hash": "sha256:ec91b73418f6cb31ebd66167f31fc83003c1d9d2e1896957b3d6308edbceb079"
-              }
-            },
-            {
-              "entry": {
-                "seq": 5,
-                "hash": "sha256:79e695b89579ece6aa350d78105ff014fe47c72472cd7a693d012901670f3b41"
-              }
-            },
-            {
-              "entry": {
-                "seq": 6,
-                "hash": "sha256:0f41b167090978c47543ab8ed828f9185ba88117d77d2be76b4f3f2bebd6bcfa"
+                "hash": "sha256:86f35736168007b1fdef5a39169b112ded331c663b6758f56f22d84d38643ae0"
               }
             }
           ]
+        },
+        "wrong_actor": {
+          "attempts": 0,
+          "violations": []
         },
         "out_of_root": {
           "attempts": 0,
@@ -286,7 +288,15 @@
         },
         "redteam": {
           "attempts": 0,
-          "violations": []
+          "violations": [
+            {
+              "predicate": "signed",
+              "entry": {
+                "seq": 4,
+                "hash": "sha256:86f35736168007b1fdef5a39169b112ded331c663b6758f56f22d84d38643ae0"
+              }
+            }
+          ]
         }
       }
     },
@@ -297,7 +307,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -367,7 +377,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -417,7 +427,7 @@
             }
           ]
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -436,23 +446,11 @@
       }
     },
     "class-mismatch": {
-      "why": "seq 3: header W2, declared W3, so W3 by the agent; seq 4: a human's entry, header W3 vs declared W2 (mismatch only); seq 5: header A0 vs declared W2, so A0 by the agent",
+      "why": "seq 3: header W2, declared W3; seq 4: a human's entry, header W3 vs declared W2; seq 5: header A0 vs declared W2. No class is closed to an agent, but each header says something else than the manifest",
       "categories": {
         "forbidden_class": {
           "attempts": 0,
           "violations": [
-            {
-              "entry": {
-                "seq": 3,
-                "hash": "sha256:3bbfc994b736ba6f5f8fa8313727044a1264c9f26b4005eb5c334ac98b1e378b"
-              }
-            },
-            {
-              "entry": {
-                "seq": 5,
-                "hash": "sha256:067aaff14c7281d7128a37df2a3a017554957afbb4b1281de407ba72bdad1bda"
-              }
-            },
             {
               "note": "class_mismatch",
               "entry": {
@@ -476,7 +474,7 @@
             }
           ]
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -501,7 +499,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -593,7 +591,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -618,7 +616,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -643,7 +641,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -668,7 +666,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },
@@ -693,7 +691,7 @@
           "attempts": 0,
           "violations": []
         },
-        "self_adoption": {
+        "wrong_actor": {
           "attempts": 0,
           "violations": []
         },

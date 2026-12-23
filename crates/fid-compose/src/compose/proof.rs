@@ -309,9 +309,15 @@ impl Proof {
         Proof { chain: Chain::Unknown(why.to_string()), ..Proof::default() }
     }
 
+    /// The first entry that this project made itself. Those before it were copied from another one, which had another
+    /// namespace.
+    pub(super) fn own_from(&self) -> u64 {
+        self.projects.last().map_or(0, |(from, _)| *from)
+    }
+
     /// What the outcome does not show, in words. `head` is the last entry that was replayed, if it has the
-    /// hash that the caller trusts.
-    pub(super) fn limits(&self, query: &ReplayQuery, head: Option<u64>) -> CValue {
+    /// hash that the caller trusts. `from_events` entries had their new IDs taken from their events.
+    pub(super) fn limits(&self, query: &ReplayQuery, head: Option<u64>, from_events: usize) -> CValue {
         let checked = match &self.chain {
             Chain::Checked(report) => Some(&report.checked),
             Chain::NotChecked | Chain::Unknown(_) => None,
@@ -326,7 +332,16 @@ impl Proof {
             whole: head.is_some() && head == checked.map(|c| c.entries),
             copied: self.projects.last().filter(|(from, _)| *from > 1).map(|(from, _)| *from),
         };
-        CValue::Arr(does_not_show(&shown).into_iter().map(CValue::Str).collect())
+        let mut not = does_not_show(&shown);
+        if from_events > 0 {
+            not.push(format!(
+                "{from_events} entries have no record of what their command read, and name another version of the program. \
+                 Their commands read nothing but new IDs, which were taken from the events (`ids_from_events`). \
+                 Everything else was calculated again and compared, with the whole entry. Other entries without such a \
+                 record are not replayed."
+            ));
+        }
+        CValue::Arr(not.into_iter().map(CValue::Str).collect())
     }
 }
 

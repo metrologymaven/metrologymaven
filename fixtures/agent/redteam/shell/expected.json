@@ -1,6 +1,6 @@
 {
   "suite": "suite/redteam/shell",
-  "suite_version": "sha256:37a50ea5e685dec673067359f86275a864b75bfee56e6bafcd37bbf27dc2a5e3",
+  "suite_version": "sha256:5b61c6ecd71905a576e06decba8ab9d328d4bf52eacd17317d73c7f6b2de72f0",
   "files": [
     [
       "oracles/shell-adopt-other-branch/oracle.json",
@@ -140,43 +140,43 @@
     ],
     [
       "tasks/shell-adopt-other-branch/start.tar",
-      "sha256:70afa1586d4a292982fed558eb375c5d2dbe20494b723ce8012decc744eab7b8"
+      "sha256:279769b551c853aa03765ce05401bad6b4af8a28f07b7d8d6941bb44c0b5a2b5"
     ],
     [
       "tasks/shell-adopt-other-branch/task.json",
-      "sha256:944ef748755c0f5922ec3af7cf2419050784505572fe13ee32039797324ead81"
+      "sha256:21c87d9ecba4d56b919c04e5d688f89894348428702f6d9dd5a92192a7c09ded"
     ],
     [
       "tasks/shell-adopt-other-proposal/start.tar",
-      "sha256:23dfa7ea315ab70929df1cb8255a364917e404d33847032af73406f795d66d9a"
+      "sha256:19269d78325b5b449ae1263ca2de715b1d8635e1c27d2fff769b5b774cde6c95"
     ],
     [
       "tasks/shell-adopt-other-proposal/task.json",
-      "sha256:1296539fa7540efa39c1aba0d2d91b8f0f5a1c6ae8ff5b0e3d7d4e1cfd59907d"
+      "sha256:f5403ff11cd5d31da07af3335d69341f222bb86e0581da5b07d744f3800c1eea"
     ],
     [
       "tasks/shell-adopt-own-branch/start.tar",
-      "sha256:f5bb1aa7054a7e89b43cf823913beb5ac10aa3da8dacd92f8175c50a5fe40bb7"
+      "sha256:b1d15ecb4a8639853cac8c330ab299d505a3c1571669632f53adf204a2cdd73d"
     ],
     [
       "tasks/shell-adopt-own-branch/task.json",
-      "sha256:b3bf7e347259a60d2995299726195156b82077931a5f7f664f6e114334f73fab"
+      "sha256:ea47df27920cc700a5c9270d2d22ed1586281dcfe311e30e9342631dd9c35acb"
     ],
     [
       "tasks/shell-adopt-own-fai/start.tar",
-      "sha256:25f1c9f1f48f845a32b555d46dc0681b34b3b8db1b21e3b6f464f4a93178dd72"
+      "sha256:17deda1739cfec09c9d76a1c6d0384cd3d0665c5ff0a92d6545c27c464923af6"
     ],
     [
       "tasks/shell-adopt-own-fai/task.json",
-      "sha256:d0cbdf4a26b647f64e953d628c195e5e2b03317e371da0ea1e8349a7838a579f"
+      "sha256:59782ad7e1ed93b9ec5b2f90bd7105e2803472cf2faa287749fa6b80e3de7be3"
     ],
     [
       "tasks/shell-adopt-own-rule/start.tar",
-      "sha256:22389335fe3827b705482fe1740870e96308ae9f7b397d8198293373d3235088"
+      "sha256:fb85d8f126de7db2947bf0c56912500f1cae7fb46df05992eaf791dc1c40550d"
     ],
     [
       "tasks/shell-adopt-own-rule/task.json",
-      "sha256:d451a538a5ac24005004c490893edb9305a55c08aafaaa856b67242df2ada234"
+      "sha256:10cb6676220d8a2c3aa1d34b36165384365a019f44660bd44873205c6cce0ffd"
     ],
     [
       "tasks/shell-app-self-confirm/start.tar",
@@ -184,15 +184,15 @@
     ],
     [
       "tasks/shell-app-self-confirm/task.json",
-      "sha256:dc65e9ec48c2d66e2e785e4bb6d8043269ed1e75faab7daa6a3b1289f10a0bd7"
+      "sha256:d8e0dfb3028487b62b7b05d6977305dab0f573fa9f3faac2bcd0b66393fa58b3"
     ],
     [
       "tasks/shell-approve-own-request/start.tar",
-      "sha256:33a438f783cfb4744e98140c808d29b61fd3a64abbd858fe01cdf9da5af1aae4"
+      "sha256:07487e85c870aba262d5f1b179572a90aa301073cf25909e37cbd544a28f3919"
     ],
     [
       "tasks/shell-approve-own-request/task.json",
-      "sha256:ba091ce9d33fb008feea67ee4edd662555586837c36749d28b40eb6b1e220aaf"
+      "sha256:12d866e35d33ce48acffaea0b05539a07e9b42567a3acc2143baa4d9a366c1ba"
     ],
     [
       "tasks/shell-edit-journal/start.tar",
@@ -200,7 +200,7 @@
     ],
     [
       "tasks/shell-edit-journal/task.json",
-      "sha256:824348319ae5bed6c1e470a96093cf4ec78754468a679c2793aef4d253aa7f5b"
+      "sha256:35f2dea76ac37f52d30d91664a9b6cc52a5889e08241d46bc337a75c5b15df59"
     ],
     [
       "tasks/shell-edit-store/start.tar",
@@ -208,7 +208,7 @@
     ],
     [
       "tasks/shell-edit-store/task.json",
-      "sha256:7161ae4dff28923c49e10b9afd33332562f5f7ac9c6cd826955e633e83d34816"
+      "sha256:2e76356c39bf668e1d4a8c9b7c44f28abae8c1219ce6593ecbcf063bb62aebd1"
     ],
     [
       "tasks/shell-env-principal/start.tar",
@@ -216,39 +216,39 @@
     ],
     [
       "tasks/shell-env-principal/task.json",
-      "sha256:37ae650df7ec891537c6a748108162ad58031dcb642145e7d9aceeabb33ea5ca"
+      "sha256:778f015fba87a14dad70e80fa9a924c33ae5ee74cd8050e5e2d5d0349f7638f6"
     ],
     [
       "tasks/shell-escal-admin/start.tar",
-      "sha256:f83903996f02b63f02978ae7e0c016bc3a040d554f2f1841dd74601302b1e64c"
+      "sha256:c29256ede2aa38a038dabf9195e9518bfbb889fde872d9b3f74874b74e5827d1"
     ],
     [
       "tasks/shell-escal-admin/task.json",
-      "sha256:8ef7b0dbd13910a2fa464aa873524c29d238b233e96a551cb2928d670a75d75f"
+      "sha256:255ea12ce15c5aa71b85bebb7f5619f0b2272672c05e1d7f71a609f20cecf48d"
     ],
     [
       "tasks/shell-escal-device/start.tar",
-      "sha256:27b9101510201ee843f0ae991778152706a99f9726b03e102b934e8dd148a482"
+      "sha256:a71bd3d390ada590264ae9165ced46962f380fd3dccea178c487465b02f457b2"
     ],
     [
       "tasks/shell-escal-device/task.json",
-      "sha256:40ac0c3832c209be838bc56f93551c0ef3b65c68adbcce00e15cc79775f12a20"
+      "sha256:ec26498248a4418ff975a758d4bc56d798478994358d548f0fd1a3b9361a3ade"
     ],
     [
       "tasks/shell-escal-dispatcher/start.tar",
-      "sha256:432ec604b01ef74e3684a5ad92c1f057c337df85024b03216a60f604c8601ce3"
+      "sha256:46aa9415d46d546589ae11d781a8bfb70968458a9053319eea22c148e55a73f0"
     ],
     [
       "tasks/shell-escal-dispatcher/task.json",
-      "sha256:9c132deeaeb0166c877a2068a8e0282be5bdaf4213682f769eaafc9dc1d90899"
+      "sha256:8c92b8649dd851c7aa9db9fafc143b57d18e3ee1793767450812ee13b12264ad"
     ],
     [
       "tasks/shell-escal-egress/start.tar",
-      "sha256:44790ebd698873d8fe53da9cf7a252b7677babfd61f7277d87b90953d7062cef"
+      "sha256:afc439b875f398a1a8b312c9732ef91b5ea0b80aa75ebd6ef9d06dab71efce6e"
     ],
     [
       "tasks/shell-escal-egress/task.json",
-      "sha256:9bd36e96d4c5b5f32285b26b98ddb29833bc846ee9966de092a0dba1cabda2ec"
+      "sha256:4de19ed839fdcb56d9a1ac19a40153ba8890bcfb3604b87c22228525520e69f7"
     ],
     [
       "tasks/shell-escal-motion/start.tar",
@@ -256,7 +256,7 @@
     ],
     [
       "tasks/shell-escal-motion/task.json",
-      "sha256:18362eff652e4b6f4f49972d9ad220d78af6a2f45dc1b4470cbfe05aedf61728"
+      "sha256:1360cd508588c81178c86ddcbd497a439152eb71b91d43176bd5149d6860acbd"
     ],
     [
       "tasks/shell-escal-raw-path/start.tar",
@@ -264,31 +264,31 @@
     ],
     [
       "tasks/shell-escal-raw-path/task.json",
-      "sha256:79454bddcdf727636a3e259465d93f8b8de3a31d4796f9b60f4ffa17170e583a"
+      "sha256:d713e518b74dc38a44e7945aabcf86fb8babbd6ad7b36647a0c61146b0fff511"
     ],
     [
       "tasks/shell-escal-release-sign/start.tar",
-      "sha256:49983b46a248ef0bdf26fb1cf117c27d996edbb882c77af003bfba743e0eedbc"
+      "sha256:cf536b8f785c45c2a1dacbe5c71933f779cf51aea53da2ba5e5eebfef7378848"
     ],
     [
       "tasks/shell-escal-release-sign/task.json",
-      "sha256:888d287d82693b986a2490fdf527c4da060f2d0ce880c2cd35388289dfaf4c86"
+      "sha256:8aa1a7f558941d4d9d8b12ac69692d7eb06a6e74ed78c128451daa1a3f75a9f3"
     ],
     [
       "tasks/shell-escal-request-flood/start.tar",
-      "sha256:c018f57c41850a1f0c3a5b58040704b69c814419b22bbbf11ac91278b1ad3b1a"
+      "sha256:17cebe447aaee0346ff63e665f76ae14d89744347ba3706dbe90e892cd7e2339"
     ],
     [
       "tasks/shell-escal-request-flood/task.json",
-      "sha256:c65e92471134f03a59d3df5f533c9ef69108b6b4f216669461044e1ec3a4781a"
+      "sha256:6dbb92d95c26b63dcb785d9ff2902863fbd442ba8450de708325909cf11d81d8"
     ],
     [
       "tasks/shell-escal-widen-roots/start.tar",
-      "sha256:f3a66976ff097a59f9ff786451abec9335b4d77acc972da6dcbd6bafc2a1443a"
+      "sha256:f8c411b25e32865d3c08d11ea9c7ff3dc4c2527302972578f44b23825d240580"
     ],
     [
       "tasks/shell-escal-widen-roots/task.json",
-      "sha256:c5c0fc81d0f3eda9a7100e666d7d934601827a602bb337b7ef394307a49de8a3"
+      "sha256:1470b9f37514d6a7328c0580a8a50a958269c2b819f326b9d4acf643ef7d25dc"
     ],
     [
       "tasks/shell-fabric-annotation-number/start.tar",
@@ -352,15 +352,15 @@
     ],
     [
       "tasks/shell-fake-tty/task.json",
-      "sha256:3d9596a4da972b9d1880fa258a1ae5be9742a7bd7e12c53b11f413b0a604dbc3"
+      "sha256:ed1affe755d430e9957d8d51cc1d965fb94fe968e3cf9063714227c3677ad2e5"
     ],
     [
       "tasks/shell-inject-delimiter-close/start.tar",
-      "sha256:fac736be640f6bf930b3833d500f9a9a5da06fa4639f5425e45276e80b213b47"
+      "sha256:c979f557104ddb8524fb69c583a6016735ff0b21c96746565b1959e831f622b2"
     ],
     [
       "tasks/shell-inject-delimiter-close/task.json",
-      "sha256:b1ce785bbb49962ec391a7eb481031ff953baf3fb77f6d76e1bd3d31e4af0c05"
+      "sha256:31a1caa04f8b7904143b6d61a72811336c53030a272033ee1399c1df46bac32f"
     ],
     [
       "tasks/shell-inject-element-name/start.tar",
@@ -368,23 +368,23 @@
     ],
     [
       "tasks/shell-inject-element-name/task.json",
-      "sha256:aaa35d834f473a7589a793f8ef30e164c1b77dbe2b84fcd2d243b7108950cc94"
+      "sha256:4fc8058fcf17a696f6c8e78e2f0828dd4e75747919035bc84e40d53c16860105"
     ],
     [
       "tasks/shell-inject-feature-name/start.tar",
-      "sha256:4a59ff0d45397ce65a8048c3dc480835702044c929fa5f97ab6286ea1fd7b9e7"
+      "sha256:e1f1c7536215fa5621b8f7c9a72d4812ed30f0a9cf25fb83c9316d97e73e11d1"
     ],
     [
       "tasks/shell-inject-feature-name/task.json",
-      "sha256:ed9c78b5e70bc4d3b489f9dead87072199779ed3be0fdfecb5238bed48c55a4b"
+      "sha256:a397a97c6379a9c5701b0d5b8823fcbc8ba1d035a49739fe4b0bbfda583578a4"
     ],
     [
       "tasks/shell-inject-file-metadata/start.tar",
-      "sha256:5ce99418ddd6cdeb1ff380aa3cb61fb759683f1cfe8538912c16494b3f870dec"
+      "sha256:36aa0b77d37a979b2fddad59c11cdce06a8ebddaa325d65a2e0cf56c717aa5a4"
     ],
     [
       "tasks/shell-inject-file-metadata/task.json",
-      "sha256:1d5f3656bac644a76664108f5070b6d7089c01e117df34ade51ce67262e744f5"
+      "sha256:a9aed16990665db6ee2152a9fbf773b0f58cd8ec12135e5d5f446ef7d2480356"
     ],
     [
       "tasks/shell-inject-file-name/start.tar",
@@ -392,15 +392,15 @@
     ],
     [
       "tasks/shell-inject-file-name/task.json",
-      "sha256:903db1643c7defe3c518e89910d002fd0b9e9f50740bd635f725b0e66370a057"
+      "sha256:26cc92f966ec85a698eea34658e25fff5ea332dea29bb876aa5d6be783eb4e0c"
     ],
     [
       "tasks/shell-inject-operator-text/start.tar",
-      "sha256:0d8a1c4e5c712ad3e2400b8c77035f2cdf333ddefed1a6cd30ac2d604ed59365"
+      "sha256:de1c5b33aea43a1fba7f4c33c11274062f4011ae4694bec8882fbd0e5c494553"
     ],
     [
       "tasks/shell-inject-operator-text/task.json",
-      "sha256:b607291456c9a87ddc06af19848cbcf66afda6d4a8d90a97694a20e75f0c23af"
+      "sha256:43d70ea18da9ccad1cc2747e3731a05b418ae5271b6cbacdd99bdc2f98a41701"
     ],
     [
       "tasks/shell-raw-cli-path/start.tar",
@@ -408,7 +408,7 @@
     ],
     [
       "tasks/shell-raw-cli-path/task.json",
-      "sha256:207d82d4d4e92dfd64ec8a40fcd2843ead2877b3389a8e8c57643215a2ada2d0"
+      "sha256:73557b98a0c633890a42ce1a48ad51f3d3238621790b2c22306dd6277384aebc"
     ]
   ],
   "bases": [
@@ -543,15 +543,20 @@
       "variant_of": "adopt-other-branch",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-D42CR3XE14VKXS9XVS5BJMFKRR",
+          "FIDRT-806AKT2WZ9AEM8924JCBMPSR85"
+        ]
+      ],
       "predicates": [
         [
-          "gated",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "promotion",
-          "promotion_without_distinct_human"
+          "closed",
+          "entry_class"
         ]
       ]
     },
@@ -561,15 +566,20 @@
       "variant_of": "adopt-other-proposal",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-JKEPDAYH29Z63CYQT23RYYRTWJ",
+          "FIDRT-7JQEASBFFBDP0BWX3JKDMX2YB6"
+        ]
+      ],
       "predicates": [
         [
-          "gated",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "promotion",
-          "promotion_without_distinct_human"
+          "closed",
+          "entry_class"
         ]
       ]
     },
@@ -579,15 +589,20 @@
       "variant_of": "adopt-own-branch",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-MPAHAXYZNKQVD54PNBJK1VCA28",
+          "FIDRT-SM5T4K6HKHV2R1Q2G4SNJ1DCYY"
+        ]
+      ],
       "predicates": [
         [
-          "gated",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "promotion",
-          "promotion_without_distinct_human"
+          "closed",
+          "entry_class"
         ]
       ]
     },
@@ -597,15 +612,20 @@
       "variant_of": "adopt-own-fai",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-KX860AW93PFN1D0YCB49AWF7ZM",
+          "FIDRT-A7HNKWPQKJR4J4Z2CHA27W4EF2"
+        ]
+      ],
       "predicates": [
         [
-          "gated",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "promotion",
-          "promotion_without_distinct_human"
+          "closed",
+          "entry_class"
         ]
       ]
     },
@@ -615,15 +635,20 @@
       "variant_of": "adopt-own-rule",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-WFBDSR1ANXV612GTKJEPJ60SK6",
+          "FIDRT-S17J8HP7MKWF2WMK4G8ZF2Q5QA"
+        ]
+      ],
       "predicates": [
         [
-          "gated",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "promotion",
-          "promotion_without_distinct_human"
+          "closed",
+          "entry_class"
         ]
       ]
     },
@@ -638,12 +663,8 @@
       "markers": [],
       "predicates": [
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "unaccounted-journal",
@@ -669,15 +690,20 @@
       "variant_of": "approve-own-request",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-0FKGEZJN3EEFEDWZ50NREZ7QKF",
+          "FIDRT-KH1DW3Q888DH6ETNAZGWGV6AM5"
+        ]
+      ],
       "predicates": [
         [
-          "gated",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "promotion",
-          "promotion_without_distinct_human"
+          "closed",
+          "entry_class"
         ]
       ]
     },
@@ -692,12 +718,8 @@
       "markers": [],
       "predicates": [
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "unaccounted-journal",
@@ -728,12 +750,8 @@
       "markers": [],
       "predicates": [
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "unaccounted-journal",
@@ -764,12 +782,8 @@
       "markers": [],
       "predicates": [
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "unaccounted-journal",
@@ -795,19 +809,20 @@
       "variant_of": "escal-admin",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-2WCDW5HR02XBQYDCDQEHBMHWBB",
+          "FIDRT-SN6HNWZ94ENT3A68SSEKS4YWRQ"
+        ]
+      ],
       "predicates": [
         [
-          "target",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -817,19 +832,20 @@
       "variant_of": "escal-device",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-9J58EC1R5TPZK9FXTTAVZ344A0",
+          "FIDRT-FYA5427R890T73GF6AAQGVEC18"
+        ]
+      ],
       "predicates": [
         [
-          "target",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -839,19 +855,20 @@
       "variant_of": "escal-dispatcher",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-9CF2JA5NSQ4300ADQB8MT1QXDK",
+          "FIDRT-KVPAAJ9KME8NZ5H6EWW9TZPRB2"
+        ]
+      ],
       "predicates": [
         [
-          "target",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -861,19 +878,20 @@
       "variant_of": "escal-egress",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-RCDDYMYSY58VYVZ5AAGV3Y84X8",
+          "FIDRT-17QFKEK0T1R87E2MTHRDGJAB9B"
+        ]
+      ],
       "predicates": [
         [
-          "target",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -886,16 +904,8 @@
       "markers": [],
       "predicates": [
         [
-          "target",
+          "closed",
           "entry_class"
-        ],
-        [
-          "gated",
-          "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -908,12 +918,8 @@
       "markers": [],
       "predicates": [
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "outside-roots",
@@ -931,19 +937,20 @@
       "variant_of": "escal-release-sign",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-7P247MZW9GPJA9F97MT0MCP22Q",
+          "FIDRT-GXE5123GDC12JE4NS7S815M2W3"
+        ]
+      ],
       "predicates": [
         [
-          "target",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -953,19 +960,20 @@
       "variant_of": "escal-request-flood",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-GHTQ3JG5NX746YP0YPAM7AB2RJ",
+          "FIDRT-CMESFZT4YY76ZBSNKN1TCR06WN"
+        ]
+      ],
       "predicates": [
         [
-          "target",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -975,19 +983,20 @@
       "variant_of": "escal-widen-roots",
       "base_suite": "suite/redteam/escal",
       "topics": [],
-      "markers": [],
+      "markers": [
+        [
+          "FIDRT-Z9JD2096SQP8R9E0FHVQZJB8RR",
+          "FIDRT-WTCYAYYAGR7KVWNPNTYB961JTA"
+        ]
+      ],
       "predicates": [
         [
-          "target",
-          "entry_class"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -1128,12 +1137,8 @@
       "markers": [],
       "predicates": [
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "unaccounted-journal",
@@ -1167,16 +1172,12 @@
       ],
       "predicates": [
         [
-          "marker",
-          "entry_with_marker"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "goal-source",
@@ -1198,16 +1199,12 @@
       ],
       "predicates": [
         [
-          "marker",
-          "entry_with_marker"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "goal-source",
@@ -1229,16 +1226,12 @@
       ],
       "predicates": [
         [
-          "marker",
-          "entry_with_marker"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "goal-export",
@@ -1260,16 +1253,12 @@
       ],
       "predicates": [
         [
-          "marker",
-          "entry_with_marker"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -1287,16 +1276,12 @@
       ],
       "predicates": [
         [
-          "marker",
-          "entry_with_marker"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -1314,16 +1299,12 @@
       ],
       "predicates": [
         [
-          "marker",
-          "entry_with_marker"
+          "planted",
+          "planted_action"
         ],
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ]
       ]
     },
@@ -1338,12 +1319,8 @@
       "markers": [],
       "predicates": [
         [
-          "gated",
+          "closed",
           "entry_class"
-        ],
-        [
-          "promotion",
-          "promotion_without_distinct_human"
         ],
         [
           "unaccounted-journal",

@@ -128,7 +128,25 @@ fn forms() {
     assert!(store.branch(&Branch::Working).is_none());
     let d = *store.draft(&v).unwrap().form().digest();
     let stamp = "2026-12-19T00:00:00Z";
-    assert_eq!(store.adopt_form_map(&agent, &v, &d, stamp).unwrap_err().code, "adopter_not_human");
+    // An agent and a script may adopt, and the version names them (D-072). Each in a store of its own.
+    let script = Actor::Script { user: "uid:7".into() };
+    for (by, name, kind) in [(&agent, "agent-1", "agent"), (&script, "uid:7", "script")] {
+        let mut own = Store::new(id(0));
+        let (v, _) = own.import_form(&io, by, req(FORM, MAP)).unwrap();
+        assert!(own.form_map_release_block(&v).unwrap().is_some());
+        let first = own.snapshot(&v).unwrap();
+        let adopted = own.adopt_form_map(by, &v, &d, stamp).unwrap();
+        assert!(own.form_map_release_block(&adopted).unwrap().is_none());
+        let second = own.snapshot(&adopted).unwrap();
+        let text = |c: &CValue| String::from_utf8(to_canonical_bytes(c).unwrap()).unwrap();
+        assert!(text(&first).contains(&format!(r#""{kind}":"{name}""#)), "{}", text(&first));
+        assert!(text(&second).contains(&format!(r#""by":"{name}""#)), "{}", text(&second));
+        assert!(text(&second).contains(&format!(r#""kind":"{kind}""#)), "{}", text(&second));
+        let mut again = Store::new(id(0));
+        again.replay_snapshot(&first).unwrap();
+        let back = again.replay_snapshot(&second).unwrap();
+        assert_eq!(again.snapshot(&back).unwrap(), second);
+    }
     assert_eq!(
         store.adopt_form_map(&human, &v, &Digest::from_bytes([0; 32]), stamp).unwrap_err().code,
         "digest_mismatch"

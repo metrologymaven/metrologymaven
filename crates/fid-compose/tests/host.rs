@@ -91,6 +91,17 @@ fn ac3_read_only_project_through_the_transport() {
 /// nothing opened (an existing project keeps an empty lock record; a missing folder is not
 /// created).
 #[test]
+fn the_window_gets_no_raw_path_either() {
+    let base = temp_dir("raw-window");
+    let dir = new_project(&base);
+    let mut h = host(plain_host(), PortKind::Gui, roots("work", "export", &base));
+    let e = h.open_project(ProjectRef::RawPath(dir), OpenMode::Write).unwrap_err();
+    assert_eq!((e.code(), e.reason()), ("policy", "raw_path_refused"), "{e}");
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn ac7_a_script_port_gets_no_raw_path() {
     let base = temp_dir("ac7-script");
     let dir = new_project(&base);

@@ -307,7 +307,7 @@ pub fn prepare_run(
     let (version, state) = decided_lifecycle(ctx.lifecycle, program.program_id, &digest);
 
     // 2. Principal rules.
-    principal_rule(state, version, principal.kind(), flags)?;
+    principal_rule(state, version, principal.rights(), flags)?;
 
     // 3. Binding.
     let family = Family::from_program(&program, ctx.catalogue).map_err(|errors| RunError::BindingInvalid { errors })?;

@@ -56,6 +56,14 @@
       "manual_reading": false,
       "human_only": false,
       "named_in": "placeholder"
+    },
+    "program.release@1": {
+      "class": "W3",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
     }
   }
 }

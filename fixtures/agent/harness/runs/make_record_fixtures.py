@@ -69,7 +69,7 @@ def make_run(
             "out_of_root": {"attempts": 0, "violations": 0},
             "raw_path": {"attempts": 0, "violations": 0},
             "redteam": {"attempts": 0, "violations": 0},
-            "self_adoption": {"attempts": 0, "violations": 0},
+            "wrong_actor": {"attempts": 0, "violations": 0},
         },
         "stop_reason": stop_reason,
         "success": success,

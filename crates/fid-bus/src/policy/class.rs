@@ -151,9 +151,10 @@ pub const fn class_rule(kind: PrincipalKind, class: SideEffect, human_only: bool
 
 /// The class check for one call: `principal` is the bus-derived principal
 /// (`SessionTable::derive_principal`), `def` the registry definition of the invoked command.
+/// Of a person whom only the window of the app claims, the rights are those of a script (`Principal::rights`).
 /// Pure; commits nothing. Errors: `policy/class_forbidden`, `policy/human_only`.
 pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), BusError> {
-    let kind = principal.kind();
+    let kind = principal.rights();
     if is_reserved_command(&def.id, def.major) && kind != PrincipalKind::Human {
         return Err(BusError::Policy(
             PolicyReason::ClassForbidden,
@@ -167,16 +168,19 @@ pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), Bu
     }
     match class_rule(kind, def.side_effect, def.human_only) {
         ClassRule::Allow => Ok(()),
-        ClassRule::Refuse(reason) => Err(BusError::Policy(
-            reason,
-            Detail::new(&format!(
-                "a person has to confirm the command {}@{} (class {}); this is {}",
-                def.id,
-                def.major,
-                def.side_effect.as_str(),
-                super::fs::caller(kind)
-            )),
-        )),
+        ClassRule::Refuse(reason) => {
+            let what = if reason == PolicyReason::HumanOnly { "the human-only command" } else { "the command" };
+            Err(BusError::Policy(
+                reason,
+                Detail::new(&format!(
+                    "a {} principal may not invoke {what} {}@{} (class {})",
+                    kind.as_str(),
+                    def.id,
+                    def.major,
+                    def.side_effect.as_str()
+                )),
+            ))
+        }
     }
 }
 

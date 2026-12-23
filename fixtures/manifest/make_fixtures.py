@@ -388,12 +388,16 @@ def roots_config():
     ], key=lambda d: (d["id"].encode(), d["major"])))
 
 
+# What only a person or the administrator does (CONSTITUTION 3). The class A0 alone closes nothing (D-072).
+RESERVED = ("settings.set_admin_value@1", "settings.set_telemetry_consent@1")
+
+
 def roots_visibility(manifest_bytes):
     doc = json.loads(manifest_bytes)
     ids = sorted((d["id"].encode("utf-8"), d["major"], f"{d['id']}@{d['major']}") for d in doc["commands"])
     root_config = [cid for _, _, cid in ids
                    if any(d["id"] + "@" + str(d["major"]) == cid and
-                          (d["side_effect"] == "A0" or ROOTS_EFFECT in d["effects"]) for d in doc["commands"])]
+                          (cid in RESERVED or ROOTS_EFFECT in d["effects"]) for d in doc["commands"])]
     visible = {k: [cid for _, _, cid in ids if k == "human" or cid not in root_config] for k in PRINCIPAL_KINDS}
     return canon({"root_config": root_config, "visible": visible}) + b"\n"
 

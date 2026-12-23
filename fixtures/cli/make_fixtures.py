@@ -28,6 +28,11 @@ TWO_MAJORS = MAN_DIR / "two-majors.json"
 QCD = "sha256:" + "ab" * 32
 
 
+def cid_reserved(name, major):
+    """What only a person or the administrator does (CONSTITUTION 3). The class A0 alone closes nothing (D-072)."""
+    return major == 1 and name in ("settings.set_admin_value", "settings.set_telemetry_consent")
+
+
 def _jcs_norm(v):
     if isinstance(v, bool) or v is None or isinstance(v, (int, str)):
         return v
@@ -222,12 +227,12 @@ def build_tree_object(manifest_bytes: bytes) -> tuple[str, dict]:
                 "help": c["description"],
                 "human_only": bool(c.get("human_only", False)),
                 # AUTO.CLI.DISPATCH visibility metadata: the lifecycle record's state, and the
-                # AUTO.SURF.ROOTS root-configuration rule (class A0, or effect RootsChanged).
+                # AUTO.SURF.ROOTS root-configuration rule (a reserved command, or effect RootsChanged).
                 "lifecycle": c.get("lifecycle", {}).get("state"),
                 "major": major,
                 "nested_path_like": count_paths(c["params_schema"]) != sum(p["path_like"] for p in params),
                 "params": params,
-                "root_config": c["side_effect"] == "A0" or "RootsChanged" in c.get("effects", []),
+                "root_config": cid_reserved(c["id"], major) or "RootsChanged" in c.get("effects", []),
                 "side_effect": c["side_effect"],
                 "summary": c["title"],
             }

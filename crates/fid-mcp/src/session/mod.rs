@@ -776,6 +776,11 @@ pub trait McpTransport: BusTransport {
         false
     }
 
+    /// What stops the command that this transport runs inside its send, if it can be stopped.
+    fn running_call(&self) -> Option<std::sync::Arc<dyn crate::modes::worker::RunningCall>> {
+        None
+    }
+
     /// Why the bus ended although nobody ended it.
     fn failure(&self) -> Option<String> {
         None
@@ -1180,6 +1185,18 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         Ok(count)
     }
 
+    /// [`Session::pump_bus`], and whether the bus is gone. It says so only after a pump that has seen it, for that one
+    /// ends the open jobs and says what is certain of them: a bus can go while the pump before is at work.
+    fn pump_until_quiet<W: Write>(&mut self, out: &mut W) -> Result<bool, SessionError> {
+        loop {
+            let gone = self.tracker.transport().is_disconnected();
+            self.pump_bus(out)?;
+            if gone || !self.tracker.transport().is_disconnected() {
+                return Ok(gone);
+            }
+        }
+    }
+
     /// Runs the deterministic single-threaded JSON-RPC stdio loop until EOF, transport disconnect,
     /// or unrecoverable framing/IO error. Ideal for fixture replay (`AC-1`) and `ManualClock`
     /// tests. Always cancels any remaining active jobs before returning, including on `BrokenPipe`.
@@ -1213,8 +1230,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
     fn serve_stdio_sync_loop<R: BufRead, W: Write>(&mut self, reader: R, writer: &mut W) -> Result<(), SessionError> {
         let mut lines = LineReader::new(reader);
         loop {
-            let _ = self.pump_bus(writer)?;
-            if self.tracker.transport().is_disconnected() {
+            if self.pump_until_quiet(writer)? {
                 break;
             }
             let frame = lines.read_line().map_err(|e| SessionError::Io(e.to_string()))?;
@@ -1223,8 +1239,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             if !more {
                 break;
             }
-            let _ = self.pump_bus(writer)?;
-            if self.tracker.transport().is_disconnected() {
+            if self.pump_until_quiet(writer)? {
                 break;
             }
         }
@@ -1273,8 +1288,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         });
 
         loop {
-            let _ = self.pump_bus(writer)?;
-            if self.tracker.transport().is_disconnected() {
+            if self.pump_until_quiet(writer)? {
                 break;
             }
             let busy = self.has_active_jobs() || !self.pending.is_empty();

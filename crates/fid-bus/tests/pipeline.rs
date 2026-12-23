@@ -101,7 +101,18 @@ fn cases() -> CValue {
 
 fn defs() -> Vec<CommandDef> {
     let r = read_json("fixtures/core/bus/pipe/stage/probes/registry.json");
-    arr(obj(&r), "commands").iter().map(|c| CommandDef::from_value(c.clone()).unwrap()).collect()
+    arr(obj(&r), "commands").iter().map(|c| CommandDef::from_value(with_a_length(c.clone())).unwrap()).collect()
+}
+
+/// `test.request@1` takes a length as well, so that a request can have a value with a unit.
+fn with_a_length(mut command: CValue) -> CValue {
+    let CValue::Obj(o) = &mut command else { panic!("{command:?}") };
+    if o["id"] == CValue::Str("test.request".into()) {
+        let Some(CValue::Obj(schema)) = o.get_mut("params_schema") else { panic!() };
+        let Some(CValue::Obj(properties)) = schema.get_mut("properties") else { panic!() };
+        properties.insert("length".into(), json(r#"{"type":"number","x-quantity":"length"}"#));
+    }
+    command
 }
 
 fn cid(s: &str) -> CommandId {
@@ -920,8 +931,11 @@ fn entries_have_a_replay_record_only_with_a_replay_context() {
     let (_, Some(filed)) = record(&h) else { panic!() };
     let id = ObservedInput::Inline { kind: "request_id".into(), value: CValue::Str(request_id.to_string()) };
     assert!(filed.is_complete());
-    assert_eq!(filed.observations, [id]);
+    assert_eq!((filed.observations, filed.context["channel"].as_str()), (vec![id], "mcp"));
     done(h.run("gui", &write("a", 1)).unwrap());
+    // It also says on which channel the call came.
+    let mut context = context;
+    context.insert("channel".to_string(), "gui".to_string());
     let empty = ReplayRecord { context: context.clone(), ..Default::default() };
     assert_eq!(record(&h), (3, Some(empty)));
 
@@ -1048,6 +1062,30 @@ fn approval_commits_once_through_the_request_hook() {
     };
     assert_err(again, "policy", "bad_approval");
     assert_eq!(h.tail().unwrap().0, 2);
+}
+
+/// A request is over the parameters as they were typed: an approval with the same length in the same unit is one,
+/// and the same length written in another way is not what was asked for.
+#[test]
+fn an_approval_names_the_length_as_it_was_typed() {
+    let mut h = harness("approve-units");
+    let book = Arc::new(BookHook { book: Mutex::new(RequestBook::new()) });
+    h.bus.register_hook(book.clone());
+    let with = |length: &str| {
+        let params = json(&format!(r#"{{"target":"a","count":2,"length":{length}}}"#));
+        Invocation::new(cid("test.request@1"), params)
+    };
+    let typed = r#"{"unit":"mm","value":"25.4"}"#;
+    let CommandResult::Pending { request_id, .. } = h.run("mcp", &asked(&with(typed))).unwrap() else { panic!() };
+    let approve = |length: &str| {
+        let mut inv = with(length);
+        inv.approval_of = Some(request_id);
+        let b = book.book.lock().unwrap().clone();
+        h.run_on("gui", &b.view(h.head()), &inv)
+    };
+    assert_err(approve("0.0254"), "policy", "bad_approval");
+    done(approve(typed).unwrap());
+    assert_eq!(book.book.lock().unwrap().get(&request_id).unwrap().state(), RequestState::Approved);
 }
 
 // ------------------------------------------------------------------ AC-6

@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid sign export-package]
 mcp: [sign_export_package]
 journal: [sign.export_package@1]
-updated: 2026-11-17
+updated: 2026-12-23
 ---
 
 # TRUST.PKG.EXPORT: Export an unsigned Result Package to an export root
@@ -53,7 +53,7 @@ The registry command `sign.export_package@1`: takes an export selection and evid
 - **REQ-TRUST.PKG.EXPORT-007** When the command succeeds, it shall append one `sign.export_package@1` journal event whose result digest is the SHA-256 of the package's `statement.json`.
 - **REQ-TRUST.PKG.EXPORT-008** When `elements` names elements of the project instead of a selection, the command shall write a package of tier `points` with their values in the active stage in `results/values.json` (TRUST.REPLAY.VALUE) and no ResultRecord.
 - **REQ-TRUST.PKG.EXPORT-009** The journal segment of such a package shall hold every entry from the start that TRUST.PKG.CONTENT.JSEG chooses to the last entry of the stream that changes the project, which is a command or a move of a head, so that a later value cannot be left out. (A session header after it holds no value, and a replay of the export has it already.)
-- **REQ-TRUST.PKG.EXPORT-010** The segment shall hold the events of its entries, and shall not hold who made them, why, or with which arguments.
+- **REQ-TRUST.PKG.EXPORT-010** The segment shall hold the events of its entries, and shall hold neither the identities, the reasons nor the arguments of the entries in readable form.
 - **REQ-TRUST.PKG.EXPORT-011** If an element has no value in the active stage that a fit command made from points in the journal, then the command shall refuse, name the element and write nothing.
 
 ## Acceptance criteria
@@ -66,8 +66,9 @@ The registry command `sign.export_package@1`: takes an export selection and evid
 - **AC-6** (crash) Given a fault-injection hook that aborts after half the bytes are written, then no `plate.fidpkg` exists and only a temporary file remains, which the next export removes.
 - **AC-7** (replay) Given the journal from AC-1, when replayed in exact mode, then the outcome is `IDENTICAL`.
 - **AC-8** Given a new project with points and a fitted cylinder, all typed on the command line, when the cylinder is exported by its element ID, then `fid-verify replay` finds that its entry names no kernel (`KERNEL_UNNAMED`), and with the reference kernel as `--kernel` that the value is the same.
-- **AC-9** (privacy) Given AC-8, then no name of the user of the computer and no reason stands in the package.
+- **AC-9** (privacy) Given AC-8, then no name of the user of the computer and no reason given with a call stands in the package.
 - **AC-10** (error path) Given an element that is no fitted feature, one that does not exist, and a file name that is taken, then the command refuses and writes nothing.
+- **AC-11** Given a value that an agent fitted, on its own branch and after its promotion with later work of the agent on another branch, when it is exported, then the verifier finds the value the same.
 
 ## Design
 
@@ -91,7 +92,8 @@ The registry command `sign.export_package@1`: takes an export selection and evid
 ## Open questions
 
 - **First step (2026-12-22, D-127).** The command takes `elements`, `root` (`root:<id>`), `name` (a file name with `.fidpkg`) and `preview`, as the exports of reports do. `selection`, `tier` and result records come with TRUST.PKG.CONTENT.SELECT. A person will then pick the values of a report, not element IDs.
-- **What the package says of others.** The segment holds the events of all steps in its range, also of parts and names that have nothing to do with the exported value. Leaving them out would hide a later value. The help says so.
+- **What the package says of others.** The segment holds the events of all steps in its range, also of parts and names that have nothing to do with the exported value. Leaving them out would hide a later value. The help says so. Some events say themselves who did something and why, such as a rejection or the note of a request, and they are in the package; REQ-010 is about the fields of the entry. What a package should tell of the kind of actor is open (D-127).
+- **Which entry (2026-12-23).** The value and its points are taken from the entries that lead to what the session sees. The same fit on a branch that nobody promoted is not named. The verifier looks for a later value in the order of the stream and does not tell branches apart, and says so (TRUST.REPLAY.VALUE).
 - **Profile.** The package names the reserved digest of nothing as its profile until the journal has a field for it.
 
 - The `.fidpkg` extension uses the internal working name and is renamed with D-002.

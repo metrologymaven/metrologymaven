@@ -862,7 +862,7 @@ impl EgressApproval {
         destination: &Destination,
     ) -> Result<EgressApproval, BusError> {
         let principal = table.derive_principal(channel)?;
-        if principal.kind() != PrincipalKind::Human || is_mcp_channel(channel.kind()) {
+        if principal.rights() != PrincipalKind::Human || is_mcp_channel(channel.kind()) {
             return Err(no_approval(&format!(
                 "only a human outside MCP can approve an egress; caller is {}",
                 principal.kind().as_str()
@@ -1017,7 +1017,7 @@ pub fn authorise(
     let request = match decision {
         Decision::File(f) => return Ok((principal, EgressDecision::File(Box::new(f)))),
         Decision::RunApproved(a) => Some(a),
-        Decision::Run => match principal.kind() {
+        Decision::Run => match principal.rights() {
             PrincipalKind::Agent | PrincipalKind::Script => {
                 let f = Filing::new(&principal, def, params, view)?;
                 return Ok((principal, EgressDecision::File(Box::new(f))));
@@ -1031,7 +1031,7 @@ pub fn authorise(
             }
         },
     };
-    if principal.kind() != PrincipalKind::Human {
+    if principal.rights() != PrincipalKind::Human {
         return Err(no_approval("only a human may send"));
     }
     let Some(approval) = consent else {

@@ -223,6 +223,29 @@ fn what_a_script_chooses_counts_and_names_it() {
     assert_eq!((text(&d["replaced"], "author_kind"), text(&d["replaced"], "U")), ("script".into(), "4e-6".into()));
 }
 
+/// The first thing an agent does in a project may be this: its branch comes with the entry.
+#[test]
+fn an_agent_begins_with_an_uncertainty() {
+    let p = Project::new("decide-agent");
+    let program = fid_compose::Composition::workspace().unwrap();
+    let open = || {
+        let roots = roots("work", "export", &p.0);
+        let mut h = fid_compose::InProcessHost::with_agent(plain_host(), "Claude", roots, program.clone()).unwrap();
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        tracker(h.into_transport())
+    };
+    let mut t = open();
+    let mut ask = |command: &str, params: &[(&str, CValue)]| {
+        let e = send(&mut t, command, obj(params));
+        assert_eq!(e.error, None, "{command}");
+        e.result.unwrap()
+    };
+    assert_eq!(text(&ask("unc.declare_uncertainty@1", &declare("C01", "4", "um")), "author_kind"), "agent");
+    let CValue::Obj(changed) = ask("decide.change_rule@1", &change(&["C01"], Some("nightly"))) else { panic!() };
+    assert_eq!(text(&CValue::Obj(changed), "author_kind"), "agent");
+    assert!(flag(&ask("decide.evaluate_rule@1", &[("result", s("C01"))]), "releasable"));
+}
+
 #[test]
 fn a_wrong_call_changes_nothing_and_says_why() {
     let p = Project::new("decide-refused");
@@ -248,8 +271,7 @@ fn a_wrong_call_changes_nothing_and_says_why() {
     assert!(why.contains("result_ambiguous"), "{why}");
 }
 
-/// `UNC.DEC.BIND` AC-6: an agent learns of every command of the domain but the one that sets the default, whose class the
-/// bus keeps from it.
+/// `UNC.DEC.BIND` AC-6: an agent learns of every command of the domain, also of the one that sets the default (D-072).
 #[test]
 fn what_an_agent_is_told_of() {
     let transport = host(plain_host(), PortKind::Mcp, Roots::default()).into_transport();
@@ -259,7 +281,7 @@ fn what_an_agent_is_told_of() {
     let names: Vec<String> = rows.iter().map(|r| text(r, "id")).collect();
     let has = |n: &str| names.iter().any(|id| id.contains(n));
     assert!(has("decide.bind_rule") && has("decide.change_rule"), "{names:?}");
-    assert!(has("decide.adopt_rule") && !has("decide.set_default_rule"), "{names:?}");
+    assert!(has("decide.adopt_rule") && has("decide.set_default_rule"), "{names:?}");
 }
 
 /// The case of the review: 10.0079 mm against 10.01 mm with u = 2 um. For k = 2 the guard band ends

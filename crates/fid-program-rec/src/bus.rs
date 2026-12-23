@@ -456,7 +456,9 @@ impl Call<'_> {
         Ok((draft, digest))
     }
 
-    /// Whether the caller is a person.
+    /// Whether the entry will name a person. It opens nothing: an edit of a person claims only the steps it is about,
+    /// so that what a script wrote around them stays the script's ([`crate::edit::written`]). That holds for the window
+    /// of the app too, whose entries name a person.
     pub(crate) fn is_person(&self) -> bool {
         adopt::is_person(self.principal.kind())
     }

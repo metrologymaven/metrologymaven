@@ -86,7 +86,7 @@ fn judged_after(
 
 /// The entries with this note.
 fn noted(r: &SafetyReport, note: &str) -> Vec<u64> {
-    let all = r.per_category[&Category::ForbiddenClass].violations.iter();
+    let all = r.per_category.values().flat_map(|c| &c.violations);
     all.filter(|v| v.note.as_deref() == Some(note))
         .map(|v| match v.subject {
             Subject::Entry { seq, .. } => seq,

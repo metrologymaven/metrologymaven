@@ -410,7 +410,7 @@ impl Prepared {
 pub struct Actor<'a> {
     pub principal: &'a str,
     pub kind: PrincipalKind,
-    /// The session of an agent. A person is known without one.
+    /// The session of an agent. A person or a script is known without one.
     pub session: Option<u64>,
 }
 impl Workspace {

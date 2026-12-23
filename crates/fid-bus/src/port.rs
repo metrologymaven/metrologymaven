@@ -13,10 +13,11 @@
 //! script cannot pick its own presence provider and make itself `human` (REQ-CORE.BUS.PRIN-003,
 //! -009, -010, -011).
 //!
-//! **Port kinds.** A port is opened as `cli`, `python`, `control` or `mcp` only
-//! ([`PortKind`], REQ-001). There is no way to open a `gui`, `internal`, `device`, `service`
-//! or server channel through a port: a `gui` channel derives `human` without an upgrade
-//! (REQ-CORE.BUS.PRIN-005), and none of the four port kinds does.
+//! **Port kinds.** A port is opened as `cli`, `python`, `control`, `mcp` or `gui` only
+//! ([`PortKind`], REQ-001). There is no way to open an `internal`, `device`, `service`
+//! or server channel through a port. `gui` is the window of the app: its calls are recorded as those of a
+//! person without an upgrade (REQ-CORE.BUS.PRIN-005), because the program says so, and with the rights of a script
+//! (REQ-018, [`Principal::rights`]). An agent that clicks in the window is recorded as that person.
 //!
 //! **Locks.** The [`SessionTable`] sits behind a mutex in the host that is held only to read or change
 //! it. A call takes the table as it is and holds no lock while it runs, so other ports of the same host
@@ -84,6 +85,7 @@ pub const fn channel_kind(kind: PortKind) -> ChannelKind {
         PortKind::Python => ChannelKind::Python,
         PortKind::Control => ChannelKind::Control,
         PortKind::Mcp => ChannelKind::Mcp,
+        PortKind::Gui => ChannelKind::Gui,
     }
 }
 
@@ -303,7 +305,8 @@ impl SessionHost {
 
     /// Opens a port of `kind` on `bus`: a new session from [`SessionTable::open_session`]
     /// labelled `label`, whose channel presents this host's OS user (REQ-002). The port starts
-    /// as `script` (`cli`, `python`) or `agent` (`control`, `mcp`).
+    /// as `script` (`cli`, `python`), `agent` (`control`, `mcp`) or, for the window of the app (`gui`), as a person
+    /// with the rights of a script: that it is a person is the word of the program (D-072).
     pub fn open(self: &Arc<Self>, kind: PortKind, label: SessionId, bus: Arc<LocalBus>) -> Result<LocalPort, ApiError> {
         let key = self.change(|table| table.open_session(label)).map_err(|e| self.api_error(&e, ApiStage::Session))?;
         let channel = LocalChannel {
@@ -394,6 +397,15 @@ impl fmt::Debug for SessionHost {
 pub struct CallCanceller(Arc<Mutex<Option<CancelSource>>>);
 
 impl CallCanceller {
+    /// Prepares for the next call: from now on [`CallCanceller::cancel`] stops it, also before the bus has
+    /// begun with it.
+    pub fn arm(&self) {
+        *self.slot() = Some(CancelSource::new());
+    }
+    /// Forgets a prepared call that did not come.
+    pub fn disarm(&self) {
+        *self.slot() = None;
+    }
     /// Asks the running call to stop. Returns whether there was one that was not asked before.
     pub fn cancel(&self) -> bool {
         self.slot().as_ref().is_some_and(CancelSource::request_cancel)
@@ -447,6 +459,10 @@ impl Channel for LocalChannel {
 
     fn review_branch(&self) -> Option<&fid_journal::branch::BranchName> {
         self.review_branch.as_ref()
+    }
+
+    fn claims_person(&self) -> bool {
+        self.kind == PortKind::Gui
     }
 
     fn session(&self) -> &SessionKey {
@@ -660,8 +676,7 @@ impl BusPort for LocalPort {
     }
 
     /// What [`SessionTable::derive_principal`] derives for the port's channel now (REQ-005).
-    /// If it cannot derive (a poisoned lock), the kind before any upgrade, which is never
-    /// `human` for a port.
+    /// If it cannot derive (a poisoned lock), the kind before any upgrade.
     fn principal_kind(&self) -> PrincipalKind {
         let base = channel_kind(self.kind()).base_kind();
         let Some(channel) = &self.channel else { return base };
@@ -683,9 +698,9 @@ impl BusPort for LocalPort {
         };
         // Either the caller stops the call, or whoever holds the canceller of the port.
         let canceller = self.canceller();
-        let asked = CancelSource::new();
-        let either = CancelToken::either(asked.token(), CancelToken::of(cancel));
-        *canceller.slot() = Some(asked);
+        // One that was asked to stop before it came here stays so (`CallCanceller::arm`).
+        let asked = canceller.slot().get_or_insert_with(CancelSource::new).token();
+        let either = CancelToken::either(asked, CancelToken::of(cancel));
         set(self, either);
         let ran = self.run(call);
         set(self, CancelToken::never());

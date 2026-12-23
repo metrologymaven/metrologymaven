@@ -62,6 +62,10 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some(KERNEL_CALL) {
         return kernel_call(&args[1..]);
     }
+    // Its options are no commands, and an agent waits for its start, which the command tree would lengthen.
+    if args.first().map(String::as_str) == Some("mcp") {
+        return fid_compose::mcp::run(&args[1..]);
+    }
     let full = match workspace_tree_for(&args) {
         Ok(t) => t,
         Err(e) => {

@@ -8,7 +8,9 @@ use fid_canon::CValue;
 use fid_compose::app::{control_handler, AppSessions};
 use fid_compose::mcp::app_closed_action;
 use fid_compose::{Composition, OpenedProject};
-use fid_ctrl::{Config, ExecHost, ExecSession, MemoryLog, Server};
+use fid_ctrl::discovery::Discovery;
+use fid_ctrl::{Config, ExecHost, ExecSession, MemoryLog, Server, Target};
+use fid_mcp::modes::bridge::CONNECT_TIMEOUT;
 use fid_mcp::modes::select::AppClosedAction;
 use fid_store::settings::{FileStore, Scope, Sources};
 use fid_store::OpenMode;
@@ -345,11 +347,47 @@ impl BusTransport for Sent {
     }
 }
 
+/// How long a client waits at most to be told that there is no app: the 5 s of the search and a little.
+const TOLD: Duration = Duration::from_secs(6);
+
+/// BRIDGE AC-2, the search alone: no app known, none announced yet, and one that was there and is gone.
+#[test]
+fn ac2_the_search_for_an_app_ends_in_time() {
+    let base = temp_dir("bridge-search");
+    let place = |name: &str| Target {
+        runtime_dir: base.join(name).join("run"),
+        token_path: base.join(name).join("profile").join("ctrl.token"),
+        instance_id: None,
+        timeout: CONNECT_TIMEOUT,
+    };
+    // An app that ended without taking its announcement with it.
+    let left = place("left");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let gone = Discovery::new("127.0.0.1".parse().unwrap(), port, &"ab".repeat(16));
+    fid_ctrl::discovery::write(&left.runtime_dir, &gone).unwrap();
+
+    let surface = fid_compose::mcp::served_surface().unwrap();
+    for (case, target) in
+        [("no app is known", None), ("none was ever there", Some(place("never"))), ("it is gone", Some(left))]
+    {
+        let start = Instant::now();
+        let refused = fid_mcp::modes::bridge::connect(target.as_ref(), &surface, CONNECT_TIMEOUT).unwrap_err();
+        let took = start.elapsed();
+        assert_eq!(refused.code, "app_unreachable", "{case}: {refused}");
+        assert!(took < TOLD, "{case}: the search alone took {took:?}");
+    }
+}
+
 /// BRIDGE AC-2, SELECT AC-3: with no app, and with both flags, nothing is served.
 #[test]
 fn ac2_ac3_without_an_app_nothing_is_served() {
     let base = temp_dir("bridge-none");
     std::fs::create_dir_all(base.join("run")).unwrap();
+    // An unknown profile is reported when all is ready and nothing has been looked for yet, so this is how long the
+    // program needs to start here and now. The search has a limit of its own above.
+    let start = Instant::now();
+    assert_eq!(fid(&["--server", "none-such"], None).wait_with_output().unwrap().status.code(), Some(2));
+    let starting = start.elapsed();
     for (args, app, exit, code) in [
         (&["--bridge"][..], Some(base.as_path()), 6, "app_unreachable"),
         (&["--bridge"][..], None, 6, "app_unreachable"),
@@ -364,7 +402,8 @@ fn ac2_ac3_without_an_app_nothing_is_served() {
         assert_eq!(out.status.code(), Some(exit), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
         assert!(String::from_utf8(out.stderr).unwrap().contains(code), "{args:?}");
-        assert!(start.elapsed() < Duration::from_secs(6), "{args:?}: {:?}", start.elapsed());
+        let took = start.elapsed();
+        assert!(took < 2 * starting + TOLD, "{args:?}: {took:?}, of which a start takes {starting:?}");
     }
 }
 

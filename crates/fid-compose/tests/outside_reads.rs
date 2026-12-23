@@ -49,6 +49,7 @@ const BUS: &str =
     "the bus: entry time and salts, which the entry has, timeouts, and the policy that opens files by handle";
 const SURFACE: &str = "a program or window around the bus, not a handler";
 const LIMIT: &str = "time limits and progress of a job: they can stop a command and change nothing in what it commits";
+const SEGMENTS: &str = "how long a host waits for finished segments, around the calls and not in a handler";
 const NOT_CALLED: &str = "for the program or the tests of its crate; no handler of the composition calls it";
 const RAW_ARGS: &str = "reads a file named on the command line of its crate; the bus passes values";
 const OBSERVED: &str = "the wrapper itself, or read outside a command";
@@ -82,8 +83,8 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-catalog/src/", CATALOG),
     ("fid-cli/src/", SURFACE),
     ("fid-compose/src/bin/", SURFACE),
-    ("fid-compose/src/capture/export.rs", CAPTURE),
-    ("fid-compose/src/capture/session.rs", CAPTURE),
+    ("fid-compose/src/capture/export.rs", WRITES),
+    ("fid-compose/src/capture/session.rs", SEGMENTS),
     ("fid-compose/src/compose.rs", OBSERVED),
     ("fid-compose/src/compose/replay.rs", REPLAYS),
     ("fid-compose/src/compose/worker.rs", REPLAYS),

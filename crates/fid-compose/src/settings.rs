@@ -106,7 +106,7 @@ impl SettingsFiles {
         }
         let store = Store::open(folder, OpenMode::Read).map_err(|e| unread(&e))?;
         let read = Journal::visit_verified_store(&store, RECORD_STREAM, |e| -> Result<(), BusError> {
-            let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) else { return Ok(()) };
+            let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) else { return Ok(()) };
             for event in events {
                 let event = Event::from_value(event.clone())?;
                 let kind = event.type_id().as_str();
@@ -318,7 +318,8 @@ struct Command {
 
 impl Command {
     fn caller(&self, ctx: &HandlerCtx) -> Result<Caller, BusError> {
-        let kind = match ctx.principal().kind() {
+        // The window of the app only claims a person, and has the rights of a script (D-072).
+        let kind = match ctx.principal().rights() {
             PrincipalKind::Human => settings::PrincipalKind::Human,
             PrincipalKind::Agent => settings::PrincipalKind::Agent,
             PrincipalKind::Script => settings::PrincipalKind::Script,
@@ -331,6 +332,7 @@ impl Command {
             Some(PortKind::Cli) => Surface::Cli,
             Some(PortKind::Mcp) => Surface::Mcp,
             Some(PortKind::Python) => Surface::Python,
+            Some(PortKind::Gui) => Surface::Gui,
             // A host that does not say what it is may not do what only the command line and the
             // desktop may.
             Some(PortKind::Control) | None => Surface::Control,

@@ -43,7 +43,6 @@
 use crate::projection::{Projection, SurfaceProjection};
 use crate::{Envelope, ErrorCode};
 use fid_canon::CValue;
-use fid_types::SideEffect;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -237,19 +236,24 @@ impl fmt::Display for RootError {
 
 impl std::error::Error for RootError {}
 
+/// The commands that a person or the administrator alone runs: `fid_registry::RESERVED_COMMANDS`,
+/// repeated here because a surface does not link the registry. A test of the registry build
+/// (`tests/surface_projection.rs`) compares the two.
+pub const RESERVED: [&str; 2] = ["settings.set_admin_value@1", "settings.set_telemetry_consent@1"];
+
 /// The pinned rule behind [`is_root_config`], on bare registry metadata: true if `effects`
-/// lists [`ROOTS_EFFECT`], or the class is A0. Roots are an A0 admin setting (CORE.STO.SET,
-/// `bus.fs_roots`) changed through the generic `settings.set_admin_value@1`, whose declared
-/// effect names no key, so every A0 command counts as root-changing (fail closed; A0 is
-/// human-only under CONSTITUTION §3 anyway). No command name is listed anywhere.
-pub fn root_config_by_metadata(class: SideEffect, effects: &[String]) -> bool {
-    class == SideEffect::A0 || effects.iter().any(|e| e == ROOTS_EFFECT)
+/// lists [`ROOTS_EFFECT`], or the command is [`RESERVED`]. Roots are an admin setting
+/// (CORE.STO.SET, `bus.fs_roots`) changed through the generic `settings.set_admin_value@1`, whose
+/// declared effect names no key; that command is reserved. The class A0 alone closes nothing
+/// (D-072): `decide.set_default_rule@1` changes no root.
+pub fn root_config_by_metadata(command_id: &str, effects: &[String]) -> bool {
+    RESERVED.contains(&command_id) || effects.iter().any(|e| e == ROOTS_EFFECT)
 }
 
 /// REQ-006: true for every command whose declared metadata says it changes the read or write
 /// roots ([`root_config_by_metadata`]). The one predicate every surface uses.
 pub fn is_root_config(command: &SurfaceProjection) -> bool {
-    root_config_by_metadata(command.side_effect, &command.effects)
+    root_config_by_metadata(command.command_id.as_str(), &command.effects)
 }
 
 /// Whether a surface may list or invoke `command` for a principal of `kind`: a root-changing
@@ -351,12 +355,10 @@ mod tests {
     #[test]
     fn metadata_rule() {
         let e = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert!(root_config_by_metadata(SideEffect::A0, &[]));
-        assert!(root_config_by_metadata(SideEffect::W2, &e(&["Other", ROOTS_EFFECT])));
-        assert!(!root_config_by_metadata(SideEffect::W2, &e(&["Other", "rootschanged", "RootsChanged@1"])));
-        for c in SideEffect::ALL.iter().filter(|c| **c != SideEffect::A0) {
-            assert!(!root_config_by_metadata(*c, &[]), "{c:?}");
-        }
+        assert!(RESERVED.iter().all(|id| root_config_by_metadata(id, &[])));
+        assert!(root_config_by_metadata("a.b@1", &e(&["Other", ROOTS_EFFECT])));
+        assert!(!root_config_by_metadata("a.b@1", &e(&["Other", "rootschanged", "RootsChanged@1"])));
+        assert!(!root_config_by_metadata("decide.set_default_rule@1", &[]));
     }
 
     #[test]

@@ -347,6 +347,7 @@ mod tests {
         ("rdl.", "a reference data set, frozen with its content"),
         ("report.", "a block shows what the project has when it is filled in; an exported report is stored whole"),
         ("settings.", "a setting names no element"),
+        ("sign.", "a written package stands for itself, and a profile names no element"),
         ("script.", "a script has no element of its own"),
         ("unc.", "named: bindings and declarations; a model has inputs of its own"),
     ];

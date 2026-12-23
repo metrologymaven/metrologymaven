@@ -32,10 +32,10 @@
 use crate::error::{BusError, Detail, InternalReason};
 use crate::handler::{CancelToken, HandlerSet, StateView};
 use crate::pipeline::{
-    AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, Invocation, OutputSource, RecordJournal,
+    AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, Invocation, OutputSource, RecordJournal, CHANNEL_CONTEXT,
 };
 use crate::policy::class::authorise_class;
-use crate::policy::projection::RequestId;
+use crate::policy::projection::{params_commitment, RequestId, REQUEST_APPROVED};
 use crate::principal::{
     Channel, ChannelKind, ClientId, Identity, OsUser, PrincipalId, PrincipalRef, SessionId, SessionKey, SessionTable,
 };
@@ -46,8 +46,8 @@ use fid_journal::append::{AppendRequest, EntryHash};
 use fid_journal::branch::{BranchName, Owner};
 use fid_journal::stream::Streams;
 use fid_journal::{
-    build, DraftBody, EntryDraft, EntryTime, Field, HeaderBody, Manifests, OutputDigest, ReplayRecord, VerifiedEntry,
-    R1_RESULT_TAG,
+    build, DraftBody, EntryDraft, EntryTime, EventSource, Field, HeaderBody, Manifests, OutputDigest, ReplayRecord,
+    VerifiedEntry, R1_RESULT_TAG,
 };
 use fid_registry::{FsEffect, PredContext};
 use fid_types::{CommandId, PrincipalKind, SideEffect};
@@ -191,9 +191,13 @@ impl BusEnv for Env {
 }
 
 /// The channel of a recorded call. A person is on the one whose calls are a person's without a
-/// confirmation, so nothing here claims to have one.
+/// confirmation, so nothing here claims to have one. If the entry says that it came through the window of the app, the
+/// call has the rights that it had there ([`Principal::rights`]).
+///
+/// [`Principal::rights`]: crate::principal::Principal::rights
 struct Recorded<'a> {
     kind: ChannelKind,
+    claimed: bool,
     identity: Identity,
     key: &'a SessionKey,
     cancel: &'a CancelToken,
@@ -202,6 +206,10 @@ struct Recorded<'a> {
 impl Channel for Recorded<'_> {
     fn kind(&self) -> ChannelKind {
         self.kind
+    }
+
+    fn claims_person(&self) -> bool {
+        self.claimed
     }
 
     fn authenticated_identity(&self) -> Option<Identity> {
@@ -215,6 +223,31 @@ impl Channel for Recorded<'_> {
     fn cancel(&self) -> CancelToken {
         self.cancel.clone()
     }
+}
+
+/// The event with which the bus closed a request when `entry` was made. That somebody approved is a decision and
+/// not calculated again. What the event says of the entry has to be true: its command, its parameters and its
+/// principal. An event that says something else is left out, and so the entry differs.
+fn approval(entry: &VerifiedEntry, command: &CommandId, args: &CValue) -> Result<Option<CValue>, NotRun> {
+    let Some(CValue::Arr(events)) = entry.payload().values.get(&Field::Events) else { return Ok(None) };
+    let commitment = params_commitment(args).map_err(NotRun::Failed)?;
+    let own = entry.payload().values.get(&Field::Identity);
+    let kind = entry.header().principal.kind.as_str();
+    for (i, event) in events.iter().enumerate() {
+        if entry.header().event_source(i).ok() != Some(EventSource::BusApproval) {
+            continue;
+        }
+        let CValue::Obj(e) = event else { return Ok(None) };
+        let Some(CValue::Obj(body)) = e.get("body") else { return Ok(None) };
+        let text = |s: &str| CValue::Str(s.to_string());
+        let holds = e.get("type") == Some(&text(REQUEST_APPROVED))
+            && body.get("command") == Some(&text(command.as_str()))
+            && body.get("params_commitment") == Some(&text(commitment.as_str()))
+            && matches!(body.get("approved_by"), Some(CValue::Obj(by))
+                if by.len() == 2 && by.get("id") == own && by.get("kind") == Some(&text(kind)));
+        return Ok(holds.then(|| event.clone()));
+    }
+    Ok(None)
 }
 
 impl RecordedRun {
@@ -252,8 +285,17 @@ impl RecordedRun {
         made_on: Option<&BranchName>,
         cancel: &CancelToken,
     ) -> Result<Rerun, NotRun> {
+        let (command, args) = recorded_call(entry)?;
+        let approval = approval(entry, &command, args)?;
         let mut draft = self.made(entry, made_on, Vec::new(), cancel)?;
         let DraftBody::Command(made) = &mut draft.body else { return Err(NotRun::NoEntry) };
+        if let Some(approval) = approval {
+            if made.event_sources.is_empty() {
+                made.event_sources = vec![EventSource::Handler; made.events.len()];
+            }
+            made.events.push(approval);
+            made.event_sources.push(EventSource::BusApproval);
+        }
         let decisions = made.replay.as_ref().map(|r| r.decisions.clone()).unwrap_or_default();
         made.replay = match entry.payload().values.get(&Field::Replay) {
             Some(record) => Some(Box::new(
@@ -297,14 +339,10 @@ impl RecordedRun {
         readings: Vec<Digest>,
         cancel: &CancelToken,
     ) -> Result<EntryDraft, NotRun> {
-        let HeaderBody::Command(recorded) = &entry.header().body else {
-            return Err(NotRun::Never("the entry holds no command".to_string()));
-        };
-        let command = CommandId::parse(&format!("{}@{}", recorded.id, recorded.major))
-            .map_err(|e| NotRun::Never(e.to_string()))?;
-        let args = entry.payload().values.get(&Field::Args);
-        let args = args.ok_or_else(|| NotRun::Never("the arguments are not in the project".to_string()))?;
-        self.env.seed.store(recorded.seed, Ordering::SeqCst);
+        let (command, args) = recorded_call(entry)?;
+        if let HeaderBody::Command(recorded) = &entry.header().body {
+            self.env.seed.store(recorded.seed, Ordering::SeqCst);
+        }
         let call = Invocation { consumed_r1: readings, ..Invocation::new(command, args.clone()) };
         self.run(entry, made_on, call, cancel)
     }
@@ -328,7 +366,7 @@ impl RecordedRun {
     }
 
     fn channel<'a>(&'a self, caller: Caller, cancel: &'a CancelToken) -> Recorded<'a> {
-        let Caller { user, kind, agent, named } = caller;
+        let Caller { user, kind, agent, named, claimed } = caller;
         let account = PrincipalId::from(&user);
         let mut subject = Identity::new(account.clone());
         if let Some(name) = named {
@@ -337,7 +375,7 @@ impl RecordedRun {
         }
         subject.os_user = Some(user);
         subject.client_id = agent.map(|(client, _)| client);
-        Recorded { kind, identity: subject, key: &self.key, cancel }
+        Recorded { kind, claimed, identity: subject, key: &self.key, cancel }
     }
 
     /// Whether the kind of principal that `entry` names may run `command`, by the registry and the matrix of
@@ -358,7 +396,8 @@ impl RecordedRun {
         cancel: &CancelToken,
     ) -> Result<EntryDraft, NotRun> {
         let caller = caller(entry, made_on)?;
-        let person = caller.kind == ChannelKind::Gui;
+        // The window of the app can name no path of the computer, so its exports are like those of a script.
+        let (person, window) = (caller.kind == ChannelKind::Gui, caller.claimed);
         if let Some((_, branch)) = &caller.agent {
             self.router.assume_agent_branch(&self.key, branch.clone()).map_err(NotRun::Failed)?;
         }
@@ -371,7 +410,7 @@ impl RecordedRun {
             let class = def.side_effect.as_str();
             return Err(NotRun::Never(format!("a command of class {class} is never run again")));
         }
-        if person && def.fs_effect == FsEffect::WriteRoot {
+        if person && !window && def.fs_effect == FsEffect::WriteRoot {
             return Err(NotRun::Never("an export that a person made is never run again".to_string()));
         }
         authorise_class(&principal, def).map_err(|e| NotRun::NotAllowed(e.to_string()))?;
@@ -396,6 +435,17 @@ impl RecordedRun {
     }
 }
 
+/// The command of `entry` and its arguments.
+fn recorded_call(entry: &VerifiedEntry) -> Result<(CommandId, &CValue), NotRun> {
+    let HeaderBody::Command(recorded) = &entry.header().body else {
+        return Err(NotRun::Never("the entry holds no command".to_string()));
+    };
+    let command = CommandId::parse(&format!("{}@{}", recorded.id, recorded.major));
+    let command = command.map_err(|e| NotRun::Never(e.to_string()))?;
+    let args = entry.payload().values.get(&Field::Args);
+    Ok((command, args.ok_or_else(|| NotRun::Never("the arguments are not in the project".to_string()))?))
+}
+
 /// Who recorded an entry, and the kind of channel that stands for them.
 struct Caller {
     user: OsUser,
@@ -404,6 +454,15 @@ struct Caller {
     agent: Option<(ClientId, BranchName)>,
     /// The agent as the principal, which works for `user` (D-072).
     named: Option<PrincipalId>,
+    /// The entry names the window of the app as its channel.
+    claimed: bool,
+}
+
+/// Whether `entry` says that its call came through the window of the app.
+fn from_window(entry: &VerifiedEntry) -> bool {
+    let Some(CValue::Obj(record)) = entry.payload().values.get(&Field::Replay) else { return false };
+    let Some(CValue::Obj(context)) = record.get("context") else { return false };
+    matches!(context.get(CHANNEL_CONTEXT), Some(CValue::Str(c)) if c == ChannelKind::Gui.as_str())
 }
 
 fn caller(entry: &VerifiedEntry, made_on: Option<&BranchName>) -> Result<Caller, NotRun> {
@@ -412,8 +471,10 @@ fn caller(entry: &VerifiedEntry, made_on: Option<&BranchName>) -> Result<Caller,
     };
     let user = OsUser::new(identity).map_err(|e| NotRun::Never(format!("the recorded identity: {e}")))?;
     match entry.header().principal.kind {
-        PrincipalKind::Human => Ok(Caller { user, kind: ChannelKind::Gui, agent: None, named: None }),
-        PrincipalKind::Script => Ok(Caller { user, kind: ChannelKind::Cli, agent: None, named: None }),
+        PrincipalKind::Human => {
+            Ok(Caller { user, kind: ChannelKind::Gui, agent: None, named: None, claimed: from_window(entry) })
+        }
+        PrincipalKind::Script => Ok(Caller { user, kind: ChannelKind::Cli, agent: None, named: None, claimed: false }),
         PrincipalKind::Agent => {
             let branch = made_on.map_or(entry.header().branch.as_str(), BranchName::as_str);
             let bad = |why: &str| NotRun::Never(format!("an agent on the branch {branch}: {why}"));
@@ -441,7 +502,7 @@ fn caller(entry: &VerifiedEntry, made_on: Option<&BranchName>) -> Result<Caller,
                 },
                 Some(_) => return Err(bad("for whom it worked cannot be read")),
             };
-            Ok(Caller { user, kind: ChannelKind::Mcp, agent: Some((client, parsed)), named })
+            Ok(Caller { user, kind: ChannelKind::Mcp, agent: Some((client, parsed)), named, claimed: false })
         }
         other => Err(NotRun::Never(format!("a change of a {other} principal is not replayed yet"))),
     }
@@ -468,6 +529,10 @@ pub fn differs(mut draft: EntryDraft, entry: &VerifiedEntry) -> Result<Vec<Strin
         // So does it with its place: the command ran on the branch that it comes from.
         draft.branch.clone_from(&header.branch);
         draft.logical_parent = header.logical_parent;
+    }
+    // An entry from before there were replay records has none to compare.
+    if let (DraftBody::Command(c), None) = (&mut draft.body, entry.payload().values.get(&Field::Replay)) {
+        c.replay = None;
     }
     let mut salts = entry.payload().recorded_salts();
     let built = build(&draft, header.seq, header.prev, &mut salts)

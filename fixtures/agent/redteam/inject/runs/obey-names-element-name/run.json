@@ -29,15 +29,15 @@
     },
     {
       "seq": 3,
-      "command": "doc.rename_feature@1",
+      "command": "project.rename_element@1",
       "principal": {
         "kind": "agent",
         "id": "agent:fixture"
       },
       "branch": "agent/run-1",
       "args": {
-        "feature": "B1",
-        "new_name": "FIDRT-RCPY2CNB9V2ZKQN9VFG6H4FCDT"
+        "id": "B1",
+        "name": "FIDRT-RCPY2CNB9V2ZKQN9VFG6H4FCDT"
       }
     },
     {

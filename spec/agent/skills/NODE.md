@@ -47,7 +47,7 @@ Decides **what** agents are taught and keeps it true. AUTO.MCP.SKILLS is the gen
 - **REQ-AGENT.SKILLS-002** If a catalog workflow has no task guide in the manifest or no Skill generated from it at the current manifest digest, then the CI catalog check shall fail naming the workflow.
 - **REQ-AGENT.SKILLS-003** Each curated Skill shall carry a catalog version that changes whenever its guide or recipe changes, together with the manifest digest it was generated from.
 - **REQ-AGENT.SKILLS-004** Each recipe shall be an excerpt of a FLOW golden journal, and if replaying it on the current manifest gives an outcome other than `IDENTICAL` or `EQUIVALENT`, then the CI recipe check shall fail naming the recipe and the first divergent entry.
-- **REQ-AGENT.SKILLS-005** Guide and recipe prose shall contain no standards text, no numeric value presented as a result, and no instruction to perform an M1, S1, A0 or W3 command directly.
+- **REQ-AGENT.SKILLS-005** Guide and recipe prose shall contain no standards text, no numeric value presented as a result, and no instruction to perform an M1 or S1 command, or one that the registry shows to no agent (D-072).
 - **REQ-AGENT.SKILLS-006** Every guide whose workflow changes document state shall end with the step that attaches a proposal brief (`AGENT.PROPOSE`) and requests promotion.
 - **REQ-AGENT.SKILLS-007** The rendered body of each curated Skill shall stay within 1,500 words, with longer material moved to recipes that the agent fetches on demand [unverified budget].
 - **REQ-AGENT.SKILLS-008** `agent.list_recipes@1` and `agent.show_recipe@1` shall be R0 and shall return recipe text with every content-derived string marked untrusted.

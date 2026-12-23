@@ -67,6 +67,22 @@ fn ac1_released_program_by_binding_and_for_a_person() {
     }
 }
 
+/// The window of the app gets what a script gets, and no trial or override.
+#[test]
+fn the_window_runs_what_a_script_runs() {
+    let window = common::window("alice");
+    for (state, flags, code) in [
+        ("registered", TRIAL, "not_released"),
+        ("draft", TRIAL, "not_released"),
+        ("deprecated", OVERRIDE, "deprecated"),
+    ] {
+        let (w, p) = (World::at(state), bracket());
+        let program = if state == "draft" { ProgramRef::Draft(&p) } else { identified() };
+        assert_eq!(prepare(&w, program, b120(), &window, flags).unwrap_err().code(), code, "{state}");
+    }
+    assert!(prepare(&World::at("released"), identified(), b120(), &window, RunFlags::default()).is_ok());
+}
+
 // ------------------------------------------------------------------ AC-2
 
 #[test]

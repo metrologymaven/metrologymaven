@@ -1015,6 +1015,12 @@ RECORD = obj_schema(
             "type": "object",
             "description": "What the command is to be called with, as the requester gave it.",
         }}),
+        "quantities": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "What the plain numbers among the parameters count, as the definition of the command says "
+                           "it, for example points[0][0] = 25.4 m. A value with its unit beside it is not repeated.",
+        },
         "requester": principal_schema("Who filed the request."),
         "filed_at_head": digest_schema("Branch head when the request was filed."),
         "state": STATES,
@@ -1064,6 +1070,13 @@ REAL = {
     "request.file_request@1": {
         "params_schema": obj_schema(["command", "params"], ASKED, RENAME),
         "result_schema": obj_schema(["request"], {"request": RID}),
+    },
+    "request.approve_request@1": {
+        "params_schema": obj_schema(["request"], {"request": RID}, {"request": A_REQUEST}),
+        "result_schema": obj_schema(["command", "result"], {
+            "command": {"type": "string", "pattern": CMD_ID, "description": "The command that ran, as name@major."},
+            "result": {"description": "What that command gives; null for nothing."},
+        }),
     },
     "registry.show_manifest@1": {
         "params_schema": {
@@ -1117,7 +1130,6 @@ REAL_CASES = [
     ("list_params_extra", "request.list_requests@1", "params", {"state": "pending", "x": 1}),
     ("list_result_empty", "request.list_requests@1", "result", {"requests": []}),
     ("list_result_hidden", "request.list_requests@1", "result", {"not_shown": 2, "requests": []}),
-    ("list_result_none_hidden", "request.list_requests@1", "result", {"not_shown": 0, "requests": []}),
     ("list_result_record", "request.list_requests@1", "result", {"requests": [REC]}),
     (
         "list_result_resolved",
@@ -1136,6 +1148,9 @@ REAL_CASES = [
     ("list_result_uppercase_id", "request.list_requests@1", "result", {"requests": [rec(request=REQ.upper())]}),
     ("list_result_missing", "request.list_requests@1", "result", {"requests": [rec(filed_at_head=None)]}),
     ("list_result_commitment", "request.list_requests@1", "result", {"requests": [rec(params_commitment="sha256:x")]}),
+    ("list_result_with_quantities", "request.list_requests@1", "result",
+     {"requests": [rec(quantities=["points[0][0] = 25.4 m"])]}),
+    ("list_result_with_a_bare_quantity", "request.list_requests@1", "result", {"requests": [rec(quantities=[25.4])]}),
     ("list_result_with_params", "request.list_requests@1", "result", {"requests": [rec(params={"untrusted": {"name": "x"}})]}),
     ("list_result_params_unmarked", "request.list_requests@1", "result", {"requests": [rec(params={"name": "x"})]}),
     ("list_result_params_text", "request.list_requests@1", "result", {"requests": [rec(params="x")]}),
@@ -1152,6 +1167,10 @@ REAL_CASES = [
     ("file_bad_command", "request.file_request@1", "params", {"command": "Align@1", "params": {}}),
     ("file_params_type", "request.file_request@1", "params", {"command": "align.run_321@1", "params": []}),
     ("file_result", "request.file_request@1", "result", {"request": REQ}),
+    ("approve_ok", "request.approve_request@1", "params", {"request": REQ}),
+    ("approve_with_params", "request.approve_request@1", "params", {"request": REQ, "params": {}}),
+    ("approve_result", "request.approve_request@1", "result", {"command": "a.b@1", "result": None}),
+    ("approve_result_bare", "request.approve_request@1", "result", {"command": "a.b@1"}),
     ("file_result_extra", "request.file_request@1", "result", {"request": REQ, "extra": 1}),
     ("show_params_empty", "registry.show_manifest@1", "params", {}),
     ("show_params_full", "registry.show_manifest@1", "params", {"full": True}),

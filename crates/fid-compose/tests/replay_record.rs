@@ -267,7 +267,7 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
     gaps
 }
 
-/// The commands of a person that `journal.replay_exact@1` never runs: they are W3 (D-107).
+/// The commands that `journal.replay_exact@1` never runs: they are W3 (D-107).
 const NEVER_RUN: [&str; 2] = ["align.adopt_alignment@1", "journal.protect_branch@1"];
 
 /// `journal.replay_exact@1` says the same of the project: every entry but those of `gaps` is
@@ -558,6 +558,10 @@ fn commands_on_reports_replay_from_their_entries() {
     let tables = [("resolved", report.clone()), ("root", s("root:work")), ("base", s("a"))];
     lab.run("report.export_csv@1", &tables);
     lab.run("report.export_spreadsheet@1", &file("a.xlsx"));
+    // A file that is there with its name composed in another way, as after a copy from a Mac.
+    fs::write(lab.base.join("Pru\u{308}f.pdf"), b"old").unwrap();
+    let over = [&file("Pr\u{fc}f.pdf")[..], &[("overwrite", CValue::Bool(true))]].concat();
+    lab.run("report.export_pdf@1", &over);
     lab.run("report.remove_block@1", &[("report", report.clone()), ("block", block)]);
     lab.run("report.remove_page@1", &[("report", report), ("page", page)]);
     assert_eq!(check(&lab), BTreeMap::new());
@@ -743,7 +747,7 @@ fn alignments_replay_from_their_entries() {
     l.run("align.delete_alignment@1", &[("alignment", s(&unused))]);
     let shown = send(&mut open(&l.base), "align.get_alignment@1", obj(&[("id", s(&fine))])).result.unwrap();
     let digest = text_at(&shown, &["digest"]).unwrap();
-    l.step("align.adopt_alignment@1", &[("alignment", s(&fine)), ("expected_digest", s(&digest))], Who::Human);
+    l.run("align.adopt_alignment@1", &[("alignment", s(&fine)), ("expected_digest", s(&digest))]);
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
 }
@@ -803,7 +807,7 @@ fn decisions_replay_from_their_entries() {
     let run = text_at(&l.run("project.create_run@1", &run), &["run"]).unwrap();
     let stage = text_at(&l.run("project.add_stage@1", &[("run", s(&run)), ("label", s("S"))]), &["stage"]).unwrap();
     l.run("project.set_active_stage@1", &[("stage", s(&stage))]);
-    l.step("decide.bind_rule@1", &[("plan_default", Bool(true)), rule()], Who::Human);
+    l.run("decide.bind_rule@1", &[("plan_default", Bool(true)), rule()]);
     l.run(
         "import.results_csv@1",
         &[
@@ -821,7 +825,7 @@ fn decisions_replay_from_their_entries() {
     let Obj(changed) = l.run("decide.change_rule@1", &changed) else { panic!() };
     let Arr(bindings) = &changed["bindings"] else { panic!() };
     let binding = text_at(&bindings[0], &["binding"]).unwrap();
-    l.step("decide.adopt_rule@1", &[("binding", s(&binding))], Who::Human);
+    l.run("decide.adopt_rule@1", &[("binding", s(&binding))]);
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
 }
@@ -1151,26 +1155,27 @@ fn other_file_commands_replay_from_the_copies_of_their_files() {
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
-/// What only a person does: the policy of a branch and a form map that they adopt.
+/// What only a person could do before D-072: the policy of a branch, a form map that they adopt and the times of a
+/// study. A script does it here.
 #[test]
-fn commands_of_people_replay_from_their_entries() {
-    let mut lab = Lab::new("replay-people");
+fn commands_once_kept_for_people_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-policy");
     lab.fixture("mig/templ/map/acme-form.xlsx", "blank.xlsx");
     lab.fixture("mig/templ/map/bindings.json", "bindings.json");
     let form = [("name", s("qa")), ("form", s("root:src/blank.xlsx")), ("bindings", s("root:src/bindings.json"))];
     let form = lab.run("migrate.import_form@1", &form);
     let of = |key: &str| s(&text_at(&form, &[key]).unwrap());
     let adopt = [("template", of("template_version")), ("expected_digest", of("form_map_digest"))];
-    lab.step("migrate.adopt_form_map@1", &adopt, Who::Human);
+    lab.run("migrate.adopt_form_map@1", &adopt);
     let session = [("agent_session", s("a1")), ("allow", Bool(true))];
-    lab.step("journal.set_branch_coediting@1", &[&[("branch", s("main"))], &session[..]].concat(), Who::Human);
-    lab.step("journal.protect_branch@1", &[("branch", s("main"))], Who::Human);
+    lab.run("journal.set_branch_coediting@1", &[&[("branch", s("main"))], &session[..]].concat());
+    lab.run("journal.protect_branch@1", &[("branch", s("main"))]);
     // The timing of a study needs the store of the acceptance tests in the project.
     let project = lab.base.join("p");
     fs::create_dir_all(project.join("acceptance/store")).unwrap();
     fs::write(project.join("acceptance/suite.json"), "{}").unwrap();
     lab.fixture("flow/study/valid.json", "study.json");
-    lab.step("accept.import_timing@1", &[("source", s("root:src/study.json"))], Who::Human);
+    lab.run("accept.import_timing@1", &[("source", s("root:src/study.json"))]);
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
 }
@@ -1246,6 +1251,16 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("report.set_header_ppap@1", "it needs the revisions of parts, which `fid` supplies to no project"),
     ("journal.accept_loss@1", "it tells what the project lacked when it ran, which no later one can show"),
     ("journal.promote_protected_branch@1", NEVER_AGAIN),
+    ("capture.attach_segment@1", NOBODY_LOOKED),
+    ("compare.point_create@1", NOBODY_LOOKED),
+    ("compare.point_evaluate@1", NOBODY_LOOKED),
+    ("compare.thickness_create_points@1", NOBODY_LOOKED),
+    ("capture.attach_track_segment@1", NOBODY_LOOKED),
+    ("capture.export_media@1", NOBODY_LOOKED),
+    ("capture.render_animation@1", NOBODY_LOOKED),
+    ("capture.start_recording@1", NOBODY_LOOKED),
+    ("capture.stop_recording@1", NOBODY_LOOKED),
+    ("capture.take_screenshot@1", NOBODY_LOOKED),
     ("program.answer_step@1", PROGRAMS),
     ("program.deprecate@1", NEVER_AGAIN),
     ("program.release@1", NEVER_AGAIN),
@@ -1259,21 +1274,13 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("script.unregister@1", NO_SCRIPTS),
     ("compare.edge_create_points@1", NOBODY_LOOKED),
     ("compare.edge_trim@1", NOBODY_LOOKED),
-    ("compare.point_create@1", NOBODY_LOOKED),
-    ("compare.point_evaluate@1", NOBODY_LOOKED),
-    ("compare.thickness_create_points@1", NOBODY_LOOKED),
     ("request.file_request@1", "the bus files it itself, and a replay runs only what a handler makes"),
-    ("capture.attach_segment@1", NOBODY_LOOKED),
-    ("capture.attach_track_segment@1", NOBODY_LOOKED),
-    ("capture.export_media@1", NOBODY_LOOKED),
-    ("capture.render_animation@1", NOBODY_LOOKED),
-    ("capture.start_recording@1", NOBODY_LOOKED),
-    ("capture.stop_recording@1", NOBODY_LOOKED),
-    ("capture.take_screenshot@1", NOBODY_LOOKED),
+    ("request.approve_request@1", APPROVED),
 ];
 const CHECKED: &str = "it appends its own entry: a replay checks that and runs nothing (tests/replay_life.rs)";
 const NOT_AUDITED: &str =
     "it reads files or devices that its entry does not keep, so its entries say that they have a gap";
+const APPROVED: &str = "its entry is that of the command it runs, which has the approval (tests/requests.rs)";
 const NOBODY_LOOKED: &str = "nobody has checked what it reads, so its entries have the gap `reads.unaudited`";
 const NEVER_AGAIN: &str = "it is of class W3, and no replay runs one";
 const NO_SCRIPTS: &str = "it needs a draft of a script, and no command makes one yet";
@@ -1459,6 +1466,62 @@ fn forge(dir: &Path, like: &VerifiedEntry, change: impl FnOnce(&mut fid_journal:
     req.blobs = named;
     req.salts = Some(salts);
     journal.append(req).unwrap();
+}
+
+/// Up to 2026-12-23 an alignment of a script named it as an agent with a session. Such an entry is as good as it was: a
+/// replay gives the same. An entry like it of the program itself is a difference. (A form did too; its digest covers the name, so none is forged here.)
+#[test]
+fn a_script_that_was_named_an_agent_replays() {
+    let mut lab = Lab::new("replay-named");
+    let matrix = ["1", "0", "0", "250", "0", "1", "0", "0", "0", "0", "1", "-40", "0", "0", "0", "1"];
+    let known = [
+        ("form", s("matrix4")),
+        ("order", s("row_major")),
+        ("length_unit", s("mm")),
+        ("direction", s("data_to_reference")),
+        ("matrix", list(&matrix)),
+    ];
+    lab.run("align.set_matrix@1", &known);
+    let older = fid_canon::Digest([9; 32]);
+    let project = lab.base.join("p");
+    let commands = entries(&project).into_iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_)));
+    for (step, like) in lab.steps.iter().zip(commands) {
+        for (registry, outcome) in [(older, "IDENTICAL"), (like.header().manifests.registry, "DIVERGENT")] {
+            let base = step.before.join(outcome);
+            fs::create_dir(&base).unwrap();
+            copy_dir(&step.before.join("p"), &base.join("p"));
+            let copy = base.join("p");
+            copy_dir(&project.join("blobs"), &copy.join("blobs"));
+            forge(&copy, &like, |draft| {
+                draft.manifests.registry = registry;
+                let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
+                let mut text = String::from_utf8(to_canonical_bytes(&Arr(c.events.clone())).unwrap()).unwrap();
+                // The actor of the event with a session, and the alignment of the element itself.
+                let now = r#""kind":"script","params""#;
+                assert!(text.contains(now) && text.contains(r#""result""#), "{text}");
+                text = text.replace(r#""kind":"script""#, r#""kind":"agent""#);
+                let at = text.rfind(r#""result":"#).unwrap() + 9;
+                text.insert_str(at + closing(&text[at..]), r#","session":"7""#);
+                let Arr(events) = fid_canon::parse(text.as_bytes()).unwrap() else { panic!() };
+                c.events = events;
+            });
+            let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+            h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+            let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+            assert_eq!(text_at(&report, &["aggregate"]).unwrap(), outcome, "{}: {report:?}", step.command);
+        }
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// The length of the JSON object that `text` begins with.
+fn closing(text: &str) -> usize {
+    let mut depth = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        depth += i32::from(*c == '{') - i32::from(*c == '}');
+        depth == 0
+    });
+    end.unwrap().0 + 1
 }
 
 /// REPORT-009: a header that says more than the command gave is a difference, whatever its events hold.

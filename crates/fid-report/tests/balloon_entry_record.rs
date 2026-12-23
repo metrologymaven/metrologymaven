@@ -419,7 +419,7 @@ fn the_uncertainty_and_the_decision_are_not_made_here() {
     assert_eq!(p.state(), before);
 }
 
-/// AC-5: the bus refuses an agent and a script because of the definitions, and the handlers too.
+/// AC-5: a person, an agent and a script enter and void a reading, and the record says who it was (D-072).
 #[test]
 fn ac5_everybody_enters_and_voids_and_it_says_who() {
     let defs = command_defs().unwrap();

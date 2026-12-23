@@ -652,12 +652,15 @@ fn bind_ac5_a_rule_counts_the_same_whoever_bound_it() {
         let mut forged = w.journal.events.clone();
         forged[1].principal_kind = PrincipalKind::Human;
         assert_eq!(replayed(&forged), ReplayOutcome::Divergent);
-        // The default rule is no matter for a person only either, and needs a reason from everybody.
+        // The bus lets them set the default too, and it asks them for the same reason as a person.
         let default = w.run(kind, SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}"}}"#)).unwrap_err();
         assert_eq!(default.to_string(), "reason_required");
-        w.run(kind, SET_DEFAULT_RULE, &format!(r#"{{"rule":"{GUARD}","reason":"r"}}"#)).unwrap();
-        assert_eq!(w.journal.events.len(), 3);
+        let with_reason = format!(r#"{{"rule":"{SIMPLE}","reason":"nightly"}}"#);
+        w.run(kind, SET_DEFAULT_RULE, &with_reason).unwrap();
         assert_eq!(replayed(&w.journal.events), ReplayOutcome::Identical);
+        forged = w.journal.events.clone();
+        forged[2].principal_kind = PrincipalKind::Human;
+        assert_eq!(replayed(&forged), ReplayOutcome::Divergent);
     }
 }
 
@@ -665,7 +668,7 @@ fn bind_ac5_a_rule_counts_the_same_whoever_bound_it() {
 fn bind_ac6_what_is_on_mcp() {
     for def in command_defs() {
         let id = format!("{}@{}", def.id, def.major);
-        assert_eq!(def.mcp_projection == Projection::Never, id == SET_DEFAULT_RULE, "{id}");
+        assert_eq!(def.mcp_projection, Projection::Exposed, "{id}");
         assert_eq!(def.side_effect == SideEffect::A0, id == SET_DEFAULT_RULE, "{id}");
         assert!(!def.human_only, "{id}");
     }
@@ -839,14 +842,43 @@ fn no_way_to_state_u_makes_the_guard_band_narrower() {
     }
 }
 
-/// An agent writes to its agent branch and nowhere else, everybody else never there (CONSTITUTION §3).
+/// An agent that a person lets write on `main` chooses rules there under its own name, and the journal replays (D-072).
+/// Whether it may write there is for the router of the bus.
 #[test]
-fn an_agent_chooses_rules_on_its_own_branch_only() {
-    for (kind, branch, reason) in [
-        (PrincipalKind::Agent, MAIN, "not_agent_branch"),
-        (PrincipalKind::Script, AGENT_BRANCH, "agent_branch"),
-        (PrincipalKind::Human, AGENT_BRANCH, "agent_branch"),
-    ] {
+fn an_agent_on_main_is_named() {
+    let (mut rules, agent) = (Rules::default(), principal(PrincipalKind::Agent));
+    let mut journal = Journal { kind: Some(PrincipalKind::Agent), ..Journal::default() };
+    let mut ctx = DecCtx {
+        model_connected: &|_, _, _| true,
+        principal: &agent,
+        branch: MAIN,
+        results: &Project,
+        declarations: &Declarations::default(),
+        book: &book(),
+        rules: &mut rules,
+        new_id: &mut || Ok("b".to_owned()),
+        journal: &mut journal,
+    };
+    let bound = dispatch(&mut ctx, BIND_RULE, &parse(bind(r#"["E-1"]"#, SIMPLE).as_bytes()).unwrap()).unwrap();
+    assert!(!format!("{bound:?}").contains("human"), "{bound:?}");
+    let default = format!(r#"{{"rule":"{SIMPLE}","reason":"nightly"}}"#);
+    dispatch(&mut ctx, SET_DEFAULT_RULE, &parse(default.as_bytes()).unwrap()).unwrap();
+    for e in &journal.events {
+        let event = String::from_utf8(e.event.clone()).unwrap();
+        assert!(event.contains(r#""author_kind":"agent""#) && event.contains(agent.id().as_str()), "{event}");
+    }
+    assert_eq!(replay(&Rules::default(), &book(), &journal.events).0, ReplayOutcome::Identical);
+    let mut forged = journal.events.clone();
+    forged[0].principal_kind = PrincipalKind::Human;
+    assert_eq!(replay(&Rules::default(), &book(), &forged).0, ReplayOutcome::Divergent);
+}
+
+/// Nobody but the agent writes on its branch (CONSTITUTION §3).
+#[test]
+fn only_an_agent_chooses_rules_on_its_branch() {
+    for (kind, branch, reason) in
+        [(PrincipalKind::Script, AGENT_BRANCH, "agent_branch"), (PrincipalKind::Human, AGENT_BRANCH, "agent_branch")]
+    {
         let (mut rules, mut journal) = (Rules::default(), Journal::default());
         let mut ctx = DecCtx {
             model_connected: &|_, _, _| true,

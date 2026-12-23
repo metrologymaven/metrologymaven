@@ -8,7 +8,7 @@ use fid_accept::{
     study::{ImportRoot, StudyError, StudyStore},
 };
 use fid_canon::CValue as V;
-use fid_types::{Digest, PrincipalKind};
+use fid_types::Digest;
 use std::collections::BTreeMap;
 fn v(bytes: &[u8]) -> V {
     fid_canon::parse(bytes).unwrap()
@@ -71,8 +71,9 @@ fn embedded_catalogue_is_compared_to_the_live_registry() {
     let defs = fid_accept::commands::command_defs().unwrap();
     assert_eq!(defs.len(), 4);
     let import = defs.iter().find(|d| d.id == "accept.import_timing").unwrap();
-    assert!(import.human_only);
-    assert_eq!(import.mcp_projection.as_str(), "request_only");
+    // A person, an agent and a script may import (D-072).
+    assert!(!import.human_only);
+    assert_eq!(import.mcp_projection.as_str(), "exposed");
 }
 struct File<'a>(&'a [u8]);
 impl ImportRoot for File<'_> {
@@ -83,17 +84,13 @@ impl ImportRoot for File<'_> {
     }
 }
 fn import(store: &mut StudyStore, raw: &[u8]) -> Result<V, StudyError> {
-    store.import_timing(PrincipalKind::Human, &File(raw), "root:imports/study.json")
+    store.import_timing(&File(raw), "root:imports/study.json")
 }
 #[test]
 fn aggregate_privacy_duplicate_and_exact_replay() {
     let mut store = StudyStore::default();
     let raw = data!("study/valid");
-    assert_eq!(
-        store.import_timing(PrincipalKind::Agent, &File(raw), "root:imports/study.json").unwrap_err().code,
-        "human_only"
-    );
-    assert!(store.import_timing(PrincipalKind::Human, &File(raw), "root:imports/../timing").is_err());
+    assert!(store.import_timing(&File(raw), "root:imports/../timing").is_err());
     let err = import(&mut store, data!("study/with-partname")).unwrap_err();
     assert_eq!((err.code, err.field.as_str()), ("study.forbidden_content", "part_name"));
     assert!(store.journal().is_empty());
@@ -281,12 +278,13 @@ fn authenticated_commands_cannot_change_the_import_root_or_bypass_privacy() {
         packages: &[],
     };
     let valid = obj("source", "root:imports/valid.json");
-    assert_eq!(project.invoke(&tool, IMPORT, &valid).unwrap_err().code, "human_only");
     assert!(project.invoke(&gui, IMPORT, &obj("source", "root:other/valid.json")).is_err());
     let issue = project.invoke(&gui, IMPORT, &obj("source", "root:imports/with-partname.json")).unwrap_err();
     assert_eq!((issue.code, issue.field.as_deref()), ("study.forbidden_content", Some("part_name")));
     assert!(!base.join("studies").exists());
-    assert_eq!(project.invoke(&gui, IMPORT, &valid).unwrap().exit_code, 0);
+    // The agent imports (D-072), and nobody the same again.
+    assert_eq!(project.invoke(&tool, IMPORT, &valid).unwrap().exit_code, 0);
+    assert_eq!(project.invoke(&gui, IMPORT, &valid).unwrap_err().code, "study.duplicate");
     let answer = project.invoke(&tool, SHOW, &obj("job", "JOB.ACC.02")).unwrap();
     let row = map(&array(&map(&answer.result)["aggregates"])[0]);
     for (key, val) in map(&v(data!("study/valid.expected"))) {

@@ -757,7 +757,18 @@ pub(super) fn observations_of(record: &ReplayRecord, seq: u64) -> Result<Observe
 /// Converts a slice of [`ReplayEntry`] values into a validated [`RecordedSpan`] for
 /// [`ObservationSource`] and [`crate::subst::preflight`].
 pub fn span_to_recorded_span(entries: &[ReplayEntry]) -> Result<RecordedSpan, RunError> {
-    convert_span(entries, true)
+    convert_span(entries, &|_| true)
+}
+
+/// [`span_to_recorded_span`] for a caller that finds out by itself what the entries `known` read: they are taken as ones
+/// that observed nothing here. Whatever the caller finds, it has to give to the command, and it has to refuse an entry
+/// whose command asks for anything else. Only an entry without a replay record can be one of them.
+pub fn span_to_recorded_span_but(
+    entries: &[ReplayEntry],
+    known: &dyn Fn(&ReplayEntry) -> bool,
+) -> Result<RecordedSpan, RunError> {
+    let without = |e: &ReplayEntry| e.payload.as_ref().is_some_and(|p| !p.values.contains_key(&Field::Replay));
+    convert_span(entries, &|e| !(without(e) && known(e)))
 }
 
 /// [`span_to_recorded_span`] that takes an entry without a replay record as one that observed
@@ -765,10 +776,13 @@ pub fn span_to_recorded_span(entries: &[ReplayEntry]) -> Result<RecordedSpan, Ru
 /// entries of older programs as identical although nobody recorded what they read.
 #[cfg(feature = "test-support")]
 pub fn span_to_recorded_span_trusting(entries: &[ReplayEntry]) -> Result<RecordedSpan, RunError> {
-    convert_span(entries, false)
+    convert_span(entries, &|_| false)
 }
 
-fn convert_span(entries: &[ReplayEntry], ask_for_record: bool) -> Result<RecordedSpan, RunError> {
+fn convert_span(
+    entries: &[ReplayEntry],
+    ask_for_record: &dyn Fn(&ReplayEntry) -> bool,
+) -> Result<RecordedSpan, RunError> {
     if entries.len() > MAX_STEPS {
         return Err(RunError::LimitExceeded(format!(
             "span has {} entries, exceeds MAX_STEPS ({MAX_STEPS})",
@@ -777,7 +791,7 @@ fn convert_span(entries: &[ReplayEntry], ask_for_record: bool) -> Result<Recorde
     }
     let mut steps = Vec::with_capacity(entries.len());
     for entry in entries {
-        steps.push(convert(entry, ask_for_record)?);
+        steps.push(convert(entry, ask_for_record(entry))?);
     }
     RecordedSpan::new(steps).map_err(|e| RunError::SpanInvalid(e.to_string()))
 }

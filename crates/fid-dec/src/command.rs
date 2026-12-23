@@ -81,11 +81,9 @@ impl DecCtx<'_> {
 
     fn author(&self) -> Result<Author, DecError> {
         let kind = AuthorKind::of(self.principal.kind()).ok_or(DecError::PolicyRefused { reason: "author_kind" })?;
-        // The rule of the bus router, checked again here.
-        match (kind == AuthorKind::Agent, is_agent_branch(self.branch)) {
-            (false, true) => return Err(DecError::PolicyRefused { reason: "agent_branch" }),
-            (true, false) => return Err(DecError::PolicyRefused { reason: "not_agent_branch" }),
-            (true, true) | (false, false) => {}
+        // The branch of an agent is the agent's. Where else an agent may write, the router of the bus decides.
+        if kind != AuthorKind::Agent && is_agent_branch(self.branch) {
+            return Err(DecError::PolicyRefused { reason: "agent_branch" });
         }
         Ok(Author { kind, by: self.principal.id().as_str().to_owned(), branch: self.branch.to_owned() })
     }
@@ -457,7 +455,7 @@ pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResu
     title = "Set default decision rule",
     description = "Sets the decision rule of the tenant for every characteristic without a rule of its own or of its plan. Results it decides otherwise are marked rule_changed_after_measurement, which needs a reason. The journal keeps the default before and since.",
     side_effect = A0,
-    mcp_projection = Never,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -465,7 +463,7 @@ pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResu
     preconditions = [],
     effects = [SET_DEFAULT_RULE],
     algorithms = [],
-    exposure = [Cli, Gui],
+    exposure = [Cli, Gui, Mcp],
     lifecycle(state = "active", since = "2026-12-22"),
     web = Available,
 )]

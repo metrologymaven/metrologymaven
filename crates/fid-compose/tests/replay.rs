@@ -565,7 +565,8 @@ fn a_cloud_of_more_chunks_than_an_entry_names_replays() {
 /// D-107, 5: a replay runs a command as the kind of principal that its entry names. Until D-072 a script could not
 /// have made this entry, and the replay called it a difference. Now a script may do what a person may, so it is
 /// a match, whatever the rules were when it was made. No command that a replay runs is left that a script may
-/// not call. What it does not run is an entry of a principal that it cannot stand for.
+/// not call ([`an_entry_that_its_principal_cannot_have_made_is_found`] has those it does not run). What it
+/// cannot judge is an entry of a principal that it cannot stand for.
 #[test]
 fn an_entry_is_replayed_as_the_principal_that_it_names() {
     let base = temp_dir("replay-rights");
@@ -608,6 +609,182 @@ fn an_entry_is_replayed_as_the_principal_that_it_names() {
         if outcome != "IDENTICAL" {
             assert!(at(item, &["reason"]).contains("a change of a service principal is not replayed"), "{item:?}");
         }
+    }
+}
+
+/// D-107, 5, after D-072: what stays closed to a script is motion, signatures and the two commands of the person or
+/// the administrator of the computer. An entry that says a script made one of them is a difference under the rules
+/// that it names. Of a person it is only not run again.
+#[test]
+fn an_entry_that_its_principal_cannot_have_made_is_found() {
+    let base = temp_dir("replay-closed");
+    let dir = new_project(&base);
+    points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let last = journal_all(&dir);
+    let like = entries(&dir, last).pop().unwrap();
+    let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
+    let cases = [
+        ("script", "settings.set_admin_value", PrincipalKind::Script, now, "DIVERGENT", "cannot have made the entry"),
+        (
+            "consent",
+            "settings.set_telemetry_consent",
+            PrincipalKind::Script,
+            now,
+            "DIVERGENT",
+            "cannot have made the entry",
+        ),
+        (
+            "older",
+            "settings.set_admin_value",
+            PrincipalKind::Script,
+            other,
+            "NOT_REPLAYABLE",
+            "by the rules of this program",
+        ),
+        ("person", "settings.set_admin_value", PrincipalKind::Human, now, "NOT_REPLAYABLE", "nobody has checked"),
+    ];
+    for (name, command, kind, registry, outcome, why) in cases {
+        std::fs::create_dir(base.join(name)).unwrap();
+        let copy = base.join(name).join("p");
+        copy_dir(&dir, &copy);
+        let mut like = like.clone();
+        let HeaderBody::Command(c) = &mut like.header.body else { panic!() };
+        c.id = command.to_string();
+        let record = like.payload.as_ref().unwrap().values.get(&Field::Replay);
+        // Neither command writes anything into a project.
+        append_as(&copy, "main", &like, record, by(kind, &like), registry, |events| *events = CValue::Arr(vec![]));
+        let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), outcome, "{name}: {report:?}");
+        assert!(format!("{item:?}").contains(why), "{name}: {item:?}");
+    }
+}
+
+/// Older versions kept no inputs. Where a command reads nothing but its new IDs, these are taken from the event and all
+/// else is calculated again, so such an entry keeps its proof, and a changed one is still found.
+#[test]
+fn an_entry_without_inputs_replays_from_its_event() {
+    let base = temp_dir("replay-no-inputs");
+    let dir = new_project(&base);
+    let empty = base.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    copy_dir(&dir, &empty.join("p"));
+    let points = points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let like = entries(&dir, journal_all(&dir)).pop().unwrap();
+    let blobs = dir.join("blobs");
+    let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
+    // A header that says something else, with every number right: another place in the project, or an approval.
+    let forged = |name: &str, change: &dyn Fn(&mut ReplayEntry)| {
+        let copy = base.join(name).join("p");
+        std::fs::create_dir(base.join(name)).unwrap();
+        copy_dir(&empty.join("p"), &copy);
+        copy_dir(&blobs, &copy.join("blobs"));
+        let mut like = like.clone();
+        change(&mut like);
+        append_as(&copy, "main", &like, None, by(PrincipalKind::Script, &like), other, |_| {});
+        let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), "DIVERGENT", "{name}: {item:?}");
+        assert!(at(item, &["reason"]).contains("the entry differs in"), "{name}: {item:?}");
+    };
+    forged("assistant", &|like| like.header.ai_assistance = fid_journal::AiAssistance::Executed);
+    // One that stands behind an entry from before a change drops that change from the project, with no undo.
+    {
+        std::fs::create_dir(base.join("parent")).unwrap();
+        let copy = base.join("parent").join("p");
+        copy_dir(&empty.join("p"), &copy);
+        let mut t = open(&base.join("parent"), OpenMode::Write);
+        let made = send(&mut t, "project.create_group@1", obj(&[("name", s("G"))]));
+        let id = text_at(made.result.as_ref().unwrap(), &["group"]).unwrap();
+        let first = made.journal_entry_hash.unwrap().to_string();
+        send(&mut t, "project.rename_element@1", obj(&[("id", s(&id)), ("name", s("H"))]));
+        drop(t);
+        copy_dir(&blobs, &copy.join("blobs"));
+        let mut like = like.clone();
+        like.header.logical_parent = Some(fid_canon::Digest(fid_types::Digest::parse(&first).unwrap().to_bytes()));
+        append_as(&copy, "main", &like, None, by(PrincipalKind::Script, &like), other, |_| {});
+        let mut t = open(&base.join("parent"), OpenMode::Read);
+        let whole = send(&mut t, "journal.replay_exact@1", obj(&[]));
+        assert_eq!(whole.outcome, Outcome::Failed);
+        assert!(format!("{whole:?}").contains("does not link to prior branch state"), "{whole:?}");
+        // Nor alone, where nothing before it is looked at.
+        let alone = journal_all(&copy).to_string();
+        let report = replay(&mut t, &[("from_seq", s(&alone))]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), "DIVERGENT", "{item:?}");
+        assert!(at(item, &["reason"]).contains("logical_parent"), "{item:?}");
+    }
+    let cases = [
+        ("older", other, None, "IDENTICAL", ""),
+        ("changed", other, Some(("ring", "disc")), "DIVERGENT", "differ"),
+        // This program always writes what a command read, so an entry of it without that has lost something.
+        ("own", now, None, "NOT_REPLAYABLE", "did not keep its inputs"),
+    ];
+    for (name, registry, change, outcome, why) in cases {
+        let copy = base.join(name).join("p");
+        std::fs::create_dir(base.join(name)).unwrap();
+        copy_dir(&empty.join("p"), &copy);
+        copy_dir(&blobs, &copy.join("blobs"));
+        append_as(&copy, "main", &like, None, by(PrincipalKind::Script, &like), registry, |events| {
+            if let Some((from, to)) = change {
+                edit(events, from, to);
+            }
+        });
+        let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), outcome, "{name}: {item:?}");
+        let CValue::Obj(fields) = item else { panic!() };
+        assert_eq!(fields.contains_key("ids_from_events"), name != "own", "{item:?}");
+        assert!(format!("{item:?}").contains(why) && format!("{:?}", fields).contains(&at(item, &["command"])));
+        assert_eq!(format!("{report:?}").contains("which were taken from the events"), name != "own", "{report:?}");
+    }
+    assert!(!points.is_empty());
+}
+
+/// An entry of another version of the program: a call that this one refuses says nothing about it, and a difference
+/// names the version. Under the version of this program both are differences.
+#[test]
+fn an_entry_of_another_version_is_not_accused() {
+    let base = temp_dir("replay-version");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let ring = points(&mut t, "ring", &ring(0.0));
+    let e = send(&mut t, "project.rename_element@1", obj(&[("id", s(&ring)), ("name", s("first"))]));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    drop(t);
+    let last = journal_all(&dir);
+    let mut like = entries(&dir, last).pop().unwrap();
+    // Each copy follows the last entry.
+    like.header.logical_parent = None;
+    let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
+    const VERSIONS: &str = "the difference may be one between the versions";
+    let cases = [
+        ("unknown-now", true, now, "DIVERGENT", "the command fails", false),
+        ("unknown-then", true, other, "NOT_REPLAYABLE", "another version of the program recorded the call", false),
+        ("event-now", false, now, "DIVERGENT", "", false),
+        ("event-then", false, other, "DIVERGENT", VERSIONS, true),
+    ];
+    for (name, parameter, registry, outcome, why, versions) in cases {
+        std::fs::create_dir(base.join(name)).unwrap();
+        let copy = base.join(name).join("p");
+        copy_dir(&dir, &copy);
+        let mut like = like.clone();
+        let payload = like.payload.as_mut().unwrap();
+        let Some(CValue::Obj(args)) = payload.values.get_mut(&Field::Args) else { panic!() };
+        args.insert("name".to_string(), s("second"));
+        if parameter {
+            args.insert("gone_since".to_string(), CValue::Bool(true));
+        }
+        let record = payload.values.get(&Field::Replay).cloned();
+        append_as(&copy, "main", &like, record.as_ref(), by(PrincipalKind::Script, &like), registry, |events| {
+            // It says another name than the call gave.
+            edit(events, "first", "third");
+        });
+        let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), outcome, "{name}: {item:?}");
+        let reason = at(item, &["reason"]);
+        assert!(reason.contains(why) && reason.contains(VERSIONS) == versions, "{name}: {reason}");
     }
 }
 
