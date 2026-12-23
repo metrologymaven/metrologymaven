@@ -1674,11 +1674,12 @@ impl TrimIndex {
         }
     }
 
-    /// How many runs and segments one [`classify_uv`] looks at, about: the segments of a few runs, and as
-    /// many parts of the tree of runs as a line through a plane full of them meets.
+    /// How many parts, runs and segments one [`classify_uv`] looks at, about: the segments of a few runs,
+    /// the way down the tree of runs, and the loops that a line through a face full of them meets. (Counted
+    /// on plates with 256 to 4,096 holes: at most this.)
     pub(crate) fn effort(&self) -> u64 {
         let n = self.segments().len();
-        n.min(4 * (n / RUN).isqrt() + 4 * RUN) as u64
+        n.min(4 * RUN + 8 * (n.max(1).ilog2() as usize + self.loops.len().isqrt())) as u64
     }
 
     /// Periods that loop `j` of [`TrimIndex::segments`] winds.

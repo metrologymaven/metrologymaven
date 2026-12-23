@@ -37,8 +37,8 @@ pub use edge::{
 };
 pub use face::{
     mesh_face, FaceChecks, FaceFailReason, FaceFailed, FaceMesh, FaceMeshParams, FaceNote, SeedReport, VertexRef,
-    CURVATURE_GRID, DEFAULT_MAX_SEEDS, DEFAULT_MAX_WORK, JOIN_REL, MAX_SEEDS_LIMIT, MAX_WORK_LIMIT, ORIENT_MARGIN,
-    REG_LEAST, REG_PER_CELL, SEED_CLEARANCE,
+    CURVATURE_GRID, DEFAULT_MAX_SEEDS, DEFAULT_MAX_WORK, JOIN_REL, LOOPS_PER_WORK, MAX_SEEDS_LIMIT, MAX_WORK_LIMIT,
+    ORIENT_MARGIN, REG_LEAST, REG_PER_CELL, SEED_CLEARANCE,
 };
 pub use refine::{
     refine_face, FaceTolerance, RefineParams, RefineReport, ToleranceCause, DEFAULT_MAX_TRIS_FACE, PATTERN, SHORTEST,

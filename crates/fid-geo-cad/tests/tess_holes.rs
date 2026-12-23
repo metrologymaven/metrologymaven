@@ -51,6 +51,13 @@ fn plane_with_a_thousand_round_holes() {
     }
 }
 
+/// More holes than one work bound is for.
+#[test]
+fn a_perforated_sheet() {
+    let (body, exact) = sheet(64, 40);
+    covers(&drawn(&body, 1e-4), exact, 64, 40, 1e-4);
+}
+
 /// The whole part is closed, and its two sides are the same size.
 #[test]
 fn plate_drilled_through() {
@@ -80,14 +87,13 @@ fn plane_with_rows_of_slots() {
 #[test]
 #[ignore = "prints times"]
 fn times() {
-    for (nx, ny) in [(16, 16), (32, 32), (48, 48)] {
+    for (name, n) in [("plane", 32), ("plate", 32), ("plane", 64)] {
         for chordal_m in [1e-4, 1e-5] {
-            for (name, body) in [("plane", sheet(nx, ny).0), ("plate", plate(nx, ny).0)] {
-                let at = std::time::Instant::now();
-                let t = drawn(&body, chordal_m);
-                let (s, n) = (at.elapsed().as_secs_f64(), t.mesh.triangle_count());
-                println!("{name}, {} holes, {chordal_m} m: {s:.2} s, {n} triangles", nx * ny);
-            }
+            let body = if name == "plane" { sheet(n, n).0 } else { plate(n, n).0 };
+            let at = std::time::Instant::now();
+            let t = drawn(&body, chordal_m);
+            let (s, tris) = (at.elapsed().as_secs_f64(), t.mesh.triangle_count());
+            println!("{name}, {} holes, {chordal_m} m: {s:.2} s, {tris} triangles", n * n);
         }
     }
 }

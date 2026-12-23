@@ -133,7 +133,8 @@
 //!
 //! Every walk step, flip, predicate group, bucket registration and classification counts
 //! against `max_work` ([`FaceFailReason::Budget`] beyond it), so the work is bounded however
-//! the caller's input is shaped; the seeds are bounded by `max_seeds`.
+//! the caller's input is shaped; the seeds are bounded by `max_seeds`. A face with many loops has the
+//! bound once more for every [`LOOPS_PER_WORK`] of them.
 //!
 //! # Determinism (D0, KNP-1)
 //!
@@ -161,6 +162,9 @@ pub const DEFAULT_MAX_SEEDS: usize = 65_536;
 pub const MAX_SEEDS_LIMIT: usize = 4_194_304;
 /// Default work bound (walk steps, flips, predicate groups, classifications): 2^27.
 pub const DEFAULT_MAX_WORK: u64 = 134_217_728;
+/// A face has the work bound once more for every full number of loops like this, so that a perforated
+/// sheet is not refused for its size: the work of a hole does not hang on how many there are.
+pub const LOOPS_PER_WORK: u64 = 1_024;
 /// Largest accepted `max_work`: 2^40.
 pub const MAX_WORK_LIMIT: u64 = 1_099_511_627_776;
 /// A seed closer than this fraction of the seed spacing to a boundary segment is dropped.
@@ -212,7 +216,7 @@ pub struct FaceMeshParams {
     pub trim_tol_m: f64,
     /// Most interior seeds, at most [`MAX_SEEDS_LIMIT`].
     pub max_seeds: usize,
-    /// Work bound, 1 to [`MAX_WORK_LIMIT`].
+    /// Work bound, 1 to [`MAX_WORK_LIMIT`], for a face with fewer loops than [`LOOPS_PER_WORK`].
     pub max_work: u64,
     /// The angular tolerance that the mesh is refined to afterwards, if it is. The refinement does not
     /// split the cuts of rule 3, so they are divided for it and for half of `chordal_m`.
@@ -1849,6 +1853,8 @@ fn run(
     let first_new = edges.points.len() as u64;
     let mut cuts = 0;
     let mut polys: Vec<Poly> = if s.periods() == [None, None] {
+    let shares = 1 + f.loops().len() as u64 / LOOPS_PER_WORK;
+    let params = &FaceMeshParams { max_work: params.max_work.saturating_mul(shares), ..*params };
         loops.into_iter().map(|l| l.0).collect()
     } else {
         cut::turn_at_poles(s, &mut loops, reversed);
