@@ -1708,6 +1708,7 @@ dependencies = [
  "fid-scan-preview",
  "fid-store",
  "fid-surface",
+ "fid-testkit",
  "fid-types",
  "fid-unc",
  "fid-unc-fit",
