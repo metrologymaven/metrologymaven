@@ -994,7 +994,9 @@ fn a_file_of_an_earlier_csv_export_is_not_left_without_a_word() {
     let pc = Computer::new("leftovers");
     results_file(&pc);
     import(&pc, "results", &[]);
-    let clean = new_report(&pc);
+    // The digest of an export stands for the report as it was then.
+    let args = ["report", "export-csv", "--resolved", &new_report(&pc), "--root", "root:out", "--base", "first"];
+    let clean = text(&pc.done(&args), &["report"]);
     let export = |report: &str, more: &[&str]| -> Vec<String> {
         let args = ["report", "export-csv", "--resolved", report, "--root", "root:out", "--base", "same"];
         let CValue::Obj(result) = pc.done(&[&args[..], more].concat()) else { panic!() };
