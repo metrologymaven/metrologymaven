@@ -900,7 +900,12 @@ fn an_attached_uncertainty_is_that_of_one_measurement() {
     let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
     let done = p.done(false, COMMIT, &attach("C01", &digest));
     for answer in [&done, &explain(&p), &p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))])] {
-        assert_eq!((shown(answer), texts(answer, "warnings").len()), (first.clone(), 1));
+        assert_eq!(shown(answer), first);
+        // It is far below the one before, and 0.002 um is less than any length measuring machine reaches.
+        let warnings = texts(answer, "warnings");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("less than half of another one"), "{warnings:?}");
+        assert!(warnings[1].contains("0.000002 mm is smaller than length measuring machines reach"), "{warnings:?}");
     }
     // Also once that stage is removed: its data stays in the project.
     p.done(true, "project.remove_stage@1", &[("stage", s(&removed))]);
