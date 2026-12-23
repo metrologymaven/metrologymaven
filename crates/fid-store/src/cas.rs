@@ -485,8 +485,12 @@ impl BlobStore {
         Ok(Address::Object(ObjectRef { manifest_digest: m.digest, size }))
     }
 
-    /// [`BlobStore::put`] of an in-memory slice.
+    /// [`BlobStore::put`] of an in-memory slice. One that fits in a blob needs no buffer: filling one of
+    /// [`CHUNK_SIZE`] with zeros took most of the time of a journal append.
     pub fn put_bytes(&self, bytes: &[u8], opts: PutOpts) -> Result<Address, CasError> {
+        if bytes.len() as u64 <= CHUNK_SIZE {
+            return self.write_blob(bytes, opts).map(Address::Blob);
+        }
         self.put(bytes, opts)
     }
 
