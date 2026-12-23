@@ -87,8 +87,8 @@ Synthetic cubes and broken variants under `fixtures/io/mesh/stl/` (CC-BY-4.0, ge
 ## Open questions
 
 - Whether the importer should weld coincident vertices into an indexed mesh is a SCAN processing choice; this leaf keeps triangle soup to stay lossless.
-- Build: the stored payload keeps the vertices of the file. `staged::joined`, through which every command reads imported meshes of every format, joins vertices with equal coordinates (no tolerance), so that loose triangles and the two sides of a seam are one surface. Without it a comparison takes their edges for a border and gives a point inside the material a positive deviation.
-- Build: whether an imported mesh is inside out is looked at in every import, because the reader does not know the role. For 10 million triangles that share no corner by number this took 7.8 s in a release build on a shared cloud machine, on top of the reading that REQ-005 is about. The normals of PLY and OBJ files are not compared with the order of the corners.
+- Build: the stored payload keeps the vertices of the file. `staged::joined`, through which every command reads imported meshes of every format, makes one surface of what the file splits: vertices at the same place (no tolerance) become one where that joins two loose edges, as at a seam or between loose triangles; where more loose edges meet, first the two of one body. Without it a comparison takes the edges for a border and gives a point inside the material a positive deviation. Bodies that touch and have vertices of their own stay apart. Loose triangles of bodies that touch with a whole side cannot be told apart: a comparison then finds no value on those bodies, and the import warns `bodies_touch`.
+- Build: whether an imported mesh is inside out is looked at in every import, because the reader does not know the role. For 10 million triangles that share no corner by number this took 4.4 s in a release build on a shared cloud machine, on top of the reading that REQ-005 is about. The normals of PLY and OBJ files are not compared with the order of the corners.
 
 ## Children
 

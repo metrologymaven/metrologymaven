@@ -97,8 +97,9 @@ pub fn decode(bytes: &[u8], unit: LengthUnit, frame: FrameRef, budget: &mut Budg
     }
 }
 
-/// The mesh with its equal vertices joined, in the order of the file: triangles that share no vertex by number, and
-/// those on the two sides of a seam, are then one surface. A mesh without equal vertices is as it was.
+/// The mesh with the vertices joined that are one corner of a surface, in the order of the file: triangles that share
+/// no vertex by number, and those on the two sides of a seam, are then one surface. Bodies that touch each other
+/// keep vertices of their own. A mesh without equal vertices is as it was.
 pub fn joined(mesh: Mesh, budget: &mut Budget) -> Result<Mesh, IoError> {
     if mesh.vertex_attrs() != &AttributeSet::default() {
         return Ok(mesh);

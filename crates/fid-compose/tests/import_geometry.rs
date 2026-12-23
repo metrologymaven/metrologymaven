@@ -309,6 +309,19 @@ fn a_nominal_with_split_vertices_is_one_surface() {
         // Both lie inside the material, 0.04 mm from a side, over an edge of the block.
         assert!((low + 4e-5).abs() < 1e-8 && (high + 4e-5).abs() < 1e-8, "{per}: {low} {high}");
     }
+    // A second body of its own that touches the first with a whole side takes no value away.
+    let mut text = String::new();
+    for x in [0., SIZE[0]] {
+        text.extend(points.iter().map(|p| format!("v {} {} {}\n", p[0] + x, p[1], p[2])));
+    }
+    for first in [1, 1 + points.len()] {
+        let side = |t: &[usize; 3]| format!("f {} {} {}\n", first + t[0], first + t[1], first + t[2]);
+        text.extend(triangles.iter().map(side));
+    }
+    fs::write(base.join("in/two.obj"), text).unwrap();
+    let (made, low, high) = off_from(&base, "two.obj", &actual, "none");
+    assert!((low + 4e-5).abs() < 1e-8 && (high + 4e-5).abs() < 1e-8, "{low} {high}");
+    assert!(!format!("{made:?}").contains("facing_not_checked"), "{made:?}");
     fs::remove_dir_all(base).unwrap();
 }
 
