@@ -89,7 +89,7 @@ fn params_schema(what: What) -> CValue {
             ("variant", choices(&variants, "uv: the points of a face at given surface parameters. project: the feet of the perpendiculars from locations onto a face or a whole body. mesh: the closest points of a mesh.")),
             ("face", entity(&format!("{face} Needed for uv; without it project takes the whole body."))),
             ("uv", queries(pair(ratio(), "One pair (u, v). For a plane they are metres along its axes, for a cylinder an angle in radians and metres, for a sphere and a torus two angles in radians, for a NURBS face its own parameters."), "The parameter pairs; only for uv.")),
-            ("locations", queries(three(limited(length()), "One location in the coordinates of the nominal geometry."), "The locations; only for project and mesh.")),
+            ("locations", queries(three(limited(length()), "One location in the coordinates of the nominal geometry."), "The locations; only for project and mesh. A plain number is in metres.")),
             ("max_distance", saying(length(), "The largest distance at which a point counts; without it, any. Not negative. Not for uv.")),
             ("topo_tol", saying(above_0(length()), &format!("The band around the boundary of a face within which a point still belongs to it; {TOPO_TOL_M:e} m if omitted. Not for mesh."))),
         ]),

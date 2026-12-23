@@ -15,8 +15,12 @@ use std::collections::BTreeSet;
 const OPEN: &[(&str, &str, &str)] = &[
     // The schemas of these belong to other nodes, which close them.
     ("align.", "", "ALN closes it"),
+    ("check.", "", "GDT closes it"),
     ("cloud.", "", "SCAN closes it"),
     ("compare.", "", "SCAN closes it"),
+    ("export.list_formats", "", "IO closes it: what a format is and which options it has"),
+    ("gdt.", "", "GDT closes it"),
+    ("import.list_formats", "", "IO closes it: what a format is and which options it has"),
     ("import.score_fidelity", "", "IO closes it: counts of entities"),
     ("mesh.", "", "SCAN closes it"),
     ("migrate.", "", "MIG closes it: forms of another program"),

@@ -85,20 +85,19 @@ pub const ADDITIVE: &[&str] = &[
     "geo.resolve_selection@1",
     "journal.create_branch@1",
     "journal.request_promote_branch@1",
+    "project.close_project@1",
     "project.create_group@1",
     "project.create_part@1",
     "project.create_plan@1",
     "project.create_revision@1",
     "project.create_run@1",
+    "project.open_project@1",
     "request.file_request@1",
 ];
 
-/// Commands `name@major` of a reading class that write something: opening a project notes the
-/// session in its journal and the project in the list of recent ones, closing it writes a
-/// checkpoint, the levels of detail go into a store on disk, and a highlight changes what the person
-/// at the screen sees. They only add. In byte order.
-pub const LEAVES_A_TRACE: &[&str] =
-    &["geo.build_lod@1", "project.close_project@1", "project.open_project@1", "view.highlight@1"];
+/// Commands `name@major` of a reading class that write something: the levels of detail go into a store on disk, and
+/// a highlight changes what the person at the screen sees. They only add. In byte order.
+pub const LEAVES_A_TRACE: &[&str] = &["geo.build_lod@1", "view.highlight@1"];
 
 /// Whether `command` is in [`ADDITIVE`].
 pub fn is_additive(command: &str) -> bool {

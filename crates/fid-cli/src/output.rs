@@ -643,11 +643,14 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
     for (label, key) in [("warning", "warnings"), ("doubt", "doubts"), ("advice", "advice")] {
         // Those of an import or export are with the rest of its report.
         let Some(CValue::Arr(all)) = o.get(key).filter(|_| key != "warnings" || !is_report(o)) else { continue };
+        // A warning is read together with those of a report, so it shows hidden characters as they do.
+        let shown = if key == "warnings" { escaped } else { sanitize };
+        let text = |v: Option<&CValue>| if let Some(CValue::Str(t)) = v { Some(shown(t)) } else { None };
         // A printout that has it already says it once.
         let printed = |t: &str| match o.get("printout") {
-            Some(CValue::Arr(lines)) => lines.iter().any(
-                |l| matches!(l, CValue::Str(l) if { let l = sanitize(l); l == t || l.ends_with(&format!(": {t}")) }),
-            ),
+            Some(CValue::Arr(lines)) => lines
+                .iter()
+                .any(|l| matches!(l, CValue::Str(l) if { let l = shown(l); l == t || l.ends_with(&format!(": {t}")) })),
             _ => false,
         };
         for w in all.iter().take(MAX_WARNINGS) {
@@ -662,7 +665,7 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
                 }
                 w => text(Some(w)),
             };
-            let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();
+            let raw = || to_canonical_bytes(w).map(|b| shown(&String::from_utf8_lossy(&b))).unwrap_or_default();
             let said = said.unwrap_or_else(raw);
             let line = format!("{label}: {said}");
             if !printed(&said) && !s.lines().any(|before| before == line) {

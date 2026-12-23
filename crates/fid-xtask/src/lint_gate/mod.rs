@@ -346,10 +346,14 @@ pub fn crate_of<'a>(dirs: &[(PathBuf, &'a str)], file: &Path) -> Option<&'a str>
 
 /// Scans the shipped code of every member, on all processors. Also gives the number of files read.
 fn scan_packages(root: &Path, packages: &[PackageFmtInfo]) -> Result<(Vec<Finding>, usize), String> {
+    // A module can be linked from another member, whose own scan reads the file.
+    let all: BTreeSet<PathBuf> = packages.iter().flat_map(|p| shipped_files(p).map(|f| relative(root, f))).collect();
     let workers = std::thread::available_parallelism().map_or(1, usize::from).min(packages.len()).max(1);
+    let all = &all;
     let parts = std::thread::scope(|s| {
-        let threads: Vec<_> =
-            (0..workers).map(|w| s.spawn(move || scan_some(root, packages.iter().skip(w).step_by(workers)))).collect();
+        let threads: Vec<_> = (0..workers)
+            .map(|w| s.spawn(move || scan_some(root, packages.iter().skip(w).step_by(workers), all)))
+            .collect();
         threads
             .into_iter()
             .map(|t| t.join().unwrap_or_else(|_| Err("the scan stopped".into())))
@@ -360,9 +364,18 @@ fn scan_packages(root: &Path, packages: &[PackageFmtInfo]) -> Result<(Vec<Findin
     Ok((parts.into_iter().flat_map(|(f, _)| f).collect(), files))
 }
 
+/// The files of a member that are not only for its tests, benches and examples.
+fn shipped_files(p: &PackageFmtInfo) -> impl Iterator<Item = &PathBuf> {
+    p.files.iter().filter(|path| {
+        let first = path.strip_prefix(&p.pkg_dir).ok().and_then(|r| r.components().next());
+        !matches!(first, Some(Component::Normal(d)) if d == "tests" || d == "benches" || d == "examples")
+    })
+}
+
 fn scan_some<'a>(
     root: &Path,
     packages: impl Iterator<Item = &'a PackageFmtInfo>,
+    all: &BTreeSet<PathBuf>,
 ) -> Result<(Vec<Finding>, usize), String> {
     let mut findings = Vec::new();
     let mut files = 0;
@@ -372,11 +385,7 @@ fn scan_some<'a>(
         let mut shipped = BTreeSet::new();
         let mut read = BTreeSet::new();
         let mut linked = Vec::new();
-        for path in &p.files {
-            let first = path.strip_prefix(&p.pkg_dir).ok().and_then(|r| r.components().next());
-            if matches!(first, Some(Component::Normal(d)) if d == "tests" || d == "benches" || d == "examples") {
-                continue;
-            }
+        for path in shipped_files(p) {
             let file = relative(root, path);
             let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", slashes(&file)))?;
             let s = scan::scan(&file, &text);
@@ -390,7 +399,7 @@ fn scan_some<'a>(
         for (file, line, to) in linked {
             if read.contains(&to) {
                 shipped.insert(to.with_extension(""));
-            } else {
+            } else if !all.contains(&to) {
                 let text = scan::UNFOLLOWED.to_string();
                 of_crate.push(Finding { line, ..Finding::of_file(&file, Code::Unscanned, text) });
             }

@@ -141,9 +141,9 @@ fn json_stays_si_and_the_readable_text_does_not() {
     assert!(print(&env, true, true).contains(r#""r":0.0127"#));
     assert!(print(&env, false, true).contains(r#"result: {"r":"12.7 mm"}"#));
     assert!(print(&env, false, false).contains(r#"result: {"r":0.0127}"#));
-    // A name that turns the text round shows that something was there.
+    // A name that turns the text round shows what was there, and the result stays the same JSON.
     env.result = Some(json("{\"name\":\"a\u{202e}b\u{2028}c\"}"));
-    assert!(print(&env, false, true).contains("a\u{fffd}b\u{fffd}c"));
+    assert!(print(&env, false, true).contains(r"a\u202eb\u2028c"));
 }
 
 /// The numbers of an alignment that people look at most, with the schema of the program.

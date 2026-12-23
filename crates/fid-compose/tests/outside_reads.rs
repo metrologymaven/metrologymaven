@@ -71,6 +71,10 @@ const DENYLIST: &str = "a program that builds the list of refused bytes, not a h
 const AGE: &str =
     "the age of a file that is written and not yet in place; it can stop an export and changes nothing in it";
 
+const FOLDERS: &str =
+    "the folders that the settings of the user and of the computer approve: read around the bus, and for commands \
+                       whose entries stand in the user's own journal and in no project";
+
 /// `(path under crates/, reason)`. A path that ends in `/` stands for all below it.
 const KNOWN: &[(&str, &str)] = &[
     ("fid-accept/src/", STUDY),
@@ -84,6 +88,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-compose/src/compose.rs", OBSERVED),
     ("fid-compose/src/compose/replay.rs", REPLAYS),
     ("fid-compose/src/compose/worker.rs", REPLAYS),
+    ("fid-compose/src/folders.rs", FOLDERS),
     ("fid-compose/src/host.rs", SURFACE),
     ("fid-compose/src/interop/formats.rs", ROOTS),
     ("fid-compose/src/jobs.rs", LIMIT),
@@ -94,6 +99,7 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-compose/src/observe.rs", OBSERVED),
     ("fid-compose/src/presence.rs", NOT_CALLED),
     ("fid-compose/src/pins.rs", RUNS),
+    ("fid-compose/src/places.rs", SURFACE),
     ("fid-compose/src/programs.rs", NOT_AUDITED),
     ("fid-compose/src/quality.rs", STUDY),
     ("fid-compose/src/run_jobs.rs", SURFACE),

@@ -135,6 +135,20 @@ fn a_file_that_one_target_ships_is_checked() {
     );
 }
 
+/// A build script can take a module from another member. Its file is checked there, once, and a file that no member has
+/// is still a finding.
+#[test]
+fn a_module_of_another_member_is_checked_there() {
+    let found: Vec<String> = gate("shared-between", true).findings.iter().map(|f| f.to_string()).collect();
+    assert_eq!(
+        found,
+        [
+            "lint-a/build.rs:4: LINT-UNSCANNED: a module behind `#[path]`: the scan does not follow it",
+            "lint-b/build/part.rs:2: LINT-DENIED clippy::todo: `todo!` in shipped code"
+        ]
+    );
+}
+
 #[test]
 fn a_manifest_may_not_allow_a_denied_lint() {
     let found: Vec<String> = gate("manifest-allow", true).findings.iter().map(|f| f.to_string()).collect();

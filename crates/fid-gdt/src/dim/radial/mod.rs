@@ -393,7 +393,7 @@ pub(crate) fn near_schema() -> CValue {
                 degrees of it are looked at.";
     obj([
         ("description", s(text)),
-        ("items", obj([("type", s("number"))])),
+        ("items", obj([("type", s("number")), ("x-quantity", s("dimensionless")), ("x-unit", s("1"))])),
         ("maxItems", CValue::Num(3.0)),
         ("minItems", CValue::Num(3.0)),
         ("type", s("array")),
