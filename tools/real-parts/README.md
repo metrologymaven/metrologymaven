@@ -10,7 +10,7 @@ venv/bin/python tools/real-parts/walk.py --fid target/release/fid --nist FOLDER 
 
 `--parts ctc_01 stc_09` takes some of the parts, `--bestfit` also turns the scan away and fits it back. Linux only: the approved folders of the program are set in `/etc`, so the script runs in a mount namespace of its own (`unshare -r -m`) and changes nothing on the machine. Exit code 0 means that every check held; `results.json` in the new folder has all numbers. A part takes some hundred MB while it runs: its project and scans are deleted afterwards, except with `--keep` or when a check failed. The reports stay.
 
-`torus_faces.py`, `make_tori.py` and `tori/` are about one kind of face only, see [tori/README.md](tori/README.md).
+`torus_faces.py`, `make_tori.py`, `make_rounded.py`, `tori/` and `rounded/` are about one kind of face only, see [tori/README.md](tori/README.md) and [rounded/README.md](rounded/README.md).
 
 ## The parts
 
