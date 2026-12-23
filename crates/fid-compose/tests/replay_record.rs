@@ -558,6 +558,10 @@ fn commands_on_reports_replay_from_their_entries() {
     let tables = [("resolved", report.clone()), ("root", s("root:work")), ("base", s("a"))];
     lab.run("report.export_csv@1", &tables);
     lab.run("report.export_spreadsheet@1", &file("a.xlsx"));
+    // A file that is there with its name composed in another way, as after a copy from a Mac.
+    fs::write(lab.base.join("Pru\u{308}f.pdf"), b"old").unwrap();
+    let over = [&file("Pr\u{fc}f.pdf")[..], &[("overwrite", CValue::Bool(true))]].concat();
+    lab.run("report.export_pdf@1", &over);
     lab.run("report.remove_block@1", &[("report", report.clone()), ("block", block)]);
     lab.run("report.remove_page@1", &[("report", report), ("page", page)]);
     assert_eq!(check(&lab), BTreeMap::new());
@@ -1156,6 +1160,10 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("report.set_header_ppap@1", "it needs the revisions of parts, which `fid` supplies to no project"),
     ("agent.attach_brief@1", NOBODY_LOOKED),
     ("capture.attach_segment@1", NOBODY_LOOKED),
+    ("compare.edge_create_points@1", NOBODY_LOOKED),
+    ("compare.point_create@1", NOBODY_LOOKED),
+    ("compare.point_evaluate@1", NOBODY_LOOKED),
+    ("compare.thickness_create_points@1", NOBODY_LOOKED),
     ("capture.attach_track_segment@1", NOBODY_LOOKED),
     ("capture.export_media@1", NOBODY_LOOKED),
     ("capture.render_animation@1", NOBODY_LOOKED),

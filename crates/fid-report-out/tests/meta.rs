@@ -216,8 +216,9 @@ fn a_name_that_is_composed_differently_is_the_same_file() {
         let e = r.write("root://exports", after, b"second", false).unwrap_err();
         assert_eq!(e.code(), "report.export_exists");
         let receipt = r.write("root://exports", after, b"second", true).unwrap();
-        assert_eq!(r.files().len(), 1);
-        assert_eq!(r.read(receipt.name.as_str()), b"second");
+        // One file, and it has the name that the receipt says, whatever was there before.
+        assert_eq!((r.files().len(), receipt.name.as_str()), (1, one));
+        assert_eq!(r.read(one), b"second");
     }
 }
 

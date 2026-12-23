@@ -275,12 +275,13 @@ impl<'a> ExportSink<'a> {
         bytes: &[u8],
         overwrite: bool,
     ) -> Result<PreparedFile, ExportError> {
-        let (root, name, target) = self.target(principal, root, name)?;
+        let (root, name, target, renamed) = self.target(principal, root, name)?;
         let refused = |e| refusal(e, &name);
         let mut writer = AtomicWriter::create(target, options(overwrite)).map_err(refused)?;
         writer.write_bytes(bytes).map_err(refused)?;
         let written = writer.prepare().map_err(refused)?;
-        Ok(PreparedFile { writer, receipt: ExportReceipt { root, name, bytes: written.bytes, sha256: written.sha256 } })
+        let receipt = ExportReceipt { root, name, bytes: written.bytes, sha256: written.sha256 };
+        Ok(PreparedFile { writer, receipt, renamed })
     }
 
     /// A dry run of [`ExportSink::write`]: its checks, and the receipt it would give. Nothing is created
@@ -293,7 +294,7 @@ impl<'a> ExportSink<'a> {
         bytes: &[u8],
         overwrite: bool,
     ) -> Result<ExportReceipt, ExportError> {
-        let (root, name, target) = self.target(principal, root, name)?;
+        let (root, name, target, _) = self.target(principal, root, name)?;
         AtomicWriter::check(&target, options(overwrite)).map_err(|e| refusal(e, &name))?;
         let size = u64::try_from(bytes.len()).map_err(|_| ExportError::Io { kind: "too_large" })?;
         Ok(ExportReceipt { root, name, bytes: size, sha256: Digest::from_bytes(digest_bytes(bytes).0) })
@@ -319,7 +320,7 @@ impl<'a> ExportSink<'a> {
         principal: Principal,
         root: &str,
         name: &str,
-    ) -> Result<(ExportRoot, ExportName, ExportTarget), ExportError> {
+    ) -> Result<(ExportRoot, ExportName, ExportTarget, Renamed), ExportError> {
         let name = ExportName::parse(name)?;
         let root = ExportRoot::parse(root)?;
         let folder = self.roots.export_folder(root.id()).ok_or(ExportError::RootNotFound)?;
@@ -330,10 +331,13 @@ impl<'a> ExportSink<'a> {
         if !local {
             return Err(ExportError::RootNotLocal { root: root.0 });
         }
-        let name = name.spelled(folder).map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })?;
-        let target = self.roots.resolve_export(principal, &format!("{root}/{}", name.as_str()));
+        // The receipt, and with it the journal, has the name as it was asked for, and the file gets it too. How the
+        // folder spelled it before is no business of the project, and a replay could not know it.
+        let there = name.clone().spelled(folder).map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })?;
+        let renamed = (there != name).then(|| (folder.join(there.as_str()), folder.join(name.as_str())));
+        let target = self.roots.resolve_export(principal, &format!("{root}/{}", there.as_str()));
         let target = target.map_err(|e| refusal(e, &name))?;
-        Ok((root, name, target))
+        Ok((root, name, target, renamed))
     }
 }
 
@@ -345,7 +349,11 @@ const fn options(overwrite: bool) -> WriteOptions {
 pub struct PreparedFile {
     writer: AtomicWriter,
     receipt: ExportReceipt,
+    renamed: Renamed,
 }
+
+/// The file that is replaced, if its name was composed in another way than the one that was asked for, and that one.
+type Renamed = Option<(std::path::PathBuf, std::path::PathBuf)>;
 
 impl fmt::Debug for PreparedFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -362,6 +370,9 @@ impl PreparedFile {
     /// Moves the file to its name. After an error that name is as it was.
     pub fn place(self) -> Result<ExportReceipt, ExportError> {
         self.writer.commit().map_err(|e| refusal(e, &self.receipt.name))?;
+        if let Some((from, to)) = self.renamed {
+            std::fs::rename(from, to).map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })?;
+        }
         Ok(self.receipt)
     }
 }
