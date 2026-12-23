@@ -2097,6 +2097,11 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
             if fid_program::output::takes_placeholder(d, name) {
                 continue;
             }
+            let attach = d.id == "unc.propagate_commit";
+            // The digest of the recorded part is not taken over: a step before it calculates that of the next one.
+            if attach && name == "statement" {
+                continue;
+            }
             uses += 1;
             for value in [s(made), CValue::Arr(vec![obj(&[("of", s(made))])])] {
                 let what = format!("{} makes, {}.{name} uses", maker.id, d.id);
@@ -2119,7 +2124,9 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
                 assert_eq!(codes(&p), Vec::<&str>::new(), "{what}");
                 let links = p.meta.remove("recorded_elements").unwrap();
                 assert!(field(&links, made).is_some(), "{what}");
-                assert_eq!(codes(&p), ["foreign_element"], "{what}");
+                // That step names the same result.
+                let named = if attach && ["result", "seed"].contains(&name.as_str()) { 2 } else { 1 };
+                assert_eq!(codes(&p), vec!["foreign_element"; named], "{what}");
             }
         }
     }
@@ -2133,7 +2140,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear clouds colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome decision_rule def default_unit definition degenerate_area device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis excluded exclusion_reason expect expected_digest face faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix max measured members merge_angle merge_tolerance meshes method metric min min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference reference_direction regions release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear clouds colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome decision_rule def default_unit definition degenerate_area device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis excluded exclusion_reason expect expected_digest face faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix max measured members merge_angle merge_tolerance meshes method metric min min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference reference_direction regions release remove rename repeat_header_rows report result revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version statement subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -4348,16 +4355,22 @@ fn given(args: &str, things: &[(String, String)]) -> CValue {
 
 /// Those the check refuses with the arguments they get here, so that they never reach a run, and with what:
 /// they name a file or a thing that this project does not have.
-const NOT_SENT: [(&str, &str); 2] =
-    [("migrate.check_source", "bad_arguments"), ("report.apply_template", "not_stage_bound")];
+const NOT_SENT: [(&str, &str); 3] = [
+    ("migrate.check_source", "bad_arguments"),
+    ("report.apply_template", "not_stage_bound"),
+    // The digest of a statement is that of one measurement: a program takes it from the step that calculates it
+    // (`a_recorded_uncertainty_is_attached_to_the_next_part`).
+    ("unc.propagate_commit", "foreign_element"),
+];
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.
-const REFUSED_WITH_RESULTS: [(&str, &str); 8] = [
+const REFUSED_WITH_RESULTS: [(&str, &str); 9] = [
     ("export.results_piweb", "part_required"),
     ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
     ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),
     // The result of the run is found, and no model is bound to its characteristic.
+    ("unc.compare_methods", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.propagate_lpu", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.propagate_mcm", "model_missing: no model is bound to C01; bind one with unc.bind_model@1"),
     ("unc.show_contributor", "no such contributor"),
