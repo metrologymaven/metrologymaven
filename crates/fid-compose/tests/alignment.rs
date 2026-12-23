@@ -1030,6 +1030,10 @@ fn a_length_with_a_unit_is_not_converted_twice() {
     for row in arr(at(&listed, &["frames"])) {
         assert_eq!(x(row, "root_transform"), 0.01);
     }
+    // A zero needs no unit, so it contradicts none.
+    let zero = ["--mode", "nested", "--translate", "10mm", "--translate", "0", "--translate", "0", "--unit", "mm"];
+    let (_, env) = typed(&base, &[&["align", "create-frame", "--name", "z"][..], &zero].concat());
+    assert_eq!(x(&env.result.unwrap_or_else(|| panic!("{:?}", env.error)), "transform"), 0.01);
     close();
     std::fs::remove_dir_all(base).unwrap();
 }

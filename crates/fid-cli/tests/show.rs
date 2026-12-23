@@ -346,7 +346,8 @@ fn a_name_in_a_table_can_be_typed() {
     let long = "n".repeat(200);
     let env = computed(&format!(r#"[{{"id":"{ONE}","name":"{long}"}},{{"id":"{TWO}","name":"b"}}]"#));
     let said = shown(&env, 110, false, None);
-    assert!(said.starts_with("Name   ID") && said.contains(ONE) && !said.contains(TWO), "{said}");
+    assert!(said.starts_with("Name  ") && said.contains(ONE) && !said.contains(TWO), "{said}");
+    assert!(said.contains("(see below)") && said.contains(&format!("| {}", "n".repeat(90))), "{said}");
 }
 
 /// A long list takes a time that grows with its length and not with its square.

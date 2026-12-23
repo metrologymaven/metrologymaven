@@ -102,8 +102,14 @@ pub const WITH_UNIT: [&str; 3] = ["align.create_frame@1", crate::rps_run::ITERAT
 /// that differs from what the values state, is refused: one of the two is a mistake.
 pub(crate) fn unit_for<'a>(p: &'a Fields, values: impl IntoIterator<Item = &'a V>) -> R<&'a str> {
     let Some(unit) = p.get("unit").map(string).transpose()? else { return Ok("m") };
+    // Zero is the same in every unit.
+    let zero = |v: Option<&V>| match v {
+        Some(V::Num(x)) => *x == 0.0,
+        Some(V::Str(x)) => x.parse::<f64>().is_ok_and(|x| x == 0.0),
+        _ => false,
+    };
     let stated = |v: &V| match v {
-        V::Obj(o) => o.get("unit") != Some(&text(unit)),
+        V::Obj(o) => o.get("unit") != Some(&text(unit)) && !zero(o.get("value")),
         _ => false,
     };
     let (mut differs, mut plain) = (false, false);
