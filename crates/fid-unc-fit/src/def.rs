@@ -167,7 +167,7 @@ fn cmm_params() -> CValue {
         &["e0", "name", "task", "u_repeat"],
         vec![
             ("at", uncertainty("A length to show the limit and the standard uncertainty for. It changes nothing in the model, which follows the measured value.")),
-            ("e0", matching("^[^\\x00-\\x1f]{1,64}$", "The length error E0,MPE as the datasheet has it, in um with L in mm: 1.5 or 1.5 + L/333 or 1.5 + 3L/1000. For a datasheet in mm write mm behind it. It is the one for a stylus offset of 0.")),
+            ("e0", matching("^[^\\x00-\\x1f]{1,64}$", "The length error E0,MPE as the datasheet has it, with its unit and with L in mm: 1.5 um, 1.5 + L/333 um or 0.0015 + L/333000 mm. Without um or mm it is refused. It is the one for a stylus offset of 0.")),
             ("name", matching("^[a-z0-9][a-z0-9-]{0,63}$", "The name of the new model, for example cmm-2-lengths.")),
             ("p_size", uncertainty("The size error of the single-stylus test, P_Size.Sph.1x25:SS:Tact,MPE. For a diameter only, and needed there.")),
             ("semver", matching("^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$", "The version of the new model, 1.0.0 if left out. A changed model needs a new one.")),
@@ -182,7 +182,7 @@ fn cmm_result() -> CValue {
     let own = vec![
         ("at", saying(length(), "The length of the numbers beside it. Missing if none was given.")),
         ("limit", saying(length(), "The limit of the length error there.")),
-        ("terms", list("Each term of the datasheet with its clause and what is assumed about it.")),
+        ("terms", list("What the length error is at 100 mm, then each term of the datasheet with its clause and what is assumed about it.")),
         ("u", saying(length(), "The standard uncertainty there.")),
     ];
     pair_result(own, &["terms"])
@@ -357,7 +357,7 @@ fn example(id: &str) -> CValue {
             ("unit", text("mm")),
         ]),
         _ => obj([
-            ("e0", text("1.5 + L/333")),
+            ("e0", text("1.5 + L/333 um")),
             ("name", text("cmm-length")),
             ("task", text("length")),
             ("u_repeat", typed("0.2", "um")),

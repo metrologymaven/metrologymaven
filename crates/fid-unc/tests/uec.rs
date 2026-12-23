@@ -449,6 +449,9 @@ fn a_declaration_counts_the_same_whoever_makes_it() {
     let warned = |v: &CValue| if let CValue::Arr(all) = at(v, "warnings") { !all.is_empty() } else { panic!() };
     let first = w.declare(&of("C-R0", "5")).unwrap();
     assert!(!warned(&first));
+    // An uncertainty typed as um that was meant as mm.
+    let slipped = format!("{:?}", at(&w.declare(&of("C-R2", "0.005")).unwrap(), "warnings"));
+    assert!(slipped.contains("0.000005 mm is smaller than length measuring machines reach"), "{slipped}");
     let second = script(&mut w, "C-R0", "0.1");
     assert_eq!(text(&second, "supersedes"), text(&first, "statement_digest"));
     let e = w.read(EXPLAIN_RESULT, r#"{"result":"R0"}"#).unwrap();

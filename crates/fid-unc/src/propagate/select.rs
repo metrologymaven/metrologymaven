@@ -587,7 +587,11 @@ impl Selection {
             mean_minus_y: statement.bias().map(shortest),
             mean_minus_y_u: statement.bias().and(self.bias_u).map(shortest),
             held_back_by,
-            advice: self.prepared.inputs.advice(),
+            advice: match (statement.expanded(), statement.u_std()) {
+                (Some(e), _) => self.prepared.advice(self.y, e.value),
+                (None, Some(u)) => self.prepared.advice(self.y, 2.0 * u),
+                (None, None) => self.prepared.inputs.advice(),
+            },
             lpu_validated_by_mc: self.validation.as_ref().map(|v| v.validated),
             statement_digest: statement.digest().as_str().to_owned(),
             statement: Document(document(statement)?),

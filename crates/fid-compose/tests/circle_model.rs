@@ -27,7 +27,7 @@ const MAP: &str = r#"{"schema":"colmap@1","id":"example.results","version":"1.0.
 {"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false},{"field":"nominal","header":"nominal","required":false}]}"#;
 
 /// A coordinate, and two deviations from a nominal length.
-const FILE: &str = "characteristic_id;actual;unit;lsl;usl;nominal\nX1;-300.001;mm;-301;-299;-300\nX2;0.004;mm;-0.005;0.005;\nX3;0.004;mm;0.001;0.005;300\nX4;0.004;mm;-0.005;;\nX5;300.001;mm;-0.01;0.01;300\n";
+const FILE: &str = "characteristic_id;actual;unit;lsl;usl;nominal\nX1;-300.001;mm;-301;-299;-300\nX2;0.004;mm;-0.005;0.005;\nX3;0.004;mm;0.001;0.005;300\nX4;0.004;mm;-0.005;;\nX5;300.001;mm;-0.01;0.01;300\nX6;20000.001;mm;19999;20001;20000\n";
 
 fn s(t: &str) -> CValue {
     CValue::Str(t.into())
@@ -849,13 +849,15 @@ fn with_name(ask: &[(&'static str, CValue)], name: &str) -> Vec<(&'static str, C
 #[test]
 fn from_a_datasheet_to_the_uncertainty_of_a_length() {
     let p = Project::new("cmm-chain");
-    let made = p.done(false, CMM, &datasheet("1.5 + L/333", "length", &[("at", n(0.3))]));
+    let made = p.done(false, CMM, &datasheet("1.5 + L/333 um", "length", &[("at", n(0.3))]));
     let limit = |mm: f64| (1.5 + mm / 333.0) * 1e-6;
     let u = |mm: f64| (limit(mm).powi(2) / 3.0 + 4e-14).sqrt();
     near(number(&made, &["limit"]), limit(300.0), 1e-12);
     near(number(&made, &["u"]), u(300.0), 1e-12);
     let terms = texts(&made, "terms");
-    assert!(terms.len() == 1 && terms[0].contains("ISO 10360-2:2009, 3.6") && terms[0].contains("provisional"));
+    assert!(terms.len() == 2 && terms[1].contains("ISO 10360-2:2009, 3.6") && terms[1].contains("provisional"));
+    assert!(terms[0].contains("at 100 mm the length error is +-0.0018 mm"), "{terms:?}");
+    assert!(texts(&made, "doubts").is_empty());
 
     std::fs::write(p.0.join("map.json"), MAP).unwrap();
     let csv = "characteristic_id;actual;unit;lsl;usl\nL300;300.001;mm;299.99;300.01\nL30;30.001;mm;29.99;30.01\n";
@@ -879,7 +881,7 @@ fn from_a_datasheet_to_the_uncertainty_of_a_length() {
         assert_eq!(texts(&got, "held_back_by"), ["kernel_unreleased"], "no size is fixed");
         near(number(&got, &["uncertainty", "u_std"]), u(mm), 0.01);
     }
-    let round = p.done(false, CMM, &datasheet("1.5 + L/333", "diameter", &[("at", n(0.3)), ("p_size", n(1.9e-6))]));
+    let round = p.done(false, CMM, &datasheet("1.5 + L/333 um", "diameter", &[("at", n(0.3)), ("p_size", n(1.9e-6))]));
     near(number(&round, &["u"]), (u(300.0).powi(2) + 1.9e-6_f64.powi(2) / 3.0).sqrt(), 1e-12);
     assert_eq!(texts(&round, "map"), ["indication:value", "length_error:model", "size_error:model"]);
     let inline = [("inline", member(&round, "model"))];
@@ -896,16 +898,24 @@ fn a_datasheet_that_says_too_little_is_refused() {
         let why = p.refused_by(CMM, ask);
         assert!(why.contains(code), "{code}: {why}");
     };
-    no(&datasheet("1,5 + L/333", "length", &[]), "bad_e0");
-    no(&datasheet("1.5 + L/333", "length", &[("p_size", n(1e-6))]), "size_error_not_for_a_length");
-    no(&datasheet("1.5 + L/333", "diameter", &[]), "size_error_needed");
-    no(&datasheet("1.5 + L/333", "position", &[]), "task");
-    no(&datasheet("1.5", "length", &[])[..3], "a required member is missing");
-    let mut silent = datasheet("1.5", "length", &[]);
+    no(&datasheet("1,5 + L/333 um", "length", &[]), "bad_e0");
+    no(&datasheet("1.5 + L/333 um", "length", &[("p_size", n(1e-6))]), "size_error_not_for_a_length");
+    // Read as um, this datasheet in mm would be 100 times too good, and parts would conform that do not.
+    no(&datasheet("0.2 + L/50000", "length", &[]), "the unit is missing");
+    let coarse = p.done(false, CMM, &datasheet("0.02 + L/50000 mm", "length", &[]));
+    assert!(texts(&coarse, "terms")[0].contains("at 100 mm the length error is +-0.022 mm"), "{coarse:?}");
+    assert!(texts(&coarse, "doubts").is_empty());
+    let fine = p.done(false, CMM, &datasheet("0.2 + L/50000 um", "diameter", &[("p_size", n(1.9e-9))]));
+    let doubts = texts(&fine, "doubts").join(" ");
+    assert!(doubts.contains("A length error of 0.0002") && doubts.contains("A size error of 0.0000019 mm"), "{doubts}");
+    no(&datasheet("1.5 + L/333 um", "diameter", &[]), "size_error_needed");
+    no(&datasheet("1.5 + L/333 um", "position", &[]), "task");
+    no(&datasheet("1.5 um", "length", &[])[..3], "a required member is missing");
+    let mut silent = datasheet("1.5 um", "length", &[]);
     silent[3].1 = n(0.0);
     no(&silent, "bad_uncertainty");
-    no(&datasheet("1 5 + L/333", "length", &[]), "bad_e0");
-    no(&datasheet("1.5 + L/333", "diameter", &[("p_size", n(1.9))]), "more than 1 mm");
+    no(&datasheet("1 5 + L/333 um", "length", &[]), "bad_e0");
+    no(&datasheet("1.5 + L/333 um", "diameter", &[("p_size", n(1.9))]), "more than 1 mm");
     // A coordinate can be negative, and its limit would shrink.
     assert_eq!(fid_unc_fit::cmm::UNSIGNED, fid_unc::inputs::UNSIGNED_LENGTH);
     std::fs::write(p.0.join("map.json"), MAP).unwrap();
@@ -918,7 +928,7 @@ fn a_datasheet_that_says_too_little_is_refused() {
         ("create_missing", CValue::Bool(true)),
     ];
     p.done(false, "import.results_csv@1", &import);
-    let made = p.done(false, CMM, &datasheet("1.5 + L/333", "length", &[]));
+    let made = p.done(false, CMM, &datasheet("1.5 + L/333 um", "length", &[]));
     let member = |k: &str| if let CValue::Obj(o) = &made { o[k].clone() } else { panic!() };
     p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
     let bind = [
@@ -940,7 +950,7 @@ fn a_datasheet_that_says_too_little_is_refused() {
     let advice = texts(&got, "advice").join(" ");
     assert!(advice.contains("is taken for the whole length") && !advice.contains("unc.op.product"), "{advice}");
     // A limit without growth is right for a deviation and a coordinate too. The size error is in the stored model.
-    let round = p.done(false, CMM, &with_name(&datasheet("1.5", "diameter", &[("p_size", n(1.9e-6))]), "round"));
+    let round = p.done(false, CMM, &with_name(&datasheet("1.5 um", "diameter", &[("p_size", n(1.9e-6))]), "round"));
     assert!(!texts(&round, "assumptions").iter().any(|a| a.contains("the whole length")));
     let member = |k: &str| if let CValue::Obj(o) = &round { o[k].clone() } else { panic!() };
     p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
@@ -950,6 +960,26 @@ fn a_datasheet_that_says_too_little_is_refused() {
     near(number(&got, &["uncertainty", "u_std"]), u(1.5), 0.01);
     assert!(texts(&got, "advice").is_empty(), "{got:?}");
     assert_eq!(fid_unc_fit::cmm::IN_LIMIT, fid_unc::inputs::IN_LIMIT);
+    // Whatever way a number came in, an uncertainty that no such machine reaches says so.
+    // The first model needs random trials, the second one is linear, and only that one has a budget.
+    for (name, repeat, commands) in [
+        ("too-good", 1e-9, ["unc.propagate_auto@1", "unc.propagate_mcm@1", "unc.propagate_lpu@1"]),
+        ("too-good-2", 5e-7, ["unc.propagate_auto@1", "unc.propagate_lpu@1", "unc.show_budget@1"]),
+    ] {
+        let mut ask = with_name(&datasheet("0.1 um", "length", &[]), name);
+        ask.iter_mut().filter(|(k, _)| *k == "u_repeat").for_each(|(_, v)| *v = n(repeat));
+        let made = p.done(false, CMM, &ask);
+        let member = |k: &str| if let CValue::Obj(o) = &made { o[k].clone() } else { panic!() };
+        p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
+        let bind = [("model", member("reference")), ("chars", CValue::Arr(vec![s("X6")])), ("map", member("map"))];
+        p.done(true, "unc.bind_model@1", &bind);
+        for command in commands {
+            let ask = [("result", s("X6")), ("seed", n(7.0))];
+            let seeded = command.contains("auto") || command.contains("mcm");
+            let got = p.done(false, command, if seeded { &ask } else { &ask[..1] });
+            assert!(texts(&got, "advice").iter().any(|a| a.contains("that it was made from")), "{command} {got:?}");
+        }
+    }
     // The terms are those of the table that the program ships, with the same clauses.
     let table = fid_unc_inst::mpe::shipped(fid_unc_fit::cmm::TABLE).unwrap();
     assert!(fid_unc_inst::mpe::lint(table.as_bytes()).is_empty());

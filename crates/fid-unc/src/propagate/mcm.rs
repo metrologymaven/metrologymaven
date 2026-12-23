@@ -374,7 +374,7 @@ pub(super) fn report(prepared: &Prepared, found: &Found) -> Result<PropagateMcmR
         profile_digest: found.profile_digest.as_str().to_owned(),
         marks: prepared.marks(run.fx).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by: prepared.held_back_by(run.fx, step.not_converged().then_some(FLAG_NOT_CONVERGED)),
-        advice: inputs.advice(),
+        advice: prepared.advice(run.fx, 0.5 * (summary.sym.high - summary.sym.low)),
         in_force: prepared.shown.in_force.clone(),
         calculated_not_used: prepared.shown.calculated_not_used.clone(),
         uncertainty_in_file: prepared.reported,
