@@ -27,6 +27,8 @@ disallowed-methods = [
     { path = "fid_kdec::eval::normal::upper_tail", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kdec::rule::ParamDecimal::to_f64", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::UncertaintyStatement::u_std", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_kunc::contrib::circle::together", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_kunc::contrib::circle::value", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::contrib::linear::value", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::contrib::product::ProductParams::factor", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::contrib::product::value", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },

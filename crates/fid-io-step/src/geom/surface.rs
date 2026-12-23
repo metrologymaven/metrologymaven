@@ -214,12 +214,12 @@ pub(crate) fn extrusion(
     Ok(SurfaceRef::Extrusion { nurbs, param_exact: swept.param_exact, domain_defaulted: hint.is_none() })
 }
 
-/// `surface_of_revolution`: the swept curve rotated about the axis by the angle `v`, as the
-/// tensor product of the curve with the 9-point rational quadratic circle (`v` knots
-/// `0 .. 2 pi` in quarter turns). Each control point `P_i` is split into its foot `O_i` on the
+/// `surface_of_revolution`: the swept curve (parameter `v`) rotated about the axis by the angle
+/// `u`, as the tensor product of the 9-point rational quadratic circle (`u` knots `0 .. 2 pi` in
+/// quarter turns) with the curve. Each control point `P_i` is split into its foot `O_i` on the
 /// axis and radius vector `R_i = P_i - O_i`; the circle of radius `|R_i|` about `O_i` in the
-/// frame `X = R_i / |R_i|`, `Y = D x X` gives row `i`, with weights `w_i c_j`. A control point on
-/// the axis gives a row of nine copies. Exact geometry; `v` is the angle only at quarter turns.
+/// frame `X = R_i / |R_i|`, `Y = D x X` gives column `i`, with weights `c_j w_i`. A control point on
+/// the axis gives nine copies. Exact geometry; `u` is the angle only at quarter turns.
 pub(crate) fn revolution(file: &P21File, inst: &Instance, units: Units) -> Result<SurfaceRef, Fail> {
     let n = inst.number;
     let p = single(inst)?;
@@ -227,9 +227,10 @@ pub(crate) fn revolution(file: &P21File, inst: &Instance, units: Units) -> Resul
     let swept = swept_curve(file, reference(arg(p, 1, n)?, n)?, units)?;
     let (a, d) = axis1(file, reference(arg(p, 2, n)?, n)?, units)?;
     let parts = swept.curve.into_parts();
-    let mut ctrl = Vec::with_capacity(parts.ctrl.len().saturating_mul(9));
-    let mut weights = Vec::with_capacity(ctrl.capacity());
-    let mut knots_v = Vec::new();
+    // One row of the net per angle, one column per control point of the curve.
+    let mut rows: [Vec<[f64; 3]>; 9] = Default::default();
+    let mut row_weights: [Vec<f64>; 9] = Default::default();
+    let mut knots_u = Vec::new();
     for (i, &pi) in parts.ctrl.iter().enumerate() {
         let wi = parts.weights.as_ref().and_then(|w| w.get(i).copied()).unwrap_or(1.0);
         let h = dot(sub(pi, a), d);
@@ -244,24 +245,26 @@ pub(crate) fn revolution(file: &P21File, inst: &Instance, units: Units) -> Resul
             let (kv, _, cw) = ellipse_nurbs(o, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 0.0, 0.0);
             (kv, vec![pi; 9], cw)
         };
-        knots_v = kv;
-        ctrl.extend(row);
-        weights.extend(cw.iter().map(|&c| wi * c));
+        knots_u = kv;
+        for (((r, w), p), c) in rows.iter_mut().zip(row_weights.iter_mut()).zip(row).zip(cw) {
+            r.push(p);
+            w.push(wi * c);
+        }
     }
     let nurbs = NurbsSurface::new(NurbsSurfaceParts {
-        degree_u: parts.degree,
-        degree_v: 2,
-        knots_u: parts.knots,
-        knots_v,
-        n_u: parts.ctrl.len(),
-        n_v: 9,
-        ctrl,
-        weights: Some(weights),
+        degree_u: 2,
+        degree_v: parts.degree,
+        knots_u,
+        knots_v: parts.knots,
+        n_u: 9,
+        n_v: parts.ctrl.len(),
+        ctrl: rows.concat(),
+        weights: Some(row_weights.concat()),
         periodic_u: false,
         periodic_v: false,
     })
     .map_err(|err| Fail::Nurbs { at: n, err })?;
-    Ok(SurfaceRef::Revolution { nurbs, param_exact: false, u_param_exact: swept.param_exact })
+    Ok(SurfaceRef::Revolution { nurbs, param_exact: false, v_param_exact: swept.param_exact })
 }
 
 /// The kind of the curve that carries the parameter of curve `n` (following trimmed and
@@ -281,7 +284,7 @@ pub(crate) fn underlying_kind(file: &P21File, n: u64) -> Result<Kind, Fail> {
 
 /// Factors from a surface's STEP parameters to the GEO parameters of its mapped surface, and
 /// whether that map is exact (affine). Plane `(L, L)`; cylinder and cone `(A, L)`; sphere and
-/// torus `(A, A)`; B-spline `(1, 1)`; extrusion `(c, 1)` and revolution `(c, A)` with `c = A` for
+/// torus `(A, A)`; B-spline `(1, 1)`; extrusion `(c, 1)` and revolution `(A, c)` with `c = A` for
 /// a conic swept curve, else 1; offset: its basis surface's. `L` and `A` are the length and
 /// plane-angle factors.
 pub(crate) fn param_scales(file: &P21File, n: u64, units: Units) -> Result<([f64; 2], bool), Fail> {
@@ -304,7 +307,7 @@ pub(crate) fn param_scales(file: &P21File, n: u64, units: Units) -> Result<([f64
                 if k == Kind::Extrusion {
                     Ok(([c, 1.0], !conic && swept_curve(file, c_n, units)?.param_exact))
                 } else {
-                    Ok(([c, a], false))
+                    Ok(([a, c], false))
                 }
             }
             Kind::Offset => {

@@ -1,14 +1,14 @@
 //! Declared uncertainties and the explanation of an uncertainty.
 //!
-//! - `unc.declare_uncertainty@1` (W2, `UNC.UEC.DECL`): a person states an expanded uncertainty for
+//! - `unc.declare_uncertainty@1` (W2, `UNC.UEC.DECL`): somebody states an expanded uncertainty for
 //!   a characteristic. The result is a UEC-1 statement with method `DECLARED`.
 //! - `unc.show_statement@1` (R0) and `unc.explain_result@1` (R0, `UNC.UEC.EXPL`): the statement of
 //!   a result, and what it means, what contributes to it or what is missing.
 //!
 //! **A declaration is a claim.** It never replaces an evaluated uncertainty: [`Declarations`]
 //! gives it to a result only when that result has none, or only a claimed one. It stays labelled
-//! as claimed in every decision (`fid-kdec`). What an agent or a script declares is a proposal
-//! (`provenance.proposal`): the release gate refuses it until a person declares it.
+//! as claimed in every decision (`fid-kdec`). Who declared it is in the statement and in every
+//! answer, and changes nothing else (D-072). `provenance.proposal` only says that it was no person.
 //!
 //! **Numbers.** The authored decimals are kept in the event. `U` is converted to the coherent SI
 //! unit with one correct rounding (`core.unit.normalise@1.0.0`), and nothing else is computed:
@@ -28,7 +28,7 @@ pub use command::{
     DeclareResult, ExplainParams, ShowParams, StatementDocument, UecCtx, DECLARE_UNCERTAINTY, EXPLAIN_RESULT,
     SHOW_STATEMENT,
 };
-pub(crate) use declare::{is_open, not_evaluated};
+pub(crate) use declare::not_evaluated;
 pub use declare::{replay, Declarations, DeclareEvent, Declared, InForce, MAX_EVENT_BYTES, MAX_SOURCE_CHARS};
 pub use explain::{fix_commands, ContributorRow, Explanation, FixAction, MethodFacts, DEFAULT_TOP, MAX_TOP};
 

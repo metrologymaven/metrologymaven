@@ -423,3 +423,51 @@ fn the_accepted_envelope_is_the_fit_traits_result() {
     }
     assert!(n >= 10, "{n}");
 }
+
+/// With two rings of three or four points a cylinder across the part fits them better than the part itself (a review of
+/// 2026-12-23): it was a datum, 90 degrees off. It is refused in words that say what to do; no accepted axis leans.
+#[test]
+fn a_cylinder_across_the_feature_is_no_datum() {
+    let mut state = 88_172_645_463_325_252_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1_u64 << 53) as f64 - 0.5
+    };
+    let row = case("ab").row;
+    let (mut across, mut good) = ([0; 2], [0; 2]);
+    for k in 0..240 {
+        let (r, len) = [(0.05, 0.0025), (0.05, 0.01), (0.02, 0.005), (0.01, 0.01), (0.01, 0.06)][k / 2 % 5];
+        let (levels, n) = [(2, 3), (2, 4), (3, 12)][k / 10 % 3];
+        let mut xyz = Vec::new();
+        for i in 0..levels * n {
+            let t = core::f64::consts::TAU * f64::from(i % n) / f64::from(n);
+            let rho = r + 1e-5 * next();
+            // The axis is x, the nominal one points the other way.
+            xyz.extend([len * f64::from(i / n) / f64::from(levels - 1), rho * t.cos(), rho * t.sin()]);
+        }
+        let (side, id) =
+            [(CylinderSide::External, "fit.cylinder.mc@1.0.0"), (CylinderSide::Internal, "fit.cylinder.mi@1.0.0")]
+                [k % 2];
+        let sims = Simulators::from_association(&[&AlgId::parse(id).unwrap()]).unwrap();
+        let nominal = [-1.0, 0.0, 0.0];
+        let feature = MeasuredFeature { label: "A", xyz: &xyz, nominal, kind: MeasuredKind::Cylinder(side) };
+        match build_measured_drf(&[feature], &sims, &row) {
+            Ok(m) => {
+                let z = m.drf().axes()[2];
+                assert!(z[0] < -0.99, "{k}: {z:?}");
+                good[k % 2] += 1;
+            }
+            Err(e @ SimError::AxisAcross { degrees, .. }) => {
+                let says = e.to_string();
+                assert!(says.starts_with("axis_across{A}: ") && says.contains("measure more points"), "{says}");
+                assert!(degrees > 80 && e.code() == "axis_across", "{says}");
+                across[k % 2] += 1;
+            }
+            Err(e) => assert!(["flagged_fit", "simulation_failed"].contains(&e.code()), "{k}: {e}"),
+        }
+    }
+    println!("{across:?} {good:?}");
+    assert!(across.iter().chain(&good).all(|n| *n >= 10), "{across:?} {good:?}");
+}

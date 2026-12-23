@@ -46,7 +46,8 @@
 //!      anything else is `LocalOnly`.
 //! 5. **Orientation** (REQ-003). With the fit's unit direction `d` and the nominal direction
 //!    `n`: when `(d0 n0 + d1 n1) + d2 n2 < 0`, `d` is negated. Without a nominal direction the
-//!    fit's canonical direction is kept (see the leaf's Open questions).
+//!    fit's canonical direction is kept (see the leaf's Open questions). An axis that leans from the nominal
+//!    direction by more than [`MAX_AXIS_LEAN`] is that of a cylinder across the feature: `fit_failed`.
 //! 6. **Extent** (REQ-002). With `c` the fit's axis point, `t_i = (w0 d0 + w1 d1) + w2 d2` for
 //!    `w = p_i - c`, in index order; `t_min`, `t_max` their total-order minimum and maximum
 //!    (the first index wins a tie; no value can be NaN). The extent is `t_max - t_min` and the
@@ -64,6 +65,7 @@ use super::{
     Axis, Certificate, DerivationReason, DeriveCall, DerivedElement, FeatureKind, ImplError, Optimality, Produced,
 };
 use crate::dmt::{AlgId, Operator, OperatorKind};
+use crate::drf::cyl_sim::{lean_from, MAX_AXIS_LEAN};
 use fid_fit::contract::{Fit, FitError, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::ls_cone::{fit_cone, ConeLs, ConeOptions};
 use fid_fit::ls_cyl::{fit_cylinder, CylinderLs};
@@ -316,6 +318,12 @@ pub fn derive_axis(call: &DeriveCall<'_>) -> Result<Produced, ImplError> {
 /// As [`derive_axis`].
 pub fn derive_axis_with_fit(call: &DeriveCall<'_>) -> Result<(AxialFit, Produced), ImplError> {
     let fit = associate(call)?;
+    // With few points a cylinder that lies across the feature fits them as well.
+    if let Some(n) = call.request.nominal_direction {
+        if !lean_from(fit.direction, n).is_some_and(|a| a <= MAX_AXIS_LEAN) {
+            return Err(failed());
+        }
+    }
     let produced = axis_from_fit(call.request.points, call.request.nominal_direction, &fit)?;
     Ok((fit, produced))
 }

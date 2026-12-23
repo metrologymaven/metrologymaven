@@ -1,6 +1,6 @@
 [package]
 name = "fid-capture"
-description = "Metrology Maven capture: the org recording policy keys and the fail-closed policy evaluation every capture medium asks first (VIZ.CAPTURE.REC.POLICY)"
+description = "Metrology Maven capture: headless stills and scripted camera animations (VIZ.CAPTURE.SHOT, VIZ.CAPTURE.ANIM), the org recording policy keys and the fail-closed policy evaluation every capture medium asks first (VIZ.CAPTURE.REC.POLICY)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,8 +18,21 @@ fid-shell = { path = "../fid-shell" }
 fid-store = { path = "../fid-store" }
 # Stored values are canonical JSON values (CORE.JRN.CANON, model layer).
 fid-canon = { path = "../fid-canon" }
+# Attach entries and their chain, for the check of stored media (model layer).
+fid-journal = { path = "../fid-journal" }
+
+# Stills and scripted cameras: the headless renderer and the view state (viewer), the portable sine,
+# cosine and decimal parser (num), shared digests, and the PNG writer already in the lock.
+fid-render = { path = "../fid-render" }
+fid-view-state = { path = "../fid-view-state" }
+fid-num = { path = "../fid-num" }
+fid-types = { path = "../fid-types" }
+png = "0.18"
 
 [dev-dependencies]
+fid-render-oracle = { path = "../fid-render-oracle" }
+# Reads the published view-track schema and the segments as any other program would.
+serde_json = "1"
 # `Surface` for the settings-command callers in the AC-2 and AC-3 tests. Test-only.
 fid-registry = { path = "../fid-registry" }
 # AC-2: the capture keys checked together with every workspace setting against the merged

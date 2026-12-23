@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-25
+updated: 2026-12-22
 ---
 
 # IO.CAD.STEP.GEOM: STEP curve and surface mapping with approximation error
@@ -83,6 +83,7 @@ Hand-written STEP fragments under `fixtures/io/cad/step/geom/` (CC-BY-4.0) with 
 ## Change log
 
 - 2026-11-25 (maintainer decision, matching REQ-003 as amended in #630): the Purpose paragraph now says approximation error is recorded per surface entity, with per-face association done by `IO.CAD.STEP.BREP`. No REQ ID was renumbered.
+- 2026-12-22: on a `surface_of_revolution` the first parameter is the angle and the second that of the swept curve (ISO 10303-42, the definition of that entity). The mapper had them the other way round, so the normal of every such surface pointed to the wrong side: a revolved solid was inside out and an offset of it lay on the other side. Found by comparing the volume of a revolved part with an independent program. The scales of a pcurve on it are `(A, c)`.
 
 ## Children
 
