@@ -73,6 +73,7 @@ impl RunPart {
     pub(super) fn first(&self) -> Vec<String> {
         let mut lines: Vec<String> = self.other_part.iter().cloned().collect();
         lines.extend(fid_run::play::state::twice(self.run.record.same_files()));
+        lines.extend(fid_run::recalc::told(self.run.record.recalculated()));
         if self.run.record.trial() {
             lines.push(
                 "This is a trial: the program of the run was not released, so nobody answers for its steps.".to_owned(),

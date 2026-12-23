@@ -107,8 +107,8 @@ const DEF: &str = r#"{
 /// The schema of the warnings here: those of a run, and what this answer leaves out.
 fn warned() -> String {
     WARNINGS.replace(
-        r#""import_warning","other_part","same_file","steps_missing","unrecorded_files""#,
-        r#""cut","import_warning","nothing_listed","other_part","same_file","steps_missing","unrecorded_files""#,
+        r#""algorithm_changed","import_warning","other_part","same_file","steps_missing","unrecorded_files""#,
+        r#""algorithm_changed","cut","import_warning","nothing_listed","other_part","same_file","steps_missing","unrecorded_files""#,
     )
 }
 

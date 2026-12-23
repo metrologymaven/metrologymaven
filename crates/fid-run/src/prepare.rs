@@ -345,6 +345,8 @@ pub fn prepare_run(
         step_files: BTreeMap::new(),
         same_files: Vec::new(),
         names_before: NamesBefore::default(),
+        algorithms: BTreeSet::new(),
+        recalculated: Vec::new(),
         part_names: BTreeSet::new(),
         notes: Vec::new(),
         unrecorded: BTreeSet::new(),

@@ -54,6 +54,7 @@ use fid_run::play::going::whereabouts;
 use fid_run::play::live::{noted, BatchNow, RowNow, RunInfo};
 use fid_run::play::said::{refusal, said};
 use fid_run::play::state::{warnings, INTERRUPTED};
+use fid_run::recalc::{told, ALGORITHM_CHANGED};
 use fid_run::record::OTHER_PART;
 use fid_run::steps::SentStep;
 use fid_run::{
@@ -167,7 +168,8 @@ impl RunBus for Session<'_> {
         // An outcome is written in any case. What cannot be read here fails where somebody asks for it.
         let (names, against) = self.names().unwrap_or_default();
         let against = against.map(|text| Note { code: OTHER_PART, text });
-        (against.into_iter().chain(self.imports.borrow().iter().cloned()).collect(), names)
+        let anew = told(self.record.recalculated()).map(|text| Note { code: ALGORITHM_CHANGED, text });
+        (anew.into_iter().chain(against).chain(self.imports.borrow().iter().cloned()).collect(), names)
     }
 
     fn refused_file(&self) -> Option<(&'static str, String)> {

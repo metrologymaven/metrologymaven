@@ -95,7 +95,7 @@ const FINALISE_DEF: &str = r#"{
  "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
   "failure":{"type":"object","additionalProperties":false,"required":["code","step","text"],"description":"Why the run failed and at which step; none if it failed before its first step or at its end.","properties":{"code":{"type":"string","minLength":1,"maxLength":200},"step":{"type":["string","null"]},"text":{"type":"string","minLength":1,"maxLength":500}}},
-  "notes":{"type":"array","maxItems":50,"description":"What a person has to know of the run all the same: what an import warned of, or that a file names another part than the serial.","items":{"type":"object","additionalProperties":false,"required":["code","text"],"properties":{"code":{"enum":["import_warning","other_part"]},"text":{"type":"string","minLength":1,"maxLength":500}}}},
+  "notes":{"type":"array","maxItems":50,"description":"What a person has to know of the run all the same: what an import warned of, or that a file names another part than the serial.","items":{"type":"object","additionalProperties":false,"required":["code","text"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_part"]},"text":{"type":"string","minLength":1,"maxLength":500}}}},
   "outcome":{"enum":["succeeded","failed","cancelled"],"description":"How the run ended."},
   "part_names":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":200},"description":"The names of parts and pieces in the results of the run, as its files write them."},
   "steps":{"type":"array","maxItems":20000,"description":"The steps the run sent, in that order: the entry each wrote or, if it wrote none, the digest of its result. They are compared with the entries of the branch.","items":{"type":"object","additionalProperties":false,"required":["entry","iteration_path","result","step"],"properties":{"entry":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},"result":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"step":{"type":"string"}}}},
@@ -707,6 +707,43 @@ fn same_files(record: &RunRecord, runs: &BTreeMap<Uuid7, RunRecord>, imported: &
 struct Start(Arc<dyn RunProject>);
 
 impl Start {
+    /// Notes the calculations of the program, and those that were others in its last run.
+    fn calculations(
+        &self,
+        state: &ProgramState,
+        record: &mut RunRecord,
+        runs: &BTreeMap<Uuid7, RunRecord>,
+    ) -> Result<(), BusError> {
+        let project = self.0.as_ref();
+        let (id, digest) = (record.program_id, record.program_digest);
+        let program = match state.draft(&id).filter(|p| p.digest().ok() == Some(digest)) {
+            Some(p) => p.clone(),
+            None => {
+                let parsed = bytes_of(state, id, &digest).and_then(|b| Program::parse(b).ok());
+                parsed.ok_or_else(|| invariant("the run's program version is gone"))?
+            }
+        };
+        let manifest = project.parsed_manifest()?;
+        let now = crate::recalc::of_steps(&crate::play::live::plan_steps(&program, &manifest), &manifest);
+        // A trial shows a change first, and the first run after it must still tell it.
+        let ended = |r: &&RunRecord| {
+            let counts = record.trial || !r.trial;
+            r.program_id == id && r.run_id < record.run_id && r.outcome == Outcome::Succeeded && counts
+        };
+        let mut before = BTreeSet::new();
+        if let Some(last) = runs.values().rev().find(ended).filter(|_| !now.is_empty()) {
+            before.clone_from(&last.algorithms);
+            if before.is_empty() {
+                let (branch, metas) = (run_branch(last.run_id), project.metas()?);
+                let steps = project.history(&branch)?;
+                let own = steps.iter().filter(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch));
+                own.flat_map(|c| &c.events).for_each(|e| crate::recalc::named_in(e, &mut before));
+            }
+        }
+        crate::recalc::note(record, &now, &before);
+        Ok(())
+    }
+
     fn answer(
         &self,
         view: &dyn StateView,
@@ -733,6 +770,7 @@ impl Start {
         let same =
             |r: &&RunRecord| r.program_id == record.program_id && r.variant == record.variant && r.run_id < run_id;
         record.names_before = NamesBefore::of(runs.values().filter(same));
+        self.calculations(&state, &mut record, &runs)?;
         record.same_files = same_files(&record, &*project.runs()?, &*project.imported()?);
         let event = run_started(&record)?;
         let stage = project.open_stage(view, &record, &kept_by(&state, &record)?)?;

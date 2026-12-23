@@ -39,6 +39,7 @@
 //! `AUTO.RUN.EXEC.CMD` takes exactly this object as its parameters, so the bus's parameters
 //! commitment of the entry binds the run to the program, binding, inputs and flags asked for.
 
+use crate::recalc::{Recalculated, ALGORITHM_CHANGED};
 use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_program::output::is_serial;
@@ -49,7 +50,8 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 21] = [
+pub const RECORD_KEYS: [&str; 23] = [
+    "algorithms",
     "binding",
     "branch",
     "inputs",
@@ -60,6 +62,7 @@ pub const RECORD_KEYS: [&str; 21] = [
     "program_digest",
     "program_id",
     "program_version",
+    "recalculated",
     "run_id",
     "same_files",
     "seen_parts",
@@ -76,7 +79,9 @@ pub const RECORD_KEYS: [&str; 21] = [
 /// The members that records of older builds do not have: they gave no serial, shared no files that they knew of,
 /// and nobody said that recorded files may be read. A record has [`NamesBefore`] and `same_files` only if there is
 /// something to say.
-const LATER_KEYS: [&str; 8] = [
+const LATER_KEYS: [&str; 10] = [
+    "algorithms",
+    "recalculated",
     "same_files",
     "seen_parts",
     "serial",
@@ -238,7 +243,7 @@ pub struct Note {
 }
 
 /// The codes of a [`Note`]: a warning of an import, and a file that names another part than the serial.
-pub const NOTES: [&str; 2] = ["import_warning", "other_part"];
+pub const NOTES: [&str; 3] = [ALGORITHM_CHANGED, "import_warning", "other_part"];
 /// Most notes of one outcome, and the most characters of one.
 pub const MAX_NOTES: usize = 50;
 pub const MAX_NOTE: usize = 500;
@@ -291,6 +296,10 @@ pub struct RunRecord {
     pub(crate) step_files: BTreeMap<String, Digest>,
     pub(crate) same_files: Vec<SameFile>,
     pub(crate) names_before: NamesBefore,
+    /// The calculations that the commands of the program have ([`crate::recalc`]).
+    pub(crate) algorithms: BTreeSet<String>,
+    /// Those that had another version in the last run of the program.
+    pub(crate) recalculated: Vec<Recalculated>,
     /// The names of parts and pieces in the results, from its outcome; no member of the record.
     pub(crate) part_names: BTreeSet<String>,
     /// The notes of its outcome; no member of the record.
@@ -377,6 +386,11 @@ impl RunRecord {
     /// The files of the run that were in the project before, for another part or without a run.
     pub fn same_files(&self) -> &[SameFile] {
         &self.same_files
+    }
+
+    /// The calculations of the program that had another version in its last run.
+    pub fn recalculated(&self) -> &[Recalculated] {
+        &self.recalculated
     }
 
     /// What the files of the earlier runs of the program called their parts.
@@ -484,8 +498,13 @@ impl RunRecord {
         ];
         let same = self.same_files.iter().map(SameFile::to_value).collect();
         let same = (!self.same_files.is_empty()).then_some(("same_files", CValue::Arr(same)));
+        let algorithms = self.algorithms.iter().cloned().map(CValue::Str).collect();
+        let algorithms = (!self.algorithms.is_empty()).then_some(("algorithms", CValue::Arr(algorithms)));
+        let anew = self.recalculated.iter().map(Recalculated::to_value).collect();
+        let anew = (!self.recalculated.is_empty()).then_some(("recalculated", CValue::Arr(anew)));
+        let more = same.into_iter().chain(algorithms).chain(anew);
         CValue::Obj(
-            pairs.into_iter().chain(same).chain(self.names_before.members()).map(|(k, v)| (k.to_owned(), v)).collect(),
+            pairs.into_iter().chain(more).chain(self.names_before.members()).map(|(k, v)| (k.to_owned(), v)).collect(),
         )
     }
 
@@ -587,6 +606,21 @@ impl RunRecord {
                 Some(_) => return Err(RecordError("same_files")),
             },
             names_before: NamesBefore::read(o)?,
+            algorithms: match o.get("algorithms") {
+                None => BTreeSet::new(),
+                Some(CValue::Arr(all)) => {
+                    let one = |v: &CValue| if let CValue::Str(s) = v { Some(s.clone()) } else { None };
+                    all.iter().map(one).collect::<Option<_>>().ok_or(RecordError("algorithms"))?
+                }
+                Some(_) => return Err(RecordError("algorithms")),
+            },
+            recalculated: match o.get("recalculated") {
+                None => Vec::new(),
+                Some(CValue::Arr(all)) => {
+                    all.iter().map(Recalculated::read).collect::<Option<_>>().ok_or(RecordError("recalculated"))?
+                }
+                Some(_) => return Err(RecordError("recalculated")),
+            },
             part_names: BTreeSet::new(),
             notes: Vec::new(),
             unrecorded: BTreeSet::new(),
@@ -627,6 +661,7 @@ pub(crate) fn older_params(record: &RunRecord) -> Option<CValue> {
         && record.shared_files.is_empty()
         && record.same_files.is_empty()
         && record.names_before == NamesBefore::default()
+        && record.algorithms.is_empty()
         && record.step_files.is_empty();
     let CValue::Obj(mut params) = run_params(record) else { return None };
     params.retain(|k, _| !LATER_KEYS.contains(&k.as_str()));
@@ -715,6 +750,22 @@ pub const RECORD_SCHEMA: &str = r#"{
           "file": {"type": "string", "minLength": 1},
           "run": {"type": ["string", "null"]},
           "serial": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "algorithms": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string"}},
+    "recalculated": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["algorithm", "now", "steps", "was"],
+        "properties": {
+          "algorithm": {"type": "string"},
+          "now": {"type": "string"},
+          "steps": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+          "was": {"type": "string"}
         }
       }
     },

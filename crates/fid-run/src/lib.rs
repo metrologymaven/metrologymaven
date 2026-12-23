@@ -35,6 +35,7 @@ pub mod exec;
 pub mod ledger;
 pub mod play;
 pub mod prepare;
+pub mod recalc;
 pub mod record;
 pub mod steps;
 pub mod table;

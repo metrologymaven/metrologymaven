@@ -35,6 +35,7 @@ A program is made so that every part gets its report. `report.generate_report@1`
     - What its import warned of or dropped (`import_warning`).
 
     The report says the first two at its top. `same_files`, `serial_names`, `usual_parts` and `seen_parts` are members of the run record, found when the run starts; the others are `notes` and `part_names` of its outcome.
+13. A new version of `fid` can bring a new version of a calculation, and then the next part gets other values than the parts before it, of the same program. So a run compares the calculations that the commands of its steps name in the registry with those of the last run of the program that succeeded (a trial does not count for a run), and tells each that has another version, with its steps and both versions (`algorithm_changed`). It stands where the warnings of 12 stand, so also in the rows of a batch that is resumed with another version, and at the top of the report. Nothing is refused: which values are right is for whoever compares them. `algorithms` and `recalculated` are the members of the run record. A run of an older build has none; then what the events of its steps name is taken. A calculation that its command does not name in the registry is not seen.
 
 ## Alternatives
 

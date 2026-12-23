@@ -192,7 +192,7 @@ pub(crate) fn warnings_of(remarks: Vec<(&'static str, String)>) -> Vec<CValue> {
 }
 
 /// The JSON Schema of [`warnings`].
-pub(crate) const WARNINGS: &str = r#"{"type":"array","description":"What a person has to know of a run that ended all the same: that one of its files was in the project before for another part, that a file names another part than the serial, what an import warned of, that the run cannot be compared, or read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"enum":["import_warning","other_part","same_file","steps_missing","unrecorded_files"]},"message":{"type":"string"}}}}"#;
+pub(crate) const WARNINGS: &str = r#"{"type":"array","description":"What a person has to know of a run that ended all the same: that one of its files was in the project before for another part, that a file names another part than the serial, what an import warned of, that a step calculates with another version than in the last run, that the run cannot be compared, or read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_part","same_file","steps_missing","unrecorded_files"]},"message":{"type":"string"}}}}"#;
 
 /// The members that both commands give of a run.
 fn describe(project: &dyn RunProject, rows: &Rows, run: &RunRecord) -> BTreeMap<String, CValue> {

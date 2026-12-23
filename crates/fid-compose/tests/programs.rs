@@ -4194,6 +4194,80 @@ fn a_run_says_that_its_file_is_of_another_kind_of_part() {
     assert!(told.contains("has the characteristic B, and none that the project knows, such as A"), "{told}");
 }
 
+/// A host of an older `fid`, whose plane fit has the version 0.9.0.
+fn open_older(base: &Path, script: Script) -> Track {
+    use fid_registry_build::workspace_catalogue;
+    let mut defs = fid_compose::workspace_defs().unwrap();
+    let plane = defs.iter_mut().find(|d| d.id == "fit.ls_plane").unwrap();
+    for algorithm in &mut plane.algorithms {
+        let id = algorithm.to_string();
+        let older = format!("{}@0.9.0", id.split_once('@').unwrap().0);
+        *algorithm = fid_kci::AlgorithmId::parse(&older).unwrap();
+    }
+    let older = fid_compose::Composition::new(
+        defs,
+        workspace_catalogue().unwrap(),
+        fid_compose::HANDLER_SOURCES.to_vec(),
+        fid_compose::unwired_list(),
+    );
+    let desk = Desk(Arc::new(Mutex::new(script)), RunControl::new());
+    let host = fid_compose::InProcessHost::with_host(plain_host(), PortKind::Cli, both_roots(base), older.unwrap());
+    let mut h = host.unwrap().with_run_desk(Box::new(desk));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+
+/// The rest of a batch that another version of `fid` started says that it calculates otherwise. The next run is like the last one and says nothing.
+#[test]
+fn a_run_says_that_a_step_calculates_otherwise_than_before() {
+    let base = temp_dir("programs-recalculated");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let from = record(&mut t).0;
+    let table = [("template", s("tmpl:char-table")), ("title", s("Plane"))];
+    let report = text(&go(&mut t, "report.apply_template@1", &table).1, "report_id");
+    let page = [("name", s("page.html")), ("resolved", s(&report)), ("root", s("root:work"))];
+    let to = go(&mut t, "report.export_html@1", &page).0;
+    let made = go(&mut t, "program.from_journal@1", &[("from", s(&from)), ("to", s(&to))]).1;
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let lifted = [("expected_digest", s(&digest)), ("program", s(&id))];
+    let digest = text(&go(&mut t, "program.lift_parameters@1", &lifted).1, "draft_digest");
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    drop(t);
+    let mut t = open_older(&base, Script::default());
+    let first = done(send(&mut t, "program.run@1", obj(&[("program", s(&id)), ("serial", s("A"))])));
+    assert_eq!(text(&first, "outcome"), "succeeded", "{first:?}");
+    drop(t);
+    let mut t = open_older(&base, Script { cancel_at: Some(1), ..Script::default() });
+    let rows = CValue::Arr(["B", "C"].map(|n| obj(&[("serial", s(n))])).into());
+    let cut = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(&id))])));
+    assert_eq!(states(&cut), ["cancelled", "pending"], "{cut:?}");
+    drop(t);
+
+    let mut t = open(&base, false);
+    let trial = [("program", s(&id)), ("program_digest", s(&digest)), ("trial", CValue::Bool(true))];
+    let told = |v: &CValue| text_in(v, "warnings", "message").concat();
+    let changed = "step 2 with fit.";
+    let tried = done(send(&mut t, "program.run@1", obj(&trial)));
+    assert!(told(&tried).contains(changed), "{tried:?}");
+    let ended = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+    assert_eq!(states(&ended), vec!["succeeded"; 2], "{ended:?}");
+    let shown = done(send(&mut t, "program.show_batch@1", obj(&[("batch", s(&text(&cut, "batch_id")))])));
+    for answer in [&ended, &shown] {
+        let all = String::from_utf8(fid_canon::to_canonical_bytes(answer).unwrap()).unwrap();
+        assert_eq!(all.matches(changed).count(), 1, "{all}");
+        assert!(all.contains("instead of 0.9.0") && all.contains("algorithm_changed"), "{all}");
+    }
+    let next = done(send(&mut t, "program.run@1", obj(&[("program", s(&id))])));
+    assert_eq!((text(&next, "outcome"), told(&next)), ("succeeded".into(), String::new()));
+    // The pages of the trial and of the first part after the change have it at their top.
+    let pages = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().path());
+    let pages = pages.filter(|p| p.extension().is_some_and(|x| x == "html"));
+    let told = pages.filter(|p| std::fs::read_to_string(p).unwrap().contains(changed)).count();
+    assert_eq!(told, 2);
+}
+
 /// Without an ID, a resume takes the batch that was cut off, not a later one that ended with a
 /// refused entry.
 #[test]
