@@ -165,6 +165,7 @@ fn the_fixture_scan_returns_to_its_place() {
     // In words with the direction: the scans lie nearly in the plane z = 0, so a shift in it is weak.
     let words = string(field(&report, "weakness")).to_string();
     assert!(words.starts_with("the scans hardly fix the pose: along ("), "{words}");
+    assert!(words.contains("Nothing in the scans stops it that way, or says how far it can move"), "{words}");
     let along: Vec<f64> = words.split(['(', ')']).nth(1).unwrap().split(", ").map(|v| v.parse().unwrap()).collect();
     assert!(along[2].abs() < 0.3, "{words}");
     let said = fid_canon::CValue::Arr(vec![fid_canon::CValue::Str("weak_pose".into()), fid_canon::CValue::Str(words)]);

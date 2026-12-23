@@ -24,8 +24,8 @@ use super::report::{write_registered, NewCloudVersion, PairResiduals, PairStat, 
 use super::target::{overlap_fraction, stride_sample, CloudProjection, OrientedCloudTarget, RegError};
 use super::{graph::pair_graph, graph::ScanInput};
 use fid_align_solve::{
-    bestfit, validate, BestfitError, BestfitOutput, BestfitParams, FrameContext, LockFrameRef, OrientedFoot,
-    OrientedReference, Reference, Scope, StopCriteria, Threshold, WeightSpec,
+    bestfit, validate, BestfitError, BestfitOutput, BestfitParams, Converged, FrameContext, LockFrameRef, OrientedFoot,
+    OrientedReference, Reference, Scope, StopCriteria, Threshold, Verdict, WeightSpec,
 };
 pub use fid_align_solve::{Dof, DofLocks, Metric};
 use fid_geo_dist::{ProjectionOptions, ProjectionTarget};
@@ -312,9 +312,14 @@ pub fn register_pair(
         let components = graph.components().to_vec();
         return Err(RegError::Disconnected { components, graph: Box::new(graph) }.into());
     }
+    let (leverage, weakest) = leverage(&rows, &pose, &target, limit, params)?;
+    let weak = leverage.is_none_or(|l| l > MAX_LEVERAGE);
+    // The steps came to rest and only an open direction is left: the scans lie on each other as well as they can, and a
+    // warning says which way they can move (AC-6). Where the system names no such direction, it is no registration.
+    let open = out.rests_where_open() && weak && weakest.is_some();
     let solver = SolverSummary {
         algorithm: AlgorithmId::parse(out.algorithm_id()).map_err(|_| RegError::Inconsistent)?,
-        verdict: out.verdict(),
+        verdict: if open { Verdict::Converged(Converged::Objective) } else { out.verdict() },
         pairs: vec![PairStat::new(1, 0, d, &overlap, residuals)?],
         global_rms_m: residuals.rms_m,
     };
@@ -334,8 +339,6 @@ pub fn register_pair(
         Err(e) => return Err(e.into()),
     };
     let seen = out.diagnostics();
-    let (leverage, weakest) = leverage(&rows, &pose, &target, limit, params)?;
-    let weak = leverage.is_none_or(|l| l > MAX_LEVERAGE);
     if weak {
         warnings.push(WEAK_POSE);
     }
@@ -353,7 +356,7 @@ pub fn register_pair(
         condition_number: seen.condition_number(),
         leverage,
         pose_uncertainty_at_least: leverage.map(|l| l * residuals.rms_m),
-        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage)).or(few),
+        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage, open)).or(few),
     })
 }
 
@@ -370,14 +373,20 @@ struct Weakest {
     direction: [f64; 3],
 }
 impl Weakest {
-    fn words(&self, leverage: Option<f64>) -> String {
+    fn words(&self, leverage: Option<f64>, open: bool) -> String {
         let list = |v: &[f64; 3], digits: usize| v.map(|x| format!("{:.digits$}", x + 0.)).join(", ");
         let how = match leverage {
             Some(l) => format!("can be off by {l:.1} times the residual or more"),
             None => "is not held at all".to_string(),
         };
+        let far = if open {
+            ". Nothing in the scans stops it that way, or says how far it can move. Scan a place that does, or lock the \
+             direction with --dof-locks"
+        } else {
+            ""
+        };
         format!(
-            "the scans hardly fix the pose: along ({}) the moving scan {how} at ({}) m",
+            "the scans hardly fix the pose: along ({}) the moving scan {how} at ({}) m{far}",
             list(&self.direction, 2),
             list(&self.point, 4)
         )

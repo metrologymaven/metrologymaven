@@ -379,7 +379,8 @@ impl StopCriteria {
 pub enum Converged {
     /// Both increments and what is estimated to be left within their tolerances.
     Increment,
-    /// Only in records of before D-092: the objective did not change any more. No run ends with it now.
+    /// The objective did not change any more. No run of a [`StopMonitor`] ends with it since D-092. It is in older records,
+    /// and a registration has it that came to rest where a direction is open, always with a warning.
     Objective,
 }
 

@@ -258,7 +258,7 @@ use crate::report::{
     Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ReportError, ResidualReport,
 };
 use crate::stop::{
-    extent, FitStatus, Next, Rest, StopCriteria, StopError, StopMonitor, Verdict, ADVICE_OPEN, STEP_ROUNDING,
+    extent, FitStatus, Next, Rest, StopCriteria, StopError, StopMonitor, Stopped, Verdict, ADVICE_OPEN, STEP_ROUNDING,
 };
 
 type V3 = [f64; 3];
@@ -611,6 +611,7 @@ pub struct BestfitOutput {
     verdict: Verdict,
     rest: Option<Rest>,
     advice: Option<&'static str>,
+    open: bool,
     pose: CertifiedPose,
     held: [f64; 6],
     pose_iteration: u64,
@@ -646,6 +647,12 @@ impl BestfitOutput {
     /// What would help when the run did not converge.
     pub fn advice(&self) -> Option<&'static str> {
         self.advice
+    }
+
+    /// The steps of a run that did not converge came to rest within the tolerances, and only a direction that nothing holds
+    /// kept it from ending `ok`. A caller that says so to its user can take [`BestfitOutput::not_converged_pose`].
+    pub fn rests_where_open(&self) -> bool {
+        self.open && self.verdict == Verdict::Stopped(Stopped::Stalled)
     }
 
     /// The parameters `tx, ty, tz, a, b, c` of the returned pose in the lock frame, relative to the start, as
@@ -1773,6 +1780,7 @@ pub fn bestfit(
             (Metric::PointToPoint, Some(_)) if outcome.unsteady() => Some(ADVICE_PLANE),
             (_, advice) => advice,
         },
+        open: outcome.open(),
         held: fin.lin.params(),
         pose: fin.lin.certified().clone(),
         pose_iteration,

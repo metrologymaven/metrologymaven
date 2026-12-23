@@ -173,7 +173,7 @@ const MAX_WARNINGS: usize = 20;
 
 /// The parts of a result that say something is wrong although the command itself went well:
 /// `outcome: <word>` where a result has one, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
-/// `warning: <text>` for each of its `warnings`.
+/// `warning: <text>` for each of its `warnings`, after the one that says in words what its `weakness` is.
 fn notices(result: &CValue, s: &mut String) {
     let CValue::Obj(o) = result else { return };
     let text = |v: Option<&CValue>| match v {
@@ -198,6 +198,9 @@ fn notices(result: &CValue, s: &mut String) {
         if let Some(advice) = text(o.get("advice")) {
             s.push_str(&format!("advice: {advice}\n"));
         }
+    }
+    if let Some(weakness) = text(o.get("weakness")) {
+        s.push_str(&format!("warning: {weakness}\n"));
     }
     let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };
     for w in warnings.iter().take(MAX_WARNINGS) {
