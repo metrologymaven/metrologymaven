@@ -429,7 +429,7 @@ jobs:
           share=$(mktemp -d /tmp/mm-ten.XXXXXX)
           cp -R dist dist-next packaging docs target/debug/fid-xtask "$share"
           chmod -R a+rX "$share"
-          page="$share/docs/cli/first-report.md" folder=/Users/mmten/metrology
+          page="$share/docs/cli/first-report.md" folder="/Users/mmten/Meßraum 测量 1"
           # Those of the step before, for another person.
           sudo rm '/Library/Application Support/fiducial/settings.json'
           sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
