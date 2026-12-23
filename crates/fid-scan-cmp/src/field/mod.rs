@@ -435,6 +435,15 @@ impl FieldBuilder {
         }
     }
 
+    /// Fails `scan.cmp.not_judged` when too many of `compared` points are so far ([`crate::NOT_JUDGED_LIMIT`]).
+    pub(crate) fn enough_judged(&self, compared: u64) -> Result<(), FieldError> {
+        let count = self.not_judged.len() as u64;
+        match self.not_judged.iter().map(|x| x.0).min() {
+            Some(first) if count > most_not_judged(compared) => Err(FieldError::NotJudged { count, compared, first }),
+            _ => Ok(()),
+        }
+    }
+
     /// The finished field. Fails `scan.cmp.field_incomplete` naming the lowest index that
     /// is unset or was set more than once.
     ///
@@ -446,13 +455,8 @@ impl FieldBuilder {
         }
         self.not_judged.sort_unstable();
         let compared = self.status.iter().filter(|s| **s != DevStatus::Excluded).count() as u64;
-        let count = self.not_judged.len() as u64;
         self.loose.sort_unstable_by_key(|x| x.0);
-        if let Some(&(first, _)) = self.not_judged.first() {
-            if count > most_not_judged(compared) {
-                return Err(FieldError::NotJudged { count, compared, first });
-            }
-        }
+        self.enough_judged(compared)?;
         let digest = layout_digest(&self.provenance_json, &self.status, &self.values);
         Ok(DeviationField {
             values: self.values,

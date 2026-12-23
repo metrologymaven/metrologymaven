@@ -117,7 +117,9 @@ tempfile = "3"
 fid-mcp = { path = "../fid-mcp" }
 # SIGINT, SIGTERM and the Windows console events end a session of `fid mcp` in order
 # (REQ-AUTO.MCP.MODES.HEADLESS-006), with no `unsafe` here.
-ctrlc = { version = "3", features = ["termination"] }
+# Not 3.5: on macOS it brings block2, objc2 and objc2-encode, which ship no licence text, and a package without
+# one is refused (`rel pkg-mac`, NOTICE-MISSING).
+ctrlc = { version = "~3.4", features = ["termination"] }
 
 # The OS user of the process (REQ-AUTO.SURF.COMPOSE-007), with no `unsafe` here.
 # Unix: the real user ID through rustix 1 (safe wrappers; already in the lock with these

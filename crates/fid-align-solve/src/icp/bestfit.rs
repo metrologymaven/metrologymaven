@@ -149,7 +149,7 @@
 //! measured index, kind `point`): at the returned pose, the signed distance along the
 //! reference normal `n · (y - q)` and the vector `y - q` (metres, parent frame). Points that
 //! did not contribute are rejected with the reason: `out_of_scope`, the correspondence
-//! reason (`no_hit`, `beyond_max_distance`, `normal_undefined`, `not_judged`; their residual is the
+//! reason (`no_hit`, `beyond_max_distance`, `normal_undefined`; their residual is the
 //! placeholder `0` without a vector, as they have no signed distance), `zero_weight` or
 //! `outlier`. The report carries weights when every combined weight is positive.
 //!

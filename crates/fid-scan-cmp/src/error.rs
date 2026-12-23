@@ -36,7 +36,8 @@ pub enum FieldError {
     /// bytes (`u64::MAX` if the size overflows). Code `scan.cmp.allocation_failed`.
     AllocationFailed { needed: u64 },
     /// For too many of the compared points the closest point on the nominal was not found
-    /// ([`crate::NOT_JUDGED_LIMIT`]); `first` is the lowest such point. Code `scan.cmp.not_judged`.
+    /// ([`crate::NOT_JUDGED_LIMIT`]); `first` is the lowest such point. The
+    /// comparison ends there, so there can be more than `count`. Code `scan.cmp.not_judged`.
     NotJudged { count: u64, compared: u64, first: u64 },
 }
 
@@ -69,7 +70,7 @@ impl fmt::Display for FieldError {
             FieldError::AllocationFailed { needed } => write!(f, "{code}: {needed} bytes"),
             FieldError::NotJudged { count, compared, first } => write!(
                 f,
-                "{code}: the closest point was not found for {count} of {compared} compared points, the first is point {first}"
+                "{code}: the closest point was not found for at least {count} of {compared} compared points, the first is point {first}"
             ),
         }
     }

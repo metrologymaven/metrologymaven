@@ -12,6 +12,7 @@ cargo run -q -p fid-design -- pattern-check --root design/patterns --package des
 cargo run -q -p fid-design -- space-check --root design
 cargo xtask convergence-check --manifest fixtures/aln/bfit/stop-manifest.json
 cargo xtask convergence-doc --manifest fixtures/aln/qa/hist-manifest/fixed.json --check fixtures/aln/qa/hist-manifest/expected-fragment.md
+cargo xtask rel notices-check
 python -m unittest discover -s tools/house_rules/tests -v
 python -m unittest discover -s tools/rdl/tests
 python -m unittest discover -s tools/repo_template/tests -v
@@ -222,7 +223,11 @@ python fixtures/hal/idl/sens/stream/make_fixtures.py --check
 python fixtures/hal/idl/stamp/make_fixtures.py --check
 python fixtures/io/cad/export/bound/make_cases.py --check
 python fixtures/io/cad/iges/sect/make_fixtures.py --check
+python fixtures/io/cad/pmi/dat/make_cases.py --check
+python fixtures/io/cad/pmi/dim/make_cases.py --check
 python fixtures/io/cad/pmi/read/make_cases.py --check
+python fixtures/io/cad/pmi/tol/make_cases.py --check
+python fixtures/io/cad/step/brep/make_cases.py --check
 python fixtures/io/cad/step/geom/make_cases.py --check
 python fixtures/io/cad/step/hdr/make_cases.py --check
 python fixtures/io/cad/worker/proto/make_digests.py --check
@@ -527,6 +532,7 @@ python fixtures/viz/theme/make_fixtures.py --check
 python fixtures/viz/viewstate-samples/make_fixtures.py --check
 python fixtures/vocab/catalog/make_fixtures.py --check
 python fixtures/vocab/ruleset/make_fixtures.py --check
+python packaging/icon/make_icon.py --check
 python tools/check_bench_schema.py
 python tools/check_command_defs.py
 python tools/check_entries.py
