@@ -305,8 +305,23 @@ fn the_next_step_means_the_part_that_was_just_imported() {
     session.open_form(&import, &BTreeMap::from([("source".to_string(), s("root:part/b.3mf"))]));
     session.key(Key::Enter, Default::default());
     session.finish();
-    assert_eq!(session.selection().len(), 1);
-    let b = session.selection().iter().next().unwrap().clone();
+    // Beside a comparison nothing has the colour of a selection by itself, and the next step means it all the same.
+    assert!(session.selection().is_empty());
+    assert!(said(session, "one-place-next-imported", "Yellow").is_empty());
+    let b = {
+        let tree = session.tree();
+        let row = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some("b.3mf"));
+        row.unwrap().entity_id.clone()
+    };
+    session.activate(&format!("viz.tree/{b}"));
+    session.finish();
+    assert_eq!(said(session, "one-place-next-selected", "Yellow: selected, not compared").len(), 1);
+    session.activate(&format!("viz.tree/{a}"));
+    session.finish();
+    assert!(said(session, "one-place-next-other", "Yellow").is_empty());
+    // Who selects something else means that; and with nothing selected it is the new one again.
+    session.pick(&mut View3d::cpu(), [2., 2.], fid_shell::SelectMode::Replace).unwrap();
+    session.finish();
     let is = |label: &str| Some(label.to_string());
     let names = ["measured", "reference", "parent"];
     assert_eq!(entries(session, FIT, names)[..2], [is("b.3mf"), is("block.3mf")]);
@@ -328,7 +343,7 @@ fn a_comparison_is_not_done_while_a_fitted_scan_has_none() {
     use fid_shell::StepState::{Done, Outdated, Todo};
     let (_project, mut session, [block, a, b]) = opened("one-place-done", ["block", "a", "b"], blocks);
     let session = &mut session;
-    let step = |session: &Session| session.rail().statuses().last().map(|s| (s.state, s.partly)).unwrap();
+    let step = |session: &Session| session.rail().statuses().get(3).map(|s| (s.state, s.partly)).unwrap();
     let by = fit(session, &a, &block);
     assert_eq!(step(session), (Todo, false));
     compare(session, &a, &block, &by);
@@ -344,4 +359,36 @@ fn a_comparison_is_not_done_while_a_fitted_scan_has_none() {
     assert_eq!(step(session), (Outdated, false));
     session.submit("journal.undo@1", obj(&[])).unwrap();
     assert_eq!(step(session), (Done, false));
+    // After a rough move it is not fitted any more, and the bar, the key and the message say one thing.
+    let fitted = |session: &Session| session.rail().statuses()[2].state;
+    assert_eq!(fitted(session), Done);
+    commit(session, ROUGH, &[("measured", s(&b)), ("reference", s(&block))]);
+    assert_eq!((fitted(session), step(session)), (Outdated, (Outdated, false)));
+    assert_eq!(said(session, "one-place-moved", "Moved roughly since the last fit").len(), 1);
+    assert_eq!(said(session, "one-place-moved", "Next: 3. Fit").len(), 1);
+}
+
+/// A scan whose triangles face inwards lies in one place with the others, and the window says what is wrong with it.
+#[test]
+fn an_inverted_scan_is_no_second_surface() {
+    let make = |folder: &Path| {
+        blocks(folder);
+        inverted(&folder.join("x.3mf"), 0.3);
+    };
+    let (_project, mut session, [block, a, b, x]) = opened("one-place-inverted", ["block", "a", "b", "x"], make);
+    let session = &mut session;
+    let by = fit(session, &a, &block);
+    compare(session, &a, &block, &by);
+    assert!(said(session, "one-place-right", "inside out").is_empty());
+    let by = fit(session, &x, &block);
+    let told = said(session, "one-place-inverted-fitted", "Check x.3mf: it is inside out.");
+    assert_eq!((told.len(), drawn(session, [&a, &x])), (1, [false, true]), "{told:?}");
+    compare(session, &x, &block, &by);
+    assert_eq!(drawn(session, [&block, &a, &x]), [false, false, true]);
+    eye(session, &a);
+    assert_eq!(drawn(session, [&a, &x]), [true, false]);
+    // The next right one takes its place as well, and nothing is said twice.
+    fit(session, &b, &block);
+    assert_eq!(drawn(session, [&a, &b, &x]), [false, true, false]);
+    assert!(said(session, "one-place-inverted-last", "inside out").is_empty());
 }

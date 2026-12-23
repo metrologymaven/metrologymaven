@@ -470,7 +470,7 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     assert_eq!(tree, want);
     let steps: Vec<_> = session.rail().statuses().iter().map(|s| s.state).collect();
     let (done, todo) = (fid_shell::StepState::Done, fid_shell::StepState::Todo);
-    assert_eq!(steps, [done, done, todo, done], "nothing was fitted");
+    assert_eq!(steps, [done, done, todo, done, todo], "nothing was fitted");
 
     // Only the coloured surface is drawn, until the reference is asked for: all of it, or one.
     let drawn = |s: &fid_desktop::Session| (s.scene().0.meshes.len(), s.scene().0.points.len());

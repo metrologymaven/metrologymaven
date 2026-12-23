@@ -21,21 +21,25 @@ pub(crate) fn replaced(fits: &[Fit], made: &[Made]) -> BTreeSet<String> {
     fits.iter().enumerate().filter(is_old).map(|(_, f)| f.id.to_string()).collect()
 }
 
-/// What keeps the step of the comparison from being done although there is one: a fitted scan without any (to do), or
-/// one whose comparisons are all older than its last fit, or were made with a fit that has changed (out of date).
-pub(crate) fn not_compared(frame: &DisplayFrame) -> Option<StepState> {
+/// What keeps the steps of the fit and of the comparison from being done although there is one of each. A scan that was
+/// moved roughly after its last fit is not fitted any more. A comparison is to do for a fitted scan without any, and out
+/// of date for one whose comparisons are all older than its place, or were made with a fit that has changed.
+pub(crate) fn behind(frame: &DisplayFrame) -> BTreeMap<String, StepState> {
     let from = beginnings(&frame.made);
     let start = |id: Uuid| from.get(&id).copied().unwrap_or(id);
-    let mut last: BTreeMap<Uuid, &Fit> = BTreeMap::new();
-    for fit in frame.fits.iter().filter(|f| f.is_usable() && !f.coarse) {
+    // The last fit of each scan, and what moved it last.
+    let mut last: BTreeMap<Uuid, (Option<&Fit>, &Fit)> = BTreeMap::new();
+    let mut fits: Vec<&Fit> = frame.fits.iter().filter(|f| f.is_usable()).collect();
+    fits.sort_by_key(|f| f.at);
+    for fit in fits {
         if let Some(scan) = fit.measured.map(start) {
-            let known = last.entry(scan).or_insert(fit);
-            if fit.at >= known.at {
-                *known = fit;
-            }
+            let known = last.entry(scan).or_insert((None, fit));
+            known.0 = if fit.coarse { known.0 } else { Some(fit) };
+            known.1 = fit;
         }
     }
-    let state = |(scan, fit): (&Uuid, &&Fit)| {
+    let state = |(scan, (fitted, fit)): (&Uuid, &(Option<&Fit>, &Fit))| {
+        (*fitted)?;
         let is_of = |m: &&Made| {
             m.kind == "scan.field"
                 && m.command.starts_with("compare.")
@@ -53,7 +57,9 @@ pub(crate) fn not_compared(frame: &DisplayFrame) -> Option<StepState> {
         }
         Some(if any { StepState::Outdated } else { StepState::Todo })
     };
-    last.iter().filter_map(state).max()
+    let compare = last.iter().filter_map(state).max().map(|state| ("compare".to_string(), state));
+    let moved = last.values().any(|(fitted, fit)| fitted.is_some() && fit.coarse);
+    compare.into_iter().chain(moved.then(|| ("fit".to_string(), StepState::Outdated))).collect()
 }
 
 /// The alignments that a form can offer.
@@ -101,6 +107,31 @@ fn is_held(frame: &DisplayFrame, fit: &Fit) -> bool {
 /// do anything about it, so only the details tell it.
 pub(crate) const ABOVE_BEST: &str = "converged_above_best";
 
+/// Whether a fit that did not settle had come as close as a scan of a part comes: a rough move cannot do better.
+fn came_close(frame: &DisplayFrame, fit: &Fit) -> bool {
+    let of = |id: Uuid| {
+        let mesh = frame.scene.meshes.iter().find(|m| m.entity == id);
+        let mesh = mesh.into_iter().flat_map(|m| m.vertices.iter().map(|v| v.position));
+        let cloud = frame.scene.points.iter().find(|(of, _)| *of == id);
+        fid_view::nav::BoundingSphere::from_points(
+            &mesh.chain(cloud.into_iter().flat_map(|(_, all)| all.iter().map(|p| p.position))).collect::<Vec<_>>(),
+        )
+    };
+    let size = [fit.reference, fit.measured].into_iter().flatten().find_map(of).map(|ball| 2. * ball.radius_m);
+    fit.rms_m.zip(size).is_some_and(|(rms, size)| rms < CLOSE * size)
+}
+/// The root mean square of the distances, as a part of the size of the target, below which two parts lie on each other.
+const CLOSE: f64 = 0.002;
+
+/// Whether the same two were much closer in an earlier attempt than after this one.
+fn was_closer(fits: &[Fit], made: &[Made], fit: &Fit) -> bool {
+    let from = beginnings(made);
+    let start = |id: Option<Uuid>| id.map(|id| from.get(&id).copied().unwrap_or(id));
+    let same = |f: &&Fit| start(f.measured) == start(fit.measured) && f.reference == fit.reference && f.at < fit.at;
+    let earlier = fits.iter().filter(same).filter_map(|f| f.rms_m).fold(f64::INFINITY, f64::min);
+    fit.rms_m.is_some_and(|rms| earlier < 0.5 * rms)
+}
+
 /// What a fit came to, in a sentence: what stands on what now, and how far off it is.
 pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &dyn UiText) -> String {
     let name = |id: Option<Uuid>| id.and_then(|id| crate::names::path(tree, &id.to_string()));
@@ -115,6 +146,10 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
             }
         }
         (false, ..) if fit.status == "ambiguous" => "desktop.fit.ambiguous",
+        (false, ..) if fit.status == "not_converged" && came_close(frame, fit) => "desktop.fit.not_settled_close",
+        (false, ..) if fit.status == "not_converged" && was_closer(&frame.fits, &frame.made, fit) => {
+            "desktop.fit.not_settled_worse"
+        }
         (false, ..) if fit.status == "not_converged" && fit.rms_m.is_some() => {
             // Where an earlier one has put the scan already, the same advice would lead in a circle.
             let from = beginnings(&frame.made);
@@ -130,6 +165,7 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
             }
         }
         (false, ..) => "desktop.fit.not_usable",
+        (_, true, _) if was_closer(&frame.fits, &frame.made, fit) => "desktop.fit.coarse_worse",
         (_, true, _) => "desktop.fit.coarse",
         (_, _, true) => "desktop.fit.poor",
         _ => "desktop.fit.done",
@@ -145,6 +181,7 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
     }
     // What is said of the fit itself stays, also where the picture does not follow it.
     let next = match (fit.coarse, fit.poor_fit) {
+        (true, _) if was_closer(&frame.fits, &frame.made, fit) => "desktop.fit.next_undo",
         (true, _) => "desktop.fit.next_fit",
         (_, true) => "desktop.fit.next_check",
         _ => "desktop.fit.next_compare",
@@ -165,4 +202,31 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
         said.push(say(text, "desktop.fit.doubts", &Args::new().with_text("doubts", doubts)));
     }
     said.join(". ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rough_move_is_measured_against_what_was_there_before() {
+        let fit = |at: usize, scan: u128, rms_m: f64| Fit {
+            id: Uuid::from_u128(100 + at as u128),
+            command: String::new(),
+            measured: Some(Uuid::from_u128(scan)),
+            reference: Some(Uuid::from_u128(9)),
+            parent: None,
+            status: "ok".into(),
+            active: false,
+            pose: None,
+            rms_m: Some(rms_m),
+            max_abs_m: None,
+            coarse: true,
+            poor_fit: false,
+            warnings: Vec::new(),
+            at,
+        };
+        let fits = [fit(1, 1, 2.1e-5), fit(2, 1, 2.4e-3), fit(3, 2, 2.4e-3), fit(4, 1, 2.2e-5)];
+        assert_eq!(fits.each_ref().map(|f| was_closer(&fits, &[], f)), [false, true, false, false]);
+    }
 }

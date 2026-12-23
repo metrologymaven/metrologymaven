@@ -10,7 +10,7 @@ pub(crate) enum Cause {
     NoProject,
     /// Parts of a project are there and others are not.
     PartMissing,
-    /// The file that says what the folder is does not read; the data is there.
+    /// The file that says what the folder is does not read; nothing else was looked at.
     FormatInvalid,
     /// Another program wrote beside the database, or was interrupted there.
     Leftover,
@@ -343,7 +343,7 @@ mod tests {
             (Cause::NoProject, "There is no project in {place}."),
             (Cause::Denied, "it says nothing about the state of the project"),
             (Cause::PartMissing, "perhaps an incomplete copy"),
-            (Cause::FormatInvalid, "the data is still there"),
+            (Cause::FormatInvalid, "nothing else in the folder was checked"),
             (Cause::Leftover, "Keep that file with the project"),
             (Cause::CannotLook, "Wait a little and open it again"),
             (Cause::Writer, "Wait until it has finished"),

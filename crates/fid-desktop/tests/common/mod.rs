@@ -196,6 +196,13 @@ pub fn block(file: &Path, bump_mm: Option<f64>) {
         [cos * x - sin * y + 0.6, sin * x + cos * y - 0.4, z + 0.3]
     });
 }
+/// The block as a scan whose triangles face inwards. Mirrored about its middle it is the same block.
+pub fn inverted(file: &Path, bump_mm: f64) {
+    shaped(file, |[x, y, z]| {
+        let bump = if z == 20. { bump_mm * (-((x - 42.).powi(2) + (y - 26.).powi(2)) / 30.).exp() } else { 0. };
+        [60.4 - x, y - 0.3, z + bump + 0.2]
+    });
+}
 /// The same block with steps on its top, so that it fits on itself in one way only; and turned about z by
 /// `degrees`, and moved, with a bump of `bump_mm` on its lowest step, or a dent.
 pub fn stepped(file: &Path, degrees: f64, shift: [f64; 3], bump_mm: f64) {

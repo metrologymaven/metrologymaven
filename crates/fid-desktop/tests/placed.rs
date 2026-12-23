@@ -453,3 +453,45 @@ fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
     let other = keys(&see(&mut session, "placed-second-other"));
     assert!(other.len() == 1 && other[0].0.starts_with("scan.3mf") && other[0].1 == one[0].1, "{other:?}");
 }
+
+/// A scan of one side of a part, which its target hardly holds sideways, ends close without settling. A rough move
+/// is not what helps it; and one that made it worse is to be taken back.
+#[test]
+fn no_rough_move_is_advised_where_the_scan_lies_close() {
+    let make = |folder: &std::path::Path| {
+        let place = |bump: f64, [dx, dy, dz]: [f64; 3], degrees: f64| {
+            move |[x, y, z]: [f64; 3]| {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let high = match (x > 40., y > 26. && x < 20.) {
+                    (true, _) => 30.,
+                    (_, true) => 25.,
+                    _ => 20.,
+                };
+                let bump = if z == 20. { bump * (-((x - 28.).powi(2) + (y - 14.).powi(2)) / 30.).exp() } else { 0. };
+                [cos * x - sin * y + dx, sin * x + cos * y + dy, z * high / 20. + bump + dz]
+            }
+        };
+        let up = |axis: usize, up: bool, _: [f64; 3]| axis == 2 && up;
+        partial(&folder.join("block.3mf"), |_, _, _| true, place(0., [0.; 3], 0.));
+        partial(&folder.join("scan.3mf"), up, place(0.25, [0.6, -0.4, 0.3], 0.5));
+        partial(&folder.join("scan2.3mf"), up, place(0.25, [4., -3., 1.], 3.));
+    };
+    let (_project, mut session, [block, scan, _]) = parts_from("placed-one-side", make);
+    let session = &mut session;
+    let said = |session: &mut Session, name: &str| {
+        let ax = see(session, name);
+        ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).map(|n| n.name.clone()).unwrap_or_default()
+    };
+    fit(session, &scan, &block);
+    let close = said(session, "placed-one-side");
+    assert!(close.contains("did not settle") && close.contains("would not help"), "{close}");
+    assert!(!close.contains("roughly onto its target first"), "{close}");
+    // Whoever moves it all the same learns whether that was worse.
+    commit(session, "align.run_prealign@1", &[("measured", s(&scan)), ("reference", s(&block))]);
+    let rough = said(session, "placed-one-side-rough");
+    let rms =
+        |said: &str| said.split(" mm on average").next().unwrap().rsplit(' ').next().unwrap().parse::<f64>().unwrap();
+    let is_worse = rms(&close) < 0.5 * rms(&rough);
+    eprintln!("{close}\n{rough}");
+    assert_eq!(rough.contains("undo the rough move"), is_worse, "{rough}");
+}

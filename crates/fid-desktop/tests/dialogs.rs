@@ -164,14 +164,14 @@ fn the_workflow_bar_follows_the_project_and_opens_forms() {
     let project = Project::new("rail");
     let mut session = project.open(OpenMode::Write);
     let states = |session: &Session| session.rail().statuses().iter().map(|s| s.state).collect::<Vec<StepState>>();
-    assert_eq!(states(&session), [Todo; 4]);
+    assert_eq!(states(&session), [Todo; 5]);
     // The first entry of a project cannot be undone.
     commit(&mut session, "project.create_part@1", &[("label", s("P"))]);
     points(&mut session, "Scan", sheet(4, |_, _| 0.));
-    assert_eq!(states(&session), [Done, Todo, Todo, Todo]);
+    assert_eq!(states(&session), [Done, Todo, Todo, Todo, Todo]);
     let undo = session.submit("journal.undo@1", obj(&[])).unwrap();
     assert_eq!(undo.outcome, fid_surface::Outcome::Committed, "{undo:?}");
-    assert_eq!(states(&session), [Todo; 4]);
+    assert_eq!(states(&session), [Todo; 5]);
     session.submit("journal.redo@1", obj(&[])).unwrap();
     let entries = project.entries();
     let shown = see(&mut session, "rail");
@@ -187,7 +187,7 @@ fn the_workflow_bar_follows_the_project_and_opens_forms() {
     compared(&mut session);
     assert_eq!(
         states(&session),
-        [Done, Done, Todo, Done],
+        [Done, Done, Todo, Done, Todo],
         "nothing was fitted, and the comparison counts all the same"
     );
 }

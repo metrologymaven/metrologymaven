@@ -220,12 +220,15 @@ impl Moves {
     /// makes room for: where the surface of a scan is there again in those that were fitted or compared later,
     /// only these are shown. `scene` has all of them in their places, and only what it has counts. Those of
     /// `first` come before all others; `facings` are the normals of the clouds as they were measured.
-    pub fn aside(&self, scene: &Scene, facings: &Facings, first: &[Uuid]) -> BTreeMap<Uuid, Uuid> {
-        let turned = |(id, all): (&Uuid, &Vec<Point>)| {
-            let to = |n: &Point| self.pose(id).map_or(*n, |pose| turn(pose, [0.; 3], *n));
-            (*id, all.iter().map(to).collect())
-        };
-        let shapes = Shapes::of(scene, facings.iter().map(turned).collect());
+    /// `inverted` are those of [`Moves::inside_out`].
+    pub fn aside(
+        &self,
+        scene: &Scene,
+        facings: &Facings,
+        first: &[Uuid],
+        inverted: &BTreeSet<Uuid>,
+    ) -> BTreeMap<Uuid, Uuid> {
+        let shapes = Shapes::of(scene, self.placed_facings(facings), inverted.clone());
         let mut in_turn: Vec<&Uuid> = shapes.ids().collect();
         let place = |id: &Uuid| first.iter().position(|f| f == id).unwrap_or(first.len());
         in_turn.sort_by_key(|id| (place(id), std::cmp::Reverse(self.age(id))));
@@ -247,6 +250,30 @@ impl Moves {
             }
         }
         out
+    }
+
+    /// The normals of the clouds in the frame of the picture.
+    fn placed_facings(&self, facings: &Facings) -> Facings {
+        let turned = |(id, all): (&Uuid, &Vec<Point>)| {
+            let to = |n: &Point| self.pose(id).map_or(*n, |pose| turn(pose, [0.; 3], *n));
+            (*id, all.iter().map(to).collect())
+        };
+        facings.iter().map(turned).collect()
+    }
+
+    /// The scans of a scene that lie on what they were put onto with the wrong side out, as a file has them whose
+    /// triangles are written the other way round.
+    pub fn inside_out(&self, scene: &Scene, facings: &Facings) -> BTreeSet<Uuid> {
+        let shapes = Shapes::of(scene, self.placed_facings(facings), BTreeSet::new());
+        let is_target = |id: &Uuid, target: &Uuid| {
+            let onto = self.put.get(&self.start(id)).map(|put| &put.onto);
+            self.targets.contains(target) && onto.is_some_and(|all| all.contains(&self.start(target)))
+        };
+        let is_inverted = |id: &&Uuid| {
+            let mut targets = shapes.ids().filter(|target| is_target(id, target));
+            targets.any(|target| shapes.is_inside_out(id, target))
+        };
+        shapes.ids().filter(is_inverted).copied().collect()
     }
 
     /// Whether one is left out where another one shows the same surface.
@@ -317,25 +344,49 @@ pub struct Rooms {
     /// The question that was answered last, and its answer.
     of: Option<(Moves, Vec<Uuid>, Vec<Shape>)>,
     out: BTreeMap<Uuid, Uuid>,
+    /// What the inverted scans were found for, and all that were found: a target can be hidden since.
+    seen: Option<(Moves, Vec<Shape>)>,
+    inverted: BTreeSet<Uuid>,
 }
 /// An element of a scene, by what tells one state of it from another.
 type Shape = (Uuid, usize, Option<Point>, Option<Point>);
 
+fn shapes(scene: &Scene) -> Vec<Shape> {
+    let meshes = scene.meshes.iter().map(|m| {
+        let end = |v: Option<&fid_view::draw::Vertex>| v.map(|v| v.position);
+        (m.entity, m.triangles.len(), end(m.vertices.first()), end(m.vertices.last()))
+    });
+    let clouds = scene.points.iter().map(|(id, all)| {
+        let end = |p: Option<&Sprite>| p.map(|p| p.position);
+        (*id, all.len(), end(all.first()), end(all.last()))
+    });
+    meshes.chain(clouds).collect()
+}
+
 impl Rooms {
+    /// Looks for scans that are inside out, in a scene that has their targets too ([`Moves::inside_out`]), and gives
+    /// those that were not known before.
+    pub fn look_inside(&mut self, moves: &Moves, scene: &Scene, facings: &Facings) -> Vec<Uuid> {
+        let shapes = shapes(scene);
+        if self.seen.as_ref().is_some_and(|(of, was)| (of, was) == (moves, &shapes)) {
+            return Vec::new();
+        }
+        let found = moves.inside_out(scene, facings);
+        self.seen = Some((moves.clone(), shapes));
+        let new: Vec<Uuid> = found.difference(&self.inverted).copied().collect();
+        if !new.is_empty() {
+            self.of = None;
+        }
+        self.inverted.extend(found);
+        new
+    }
+
     /// The same as [`Moves::aside`].
     pub fn aside(&mut self, moves: &Moves, scene: &Scene, facings: &Facings, first: &[Uuid]) -> BTreeMap<Uuid, Uuid> {
-        let meshes = scene.meshes.iter().map(|m| {
-            let end = |v: Option<&fid_view::draw::Vertex>| v.map(|v| v.position);
-            (m.entity, m.triangles.len(), end(m.vertices.first()), end(m.vertices.last()))
-        });
-        let clouds = scene.points.iter().map(|(id, all)| {
-            let end = |p: Option<&Sprite>| p.map(|p| p.position);
-            (*id, all.len(), end(all.first()), end(all.last()))
-        });
-        let shapes: Vec<Shape> = meshes.chain(clouds).collect();
+        let shapes = shapes(scene);
         let same = |(of, by, was): &(Moves, Vec<Uuid>, Vec<Shape>)| (of, by.as_slice(), was) == (moves, first, &shapes);
         if !self.of.as_ref().is_some_and(same) {
-            self.out = moves.aside(scene, facings, first);
+            self.out = moves.aside(scene, facings, first, &self.inverted);
             self.of = Some((moves.clone(), first.into(), shapes));
         }
         self.out.clone()

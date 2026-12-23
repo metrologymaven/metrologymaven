@@ -2,7 +2,7 @@
 //! fixture round it, take the same room and do not lie on each other.
 use super::Uuid;
 use fid_view::draw::{cross, dot, sub, unit, Point, Scene};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 type Box3 = [Point; 2];
 /// A place of a surface and the side it faces, where that is known.
@@ -66,22 +66,37 @@ fn cut(corners: [Point; 3], room: &Box3) -> Vec<Point> {
 pub(super) struct Shapes<'a> {
     scene: &'a Scene,
     facings: Facings,
+    /// Those whose triangles or normals face the wrong way.
+    inverted: BTreeSet<Uuid>,
     boxes: BTreeMap<Uuid, Box3>,
 }
 
 impl<'a> Shapes<'a> {
     /// `facings` as the scene has the points.
-    pub fn of(scene: &'a Scene, facings: Facings) -> Self {
+    pub fn of(scene: &'a Scene, facings: Facings, inverted: BTreeSet<Uuid>) -> Self {
         let meshes = scene.meshes.iter().map(|m| (m.entity, around(m.vertices.iter().map(|v| v.position))));
         let clouds = scene.points.iter().map(|(id, all)| (*id, around(all.iter().map(|p| p.position))));
-        Self { scene, facings, boxes: meshes.chain(clouds).collect() }
+        Self { scene, facings, inverted, boxes: meshes.chain(clouds).collect() }
     }
     pub fn ids(&self) -> impl Iterator<Item = &Uuid> {
         self.boxes.keys()
     }
 
+    /// Whether one lies on another, its target, with the wrong side out. A right scan of one side of a sheet lies on
+    /// that side of the target too, however thin it is.
+    pub fn is_inside_out(&self, id: &Uuid, target: &Uuid) -> bool {
+        let part = |facing: f64| self.lies(id, &[target], facing).map_or(0., |(part, _)| part);
+        let turned = part(-1.);
+        turned >= 0.5 && part(1.) < 0.2 * turned
+    }
+
     /// The part of one, from 0 to 1, that lies on any of the others, and the other with the most of it.
     pub fn on<'b>(&self, id: &Uuid, others: &[&'b Uuid]) -> Option<(f64, &'b Uuid)> {
+        self.lies(id, others, 1.)
+    }
+
+    /// The same with the same side out for a `facing` of 1, and with the other one for -1.
+    fn lies<'b>(&self, id: &Uuid, others: &[&'b Uuid], facing: f64) -> Option<(f64, &'b Uuid)> {
         let own = self.boxes.get(id)?;
         let reach = |other: &Uuid| {
             let of = self.boxes.get(other)?;
@@ -97,7 +112,7 @@ impl<'a> Shapes<'a> {
         let mut covered = vec![false; places.len()];
         let mut most = (0, others.first()?.0);
         for (other, near) in others {
-            let on = self.lie_on(&places, other, &grown(*own, near), near);
+            let on = self.lie_on(&places, other, &grown(*own, near), near, facing);
             most = most.max((on.iter().filter(|on| **on).count(), other));
             covered.iter_mut().zip(on).for_each(|(all, on)| *all |= on);
         }
@@ -106,7 +121,7 @@ impl<'a> Shapes<'a> {
     }
 
     /// Which places lie on a shape.
-    fn lie_on(&self, places: &[Place], other: &Uuid, room: &Box3, near: f64) -> Vec<bool> {
+    fn lie_on(&self, places: &[Place], other: &Uuid, room: &Box3, near: f64, turn: f64) -> Vec<bool> {
         let (others, apart) = self.places(other, room, MANY);
         // Along the surface there is more room between two places that were taken of it than across.
         let along = near.max(2.5 * apart);
@@ -117,7 +132,7 @@ impl<'a> Shapes<'a> {
             let [x, y, z] = cell(p);
             let is_near = |(q, facing): &&Place| {
                 let d = sub(*p, *q);
-                let same_side = side.zip(*facing).is_none_or(|(a, b)| dot(a, b) > 0.);
+                let same_side = side.zip(*facing).is_none_or(|(a, b)| turn * dot(a, b) > 0.);
                 same_side && dot(d, d) <= along * along && facing.is_none_or(|n| dot(d, n).abs() <= near)
             };
             (0..27_i64).any(|n| {
@@ -130,6 +145,13 @@ impl<'a> Shapes<'a> {
 
     /// Up to `most` places, spread evenly over what a shape has in a room, and how far apart they are.
     fn places(&self, id: &Uuid, room: &Box3, most: usize) -> (Vec<Place>, f64) {
+        let (mut places, apart) = self.places_as_drawn(id, room, most);
+        if self.inverted.contains(id) {
+            places.iter_mut().for_each(|(_, side)| *side = side.map(|n| n.map(|x| -x)));
+        }
+        (places, apart)
+    }
+    fn places_as_drawn(&self, id: &Uuid, room: &Box3, most: usize) -> (Vec<Place>, f64) {
         if let Some(mesh) = self.scene.meshes.iter().find(|m| m.entity == *id) {
             let step = mesh.triangles.len() / LOOKED_AT + 1;
             let mut whole = 0.;
@@ -225,7 +247,7 @@ mod tests {
             flat(9, 0., [0.6, 1.]),
         ];
         let scene = Scene { meshes, ..Default::default() };
-        let shapes = Shapes::of(&scene, Facings::new());
+        let shapes = Shapes::of(&scene, Facings::new(), BTreeSet::new());
         let of = |id: u128, others: &[u128]| {
             let others: Vec<Uuid> = others.iter().map(|n| Uuid::from_u128(*n)).collect();
             let on = shapes.on(&Uuid::from_u128(id), &others.iter().collect::<Vec<_>>());
@@ -235,6 +257,12 @@ mod tests {
         assert_eq!([2, 3, 4, 5, 6, 7].map(|n| of(n, &[1])), [1., 0., 1., 0.25, 0., 0.]);
         // Together they cover more of it than each alone.
         assert_eq!(of(1, &[4, 9, 3]), 0.6);
+        // The lower side is no upper side that faces the wrong way where its target has both.
+        let id = Uuid::from_u128;
+        assert!(shapes.is_inside_out(&id(3), &id(1)) && !shapes.is_inside_out(&id(2), &id(1)));
+        assert!(!shapes.is_inside_out(&id(6), &id(1)), "it does not lie on it");
+        let turned = Shapes::of(&scene, Facings::new(), BTreeSet::from([id(3)]));
+        assert_eq!(turned.on(&id(3), &[&id(1)]).map(|(part, _)| part), Some(1.));
     }
 
     #[test]
@@ -248,7 +276,7 @@ mod tests {
         };
         let scene = Scene { points: vec![side(1, 0.), side(2, 0.01), side(3, 0.01)], ..Default::default() };
         let facing = [(1, 1.), (2, -1.), (3, 1.)].map(|(n, z)| (Uuid::from_u128(n), vec![[0., 0., z]; 900]));
-        let shapes = Shapes::of(&scene, facing.into());
+        let shapes = Shapes::of(&scene, facing.into(), BTreeSet::new());
         let of = |other: u128| shapes.on(&Uuid::from_u128(1), &[&Uuid::from_u128(other)]).map(|(part, _)| part);
         assert_eq!([of(2), of(3)], [None, Some(1.)]);
     }

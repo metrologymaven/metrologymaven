@@ -105,6 +105,20 @@ pub(crate) fn book(project: Uuid, view: &dyn StateView) -> Result<Book, BusError
     book.backend.set_project(project);
     Ok(book)
 }
+/// The reports of a project, the newest last, each with its title, which is untrusted text.
+pub(crate) fn list(view: &dyn StateView) -> Result<Vec<(Uuid, String)>, BusError> {
+    let mut out = Vec::new();
+    for old in history(view, "report") {
+        let old = old?;
+        if text(old, "command") != Some(doc::CREATE_REPORT) {
+            continue;
+        }
+        let id = text(field(old, "result")?, "report_id").ok_or_else(|| bad("a report without its ID"))?;
+        let title = text(field(old, "params")?, "title").unwrap_or_default();
+        out.push((Uuid::parse(id).map_err(invalid)?, title.to_owned()));
+    }
+    Ok(out)
+}
 /// `args` with the ID of the open project, so that the entry always names it. The caller can leave it out, or
 /// give the namespace: `project create-project` returns both.
 fn in_open_project(a: &Adapter, args: &V) -> Result<V, BusError> {

@@ -2244,8 +2244,15 @@ impl CommandPalette {
                     let r_opt = if rank == usize::MAX { None } else { Some(rank) };
                     total_score = total_score.saturating_add(recency_bonus(r_opt));
                     // Of what is called alike, the step that fits now comes first.
-                    if cmds.get(idx).is_some_and(|c| self.guide.first.contains(&c.command)) {
-                        total_score = total_score.saturating_add(FITS_NOW);
+                    let step = cmds.get(idx).and_then(|c| self.guide.first.iter().position(|f| *f == c.command));
+                    if let Some(step) = step {
+                        let titled = |(tok, mask): (&Vec<char>, &u64)| {
+                            score_field(tok, *mask, &loc.title, 0, false, Found::AtWord).is_some()
+                        };
+                        // One whose title has every word is what was asked for, before all that only sounds like it.
+                        let is_titled = tokens.iter().zip(&token_masks).all(titled);
+                        let ahead = if is_titled { 100_000 - i64::try_from(step).unwrap_or(0) } else { FITS_NOW };
+                        total_score = total_score.saturating_add(ahead);
                     }
                     scored.push((total_score, rank, idx));
                 }

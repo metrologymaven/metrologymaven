@@ -460,7 +460,7 @@ fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
     assert!(look.tree().renaming().is_none());
     let steps: Vec<_> =
         ax.iter().filter(|n| n.id.panel_id() == "viz.rail" && n.id.as_str().ends_with("/start")).collect();
-    assert!(steps.len() == 4 && steps.iter().all(|n| !n.state.enabled));
+    assert!(steps.len() == 5 && steps.iter().all(|n| !n.state.enabled));
     look.activate(steps[0].id.as_str());
     assert_eq!(look.dialog(), None);
     look.key(Key::Char('z'), Mods { command: true, ..Mods::default() });
@@ -610,7 +610,7 @@ fn a_project_that_is_locked_or_damaged_is_explained_in_the_window() {
     second.activate("viz.start/open_0");
     assert!(second.open_chosen().is_none());
     let said = name(&seen(&mut second, "start-damaged"), "problem").unwrap();
-    assert!(said.contains("the data is still there") && !said.contains("backup"), "{said}");
+    assert!(said.contains("nothing else in the folder was checked") && !said.contains("backup"), "{said}");
 }
 
 /// A sound project that a copy, a stray file or a lack of access keeps from opening: nobody is told to

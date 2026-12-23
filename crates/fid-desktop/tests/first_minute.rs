@@ -56,6 +56,8 @@ fn the_palette_shows_the_next_step_first_and_finds_few() {
         ["report.create_report@1", "report.export_pdf@1", "report.export_csv@1", "view.set_colormap@1"]
     );
 
+    // The step of the bar comes first, whatever else has the word.
+    assert_eq!(listed(&mut session, "fit").0[0], "align.run_bestfit@1");
     let (smooth, count) = listed(&mut session, "smooth");
     // Selecting a patch speaks of a smooth one, and comes after what smooths.
     assert!(smooth[0] == "mesh.smooth@1" && count <= 2, "{count} {smooth:?}");
@@ -528,4 +530,53 @@ fn points_that_are_not_judged_are_said() {
     let ax = see(&mut session, "judged");
     assert!(ax.get_str("viz.viewport/key_not_judged_0").is_none());
     assert!(ax.get_str("viz.viewport/key_highest").unwrap().name.starts_with("Highest 0.19"));
+}
+
+/// REQ-VIZ.SHELL.DOCK.WINDOW-040: from a comparison to a PDF, by the steps of the bar and one key, without an ID or
+/// the handle of a folder.
+#[test]
+fn a_report_comes_out_without_an_id() {
+    let project = Project::new("first-report");
+    let mut session = project.open(OpenMode::Write);
+    compared(&mut session);
+    let step = |session: &Session| session.rail().statuses().last().unwrap().state;
+    assert_eq!(step(&session), fid_shell::StepState::Todo);
+    session.activate("viz.rail/report/start");
+    let ax = see(&mut session, "report-title");
+    let field = |ax: &AxTree, command: &str, name: &str| {
+        let node = ax.get_str(&format!("viz.palette.form/{command}/{name}")).unwrap_or_else(|| panic!("no {name}"));
+        node.value.clone().unwrap_or_default()
+    };
+    assert_eq!(field(&ax, "report.create_report@1", "title"), "Report");
+    assert!(ax.get_str("viz.palette.form/report.create_report@1/project").is_none());
+    session.key(Key::Enter, Mods::default());
+    // It is made, it is in the list, and the form that saves it is filled in.
+    let ax = see(&mut session, "report-save");
+    let export = "report.export_pdf@1";
+    let entries = ["resolved", "root", "name"].map(|name| field(&ax, export, name));
+    assert_eq!(entries, ["Report", "work", "Report.pdf"]);
+    let rows: Vec<_> = ax.iter().filter(|n| n.id.panel_id() == "viz.tree").map(|n| &n.name).collect();
+    assert!(rows.iter().any(|n| *n == "Report: Report"), "{rows:?}");
+    assert_eq!(step(&session), fid_shell::StepState::Done);
+    session.key(Key::Enter, Mods::default());
+    let ax = see(&mut session, "report-saved");
+    assert_eq!(session.dialog(), None, "{:?}", ax.iter().map(|n| &n.name).collect::<Vec<_>>());
+    assert!(ax.iter().any(|n| n.name == "Saved as Report.pdf in the folder work"));
+    let pdf = std::fs::read(project.0.join("Report.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF") && pdf.len() > 2000, "{}", pdf.len());
+    if let Some(dir) = std::env::var_os("FID_DESKTOP_SHOTS") {
+        std::fs::write(std::path::Path::new(&dir).join("report.pdf"), &pdf).unwrap();
+    }
+    // Once more: the same report, and the name is taken, which is said at the field in words.
+    session.activate("viz.rail/report/start");
+    let ax = see(&mut session, "report-again");
+    assert_eq!(field(&ax, export, "name"), "Report-2.pdf");
+    std::fs::write(project.0.join("Report-2.pdf"), b"of someone else").unwrap();
+    session.key(Key::Enter, Mods::default());
+    let ax = see(&mut session, "report-taken");
+    assert_eq!(session.dialog(), Some("viz.palette.form"));
+    assert!(ax.iter().any(|n| n.name.contains("There is a file with this name already")));
+    // Nobody reads an ID or a handle on the way.
+    let ids = |n: &&fid_shell::AxNode| n.name.contains("root:") || n.name.contains("report.");
+    assert_eq!(ax.iter().filter(ids).map(|n| &n.name).collect::<Vec<_>>(), Vec::<&String>::new());
 }

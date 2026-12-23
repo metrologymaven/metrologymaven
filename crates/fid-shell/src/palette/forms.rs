@@ -3073,7 +3073,8 @@ impl<'a> SchemaCompiler<'a> {
             || obj.contains_key("properties")
             || obj.contains_key("additionalProperties")
             || obj.contains_key("patternProperties");
-        if !has_object_shape {
+        // Of two ways to write one text the person sees one field: the bus tells what fits neither.
+        if !has_object_shape && !is_one_text(&obj) {
             if let Some(CValue::Arr(branches)) = obj.get("anyOf").or_else(|| obj.get("oneOf")) {
                 let union_kind = if obj.contains_key("oneOf") { UnionKind::OneOf } else { UnionKind::AnyOf };
                 let kw = if union_kind == UnionKind::OneOf { "oneOf" } else { "anyOf" };
@@ -3538,6 +3539,14 @@ fn set_object(
         one_of_required: extract_combinator_required(obj.get("oneOf")),
         conditional: extract_conditional(obj),
     };
+}
+
+/// Whether a schema is a text whose alternatives differ in their patterns only.
+fn is_one_text(obj: &SchemaMap) -> bool {
+    let is_text = |o: &SchemaMap| o.get("type").and_then(CValue::as_str_opt) == Some("string");
+    let only_pattern =
+        |v: &CValue| matches!(v, CValue::Obj(o) if is_text(o) && o.keys().all(|k| k == "type" || k == "pattern"));
+    is_text(obj) && matches!(obj.get("oneOf"), Some(CValue::Arr(all)) if all.iter().all(only_pattern))
 }
 
 fn string_kind(obj: &SchemaMap) -> FieldKind {
@@ -5567,7 +5576,9 @@ impl CommandForm {
                 }
                 // Approved-root handle (`root:<root_id>/<rel_path>`) required fail-closed for both
                 // `Human` and `NonHuman` principals (`REQ-UX.COMP.CMD-002`).
-                if !is_valid_root_handle(s, extensions) {
+                // What the caller offers to choose, such as a whole folder, is checked by the bus alone.
+                let is_offered = self.shown.help.choices.get(path).is_some_and(|all| all.iter().any(|c| c.value == *s));
+                if !is_offered && !is_valid_root_handle(s, extensions) {
                     errors.push(make_validation_error(path, FormValidationKind::BadFileHandle, ui_text));
                     return None;
                 }

@@ -162,7 +162,7 @@ impl CommandForm {
         }
         let id = match value {
             FieldValue::Enum(at) => return *at,
-            FieldValue::Text(t) => t.as_str(),
+            FieldValue::Text(t) | FieldValue::FileHandle(t) => t.as_str(),
             FieldValue::EntityRef { id, .. } => id.as_deref()?,
             _ => return None,
         };

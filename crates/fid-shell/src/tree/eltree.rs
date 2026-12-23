@@ -32,7 +32,8 @@ pub const TREE_MOVE_CMD: &str = "project.move_element@1";
 const LIST_CMD: &str = "project.list_elements@1";
 const DESCRIBE_CMD: &str = "project.describe_element@1";
 /// Types of which nothing is drawn.
-pub const NO_SHAPE: [&str; 10] = [
+pub const NO_SHAPE: [&str; 11] = [
+    "report",
     "scan.field",
     "scan.alignment",
     "scan.cad",

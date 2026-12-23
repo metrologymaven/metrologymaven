@@ -303,7 +303,17 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
 
     // Whoever asks for it to be saved is told that it is.
     person.hold(Some(CONTROL), u32::from('s'));
-    person.see("saved", |s| s != whole.as_slice());
+    let saved = person.see("saved", |s| s != whole.as_slice());
+
+    // The report: its title is there, then the form that saves it, and three keys are all it takes.
+    person.click(750, 20);
+    let title = person.see("report title", |s| has_bar(s) && s != saved.as_slice());
+    person.press(RETURN);
+    let form = person.see("report made", |s| has_bar(s) && part(s, VIEW) != part(&title, VIEW) && idle(s));
+    person.press(RETURN);
+    person.see("report saved", |s| shows_key(s) && part(s, VIEW) != part(&form, VIEW));
+    let report = std::fs::read(stage.folder.0.join("Block-7.pdf")).unwrap();
+    assert!(report.starts_with(b"%PDF"));
     person.close();
     ends(&mut app);
 
@@ -346,7 +356,7 @@ fn is_the_part(folder: &Project, screen: &[[u8; 3]]) {
         let tree = session.tree();
         tree.rows().map(|r| tree.label(&r.entity_id).unwrap()).collect()
     };
-    assert_eq!(labels, ["block.3mf", "scan.3mf", "Deviation from block.3mf", "Fitted to block.3mf"]);
+    assert_eq!(labels, ["block.3mf", "scan.3mf", "Deviation from block.3mf", "Report: Block 7", "Fitted to block.3mf"]);
     let shown = still(&mut session, &mut View3d::cpu(), SIZE.map(u32::from));
     let ax = session.ax_tree(&shown.frame).unwrap();
     let number = |name: &str| -> f64 {

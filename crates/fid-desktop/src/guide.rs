@@ -175,6 +175,76 @@ fn only_target(fits: &[Fitted]) -> Option<&str> {
 const ELEMENTS: &[&str] =
     &["mesh", "cloud", "field", "measured", "actual", "reference", "nominal", "alignment", "parent"];
 
+/// What the export of a report offers: the reports of the project, the newest last, and the folders that were
+/// approved for writing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Output {
+    pub reports: Vec<(String, String)>,
+    pub folders: Vec<String>,
+    /// The names of the files that were written since the window was opened.
+    pub written: BTreeSet<String>,
+}
+
+/// A name for a file with this title: letters, digits, `_`, `-` and dots.
+fn file_name(title: &str, ending: &str) -> String {
+    let mut out = String::new();
+    for c in title.chars().take(80) {
+        let c = if c.is_ascii_alphanumeric() || matches!(c, '_' | '.') { c } else { '-' };
+        // It begins with no dot, and has no row of dashes.
+        if !(c == '-' && (out.is_empty() || out.ends_with('-')) || c == '.' && out.is_empty()) {
+            out.push(c);
+        }
+    }
+    let kept = out.trim_end_matches(['-', '.']);
+    format!("{}.{ending}", if kept.is_empty() { "report" } else { kept })
+}
+
+/// The choices for the export of a report, whose parameters are an ID, the handle of a folder and a file name.
+pub(crate) fn output(
+    command: &CommandId,
+    fields: &[FormFieldSpec],
+    out: &Output,
+    args: &BTreeMap<String, CValue>,
+    (help, filled): (&mut FormHelp, &mut BTreeMap<String, String>),
+) {
+    let has = |name: &str| fields.iter().any(|f| f.name == name);
+    let is_report = command.name().starts_with("report.") && has("resolved");
+    if !has("root") || !(is_report || command.name().starts_with("export.")) {
+        return;
+    }
+    let folders = out.folders.iter().map(|name| (format!("root:{name}"), name.clone()));
+    let choice = |(value, label): (String, String)| FormChoice { value, label };
+    if let Some(first) = out.folders.first() {
+        help.choices.insert("root".into(), folders.map(choice).collect());
+        filled.insert("root".into(), format!("root:{first}"));
+        help.hints.insert("root".into(), "The approved folder that the file is written to".into());
+    } else {
+        help.hints.insert("root".into(), "No folder is approved for writing files yet".into());
+    }
+    let Some(last) = out.reports.last().filter(|_| is_report) else { return };
+    let chosen = match args.get("resolved") {
+        Some(CValue::Str(id)) => out.reports.iter().find(|(of, _)| of == id).unwrap_or(last),
+        _ => last,
+    };
+    help.choices.insert("resolved".into(), out.reports.iter().rev().cloned().map(choice).collect());
+    help.hints.insert("resolved".into(), "It lists every comparison with its fit and its numbers".into());
+    filled.insert("resolved".into(), chosen.0.clone());
+    let ending = match command.name() {
+        "report.export_pdf" => Some("pdf"),
+        "report.export_html" => Some("html"),
+        _ => None,
+    };
+    if let Some(ending) = ending.filter(|_| has("name")) {
+        let first = file_name(&chosen.1, ending);
+        let stem = first.strip_suffix(&format!(".{ending}")).unwrap_or(&first);
+        let next = (2..1000).map(|n| format!("{stem}-{n}.{ending}"));
+        let free = std::iter::once(first.clone()).chain(next).find(|name| !out.written.contains(name));
+        filled.insert("name".into(), free.unwrap_or(first));
+        help.hints.insert("name".into(), "Letters, digits, dots, - and _".into());
+        help.order = ["resolved", "root", "name"].map(String::from).into();
+    }
+}
+
 /// What the form of a command offers, and the entries that are filled in beside those of `args`: the
 /// selected element where it fits one place only, and what is the only one that fits. Which of two
 /// surfaces is the scan and which its nominal shape is never guessed.
@@ -187,6 +257,10 @@ pub(crate) fn help(
 ) -> (FormHelp, BTreeMap<String, String>) {
     let (mut help, mut filled) = (FormHelp::default(), BTreeMap::new());
     help.given.insert("viewport".into());
+    if command.name() == "report.create_report" {
+        // It is always the open one.
+        help.given.insert("project".into());
+    }
     for field in fields {
         if let Some(value) = fid_compose::default_number(command.name(), &field.name) {
             help.defaults.insert(field.name.clone(), value.to_string());

@@ -238,6 +238,7 @@ impl Interactive {
             colours.fits.sort_by_key(|f| f.at);
         }
         colours.files = origin::files(state, self.namespace)?;
+        colours.reports = crate::inspection::list_reports(state)?;
         points::read(state, self.namespace, ctx, &mut elements)?;
         points::read_imported(state, self.namespace, ctx, &mut elements, &self.imported)?;
         let document = document::Document::read(state, self.namespace, ctx, &elements, views)?;
@@ -294,7 +295,7 @@ impl Interactive {
         let lines: Vec<Option<NominalLines>> = lines.collect::<Result<_, _>>()?;
         working.lines = lines.into_iter().flatten().collect();
         let made = mapped.made.clone().into();
-        let (fits, files) = (mapped.fits.into(), mapped.files.into());
+        let (fits, files, reports) = (mapped.fits.into(), mapped.files.into(), mapped.reports.into());
         let facings = targets.iter().filter_map(|(id, t)| {
             let GeometryElement::PointCloud(cloud) = &t.geometry else { return None };
             let normals: Option<Vec<_>> = (0..cloud.len()).map(|i| cloud.attributes().normal_at(i)).collect();
@@ -303,7 +304,16 @@ impl Interactive {
         let facings = Arc::new(facings.collect());
         Ok((
             working,
-            display::Extras { table, fields: fields.into(), hidden: hidden.into(), made, fits, files, facings },
+            display::Extras {
+                table,
+                fields: fields.into(),
+                hidden: hidden.into(),
+                made,
+                fits,
+                files,
+                reports,
+                facings,
+            },
         ))
     }
 }

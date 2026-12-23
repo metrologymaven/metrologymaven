@@ -45,6 +45,7 @@ pub(crate) fn kind(kind: &str) -> &'static str {
         "scan.field" => "desktop.kind.field",
         "scan.alignment" => "desktop.kind.alignment",
         "scan.cad" => "desktop.kind.cad",
+        "report" => "desktop.kind.report",
         "scan.section" => "desktop.kind.section",
         "scan.slice" => "desktop.kind.slice",
         "scan.thickness" => "desktop.kind.thickness",
@@ -85,6 +86,7 @@ pub(crate) fn with_made(
     mut rows: Vec<TreeRowModel>,
     made: &[Made],
     fits: &[Fit],
+    reports: &[(fid_uuid::Uuid, String)],
     files: &BTreeMap<fid_uuid::Uuid, String>,
     text: &dyn UiText,
 ) -> (Vec<TreeRowModel>, BTreeMap<String, String>) {
@@ -131,6 +133,20 @@ pub(crate) fn with_made(
             name: String::new(),
             status: ResultOutcome::NotEvaluated,
             state,
+            within: Vec::new(),
+            visible: true,
+        });
+    }
+    for (id, title) in reports {
+        let id = id.to_string();
+        labels.insert(id.clone(), say(text, "desktop.made.report", &Args::new().with_text("name", title)));
+        extra.push(TreeRowModel {
+            entity_id: id,
+            parent: None,
+            kind: "report".into(),
+            name: String::new(),
+            status: ResultOutcome::NotEvaluated,
+            state: ElementState::Current,
             within: Vec::new(),
             visible: true,
         });

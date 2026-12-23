@@ -214,6 +214,7 @@ pub(super) struct Mapped {
     pub made: Vec<Made>,
     pub fits: Vec<Fit>,
     pub files: BTreeMap<Uuid, String>,
+    pub reports: Vec<(Uuid, String)>,
     /// What the coloured elements were compared with, for its lines.
     pub nominal: Vec<nominal::Nominal>,
 }

@@ -55,6 +55,8 @@ fn key_id(at: usize) -> String {
     }
 }
 const HIGHLIGHT_CMD: &str = "view.highlight@1";
+const CREATE_REPORT_CMD: &str = "report.create_report@1";
+const EXPORT_PDF_CMD: &str = "report.export_pdf@1";
 /// Physical pixels that a drag turns by one radian.
 const PIXELS_PER_RADIAN: f64 = 220.;
 
@@ -94,6 +96,8 @@ struct ViewportChrome {
     keys: Vec<Key3d>,
     /// What is drawn without a colour map beside something that has one: a target, and anything else.
     neighbour: [bool; 2],
+    /// The same for what is selected, which has a colour of its own.
+    selected: bool,
     /// The viewport is too small for a key.
     key_missing: bool,
     /// How little of the keys is on show, see [`KEY_LEVELS`].
@@ -138,8 +142,10 @@ struct Key3d {
     /// The alignment of the comparison has changed since, and whether there were doubts about it.
     outdated: bool,
     doubtful: bool,
-    /// There is a newer alignment of the two.
-    newer_fit: bool,
+    /// It was made without an alignment.
+    no_fit: bool,
+    /// There is a newer alignment of the two, and whether that is only a rough move.
+    newer_fit: Option<bool>,
     /// Distances were taken straight out from the target, and not to its nearest place.
     straight: bool,
     /// It was compared with a target, and not with another scan.
@@ -297,12 +303,15 @@ struct ViewportText {
     /// What the colour of a body without a map is.
     /// For another part, for the target, and for both.
     neighbour: [MessageId; 3],
+    selected: MessageId,
+    no_fit: MessageId,
+    neither: MessageId,
     more: MessageId,
     /// A place that nothing shows, and the search for a direction that does.
     hidden: MessageId,
     searching: MessageId,
     /// A comparison that is out of date, one in a doubtful alignment, and one with a newer alignment.
-    doubt: [MessageId; 3],
+    doubt: [MessageId; 4],
     /// What is said of points that found nothing of the target, and the names of the extremes beside them.
     not_judged: [MessageId; 4],
     judged: [MessageId; 2],
@@ -410,6 +419,19 @@ pub struct Session {
     /// What was selected when a fit was made, until something is selected again: that is not chosen for the step
     /// after it.
     before_fit: Option<BTreeSet<String>>,
+    /// The elements that the view shows as selected.
+    lit: BTreeSet<String>,
+    /// What the last import brought beside a comparison: the next step means it, and it is not selected, because its
+    /// colour would look like a finding.
+    brought: BTreeSet<String>,
+    /// Scans that were just found to be inside out.
+    inverted: Vec<String>,
+    /// The folders that were approved for writing, by their names.
+    outputs: Vec<String>,
+    /// The names of the files that were written there since.
+    written: BTreeSet<String>,
+    /// A report that was just made. Its next step is to be saved as a file.
+    report_made: Option<String>,
     /// The elements that were listed and those that were selected when the last import was answered.
     imported: Option<(BTreeSet<String>, BTreeSet<String>)>,
     fit_is_usable: bool,
@@ -548,6 +570,7 @@ impl Session {
         let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| fault("manifest", &e))?;
         let (displays, namespace) = (host.displays(), host.project_namespace());
         let files = crate::files::Files::of(host.import_roots());
+        let outputs = host.export_roots();
         let dialogs = Dialogs::new(&manifest.bytes, &catalogue)?;
         let port = host.into_port();
         let messages = port.messages();
@@ -673,6 +696,12 @@ impl Session {
             first: Vec::new(),
             rooms: fid_compose::Rooms::default(),
             before_fit: None,
+            lit: BTreeSet::new(),
+            brought: BTreeSet::new(),
+            inverted: Vec::new(),
+            outputs,
+            written: BTreeSet::new(),
+            report_made: None,
             imported: None,
             fit_is_usable: false,
             names: Vec::new(),
@@ -732,8 +761,7 @@ impl Session {
         let Some(rows) = &self.listed else { return };
         let (rows, labels) = self.with_view(rows.clone());
         let replaced = self.frame.as_ref().map(|f| fits::replaced(&f.fits, &f.made)).unwrap_or_default();
-        let behind = self.frame.as_ref().and_then(|f| fits::not_compared(f));
-        let behind = behind.map(|state| ("compare".to_string(), state)).into_iter().collect();
+        let behind = self.frame.as_ref().map(|f| fits::behind(f)).unwrap_or_default();
         let facts = fid_shell::RailFacts { replaced, behind };
         lock(&self.rail).update_with(&rows, &facts);
         let replaced = facts.replaced;
@@ -862,7 +890,8 @@ impl Session {
     /// commands made, which the element list does not have.
     fn with_view(&self, rows: Vec<TreeRowModel>) -> (Vec<TreeRowModel>, BTreeMap<String, String>) {
         let Some(frame) = &self.frame else { return (rows, BTreeMap::new()) };
-        let (mut rows, labels) = names::with_made(rows, &frame.made, &frame.fits, &frame.files, self.text.as_ref());
+        let (mut rows, labels) =
+            names::with_made(rows, &frame.made, &frame.fits, &frame.reports, &frame.files, self.text.as_ref());
         let hidden: BTreeSet<String> = frame.hidden.keys().map(ToString::to_string).collect();
         for row in &mut rows {
             let id = &row.entity_id;
@@ -935,6 +964,7 @@ impl Session {
         let mapped: BTreeSet<String> =
             self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| f.element.to_string()).collect();
         self.unlit.clone_from(&mapped);
+        self.lit = lock(&self.tree).selection().difference(&mapped).cloned().collect();
         let selected: Vec<CValue> = {
             let tree = lock(&self.tree);
             // Fields, alignments, sections and other results have no shape to highlight.
@@ -986,6 +1016,32 @@ impl Session {
         self.place_rows();
         self.tell_fit();
         self.select_new();
+        self.save_report();
+    }
+
+    /// Goes on from a report that was just made to the form that saves it.
+    fn save_report(&mut self) {
+        let is_there = |id: &String| self.frame.iter().any(|f| f.reports.iter().any(|(of, _)| of.to_string() == *id));
+        let Some(id) = self.report_made.take_if(|id| is_there(id)) else { return };
+        // It is the last of the list, which can be longer than the panel.
+        let _ = lock(&self.tree).select(&id, SelectMode::Replace);
+        let Ok(export) = CommandId::parse(EXPORT_PDF_CMD) else { return };
+        if self.dialog.is_none() && !self.is_busy() && self.dialogs.knows(&export) {
+            self.open_form(&export, &BTreeMap::from([("resolved".to_string(), CValue::Str(id))]));
+        }
+    }
+
+    /// Says where a file went that was written.
+    fn tell_file(&mut self, reply: &Envelope) {
+        let Some(CValue::Obj(result)) = &reply.result else { return };
+        let Some(CValue::Obj(file)) = result.get("file") else { return };
+        if let (Some(CValue::Str(name)), Some(CValue::Str(root))) = (file.get("name"), file.get("root")) {
+            let folder = root.trim_start_matches("root:").trim_start_matches('/');
+            let args = Args::new().with_text("name", name.as_str()).with_text("folder", folder);
+            self.say(&names::say(self.text.as_ref(), "desktop.file_saved", &args));
+            self.written.insert(name.clone());
+            lock(&self.notice).outcome = true;
+        }
     }
 
     /// Takes the colours of a map away until the view is read again: after an undo they may be of a comparison
@@ -1015,6 +1071,7 @@ impl Session {
         let fit = self.fitted.take().and_then(|id| frame.fits.iter().find(|f| f.id == id));
         if let Some(fit) = fit {
             self.before_fit = Some(lock(&self.tree).selection().clone());
+            self.brought.clear();
             self.fit_is_usable = fit.is_usable();
         }
         let mut said: Vec<String> =
@@ -1048,6 +1105,10 @@ impl Session {
             let id = if of.is_some() { "desktop.view.aside_colours" } else { "desktop.view.aside" };
             said.push(names::say(self.text.as_ref(), id, &args.with_text("scan", of.unwrap_or_default())));
         }
+        for id in std::mem::take(&mut self.inverted) {
+            let name = names::path(&lock(&self.tree), &id).unwrap_or_default();
+            said.push(names::say(self.text.as_ref(), "desktop.view.inside_out", &Args::new().with_text("name", name)));
+        }
         if !said.is_empty() {
             self.say(&said.join(". "));
             lock(&self.notice).outcome = true;
@@ -1062,6 +1123,9 @@ impl Session {
         let ids = |of: fn(&fid_compose::MappedField) -> Uuid| shown().map(|f| of(f).to_string()).collect();
         self.behind = names::behind(&frame.made, &ids(|f| f.element), &ids(|f| f.field));
         let mut scene = frame.scene.clone();
+        let moves = Moves::of_frame(frame);
+        moves.apply(&mut scene);
+        self.inverted.extend(self.rooms.look_inside(&moves, &scene, &frame.facings).iter().map(Uuid::to_string));
         let mut left_out = 0_usize;
         let mut keep = |id: &Uuid| {
             let id = id.to_string();
@@ -1071,8 +1135,6 @@ impl Session {
         };
         scene.meshes.retain(|m| keep(&m.entity));
         scene.points.retain(|(id, _)| keep(id));
-        let moves = Moves::of_frame(frame);
-        moves.apply(&mut scene);
         self.make_room(frame, &scene, &moves);
         let shows = |id: &Uuid| {
             let id = id.to_string();
@@ -1176,13 +1238,15 @@ impl Session {
         if new.is_empty() && is_same {
             return;
         }
+        let beside = !lock(&self.chrome).keys.is_empty();
         if is_same {
-            tree.set_selection(new.iter().map(String::as_str));
+            tree.set_selection(new.iter().map(String::as_str).filter(|_| !beside));
         }
         drop(tree);
         self.imported = None;
         if is_same {
             self.before_fit = None;
+            self.brought = if beside { new.into_iter().collect() } else { BTreeSet::new() };
             self.publish();
         }
     }
@@ -1243,9 +1307,13 @@ impl Session {
                     against_target: made.is_none_or(|m| !m.command.starts_with("compare.surface_actual")),
                     nominal: self.scene.lines.iter().any(|l| l.entity == f.element),
                     limits,
-                    newer_fit: self.frame.iter().any(|w| w.fits.iter().any(|fit| fits::is_newer(w, &f, fit))),
+                    newer_fit: self.frame.iter().find_map(|w| {
+                        let newer = w.fits.iter().filter(|fit| fits::is_newer(w, &f, fit));
+                        newer.max_by_key(|fit| fit.at).map(|fit| fit.coarse)
+                    }),
                     straight: f.straight,
                     outdated: applied.is_some_and(|a| a.current == Some(false)),
+                    no_fit: made.is_some_and(|m| m.alignment.is_none()),
                     doubtful: applied
                         .and_then(|a| a.warnings.as_ref())
                         .is_some_and(|w| w.iter().any(|w| w != fits::ABOVE_BEST)),
@@ -1274,8 +1342,12 @@ impl Session {
             let of_key = |m: &&fid_compose::Made| chrome.keys.iter().any(|k| k.field == m.element.to_string());
             made().filter(of_key).any(|m| m.from.get(1) == Some(id))
         };
-        let (targets, others): (Vec<&Uuid>, Vec<&Uuid>) = drawn.filter(|id| plain(id)).partition(|id| is_target(id));
-        chrome.neighbour = [!targets.is_empty(), !others.is_empty()].map(|any| any && !chrome.keys.is_empty());
+        let lit = |id: &&Uuid| self.lit.contains(&id.to_string());
+        let (selected, drawn): (Vec<&Uuid>, Vec<&Uuid>) = drawn.filter(|id| plain(id)).partition(lit);
+        let any_selected = !selected.is_empty() && !chrome.keys.is_empty();
+        let (targets, others): (Vec<&Uuid>, Vec<&Uuid>) = drawn.into_iter().partition(|id| is_target(id));
+        let neighbour = [!targets.is_empty(), !others.is_empty()].map(|any| any && !chrome.keys.is_empty());
+        (chrome.selected, chrome.neighbour) = (any_selected, neighbour);
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
         drop(chrome);
@@ -1406,6 +1478,14 @@ impl Session {
                     },
                     _ => None,
                 };
+                if let Some(CValue::Obj(result)) = &reply.result {
+                    match result.get("report_id") {
+                        Some(CValue::Str(id)) if reply.command_id == CREATE_REPORT_CMD => {
+                            self.report_made = Some(id.clone());
+                        }
+                        _ => {}
+                    }
+                }
                 self.has_changed = true;
                 // What was said of the project before may not hold any more.
                 lock(&self.notice).said = None;
@@ -1420,6 +1500,7 @@ impl Session {
                     (listed, lock(&self.tree).selection().clone())
                 });
                 self.refresh();
+                self.tell_file(reply);
             }
             Outcome::Failed => {
                 self.refused.insert(reply.command_id.clone());
@@ -1935,7 +2016,8 @@ impl Session {
         // A key that hides much of the part, or does not fit, says less.
         let room = frame.viewports.first().map(|v| (pixels(v.rect), scale.to_bits()));
         let said = |k: &Key3d| {
-            let notes = [k.not_judged.is_some(), k.unsigned_edge, k.other_scale, k.outdated, k.newer_fit, k.doubtful];
+            let notes =
+                [k.not_judged.is_some(), k.unsigned_edge, k.other_scale, k.outdated, k.newer_fit.is_some(), k.doubtful];
             format!("{} {} {} {notes:?}", k.field, k.rows.len(), k.scan)
         };
         let keys = lock(&self.chrome).keys.iter().map(said).collect::<Vec<_>>();
@@ -2277,6 +2359,10 @@ impl Session {
                         let how = if r.hatched { Pattern::Hatched } else { Pattern::Plain };
                         samples.extend(hex(r.colour).map(|c| (format!("viz.viewport/{id}_bin_{i}"), (c, how))));
                     }
+                    // As it is seen in the light of the view.
+                    if let Some(yellow) = hex([222, 180, 47]) {
+                        samples.insert(format!("viz.viewport/{id}_selected"), (yellow, Pattern::Plain));
+                    }
                     if let Some(grey) = hex(NEIGHBOUR_COLOUR) {
                         samples.insert(format!("viz.viewport/{id}_neighbour"), (grey, Pattern::Plain));
                     }
@@ -2462,7 +2548,13 @@ impl Session {
                 Some(_) if self.refuse_write() => {}
                 // The first step brings in a file of any kind.
                 Some(start) if start.as_str().starts_with("import.") => self.open_files(),
-                Some(start) => self.open_form(&start, &BTreeMap::new()),
+                Some(start) => {
+                    // A report that is there is filled in when it is saved, so it is not made twice.
+                    let has_report = self.frame.as_ref().is_some_and(|f| !f.reports.is_empty());
+                    let saves = CommandId::parse(EXPORT_PDF_CMD).ok();
+                    let saves = saves.filter(|_| has_report && start.as_str() == CREATE_REPORT_CMD);
+                    self.open_form(&saves.unwrap_or(start), &BTreeMap::new());
+                }
                 None => {}
             }
         } else if id.starts_with(PROBLEMS_PANEL_ID) || id.starts_with(WHY_PANEL_ID) {
@@ -2789,7 +2881,9 @@ impl Session {
                 // After those of all that it stands in, as "Surface" alone can be any.
                 label: names::path(&tree, &r.entity_id).unwrap_or_else(|| r.name.clone()),
                 kind: r.kind.clone(),
-                selected: !is_old && tree.selection().contains(&r.entity_id),
+                selected: !is_old
+                    && (tree.selection().contains(&r.entity_id)
+                        || (tree.selection().is_empty() && self.brought.contains(&r.entity_id))),
             };
             tree.rows().map(offered).collect()
         };
@@ -2834,8 +2928,20 @@ impl Session {
                 }
             }
         }
+        if command.name() == "report.create_report" {
+            // A report is called as its project, unless its maker knows better.
+            let name = self.place.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or("Report");
+            args.entry("title".into()).or_insert_with(|| CValue::Str(name.into()));
+        }
         let fits = fits::offered(self.frame.as_deref());
-        match self.dialogs.open_form(command, &args, &elements, &fits, &units) {
+        let reports =
+            self.frame.iter().flat_map(|f| f.reports.iter()).map(|(id, title)| (id.to_string(), title.clone()));
+        let out = crate::guide::Output {
+            reports: reports.collect(),
+            folders: self.outputs.clone(),
+            written: self.written.clone(),
+        };
+        match self.dialogs.open_form(command, &args, &elements, &fits, &out, &units) {
             Ok(()) => {
                 if command.name().starts_with("import.") {
                     self.dialogs.hint("source", lock(&self.files).hint());
@@ -3270,6 +3376,9 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         sign: [msg("desktop.key.sign_target")?, msg("desktop.key.sign_scan")?],
         unsigned: msg("desktop.key.unsigned_target")?,
         other_scale: msg("desktop.key.other_scale")?,
+        selected: msg("desktop.key.selected")?,
+        no_fit: msg("desktop.key.no_fit")?,
+        neither: msg("desktop.key.no_fit_no_limits")?,
         neighbour: [
             msg("desktop.key.neighbour")?,
             msg("desktop.key.neighbour_target")?,
@@ -3278,7 +3387,12 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         more: msg("desktop.key.more")?,
         hidden: msg("desktop.key.hidden")?,
         searching: msg("desktop.view.searching")?,
-        doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?, msg("desktop.key.newer_fit")?],
+        doubt: [
+            msg("desktop.key.outdated")?,
+            msg("desktop.key.doubtful")?,
+            msg("desktop.key.newer_fit")?,
+            msg("desktop.key.moved")?,
+        ],
         not_judged: [
             msg("desktop.key.not_judged")?,
             msg("desktop.key.search_further")?,
@@ -3379,6 +3493,8 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
             [true, false] => Some(&text.neighbour[1]),
             [true, true] => Some(&text.neighbour[2]),
         };
+        let selected = chrome.selected && k + 1 == chrome.keys.len();
+        let beside = [selected.then_some(&text.selected), beside];
         draw_key(ui, text, key, &key_id(k), chrome.key_level, beside);
     }
 }
@@ -3394,7 +3510,7 @@ const KEY_NAME_CHARS: usize = 44;
 /// short names; nothing but these bands, and a word where the rest is; and without that word.
 const KEY_LEVELS: u8 = 6;
 
-fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level: u8, neighbour: Option<&MessageId>) {
+fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level: u8, beside: [Option<&MessageId>; 2]) {
     let [title, above, at, below, up_to, between, counted, no_data] = &text.key;
     let small = &text.small;
     let (scan, name) = (&key.short_scan, &key.short_name);
@@ -3414,7 +3530,8 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
         // Before the colours, what makes them unfit to judge by.
         for (is, name, message) in [
             (key.outdated, "outdated", 0),
-            (key.newer_fit && !key.outdated, "newer_fit", 2),
+            (key.newer_fit == Some(false) && !key.outdated, "newer_fit", 2),
+            (key.newer_fit == Some(true) && !key.outdated, "newer_fit", 3),
             (key.doubtful, "doubtful", 1),
         ] {
             if let (true, Some(message)) = (is, text.doubt.get(message)) {
@@ -3422,7 +3539,9 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
             }
         }
         // The highest bin first, as on a scale that stands upright.
-        let few = [0, key.rows.len() / 2, key.rows.len().saturating_sub(1)];
+        // Where not all are listed, the one in which most of the part lies is.
+        let most = key.rows.iter().enumerate().max_by_key(|(_, r)| r.count).map_or(0, |(i, _)| i);
+        let few = [0, key.rows.len() / 2, key.rows.len().saturating_sub(1), most];
         for (i, row) in key.rows.iter().enumerate().rev().filter(|(i, _)| level < 2 || few.contains(i)) {
             let args = |mut args: Args| {
                 for (name, value) in [("from", &row.from), ("to", &row.to)] {
@@ -3468,8 +3587,14 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
             let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(others)));
             line(ui, &format!("{id}_no_data"), label);
         }
-        if let Some(neighbour) = neighbour {
-            line(ui, &format!("{id}_neighbour"), ui.message(neighbour, &Args::new()));
+        for (name, message) in ["selected", "neighbour"].into_iter().zip(beside) {
+            if let Some(message) = message {
+                line(ui, &format!("{id}_{name}"), ui.message(message, &Args::new()));
+            }
+        }
+        // The distances then have the whole error of the position too.
+        if key.no_fit && key.limits.is_some() && level < 5 {
+            line(ui, &format!("{id}_no_fit"), ui.message(&text.no_fit, &Args::new()));
         }
         // Which side is which. On the key itself, because the wrong way round looks as good.
         if level < 4 {
@@ -3481,13 +3606,15 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
         }
         // Without limits no colour says that the part is good.
         let label = match &key.limits {
+            // In one line, so that a small window keeps the bands.
+            None if key.no_fit => ui.message(&text.neither, &Args::new()),
             None => ui.message(&text.limits[0], &Args::new()),
             Some([lower, upper]) => {
                 let or = |side: &Option<String>| side.clone().unwrap_or_else(|| "...".into());
                 ui.message(&text.limits[1], &Args::new().with_text("lower", or(lower)).with_text("upper", or(upper)))
             }
         };
-        if level < 4 || key.limits.is_some() {
+        if level < 4 || key.limits.is_some() || (key.no_fit && level < 5) {
             line(ui, &format!("{id}_limits"), label);
         }
         if let Some([count, all]) = key.outside {
@@ -3544,7 +3671,7 @@ mod tests {
         };
         let rows = vec![row(1, ElementState::Current), row(2, ElementState::Failed), row(3, ElementState::Current)];
         let made = [made(4, &[1, 3]), made(5, &[1, 2]), made(6, &[5])];
-        let (rows, _) = names::with_made(rows, &made, &[], &BTreeMap::new(), session.text.as_ref());
+        let (rows, _) = names::with_made(rows, &made, &[], &[], &BTreeMap::new(), session.text.as_ref());
         let states: Vec<_> = rows.iter().skip(3).map(|r| r.state).collect();
         assert_eq!(states, [ElementState::Current, ElementState::Outdated, ElementState::Outdated]);
     }
@@ -3572,7 +3699,8 @@ mod tests {
             limits: Some([Some("-0.1".into()), None]),
             outside: Some([3, 40]),
             outdated: true,
-            newer_fit: false,
+            no_fit: true,
+            newer_fit: None,
             straight: false,
             doubtful: true,
             extremes: Vec::new(),

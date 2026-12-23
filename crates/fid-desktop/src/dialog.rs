@@ -54,6 +54,15 @@ pub(crate) enum Step {
 /// Says why a file was not taken in, in words and at its field. Every other refusal keeps the words that it has.
 fn explain(form: &mut CommandForm, reply: &Envelope, names: &[(String, String)], text: &dyn UiText) {
     use fid_surface::ErrorCode;
+    if reply
+        .error
+        .as_ref()
+        .is_some_and(|e| ["export_exists", "target already exists"].iter().any(|w| e.message.contains(w)))
+    {
+        let words = crate::names::say(text, "desktop.export.exists", &fid_shell::Args::new());
+        form.explain_refusal("name", &words);
+        return;
+    }
     let Some(error) = reply.error.as_ref().filter(|_| form.command().name().starts_with("import.")) else { return };
     let said = |words: &str| error.message.contains(words);
     let id = match error.code {
@@ -235,6 +244,7 @@ impl Dialogs {
         args: &BTreeMap<String, CValue>,
         elements: &[Offered],
         fits: &[Fitted],
+        out: &crate::guide::Output,
         units: &DisplayUnitPrefs,
     ) -> Result<(), DesktopError> {
         let palette = lock(&self.palette);
@@ -252,7 +262,8 @@ impl Dialogs {
                 ..simple.map_err(|e| DesktopError::Shell(e.to_string()))?
             };
         }
-        let (help, filled) = crate::guide::help(command, spec.top_level_fields(), elements, fits, args);
+        let (mut help, mut filled) = crate::guide::help(command, spec.top_level_fields(), elements, fits, args);
+        crate::guide::output(command, spec.top_level_fields(), out, args, (&mut help, &mut filled));
         let mut form =
             CommandForm::with_options(spec, self.quantities.clone(), units.clone(), FormPrincipalPolicy::Human);
         // What the window knows: its viewport, and the selected elements for a list of entities.
@@ -263,6 +274,7 @@ impl Dialogs {
         if !picked.is_empty() {
             known.entry("entities".into()).or_insert(CValue::Arr(picked));
         }
+        let chosen = filled.clone();
         for (name, id) in filled {
             known.entry(name).or_insert(CValue::Str(id));
         }
@@ -284,6 +296,13 @@ impl Dialogs {
             }
         }
         form.set_help(help);
+        // A folder or a report cannot be filled in as text, but chosen.
+        for (name, value) in chosen {
+            let at = form.choices(&name).iter().position(|c| c.value == value);
+            if let Some(at) = at.filter(|_| form.chosen(&name).is_none()) {
+                let _ = form.choose(&name, at);
+            }
+        }
         self.fits = fits.to_vec();
         self.names = elements.iter().map(|e| (e.id.clone(), e.label.clone())).collect();
         *lock(&self.pair) = Some(pair(&form));
