@@ -89,11 +89,15 @@ pub struct Around {
     pub from_mesh: bool,
 }
 /// Every reason why the size of a defect that could be missed is not told, with its words after "because".
-pub const UNTOLD: [(&str, &str); 7] = [
+pub const UNTOLD: [(&str, &str); 8] = [
     ("nominal_not_closed", "the nominal is no closed body, so it does not say how thick the part is"),
     ("not_along_the_normal", "the limits are not along the normal of the surface"),
     ("angle_too_wide", "the largest angle to the surface is wider than 60 degrees"),
     ("part_too_thin", "the part is not thicker here than the limits reach and the noise of the scan allows"),
+    (
+        "placed_by_registration",
+        "a scan here was placed by a registration, and of its error only a lower bound is known",
+    ),
     ("noise_too_large", "the points scatter too much for these limits"),
     ("face_not_followed", "the program could not follow the face everywhere around the place"),
     ("no_point_within_limits", "no measured point of this face is within the limits"),
@@ -823,7 +827,8 @@ impl Project {
                         };
                         let id = (*root, i);
                         let share = if let Of::Face(_, n) = of { site.share(allowed, n) } else { 1. };
-                        let judge = Judge { share, allowed, slack, inside: site.holds(foot) };
+                        let placed = !fits.is_empty();
+                        let judge = Judge { share, allowed, slack, inside: site.holds(foot), placed };
                         if seen.take(&judge, foot, of, id, left_out(i)) {
                             face.push(i);
                         }
@@ -899,6 +904,7 @@ impl Site<'_> {
             ("nominal_not_closed", !from.closed),
             ("not_along_the_normal", !self.along_normal(allowed)),
             ("angle_too_wide", self.least < WIDEST),
+            ("placed_by_registration", from.placed),
             ("noise_too_large", CLEAR * from.noise > wide),
             ("face_not_followed", from.lost),
             ("part_too_thin", from.thin),
@@ -920,6 +926,8 @@ struct Basis {
     thin: bool,
     /// There is no point within the limits.
     none: bool,
+    /// Points within the limits come from a scan that a registration placed.
+    placed: bool,
 }
 
 /// By what a point is judged.
@@ -930,6 +938,8 @@ struct Judge<'a> {
     slack: f64,
     /// Whether the place it counts for is within the search radius.
     inside: bool,
+    /// Whether a registration placed its scan.
+    placed: bool,
 }
 
 /// What was found around a place so far.
@@ -947,6 +957,8 @@ struct Seen {
     spacing: f64,
     /// The largest noise of the scans.
     noise: f64,
+    /// A point within the limits comes from a scan that a registration placed.
+    placed: bool,
 }
 impl Default for Seen {
     fn default() -> Self {
@@ -959,6 +971,7 @@ impl Default for Seen {
             doubtful: false,
             spacing: f64::INFINITY,
             noise: 0.,
+            placed: false,
         }
     }
 }
@@ -1000,6 +1013,7 @@ impl Seen {
                 }
                 self.face.push(foot);
                 if good {
+                    self.placed |= by.placed;
                     self.within.push(foot);
                 }
                 if inside {
@@ -1050,7 +1064,7 @@ impl Seen {
         told.sized = true;
         let through = CLEAR * self.noise + if allowed.lower < 0. { 0. - allowed.lower } else { 0. };
         let (size, lost, thin) = site.could_miss(&self.within, through.max(TOGETHER))?;
-        let from = Basis { closed, noise: self.noise, lost, thin, none: size.is_none() };
+        let from = Basis { closed, noise: self.noise, lost, thin, none: size.is_none(), placed: self.placed };
         told.untold = site.region(allowed, &from);
         told.could_miss = size.filter(|_| told.untold.is_empty());
         Ok(told)
