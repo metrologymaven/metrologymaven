@@ -123,7 +123,7 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
     let text = std::fs::read_to_string(&settings).unwrap();
     pc.administer("settings.json", &text.replace(r#""values":{"#, &format!(r#""values":{{"{KEEP}":4,"#)));
     assert_eq!(values(&pc, &["--prefix", KEEP])[0].2, "machine");
-    assert_eq!(values(&pc, &["--prefix", "bus."])[0].2, "machine", "the approved folders are still there");
+    assert_eq!(values(&pc, &["--prefix", "bus.fs_roots"])[0].2, "machine", "the approved folders are still there");
 }
 
 /// CORE.STO.PRIV AC-2 and AC-4: consent is off, and neither a script nor a flag turns it on.
