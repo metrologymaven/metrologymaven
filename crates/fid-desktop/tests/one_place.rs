@@ -790,7 +790,7 @@ fn the_part_stands_beside_the_key() {
 /// nothing, writes nothing, and goes with the next move.
 #[test]
 fn the_place_under_a_resting_pointer_is_read() {
-    use fid_desktop::pointer::Pointer;
+    use fid_desktop::pointer::{Button, Pointer};
     let (project, mut session, [target, a]) = opened("one-place-rest", ["block", "a"], |f| {
         block(&f.join("block.3mf"), None);
         block(&f.join("a.3mf"), Some(0.2));
@@ -825,6 +825,20 @@ fn the_place_under_a_resting_pointer_is_read() {
     assert_eq!((project.entries(), session.selection().clone()), before);
     // The next place of the same part needs nothing to be read from the project again.
     rest(&mut session, "one-place-rest-again").unwrap();
+    // A turn of the view ends it at once, not only when the button is let go.
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let mut turning = Pointer::default();
+    let slot = shown.frame.viewports[0].rect;
+    let at = [slot.x + slot.w * 0.7, slot.y + slot.h / 2.].map(f64::from);
+    session.settle();
+    turning.moved(at, Default::default(), &mut session, &shown.frame);
+    turning.rested(&mut session, &mut View3d::cpu(), &shown.frame).unwrap();
+    assert!(session.rest_said().is_some());
+    turning.pressed(Button::Left, &session, &shown.frame);
+    turning.moved([at[0] + 30., at[1]], Default::default(), &mut session, &shown.frame);
+    assert_eq!(session.rest_said(), None);
+    turning.released(Button::Left, Default::default(), &mut session, &mut View3d::cpu(), &shown.frame).unwrap();
+    rest(&mut session, "one-place-rest-turned").unwrap();
     // A key ends it, and under a form nothing is read.
     session.key(Key::Char('f'), Default::default());
     assert_eq!(session.rest_said(), None);

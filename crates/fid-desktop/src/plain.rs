@@ -85,7 +85,8 @@ pub const WORDS: &[(&str, &str)] = &[
 ];
 
 /// Words of the trade with a technical word in them, which stay.
-const TRADE: &[&str] = &["principal axes", "principal axis", "principal direction", "principal directions"];
+const TRADE: &[&str] =
+    &["principal axes", "principal axis", "principal curvature", "principal direction", "principal moment"];
 
 /// The areas of the specification, with which its references begin.
 const AREAS: &[&str] = &[
@@ -378,6 +379,8 @@ mod tests {
             ),
             ("As D-108 says.", "As the specification says."),
             ("Along the principal axes of ISO.GPS", "Along the principal axes of ISO.GPS"),
+            ("the principal directions and principal curvatures", "the principal directions and principal curvatures"),
+            ("the principal moments", "the principal moments"),
             (
                 "The run: run_id in the answer of program.list_runs@1.",
                 "The run: run_id in the answer of \"List runs\".",

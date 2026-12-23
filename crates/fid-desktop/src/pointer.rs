@@ -75,7 +75,8 @@ impl Pointer {
             press.last = to;
             let pan = press.button != Button::Left || mods.shift;
             session.drag(if pan { Drag::Pan } else { Drag::Orbit }, dx, dy);
-            return if session.end_notice() { Redraw::All } else { Redraw::View };
+            // A reading beside another place than its own would be wrong.
+            return if session.end_rest() | session.end_notice() { Redraw::All } else { Redraw::View };
         }
         if session.end_rest() | session.set_hover(frame.hit(to[0] as f32, to[1] as f32)) {
             Redraw::All
