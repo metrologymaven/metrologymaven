@@ -28,9 +28,9 @@ mod surf;
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 
-use fid_geo_cad::{CurveDef, DefectKind};
+use fid_geo_cad::{CurveDef, Defect, DefectKind};
 use fid_io_reg::{Budget, IoError};
-use fid_io_step::brep::{AdjustmentCode, BodyKind};
+use fid_io_step::brep::{AdjustmentCode, BodyKind, MAX_TRIM_M};
 use fid_io_step::{build_bodies, BrepError, BrepOptions, StepBody};
 
 use crate::{IgesFile, IgesParam, IgesText, IgesUnit, UnitSource};
@@ -750,7 +750,7 @@ impl Run<'_, '_> {
                 members().map(|(i, l)| Some(l.volume? * if turned(i) { -1.0 } else { 1.0 })).sum::<Option<f64>>();
             let area: f64 = members().map(|(_, l)| l.area).sum();
             let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-            for (lo, hi) in members().filter_map(|(_, l)| l.alone.extent_m) {
+            for (lo, hi) in members().filter_map(|(_, l)| l.alone.extent_m.or(l.alone.at_least_m)) {
                 grow(&mut bounds, lo);
                 grow(&mut bounds, hi);
             }
@@ -962,11 +962,12 @@ impl Run<'_, '_> {
             }
             a.entity = de(a.entity);
         }
-        let off = defects(&built);
-        if off > 0 {
-            self.warn("edges_off_surface", Some(entity), vec![off as f64]);
+        let wrong = defects(&built);
+        let (off, farthest) = edges_off(&built);
+        if wrong + off > 0 {
+            self.warn("edges_off_surface", Some(entity), vec![(wrong + off) as f64, farthest]);
         }
-        if open > 0 || off > 0 || !built.omitted.is_empty() {
+        if open > 0 || wrong > 0 || !built.omitted.is_empty() {
             built.kind = BodyKind::SurfaceModel;
         }
         let lost: Vec<(u32, &'static str)> = built
@@ -1140,7 +1141,7 @@ impl Run<'_, '_> {
             }
         }
         let mut b = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-        for (lo, hi) in self.out.bodies.iter().filter_map(|b| b.built.extent_m) {
+        for (lo, hi) in self.out.bodies.iter().filter_map(|b| b.built.at_least_m) {
             grow(&mut b, lo);
             grow(&mut b, hi);
         }
@@ -1156,7 +1157,8 @@ impl Run<'_, '_> {
         if stated > 0.0 && reach > 2.0 * stated {
             self.warn("larger_than_stated", None, vec![reach, stated]);
         }
-        if across > LARGE_M || (across > 0.0 && across < SMALL_M) {
+        let sure = self.out.bodies.iter().all(|b| b.built.extent_m.is_some());
+        if across > LARGE_M || (sure && across > 0.0 && across < SMALL_M) {
             self.warn("size_unusual", None, vec![across]);
         }
         let place = |w: &IgesWarning| (w.entity, w.code);
@@ -1205,7 +1207,7 @@ struct Gathered {
 /// The middle of the extents of bodies.
 fn middle<'a>(bodies: impl Iterator<Item = &'a StepBody>) -> P3 {
     let mut b = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-    for (lo, hi) in bodies.filter_map(|b| b.extent_m) {
+    for (lo, hi) in bodies.filter_map(|b| b.extent_m.or(b.at_least_m)) {
         grow(&mut b, lo);
         grow(&mut b, hi);
     }
@@ -1217,19 +1219,27 @@ fn middle<'a>(bodies: impl Iterator<Item = &'a StepBody>) -> P3 {
     }
 }
 
-/// Defects that say that an edge does not lie on its face, a loop does not close, or faces lie
-/// against each other.
+/// Defects that no solid can have: a loop that does not close, an edge that could not be trimmed on its
+/// face, or faces that lie against each other.
 fn defects(b: &StepBody) -> usize {
-    let bad = |d: &&fid_geo_cad::Defect| {
-        matches!(
-            d.kind(),
-            DefectKind::OpenLoop
-                | DefectKind::EdgeOffSurface
-                | DefectKind::PcurveFailed
-                | DefectKind::InconsistentOrientation
-        )
+    let bad = |d: &&Defect| match d {
+        Defect::EdgeOffSurface { deviation_m, .. } => !trimmed(*deviation_m),
+        d => matches!(d.kind(), DefectKind::OpenLoop | DefectKind::PcurveFailed | DefectKind::InconsistentOrientation),
     };
     b.validation.as_ref().map_or(1, |v| v.defects.iter().filter(bad).count())
+}
+
+/// How many edges lie off a face and are trimmed where they lie, and how far the farthest is, in metres.
+fn edges_off(b: &StepBody) -> (usize, f64) {
+    let all = b.validation.iter().flat_map(|v| &v.defects).filter_map(|d| match d {
+        Defect::EdgeOffSurface { deviation_m, .. } => Some(*deviation_m),
+        _ => None,
+    });
+    all.fold((0, 0.0), |(n, far), d| (n + usize::from(trimmed(d)), if d > far { d } else { far }))
+}
+
+fn trimmed(deviation_m: f64) -> bool {
+    deviation_m <= MAX_TRIM_M
 }
 
 /// Whether a full view of a closed shell says that a point is inside; `None` when it is neither

@@ -20,9 +20,6 @@ use crate::geom::read::{arg, boolean, get, reference, references};
 use crate::geom::{Approx, Fail, Units};
 use crate::Param;
 
-/// Largest distance of an edge from its surface at which it is still trimmed, metres. A larger
-/// one leaves the coedge without a trimming curve, which the validation reports.
-const MAX_TRIM_M: f64 = 1e-4;
 /// Tracked memory of a face, a coedge and an edge.
 const FACE_BYTES: u64 = 2048;
 const COEDGE_BYTES: u64 = 256;
@@ -36,6 +33,7 @@ pub(super) struct Made {
     pub approximations: BTreeMap<u64, Approx>,
     pub validation: Result<ValidationReport, &'static str>,
     pub extent_m: Option<([f64; 3], [f64; 3])>,
+    pub at_least_m: Option<([f64; 3], [f64; 3])>,
     pub blind: Vec<(u64, &'static str)>,
     pub turned: BTreeSet<u64>,
     pub unsure: BTreeSet<u64>,
@@ -692,7 +690,7 @@ fn trims(
             continue;
         }
         let Some(Ok(EdgeIn { ranged: Some(r), .. })) = work.edges.get(&u.edge) else { continue };
-        let made = trim(surface, &r.curve, r.range, DEFAULT_TOL_M, MAX_TRIM_M);
+        let made = trim(surface, &r.curve, r.range);
         let n = u.edge.number();
         if let Some((_, dev)) = &made {
             if *dev > DEFAULT_TOL_M {
@@ -921,13 +919,14 @@ fn build_once(
         }
     }
     let mut sides = Sides::default();
-    let mut extent_m = None;
+    let (mut extent_m, mut at_least_m) = (None, None);
     if let Ok(pcurves) = &pcurves {
         let first = shells.first().map(|s| s.entity) == plan.shells.first().map(|s| s.0);
         let outer = if solid { usize::from(first) } else { plan.shells.len() };
         if let Some((known, at_most)) = reach(&body, pcurves) {
             sides = look(work.run, &body, pcurves, at_most, outer, entity)?;
             extent_m = (known == at_most).then_some(known);
+            at_least_m = Some(known);
         }
     }
     let shell_at = |place: &usize| plan.shells.get(*place).map(|s| s.0);
@@ -958,6 +957,7 @@ fn build_once(
         approximations,
         validation,
         extent_m,
+        at_least_m,
         blind,
         turned,
         unsure: sides.unsure,

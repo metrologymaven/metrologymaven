@@ -22,6 +22,7 @@ mod surface;
 mod trim;
 
 pub use extent::extent;
+pub use trim::MAX_TRIM_M;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -280,6 +281,9 @@ pub struct StepBody {
     /// statement for people and not a bound. `None` when a face whose boundary is not known could
     /// reach further than everything that is known.
     pub extent_m: Option<([f64; 3], [f64; 3])>,
+    /// The box around what is known of it, also where there is no `extent_m`: it reaches at least so far.
+    /// Never to be shown as its size.
+    pub at_least_m: Option<([f64; 3], [f64; 3])>,
     /// Faces that no point can be compared with, by entity number, with the reason:
     /// `boundary_undecided`, `surface_unsupported`, `no_closest_point` or `not_evaluated`.
     pub blind: Vec<(u64, &'static str)>,
@@ -640,6 +644,7 @@ pub fn build_bodies(
                 run.step(root.entity, 0)?;
                 out.bodies.push(StepBody {
                     extent_m: b.extent_m,
+                    at_least_m: b.at_least_m,
                     blind: b.blind,
                     turned: b.turned,
                     unsure: b.unsure,

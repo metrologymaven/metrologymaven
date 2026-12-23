@@ -62,18 +62,21 @@ pub(super) fn reach(body: &Body, pcurves: &Pcurves) -> Option<(Corners, Corners)
     let round =
         |s: &SurfaceDef| !matches!(s.as_analytic(), Some(AnalyticSurface::Plane(_) | AnalyticSurface::Cylinder(_)));
     let mut unknown = Vec::new();
+    // Places of which it cannot be told whether they belong to their face.
+    let mut doubt = Vec::new();
     for f in body.faces().iter().filter(|f| round(f.surface())) {
         let Some(EntityIx::Face(ix)) = body.lookup(f.id()) else { continue };
         let index = TrimIndex::build(body, pcurves, ix).ok().filter(|i| i.undecidable().is_none());
         if index.is_none() && !whole(body, ix) {
             unknown.push(f.surface());
         } else {
-            face(index.as_ref(), f.surface(), &mut out);
+            face(index.as_ref(), f.surface(), &mut out, &mut doubt);
         }
     }
     let known = (out.lo, out.hi);
     // The whole surface is never smaller than the face on it.
-    unknown.into_iter().for_each(|s| face(None, s, &mut out));
+    unknown.into_iter().for_each(|s| face(None, s, &mut out, &mut doubt));
+    doubt.into_iter().for_each(|p| out.add(p));
     let ok = out.lo.iter().chain(&out.hi).all(|x| x.is_finite());
     ok.then_some((known, (out.lo, out.hi)))
 }
@@ -168,7 +171,7 @@ fn spline(n: &NurbsCurve, t0: f64, t1: f64, out: &mut Extent) {
 
 /// The places of a face at which it can reach further than its boundary; of the whole surface without
 /// an index.
-fn face(index: Option<&TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
+fn face(index: Option<&TrimIndex>, s: &SurfaceDef, out: &mut Extent, doubt: &mut Vec<[f64; 3]>) {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for g in index.iter().flat_map(|i| i.segments()) {
@@ -178,14 +181,16 @@ fn face(index: Option<&TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
         }
     }
     let inside = |u: f64, v: f64| match index {
-        Some(i) => !matches!(classify_uv(i, u, v, DEFAULT_TOL_M), Ok(TrimClass::Outside)),
-        None => true,
+        Some(i) => classify_uv(i, u, v, DEFAULT_TOL_M).ok().map(|c| c != TrimClass::Outside),
+        None => Some(true),
     };
     if let Some(a) = s.as_analytic() {
         let mut at = |u: f64, v: f64| {
             if let Ok(d) = a.eval(u, v, 0) {
-                if inside(u, v) {
-                    out.add(d.p);
+                match inside(u, v) {
+                    Some(true) => out.add(d.p),
+                    Some(false) => {}
+                    None => doubt.push(d.p),
                 }
             }
         };
@@ -227,7 +232,7 @@ fn face(index: Option<&TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
         let all = n.periodic_u() || n.periodic_v() || !lo[0].is_finite();
         let range =
             if all { [(u0, u1), (v0, v1)] } else { [(lo[0].max(u0), hi[0].min(u1)), (lo[1].max(v0), hi[1].min(v1))] };
-        patch(n, range, &inside, out);
+        patch(n, range, &inside, out, doubt);
     }
 }
 
@@ -240,7 +245,13 @@ fn turn(t: f64) -> f64 {
     }
 }
 
-fn patch(n: &NurbsSurface, r: [(f64, f64); 2], inside: &dyn Fn(f64, f64) -> bool, out: &mut Extent) {
+fn patch(
+    n: &NurbsSurface,
+    r: [(f64, f64); 2],
+    inside: &dyn Fn(f64, f64) -> Option<bool>,
+    out: &mut Extent,
+    doubt: &mut Vec<[f64; 3]>,
+) {
     let at = |k: usize, i: usize| r[k].0 + (r[k].1 - r[k].0) * (i as f64 + 0.5) / GRID as f64;
     // The best samples of each axis and side, inside or not: a neighbour of an inner extreme may
     // lie outside.
@@ -250,7 +261,15 @@ fn patch(n: &NurbsSurface, r: [(f64, f64); 2], inside: &dyn Fn(f64, f64) -> bool
             let (u, v) = (at(0, i), at(1, j));
             let Ok(d) = n.eval(u, v, 0) else { continue };
             for (k, b) in best.iter_mut().enumerate() {
-                if (d.p[k] < b[0].0 || d.p[k] > b[1].0) && inside(u, v) {
+                if d.p[k] < b[0].0 || d.p[k] > b[1].0 {
+                    match inside(u, v) {
+                        Some(true) => {}
+                        Some(false) => continue,
+                        None => {
+                            doubt.push(d.p);
+                            continue;
+                        }
+                    }
                     if d.p[k] < b[0].0 {
                         b[0] = (d.p[k], [u, v]);
                     }
@@ -269,8 +288,10 @@ fn patch(n: &NurbsSurface, r: [(f64, f64); 2], inside: &dyn Fn(f64, f64) -> bool
             let [mut u, mut v] = start;
             for _ in 0..STEPS {
                 let Ok(d) = n.eval(u, v, 2) else { break };
-                if inside(u, v) {
-                    out.add(d.p);
+                match inside(u, v) {
+                    Some(true) => out.add(d.p),
+                    Some(false) => {}
+                    None => doubt.push(d.p),
                 }
                 let (Some(su), Some(sv), Some(a), Some(b), Some(c)) = (d.su, d.sv, d.suu, d.suv, d.svv) else { break };
                 let det = a[k] * c[k] - b[k] * b[k];

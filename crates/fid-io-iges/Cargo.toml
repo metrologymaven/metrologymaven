@@ -21,6 +21,9 @@ fid-num = { path = "../fid-num" }
 [dev-dependencies]
 # Tests check the corpus manifest's SHA-256 digests. Already in the tree through fid-io-reg.
 fid-canon = { path = "../fid-canon" }
+# Tests measure distances to the bodies that come out.
+fid-geo-dist = { path = "../fid-geo-dist" }
+fid-geo-types = { path = "../fid-geo-types" }
 # Tests read the IGES corpus manifest (IO.CORP.MANIF schema) as an untyped TOML table.
 # Already in the lock (fid-io-dmis and others), same features.
 toml = { version = "0.8", default-features = false, features = ["parse"] }
