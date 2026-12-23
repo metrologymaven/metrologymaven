@@ -4,6 +4,9 @@
 //! Every face is a line or an arc of a half plane turned about z, so the distance is that of the half plane.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../../fid-geo-cad/tests/common/mod.rs"]
+mod common;
+
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use fid_geo_cad::{
@@ -346,4 +349,28 @@ fn an_extruded_ring_ends_at_its_caps() {
         }
     }
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// An elbow whose section is an oval of splines, and whose seam is an arc: made and measured by an independent
+/// program (`fixtures/geo/dist/face/elbow`).
+#[test]
+fn an_elbow_with_an_arc_for_a_seam() {
+    let dir = "../../dist/face/elbow";
+    let body = common::builder(&common::load(&format!("{dir}/elbow.json"))).build().unwrap();
+    let all: Vec<FaceIx> = body.shells().iter().flat_map(|s| s.faces().to_vec()).collect();
+    let t = FaceSetTarget::new(&body, FrameRef::from_bytes([7; 16]), &all).unwrap();
+    let points = std::fs::read_to_string(format!("{}{dir}/points.txt", common::DIR)).unwrap();
+    let mut bad = Vec::new();
+    for line in points.lines() {
+        let n: Vec<f64> = line.split(' ').map(|x| x.parse().unwrap()).collect();
+        let p = [n[0] / 1e3, n[1] / 1e3, n[2] / 1e3];
+        let (_, hit) = t.closest(p, &ProjectionOptions::default()).unwrap().unwrap();
+        let side = t.incidence().signed(p, &hit).unwrap().status;
+        let expected = if n[4] == 1.0 { SignStatus::Outside } else { SignStatus::Inside };
+        // Nanometres from the surface the side is that of the rounding of the program's figures.
+        if (hit.distance * 1e3 - n[3]).abs() > 1e-6 || (n[3] > 1e-5 && side != expected) {
+            bad.push(format!("{line}: {} {side:?} {:?}", hit.distance * 1e3, hit.feature));
+        }
+    }
+    assert!(points.lines().count() == 900 && bad.is_empty(), "{}: {:#?}", bad.len(), bad.first());
 }
