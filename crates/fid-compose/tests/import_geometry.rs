@@ -280,6 +280,38 @@ fn a_turned_nominal_is_still_one_surface() {
     fs::remove_dir_all(base).unwrap();
 }
 
+/// The sides of a part may have vertices of their own, as at the seams of a texture, or every triangle its own.
+#[test]
+fn a_nominal_with_split_vertices_is_one_surface() {
+    let base = start("seams");
+    let (points, triangles) = block(SIZE, 4);
+    fs::write(base.join("in/point.csv"), "x,y,z\n0.05,0.04,20\n0.05,0.04,0.045\n").unwrap();
+    let options = obj(&[("confirm_mapping", V::Bool(true))]);
+    let source = [("source", s("root:src/point.csv")), ("unit", s("mm")), ("role", s("actual")), ("options", options)];
+    let actual = imported(&commit(&base, "import.cloud_ascii@1", &source));
+    // Two triangles in every square and 16 squares on a side; `per` of them share vertices.
+    for per in [32, 2, 1] {
+        let (mut corners, mut sides) = (String::new(), String::new());
+        for (n, t) in triangles.iter().enumerate() {
+            for p in t.map(|v| points[v]) {
+                corners += &format!("v {} {} {}\n", p[0], p[1], p[2]);
+            }
+            // Within a group the first of the equal vertices is used.
+            let first = n / per * per;
+            let at = |v: usize| {
+                let k = triangles[first..=n].iter().flatten().position(|w| *w == v).unwrap();
+                3 * first + k + 1
+            };
+            sides += &format!("f {} {} {}\n", at(t[0]), at(t[1]), at(t[2]));
+        }
+        fs::write(base.join(format!("in/seam{per}.obj")), corners + &sides).unwrap();
+        let (_, low, high) = off_from(&base, &format!("seam{per}.obj"), &actual, "none");
+        // Both lie inside the material, 0.04 mm from a side, over an edge of the block.
+        assert!((low + 4e-5).abs() < 1e-8 && (high + 4e-5).abs() < 1e-8, "{per}: {low} {high}");
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
 /// What cannot be told is refused for a nominal, with the way on, and never for a scan.
 #[test]
 fn a_nominal_in_doubt_is_refused_until_the_caller_decides() {

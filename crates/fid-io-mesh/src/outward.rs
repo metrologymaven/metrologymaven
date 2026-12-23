@@ -68,8 +68,12 @@ pub(crate) struct Seen {
     pub(crate) inside_out: bool,
     /// Shells that face inwards and do not lie in the material of another, when the whole is turned if it is to be.
     pub(crate) doubts: Vec<Doubt>,
-    /// Shells of which it is not known.
+    /// Shells of which it is not known, because they have a border or because others touch them.
     pub(crate) unknown: usize,
+    /// Shells that face inwards and were not looked at any more, because there are too many.
+    pub(crate) unlooked: usize,
+    /// Shells that face inwards and lie in the material of another.
+    pub(crate) hollows: usize,
     /// Edges that two triangles run along in the same direction, so that one of the two is the wrong way round.
     pub(crate) against: u64,
 }
@@ -96,7 +100,7 @@ fn filled(p: V3, triangle: [V3; 3]) -> Option<f64> {
 }
 
 /// The first vertex at the place of each, so that triangles that share no vertex by number are joined.
-fn joined(mesh: &Mesh) -> Option<Vec<u32>> {
+pub(crate) fn joined(mesh: &Mesh) -> Option<Vec<u32>> {
     let n = u32::try_from(mesh.vertex_count()).ok().filter(|n| *n < u32::MAX / 4)?;
     let size = (n as usize * 2).next_power_of_two().max(16);
     let mut slots = vec![u32::MAX; size];
@@ -172,8 +176,9 @@ fn around<'a>(edges: &'a [Edge], ends: &'a [u32]) -> impl Iterator<Item = &'a [E
     })
 }
 
-/// Looks at the mesh. `flip` is what the caller decided about turning it. `None` when it is too large to look at.
-pub(crate) fn look(mesh: &Mesh, flip: Option<bool>) -> Option<Seen> {
+/// Looks at the mesh, and with `all` at every shell that faces inwards. `flip` is what the caller decided about
+/// turning it. `None` when it is too large to look at.
+pub(crate) fn look(mesh: &Mesh, flip: Option<bool>, all: bool) -> Option<Seen> {
     let first = joined(mesh)?;
     let count = u32::try_from(mesh.triangle_count()).ok().filter(|n| *n < u32::MAX / 6)?;
     let corner = |t: [u64; 3]| {
@@ -231,7 +236,7 @@ pub(crate) fn look(mesh: &Mesh, flip: Option<bool>) -> Option<Seen> {
     // Only a shell that faces inwards can be wrong. It is right as a hollow in the material of another.
     let inward: Vec<(usize, &Shell)> =
         shells.iter().enumerate().filter(|(_, s)| s.solid() && turn * s.volume < 0.).collect();
-    if inward.is_empty() {
+    if inward.is_empty() || !all {
         return Some(seen);
     }
     let mut order: Vec<(u32, u32)> = of.iter().copied().zip(0..count).filter(|x| x.0 != u32::MAX).collect();
@@ -245,34 +250,62 @@ pub(crate) fn look(mesh: &Mesh, flip: Option<bool>) -> Option<Seen> {
         })
     };
     let mut looks = 0u64;
-    for (n, shell) in inward {
-        // From the middle of a triangle. Where another shell touches it, the next one may say more.
-        let mut material = None;
-        for [a, b, c] in faces(n).take(8) {
+    let count = inward.len();
+    for (done, (n, shell)) in inward.into_iter().enumerate() {
+        // A hollow lies in the material as a whole. A body that is sunk into another does so only in part, so it is
+        // looked at from the middles of the triangles that are furthest out, and of some all over it.
+        let mut from: Vec<V3> = Vec::with_capacity(14);
+        let mut out: [Option<(f64, V3)>; 6] = [None; 6];
+        let step = shell.triangles / 8 + 1;
+        for (t, [a, b, c]) in (0u64..).zip(faces(n)) {
             let p: V3 = std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.);
+            let ways = p.into_iter().flat_map(|x| [x, -x]);
+            for (best, x) in out.iter_mut().zip(ways) {
+                if best.is_none_or(|(most, _)| x > most) {
+                    *best = Some((x, p));
+                }
+            }
+            if t % step == 0 {
+                from.push(p);
+            }
+        }
+        from.extend(out.iter().flatten().map(|(_, p)| *p));
+        let (mut within, mut outside) = (false, false);
+        for p in from {
             looks += shells.len() as u64 / BOXES + 1;
-            let others = shells.iter().enumerate().filter(|(m, s)| *m != n && looks < MOST_LOOKS && s.holds(p));
-            let others: Vec<usize> = others.map(|(m, _)| m).collect();
+            // A closed shell fills no direction, or as much of one side as of the other, outside of its box. One
+            // with a border does.
+            let near = |s: &Shell| !s.closed || s.holds(p);
+            let others: Vec<usize> =
+                shells.iter().enumerate().filter(|(m, s)| *m != n && near(s)).map(|(m, _)| m).collect();
             looks += others.iter().filter_map(|m| shells.get(*m)).map(|s| s.triangles).sum::<u64>();
             if looks >= MOST_LOOKS {
                 break;
             }
             let sum: f64 = others.iter().flat_map(|m| faces(*m)).filter_map(|t| filled(p, t)).sum::<f64>() * turn;
+            // Where another shell touches it, the next place may say more.
             if (sum - sum.round()).abs() < 0.2 {
-                material = Some(sum.round() >= 1.);
+                *(if sum.round() >= 1. { &mut within } else { &mut outside }) = true;
+            }
+            if outside {
                 break;
             }
         }
-        match material {
-            Some(true) => {}
-            None => seen.unknown += 1,
-            Some(false) => seen.doubts.push(Doubt {
+        if outside {
+            seen.doubts.push(Doubt {
                 number: n + 1,
                 triangles: shell.triangles,
                 missing: shell.missing / shell.area,
                 low: std::array::from_fn(|k| shell.low[k] + origin[k]),
                 high: std::array::from_fn(|k| shell.high[k] + origin[k]),
-            }),
+            });
+        } else if looks >= MOST_LOOKS {
+            seen.unlooked = count - done;
+            break;
+        } else if within {
+            seen.hollows += 1;
+        } else {
+            seen.unknown += 1;
         }
     }
     Some(seen)
@@ -357,10 +390,11 @@ impl Normals {
 
 /// Decides about a mesh that was read, and says so in the report: the mesh turned round, or `None` when it stays
 /// as it is in the file. A nominal in which a shell seems to be inside out is refused, and so is one whose own
-/// normals say the opposite where nothing else tells; a scan never is.
+/// normals say the opposite where nothing else tells; a scan never is. `place` says what the coordinates are.
 pub(crate) fn outward(
     mesh: &Mesh,
     normals: Normals,
+    place: &str,
     sink: &mut StageSink<'_, '_>,
     report: &mut ReportBuilder,
 ) -> Result<Option<Mesh>, IoError> {
@@ -374,7 +408,7 @@ pub(crate) fn outward(
             report.warn(&code, None, &UntrustedText::new(words));
         }
     };
-    let seen = look(mesh, flip);
+    let seen = look(mesh, flip, !scan);
     let Some(seen) = &seen else {
         if asks {
             say("facing_not_checked", "the mesh is too large to see whether its triangles face outward");
@@ -382,21 +416,19 @@ pub(crate) fn outward(
         return turned(mesh, flip == Some(true));
     };
     if let Some(d) = seen.doubts.first() {
-        let place = |p: V3| p.map(|x| format!("{x:.4}")).join(", ");
-        let gap = if d.missing > 0. {
-            format!(", with gaps of at most {:.2} % of its area", 100. * d.missing)
-        } else {
-            String::new()
-        };
+        let at = |p: V3| p.map(|x| format!("{x:.4}")).join(", ");
+        let gap = if d.missing > 0. { format!(", gaps up to {:.2} %", 100. * d.missing) } else { String::new() };
         let why = format!(
-            "{} of {} shells seem to be inside out, so a deviation from them would have the wrong sign. The first is \
-             number {}: {} triangles{gap}, from ({}) to ({})",
+            "{} of {} shells seem to be inside out: deviations would have the wrong sign. The first is number {}, {} \
+             triangles{gap}, from ({}) to ({}){place}.{}",
             seen.doubts.len(),
             seen.shells,
             d.number,
             d.triangles,
-            place(d.low),
-            place(d.high),
+            at(d.low),
+            at(d.high),
+            // Then the others may be those that are wrong.
+            if seen.inside_out { " Or it is right and the others are not." } else { "" }
         );
         if asks {
             return Err(sink.reject("mesh_inside_out", None, [why, DECIDE.to_owned()]));
@@ -408,7 +440,7 @@ pub(crate) fn outward(
         let why = format!(
             "the file contradicts itself about which side is outside: at {against} of {} triangles the normal points \
              one way and the order of the corners the other, and the mesh is not closed. Deviations there would \
-             have the wrong sign",
+             have the wrong sign.",
             with + against
         );
         // A few are the sloppy normals of very thin triangles.
@@ -432,6 +464,26 @@ pub(crate) fn outward(
                 "{} of {} shells are open or touch another, so nobody checked that they face outward. If they do \
                  not, deviations have the wrong sign: look at the first comparison",
                 seen.unknown, seen.shells
+            ),
+        );
+    }
+    if seen.unlooked > 0 && asks {
+        say(
+            "facing_not_checked",
+            &format!(
+                "{} of {} shells face inwards, and there are too many to see whether all of them are hollows. If one \
+                 is a part of its own, deviations from it have the wrong sign",
+                seen.unlooked, seen.shells
+            ),
+        );
+    }
+    if seen.hollows > 0 && asks {
+        say(
+            "hollows_in_mesh",
+            &format!(
+                "shells in the material of another that face inwards and count as hollows: {}. If one is a part of its \
+                 own, it is inside out",
+                seen.hollows
             ),
         );
     }
@@ -497,9 +549,43 @@ mod tests {
         let faces: Vec<[u64; 3]> = (0..points.len() as u64 / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
         Mesh::from_points(FrameRef::from_bytes([1; 16]), &points, &faces).unwrap()
     }
+    /// Bodies that were never united: a boss sunk into a block, whichever of its triangles comes first.
+    #[test]
+    fn a_body_sunk_into_another_is_no_hollow() {
+        let part = block([0.; 3], [100., 60., 40.], 3);
+        let boss = block([40., 20., 39.], [60., 40., 60.], 2);
+        assert_eq!(of(&[part.clone(), boss.clone()]), (false, vec![], 0));
+        for first in 0..boss.len() {
+            let mut boss = inv(boss.clone());
+            boss.rotate_left(first);
+            assert_eq!(of(&[part.clone(), boss]), (false, vec![2], 0), "{first}");
+        }
+    }
+
+    /// The sides of touching bodies are open pieces, each in one plane. They enclose a hollow all the same.
+    #[test]
+    fn a_hollow_between_touching_plates_is_right() {
+        let plate = |z: f64| block([0., 0., z], [100., 60., z + 10.], 3);
+        let hollow = inv(block([40., 20., 13.], [60., 40., 17.], 2));
+        let (inside_out, doubts, unknown) = of(&[plate(0.), plate(10.), plate(20.), hollow]);
+        assert!(!inside_out && doubts.is_empty() && unknown > 0, "{doubts:?}");
+    }
+
+    #[test]
+    fn many_hollows_do_not_take_long() {
+        let far = |i: u32| [i % 50, i / 50 % 50, i / 2500].map(|k| 1. + 2. * f64::from(k));
+        let small = (0..60_000).map(|i| inv(block(far(i), far(i).map(|x| x + 1.), 1)));
+        let all: Vec<Faces> = std::iter::once(cube(0., 101.)).chain(small).collect();
+        let m = mesh(&all);
+        let start = std::time::Instant::now();
+        let seen = look(&m, None, true).unwrap();
+        assert!(seen.doubts.is_empty() && seen.unlooked > 0 && seen.hollows + seen.unlooked == 60_000);
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    }
+
     /// Whether the whole is inside out, the numbers of the doubtful shells, how many are unknown.
     fn of(all: &[Faces]) -> (bool, Vec<usize>, usize) {
-        let seen = look(&mesh(all), None).unwrap();
+        let seen = look(&mesh(all), None, true).unwrap();
         (seen.inside_out, seen.doubts.iter().map(|d| d.number).collect(), seen.unknown)
     }
 
@@ -516,7 +602,7 @@ mod tests {
             assert_eq!(of(&all), (true, vec![], 0));
         }
         // What the caller decides is judged as it will be.
-        let seen = |all: &[Faces], flip| look(&mesh(all), Some(flip)).unwrap().doubts.len();
+        let seen = |all: &[Faces], flip| look(&mesh(all), Some(flip), true).unwrap().doubts.len();
         assert_eq!([seen(&part, false), seen(&part, true)], [0, 2]);
     }
 
@@ -566,7 +652,7 @@ mod tests {
         assert_eq!(of(&[open]), (false, vec![], 1));
         let mut one = cube(0., 1.);
         one[3].swap(1, 2);
-        let seen = look(&mesh(&[one]), None).unwrap();
+        let seen = look(&mesh(&[one]), None, true).unwrap();
         assert!(!seen.inside_out && seen.against == 3 && seen.doubts.is_empty());
     }
 
@@ -574,7 +660,7 @@ mod tests {
     fn one_triangle_very_often_takes_no_time() {
         let one = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
         let start = std::time::Instant::now();
-        let seen = look(&mesh(&[vec![one; 300_000]]), None).unwrap();
+        let seen = look(&mesh(&[vec![one; 300_000]]), None, true).unwrap();
         assert!(seen.unknown == 300_000 && !seen.inside_out && seen.doubts.is_empty());
         assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
@@ -585,7 +671,7 @@ mod tests {
     fn how_long_a_large_mesh_takes() {
         let m = mesh(&[inv(cube(0., 1.)), block([2.; 3], [3.; 3], 915)]);
         let start = std::time::Instant::now();
-        let seen = look(&m, None).unwrap();
+        let seen = look(&m, None, true).unwrap();
         println!("{} triangles, {:?}", m.triangle_count(), start.elapsed());
         assert!(!seen.inside_out || !seen.doubts.is_empty());
     }

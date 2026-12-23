@@ -90,54 +90,32 @@ pub fn decode(bytes: &[u8], unit: LengthUnit, frame: FrameRef, budget: &mut Budg
         }
         Some(b"FID3MF01") => {
             let item = tmf::decode_item(bytes, budget).map_err(|e| malformed(0, e.code))?;
-            placed(&item.geometry, &item.frames, frame, budget).map(Staged::Mesh)
+            joined(placed(&item.geometry, &item.frames, frame, budget)?, budget).map(Staged::Mesh)
         }
         Some(m) if m == POINTS_MAGIC => points(bytes, unit, frame, budget).map(Staged::Points),
         _ => Err(malformed(0, "unknown_staged_payload")),
     }
 }
 
-/// A mesh of loose triangles with its equal vertices joined, in order of first use. Any other mesh
-/// is as it was.
-fn joined(mesh: Mesh, budget: &mut Budget) -> Result<Mesh, IoError> {
-    // One that was turned round has the corners of each triangle in another order.
-    let loose = mesh.triangles().zip(0u64..).all(|([a, b, c], i)| {
-        let own = 3 * i..3 * i + 3;
-        a != b && b != c && c != a && [a, b, c].iter().all(|v| own.contains(v))
-    });
-    if !loose || mesh.vertex_count() != 3 * mesh.triangle_count() || mesh.vertex_attrs() != &AttributeSet::default() {
+/// The mesh with its equal vertices joined, in the order of the file: triangles that share no vertex by number, and
+/// those on the two sides of a seam, are then one surface. A mesh without equal vertices is as it was.
+pub fn joined(mesh: Mesh, budget: &mut Budget) -> Result<Mesh, IoError> {
+    if mesh.vertex_attrs() != &AttributeSet::default() {
         return Ok(mesh);
     }
     budget.charge_alloc(mesh.vertex_count().saturating_mul(96), Position::byte(0))?;
-    let mut order = Vec::with_capacity(usize::try_from(mesh.vertex_count()).unwrap_or(0));
-    for i in 0..mesh.vertex_count() {
-        let p = mesh.vertex(i).ok_or(malformed(0, "vertex_missing"))?;
-        // Adding 0.0 makes the two zeros one.
-        order.push((p.map(|x| (x + 0.0).to_bits()), i));
-    }
-    order.sort_unstable();
-    // The first use of each corner, and then its place among the kept vertices.
-    let mut first = vec![0u64; order.len()];
-    let mut run = None;
-    for (key, i) in &order {
-        let start = match run {
-            Some((k, start)) if k == key => start,
-            _ => *i,
-        };
-        run = Some((key, start));
-        if let Some(slot) = usize::try_from(*i).ok().and_then(|i| first.get_mut(i)) {
-            *slot = start;
-        }
+    let first = crate::outward::joined(&mesh).ok_or(malformed(0, "too_many_vertices"))?;
+    if first.iter().zip(0u32..).all(|(first, i)| *first == i) {
+        return Ok(mesh);
     }
     let mut kept = Vec::new();
     let mut place: Vec<u64> = Vec::with_capacity(first.len());
-    for (start, i) in first.iter().zip(0u64..) {
+    for (start, i) in first.iter().zip(0u32..) {
         if *start == i {
             place.push(u64::try_from(kept.len()).unwrap_or(u64::MAX));
-            kept.push(mesh.vertex(i).ok_or(malformed(0, "vertex_missing"))?);
+            kept.push(mesh.vertex(u64::from(i)).ok_or(malformed(0, "vertex_missing"))?);
         } else {
-            let known = usize::try_from(*start).ok().and_then(|s| place.get(s)).copied();
-            place.push(known.ok_or(malformed(0, "vertex_missing"))?);
+            place.push(place.get(*start as usize).copied().ok_or(malformed(0, "vertex_missing"))?);
         }
     }
     let to = |v: u64| usize::try_from(v).ok().and_then(|v| place.get(v)).copied();
@@ -228,18 +206,19 @@ mod tests {
     }
 
     #[test]
-    fn loose_triangles_are_joined_at_equal_corners_only() {
+    fn triangles_are_joined_at_equal_corners_only() {
         let corners = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.], [-0., 1., 0.]];
         let mesh = Mesh::from_points(WORLD, &corners, &[[0, 1, 2], [3, 4, 5]]).unwrap();
         let bytes = stl::encode_staged_mesh_payload(&mesh);
         let Staged::Mesh(back) = decode(&bytes, LengthUnit::M, WORLD, &mut budget()).unwrap() else { panic!() };
         assert_eq!(back.vertex_count(), 4);
         assert_eq!(back.triangles().collect::<Vec<_>>(), [[0, 1, 2], [1, 3, 2]]);
-        // An indexed mesh keeps two vertices at one place.
+        // So are the two sides of a seam in a mesh whose other triangles share vertices.
         let mesh = Mesh::from_points(WORLD, &corners, &[[0, 1, 2], [3, 4, 5], [0, 1, 4]]).unwrap();
         let bytes = stl::encode_staged_mesh_payload(&mesh);
         let Staged::Mesh(back) = decode(&bytes, LengthUnit::M, WORLD, &mut budget()).unwrap() else { panic!() };
-        assert_eq!(back.vertex_count(), 6);
+        assert_eq!(back.vertex_count(), 4);
+        assert_eq!(back.triangles().collect::<Vec<_>>(), [[0, 1, 2], [1, 3, 2], [0, 1, 3]]);
     }
 
     /// The build transform is outside the component's: the component's applies first. A mirror

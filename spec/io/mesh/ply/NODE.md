@@ -50,7 +50,7 @@ Imports PLY files in all three encodings (ASCII, binary little-endian, binary bi
 - **REQ-IO.MESH.PLY-005** When a mesh or point set with f64 coordinates is exported to binary PLY with `precision=double` and re-imported, the coordinates shall be bit-identical.
 - **REQ-IO.MESH.PLY-006** Elements other than `vertex` and `face` shall be skipped and listed in the import report with their counts.
 - **REQ-IO.MESH.PLY-007** When every shell of an imported mesh is closed and the mesh as a whole encloses a negative volume, the reader shall turn all its triangles round, keep its vertices and their numbers, and warn `mesh_turned`; it shall turn nothing in any other case unless the caller sets `flip`.
-- **REQ-IO.MESH.PLY-008** If a shell that is closed, or whose gaps are at most 5 % of its area, faces inwards and does not lie in the material of another, then the import shall fail with `mesh_inside_out`, naming the shell, its place and its gaps, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
+- **REQ-IO.MESH.PLY-008** If a shell that is closed, or whose gaps are at most 5 % of its area, faces inwards and does not lie as a whole in the material of another, then the import shall fail with `mesh_inside_out`, naming the shell, its place and its gaps, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
 - **REQ-IO.MESH.PLY-009** If it cannot be told which way a shell faces, then the reader shall warn `facing_not_checked`, unless the role is `actual` or the caller sets `flip`.
 - **REQ-IO.MESH.PLY-010** When the caller sets `flip`, the reader shall turn the whole mesh round if it is true and leave it as it is in the file if it is false, and the record shall keep the choice.
 

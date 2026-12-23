@@ -48,7 +48,7 @@ Imports ASCII and binary STL into GEO triangle meshes and exports meshes back to
 - **REQ-IO.MESH.STL-004** When a mesh is exported, the writer shall produce binary STL by default and ASCII when `encoding=ascii`, and the export report shall include the f32 precision report.
 - **REQ-IO.MESH.STL-005** The importer shall read a 10-million-triangle binary STL in under 5 s on the reference hardware [unverified until measured].
 - **REQ-IO.MESH.STL-006** When every shell of an imported mesh is closed and the mesh as a whole encloses a negative volume, the reader shall turn all its triangles round, keep its vertices and their numbers, and warn `mesh_turned`; it shall turn nothing in any other case unless the caller sets `flip`.
-- **REQ-IO.MESH.STL-007** If a shell that is closed, or whose gaps are at most 5 % of its area, faces inwards and does not lie in the material of another, then the import shall fail with `mesh_inside_out`, naming the shell, its place and its gaps, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
+- **REQ-IO.MESH.STL-007** If a shell that is closed, or whose gaps are at most 5 % of its area, faces inwards and does not lie as a whole in the material of another, then the import shall fail with `mesh_inside_out`, naming the shell, its place and its gaps, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
 - **REQ-IO.MESH.STL-008** If it cannot be told which way a shell faces, then the reader shall warn `facing_not_checked`, unless the role is `actual` or the caller sets `flip`.
 - **REQ-IO.MESH.STL-009** When the caller sets `flip`, the reader shall turn the whole mesh round if it is true and leave it as it is in the file if it is false, and the record shall keep the choice.
 - **REQ-IO.MESH.STL-010** If a shell cannot be judged and the normals of more than 1 % of the triangles that have one point against the order of their corners, then the import shall fail with `normals_contradict`, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
@@ -87,7 +87,7 @@ Synthetic cubes and broken variants under `fixtures/io/mesh/stl/` (CC-BY-4.0, ge
 ## Open questions
 
 - Whether the importer should weld coincident vertices into an indexed mesh is a SCAN processing choice; this leaf keeps triangle soup to stay lossless.
-- Build: the stored payload stays triangle soup. `staged::decode`, through which every command reads imported geometry, joins vertices with equal coordinates (no tolerance, nothing moves), because holes, connected parts and edge normals need shared vertices.
+- Build: the stored payload keeps the vertices of the file. `staged::joined`, through which every command reads imported meshes of every format, joins vertices with equal coordinates (no tolerance), so that loose triangles and the two sides of a seam are one surface. Without it a comparison takes their edges for a border and gives a point inside the material a positive deviation.
 - Build: whether an imported mesh is inside out is looked at in every import, because the reader does not know the role. For 10 million triangles that share no corner by number this took 7.8 s in a release build on a shared cloud machine, on top of the reading that REQ-005 is about. The normals of PLY and OBJ files are not compared with the order of the corners.
 
 ## Children

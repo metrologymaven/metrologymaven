@@ -31,9 +31,10 @@ pub(crate) fn decode(body: &V) -> Result<Mesh, BusError> {
     let bytes = imports::mesh_blob(body)?;
     let mut budget = Budget::new(Principal::Script, &Default::default()).map_err(|e| bad(e.code()))?;
     let item = tmf::decode_item(&bytes, &mut budget).map_err(|e| bad(e.code))?;
-    let mesh = &item.geometry.mesh;
+    // One surface, whichever vertices its triangles share in the file.
+    let mesh = fid_io_mesh::staged::joined(item.geometry.mesh.clone(), &mut budget).map_err(|e| bad(e.code()))?;
     if item.frames.iter().all(|f| *f == tmf::IDENTITY) {
-        return Ok(mesh.clone());
+        return Ok(mesh);
     }
     let mut points =
         (0..mesh.vertex_count()).map(|i| mesh.vertex(i)).collect::<Option<Vec<_>>>().ok_or_else(|| bad("mesh"))?;

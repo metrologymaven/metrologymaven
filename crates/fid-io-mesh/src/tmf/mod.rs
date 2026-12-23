@@ -205,9 +205,13 @@ impl import::Reader for Codec {
             let key = std::sync::Arc::as_ptr(&item.geometry);
             let turned = match looked.entry(key) {
                 std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
-                std::collections::btree_map::Entry::Vacant(new) => {
-                    new.insert(crate::outward::outward(&item.geometry.mesh, Default::default(), sink, report)?)
-                }
+                std::collections::btree_map::Entry::Vacant(new) => new.insert(crate::outward::outward(
+                    &item.geometry.mesh,
+                    Default::default(),
+                    &format!(" m in object {}", item.object),
+                    sink,
+                    report,
+                )?),
             };
             let name = UntrustedText::new(&name);
             // Each occurrence owns a frame chain. The payload embeds the
@@ -327,7 +331,8 @@ pub fn prepare(
                     "namespaces",
                 ])
                 .find(|key| details.first().is_some_and(|d| d.text() == &UntrustedText::new(key)));
-            let text = details.first().filter(|_| limit.is_none()).map(|d| d.text().as_display().to_string());
+            let all: Vec<String> = details.iter().map(|d| d.text().as_display().to_string()).collect();
+            let text = (limit.is_none() && !all.is_empty()).then(|| all.join(" "));
             Error { code, limit, text }
         }
         import::ImportError::Reader(error) | import::ImportError::Io(error) => error.clone().into(),

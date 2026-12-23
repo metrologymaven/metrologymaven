@@ -1801,7 +1801,7 @@ impl Reader for PlyReader {
         }
 
         if let BuiltGeometry::Mesh(bm) = &mut decoded.geometry {
-            if let Some(turned) = crate::outward::outward(&bm.mesh, Default::default(), sink, report)? {
+            if let Some(turned) = crate::outward::outward(&bm.mesh, Default::default(), "", sink, report)? {
                 bm.mesh = turned;
             }
         }

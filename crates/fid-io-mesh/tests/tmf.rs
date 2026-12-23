@@ -212,6 +212,26 @@ fn registered() {
     });
     assert_eq!((right.0, turned.0), (false, true));
     assert_eq!(right.1, turned.1);
+    // One in doubt is refused, with the way on.
+    let mut item = load("cube_mm").unwrap().items.remove(0);
+    let mut built = (*item.geometry).clone();
+    let mesh = &built.mesh;
+    let faces = mesh.triangles().map(|[a, b, c]| [a, c, b]).chain(mesh.triangles().map(|t| t.map(|v| v + 8))).collect();
+    let points: Vec<_> =
+        (0..16).map(|i| mesh.vertex(i % 8).unwrap().map(|x| if i < 8 { x } else { 3. * x + 1. })).collect();
+    let faces: Vec<_> = faces;
+    built.mesh = fid_geo_types::Mesh::from_points(mesh.frame(), &points, &faces).unwrap();
+    item.geometry = Arc::new(built);
+    fs::write(out.join("doubt.3mf"), write(&[item], Some(LengthUnit::Mm)).unwrap()).unwrap();
+    let e = prepare(&own, &parse(r#"{"source":"root://in/doubt.3mf"}"#), None).unwrap_err();
+    let text = e.text.unwrap();
+    assert!(e.code == "mesh_inside_out" && text.contains("1 of 2 shells") && text.contains("`flip`: false"), "{text}");
+    // The record keeps what the caller decided, so that a replay does the same.
+    for flip in [true, false] {
+        let source = parse(&format!(r#"{{"source":"root://in/turned.3mf","flip":{flip}}}"#));
+        let event = prepare(&own, &source, None).unwrap().event().to_json().unwrap();
+        assert!(String::from_utf8(event).unwrap().contains(&format!(r#""flip":{flip}"#)));
+    }
     // 8 points and 12 triangles.
     assert!(right.1.len() >= 8 * 24 + 12 * 12, "{}", right.1.len());
     let many = vec![load("cube_mm").unwrap().items.remove(0); 1001];

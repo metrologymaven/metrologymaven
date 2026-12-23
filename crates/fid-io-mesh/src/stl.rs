@@ -1006,7 +1006,7 @@ impl Reader for StlReader {
             }
         }
 
-        if let Some(turned) = crate::outward::outward(&decoded.built.mesh, decoded.normals, sink, report)? {
+        if let Some(turned) = crate::outward::outward(&decoded.built.mesh, decoded.normals, "", sink, report)? {
             decoded.built.mesh = turned;
         }
 
