@@ -475,18 +475,39 @@ impl Projection<'_> {
     }
 
     /// A field without a colour map gets the usual scale of its values: a comparison is seen at once. It is
-    /// a way to show the field and no part of the project.
+    /// a way to show the field and no part of the project. All that was compared with one target has one scale, so
+    /// that a colour means the same on each: the one that was set last for one of them, or the usual one of all.
     fn usual_maps(&mut self) {
-        let Ok(catalogue) = Catalogue::shipped(Resolution::Native) else { return };
-        let fields = self.map_order.iter().map(ToString::to_string).collect();
-        let mut maps = Maps::new(self.project.namespace, fields, catalogue);
+        let fields: std::collections::BTreeSet<String> = self.map_order.iter().map(ToString::to_string).collect();
+        let maps_of = |resolution| {
+            let catalogue = Catalogue::shipped(resolution).ok()?;
+            Some(Maps::new(self.project.namespace, fields.clone(), catalogue))
+        };
+        // Five colours have a palette of their own.
+        let (Some(mut five), Some(mut native)) = (maps_of(Resolution::FiveStepCvd), maps_of(Resolution::Native)) else {
+            return;
+        };
+        let given: std::collections::BTreeSet<Uuid> = self.maps.keys().copied().collect();
+        // One scale for each target: the one that was given last, or as far as the largest of its fields asks.
+        let mut scales = BTreeMap::new();
+        for id in &self.map_order {
+            let Some(Element::Field { field, .. }) = self.project.elements.get(id) else { continue };
+            let (set, most) = scales.entry(field.provenance().nominal_digest).or_insert((None, 0_f64));
+            if let Some(spec) = self.maps.get(id).filter(|_| given.contains(id)) {
+                *set = Some(spec.input().clone());
+            }
+            *most = most.max(usual::limit_for(field.values()));
+        }
         for id in &self.map_order {
             if self.maps.contains_key(id) {
                 continue;
             }
             let Some(Element::Field { field, .. }) = self.project.elements.get(id) else { continue };
-            let scale = usual::symmetric(usual::limit_for(field.values()), 9, LengthUnit::Mm);
+            let Some((set, most)) = scales.get(&field.provenance().nominal_digest) else { continue };
+            let scale = set.clone().or_else(|| usual::symmetric(*most, 9, LengthUnit::Mm));
             let name = id.to_string();
+            let is_five = scale.as_ref().is_some_and(|s| s.edges_m.len() == 4);
+            let maps = if is_five { &mut five } else { &mut native };
             if scale.is_some_and(|scale| maps.set_colormap(&name, scale).is_ok()) {
                 if let Some(spec) = maps.get(&name) {
                     self.maps.insert(*id, spec.clone());

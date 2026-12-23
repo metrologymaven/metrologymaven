@@ -91,6 +91,10 @@ fn a_scan_stands_where_the_scan_stands_that_it_was_put_onto() {
     compare(&mut session, "compare.surface_actual@1", &scan2, &scan, &second);
     let ax = see(&mut session, "placed-chain");
     is_at(&session, &scan2, 0.);
+    // It would cover the colours, and comes on request.
+    let drawn = |session: &Session| session.scene().0.meshes.iter().any(|m| m.entity.to_string() == block);
+    assert!(!drawn(&session));
+    session.activate(&format!("viz.tree/{block}/visibility"));
     is_at(&session, &block, 0.);
     // The places that the key leads to are on the part as it is drawn.
     assert!(ax.get_str("viz.viewport/key_highest").is_some());
@@ -104,6 +108,8 @@ fn colours_stay_where_they_were_computed_when_a_relative_is_moved() {
     compare(&mut session, COMPARE, &smooth, &block, "none");
     let right = fit(&mut session, &scan, &block);
     compare(&mut session, COMPARE, &scan, &block, &right);
+    // The newer colours are alone until the older ones are asked for.
+    session.activate(&format!("viz.tree/{smooth}/visibility"));
     assert!((lowest(&session, &smooth) - before).abs() < 1e-9);
     is_at(&session, &scan, 0.);
     see(&mut session, "placed-relative");
@@ -137,7 +143,10 @@ fn a_form_takes_no_other_scan_than_the_selected_one() {
     ]);
     session.open_form(&CommandId::parse(COMPARE).unwrap(), &args);
     let ax = see(&mut session, "placed-form-other");
-    assert_eq!(hint(&ax, COMPARE, "alignment"), "Check: this fit was made for other parts than these.");
+    assert_eq!(
+        hint(&ax, COMPARE, "alignment"),
+        "This fit was made for other parts, so it cannot be used here. Choose another one, or None"
+    );
 }
 
 /// A fit from points names no parts: that is said, and the comparison takes it all the same.
@@ -194,15 +203,17 @@ fn a_fit_after_a_comparison_says_that_the_picture_is_older() {
         commit(session, "mesh.smooth@1", &[("mesh", s(&scan)), ("max_displacement", V::Num(by))])
     };
     let (first, second) = (smooth(&mut session, 0.0002), smooth(&mut session, 0.0001));
-    compare(&mut session, COMPARE, &first, &block, "none");
     let (before, other) = (lowest(&session, &first), lowest(&session, &second));
+    compare(&mut session, COMPARE, &first, &block, "none");
     // A relative without colours goes with the newest fit.
     fit(&mut session, &second, &block);
+    let has = |ax: &AxTree, words: &str| ax.iter().any(|n| n.name.contains(words));
+    assert!(has(&see(&mut session, "placed-held-moved"), "was moved onto block.3mf"));
+    session.activate(&format!("viz.tree/{first}/visibility"));
     let ax = see(&mut session, "placed-held-relative");
     assert!((lowest(&session, &first) - before).abs() < 1e-9);
     is_at(&session, &second, other - 0.3);
-    let has = |ax: &AxTree, words: &str| ax.iter().any(|n| n.name.contains(words));
-    assert!(has(&ax, "was moved onto block.3mf") && has(&ax, "Made before the last fit: compare again"));
+    assert!(has(&ax, "Made before the last fit: compare again"));
     let own = fit(&mut session, &first, &block);
     let ax = see(&mut session, "placed-held");
     assert!(has(&ax, "The picture still shows the older comparison") && !has(&ax, "was moved onto"));
@@ -250,13 +261,18 @@ fn a_scale_in_inches_stays_in_inches() {
 /// The bar tells how the job stands, and not how it once stood.
 #[test]
 fn a_fit_that_succeeded_stands_for_one_that_failed_before() {
-    let (_project, mut session, [block, scan, _]) = parts("placed-rail");
+    let (_project, mut session, [block, scan, scan2]) = parts("placed-rail");
     let state =
         |session: &mut Session, name: &str| see(session, name).get_str("viz.rail/fit/state").unwrap().name.clone();
     // The block fits on itself in more than one way.
     commit(&mut session, "align.run_prealign@1", &[("measured", s(&scan)), ("reference", s(&block))]);
     assert!(state(&mut session, "placed-rail-failed").ends_with("Failed"));
+    // The fit of another scan changes nothing about this one.
+    fit(&mut session, &scan2, &block);
+    assert!(state(&mut session, "placed-rail-other").ends_with("Failed"));
+    assert_eq!(session.problems().len(), 1);
     fit(&mut session, &scan, &block);
+    assert!(session.problems().is_empty());
     assert!(state(&mut session, "placed-rail").ends_with("Done, an earlier one failed"));
 }
 
@@ -264,14 +280,28 @@ fn a_fit_that_succeeded_stands_for_one_that_failed_before() {
 #[test]
 fn two_scales_in_one_picture_are_said() {
     let (_project, mut session, [block, scan, scan2]) = parts("placed-scales");
-    for (scan, notes) in [(&scan, 0), (&scan2, 2)] {
+    let mut fields = Vec::new();
+    for scan in [&scan, &scan2] {
         let made = fit(&mut session, scan, &block);
-        compare(&mut session, COMPARE, scan, &block, &made);
-        let ax = see(&mut session, "placed-scales");
-        let titles = ax.iter().filter(|n| n.name.ends_with(", own scale"));
-        assert_eq!(titles.count(), notes);
-        let drawn = |id: &str| ax.get_str(id).is_some();
-        assert!(!drawn("viz.viewport/key_missing"));
+        fields.push(compare(&mut session, COMPARE, scan, &block, &made));
+    }
+    session.activate(&format!("viz.tree/{scan}/visibility"));
+    let own = |session: &mut Session| {
+        let ax = see(session, "placed-scales");
+        assert!(ax.get_str("viz.viewport/key_2").is_some() && ax.get_str("viz.viewport/key_missing").is_none());
+        ax.iter().filter(|n| n.name.ends_with(", own scale")).count()
+    };
+    assert_eq!(own(&mut session), 0, "one target, one scale");
+    // The one that is set by hand counts for both, until the other one has its own too.
+    for (field, limit, notes) in [(&fields[0], "0.0003", 0), (&fields[1], "0.0005", 2)] {
+        let half = format!("{}", limit.parse::<f64>().unwrap() / 2.);
+        let edges = [format!("-{limit}"), format!("-{half}"), half, limit.to_string()].map(|e| s(&e)).to_vec();
+        let palette = obj(&[("id", s("pal.step.cvd")), ("version", V::Num(1.))]);
+        let spec =
+            [("mode", s("stepped")), ("edges_m", V::Arr(edges)), ("display_unit", s("mm")), ("palette", palette)];
+        let spec = obj(&[&spec[..], &[("out_of_range", s("clamp_hatch"))]].concat());
+        commit(&mut session, "view.set_colormap@1", &[("field", s(field)), ("spec", spec)]);
+        assert_eq!(own(&mut session), notes);
     }
     assert!(lines(&mut session, "placed-scales", "_unsigned").is_empty(), "a block is closed");
 }
@@ -280,4 +310,122 @@ fn two_scales_in_one_picture_are_said() {
 fn lines(session: &mut Session, name: &str, line: &str) -> Vec<String> {
     let ax = see(session, name);
     ax.iter().filter(|n| n.id.as_str().ends_with(line)).map(|n| n.name.clone()).collect()
+}
+
+/// A scan that lies the other way round: the advice of the window leads to the end. The rough move is where the
+/// fit begins, and nobody has to know of it.
+#[test]
+fn a_turned_scan_is_moved_roughly_and_then_fitted_from_there() {
+    let project = Project::new("placed-turned");
+    let files = project.0.join("files");
+    std::fs::create_dir(&files).unwrap();
+    stepped(&files.join("nominal.3mf"), 0., [0.; 3], 0.);
+    stepped(&files.join("turned.3mf"), 180., [150., 60., 8.], 0.);
+    let mut session = project.with_part(&files.to_string_lossy());
+    for file in ["nominal", "turned"] {
+        commit(&mut session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
+    }
+    let named = |session: &Session, label: &str| {
+        let tree = session.tree();
+        let id = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some(label)).unwrap().entity_id.clone();
+        id
+    };
+    let (nominal, turned) = (named(&session, "nominal.3mf"), named(&session, "turned.3mf"));
+    // In the file it lies far off, so that the fit alone ends elsewhere or nowhere.
+    let far = |session: &Session| {
+        let scene = session.scene().0;
+        let of = |id: &str| scene.meshes.iter().find(|m| m.entity.to_string() == id).unwrap();
+        let step = |m: &fid_view::draw::Mesh| {
+            let high = m.vertices.iter().map(|v| v.position[2]).fold(f64::MIN, f64::max);
+            let top: Vec<_> = m.vertices.iter().filter(|v| v.position[2] > high - 1e-3).map(|v| v.position).collect();
+            let n = top.len() as f64;
+            [0, 1, 2].map(|k| top.iter().map(|p| p[k]).sum::<f64>() / n * 1e3)
+        };
+        let (a, b) = (step(of(&nominal)), step(of(&turned)));
+        (0..3).map(|k| (a[k] - b[k]).abs()).fold(0., f64::max)
+    };
+    assert!(far(&session) > 20.);
+    commit(&mut session, "align.run_prealign@1", &[("measured", s(&turned)), ("reference", s(&nominal))]);
+    let ax = see(&mut session, "placed-turned-rough");
+    assert!(ax.iter().any(|n| n.name.contains("was moved roughly onto") && n.name.contains("3. Fit")));
+    assert!(far(&session) < 2., "{}", far(&session));
+    // A rough move is no fit yet.
+    assert!(ax.get_str("viz.rail/fit/state").unwrap().name.ends_with("To do"));
+    // The step that the message names, without a further entry than the two parts.
+    form(&mut session, FIT);
+    let ax = see(&mut session, "placed-turned-form");
+    assert_eq!(value(&ax, FIT, "measured").as_deref(), Some("turned.3mf"));
+    assert_eq!(value(&ax, FIT, "reference").as_deref(), Some("nominal.3mf"));
+    assert_eq!(hint(&ax, FIT, "parent"), "The fit begins where the scan is shown now");
+    session.key(fid_desktop::input::Key::Enter, Default::default());
+    assert_eq!(session.dialog(), None);
+    let ax = see(&mut session, "placed-turned-fitted");
+    assert!(ax.iter().any(|n| n.name.starts_with("turned.3mf was moved onto nominal.3mf")));
+    assert!(far(&session) < 0.02, "{}", far(&session));
+    form(&mut session, COMPARE);
+    session.key(fid_desktop::input::Key::Enter, Default::default());
+    let ax = see(&mut session, "placed-turned-compared");
+    let highest = ax.get_str("viz.viewport/key_highest").unwrap().name.clone();
+    assert!(highest.starts_with("Highest 0.00") || highest.starts_with("Highest -0.00"), "{highest}");
+}
+
+/// Two scans of one part: the one that is worked on is seen, the other is not drawn into it, and each has its fit.
+#[test]
+fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
+    use fid_desktop::input::Key;
+    let (project, mut session, [block, scan, scan2]) = parts("placed-second");
+    let first = fit(&mut session, &scan, &block);
+    compare(&mut session, COMPARE, &scan, &block, &first);
+    session.activate(&format!("viz.tree/{scan}"));
+    let drawn = |session: &Session, id: &str| session.scene().0.meshes.iter().any(|m| m.entity.to_string() == id);
+    fit(&mut session, &scan2, &block);
+    let ax = see(&mut session, "placed-second-fitted");
+    let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
+    assert!(said.starts_with("scan2.3mf was moved onto block.3mf"), "{said}");
+    assert!(said.contains("Not shown now, because another scan lies in the same place: scan.3mf."), "{said}");
+    assert!(drawn(&session, &scan2) && !drawn(&session, &scan));
+    // The step that comes next means the scan that was fitted, although the other one is selected.
+    form(&mut session, COMPARE);
+    let ax = see(&mut session, "placed-second-form");
+    let entries = |ax: &AxTree| ["actual", "nominal", "alignment"].map(|name| value(ax, COMPARE, name).unwrap());
+    assert_eq!(entries(&ax), ["scan2.3mf", "block.3mf", "scan2.3mf / Fitted to block.3mf"]);
+    // Another scan brings its own fit with it.
+    let choose = |session: &mut Session, field: &str, label: &str| {
+        let form = session.form().unwrap();
+        let at = form.choices(field).iter().position(|c| c.label == label).unwrap();
+        session.activate(&format!("viz.palette.form/{COMPARE}/{field}"));
+        session.activate(&format!("viz.palette.form/ctrl/choose/{COMPARE}/{field}/{at}"));
+    };
+    choose(&mut session, "actual", "scan.3mf");
+    let ax = see(&mut session, "placed-second-followed");
+    assert_eq!(entries(&ax), ["scan.3mf", "block.3mf", "scan.3mf / Fitted to block.3mf"]);
+    // The fit of the other one by hand is refused before anything runs.
+    choose(&mut session, "alignment", "scan2.3mf / Fitted to block.3mf");
+    let before = project.entries();
+    session.key(Key::Enter, Default::default());
+    assert_eq!((project.entries(), session.dialog().is_some()), (before, true));
+    let ax = see(&mut session, "placed-second-refused");
+    assert!(!ax.iter().any(|n| n.name == "Ready to run"));
+    assert!(hint(&ax, COMPARE, "alignment").starts_with("This fit was made for other parts, so it cannot be used"));
+    choose(&mut session, "actual", "scan2.3mf");
+    session.key(Key::Enter, Default::default());
+    assert_eq!((project.entries(), session.dialog()), (before + 1, None));
+
+    // One key, and with the first scan shown again two, which say whose they are and have one scale.
+    let keys = |ax: &AxTree| -> Vec<(String, String)> {
+        let text = |id: String| ax.get_str(&id).map(|n| n.name.clone());
+        let one = |k: &str| {
+            Some((
+                text(format!("viz.viewport/{k}"))?,
+                text(format!("viz.viewport/{k}_bin_8"))?.split(':').next()?.into(),
+            ))
+        };
+        ["key", "key_2"].into_iter().filter_map(one).collect()
+    };
+    let one = keys(&see(&mut session, "placed-second-compared"));
+    assert!(one.len() == 1 && one[0].0.starts_with("scan2.3mf"), "{one:?}");
+    session.activate(&format!("viz.tree/{scan}/visibility"));
+    let two = keys(&see(&mut session, "placed-second-both"));
+    assert!(two.len() == 2 && two[0].1 == two[1].1, "{two:?}");
+    assert!(two.iter().any(|k| k.0.starts_with("scan.3mf")) && !two[0].0.contains("own scale"), "{two:?}");
 }

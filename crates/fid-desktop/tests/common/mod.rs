@@ -187,6 +187,37 @@ pub fn compared(session: &mut Session) -> (String, String) {
 /// Writes a block of 60 by 40 by 20 mm as a 3MF file, its surfaces divided into triangles of 2 mm. A scan of it
 /// is turned by half a degree and lies 0.6 mm aside, and has a bump of `bump_mm` on its top.
 pub fn block(file: &Path, bump_mm: Option<f64>) {
+    let (sin, cos) = 0.5_f64.to_radians().sin_cos();
+    shaped(file, |[x, y, mut z]| {
+        let Some(bump) = bump_mm else { return [x, y, z] };
+        if z == 20. {
+            z += bump * (-((x - 42.).powi(2) + (y - 26.).powi(2)) / 30.).exp();
+        }
+        [cos * x - sin * y + 0.6, sin * x + cos * y - 0.4, z + 0.3]
+    });
+}
+/// The same block with steps on its top, so that it fits on itself in one way only; and turned about z by
+/// `degrees`, and moved, with a bump of `bump_mm` on its lowest step, or a dent.
+pub fn stepped(file: &Path, degrees: f64, shift: [f64; 3], bump_mm: f64) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    shaped(file, |[x, y, z]| {
+        let bump = if z == 20. { bump_mm * (-((x - 28.).powi(2) + (y - 14.).powi(2)) / 30.).exp() } else { 0. };
+        let high = if x > 40. {
+            30.
+        } else if y > 26. && x < 20. {
+            25.
+        } else {
+            20.
+        };
+        [cos * x - sin * y + shift[0], sin * x + cos * y + shift[1], z * high / 20. + bump + shift[2]]
+    });
+}
+/// A block of 60 by 40 by 20 mm in triangles of 2 mm, every corner of them put where `place` has it.
+fn shaped(file: &Path, place: impl Fn([f64; 3]) -> [f64; 3]) {
+    partial(file, |_, _, _| true, place)
+}
+/// The same with only those triangles for which `keep` is true: the axis they face, whether up it, their middle.
+pub fn partial(file: &Path, keep: impl Fn(usize, bool, [f64; 3]) -> bool, place: impl Fn([f64; 3]) -> [f64; 3]) {
     let size = [60, 40, 20];
     let (mut points, mut index, mut faces) = (Vec::new(), std::collections::BTreeMap::new(), Vec::new());
     let mut at = |p: [i32; 3]| {
@@ -201,6 +232,11 @@ pub fn block(file: &Path, bump_mm: Option<f64>) {
             .into_iter()
             .flat_map(|s| (0..size[u] / 2).flat_map(move |i| (0..size[v] / 2).map(move |j| (s, 2 * i, 2 * j))))
         {
+            let mut c = [0.; 3];
+            (c[k], c[u], c[v]) = (f64::from(side), f64::from(i + 1), f64::from(j + 1));
+            if !keep(k, side > 0, c) {
+                continue;
+            }
             let mut corner = |a: i32, b: i32| {
                 let mut p = [0; 3];
                 (p[k], p[u], p[v]) = (side, i + a, j + b);
@@ -212,19 +248,10 @@ pub fn block(file: &Path, bump_mm: Option<f64>) {
             faces.extend(two);
         }
     }
-    let (sin, cos) = 0.5_f64.to_radians().sin_cos();
-    let place = |p: [i32; 3]| {
-        let [x, y, mut z] = p.map(f64::from);
-        let Some(bump) = bump_mm else { return [x, y, z] };
-        if p[2] == size[2] {
-            z += bump * (-((x - 42.).powi(2) + (y - 26.).powi(2)) / 30.).exp();
-        }
-        [cos * x - sin * y + 0.6, sin * x + cos * y - 0.4, z + 0.3]
-    };
     let mut model = String::from(
         r#"<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>"#,
     );
-    for [x, y, z] in points.iter().copied().map(place) {
+    for [x, y, z] in points.iter().map(|p| place(p.map(f64::from))) {
         model += &format!(r#"<vertex x="{x:.6}" y="{y:.6}" z="{z:.6}"/>"#);
     }
     model += "</vertices><triangles>";

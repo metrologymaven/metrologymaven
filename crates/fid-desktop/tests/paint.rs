@@ -33,7 +33,7 @@ fn split(axis: SplitAxis, ratio_bps: u16, first: DockTree, second: DockTree) -> 
 fn paint(size: [u32; 2], scale: f32, theme: ThemeId, dock: &DockTree, panels: &[(&str, PanelContent)]) -> Frame {
     let tokens = tokens(theme);
     let panels: BTreeMap<_, _> = panels.iter().map(|(k, v)| (id(k), v.clone())).collect();
-    let look = Look { tokens: &tokens, scale, focus: None, hover: None, whole: false };
+    let look = Look { tokens: &tokens, scale, focus: None, hover: None, whole: false, names: &[] };
     paint_window(
         &mut Fonts::bundled().unwrap(),
         look,

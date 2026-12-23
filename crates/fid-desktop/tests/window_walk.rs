@@ -6,7 +6,7 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
-use common::{block, still, Project};
+use common::{block, stepped, still, Project};
 use fid_desktop::view3d::View3d;
 use fid_store::OpenMode;
 use std::path::{Path, PathBuf};
@@ -199,40 +199,61 @@ fn shows_key(s: &[[u8; 3]]) -> bool {
     part(s, left).iter().filter(|p| p.iter().zip(HIGHEST).all(|(a, b)| a.abs_diff(b) <= 3)).count() > 80
 }
 
+/// A folder with files, a screen, and a person before it.
+struct Stage {
+    folder: Project,
+    display: String,
+    person: Person,
+    _server: Running,
+}
+impl Stage {
+    /// `name` is unlike that of the other tests, which run at the same time; so is the number of the screen.
+    fn new(name: &str, screen: u32) -> Self {
+        assert!(Command::new("Xvfb").arg("-help").output().is_ok(), "AC-22 needs a virtual display: install Xvfb");
+        let pictures = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&pictures);
+        std::fs::create_dir_all(&pictures).unwrap();
+        // A folder that is approved for imports and for projects, with the files and nothing else.
+        let folder = Project::empty(name);
+        let display = format!(":{}", screen + std::process::id() % 4000);
+        let mut server = Command::new("Xvfb");
+        server.args([&display, "-noreset", "-screen", "0", &format!("{}x{}x24", SIZE[0], SIZE[1])]);
+        let _server = Running(server.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let person = Person::at(&display, &pictures);
+        Self { folder, display, person, _server }
+    }
+    fn open(&self) -> Running {
+        let host = Path::new(env!("CARGO_BIN_EXE_fid-desktop")).with_file_name("examples").join("demo");
+        assert!(host.exists(), "build the example first: cargo build -p fid-desktop --example demo");
+        let mut app = Command::new(&host);
+        app.arg("--start").arg(&self.folder.0).args(["--size", &format!("{}x{}", SIZE[0], SIZE[1])]);
+        app.env("DISPLAY", &self.display).env_remove("WAYLAND_DISPLAY").stderr(Stdio::inherit());
+        Running(app.spawn().unwrap())
+    }
+}
+/// The start screen: nearly all of it is light.
+fn light(s: &[[u8; 3]]) -> bool {
+    s.iter().filter(|p| p.iter().all(|c| *c > 240)).count() > 1_000_000
+}
+/// The bar with the steps of the work is there: the first button has a border.
+fn has_bar(s: &[[u8; 3]]) -> bool {
+    part(s, [84, 8, 72, 24]).iter().filter(|p| p[0] < 160).count() > 100
+}
+
 #[test]
 fn ac22_from_an_empty_project_to_colours_and_back_again() {
-    let host = Path::new(env!("CARGO_BIN_EXE_fid-desktop")).with_file_name("examples").join("demo");
-    assert!(host.exists(), "build the example first: cargo build -p fid-desktop --example demo");
-    assert!(Command::new("Xvfb").arg("-help").output().is_ok(), "AC-22 needs a virtual display: install Xvfb");
-    let pictures = Path::new(env!("CARGO_TARGET_TMPDIR")).join("walk");
-    let _ = std::fs::remove_dir_all(&pictures);
-    std::fs::create_dir_all(&pictures).unwrap();
-    // A folder that is approved for imports and for projects, with two files and nothing else.
-    let folder = Project::empty("walk");
-    block(&folder.0.join("block.3mf"), None);
-    block(&folder.0.join("scan.3mf"), Some(0.2));
-    let display = format!(":{}", 5300 + std::process::id() % 4000);
-    let mut server = Command::new("Xvfb");
-    server.args([&display, "-noreset", "-screen", "0", &format!("{}x{}x24", SIZE[0], SIZE[1])]);
-    let _server = Running(server.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-    let mut person = Person::at(&display, &pictures);
-    let open = || {
-        let mut app = Command::new(&host);
-        app.arg("--start").arg(&folder.0).args(["--size", &format!("{}x{}", SIZE[0], SIZE[1])]);
-        app.env("DISPLAY", &display).env_remove("WAYLAND_DISPLAY").stderr(Stdio::inherit());
-        Running(app.spawn().unwrap())
-    };
-    let mut app = open();
+    let mut stage = Stage::new("walk", 5300);
+    block(&stage.folder.0.join("block.3mf"), None);
+    block(&stage.folder.0.join("scan.3mf"), Some(0.2));
+    let mut app = stage.open();
+    let person = &mut stage.person;
 
     // A new project. The keys are in the field for its name.
-    let light = |s: &[[u8; 3]]| s.iter().filter(|p| p.iter().all(|c| *c > 240)).count() > 1_000_000;
     person.take_window();
     person.see("start", light);
     person.write("Block 7");
     person.see("name", light);
     person.press(RETURN);
-    // The bar with the steps of the work is there: the first button has a border.
-    let has_bar = |s: &[[u8; 3]]| part(s, [84, 8, 72, 24]).iter().filter(|p| p[0] < 160).count() > 100;
     person.see("new project", has_bar);
 
     // The target and then the scan, each with the first step of the work.
@@ -285,7 +306,8 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     ends(&mut app);
 
     // Opened again, from the list of the recent projects.
-    let mut app = open();
+    let mut app = stage.open();
+    let person = &mut stage.person;
     person.take_window();
     person.see("start again", light);
     person.click(500, 330);
@@ -296,8 +318,8 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     assert!(differ * 200 < VIEW[2] * VIEW[3], "{differ} places of the view are not what they were");
     person.close();
     ends(&mut app);
-    is_the_part(&folder, &again);
-    eprintln!("the pictures are in {}", pictures.display());
+    is_the_part(&stage.folder, &again);
+    eprintln!("the pictures are in {}", stage.person.pictures.display());
 }
 
 /// The window has closed by itself, without a fault.
@@ -363,4 +385,121 @@ fn highest_button(s: &[[u8; 3]]) -> (i16, i16) {
     let edges: Vec<usize> = (VIEW[1] + 100..VIEW[1] + VIEW[3]).filter(edge).collect();
     let [.., top, _, _, _] = edges[..] else { panic!("no buttons in the key: {edges:?}") };
     (x as i16 + 60, top as i16 + 12)
+}
+
+/// Nothing runs: what does is named beside the tools of the view, for so many seconds.
+fn idle(s: &[[u8; 3]]) -> bool {
+    part(s, [1100, 85, 80, 18]).iter().all(|p| p.iter().all(|c| *c > 200))
+}
+
+/// What the message after a fit that failed advises: the rough move, found by its words, and then the fit again. The
+/// parts are known, so there is nothing to choose.
+fn follow_the_advice(person: &mut Person, red: impl Fn(&[[u8; 3]]) -> bool) {
+    let before = person.look();
+    person.click(435, 102);
+    person.write("roughly");
+    person.see("roughly found", has_bar);
+    person.press(RETURN);
+    person.see("roughly ready", has_bar);
+    person.press(RETURN);
+    // The step stays failed: a rough move is no fit.
+    let rough =
+        person.see("moved roughly", |s| idle(s) && red(s) && shows_body(s) && part(s, VIEW) != part(&before, VIEW));
+    person.click(415, 20);
+    person.see("fit again ready", has_bar);
+    person.press(RETURN);
+    person.see("fitted", |s| idle(s) && !red(s) && shows_body(s) && part(s, VIEW) != part(&rough, VIEW));
+}
+
+/// AC-29: a scan that lies the other way round and far off, and then a second scan of the same part. The person
+/// follows what the window says after the fit that fails, and never opens the technical settings.
+#[test]
+fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
+    let mut stage = Stage::new("walk-two", 9400);
+    stepped(&stage.folder.0.join("nominal.3mf"), 0., [0.; 3], 0.);
+    stepped(&stage.folder.0.join("turned.3mf"), 180., [150., 60., 8.], 0.2);
+    stepped(&stage.folder.0.join("second.3mf"), 0.5, [0.6, -0.4, 0.3], 0.35);
+    let mut app = stage.open();
+    let person = &mut stage.person;
+    person.take_window();
+    person.see("start", light);
+    person.write("Steps");
+    person.press(RETURN);
+    person.see("new project", has_bar);
+    for file in ["nominal", "turned", "second"] {
+        person.click(114, 20);
+        person.press(RETURN);
+        person.write(&format!("root:import/{file}.3mf"));
+        person.press(RETURN);
+        person.see(&format!("{file} imported"), shows_body);
+    }
+    // In each list the target is the first and the scan that is meant the `nth` after it.
+    let choose = |person: &Person, nth: usize| {
+        person.press(u32::from(' '));
+        (0..nth).for_each(|_| person.press(DOWN));
+        person.press(RETURN);
+        person.press(TAB);
+        person.press(u32::from(' '));
+        person.press(RETURN);
+    };
+    // The fit alone ends nowhere, and its step says so.
+    person.click(415, 20);
+    choose(person, 1);
+    person.see("fit ready", has_bar);
+    let step = [440, 8, 240, 24];
+    let red = |s: &[[u8; 3]]| part(s, step).iter().filter(|p| p[0] > 120 && p[1] < 60 && p[2] < 90).count() > 40;
+    person.press(RETURN);
+    person.see("fit failed", red);
+    follow_the_advice(person, red);
+    // The next step has moved in the bar, because the step before it has more to say.
+    person.click(716, 20);
+    person.see("comparison ready", has_bar);
+    person.press(RETURN);
+    person.see("first compared", |s| shows_colours(s) && shows_key(s));
+
+    // The second scan: its fit, and its comparison, which needs no entry.
+    person.click(415, 20);
+    choose(person, 2);
+    person.see("second fit ready", has_bar);
+    person.press(RETURN);
+    let alone = |s: &[[u8; 3]]| !red(s) && !shows_colours(s) && shows_body(s);
+    let seen = person.see("second fitted", |s| idle(s) && (alone(s) || red(s)));
+    // Some parts do not settle from where they lie, and there the same advice holds.
+    if red(&seen) {
+        follow_the_advice(person, red);
+        person.see("second fitted at last", alone);
+    }
+    person.click(716, 20);
+    person.see("second comparison ready", has_bar);
+    person.press(RETURN);
+    person.see("second compared", |s| shows_colours(s) && shows_key(s));
+    person.close();
+    ends(&mut app);
+
+    // On the disk each scan has its own fit and its own numbers: a bump of 0.2 mm, and one of 0.35 mm.
+    let mut session = stage.folder.try_open("root:work/Steps", OpenMode::Read).unwrap();
+    let mut keys = |name: &str| {
+        let shown = still(&mut session, &mut View3d::cpu(), SIZE.map(u32::from));
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let line = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).map(|n| n.name.clone());
+        let number = |id: &str| line(id).and_then(|l| l.split([' ', ':']).nth(1)?.parse::<f64>().ok());
+        let one = |k: &str| Some((line(k)?, number(&format!("{k}_highest"))?, number(&format!("{k}_lowest"))?));
+        let all: Vec<_> = ["key", "key_2"].into_iter().filter_map(one).collect();
+        let row = {
+            let tree = session.tree();
+            let row = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some(name)).cloned();
+            row
+        };
+        if let Some(row) = row {
+            session.activate(&format!("viz.tree/{}/visibility", row.entity_id));
+        }
+        all
+    };
+    let one = keys("turned.3mf");
+    assert!(one.len() == 1 && one[0].0.starts_with("second.3mf: Deviation from nominal.3mf"), "{one:?}");
+    assert!((0.32..=0.36).contains(&one[0].1) && one[0].2.abs() < 0.03, "{one:?}");
+    let two = keys("");
+    let first = two.iter().find(|k| k.0.starts_with("turned.3mf")).unwrap();
+    assert!(two.len() == 2 && (0.17..=0.21).contains(&first.1) && first.2.abs() < 0.03, "{two:?}");
+    eprintln!("the pictures are in {}", stage.person.pictures.display());
 }

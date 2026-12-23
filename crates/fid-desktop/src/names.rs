@@ -30,6 +30,8 @@ pub(crate) fn doubt(code: &str) -> &'static str {
         "poor_fit" => "desktop.doubt.poor_fit",
         "actual_not_an_input" => "desktop.doubt.other_scan",
         "fits_another_way" => "desktop.doubt.another_way",
+        "converged_above_best" => "desktop.doubt.above_best",
+        "final_state_unobservable" => "desktop.doubt.can_slide",
         "alignment_without_inputs" => "desktop.doubt.no_scan",
         _ => "desktop.doubt.other",
     }
@@ -130,7 +132,13 @@ pub(crate) fn with_made(
         let moved = fit.measured.map(|m| m.to_string());
         let onto = fit.reference.and_then(|r| labels.get(&r.to_string()));
         let label = match onto {
-            Some(onto) => say(text, "desktop.made.aligned", &Args::new().with_text("name", onto)),
+            Some(onto) if fit.coarse && matches!(fit.status.as_str(), "ok" | "outdated") => {
+                say(text, "desktop.made.roughly", &Args::new().with_text("name", onto))
+            }
+            Some(onto) if matches!(fit.status.as_str(), "ok" | "outdated") => {
+                say(text, "desktop.made.aligned", &Args::new().with_text("name", onto))
+            }
+            Some(onto) => say(text, "desktop.made.not_aligned", &Args::new().with_text("name", onto)),
             None => say(text, kind("scan.alignment"), &Args::new()),
         };
         labels.insert(id.clone(), label);
@@ -196,6 +204,78 @@ fn number(rows: &[TreeRowModel], labels: &mut BTreeMap<String, String>, text: &d
     }
 }
 
+/// The places at which a name differs from the others of `all`, in characters: as few as tell it from each.
+fn telling(name: &[char], all: &[String]) -> Vec<usize> {
+    let others = all.iter().map(|other| other.chars().collect::<Vec<char>>());
+    let mut alike: Vec<Vec<char>> = others.filter(|other| other != name).collect();
+    let mut out = Vec::new();
+    // Behind the longest beginning that it shares with one of them, and again for those that this leaves alike.
+    let shared = |other: &Vec<char>| name.iter().zip(other).take_while(|(a, b)| a == b).count();
+    while let Some(at) = alike.iter().map(shared).max().filter(|_| out.len() < MOST_PLACES) {
+        out.push(at);
+        alike.retain(|other| other.get(at) == name.get(at));
+    }
+    out.sort_unstable();
+    out
+}
+/// The most places of a name that is cut: with more nobody could read it.
+const MOST_PLACES: usize = 4;
+
+/// A name that is too long, as much of it as `fits`: its beginning, and where it differs from the names that are
+/// like it. Two names that differ only behind a long beginning would look the same otherwise.
+pub(crate) fn cut(name: &str, all: &[String], dots: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_string();
+    }
+    let letters: Vec<char> = name.chars().collect();
+    let at: Vec<usize> = telling(&letters, all).into_iter().map(|at| at.min(letters.len().saturating_sub(1))).collect();
+    let text = |part: &[char]| part.iter().collect::<String>();
+    // What tells them apart has to be seen with a little of what follows.
+    let shown = |keep: usize| {
+        let last = at.last().copied().unwrap_or(0);
+        if last + 3 <= keep {
+            return format!("{}{dots}", text(&letters[..keep]).trim_end());
+        }
+        let head = keep / (at.len().max(1) + 2);
+        let behind = || at.iter().filter(|at| **at >= head);
+        let each = ((keep - head) / behind().count().max(1)).max(1);
+        let mut parts: Vec<[usize; 2]> = vec![[0, head]];
+        for at in behind() {
+            let from = at.saturating_sub(each / 4).clamp(head, (letters.len() - each).max(head));
+            match parts.last_mut().filter(|[_, end]| *end > 0 && from <= *end) {
+                Some([_, end]) => *end = (*end).max(from + each),
+                None => parts.push([from, from + each]),
+            }
+        }
+        let is_whole = parts.last().is_some_and(|[_, end]| *end >= letters.len());
+        let parts = parts.iter().map(|[from, end]| text(&letters[*from..(*end).min(letters.len())]));
+        let all = parts.map(|part| part.trim_end().to_string()).collect::<Vec<_>>().join(dots);
+        format!("{all}{}", if is_whole { "" } else { dots })
+    };
+    // The more is kept the wider it is, so the most that fits is found by halving. A form with two cuts is a
+    // little wider than one with a single cut, so the last steps are tried one by one.
+    let (mut low, mut high) = (0, letters.len());
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if fits(&shown(middle)) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    for keep in (1..=(low + 3).min(letters.len().saturating_sub(1))).rev().take(8) {
+        let shown = shown(keep);
+        if fits(&shown) {
+            return shown;
+        }
+    }
+    if fits(dots) {
+        dots.to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// What the elements with a colour map were made from and compared with, all the way back. Their
 /// shapes lie on or in the coloured surface and would cover its colours.
 pub(crate) fn behind(made: &[Made], coloured: &BTreeSet<String>, fields: &BTreeSet<String>) -> BTreeSet<String> {
@@ -211,4 +291,40 @@ pub(crate) fn behind(made: &[Made], coloured: &BTreeSet<String>, fields: &BTreeS
     }
     out.retain(|id| !coloured.contains(id));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_is_cut_still_tells_it_from_the_others() {
+        let all: Vec<String> =
+            ["Gehaeuse_Oberteil_Messung_2026_A.stl", "Gehaeuse_Oberteil_Messung_2027_A.stl", "Deckel.stl"]
+                .map(String::from)
+                .into();
+        let cut_to = |name: &str, most: usize| cut(name, &all, "\u{2026}", |t| t.chars().count() <= most);
+        for most in 9..36 {
+            let [a, b] = [0, 1].map(|i| cut_to(&all[i], most));
+            assert!(a != b && a.contains("26") && b.contains("27") && a.starts_with("Ge"), "{most}: {a} {b}");
+            assert!(a.chars().count() <= most);
+        }
+        assert_eq!(cut_to(&all[0], 36), all[0]);
+        // One that is like no other loses its end.
+        assert_eq!(cut_to("Deckel.stl", 8), "Deckel.\u{2026}");
+        assert_eq!(cut_to(&all[0], 0), "");
+        // Names that differ in several places show each of them that is needed.
+        let mut all: Vec<String> = Vec::new();
+        for (side, part) in [("Left", 1), ("Left", 2), ("Rigt", 1), ("Rigt", 2)] {
+            all.push(format!("Messung_Gehaeuse_{side}_Oberteil_Serie_Halle_Sieben_2026_Teil_{part}"));
+        }
+        for most in 20..60 {
+            let cuts: BTreeSet<String> =
+                all.iter().map(|n| cut(n, &all, "\u{2026}", |t| t.chars().count() <= most)).collect();
+            assert_eq!(cuts.len(), 4, "{most}: {cuts:?}");
+        }
+        // The same name twice is no difference.
+        let twice = ["Gehaeuse".to_string(), "Gehaeuse".to_string()];
+        assert_eq!(cut("Gehaeuse", &twice, "...", |t| t.len() <= 6), "Geh...");
+    }
 }

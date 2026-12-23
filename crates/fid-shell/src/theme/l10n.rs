@@ -1696,7 +1696,7 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("problems.severity.info", "Info"),
     ("problems.severity.stale", "Stale"),
     ("problems.severity.warning", "Warning"),
-    ("problems.status.summary", "{count} problems"),
+    ("problems.status.summary", "Problems: {count}"),
     ("rail.state.done", "Done"),
     ("rail.state.done_again", "Done, an earlier one failed"),
     ("rail.state.failed", "Failed"),

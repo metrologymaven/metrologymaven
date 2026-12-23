@@ -33,12 +33,15 @@ mod colour;
 mod display;
 mod document;
 mod extreme;
+mod moves;
 mod nominal;
 mod origin;
 mod points;
+mod shared;
 pub use colour::{Applied, KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
 pub use extreme::Extreme;
+pub use moves::{beginnings, Moves};
 pub use origin::Fit;
 
 struct Interactive {
@@ -79,7 +82,12 @@ fn samples(element: &GeometryElement) -> u64 {
 }
 
 /// The colour of a body (linear RGB). Beside a mapped one it has `NEIGHBOUR_COLOUR`.
-const BODY: [f32; 3] = [0.3, 0.65, 0.9];
+pub const BODY: [f32; 3] = [0.3, 0.65, 0.9];
+
+/// The colour of a body beside a mapped one, as the scene has it.
+pub fn neighbour_colour() -> [f32; 3] {
+    colour::rgb(NEIGHBOUR_COLOUR)
+}
 
 fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
@@ -220,7 +228,7 @@ impl Interactive {
             }
         }
         colours.fits = self.poses.fits(state, ctx)?;
-        if !colours.fits.is_empty() {
+        if !(colours.fits.is_empty() && colours.fields.is_empty()) {
             let places = origin::places(state);
             let at = |id: &Uuid| places.get(id).copied().unwrap_or_default();
             colours.fits.iter_mut().for_each(|f| f.at = at(&f.id));

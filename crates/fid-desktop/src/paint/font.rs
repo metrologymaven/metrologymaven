@@ -133,6 +133,15 @@ impl Fonts {
         lines
     }
 
+    /// The mark of a cut: a font without the character gets three stops.
+    pub fn dots(&self, face: Face) -> &'static str {
+        if self.face(face).charmap().map('…') == 0 {
+            "..."
+        } else {
+            "…"
+        }
+    }
+
     /// `text`, or its longest start that fits in `max` with an ellipsis after it.
     pub fn fit(&self, face: Face, px: f32, text: &str, max: f32) -> String {
         if self.width(face, px, text) <= max {
@@ -140,8 +149,7 @@ impl Fonts {
         }
         let font = self.face(face);
         let (map, metrics) = (font.charmap(), font.glyph_metrics(&[]).scale(px));
-        // A font without the character gets three stops.
-        let dots = if map.map('…') == 0 { "..." } else { "…" };
+        let dots = self.dots(face);
         let mut left = max - self.width(face, px, dots);
         let mut out = String::new();
         for c in text.chars() {

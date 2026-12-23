@@ -61,6 +61,8 @@ fn the_palette_shows_the_next_step_first_and_finds_few() {
         let (found, count) = listed(&mut session, query);
         assert!(found.iter().any(|c| c == first) && count <= most, "{query}: {count} {found:?}");
     }
+    // What is known to be wrong is not there, also not by its name.
+    assert!(!listed(&mut session, "align.run_321").0.iter().any(|c| c.contains("321")));
     // What is for developers is there for whoever knows its name.
     assert!(!listed(&mut session, "manifest").0.iter().any(|c| c.starts_with("registry.")));
     assert!(listed(&mut session, "registry.").0.contains(&"registry.list_commands@1".to_string()));
@@ -192,6 +194,8 @@ fn the_details_name_the_size_and_nothing_that_is_not_known() {
     let line = |ax: &AxTree, key: &str| ax.get_str(&format!("viz.details/{key}")).map(|n| n.name.clone());
     assert_eq!(line(&ax, "size").as_deref(), Some("Size: about 23 x 23 x 2.3 mm (x, y, z)"));
     assert_eq!(line(&ax, "triangles"), None);
+    // How much the renderer drew is nobody's question while nothing is missing.
+    assert!(!ax.iter().any(|n| n.name.contains("drawn: ")));
     let unknown = ["unavailable", "Not recording"];
     assert!(!ax.iter().any(|n| unknown.iter().any(|word| n.name.contains(word))));
     // An imported part has its numbers.
@@ -392,7 +396,7 @@ fn a_file_that_is_refused_is_said_in_words() {
     let whole = files.join("block.3mf").to_string_lossy().into_owned();
     for (file, words) in [
         ("root:part/block.3mf", ""),
-        ("root:part/block.3mf", "This file is in the project already"),
+        ("root:part/block.3mf", "This file is in the project already, as block.3mf"),
         ("root:part/none.3mf", "There is no such file"),
         ("root:other/block.3mf", "No folder with this name is approved"),
         ("root:part/broken.3mf", "This file cannot be read"),
