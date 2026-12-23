@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # AUTO.MCP.PROJ: Class-based tool projection and request-only tools
@@ -49,7 +49,10 @@ The MCP emitter and the invocation rule behind every MCP tool. It turns each pro
 - **REQ-AUTO.MCP.PROJ-003** If any command that creates, approves or releases a motion run ticket would be emitted, other than the hold request and R0 status queries, then generation shall fail with `motion_tool_forbidden` naming the command.
 - **REQ-AUTO.MCP.PROJ-004** The description of a request-only tool shall state that calling it files a request for a human and performs nothing.
 - **REQ-AUTO.MCP.PROJ-005** When a tool is called, the adapter shall invoke its command through the bus on the MCP channel with the session's agent principal, and shall return the bus envelope (including `request_filed` with a request ID for request-only tools).
-- **REQ-AUTO.MCP.PROJ-006** Tool descriptions shall be built only from the registry help text and fixed project-authored templates.
+- **REQ-AUTO.MCP.PROJ-006** The texts of a tool, those of its parameters too, shall be built only from the registry's texts and fixed project-authored templates.
+- **REQ-AUTO.MCP.PROJ-007** The input schema of a tool shall give for each parameter, and for each member and element inside it, the description and the limits on its values that the registry declares.
+- **REQ-AUTO.MCP.PROJ-008** Where the registry declares a unit for a number, the input schema shall name that unit in the number's description.
+- **REQ-AUTO.MCP.PROJ-009** If a text or an allowed value of a parameter holds a character that no tool text may hold, then generation shall fail with `forbidden_character` naming the command.
 
 ## Acceptance criteria
 
@@ -58,12 +61,16 @@ The MCP emitter and the invocation rule behind every MCP tool. It turns each pro
 - **AC-3** Given the fake bus and the W3 fixture command `demo.release_plan@1`, when its tool is called, then the bus receives channel `mcp`, principal kind `agent`, and the tool result is an envelope with outcome `request_filed` and a request ID.
 - **AC-4** Given the W2 fixture command `demo.set_offset@1`, when called on the in-process bus test harness, then the commit lands on the session's agent branch and the main branch head is unchanged.
 - **AC-5** Given the request-only tool definition, then its description contains the fixed request-only sentence.
+- **AC-6** Given `fixtures/manifest/params-described.json`, then the emitted tools equal those that the reference generator makes from the same bytes: descriptions, `enum`, `pattern`, lengths and counts, members and elements at every depth, and no keyword that only the program reads (`x-ref`, `x-untrusted`, `x-ui`, `x-extensions`, `path_like`).
+- **AC-7** Given a quantity parameter with a unit and bounds, then its description has the registry's text, how to write the literal, and the bounds with their unit. Given a list of numbers with a unit, then the description of the element names the unit in which a plain number counts.
+- **AC-8** (error path) Given a bidi character in a parameter's description, in an allowed value, and in the name of a member two levels down, then each fails with `forbidden_character`.
+- **AC-9** Given the workspace registry, then every allowed value and every bound of a listed tool's input schema is one that the registry declares at the same place, and no unit is named that the registry does not declare.
 
 ## Design
 
 - **Registry command(s):** none of its own.
 - **Data structures:** `McpTool { name, title, description, input_schema, output_schema, annotations: { read_only_hint, destructive_hint, request_only }, command: CommandRef }`. Annotations: `read_only_hint` true for R0 and R1.
-- **Algorithm:** filter projection by class; JSON Schema from parameter specs (quantities as `{value: string, unit: string}`); motion check by declared effects (`run_ticket.create|approve|release`) against the allowlist `{cmm.request_hold@1}` plus R0 commands.
+- **Algorithm:** filter projection by class; JSON Schema from parameter specs (quantities as `{value: string, unit: string}`; the descriptions and limits of the declared schema, copied by an allow-list of keywords); motion check by declared effects (`run_ticket.create|approve|release`) against the allowlist `{cmm.request_hold@1}` plus R0 commands.
 - **Errors:** `motion_tool_forbidden`, `schema_unrepresentable`; the build adds `forbidden_character` (a tool text holds a `REASON_FORBIDDEN_RANGES` code point) and `serialise_failed` (the tool list has no canonical JSON form).
 - **Determinism:** D0 for emitted files.
 - **Performance budget:** generation for 5,000 commands < 2 s [unverified until measured].
@@ -71,7 +78,7 @@ The MCP emitter and the invocation rule behind every MCP tool. It turns each pro
 
 ## Test fixtures
 
-`fixtures/manifest/min-classes.json` (with `demo.release_plan@1` W3 and `demo.set_offset@1` W2), `fixtures/manifest/motion-request.json`; golden `fixtures/mcp/min-classes.tools.json`; in-process bus harness from `CORE.BUS` tests.
+`fixtures/manifest/min-classes.json` (with `demo.release_plan@1` W3 and `demo.set_offset@1` W2), `fixtures/manifest/motion-request.json`; `fixtures/manifest/params-described.json`; golden `fixtures/mcp/min-classes.tools.json` and `fixtures/mcp/params-described.tools.json`; in-process bus harness from `CORE.BUS` tests.
 
 ## Build prompt
 
@@ -87,7 +94,9 @@ The MCP emitter and the invocation rule behind every MCP tool. It turns each pro
 - **Registry text is trusted today.** Tool titles and descriptions come from registry help text, which is project-authored now. Before plugin-declared commands arrive, registry descriptions need `Untrusted` handling (C6) on their way into tool definitions.
 - **Variation selectors.** The shared `REASON_FORBIDDEN_RANGES` table (#328) does not cover variation selectors (general category Mn, U+FE00..U+FE0F, U+E0100..U+E01EF); joint follow-up with `CORE.BUS.POL.PROJ`, so the two tables stay one.
 - **The bus is the only gate.** The adapter's post-call check for request-only tools detects a bus that ran one; it cannot prevent it. It reports a `Violation` at error severity to an `AuditSink` (for `AUTO.MCP.SESS` to log and keep) and answers `internal/invariant_violated`.
-- Tool descriptions carry no parameter descriptions: the surface projection does not keep them. Tool texts holding a control, bidi or other `REASON_FORBIDDEN_RANGES` character fail generation (`forbidden_character`); nothing is stripped.
+- **Parameter texts.** The surface projection keeps each property as declared (`ParamSpec::schema`); the emitter copies the keywords that a client can use and leaves the rest out. The bus checks every call against the registry's own schema, which may ask for more. It asks for less in one point: it takes a `{value, unit}` literal for a number inside a list too, which the tool's schema does not show. A parameter that refers to a definition elsewhere (`$ref`) shows its text and nothing of its shape.
+- **What the registry does not say.** Many parameters have no description in the registry. That is for the owner of each command to add; no text is made up here.
+- Tool texts holding a control, bidi or other `REASON_FORBIDDEN_RANGES` character fail generation (`forbidden_character`); nothing is stripped.
 
 ## Children
 

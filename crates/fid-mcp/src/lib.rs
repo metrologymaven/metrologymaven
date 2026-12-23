@@ -26,12 +26,15 @@ pub mod adapter;
 pub mod disclosure;
 pub mod framing;
 pub mod modes;
+pub mod param;
 pub mod profiles;
 pub mod session;
 pub mod skills;
 pub mod taint;
 pub mod text;
 pub mod tools;
+
+pub use param::QUANTITY_TEMPLATE;
 pub mod watch;
 
 pub use adapter::{
@@ -70,5 +73,5 @@ pub use taint::{
 };
 pub use tools::{
     decide, emit, tools, Annotations, Emitted, McpError, McpTool, ToolKind, MOTION_ALLOWLIST, MOTION_EFFECTS,
-    QUANTITY_TEMPLATE, REQUEST_ONLY_SENTENCE, SURFACE, TOOLS_FILE,
+    REQUEST_ONLY_SENTENCE, SURFACE, TOOLS_FILE,
 };

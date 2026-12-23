@@ -40,7 +40,7 @@ use std::{
 };
 use std::{sync::Mutex, time::Duration};
 
-const DOMAIN: &str = "scan@1";
+pub(crate) const DOMAIN: &str = "scan@1";
 const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
 const SURFACE_CAD: &str = "compare.surface_cad@1";
@@ -845,6 +845,27 @@ fn output_rows(result: &V) -> V {
         return V::Arr(vec![obj([("element", element.clone()), ("digest", hash.clone())])]);
     }
     V::Arr(Vec::new())
+}
+
+/// The elements that a scan event made.
+pub(crate) fn outputs(body: &V) -> Vec<Uuid> {
+    let rows = member(body, "project_outputs").filter(|_| string(body, "domain").ok() == Some(DOMAIN));
+    let Some(V::Arr(rows)) = rows else { return Vec::new() };
+    rows.iter().filter_map(|o| id(o, "element").ok()).collect()
+}
+
+/// The scans that a scan event worked on: not what it compared them with.
+pub(crate) fn worked_on(body: &V) -> Vec<Uuid> {
+    let Some(params) = member(body, "params").filter(|_| string(body, "domain").ok() == Some(DOMAIN)) else {
+        return Vec::new();
+    };
+    let one = ["cloud", "element", "actual", "mesh"].iter().filter_map(|key| id(params, key).ok());
+    let many = match member(params, "scans") {
+        Some(V::Arr(scans)) => scans.as_slice(),
+        _ => &[],
+    };
+    let many = many.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
+    one.chain(many).collect()
 }
 
 /// The results of a scan event and the alignment or frame of the project they were evaluated in.
