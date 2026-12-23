@@ -13,8 +13,6 @@
 //!   The answer may have more lines than the page shows; they are printed. A warning or an error among them
 //!   is an error of the page.
 //! - `json <file>`, `csv <file>`: a file that the user saves in `incoming` of the folder.
-//! - `json settings`: the settings file of the computer. Only `--settings` writes it (as administrator, and
-//!   only if there is none), to the path that the table of the page names for this system.
 //!
 //! A line "On Windows, write `a` in place of `b`." changes the file before it, on Windows.
 //!
@@ -22,10 +20,10 @@
 //! Exit 0: the page is right; 1: it is not; 2: bad usage or input.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitCode};
 
-pub const USAGE: &str = "usage: cargo xtask page-run --page <md> --folder <dir> [--settings | --shell powershell|pwsh]";
+pub const USAGE: &str = "usage: cargo xtask page-run --page <md> --folder <dir> [--shell powershell|pwsh]";
 
 /// Any text within a line, in the answers of a page.
 const ANY: char = '…';
@@ -48,9 +46,6 @@ pub enum Step {
         name: String,
         text: String,
         windows: Option<String>,
-    },
-    Settings {
-        text: String,
     },
 }
 
@@ -106,7 +101,6 @@ pub fn parse(page: &str) -> Result<Vec<Step>, String> {
                     Step::Run { line, command: command.into(), answer }
                 }
             }
-            ("json", "settings") => Step::Settings { text },
             ("json" | "csv", name) if crate::rel::sums::is_valid_name(name) => {
                 let windows = match change {
                     None => None,
@@ -126,12 +120,6 @@ pub fn parse(page: &str) -> Result<Vec<Step>, String> {
         return Err("the page has no command".into());
     }
     Ok(steps)
-}
-
-/// The path in the row `| <system> | `<path>` |` of a page.
-pub fn settings_path(page: &str, system: &str) -> Option<String> {
-    let row = page.lines().find_map(|l| l.strip_prefix(&format!("| {system} | `")))?;
-    Some(row.strip_suffix("` |")?.to_string())
 }
 
 /// `text` with the IDs that are known in place of their names.
@@ -228,13 +216,10 @@ pub fn check_answer<'a>(
 fn run(steps: &[Step], folder: &Path, windows_shell: &str) -> Result<usize, String> {
     let mut ids = BTreeMap::from([("folder".to_string(), slashes(folder))]);
     let mut env: Vec<(&str, &str)> = Vec::new();
-    for dir in ["projects", "incoming"] {
-        std::fs::create_dir_all(folder.join(dir)).map_err(|e| format!("{}: {e}", folder.join(dir).display()))?;
-    }
+    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let mut count = 0;
     for step in steps {
         match step {
-            Step::Settings { .. } => {}
             Step::Export { name, value } => env.push((name, value)),
             Step::File { name, text, windows } => {
                 // As the editor of the system saves it.
@@ -242,7 +227,10 @@ fn run(steps: &[Step], folder: &Path, windows_shell: &str) -> Result<usize, Stri
                     _ if !cfg!(windows) => text.clone(),
                     other => other.as_ref().unwrap_or(text).replace('\n', "\r\n"),
                 };
-                let path = folder.join("incoming").join(name);
+                // The program has made it, unless the page has no project.
+                let incoming = folder.join("incoming");
+                std::fs::create_dir_all(&incoming).map_err(|e| format!("{}: {e}", incoming.display()))?;
+                let path = incoming.join(name);
                 std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
             }
             Step::Run { line, command, answer } => {
@@ -284,33 +272,12 @@ fn slashes(path: &Path) -> String {
     }
 }
 
-/// Writes the settings file of the page, where it says.
-fn write_settings(page: &str, steps: &[Step], folder: &Path) -> Result<PathBuf, String> {
-    let system = match std::env::consts::OS {
-        "windows" => "Windows",
-        "macos" => "macOS",
-        _ => "Linux",
-    };
-    let path = settings_path(page, system).ok_or("the page names no settings file for this system")?;
-    let text = steps.iter().find_map(|s| if let Step::Settings { text } = s { Some(text) } else { None });
-    let text = fill(text.ok_or("the page has no settings")?, &BTreeMap::from([("folder".into(), slashes(folder))]))?;
-    let path = PathBuf::from(path);
-    if path.exists() {
-        return Err(format!("{} is there already", path.display()));
-    }
-    let io = |e: std::io::Error| format!("{}: {e}", path.display());
-    path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(io)?;
-    std::fs::write(&path, text).map_err(io)?;
-    Ok(path)
-}
-
 pub fn cli(args: &[String]) -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (page, folder, settings, shell) = match args.as_slice() {
-        ["--page", page, "--folder", folder] => (*page, Path::new(folder), false, "powershell"),
-        ["--page", page, "--folder", folder, "--settings"] => (*page, Path::new(folder), true, ""),
+    let (page, folder, shell) = match args.as_slice() {
+        ["--page", page, "--folder", folder] => (*page, Path::new(folder), "powershell"),
         ["--page", page, "--folder", folder, "--shell", shell @ ("powershell" | "pwsh")] if cfg!(windows) => {
-            (*page, Path::new(folder), false, *shell)
+            (*page, Path::new(folder), *shell)
         }
         _ => {
             eprintln!("{USAGE}");
@@ -321,19 +288,15 @@ pub fn cli(args: &[String]) -> ExitCode {
         eprintln!("page-run: --folder has to be a full path");
         return ExitCode::from(2);
     }
-    let parsed = std::fs::read_to_string(page).map_err(|e| e.to_string()).and_then(|t| Ok((parse(&t)?, t)));
-    let (steps, text) = match parsed {
+    let parsed = std::fs::read_to_string(page).map_err(|e| e.to_string()).and_then(|t| parse(&t));
+    let steps = match parsed {
         Ok(p) => p,
         Err(e) => {
             eprintln!("page-run: {page}: {e}");
             return ExitCode::from(2);
         }
     };
-    let done = if settings {
-        write_settings(&text, &steps, folder).map(|p| format!("wrote {}", p.display()))
-    } else {
-        run(&steps, folder, shell).map(|n| format!("{page}: {n} commands answer as the page says"))
-    };
+    let done = run(&steps, folder, shell).map(|n| format!("{page}: {n} commands answer as the page says"));
     match done {
         Ok(what) => {
             println!("{what}");
