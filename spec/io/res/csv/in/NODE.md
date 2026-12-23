@@ -69,7 +69,7 @@ updated: 2026-11-17
 - **REQ-IO.RES.CSV.IN-026** If the results have several units, then the answer shall count the results of each of the first 15 units in one line, say how many more units there are, and show the first result of each.
 - **REQ-IO.RES.CSV.IN-027** If results have no unit because their names are those of angles, then the answer shall name them.
 - **REQ-IO.RES.CSV.IN-028** Without a map, a number with a unit behind it, as the reports of this program write it, shall be read if the unit is that of its row, and refused if it is not; a word such as `none` below a nominal or a limit shall count as an empty cell.
-- **REQ-IO.RES.CSV.IN-029** If the numbers below the limits are allowed deviations by the values of their rows, then an import by a reading shall fail with `limits_are_deviations`, also by one without `file`; an import by a map shall say so. Limits of rows without a nominal that can be either shall be named with the first line.
+- **REQ-IO.RES.CSV.IN-029** If the numbers below the limits are allowed deviations by the values of their rows, then an import by a reading shall fail with `limits_are_deviations`, also by one without `file`; an import by a map shall say so. If the value of a row without a nominal is more than 10 times, but not 100 times, as large as its limits, or outside of limits around zero, and other rows show limits, then its limits shall be kept and the answer shall name the first such line.
 - **REQ-IO.RES.CSV.IN-019** Without a nominal, only rows with both limits shall decide whether the limits are allowed deviations; limits on both sides of zero whose values lie outside shall not be taken as limits.
 
 ## Acceptance criteria
