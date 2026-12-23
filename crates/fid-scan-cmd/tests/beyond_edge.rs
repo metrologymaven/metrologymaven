@@ -80,7 +80,10 @@ fn what_sticks_out_beyond_a_reference_scan_has_no_deviation() {
                 // All of them are told as such, except the corners that are further away than is looked for.
                 let beyond = field(&report, "beyond_edge");
                 assert_eq!(num(field(beyond, "count")), of("no_match"), "{what}");
-                assert!(string(field(beyond, "note")).contains("nothing there to compare with"), "{what}");
+                let note = string(field(beyond, "note"));
+                assert!(note.contains("beyond the edge of ") && note.contains("over a hole in it"), "{what}");
+                // Of a cloud nobody can say more than that.
+                assert_eq!(note.contains("too uneven to judge"), reference == "cloud", "{what}");
                 assert_eq!(field(&report, "not_judged"), &V::Null, "{what}");
                 assert!(p.elements.contains_key(&made[0]));
             }
