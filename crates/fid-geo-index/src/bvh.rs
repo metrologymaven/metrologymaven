@@ -398,7 +398,8 @@ fn reserve<T>(v: &mut Vec<T>, n: usize) -> Result<(), BvhError> {
 }
 
 fn push<T>(v: &mut Vec<T>, x: T) -> Result<(), BvhError> {
-    reserve(v, 1)?;
+    // Grows by doubling: one place at a time would copy the list for every triangle found.
+    v.try_reserve(1).map_err(|_| BvhError::AllocationFailed { bytes: bytes_of::<T>(v.len().saturating_add(1)) })?;
     v.push(x);
     Ok(())
 }
@@ -769,6 +770,27 @@ impl PrimitiveBvh {
         }
         let thr = r * r * (1.0 + ROUNDOFF_MARGIN) + UNDERFLOW_MARGIN;
         self.collect(|b| dist2(&c, b) <= thr)
+    }
+
+    /// Those of `among` that [`PrimitiveBvh::sphere`] would give, in their order. For many small spheres in one
+    /// place: `among` is then the result of a sphere that holds them all.
+    pub fn sphere_among<'a>(
+        &'a self,
+        among: &'a [u64],
+        c: [f64; 3],
+        r: f64,
+    ) -> Result<impl Iterator<Item = u64> + 'a, BvhError> {
+        check_point(&c, QueryField::Point)?;
+        check_value(r, QueryField::Radius)?;
+        if r < 0.0 {
+            return Err(BvhError::NegativeRadius);
+        }
+        let thr = r * r * (1.0 + ROUNDOFF_MARGIN) + UNDERFLOW_MARGIN;
+        let near = move |t: &u64| {
+            let b = usize::try_from(*t).ok().and_then(|t| self.boxes.get(t));
+            b.is_some_and(|b| dist2(&c, b) <= thr)
+        };
+        Ok(among.iter().copied().filter(near))
     }
 
     /// Every triangle whose box meets the segment `o + t d`, `t` in `[t_min, t_max]`
