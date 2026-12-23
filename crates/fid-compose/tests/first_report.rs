@@ -558,7 +558,7 @@ fn a_size_beside_deviations_is_not_judged() {
         if matches!(format, "PDF" | "HTML") {
             for fact in [
                 "3 of 4 values cannot be compared with their limits, because one is a size and the other a deviation \
-                 from the nominal, or nothing shows which it is: Bad, Good, Delta.",
+                 from the nominal, or nothing shows which it is: Bad, Delta, Good.",
                 "import the file again with its columns as lower_deviation, upper_deviation or deviation, or with limits_are=sizes.",
                 "1 value is inside its limits.",
             ] {

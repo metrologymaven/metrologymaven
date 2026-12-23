@@ -292,7 +292,7 @@ fn a_nominal_of_zero_can_be_left_out() {
     );
     fs::write(lab.0.join("in/map.json"), map).unwrap();
     for (file, nominal) in [("a", "0"), ("b", "")] {
-        let rows: String = (0..30).map(|i| format!("{file}{i};F;0.0{};mm;0.1;{nominal}\n", 10 + i)).collect();
+        let rows: String = (0..30).map(|i| format!("{file}{i};Flatness;0.0{};mm;0.1;{nominal}\n", 10 + i)).collect();
         fs::write(lab.0.join(format!("in/{file}.csv")), format!("p;c;actual;u;usl;nominal\n{rows}")).unwrap();
         let params = [
             ("source", s(&format!("root:src/{file}.csv"))),

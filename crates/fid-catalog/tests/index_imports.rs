@@ -239,7 +239,10 @@ fn a_size_that_was_compared_with_a_deviation_conforms_no_more() {
     let row = ask("{}").unwrap();
     assert_eq!(row["decision_outcome"], "NOT_DECIDABLE");
     let result = &row["transcription"]["result"];
-    assert_eq!((&result["side"], &result["decision"]["reason"]), (&json!("UNDECIDABLE"), &json!("limits_not_comparable")));
+    assert_eq!(
+        (&result["side"], &result["decision"]["reason"]),
+        (&json!("UNDECIDABLE"), &json!("limits_not_comparable"))
+    );
     assert_eq!(ask(r#"{"decision_outcome":"CONFORMS"}"#), None);
     assert!(ask(r#"{"decision_outcome":"NOT_DECIDABLE"}"#).is_some());
 }
