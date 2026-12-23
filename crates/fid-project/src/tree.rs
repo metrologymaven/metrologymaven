@@ -1945,6 +1945,44 @@ mod tests {
         assert!(misfiled.verify().unwrap_err().to_string().contains("filed under"));
     }
 
+    /// The work of a commit does not grow with the project: the state after it shares every element but the ones
+    /// that it changed with the state before.
+    #[test]
+    fn a_commit_copies_only_the_elements_that_it_changes() {
+        let (mut tree, first) = tree_with_element();
+        let id = |n: u128| Uuid::from_u128(first.as_u128() + n);
+        for n in 1..500 {
+            let body = obj([
+                ("id", uuid_value(&id(n))),
+                ("meta", obj([])),
+                ("name", text("e")),
+                ("parent", uuid_value(&tree.root())),
+                ("type", text("test.alpha")),
+                ("visible", CValue::Bool(true)),
+            ]);
+            tree.apply(ELEMENT_CREATED, &body).unwrap();
+        }
+        let copied = |before: &Tree, after: &Tree| {
+            let same = |id: &Uuid, e: &Arc<Element>| before.elements.get(id).is_some_and(|b| Arc::ptr_eq(b, e));
+            after.elements.iter().filter(|(id, e)| !same(id, e)).count()
+        };
+        let hide = |ids: &[Uuid]| {
+            let ids = CValue::Arr(ids.iter().map(uuid_value).collect());
+            obj([("ids", ids), ("visible", CValue::Bool(false))])
+        };
+        for (kind, body, changes) in [
+            (RENAMED, obj([("id", uuid_value(&id(7))), ("name", text("n"))]), 1),
+            (ELEMENT_SLOT_SET, set(&tree, id(9), "current", Some(D)), 1),
+            (VISIBILITY_SET, hide(&[id(1), id(2), id(3)]), 3),
+        ] {
+            let before = tree.clone();
+            assert_eq!(copied(&before, &tree), 0);
+            tree.apply(kind, &body).unwrap();
+            assert_eq!(copied(&before, &tree), changes, "{kind}");
+            assert!(before.verify().is_ok() && tree.verify().is_ok());
+        }
+    }
+
     #[test]
     fn failing_commit_rolls_back_move_rename_and_visibility() {
         let (mut tree, eid) = tree_with_element();
