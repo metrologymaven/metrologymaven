@@ -690,6 +690,19 @@ fn an_agent_checks_two_pieces_in_units_of_its_own() {
         });
         assert_eq!(answers[0], answers[1]);
     }
+    // The rule of the plan is the assistant's to choose and to adopt, and the check is decided with it.
+    let rule = "dr:guard-band(r=1)@1";
+    let bound = run("decide.bind_rule@1", format!(r#"{{"plan":"{plan}","plan_default":true,"rule":"{rule}"}}"#));
+    assert_eq!(get(&bound, "author_kind"), "agent");
+    let CValue::Obj(bound) = &bound else { panic!() };
+    let CValue::Arr(bindings) = &bound["bindings"] else { panic!() };
+    let adopted = run("decide.adopt_rule@1", format!(r#"{{"binding":"{}"}}"#, get(&bindings[0], "binding")));
+    let terms = r#""expanded_uncertainty":{"mm":0.002},"coverage_factor":2,"basis":"certificate","uncertainty_of":"this_value","point_error":{"mm":0.001},"point_error_basis":"certificate of the machine""#;
+    let kept = run(
+        "check.record_decision@1",
+        format!(r#"{{"char":"{char}","run":"{of_run}","rule":"{}",{terms}}}"#, get(&adopted, "rule")),
+    );
+    assert_eq!(["rule", "outcome", "stage_label"].map(|k| get(&kept, k)), [rule, "CONFORMS", "Piece 2"]);
     let all = run("gdt.list_results@1", "{}".into());
     let CValue::Obj(all) = all else { panic!() };
     let CValue::Arr(rows) = &all["results"] else { panic!() };
