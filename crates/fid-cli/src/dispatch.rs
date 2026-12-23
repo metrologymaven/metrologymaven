@@ -1030,12 +1030,13 @@ fn by_program<C: MonotonicClock, K: KeySource>(
     let refused = |why: String| usage(&id, format!("{why}; nothing was run"));
     if let Some(program) = crate::bindings::asks(id.as_str(), typed, &call.params) {
         let shown = steps_of(target, &program, clock, keys, timeout)?;
-        // Without a digest a trial runs the draft, and anything else the newest version that is released.
+        // Without a digest a trial runs the draft, or the newest released version if there is no draft; anything
+        // else runs the latter. The steps are those of the draft if there is one.
         let member = |key: &str| crate::patches::member(&call.params, key);
         let trial = member("trial") == Some(&CValue::Bool(true));
         let seen = match crate::patches::text(member("program_digest")) {
             Some(digest) => digest == shown.digest,
-            None if trial => shown.state == "draft",
+            None if trial => ["draft", "released"].contains(&shown.state.as_str()),
             None => shown.state == "released",
         };
         return crate::bindings::check(id.as_str(), typed, &shown.steps, !seen, schemas, &mut call.params)

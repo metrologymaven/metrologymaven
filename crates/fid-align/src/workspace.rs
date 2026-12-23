@@ -134,8 +134,8 @@ pub(crate) fn lengths(v: &V, u: &str, conversions: &mut Vec<V>) -> R<[f64; 3]> {
     }
     for (dest, x) in t.iter_mut().zip(a) {
         let q = length(x, u)?;
-        *dest = q.si();
-        conversions.push(fid_canon::parse(q.to_record_json().as_bytes()).map_err(graph)?);
+        *dest = crate::matrix::unsigned(q.si());
+        conversions.push(crate::matrix::ConversionRecord::of(&q));
     }
     Ok(t)
 }

@@ -119,6 +119,9 @@ impl<'r> Ways<'r> {
             out.rows.push((scope, row));
         }
         let called = |row: &'r CValue| args(row).find(|(n, ..)| *n == "subroutine").and_then(|(_, _, v)| text(v));
+        // A subroutine that nobody calls never runs, and nothing says what its parameters are.
+        let used: BTreeSet<&str> = out.rows.iter().filter_map(|(_, row)| called(row)).collect();
+        out.rows.retain(|(scope, _)| *scope == MAIN || used.contains(scope));
         for (scope, row) in &out.rows {
             if let Some(callee) = called(row) {
                 out.own.extend(args(row).filter_map(|(n, ..)| Some((callee, n.strip_prefix("args.")?))));
@@ -319,6 +322,8 @@ mod tests {
             NOISE.replace("E", "p").replacen('{', r#"{"at":"sub/s:0","#, 1)
         );
         assert_eq!(sent(RUN, false, r#""2""#, &own).unwrap(), r#""2""#);
+        let idle = format!("[{}]", NOISE.replace("E", "p").replacen('{', r#"{"at":"sub/s:0","#, 1));
+        assert_eq!(sent(RUN, false, r#""2""#, &idle).unwrap(), r#""2""#);
         let text = format!("[{}]", NOISE.replace("E", r#"v + \"p\""#));
         assert_eq!(sent(RUN, false, r#""2""#, &text).unwrap(), r#""2""#);
         // A name that only looks alike, and a parameter that means no quantity.

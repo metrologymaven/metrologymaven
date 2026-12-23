@@ -373,7 +373,17 @@ fn a_plain_number_is_explained_to_the_assistant() {
     };
     let told = build("5");
     assert!(told.contains("WARNING: `x`: 5 was read as 5 m, which is 5000 mm."), "{told}");
+    // What the warning says to write is what the next call has.
+    let said = told.replace('\\', "");
+    assert!(said.contains(r#"{"value":"5","unit":"mm"}"#), "{said}");
     assert!(!build(r#"{"unit":"mm","value":"5"}"#).contains("was read as"));
+    // A call that is refused says why, and nothing of what it would have read.
+    let refused = c.ask(
+        "tools/call",
+        r#"{"name":"construct_build_point","arguments":{"name":"P","variant":"coords","x":5,"y":0,"z":"no"}}"#,
+    );
+    let refused = format!("{refused:?}");
+    assert!(refused.contains("/z") && !refused.contains("was read as"), "{refused}");
 }
 
 fn ids_in(s: &fid_mcp::modes::EmbeddedSurface, profile: &str) -> Vec<String> {

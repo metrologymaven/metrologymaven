@@ -58,7 +58,20 @@ pub const DEFINED: [(&str, &str); 4] = [
 /// Gives a quantity in SI, by its kind, as its digits and its unit in the units of a reader.
 pub type Shown<'a> = dyn Fn(&str, f64) -> Option<(String, String)> + 'a;
 
-/// The numbers without a unit in one parameter.
+/// How the unit of such a number is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// In the text itself.
+    Text,
+    /// `{"value", "unit"}` in place of the number.
+    Pair,
+    /// `length_unit` beside the numbers.
+    Beside,
+    /// Not at all: the parameter is in metres.
+    Metres,
+}
+
+/// The numbers without a unit of one kind in one parameter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plain {
     pub param: String,
@@ -68,6 +81,18 @@ pub struct Plain {
     pub first: f64,
     pub written: String,
     pub count: usize,
+    pub form: Form,
+}
+
+/// What the values of `key` are in the planes of a section, `<kind>:<key>=<value>,...`; none for a count, a
+/// direction, a name.
+pub fn plane_key(kind: &str, key: &str) -> Option<&'static str> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "sweep" => Some("angle"),
+        "step" if kind.trim().eq_ignore_ascii_case("radial") => Some("angle"),
+        "extent" | "point" | "step" | "x" | "x0" | "y" | "y0" | "z" | "z0" => Some("length"),
+        _ => None,
+    }
 }
 
 /// A quantity in the units of the shop floor: millimetres, square millimetres or degrees.
@@ -90,25 +115,36 @@ impl Plain {
         let Some(kind) = self.kind else {
             return format!("the lengths in `{name}` were read as metres and the angles as radians");
         };
-        let si = match kind {
-            "area" => "m2",
-            "angle" => "rad",
-            _ => "m",
+        // The unit of the schema and one of the shop floor.
+        let (si, small) = match kind {
+            "area" => ("m2", "mm2"),
+            "angle" => ("rad", "deg"),
+            _ => ("m", "mm"),
         };
         let x = &self.written;
         let same = shown(kind, self.first).filter(|(_, unit)| unit != si);
         let is = same.as_ref().map(|(digits, unit)| format!(", which is {digits} {unit}")).unwrap_or_default();
-        let unit = same.map_or_else(|| "mm".to_string(), |(_, unit)| unit);
-        if self.count > 1 {
-            let count = self.count;
-            return format!(
-                "{count} numbers without a unit in `{name}` were read as {si}; the first, {x}, is {x} {si}{is}. With \
-                 its unit, as in \"{x}{unit}\", a number cannot be mistaken"
-            );
-        }
-        format!(
-            "`{name}`: {x} was read as {x} {si}{is}. With its unit, \"{x}{si}\" or \"{x}{unit}\", it cannot be mistaken"
-        )
+        let unit = same.map_or_else(|| small.to_string(), |(_, unit)| unit);
+        let (what, it) = match self.count {
+            1 => (format!("`{name}`: {x} was read as {x} {si}{is}"), "it"),
+            count => (
+                format!(
+                    "{count} numbers without a unit in `{name}` were read as {si}; the first, {x}, is {x} {si}{is}"
+                ),
+                "a number",
+            ),
+        };
+        let advice = match self.form {
+            Form::Text => format!("With its unit, \"{x}{si}\" or \"{x}{unit}\", {it} cannot be mistaken"),
+            Form::Pair => {
+                format!("With its unit, as {{\"value\":\"{x}\",\"unit\":\"{unit}\"}}, {it} cannot be mistaken")
+            }
+            Form::Beside => {
+                format!("With the unit beside them, as \"length_unit\":\"{unit}\", {it} cannot be mistaken")
+            }
+            Form::Metres => "This parameter takes metres only".to_string(),
+        };
+        format!("{what}. {advice}")
     }
 }
 
@@ -161,18 +197,17 @@ fn kind_of(schemas: &[&CValue], named: bool) -> Option<&'static str> {
     })
 }
 
-/// Counts the plain numbers in `v` and keeps the first.
+/// Counts the plain numbers in `v` and keeps the first, for every kind.
 struct Search<'s> {
     root: &'s CValue,
     named: bool,
-    found: Option<(&'static str, f64, String)>,
-    count: usize,
+    found: BTreeMap<&'static str, (f64, String, usize)>,
 }
 
 impl<'s> Search<'s> {
     fn take(&mut self, kind: &'static str, x: f64, written: String) {
-        self.count = self.count.saturating_add(1);
-        self.found.get_or_insert((kind, x, written));
+        let found = self.found.entry(kind).or_insert((x, written, 0));
+        found.2 = found.2.saturating_add(1);
     }
 
     fn walk(&mut self, v: &CValue, schemas: &[&'s CValue], depth: usize) {
@@ -205,31 +240,37 @@ impl<'s> Search<'s> {
     }
 
     /// A text that [`WRITTEN`] has.
-    fn written(&mut self, v: &CValue, kind: &str, angle: bool) {
-        let kind = match kind {
-            "area" => "area",
-            "angle" => "angle",
-            "value" if angle => "angle",
-            _ => "length",
-        };
+    fn written(&mut self, v: &CValue, kind: &str) {
+        let of = if kind == "area" { "area" } else { "length" };
         match v {
-            CValue::Num(x) if *x != 0.0 => self.take(kind, *x, fid_canon::format_number(*x).unwrap_or_default()),
-            CValue::Str(s) => {
-                // Alone, in a list with commas, or behind the `=` of a definition.
-                for part in s.split([',', '/']) {
-                    let part = part.rsplit(['=', ':']).next().unwrap_or(part);
-                    if let Some(x) = alone(part) {
-                        self.take(kind, x, part.trim().to_string());
-                    }
+            CValue::Num(x) if *x != 0.0 => self.take(of, *x, fid_canon::format_number(*x).unwrap_or_default()),
+            CValue::Str(s) if kind == "planes" => {
+                let (plane, keys) = s.split_once(':').unwrap_or(("", s));
+                for (key, value) in keys.split(',').filter_map(|item| item.split_once('=')) {
+                    let Some(of) = plane_key(plane, key) else { continue };
+                    value.split('/').for_each(|part| self.part(of, part));
                 }
             }
+            CValue::Str(s) => s.split(',').for_each(|part| self.part(of, part)),
             _ => {}
+        }
+    }
+
+    fn part(&mut self, kind: &'static str, part: &str) {
+        if let Some(x) = alone(part) {
+            self.take(kind, x, part.trim().to_string());
         }
     }
 }
 
-/// The places of the translation in the 16 entries of a matrix by rows.
-const TRANSLATION: [usize; 3] = [3, 7, 11];
+/// Whether the command takes such a text without a unit. The others refuse it, so it was not read as anything.
+fn takes_plain(command: &str) -> bool {
+    ["align.", "compare.", "mesh.", "view."].iter().any(|domain| command.starts_with(domain))
+}
+
+/// The places of the translation in the 16 entries of a matrix by rows, and by columns.
+const BY_ROWS: [usize; 3] = [3, 7, 11];
+const BY_COLUMNS: [usize; 3] = [12, 13, 14];
 
 /// The parameters of `params` with numbers that have no unit and mean a length, an area or an angle; `among` says
 /// which parameters to look at.
@@ -241,33 +282,47 @@ pub fn plain_numbers(
 ) -> Vec<Plain> {
     let given = |name: &str| params.get(name).is_some_and(|v| *v != CValue::Null);
     let named = given("unit");
-    let angle = text(params.get("variant")).is_some_and(|v| v.contains("angle"));
     let mut out = Vec::new();
     for (name, value) in params.iter().filter(|(name, _)| among(name)) {
-        let mut search = Search { root: schema, named, found: None, count: 0 };
+        let mut search = Search { root: schema, named, found: BTreeMap::new() };
         if DEFINED.contains(&(command, name)) {
             if !matches!(value, CValue::Null) {
                 let (written, first) = (String::new(), 0.0);
-                out.push(Plain { param: name.clone(), kind: None, first, written, count: 1 });
+                out.push(Plain { param: name.clone(), kind: None, first, written, count: 1, form: Form::Metres });
             }
             continue;
         }
         let list = WRITTEN.iter().find(|(c, n, _)| *c == command && n == name);
-        match (list, value) {
+        let form = match (list, value) {
             (Some(_), CValue::Arr(all)) if command.starts_with("align.set_matrix@") => {
-                let places: &[usize] = if name == "matrix" { &TRANSLATION } else { &[0, 1, 2] };
+                let places = match text(params.get("order")) {
+                    _ if name != "matrix" => [0, 1, 2],
+                    Some("column_major") => BY_COLUMNS,
+                    _ => BY_ROWS,
+                };
                 for v in places.iter().filter(|_| !given("length_unit")).filter_map(|i| all.get(*i)) {
-                    search.written(v, "length", false);
+                    search.written(v, "length");
+                }
+                Form::Beside
+            }
+            (Some((_, _, kind)), CValue::Num(_) | CValue::Str(_)) => {
+                if takes_plain(command) {
+                    search.written(value, kind);
+                }
+                if *kind == "metres" {
+                    Form::Metres
+                } else {
+                    Form::Text
                 }
             }
-            (Some((_, _, kind)), CValue::Num(_) | CValue::Str(_)) => search.written(value, kind, angle),
             _ => {
                 let own = member(schema, "properties").and_then(|p| member(p, name));
                 search.walk(value, &expand(schema, own.into_iter().collect()), 0);
+                Form::Pair
             }
-        }
-        if let Some((kind, first, written)) = search.found {
-            out.push(Plain { param: name.clone(), kind: Some(kind), first, written, count: search.count });
+        };
+        for (kind, (first, written, count)) in search.found {
+            out.push(Plain { param: name.clone(), kind: Some(kind), first, written, count, form });
         }
     }
     out
@@ -332,7 +387,62 @@ mod tests {
         ] {
             assert_eq!(notes(command, texts, params).len(), count, "{command} {params}");
         }
-        let angle = r#"{"nominal":"1","variant":"plane_plane_angle"}"#;
-        assert!(notes("construct.relate_elements@1", texts, angle)[0].contains("rad"));
+        // These refuse a number without a unit, so it was not read as anything.
+        for (command, params) in [
+            ("construct.relate_elements@1", r#"{"nominal":"1","variant":"plane_plane_angle"}"#),
+            ("geo.query_radius@1", r#"{"radius":"5"}"#),
+            ("report.set_page_layout@1", r#"{"footer":"5"}"#),
+        ] {
+            assert!(notes(command, texts, params).is_empty(), "{command}");
+        }
+    }
+
+    /// Only what is a length or an angle in the planes of a section, and each as what it is.
+    #[test]
+    fn a_count_and_a_direction_are_no_lengths() {
+        let of = |definition: &str| {
+            notes("compare.section_create@1", r#"{"properties":{}}"#, &format!(r#"{{"definition":"{definition}"}}"#))
+        };
+        for right in [
+            "parallel:x0=0.1mm,step=0.1mm,count=3",
+            "single:normal=0/0/1,point=0mm/0mm/0.5mm",
+            "radial:point=0/0/0,axis=0/0/1,ref=1/0/0,step=30deg,count=10",
+        ] {
+            assert!(of(right).is_empty(), "{right}: {:?}", of(right));
+        }
+        let all = of("radial:point=0/0/5,axis=0/0/1,ref=1/0/0,step=0.5,sweep=1");
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all[0].starts_with("2 numbers without a unit in `definition` were read as rad; the first, 0.5,"));
+        assert!(all[1].starts_with("`definition`: 5 was read as 5 m, which is 5000 mm."), "{all:?}");
+    }
+
+    /// The form that is advised is the one that the parameter takes, in a unit of the right kind for every reader.
+    #[test]
+    fn the_advice_can_be_followed() {
+        let number = r#"{"properties":{"x":{"type":"number","x-quantity":"length","x-unit":"m"},
+            "a":{"type":"number","x-quantity":"angle","x-unit":"rad"}}}"#;
+        let texts = r#"{"properties":{}}"#;
+        let shown = |kind: &str, x: f64| on_the_shop_floor(kind, x);
+        let si = |kind: &str, x: f64| {
+            let unit = [("area", "m2"), ("angle", "rad"), ("length", "m")].into_iter().find(|(k, _)| *k == kind)?.1;
+            Some((x.to_string(), unit.to_string()))
+        };
+        let none = |_: &str, _: f64| None;
+        let by_columns = r#"{"order":"column_major","matrix":[1,0,0,3,0,1,0,0,0,0,1,0,5,0,0,1]}"#;
+        for (command, schema, params, says) in [
+            ("x.y@1", number, r#"{"x":5}"#, r#"as {"value":"5","unit":"mm"}, it"#),
+            ("x.y@1", number, r#"{"a":0.01}"#, r#"as {"value":"0.01","unit":"deg"}, it"#),
+            ("mesh.repair@1", texts, r#"{"degenerate_area":"1e-7"}"#, r#""1e-7m2" or "1e-7mm2", it"#),
+            ("align.set_matrix@1", texts, by_columns, r#"`matrix`: 5 was read as 5 m"#),
+            ("align.set_matrix@1", texts, by_columns, r#"as "length_unit":"mm", it"#),
+            ("view.set_clip@1", texts, r#"{"point":"0,0,5"}"#, "This parameter takes metres only"),
+        ] {
+            let CValue::Obj(params) = json(params) else { panic!() };
+            let all = plain_numbers(command, &json(schema), &params, &|_| true);
+            assert_eq!(all.len(), 1, "{all:?}");
+            for reader in [&shown as &Shown<'_>, &si, &none] {
+                assert!(all[0].note(reader).contains(says), "{}", all[0].note(reader));
+            }
+        }
     }
 }

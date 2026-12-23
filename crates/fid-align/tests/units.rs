@@ -184,6 +184,11 @@ fn a_length_with_a_unit_is_converted_once() {
 fn an_entry_with_the_sign_of_a_zero_can_be_read() {
     let zeros = |zero: f64, r: [f64; 3]| V::Arr(r.map(|x| V::Num(if x == 0.0 { zero } else { x })).to_vec());
     let signed = r#""si_hex":"8000000000000000","text":"-0""#;
+    // The record of a length as the older version made it.
+    let older = |w: &Workspace| {
+        let entry = String::from_utf8(w.journal().last().unwrap().clone()).unwrap();
+        entry.replace(r#""si_hex":"0000000000000000","text":"-0""#, signed)
+    };
     let frame = |member: &str, value: V| {
         let V::Obj(mut o) = json(r#"{"mode":"nested","name":"f"}"#) else { panic!() };
         o.insert(member.into(), value);
@@ -196,7 +201,7 @@ fn an_entry_with_the_sign_of_a_zero_can_be_read() {
     ] {
         let mut made = Workspace::default();
         made.execute("align.create_frame@1", Some(key(1)), &call).unwrap();
-        let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
+        let entry = older(&made);
         assert!(entry.contains(sign), "this test needs such an entry: {entry}");
         Workspace::default().replay(entry.as_bytes()).unwrap();
         // Any other difference is still one.
@@ -237,10 +242,32 @@ fn an_entry_with_the_sign_of_a_zero_can_be_read() {
         let mut again = made.clone();
         let actor = Actor { principal: "qa-1", kind: PrincipalKind::Human, session: None };
         made.run_rps(command, Some(key(200)), &call, &sources(), actor).unwrap();
-        let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
+        let entry = older(&made);
         assert!(entry.contains(signed), "this test needs such an entry: {entry}");
         let other = entry.replace("0x3ff0000000000000", "0x3ff0000000000001");
         assert!(other != entry && again.replay_rps(other.as_bytes(), &sources()).is_err());
         again.replay_rps(entry.as_bytes(), &sources()).unwrap();
     }
+}
+
+/// `-0` as a text means the place 0 as well. The parameters keep what was written, and an entry of an older version,
+/// which kept the sign in the result, can be read.
+#[test]
+fn a_zero_as_a_text_has_no_sign_either() {
+    let mut made = Workspace::default();
+    let call =
+        json(r#"{"mode":"nested","name":"f","translate":[{"unit":"mm","value":"-0"},{"unit":"mm","value":"1"},0]}"#);
+    made.execute("align.create_frame@1", Some(key(1)), &call).unwrap();
+    let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
+    assert!(!entry.contains("8000000000000000"), "{entry}");
+    assert!(entry.contains(r#"{"unit":"mm","value":"-0"}"#), "{entry}");
+    let zero = r#""si_hex":"0000000000000000","text":"-0""#;
+    assert!(entry.contains(zero), "{entry}");
+    let older = entry.replace(zero, r#""si_hex":"8000000000000000","text":"-0""#).replacen(
+        "\"0x0000000000000000\",\"0x3f50624dd2f1a9fc\"",
+        "\"0x8000000000000000\",\"0x3f50624dd2f1a9fc\"",
+        1,
+    );
+    assert!(older.contains("0x8000000000000000"), "{older}");
+    Workspace::default().replay(older.as_bytes()).unwrap();
 }

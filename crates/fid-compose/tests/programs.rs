@@ -4961,3 +4961,26 @@ fn a_result_of_the_recorded_part_is_not_found_in_a_run() {
     let ran = done(try_out(&mut t, &digest, &[RECORDED, bound]));
     assert!(text(&ran, "outcome") == "failed" && format!("{ran:?}").contains("result_not_found"), "{ran:?}");
 }
+
+/// A program that somebody wrote with a negative zero runs, and every step reads what the steps before it made. The
+/// canonical form of a program has no sign of a zero, so no step ever saw one as a number; the text `-0` it does.
+#[test]
+fn a_negative_zero_in_a_program_file_is_a_zero() {
+    let base = two_parts("programs-zero");
+    let mut t = open(&base, true);
+    let step = |n: u32, name: &str, more: &str| {
+        let args = format!(r#"{{"mode":{{"literal":"nested"}},"name":{{"literal":"{name}"}},{more}}}"#);
+        let id = written_step(n);
+        format!(r#"{{"args":{args},"command":"align.create_frame","kind":"invoke","major":1,"step_id":"{id}"}}"#)
+    };
+    let steps = [
+        step(1, "T", r#""translate":{"literal":[-0.0,0,0.01]}"#),
+        step(2, "R", r#""rotation":{"literal":[[0,-1,-0.0],[1,0,-0.0],[0,0,1]]}"#),
+        step(3, "Q", r#""translate":{"literal":[{"unit":"mm","value":"-0"},{"unit":"mm","value":"1"},0]}"#),
+        step(4, "L", r#""translate":{"literal":[0,0,0.01]}"#),
+    ];
+    let doc = format!(r#""main":[{}],{MAPPED},"params":[],"subroutines":[],"variables":[]"#, steps.join(","));
+    let digest = written(&mut t, &base, &doc);
+    let ran = done(try_out(&mut t, &digest, &[]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+}

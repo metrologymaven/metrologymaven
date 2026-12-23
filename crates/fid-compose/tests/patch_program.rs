@@ -275,6 +275,12 @@ fn a_plain_number_in_a_document_is_not_taken_in_silence() {
         ["construct", "build-point", "--name", "D", "--variant", "coords", "--x", "5mm", "--y", "0", "--z", "0"];
     assert!(!pc.said_on_project(&typed).1.contains("note:"));
 
+    // What the note says to write is taken, and says nothing more.
+    let form = r#"{"value":"5","unit":"mm"}"#;
+    assert!(err.contains(&format!("With its unit, as {form}, it cannot be mistaken")), "{err}");
+    let (_, err) = said(&point.replace("\"x\":5", &format!("\"x\":{form}")), &["construct", "build-point"]);
+    assert!(!err.contains("note:"), "{err}");
+
     // A program that somebody wrote by hand: once when it comes in, and when it is checked.
     let args = r#"{"mesh":{"literal":"m"},"min_area":{"literal":"2"}}"#;
     let text = format!(

@@ -626,14 +626,9 @@ fn planes(raw: &str) -> Result<String, String> {
     let mut all = Vec::new();
     for item in keys.split(',') {
         let (key, value) = item.split_once('=').unwrap_or((item, ""));
-        let quantity = match key.trim().to_ascii_lowercase().as_str() {
-            "sweep" => "angle",
-            "step" if kind.trim().eq_ignore_ascii_case("radial") => "angle",
-            "extent" | "point" | "step" | "x" | "x0" | "y" | "y0" | "z" | "z0" => "length",
-            _ => {
-                all.push(item.to_string());
-                continue;
-            }
+        let Some(quantity) = fid_surface::plain::plane_key(kind, key) else {
+            all.push(item.to_string());
+            continue;
         };
         let mut parts = Vec::new();
         for part in value.split('/') {

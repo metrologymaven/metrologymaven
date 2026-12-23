@@ -231,7 +231,11 @@ fn a_negative_zero_is_a_place_like_any_other() {
     assert_eq!(at(&pc, "Z"), 0.0);
     pc.run(&["project", "list-elements"]);
     // Typed in a document, where the sign gets through; whatever is made with it can be read again.
-    for (name, more) in [("T", r#""translate":[-0.0,0,0]"#), ("R", r#""rotation":[[0,-1,-0.0],[1,0,0],[0,0,1]]"#)] {
+    for (name, more) in [
+        ("T", r#""translate":[-0.0,0,0]"#),
+        ("R", r#""rotation":[[0,-1,-0.0],[1,0,0],[0,0,1]]"#),
+        ("Q", r#""translate":[{"unit":"mm","value":"-0"},0,0]"#),
+    ] {
         pc.read_with(&format!(r#"{{"name":"{name}","mode":"nested",{more}}}"#), &["align", "create-frame"]);
         assert_eq!(at(&pc, name), 0.0);
     }
