@@ -549,12 +549,16 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let all = project().map(|handle| [again(args, "folder"), vec![("project".to_owned(), handle)]].concat());
         all.and_then(|all| command_line(&all)).map_or_else(same_again, Str)
     };
-    if let Some(first) = events.first_mut() {
+    if let Some(first) = events.first_mut().filter(|_| !faulty.is_empty()) {
         let room = LEFT_OUT_BYTES.min(imports::MAX_BODY.saturating_sub(size));
-        let looked = (format!("{}/", place_of("").trim_end_matches('/')), flag("recursive"));
-        *first = with_left_out(first, &faulty, &place_of, &digests, looked, room)?;
+        *first = with_left_out(first, &faulty, &place_of, &digests, room)?;
     }
-    let kept = !events.is_empty() || faulty.is_empty();
+    let kept = !events.is_empty() || {
+        let live = tree.live_stages();
+        let missing = crate::statistics::files_missing(view, &|stage| live.contains(stage))?;
+        let marks: BTreeSet<&String> = missing.values().flat_map(|(marks, _)| marks).collect();
+        faulty.iter().all(|(name, _)| marks.contains(&crate::statistics::mark_of(&place_of(name))))
+    };
     let answer = obj([
         ("dry_run", Bool(dry || shows)),
         ("readings", Arr(kinds.into_iter().map(|k| k.answer()).collect())),
@@ -573,14 +577,12 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     Ok(HandlerOutcome::with_result(events, Some(answer)))
 }
 
-/// The import with the files of the folder that were left out beside it, so that the statistics can say so later. Also
-/// when there are none: then what an earlier import from this folder left out has come in or is gone.
+/// The import with the files of the folder that were left out beside it, so that the statistics can say so later.
 fn with_left_out(
     event: &Event,
     faulty: &[(String, String)],
     place_of: &dyn Fn(&str) -> String,
     digests: &BTreeMap<String, Digest>,
-    (folder, recursive): (String, bool),
     room: usize,
 ) -> Result<Event, BusError> {
     let mut size = 0;
@@ -589,16 +591,15 @@ fn with_left_out(
         let place = place_of(name);
         let why: String = why.chars().take(250).collect();
         size += place.len() + why.len() + 200;
-        (size < room).then(|| obj([("file", Str(place)), ("sha256", digest), ("reason", Str(why))]))
+        (size < room / 2).then(|| obj([("file", Str(place)), ("sha256", digest), ("reason", Str(why))]))
     };
     let files: Vec<CValue> = faulty.iter().take(LEFT_OUT).map_while(one).collect();
+    // The others by a mark of their place.
+    let rest = room.saturating_sub(size) / 16;
+    let marks = faulty.iter().skip(files.len()).take(rest).map(|(name, _)| crate::statistics::mark_of(&place_of(name)));
+    let marks: Vec<CValue> = marks.map(Str).collect();
     let mut body = fields(event.body())?.clone();
-    let left = obj([
-        ("folder", Str(folder)),
-        ("recursive", Bool(recursive)),
-        ("count", count(faulty.len())),
-        ("files", Arr(files)),
-    ]);
+    let left = obj([("count", count(faulty.len())), ("files", Arr(files)), ("more", Arr(marks))]);
     body.insert(crate::statistics::FILES_LEFT_OUT.to_owned(), left);
     Ok(Event::new(event.type_id().clone(), Obj(body)))
 }
@@ -827,7 +828,7 @@ fn given_readings(args: &Fields) -> Result<Vec<Reading>, BusError> {
 
 /// Files that were left out and are named in the journal, and the room that they take there at most.
 const LEFT_OUT: usize = 100;
-const LEFT_OUT_BYTES: usize = 40 << 10;
+const LEFT_OUT_BYTES: usize = 512 << 10;
 
 /// Every faulty file with its reason, as far as a message can hold them.
 fn refusal(faulty: &[(String, String)]) -> String {

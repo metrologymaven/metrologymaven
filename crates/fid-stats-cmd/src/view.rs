@@ -434,7 +434,7 @@ fn evaluate(
             rows.push(obj([
                 ("characteristic", text(id)),
                 ("order", order.map_or(CValue::Null, text)),
-                ("without_place", count(u64::from(without))?),
+                ("without_place", left(without)?),
                 ("units_given", count(given as u64)?),
                 ("rows_left_out", left(left_out)?),
                 ("files_left_out", left(files)?),

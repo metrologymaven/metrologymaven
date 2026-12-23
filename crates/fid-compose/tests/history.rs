@@ -208,6 +208,28 @@ fn files_that_were_left_out_come_in_later() {
     }
     h.take(&[]);
     assert_eq!((left_out(), h.parts().len()), (0.0, 130));
+
+    // An inbox that is emptied and filled again: a file that is gone is a lost reading all the same.
+    let clear = || {
+        for name in std::fs::read_dir(h.0 .0.join("in/history")).unwrap() {
+            std::fs::remove_file(name.unwrap().path()).unwrap();
+        }
+    };
+    clear();
+    h.write("lost.csv", &bad(200));
+    h.write("sub/deep.csv", &bad(201));
+    h.write("good.csv", &table("P202", &["1"]));
+    h.take(&[("skip_faulty", Bool(true)), ("recursive", Bool(true))]);
+    assert_eq!(left_out(), 2.0);
+    // The same files once more: nothing new is imported, and their names are there already.
+    assert_eq!(at(&h.take(&skip), &["faulty_kept"]), &Bool(true));
+    h.write("new.csv", &table("P203", &["1"]));
+    std::fs::remove_file(h.0 .0.join("in/history/lost.csv")).unwrap();
+    h.take(&skip);
+    assert_eq!(left_out(), 2.0);
+    h.write("lost.csv", &table("P200", &["1"]));
+    h.take(&[]);
+    assert_eq!(left_out(), 1.0);
 }
 
 #[test]

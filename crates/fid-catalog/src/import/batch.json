@@ -215,7 +215,7 @@
       },
       "faulty_kept": {
         "type": "boolean",
-        "description": "Whether the project keeps the names of the faulty files, so that the statistics can count them. It does with the files that it imports, and not if there is none."
+        "description": "Whether the project keeps the names of the faulty files, so that the statistics can count them. It does with the files that it imports. If there is none, only those stay that an earlier import named."
       },
       "faulty": {
         "type": "array",

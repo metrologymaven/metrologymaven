@@ -247,7 +247,7 @@ fn dashboard_view() -> CValue {
     let notes = array(record([
         ("characteristic", label()),
         ("order", nullable(choice(&ORDER_NOTES))),
-        ("without_place", value_text()),
+        ("without_place", nullable(value_text())),
         ("units_given", value_text()),
         ("rows_left_out", nullable(value_text())),
         ("files_left_out", nullable(value_text())),

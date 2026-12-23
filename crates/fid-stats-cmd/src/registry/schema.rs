@@ -385,7 +385,7 @@ pub(super) fn indices() -> CValue {
         ("values", choice(&[crate::dataset::AS_STATED])),
         ("order", nullable(choice(&crate::dataset::ORDER_NOTES))),
         ("without_status", count()),
-        ("without_place", count()),
+        ("without_place", nullable(count())),
         ("rows_left_out", nullable(count())),
         ("files_left_out", nullable(count())),
         ("contradicted", contradicted()),

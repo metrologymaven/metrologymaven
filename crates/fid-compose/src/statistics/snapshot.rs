@@ -29,6 +29,7 @@ use fid_stats_cmd::dataset::{
     Candidate, CatalogSnapshot, CatalogStatus, Column, Limit, Reading, Snapshot, Source, StatedLimits,
 };
 use fid_types::text::is_forbidden_char;
+use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::decisions::{plans, TRANSCRIBED};
@@ -267,11 +268,21 @@ fn import_order(view: &dyn StateView) -> Result<BTreeMap<Uuid, (usize, usize)>, 
 /// The member of an import that names the files a person left out beside it.
 pub(crate) const FILES_LEFT_OUT: &str = "files_left_out";
 
-/// How many files were left out at the imports into each live stage. The latest import from a folder says what is
-/// missing of it. A file that came in later by itself counts no more, if the import named it.
-fn files_gone(view: &dyn StateView, positions: &BTreeMap<Uuid, i64>) -> Result<BTreeMap<Uuid, u32>, BusError> {
+/// What stands for the place of a file that was left out, where an entry has no room for its name.
+pub(crate) fn mark_of(place: &str) -> String {
+    let digest = Digest::from_bytes(fid_canon::digest_bytes(place.as_bytes()).0);
+    digest.hex().get(..12).unwrap_or_default().to_owned()
+}
+
+/// The files that were left out at the imports into each of these stages and have not come in since under the same
+/// name, by their marks, and how many more there are of which nothing was kept. A file that was deleted since is
+/// missing all the same.
+pub(crate) fn files_missing(
+    view: &dyn StateView,
+    wanted: &dyn Fn(&Uuid) -> bool,
+) -> Result<BTreeMap<Uuid, (BTreeSet<String>, u32)>, BusError> {
     let broken = || failed("an import without a record");
-    let mut folders: BTreeMap<(Uuid, &str), (u32, BTreeSet<&str>)> = BTreeMap::new();
+    let mut out: BTreeMap<Uuid, (BTreeSet<String>, u32)> = BTreeMap::new();
     let mut imported = BTreeSet::new();
     for (_, event) in view.project_events() {
         if !IMPORTS.contains(&event.type_id().as_str()) {
@@ -279,30 +290,27 @@ fn files_gone(view: &dyn StateView, positions: &BTreeMap<Uuid, i64>) -> Result<B
         }
         let body = event.body();
         let stage = text(body, &["record", "stage"]).and_then(|s| Uuid::parse(s).ok()).ok_or_else(broken)?;
-        if !positions.contains_key(&stage) {
+        if !wanted(&stage) {
             continue;
         }
-        imported.insert(text(body, &["record", "source"]).ok_or_else(broken)?);
+        imported.insert(mark_of(text(body, &["record", "source"]).ok_or_else(broken)?));
         let CValue::Obj(fields) = body else { return Err(broken()) };
         let Some(CValue::Obj(left)) = fields.get(FILES_LEFT_OUT) else { continue };
-        let (Some(CValue::Arr(files)), Some(CValue::Str(folder))) = (left.get("files"), left.get("folder")) else {
-            return Err(broken());
-        };
-        let count = left.get("count").and_then(count).ok_or_else(broken)?;
-        // One that looked into the folders inside it says something of each of them.
-        if left.get("recursive") == Some(&CValue::Bool(true)) {
-            folders.retain(|(of, inside), _| *of != stage || !inside.starts_with(folder.as_str()));
+        let Some(CValue::Arr(files)) = left.get("files") else { return Err(broken()) };
+        let mut marks: BTreeSet<String> = files.iter().filter_map(|file| text(file, &["file"])).map(mark_of).collect();
+        if let Some(CValue::Arr(more)) = left.get("more") {
+            marks.extend(
+                more.iter().filter_map(|mark| if let CValue::Str(mark) = mark { Some(mark.clone()) } else { None }),
+            );
         }
-        let named: BTreeSet<&str> = files.iter().filter_map(|file| text(file, &["file"])).collect();
-        let unnamed = count.saturating_sub(u32::try_from(named.len()).unwrap_or(u32::MAX));
-        folders.insert((stage, folder), (unnamed, named));
+        let count = left.get("count").and_then(count).ok_or_else(broken)?;
+        let (known, unnamed) = out.entry(stage).or_default();
+        // The command is repeated for a large folder, and has the same files each time.
+        *unnamed = (*unnamed).max(count.saturating_sub(u32::try_from(marks.len()).unwrap_or(u32::MAX)));
+        known.extend(marks);
     }
-    let mut out = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    for ((stage, _), (unnamed, named)) in folders {
-        let left = named.into_iter().filter(|file| !imported.contains(file) && seen.insert((stage, *file))).count();
-        let sum: &mut u32 = out.entry(stage).or_default();
-        *sum = sum.saturating_add(unnamed).saturating_add(u32::try_from(left).unwrap_or(u32::MAX));
+    for (known, _) in out.values_mut() {
+        known.retain(|mark| !imported.contains(mark));
     }
     Ok(out)
 }
@@ -467,7 +475,8 @@ impl Project {
         }
         note(&out.snapshot.project.records, usize::MAX)?;
         out.snapshot.project.missing = missing;
-        for (stage, n) in files_gone(view, &positions)?.into_iter().filter(|(_, n)| *n > 0) {
+        for (stage, (marks, unnamed)) in files_missing(view, &|stage| positions.contains_key(stage))? {
+            let n = u32::try_from(marks.len()).unwrap_or(u32::MAX).saturating_add(unnamed);
             let run = tree.stage(&stage).map_or(stage, fid_project::Stage::run).to_string();
             out.snapshot.project.files_left_out.push((run, stage.to_string(), n));
         }

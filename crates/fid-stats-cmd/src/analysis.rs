@@ -429,7 +429,7 @@ fn source(column: &Column) -> CValue {
         ("values", text(AS_STATED)),
         ("order", column.order_note().map_or(CValue::Null, text)),
         ("without_status", CValue::Num(without as f64)),
-        ("without_place", CValue::Num(f64::from(column.without_place))),
+        ("without_place", column.left_out(column.without_place)),
         ("rows_left_out", column.left_out(column.rows_left_out)),
         ("files_left_out", column.left_out(column.files_left_out)),
         ("contradicted", column.contradicted()),
