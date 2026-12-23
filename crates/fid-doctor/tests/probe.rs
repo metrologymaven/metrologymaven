@@ -78,7 +78,7 @@ impl Env for BrokenAndHungEnv {
         ])
     }
 
-    fn probe_display(&self) -> Probed<(u32, u32)> {
+    fn probe_display(&self, _: Duration) -> Probed<(u32, u32)> {
         // Never returns: blocks forever on an orphan channel.
         let (_tx, rx) = mpsc::channel::<()>();
         let _ = rx.recv();
@@ -230,7 +230,7 @@ impl Env for PanickingEnv {
     fn probe_storage(&self) -> Probed<Vec<VolumeInfo>> {
         Probed::Known(vec![VolumeInfo { role: VolumeRole::Install, free_gib: 20.0, total_gib: 100.0 }])
     }
-    fn probe_display(&self) -> Probed<(u32, u32)> {
+    fn probe_display(&self, _: Duration) -> Probed<(u32, u32)> {
         Probed::unknown(UnknownReason::NoDisplay, "none")
     }
     fn probe_gpu(&self, _deadline: Duration) -> Probed<GpuSelection> {

@@ -79,8 +79,8 @@ impl Env for RealEnv {
         probe_storage_impl(&install, &data)
     }
 
-    fn probe_display(&self) -> Probed<(u32, u32)> {
-        probe_display_impl()
+    fn probe_display(&self, deadline: Duration) -> Probed<(u32, u32)> {
+        probe_display_impl(deadline)
     }
 
     fn probe_gpu(&self, deadline: Duration) -> Probed<GpuSelection> {
@@ -291,7 +291,7 @@ fn probe_ram_impl() -> Probed<RamInfo> {
 }
 
 #[cfg(target_os = "linux")]
-fn probe_display_impl() -> Probed<(u32, u32)> {
+fn probe_display_impl(_deadline: Duration) -> Probed<(u32, u32)> {
     let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
     let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
     if !has_x11 && !has_wayland {
@@ -394,7 +394,7 @@ fn probe_ram_impl() -> Probed<RamInfo> {
 }
 
 #[cfg(target_os = "macos")]
-fn probe_display_impl() -> Probed<(u32, u32)> {
+fn probe_display_impl(_deadline: Duration) -> Probed<(u32, u32)> {
     let text = match run_stdout("system_profiler", &["SPDisplaysDataType"]) {
         Ok(t) => t,
         Err(_) => return Probed::unknown(UnknownReason::NoDisplay, "display profiler unavailable"),
@@ -577,11 +577,11 @@ fn probe_ram_impl() -> Probed<RamInfo> {
 }
 
 #[cfg(target_os = "windows")]
-fn probe_display_impl() -> Probed<(u32, u32)> {
+fn probe_display_impl(deadline: Duration) -> Probed<(u32, u32)> {
     let script =
         "Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \"$($b.Width)x$($b.Height)\"";
     // A little less than the probe has, so that the child is gone when `fid` ends.
-    let limit = super::DISPLAY_DEADLINE.saturating_sub(Duration::from_millis(250));
+    let limit = deadline.saturating_sub(Duration::from_millis(250));
     let text = match run_powershell(script, limit) {
         Ok(t) => t,
         Err(PowerShellFailure::Late) => {
@@ -625,7 +625,7 @@ fn probe_ram_impl() -> Probed<RamInfo> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-fn probe_display_impl() -> Probed<(u32, u32)> {
+fn probe_display_impl(_deadline: Duration) -> Probed<(u32, u32)> {
     Probed::unknown(UnknownReason::Unsupported, "display probe unsupported on this platform")
 }
 
