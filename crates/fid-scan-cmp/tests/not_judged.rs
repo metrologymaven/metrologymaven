@@ -5,6 +5,9 @@
 #[path = "../../fid-geo-cad/tests/common/solids.rs"]
 mod solids;
 
+#[path = "../../fid-geo-dist/tests/common/prism.rs"]
+mod prism;
+
 use core::sync::atomic::AtomicBool;
 
 use fid_geo_cad::{
@@ -129,6 +132,22 @@ fn edges_off_their_faces_are_told() {
             [] => assert_eq!(gap, 0.0),
             [(0, off)] => assert!((off - gap).abs() < 1e-12, "{gap}: {off:e}"),
             x => panic!("{gap}: {x:?}"),
+        }
+    }
+}
+
+/// Points over a face that lies inside its edges at a sharp tip: the edge is nearest, the side is that of the face.
+#[test]
+fn points_beside_a_sharp_edge_keep_their_side() {
+    let part = |gap: f64| prism::Part { off: vec![0.0, -gap, 0.0], ..prism::tip(10.0, [prism::Side::Flat; 2]) };
+    let points = [[0.2107729146768017e-3, -2.2180040055347265e-3, 51.99961933307833e-3], [0.05, -1e-3, 0.03]];
+    for gap in [0.0, 1e-6, 1e-5, 3e-5] {
+        let body = part(gap).body();
+        let faces: Vec<FaceIx> = (0..body.faces().len()).map(|k| face(&body, k)).collect();
+        let f = field(&FaceSetTarget::new(&body, FRAME, &faces).unwrap(), &points).unwrap();
+        for (k, p) in points.iter().enumerate() {
+            let v = f.value(k).unwrap();
+            assert!((v + p[1]).abs() <= 1.1 * gap + 1e-9, "{gap}: {v} at {p:?}");
         }
     }
 }
