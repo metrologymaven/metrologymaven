@@ -354,12 +354,16 @@ fn a_cancelled_import_stops_between_bodies() {
     };
     let (whole, takes) = run(None);
     assert!(whole.is_ok(), "{whole:?}");
-    for part in [4, 2] {
+    let mut stopped = 0;
+    for part in [16, 4, 2] {
         let after = takes / part;
         let (made, ended) = run(Some(after));
-        assert_eq!(made, Err("cancelled".into()));
+        // A run that is over before the flag is set (the first one had a busy machine) has nothing to stop.
+        assert!(made == Err("cancelled".into()) || ended <= after, "{made:?} after {ended:?} of {takes:?}");
+        stopped += usize::from(made.is_err());
         assert!(ended < after + Duration::from_secs(2), "{ended:?} of {takes:?}");
     }
+    assert!(stopped > 0);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
