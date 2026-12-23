@@ -29,7 +29,7 @@ Checks a built body against the topological and geometric conditions the rest of
 ## Scope
 
 **In:**
-- Defect kinds: `OpenLoop`, `SelfIntersectingLoop`, `DanglingEdge`, `NonManifoldEdge`, `InconsistentOrientation`, `EdgeOffSurface`, `PcurveMismatch`, `PcurveFailed`, `SeamWinding`
+- Defect kinds: `OpenLoop`, `SelfIntersectingLoop`, `DanglingEdge`, `NonManifoldEdge`, `InconsistentOrientation`, `EdgeOffSurface`, `PcurveMismatch`, `PcurveFailed`, `SeamWinding`, `InsideOut`
 - One tolerance in metres for gaps and deviations (default 1e-7 m [unverified])
 - Report sorted by (defect kind order, entity ID), with measured values
 - An optional cap on reported defects with a `truncated` count
@@ -43,10 +43,11 @@ Checks a built body against the topological and geometric conditions the rest of
 - **REQ-GEO.CAD.TOPO.VALID-001** If consecutive coedges of a loop leave a 3D gap above tolerance, then validation shall report `OpenLoop { loop, gap_m }`.
 - **REQ-GEO.CAD.TOPO.VALID-002** If a loop's trimming polyline intersects itself or another loop of the same face, then validation shall report `SelfIntersectingLoop { loop }`.
 - **REQ-GEO.CAD.TOPO.VALID-003** If an edge is used by no coedge or by only one coedge in a body declared solid, then validation shall report `DanglingEdge { edge, uses }`, and if used by more than two faces in a solid, `NonManifoldEdge { edge, uses }`.
-- **REQ-GEO.CAD.TOPO.VALID-004** If the two coedges of a manifold edge in a solid traverse it in the same direction relative to their face senses, then validation shall report `InconsistentOrientation { edge }`.
+- **REQ-GEO.CAD.TOPO.VALID-004** If the two coedges of a manifold edge in a shell, closed or open, traverse it in the same direction relative to their face senses, then validation shall report `InconsistentOrientation { edge }`.
 - **REQ-GEO.CAD.TOPO.VALID-005** If an edge curve deviates from an adjacent face surface by more than tolerance at any of 33 sample parameters, then validation shall report `EdgeOffSurface { edge, face, deviation_m }`; if an imported pcurve disagrees with its edge curve by more than tolerance, `PcurveMismatch { coedge, deviation_m }`.
 - **REQ-GEO.CAD.TOPO.VALID-006** Validation shall take the body by shared reference and return a report only; it shall never modify, heal or rebuild the body.
 - **REQ-GEO.CAD.TOPO.VALID-007** The report shall list defects in a fixed order (kind order, then ascending entity ID), so the same body gives the same report bytes on every platform.
+- **REQ-GEO.CAD.TOPO.VALID-008** If the closed shell of a body that encloses the most encloses a negative volume, then validation shall report `InsideOut { shell, volume_m3 }`.
 
 ## Acceptance criteria
 
@@ -55,12 +56,15 @@ Checks a built body against the topological and geometric conditions the rest of
 - **AC-3** Given any body from AC-2, when validated, then its `body_digest` is unchanged afterwards.
 - **AC-4** Given a body with 50 defects and a cap of 20, then 20 defects are listed in fixed order and `truncated = 30`.
 - **AC-5** Given AC-2 on three OSes, then the reports are byte-identical in canonical JSON.
+- **AC-6** Given balls, tori, cylinders and cones cut by planes, boxes and cylinders, with 0 to 3 holes, turned and mirrored, with the seam and the poles inside, on the edge and outside of the face, when validated, then no defect of orientation is reported; and given the same bodies with every sense and every loop turned round, then `InsideOut` is.
 
 ## Design
 
 - **Registry command(s):** none; library leaf.
 - **Data structures:** `Defect` enum as in Scope with measured values; `ValidationReport { tolerance_m, defects: Vec<Defect>, truncated: u64 }`.
 - **Algorithm:** edge-use counts from GEO.CAD.TOPO.ADJ; loop gaps from evaluated coedge endpoints; self-intersection by a sweep over trimming polyline segments sorted by (min u, segment index) with exact orientation predicates; edge-to-surface distance by GEO.NURBS.INVERT of 33 edge samples onto each adjacent surface; pcurve disagreement from GEO.CAD.TOPO.PCURVE.
+- **Amendment (2026-12-23), REQ-004 on a surface with a period.** There the area of a loop in the chart says nothing about its sense: more than half of a ball, or a face that a pole is on the edge of, has its loops the other way round in the chart than a small patch, and a loop that winds has no area. So the loops of such a face are followed along lines of the chart: the boundary must enter and leave the material by turns (material on the left, on the right for a `Reversed` face). If it does, the face agrees with its sense, unless the material then runs up to an end of the surface that is no pole and no apex; loops round nothing that do that run the wrong way round, and the face disagrees. If it does not, the reason is `LoopsDisagree`; `AreaUndecided` where the crossings lie too close together to tell. On a sphere or a torus both sides of a loop are a face, so its loops never disagree with its sense; that is why REQ-008 is needed.
+- **REQ-008.** The volume is a third of the flux of the position through the faces, integrated over the trimmed chart of each face; its error is an estimate, not a proof [unverified]. It is judged for the closed shell with the largest value; smaller closed shells are voids or separate pieces and are not judged. A volume within its error, or a face whose side is not known, leaves the shell unchecked (`VolumeUndecided`, or the reason of the face). Where faces of a shell already look different ways, the edges say so and no volume is taken.
 - **Errors:** `BadTolerance`; defects are data, not errors.
 - **Determinism:** D0.
 - **Performance budget:** validation of a 10⁴-face body under 2 s single-threaded [unverified].
@@ -87,7 +91,7 @@ Checks a built body against the topological and geometric conditions the rest of
   - an inversion fault, a missing edge curve or an unknown surface makes the check unchecked.
 - **Accepted interpretations (to record in the erratum).**
   - REQ-003: a body is *declared solid* when at least one shell is declared closed. A DanglingEdge is then an edge used once in an open shell of that body.
-  - REQ-004: the builder already gives the two coedges of a closed-shell edge opposite senses, so the check compares each face's loops with its sense by winding. Relative to the face sense, the outer loop (the one marked outer, else the only loop, else the strictly largest by area) must turn counter-clockwise and every inner loop clockwise (TRIM's material-on-the-left rule). All of them the other way round means the face disagrees. Anything else leaves the face undetermined. An edge is reported when exactly one of its two faces disagrees, and is unchecked when either face is undetermined. A body that is inside out everywhere is consistent edge by edge and is not reported (a limitation).
+  - REQ-004: the builder already gives the two coedges of a closed-shell edge opposite senses, so the check compares each face's loops with its sense by winding. On a surface without a period, relative to the face sense, the outer loop (the one marked outer, else the only loop, else the strictly largest by area) must turn counter-clockwise and every inner loop clockwise (TRIM's material-on-the-left rule). All of them the other way round means the face disagrees. Anything else leaves the face undetermined. An edge of a closed or an open shell is reported when exactly one of its two faces disagrees, and is unchecked when either face is undetermined. A body that is inside out everywhere is consistent edge by edge; REQ-008 reports it.
   - SeamWinding is passed through on surfaces periodic in both directions, and for a loop that winds more than one period on any surface. A loop winding once on a cylinder, cone or sphere is a valid band or cap (PCURVE REQ-004).
   - AC-2: "exactly one seeded defect" means one seeded cause, with the defects derived from it listed too. An edge curve off its surface always also gives a PcurveFailed (derived pcurve) or a PcurveMismatch (imported pcurve), so `defects/edge_off_surface.json` expects both.
 - **MODEL erratum needed (owned by GEO.CAD.TOPO.MODEL): the line convention of `cube_labelled.json`.** The MODEL scripts give a line's direction in `axis` with a perpendicular `ref_dir`, but GEO.NURBS.ANALYTIC's line is `O + t X` along `ref_dir`. Read literally, the cube's edges do not meet, so AC-1 reads its lines with the two swapped, as the GEO.DIST.FACE tests already do. MODEL should either regenerate the cube with lines along `ref_dir` (updating its expected encodings and the GEO.DIST.FACE readers) or state the convention.
