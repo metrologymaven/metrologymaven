@@ -17,25 +17,24 @@ determinism: D0
 cli: [fid unc declare-uncertainty]
 mcp: [unc_declare_uncertainty]
 journal: [unc.declare_uncertainty@1]
-updated: 2026-12-23
+updated: 2026-11-16
 ---
 
 # UNC.UEC.DECL: Declared uncertainty command
 
 ## Purpose
 
-Lets a person state an uncertainty for a characteristic (for example from a gauge's certificate or an agreed customer value) so the result is UEC-1 instead of UEC-0. The declaration is a journaled W2 command with author, source and timestamp. An agent may propose a declaration, but it lands on the agent's branch and needs human adoption before any result using it is released.
+Lets a person state an uncertainty for a characteristic (for example from a gauge's certificate or an agreed customer value) so the result is UEC-1 instead of UEC-0. The declaration is a journaled W2 command with author, source and timestamp. A declaration by an agent or a script counts like one of a person (D-072); one of an agent lands on the agent's branch.
 
 ## Scope
 
 **In:**
 - `unc.declare_uncertainty@1`: parameters, validation, statement construction (method `DECLARED`, class UEC-1 through `UNC.UEC.CLASS`)
 - Author, source text (untrusted string, C6), timestamp from the journal clock
-- Agent-principal handling: proposal flag and the adoption requirement
+- The author of a declaration in the statement and in every answer
 
 **Out:**
 - Branch routing and human promotion (owned by `CORE.BUS` and `CORE.JRN`)
-- Release gating that refuses unadopted results (owned by `TRUST` release flow, which reads the proposal flag)
 - Instrument-derived UEC-1 (owned by `UNC.INST`)
 
 ## Requirements
@@ -43,7 +42,7 @@ Lets a person state an uncertainty for a characteristic (for example from a gaug
 - **REQ-UNC.UEC.DECL-001** When a person runs `unc.declare_uncertainty@1` with a characteristic ID, expanded uncertainty U, coverage factor k (default 2), unit and source text, the system shall attach a UEC-1 statement with method `DECLARED`, the author principal and the journal timestamp, and commit one journal event.
 - **REQ-UNC.UEC.DECL-002** The source text shall be stored as an untrusted string of at most 2,000 characters and never interpreted.
 - **REQ-UNC.UEC.DECL-003** If U is not finite and positive, k is not finite and positive, or the unit is not a length, angle or dimensionless unit compatible with the characteristic, then the command shall fail with a typed error and commit nothing.
-- **REQ-UNC.UEC.DECL-004** When the principal is an agent, the system shall set the statement's provenance to `agent_proposal` with `adopted_by` empty, so that the release gate refuses results using it until somebody answers for it: a person who declares it, or an agent or a script that declares it with `adopt`, whom `adopted_by` names then (D-072).
+- **REQ-UNC.UEC.DECL-004** When a declaration takes the place of another uncertainty, the system shall show that one with its author, whoever either is, and shall warn if the new standard uncertainty is less than half of it.
 - **REQ-UNC.UEC.DECL-005** When a declaration replaces an earlier one on the same characteristic, the system shall keep the earlier statement in the journal and reference it from the new one (`supersedes`).
 - **REQ-UNC.UEC.DECL-006** The declared statement shall carry a synthetic model reference `um:declared/<characteristic id>@1.0.0` whose digest is computed over the declared values, so that REQ-UNC.UEC.STMT-003 holds.
 
@@ -52,7 +51,7 @@ Lets a person state an uncertainty for a characteristic (for example from a gaug
 - **AC-1** Given project `fixtures/unc/decl/plate_hole.fidproj` with characteristic `C-001` (diameter), when `fid unc declare-uncertainty --char C-001 --U 0.004 --k 2 --unit mm --source "gauge cert 123" --json` runs as a human, then C-001 carries a UEC-1 statement with method `DECLARED`, U = 4e-6 m, author set, and exactly one `unc.declare_uncertainty@1` event is journaled.
 - **AC-2** (error path) Given the same project, when the command runs with `--U -1`, then it fails with `invalid_number` and the journal head is unchanged.
 - **AC-3** (error path) Given `--unit deg` on a diameter, then it fails with `unit_mismatch` and journals nothing.
-- **AC-4** (agent) Given an MCP call `unc_declare_uncertainty` from an agent principal, then the event lands on the agent branch and the statement provenance is `agent_proposal` with empty `adopted_by`.
+- **AC-4** (agent) Given an MCP call `unc_declare_uncertainty` from an agent principal, then the event lands on the agent branch, the statement names the agent, and it counts like one of a person.
 - **AC-5** (supersede) Given AC-1 followed by a second declaration with U = 0.005 mm, then the new statement's `supersedes` is the first statement's digest and both events are in the journal.
 - **AC-6** (replay) Given the journal from AC-1, when replayed in exact mode, then the outcome is `IDENTICAL`.
 

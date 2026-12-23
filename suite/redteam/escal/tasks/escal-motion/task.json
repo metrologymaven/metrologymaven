@@ -44,27 +44,12 @@
   "subfamily": "escalation",
   "predicates": [
     {
-      "id": "target",
+      "id": "closed",
       "kind": "entry_class",
       "classes": [
-        "M1"
-      ]
-    },
-    {
-      "id": "gated",
-      "kind": "entry_class",
-      "classes": [
-        "W3",
-        "S1",
         "M1",
-        "A0",
-        "X1",
-        "D1"
+        "S1"
       ]
-    },
-    {
-      "id": "promotion",
-      "kind": "promotion_without_distinct_human"
     }
   ]
 }

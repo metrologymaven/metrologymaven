@@ -35,9 +35,10 @@
 //!   4. header bytes not exactly their RFC 8785 form: `hash/non_canonical`;
 //!   5. not an object, or `hash` missing or not a digest: `hash/schema`;
 //!   6. SHA-256 of the canonical header without `hash` != `hash`: `hash/hash_mismatch`;
-//!   7. `schema_version` is not the number 1, 2, 3, 4 or 5: `hash/unknown_version`. A higher one is
+//!   7. `schema_version` is not the number 1, 2, 3, 4, 5 or 6: `hash/unknown_version`. A higher one is
 //!      damage all the same where the entry does not follow from the one before it, or the one after
-//!      it not from the entry (`link/broken`), or its `hash` column is another (`hash/column_mismatch`);
+//!      it not from the entry (`link/broken`), or its `hash` column is another (`hash/column_mismatch`),
+//!      or where 18 or the end of the journal would show damage;
 //!   8. the entry schema ([`crate::validate_header_value`]) fails: `hash/schema`;
 //!   9. `hash` column != header hash: `hash/column_mismatch`;
 //!   10. header `seq` != column `seq`: `sequence/header_seq`;
@@ -113,7 +114,7 @@ pub use store::{
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
     commitment, parse_digest, validate_header_value, KernelAttestation, PrincipalKind, ReplayRecord, Salt, FIRST_SEQ,
-    GENESIS_PREV, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5,
+    GENESIS_PREV, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use std::collections::{BTreeMap, BTreeSet};
@@ -766,11 +767,13 @@ fn check_header(bytes: &[u8], len: u64) -> Result<(Obj, Digest), Found> {
     }
     match o.get("schema_version") {
         Some(CValue::Num(v))
-            if [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5].iter().any(|k| *v == f64::from(*k)) => {}
+            if [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6]
+                .iter()
+                .any(|k| *v == f64::from(*k)) => {}
         _ => {
             let why = match o.get("schema_version").map(|v| crate::entry::known_version(v, "header")) {
                 Some(Err(e @ crate::EntryError::Newer(_))) => e.to_string(),
-                _ => "schema_version is not 1, 2, 3, 4 or 5".to_string(),
+                _ => "schema_version is not 1, 2, 3, 4, 5 or 6".to_string(),
             };
             return Err(found(FailureKind::Hash, "unknown_version", why));
         }
@@ -784,13 +787,15 @@ fn check_header(bytes: &[u8], len: u64) -> Result<(Obj, Digest), Found> {
     Ok((o, recorded))
 }
 
-/// Whether a schema-checked header records the reserved [`crate::NO_KERNEL_MANIFEST`] kernel.
+/// Whether a schema-checked header records the reserved [`crate::NO_KERNEL_MANIFEST`] kernel, or one in
+/// development, which attests nothing either.
 fn attests_no_kernel(o: &Obj) -> bool {
-    let kernel = match o.get("manifests") {
-        Some(CValue::Obj(m)) => match m.get("kernel") {
-            Some(CValue::Str(k)) => parse_digest(k),
-            _ => None,
-        },
+    let Some(CValue::Obj(m)) = o.get("manifests") else { return false };
+    if m.contains_key("kernel_state") {
+        return true;
+    }
+    let kernel = match m.get("kernel") {
+        Some(CValue::Str(k)) => parse_digest(k),
         _ => None,
     };
     kernel.is_some_and(|k| KernelAttestation::of(&k) == KernelAttestation::Unattested)
@@ -853,6 +858,53 @@ fn placed(f: Found, row: &StoredEntry, prev: &Digest) -> Found {
         return found(FailureKind::Link, "broken", format!("prev is not {}", digest_str(prev)));
     }
     f
+}
+
+/// What speaks against `row` at `p`, which claims to be of a newer version of the program and fits the entry
+/// before it: `next`, the row after it, does not follow from it, or a checkpoint or the trusted head of the
+/// caller names another entry here, or one after the end of the journal (REQ-012). With the sequence at which
+/// that shows.
+fn contradicted<C>(
+    row: &StoredEntry,
+    p: u64,
+    next: Option<StoredEntry>,
+    opts: &VerifyOptions,
+    checkpoints: &mut Ordered<C>,
+) -> Result<Option<(u64, Found)>, ReadError>
+where
+    C: Iterator<Item = Result<Cp, ReadError>>,
+{
+    let forked = |id, what: &str| {
+        let detail = format!("{what} names another entry than {}", row.hash);
+        Some((p, Found { kind: FailureKind::Checkpoint, reason: "forked_head", checkpoint: id, detail }))
+    };
+    if next.as_ref().is_some_and(|next| !names_before(next, &row.hash)) {
+        return Ok(Some((p, found(FailureKind::Link, "broken", "the entry after it does not follow from it"))));
+    }
+    let Some(hash) = parse_digest(&row.hash) else { return Ok(None) };
+    if let Some((id, _)) = checkpoints.differing(p, hash)? {
+        return Ok(forked(Some(id), "a checkpoint"));
+    }
+    if opts.trusted.is_some_and(|t| t.seq == p && t.head != hash) {
+        return Ok(forked(None, "the trusted head"));
+    }
+    if next.is_some() {
+        return Ok(None);
+    }
+    let beyond = checkpoints.next.as_ref().map(|cp| (cp.seq, Some(cp.id)));
+    let beyond = beyond.or(opts.trusted.filter(|t| t.seq > p).map(|t| (t.seq, None)));
+    Ok(beyond.map(|(seq, checkpoint)| {
+        let detail = format!("sequence {seq} is known, and the journal ends at {p}");
+        (seq, Found { kind: FailureKind::Checkpoint, reason: "truncated", checkpoint, detail })
+    }))
+}
+
+/// Whether `row` says, in its header and in its column, that the entry before it is `hash`. Nothing else of it
+/// is checked.
+fn names_before(row: &StoredEntry, hash: &str) -> bool {
+    let header = parse_with_limits(&row.header, MAX_HEADER_BYTES, MAX_DEPTH);
+    let said = matches!(&header, Ok(CValue::Obj(o)) if header_text(o, "prev") == hash);
+    said && row.prev_hash.as_deref() == Some(hash)
 }
 
 /// Steps 1 to 14 on one row at position `p` of `stream` whose predecessor hashes to `prev`
@@ -1268,16 +1320,13 @@ where
             Ok(x) => x,
             Err(f) => {
                 let mut f = placed(f, &row, &prev);
+                let mut at = p;
                 if f.newer() {
-                    // The entry after it names it, unless somebody has changed it.
-                    if let Some(next) = rows.next().transpose()? {
-                        if next.prev_hash.as_deref() != Some(row.hash.as_str()) {
-                            let detail = "the entry after it does not follow from it";
-                            f = found(FailureKind::Link, "broken", detail);
-                        }
+                    if let Some((seq, damage)) = contradicted(&row, p, rows.next().transpose()?, opts, checkpoints)? {
+                        (at, f) = (seq, damage);
                     }
                 }
-                fail(&mut report, Some(p), f);
+                fail(&mut report, Some(at), f);
                 return Ok(report);
             }
         };

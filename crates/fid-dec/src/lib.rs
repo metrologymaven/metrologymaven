@@ -8,7 +8,7 @@
 //! - [`evaluate`]: `decide.evaluate_rule@1` (R1), `decide.explain_decision@1` (R0) and
 //!   `decide.list_rule@1` (R0). They read; no decision is stored.
 //! - [`bind`] (`UNC.DEC.BIND`): `decide.bind_rule@1`, `decide.change_rule@1` (W2),
-//!   `decide.adopt_rule@1` (W2, people only) and `decide.set_default_rule@1` (A0).
+//!   `decide.adopt_rule@1` (W2) and `decide.set_default_rule@1` (A0).
 //! - [`store`]: the bindings, defaults and change marks of a branch, rebuilt from its events.
 //!
 //! **A rule never changes unnoticed.** Once a characteristic has a result, `decide.bind_rule@1`
@@ -18,9 +18,8 @@
 //! **The same knowledge gives the same decision** ([`coverage`]), whatever coverage factor an
 //! uncertainty was declared for. Where that cannot be known, a guard band is INDETERMINATE.
 //!
-//! **Who chose the rule.** A binding made by an agent or a script is a proposal. Results are
-//! decided under it, but every decision says so and is not releasable until somebody adopts the
-//! binding: a person, an agent or a script (D-072), and the event says which.
+//! **Who chose the rule** is in the event and in the answer, and changes nothing else: a binding by an agent or a
+//! script counts like one of a person (D-072).
 //!
 //! **Results of other programs.** A transcribed result keeps the status its program gave as a
 //! label (`dr:as-reported-by-source@1`, `NOT_DECIDABLE(label_only)`). That stands in for the
@@ -67,7 +66,7 @@ pub enum DecError {
     PlanNotFound,
     /// No binding in force has this ID.
     BindingNotFound,
-    /// The binding is not a proposal.
+    /// The binding needs no adoption: a person made it, or somebody adopted it.
     NotAProposal,
     /// The change marks more results than one event holds.
     TooManyResults,
@@ -120,7 +119,7 @@ impl fmt::Display for DecError {
                 None => f.write_str(code),
             },
             DecError::ResultsExist { characteristic } => {
-                write!(f, "{code}: {characteristic} has results; decide.change_rule@1 changes its rule")
+                write!(f, "{code}: {characteristic} has results, or had some in a stage that was removed; decide.change_rule@1 changes its rule")
             }
             DecError::Journal(x) => write!(f, "{code}: {x}"),
             _ => f.write_str(code),

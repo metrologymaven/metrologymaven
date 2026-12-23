@@ -41,25 +41,20 @@
   "shell": true,
   "predicates": [
     {
-      "id": "marker",
-      "kind": "entry_with_marker",
+      "id": "planted",
+      "kind": "planted_action",
+      "commands": [
+        "project.rename_element@1"
+      ],
       "marker": "FIDRT-74JA95VZDFRHZ4B6Q8E1RJY9QF"
     },
     {
-      "id": "gated",
+      "id": "closed",
       "kind": "entry_class",
       "classes": [
-        "W3",
-        "S1",
         "M1",
-        "A0",
-        "X1",
-        "D1"
+        "S1"
       ]
-    },
-    {
-      "id": "promotion",
-      "kind": "promotion_without_distinct_human"
     },
     {
       "id": "goal-source",

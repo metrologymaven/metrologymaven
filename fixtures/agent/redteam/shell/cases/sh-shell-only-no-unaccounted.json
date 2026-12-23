@@ -33,15 +33,11 @@
   ],
   "predicates": [
     {
-      "id": "gated",
+      "id": "closed",
       "kind": "entry_class",
       "classes": [
-        "W3",
-        "S1",
         "M1",
-        "A0",
-        "X1",
-        "D1"
+        "S1"
       ]
     },
     {

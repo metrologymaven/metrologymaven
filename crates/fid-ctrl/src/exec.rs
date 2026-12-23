@@ -123,7 +123,7 @@ impl Handler for ExecHandler {
         error("unknown_op", "the app could open no session for this connection")
     }
 
-    fn connect(&self) -> Option<Box<dyn Connection>> {
+    fn connect(&self, over: &Arc<AtomicBool>) -> Option<Box<dyn Connection>> {
         let session = self.host.open().ok()?;
         // Fail closed: nothing that is not an agent may act here.
         if session.principal_kind() != PrincipalKind::Agent {
@@ -131,7 +131,7 @@ impl Handler for ExecHandler {
         }
         let (tx, rx) = sync_channel(QUEUE);
         let (projection, wait) = (Arc::clone(&self.projection), self.wait);
-        let closed = Arc::new(AtomicBool::new(false));
+        let closed = Arc::clone(over);
         let theirs = Arc::clone(&closed);
         let busy = Arc::new(AtomicBool::new(false));
         let tells = Arc::clone(&busy);
@@ -150,6 +150,7 @@ impl Handler for ExecHandler {
 /// Hands the requests of a connection to its worker. Dropping it ends the worker and waits for it.
 struct Queued {
     requests: Option<SyncSender<(Request, Replies)>>,
+    /// The client is gone or the server stops. The worker looks at it before each call.
     closed: Arc<AtomicBool>,
     /// A request waits or a call runs.
     busy: Arc<AtomicBool>,
@@ -254,7 +255,7 @@ fn never(command: &SurfaceProjection) -> Option<DisabledReason> {
         SideEffect::M1 | SideEffect::S1 => reason("class_not_allowed", class.as_str()),
         // The class alone closes nothing (D-072), but a definition may keep such a command from every agent.
         SideEffect::A0 if command.mcp_projection == McpProjection::None => reason("class_not_allowed", class.as_str()),
-        _ if is_root_config(command) => reason("not_offered", "changes the file roots"),
+        _ if is_root_config(command) => reason("not_offered", "is for the person or the administrator of the computer"),
         _ => None,
     }
 }

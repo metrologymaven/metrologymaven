@@ -118,7 +118,7 @@ pub const NO_KERNEL_MANIFEST: Digest = Digest::from_bytes([
 ]);
 /// Schema versions of an entry that are read, and the members of its header, its manifests and its command, in byte
 /// order. A test compares them with `schema/entry.schema.json`: this crate does not link the journal.
-pub const ENTRY_VERSIONS: [f64; 5] = [1.0, 2.0, 3.0, 4.0, 5.0];
+pub const ENTRY_VERSIONS: [f64; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
 pub const HEADER_MEMBERS: [&str; 21] = [
     "agent_coedited",
     "ai_assistance",
@@ -142,7 +142,7 @@ pub const HEADER_MEMBERS: [&str; 21] = [
     "time",
     "upgrade",
 ];
-pub const MANIFESTS_MEMBERS: [&str; 2] = ["kernel", "registry"];
+pub const MANIFESTS_MEMBERS: [&str; 3] = ["kernel", "kernel_state", "registry"];
 pub const COMMAND_MEMBERS: [&str; 12] = [
     "algorithms",
     "args_commit",
@@ -895,13 +895,34 @@ pub(crate) fn checked_line(index: usize, line: &[u8]) -> Result<(Digest, Obj), S
     Ok((hash, o))
 }
 
+/// The kernel that a header attests, [`NO_KERNEL_MANIFEST`] if none. One in development is not released, so
+/// nothing calculated with it is checked against it: it counts as none (CORE.JRN.ENTRY REQ-027). Its state and
+/// version 6 come together, and never with the reserved digest (REQ-026).
+pub(crate) fn attested_kernel(m: &str, header: &Obj) -> Result<Digest, SelectError> {
+    let manifests = as_obj(m, get(m, header, "manifests", "shape")?, "manifests")?;
+    let named = get_digest(m, manifests, "kernel", "shape")?;
+    let sixth = header.get("schema_version") == Some(&CValue::Num(6.0));
+    match manifests.get("kernel_state") {
+        None if !sixth => Ok(named),
+        Some(CValue::Str(state)) if sixth && state == "development" && named != NO_KERNEL_MANIFEST => {
+            Ok(NO_KERNEL_MANIFEST)
+        }
+        _ => Err(bad(m, "shape", "manifests.kernel_state does not fit the version of the header")),
+    }
+}
+
 fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
     let m = SEGMENT_PATH;
     let (hash, o) = checked_line(index, line)?;
     let h = as_obj(m, get(m, &o, "header", "shape")?, "header")?;
     let manifests = as_obj(m, get(m, h, "manifests", "shape")?, "manifests")?;
     known(index, "manifests.", manifests, &MANIFESTS_MEMBERS)?;
-    let kernel = get_digest(m, manifests, "kernel", "shape")?;
+    let kernel = attested_kernel(m, h).map_err(|e| match e {
+        SelectError::Malformed { member, reason, detail } => {
+            SelectError::Malformed { member, reason, detail: format!("line {index}: {detail}") }
+        }
+        other => other,
+    })?;
     let kind = get_str(m, h, "kind", "shape")?;
     let command = match kind {
         "session_header" | "principal_upgrade" | "head_move" => None,
@@ -1339,9 +1360,11 @@ mod tests {
     #[test]
     #[allow(clippy::unwrap_used)]
     fn header_versions() {
-        let line = |version: f64| {
+        let with = |version: f64, state: Option<&str>, kernel: &Digest| {
             let s = |t: &str| CValue::Str(t.to_string());
-            let kernel = CValue::Obj([("kernel".to_string(), s(sha256(b"k").as_ref()))].into());
+            let mut manifests = BTreeMap::from([("kernel".to_string(), s(kernel.as_ref()))]);
+            manifests.extend(state.map(|state| ("kernel_state".to_string(), s(state))));
+            let kernel = CValue::Obj(manifests);
             let mut header = BTreeMap::from([
                 ("schema_version".to_string(), CValue::Num(version)),
                 ("kind".to_string(), s("session_header")),
@@ -1351,10 +1374,19 @@ mod tests {
             header.insert("hash".to_string(), s(hash.as_ref()));
             canonical("t", &CValue::Obj([("header".to_string(), CValue::Obj(header))].into())).unwrap()
         };
+        let named = sha256(b"k");
+        let line = |version: f64| with(version, None, &named);
         for version in ENTRY_VERSIONS {
-            assert!(parse_entry(0, &line(version)).is_ok(), "{version}");
+            // Version 6 is the one that says something of the kernel, and it says that.
+            let state = (version == 6.0).then_some("development");
+            let entry = parse_entry(0, &with(version, state, &named)).unwrap();
+            assert_eq!(entry.kernel, if state.is_some() { NO_KERNEL_MANIFEST } else { named }, "{version}");
+            let other = if state.is_some() { None } else { Some("development") };
+            assert!(parse_entry(0, &with(version, other, &named)).is_err(), "{version}");
         }
-        for version in [0.0, 1.5, 6.0] {
+        assert!(parse_entry(0, &with(6.0, Some("released"), &named)).is_err());
+        assert!(parse_entry(0, &with(6.0, Some("development"), &NO_KERNEL_MANIFEST)).is_err());
+        for version in [0.0, 1.5, 7.0] {
             assert!(parse_entry(0, &line(version)).is_err(), "{version}");
         }
     }

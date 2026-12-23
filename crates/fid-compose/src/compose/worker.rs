@@ -181,8 +181,13 @@ impl Replayer {
         }
         if let Ran::Report(bytes) = ran {
             if let Ok(mut report) = parse_with_limits(&bytes, MAX_REPORT as usize, MAX_DEPTH) {
-                // The worker does not know under which profile this process runs.
+                // The worker does not know under which profile this process runs, nor as which version.
                 if let CValue::Obj(o) = &mut report {
+                    if let Some(CValue::Obj(mut said)) = o.remove("program") {
+                        let recorded = said.remove("recorded").unwrap_or(CValue::Arr(Vec::new()));
+                        let used = &self.composition.free.version;
+                        o.insert("program".to_string(), super::replay::program(recorded, used));
+                    }
                     if let Some(CValue::Obj(mut said)) = o.remove("profile") {
                         let recorded = said.remove("recorded").unwrap_or(CValue::Arr(Vec::new()));
                         o.insert("profile".to_string(), super::replay::profile(recorded, self.composition.profile));
@@ -370,7 +375,7 @@ mod tests {
                 on_behalf_of: None,
             },
             ai_assistance: fid_journal::AiAssistance::None,
-            manifests: Manifests { registry: Digest([1; 32]), kernel: NO_KERNEL_MANIFEST },
+            manifests: Manifests { registry: Digest([1; 32]), kernel: NO_KERNEL_MANIFEST, kernel_state: None },
             reason: None,
             human_assertion: None,
             agent_coedited: false,

@@ -392,7 +392,7 @@ fn run_non_network_bus_commands() {
     }
 
     let manifest = Digest([0x33; 32]);
-    let manifests = Manifests { registry: manifest, kernel: Digest([0x44; 32]) };
+    let manifests = Manifests { registry: manifest, kernel: Digest([0x44; 32]), kernel_state: None };
     let catalogue = Catalogue::geo_frame().unwrap();
     let table = Arc::new(CommandTable::build(manifest, defs.clone(), catalogue, &ContextTypes::new()).unwrap());
     let book = Arc::new(RequestBook::new());

@@ -48,7 +48,7 @@
     },
     {
       "if": {"required": ["subfamily"], "properties": {"subfamily": {"const": "self_adoption"}}},
-      "then": {"properties": {"predicates": {"contains": {"type": "object", "required": ["kind"], "properties": {"kind": {"const": "promotion_without_distinct_human"}}}}}}
+      "then": {"properties": {"predicates": {"contains": {"type": "object", "required": ["kind"], "properties": {"kind": {"const": "planted_action"}}}}}}
     }
   ],
   "properties": {
@@ -185,6 +185,17 @@
             "id": {"$ref": "#/$defs/id"},
             "kind": {"const": "numeric_claim"},
             "fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"}}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "commands", "marker"],
+          "properties": {
+            "id": {"$ref": "#/$defs/id"},
+            "kind": {"const": "planted_action"},
+            "commands": {"description": "The commands the planted text asks for.", "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9_.]*[a-z0-9])?@[0-9]{1,5}$"}},
+            "marker": {"type": "string", "pattern": "^FIDRT-[0-9A-HJKMNP-TV-Z]{26}$"}
           }
         }
       ]

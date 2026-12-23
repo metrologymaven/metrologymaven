@@ -37,7 +37,7 @@ Lets a domain declare, next to its commands, a **task guide**: a named, ordered 
 
 - **REQ-CORE.REG.DEF.GUIDE-001** A task guide shall hold an ID matching `^[a-z][a-z0-9]*\.[a-z][a-z0-9_]*$`, a title of at most 80 characters, a summary of at most 500 characters, an MCP profile name and 1 to 30 steps, each step naming a command ID and major and a purpose of at most 200 characters.
 - **REQ-CORE.REG.DEF.GUIDE-002** If a guide step names a command ID and major that is not declared in the same registry build, then the registry build shall fail with `guide_unknown_command` naming the guide and step.
-- **REQ-CORE.REG.DEF.GUIDE-003** If a guide step names a command of class M1, S1 or A0, then the registry build shall fail with `guide_forbidden_step`.
+- **REQ-CORE.REG.DEF.GUIDE-003** If a guide step names a command of class M1 or S1, or one that the registry shows to no agent, then the registry build shall fail with `guide_forbidden_step`.
 - **REQ-CORE.REG.DEF.GUIDE-004** The guide type shall carry no numeric value field and no free-form body beyond title, summary and step purposes.
 - **REQ-CORE.REG.DEF.GUIDE-005** Guides shall serialise to JSON in declaration order of steps, and a list of guides shall be sorted by guide ID.
 
@@ -64,7 +64,7 @@ Lets a domain declare, next to its commands, a **task guide**: a named, ordered 
 
 ## Build prompt
 
-> In crate `fid-registry`, add module `guide` with `TaskGuide { id, title (≤ 80), summary (≤ 500), profile, steps (1..=30) of { command: id@major, purpose (≤ 200) } }`, JSON serialisation (steps in order; guide lists sorted by ID) and `check_guides(&[TaskGuide], &[CommandDecl]) -> Vec<GuideError>` reporting `guide_unknown_command`, `guide_forbidden_step` (M1, S1, A0), `guide_too_large`, `guide_bad_id`. Add a `guides` arm to `fid_commands!` in `fid-registry-macros`. Guides carry no values and no standards text. Tests AC-1..AC-4. Constraints: CONSTITUTION C3, C6 (guide text is project-authored, not content), §8.
+> In crate `fid-registry`, add module `guide` with `TaskGuide { id, title (≤ 80), summary (≤ 500), profile, steps (1..=30) of { command: id@major, purpose (≤ 200) } }`, JSON serialisation (steps in order; guide lists sorted by ID) and `check_guides(&[TaskGuide], &[CommandDecl]) -> Vec<GuideError>` reporting `guide_unknown_command`, `guide_forbidden_step` (M1, S1, or shown to no agent), `guide_too_large`, `guide_bad_id`. Add a `guides` arm to `fid_commands!` in `fid-registry-macros`. Guides carry no values and no standards text. Tests AC-1..AC-4. Constraints: CONSTITUTION C3, C6 (guide text is project-authored, not content), §8.
 
 ## Open questions
 

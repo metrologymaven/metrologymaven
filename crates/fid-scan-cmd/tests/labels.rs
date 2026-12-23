@@ -136,7 +136,14 @@ fn labels_copy_field_values_and_follow_their_field() {
     assert_eq!(shown.len(), 2);
     assert!(p.label(f).is_none() && p.label(id(77)).is_none());
     let drawn = p.label(label[0]).unwrap();
-    assert_eq!((drawn.anchor, drawn.frame, drawn.value), ([0.0502, 0.0499, 0.0003], FRAME, Some(want)));
+    // It stands at the point that was read, and the element keeps what was asked for.
+    let sample = bumps(1.).vertex(at([50, 50]) as u64).unwrap();
+    assert_eq!((drawn.anchor, drawn.frame, drawn.value), (sample, FRAME, Some(want)));
+    let asked = [0.0502, 0.0499, 0.0003];
+    assert_eq!(field(&report, "asked_at_m"), &V::Arr(asked.map(V::Num).to_vec()));
+    let away = asked.iter().zip(sample).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+    assert_eq!(num(field(&report, "asked_distance_m")), away);
+    assert_eq!(field(&far, "asked_distance_m"), &V::Null);
     assert_eq!((drawn.quantity.as_str(), drawn.source, drawn.source_digest), ("deviation", f, p.elements[&f].digest()));
     assert_eq!((drawn.edge_limited, drawn.note), (false, None));
     // A field has no decision, and a label of a field that is gone says so.

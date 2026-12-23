@@ -220,7 +220,7 @@ fn enter_with(kind: PrincipalKind, branch: &str, command: &str, class: SideEffec
         time: EntryTime { utc: "2026-12-22T00:00:00.000Z".to_string(), mono_ns: 1, sync: "synced".to_string() },
         principal: PrincipalDraft { kind, identity: text("a"), on_behalf_of: None },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: digest, kernel: digest },
+        manifests: Manifests { registry: digest, kernel: digest, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,

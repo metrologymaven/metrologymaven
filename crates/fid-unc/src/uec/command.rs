@@ -4,6 +4,7 @@ use super::declare::{statement, Authored, Declarations, DeclareEvent};
 use super::explain::{explain, Explanation, DEFAULT_TOP, MAX_TOP};
 use super::UecError;
 use crate::model_store::AuthorKind;
+use crate::propagate::InForceRow;
 use crate::results::{Results, MAX_ID_BYTES};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
@@ -63,10 +64,6 @@ pub struct DeclareParams {
     pub source: String,
     #[fid(description = "The coverage probability the source gives, between 0 and 1.", min_length = 1, max_length = MAX_NUMBER_BYTES)]
     pub coverage_p: Option<String>,
-    #[fid(
-        description = "For an agent or a script: true answers for it at once, so that results under it can be released. Without it, it is a proposal. Anybody may answer, and the record names who did. A person always does."
-    )]
-    pub adopt: Option<bool>,
 }
 
 /// Result of `unc.declare_uncertainty@1`.
@@ -80,16 +77,18 @@ pub struct DeclareResult {
     pub statement_digest: String,
     #[fid(description = "SHA-256 of the statement it replaces.", pattern = Digest::PATTERN)]
     pub supersedes: Option<String>,
-    #[fid(description = "True when an agent or a script declared it.")]
-    pub proposal: bool,
+    #[fid(description = "Who declared it.")]
+    pub by: String,
+    #[fid(description = "What the author is: human, agent or script.")]
+    pub author_kind: String,
     #[fid(
-        description = "Who answered for the proposal at once (adopt). While it is missing for a proposal, results under it cannot be released: declare the same with adopt."
+        description = "The largest of all other uncertainties there were for this, with who stated it: earlier ones, and the one that the results file claims. The last one before is not always it."
     )]
-    pub adopted_by: Option<String>,
+    pub replaced: Option<InForceRow>,
     #[fid(
-        description = "False for a proposal when somebody answers for another uncertainty of the characteristic. That one stays, and this one is shown beside it."
+        description = "What to look at before relying on it, for example that it is much smaller than the one before."
     )]
-    pub in_force: bool,
+    pub warnings: Vec<String>,
 }
 
 const RESULT_DOC: &str = "The ID of the result, or of a characteristic that has exactly one result.";
@@ -134,7 +133,7 @@ fn authorise(principal: &Principal, def: &CommandDef) -> Result<(), UecError> {
     id = "unc.declare_uncertainty",
     major = 1,
     title = "Declare uncertainty",
-    description = "States an expanded uncertainty for a characteristic, with its coverage factor and where it comes from. Its results without an evaluated uncertainty then carry a UEC-1 statement with method DECLARED, which stays marked as claimed. An earlier declaration is superseded, not removed. What an agent or a script declares is a proposal, unless it is declared with adopt.",
+    description = "States an expanded uncertainty for a characteristic, with its coverage factor and where it comes from. Its results without an evaluated uncertainty then carry a UEC-1 statement with method DECLARED, which stays marked as claimed. An earlier declaration is superseded, not removed. The statement names who declared it, and counts the same whoever that is. If it is much smaller than the one before, the answer says so.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,
@@ -155,9 +154,12 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
         crate::model_store::StoreError::PolicyRefused { reason } => UecError::PolicyRefused { reason },
         _ => UecError::Internal("branch rule"),
     })?;
-    let adopt = params.adopt.unwrap_or(false);
     let characteristic = ctx.results.characteristic(&params.char)?;
     let by = ctx.principal.id().as_str().to_owned();
+    let only = match characteristic.results.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    };
     let authored = Authored {
         characteristic: characteristic.id,
         u: params.u,
@@ -167,22 +169,27 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
         coverage_p: params.coverage_p,
         source: params.source,
     };
-    let in_force = ctx.declarations.replaces(&authored.characteristic, kind != AuthorKind::Human && !adopt);
-    let before = ctx.declarations.get(&authored.characteristic).filter(|_| in_force);
-    let supersedes = before.map(|d| d.statement.digest());
-    let statement = statement(&authored, characteristic.quantity, ctx.catalogue, &by, (kind, adopt), supersedes)?;
+    let before = ctx.declarations.get(&authored.characteristic).cloned();
+    let supersedes = before.as_ref().map(|d| d.statement.digest());
+    let statement = statement(&authored, characteristic.quantity, ctx.catalogue, &by, kind, supersedes)?;
     let event = DeclareEvent { authored, statement, author_kind: kind, by, branch: ctx.branch.to_owned() };
     event.to_canonical_bytes()?;
     ctx.journal.commit(&event).map_err(UecError::Journal)?;
     ctx.declarations.restore(&event)?;
+    // Where the characteristic has one result, what was calculated for it and what its file claims count as well.
+    let of_result = only.and_then(|id| ctx.results.result(&id).ok());
+    let of_result = of_result.map(|r| ctx.declarations.in_force(&r)).transpose()?;
+    let now = of_result.filter(|now| now.statement == event.statement);
+    let now = now.unwrap_or_else(|| ctx.declarations.declared(event.characteristic(), event.statement.clone()));
     Ok(DeclareResult {
         characteristic: event.characteristic().to_owned(),
         class: event.statement.class().wire().to_owned(),
         statement_digest: event.statement.digest().as_str().to_owned(),
         supersedes: supersedes.map(|d| d.as_str().to_owned()),
-        proposal: event.statement.provenance().proposal,
-        adopted_by: event.statement.provenance().adopted_by.clone(),
-        in_force,
+        warnings: now.warnings(),
+        replaced: now.replaced.as_ref().map(InForceRow::of),
+        author_kind: event.author_kind.as_str().to_owned(),
+        by: event.by,
     })
 }
 
@@ -190,7 +197,7 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
     id = "unc.show_statement",
     major = 1,
     title = "Show uncertainty statement",
-    description = "Returns the uncertainty statement of a result, or the one with a digest, as it is stored: class, method, numbers, model, sources and who answers for it. A result without one gives a UEC-0 statement with the reason and no number.",
+    description = "Returns the uncertainty statement of a result, or the one with a digest, as it is stored: class, method, numbers, model, sources and who stated it. A result without one gives a UEC-0 statement with the reason and no number.",
     side_effect = R0,
     mcp_projection = Exposed,
     determinism = D0,
@@ -241,7 +248,10 @@ pub fn explain_result(ctx: &mut UecCtx<'_>, params: ExplainParams) -> Result<Exp
     authorise(ctx.principal, &__fid_command_explain_result().def)?;
     let result = ctx.results.result(&params.result)?;
     let in_force = ctx.declarations.in_force(&result)?;
-    explain(&result.id, &in_force, params.top.unwrap_or(DEFAULT_TOP))
+    let mut out = explain(&result.id, &in_force, params.top.unwrap_or(DEFAULT_TOP))?;
+    let files = ctx.results.same_value_from(&result)?;
+    out.same_value_from = files.iter().map(|d| d.as_str().to_owned()).collect();
+    Ok(out)
 }
 
 fid_commands![declare_uncertainty, show_statement, explain_result];
@@ -271,7 +281,7 @@ pub fn dispatch(ctx: &mut UecCtx<'_>, command: &str, params: &CValue) -> Result<
     let req = |k: &str| opt(k)?.ok_or(UecError::BadParams { detail: "missing parameter" });
     match command {
         DECLARE_UNCERTAINTY => {
-            known(&["U", "adopt", "char", "coverage_p", "k", "source", "unit"])?;
+            known(&["U", "char", "coverage_p", "k", "source", "unit"])?;
             let r = declare_uncertainty(
                 ctx,
                 DeclareParams {
@@ -281,25 +291,23 @@ pub fn dispatch(ctx: &mut UecCtx<'_>, command: &str, params: &CValue) -> Result<
                     unit: req("unit")?,
                     source: req("source")?,
                     coverage_p: opt("coverage_p")?,
-                    adopt: match o.get("adopt") {
-                        None => None,
-                        Some(CValue::Bool(b)) => Some(*b),
-                        Some(_) => return Err(UecError::BadParams { detail: "adopt is not true or false" }),
-                    },
                 },
             )?;
             let text = |s: String| CValue::Str(s);
             let mut out = BTreeMap::from([
                 ("characteristic".to_owned(), text(r.characteristic)),
                 ("class".to_owned(), text(r.class)),
-                ("proposal".to_owned(), CValue::Bool(r.proposal)),
-                ("in_force".to_owned(), CValue::Bool(r.in_force)),
+                ("by".to_owned(), text(r.by)),
+                ("author_kind".to_owned(), text(r.author_kind)),
+                ("warnings".to_owned(), CValue::Arr(r.warnings.into_iter().map(text).collect())),
                 ("statement_digest".to_owned(), text(r.statement_digest)),
             ]);
             if let Some(s) = r.supersedes {
                 out.insert("supersedes".to_owned(), text(s));
             }
-            out.extend(r.adopted_by.map(|by| ("adopted_by".to_owned(), text(by))));
+            if let Some(before) = &r.replaced {
+                out.insert("replaced".to_owned(), before.to_value());
+            }
             Ok(CValue::Obj(out))
         }
         SHOW_STATEMENT => {

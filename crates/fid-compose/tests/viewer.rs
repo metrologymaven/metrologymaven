@@ -125,7 +125,7 @@ fn proposal(project: &Path, parent: &str) -> Uuid {
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::Authored,
-        manifests: Manifests { registry, kernel: fid_journal::NO_KERNEL_MANIFEST },
+        manifests: Manifests { registry, kernel: fid_journal::NO_KERNEL_MANIFEST, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,

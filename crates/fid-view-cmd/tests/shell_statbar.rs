@@ -336,7 +336,8 @@ fn live_bus_statbar_r0_handlers_min_fid_d035_and_lod_recovery() {
             .expect("Journal::open"),
     );
 
-    let manifests = Manifests { kernel: CanonDigest(kernel_digest.to_bytes()), registry: manifest_canon };
+    let manifests =
+        Manifests { kernel: CanonDigest(kernel_digest.to_bytes()), registry: manifest_canon, kernel_state: None };
     let router = Arc::new(SessionRouter::new(BranchName::parse("main").unwrap()));
     let activity = Arc::new(ActivityLog::new(tmp.path().join("alog"), ActivityLogConfig::default(), manifests));
     let bus = Bus::new(BusParts {

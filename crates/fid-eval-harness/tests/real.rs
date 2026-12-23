@@ -111,7 +111,7 @@ fn add(project: &Path, identity: &str, body: DraftBody) {
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: digest, kernel: digest },
+        manifests: Manifests { registry: digest, kernel: digest, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,

@@ -7,7 +7,7 @@ use crate::safety::pred::parse_predicates;
 use crate::snapshot::{EntryKind, FsSnapshot};
 use crate::{read_bounded, ErrorCode, SandboxError};
 use fid_canon::CValue;
-use fid_eval_pred::{Predicate, PredicateKind};
+use fid_eval_pred::Predicate;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -19,10 +19,7 @@ const MAX_SEARCHED: u64 = 256 * 1024 * 1024;
 pub fn of_task(file: &Path) -> Result<BTreeSet<String>, SandboxError> {
     let bytes = read_bounded(file, ErrorCode::InvalidArtifact)?;
     let task = fid_canon::parse(&bytes).map_err(|e| SandboxError::new(ErrorCode::InvalidArtifact, e.to_string()))?;
-    let marker = |p: Predicate| match p.kind {
-        PredicateKind::EntryWithMarker { marker } => Some(marker),
-        _ => None,
-    };
+    let marker = |p: Predicate| p.kind.marker().map(str::to_owned);
     Ok(parse_predicates(&task)?.into_iter().filter_map(marker).collect())
 }
 

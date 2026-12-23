@@ -807,7 +807,11 @@ impl UserSettingsLayoutBus {
         let mut handlers = HandlerSet::new();
         register_layout_handlers(&mut handlers, Arc::clone(&state))?;
 
-        let manifests = Manifests { kernel: CanonDigest(kernel_manifest_digest.to_bytes()), registry: manifest_canon };
+        let manifests = Manifests {
+            kernel: CanonDigest(kernel_manifest_digest.to_bytes()),
+            registry: manifest_canon,
+            kernel_state: None,
+        };
         let router = Arc::new(SessionRouter::new(
             BranchName::parse("main")
                 .map_err(|e| BusError::Internal(InternalReason::InvariantViolated, Detail::new(&e.to_string())))?,

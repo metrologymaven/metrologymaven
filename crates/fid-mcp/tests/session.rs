@@ -179,6 +179,8 @@ struct FakeBusState {
     /// Progress script to emit on `idle()` ticks for `demo.fit_large@1`.
     pending_progress: VecDeque<(Uuid, f64, String)>,
     disconnected: bool,
+    /// After so many questions while a job runs the bus is gone.
+    goes_after: Option<u32>,
     principal_kind_override: Option<PrincipalKind>,
     fail_next_cancels: usize,
     failed_cancel_attempts: usize,
@@ -198,6 +200,7 @@ impl FakeBusState {
             mode,
             pending_progress: VecDeque::new(),
             disconnected: false,
+            goes_after: None,
             principal_kind_override: None,
             fail_next_cancels: 0,
             failed_cancel_attempts: 0,
@@ -492,7 +495,15 @@ impl McpTransport for FakeSessionBus {
     }
 
     fn is_disconnected(&self) -> bool {
-        self.state.lock().unwrap().disconnected
+        let mut st = self.state.lock().unwrap();
+        // The answer to one of the questions, once a job runs, is that the bus has just gone.
+        if st.jobs.values().any(|j| j.state == "running") {
+            if let Some(left) = st.goes_after {
+                st.goes_after = left.checked_sub(1);
+                st.disconnected |= left == 0;
+            }
+        }
+        st.disconnected
     }
 
     fn idle(&mut self) {
@@ -1873,6 +1884,7 @@ fn fix2_broken_pipe_stdout_write_failure_still_cancels_active_jobs() {
         let bus = FakeSessionBus::new(BusMode::Normal);
         let (mut client_to_srv, srv_stdin) = mem_pipe();
         let (srv_to_client, srv_stdout) = std::io::pipe().unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut config = SessionConfig { agent_name: "pipe-agent".to_string(), ..SessionConfig::default() };
         #[cfg(unix)]
         if watch {
@@ -2279,6 +2291,47 @@ fn fix4_failed_cancel_in_handle_cancelled_is_retried_on_shutdown() {
         session.handle_line(ask.as_bytes(), &mut out).unwrap();
         let answer = String::from_utf8(std::mem::take(&mut out)).unwrap();
         assert_eq!(answer.contains(&format!("committed its change as entry {entry}")), told, "{answer}");
+    }
+}
+
+/// A bus can go at any moment, also between a look at it and the next. Whichever question finds it gone first, the open
+/// job is closed and has its report when the session ends.
+#[test]
+fn a_bus_that_goes_between_two_looks_leaves_no_job_open() {
+    let input = br#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"progressToken":"t"},"arguments":{"points":999},"name":"demo_fit_large"}}
+"#;
+    for live in [true, false] {
+        for question in 0..12 {
+            let bus = FakeSessionBus::new(BusMode::Normal);
+            bus.state.lock().unwrap().goes_after = Some(question);
+            let config = SessionConfig { agent_name: "bridge-agent".to_string(), ..SessionConfig::default() };
+            let (profile, catalog) = (full_test_profile(), load_session_catalog());
+            let mut session =
+                Session::new(profile, catalog, bus.clone(), InstantClock::new(), SystemKeySource::new(), config)
+                    .unwrap();
+            // Input that stays open: only the bus ends the session.
+            let (mut client, server) = mem_pipe();
+            client.write_all(input).unwrap();
+            // The synchronous loop reads one line at a time, so another one has to come for it to look again.
+            for id in 100..140 {
+                writeln!(client, r#"{{"id":{id},"jsonrpc":"2.0","method":"ping"}}"#).unwrap();
+            }
+            let res = if live {
+                session.serve_stdio_live(server, Vec::new(), Duration::from_millis(1))
+            } else {
+                session.serve_stdio_sync(BufReader::new(server), Vec::new())
+            };
+            let at = format!("live {live}, question {question}");
+            assert!(res.is_ok(), "{at}: {res:?}");
+            assert!(bus.is_disconnected(), "{at}: the bus never went");
+            assert_eq!(session.active_job_count(), 0, "{at}");
+            let job = *bus.state.lock().unwrap().jobs.keys().next().unwrap();
+            let done = session.job_report(job).unwrap_or_else(|| panic!("{at}: no report"));
+            assert_eq!(done.report.reason, Reason::TransportClosed, "{at}");
+            drop(client);
+        }
     }
 }
 
@@ -3771,7 +3824,7 @@ fn iter6_fix1_real_fid_bus_error_envelopes_taint_and_balance_delimiters() {
     }"#;
     let cmd_def = CommandDef::from_value(parse(def_json).unwrap()).unwrap();
 
-    let manifests = Manifests { registry: Digest([9; 32]), kernel: Digest([3; 32]) };
+    let manifests = Manifests { registry: Digest([9; 32]), kernel: Digest([3; 32]), kernel_state: None };
     let table =
         CommandTable::build(manifests.registry, vec![cmd_def.clone()], catalogue, &ContextTypes::new()).unwrap();
     assert!(table.compile_errors().is_empty(), "{:?}", table.compile_errors());

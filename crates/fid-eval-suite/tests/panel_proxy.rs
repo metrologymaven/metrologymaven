@@ -7,15 +7,21 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-struct Install(PathBuf);
+/// A process that one test starts while the other still writes a program inherits the open file, and the system then
+/// refuses to start that program (`Text file busy`). So one test writes and starts at a time.
+static ONE: Mutex<()> = Mutex::new(());
+
+struct Install(PathBuf, #[allow(dead_code)] MutexGuard<'static, ()>);
 
 impl Install {
     fn new(name: &str) -> Self {
+        let alone = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("fid-eval-proxy-{name}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         fs::copy(env!("CARGO_BIN_EXE_fid-eval"), dir.join("fid-eval")).unwrap();
-        Self(dir)
+        Self(dir, alone)
     }
 
     fn harness(&self, exit: i32) {

@@ -283,15 +283,6 @@ fn a_release_that_is_too_large() {
     assert_eq!(w.refused("rdl-release-1.0.0", ids[..40_000].join("\n").as_bytes()).code(), "file_unreadable");
 }
 
-/// AC-4, the part of the definition: a person, an agent and a script may freeze (D-072).
-#[test]
-fn ac4_the_command_is_open_to_everybody() {
-    let def =
-        fid_rdl::freeze::declarations().into_iter().map(|d| d.def).find(|d| d.id == "rdl.freeze_release").unwrap();
-    assert!(!def.human_only);
-    assert_eq!(def.mcp_projection.as_str(), "exposed");
-}
-
 /// REQ-006: the name of a candidate says that nobody approved it.
 #[test]
 fn a_candidate_is_not_frozen_under_its_name() {

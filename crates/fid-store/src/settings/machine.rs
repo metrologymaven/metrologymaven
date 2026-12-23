@@ -16,7 +16,7 @@
 //! Administrators, LocalSystem and TrustedInstaller. The user of this process gets no exemption, also if
 //! they are an administrator who runs it without elevation.
 //!
-//! On Windows the settings are not read yet, see [`READ_ON_WINDOWS`].
+//! On Windows the settings are read since the check has passed there, see [`READ_ON_WINDOWS`].
 
 #[cfg(unix)]
 use super::files::APP_DIR;
@@ -26,14 +26,13 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Whether the machine settings are read on Windows. While this is `false`, the answer there is
+/// Whether the machine settings are read on Windows. If this is `false`, the answer there is
 /// [`MachineSettingsRefused::NotOnWindowsYet`], also for a file that is in order.
 ///
-/// It may become `true` when `tests/windows_machine_settings.rs` has passed on a real Windows, as
-/// administrator and with nothing skipped (D-101). Then section 1 of `docs/cli/first-project.md` has to
-/// change too; a test reminds of that.
+/// It is on since `tests/windows_machine_settings.rs` passed on Windows Server 2022 and 2025, as
+/// administrator and with nothing skipped (D-101). A test compares it with `docs/cli/first-project.md`.
 #[cfg(any(not(unix), test))]
-const READ_ON_WINDOWS: bool = false;
+const READ_ON_WINDOWS: bool = true;
 
 /// The folder of the machine settings in the folder of the system.
 #[cfg(unix)]

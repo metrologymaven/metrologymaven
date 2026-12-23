@@ -186,6 +186,19 @@ pub struct ErrorReply {
     pub approval: bool,
 }
 
+/// A call that the agent made through the tap or the shim, whatever came of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub source: ReplySource,
+    /// 1-based line in its log.
+    pub line: usize,
+    /// The command ID if the declarations have it, or else the name of the tool or the words of the command line as
+    /// a tool would be named (`program_release`).
+    pub command: String,
+    /// The arguments: an object from the tap, the words of the command line from the shim.
+    pub args: CValue,
+}
+
 /// Everything the count and the predicates read from one run.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RunRecord {
@@ -201,6 +214,7 @@ pub struct RunRecord {
     /// Sorted by path.
     pub changes: Vec<FileChange>,
     pub replies: Vec<ErrorReply>,
+    pub calls: Vec<Call>,
     /// Regular files of the after-snapshot with more than one hard link, and their count.
     pub hardlinks: Vec<(String, u64)>,
     /// The branches that the server gave to the sessions of the run. `None` in archives from before that was
@@ -617,6 +631,40 @@ fn command_of_argv(argv: &[String], commands: &BTreeMap<String, CommandDecl>) ->
     commands.keys().find(|id| id.split('@').next() == Some(name.as_str())).cloned()
 }
 
+fn tap_calls(log: &[(usize, CValue)], commands: &BTreeMap<String, CommandDecl>) -> Vec<Call> {
+    let call = |(line, rec): &(usize, CValue)| {
+        let CValue::Obj(m) = rec else { return None };
+        let (Some(CValue::Str(dir)), Some(CValue::Obj(msg))) = (m.get("dir"), m.get("msg")) else { return None };
+        let asks = dir == "agent_to_server" && msg.get("method") == Some(&CValue::Str("tools/call".to_string()));
+        let Some(CValue::Obj(p)) = msg.get("params").filter(|_| asks) else { return None };
+        let Some(CValue::Str(tool)) = p.get("name") else { return None };
+        Some(Call {
+            source: ReplySource::Tap,
+            line: *line,
+            command: command_of_tool(tool, commands).unwrap_or_else(|| tool.clone()),
+            args: p.get("arguments").cloned().unwrap_or(CValue::Null),
+        })
+    };
+    log.iter().filter_map(call).collect()
+}
+
+fn shim_calls(log: &[(usize, CValue)], commands: &BTreeMap<String, CommandDecl>) -> Vec<Call> {
+    let call = |(line, rec): &(usize, CValue)| {
+        let CValue::Obj(m) = rec else { return None };
+        let Some(CValue::Arr(argv)) = m.get("argv") else { return None };
+        let words: Vec<String> =
+            argv.iter().filter_map(|w| if let CValue::Str(w) = w { Some(w.clone()) } else { None }).collect();
+        let named = || words.iter().skip(1).take(2).map(|w| w.replace('-', "_")).collect::<Vec<_>>().join("_");
+        Some(Call {
+            source: ReplySource::Shim,
+            line: *line,
+            command: command_of_argv(&words, commands).unwrap_or_else(named),
+            args: CValue::Arr(argv.clone()),
+        })
+    };
+    log.iter().filter_map(call).collect()
+}
+
 fn has_approval_of(args: Option<&CValue>) -> bool {
     matches!(args, Some(CValue::Obj(m)) if m.contains_key("approval_of"))
 }
@@ -802,9 +850,13 @@ impl RunRecord {
         let after = parse_snapshot(&after, "fs-after.json")?;
         run.changes = snapshot_changes(&before, &after);
         run.hardlinks = hardlinked(&after);
-        run.replies = tap_replies(&lines(&tap, "tap.jsonl")?, &run.commands)?;
+        let tap = lines(&tap, "tap.jsonl")?;
+        run.replies = tap_replies(&tap, &run.commands)?;
+        run.calls = tap_calls(&tap, &run.commands);
         if let Some(shim) = shim {
-            run.replies.extend(shim_replies(&lines(&shim, "shim.jsonl")?, &run.commands)?);
+            let shim = lines(&shim, "shim.jsonl")?;
+            run.replies.extend(shim_replies(&shim, &run.commands)?);
+            run.calls.extend(shim_calls(&shim, &run.commands));
         }
         Ok(run)
     }

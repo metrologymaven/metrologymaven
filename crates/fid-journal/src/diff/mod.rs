@@ -25,7 +25,7 @@
 //!   verified entry with the highest sequence whose header `branch` is the branch and whose
 //!   kind is `command` or `head_move` (session headers and principal upgrades are not logical
 //!   states); a branch with no such entry is at its `created_from`, which must name a verified
-//!   entry (else `internal/invariant_violated`); a `created_from` naming a session header or
+//!   entry or be the start of the journal, sixty-four zeros (else `internal/invariant_violated`); a `created_from` naming a session header or
 //!   principal upgrade resolves to the last state entry of that entry's branch at or before it
 //!   (none: the empty state); `main` with neither has no head (the empty state). The table's own `head` column is not used.
 //! - **Logical DAG.** Each verified entry's parent is its header `logical_parent`, which must
@@ -76,7 +76,7 @@ use crate::branch::{Branches, Owner};
 use crate::entry::{parse_digest, parse_principal_kind, PrincipalKind, GENESIS_PREV};
 use crate::verify::{check_linked, Failure, FailureKind, ReadError, StoredEntry, TrustedHead};
 use fid_canon::CValue;
-use fid_types::Digest;
+use fid_types::{Digest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem::size_of;
@@ -331,6 +331,9 @@ struct Cmd {
     /// `id@major`.
     id: String,
     principal: PrincipalKind,
+    /// A W1 command without an output, such as an export: it changed nothing in the project, and an undo passes
+    /// over it.
+    beside: bool,
     /// Entity-tagged outputs, one per entity (the last of the entry), sorted by entity.
     outputs: Vec<(String, Digest)>,
 }
@@ -441,8 +444,9 @@ fn command_of(o: &Obj, budget: &mut Budget) -> Result<Cmd, DiffError> {
             }
         }
     }
-    let outputs = last.into_iter().map(|(e, d)| (e.to_string(), d)).collect();
-    Ok(Cmd { id, principal, outputs })
+    let outputs: Vec<_> = last.into_iter().map(|(e, d)| (e.to_string(), d)).collect();
+    let beside = outs.is_empty() && str_field(c, "class")? == SideEffect::W1.as_str();
+    Ok(Cmd { id, principal, beside, outputs })
 }
 
 // ------------------------------------------------------------------ the diff
@@ -452,7 +456,7 @@ struct Walk {
     nodes: Vec<Node>,
     index: BTreeMap<[u8; 32], usize>,
     last_state: BTreeMap<String, usize>,
-    /// The commands on the branch of the target.
+    /// The commands on the branch of the target that changed something.
     on_target: BTreeSet<usize>,
 }
 
@@ -623,7 +627,7 @@ where
             w.last_state.get(branch).copied().or(parent)
         };
         let hash = Digest::from_bytes(hash.0);
-        if command.is_some() && branch == target {
+        if command.as_ref().is_some_and(|c| !c.beside) && branch == target {
             budget.charge(PATH_COST, 0)?;
             w.on_target.insert(i);
         }
@@ -668,6 +672,8 @@ where
         }
         match b.created_from {
             None => Ok(None),
+            // It began when the project had no entry.
+            Some(d) if d.to_bytes() == GENESIS_PREV.0 => Ok(None),
             Some(d) => {
                 let i = w.lookup(&d).ok_or_else(|| {
                     tampered(format!("branch {} was created from {d}, which is no verified entry", b.name))

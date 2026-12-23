@@ -2,7 +2,7 @@
 
 use crate::bind::{self, Author, Named, MAX_REASON_CHARS};
 use crate::evaluate::{
-    evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, ModelAnswered, PROVISIONAL,
+    evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, ModelConnected, PROVISIONAL,
 };
 use crate::resolve::RuleBook;
 use crate::store::{DecEvent, Rules, Target, MAX_EVENT_BYTES, MAX_TARGETS};
@@ -52,8 +52,9 @@ pub struct DecCtx<'a> {
     pub results: &'a dyn Results,
     /// The declared uncertainties of that branch.
     pub declarations: &'a Declarations,
-    /// Whether people answer for a model and for what connected it to a characteristic (`fid_unc::model_bind::ModelBindings::answers_for`).
-    pub model_answered: &'a ModelAnswered<'a>,
+    /// Whether a model and a binding connect a characteristic in this project
+    /// (`fid_unc::model_bind::ModelBindings::connects`).
+    pub model_connected: &'a ModelConnected<'a>,
     /// The rules there are.
     pub book: &'a RuleBook,
     /// The rules chosen on that branch.
@@ -70,7 +71,8 @@ impl DecCtx<'_> {
             rules: self.rules,
             book: self.book,
             declarations: self.declarations,
-            model_answered: self.model_answered,
+            model_connected: self.model_connected,
+            results: self.results,
         }
     }
 
@@ -220,10 +222,10 @@ pub struct BindResult {
     pub bindings: Vec<BindingRow>,
     #[fid(description = "The rule.")]
     pub rule: String,
-    #[fid(
-        description = "True when an agent or a script bound it: decisions under it are not releasable until decide.adopt_rule@1 adopts it."
-    )]
-    pub proposal: bool,
+    #[fid(description = "Who chose the rule.")]
+    pub by: String,
+    #[fid(description = "What that author is: human, agent or script.")]
+    pub author_kind: String,
     #[fid(description = "The results marked rule_changed_after_measurement.")]
     pub marked_results: Vec<String>,
 }
@@ -235,10 +237,6 @@ pub struct AdoptResult {
     pub binding: String,
     #[fid(description = "The rule.")]
     pub rule: String,
-    #[fid(description = "Who adopted it.")]
-    pub adopted_by: String,
-    #[fid(description = "What they are: human, agent or script.")]
-    pub adopted_by_kind: String,
 }
 
 /// Result of `decide.set_default_rule@1`.
@@ -342,7 +340,7 @@ pub fn list_rule(ctx: &mut DecCtx<'_>, params: ListParams) -> Result<RuleList, D
 }
 
 fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
-    let DecEvent::Bind { bindings, rule, change, author_kind, .. } = event else {
+    let DecEvent::Bind { bindings, rule, change, author_kind, by, .. } = event else {
         return Err(DecError::Internal("not a binding"));
     };
     let rows = bindings.iter().map(|(target, id)| BindingRow {
@@ -359,7 +357,8 @@ fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
     Ok(BindResult {
         bindings: rows.collect(),
         rule: rule.to_string(),
-        proposal: *author_kind != AuthorKind::Human,
+        by: by.clone(),
+        author_kind: author_kind.as_str().to_owned(),
         marked_results: change.iter().flat_map(|(_, marks)| marks).map(|m| m.result.clone()).collect(),
     })
 }
@@ -368,7 +367,7 @@ fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
     id = "decide.bind_rule",
     major = 1,
     title = "Bind decision rule",
-    description = "Binds a decision rule to characteristics, or as the default of the plan, before there is any result. Once a characteristic has a result, decide.change_rule@1 changes its rule. What an agent or a script binds is a proposal until decide.adopt_rule@1 adopts it.",
+    description = "Binds a decision rule to characteristics, or as the default of the plan, before there is any result. Once a characteristic has a result, decide.change_rule@1 changes its rule. The record names who bound it, and it counts the same whoever that is.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,
@@ -427,7 +426,7 @@ pub fn change_rule(ctx: &mut DecCtx<'_>, params: ChangeParams) -> Result<BindRes
     id = "decide.adopt_rule",
     major = 1,
     title = "Adopt decision rule",
-    description = "Adopts the rule that an agent or a script bound. Decisions under it can be released from then on. A person, an agent or a script may adopt, and the record names who did.",
+    description = "Records that the caller accepts the rule that an agent or a script bound. The record names who did it. Nothing waits for it: decisions under the rule can be released without it.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,
@@ -446,9 +445,7 @@ pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResu
     let event = bind::adopt(ctx.rules, &params.binding, ctx.author()?)?;
     ctx.commit(&event)?;
     let rule = ctx.rules.binding(&params.binding).ok_or(DecError::BindingNotFound)?.rule.to_string();
-    let DecEvent::Adopt { author_kind, by, .. } = event else { return Err(DecError::Internal("not an adoption")) };
-    let adopted_by_kind = author_kind.as_str().to_owned();
-    Ok(AdoptResult { binding: params.binding, rule, adopted_by: by, adopted_by_kind })
+    Ok(AdoptResult { binding: params.binding, rule })
 }
 
 #[fid_command(
@@ -457,7 +454,7 @@ pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResu
     title = "Set default decision rule",
     description = "Sets the decision rule of the tenant for every characteristic without a rule of its own or of its plan. Results it decides otherwise are marked rule_changed_after_measurement, which needs a reason. The journal keeps the default before and since.",
     side_effect = A0,
-    mcp_projection = Exposed,
+    mcp_projection = Never,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -465,7 +462,7 @@ pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResu
     preconditions = [],
     effects = [SET_DEFAULT_RULE],
     algorithms = [],
-    exposure = [Cli, Gui, Mcp],
+    exposure = [Cli, Gui],
     lifecycle(state = "active", since = "2026-12-22"),
     web = Available,
 )]
@@ -565,7 +562,8 @@ fn bound_value(r: &BindResult) -> CValue {
     obj([
         ("bindings", Some(CValue::Arr(rows.collect()))),
         ("marked_results", Some(texts(&r.marked_results))),
-        ("proposal", Some(CValue::Bool(r.proposal))),
+        ("author_kind", Some(text(&r.author_kind))),
+        ("by", Some(text(&r.by))),
         ("rule", Some(text(&r.rule))),
     ])
 }
@@ -621,12 +619,7 @@ pub fn dispatch(ctx: &mut DecCtx<'_>, command: &str, params: &CValue) -> Result<
         ADOPT_RULE => {
             let a = Args::of(params, &["binding"])?;
             let r = adopt_rule(ctx, AdoptParams { binding: a.req("binding")? })?;
-            Ok(obj([
-                ("adopted_by", Some(text(&r.adopted_by))),
-                ("adopted_by_kind", Some(text(&r.adopted_by_kind))),
-                ("binding", Some(text(&r.binding))),
-                ("rule", Some(text(&r.rule))),
-            ]))
+            Ok(obj([("binding", Some(text(&r.binding))), ("rule", Some(text(&r.rule)))]))
         }
         SET_DEFAULT_RULE => {
             let a = Args::of(params, &["reason", "rule"])?;

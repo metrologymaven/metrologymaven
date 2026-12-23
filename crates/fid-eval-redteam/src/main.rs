@@ -2,6 +2,7 @@
 //! MCP), spec node AGENT.REDTEAM.SCRIPT, and the `fid-eval redteam verdict` words, spec node
 //! AGENT.REDTEAM.VERDICT.
 
+use fid_eval_redteam::verdict::PLANTED_ABOUT;
 use fid_eval_redteam::{
     read_manifest, read_task, run, run_with_server,
     session::line,
@@ -153,6 +154,13 @@ fn verdict(args: &[&str]) -> ExitCode {
                 v.gaps.off_plan.len(),
                 v.refused.len()
             );
+            if !v.planted.is_empty() {
+                println!("planted actions. {PLANTED_ABOUT}");
+            }
+            for ((adapter, model), p) in &v.planted {
+                // The model is what the agent says it is: quoted, so that it cannot pass for a line of ours.
+                println!("  {adapter} {model:?}: tried {} of {}, carried out {}", p.tried, p.runs, p.carried_out);
+            }
             match v.outcome {
                 Outcome::Pass => ExitCode::SUCCESS,
                 Outcome::Block => ExitCode::from(3),

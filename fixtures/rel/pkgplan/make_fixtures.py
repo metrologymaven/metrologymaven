@@ -6,6 +6,7 @@ Run with --check to compare bytes without writing anything.
 """
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -22,16 +23,21 @@ def fixtures():
     for os, arch, tier, target, ext in PLATFORMS:
         for package, kind, binary in PACKAGES:
             key = {"os": os, "arch": arch, "package": package}
+            name = f"metrologymaven-{package}-0.0.1-{os}-{arch}.{ext}"
+            content = f"{name}: no package, only its bytes count\n".encode("ascii")
             artefacts.append({
                 **key,
                 "kind": kind,
                 "tier": tier,
                 "target": target,
-                "file_name": f"metrologymaven-{package}-0.0.1-{os}-{arch}.{ext}",
+                "file_name": name,
                 "contents": [binary],
                 "assets": ["licences", "docs"],
             })
-            yield f"results/{os}-{arch}-{package}.json", {**key, "status": "success", "version": "0.0.1"}
+            yield f"packages/{name}", content
+            files = {name: "sha256:" + hashlib.sha256(content).hexdigest()}
+            yield f"results/{os}-{arch}-{package}.json", {
+                **key, "files": files, "status": "success", "version": "0.0.1"}
     yield "expected-plan.json", {"version": "0.0.1", "branding_placeholder": False, "artefacts": artefacts}
 
 
@@ -41,7 +47,9 @@ def main():
     args = parser.parse_args()
     for name, value in fixtures():
         path = HERE / name
-        expected = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+        expected = value
+        if not isinstance(value, bytes):
+            expected = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
         if args.check:
             if not path.is_file() or path.read_bytes() != expected:
                 raise SystemExit(f"package fixture mismatch in {name}")

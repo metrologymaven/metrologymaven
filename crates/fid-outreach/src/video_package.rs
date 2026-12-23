@@ -6,6 +6,7 @@ use crate::site::{
     build::escape,
     import::{hash_bytes, read_bounded},
 };
+use crate::video_encoded::{Compare, Compared, RECORD};
 use crate::{content_check, qa::a11y::html, shot_check, video_captions, video_edl};
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -14,6 +15,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 pub(crate) const TEXT_LIMIT: u64 = 2_000_000;
 pub(crate) type Object = BTreeMap<String, CValue>;
@@ -121,20 +123,34 @@ impl Finding {
     }
 }
 
-fn report(mut findings: Vec<Finding>, json: bool) -> Result<ExitCode, String> {
+fn report(mut findings: Vec<Finding>, compared: Option<Compared>, json: bool) -> Result<ExitCode, String> {
     findings.sort();
     findings.dedup();
     let mut out = std::io::stdout().lock();
     if json {
-        let value = CValue::Obj(BTreeMap::from([
+        let mut value = BTreeMap::from([
             ("findings".into(), CValue::Arr(findings.iter().map(Finding::json).collect())),
             ("ok".into(), CValue::Bool(findings.is_empty())),
-        ]));
-        out.write_all(&content_check::canonical(&value)?).map_err(io_error)?;
+        ]);
+        if let Some(Compared { full, program }) = compared {
+            value.insert("compared".into(), CValue::Str(if full { "full" } else { "reduced" }.into()));
+            value.insert("compared_by".into(), CValue::Str(program.to_string()));
+        }
+        out.write_all(&content_check::canonical(&CValue::Obj(value))?).map_err(io_error)?;
     } else {
         for finding in &findings {
             let at = finding.at.map(|(k, n)| format!(" {k} {n}")).unwrap_or_default();
             writeln!(out, "{} {}{at}", finding.code, finding.file).map_err(io_error)?;
+        }
+        if let Some(Compared { full, program }) = compared {
+            let what = if full {
+                "every picture was compared with its whole frame"
+            } else {
+                "reduced check: every picture was compared with the small one in reference.png, which came with the \
+                 video from the same person. That the comparison with the whole frames was made at recording is \
+                 what encoding.json states. This check cannot repeat it"
+            };
+            writeln!(out, "{what} ({program})").map_err(io_error)?;
         }
         writeln!(out, "{} findings", findings.len()).map_err(io_error)?;
     }
@@ -264,7 +280,13 @@ fn journal_file(root: &Path, name: &str) -> Result<Option<std::path::PathBuf>, S
     Ok(Some(path))
 }
 
-fn package(root: &Path, roster: &Path, author: &str, findings: &mut Vec<Finding>) -> Result<(), String> {
+fn package(
+    root: &Path,
+    roster: &Path,
+    author: &str,
+    how: &Compare,
+    findings: &mut Vec<Finding>,
+) -> Result<Option<Compared>, String> {
     for name in ["video.md", "edit.toml", "captions.vtt", "transcript.txt", "caption-review.toml"] {
         if !file(&root.join(name))? {
             findings.push(Finding::new(name, "file_missing"));
@@ -273,7 +295,9 @@ fn package(root: &Path, roster: &Path, author: &str, findings: &mut Vec<Finding>
     if media(root)?.is_none() {
         findings.push(Finding::new("media.webm or media.mp4", "file_missing"));
     }
-    for name in ["journal", "segments"] {
+    // A file that was encoded from frames has no segments; its cut is checked against its record.
+    let encoded = file(&root.join(RECORD))?;
+    for name in ["journal", "segments"].into_iter().filter(|name| !encoded || *name != "segments") {
         let path = root.join(name);
         if !metadata(&path)?.is_some_and(|m| m.is_dir())
             || fs::read_dir(&path).map_err(io_error)?.next().transpose().map_err(io_error)?.is_none()
@@ -314,9 +338,10 @@ fn package(root: &Path, roster: &Path, author: &str, findings: &mut Vec<Finding>
     } else {
         findings.push(Finding::new("video.md", "path_escape"));
     }
+    let mut compared = None;
     let length = if file(&root.join("edit.toml"))? {
         let edits = video_edl::parse(root, findings)?;
-        video_edl::verify(root, &edits, journal.as_deref(), findings)?;
+        compared = video_edl::verify(root, &edits, journal.as_deref(), how, findings)?;
         Some(edits.duration_ns)
     } else {
         None
@@ -324,7 +349,7 @@ fn package(root: &Path, roster: &Path, author: &str, findings: &mut Vec<Finding>
     if file(&root.join("captions.vtt"))? && file(&root.join("transcript.txt"))? {
         video_captions::check(root, length, roster, author, findings)?;
     }
-    Ok(())
+    Ok(compared)
 }
 
 fn marker(root: &Path, status: &Path) -> Result<Option<String>, String> {
@@ -379,8 +404,9 @@ fn embed(root: &Path, status: &Path, out: &Path) -> Result<(), String> {
 
 fn run(cmd: &str, args: &[String]) -> Result<ExitCode, String> {
     let keys: &[&str] = match cmd {
-        "video-edl" => &["--package"],
-        "video-captions" | "video-package" => &["--package", "--roster", "--author"],
+        "video-edl" => &["--package", "--frames", "--compare", "--decoder", "--timeout"],
+        "video-captions" => &["--package", "--roster", "--author"],
+        "video-package" => &["--package", "--roster", "--author", "--frames", "--compare", "--decoder", "--timeout"],
         "shot-check" => &["--root"],
         "video-embed" => &["--package", "--status", "--out"],
         _ => return Err(format!("unknown command {cmd}")),
@@ -390,7 +416,15 @@ fn run(cmd: &str, args: &[String]) -> Result<ExitCode, String> {
     if !metadata(root)?.is_some_and(|m| m.is_dir()) {
         return Err(format!("InputUnreadable: {}", root.display()));
     }
+    let seconds = args.get("--timeout").unwrap_or("3600").parse::<u32>().ok().filter(|s| *s > 0);
+    let how = Compare {
+        frames: args.get("--frames").map(Into::into),
+        program: args.get("--compare").map(Into::into),
+        decoder: args.get("--decoder").map(Into::into),
+        timeout: Duration::from_secs(seconds.ok_or("invalid timeout")?.into()),
+    };
     let mut findings = Vec::new();
+    let mut compared = None;
     match cmd {
         "shot-check" => shot_check::check(root, &mut findings)?,
         "video-embed" => {
@@ -409,7 +443,7 @@ fn run(cmd: &str, args: &[String]) -> Result<ExitCode, String> {
             };
             let path = journal_file(root, &name)?.ok_or("InputUnreadable: path_escape")?;
             let journal = read(&path, video_edl::JOURNAL_LIMIT)?;
-            video_edl::verify(root, &edits, Some(&journal), &mut findings)?;
+            compared = video_edl::verify(root, &edits, Some(&journal), &how, &mut findings)?;
         }
         _ => {
             let roster = Path::new(args.required("--roster")?);
@@ -418,14 +452,14 @@ fn run(cmd: &str, args: &[String]) -> Result<ExitCode, String> {
                 return Err("missing author".into());
             }
             if cmd == "video-package" {
-                package(root, roster, author, &mut findings)?;
+                compared = package(root, roster, author, &how, &mut findings)?;
             } else {
                 let edits = video_edl::parse(root, &mut findings)?;
                 video_captions::check(root, Some(edits.duration_ns), roster, author, &mut findings)?;
             }
         }
     }
-    report(findings, args.flag("--json"))
+    report(findings, compared, args.flag("--json"))
 }
 
 /// Dispatch the five media commands with their command name removed from args.

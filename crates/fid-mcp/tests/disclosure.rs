@@ -1507,7 +1507,7 @@ front_door = [
     let idx = resolve_profiles(&proj, &[spec]).unwrap();
 
     let catalogue = Catalogue::geo_frame().unwrap();
-    let manifests = Manifests { registry: Digest([5; 32]), kernel: Digest([6; 32]) };
+    let manifests = Manifests { registry: Digest([5; 32]), kernel: Digest([6; 32]), kernel_state: None };
     let table =
         CommandTable::build(manifests.registry, vec![show_def.clone()], catalogue, &ContextTypes::new()).unwrap();
     assert!(table.compile_errors().is_empty());

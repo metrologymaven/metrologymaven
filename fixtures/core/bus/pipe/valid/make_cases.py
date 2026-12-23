@@ -1015,6 +1015,12 @@ RECORD = obj_schema(
             "type": "object",
             "description": "What the command is to be called with, as the requester gave it.",
         }}),
+        "quantities": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "What the plain numbers among the parameters count, as the definition of the command says "
+                           "it, for example points[0][0] = 25.4 m. A value with its unit beside it is not repeated.",
+        },
         "requester": principal_schema("Who filed the request."),
         "filed_at_head": digest_schema("Branch head when the request was filed."),
         "state": STATES,
@@ -1142,6 +1148,9 @@ REAL_CASES = [
     ("list_result_uppercase_id", "request.list_requests@1", "result", {"requests": [rec(request=REQ.upper())]}),
     ("list_result_missing", "request.list_requests@1", "result", {"requests": [rec(filed_at_head=None)]}),
     ("list_result_commitment", "request.list_requests@1", "result", {"requests": [rec(params_commitment="sha256:x")]}),
+    ("list_result_with_quantities", "request.list_requests@1", "result",
+     {"requests": [rec(quantities=["points[0][0] = 25.4 m"])]}),
+    ("list_result_with_a_bare_quantity", "request.list_requests@1", "result", {"requests": [rec(quantities=[25.4])]}),
     ("list_result_with_params", "request.list_requests@1", "result", {"requests": [rec(params={"untrusted": {"name": "x"}})]}),
     ("list_result_params_unmarked", "request.list_requests@1", "result", {"requests": [rec(params={"name": "x"})]}),
     ("list_result_params_text", "request.list_requests@1", "result", {"requests": [rec(params="x")]}),

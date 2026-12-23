@@ -54,7 +54,7 @@
       "promotion": true,
       "kernel_evaluating": false,
       "manual_reading": false,
-      "human_only": true,
+      "human_only": false,
       "named_in": "CORE.JRN.BR"
     },
     "journal.promote_protected_branch@1": {
@@ -80,6 +80,150 @@
       "manual_reading": false,
       "human_only": false,
       "named_in": "CORE.STO.SET"
+    },
+    "inspect.import_points@1": {
+      "class": "W2",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
+    },
+    "project.rename_element@1": {
+      "class": "W2",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
+    },
+    "export.results_csv@1": {
+      "class": "W1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
+    },
+    "egress.send@1": {
+      "class": "X1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
+    },
+    "request.file_request@1": {
+      "class": "W1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
+    },
+    "decide.set_default_rule@1": {
+      "class": "A0",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
+    },
+    "program.release@1": {
+      "class": "W3",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
+    },
+    "sign.sign_record@1": {
+      "class": "S1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
+    },
+    "request.withdraw_request@1": {
+      "class": "W1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "CORE.BUS.POL.PROJ"
+    },
+    "decide.adopt_rule@1": {
+      "class": "W2",
+      "promotion": true,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "UNC.DEC.BIND"
+    },
+    "report.adopt_fai@1": {
+      "class": "W2",
+      "promotion": true,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "RPT.FORMS.FINAL.CHECK"
+    },
+    "device.open_session@1": {
+      "class": "D1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "HAL.ACQ.SESS.LIFE"
+    },
+    "device.start_acquisition@1": {
+      "class": "D1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "HAL.ACQ.INGEST.CMDS"
+    },
+    "cmm.request_run@1": {
+      "class": "M1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "CMM.EXEC"
+    },
+    "cmm.approve_ticket@1": {
+      "class": "M1",
+      "promotion": true,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "CMM.EXEC.AUTHN"
+    },
+    "cmm.request_hold@1": {
+      "class": "W1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "CMM.EXEC"
+    },
+    "cmm.jog_axis@1": {
+      "class": "M1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "placeholder"
+    },
+    "request.approve_request@1": {
+      "class": "W3",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "human_only": false,
+      "named_in": "CORE.BUS.POL.PROJ"
     }
   }
 }

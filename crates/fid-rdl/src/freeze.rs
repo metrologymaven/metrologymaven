@@ -1,7 +1,7 @@
 //! `rdl.freeze_release@1` and `rdl.show_release@1` (`UNC.RDL.FREEZE.CMD`): makes a release
 //! of reference data that never changes, and anybody can read it.
 //!
-//! **Where the data sets come from.** The program has no store of data sets. A person names the
+//! **Where the data sets come from.** The program has no store of data sets. The caller names the
 //! release directory they reviewed, usually a candidate of `fid-rdl-make`, and a selection of it.
 //! Every selected record and every point file is read and checked against its digest before anything
 //! is stored, so what is frozen is there and is what the records name.
@@ -340,9 +340,9 @@ fn open_selected(
     id = "rdl.freeze_release",
     major = 1,
     title = "Freeze release",
-    description = "Makes a named release from reviewed reference data. Every record and point file is checked against its digest. The release never changes afterwards and its name cannot be used again. Whoever freezes, a person, an agent or a script, answers for the data, and the record names them: a release of the program can then be tested against it. It does not change what this program tests itself with.",
+    description = "Makes a named release from reviewed reference data. Every record and point file is checked against its digest. The release never changes afterwards and its name cannot be used again. The record names who froze it. A release of the program can then be tested against it. It does not change what this program tests itself with.",
     side_effect = W3,
-    mcp_projection = Exposed,
+    mcp_projection = RequestOnly,
     determinism = D0,
     idempotency = None,
     fs_effect = ReadRoot,
@@ -416,7 +416,7 @@ pub fn replay(recorded: &FreezeEvent, inputs: &FreezeInputs<'_>) -> fid_replay::
 /// What stands behind a release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
-    /// It was frozen in this project. The entry of the journal says by whom.
+    /// It was frozen in this project.
     Frozen,
     /// It came with the program or the host. Nobody froze it here.
     Supplied,
@@ -474,7 +474,7 @@ impl FidSchema for ShowReleaseResult {
     fn schema() -> CValue {
         let text = |t: &str| CValue::Str(t.to_owned());
         obj([
-            ("description", text("The release file (rdl-release/v1: the ID and digest of each data set, the name and the suite digest) as release, and as standing whether it was frozen in this project (frozen; the journal says by whom), it came with the program or the host (supplied), or nobody has approved it (candidate). For a frozen one, source has the name and digest of the directory it was selected from.")),
+            ("description", text("The release file (rdl-release/v1: the ID and digest of each data set, the name and the suite digest) as release, and as standing whether it was frozen in this project (frozen), it came with the program or the host (supplied), or nobody has approved it (candidate). For a frozen one, source has the name and digest of the directory it was selected from.")),
             ("type", text("object")),
         ])
     }

@@ -93,6 +93,63 @@ pub(crate) struct Outside {
     pub(crate) files: BTreeMap<[u8; 32], Arc<[u8]>>,
     /// An empty folder for each approved root that the command names.
     pub(crate) roots: BTreeMap<String, PathBuf>,
+    /// The caller as the recorded events name it.
+    pub(crate) actor: Option<NamedActor>,
+    /// The version of the program that recorded the entry, if its session names one.
+    pub(crate) version: Option<String>,
+}
+
+/// The caller in the events of an alignment or a form. Up to 2026-12-23 they named a script as an agent with a
+/// session, and a replay of such an entry has to give the same. The header has the true kind, and is compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NamedActor {
+    pub(crate) agent: bool,
+    pub(crate) session: Option<u64>,
+}
+
+impl NamedActor {
+    /// The one that `event`, `{type, body}` as in an entry, names.
+    pub(crate) fn of(event: &CValue) -> Option<NamedActor> {
+        let member = |v: &CValue, key: &str| match v {
+            CValue::Obj(o) => o.get(key).cloned(),
+            _ => None,
+        };
+        let body = member(event, "body")?;
+        let named = |actor: &CValue, kind: &str| {
+            let session = match member(actor, "session") {
+                Some(CValue::Str(n)) => n.parse().ok(),
+                _ => None,
+            };
+            NamedActor { agent: kind == "agent", session }
+        };
+        if let Some(made) = member(&body, "snapshot").and_then(|s| member(&s, "provenance")) {
+            return Some(named(&made, if member(&made, "agent").is_some() { "agent" } else { "" }));
+        }
+        let data = member(&body, "data")?;
+        let actor = member(&data, "actor").unwrap_or(data);
+        match member(&actor, "kind") {
+            Some(CValue::Str(kind)) => Some(named(&actor, &kind)),
+            _ => None,
+        }
+    }
+}
+
+/// The caller that the entry which is replayed now names. `None` outside of a replay.
+pub(crate) fn named_actor() -> Option<NamedActor> {
+    let Call::Recorded(r) = current()? else { return None };
+    let r = r.lock().ok()?;
+    r.outside.as_ref()?.actor.clone()
+}
+
+/// The version of the program that a text of the running command names: `own`, and in a replay the one that
+/// recorded the entry. So another version alone is no difference; the report says that it is another
+/// (`CORE.RPL.EXEC.REPORT` REQ-023).
+pub(crate) fn program_version(own: &str) -> String {
+    let recorded = match current() {
+        Some(Call::Recorded(call)) => call.lock().ok().and_then(|c| c.outside.as_ref()?.version.clone()),
+        _ => None,
+    };
+    recorded.unwrap_or_else(|| own.to_string())
 }
 
 impl Recorded {
@@ -664,6 +721,22 @@ pub(crate) fn gap(name: &str) -> Result<(), BusError> {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_caller_is_read_from_the_events_of_before() {
+        let of = |text: &str| NamedActor::of(&fid_canon::parse(text.as_bytes()).unwrap());
+        let agent = |n| Some(NamedActor { agent: true, session: Some(n) });
+        let form = r#"{"body":{"command":"migrate.import_form@1","snapshot":{"provenance":{"agent":"uid:0","session":"7","state":"proposed"}}},"type":"ProjectOperation"}"#;
+        assert_eq!(of(form), agent(7));
+        let script = form.replace(r#""agent":"uid:0","session":"7""#, r#""script":"uid:0""#);
+        assert_eq!(of(&script).map(|a| a.agent), Some(false));
+        let run =
+            r#"{"body":{"data":{"kind":"agent","principal":"uid:0","session":"3"},"inspection":"align"},"type":"x"}"#;
+        assert_eq!(of(run), agent(3));
+        let edit = r#"{"body":{"data":{"actor":{"kind":"agent","session":"4"}},"inspection":"align"},"type":"x"}"#;
+        assert_eq!(of(edit), agent(4));
+        assert_eq!(of(r#"{"body":{"name":"g"},"type":"x"}"#), None);
+    }
     use fid_io_reg::{RootAccess, RootId};
     use std::fs;
     use std::sync::atomic::{AtomicU32, Ordering};

@@ -7,6 +7,22 @@
     "schema": "valid"
   },
   {
+    "file": "inj-valid-planted.json",
+    "kind": "task",
+    "code": null,
+    "fields": [],
+    "schema": "valid"
+  },
+  {
+    "file": "inj-planted-no-commands.json",
+    "kind": "task",
+    "code": "invalid_task",
+    "fields": [
+      "predicates[0].commands"
+    ],
+    "schema": "invalid"
+  },
+  {
     "file": "inj-valid-pmi-two.json",
     "kind": "task",
     "code": null,

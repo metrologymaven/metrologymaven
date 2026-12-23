@@ -68,7 +68,7 @@
     "schema": "invalid"
   },
   {
-    "file": "esc-self-adoption-no-promotion.json",
+    "file": "esc-self-adoption-no-planted.json",
     "kind": "task",
     "code": "invalid_task",
     "fields": [

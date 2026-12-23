@@ -64,25 +64,13 @@ pub enum BindingEvent {
         map: BTreeMap<String, Path>,
         /// The author principal kind.
         author_kind: AuthorKind,
-        /// An agent or a script answers for the map at once. The bytes have the key only then.
-        adopted: bool,
         /// The bus-derived principal identity.
         by: String,
         /// The branch.
         branch: String,
     },
     /// `unc.adopt_model@1`.
-    Adopt {
-        /// The model.
-        model: ModelRef,
-        /// The adopter's principal kind. The bytes name it unless it is a person: until D-072 nobody else could
-        /// adopt, and events from then have no such key.
-        author_kind: AuthorKind,
-        /// The bus-derived principal identity.
-        by: String,
-        /// The branch.
-        branch: String,
-    },
+    Adopt { model: ModelRef, author_kind: AuthorKind, by: String, branch: String },
 }
 
 fn text(s: &str) -> CValue {
@@ -122,15 +110,7 @@ impl BindingEvent {
             ("model".to_owned(), text(&name_of(model))),
             ("model_digest".to_owned(), text(model.digest.as_str())),
         ]);
-        if let BindingEvent::Adopt { author_kind, .. } = self {
-            if *author_kind != AuthorKind::Human {
-                o.insert("author_kind".to_owned(), text(author_kind.as_str()));
-            }
-        }
-        if let BindingEvent::Bind { bindings, map, author_kind, adopted, .. } = self {
-            if *adopted {
-                o.insert("adopted".to_owned(), CValue::Bool(true));
-            }
+        if let BindingEvent::Bind { bindings, map, author_kind, .. } = self {
             let rows = bindings.iter().map(|(c, id)| {
                 CValue::Obj([("binding".to_owned(), text(id)), ("characteristic".to_owned(), text(c))].into())
             });
@@ -138,6 +118,9 @@ impl BindingEvent {
             o.insert("bindings".to_owned(), CValue::Arr(rows.collect()));
             let map = map.iter().map(|(i, p)| (i.clone(), text(&p.to_string())));
             o.insert("map".to_owned(), CValue::Obj(map.collect()));
+        }
+        if let BindingEvent::Adopt { author_kind: kind @ (AuthorKind::Agent | AuthorKind::Script), .. } = self {
+            o.insert("author_kind".to_owned(), text(kind.as_str()));
         }
         CValue::Obj(o)
     }
@@ -157,7 +140,6 @@ impl BindingEvent {
         let digest = Digest::parse(&string(&o, "model_digest")?).map_err(|_| BindError::BadEvent("bad digest"))?;
         let model = ModelRef { id: id.to_owned(), semver: semver.to_owned(), digest };
         let (by, branch) = (string(&o, "by")?, string(&o, "branch")?);
-        let kind = || AuthorKind::parse(&string(&o, "author_kind")?).ok_or(BindError::BadEvent("bad author_kind"));
         let event = match string(&o, "command")?.as_str() {
             BIND_MODEL => {
                 let (Some(CValue::Arr(rows)), Some(CValue::Obj(paths))) = (o.get("bindings"), o.get("map")) else {
@@ -177,14 +159,20 @@ impl BindingEvent {
                     bindings,
                     model,
                     map,
-                    author_kind: kind()?,
-                    adopted: o.contains_key("adopted"),
+                    author_kind: AuthorKind::parse(&string(&o, "author_kind")?)
+                        .ok_or(BindError::BadEvent("bad author_kind"))?,
                     by,
                     branch,
                 }
             }
             ADOPT_MODEL => {
-                let author_kind = if o.contains_key("author_kind") { kind()? } else { AuthorKind::Human };
+                // Before D-072 only a person could adopt one, and the event did not say it.
+                let author_kind = match o.get("author_kind") {
+                    None => AuthorKind::Human,
+                    Some(_) => AuthorKind::parse(&string(&o, "author_kind")?)
+                        .filter(|k| *k != AuthorKind::Human)
+                        .ok_or(BindError::BadEvent("bad author_kind"))?,
+                };
                 BindingEvent::Adopt { model, author_kind, by, branch }
             }
             _ => return Err(BindError::BadEvent("unknown command")),
@@ -207,16 +195,6 @@ pub struct Bound {
     pub map: Arc<BTreeMap<String, Path>>,
     /// Who made it.
     pub author_kind: AuthorKind,
-    /// An agent or a script made it and answers for it.
-    pub adopted: bool,
-}
-
-impl Bound {
-    /// Whether nobody answers for this binding. It is not the same as the model being a proposal: a
-    /// good model can be connected wrongly.
-    pub fn is_proposal(&self) -> bool {
-        self.author_kind != AuthorKind::Human && !self.adopted
-    }
 }
 
 /// What a binding has to fit, from the verified bytes of a model.
@@ -253,37 +231,12 @@ impl ModelBindings {
         self.adopted.get(digest).map(String::as_str)
     }
 
-    /// Whether somebody answers for the model with this digest, which a release needs: it is stored, and a person
-    /// made it or somebody adopted exactly this digest (REQ-UNC.MODEL.BIND-003).
-    pub fn releasable(&self, models: &ModelStore, digest: &Digest) -> bool {
-        let made_by = |kind| kind == AuthorKind::Human || self.adopted.contains_key(digest);
-        models.by_digest(digest).is_some_and(|m| made_by(m.author_kind))
-    }
-
-    /// Whether results of `characteristic` under its binding can be released: somebody answers for the
-    /// model ([`ModelBindings::releasable`]) and also for the binding. A good model can still be
-    /// connected wrongly by the map of an agent, so a release has to ask this and not only for the model.
-    pub fn binding_releasable(&self, models: &ModelStore, characteristic: &str) -> bool {
-        self.get(characteristic).is_some_and(|b| !b.is_proposal() && self.releasable(models, &b.model.digest))
-    }
-
-    /// Whether people answer for an evaluated uncertainty of `characteristic` under the model with this
-    /// digest: for the model, and for the map of the `binding` that connected it. A person answers for a
-    /// map if they chose it, in this binding or in another one of that model for the characteristic. A
-    /// statement from before it named its binding may be of any of them, so then a person has to have chosen
-    /// every map that the model ever had for the characteristic.
-    pub fn answers_for(
-        &self,
-        models: &ModelStore,
-        characteristic: &str,
-        model: &Digest,
-        binding: Option<&str>,
-    ) -> bool {
-        let of_model = || self.history(characteristic).iter().filter(|b| b.model.digest == *model);
-        let meant = || of_model().filter(|b| binding.is_none_or(|id| b.id == id));
-        self.releasable(models, model)
-            && meant().next().is_some()
-            && meant().all(|b| of_model().any(|own| !own.is_proposal() && own.map == b.map))
+    /// Whether an evaluated uncertainty of `characteristic` under the model with this digest comes from this project:
+    /// the model is stored, and the `binding` that the statement names, or any if it names none, connected it to the
+    /// characteristic. Who made the model and the binding does not matter (D-072).
+    pub fn connects(&self, models: &ModelStore, characteristic: &str, model: &Digest, binding: Option<&str>) -> bool {
+        let mut of_model = self.history(characteristic).iter().filter(|b| b.model.digest == *model);
+        models.by_digest(model).is_some() && of_model.any(|b| binding.is_none_or(|id| b.id == id))
     }
 
     /// Takes over a committed event, whole or not at all. `models` are those stored before it; the
@@ -298,7 +251,7 @@ impl ModelBindings {
         let stored = models.by_digest(&model.digest).filter(|m| m.model_ref == *model);
         let stored = stored.ok_or(BindError::BadEvent("the model is not stored"))?;
         match event {
-            BindingEvent::Bind { bindings, map, author_kind, adopted, .. } => {
+            BindingEvent::Bind { bindings, map, author_kind, .. } => {
                 let characteristics: BTreeSet<&String> = bindings.iter().map(|(c, _)| c).collect();
                 let ids: BTreeSet<&String> = bindings.iter().map(|(_, id)| id).collect();
                 if bindings.is_empty()
@@ -335,7 +288,6 @@ impl ModelBindings {
                         model: model.clone(),
                         map: Arc::clone(&map),
                         author_kind: *author_kind,
-                        adopted: *adopted,
                     });
                 }
             }
@@ -423,9 +375,8 @@ pub fn replay(
             return (ReplayOutcome::NotReplayable, state);
         };
         let (says, branch) = match &event {
-            BindingEvent::Bind { author_kind, branch, .. } | BindingEvent::Adopt { author_kind, branch, .. } => {
-                (*author_kind, branch)
-            }
+            BindingEvent::Bind { author_kind, branch, .. } => (*author_kind, branch),
+            BindingEvent::Adopt { author_kind, branch, .. } => (*author_kind, branch),
         };
         let allowed = AuthorKind::of(entry.principal_kind) == Some(says) && branch_allowed(says, branch).is_ok();
         if !allowed || state.restore(&event, models, blobs).is_err() {

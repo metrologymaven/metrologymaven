@@ -311,6 +311,64 @@
    "target": "result"
   },
   {
+   "case": "list_result_with_quantities",
+   "command": "request.list_requests@1",
+   "document": {
+    "requests": [
+     {
+      "command": "align.run_321@1",
+      "filed_at_head": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "params_commitment": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "quantities": [
+       "points[0][0] = 25.4 m"
+      ],
+      "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "requester": {
+       "id": "agent-1",
+       "kind": "agent"
+      },
+      "seq": 1,
+      "state": "pending"
+     }
+    ]
+   },
+   "expect": {
+    "outcome": "ok"
+   },
+   "target": "result"
+  },
+  {
+   "case": "list_result_with_a_bare_quantity",
+   "command": "request.list_requests@1",
+   "document": {
+    "requests": [
+     {
+      "command": "align.run_321@1",
+      "filed_at_head": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "params_commitment": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "quantities": [
+       25.4
+      ],
+      "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "requester": {
+       "id": "agent-1",
+       "kind": "agent"
+      },
+      "seq": 1,
+      "state": "pending"
+     }
+    ]
+   },
+   "expect": {
+    "code": "validation",
+    "keyword": "type",
+    "outcome": "error",
+    "pointer": "/requests/0/quantities/0",
+    "reason": "schema"
+   },
+   "target": "result"
+  },
+  {
    "case": "list_result_with_params",
    "command": "request.list_requests@1",
    "document": {
@@ -947,6 +1005,13 @@
          "description": "Digest of the request's canonical parameters.",
          "pattern": "^sha256:[0-9a-f]{64}$",
          "type": "string"
+        },
+        "quantities": {
+         "description": "What the plain numbers among the parameters count, as the definition of the command says it, for example points[0][0] = 25.4 m. A value with its unit beside it is not repeated.",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
         },
         "reason": {
          "description": "Rejection reason, untrusted text.",

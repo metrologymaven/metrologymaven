@@ -129,10 +129,10 @@ fn quantities(schema: &CValue, asked: &CValue) -> Vec<String> {
         }
         for key in ["oneOf", "anyOf", "allOf"] {
             if let Some(CValue::Arr(choices)) = field(schema, key) {
-                let before = out.len();
+                let before = out.len() + *more;
                 for choice in choices {
                     // The same number under two choices is told once.
-                    if out.len() == before {
+                    if out.len() + *more == before {
                         walk(choice, value, at, out, more);
                     }
                 }

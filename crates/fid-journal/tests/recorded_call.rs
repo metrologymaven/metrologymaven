@@ -31,7 +31,7 @@ impl Drop for TempDir {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: digest_bytes(b"registry"), kernel: digest_bytes(b"kernel") }
+    Manifests { registry: digest_bytes(b"registry"), kernel: digest_bytes(b"kernel"), kernel_state: None }
 }
 
 fn time() -> EntryTime {

@@ -245,7 +245,7 @@ impl ModelBlobs for Documents {
 struct Files<'a> {
     principal: &'a Principal,
     roots: &'a Roots,
-    /// The definition with `param` declared as the path it is.
+    /// The definition, which declares `param` as a path.
     def: &'a CommandDef,
     param: &'static str,
     refused: RefCell<Option<BusError>>,
@@ -277,22 +277,6 @@ impl ModelFiles for Files<'_> {
             text
         })
     }
-}
-
-/// `def` with its `file` or `values` parameter declared as a path to a `.json` file, for the checks of the bus.
-fn with_file(def: &CommandDef) -> CommandDef {
-    let mut def = def.clone();
-    if let CValue::Obj(schema) = &mut def.params_schema {
-        if let Some(CValue::Obj(properties)) = schema.get_mut("properties") {
-            for name in ["file", "values"] {
-                if let Some(CValue::Obj(file)) = properties.get_mut(name) {
-                    file.insert("path_like".to_owned(), CValue::Bool(true));
-                    file.insert("x-extensions".to_owned(), CValue::Arr(vec![CValue::Str("json".to_owned())]));
-                }
-            }
-        }
-    }
-    def
 }
 
 /// The events a command commits. The bus appends them after the handler, whole or not at all.
@@ -385,7 +369,7 @@ type Reply = Result<(Vec<Event>, CValue), BusError>;
 type Run = fn(&Adapter, &dyn StateView, &CValue, &HandlerCtx, bool) -> Reply;
 
 struct Adapter {
-    /// The definition, with `file` as a path ([`with_file`]).
+    /// The definition.
     def: CommandDef,
     inspection: Arc<crate::inspection::Inputs>,
     roots: Arc<Roots>,
@@ -533,7 +517,7 @@ fn instrument(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerC
 fn register(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: Run) -> Result<(), BusError> {
     for def in defs {
         let adapter = Adapter {
-            def: with_file(&def),
+            def: def.clone(),
             inspection: Arc::clone(&parts.free.inspection),
             roots: Arc::clone(&parts.free.roots),
             working: parts.branch.clone(),

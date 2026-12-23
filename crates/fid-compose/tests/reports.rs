@@ -57,7 +57,7 @@ fn a_report_belongs_to_the_project_id_and_stays_in_a_copy() {
     let base = temp_dir("report-project");
     let (actor, access, mut recent) = (person(), roots("work", "export", &base), RecentProjects::new());
     let digest = fid_canon::digest_bytes(b"reports");
-    let manifests = fid_journal::entry::Manifests { kernel: digest, registry: digest };
+    let manifests = fid_journal::entry::Manifests { kernel: digest, registry: digest, kernel_state: None };
     let clock = Arc::new(fid_journal::append::SystemClock);
     let at = |target: &str| obj(&[("target", s(target)), ("label", s("Housing"))]);
     let (session, made) =

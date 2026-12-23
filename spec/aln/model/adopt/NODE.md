@@ -1,6 +1,6 @@
 ---
 id: ALN.MODEL.ADOPT
-title: Agent provenance and human adoption of alignments
+title: Provenance and adoption of alignments
 level: 3
 parent: ALN.MODEL
 kind: feature
@@ -20,7 +20,7 @@ journal: [align.adopt_alignment@1]
 updated: 2026-12-23
 ---
 
-# ALN.MODEL.ADOPT: Agent provenance and human adoption of alignments
+# ALN.MODEL.ADOPT: Provenance and adoption of alignments
 
 ## Purpose
 
@@ -74,7 +74,7 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
 
 ## Build prompt
 
-> In crate `fid-align`, implement alignment provenance and adoption: a command-bus post-hook on every `align.*` W2 command that sets provenance state (agent principal gives `proposed`; human gives `human`; a human edit of a proposed alignment keeps `proposed`; an agent edit of an adopted alignment gives `proposed`), the query `release_block(result) -> Vec<Blocker>` over the result's dependency closure (proposed state, or status not_converged, ambiguous or failed), and the command `align.adopt_alignment@1` (class W3; CLI `fid align adopt-alignment <id> --expected-digest <sha256> [--json]`; MCP `align_adopt_alignment` projected as a human-only request; journal `align.adopt_alignment@1`).
+> In crate `fid-align`, implement alignment provenance and adoption: a command-bus post-hook on every `align.*` W2 command that sets provenance state (agent principal gives `proposed`; human gives `human`; a human edit of a proposed alignment keeps `proposed`; an agent edit of an adopted alignment gives `proposed`), the query `release_block(result) -> Vec<Blocker>` over the result's dependency closure (proposed state, or status not_converged, ambiguous or failed), and the command `align.adopt_alignment@1` (class W3; CLI `fid align adopt-alignment <id> --expected-digest <sha256> [--json]`; MCP `align_adopt_alignment`, for a person, an agent and a script (D-072); journal `align.adopt_alignment@1`).
 > Requirements: anybody may adopt, and the record names the adopter and their kind (D-072); the expected digest must equal the current digest (`digest_mismatch`); adoption records adopter, time and digest.
 > Acceptance: fixture `fixtures/aln/model/chain3` with principals `agent-1` and `qa-1`; tests for proposed tagging, adoption clearing the release block, agent adoption refused, stale digest refused, agent edit re-proposing, MCP call producing only a pending request.
 > Constraints: CONSTITUTION C5 (humans adopt agent work; agents never adopt their own proposals) and §3 (agents never perform W3). No panic, no unwrap/expect, no unsafe; no std HashMap/HashSet.
@@ -95,7 +95,7 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
   - `recompute` is not journaled yet. An adoption of a recomputed content needs that first.
   - No release command calls `release_block` yet (`TRUST`, `RPT`), and the 20 ms budget is not measured.
 - **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; D-072 opened it to agents and scripts.
-- Classing adoption as W3 is this leaf's reading of CONSTITUTION §3 (adoption gates release of controlled records). The parent listed adopt without an MCP pattern; the W3 projection keeps it out of agents' reach while still letting an agent ask a human. Reviewers should confirm.
+- Classing adoption as W3 is this leaf's reading of CONSTITUTION §3 (adoption gates release of controlled records). The parent listed adopt without an MCP pattern; since D-072 the class keeps it from nobody.
 - This leaf takes the principal kind (human or agent) as CORE.BUS supplies it. How a human at the CLI or a Python script is classed is open in D-012; this leaf does not depend on the outcome, but its test principals must follow whatever D-012 decides.
 
 ## Children

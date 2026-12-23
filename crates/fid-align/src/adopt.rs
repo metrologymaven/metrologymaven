@@ -9,7 +9,7 @@
 //! [`Workspace::release_block`] tells a release command what still stands in its way.
 
 use crate::{
-    element::{id_value, obj},
+    element::id_value,
     rps_run::Actor,
     workspace::{field, id, invalid, missing, string, text, EditError, Fields, Workspace, R},
     Alignment, AlignmentStatus, PrincipalKind, Provenance, ProvenanceState,
@@ -113,18 +113,20 @@ impl Workspace {
         let custody = stage.custody.entry(key).or_default();
         custody.adopted =
             Some(Adoption { by: actor.principal.into(), kind: actor.kind, at: at.into(), digest: expected });
-        let result = obj([
-            ("alignment", id_value(&key)),
-            ("state", text(ProvenanceState::Adopted.as_str())),
-            ("adopted_by", text(actor.principal)),
-            ("adopted_by_kind", text(actor.kind.as_str())),
-            ("adopted_at", text(at)),
-            ("adopted_digest", text(expected.as_str())),
+        let mut result = Fields::from([
+            ("alignment".to_string(), id_value(&key)),
+            ("state".into(), text(ProvenanceState::Adopted.as_str())),
+            ("adopted_by".into(), text(actor.principal)),
+            ("adopted_at".into(), text(at)),
+            ("adopted_digest".into(), text(expected.as_str())),
         ]);
         stage.accept(key);
-        stage.record(ADOPT_ALIGNMENT, None, params, &result, Some(actor))?;
+        // The event has the kind in its actor. Its result keeps the members it had when only a person could
+        // adopt, so that every event from then reads back to the byte.
+        stage.record(ADOPT_ALIGNMENT, None, params, &V::Obj(result.clone()), Some(actor))?;
+        result.insert("adopted_by_kind".into(), text(actor.kind.as_str()));
         *self = stage;
-        Ok(result)
+        Ok(V::Obj(result))
     }
 
     /// Sets the state of `key`, and with `actor` who it is from.

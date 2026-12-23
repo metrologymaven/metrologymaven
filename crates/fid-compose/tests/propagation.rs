@@ -243,9 +243,10 @@ impl Project {
     }
 
     /// A new stage of `run`, which is active from now on.
-    fn stage(&self, run: &str, serial: &str) {
+    fn stage(&self, run: &str, serial: &str) -> String {
         let stage = self.make("project.add_stage@1", &[("run", run), ("label", serial), ("serial", serial)], "stage");
         self.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+        stage
     }
 
     /// The ID of the result of C01 in the active stage.
@@ -360,7 +361,7 @@ fn close(got: f64, want: f64) {
 
 const DIAMETER: [&str; 4] = ["indication:value", "probe:model", "form_dev:model", "temperature:model"];
 
-/// AC-1, AC-3 and the identical bytes of AC-4: a budget for a diameter, bound, propagated and answered for.
+/// AC-1, AC-3 and the identical bytes of AC-4: a budget for a diameter, bound by a script and propagated.
 #[test]
 fn the_uncertainty_of_a_diameter_from_its_budget() {
     let p = Project::new("lpu-diameter");
@@ -375,8 +376,8 @@ fn the_uncertainty_of_a_diameter_from_its_budget() {
     assert_eq!((text(&got, "value"), text(&got, "y")), ("0.010004".into(), "0.010004".into()));
     assert_eq!((get(&got, "reportable"), text(&got, "linearity").as_str()), (&CValue::Bool(true), "linear_adequate"));
     assert_eq!((texts(&got, "marks").len(), texts(&got, "flags").len()), (0, 0));
-    // The script bound it and stored the model, so nobody answers for either.
-    assert_eq!(texts(&got, "held_back_by"), ["model_not_answered_for"]);
+    // A script bound it and stored the model, which holds nothing back (D-072).
+    assert!(texts(&got, "held_back_by").is_empty());
     assert_eq!(model, format!("{}#{}", text(&got, "model"), text(&got, "model_digest")));
     // Every input, with what it was evaluated at and where that comes from (D-089 rule 8).
     let inputs = rows(&got, "inputs");
@@ -396,12 +397,6 @@ fn the_uncertainty_of_a_diameter_from_its_budget() {
     // No decision uses it.
     let decision = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))]);
     assert_eq!(text(&decision, "uncertainty_class"), "UEC-0");
-
-    // A person takes over the map and the model.
-    p.bound(true, &model, &["indication:C01.value", "probe:model", "form_dev:model", "temperature:model"]);
-    assert_eq!(texts(&p.lpu(), "held_back_by"), ["model_not_answered_for"]);
-    p.done(true, "unc.adopt_model@1", &[("model", s(&model))]);
-    assert!(texts(&p.lpu(), "held_back_by").is_empty());
 }
 
 /// D-125, 8: a step of a program propagates the uncertainty of the run's own result, with the model that the
@@ -546,14 +541,12 @@ fn the_shipped_program_marks_what_it_calculates() {
     let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| s(i)).collect());
     let bind = [("model", s(&reference)), ("chars", list(&["C01"])), ("map", list(&DIAMETER))];
     assert!(yes(&shipped(true, "unc.bind_model@1", &bind)));
-    shipped(true, "unc.adopt_model@1", &[("model", s(&reference))]);
 
     let c01 = ("result", s("C01"));
     let n = CValue::Num;
     let mcm = [c01.clone(), ("seed", n(7.0)), ("max_trials", n(20_000.0))];
     for got in [shipped(false, LPU, std::slice::from_ref(&c01)), shipped(false, "unc.propagate_mcm@1", &mcm)] {
         assert_eq!(text(&got, "notice"), "calculated by a version that has not been released");
-        // People answer for model and binding here.
         assert_eq!(texts(&got, "marks"), ["kernel_unreleased"]);
         assert!(texts(&got, "held_back_by").contains(&"kernel_unreleased".to_owned()));
         assert!(Digest::parse(&text(&got, "kernel_manifest_digest")).is_ok());
@@ -561,7 +554,7 @@ fn the_shipped_program_marks_what_it_calculates() {
     let own = shipped(false, LPU, std::slice::from_ref(&c01));
     close(number(&own, "u_c"), u_c("diameter"));
 
-    // A released program takes over model, binding and adoption, checks the model itself, and calculates again.
+    // A released program takes over model and binding, checks the model itself, and calculates again.
     let released = p.lpu();
     assert!(texts(&released, "held_back_by").is_empty() && text_at(&released, &["notice"]).is_none());
     assert_ne!(text(&released, "kernel_manifest_digest"), text(&own, "kernel_manifest_digest"));
@@ -582,7 +575,7 @@ fn the_value_of_another_characteristic() {
     assert!((number(&got, "y") + 4e-6).abs() < 1e-17, "10.004 mm - 10.008 mm");
     // The difference is not what was measured of C01.
     assert_eq!(texts(&got, "marks"), ["value_differs", "value_uncertainty_unknown"]);
-    let held = ["value_differs", "value_uncertainty_unknown", "model_not_answered_for"];
+    let held = ["value_differs", "value_uncertainty_unknown"];
     assert_eq!(texts(&got, "held_back_by"), held);
 
     let silent = p.store(difference("silent", None));
@@ -670,8 +663,7 @@ fn the_other_value_is_of_the_same_part() {
     assert_eq!(of(&first), alone);
 }
 
-/// D-089 rule 1: a sum corrects the value as well, once an input that nobody measured has a mean. People answer
-/// for model and map here, so nothing else holds it back.
+/// D-089 rule 1: a sum corrects the value as well, once an input that nobody measured has a mean.
 #[test]
 fn a_model_whose_value_is_not_the_measured_one_is_held_back() {
     let p = Project::new("lpu-differs");
@@ -681,7 +673,6 @@ fn a_model_whose_value_is_not_the_measured_one_is_held_back() {
     ];
     let model = p.store(budget("corrects", "C01", &terms, None));
     p.bound(true, &model, &["indication:value", "temperature:model"]);
-    p.done(true, "unc.adopt_model@1", &[("model", s(&model))]);
     let got = p.lpu();
     assert!((number(&got, "y") - (0.010004 - 2.3e-7)).abs() < 1e-15);
     assert_eq!(texts(&got, "held_back_by"), ["value_differs"]);
@@ -765,8 +756,7 @@ fn attach(result: &str, digest: &str) -> Vec<(&'static str, CValue)> {
     seeded(result).into_iter().chain([("statement", s(digest))]).collect()
 }
 
-/// `UNC.PROP.SELECT` AC-4 and AC-5 in a real project: calculated by a script, attached, used by a decision, and taken
-/// over by a person. Every call is a session of its own.
+/// `UNC.PROP.SELECT` AC-4 and AC-5 in a real project: calculated by a script, attached, and used by a decision. Every call is a session of its own.
 #[test]
 fn an_uncertainty_is_attached_and_decides() {
     let p = Project::new("select-attach");
@@ -779,7 +769,6 @@ fn an_uncertainty_is_attached_and_decides() {
 
     let model = p.store(diameter());
     p.bound(true, &model, &DIAMETER);
-    p.done(true, "unc.adopt_model@1", &[("model", s(&model))]);
     let before = p.entries();
     let got = p.done(false, AUTO, &seeded("C01"));
     assert_eq!(p.entries(), before, "nothing is journaled");
@@ -798,7 +787,10 @@ fn an_uncertainty_is_attached_and_decides() {
 
     let done = p.done(false, COMMIT, &attach("C01", &digest));
     assert_eq!(p.entries(), before + 1);
-    assert_eq!((get(&done, "proposal"), get(&done, "in_force")), (&CValue::Bool(true), &CValue::Bool(true)));
+    assert_eq!(
+        (text(get(&done, "attached"), "author_kind"), get(&done, "in_force")),
+        ("script".into(), &CValue::Bool(true))
+    );
     let stored = text(get(&done, "attached"), "statement_digest");
     // The decision and the explanation use it, and the statement is found by its digest.
     let d = decide(&p);
@@ -806,7 +798,7 @@ fn an_uncertainty_is_attached_and_decides() {
     close(number(&d, "U"), 2.0 * u_c("diameter"));
     let e = p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
     assert_eq!((text(&e, "label"), rows(&e, "contributors").len()), ("evaluated".into(), 4));
-    assert_eq!(get(get(&e, "method"), "proposal"), &CValue::Bool(true));
+    assert_eq!(text(get(&e, "method"), "author_kind"), "script");
     // Another seed is another calculation, also where no number changes.
     let mut other = attach("C01", &digest);
     other[1].1 = CValue::Num(8.0);
@@ -818,17 +810,10 @@ fn an_uncertainty_is_attached_and_decides() {
     let (_, why) = refused(p.call(false, COMMIT, &attach("C01", &digest)));
     assert!(why.contains("already_attached"), "{why}");
 
-    // A person attaches the same, and answers for it.
-    let done = p.done(true, COMMIT, &attach("C01", &digest));
-    assert_eq!((get(&done, "proposal"), text(&done, "supersedes")), (&CValue::Bool(false), stored.clone()));
-    let now = text(get(&done, "attached"), "statement_digest");
-    assert_eq!(text(&decide(&p), "statement_digest"), now);
-    let shown = p.done(false, "unc.show_statement@1", &[("digest", s(&stored))]);
-    assert_eq!(
-        text_at(&shown, &["provenance", "proposal"]).as_deref(),
-        Some("true"),
-        "the replaced one is still there"
-    );
+    // Nor does a person have to do it again: it counts, and a second time is refused.
+    let (_, why) = refused(p.call(true, COMMIT, &attach("C01", &digest)));
+    assert!(why.contains("already_attached"), "{why}");
+    let now = stored;
 
     // It goes before a declaration, and a new binding changes the statement that would come out, not this one.
     let declare = [("char", s("C01")), ("U", s("0.1")), ("unit", s("um")), ("source", s("cert"))];
@@ -845,16 +830,37 @@ fn an_uncertainty_is_attached_and_decides() {
 fn an_attached_uncertainty_is_that_of_one_measurement() {
     let p = Project::empty("select-stages");
     let run = p.run("P1");
-    p.stage(&run, "SN-1");
+    let removed = p.stage(&run, "SN-1");
     p.import("same", &[("C01", "10.004"), ("C02", "10.001")]);
     p.bound(false, &p.store(difference("stated", Some(0.9))), &["a:value", "b:C02.value"]);
     let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
-    p.done(false, COMMIT, &attach("C01", &digest));
-    let class = |p: &Project| text(&p.done(false, "unc.explain_result@1", &[("result", s("C01"))]), "class");
+    let first = text(get(&p.done(false, COMMIT, &attach("C01", &digest)), "attached"), "statement_digest");
+    let explain = |p: &Project| p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
+    let class = |p: &Project| text(&explain(p), "class");
     assert_eq!(class(&p), "UEC-1");
     p.stage(&run, "SN-2");
     p.import("same", &[("C01", "10.004"), ("C02", "10.001")]);
     assert_eq!(class(&p), "UEC-0");
+    // It is the same measurement, so what was attached there stays in sight, also behind a much smaller one.
+    let shown = |v: &CValue| text(get(v, "replaced"), "statement_digest");
+    assert_eq!(shown(&explain(&p)), first);
+    p.bound(
+        false,
+        &p.store(budget("small", "C01", &[(1.0, input("a", "length", normal(0.0, 1e-9, M)))], None)),
+        &["a:value"],
+    );
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    let done = p.done(false, COMMIT, &attach("C01", &digest));
+    for answer in [&done, &explain(&p), &p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))])] {
+        assert_eq!((shown(answer), texts(answer, "warnings").len()), (first.clone(), 1));
+    }
+    // Also once that stage is removed: its data stays in the project.
+    p.done(true, "project.remove_stage@1", &[("stage", s(&removed))]);
+    assert_eq!(shown(&explain(&p)), first);
+    // A file with another value is another measurement.
+    p.stage(&run, "SN-3");
+    p.import("other", &[("C01", "10.003"), ("C02", "10.001")]);
+    assert!(text_at(&explain(&p), &["replaced", "U"]).is_none());
 }
 
 /// D-108: the shipped program attaches its uncertainty with the mark. Nothing is decided by it, a declared one goes
@@ -922,39 +928,91 @@ fn a_changed_value_is_noticed() {
     assert_eq!((code, p.entries()), (ErrorCode::Conflict, before), "{why}");
 }
 
-/// A script proposes; it takes nothing away from what a person declared or attached. And a guard band works with the
-/// interval of a Monte Carlo run.
+/// D-072 and D-118: what a script attaches counts like what a person states. The one before stays visible with its author,
+/// and an uncertainty that is much smaller says so in the decision.
 #[test]
-fn a_proposal_pushes_nothing_aside() {
-    let p = Project::empty("select-proposal");
+fn the_last_uncertainty_counts_and_the_one_before_is_shown() {
+    let p = Project::empty("select-order");
     p.import("one", &[("C01", "10.0085")]);
-    let model = p.store(diameter());
-    p.bound(true, &model, &DIAMETER);
-    p.done(true, "unc.adopt_model@1", &[("model", s(&model))]);
+    p.bound(false, &p.store(diameter()), &DIAMETER);
     let decide = || {
         let rule = [("result", s("C01")), ("rule", s("dr:guard-band(r=1)@1"))];
         p.done(false, "decide.evaluate_rule@1", &rule)
     };
     let declare = [("char", s("C01")), ("U", s("5")), ("unit", s("um")), ("source", s("cert"))];
     p.done(true, "unc.declare_uncertainty@1", &declare);
+    assert_eq!(text(&decide(), "outcome"), "NONCONFORMS");
     let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
     let done = p.done(false, COMMIT, &attach("C01", &digest));
-    assert_eq!(get(&done, "in_force"), &CValue::Bool(false));
-    assert_eq!(text(get(&done, "goes_before"), "U"), "5e-6");
+    assert_eq!(get(&done, "in_force"), &CValue::Bool(true));
     let d = decide();
-    assert_eq!((text(&d, "outcome"), text(&d, "U")), ("NONCONFORMS".into(), "5e-6".into()));
-    assert_eq!(text(get(&d, "calculated_not_used"), "U"), text(get(&done, "attached"), "U"));
+    assert_eq!((text(&d, "outcome"), text(&d, "U")), ("CONFORMS".into(), text(get(&done, "attached"), "U")));
+    for answer in [&d, &p.done(false, "unc.explain_result@1", &[("result", s("C01"))])] {
+        let other = get(answer, "declared_not_used");
+        assert_eq!((text(other, "U"), text(other, "author_kind")), ("5e-6".into(), "human".into()));
+        assert_eq!(texts(answer, "warnings").len(), 1);
+    }
+    assert!(texts(&d, "flags").contains(&"uncertainty_much_smaller".to_owned()));
+    assert_eq!(texts(&done, "warnings").len(), 1);
 
-    // The person attaches it, and then it counts. A later proposal does not.
-    p.done(true, COMMIT, &attach("C01", &digest));
-    let person = decide();
-    assert_eq!(text(&person, "outcome"), "CONFORMS");
+    // Attached again after a comparison by another author: the first one is what it replaced.
     let compared = p.done(false, "unc.compare_methods@1", &seeded("C01"));
     let mut params = attach("C01", &text(&compared, "statement_digest"));
     params.push(("kind", s("compared")));
-    let done = p.done(false, COMMIT, &params);
-    assert_eq!((get(&done, "in_force"), text_at(&done, &["supersedes"])), (&CValue::Bool(false), None));
-    assert_eq!(decide(), person);
+    let again = p.done(true, COMMIT, &params);
+    let first = text(get(&done, "attached"), "statement_digest");
+    assert_eq!(
+        (text(&again, "supersedes"), text(get(&again, "replaced"), "author_kind")),
+        (first.clone(), "script".into())
+    );
+    let e = p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
+    assert_eq!(text(get(&e, "method"), "author_kind"), "human");
+    assert_eq!(text(get(&e, "replaced"), "statement_digest"), first);
+}
+
+/// Attached again and again, the large one before stays in sight.
+#[test]
+fn another_calculation_does_not_hide_the_largest_one() {
+    let p = Project::empty("select-largest");
+    p.import("one", &[("C01", "10.0085")]);
+    let wide = [(1.0, input("indication", "length", normal(0.0, 4e-6, M)))];
+    let attach_it = |kind: &str, seed: f64| {
+        let command = if kind == "auto" { AUTO } else { "unc.compare_methods@1" };
+        let asked = [("result", s("C01")), ("seed", CValue::Num(seed))];
+        let digest = text(&p.done(false, command, &asked), "statement_digest");
+        let commit = [&asked[..], &[("statement", s(&digest)), ("kind", s(kind))]].concat();
+        p.done(false, COMMIT, &commit)
+    };
+    p.bound(false, &p.store(budget("wide", "C01", &wide, None)), &["indication:value"]);
+    let first = attach_it("auto", 7.0);
+    assert!(text_at(&first, &["replaced", "U"]).is_none());
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    for (kind, seed) in [("auto", 7.0), ("auto", 8.0), ("compared", 7.0)] {
+        let done = attach_it(kind, seed);
+        let decided = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))]);
+        for answer in [&done, &decided, &p.done(false, "unc.explain_result@1", &[("result", s("C01"))])] {
+            assert_eq!(text(get(answer, "replaced"), "U"), "8e-6", "{kind} {seed}");
+            assert_eq!(texts(answer, "warnings").len(), 1);
+        }
+    }
+}
+
+/// `UNC.MODEL.BIND` AC-3: a script stores the model, connects it, attaches the uncertainty and binds the rule. The
+/// decision can be released, and it says who did all that.
+#[test]
+fn what_a_script_connected_can_be_released() {
+    let p = Project::empty("select-script");
+    p.import("one", &[("C01", "10.004")]);
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    p.done(false, COMMIT, &attach("C01", &digest));
+    let chars = CValue::Arr(vec![s("C01")]);
+    let rule = [("chars", chars), ("rule", s("dr:guard-band(r=1)@1")), ("reason", s("drawing"))];
+    p.done(false, "decide.change_rule@1", &rule);
+    let d = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))]);
+    assert_eq!((text(&d, "outcome"), get(&d, "releasable")), ("CONFORMS".into(), &CValue::Bool(true)), "{d:?}");
+    assert_eq!((text(&d, "uncertainty_author_kind"), text(&d, "rule_author_kind")), ("script".into(), "script".into()));
+    assert!(!text(&d, "uncertainty_by").is_empty() && !text(&d, "rule_by").is_empty());
 }
 /// D-099: the uncertainty that was attached while recording is calculated again for every part. The digest that
 /// was typed is that of the recorded part, so the program has a step that finds the one of its own.

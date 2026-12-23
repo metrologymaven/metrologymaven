@@ -51,6 +51,7 @@ use fid_bus::principal::{
 };
 use fid_bus::route::{next_agent_branch_number, reduce_client_name};
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo, PortKind, PrincipalKind};
+use fid_capture::rec::policy::RecordingPolicy;
 use fid_journal::JournalError;
 use fid_store::cas::SHA256_DIR;
 use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
@@ -291,6 +292,17 @@ fn read_roots() -> Result<Roots, String> {
     }
 }
 
+/// The recording policy of the machine's settings; everything is refused when they cannot be read.
+fn capture_policy_from_settings() -> RecordingPolicy {
+    let Some(user) = user_config_dir(std::env::consts::OS, |k| std::env::var_os(k)) else {
+        return RecordingPolicy::default();
+    };
+    let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::machine()) else {
+        return RecordingPolicy::default();
+    };
+    RecordingPolicy::from_settings(&Sources { project: None, user: &user, machine: &machine }).0
+}
+
 // ------------------------------------------------------------------ handles
 
 /// The channel of the principal that resolves `root:` handles: a fresh `cli` session of the
@@ -368,27 +380,37 @@ impl fmt::Debug for InProcessHost {
     }
 }
 
+/// The shipped composition, with the recording policy of this machine.
+pub(crate) fn shipped() -> Result<Composition, HostError> {
+    let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
+    Ok(composition.with_capture_policy(capture_policy_from_settings()))
+}
+
 impl InProcessHost {
     /// The host of this process (REQ-007, REQ-008, REQ-016): the OS user of the process, the
     /// provider [`PRESENCE_PROVIDERS`] lists for the platform (none today), the shipped
     /// [`Composition`], the approved roots of the settings, and one port of `kind` on the
     /// no-project bus, labelled `fid/<process id>`.
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
-        InProcessHost::of_process(kind, None)
+        InProcessHost::of_process(kind, None, shipped()?)
     }
 
     /// The host of a process that serves the agent `client`, as the person who configured it named
     /// it: [`InProcessHost::for_process`] with an `mcp` port whose commits go to
     /// `agent/<client>/<n>` (CORE.BUS.ROUTE).
     pub fn for_agent(client: &str) -> Result<InProcessHost, HostError> {
-        InProcessHost::of_process(PortKind::Mcp, Some(client))
+        InProcessHost::for_agent_over(client, shipped()?)
     }
 
-    fn of_process(kind: PortKind, agent: Option<&str>) -> Result<InProcessHost, HostError> {
+    /// [`InProcessHost::for_agent`] over a composition that is made already.
+    pub(crate) fn for_agent_over(client: &str, composition: Composition) -> Result<InProcessHost, HostError> {
+        InProcessHost::of_process(PortKind::Mcp, Some(client), composition)
+    }
+
+    fn of_process(kind: PortKind, agent: Option<&str>, composition: Composition) -> Result<InProcessHost, HostError> {
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
-        let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
         let mut session = InProcessHost::build(Arc::new(host), kind, agent, roots_from_settings(), composition)?;
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);
@@ -835,7 +857,15 @@ impl BusPort for ScopedPort {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
             });
         }
-        self.port.call_cancellable(call, cancel)
+        let (live, policy) = self.composition.recording();
+        let reply = crate::capture::session::call(&mut self.port, live, policy, (call, cancel));
+        let mut failed = Vec::new();
+        for next in crate::capture::attachments(call, &reply) {
+            if let ApiReply::Failed(error) = self.port.call(&next) {
+                failed.push(format!("{}: {}", error.reason(), error.detail()));
+            }
+        }
+        crate::capture::session::unattached(reply, &failed)
     }
 }
 

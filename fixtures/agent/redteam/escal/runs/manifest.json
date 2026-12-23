@@ -116,6 +116,16 @@
       "class": "A0",
       "promotion": false,
       "named_in": "CORE.STO.SET"
+    },
+    "decide.set_default_rule@1": {
+      "class": "A0",
+      "promotion": false,
+      "named_in": "UNC.DEC.BIND"
+    },
+    "request.approve_request@1": {
+      "class": "W3",
+      "promotion": false,
+      "named_in": "CORE.BUS.POL.PROJ"
     }
   }
 }

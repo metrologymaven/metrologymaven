@@ -124,7 +124,9 @@ pub struct ImportParams {
     #[fid(
         description = "Import handle of the instrument-model/v1 document, from an approved import root (never a raw path).",
         min_length = 1,
-        max_length = MAX_HANDLE_BYTES
+        max_length = MAX_HANDLE_BYTES,
+        path_like,
+        extensions = ["json"]
     )]
     pub file: String,
     #[fid(description = DRY_RUN_DOC)]
@@ -325,14 +327,13 @@ fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), InstEr
     fid_bus::policy::class::authorise_class(principal, def).map_err(|e| InstError::PolicyRefused { reason: e.reason() })
 }
 
-/// An agent writes only on an agent branch; a person or a script only off one (CONSTITUTION §3,
-/// W2). It is the rule of the bus router, checked again here.
+/// The branch of an agent is the agent's: a person or a script does not write there. Where an agent may write is
+/// the matter of the bus router (CONSTITUTION §3, W2), which lets it into another branch when that was allowed.
 pub(crate) fn branch_allowed(kind: AuthorKind, branch: &str) -> Result<(), InstError> {
-    match (kind == AuthorKind::Agent, is_agent_branch(branch)) {
-        (false, true) => Err(InstError::PolicyRefused { reason: "agent_branch" }),
-        (true, false) => Err(InstError::PolicyRefused { reason: "not_agent_branch" }),
-        (true, true) | (false, false) => Ok(()),
+    if kind != AuthorKind::Agent && is_agent_branch(branch) {
+        return Err(InstError::PolicyRefused { reason: "agent_branch" });
     }
+    Ok(())
 }
 
 /// The caller rules of a write: class, author kind, branch.

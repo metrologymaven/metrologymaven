@@ -703,7 +703,7 @@ fn draft(seq: u64, command: &str) -> EntryDraft {
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: zero, kernel: zero },
+        manifests: Manifests { registry: zero, kernel: zero, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,

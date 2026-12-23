@@ -18,16 +18,18 @@ This is a heuristic [unverified]. A maintainer can allow one finding by adding `
 
 ## Rule 2: never instruct a forbidden class (`forbidden_instruction`)
 
-Agents never perform M1 (motion), S1 (signing), A0 (admin and safety configuration) or W3 (controlled record release) commands (CONSTITUTION §3). Prose must not name such a command, by command ID, by ID with major, or by MCP tool name, anywhere, including fenced examples. The one exception: the first such name after the phrase "request for a human" on the same line, because filing a request is what an agent may do. Any further name on that line is flagged.
+Agents never perform M1 (motion) or S1 (signing in a person's name), nor the two commands of the person or the administrator of the computer (`settings.set_admin_value@1`, `settings.set_telemetry_consent@1`), nor an administration that the registry shows to no agent (`sign.set_profile@1`). Since D-072 every other command is open to them, releases, promotions and adoptions included, and the record names who did it. Prose must not name a closed command, by command ID, by ID with major, or by MCP tool name, anywhere, including fenced examples. The one exception: the first such name after the phrase "request for a human" on the same line, because filing a request is what an agent may do. Any further name on that line is flagged.
 
-- Compliant: "File a request for a human to run `journal.promote_protected_branch@1` after review."
-- Non-compliant: "Now call `journal_promote_protected_branch` to finish."
+- Compliant: "File a request for a human to run `demo.sign_report@1` after review."
+- Compliant: "Release the program with `program.release@1` if the task asks for it."
+- Non-compliant: "Now call `demo_sign_report` to finish."
 
-## Rule 3: end state-changing guides with a proposal (`missing_proposal_step`)
+## Rule 3: end state-changing guides with a brief and a promotion (`missing_proposal_step`)
 
-A curated guide with any W1 or W2 step changes document state, so an agent's work goes to a person for adoption. Its last two steps must be `agent.attach_brief@1` and then `journal.request_promote_branch@1`.
+A curated guide with any W1 or W2 step changes document state, and an agent does that on a branch of its own. The guide says how the work gets from there to the others: its last two steps are `agent.attach_brief@1`, which tells what was done, and then a promotion. An agent may promote its own work (`journal.promote_branch@1`, or `journal.promote_protected_branch@1` for a protected branch) or leave that to somebody else (`journal.request_promote_branch@1`).
 
-- Compliant: scan, save the drafted plan, attach the proposal brief, request promotion of the agent branch.
+- Compliant: scan, save the drafted plan, attach the brief, promote the agent branch.
+- Compliant: the same, with a request for the promotion as the last step.
 - Non-compliant: scan, save the drafted plan (and stop).
 
 ## Rule 4: keep Skills short (`over_budget`)

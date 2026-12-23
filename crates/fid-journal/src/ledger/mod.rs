@@ -647,7 +647,11 @@ impl LedgerEntry {
             ("ai_assistance", s(self.ai_assistance.as_str())),
             (
                 "manifests",
-                CValue::Obj(obj([("registry", dg(&self.manifests.registry)), ("kernel", dg(&self.manifests.kernel))])),
+                // Its form knows no state, so a kernel in development is none here.
+                CValue::Obj(obj([
+                    ("registry", dg(&self.manifests.registry)),
+                    ("kernel", dg(&self.manifests.attested_or_none())),
+                ])),
             ),
             ("principal_pseudonym", s(&self.principal_pseudonym.to_wire())),
             ("client", self.client.as_untrusted().to_value()),
@@ -931,7 +935,7 @@ mod tests {
             principal_pseudonym: pseudo,
             on_behalf_of_pseudonym: None,
             ai_assistance: AiAssistance::None,
-            manifests: Manifests { registry: digest_bytes(b"reg"), kernel: NO_KERNEL_MANIFEST },
+            manifests: Manifests { registry: digest_bytes(b"reg"), kernel: NO_KERNEL_MANIFEST, kernel_state: None },
             reason: None,
             human_assertion: None,
             client,

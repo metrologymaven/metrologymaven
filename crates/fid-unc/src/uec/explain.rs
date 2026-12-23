@@ -47,10 +47,10 @@ pub struct MethodFacts {
     pub method: String,
     #[fid(description = "True for a claim, which was not evaluated here.")]
     pub claimed: bool,
-    #[fid(
-        description = "True while nobody answers for the statement: an agent or a script made it and nobody has adopted it."
-    )]
-    pub proposal: bool,
+    #[fid(description = "Who stated or attached it.")]
+    pub by: Option<String>,
+    #[fid(description = "What that author is: human, agent or script.")]
+    pub author_kind: Option<String>,
     #[fid(description = "The unit code of the numbers.")]
     pub unit: String,
     #[fid(rename = "U", description = NUMBER)]
@@ -109,13 +109,21 @@ pub struct Explanation {
     )]
     pub contributors_not_stated: bool,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that was declared by a person or adopted before a proposal."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
     )]
     pub calculated_not_used: Option<InForceRow>,
+    #[fid(description = "A declared uncertainty that was not used, because a calculated one goes before it.")]
+    pub declared_not_used: Option<InForceRow>,
     #[fid(
-        description = "An uncertainty that an agent or a script declared and nobody answers for. It is not used while there is another one."
+        description = "The largest of all other uncertainties there were for this, with who stated it: earlier ones, and the one that the results file claims. The last one before is not always it."
     )]
-    pub proposed: Option<InForceRow>,
+    pub replaced: Option<InForceRow>,
+    #[fid(description = "What to look at before relying on the uncertainty, one sentence each.")]
+    pub warnings: Vec<String>,
+    #[fid(
+        description = "The files, by SHA-256, from which the same value of this characteristic is stored for the same part as well. That can be another measurement, or a file that was changed and imported again. What is noted at the one result, such as a changed decision rule, is then not at the other."
+    )]
+    pub same_value_from: Vec<String>,
 }
 
 fn text(s: &str) -> CValue {
@@ -136,10 +144,11 @@ impl MethodFacts {
             ("marks".to_owned(), CValue::Arr(self.marks.iter().map(|m| text(m)).collect())),
             ("method".to_owned(), text(&self.method)),
             ("model".to_owned(), text(&self.model)),
-            ("proposal".to_owned(), CValue::Bool(self.proposal)),
             ("unit".to_owned(), text(&self.unit)),
         ]);
         put(&mut o, "U", &self.u);
+        put(&mut o, "by", &self.by);
+        put(&mut o, "author_kind", &self.author_kind);
         put(&mut o, "notice", &self.notice);
         put(&mut o, "k", &self.k);
         put(&mut o, "u_std", &self.u_std);
@@ -173,6 +182,7 @@ impl Explanation {
             ("fixes".to_owned(), CValue::Arr(fixes.collect())),
             ("label".to_owned(), text(&self.label)),
             ("result".to_owned(), text(&self.result)),
+            ("same_value_from".to_owned(), CValue::Arr(self.same_value_from.iter().map(|d| text(d)).collect())),
         ]);
         put(&mut o, "reason", &self.reason);
         if let Some(m) = &self.method {
@@ -181,9 +191,13 @@ impl Explanation {
         if let Some(c) = &self.calculated_not_used {
             o.insert("calculated_not_used".to_owned(), c.to_value());
         }
-        if let Some(p) = &self.proposed {
-            o.insert("proposed".to_owned(), p.to_value());
+        if let Some(d) = &self.declared_not_used {
+            o.insert("declared_not_used".to_owned(), d.to_value());
         }
+        if let Some(r) = &self.replaced {
+            o.insert("replaced".to_owned(), r.to_value());
+        }
+        o.insert("warnings".to_owned(), CValue::Arr(self.warnings.iter().map(|w| text(w)).collect()));
         CValue::Obj(o)
     }
 }
@@ -227,7 +241,10 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
             && !statement.is_claimed()
             && statement.contributors().is_empty(),
         calculated_not_used: in_force.not_used.as_ref().map(InForceRow::of),
-        proposed: in_force.proposed.as_ref().map(InForceRow::of),
+        declared_not_used: in_force.declared_not_used.as_ref().map(InForceRow::of),
+        replaced: in_force.replaced.as_ref().map(InForceRow::of),
+        warnings: in_force.warnings(),
+        same_value_from: Vec::new(),
     };
     if class == EvidenceClass::Uec0 {
         let reason = statement.uec0_reason().ok_or(UecError::Internal("UEC-0 without a reason"))?;
@@ -248,7 +265,8 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
     out.method = Some(MethodFacts {
         method: method.wire().to_owned(),
         claimed: statement.is_claimed(),
-        proposal: statement.provenance().proposal && statement.provenance().adopted_by.is_none(),
+        by: statement.provenance().principal.clone(),
+        author_kind: statement.provenance().principal_kind.map(|k| k.wire().to_owned()),
         unit: unit.to_owned(),
         u: statement.expanded().map(|e| shortest(e.value)),
         k: statement.expanded().map(|e| shortest(e.k)),

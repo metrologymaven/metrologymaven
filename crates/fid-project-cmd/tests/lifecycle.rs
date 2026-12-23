@@ -140,7 +140,7 @@ fn text(s: &str) -> CValue {
 
 fn test_manifests() -> Manifests {
     let d = digest_bytes(b"fid-project-cmd-lifecycle-test");
-    Manifests { kernel: d, registry: d }
+    Manifests { kernel: d, registry: d, kernel_state: None }
 }
 
 struct TestEnv {

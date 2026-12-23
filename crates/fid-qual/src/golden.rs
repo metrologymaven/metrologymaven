@@ -818,6 +818,7 @@ pub fn build_register_golden_entry(
         manifests: Manifests {
             registry: registry_manifest,
             kernel: CanonDigest(golden.kernel_manifest_digest.to_bytes()),
+            kernel_state: None,
         },
         reason: Some(format!("register golden {}", golden.id)),
         human_assertion: None,

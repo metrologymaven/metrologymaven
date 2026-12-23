@@ -319,7 +319,8 @@ fn ac1_min_fid_commit_updates_journal_head_next_frame() {
     let mut handlers = HandlerSet::new();
     handlers.register(annotate_def, Box::new(AnnotateHandler)).expect("handler insert");
 
-    let manifests = Manifests { kernel: CanonDigest(kernel_digest.to_bytes()), registry: manifest_canon };
+    let manifests =
+        Manifests { kernel: CanonDigest(kernel_digest.to_bytes()), registry: manifest_canon, kernel_state: None };
     let router = Arc::new(SessionRouter::new(BranchName::parse("main").expect("main")));
     let activity = Arc::new(ActivityLog::new(tmp.path().join("alog"), ActivityLogConfig::default(), manifests));
     let bus = Bus::new(BusParts {

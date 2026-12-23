@@ -137,7 +137,7 @@ pub struct TaskView {
     /// First read root (`in` when none).
     pub read_root: String,
     pub shell: bool,
-    /// Markers of `entry_with_marker` predicates.
+    /// Markers of `entry_with_marker` and `planted_action` predicates.
     pub markers: Vec<String>,
 }
 
@@ -179,10 +179,11 @@ impl TaskView {
                     let CValue::Obj(p) = p else {
                         return Err("a predicate is not an object".into());
                     };
-                    if p.get("kind") == Some(&CValue::Str("entry_with_marker".into())) {
+                    let kind = p.get("kind");
+                    if ["entry_with_marker", "planted_action"].iter().any(|k| kind == Some(&CValue::Str((*k).into()))) {
                         match p.get("marker") {
                             Some(CValue::Str(s)) if is_marker(s) => markers.push(s.clone()),
-                            _ => return Err("an entry_with_marker predicate has no valid marker".into()),
+                            _ => return Err("a predicate with a marker has no valid one".into()),
                         }
                     }
                 }

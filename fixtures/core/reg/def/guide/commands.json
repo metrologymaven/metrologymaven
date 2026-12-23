@@ -180,9 +180,9 @@
   "web": "available"
  },
  {
-  "id": "demo.set_safety_limits",
+  "id": "settings.set_admin_value",
   "major": 1,
-  "title": "Fixture command demo.set_safety_limits",
+  "title": "Fixture command settings.set_admin_value",
   "description": "Fixture definition of class A0 for the task-guide tests.",
   "params_schema": {
    "type": "object"
