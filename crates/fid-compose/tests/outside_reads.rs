@@ -63,8 +63,6 @@ const LIFECYCLE: &str =
 const NOT_AUDITED: &str = "files that commands name which are not on the audited list; their entries name that gap";
 const RUNS: &str =
     "the files of a program run, whose digests its entry has; what a step reads of them is observed in its own entry";
-const LEFTOVERS: &str =
-    "the host, before it runs a row of a batch again; what it finds goes as a parameter into the entry that notes it";
 const DOCTOR: &str = "looks at the computer for `doctor.*`, which needs no project and commits nothing";
 const SUITES: &str =
     "`load_dir`, by which `ors-ci` and the tests read suites; the handler in this file does not call it";
@@ -85,7 +83,6 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-compose/src/compose/worker.rs", REPLAYS),
     ("fid-compose/src/host.rs", SURFACE),
     ("fid-compose/src/leftover.rs", SURFACE),
-    ("fid-compose/src/leftovers.rs", LEFTOVERS),
     ("fid-compose/src/lifecycle.rs", LIFECYCLE),
     ("fid-compose/src/mcp.rs", SURFACE),
     ("fid-compose/src/observe.rs", OBSERVED),

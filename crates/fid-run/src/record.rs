@@ -50,12 +50,13 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 23] = [
+pub const RECORD_KEYS: [&str; 24] = [
     "algorithms",
     "binding",
     "branch",
     "inputs",
     "lifecycle_state",
+    "other_names",
     "outcome",
     "override_deprecated",
     "principal",
@@ -79,8 +80,9 @@ pub const RECORD_KEYS: [&str; 23] = [
 /// The members that records of older builds do not have: they gave no serial, shared no files that they knew of,
 /// and nobody said that recorded files may be read. A record has [`NamesBefore`] and `same_files` only if there is
 /// something to say.
-const LATER_KEYS: [&str; 10] = [
+const LATER_KEYS: [&str; 11] = [
     "algorithms",
+    "other_names",
     "recalculated",
     "same_files",
     "seen_parts",
@@ -306,6 +308,9 @@ pub struct RunRecord {
     pub(crate) step_files: BTreeMap<String, Digest>,
     pub(crate) same_files: Vec<SameFile>,
     pub(crate) names_before: NamesBefore,
+    /// The part is measured again, and the names of its files may be taken: each file that is known before the run
+    /// starts, with the name that this run gives it.
+    pub(crate) other_names: Option<BTreeMap<String, String>>,
     /// The calculations that the commands of the program have ([`crate::recalc`]).
     pub(crate) algorithms: BTreeSet<String>,
     /// Those that had another version in the last run of the program.
@@ -396,6 +401,11 @@ impl RunRecord {
     /// The files of the run that were in the project before, for another part or without a run.
     pub fn same_files(&self) -> &[SameFile] {
         &self.same_files
+    }
+
+    /// The names this run gives its files because their own may be taken, by the name each would have.
+    pub fn other_names(&self) -> Option<&BTreeMap<String, String>> {
+        self.other_names.as_ref()
     }
 
     /// The calculations of the program that had another version in its last run.
@@ -512,7 +522,10 @@ impl RunRecord {
         let algorithms = (!self.algorithms.is_empty()).then_some(("algorithms", CValue::Arr(algorithms)));
         let anew = self.recalculated.iter().map(Recalculated::to_value).collect();
         let anew = (!self.recalculated.is_empty()).then_some(("recalculated", CValue::Arr(anew)));
-        let more = same.into_iter().chain(algorithms).chain(anew);
+        let other = self.other_names.as_ref().map(|names| {
+            ("other_names", CValue::Obj(names.iter().map(|(file, name)| (file.clone(), s(name))).collect()))
+        });
+        let more = same.into_iter().chain(algorithms).chain(anew).chain(other);
         CValue::Obj(
             pairs.into_iter().chain(more).chain(self.names_before.members()).map(|(k, v)| (k.to_owned(), v)).collect(),
         )
@@ -616,6 +629,20 @@ impl RunRecord {
                 Some(_) => return Err(RecordError("same_files")),
             },
             names_before: NamesBefore::read(o)?,
+            other_names: match o.get("other_names") {
+                None => None,
+                Some(CValue::Obj(names)) => {
+                    let one = |(f, n): (&String, &CValue)| {
+                        if let CValue::Str(n) = n {
+                            Some((f.clone(), n.clone()))
+                        } else {
+                            None
+                        }
+                    };
+                    Some(names.iter().map(one).collect::<Option<_>>().ok_or(RecordError("other_names"))?)
+                }
+                Some(_) => return Err(RecordError("other_names")),
+            },
             algorithms: match o.get("algorithms") {
                 None => BTreeSet::new(),
                 Some(CValue::Arr(all)) => {
@@ -672,6 +699,7 @@ pub(crate) fn older_params(record: &RunRecord) -> Option<CValue> {
         && record.same_files.is_empty()
         && record.names_before == NamesBefore::default()
         && record.algorithms.is_empty()
+        && record.other_names.is_none()
         && record.step_files.is_empty();
     let CValue::Obj(mut params) = run_params(record) else { return None };
     params.retain(|k, _| !LATER_KEYS.contains(&k.as_str()));
@@ -692,7 +720,8 @@ pub fn run_params(record: &RunRecord) -> CValue {
         ("use_recorded_inputs", CValue::Bool(record.use_recorded_inputs)),
         ("variant", opt_str(&record.variant)),
     ];
-    CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    let other = record.other_names.as_ref().map(|_| ("other_names", CValue::Bool(true)));
+    CValue::Obj(pairs.into_iter().chain(other).map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 /// The journal branch of run `run_id`: exactly `run/<run_id>`.
@@ -763,6 +792,7 @@ pub const RECORD_SCHEMA: &str = r#"{
         }
       }
     },
+    "other_names": {"type": "object", "additionalProperties": {"type": "string"}},
     "algorithms": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string"}},
     "recalculated": {
       "type": "array",

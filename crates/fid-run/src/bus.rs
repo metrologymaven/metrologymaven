@@ -34,7 +34,7 @@ use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
 use fid_program::output::{
     call_files, has_placeholder, is_part_file, is_serial, outputs, reads, resolve, tables_beside, wants_serial, words,
-    written, Output,
+    written, Output, RUN,
 };
 use fid_program::{
     binding_from_value, binding_to_value, Binding, BoundValue, Family, ParamType, Program, StepKind, Uuid7,
@@ -64,6 +64,7 @@ const RUN_DEF: &str = r#"{
  "params_schema":{"type":"object","additionalProperties":false,"required":["program"],"properties":{
   "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. Not together with variant: inputs names the files a variant leaves open."},
   "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
+  "other_names":{"type":"boolean","description":"Put -resumed- and the end of the run ID into the name of every file the run writes, unless {run} is in it. For a part whose earlier run was cut off, so that its files may still be there: no run replaces a file. program.resume_batch@1 does it by itself."},
   "override_deprecated":{"type":"boolean","description":"Run a deprecated version all the same."},
   "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The program: program_id in the answer of the command that made it, or of program.list_operator_programs@1."},
   "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the open draft for a trial run, else the newest released version."},
@@ -204,6 +205,8 @@ pub struct Request {
     pub inputs: BTreeMap<String, String>,
     pub serial: Option<String>,
     pub use_recorded_inputs: bool,
+    /// The names of the files may be taken by an earlier run of the part.
+    pub other_names: bool,
     pub flags: RunFlags,
 }
 
@@ -240,6 +243,7 @@ impl Request {
             inputs,
             serial,
             use_recorded_inputs: flag("use_recorded_inputs"),
+            other_names: flag("other_names"),
             flags,
         })
     }
@@ -539,7 +543,15 @@ pub fn plan(
         place.unwrap_or_else(|| file.to_owned()).to_lowercase()
     };
     let mut files = BTreeSet::new();
-    for (command, Output { judged, file, longest, tables, .. }) in written(&parsed, manifest) {
+    let run = run_id.to_string();
+    let mut others = BTreeMap::new();
+    for (command, output) in written(&parsed, manifest) {
+        if let Some(own) = here(&output.file).filter(|_| request.other_names && !output.file.contains(RUN)) {
+            let other = here(&output.other(&run)).ok_or_else(|| invariant("a name lost its serial"))?;
+            others.insert(plain(&own), other);
+        }
+        let Output { judged, file, longest, tables, .. } =
+            if request.other_names { Output { file: output.other(&run), ..output } } else { output };
         let Some(file) = resolve(&file, &run_id.to_string(), request.serial.as_deref()) else { continue };
         let long = file.split('/').any(|name| name.len() > longest);
         let usable = if long {
@@ -566,6 +578,21 @@ pub fn plan(
         files.insert(place(&file));
     }
     known.files.borrow_mut().extend(files);
+    if request.other_names {
+        // A step that reads what an earlier one wrote may spell its place in another way.
+        let own: Vec<_> = others.iter().map(|(file, other)| (project.place(file), other.clone())).collect();
+        for r in reads(&parsed, manifest) {
+            let Some(file) = here(&r.file) else { continue };
+            let at = project.place(&file).filter(|_| !elements.shared.contains(&r.file));
+            if let Some((_, other)) = own.iter().find(|(p, _)| at.is_some() && *p == at) {
+                // In the folder that the step names: the other handle may be of a root that nobody reads from.
+                let name = other.rsplit('/').next().unwrap_or(other);
+                let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+                others.insert(plain(&file), format!("{folder}/{name}"));
+            }
+        }
+        plan.record.other_names = Some(others);
+    }
     plan.record.variant.clone_from(&request.variant);
     plan.record.use_recorded_inputs = request.use_recorded_inputs;
     plan.record.serial.clone_from(&request.serial);
@@ -578,6 +605,11 @@ pub fn plan(
         return Err(schema(&format!("binding_invalid: input {param} {what}")));
     }
     Ok(plan)
+}
+
+/// `root://x` and `root:x` are one handle.
+pub(crate) fn plain(handle: &str) -> String {
+    handle.replacen("root://", "root:", 1)
 }
 
 /// The canonical bytes of version `digest` of program `id`, or of its open draft.

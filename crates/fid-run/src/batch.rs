@@ -61,7 +61,7 @@ pub(crate) const RESULT: &str = r#"{"type":"object","additionalProperties":false
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
    "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"],"description":"Why the row failed or could not start; null for a failed run of an older build, which did not note it."},"index":{"type":"integer","minimum":0},
    "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}},
-  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. Rows whose runs read files that the program does not name. Rows whose runs cannot be compared with another. What the runs themselves warn of. And files of an interrupted run that were given another name when the batch was resumed.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_part","same_content","same_file","set_aside","steps_missing","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
+  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. Rows whose runs read files that the program does not name. Rows whose runs cannot be compared with another. What the runs themselves warn of. And rows that were cut off before, whose files have other names now.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_names","other_part","same_content","same_file","steps_missing","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
 
 struct Row {
     id: &'static str,
@@ -105,7 +105,7 @@ const ROWS: [Row; 3] = [
         id: "project.record_batch_run",
         title: "Record batch run",
         description: "Notes which run an entry of a batch is run as, before the run starts, or why it could not start. The process that runs the batch issues it, under the principal that started or resumed the batch.",
-        params: r#"{"type":"object","additionalProperties":false,"required":["batch","index"],"properties":{"batch":{ID,"description":"The batch, by its batch_id."},"error":{"type":"string","minLength":1,"maxLength":512,"description":"Why the entry could not start. Not together with run."},"index":{"type":"integer","minimum":0,"maximum":999,"description":"The place of the entry in the batch, from 0."},"set_aside":{"type":"array","minItems":1,"maxItems":1000,"items":{"type":"object","additionalProperties":false,"required":["file"],"properties":{"file":{"type":"string","minLength":1,"maxLength":4096},"name":{"type":"string","minLength":1,"maxLength":255},"why":{"type":"string","minLength":1,"maxLength":1000}}},"description":"Files of an interrupted run of the entry, each with the name it gets, or why it keeps its own; with both, the name that it did not get after all. Alone, before the entry is run again."},"run":{ID,"description":"The run that the entry is run as. Not together with error."}}}"#,
+        params: r#"{"type":"object","additionalProperties":false,"required":["batch","index"],"properties":{"batch":{ID,"description":"The batch, by its batch_id."},"error":{"type":"string","minLength":1,"maxLength":512,"description":"Why the entry could not start. Not together with run."},"index":{"type":"integer","minimum":0,"maximum":999,"description":"The place of the entry in the batch, from 0."},"run":{ID,"description":"The run that the entry is run as. Not together with error."}}}"#,
         result: r#"{"type":"object","additionalProperties":false,"required":["batch_id"],"properties":{"batch_id":{"type":"string"}}}"#,
         event: RECORDED,
         fs_effect: "none",
@@ -170,8 +170,6 @@ pub struct Batch {
     /// Who started or last resumed it.
     principal: PrincipalRef,
     attempts: Vec<Vec<Attempt>>,
-    /// Of each entry, the files that a run of it has left behind: the new name, or why it has none.
-    set_aside: Vec<Vec<(String, Result<String, String>)>>,
 }
 
 /// Where an entry stands.
@@ -382,24 +380,31 @@ impl Batch {
                 ])
             })
         });
-        let moved = self.set_aside.iter().enumerate().filter(|(_, files)| !files.is_empty()).map(|(index, files)| {
-            let row = index.saturating_add(1);
-            let one = |(file, name): &(String, Result<String, String>)| match name {
-                Ok(name) => format!("{file} got the name {name}, since no finished run stands behind it"),
-                Err(why) => format!("{file} keeps its name: {why}"),
+        // Whoever finds two files of a part has to know which of them counts.
+        let moved = entries.iter().filter_map(|e| {
+            let run = runs.get(&e.run_id?)?;
+            let names = run.other_names().filter(|names| !names.is_empty())?;
+            let row = e.index.saturating_add(1);
+            let now: BTreeSet<&String> = names.values().collect();
+            let list = |all: &mut dyn Iterator<Item = &String>| {
+                let all: Vec<&str> = all.map(String::as_str).collect();
+                all.join(", ")
             };
-            let all: Vec<String> = files.iter().map(one).collect();
-            obj([
-                ("code", s("set_aside")),
-                (
-                    "files",
-                    CValue::Arr(
-                        files.iter().map(|(f, _)| f).collect::<BTreeSet<_>>().into_iter().map(|f| s(f)).collect(),
-                    ),
-                ),
-                ("message", s(&format!("row {row}: files of an interrupted run: {}", all.join("; ")))),
+            let earlier: Vec<String> = e.attempts.iter().map(Uuid7::to_string).collect();
+            let message = format!(
+                "row {row} was cut off before. The files of its run {} are {}. What is still under {} is not of that \
+                 run: it may be of the interrupted {}, or of somebody else",
+                run.run_id(),
+                list(&mut now.iter().copied()),
+                list(&mut names.keys()),
+                earlier.join(", "),
+            );
+            Some(obj([
+                ("code", s("other_names")),
+                ("files", CValue::Arr(now.into_iter().map(|f| s(f)).collect())),
+                ("message", s(&message)),
                 ("rows", CValue::Arr(vec![CValue::Num(row as f64)])),
-            ])
+            ]))
         });
         let unnamed: Vec<CValue> = unnamed.chain(uncompared).chain(noted).chain(moved).collect();
         let serial = |index: usize| self.bindings.get(index).and_then(|b| b.serial.as_deref());
@@ -514,7 +519,6 @@ fn apply(out: &mut Vec<Batch>, event: &Event, kind: PrincipalKind) -> Result<(),
             stop_on_failure: o.get("stop_on_failure") == Some(&CValue::Bool(true)),
             use_recorded_inputs: o.get("use_recorded_inputs") == Some(&CValue::Bool(true)),
             attempts: vec![Vec::new(); bindings.len()],
-            set_aside: vec![Vec::new(); bindings.len()],
             bindings,
             principal: by()?,
         });
@@ -532,30 +536,6 @@ fn apply(out: &mut Vec<Batch>, event: &Event, kind: PrincipalKind) -> Result<(),
         Some(CValue::Num(n)) if *n >= 0.0 && n.fract() == 0.0 => *n as usize,
         _ => return Err("no index"),
     };
-    if let Some(files) = o.get("set_aside") {
-        let CValue::Arr(files) = files else { return Err("the files are no list") };
-        let into = batch.set_aside.get_mut(index).ok_or("no such entry")?;
-        for f in files {
-            let CValue::Obj(f) = f else { return Err("a file is no object") };
-            let own = |key: &str| text(f.get(key)).map(str::to_owned);
-            let file = own("file").ok_or("a file without its name")?;
-            let name = match (own("name"), own("why")) {
-                (Some(name), None) => Ok(name),
-                (None, Some(why)) => Err(why),
-                // It did not get the name that was noted before.
-                (Some(name), Some(why)) => {
-                    into.retain(|(f, n)| *f != file || n.as_ref() != Ok(&name));
-                    Err(why)
-                }
-                (None, None) => return Err("a file has a name or a reason"),
-            };
-            // A resume that was cut off itself notes the same again.
-            if !into.iter().any(|(f, n)| (f, n) == (&file, &name)) {
-                into.push((file, name));
-            }
-        }
-        return if o.contains_key("run") || o.contains_key("error") { Err("files are noted alone") } else { Ok(()) };
-    }
     let attempt = match (text(o.get("run")).and_then(Uuid7::parse), text(o.get("error"))) {
         (Some(run), None) => Attempt::Run(run),
         (None, Some(e)) => Attempt::Refused(e.to_owned()),
@@ -939,7 +919,6 @@ mod tests {
             bindings: vec![bound],
             principal: PrincipalRef { kind: PrincipalKind::Script, id: PrincipalId::new("p").unwrap() },
             attempts: vec![vec![Attempt::Run(run)]],
-            set_aside: vec![Vec::new()],
         };
         let CValue::Obj(shown) = batch.to_value(&runs, true) else { panic!("no object") };
         let text = String::from_utf8(fid_canon::to_canonical_bytes(&shown["warnings"]).unwrap()).unwrap();

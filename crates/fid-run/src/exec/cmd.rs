@@ -56,7 +56,7 @@ use fid_program::interp::{
     HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunState, StartError, StepBus, StepHook, StepReply,
     Stop,
 };
-use fid_program::output::{resolve, takes_placeholder};
+use fid_program::output::{other_name, resolve, takes_placeholder};
 use fid_program::refs::{asked_names, elsewhere, given_name, naming, Name, BAD_LINKS, FOREIGN_ELEMENT};
 use fid_program::stage::{
     computed_stages, is_stage_arg, unbound, Given, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY,
@@ -227,6 +227,8 @@ struct OwnStage {
     recorded: Option<RecordedStage>,
     run: String,
     serial: Option<String>,
+    /// The names that the run gives its files instead of their own ([`RunRecord::other_names`]).
+    other: Option<BTreeMap<String, String>>,
     /// The steps' arguments that an expression computes: only these can hold what the caller gave.
     computed: BTreeSet<(Uuid7, String)>,
 }
@@ -263,9 +265,15 @@ impl OwnStage {
             let recorded = is_stage_arg(name) && self.recorded.as_ref().is_some_and(|r| r.is(s));
             if recorded || (name == "stage" && *s == ACTIVE) {
                 *s = self.id.clone();
-            } else if def.is_some_and(|d| takes_placeholder(d, name)) {
-                let file = resolve(s, &self.run, self.serial.as_deref());
+            } else if let Some(def) = def.filter(|d| takes_placeholder(d, name)) {
+                let other = self.other.as_ref().and_then(|_| other_name(def, name, s, &self.run));
+                let file = resolve(other.as_deref().unwrap_or(s), &self.run, self.serial.as_deref());
                 *s = file.ok_or(("serial_missing", format!("{name} names the serial, and the run has none")))?;
+                // What an earlier step of this run wrote is under its other name too.
+                let read = self.other.as_ref().filter(|_| other.is_none());
+                if let Some(other) = read.and_then(|names| names.get(&crate::bus::plain(s))) {
+                    s.clone_from(other);
+                }
             }
         }
         Ok(CValue::Obj(out))
@@ -579,6 +587,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         recorded,
         run: target.run_id().to_string(),
         serial: plan.record.serial().map(str::to_owned),
+        other: plan.record.other_names().cloned(),
         computed: Program::parse(program).map(|p| computed_stages(&p)).unwrap_or_default(),
     };
     let mut run = match started {

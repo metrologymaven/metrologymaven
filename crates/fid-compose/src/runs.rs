@@ -25,7 +25,7 @@
 
 use crate::compose::{Composition, ForkedBus, OpenProject};
 use crate::control::CallControl;
-use crate::leftovers::{left, settle, written, Later, Left, Written};
+use crate::leftovers::{may_be_there, written};
 use crate::pins::Pins;
 use crate::programs::place as place_of;
 use fid_bus::error::{
@@ -36,7 +36,7 @@ use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
 use fid_bus::{CommandResult, Invocation};
-use fid_bus_api::{ApiReply, BusCall, BusPort, CancelFlag};
+use fid_bus_api::{ApiError, ApiReply, BusCall, BusPort, CancelFlag};
 use fid_canon::{CValue, Digest as EntryHash};
 use fid_journal::branch::BranchName;
 use fid_journal::GENESIS_PREV;
@@ -561,56 +561,31 @@ fn batch(
     Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs, true)) })
 }
 
-/// Gives what the runs of row `e` that were cut off or cancelled have written another name, so that the part can be
-/// run again under the same ones ([`crate::leftovers`]). `note` writes it into the batch before it is done.
-fn free_names(
-    (place, on): (&Place<'_>, &str),
-    e: &Entry,
-    note: &mut dyn FnMut(CValue) -> Result<(), BusError>,
-) -> Result<(), BusError> {
+/// The runs of row `e` that were cut off or cancelled, and whether a file that one of them wrote may still be there
+/// ([`crate::leftovers`]).
+fn cut_before((place, on): (&Place<'_>, &str), e: &Entry) -> Result<(bool, bool), BusError> {
     let host = place.open.programs(place.composition.free_parts(), on);
     let runs = host.runs()?;
-    let own: Vec<Uuid7> = e.attempts.iter().chain(&e.run_id).copied().collect();
-    let cut = own.iter().filter_map(|r| runs.get(r));
-    let cut: Vec<&RunRecord> = cut.filter(|r| matches!(r.outcome(), Outcome::Pending | Outcome::Cancelled)).collect();
+    let cut = e.attempts.iter().chain(&e.run_id).filter(|r| {
+        let run = runs.get(r);
+        run.is_some_and(|r| matches!(r.outcome(), Outcome::Pending | Outcome::Cancelled))
+    });
+    let cut: Vec<&Uuid7> = cut.collect();
     if cut.is_empty() {
-        return Ok(());
+        return Ok((false, false));
     }
     let (manifest, metas) = (host.parsed_manifest()?, host.metas()?);
     let roots = &place.composition.free_parts().roots;
-    // The history of a branch has what came before it too: only the entries on it are its own.
-    let since = |branch: &str, after: u64| -> Result<BTreeMap<String, Written>, BusError> {
-        let mut out: BTreeMap<String, Written> = BTreeMap::new();
-        for c in host.history(branch)? {
-            let Some(seq) = metas.get(&c.entry).filter(|m| m.branch == branch).map(|m| m.seq) else { continue };
-            if seq <= after {
-                continue;
-            }
-            for (file, digest) in written(std::slice::from_ref(&c), &manifest) {
-                if out.get(&file).is_none_or(|w| w.seq < seq) {
-                    out.insert(file, Written { digest, seq });
-                }
-            }
+    for run in cut {
+        // The history of a branch has what came before it too: only the entries on it are its own.
+        let branch = run_branch(*run);
+        let mut done = host.history(&branch)?;
+        done.retain(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch));
+        if written(&done, &manifest).iter().any(|file| may_be_there(roots, file)) {
+            return Ok((true, true));
         }
-        Ok(out)
-    };
-    let attempts: BTreeSet<String> = own.iter().map(|run| run_branch(*run)).collect();
-    // The last attempt first: a file is of the one that wrote it last.
-    for run in cut.into_iter().rev() {
-        let branch = run_branch(run.run_id());
-        let mine = since(&branch, 0)?;
-        let Some(first) = mine.values().map(|w| w.seq).min() else { continue };
-        // Whatever was journaled after its first file may have written one: a run, an agent, or a person by hand.
-        let others: BTreeSet<&str> = metas.values().filter(|m| m.seq > first).map(|m| m.branch.as_str()).collect();
-        let mut later = Vec::new();
-        for other in others.into_iter().filter(|b| !attempts.contains(*b)) {
-            let by = other.strip_prefix("run/").map_or_else(|| format!("a command on {other}"), |r| format!("run {r}"));
-            let files = since(other, first)?.into_iter();
-            later.extend(files.map(|(file, written)| Later::new(roots, file, written, by.clone())));
-        }
-        settle(&left(&run.run_id().to_string(), mine, roots, &later), note, &Left::rename)?;
     }
-    Ok(())
+    Ok((true, false))
 }
 
 /// Runs the open `entries` of `batch` in order, and keeps `now` and the screen up to date.
@@ -646,9 +621,20 @@ fn rows(
         let note_down = |port: &mut LocalPort, what: &str, text: &str| {
             note(port, what, CValue::Str(text.chars().take(500).collect()))
         };
-        free_names((place, &on), &e, &mut |files| note(port, "set_aside", files))?;
-        let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
-        let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true }, never())?;
+        let (cut, there) = cut_before((place, &on), &e)?;
+        let try_out = |port: &mut LocalPort, other_names: bool| {
+            let mut params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
+            if let CValue::Obj(o) = &mut params {
+                o.extend(other_names.then(|| ("other_names".to_owned(), CValue::Bool(true))));
+            }
+            prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true }, never())
+        };
+        let mut prepared = try_out(port, there)?;
+        // A file can be there without its entry: the run was cut off between the two.
+        let taken = |e: &ApiError| e.detail().contains("output_unusable");
+        if cut && !there && matches!(&prepared, Err(ApiReply::Failed(e)) if taken(e)) {
+            prepared = try_out(port, true)?;
+        }
         let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
         // The run of the row, or why there is none.
         let ran = match prepared {

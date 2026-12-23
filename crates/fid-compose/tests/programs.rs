@@ -3918,8 +3918,9 @@ fn a_run_writes_no_file_twice() {
     assert!(why.starts_with("output_unusable") && why.contains("two steps write it"), "{why}");
 }
 
-/// A batch whose process died, or was cancelled, after a run had written its first file goes on: the file of that
-/// run gets another name. A file that no run has written stays, and the refusal says what to do.
+/// A batch whose process died, or was cancelled, after a run had written its first file goes on: the run that
+/// measures the part again gives its files other names, and the batch says which ones count. A row that was not cut
+/// off is refused if its name is taken, and the refusal says what to do.
 #[test]
 fn what_an_interrupted_run_wrote_does_not_stop_the_resume() {
     for killed in [true, false] {
@@ -3956,13 +3957,19 @@ fn what_an_interrupted_run_wrote_does_not_stop_the_resume() {
         let resumed = done(send(&mut t, "program.resume_batch@1", obj(&[])));
         assert_eq!(states(&resumed), ["succeeded", "failed"], "{resumed:?}");
         let codes = text_in(&resumed, "warnings", "code");
-        assert!(codes.contains(&"set_aside".to_owned()), "{resumed:?}");
-        let names: Vec<String> =
-            std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        let aside: Vec<&String> = names.iter().filter(|n| n.starts_with("A-interrupted-")).collect();
-        assert_eq!(aside.len(), 1, "{names:?}");
-        assert_eq!(std::fs::read(base.join(aside[0])).unwrap(), first);
-        assert!(base.join("A.dfq").exists() && base.join("A-again.dfq").exists());
+        assert!(codes.contains(&"other_names".to_owned()), "{resumed:?}");
+        assert_eq!(std::fs::read(base.join("A.dfq")).unwrap(), first);
+        let Some(CValue::Arr(rows)) = field(&resumed, "runs") else { panic!() };
+        let end = text(&rows[0], "run_id").rsplit('-').next().unwrap().to_owned();
+        assert!(!base.join("A-again.dfq").exists(), "all files of a run have the same ending");
+        let told = text_in(&resumed, "warnings", "message").concat();
+        for name in ["A", "A-again"].map(|n| format!("{n}-resumed-{end}.dfq")) {
+            assert!(base.join(&name).exists() && told.contains(&name), "{name}: {told}");
+        }
+        assert!(
+            told.contains("row 1 was cut off before") && told.contains("still under root:work/A-again.dfq"),
+            "{told}"
+        );
         assert_eq!(std::fs::read(base.join("B.dfq")).unwrap(), b"somebody's");
         let Some(CValue::Arr(runs)) = field(&resumed, "runs") else { panic!() };
         let error = text(&runs[1], "error");
@@ -4010,115 +4017,156 @@ fn a_file_exported_by_hand_survives_a_resume() {
     assert_eq!(std::fs::read(base.join("hand.dfq")).unwrap(), was);
     let told = text_in(&resumed, "warnings", "message").concat();
     assert!(told.contains("A.dfq") && !told.contains("hand"), "{told}");
-    let names = std::fs::read_dir(&base).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap());
-    let aside: Vec<_> = names.filter(|n| n.contains("-interrupted-")).collect();
-    assert!(aside.len() == 1 && aside[0].starts_with("A-interrupted-"), "{aside:?}");
 }
 
-/// Only what the interrupted run itself wrote gets another name: no file that a link leads to, none that somebody
-/// exported before the run with the same content, and none that a later run wrote.
+/// Every file below `at`, but for the project, with what it holds. Links are not followed.
+fn all_files(at: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(at).unwrap().map(|e| e.unwrap()) {
+        let (path, kind) = (e.path(), e.file_type().unwrap());
+        if kind.is_dir() && !["p", "in"].contains(&e.file_name().to_str().unwrap()) {
+            out.extend(all_files(&path));
+        } else if kind.is_file() {
+            out.insert(path.clone(), std::fs::read(path).unwrap());
+        }
+    }
+    out
+}
+
+/// D-125, 11: whatever became of the folders and links between the runs, a run and a resume leave every file that is
+/// there as it is, and every part that was cut off can be measured again.
 #[cfg(unix)]
 #[test]
-fn a_resume_renames_no_file_of_somebody_else() {
-    for how in ["link", "later run", "another folder", "moved link", "by hand", "edited", "name taken"] {
-        let base = two_parts("programs-not-mine");
-        let archive = temp_dir("programs-not-mine-archive");
+fn no_run_and_no_resume_touches_a_file_that_is_there() {
+    // The same numbers in every run (xorshift64).
+    fn below(any: &mut u64, n: u64) -> u64 {
+        *any ^= *any << 13;
+        *any ^= *any >> 7;
+        *any ^= *any << 17;
+        *any % n
+    }
+    for seed in 1..=4u64 {
+        let base = two_parts(&format!("programs-moved-{seed}"));
+        let folders = ["out", "out2", "out/in-it"].map(|f| base.join(f));
+        folders.iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
+        let cur = base.join("cur");
+        std::os::unix::fs::symlink(&folders[0], &cur).unwrap();
         let mut t = open(&base, true);
-        let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
-        let main = format!("{main},{}", exporting_to(3, "root:work/{serial}-again.dfq"));
-        let param = file_param("input_1", "part1");
+        let main = [
+            importing(1, INPUT_1),
+            exporting_to(2, "root:work/cur/{serial}.dfq"),
+            exporting_to(3, "root:work/out/{serial}-b.dfq"),
+        ];
+        let (param, main) = (file_param("input_1", "part1"), main.join(","));
         let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
         let digest = written(&mut t, &base, &doc);
         done(life(&mut t, "register", WRITTEN, &digest));
         done(life(&mut t, "release", WRITTEN, &digest));
         drop(t);
-        let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(2), ..Script::default() });
-        let row = obj(&[input("part2"), ("serial", s("A"))]);
-        let ask = obj(&[("bindings", CValue::Arr(vec![row])), ("program", s(WRITTEN))]);
-        assert_eq!(states(&done(send(&mut t, "program.run_batch@1", ask))), ["cancelled"]);
-        drop(t);
-        let file = base.join("A.dfq");
-        let was = std::fs::read(&file).unwrap();
-        let kept = match how {
-            "link" => {
-                std::fs::rename(&file, archive.join("A.dfq")).unwrap();
-                std::os::unix::fs::symlink(archive.join("A.dfq"), &file).unwrap();
-                archive.join("A.dfq")
-            }
-            "later run" => {
-                std::fs::remove_file(&file).unwrap();
-                let ask = [input("part2"), ("program", s(WRITTEN)), ("serial", s("A"))];
-                let ran = done(send(&mut open(&base, false), "program.run@1", obj(&ask)));
-                assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
-                assert_eq!(std::fs::read(&file).unwrap(), was, "an export of the same part is the same file");
-                file.clone()
-            }
-            // The same place through another approved folder, or the same name, written without any run.
-            "another folder" | "moved link" | "by hand" => {
-                std::fs::remove_file(&file).unwrap();
-                let row = |id: &str, kind: &str, path: &Path| {
-                    obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
-                };
-                let above = base.parent().unwrap();
-                let rows = [
-                    row("work", "export", &base),
-                    row("in", "import", &base.join("in")),
-                    row("above", "export", above),
-                ];
-                let roots = Roots::from_value(&CValue::Arr(rows.to_vec())).unwrap();
-                let mut h = host(plain_host(), PortKind::Cli, roots);
-                h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
-                let mut t = tracker(h.into_transport());
-                let part = [
-                    ("create_missing", CValue::Bool(true)),
-                    ("map", s("root:in/map.json")),
-                    ("source", s("root:in/part2.csv")),
-                    ("source_software", s("C")),
-                ];
-                go(&mut t, "import.results_csv@1", &part);
-                let here = base.file_name().unwrap().to_str().unwrap();
-                let link = above.join(format!("{here}-link"));
-                std::os::unix::fs::symlink(&base, &link).unwrap();
-                let to = match how {
-                    "by hand" => "root:work/A.dfq".to_owned(),
-                    "moved link" => format!("root:above/{here}-link/A.dfq"),
-                    _ => format!("root:above/{here}/A.dfq"),
-                };
-                go(&mut t, "export.results_aqdef@1", &[("stages", s("active")), ("target", s(&to))]);
-                assert_eq!(std::fs::read(&file).unwrap(), was, "an export of the same part is the same file");
-                // The link leads somewhere else now, where there is no such file.
-                std::fs::remove_file(&link).unwrap();
-                if how == "moved link" {
-                    std::os::unix::fs::symlink(&archive, &link).unwrap();
+        let mut any = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut log = vec![format!("seed {seed}")];
+        for step in 0..14 {
+            let what = if step == 13 { 6 } else { below(&mut any, 7) };
+            let serial = ["A", "a", "B"][below(&mut any, 3) as usize];
+            let before = all_files(&base);
+            let mut moved = false;
+            let say = match what {
+                0 | 1 => {
+                    let (mut t, _) = open_desk(
+                        &base,
+                        false,
+                        Script { cancel_at: Some(2 + (below(&mut any, 2) as usize)), ..Script::default() },
+                    );
+                    let rows = CValue::Arr(vec![obj(&[input("part2"), ("serial", s(serial))])]);
+                    let e = send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(WRITTEN))]));
+                    format!("batch of {serial}: {:?}", e.result.map(|v| states(&v)))
                 }
-                file.clone()
+                2 => {
+                    let ask = [input("part2"), ("program", s(WRITTEN)), ("serial", s(serial))];
+                    let e = send(&mut open(&base, false), "program.run@1", obj(&ask));
+                    format!("run of {serial}: {:?}", e.outcome)
+                }
+                3 => {
+                    let to = &folders[below(&mut any, 3) as usize];
+                    std::fs::remove_file(&cur).unwrap();
+                    std::os::unix::fs::symlink(to, &cur).unwrap();
+                    format!("cur leads to {to:?}")
+                }
+                4 => {
+                    moved = true;
+                    std::fs::rename(&folders[0], base.join(format!("old-{step}"))).unwrap();
+                    std::fs::create_dir_all(&folders[2]).unwrap();
+                    "out moved away".to_owned()
+                }
+                5 => {
+                    moved = true;
+                    std::fs::rename(&folders[0], base.join("x")).unwrap();
+                    std::fs::rename(&folders[1], &folders[0]).unwrap();
+                    std::fs::rename(base.join("x"), &folders[1]).unwrap();
+                    std::fs::create_dir_all(&folders[2]).unwrap();
+                    "out and out2 exchanged".to_owned()
+                }
+                _ => {
+                    let mut said = Vec::new();
+                    loop {
+                        let e = send(&mut open(&base, false), "program.resume_batch@1", obj(&[]));
+                        let Some(ended) = e.result else { break };
+                        let (now, run) = (all_files(&base), states(&ended));
+                        // A row that never ran is refused if its name is taken; one that was cut off is not.
+                        let CValue::Obj(o) = &ended else { panic!() };
+                        let CValue::Arr(rows) = &o["runs"] else { panic!() };
+                        let tried = format!("{:?}", field(&rows[0], "attempts")) != "Some(Arr([]))";
+                        assert!(run == ["succeeded"] || !tried, "{ended:?}\n{log:#?}");
+                        said.push(format!("{run:?}, {} files", now.len()));
+                        if run != ["succeeded"] {
+                            break;
+                        }
+                    }
+                    format!("resumed: {said:?}")
+                }
+            };
+            log.push(say);
+            let after = all_files(&base);
+            if moved {
+                let content = |all: &std::collections::BTreeMap<_, Vec<u8>>| all.len();
+                assert_eq!(content(&before), content(&after));
+            } else {
+                for (file, held) in &before {
+                    assert_eq!(after.get(file), Some(held), "{file:?}\n{log:#?}");
+                }
             }
-            "edited" => {
-                std::fs::write(&file, "edited").unwrap();
-                file.clone()
-            }
-            _ => {
-                let branch = entries(&base.join("p")).iter().rev().find(|e| e.0.starts_with("run/")).unwrap().0.clone();
-                let end = branch.rsplit('-').next().unwrap();
-                std::fs::write(base.join(format!("A-interrupted-{end}.dfq")), "taken").unwrap();
-                file.clone()
-            }
-        };
-        let content = std::fs::read(&kept).unwrap();
-        let resumed = done(send(&mut open(&base, false), "program.resume_batch@1", obj(&[])));
-        assert_eq!(states(&resumed), ["failed"], "{how}: {resumed:?}");
-        assert_eq!(std::fs::read(&kept).unwrap(), content, "{how}");
-        let told = text_in(&resumed, "warnings", "message").concat();
-        let why = match how {
-            "link" => "it is a link or a folder",
-            "later run" | "by hand" => "has written this file since",
-            // This session knows the one folder only.
-            "another folder" | "moved link" => "has written a file of this name and content since",
-            "edited" => "it is not what the interrupted run wrote",
-            _ => "is taken",
-        };
-        assert!(told.contains("root:work/A.dfq keeps its name") && told.contains(why), "{how}: {told}");
+        }
+        assert!(log.iter().any(|l| l.contains("succeeded")), "{log:#?}");
     }
+}
+
+/// The run that measures a part again also finds under its other name what an earlier step of it wrote.
+#[test]
+fn a_run_with_other_names_reads_its_own_files() {
+    let base = two_parts("programs-own-other");
+    // Files are read from an approved folder for reading only, so the folder is approved for both.
+    let row = |id: &str, kind: &str, path: &Path| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
+    };
+    let rows = [row("work", "export", &base), row("in", "import", &base.join("in")), row("back", "import", &base)];
+    let mut h = host(confirming_host(), PortKind::Cli, Roots::from_value(&CValue::Arr(rows.to_vec())).unwrap());
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let back = format!(
+        r#"{{"args":{{"create_missing":{{"literal":true}},"source":{{"literal":"root:back/{{serial}}.dfq"}}}},"command":"import.results_aqdef","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        written_step(3)
+    );
+    let main = format!("{},{},{back}", importing(1, INPUT_1), exporting_to(2, "root:work/{serial}.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    std::fs::write(base.join("A.dfq"), "no result at all").unwrap();
+    let ask = [input("part2"), ("serial", s("A"))];
+    assert!(refused(try_out(&mut t, &digest, &ask)).1.starts_with("output_unusable"));
+    let ran = done(try_out(&mut t, &digest, &[&ask[..], &[("other_names", CValue::Bool(true))]].concat()));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    assert_eq!(std::fs::read(base.join("A.dfq")).unwrap(), b"no result at all");
 }
 
 /// One file under two serials, the file of the recorded part, and a file that names another part than the serial:

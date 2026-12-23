@@ -1623,8 +1623,6 @@ name = "fid-compose"
 version = "0.0.1"
 dependencies = [
  "base64",
- "cap-fs-ext",
- "cap-std",
  "ctrlc",
  "fid-accept",
  "fid-agent",
