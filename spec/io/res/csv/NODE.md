@@ -64,6 +64,6 @@ MAP (schema, versioning, built-ins), IN, OUT.
 | ID | Title | Satisfies | Covers |
 |---|---|---|---|
 | IO.RES.CSV.MAP | Versioned result column maps and table dialect (leaf) | 001 003 | none |
-| IO.RES.CSV.IN | Result table import through a column map or by its headings (leaf) | 001 004 005 006 | none |
+| IO.RES.CSV.IN | Result table import through a column map (leaf) | 001 004 005 006 | none |
 | IO.RES.CSV.OUT | Result table export through a column map (leaf) | 002 003 | GOM.EXP.02, GOM.EXP.06, PW.EXP.02 |
 | IO.RES.CSV.XLSX | Bounded workbook reader for layouts and cell tables (leaf) | 004 | none |
