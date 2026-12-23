@@ -4,6 +4,7 @@
 //! limits of a value in dm would make a wrong decision of it. This holds however the table is read: recognised, by a
 //! reading or by a map.
 
+pub use super::headings::is_known_unit;
 use super::headings::{canonical, heading_unit, lengths_in, same_unit, unit_as_read, unit_in, unit_word, UnitWord};
 use super::map::Field;
 use super::r#in::Row;

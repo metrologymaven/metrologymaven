@@ -441,7 +441,9 @@ fn two_manifests_are_compared_by_handle() {
     let expected = |name: &str| parse(&std::fs::read(fixtures.join("qry").join(name)).unwrap()).unwrap();
     let ask = |kind, folder: &str, a: &str, b: &str| {
         let mut t = tracker(host(plain_host(), kind, roots("m", "import", &fixtures.join(folder))).into_transport());
-        let file = |name: &str| CValue::Str(if name.starts_with('/') { name.into() } else { format!("root:m/{name}") });
+        let file = |name: &str| {
+            CValue::Str(if Path::new(name).is_absolute() { name.into() } else { format!("root:m/{name}") })
+        };
         send(&mut t, command, obj(&[("a", file(a)), ("b", file(b))]))
     };
     let both = |kind| computed(ask(kind, "manifest", "v1.json", "v2.json"));

@@ -105,10 +105,16 @@ fn every_planned_file_is_built() {
     want.sort();
     let built = files(&t.0);
     assert_eq!(built.keys().cloned().collect::<Vec<_>>(), want);
-    assert_eq!(
-        built["results/ubuntu-x86_64-report.json"],
-        br#"{"arch":"x86_64","os":"ubuntu","package":"report","status":"success","version":"1.4.0-beta.1"}"#
+    // The stubs have notices of their own (`--metadata`), so it is no success for a release.
+    let digests: Vec<String> = ["deb", "rpm", "tar.gz"]
+        .map(|ext| format!("metrologymaven-report-1.4.0-beta.1-ubuntu-x86_64.{ext}"))
+        .map(|name| format!(r#""{name}":"{}""#, fid_canon::digest_bytes(&built[&name])))
+        .to_vec();
+    let want = format!(
+        r#"{{"arch":"x86_64","files":{{{}}},"os":"ubuntu","package":"report","status":"not_for_release","version":"1.4.0-beta.1"}}"#,
+        digests.join(",")
     );
+    assert_eq!(String::from_utf8_lossy(&built["results/ubuntu-x86_64-report.json"]), want);
 }
 
 /// A build for a test is no success for the gate of a release, which `rel_pkgplan` tests with other words.
@@ -388,5 +394,13 @@ fn failures_are_recorded_per_package() {
 
     fs::write(t.0.join("bad.json"), "{}").unwrap();
     assert_eq!(build_with(&out, &t.0.join("bad.json"), &bin, &[]).status.code(), Some(2));
+    // The target of another system would give its notices.
+    let plan = fs::read_to_string(fixture("plan.json")).unwrap();
+    let other = plan.replace("x86_64-unknown-linux-gnu", "aarch64-apple-darwin");
+    assert_ne!(plan, other);
+    fs::write(t.0.join("other.json"), other).unwrap();
+    let o = build_with(&out, &t.0.join("other.json"), &bin, &[]);
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(o.status.code() == Some(2) && err.contains("is not that of ubuntu x86_64"), "{err}");
     assert_eq!(build_with(&out, &fixture("plan.json"), &bin, &["--arch", "aarch64"]).status.code(), Some(2));
 }

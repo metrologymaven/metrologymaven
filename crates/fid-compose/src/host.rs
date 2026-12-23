@@ -49,6 +49,7 @@ use fid_bus::principal::{
 };
 use fid_bus::route::{next_agent_branch_number, reduce_client_name};
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+use fid_capture::rec::policy::RecordingPolicy;
 use fid_journal::JournalError;
 use fid_store::cas::SHA256_DIR;
 use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
@@ -289,6 +290,17 @@ fn read_roots() -> Result<Roots, String> {
     }
 }
 
+/// The recording policy of the machine's settings; everything is refused when they cannot be read.
+fn capture_policy_from_settings() -> RecordingPolicy {
+    let Some(user) = user_config_dir(std::env::consts::OS, |k| std::env::var_os(k)) else {
+        return RecordingPolicy::default();
+    };
+    let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::machine()) else {
+        return RecordingPolicy::default();
+    };
+    RecordingPolicy::from_settings(&Sources { project: None, user: &user, machine: &machine }).0
+}
+
 // ------------------------------------------------------------------ handles
 
 /// The channel of the principal that resolves `root:` handles: a fresh `cli` session of the
@@ -383,7 +395,9 @@ impl InProcessHost {
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
-        let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
+        let composition = Composition::workspace()
+            .map_err(|e| HostError::bus(&e))?
+            .with_capture_policy(capture_policy_from_settings());
         let mut session = InProcessHost::build(Arc::new(host), kind, agent, roots_from_settings(), composition)?;
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);
@@ -791,7 +805,15 @@ impl BusPort for ScopedPort {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
             });
         }
-        self.port.call(call)
+        let (live, policy) = self.composition.recording();
+        let reply = crate::capture::session::call(&mut self.port, live, policy, call);
+        let mut failed = Vec::new();
+        for next in crate::capture::attachments(call, &reply) {
+            if let ApiReply::Failed(error) = self.port.call(&next) {
+                failed.push(format!("{}: {}", error.reason(), error.detail()));
+            }
+        }
+        crate::capture::session::unattached(reply, &failed)
     }
 }
 

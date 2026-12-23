@@ -26,6 +26,7 @@
 
 pub mod app;
 mod balloons;
+mod capture;
 mod cli;
 mod compose;
 mod decisions;

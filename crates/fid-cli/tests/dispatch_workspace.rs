@@ -7,10 +7,12 @@
 //! explicit decision and coverage of the document form.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fid_canon::CValue;
 use fid_cli::dispatch::{check_tree_flags, has_flag};
 use fid_cli::tree::{emit, parse_tree};
 use fid_registry_build::{build_workspace, workspace_catalogue};
 use fid_surface::project;
+use std::collections::BTreeMap;
 
 /// The properties without a flag, as (command major, property).
 const KNOWN: [(&str, &str); 29] = [
@@ -87,4 +89,32 @@ fn the_help_of_unc_says_what_a_version_that_is_not_released_does() {
         assert!(tree.find("unc", verb).is_some(), "{verb}");
     }
     assert!(!tree.render_domain_help("rdl").unwrap().contains("NOTE:"));
+}
+
+/// A parameter that takes a file says so in the help, so nobody types a path of the computer or the text itself.
+#[test]
+fn the_help_shows_which_parameters_are_files() {
+    let export = build_workspace(&workspace_catalogue().unwrap()).unwrap();
+    let schemas: BTreeMap<String, CValue> = fid_registry_build::SOURCES
+        .iter()
+        .flat_map(|s| (s.defs)().unwrap())
+        .map(|d| (format!("{}@{}", d.id, d.major), d.params_schema))
+        .collect();
+    let tree = parse_tree(&emit(&project(&export.bytes).unwrap()).unwrap().bytes).unwrap();
+    for (verb, flag) in [
+        ("create-model", "--file"),
+        ("validate-model", "--file"),
+        ("import-instrument-model", "--file"),
+        ("derive-instrument-model", "--values"),
+    ] {
+        let command = tree.find("unc", verb).unwrap();
+        let major = command.default_major().unwrap();
+        let param = major.params.iter().find(|p| flag.trim_start_matches('-') == p.name).unwrap();
+        assert!(param.path_like, "{verb}");
+        let help = tree.render_command_help(command, major, Some(&schemas[major.command_id.as_str()]));
+        // The line of use has the required ones only; the text of each says it as well.
+        assert!(!param.required || help.contains(&format!("{flag} <root:folder/file>")), "{verb}: {help}");
+        let text = help.split_once(&format!("    {flag} (string")).unwrap().1;
+        assert!(text.lines().nth(1).unwrap().trim_start().starts_with("Import handle"), "{verb}: {help}");
+    }
 }

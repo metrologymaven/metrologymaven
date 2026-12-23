@@ -14,6 +14,7 @@ use crate::interop::{bad, fields, get, payload, text, Fields};
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue::{self, Null, Str};
+use fid_io_res::csv::units::is_known_unit;
 use fid_io_res::trans::model::{decimal_places, transcribe, SourceInfo};
 use fid_num::kdec::Decimal;
 use fid_project::{uuid_v5, IdService, ReplaySource, Tree, Uuid};
@@ -37,6 +38,8 @@ pub(super) enum Place {
     NoLimits,
     /// The lower limit is above the upper one.
     Contradiction,
+    /// Nobody knows the unit, so nobody knows how large the value is.
+    UnitUnknown,
     Unknown,
 }
 
@@ -48,6 +51,7 @@ impl Place {
             Place::Below => "below the lower limit",
             Place::NoLimits => "no limits in the file",
             Place::Contradiction => "limits contradict each other",
+            Place::UnitUnknown => "not compared, the unit is not known",
             Place::Unknown => "cannot be compared",
         }
     }
@@ -333,6 +337,8 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Imp
         [limit("lower_limit", "min"), limit("upper_limit", "max")].into_iter().flatten().collect();
     let place = match (text(result, "side")?, limits.is_empty()) {
         _ if contradict(reported) => Place::Contradiction,
+        // Also of a project that an earlier version wrote, which compared such a value.
+        (_, false) if unit.is_some_and(|unit| !is_known_unit(unit)) => Place::UnitUnknown,
         ("INSIDE", _) => Place::Inside,
         ("ABOVE_UPPER", _) => Place::Above,
         ("BELOW_LOWER", _) => Place::Below,
@@ -634,6 +640,24 @@ impl JournalReads for Data {
 
 #[cfg(test)]
 mod tests {
+    use fid_canon::CValue;
+
+    /// A project of an earlier version has the side of such a value stored.
+    #[test]
+    fn a_stored_value_in_an_unknown_unit_is_not_inside() {
+        let place = |unit: &str| {
+            let text = format!(
+                r#"{{"value":{{"text":"5.1","unit":"{unit}"}},"side":"INSIDE","as_reported":{{"lower_limit":"1","upper_limit":"10","status":"OK"}}}}"#
+            );
+            let Ok(CValue::Obj(result)) = fid_canon::parse(text.as_bytes()) else { return "no result" };
+            let stage = fid_project::Uuid::parse("018ee362-73fa-7000-8000-000000000001");
+            stage.ok().and_then(|s| super::imported(&result, 0, "Bore", s).ok()).map_or("refused", |i| i.place.words())
+        };
+        assert_eq!(place("mm"), "inside");
+        assert_eq!(place("N"), "inside");
+        assert_eq!(place("Hundertstel"), "not compared, the unit is not known");
+    }
+
     #[test]
     fn a_deviation_is_the_exact_difference() {
         for (value, nominal, deviation) in [

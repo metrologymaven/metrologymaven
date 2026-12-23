@@ -1,7 +1,7 @@
-//! `rdl.freeze_release@1` and `rdl.show_release@1` (`UNC.RDL.FREEZE.CMD`): a person makes a release
+//! `rdl.freeze_release@1` and `rdl.show_release@1` (`UNC.RDL.FREEZE.CMD`): makes a release
 //! of reference data that never changes, and anybody can read it.
 //!
-//! **Where the data sets come from.** The program has no store of data sets. A person names the
+//! **Where the data sets come from.** The program has no store of data sets. The caller names the
 //! release directory they reviewed, usually a candidate of `fid-rdl-make`, and a selection of it.
 //! Every selected record and every point file is read and checked against its digest before anything
 //! is stored, so what is frozen is there and is what the records name.
@@ -46,8 +46,6 @@ const MEMBER_BYTES: usize = 96;
 /// Every refusal. A refused command stores nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FreezeError {
-    /// Only a person freezes a release.
-    PrincipalNotHuman,
     /// The name says that the release is a candidate.
     CandidateName,
     /// There is a release with this name, perhaps in other upper and lower case.
@@ -82,7 +80,6 @@ impl FreezeError {
     /// Stable code; that of the release for [`FreezeError::Release`].
     pub fn code(&self) -> &'static str {
         match self {
-            FreezeError::PrincipalNotHuman => "principal_not_human",
             FreezeError::CandidateName => "candidate_name",
             FreezeError::ReleaseExists { .. } => "release_exists",
             FreezeError::ReleaseNotFound { .. } => "release_not_found",
@@ -104,7 +101,6 @@ impl fmt::Display for FreezeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let code = self.code();
         match self {
-            FreezeError::PrincipalNotHuman => write!(f, "{code}: only a person freezes a release"),
             FreezeError::CandidateName => {
                 write!(f, "{code}: a candidate is what nobody has approved yet; freeze it under a name without that")
             }
@@ -249,8 +245,6 @@ pub struct FreezeInputs<'a> {
 
 /// What the command gets.
 pub struct FreezeCtx<'a> {
-    /// The caller is a person.
-    pub human: bool,
     pub inputs: FreezeInputs<'a>,
     /// The journal seam.
     pub journal: &'a mut dyn FreezeJournal,
@@ -346,7 +340,7 @@ fn open_selected(
     id = "rdl.freeze_release",
     major = 1,
     title = "Freeze release",
-    description = "A person makes a named release from reviewed reference data. Every record and point file is checked against its digest. The release never changes afterwards and its name cannot be used again. Whoever freezes answers for the data: a release of the program can then be tested against it. It does not change what this program tests itself with.",
+    description = "Makes a named release from reviewed reference data. Every record and point file is checked against its digest. The release never changes afterwards and its name cannot be used again. The record names who froze it. A release of the program can then be tested against it. It does not change what this program tests itself with.",
     side_effect = W3,
     mcp_projection = RequestOnly,
     determinism = D0,
@@ -358,14 +352,10 @@ fn open_selected(
     algorithms = [],
     exposure = [Cli, Gui, Mcp],
     lifecycle(state = "active", since = "2026-12-22"),
-    human_only = true,
     web = Unavailable,
     web_note = "It reads a folder of reference data on this computer.",
 )]
 pub fn freeze_release(ctx: &mut FreezeCtx<'_>, params: FreezeParams) -> Result<FreezeResult, FreezeError> {
-    if !ctx.human {
-        return Err(FreezeError::PrincipalNotHuman);
-    }
     let digest = |text: &str| Digest::parse(text).map_err(|_| FreezeError::DigestInvalid);
     let (source, wanted) = (digest(&params.source_digest)?, digest(&params.result_digest)?);
     let event = make_release(&ctx.inputs, &params.name, &source)?;
@@ -426,7 +416,7 @@ pub fn replay(recorded: &FreezeEvent, inputs: &FreezeInputs<'_>) -> fid_replay::
 /// What stands behind a release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
-    /// A person froze it in this project.
+    /// It was frozen in this project.
     Frozen,
     /// It came with the program or the host. Nobody froze it here.
     Supplied,
@@ -484,7 +474,7 @@ impl FidSchema for ShowReleaseResult {
     fn schema() -> CValue {
         let text = |t: &str| CValue::Str(t.to_owned());
         obj([
-            ("description", text("The release file (rdl-release/v1: the ID and digest of each data set, the name and the suite digest) as release, and as standing whether a person froze it in this project (frozen), it came with the program or the host (supplied), or nobody has approved it (candidate). For a frozen one, source has the name and digest of the directory it was selected from.")),
+            ("description", text("The release file (rdl-release/v1: the ID and digest of each data set, the name and the suite digest) as release, and as standing whether it was frozen in this project (frozen), it came with the program or the host (supplied), or nobody has approved it (candidate). For a frozen one, source has the name and digest of the directory it was selected from.")),
             ("type", text("object")),
         ])
     }
@@ -494,7 +484,7 @@ impl FidSchema for ShowReleaseResult {
     id = "rdl.show_release",
     major = 1,
     title = "Show release",
-    description = "Shows a release of reference data: the ID and digest of every data set, the digest of the release, and whether a person has frozen it.",
+    description = "Shows a release of reference data: the ID and digest of every data set, the digest of the release, and whether it was frozen in this project.",
     side_effect = R0,
     mcp_projection = Exposed,
     determinism = D0,

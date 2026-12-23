@@ -6,6 +6,7 @@ __pycache__/
 # build output
 target/
 site/dist/
+site/dist-draft/
 node_modules/
 .wrangler/
 fixtures/layers/**/Cargo.lock

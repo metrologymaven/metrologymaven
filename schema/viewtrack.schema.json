@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metrologymaven.io/schema/viewtrack.schema.json",
+  "title": "Metrology Maven view-track segment (format fid-viewtrack@1, spec node VIZ.CAPTURE.TRACK.SAMPLE)",
+  "description": "What one viewport showed during about ten seconds of a recording. `base` is the full canonical ViewState at the first keyframe. The operations of every later keyframe turn the state of the keyframe before it into its own, applied in order; an empty list means that nothing changed. Times are nanoseconds of the journal's monotonic clock as decimal strings. `skipped` lists spans of whole 100 ms intervals that have no keyframe. The file is stored in its RFC 8785 form and named by the SHA-256 of those bytes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "recording_id", "viewport", "seq", "base", "keyframes", "skipped"],
+  "properties": {
+    "format": { "const": "fid-viewtrack@1" },
+    "recording_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "viewport": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "seq": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "base": { "type": "object" },
+    "keyframes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mono_ns", "ops"],
+        "properties": {
+          "mono_ns": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+          "ops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["op", "path"],
+              "properties": {
+                "op": { "enum": ["add", "remove", "replace"] },
+                "path": { "type": "string", "maxLength": 65536 },
+                "value": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" }
+      }
+    }
+  }
+}

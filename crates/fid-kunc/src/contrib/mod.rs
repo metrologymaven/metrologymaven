@@ -8,7 +8,7 @@
 //! `UNC.MODEL.CONTRIB.THERM` (the length deviation of a part and a scale away from 20 °C,
 //! `unc.contrib.thermal@1.0.0`, see [`thermal`]) and `UNC.MODEL.CONTRIB.LIN` (the weighted sum that joins a
 //! budget, `unc.op.linear@1.0.0`, see [`linear`]) and `UNC.MODEL.CONTRIB.PROD` (products and quotients,
-//! `unc.op.product@1.0.0`, see [`product`]). [`operators`] makes them algorithms of the kernel table and
+//! `unc.op.product@1.0.0`, see [`product`]) and `UNC.MODEL.CONTRIB.CIRC` (`unc.op.fit_circle@1.0.0`, see [`circle`]). [`operators`] makes them algorithms of the kernel table and
 //! says what a propagation has to know about each. The contributor data files and their
 //! expansion live in `fid-unc` (module `contrib`).
 //!
@@ -16,6 +16,7 @@
 //! (claimed data). A result of these operators is derived from those claims; it is never a measured
 //! uncertainty, and the caller keeps the source references (D-045).
 
+pub mod circle;
 pub mod linear;
 pub mod operators;
 pub mod product;

@@ -94,12 +94,12 @@ pub struct BindResult {
     pub model: String,
     #[fid(description = "SHA-256 of the model.", pattern = Digest::PATTERN)]
     pub model_digest: String,
-    #[fid(description = "False while no person made or adopted the model: results under it cannot be released.")]
-    pub model_releasable: bool,
-    #[fid(
-        description = "True when the author of the binding is no person: nobody has answered for how the inputs are connected."
-    )]
-    pub proposal: bool,
+    #[fid(description = "Who made the binding.")]
+    pub by: String,
+    #[fid(description = "What that author is: human, agent or script.")]
+    pub author_kind: String,
+    #[fid(description = "What the author of the model is: human, agent or script.")]
+    pub model_author_kind: String,
     #[fid(description = "The kernel manifest the model was validated against when it was stored. A newer kernel may refuse the model.", pattern = Digest::PATTERN)]
     pub kernel_manifest_digest: String,
     #[fid(
@@ -119,7 +119,7 @@ pub struct AdoptResult {
     pub model: String,
     #[fid(description = "SHA-256 of the model.", pattern = Digest::PATTERN)]
     pub model_digest: String,
-    #[fid(description = "The person who adopted it.")]
+    #[fid(description = "Who adopted it.")]
     pub adopted_by: String,
 }
 
@@ -294,7 +294,9 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
         branch: ctx.branch.to_owned(),
     };
     commit(ctx, &event)?;
-    let BindingEvent::Bind { bindings, model, .. } = event else { return Err(BindError::Internal("not a binding")) };
+    let BindingEvent::Bind { bindings, model, by, .. } = event else {
+        return Err(BindError::Internal("not a binding"));
+    };
     Ok(BindResult {
         bindings: bindings
             .into_iter()
@@ -302,8 +304,9 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
             .collect(),
         model: name_of(&model),
         model_digest: model.digest.as_str().to_owned(),
-        model_releasable: ctx.bindings.releasable(ctx.models, &model.digest),
-        proposal: author_kind != AuthorKind::Human,
+        by,
+        author_kind: author_kind.as_str().to_owned(),
+        model_author_kind: stored.author_kind.as_str().to_owned(),
         kernel_manifest_digest: stored.kernel_manifest_digest.as_str().to_owned(),
         kernel_unreleased: stored.kernel_unreleased.then_some(true),
         units_unchecked: units_unchecked.into_iter().collect(),
@@ -314,9 +317,9 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
     id = "unc.adopt_model",
     major = 1,
     title = "Adopt uncertainty model",
-    description = "A person answers for exactly one version of an Uncertainty Model that an agent or a script made, named with its digest. Results under it can be released from then on.",
+    description = "Records that the caller accepts exactly one version of an Uncertainty Model that an agent or a script made, named with its digest. The record names who did it. Nothing waits for it: results under the model can be released without it.",
     side_effect = W2,
-    mcp_projection = Never,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -324,18 +327,14 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
     preconditions = [],
     effects = [ADOPT_MODEL],
     algorithms = [],
-    exposure = [Cli, Gui],
-    human_only = true,
+    exposure = [Cli, Gui, Mcp],
     lifecycle(state = "active", since = "2026-12-22"),
     web = Available,
 )]
 pub fn adopt_model(ctx: &mut BindCtx<'_>, params: AdoptParams) -> Result<AdoptResult, BindError> {
-    if AuthorKind::of(ctx.principal.kind()) != Some(AuthorKind::Human) {
-        return Err(BindError::PrincipalNotHuman);
-    }
     authorise(ctx.principal, &__fid_command_adopt_model().def)?;
-    author(ctx)?;
-    // A person adopts what they have read, so the reference has to say which bytes those were.
+    let author_kind = author(ctx)?;
+    // Whoever adopts has read it, so the reference has to say which bytes those were.
     if !params.model.contains('#') {
         return Err(BindError::BadParams { detail: "adoption needs the digest: um:<name>@<semver>#sha256:<hex>" });
     }
@@ -343,6 +342,7 @@ pub fn adopt_model(ctx: &mut BindCtx<'_>, params: AdoptParams) -> Result<AdoptRe
     read_back(stored, ctx.blobs)?;
     let event = BindingEvent::Adopt {
         model: stored.model_ref.clone(),
+        author_kind,
         by: ctx.principal.id().as_str().to_owned(),
         branch: ctx.branch.to_owned(),
     };
@@ -392,11 +392,12 @@ pub fn dispatch(ctx: &mut BindCtx<'_>, command: &str, params: &CValue) -> Result
             let mut out = BTreeMap::from([
                 ("bindings".to_owned(), CValue::Arr(rows.collect())),
                 ("kernel_manifest_digest".to_owned(), text(&r.kernel_manifest_digest)),
-                ("proposal".to_owned(), CValue::Bool(r.proposal)),
+                ("by".to_owned(), text(&r.by)),
+                ("author_kind".to_owned(), text(&r.author_kind)),
+                ("model_author_kind".to_owned(), text(&r.model_author_kind)),
                 ("units_unchecked".to_owned(), CValue::Arr(r.units_unchecked.iter().map(|c| text(c)).collect())),
                 ("model".to_owned(), text(&r.model)),
                 ("model_digest".to_owned(), text(&r.model_digest)),
-                ("model_releasable".to_owned(), CValue::Bool(r.model_releasable)),
             ]);
             out.extend(r.kernel_unreleased.map(|u| ("kernel_unreleased".to_owned(), CValue::Bool(u))));
             Ok(CValue::Obj(out))

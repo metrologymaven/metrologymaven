@@ -6,5 +6,5 @@ mod limits;
 pub mod map;
 pub mod out;
 pub mod reading;
-mod units;
+pub mod units;
 pub mod xlsx;
