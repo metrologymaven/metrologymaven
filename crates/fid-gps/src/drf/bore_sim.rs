@@ -39,7 +39,7 @@ use fid_fit::held_cyl::{fit_held_cylinder, HeldCylinder, Hold, Side, DEFAULT_REA
 use fid_fit::ls_cyl::fit_cylinder;
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, CrossOutcome, Optimality};
 use fid_fit::mic_cirsph::MicParams;
-use fid_fit::mic_cyl::{algorithm, fit_mic_cylinder, to_fit_result, MicCylinder};
+use fid_fit::mic_cyl::{algorithm, fit_mic_cylinder, fit_mic_cylinder_near, to_fit_result, MicCylinder};
 
 use super::cyl_sim::{
     accept_cylinder, cylinder_digest, cylinder_params, fit_error, CylinderSide, Identity, MCC_SEED, PROVEN_ABS,
@@ -136,6 +136,12 @@ fn fit(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<MicCylinder, SimEr
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
     let region = MicParams::new(BORE_REGION, BORE_BOUNDARY);
     fit_mic_cylinder(&pts, &bore_params(fixed), &region, Some(MIC_SEED)).map_err(|e| fit_error(label, e))
+}
+
+/// The largest empty cylinder in the trust region about the least-squares axis near `nominal`.
+#[allow(clippy::result_large_err)]
+pub(super) fn fit_bore_near(pts: &PointsView<'_>, nominal: V3) -> Result<MicCylinder, FitError> {
+    fit_mic_cylinder_near(pts, &bore_params(None), &MicParams::new(BORE_REGION, BORE_BOUNDARY), nominal, Some(MIC_SEED))
 }
 
 /// The simulator of one bore, free (`fixed` `None`) or along a fixed direction: `fit_mic_cylinder` with

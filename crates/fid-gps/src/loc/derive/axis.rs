@@ -68,7 +68,7 @@ use crate::dmt::{AlgId, Operator, OperatorKind};
 use crate::drf::cyl_sim::{lean_from, MAX_AXIS_LEAN};
 use fid_fit::contract::{Fit, FitError, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::ls_cone::{fit_cone, ConeLs, ConeOptions};
-use fid_fit::ls_cyl::{fit_cylinder, CylinderLs};
+use fid_fit::ls_cyl::{check_one_axis, fit_cylinder, CylinderLs};
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, CrossOutcome, MccCylinderFit, Optimality as MccOptimality};
 
 /// The reduction operator's algorithm ID this derivation is registered under.
@@ -323,6 +323,11 @@ pub fn derive_axis_with_fit(call: &DeriveCall<'_>) -> Result<(AxialFit, Produced
         if !lean_from(fit.direction, n).is_some_and(|a| a <= MAX_AXIS_LEAN) {
             return Err(failed());
         }
+    } else if call.request.feature_kind == FeatureKind::Cylinder {
+        // Without a direction to go by, points that lie on two cylinders show no axis.
+        let xyz: Vec<f64> = call.request.points.iter().flatten().copied().collect();
+        let view = PointsView::new(&xyz, None).map_err(fit_failed)?;
+        check_one_axis(&view, &FitParams::new(Method::LeastSquares), fit.direction).map_err(fit_failed)?;
     }
     let produced = axis_from_fit(call.request.points, call.request.nominal_direction, &fit)?;
     Ok((fit, produced))

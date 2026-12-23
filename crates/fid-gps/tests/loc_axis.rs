@@ -469,7 +469,7 @@ fn error_non_finite_input_is_refused_before_the_fit() {
 fn an_axis_across_the_feature_is_refused() {
     let form = [[0.0, 4e-6, 1e-6, 5e-6], [2e-6, 3e-6, 6e-6, 1e-6]];
     let round = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
-    let (mut across, mut n) = (0, 0);
+    let mut refused = 0;
     for turn in 0..16 {
         let mut points = Vec::new();
         for (ring, z) in [0.0, 0.01].into_iter().enumerate() {
@@ -480,12 +480,12 @@ fn an_axis_across_the_feature_is_refused() {
         }
         let c = chain(MC_CYL);
         let of = |nominal| DeriveRegistry::builtin().derive(&request(&points, FeatureKind::Cylinder, nominal), &c);
-        let Ok(free) = of(None) else { continue };
-        n += 1;
-        let (_, d, _) = axis_of(free.element());
-        let along = d[2].abs() > 0.99;
-        across += usize::from(!along);
-        assert_eq!(of(Some([0.0, 0.0, 1.0])).is_ok(), along, "{turn}: {d:?}");
+        // Without a direction the points do not say which of two cylinders the feature is.
+        assert!(of(None).is_err(), "{turn}");
+        match of(Some([0.0, 0.0, 1.0])) {
+            Ok(made) => assert!(axis_of(made.element()).1[2] > 0.98, "{turn}"),
+            Err(_) => refused += 1,
+        }
     }
-    assert!(across > 0, "{n} axes and none across: the test shows nothing");
+    assert!(refused > 0, "none was refused: the test shows nothing");
 }

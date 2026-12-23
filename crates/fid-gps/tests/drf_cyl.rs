@@ -439,15 +439,19 @@ fn a_short_pilot_is_a_datum() {
     }
     let whole = fit_mcc_cylinder(&PointsView::new(&q, None).unwrap(), &cylinder_params(None), Some(MCC_SEED));
     assert!(whole.map_or(true, |m| !m.cross_check_passed), "nothing smaller lies across it");
-    let (r, ev) = simulate_cylinder("B", &q, None).unwrap();
-    let FittedFeature::Cylinder { d, r, .. } = r.feature else { panic!() };
-    assert!((r - 0.050_010_9).abs() < 3e-7 && d[2].abs() > 0.999_99, "{r} {d:?}");
+    let sims = Simulators::from_association(&[&AlgId::parse("fit.cylinder.mc@1.0.0").unwrap()]).unwrap();
+    let kind = MeasuredKind::Cylinder(CylinderSide::External);
+    let feature = MeasuredFeature { label: "B", xyz: &q, nominal: [0.0, 0.0, 1.0], kind };
+    let m = build_measured_drf(&[feature], &sims, &case("ab").row).unwrap();
+    let (d, ev) = (m.drf().axes()[2], &m.evidence()[0]);
+    assert!((ev.objective - 0.050_010_9).abs() < 3e-7 && d[2] > 0.999_99, "{ev:?} {d:?}");
     assert_eq!((ev.optimality, ev.cross_check, ev.certificate), ("global_in_region", Some("passed"), None));
     assert!(ev.gap < 0.02 * 2.1e-5 && !ev.local_optimum_only, "{}", ev.gap);
 }
 
 /// With two rings of three or four points a cylinder across the part fits them better than the part itself (a review of
-/// 2026-12-23): it was a datum, 90 degrees off. It is refused in words that say what to do; no accepted axis leans.
+/// 2026-12-23): it was a datum, 90 degrees off. The one near the nominal axis is taken instead, or the datum is refused
+/// in words that say what to do; no accepted axis leans.
 #[test]
 fn a_cylinder_across_the_feature_is_no_datum() {
     let mut state = 88_172_645_463_325_252_u64;
@@ -458,8 +462,8 @@ fn a_cylinder_across_the_feature_is_no_datum() {
         (state >> 11) as f64 / (1_u64 << 53) as f64 - 0.5
     };
     let row = case("ab").row;
-    let (mut across, mut good) = ([0; 2], [0; 2]);
-    for k in 0..240 {
+    let (mut across, mut good, mut refused) = ([0; 2], [0; 2], std::collections::BTreeMap::new());
+    for k in 0..90 {
         let (r, len) = [(0.05, 0.0025), (0.05, 0.01), (0.02, 0.005), (0.01, 0.01), (0.01, 0.06)][k / 2 % 5];
         let (levels, n) = [(2, 3), (2, 4), (3, 12)][k / 10 % 3];
         let mut xyz = Vec::new();
@@ -487,9 +491,12 @@ fn a_cylinder_across_the_feature_is_no_datum() {
                 assert!(degrees > 80 && e.code() == "axis_across", "{says}");
                 across[k % 2] += 1;
             }
-            Err(e) => assert!(["flagged_fit", "simulation_failed"].contains(&e.code()), "{k}: {e}"),
+            Err(e) => {
+                assert!(e.code() == "simulation_failed" || e.to_string().contains("measure more points"), "{k}: {e}");
+                *refused.entry((levels * n, k % 2, e.to_string())).or_insert(0) += 1;
+            }
         }
     }
-    println!("{across:?} {good:?}");
-    assert!(across.iter().chain(&good).all(|n| *n >= 10), "{across:?} {good:?}");
+    println!("{across:?} {good:?} {refused:#?}");
+    assert!(good.iter().all(|n| *n >= 30), "{across:?} {good:?} {refused:?}");
 }

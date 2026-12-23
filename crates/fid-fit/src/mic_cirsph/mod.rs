@@ -253,9 +253,9 @@ pub struct MicFit {
     /// The certificate of the selected start, `local_optimum_only` set when flagged; `None` for a
     /// result of rule 14.
     pub certificate: Option<Certificate>,
-    /// How far the radius can be from the largest one in the region, metres: the certificate's
-    /// bound, or the tolerance with which rule 11 proved it, and `max_violation`, by which the centre falls
-    /// short of the radius of its contacts.
+    /// How far the radius can be from the largest one in the region, metres: the tolerance with which rule 11
+    /// proved it, and `max_violation`, by which the centre falls short of the radius of its contacts. Without a
+    /// proof it is the radius of the trust region.
     pub gap: f64,
     /// What is proven: a strict local maximum, or the global one (cross-check passed).
     pub optimality: Optimality,
@@ -754,7 +754,7 @@ fn run(
         residuals: res,
         contacts,
         max_violation: worst.1,
-        gap: map.inverse_length(if passed { tol } else { certificate.value_bound() })? + worst.1,
+        gap: map.inverse_length(if passed { tol } else { tr_s.radius_m() })? + worst.1,
         certificate: Some(certificate),
         optimality: if passed { Optimality::Global } else { Optimality::StrictLocal },
         agreement: out.agreement,

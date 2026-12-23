@@ -125,8 +125,8 @@ pub struct MicCylinder {
     /// The certificate of the vertex; `None` when the contacts are not one (rule 8).
     pub certificate: Option<Certificate>,
     /// How far the radius can be from the largest one in the region, metres: the tolerance with which
-    /// rule 9 proved it, or the certificate's bound of a flagged fit, and `max_violation`, by which the axis
-    /// falls short of the radius of its contacts.
+    /// rule 9 proved it, and `max_violation`, by which the axis falls short of the radius of its contacts. Without a
+    /// proof it is the radius of the trust region.
     pub gap: f64,
     pub optimality: Optimality,
     /// The certified starts agree within [`AGREE_TOL`].
@@ -205,7 +205,7 @@ pub fn fit_mic_cylinder(
     mic: &MicParams,
     seed: Option<u64>,
 ) -> Result<MicCylinder, FitError> {
-    fit(pts, params, mic, seed, false)
+    fit(pts, params, (mic, false), None, seed)
 }
 
 /// [`fit_mic_cylinder`] for whoever takes an answer with its words: a fit without a certificate and a proof is given with
@@ -213,29 +213,57 @@ pub fn fit_mic_cylinder(
 ///
 /// # Errors
 ///
-/// As [`fit_mic_cylinder`].
+/// As [`fit_mic_cylinder`], and [`FitError::AxisAmbiguous`].
 pub fn fit_mic_cylinder_flagged(
     pts: &PointsView<'_>,
     params: &FitParams,
     mic: &MicParams,
     seed: Option<u64>,
 ) -> Result<MicCylinder, FitError> {
-    fit(pts, params, mic, seed, true)
+    let m = fit(pts, params, (mic, true), None, seed)?;
+    one_axis(pts, params, &m)?;
+    Ok(m)
+}
+
+/// [`fit_mic_cylinder`] of a feature whose direction `near` is known, for example from the CAD model: the trust region
+/// is about the least-squares axis near it. With few points another cylinder can lie across the feature and fit
+/// as well. The caller looks at how far the axis is from `near`.
+///
+/// # Errors
+///
+/// As [`fit_mic_cylinder`].
+pub fn fit_mic_cylinder_near(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    mic: &MicParams,
+    near: V3,
+    seed: Option<u64>,
+) -> Result<MicCylinder, FitError> {
+    fit(pts, params, (mic, false), Some(near), seed)
+}
+
+/// Refuses a free fit of points that lie as well on another cylinder ([`ls_cyl::check_one_axis`]).
+fn one_axis(pts: &PointsView<'_>, params: &FitParams, m: &MicCylinder) -> Result<(), FitError> {
+    if params.fixed_axis_direction().is_some() {
+        return Ok(());
+    }
+    let FittedFeature::Cylinder { d, .. } = m.feature else { return Err(num("feature")) };
+    ls_cyl::check_one_axis(pts, params, d)
 }
 
 /// [`fit_mic_cylinder`]; if `open`, a fit that has neither a certificate nor a proof is given with its flag.
 fn fit(
     pts: &PointsView<'_>,
     params: &FitParams,
-    mic: &MicParams,
+    (mic, open): (&MicParams, bool),
+    near: Option<V3>,
     seed: Option<u64>,
-    open: bool,
 ) -> Result<MicCylinder, FitError> {
     check_params(pts, params, mic)?;
     let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
     match params.fixed_axis_direction() {
         Some(d) => fixed(pts, &c, params, (mic, open), d, seed),
-        None => free(pts, &c, params, (mic, open), seed.unwrap_or(DEFAULT_SEED)),
+        None => free(pts, &c, params, (mic, open), near, seed.unwrap_or(DEFAULT_SEED)),
     }
 }
 
@@ -397,12 +425,16 @@ fn free(
     c: &Centred,
     params: &FitParams,
     (mic, open): (&MicParams, bool),
+    near: Option<V3>,
     seed: u64,
 ) -> Result<MicCylinder, FitError> {
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
     lp.nlls = params.nlls;
-    let ls = ls_cyl::fit_cylinder(pts, &lp, Some(seed))?;
+    let ls = match near {
+        Some(d) => ls_cyl::fit_cylinder_near(pts, &lp, d, Some(seed))?,
+        None => ls_cyl::fit_cylinder(pts, &lp, Some(seed))?,
+    };
     let ls_flagged = ls.local_optimum_only || ls.suspect_axis;
     let FittedFeature::Cylinder { p, d, r } = ls.result.feature else { return Err(num("start_feature")) };
     let tr = TrustRegion::from_feature(&FittedFeature::Cylinder { p, d, r }, mic.tr_fraction)?;
@@ -545,11 +577,12 @@ fn free(
         let passed = proof.outcome == CrossOutcome::Passed;
         let flagged = !passed || ls_flagged;
         let (mut certificate, gap) = match s.best {
-            Best::Certified(b) => (Some(b.into_certificate()), if passed { tol } else { bound }),
+            // Without a proof a better one can have its axis anywhere in the region, whatever the certificate says of
+            // the nearest ones.
+            Best::Certified(b) => (Some(b.into_certificate()), if passed { tol } else { tr_s.radius_m() }),
             Best::Found(_, cause) if !passed && !open => {
                 return Err(FitError::SeqFailed { cause, starts: at.len() as u32 })
             }
-            // Without a proof a better one can have its axis anywhere in the region.
             Best::Found(..) => (None, if passed { tol } else { tr_s.radius_m() }),
         };
         if let Some(c) = certificate.as_mut().filter(|c| flagged && !c.flags().local_optimum_only) {
@@ -615,7 +648,9 @@ impl Fit for MicCylinderFit {
     }
 
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
-        to_fit_result(fit_mic_cylinder(pts, params, &self.mic, seed)?)
+        let m = fit_mic_cylinder(pts, params, &self.mic, seed)?;
+        one_axis(pts, params, &m)?;
+        to_fit_result(m)
     }
 
     /// An answer without a proof is given with its flag.

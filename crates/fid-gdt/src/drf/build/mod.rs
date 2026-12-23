@@ -39,8 +39,7 @@
 //!    `measurement_invalid{feature:kind_mismatch}`), simulated in precedence order by
 //!    `fid_gps::drf::cyl_sim` (certified tangential planes, and minimum circumscribed cylinders
 //!    through the `Fit` trait's fail-closed gate, of `fid-fit` only; their refusals and the
-//!    builder's, such as `degenerate_datum_pair{A,B}`, `flagged_fit{B}` or, for an oval
-//!    cross-section, `simulation_failed{B:solver}`, pass through);
+//!    builder's, such as `degenerate_datum_pair{A,B}`, `flagged_fit{B}` or `axis_across{B}`, pass through);
 //! 7. the document ([`DRF_SCHEMA`]), its ID (the `sha256:` digest of its canonical bytes),
 //!    the store on the principal's branch and the event.
 //!
@@ -643,7 +642,7 @@ fn digest_or_null(d: Option<Digest>) -> CValue {
 pub(crate) const OPTIMA: [&str; 4] = [
     "proven to be the smallest one; how far its axis can be from one as good is not known",
     "proven to be the smallest one within the searched region; how far its axis can be from one as good is not known",
-    "not proven to be the smallest one",
+    "no other one is smaller by more than `gap`, which is too much to call this one the smallest; how far its axis can be from one as good is not known",
     "proven to be the smallest one within the searched region; `axis_lean` says how far its axis may lean",
 ];
 

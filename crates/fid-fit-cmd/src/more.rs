@@ -5,8 +5,8 @@
 //! | member | what |
 //! |---|---|
 //! | `seed` | the seed of the random starts, for a fit that draws them; null for the others |
-//! | `certificate` | `support`, the numbers of the points that decide the result (the contacts, or the critical points of a zone), and `gap`, how far the result can be from the optimum that was proven; null when it is exact or a least-squares fit |
-//! | `local_optimum_only` | whether some starts ended at another result; false is no proof. Most of these fits are refused then (`flagged_fit`); the minimum-zone line, plane, circle, cone, ellipse, slot and rectangle are not and say it here |
+//! | `certificate` | `support`, the numbers of the points that decide the result (the contacts, or the critical points of a zone), and `gap`, how far the result can be from the best one: small when that is proven, else the most that it can be, such as the whole width or the radius of the searched region; null when it is exact or a least-squares fit |
+//! | `local_optimum_only` | whether some starts ended at another result; false is no proof. Fits that do not give such an answer refuse it (`flagged_fit`); the others say it here and in `optimum` |
 //! | `zone_width` | of a minimum-zone fit: the width of the zone, for a line in space its diameter |
 //! | `chain` and others | of a polyline: [`crate::chain`] |
 //! | `curve` and others | of a spline: [`crate::spline`] |
@@ -777,7 +777,10 @@ pub(crate) fn result(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     let index = described("integer", "Number of a point, from 0.");
     let list = "The points that decide the result: those that touch the feature or the limits of the zone.";
     let support = saying(obj([("type", crate::text("array")), ("items", index)]), list);
-    let gap = saying(length(), "How far the result can be from the optimum that was proven.");
+    let gap = saying(
+        length(),
+        "How far the result can be from the best one: small where `optimum` says proven, else the most that it can be.",
+    );
     let CValue::Obj(mut certificate) = object(&["gap", "support"], vec![("gap", gap), ("support", support)]) else {
         return Vec::new();
     };

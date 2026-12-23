@@ -98,6 +98,9 @@
 //!     its widest; farther on the cylinder lies across it. A better one found there is the next start, at most
 //!     [`MAX_RESTARTS`] times. The result is flagged if that proof fails, or if the axis is at the end of the
 //!     region. A fit with `suspect_axis` is refused here too: its axis is not that of the surface.
+//! 15. **One axis.** With few points another cylinder can lie across the feature and fit them as well. A free fit of
+//!     such points is refused by the trait and by [`fit_round_the_feature`] without a direction to go by
+//!     ([`FitError::AxisAmbiguous`]).
 //!
 //! # Determinism
 //!
@@ -246,8 +249,8 @@ pub struct MccCylinder {
     /// start was certified (rule 12).
     pub certificate: Option<Certificate>,
     /// How far the radius can be from the smallest one, metres: the tolerance of the cross-check that
-    /// passed, or the certificate's bound, and `max_violation`, by which a point stands out of the radius of
-    /// the contacts.
+    /// passed, or the duality gap of a fixed direction, and `max_violation`, by which a point stands out of the
+    /// radius of the contacts. Without a proof it is the radius.
     pub gap: f64,
     pub optimality: Optimality,
     /// The certified starts agree (`mstart`'s agreement).
@@ -346,10 +349,19 @@ fn constraints(pts: &PointsView<'_>, params: &FitParams) -> Result<Option<V3>, F
 }
 
 /// The frame from the least-squares fit (rule 4) and whether that fit was flagged.
-fn ls_frame(pts: &PointsView<'_>, params: &FitParams, c: &Centred, seed: u64) -> Result<(Frame, bool), FitError> {
+fn ls_frame(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    c: &Centred,
+    near: Option<V3>,
+    seed: u64,
+) -> Result<(Frame, bool), FitError> {
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
-    let ls = ls_cyl::fit_cylinder(pts, &lp, Some(seed))?;
+    let ls = match near {
+        Some(d) => ls_cyl::fit_cylinder_near(pts, &lp, d, Some(seed))?,
+        None => ls_cyl::fit_cylinder(pts, &lp, Some(seed))?,
+    };
     let (p, d) = match ls.result.feature {
         FittedFeature::Cylinder { p, d, .. } => (p, d),
         _ => return Err(FitError::InvalidParams { field: "start" }),
@@ -377,7 +389,7 @@ pub fn fit_mcc_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u
             let (e1, e2) = init::basis(a)?;
             (Frame { p0: [0.0; 3], a, e1, e2 }, false)
         }
-        None => ls_frame(pts, params, &c, seed)?,
+        None => ls_frame(pts, params, &c, None, seed)?,
     };
     if fixed.is_some() {
         return run((&c, pts.stop()), fr, false, ls_flagged, seed);
@@ -425,23 +437,47 @@ fn checked(c: Asked<'_>, fr: Frame, ls_flagged: bool, seed: u64) -> Result<MccCy
 /// round the feature (rule 14). Of a proof that is about the region only, `cross_check` is the one in the region,
 /// there is no certificate, and `local_optimum_only` is false. Without a proof that flag is set and `gap` is the radius.
 ///
+/// `near` is the direction of the feature, where it is known, for example from the CAD model. The least-squares axis at
+/// the middle of the region is then the one near it. With few points another cylinder can lie across the feature and
+/// fit as well. Whoever gives `near` looks at how far the axis is from it.
+///
 /// # Errors
 ///
-/// As [`fit_mcc_cylinder`], but not for want of a certified start. The caller looks at `suspect_axis`.
+/// As [`fit_mcc_cylinder`], but not for want of a certified start, and without `near`
+/// [`FitError::AxisAmbiguous`]. The caller looks at `suspect_axis`.
 pub fn fit_round_the_feature(
     pts: &PointsView<'_>,
     params: &FitParams,
+    near: Option<V3>,
     seed: Option<u64>,
 ) -> Result<(MccCylinder, bool), FitError> {
-    let (mut m, proven) = round(pts, params, seed)?;
+    let (mut m, proven) = round(pts, params, near, seed)?;
+    // Whoever knows no direction hears that the points do not show one.
+    if near.is_none() && params.fixed_axis_direction().is_none() {
+        one_axis(pts, params, &m)?;
+    }
     if !proven {
         // Nothing is known then of how small it can be.
         (m.gap, m.local_optimum_only) = (radius(&m), true);
+    } else if m.local_optimum_only && m.cross_check_passed {
+        // The flag was about the starts. The search has looked at every axis in the region.
+        (m.local_optimum_only, m.certificate) = (false, None);
     }
     Ok((m, proven))
 }
 
-fn round(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<(MccCylinder, bool), FitError> {
+/// Refuses a free fit of points that lie as well on another cylinder ([`ls_cyl::check_one_axis`]).
+fn one_axis(pts: &PointsView<'_>, params: &FitParams, m: &MccCylinder) -> Result<(), FitError> {
+    let FittedFeature::Cylinder { d, .. } = m.feature else { return Err(FitError::InvalidParams { field: "feature" }) };
+    ls_cyl::check_one_axis(pts, params, d)
+}
+
+fn round(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    near: Option<V3>,
+    seed: Option<u64>,
+) -> Result<(MccCylinder, bool), FitError> {
     if constraints(pts, params)?.is_some() {
         return fit_mcc_cylinder(pts, params, seed).map(|m| (m, true));
     }
@@ -449,7 +485,7 @@ fn round(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<
     disc_test(&c)?;
     let c = (&c, pts.stop());
     let seed = seed.unwrap_or(DEFAULT_SEED);
-    let (fr, ls_flagged) = ls_frame(pts, params, c.0, seed)?;
+    let (fr, ls_flagged) = ls_frame(pts, params, c.0, near, seed)?;
     let mut m = checked(c, fr, ls_flagged, seed)?;
     if m.cross_check_passed && m.gap <= f::total_max(proof::ABS, proof::REL * m.stats_span())? {
         return Ok((m, true));
@@ -600,6 +636,8 @@ fn cross_check((c, stop): Asked<'_>, m: &mut MccCylinder) -> Result<(), FitError
     if passed {
         m.gap = map.inverse_length(tol)? + m.max_violation;
     } else {
+        // Nothing is known then of how small it can be.
+        m.gap = radius(m);
         m.local_optimum_only = true;
         if let Some(cert) = m.certificate.as_mut().filter(|c| !c.flags().local_optimum_only) {
             cert.set_local_optimum_only()
@@ -833,6 +871,9 @@ impl Fit for MccCylinderFit {
     /// Rule 10: fails closed on a flagged fit ([`to_fit_result`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         let m = fit_mcc_cylinder(pts, params, seed)?;
+        if params.fixed_axis_direction().is_none() {
+            one_axis(pts, params, &m)?;
+        }
         to_fit_result(m)
     }
 
@@ -843,7 +884,7 @@ impl Fit for MccCylinderFit {
         params: &FitParams,
         seed: Option<u64>,
     ) -> Result<(FitResult, bool), FitError> {
-        fit_round_the_feature(pts, params, seed).and_then(|(m, _)| with_flag(m))
+        fit_round_the_feature(pts, params, None, seed).and_then(|(m, _)| with_flag(m))
     }
 }
 

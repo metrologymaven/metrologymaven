@@ -117,6 +117,9 @@ pub enum FitError {
     /// itself is available from the method's own entry point (`ls_cyl::fit_cylinder`). Code
     /// `flagged_fit`.
     FlaggedFit { local_optimum_only: bool, suspect_axis: bool, rms_ratio: f64 },
+    /// The points lie about as well on another cylinder, whose axis is `degrees` from that of the fit, so they do not
+    /// show which one the feature is (`ls_cyl::check_one_axis`). Code `axis_ambiguous`.
+    AxisAmbiguous { degrees: u32 },
     /// Every start of a multi-start run (`fid_solv::mstart`) failed. `starts` is the number
     /// of starts and `first` the code of the primary start's error. Code `multi_start`.
     MultiStartFailed { starts: u32, first: &'static str },
@@ -194,6 +197,7 @@ impl FitError {
             FitError::InvalidDirection => "invalid_direction",
             FitError::ImplausibleFit { .. } => "implausible_fit",
             FitError::FlaggedFit { .. } => "flagged_fit",
+            FitError::AxisAmbiguous { .. } => "axis_ambiguous",
             FitError::MultiStartFailed { .. } => "multi_start",
             FitError::Cancelled => "cancelled",
             FitError::Solver(_) => "solver",
@@ -280,9 +284,17 @@ impl fmt::Display for FitError {
             FitError::ImplausibleFit { rms, bound } => {
                 write!(f, "fit: residual RMS {rms:e} m is not below the bounding plane's {bound:e} m (not the global optimum, or none exists)")
             }
-            FitError::FlaggedFit { local_optimum_only, suspect_axis, rms_ratio } => write!(
+            FitError::AxisAmbiguous { degrees } => write!(
                 f,
-                "fit: flagged fit refused (local_optimum_only {local_optimum_only}, suspect_axis {suspect_axis}, rms ratio {rms_ratio:e})"
+                "fit: the points also lie on a cylinder whose axis is {degrees} degrees from this one, and do not show which of the two the feature is: give the direction of the axis, or measure more points, all around the feature and at three or more heights"
+            ),
+            FitError::FlaggedFit { suspect_axis: true, .. } => write!(
+                f,
+                "fit: refused, because the points do not show well enough where the axis is (suspect_axis): measure more points, all around the feature and over a longer part of it, or give the direction of the axis if this fit takes one"
+            ),
+            FitError::FlaggedFit { local_optimum_only, .. } => write!(
+                f,
+                "fit: refused, because a better fit is not ruled out (local_optimum_only {local_optimum_only}): measure more points, spread over the whole feature"
             ),
             FitError::MultiStartFailed { starts, first } => {
                 write!(f, "fit: all {starts} starts failed (primary start: {first})")

@@ -640,7 +640,7 @@ fn how_far_the_axis_can_be() {
             let m = fit_mic_cylinder(&pts, &params, &t, Some(7)).unwrap();
             mic_axis_span(&pts, &params, &m, Some(zone)).unwrap()
         } else {
-            let (m, _) = fit_round_the_feature(&pts, &params, Some(7)).unwrap();
+            let (m, _) = fit_round_the_feature(&pts, &params, None, Some(7)).unwrap();
             mcc_axis_span(&pts, &params, &m, Some(zone)).unwrap()
         };
         let b = span.bound().unwrap();

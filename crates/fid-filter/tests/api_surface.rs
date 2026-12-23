@@ -109,6 +109,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/ls_cone.rs::fit_cone", "LS cone fit"),
     ("fid-fit/src/ls_cone.rs::fit_cone_from", "LS cone fit from given start values"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder", "LS cylinder fit"),
+    ("fid-fit/src/ls_cyl.rs::check_one_axis", "refuses points that lie as well on another cylinder; removes no point"),
+    ("fid-fit/src/ls_cyl.rs::fit_cylinder_near", "LS cylinder fit from a direction"),
+    ("fid-fit/src/ls_cyl.rs::other_axis", "the best LS cylinder in another direction"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder_from", "LS cylinder fit from given start values"),
     (
         "fid-fit/src/ls_ell.rs::fit_ellipse",
@@ -128,6 +131,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/mcc_cvx/mod.rs::fit_mcc_circle2d", "MCC circle fit: the exchange looks at every point"),
     ("fid-fit/src/mcc_cvx/mod.rs::fit_mcc_sphere", "MCC sphere fit: the exchange looks at every point"),
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder", "MCC cylinder fit"),
+    ("fid-fit/src/mic_cyl/mod.rs::fit_mic_cylinder_near", "MIC cylinder fit from a direction"),
     ("fid-fit/src/mic_cyl/mod.rs::fit_mic_cylinder_flagged", "MIC cylinder fit, given with its flag"),
     ("fid-fit/src/mcc_cyl/mod.rs::fit_round_the_feature", "MCC cylinder fit among the axes that go through the feature"),
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder_from", "MCC cylinder fit from a given axis"),

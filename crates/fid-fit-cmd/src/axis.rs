@@ -92,7 +92,7 @@ impl AxisBound {
             let (r, flag) = mic_cyl::with_flag(m.clone())?;
             return Ok((r, flag, mic_axis_span(pts, params, &m, self.zone)?));
         }
-        let (m, _) = fit_round_the_feature(pts, params, seed)?;
+        let (m, _) = fit_round_the_feature(pts, params, None, seed)?;
         let (r, flag) = mcc_cyl::with_flag(m.clone())?;
         Ok((r, flag, mcc_axis_span(pts, params, &m, self.zone)?))
     }

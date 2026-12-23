@@ -163,7 +163,7 @@ fn shafts_get_an_answer_with_its_words() {
         let (r, words) = match MccCylinderFit.fit_judged(&pts, &params, Some(1)) {
             Ok(x) => x,
             Err(e) => {
-                assert!(e.code() == "flagged_fit" && part.n < 40, "{k}: {e}");
+                assert!(["flagged_fit", "axis_ambiguous"].contains(&e.code()) && part.n < 40, "{k}: {e}");
                 refused += 1;
                 continue;
             }
