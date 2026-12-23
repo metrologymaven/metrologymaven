@@ -15,7 +15,7 @@
 //!
 //! What the project has and a report does not show is in [`Data::left_out`].
 
-use super::left_out::LeftOut;
+use super::left_out::{LeftOut, Why};
 use super::measured::Relation;
 use super::run::OfRun;
 use crate::interop::{bad, fields, get, payload, text, Fields};
@@ -131,6 +131,8 @@ pub(super) struct Data {
     pub here: &'static str,
     /// The records of the values that the project has an uncertainty for ([`Value::evaluated`]).
     pub evaluated: BTreeSet<Uuid>,
+    /// Where the first value of each characteristic is among `values`: every table has the same order.
+    pub order: BTreeMap<Uuid, usize>,
     /// The namespace of the IDs that are made here.
     namespace: Uuid,
     project: Uuid,
@@ -516,6 +518,20 @@ fn derived(namespace: &Uuid, value: &CValue) -> Result<Uuid, BusError> {
     Ok(uuid_v5(namespace, &bytes(value)?))
 }
 
+/// The distance or angle with the value `digest`, if this version can show it.
+fn relation(view: &dyn StateView, digest: &Digest) -> Result<Option<Relation>, BusError> {
+    let value = view.entity(&EntityId::new(digest.as_str())?).filter(|v| v.kind == RELATION_VALUE_KIND);
+    let value = value.ok_or_else(|| bad("the value of a measured distance or angle is missing"))?;
+    Relation::read(value.body)
+}
+
+/// Says so if the value `digest`, which the report does not show, is outside of its limits.
+fn was_outside(view: &dyn StateView, digest: Option<Digest>) -> Result<Option<String>, BusError> {
+    let Some(digest) = digest else { return Ok(None) };
+    let place = relation(view, &digest)?.map(|relation| relation.place);
+    Ok(place.filter(|place| matches!(place, Place::Above | Place::Below)).map(|_| "outside its limits".to_owned()))
+}
+
 /// The end of `id` that no other of `all` has, for things with the same name.
 pub(super) fn end_of(id: &Uuid, all: &[Uuid]) -> String {
     /// Fewer digits would look like a number of something.
@@ -528,7 +544,7 @@ pub(super) fn end_of(id: &Uuid, all: &[Uuid]) -> String {
 }
 
 /// What the project calls a stage, also a removed one. Two stages can have the same label: then with the end of the ID.
-fn label(tree: &Tree, id: &Uuid) -> Option<String> {
+pub(super) fn label(tree: &Tree, id: &Uuid) -> Option<String> {
     let of = |id: &Uuid| tree.stage(id).map(|stage| stage.label().as_untrusted_str());
     let label = of(id)?;
     let same: Vec<Uuid> = tree.stages().iter().filter(|other| of(other) == Some(label)).copied().collect();
@@ -586,6 +602,7 @@ impl Data {
             left_out: vec![],
             here: if only.is_some() { "this run" } else { "this project" },
             evaluated: BTreeSet::new(),
+            order: BTreeMap::new(),
             namespace,
             project,
             entities: BTreeMap::new(),
@@ -632,7 +649,10 @@ impl Data {
                 }
                 let result = fields(payload(view, &digest)?)?;
                 if !live.contains(stage) {
-                    self.left_out.push(LeftOut::Removed(name(result)?, label(tree, stage)));
+                    let name = name(result)?;
+                    // The file does not matter: only the value is looked at.
+                    let bad = super::about::reason(&imported(result, 0, &name, *stage)?);
+                    self.left_out.push(LeftOut { stage: label(tree, stage), bad, ..LeftOut::new(Why::Removed, name) });
                     continue;
                 }
                 let of_record = fields(get(result, "record")?)?;
@@ -679,8 +699,12 @@ impl Data {
             }
             evaluated.push(self.values.get(*i).is_some_and(|value| value.evaluated));
         }
+        // Where each value was before they are sorted.
+        let mut values: Vec<(usize, Value)> = std::mem::take(&mut self.values).into_iter().enumerate().collect();
         let position: BTreeMap<Uuid, usize> = self.stages.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
-        self.values.sort_by_cached_key(|i| (i.origin, natural(&i.name), position.get(&i.stage).copied()));
+        values.sort_by_cached_key(|(_, i)| (i.origin, natural(&i.name), position.get(&i.stage).copied()));
+        let places: BTreeMap<usize, usize> = values.iter().enumerate().map(|(new, (old, _))| (*old, new)).collect();
+        self.values = values.into_iter().map(|(_, value)| value).collect();
 
         let mut characteristics = BTreeMap::new();
         for (requirement, (decimals, _)) in digits {
@@ -688,8 +712,11 @@ impl Data {
             self.model.characteristics.push(item);
             characteristics.insert(requirement, id);
         }
-        for ((one, _), evaluated) in found.into_iter().zip(evaluated) {
+        for ((one, i), evaluated) in found.into_iter().zip(evaluated) {
             let Some(characteristic) = characteristics.get(&one.requirement) else { continue };
+            let place = places.get(&i).copied().unwrap_or(usize::MAX);
+            let first = self.order.entry(*characteristic).or_insert(place);
+            *first = place.min(*first);
             let id = self.result(&one, *characteristic, head)?;
             if evaluated {
                 self.evaluated.insert(id);
@@ -721,7 +748,11 @@ impl Data {
                 if !live.contains(stage) {
                     if slot.digest.is_some() {
                         measured_somewhere = true;
-                        self.left_out.push(LeftOut::Removed(shown.clone(), label(tree, stage)));
+                        self.left_out.push(LeftOut {
+                            stage: label(tree, stage),
+                            bad: was_outside(view, slot.digest)?,
+                            ..LeftOut::new(Why::Removed, shown.clone())
+                        });
                     }
                     continue;
                 }
@@ -731,21 +762,21 @@ impl Data {
                 measured_somewhere = true;
                 // A project with one stage has nothing to tell apart.
                 let at = if live.len() > 1 { label(tree, stage) } else { None };
+                let left_out = |why| LeftOut { stage: at.clone(), ..LeftOut::new(why, shown.clone()) };
                 let digest = match (slot.state, slot.digest) {
                     (ElementState::Current, Some(digest)) => digest,
                     (ElementState::Outdated, _) => {
-                        self.left_out.push(LeftOut::Outdated(shown.clone(), at));
+                        let bad = was_outside(view, slot.digest)?.map(|bad| format!("was {bad}"));
+                        self.left_out.push(LeftOut { bad, ..left_out(Why::Outdated) });
                         continue;
                     }
                     _ => {
-                        self.left_out.push(LeftOut::NoValue(shown.clone(), at));
+                        self.left_out.push(left_out(Why::NoValue));
                         continue;
                     }
                 };
-                let value = view.entity(&EntityId::new(digest.as_str())?).filter(|v| v.kind == RELATION_VALUE_KIND);
-                let value = value.ok_or_else(|| bad("the value of a measured distance or angle is missing"))?;
-                let Some(relation) = Relation::read(value.body)? else {
-                    self.left_out.push(LeftOut::Unreadable(shown.clone(), at));
+                let Some(relation) = relation(view, &digest)? else {
+                    self.left_out.push(left_out(Why::Unreadable));
                     continue;
                 };
                 let between: Vec<String> = relation.between.iter().map(|id| super::measured::name(tree, id)).collect();
@@ -779,7 +810,7 @@ impl Data {
                 self.values.push(measured(&relation, &shown, how, *stage));
             }
             if !measured_somewhere {
-                self.left_out.push(LeftOut::NoValue(shown, None));
+                self.left_out.push(LeftOut::new(Why::NoValue, shown));
             }
         }
         Ok(found)

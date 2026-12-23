@@ -1,7 +1,7 @@
 //! The part of a report that says where its numbers come from. The program adds it to every report, so
 //! nobody can leave it out of a template.
 
-use super::data::{end_of, natural, Data, Origin, Place, SourceFile, Value};
+use super::data::{end_of, Data, Origin, Place, SourceFile, Value};
 use super::left_out;
 use super::run::{self, RunPart};
 use super::scans::Comparisons;
@@ -21,8 +21,8 @@ const MAX_WHOLE: usize = 40;
 /// Most rows of a table above the results, so that both of them have room on the first page.
 const MAX_FIRST: usize = 20;
 /// Most names that a line of the first facts lists, and the longest text of a file that it repeats whole.
-const MAX_NAMES: usize = 5;
-const MAX_CLAIM: usize = 40;
+pub(super) const MAX_NAMES: usize = 5;
+const MAX_CLAIM: usize = 48;
 /// The title of the column that says in which stage a value was measured.
 const STAGE: &str = "Stage";
 /// The words with which programs say that a value is in order, without dots and blanks. A person sees the
@@ -189,8 +189,8 @@ fn say_not_used(of: &mut CValue) {
 }
 
 /// The starter templates sort by the ID of the characteristic. The IDs here come from a digest, so a person
-/// would see no order in them. Such a table gets the order of the names instead.
-fn by_name(payload: &mut CValue) {
+/// would see no order in them. Such a table gets the order of the values instead, which is the one of the names.
+fn as_listed(payload: &mut CValue, order: &BTreeMap<Uuid, usize>) {
     let CValue::Obj(table) = payload else { return };
     let Some(Arr(rows)) = table.get_mut("rows") else { return };
     let member = |row: &CValue, key: &str| match row {
@@ -202,12 +202,24 @@ fn by_name(payload: &mut CValue) {
     };
     let ids: Option<Vec<String>> = rows.iter().map(|row| member(row, "characteristic_id")).collect();
     if ids.is_some_and(|ids| ids.is_sorted()) {
-        rows.sort_by_cached_key(|row| (natural(&member(row, "name").unwrap_or_default()), member(row, "row_id")));
+        let place = |id: Option<String>| Uuid::parse(&id?).ok().and_then(|id| order.get(&id).copied());
+        rows.sort_by_cached_key(|row| {
+            (place(member(row, "characteristic_id")).unwrap_or(usize::MAX), member(row, "row_id"))
+        });
     }
 }
 
 fn said(text: &Option<String>) -> &str {
     text.as_deref().unwrap_or("none")
+}
+
+/// Why a person should look at a value first, in a few words.
+pub(super) fn reason(i: &Value) -> Option<String> {
+    match i.place {
+        Place::Above | Place::Below => Some("outside its limits".to_owned()),
+        _ if not_ok(i) => says(i.status.as_deref()),
+        _ => None,
+    }
 }
 
 /// Whether the file says something else than that the value is in order.
@@ -320,29 +332,40 @@ pub(super) fn names<'a>(
     all: usize,
     several: &str,
 ) -> String {
-    let mut found: Vec<(Option<&str>, usize, BTreeSet<String>)> = vec![];
+    listed(rows, all, several, MAX_NAMES)
+}
+
+/// The same with up to `most` names, and as many notes of each.
+pub(super) fn listed<'a>(
+    rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>,
+    all: usize,
+    several: &str,
+    most: usize,
+) -> String {
+    let mut found: Vec<(Option<&str>, usize, Vec<String>)> = vec![];
+    let mut places: BTreeMap<Option<&str>, usize> = BTreeMap::new();
     for (name, note) in rows {
-        let at = found.iter().position(|(n, ..)| *n == name).unwrap_or(found.len());
+        let at = *places.entry(name).or_insert(found.len());
         if at == found.len() {
-            found.push((name, 0, BTreeSet::new()));
+            found.push((name, 0, vec![]));
         }
         if let Some((_, times, notes)) = found.get_mut(at) {
             *times += 1;
-            notes.extend(note);
+            notes.extend(note.filter(|note| !notes.contains(note)));
         }
     }
-    let mut listed = 0;
+    let mut shown = 0;
     let mut names: Vec<String> = vec![];
-    for (name, times, notes) in found.into_iter().take(MAX_NAMES) {
-        listed += times;
+    for (name, times, notes) in found.into_iter().take(most) {
+        shown += times;
         let times = (times > 1).then(|| format!("{times} {several}"));
-        let more = notes.len().checked_sub(MAX_NAMES).filter(|n| *n > 0).map(|n| format!("{n} more"));
-        let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(MAX_NAMES)).chain(more).collect();
+        let more = notes.len().checked_sub(most).filter(|n| *n > 0).map(|n| format!("{n} more"));
+        let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(most)).chain(more).collect();
         let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
         names.push(format!("{}{notes}", name.map_or_else(|| "no name in the file".to_owned(), claim)));
     }
     let list = names.join(", ");
-    match all.saturating_sub(listed) {
+    match all.saturating_sub(shown) {
         0 => list,
         more => format!("{list} and {more} more"),
     }
@@ -629,7 +652,7 @@ pub(super) fn add(
     let stages = (labels.len() > 1).then_some(&labels);
     let mut blocks = Blocks { project, head: state.head, made: vec![] };
     for block in pages.iter_mut().flat_map(|page| &mut page.blocks) {
-        by_name(&mut block.payload);
+        as_listed(&mut block.payload, &data.order);
         label_stages(&mut block.payload, &labels);
         not_used(&mut block.payload, &data.evaluated);
     }
@@ -743,7 +766,7 @@ pub(super) fn add(
     if let Some(part) = run.filter(|part| !part.features.is_empty()) {
         blocks.add_text("features.heading", "Features, distances and angles")?;
         let listed = part.features.iter().take(run::MAX_FEATURES);
-        let rows = listed.map(|e| Ok(run::row(e)?.iter().map(|text| cell(text)).collect::<Vec<_>>()));
+        let rows = listed.map(|e| Ok(part.row(e)?.iter().map(|text| cell(text)).collect::<Vec<_>>()));
         blocks.add_table("features", &run::HEADER, rows.collect::<Result<_, BusError>>()?)?;
         let left = part.features.len().saturating_sub(run::MAX_FEATURES);
         if left > 0 {
@@ -818,6 +841,28 @@ pub(super) fn add(
 mod tests {
     use super::*;
     use crate::reporting::data::Skipped;
+
+    /// The results stand in the order of the table of the values, whatever their IDs are.
+    #[test]
+    fn the_results_have_the_order_of_the_values() {
+        let id = |n: u128| Uuid::from_u128(n).to_string();
+        let row = |n: u128| obj([("characteristic_id", Str(id(n))), ("row_id", Str(id(9 - n)))]);
+        let ids = |payload: &CValue| -> Vec<String> {
+            let CValue::Obj(o) = payload else { return vec![] };
+            let Some(Arr(rows)) = o.get("rows") else { return vec![] };
+            rows.iter().map(|r| format!("{r:?}")).collect()
+        };
+        let table = |rows: [u128; 4]| obj([("rows", Arr(rows.map(row).into()))]);
+        let order = BTreeMap::from([(Uuid::from_u128(1), 2), (Uuid::from_u128(2), 0), (Uuid::from_u128(4), 1)]);
+        let mut payload = table([1, 2, 3, 4]);
+        as_listed(&mut payload, &order);
+        // The third one has no value and comes last.
+        assert_eq!(ids(&payload), ids(&table([2, 4, 1, 3])));
+        // A template with an order of its own keeps it.
+        let mut payload = table([4, 1, 2, 3]);
+        as_listed(&mut payload, &order);
+        assert_eq!(ids(&payload), ids(&table([4, 1, 2, 3])));
+    }
 
     fn value(name: &str, place: Place, status: Option<&str>) -> Value {
         Value {

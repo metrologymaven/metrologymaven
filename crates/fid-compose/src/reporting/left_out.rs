@@ -1,7 +1,7 @@
 //! What a project has and a report does not show. A person who measured something and does not find it in the
 //! report has to be told, by the report and by the program that made it.
 
-use super::about::{count, names};
+use super::about::{count, listed, MAX_NAMES};
 use super::measured::name;
 use super::run::OfRun;
 use fid_construct_cmd::relate::RELATION_TYPES;
@@ -9,88 +9,109 @@ use fid_geo_cmd::given::POINT_SET_TYPE;
 use fid_project::{Tree, Uuid};
 use std::collections::BTreeSet;
 
-/// The stage in which something was measured, if the project has several.
-type Stage = Option<String>;
+/// Most names of a kind in the list of everything that is missing. Of values that need a look every one is named.
+const MAX_ALL: usize = 200;
+
+/// Why something is missing. The order is that of the lines: missing values first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Why {
+    /// A distance or an angle whose features have changed since.
+    Outdated,
+    /// One that has no value.
+    NoValue,
+    /// One in a form that this version cannot show.
+    Unreadable,
+    /// A value of a stage that was removed from the project.
+    Removed,
+    /// A scan comparison of such a stage.
+    RemovedComparison,
+    /// Something else that was measured on a scan, such as a wall thickness, by what it is.
+    ScanResult,
+    Feature,
+    PointSet,
+    Mesh,
+    /// A scan or a CAD model that no scan comparison of the report used.
+    Scan,
+    /// What was made from a scan and holds no result of its own, such as a label, by what it is.
+    ScanDetail,
+    Plan,
+    Other,
+}
 
 /// One thing that the report does not show, with its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum LeftOut {
-    /// A distance or an angle whose features have changed since.
-    Outdated(String, Stage),
-    /// One that has no value.
-    NoValue(String, Stage),
-    /// One in a form that this version cannot show.
-    Unreadable(String, Stage),
-    /// A value of a stage that was removed from the project.
-    Removed(String, Stage),
-    Feature(String),
-    PointSet(String),
-    Mesh(String),
-    /// A scan or a CAD model that no scan comparison used.
-    Scan(String),
-    Plan(String),
-    Other(String),
+pub(super) struct LeftOut {
+    pub why: Why,
+    pub name: String,
+    /// The stage in which it was measured, if the project has several.
+    pub stage: Option<String>,
+    /// Why a person should look at the value first, such as `outside its limits`.
+    pub bad: Option<String>,
 }
 
 impl LeftOut {
-    fn name(&self) -> &str {
-        let (Self::Outdated(name, _)
-        | Self::NoValue(name, _)
-        | Self::Unreadable(name, _)
-        | Self::Removed(name, _)
-        | Self::Feature(name)
-        | Self::PointSet(name)
-        | Self::Mesh(name)
-        | Self::Scan(name)
-        | Self::Plan(name)
-        | Self::Other(name)) = self;
-        name
+    pub(super) fn new(why: Why, name: String) -> LeftOut {
+        LeftOut { why, name, stage: None, bad: None }
     }
 
-    fn stage(&self) -> Stage {
+    /// What stands behind its name.
+    fn note(&self) -> Option<String> {
+        match (&self.bad, &self.stage) {
+            (Some(bad), Some(stage)) => Some(format!("{bad} in {stage}")),
+            (one, other) => one.clone().or_else(|| other.clone()),
+        }
+    }
+}
+
+impl Why {
+    /// Whether a value is missing, not only what it was made from.
+    fn value(self) -> bool {
+        self <= Why::ScanResult
+    }
+
+    /// What stands after the number of things with the same name.
+    fn several(self) -> &'static str {
         match self {
-            Self::Outdated(_, stage)
-            | Self::NoValue(_, stage)
-            | Self::Unreadable(_, stage)
-            | Self::Removed(_, stage) => stage.clone(),
-            _ => None,
+            Why::ScanResult | Why::ScanDetail => "of this kind",
+            _ if self.value() => "values",
+            _ => "of this name",
         }
     }
 
-    /// Whether a value is missing, not only what it was made from.
-    fn value(&self) -> bool {
-        matches!(self, Self::Outdated(..) | Self::NoValue(..) | Self::Unreadable(..) | Self::Removed(..))
-    }
-
-    /// The sentence about all things of this kind.
-    fn said(&self, names: &str, n: usize) -> String {
+    /// The sentence about all `n` things of this kind.
+    fn said(self, names: &str, n: usize) -> String {
         let one = n == 1;
         let (what, why) = match self {
-            Self::Outdated(..) if one => {
+            Why::Outdated if one => {
                 ("measured value", " because what it was measured from has changed since. Measure it again")
             }
-            Self::Outdated(..) => {
+            Why::Outdated => {
                 ("measured value", " because what they were measured from has changed since. Measure them again")
             }
-            Self::NoValue(..) if one => ("distance or angle", " because it has no value"),
-            Self::NoValue(..) => ("distances or angles", " because they have no value"),
-            Self::Unreadable(..) if one => ("measured value", " because this version cannot show it"),
-            Self::Unreadable(..) => ("measured value", " because this version cannot show them"),
-            Self::Removed(..) if one => ("value", " because its stage was removed"),
-            Self::Removed(..) => ("value", " because their stages were removed"),
-            Self::Feature(_) if one => {
+            Why::NoValue if one => ("distance or angle", " because it has no value"),
+            Why::NoValue => ("distances or angles", " because they have no value"),
+            Why::Unreadable if one => ("measured value", " because this version cannot show it"),
+            Why::Unreadable => ("measured value", " because this version cannot show them"),
+            Why::Removed if one => ("value", " because its stage was removed"),
+            Why::Removed => ("value", " because their stages were removed"),
+            Why::RemovedComparison if one => ("scan comparison", " because its stage was removed"),
+            Why::RemovedComparison => ("scan comparison", " because their stages were removed"),
+            Why::ScanResult => ("other scan result", ""),
+            Why::Feature if one => {
                 return format!("The position, direction and size of 1 feature are not in this report: {names}.")
             }
-            Self::Feature(_) => {
+            Why::Feature => {
                 return format!("The positions, directions and sizes of {n} features are not in this report: {names}.")
             }
-            Self::PointSet(_) => ("point set", ""),
-            Self::Mesh(_) if one => ("mesh", ""),
-            Self::Mesh(_) => ("meshes", ""),
-            Self::Scan(_) if one => ("scan or model", " because it was not compared"),
-            Self::Scan(_) => ("scans or models", " because they were not compared"),
-            Self::Plan(_) => ("QIF document", ""),
-            Self::Other(_) => ("other element", ""),
+            Why::PointSet => ("point set", ""),
+            Why::Mesh if one => ("mesh", ""),
+            Why::Mesh => ("meshes", ""),
+            Why::Scan if one => ("scan or model", " because no scan comparison used it"),
+            Why::Scan => ("scans or models", " because no scan comparison used them"),
+            Why::ScanDetail if one => ("thing made from a scan", ""),
+            Why::ScanDetail => ("things made from scans", ""),
+            Why::Plan => ("QIF document", ""),
+            Why::Other => ("other element", ""),
         };
         let how_many = if what.ends_with('s') { format!("{n} {what}") } else { count(n, what) };
         format!("{how_many} {} not in this report{why}: {names}.", if one { "is" } else { "are" })
@@ -109,50 +130,37 @@ pub(super) fn elements(tree: &Tree, known: &BTreeSet<Uuid>, only: Option<&OfRun>
         if known.contains(id) || !element.slots().values().any(|slot| slot.digest.is_some()) {
             return None;
         }
-        let of: fn(String) -> LeftOut = match element.type_id() {
+        let why = match element.type_id() {
             // How something is shown, not something that was measured.
             other if RELATION_TYPES.contains(&other) || other.starts_with("view.") => return None,
             "results.transcribed_result" | "results.transcription_record" | "qif.entity" => return None,
-            feature if feature.starts_with("feature.") => LeftOut::Feature,
-            POINT_SET_TYPE => LeftOut::PointSet,
-            crate::scan_mesh::MESH_TYPE => LeftOut::Mesh,
-            "qif.document" => LeftOut::Plan,
-            _ => LeftOut::Other,
+            feature if feature.starts_with("feature.") => Why::Feature,
+            POINT_SET_TYPE => Why::PointSet,
+            crate::scan_mesh::MESH_TYPE => Why::Mesh,
+            "qif.document" => Why::Plan,
+            _ => Why::Other,
         };
-        Some(of(name(tree, id)))
+        Some(LeftOut::new(why, name(tree, id)))
     };
     tree.tree_order().iter().filter_map(kind).collect()
 }
 
-/// A line for each kind of `all`, the missing values first. With `values` only those lines.
+/// A line for each kind of `all`, the missing values first. With `values` only those lines, and only the first names
+/// of each. What a person should look at first is always named.
 pub(super) fn lines(all: &[LeftOut], values: bool) -> Vec<String> {
-    let mut all: Vec<&LeftOut> = all.iter().filter(|l| l.value() || !values).collect();
-    // The names of a kind stay in the order of the project.
-    all.sort_by_key(|l| rank(l));
-    let kinds = all.chunk_by(|a, b| rank(a) == rank(b));
+    let mut all: Vec<&LeftOut> = all.iter().filter(|l| l.why.value() || !values).collect();
+    // The names of a kind stay in the order of the project, those with a reason to look first.
+    all.sort_by_key(|l| (l.why, l.bad.is_none()));
+    let kinds = all.chunk_by(|a, b| a.why == b.why);
     kinds
         .filter_map(|of| {
-            let first = of.first()?;
-            let several = if first.value() { "values" } else { "of this name" };
-            let names = names(of.iter().map(|l| (Some(l.name()), l.stage())), of.len(), several);
-            Some(first.said(&names, of.len()))
+            let why = of.first()?.why;
+            let bad = of.iter().filter(|l| l.bad.is_some()).count();
+            let most = bad.max(if values { MAX_NAMES } else { MAX_ALL });
+            let names = listed(of.iter().map(|l| (Some(l.name.as_str()), l.note())), of.len(), why.several(), most);
+            Some(why.said(&names, of.len()))
         })
         .collect()
-}
-
-fn rank(of: &LeftOut) -> usize {
-    match of {
-        LeftOut::Outdated(..) => 0,
-        LeftOut::NoValue(..) => 1,
-        LeftOut::Unreadable(..) => 2,
-        LeftOut::Removed(..) => 3,
-        LeftOut::Feature(_) => 4,
-        LeftOut::PointSet(_) => 5,
-        LeftOut::Mesh(_) => 6,
-        LeftOut::Scan(_) => 7,
-        LeftOut::Plan(_) => 8,
-        LeftOut::Other(_) => 9,
-    }
 }
 
 #[cfg(test)]
@@ -161,16 +169,19 @@ mod tests {
 
     #[test]
     fn everything_left_out_is_counted_and_named() {
-        let s = str::to_owned;
+        let of = |why, name: &str, stage: Option<&str>| LeftOut {
+            stage: stage.map(str::to_owned),
+            ..LeftOut::new(why, name.to_owned())
+        };
         let all = [
-            LeftOut::PointSet(s("Top points")),
-            LeftOut::Feature(s("Top")),
-            LeftOut::Outdated(s("Height"), None),
-            LeftOut::Feature(s("Hole")),
-            LeftOut::Feature(s("Hole")),
-            LeftOut::Outdated(s("Width"), Some(s("Op 20"))),
-            LeftOut::NoValue(s("Angle"), None),
-            LeftOut::Removed(s("Bore"), Some(s("Op 30"))),
+            of(Why::PointSet, "Top points", None),
+            of(Why::Feature, "Top", None),
+            of(Why::Outdated, "Height", None),
+            of(Why::Feature, "Hole", None),
+            of(Why::Feature, "Hole", None),
+            of(Why::Outdated, "Width", Some("Op 20")),
+            of(Why::NoValue, "Angle", None),
+            of(Why::Removed, "Bore", Some("Op 30")),
         ];
         let values = [
             "2 measured values are not in this report because what they were measured from has changed since. \
@@ -189,5 +200,37 @@ mod tests {
             ]
         );
         assert!(lines(&[], false).is_empty());
+    }
+
+    /// On the first page five names are enough, unless a value needs a look. The list under "Not in this report" has
+    /// all of them.
+    #[test]
+    fn a_value_that_needs_a_look_is_always_named() {
+        let mut all: Vec<LeftOut> = (1..=30).map(|n| LeftOut::new(Why::Removed, format!("C{n}"))).collect();
+        all[28].bad = Some("outside its limits".to_owned());
+        (all[29].bad, all[29].stage) = (Some("file says NOK".to_owned()), Some("Op 20".to_owned()));
+        let first = lines(&all, true).join("\n");
+        let names = "C29 (outside its limits), C30 (file says NOK in Op 20), C1, C2, C3 and 25 more.";
+        assert!(first.ends_with(names), "{first}");
+        let list = lines(&all, false).join("\n");
+        assert!(list.contains("C1, C2, C3, C4") && list.ends_with("C27, C28."), "{list}");
+        // More of them than a line has otherwise.
+        all.iter_mut().for_each(|l| l.bad = Some("outside its limits".to_owned()));
+        let first = lines(&all, true).join("\n");
+        assert!(first.ends_with("C29 (outside its limits), C30 (outside its limits in Op 20)."), "{first}");
+        // What has the same name has the note of each.
+        let same = |stage: &str, bad: bool| LeftOut {
+            stage: Some(stage.to_owned()),
+            bad: bad.then(|| "outside its limits".to_owned()),
+            ..LeftOut::new(Why::Removed, "Height".to_owned())
+        };
+        let mut all: Vec<_> = (1..=7).map(|n| same(&format!("Op {n}"), n == 7)).collect();
+        let first = lines(&all, true).join("\n");
+        assert!(
+            first.contains("Height (7 values, outside its limits in Op 7, Op 1, Op 2, Op 3, Op 4, 2 more)"),
+            "{first}"
+        );
+        all.iter_mut().for_each(|l| l.bad = Some("outside its limits".to_owned()));
+        assert!(!lines(&all, true).join("\n").contains("more"));
     }
 }

@@ -1,5 +1,6 @@
 //! The scan comparisons of a project, as the facts that a report shows of each.
 
+use super::left_out::{LeftOut, Why};
 use crate::inspection::align::{Behind, Poses};
 use crate::interop::bad;
 use fid_bus::error::BusError;
@@ -7,7 +8,7 @@ use fid_bus::handler::{HandlerCtx, HandlerError, StateView};
 use fid_canon::CValue::{Arr, Obj, Str};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_project::{Tree, Uuid};
-use fid_scan_cmd::Element;
+use fid_scan_cmd::{Element, POINT_RESULT};
 use fid_scan_cmp::DeviationField;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,10 +101,10 @@ pub(super) struct Comparisons {
     pub all: Vec<Facts>,
     /// What is open about them, each with the number of the comparison, counted from 1.
     pub open: Vec<(Open, usize)>,
-    /// All scans and models.
+    /// All scans and models, and what was made from them.
     pub elements: BTreeSet<Uuid>,
-    /// The names of those that no comparison used.
-    pub not_compared: Vec<String>,
+    /// What the project has of scans and the report does not show.
+    pub left_out: Vec<LeftOut>,
 }
 
 impl Comparisons {
@@ -200,6 +201,70 @@ fn name(tree: &Tree, id: &Uuid, element: Option<&Element>) -> String {
     format!("{what} ({})", id.split('-').next().unwrap_or(&id))
 }
 
+/// Whether `element` is a scan or a model, and if it is not, what it is in words. None for what is no result: a
+/// selection and a group say what somebody chose. A comparison and an alignment are named elsewhere.
+fn kind(element: &Element) -> Option<(Why, &'static str)> {
+    Some(match element {
+        Element::Cloud(_) | Element::Mesh(_) | Element::DerivedMesh(_) | Element::Cad { .. } => (Why::Scan, ""),
+        Element::Field { .. } | Element::Alignment { .. } | Element::Region(_) => return None,
+        Element::SectionComparison { .. } => (Why::ScanResult, "section comparison"),
+        Element::Thickness { .. } => (Why::ScanResult, "wall thickness"),
+        Element::Section(_) => (Why::ScanDetail, "section"),
+        Element::Slice(_) => (Why::ScanDetail, "slice"),
+        Element::Record(record) => return kind_of_record(record.kind),
+    })
+}
+
+/// The same of what a scan command read out of a scan or a comparison.
+fn kind_of_record(kind: &str) -> Option<(Why, &'static str)> {
+    Some(match kind {
+        "cloud_group" => return None,
+        POINT_RESULT => (Why::ScanResult, "comparison point"),
+        "edge_comparison" => (Why::ScanResult, "edge comparison"),
+        "slice_fit" => (Why::ScanResult, "fit to a slice"),
+        "thickness_stats" => (Why::ScanDetail, "statistics of a wall thickness"),
+        "extremes" => (Why::ScanDetail, "largest deviations"),
+        "label" => (Why::ScanDetail, "label"),
+        _ => (Why::ScanDetail, "scan result of a kind that this version does not know"),
+    })
+}
+
+/// What the report leaves out of an element that no comparison used.
+fn unused(tree: &Tree, id: &Uuid, element: &Element) -> Option<LeftOut> {
+    let (why, what) = kind(element)?;
+    if why == Why::Scan {
+        return Some(LeftOut::new(why, name(tree, id, Some(element))));
+    }
+    let named = tree.element(id).map(|e| e.name().as_untrusted_str().trim()).filter(|name| !name.is_empty());
+    let mut left = LeftOut::new(why, named.map_or_else(|| what.to_owned(), |name| format!("{what} {name}")));
+    if let Element::Record(record) = element {
+        // A comparison point has limits of its own.
+        if record.get("inside") == Some(&fid_canon::CValue::Bool(false)) {
+            left.bad = Some("outside its limits".to_owned());
+        }
+        if let Some(Str(characteristic)) = record.get("char") {
+            left.name = format!("{what} {characteristic}");
+        }
+    }
+    Some(left)
+}
+
+/// The label of the removed stage in which the scan of the comparison `id` was measured, if it is in no other one.
+fn removed(view: &dyn StateView, tree: &Tree, id: &Uuid) -> Option<Option<String>> {
+    let live = tree.live_stages();
+    crate::scan::measured_from(view, *id).into_iter().find_map(|(scan, digest)| {
+        let of: Vec<Uuid> = tree
+            .element(&scan)?
+            .slots()
+            .iter()
+            .filter(|(_, slot)| slot.digest == Some(digest))
+            .map(|(stage, _)| *stage)
+            .collect();
+        let gone = of.first().filter(|_| !of.iter().any(|stage| live.contains(stage)))?;
+        Some(super::data::label(tree, gone))
+    })
+}
+
 /// What the project knows about the alignment of a comparison.
 #[derive(Default)]
 struct Applied {
@@ -272,6 +337,12 @@ pub(super) fn read(
     };
     let mut out = Comparisons::default();
     for (id, actual, field) in fields() {
+        // Its values are not in the report either. The stage of a run is never removed while it runs.
+        if let Some(stage) = removed(view, tree, id).filter(|_| only.is_none()) {
+            let scan = name(tree, actual, elements.get(actual));
+            out.left_out.push(LeftOut { stage, ..LeftOut::new(Why::RemovedComparison, scan) });
+            continue;
+        }
         let doubts = match records.get(id) {
             Some(Obj(record)) => record.get("warnings").and_then(|w| if let Arr(w) = w { Some(w) } else { None }),
             _ => None,
@@ -294,6 +365,10 @@ pub(super) fn read(
         out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
     }
     let references: BTreeSet<_> = fields().map(|(.., field)| field.provenance().nominal_digest).collect();
+    let used = elements.iter().filter(|(_, element)| references.contains(&element.digest())).map(|(id, _)| *id);
+    // What a scan was made from is behind the comparison too.
+    let used = crate::scan::with_sources(view, used.chain(fields().map(|(_, actual, _)| *actual)).collect());
+    let mut not_shown = vec![];
     for (id, element) in elements {
         if matches!(element, Element::Field { .. } | Element::Alignment { .. }) {
             continue;
@@ -302,10 +377,13 @@ pub(super) fn read(
         if only.is_some_and(|only| !only.contains(id)) {
             continue;
         }
-        if !references.contains(&element.digest()) && !fields().any(|(_, actual, _)| actual == id) {
-            out.not_compared.push(name(tree, id, Some(element)));
+        if !used.contains(id) {
+            not_shown.extend(unused(tree, id, element));
         }
     }
+    // Their IDs have no order that a person sees.
+    not_shown.sort_by_cached_key(|left| super::data::natural(&left.name));
+    out.left_out.extend(not_shown);
     Ok(out)
 }
 
@@ -352,6 +430,24 @@ mod tests {
             "know: new_doubt",
         ] {
             assert!(shown.contains(said), "{said}: {shown}");
+        }
+    }
+
+    /// A label is no scan, and a group is a choice. What has a value of its own is named with the missing values.
+    #[test]
+    fn a_record_is_named_by_what_it_is() {
+        let of = |kind: &str| kind_of_record(kind).map(|(why, what)| (why == Why::ScanResult, what));
+        assert_eq!(of("cloud_group"), None);
+        for (kind, value, what) in [
+            (POINT_RESULT, true, "comparison point"),
+            ("edge_comparison", true, "edge comparison"),
+            ("slice_fit", true, "fit to a slice"),
+            ("thickness_stats", false, "statistics of a wall thickness"),
+            ("extremes", false, "largest deviations"),
+            ("label", false, "label"),
+            ("new", false, "scan result of a kind that this version does not know"),
+        ] {
+            assert_eq!(of(kind), Some((value, what)), "{kind}");
         }
     }
 

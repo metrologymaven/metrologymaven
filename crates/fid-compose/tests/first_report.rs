@@ -790,12 +790,8 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     assert!(!last.contains("utdated") && !last.contains("OUTDATED"), "{last}");
 }
 
-/// Imported values are in no alignment of the project, also when it has a best fit.
-#[test]
-fn imported_values_do_not_use_the_best_fit_of_the_project() {
-    let pc = Computer::new("bestfit-report");
-    results_file(&pc);
-    import(&pc, "results", &[]);
+/// The mesh `3mf-1-0` of a wedge and the points `scan` on it. Gives the ID of the points.
+fn wedge(pc: &Computer) -> String {
     let wedge = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/bfit/icp/wedge.3mf");
     std::fs::copy(wedge, pc.base.join("in/wedge.3mf")).unwrap();
     pc.done(&["import", "mesh-3mf", "--source", "root:in/wedge.3mf"]);
@@ -811,9 +807,20 @@ fn imported_values_do_not_use_the_best_fit_of_the_project() {
             on.push(format!("{x:.9} {y:.9} {z:.9}"));
         }
     }
-    pc.done(&["geo", "create-point-set", "--name", "scan", "--unit", "mm", "--coordinates", &on.join("; ")]);
-    let fit = ["align", "run-bestfit", "--measured", "scan", "--reference", "3mf-1-0", "--metric", "point_to_plane"];
-    pc.done(&fit);
+    element(pc, &["geo", "create-point-set", "--name", "scan", "--unit", "mm", "--coordinates", &on.join("; ")])
+}
+
+const FIT: [&str; 8] =
+    ["align", "run-bestfit", "--measured", "scan", "--reference", "3mf-1-0", "--metric", "point_to_plane"];
+
+/// Imported values are in no alignment of the project, also when it has a best fit.
+#[test]
+fn imported_values_do_not_use_the_best_fit_of_the_project() {
+    let pc = Computer::new("bestfit-report");
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    wedge(&pc);
+    pc.done(&FIT);
     for (format, shown) in all_formats(&pc, &new_report(&pc), "bestfit") {
         if matches!(format, "PDF" | "HTML") {
             assert!(shown.contains("The project has 1 alignment, which these values do not use."), "{format}: {shown}");
@@ -892,7 +899,6 @@ fn what_was_measured_here_is_in_the_report() {
     for (format, shown) in all_formats(&pc, &report, "block") {
         for fact in [
             "Height, measured in this project",
-            "20.010 mm",
             "min 19.95 mm, max 20.05 mm",
             "measured in this project (distance, plane to plane: Top and Bottom)",
             "60.14",
@@ -900,11 +906,25 @@ fn what_was_measured_here_is_in_the_report() {
         ] {
             assert!(shown.contains(fact), "{format}: {fact}: {shown}");
         }
+        // A table has the unit in the title of the column, and the number is one.
+        let height = if ["PDF", "HTML"].contains(&format) { "20.010 mm" } else { "20.010" };
+        assert!(shown.contains(height), "{format}: {shown}");
+        assert_eq!(shown.contains("Value [mm]"), height == "20.010", "{format}: {shown}");
         if ["PDF", "HTML"].contains(&format) {
             assert!(shown.contains("1 of 4 values is outside its limits: "), "{format}: {shown}");
             assert!(shown.contains("does not decide whether a value conforms"), "{format}: {shown}");
             assert!(left.iter().all(|line| shown.contains(line)), "{format}: {shown}");
         }
+    }
+    // Both tables have the values in one order: what was measured here, then the file.
+    let values = csv_with(&pc, "block", "Height,20.010,");
+    let results = csv_with(&pc, "block", "Characteristic ID,");
+    for (table, names) in [
+        (values, ["Height", "1 Height", "2 Hole diameter", "3 Width"]),
+        (results, ["Height, measured in this project", "1 Height", "2 Hole diameter", "3 Width"]),
+    ] {
+        let at: Vec<_> = names.iter().map(|name| table.lines().position(|line| line.contains(name))).collect();
+        assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{at:?}: {table}");
     }
     let export = |command: &str, option: &str, name: &str| {
         let args =
@@ -931,6 +951,105 @@ fn a_measured_value_is_compared_only_with_limits_that_it_has() {
         for decided in ["CONFORMS", "conforming", "Pass", "PASS", "Fail", "FAIL"] {
             assert!(!shown.contains(decided), "{format}: {decided}: {shown}");
         }
+    }
+}
+
+/// What a scan command made: the element that its answer names first.
+fn made(pc: &Computer, args: &[&str]) -> String {
+    let CValue::Obj(answer) = pc.done(args) else { panic!("an object") };
+    let CValue::Arr(outputs) = &answer["outputs"] else { panic!("an array") };
+    text(&outputs[0], &["element"])
+}
+
+/// Only scans, meshes and models can be compared. The largest deviations of a comparison, a label, a section, a slice, a
+/// wall thickness and a comparison point are named as what they are, and a selection and a group are no results.
+#[test]
+fn what_was_made_from_a_scan_is_named_by_its_kind() {
+    let pc = Computer::new("scan-kinds");
+    let scan = wedge(&pc);
+    let list = pc.done(&["project", "list-elements"]);
+    let CValue::Obj(list) = list else { panic!() };
+    let CValue::Arr(all) = &list["elements"] else { panic!() };
+    let mesh = all.iter().map(|e| text(e, &["id"])).find(|id| *id != scan).unwrap();
+    let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
+    let fields = ["1 mm", "2 mm"].map(|d| made(&pc, &[&compare[..], &["--max-distance", d]].concat()));
+    let missing = |pc: &Computer| left_out(&pc.done(&["report", "generate-report", "--report", &new_report(pc)]));
+    // The scan and the mesh are both in the comparisons, and nothing else is in the project.
+    assert_eq!(missing(&pc), Vec::<String>::new());
+    for field in &fields {
+        let search = ["compare", "extreme-search", "--field", field, "--count", "1", "--separation", "5mm"];
+        let extremes = made(&pc, &search);
+        pc.done(&["compare", "point-add-labels-extremes", "--extremes", &extremes]);
+    }
+    // Each search finds the largest and the smallest deviation, and each of them gets a label.
+    let details = "6 things made from scans are not in this report: label (4 of this kind), largest deviations (2 of \
+                   this kind).";
+    assert_eq!(missing(&pc), [details]);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "kinds") {
+        assert!(!shown.contains("scans or models") && !shown.contains("scan or model"), "{format}: {shown}");
+        assert!(shown.contains(details), "{format}: {shown}");
+    }
+
+    let section = ["compare", "section-create", "--actual", &mesh, "--nominal", &mesh, "--definition", "single:y=10mm"];
+    let section = made(&pc, &section);
+    pc.done(&["compare", "section-compare", "--section", &section, "--spacing", "1mm", "--max-distance", "2mm"]);
+    let slice = ["--cloud", &scan, "--definition", "single:y=20mm", "--thickness", "30mm"];
+    pc.done(&[&["compare", "section-slice-cloud"], &slice[..]].concat());
+    let wall = made(&pc, &["compare", "thickness-wall", "--source", &mesh, "--max-thickness", "80mm"]);
+    pc.done(&["compare", "thickness-stats", "--field", &wall, "--min", "10mm", "--max", "20mm"]);
+    pc.done(&["mesh", "select-patch", "--mesh", &mesh, "--seed-triangle", "0", "--max-dihedral", "20deg"]);
+    pc.done(&["cloud", "group-clouds", "--clouds", &scan, "--name", "raw"]);
+    // A second scan that nobody compared, and a smaller one of the first: only this is a scan without a comparison.
+    pc.done(&["geo", "create-point-set", "--name", "spare", "--unit", "mm", "--coordinates", "0 0 0; 1 0 0; 0 1 0"]);
+    made(&pc, &["cloud", "subsample-grid", "--cloud", &scan, "--spacing", "0.1mm"]);
+    let missing = missing(&pc);
+    let expected = [
+        "2 other scan results are not in this report: section comparison, wall thickness.",
+        "1 point set is not in this report: spare.",
+        "1 scan or model is not in this report because no scan comparison used it: points calculated in this project (",
+        "9 things made from scans are not in this report: label (4 of this kind), largest deviations (2 of this kind), \
+         section, slice, statistics of a wall thickness.",
+    ];
+    assert_eq!(missing.len(), expected.len(), "{missing:#?}");
+    assert!(missing.iter().zip(expected).all(|(line, start)| line.starts_with(start)), "{missing:#?}");
+    assert!(missing[2].ends_with(")."), "{missing:#?}");
+}
+
+/// Another stage in use changes no result, and what was measured in a removed stage is named and not shown.
+#[test]
+fn a_comparison_belongs_to_the_stage_of_its_scan() {
+    let pc = Computer::new("scan-stages");
+    let id = |field: &str, argv: &[&str]| text(&pc.done(argv), &[field]);
+    let part = id("part", &["project", "create-part", "--label", "Wedge"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    let stages =
+        ["Op 10", "Op 20"].map(|label| id("stage", &["project", "add-stage", "--run", &run, "--label", label]));
+    pc.done(&["project", "set-active-stage", "--stage", &stages[0]]);
+    let scan = wedge(&pc);
+    let list = pc.done(&["project", "list-elements"]);
+    let CValue::Obj(list) = list else { panic!() };
+    let CValue::Arr(all) = &list["elements"] else { panic!() };
+    let mesh = all.iter().map(|e| text(e, &["id"])).find(|id| *id != scan).unwrap();
+    let fit = text(&pc.done(&FIT), &["alignment"]);
+    let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
+    let compared = pc.done(&[&compare[..], &["--max-distance", "1 mm", "--alignment", &fit]].concat());
+    drop(compared);
+    let report = new_report(&pc);
+    for (at, stage) in [(0, &stages[0]), (1, &stages[1])] {
+        pc.done(&["project", "set-active-stage", "--stage", stage]);
+        for (format, shown) in all_formats(&pc, &report, &format!("stage{at}")) {
+            assert!(shown.contains("Largest deviation"), "{format}: {shown}");
+            assert!(!shown.contains("utdated") && !shown.contains("OUTDATED"), "{format}: {shown}");
+        }
+    }
+    pc.done(&["project", "remove-stage", "--stage", &stages[0]]);
+    let gone = "1 scan comparison is not in this report because its stage was removed: scan (Op 10).";
+    let missing = left_out(&pc.done(&["report", "generate-report", "--report", &report]));
+    assert!(missing.contains(&gone.to_owned()), "{missing:?}");
+    for (format, shown) in all_formats(&pc, &report, "gone") {
+        assert!(shown.contains(gone) && !shown.contains("Largest deviation"), "{format}: {shown}");
     }
 }
 
@@ -980,7 +1099,7 @@ fn a_stage_in_which_nothing_was_measured_misses_nothing() {
         assert!(shown.contains("6 features are not in this report"), "{format}: {shown}");
     }
     pc.done(&["project", "remove-stage", "--stage", &of[1]]);
-    let left = ["1 value is not in this report because its stage was removed: Height (Op 20)."];
+    let left = ["1 value is not in this report because its stage was removed: Height (outside its limits in Op 20)."];
     assert_eq!(missing(&report), left);
     for (format, shown) in all_formats(&pc, &new_report(&pc), "removed") {
         assert!(shown.contains(left[0]) && !shown.contains("20.060"), "{format}: {shown}");
@@ -1046,8 +1165,41 @@ fn a_file_of_an_earlier_csv_export_is_not_left_without_a_word() {
     std::fs::write(&own, "part,length\r\n12,20.03\r\n").unwrap();
     let over = ["--overwrite", "true"];
     assert_eq!(export(&clean, &[&over[..], &["--preview", "true"]].concat()), ["same-not-in-report.csv"]);
+    // `--dry-run` answers with what it would journal, and changes nothing.
+    let entries = pc.entries();
+    let dry = ["report", "export-csv", "--resolved", &clean, "--root", "root:out", "--base", "same", "--dry-run"];
+    let planned = format!("{:?}", pc.done(&[&dry[..], &over].concat()));
+    let named = planned.split_once("\"leftovers\"").unwrap_or_else(|| panic!("{planned}")).1;
+    assert!(named.split(']').next().unwrap().contains("same-not-in-report.csv"), "{planned}");
+    assert_eq!(pc.entries(), entries);
+    // It is named each time, not only by the first export after it.
+    for _ in 0..2 {
+        assert_eq!(export(&clean, &over), ["same-not-in-report.csv"]);
+        assert!(list.is_file());
+    }
+    // Without the record of the export before, the project knows it still.
+    std::fs::remove_file(pc.base.join("out/same-meta.json")).unwrap();
     assert_eq!(export(&clean, &over), ["same-not-in-report.csv"]);
-    assert!(list.is_file());
+    // One changed by somebody is not a file of the export any more.
+    std::fs::write(&list, "mine").unwrap();
+    assert_eq!(export(&clean, &over), Vec::<String>::new());
+
+    // A refusal names the file in the way, whichever it is, and says what to do.
+    std::fs::write(pc.base.join("out/solo-01.csv"), "mine").unwrap();
+    let args =
+        |base: &'static str| ["report", "export-csv", "--resolved", &clean, "--root", "root:out", "--base", base];
+    for (base, file) in [("solo", "solo-01.csv"), ("same", "same-meta.json")] {
+        let why = pc.refused(&args(base));
+        let says = format!("has a file {file} already. Take another name, or set overwrite to true to replace it.");
+        assert!(why.contains(&says), "{why}");
+    }
+    assert_eq!(std::fs::read_to_string(pc.base.join("out/solo-01.csv")).unwrap(), "mine");
+
+    // For a spreadsheet that is set to decimal commas, and the help says which files such a one misreads.
+    let german = ["report", "export-csv", "--resolved", &clean, "--root", "root:out", "--base", "de"];
+    pc.done(&[&german[..], &["--decimal-mark", "comma"]].concat());
+    let table = csv_with(&pc, "de", "Characteristic;");
+    assert!(table.contains(";8,031;8,000;0,031;"), "{table}");
 }
 
 /// A file has the name that a person gives it, in any language, and a name that no file can have is refused with the

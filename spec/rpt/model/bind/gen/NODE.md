@@ -46,6 +46,10 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **REQ-RPT.MODEL.BIND.GEN-008** Generation of a 500-characteristic, three-stage report shall complete in under 2 s on reference hardware [unverified].
 - **REQ-RPT.MODEL.BIND.GEN-009** Each row of a table by stage shall hold the limits of its characteristic as `limits`, with `lower` and `upper` as value texts or `null`, and `null` in place of both if the characteristic has none.
 - **REQ-RPT.MODEL.BIND.GEN-010** The result of `report.generate_report@1` shall list in `left_out` the lines of the block with the key `rpt.about.left_out`, which names what the project has and the report does not show, and an empty list if the report has no such block.
+- **REQ-RPT.MODEL.BIND.GEN-011** Where a value that the report does not show is outside its limits, or its source file gives it another status than OK, `left_out` shall name it with this reason, however many others there are.
+- **REQ-RPT.MODEL.BIND.GEN-012** Of scan data, `left_out` shall say that no comparison used it only of a cloud, a mesh or a CAD model. It shall name what a scan command made of them by what it is, and shall not name a selection or a group.
+- **REQ-RPT.MODEL.BIND.GEN-013** If the points of a scan comparison are of a removed stage only, then the report shall not show the comparison, and `left_out` shall name it.
+- **REQ-RPT.MODEL.BIND.GEN-014** When another stage becomes the active one and nothing else changes, a scan comparison shall not be called outdated.
 
 ## Acceptance criteria
 
@@ -58,6 +62,8 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **AC-7** (replay) Given a journal containing AC-3, when replayed in exact mode, then the outcome is `IDENTICAL` and the saved digest is reproduced.
 - **AC-8** (REQ-009) Given the bracket with limits for one characteristic and only an upper limit for another, when generated, then their rows hold these limits, and `limits` of every other row is `null`.
 - **AC-9** (REQ-010) Given a project with a measured height and imported values, when a report is generated from the table of characteristics, then the height is in it with its nominal, limits and deviation, and `left_out` names the features and point sets of the project.
+- **AC-10** (REQ-012) Given two comparisons with their extremes and labels, a section, its comparison, a slice, a wall thickness and its statistics, a selection, a group and one thinned scan, when a report is generated, then `left_out` calls only the thinned scan one without a comparison, names the others by kind, and is silent about the selection and the group.
+- **AC-11** (REQ-011, REQ-013, REQ-014) Given a comparison and a distance outside its limits in the first of two stages, when the second one becomes the active one, then the comparison is shown as before; when the first one is removed, then both are named, the distance as one outside its limits.
 
 ## Design
 

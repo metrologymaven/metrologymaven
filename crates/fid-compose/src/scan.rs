@@ -836,13 +836,52 @@ pub(crate) fn worked_on(body: &V) -> Vec<Uuid> {
     let Some(params) = member(body, "params").filter(|_| string(body, "domain").ok() == Some(DOMAIN)) else {
         return Vec::new();
     };
-    let one = ["cloud", "element", "actual", "mesh"].iter().filter_map(|key| id(params, key).ok());
-    let many = match member(params, "scans") {
-        Some(V::Arr(scans)) => scans.as_slice(),
-        _ => &[],
-    };
-    let many = many.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
+    let one = ["cloud", "element", "actual", "mesh", "moving"].iter().filter_map(|key| id(params, key).ok());
+    let many = ["scans", "clouds", "meshes"].iter().filter_map(|key| match member(params, key) {
+        Some(V::Arr(scans)) => Some(scans),
+        _ => None,
+    });
+    let many = many.flatten().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
     one.chain(many).collect()
+}
+
+/// `used` and every scan that one of them was made from.
+pub(crate) fn with_sources(view: &dyn StateView, mut used: BTreeSet<Uuid>) -> BTreeSet<Uuid> {
+    for (_, event) in view.project_events().iter().rev() {
+        if outputs(event.body()).iter().any(|made| used.contains(made)) {
+            used.extend(worked_on(event.body()));
+        }
+    }
+    used
+}
+
+/// The elements of the tree that the scan `result` was made from, each with the digest that it had then: a point set
+/// has a value in every stage.
+pub(crate) fn measured_from(view: &dyn StateView, result: Uuid) -> Vec<(Uuid, Digest)> {
+    let events = view.project_events();
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::from([result]);
+    // What has to be followed yet, and before which event it was made.
+    let mut open = vec![(result, events.len())];
+    while let Some((made, before)) = open.pop() {
+        let earlier = events.get(..before).unwrap_or_default();
+        let by = earlier.iter().rposition(|(_, e)| outputs(e.body()).contains(&made));
+        let Some((at, body)) = by.and_then(|at| Some((at, earlier.get(at)?.1.body()))) else { continue };
+        for from in worked_on(body) {
+            let bound = member(body, "bindings").and_then(|b| member(b, &from.to_string()));
+            let digest = match bound {
+                Some(V::Str(digest)) => Some(digest.as_str()),
+                Some(bound) => string(bound, "digest").ok(),
+                None => None,
+            };
+            match digest.and_then(|d| Digest::parse(d).ok()) {
+                Some(digest) => found.push((from, digest)),
+                None if seen.insert(from) => open.push((from, at)),
+                None => {}
+            }
+        }
+    }
+    found
 }
 
 /// The results of a scan event and the alignment or frame of the project they were evaluated in.
