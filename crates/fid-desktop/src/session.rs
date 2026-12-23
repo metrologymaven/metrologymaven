@@ -92,8 +92,8 @@ struct ViewportChrome {
     read_only: bool,
     /// The deviation fields whose colours are shown.
     keys: Vec<Key3d>,
-    /// Something without a colour map is drawn beside one that has a map.
-    neighbour: bool,
+    /// What is drawn without a colour map beside something that has one: a target, and anything else.
+    neighbour: [bool; 2],
     /// The viewport is too small for a key.
     key_missing: bool,
     /// How little of the keys is on show, see [`KEY_LEVELS`].
@@ -295,7 +295,8 @@ struct ViewportText {
     /// The other keys have other scales, and what a key without room leaves out.
     other_scale: MessageId,
     /// What the colour of a body without a map is.
-    neighbour: MessageId,
+    /// For another part, for the target, and for both.
+    neighbour: [MessageId; 3],
     more: MessageId,
     /// A place that nothing shows, and the search for a direction that does.
     hidden: MessageId,
@@ -396,12 +397,16 @@ pub struct Session {
     /// What the coloured surfaces were made from and compared with, which the view leaves out
     /// until it is asked for: it would cover the colours.
     behind: BTreeSet<String>,
-    /// The scans that would lie in another one of the same part, see [`Moves::aside`].
-    aside: BTreeSet<String>,
-    /// The names of those that have just gone from the view for it.
+    /// What would lie in another scan, and in which, see [`Moves::aside`].
+    aside: BTreeMap<String, String>,
+    /// Those of them that have just gone from the view.
     gone: Vec<String>,
-    /// What was selected when a fit was made: that is not chosen for the comparison after it.
+    /// What was switched on last: at least one of these is seen.
+    asked: Vec<String>,
+    /// What was selected when a fit was made, until something is selected again: that is not chosen for the step
+    /// after it.
     before_fit: Option<BTreeSet<String>>,
+    fit_is_usable: bool,
     /// The names of the rows of the tree, alone and with what they stand in, to tell cut ones apart.
     names: Vec<String>,
     /// Something was committed in this window.
@@ -656,9 +661,11 @@ impl Session {
             saved_off: BTreeSet::new(),
             unfitted: true,
             behind: BTreeSet::new(),
-            aside: BTreeSet::new(),
+            aside: BTreeMap::new(),
             gone: Vec::new(),
+            asked: Vec::new(),
             before_fit: None,
+            fit_is_usable: false,
             names: Vec::new(),
             has_changed: false,
             met: BTreeSet::new(),
@@ -985,25 +992,40 @@ impl Session {
     fn tell_fit(&mut self) {
         let Some(frame) = &self.frame else { return };
         let fit = self.fitted.take().and_then(|id| frame.fits.iter().find(|f| f.id == id));
-        if fit.is_some_and(fid_compose::Fit::is_usable) {
+        if let Some(fit) = fit {
             self.before_fit = Some(lock(&self.tree).selection().clone());
+            self.fit_is_usable = fit.is_usable();
         }
         let mut said: Vec<String> =
             fit.map(|fit| fits::told(frame, fit, &lock(&self.tree), self.text.as_ref())).into_iter().collect();
         let gone = std::mem::take(&mut self.gone);
-        let names: BTreeSet<String> = {
+        // By the coloured one that they would cover, or none for another scan in the same place.
+        let mut names: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
+        {
             let tree = lock(&self.tree);
             let scan = |id: &String| {
                 let row = tree.row(id)?;
                 let above = row.parent.as_deref().and_then(|p| tree.row(p)).filter(|p| p.kind != "group");
                 names::path(&tree, &above.unwrap_or(row).entity_id)
             };
-            gone.iter().filter_map(scan).collect()
-        };
+            let coloured = |id: &&String| frame.fields.iter().any(|f| f.element.to_string() == **id);
+            for id in &gone {
+                let by = self.aside.get(id).filter(coloured);
+                // Two that were made from one scan are told apart by what they are.
+                let (of, own) = match (by.and_then(scan), scan(id)) {
+                    (Some(of), Some(own)) if of == own => {
+                        (by.and_then(|by| names::path(&tree, by)), names::path(&tree, id))
+                    }
+                    other => other,
+                };
+                names.entry(of).or_default().extend(own);
+            }
+        }
         // Opening a project shows it as it is: only what went just now is told.
-        if !names.is_empty() && self.has_changed {
-            let names = names.into_iter().collect::<Vec<_>>().join(", ");
-            said.push(names::say(self.text.as_ref(), "desktop.view.aside", &Args::new().with_text("name", names)));
+        for (of, names) in names.into_iter().filter(|_| self.has_changed) {
+            let args = Args::new().with_text("name", names.into_iter().collect::<Vec<_>>().join(", "));
+            let id = if of.is_some() { "desktop.view.aside_colours" } else { "desktop.view.aside" };
+            said.push(names::say(self.text.as_ref(), id, &args.with_text("scan", of.unwrap_or_default())));
         }
         if !said.is_empty() {
             self.say(&said.join(". "));
@@ -1029,29 +1051,44 @@ impl Session {
         scene.points.retain(|(id, _)| keep(id));
         let moves = Moves::of_frame(frame);
         moves.apply(&mut scene);
-        let mut aside: BTreeSet<String> = moves.aside(&scene).iter().map(ToString::to_string).collect();
-        // One that the view hides has no place now, and is still the one that was asked for.
-        let hidden = |id: &&String| frame.hidden.keys().any(|h| h.to_string() == **id);
-        aside.extend(self.aside.iter().filter(hidden).cloned());
-        let is_new = |id: &&String| !self.aside.contains(*id);
-        let mut gone: Vec<String> = aside.iter().filter(is_new).cloned().collect();
+        let aside: BTreeMap<String, String> =
+            moves.aside(&scene).iter().map(|(id, of)| (id.to_string(), of.to_string())).collect();
+        // The target and the like are behind the colours already, and come and go with a button of their own.
+        // Who has asked for one sees it, until something is fitted or compared again.
+        let is_other = self.moves.as_ref().is_some_and(|before| moves.differs(before));
+        let was_seen = |id: &String| !self.aside.contains_key(id) || (is_other && self.uncovered.contains(id));
+        let is_new = |id: &&String| was_seen(id) && !self.behind.contains(*id);
+        let mut gone: Vec<String> = aside.keys().filter(is_new).cloned().collect();
         self.aside = aside;
         // What has just come into the project is seen, whatever it covers: who brought it looks for it.
         let ids = frame.scene.meshes.iter().map(|m| &m.entity).chain(frame.scene.points.iter().map(|(id, _)| id));
-        let ids: BTreeSet<String> = ids.map(ToString::to_string).collect();
+        let ids: BTreeSet<String> = ids.chain(frame.hidden.keys()).map(ToString::to_string).collect();
         if self.has_changed {
             let fresh = gone.iter().filter(|id| !self.met.contains(*id)).cloned().collect::<Vec<_>>();
             gone.retain(|id| !fresh.contains(id));
             self.uncovered.extend(fresh);
         }
         self.met.extend(ids);
-        // Who has asked for one sees it, until another scan is put in the same place.
-        self.uncovered.retain(|id| self.behind.contains(id) || (self.aside.contains(id) && !gone.contains(id)));
+        self.uncovered.retain(|id| self.behind.contains(id) || (self.aside.contains_key(id) && !gone.contains(id)));
+        // What was just switched on is seen: of several the one that was worked on last.
+        let is_drawn = |id: &&Uuid| self.asked.contains(&id.to_string());
+        let drawn = scene.meshes.iter().map(|m| &m.entity).chain(scene.points.iter().map(|(id, _)| id));
+        let drawn: Vec<&Uuid> = drawn.filter(is_drawn).collect();
+        let is_seen = |id: &&Uuid| {
+            let id = id.to_string();
+            !self.aside.contains_key(&id) || self.uncovered.contains(&id)
+        };
+        if !drawn.is_empty() {
+            if !drawn.iter().any(is_seen) {
+                self.uncovered.extend(moves.newest(drawn).map(ToString::to_string));
+            }
+            self.asked.clear();
+        }
         gone.retain(|id| !self.uncovered.contains(id));
         self.gone = gone;
         let shows = |id: &Uuid| {
             let id = id.to_string();
-            !self.aside.contains(&id) || self.uncovered.contains(&id)
+            !self.aside.contains_key(&id) || self.uncovered.contains(&id)
         };
         scene.meshes.retain(|m| shows(&m.entity));
         scene.points.retain(|(id, _)| shows(id));
@@ -1092,7 +1129,7 @@ impl Session {
 
     /// Whether an element is left out of the view although it is switched on.
     fn is_kept_back(&self, id: &str) -> bool {
-        self.behind.contains(id) || self.aside.contains(id)
+        self.behind.contains(id) || self.aside.contains_key(id)
     }
 
     /// Shows or leaves out elements behind the coloured surfaces. The project does not change.
@@ -1169,8 +1206,14 @@ impl Session {
         self.content += u64::from(!same_colours(&chrome.keys, &keys));
         chrome.keys = keys;
         let plain = |id: &Uuid| !chrome.keys.iter().any(|k| k.element == id.to_string());
-        let beside = self.scene.meshes.iter().map(|m| &m.entity).chain(self.scene.points.iter().map(|(id, _)| id));
-        chrome.neighbour = !chrome.keys.is_empty() && beside.into_iter().any(plain);
+        let drawn = self.scene.meshes.iter().map(|m| &m.entity).chain(self.scene.points.iter().map(|(id, _)| id));
+        let made = || self.frame.iter().flat_map(|f| f.made.iter());
+        let is_target = |id: &Uuid| {
+            let of_key = |m: &&fid_compose::Made| chrome.keys.iter().any(|k| k.field == m.element.to_string());
+            made().filter(of_key).any(|m| m.from.get(1) == Some(id))
+        };
+        let (targets, others): (Vec<&Uuid>, Vec<&Uuid>) = drawn.filter(|id| plain(id)).partition(|id| is_target(id));
+        chrome.neighbour = [!targets.is_empty(), !others.is_empty()].map(|any| any && !chrome.keys.is_empty());
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
         drop(chrome);
@@ -1289,6 +1332,7 @@ impl Session {
             Outcome::Committed => {
                 if ["journal.undo@1", "journal.redo@1"].contains(&reply.command_id.as_str()) {
                     self.fade();
+                    self.before_fit = None;
                 }
                 self.fitted = match &reply.result {
                     Some(CValue::Obj(o)) if reply.command_id.starts_with("align.run_") => match o.get("alignment") {
@@ -1298,6 +1342,8 @@ impl Session {
                     _ => None,
                 };
                 self.has_changed = true;
+                // What was said of the project before may not hold any more.
+                lock(&self.notice).said = None;
                 // What was refused and is done now is no problem any more.
                 if self.refused.remove(&reply.command_id) && self.refused.is_empty() {
                     lock(&self.problems).clear_source(fid_shell::ProblemSource::BusError);
@@ -2384,6 +2430,7 @@ impl Session {
 
     fn press_tree(&mut self, entity: &str, eye: bool, mode: SelectMode) -> Result<(), DesktopError> {
         if !eye {
+            self.before_fit = None;
             let picked = lock(&self.tree).select(entity, mode);
             if let Err(e) = picked {
                 self.fail(e.code(), &e.to_string());
@@ -2395,6 +2442,9 @@ impl Session {
             return self.press_group(entity);
         }
         let hidden = self.frame.as_ref().is_some_and(|f| f.hidden.keys().any(|id| id.to_string() == entity));
+        if hidden || self.saved_off.contains(entity) {
+            self.asked = vec![entity.to_string()];
+        }
         if self.is_kept_back(entity) && hidden {
             // Shown by the view and kept back by the colours it would cover: one press does both.
             self.uncovered.insert(entity.to_string());
@@ -2434,16 +2484,20 @@ impl Session {
             let tree = lock(&self.tree);
             (tree.shapes(group), tree.row(group).is_some_and(|r| r.visible))
         };
-        // A scan that made room for another one comes back alone: what it was made from would cover it.
-        let aside: Vec<String> =
-            shapes.iter().filter(|id| self.aside.contains(*id) && !self.uncovered.contains(*id)).cloned().collect();
-        if !visible && !aside.is_empty() {
-            self.uncover(&aside, true);
-            return Ok(());
-        }
         let hidden: BTreeSet<String> =
             self.frame.iter().flat_map(|f| f.hidden.keys()).map(ToString::to_string).collect();
         if !visible {
+            self.asked = shapes.clone();
+        }
+        let is_hidden = |id: &String| hidden.contains(id) || self.saved_off.contains(id);
+        if !visible && shapes.iter().any(|id| self.aside.contains_key(id)) {
+            // One that made room for another one comes back alone: what it was made from would cover it.
+            if !shapes.iter().any(is_hidden) {
+                self.take_scene();
+                self.place_rows();
+                return Ok(());
+            }
+        } else if !visible {
             let kept: Vec<String> = shapes.iter().filter(|id| self.is_kept_back(id)).cloned().collect();
             self.uncover(&kept, true);
         }
@@ -2650,7 +2704,7 @@ impl Session {
             let tree = lock(&self.tree);
             // Who has fitted a scan and goes on to compare means that one, and not what was selected before.
             let compares = command.name().starts_with("compare.") || command.name() == "align.run_bestfit";
-            let is_old = compares && self.before_fit.as_ref() == Some(tree.selection());
+            let is_old = compares && self.fit_is_usable && self.before_fit.as_ref() == Some(tree.selection());
             let offered = |r: &fid_shell::TreeRowModel| Offered {
                 id: r.entity_id.clone(),
                 // After those of all that it stands in, as "Surface" alone can be any.
@@ -2663,7 +2717,13 @@ impl Session {
         let mut units = self.units();
         let mut args = args.clone();
         // What a fit that failed advises is about the same two parts.
-        let failed = self.frame.iter().flat_map(|f| f.fits.last()).find(|f| f.status != "ok");
+        let failed = self.frame.iter().flat_map(|f| f.fits.last());
+        let failed = failed.filter(|f| !matches!(f.status.as_str(), "ok" | "outdated")).find(|f| {
+            // Unless another one was selected since.
+            let tree = lock(&self.tree);
+            let is_part = |id: &String| [f.measured, f.reference].iter().flatten().any(|part| part.to_string() == *id);
+            self.before_fit.as_ref() == Some(tree.selection()) || tree.selection().iter().all(is_part)
+        });
         if let Some(fit) = failed.filter(|_| command.name() == "align.run_prealign" && args.is_empty()) {
             let parts = [("measured", fit.measured), ("reference", fit.reference)];
             args.extend(parts.into_iter().filter_map(|(n, id)| Some((n.to_string(), CValue::Str(id?.to_string())))));
@@ -2882,6 +2942,7 @@ impl Session {
                 self.focus = WidgetId::parse(widget).ok();
                 self.follow_focus = true;
                 if let Some(entity) = tree_entity(widget) {
+                    self.before_fit = None;
                     let _ = lock(&self.tree).select(entity, SelectMode::Replace);
                     self.publish();
                 }
@@ -3121,7 +3182,11 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         sign: [msg("desktop.key.sign_target")?, msg("desktop.key.sign_scan")?],
         unsigned: msg("desktop.key.unsigned_target")?,
         other_scale: msg("desktop.key.other_scale")?,
-        neighbour: msg("desktop.key.neighbour")?,
+        neighbour: [
+            msg("desktop.key.neighbour")?,
+            msg("desktop.key.neighbour_target")?,
+            msg("desktop.key.neighbour_both")?,
+        ],
         more: msg("desktop.key.more")?,
         hidden: msg("desktop.key.hidden")?,
         searching: msg("desktop.view.searching")?,
@@ -3219,7 +3284,13 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
     });
     ui.viewport_slot("canvas", text.canvas.clone(), "active");
     for (k, key) in chrome.keys.iter().enumerate() {
-        let beside = chrome.neighbour && k + 1 == chrome.keys.len();
+        let beside = match chrome.neighbour {
+            _ if k + 1 < chrome.keys.len() => None,
+            [false, false] => None,
+            [false, true] => Some(&text.neighbour[0]),
+            [true, false] => Some(&text.neighbour[1]),
+            [true, true] => Some(&text.neighbour[2]),
+        };
         draw_key(ui, text, key, &key_id(k), chrome.key_level, beside);
     }
 }
@@ -3235,7 +3306,7 @@ const KEY_NAME_CHARS: usize = 44;
 /// short names; nothing but these bands, and a word where the rest is; and without that word.
 const KEY_LEVELS: u8 = 6;
 
-fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level: u8, neighbour: bool) {
+fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level: u8, neighbour: Option<&MessageId>) {
     let [title, above, at, below, up_to, between, counted, no_data] = &text.key;
     let small = &text.small;
     let (scan, name) = (&key.short_scan, &key.short_name);
@@ -3309,8 +3380,8 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
             let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(others)));
             line(ui, &format!("{id}_no_data"), label);
         }
-        if neighbour {
-            line(ui, &format!("{id}_neighbour"), ui.message(&text.neighbour, &Args::new()));
+        if let Some(neighbour) = neighbour {
+            line(ui, &format!("{id}_neighbour"), ui.message(neighbour, &Args::new()));
         }
         // Which side is which. On the key itself, because the wrong way round looks as good.
         if level < 4 {

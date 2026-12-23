@@ -28,14 +28,17 @@ pub(crate) fn offered(frame: Option<&DisplayFrame>) -> Vec<Fitted> {
     let from = frame.map(|f| beginnings(&f.made)).unwrap_or_default();
     let start = |id: &Uuid| from.get(id).copied().unwrap_or(*id);
     // What was made from a scan lies where the scan does, so a fit of the one is good for the other.
-    let kin = |id: &Uuid| {
+    let moves = frame.map(Moves::of_frame);
+    let kin = |id: &Uuid| -> Vec<Uuid> {
         let same = from.iter().filter(|(_, began)| **began == start(id)).map(|(made, _)| *made);
-        same.chain([start(id), *id]).map(|id| id.to_string()).collect()
+        same.chain([start(id), *id]).collect()
     };
+    let shows = |f: &Fit, of: &Uuid| moves.as_ref().is_some_and(|m| m.placed_by(of) == Some(&f.id));
     fits.map(|f| Fitted {
         id: f.id.to_string(),
         coarse: f.coarse,
-        kin: f.measured.as_ref().map(kin).unwrap_or_default(),
+        kin: f.measured.iter().flat_map(kin).map(|id| id.to_string()).collect(),
+        shows: f.measured.iter().flat_map(kin).filter(|of| shows(f, of)).map(|id| id.to_string()).collect(),
         measured: f.measured.as_ref().map(id),
         reference: f.reference.as_ref().map(id),
     })
@@ -74,14 +77,15 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
         }
         (false, ..) if fit.status == "ambiguous" => "desktop.fit.ambiguous",
         (false, ..) if fit.status == "not_converged" && fit.rms_m.is_some() => {
-            // It began from where an earlier one had put the scan, so the same advice would lead in a circle.
+            // Where an earlier one has put the scan already, the same advice would lead in a circle.
             let from = beginnings(&frame.made);
             let start = |id: Option<Uuid>| id.map(|id| from.get(&id).copied().unwrap_or(id));
             let same = |f: &&Fit| start(f.measured) == start(fit.measured) && f.reference == fit.reference;
-            if frame.fits.iter().filter(same).any(|f| f.at < fit.at && f.is_usable()) {
-                "desktop.fit.not_settled_again"
-            } else {
-                "desktop.fit.not_settled"
+            let earlier = frame.fits.iter().filter(same).any(|f| f.at < fit.at && f.is_usable());
+            match (fit.parent, earlier) {
+                (Some(_), _) => "desktop.fit.not_settled_again",
+                (None, true) => "desktop.fit.not_settled_from_file",
+                (None, false) => "desktop.fit.not_settled",
             }
         }
         (false, ..) => "desktop.fit.not_usable",

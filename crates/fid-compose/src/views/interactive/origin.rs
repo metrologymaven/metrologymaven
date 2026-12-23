@@ -13,6 +13,8 @@ pub struct Fit {
     /// What was moved, and onto what; none for an alignment that was not made from elements.
     pub measured: Option<Uuid>,
     pub reference: Option<Uuid>,
+    /// The alignment that it was told to begin from.
+    pub parent: Option<Uuid>,
     /// `ok`, or why a comparison would refuse it, for example `outdated` or `not_converged`.
     pub status: String,
     /// Whether it is the one that a comparison takes without being told.
@@ -69,6 +71,7 @@ impl Fit {
             command: run.and_then(|r| text(r, "command")).unwrap_or_default().into(),
             measured: element("measured"),
             reference: element("reference"),
+            parent: element("parent"),
             status: text(v, "status")?.into(),
             active: is("active"),
             pose,

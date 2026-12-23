@@ -87,6 +87,8 @@ pub(crate) struct Fitted {
     pub reference: Option<String>,
     /// What was moved, and all that was made from the same scan.
     pub kin: BTreeSet<String>,
+    /// Those of them that the picture has where this alignment puts them.
+    pub shows: BTreeSet<String>,
     /// It was made only to begin from.
     pub coarse: bool,
 }
@@ -149,6 +151,10 @@ pub(crate) const FIT_HINT: &str = "Where the scan is put before the distances ar
 pub(crate) const START_HINT: &str = "The fit begins where the scan is shown now";
 pub(crate) const START_IN_FILE: &str =
     "The fit begins where the file has the scan. Move it roughly first if that is far off";
+pub(crate) const START_ELSEWHERE: &str =
+    "The fit begins where this alignment puts the scan. The picture shows it somewhere else now";
+pub(crate) const START_OTHER: &str = "This alignment was made for another scan, so the fit cannot begin there";
+pub(crate) const START_NAMELESS: &str = "This alignment does not name its parts. Check that it was made for this scan";
 
 /// The alignment that a form uses for a scan and its target: the newest one of the two.
 pub(crate) fn fit_of<'a>(fits: &'a [Fitted], scan: &str, target: &str) -> Option<&'a Fitted> {

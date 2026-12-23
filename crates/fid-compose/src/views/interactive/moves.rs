@@ -1,6 +1,7 @@
 //! Where the parts of a project stand in a picture: a scan where its last alignment, or the comparison on show, has
 //! put it (REQ-VIZ.SHELL.DOCK.WINDOW-026, -032 and -036). The window, captures and films use the same places. Only
 //! the picture moves; the project keeps every point where it was measured.
+use super::shared::Shapes;
 use super::*;
 use fid_geo_frame::{Rigid, Transform};
 use fid_view::draw::{sub, unit, Point};
@@ -69,20 +70,25 @@ pub struct Moves {
     of: BTreeMap<Body, Transform>,
     from: BTreeMap<Uuid, Uuid>,
     coloured: BTreeSet<Uuid>,
+    /// When each element itself was fitted or compared last.
+    used: BTreeMap<Uuid, usize>,
+    /// The elements that something was fitted to or compared with.
+    targets: BTreeSet<Uuid>,
+    /// The alignment that put each body where it is.
+    by: BTreeMap<Body, Uuid>,
     /// The alignments that the picture cannot show, because the two stand on each other the other way round
     /// already or come from one scan.
     circles: BTreeSet<Uuid>,
-    /// The scans that were put somewhere: what each began with, what it stands on in the end, what it was put onto
-    /// on the way, and when. The newest of each only.
-    put: Vec<Put>,
+    /// The scans that were fitted or compared, by what each began with.
+    put: BTreeMap<Uuid, Put>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct Put {
-    start: Uuid,
-    root: Uuid,
+    /// All that it stands on, one on the other.
     onto: BTreeSet<Uuid>,
-    at: (usize, usize),
+    /// When that was done last.
+    at: usize,
 }
 
 impl Moves {
@@ -93,35 +99,54 @@ impl Moves {
 
     /// The places for the fields that are shown, the alignments in the order of the project, and what was made.
     pub fn of(fields: &[MappedField], fits: &[Fit], made: &[Made]) -> Self {
-        let coloured = fields.iter().map(|f| f.element).collect();
-        let mut out =
-            Self { of: BTreeMap::new(), from: beginnings(made), coloured, circles: BTreeSet::new(), put: Vec::new() };
+        let mut out = Self {
+            of: BTreeMap::new(),
+            from: beginnings(made),
+            coloured: fields.iter().map(|f| f.element).collect(),
+            used: BTreeMap::new(),
+            targets: BTreeSet::new(),
+            by: BTreeMap::new(),
+            circles: BTreeSet::new(),
+            put: BTreeMap::new(),
+        };
         let mut onto = Onto::default();
         // Colours belong to the place in which they were computed. Of two parts that were put onto each other the
         // newer comparison or alignment says which stands still.
         let mut places: Vec<_> = Vec::new();
-        // The scans by the time in which each was put somewhere.
-        let mut when: Vec<(Uuid, usize)> = Vec::new();
+        // When each scan was put somewhere last.
+        let mut when: BTreeMap<Uuid, usize> = BTreeMap::new();
+        let mut used: BTreeMap<Uuid, usize> = BTreeMap::new();
+        let mut now = |start: Uuid, id: Uuid, at: usize| {
+            for last in [when.entry(start).or_insert(at), used.entry(id).or_insert(at)] {
+                *last = at.max(*last);
+            }
+        };
         for field in fields.iter() {
-            let against = made.iter().rfind(|m| m.element == field.field).and_then(|m| m.from.get(1));
+            let made = made.iter().rfind(|m| m.element == field.field);
+            let against = made.and_then(|m| m.from.get(1));
+            let fit = made.and_then(|m| m.alignment.as_ref()).and_then(|a| Uuid::parse(&a.id).ok());
             let place = against.zip(field.placed).map(|(target, pose)| (out.body(target), pose));
-            when.push((out.start(&field.element), field.at));
-            places.push(((true, field.at), Body::Coloured(field.element), place, None));
-            places.push(((false, field.at), Body::From(out.start(&field.element)), place, None));
+            out.targets.extend(against);
+            now(out.start(&field.element), field.element, field.at);
+            places.push(((true, field.at), Body::Coloured(field.element), place, fit, false));
+            places.push(((false, field.at), Body::From(out.start(&field.element)), place, fit, false));
         }
         for fit in fits.iter().filter(|f| f.is_usable()) {
             if let (Some(measured), Some(target), Some(pose)) = (&fit.measured, &fit.reference, fit.pose) {
                 let place = Some((out.body(target), pose));
-                when.push((out.start(measured), fit.at));
-                places.push(((false, fit.at), Body::From(out.start(measured)), place, Some(fit.id)));
+                out.targets.insert(*target);
+                now(out.start(measured), *measured, fit.at);
+                places.push(((false, fit.at), Body::From(out.start(measured)), place, Some(fit.id), true));
             }
         }
-        when.sort_by_key(|(_, at)| *at);
         // The newest first, and of what is as new the last.
         places.sort_by_key(|(order, ..)| *order);
-        for (_, body, place, fit) in places.into_iter().rev() {
+        for (_, body, place, fit, is_fit) in places.into_iter().rev() {
+            let is_new = !onto.0.contains_key(&body);
             if onto.put(body, place) {
-                out.circles.extend(fit);
+                out.circles.extend(fit.filter(|_| is_fit));
+            } else if let (true, Some(fit)) = (is_new, fit) {
+                out.by.insert(body, fit);
             }
         }
         out.of = onto.places();
@@ -129,20 +154,17 @@ impl Moves {
             Body::Coloured(id) => out.start(id),
             Body::From(id) => *id,
         };
-        let mut put: Vec<Put> = Vec::new();
-        for (order, (start, at)) in when.into_iter().enumerate() {
+        let mut put = BTreeMap::new();
+        for (start, at) in when {
             let mut on = BTreeSet::new();
             let mut body = Body::From(start);
             while let Some((next, _)) = onto.0.get(&body).copied().flatten() {
                 on.insert(begin(&next));
                 body = next;
             }
-            put.retain(|p: &Put| p.start != start);
-            if !on.is_empty() {
-                put.push(Put { start, root: begin(&body), onto: on, at: (at, order) });
-            }
+            put.insert(start, Put { onto: on, at });
         }
-        out.put = put;
+        (out.put, out.used) = (put, used);
         out
     }
 
@@ -171,51 +193,53 @@ impl Moves {
         self.of.get(&self.body(id))
     }
 
-    /// The elements that would lie in another scan of the same part, or cover its colours: of the scans that stand on one target and take
-    /// the same room there, only the one that was fitted or compared last is shown. `scene` has them in their places.
-    pub fn aside(&self, scene: &Scene) -> BTreeSet<Uuid> {
-        type Box = [Point; 2];
-        let mut boxes: BTreeMap<Uuid, (Uuid, Box)> = BTreeMap::new();
-        let mut add = |id: &Uuid, at: &mut dyn Iterator<Item = Point>| {
-            let none = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-            let b = at.fold(none, |[lo, hi], p| {
-                [std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))]
-            });
-            boxes.insert(*id, (self.start(id), b));
-        };
-        scene.meshes.iter().for_each(|m| add(&m.entity, &mut m.vertices.iter().map(|v| v.position)));
-        scene.points.iter().for_each(|(id, all)| add(id, &mut all.iter().map(|p| p.position)));
-        // Two views of one side share little; two scans of the whole part nearly all.
-        let same_room = |a: &Box, b: &Box| {
-            (0..3).all(|k| {
-                let shared = a[1][k].min(b[1][k]) - a[0][k].max(b[0][k]);
-                let least = (a[1][k] - a[0][k]).min(b[1][k] - b[0][k]);
-                shared >= 0.5 * least
-            })
-        };
-        let mut out = BTreeSet::new();
-        for newest in &self.put {
-            let last = |p: &Put| p.root == newest.root && p.at > newest.at;
-            if self.put.iter().any(last) {
-                continue;
-            }
-            let own: Vec<&Box> = boxes.values().filter(|(start, _)| *start == newest.start).map(|(_, b)| b).collect();
-            for old in self.put.iter().filter(|p| p.root == newest.root && p.start != newest.start) {
-                if newest.onto.contains(&old.start) {
-                    continue;
+    /// The alignment that put an element where it is drawn; none where nothing moved it, or no alignment is known.
+    pub fn placed_by(&self, id: &Uuid) -> Option<&Uuid> {
+        self.by.get(&self.body(id))
+    }
+
+    /// Whether something was fitted, compared or taken back between the two.
+    pub fn differs(&self, before: &Self) -> bool {
+        (&self.of, &self.coloured, &self.used) != (&before.of, &before.coloured, &before.used)
+    }
+
+    /// Of some elements the one that was worked on last.
+    pub fn newest<'a>(&self, ids: impl IntoIterator<Item = &'a Uuid>) -> Option<&'a Uuid> {
+        ids.into_iter().max_by_key(|id| self.age(id))
+    }
+    fn age(&self, id: &Uuid) -> (Option<usize>, Option<usize>, Uuid) {
+        (self.put.get(&self.start(id)).map(|p| p.at), self.used.get(id).copied(), *id)
+    }
+
+    /// The elements that would lie in another scan of the same place or cover its colours, each with the one it
+    /// makes room for: of the scans in one place only the one that was fitted or compared last is shown. `scene`
+    /// has them in their places, and only what it has counts.
+    pub fn aside(&self, scene: &Scene) -> BTreeMap<Uuid, Uuid> {
+        let shapes = Shapes::of(scene);
+        let mut newest_first: Vec<&Uuid> = shapes.ids().collect();
+        newest_first.sort_by_key(|id| std::cmp::Reverse(self.age(id)));
+        let (mut shown, mut out): (Vec<&Uuid>, _) = (Vec::new(), BTreeMap::new());
+        for id in newest_first {
+            let makes_room = |other: &Uuid| {
+                // Nothing is drawn into colours.
+                if self.coloured.contains(other) {
+                    return true;
                 }
-                let covered = |b: &Box| own.iter().any(|a| same_room(a, b));
-                let of = boxes.iter().filter(|(_, (start, b))| *start == old.start && covered(b));
-                out.extend(of.map(|(id, _)| *id));
-            }
-            // Beside colours nothing is drawn into them that was not even put there.
-            let is_coloured = |id: &Uuid| self.coloured.contains(id);
-            if boxes.iter().any(|(id, (start, _))| *start == newest.start && is_coloured(id)) {
-                let other = |(id, (start, b)): &(&Uuid, &(Uuid, Box))| {
-                    let known = self.put.iter().any(|p| p.start == *start) || newest.onto.contains(start);
-                    *start != newest.start && !known && !is_coloured(id) && own.iter().any(|a| same_room(a, b))
-                };
-                out.extend(boxes.iter().filter(other).map(|(id, _)| *id));
+                let (own, others, has_colours) = (self.start(id), self.start(other), self.coloured.contains(id));
+                if own == others {
+                    return has_colours && self.used.contains_key(other);
+                }
+                let (Some(old), Some(new)) = (self.put.get(&own), self.put.get(&others)) else { return false };
+                // What a scan was put onto is seen with it, unless it has colours that the scan would cover.
+                let is_seen = |p: &Put| !p.onto.is_empty() || has_colours;
+                let is_target = new.onto.contains(&own) && self.targets.contains(id) && !has_colours;
+                is_seen(old) && !new.onto.is_empty() && !is_target
+            };
+            match shown.iter().find(|other| makes_room(other) && shapes.is_one_in_the_other(other, id)) {
+                Some(other) => {
+                    out.insert(*id, **other);
+                }
+                None => shown.push(id),
             }
         }
         out

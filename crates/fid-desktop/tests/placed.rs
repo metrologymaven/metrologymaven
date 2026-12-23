@@ -91,6 +91,10 @@ fn a_scan_stands_where_the_scan_stands_that_it_was_put_onto() {
     compare(&mut session, "compare.surface_actual@1", &scan2, &scan, &second);
     let ax = see(&mut session, "placed-chain");
     is_at(&session, &scan2, 0.);
+    // It would cover the colours, and comes on request.
+    let drawn = |session: &Session| session.scene().0.meshes.iter().any(|m| m.entity.to_string() == block);
+    assert!(!drawn(&session));
+    session.activate(&format!("viz.tree/{block}/visibility"));
     is_at(&session, &block, 0.);
     // The places that the key leads to are on the part as it is drawn.
     assert!(ax.get_str("viz.viewport/key_highest").is_some());
@@ -104,6 +108,8 @@ fn colours_stay_where_they_were_computed_when_a_relative_is_moved() {
     compare(&mut session, COMPARE, &smooth, &block, "none");
     let right = fit(&mut session, &scan, &block);
     compare(&mut session, COMPARE, &scan, &block, &right);
+    // The newer colours are alone until the older ones are asked for.
+    session.activate(&format!("viz.tree/{smooth}/visibility"));
     assert!((lowest(&session, &smooth) - before).abs() < 1e-9);
     is_at(&session, &scan, 0.);
     see(&mut session, "placed-relative");
@@ -197,15 +203,17 @@ fn a_fit_after_a_comparison_says_that_the_picture_is_older() {
         commit(session, "mesh.smooth@1", &[("mesh", s(&scan)), ("max_displacement", V::Num(by))])
     };
     let (first, second) = (smooth(&mut session, 0.0002), smooth(&mut session, 0.0001));
-    compare(&mut session, COMPARE, &first, &block, "none");
     let (before, other) = (lowest(&session, &first), lowest(&session, &second));
+    compare(&mut session, COMPARE, &first, &block, "none");
     // A relative without colours goes with the newest fit.
     fit(&mut session, &second, &block);
+    let has = |ax: &AxTree, words: &str| ax.iter().any(|n| n.name.contains(words));
+    assert!(has(&see(&mut session, "placed-held-moved"), "was moved onto block.3mf"));
+    session.activate(&format!("viz.tree/{first}/visibility"));
     let ax = see(&mut session, "placed-held-relative");
     assert!((lowest(&session, &first) - before).abs() < 1e-9);
     is_at(&session, &second, other - 0.3);
-    let has = |ax: &AxTree, words: &str| ax.iter().any(|n| n.name.contains(words));
-    assert!(has(&ax, "was moved onto block.3mf") && has(&ax, "Made before the last fit: compare again"));
+    assert!(has(&ax, "Made before the last fit: compare again"));
     let own = fit(&mut session, &first, &block);
     let ax = see(&mut session, "placed-held");
     assert!(has(&ax, "The picture still shows the older comparison") && !has(&ax, "was moved onto"));
@@ -374,7 +382,7 @@ fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
     let ax = see(&mut session, "placed-second-fitted");
     let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
     assert!(said.starts_with("scan2.3mf was moved onto block.3mf"), "{said}");
-    assert!(said.contains("scan.3mf is not shown now, because another scan lies in the same place"), "{said}");
+    assert!(said.contains("Not shown now, because another scan lies in the same place: scan.3mf."), "{said}");
     assert!(drawn(&session, &scan2) && !drawn(&session, &scan));
     // The step that comes next means the scan that was fitted, although the other one is selected.
     form(&mut session, COMPARE);

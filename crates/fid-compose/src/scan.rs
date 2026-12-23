@@ -488,27 +488,23 @@ impl Projection<'_> {
             return;
         };
         let given: std::collections::BTreeSet<Uuid> = self.maps.keys().copied().collect();
+        // One scale for each target: the one that was given last, or as far as the largest of its fields asks.
+        let mut scales = BTreeMap::new();
+        for id in &self.map_order {
+            let Some(Element::Field { field, .. }) = self.project.elements.get(id) else { continue };
+            let (set, most) = scales.entry(field.provenance().nominal_digest).or_insert((None, 0_f64));
+            if let Some(spec) = self.maps.get(id).filter(|_| given.contains(id)) {
+                *set = Some(spec.input().clone());
+            }
+            *most = most.max(usual::limit_for(field.values()));
+        }
         for id in &self.map_order {
             if self.maps.contains_key(id) {
                 continue;
             }
             let Some(Element::Field { field, .. }) = self.project.elements.get(id) else { continue };
-            let target = field.provenance().nominal_digest;
-            let same = |other: &&Uuid| match self.project.elements.get(*other) {
-                Some(Element::Field { field, .. }) => field.provenance().nominal_digest == target,
-                _ => false,
-            };
-            let set =
-                self.map_order.iter().rev().filter(same).find_map(|f| self.maps.get(f).filter(|_| given.contains(f)));
-            let limit = |f: &Uuid| match self.project.elements.get(f) {
-                Some(Element::Field { field, .. }) => usual::limit_for(field.values()),
-                _ => 0.,
-            };
-            let usual = || {
-                let most = self.map_order.iter().filter(same).map(limit).fold(0., f64::max);
-                usual::symmetric(most, 9, LengthUnit::Mm)
-            };
-            let scale = set.map(|spec| spec.input().clone()).or_else(usual);
+            let Some((set, most)) = scales.get(&field.provenance().nominal_digest) else { continue };
+            let scale = set.clone().or_else(|| usual::symmetric(*most, 9, LengthUnit::Mm));
             let name = id.to_string();
             let is_five = scale.as_ref().is_some_and(|s| s.edges_m.len() == 4);
             let maps = if is_five { &mut five } else { &mut native };

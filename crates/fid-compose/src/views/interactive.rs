@@ -37,6 +37,7 @@ mod moves;
 mod nominal;
 mod origin;
 mod points;
+mod shared;
 pub use colour::{Applied, KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
 pub use extreme::Extreme;

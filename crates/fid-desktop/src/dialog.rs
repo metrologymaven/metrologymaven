@@ -29,6 +29,8 @@ const NAMELESS_FIT: &str = "Check: this fit does not say which parts it was made
 const OTHER_FIT: &str = "This fit was made for other parts, so it cannot be used here. Choose another one, or None";
 const ROUGH_FIT: &str = "Only a rough position: the distances have its error too. Better fit the scan first";
 const KIN_FIT: &str = "This fit was made for another part of the same scan.";
+const UNMOVED: &str =
+    "The scan is compared where its file has it, not where it is shown now. Choose its fit to compare it here";
 const SAME: &str = "Check: the scan and its target are the same element here.";
 
 /// What a dialog asks the session to do.
@@ -361,8 +363,8 @@ impl Dialogs {
         self.follow(form);
         self.warn(form);
         // Distances in the place of another part look like results.
-        if self.is_of_others(form) {
-            return Ok(Step::Focus(format!("{FORM}/{}/alignment", form.command())));
+        if let Some(field) = self.is_of_others(form) {
+            return Ok(Step::Focus(format!("{FORM}/{}/{field}", form.command())));
         }
         let mut palette = lock(&self.palette);
         if form.command().name() == scale::COMMAND {
@@ -419,18 +421,25 @@ impl Dialogs {
                 None => Ok(()),
             };
         }
+        // What was filled in is seen, also where the field was with those that are not needed.
+        if !form.shows_more() {
+            form.show_more(false);
+        }
     }
 
-    /// Whether a comparison would use an alignment that was made for other parts than the chosen ones.
-    fn is_of_others(&self, form: &CommandForm) -> bool {
+    /// The field with an alignment that was made for other parts than the chosen ones. A fit may begin from where
+    /// its scan was put onto another target.
+    fn is_of_others(&self, form: &CommandForm) -> Option<&'static str> {
         let [scan, target] = pair(form);
-        let Some(id) =
-            form.chosen("alignment").and_then(|at| form.choices("alignment").get(at).map(|c| c.value.clone()))
-        else {
-            return false;
-        };
-        let fit = self.fits.iter().find(|f| f.id == id && !f.kin.is_empty() && f.reference.is_some());
-        fit.is_some_and(|f| scan.is_some_and(|s| !f.kin.contains(&s)) || (target.is_some() && f.reference != target))
+        ["alignment", "parent"].into_iter().find(|name| {
+            let id = form.chosen(name).and_then(|at| form.choices(name).get(at).map(|c| c.value.clone()));
+            let fit =
+                self.fits.iter().find(|f| Some(&f.id) == id.as_ref() && !f.kin.is_empty() && f.reference.is_some());
+            fit.is_some_and(|f| {
+                scan.as_ref().is_some_and(|s| !f.kin.contains(s))
+                    || (*name == "alignment" && target.is_some() && f.reference != target)
+            })
+        })
     }
 
     /// Says it where the scan and its target seem to have changed places: one of the two was the other in an
@@ -470,14 +479,23 @@ impl Dialogs {
             Some(f) if !is_of(f) => OTHER_FIT,
             Some(f) if f.coarse => ROUGH_FIT,
             Some(f) if is_scan.is_some() && f.measured != is_scan => KIN_FIT,
+            // The picture has the scan where a fit put it, and the comparison would not take that.
+            None if is_scan.as_ref().is_some_and(|id| self.fits.iter().any(|f| f.shows.contains(id))) => UNMOVED,
             _ => crate::guide::FIT_HINT,
         };
-        let begins = chosen("parent").is_some();
+        let begin = chosen("parent").and_then(|id| self.fits.iter().find(|f| f.id == id));
         if !form.choices("alignment").is_empty() {
             form.set_hint("alignment", Some(said.into()));
         }
         if !form.choices("parent").is_empty() {
-            let hint = if begins { crate::guide::START_HINT } else { crate::guide::START_IN_FILE };
+            use crate::guide::{START_ELSEWHERE, START_HINT, START_IN_FILE, START_NAMELESS, START_OTHER};
+            let hint = match begin {
+                None => START_IN_FILE,
+                Some(f) if f.kin.is_empty() => START_NAMELESS,
+                Some(f) if is_scan.as_ref().is_some_and(|id| !f.kin.contains(id)) => START_OTHER,
+                Some(f) if is_scan.as_ref().is_some_and(|id| !f.shows.contains(id)) => START_ELSEWHERE,
+                Some(_) => START_HINT,
+            };
             form.set_hint("parent", Some(hint.into()));
         }
         form.set_hint(
@@ -525,7 +543,7 @@ impl Dialogs {
         self.follow(now);
         self.warn(now);
         // It cannot run like that, so it is not called ready.
-        if self.is_of_others(now) {
+        if self.is_of_others(now).is_some() {
             return;
         }
         let mut tried = now.clone();

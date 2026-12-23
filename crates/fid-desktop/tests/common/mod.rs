@@ -214,6 +214,10 @@ pub fn stepped(file: &Path, degrees: f64, shift: [f64; 3], bump_mm: f64) {
 }
 /// A block of 60 by 40 by 20 mm in triangles of 2 mm, every corner of them put where `place` has it.
 fn shaped(file: &Path, place: impl Fn([f64; 3]) -> [f64; 3]) {
+    partial(file, |_, _, _| true, place)
+}
+/// The same with only those triangles for which `keep` is true: the axis they face, whether up it, their middle.
+pub fn partial(file: &Path, keep: impl Fn(usize, bool, [f64; 3]) -> bool, place: impl Fn([f64; 3]) -> [f64; 3]) {
     let size = [60, 40, 20];
     let (mut points, mut index, mut faces) = (Vec::new(), std::collections::BTreeMap::new(), Vec::new());
     let mut at = |p: [i32; 3]| {
@@ -228,6 +232,11 @@ fn shaped(file: &Path, place: impl Fn([f64; 3]) -> [f64; 3]) {
             .into_iter()
             .flat_map(|s| (0..size[u] / 2).flat_map(move |i| (0..size[v] / 2).map(move |j| (s, 2 * i, 2 * j))))
         {
+            let mut c = [0.; 3];
+            (c[k], c[u], c[v]) = (f64::from(side), f64::from(i + 1), f64::from(j + 1));
+            if !keep(k, side > 0, c) {
+                continue;
+            }
             let mut corner = |a: i32, b: i32| {
                 let mut p = [0; 3];
                 (p[k], p[u], p[v]) = (side, i + a, j + b);

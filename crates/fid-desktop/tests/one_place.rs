@@ -1,0 +1,223 @@
+//! Which of several parts in one place the picture shows, and that a form means the one that is selected
+//! (REQ-VIZ.SHELL.DOCK.WINDOW-033, -035 and -036).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod common;
+use common::*;
+use fid_desktop::view3d::View3d;
+use fid_desktop::Session;
+use fid_types::CommandId;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+const FIT: &str = "align.run_bestfit@1";
+const ROUGH: &str = "align.run_prealign@1";
+const COMPARE: &str = "compare.surface_cad@1";
+
+/// A project with files that `make` writes, and the elements that they became.
+fn opened<const N: usize>(name: &str, files: [&str; N], make: impl Fn(&Path)) -> (Project, Session, [String; N]) {
+    let project = Project::new(name);
+    let folder = project.0.join("files");
+    std::fs::create_dir(&folder).unwrap();
+    make(&folder);
+    let mut session = project.with_part(&folder.to_string_lossy());
+    let ids = files.map(|file| {
+        commit(&mut session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
+        let tree = session.tree();
+        let is_it = |id: &str| tree.label(id) == Some(format!("{file}.3mf"));
+        let id = tree.rows().find(|r| is_it(&r.entity_id)).unwrap().entity_id.clone();
+        id
+    });
+    (project, session, ids)
+}
+fn blocks(folder: &Path) {
+    for (file, bump) in [("block", None), ("a", Some(0.2)), ("b", Some(0.45)), ("c", Some(0.7))] {
+        block(&folder.join(format!("{file}.3mf")), bump);
+    }
+}
+fn fit(session: &mut Session, scan: &str, target: &str) -> String {
+    commit(session, FIT, &[("measured", s(scan)), ("reference", s(target)), ("metric", s("point_to_plane"))])
+}
+fn compare(session: &mut Session, scan: &str, target: &str, alignment: &str) {
+    use fid_canon::CValue::Num;
+    let of = [("actual", s(scan)), ("nominal", s(target)), ("alignment", s(alignment)), ("method", s("shortest"))];
+    commit(session, COMPARE, &[&of[..], &[("max_distance", Num(0.002)), ("max_angle", Num(0.8))]].concat());
+}
+/// Which of these are drawn.
+fn drawn<const N: usize>(session: &Session, ids: [&String; N]) -> [bool; N] {
+    let scene = session.scene().0;
+    ids.map(|id| scene.meshes.iter().any(|m| m.entity.to_string() == *id))
+}
+fn eye(session: &mut Session, id: &str) {
+    session.activate(&format!("viz.tree/{id}/visibility"));
+}
+/// The names of all that a picture holds and that contain `words`.
+fn said(session: &mut Session, name: &str, words: &str) -> Vec<String> {
+    let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+    keep(name, &shown);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    ax.iter().map(|n| n.name.clone()).filter(|n| n.contains(words)).collect()
+}
+fn entries(session: &mut Session, command: &str, names: [&str; 3]) -> [Option<String>; 3] {
+    session.open_form(&CommandId::parse(command).unwrap(), &BTreeMap::new());
+    let form = session.form().unwrap();
+    let out = names.map(|name| Some(form.choices(name).get(form.chosen(name)?)?.label.clone()));
+    drop(form);
+    session.close_dialog();
+    out
+}
+
+/// Hidden and shown again, one press each, and never two in each other unless both were asked for.
+#[test]
+fn the_newest_scan_that_is_switched_on_is_shown_alone() {
+    let (_project, mut session, [block, a, b, c]) = opened("one-place", ["block", "a", "b", "c"], blocks);
+    let session = &mut session;
+    for scan in [&a, &b] {
+        let by = fit(session, scan, &block);
+        compare(session, scan, &block, &by);
+    }
+    fit(session, &c, &block);
+    assert_eq!(drawn(session, [&a, &b, &c]), [false, false, true]);
+    eye(session, &c);
+    assert_eq!(drawn(session, [&a, &b, &c]), [false, true, false]);
+    eye(session, &b);
+    assert_eq!(drawn(session, [&a, &b, &c]), [true, false, false]);
+    // One press brings back one that is older than what is shown.
+    eye(session, &c);
+    assert_eq!(drawn(session, [&a, &b, &c]), [false, false, true]);
+    let told = said(session, "one-place-back", "Not shown now, because another scan lies in the same place: a.3mf.");
+    assert_eq!(told.len(), 1);
+    eye(session, &b);
+    assert_eq!(drawn(session, [&a, &b, &c]), [false, true, true]);
+    // Until something is compared again.
+    let by = fit(session, &c, &block);
+    compare(session, &c, &block, &by);
+    assert_eq!(drawn(session, [&a, &b, &c]), [false, false, true]);
+}
+
+#[test]
+fn a_group_that_is_switched_on_shows_one_of_its_scans() {
+    use fid_canon::CValue as V;
+    let (_project, mut session, [block, a, b]) = opened("one-place-group", ["block", "a", "b"], blocks);
+    let session = &mut session;
+    let made = session.submit("project.create_group@1", obj(&[("name", s("Scans"))])).unwrap();
+    let Some(V::Obj(made)) = made.result else { panic!() };
+    let V::Str(group) = made["group"].clone() else { panic!() };
+    commit(session, "project.move_element@1", &[("to", s(&group)), ("ids", V::Arr(vec![s(&a), s(&b)]))]);
+    for scan in [&a, &b] {
+        let by = fit(session, scan, &block);
+        compare(session, scan, &block, &by);
+    }
+    assert_eq!(drawn(session, [&a, &b]), [false, true]);
+    for shown in [false, true, false, true] {
+        eye(session, &group);
+        assert_eq!(drawn(session, [&a, &b]), [false, shown]);
+    }
+}
+
+/// Opposite sides of a part take the same room, and so does a fixture round it. None of them covers another.
+#[test]
+fn two_sides_of_a_part_and_a_fixture_stay_beside_each_other() {
+    let files = ["block", "front", "back", "fixture", "block2"];
+    let (_project, mut session, [block, front, back, fixture, block2]) = opened("one-place-sides", files, |folder| {
+        let file = |name: &str| folder.join(format!("{name}.3mf"));
+        blocks(folder);
+        let moved = |[x, y, z]: [f64; 3]| [x + 0.6, y - 0.4, z + 0.3];
+        // The top with two sides, and the bottom with the other two.
+        partial(&file("front"), |axis, high, _| high == (axis == 2), moved);
+        partial(&file("back"), |axis, high, _| high != (axis == 2), moved);
+        partial(&file("fixture"), |axis, _, _| axis != 2, |[x, y, z]| [x * 1.3 - 9., y * 1.3 - 6., z * 0.8]);
+        partial(&file("block2"), |_, _, _| true, |[x, y, z]| [x, y, z * 1.005]);
+    });
+    let session = &mut session;
+    let [one, two] = [&front, &back].map(|scan| fit(session, scan, &block));
+    assert_eq!(drawn(session, [&block, &front, &back, &fixture, &block2]), [true; 5]);
+    compare(session, &front, &block, &one);
+    let told = said(session, "one-place-sides", "because it would cover the colours of front.3mf: block2.3mf.");
+    assert_eq!(told.len(), 1);
+    compare(session, &back, &block, &two);
+    assert_eq!(drawn(session, [&block, &front, &back, &fixture, &block2]), [false, true, true, true, false]);
+    assert_eq!(said(session, "one-place-sides-both", "Dark grey"), ["Dark grey: not compared"]);
+    session.activate("viz.viewport/reference");
+    let grey = said(session, "one-place-sides-target", "Dark grey");
+    assert_eq!(grey, ["Dark grey: the target, and what was not compared"]);
+}
+
+/// Colours stay free of another body of the same scan, of a scan that was fitted onto the coloured one, and of
+/// one with another target.
+#[test]
+fn nothing_is_drawn_into_colours() {
+    use fid_canon::CValue::Num;
+    let (_project, mut session, [block, a, b]) = opened("one-place-colours", ["block", "a", "b"], blocks);
+    let session = &mut session;
+    let smooth = |session: &mut Session, by: f64| {
+        commit(session, "mesh.smooth@1", &[("mesh", s(&a)), ("max_displacement", Num(by))])
+    };
+    let (one, two) = (smooth(session, 0.0002), smooth(session, 0.0001));
+    let by = fit(session, &one, &block);
+    compare(session, &one, &block, &by);
+    let words = "colours of a.3mf / Smoothed 1: a.3mf / Smoothed 2.";
+    assert_eq!(said(session, "one-place-colours", words).len(), 1);
+    assert_eq!(drawn(session, [&a, &one, &two]), [false, true, false]);
+    // The scan that was fitted last is seen, and without the colours that it would cover.
+    fit(session, &b, &one);
+    assert_eq!(drawn(session, [&one, &two, &b]), [false, false, true]);
+}
+
+/// A selection counts from the moment it is made, also when it is the same as before.
+#[test]
+fn a_form_means_what_was_selected_after_the_last_fit() {
+    let (_project, mut session, [block, a, b, c]) = opened("one-place-form", ["block", "a", "b", "c"], blocks);
+    let session = &mut session;
+    let select = |session: &mut Session, id: &str| session.activate(&format!("viz.tree/{id}"));
+    let names = ["actual", "nominal", "alignment"];
+    let is = |label: &str| Some(label.to_string());
+    fit(session, &a, &block);
+    select(session, &a);
+    fit(session, &b, &block);
+    assert_eq!(entries(session, COMPARE, names)[0], is("b.3mf"));
+    select(session, &a);
+    assert_eq!(entries(session, COMPARE, names), [is("a.3mf"), is("block.3mf"), is("a.3mf / Fitted to block.3mf")]);
+    // What was selected for a fit that was taken back is selected again.
+    select(session, &c);
+    fit(session, &c, &block);
+    assert!(!said(session, "one-place-fitted", "was moved onto").is_empty());
+    session.submit("journal.undo@1", obj(&[])).unwrap();
+    assert!(said(session, "one-place-undone", "was moved onto").is_empty());
+    assert!(!entries(session, COMPARE, names).contains(&is("b.3mf")));
+    // This rough move fails, and the form comes back with its parts only while no other one is selected.
+    select(session, &a);
+    commit(session, ROUGH, &[("measured", s(&a)), ("reference", s(&block))]);
+    let names = ["measured", "reference", "parent"];
+    assert_eq!(entries(session, ROUGH, names)[..2], [is("a.3mf"), is("block.3mf")]);
+    select(session, &c);
+    assert_ne!(entries(session, ROUGH, names)[0], is("a.3mf"));
+}
+
+/// Where a fit begins is said as it is, and a place of another scan is refused.
+#[test]
+fn a_fit_does_not_begin_where_another_scan_was_put() {
+    use fid_desktop::input::Key;
+    let (project, mut session, [block, a, b]) = opened("one-place-start", ["block", "a", "b"], blocks);
+    let session = &mut session;
+    fit(session, &a, &block);
+    fit(session, &b, &block);
+    fit(session, &a, &block);
+    session.open_form(&CommandId::parse(FIT).unwrap(), &BTreeMap::new());
+    let choose = |session: &mut Session, field: &str, label: &str| {
+        let form = session.form().unwrap();
+        let at = form.choices(field).iter().position(|c| c.label == label).unwrap();
+        drop(form);
+        session.activate(&format!("viz.palette.form/{FIT}/{field}"));
+        session.activate(&format!("viz.palette.form/ctrl/choose/{FIT}/{field}/{at}"));
+    };
+    choose(session, "measured", "a.3mf");
+    choose(session, "reference", "block.3mf");
+    assert_eq!(said(session, "one-place-start-now", "The fit begins where the scan is shown now").len(), 1);
+    choose(session, "parent", "a.3mf / Fitted to block.3mf 1");
+    assert_eq!(said(session, "one-place-start-older", "The picture shows it somewhere else now").len(), 1);
+    choose(session, "parent", "b.3mf / Fitted to block.3mf");
+    assert_eq!(said(session, "one-place-start-other", "was made for another scan").len(), 1);
+    let before = project.entries();
+    session.key(Key::Enter, Default::default());
+    assert_eq!((project.entries(), session.dialog().is_some()), (before, true));
+}
