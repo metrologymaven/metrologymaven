@@ -280,8 +280,7 @@ fn label_value(
     lost: Option<Unanswered>,
 ) -> CValue {
     let why = |w| text(&format!("not judged: {}", compare::in_words(w)));
-    obj([
-        ("not_judged", lost.map_or(CValue::Null, why)),
+    let mut value = obj([
         ("edge_limited", CValue::Bool(limited)),
         ("anchor", sect::numbers(anchor)),
         ("asked_at_m", asked.map_or(CValue::Null, |(at, _)| sect::numbers(&at))),
@@ -293,7 +292,12 @@ fn label_value(
         ("source_digest", text(field.as_str())),
         ("status", text(if hit.is_some() { DevStatus::Valid } else { DevStatus::NoMatch }.as_str())),
         ("value", hit.map_or(CValue::Null, |(_, v)| CValue::Num(v))),
-    ])
+    ]);
+    // Only where it is so: a label that an earlier version recorded stays the same.
+    if let (CValue::Obj(entries), Some(w)) = (&mut value, lost) {
+        entries.insert("not_judged".into(), why(w));
+    }
+    value
 }
 
 fn label(p: &Project, a: &Args) -> Result<Pending> {
@@ -314,8 +318,6 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
             ("asked_at_m", CValue::Null),
             ("asked_distance_m", CValue::Null),
             ("edge_limited", CValue::Bool(false)),
-            // The statement of the point says why it has no value.
-            ("not_judged", CValue::Null),
             ("frame", member("frame")?),
             ("quantity", member("quantity")?),
             ("point", CValue::Null),
