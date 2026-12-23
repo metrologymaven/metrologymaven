@@ -584,6 +584,11 @@ impl UndoTree {
         let mut left = steps;
         while left > 0 {
             let node = self.nodes.get(&cur).ok_or(UndoError::UnknownState(cur))?;
+            // The entry of a copy is in the journal of its original as well, where something came before it.
+            let makes = |(command, _): &&(&str, &str)| node.parent.is_none() && node.command == *command;
+            if let Some((_, how)) = MAKE_A_PROJECT.iter().find(makes) {
+                return Err(UndoError::NothingToUndo(format!("nothing to undo: the project is as it was {how}")));
+            }
             barrier(node)?;
             if let Some(before) = node.came_from {
                 self.check_brought(node, &before)?;
@@ -799,6 +804,10 @@ impl UndoTree {
         Err(UndoError::UnknownState(cur))
     }
 }
+
+/// The commands whose entry a project begins with, and what they did.
+const MAKE_A_PROJECT: [(&str, &str); 2] =
+    [("project.create_project@1", "created"), ("project.save_project_as@1", "saved under this name")];
 
 /// Refuses to go back over `node` (`REQ-005`, `REQ-006`): a W3 record first, then `not_undoable`.
 fn barrier(node: &UndoNode) -> Result<(), UndoError> {
