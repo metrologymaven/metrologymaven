@@ -15,7 +15,7 @@ depends_on: [IO.REG, IO.QIF, IO.DMIS]
 cli: [fid import results*, fid export results*]
 mcp: [import_results*, export_results*]
 journal: [import.results*, export.results*]
-updated: 2026-11-19
+updated: 2026-12-23
 ---
 
 # IO.RES: Results and SPC formats, transcription records
@@ -48,7 +48,9 @@ Moves characteristic results in and out. Inbound, it turns third-party results (
 - **REQ-IO.RES-003** Each transcribed ResultRecord shall carry `evaluation_basis` `RESULTS_ONLY`, unless the source file also carries the measured points or features, in which case it shall carry `POINTS` or `FEATURES` respectively.
 - **REQ-IO.RES-004** The source's own pass/fail status shall be mapped to the constitution's outcome enum, and a value with no source status shall get outcome `NOT_DECIDABLE`.
 - **REQ-IO.RES-005** Every export and every MCP or CLI view of a transcribed record shall show its record status `transcribed` and its source software, so it is never presented as re-evaluated.
-- **REQ-IO.RES-006** When a CSV result file is imported, the system shall require a versioned column map, and the map's ID and digest shall be journaled.
+- **REQ-IO.RES-006** When a result table is imported through a versioned column map, the map's ID and digest shall be journaled.
+- **REQ-IO.RES-015** If a result table is imported without a column map and its headings do not show which column is which, then the import shall fail and ask for a map.
+- **REQ-IO.RES-016** Where the headings show which column is which, the import shall read a result table without a column map, but store nothing before the caller, a person or an agent, has confirmed the reading that it showed; the import entry keeps this reading.
 - **REQ-IO.RES-007** The system shall export ResultRecords to CSV and generic tables through versioned column maps, keeping each value's authored decimal form and unit.
 - **REQ-IO.RES-008** The system shall export ResultRecords to QIF Results documents that validate against the pinned QIF 3.0 XSDs, carrying value, unit, uncertainty class, decision rule and outcome.
 - **REQ-IO.RES-009** The system shall export multi-part results to QIF Statistics documents that validate against the pinned QIF 3.0 XSDs.
@@ -88,7 +90,7 @@ Alternatives considered:
 |---|---|---|---|
 | IO.RES.TRANS | Transcription record model, source mapping and DMIS results import | 001 002 003 004 005 | PW.IMP.05 |
 | IO.RES.QIFR | QIF Results and QIF Statistics in and out | 008 009 013 | PCD.EXP.03 |
-| IO.RES.CSV | CSV and table result exchange through versioned column maps | 006 007 013 | GOM.EXP.02, GOM.EXP.06, PW.EXP.02 |
+| IO.RES.CSV | CSV and table result exchange through versioned column maps | 006 007 013 015 016 | GOM.EXP.02, GOM.EXP.06, PW.EXP.02 |
 | IO.RES.AQDEF | AQDEF DFQ export and historical import (uncertified) | 010 013 | GOM.EXP.04, PW.EXP.04 |
 | IO.RES.PIWEB | PiWeb-importable results export | 011 | GOM.EXP.05 |
 | IO.RES.REPORT | Report-file export envelope (leaf) | 012 | GOM.EXP.03 |
