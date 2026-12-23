@@ -17,6 +17,7 @@ from parts import PARTS, PITCHES, SHAFTS, TURNS, mesh, nominal, turn
 KINDS = ['full', 'oneside', 'piece', 'lines', 'dent', 'warp', 'outliers', 'few', 'meshed', 'meshside']
 STARTS = ['near', 'mid', 'half', 'quarter', 'shift', 'search']
 NOISE = [.005, .02, .05]
+TENS = ('targeted', 'clutter', 'leave', 'locks', 'faulty')  # the seed in a name is ten times that of the list, plus 0 to 9
 P2P = {'metric': 'point_to_point'}
 
 @dataclass
@@ -32,6 +33,8 @@ class Case:
     allow: float  # what a dent or a warp may pull a right fit off, mm
     params: dict = field(default_factory=dict)
     faces: np.ndarray | None = None
+    mirrored: bool = False
+    pairs: list | None = None  # picked points, seen and nominal, metres
 
     @property
     def search(self):
@@ -92,7 +95,7 @@ def mixed(part, seed, kind, start):
     ki, si = KINDS.index(kind), STARTS.index(start)
     r = np.random.default_rng([seed, ki, list(PARTS).index(part)])
     size, long, middle = frame(part)
-    noise, n = NOISE[(seed + ki) % 3], int(r.choice([4000, 8000, 15000]))
+    noise, n = NOISE[(seed + ki) % 3] * parts.scale(part), int(r.choice([4000, 8000, 15000]))
     if kind == 'few':
         n = int(r.choice([150, 400, 800]))
     r.normal(size=3)
@@ -120,11 +123,11 @@ def mixed(part, seed, kind, start):
         far = np.linalg.norm(p - p[r.integers(len(p))], axis=1) / (12 if long > 60 else 5)
         up = np.zeros(3)
         up[np.argmin(size)] = r.choice([-1, 1])
-        p, allow = p + np.exp(-far**2 * 2)[:, None] * up, .2
+        p, allow = p + np.exp(-far**2 * 2)[:, None] * up * parts.scale(part), .2 * parts.scale(part)
     if kind == 'warp':  # 0.3 mm at the ends
         a, up = np.argmax(size), np.zeros(3)
         up[np.argmin(size)] = 1
-        p, allow = p + (.3 * ((p[:, a] - middle[a]) / (size[a] / 2))**2)[:, None] * up, .3
+        p, allow = p + (.3 * parts.scale(part) * ((p[:, a] - middle[a]) / (size[a] / 2))**2)[:, None] * up, .3 * parts.scale(part)
     p = p + r.normal(size=p.shape) * noise
     if kind == 'outliers':
         o = r.random(len(p)) < .01
@@ -177,9 +180,10 @@ WRONG_LOCKS = [(['tz'], [0, 0, 2], [0, 0, 1]), (['rz'], [1, 1, 0], [0, 0, 3]), (
 def aimed(part, seed, kind, start):
     """A case of the list targeted: `turn-z-60`, `pitch-x-26`, `locked`, `mislocked`, or a thin or ruled scan `close`."""
     what, *more = start.split('-')
-    noise, params, faces = NOISE[seed % 3], {}, None
+    small = parts.scale(part)
+    noise, params, faces = NOISE[seed % 3] * small, {}, None
     v, f = source(part)
-    if what in ('turn', 'pitch'):
+    if what in ('turn', 'pitch', 'diagonal'):
         axis, by = 'xyz'.index(more[0]), float(more[1])
         whole = what == 'turn' and by != 180 and kind == 'full'
         r = np.random.default_rng(seed if whole else [seed, axis, list(PARTS).index(part)])
@@ -191,8 +195,11 @@ def aimed(part, seed, kind, start):
         p = p + r.normal(size=p.shape) * noise
         along = np.eye(3)[axis]
         rot, shift = slight(r)
+        shift = shift * small
         if what == 'turn':
             rot = turn(along * by) * rot
+        elif what == 'diagonal':
+            shift = shift + by * r.choice([-1, 1], 3) * [1, 1, 0]
         else:
             shift = shift + along * by * r.choice([-1, 1])
         return placed(part, seed, kind, start, p, rot, shift, noise)
@@ -208,9 +215,12 @@ def aimed(part, seed, kind, start):
         rot, shift = slight(r)
         return placed(part, seed, kind, start, p, rot, shift * .5, noise, 0., params, faces)
     held, shift, deg = (LOCKS if start == 'locked' else WRONG_LOCKS)[seed // 3 % 3]
-    return placed(part, seed, kind, start, p, turn(deg), np.array(shift, float), noise, 0., {'dof_locks': held})
+    return placed(part, seed, kind, start, p, turn(deg), np.array(shift, float) * small, noise, 0., {'dof_locks': held})
 
 def targets():
+    for part, by in parts.DIAGONALS.items():
+        for kind in ('full', 'oneside', 'full'):
+            yield part, kind, f'diagonal-x-{by}'
     for table, word in ((TURNS, 'turn'), (PITCHES, 'pitch')):
         for part, moves in table.items():
             for axis, by in moves:
@@ -228,6 +238,10 @@ def targets():
 
 def build(name):
     part, seed, kind, start = name.split('.')
+    if part.startswith('faulty_'):
+        return faulty.build(part, int(seed), kind, start)
+    if kind in clutter.EVERY:
+        return clutter.build(part, int(seed), kind, start)
     case = (mixed if start in STARTS and kind in KINDS else aimed)(part, int(seed), kind, start)
     if known := silent().get(name):
         pose = [*parts.Rotation.from_matrix(case.R).as_rotvec(degrees=True), *case.t]
@@ -250,6 +264,15 @@ def names(which, seed, runs):
     while len(out) < runs:
         if which == 'targeted':
             every = list(targets())
+        elif which == 'clutter':
+            every = [c for c in clutter.cases()]
+        elif which == 'leave':
+            every = list(clutter.leaving())
+        elif which == 'faulty':
+            every = list(faulty.cases())
+        elif which == 'locks':
+            every = [(p, 'full', f'held-{d}') for p in PARTS for d in ('tx', 'ty', 'tz', 'rx', 'ry', 'rz')
+                     if not (p in parts.ROUND + ('shaft_key', 'shaft_hole') and d == 'rx')]
         else:
             starts = ['search'] if which == 'search' else STARTS[:-1]
             every = [(p, k, s) for p in PARTS for k in KINDS for s in starts]
@@ -260,6 +283,9 @@ def names(which, seed, runs):
         while any(by_part.values()):
             for p, k, s in [left.pop() for left in by_part.values() if left]:
                 # The noise and the locks of a targeted case follow from its seed, so there each has one of ten.
-                out.append(f'{p}.{seed * 10 + len(out) % 10 if which == "targeted" else seed}.{k}.{s}')
+                out.append(f'{p}.{seed * 10 + len(out) % 10 if which in TENS else seed}.{k}.{s}')
         seed += 1
     return out[:runs]
+
+import clutter  # noqa: E402  they need what is above
+import faulty  # noqa: E402

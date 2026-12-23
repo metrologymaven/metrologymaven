@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -18,9 +19,11 @@ import scans
 from parts import nominal
 
 HERE = Path(__file__).resolve().parent
-BUNDLE = 12
-COLUMNS = ['RIGHT', 'R:none', 'R:poor_fit', 'R:fits_another_way', 'R:weakly_held', 'R:fit_not_checked', 'R:covers_part',
-           'between', 'WRONG', 'W:none', 'W:mild', 'W:poor_fit', 'W:fits_another_way', 'W:weakly_held',
+BUNDLE = 24
+COLUMNS = ['RIGHT', 'R:none', 'R:poor_fit', 'R:fits_another_way', 'R:better_place',
+           'R:moved_to_better_place', 'R:far_points', 'R:few_points_hold', 'R:weakly_held', 'R:fit_not_checked', 'R:covers_part',
+           'between', 'WRONG', 'W:none', 'W:mild', 'W:poor_fit', 'W:fits_another_way', 'W:better_place',
+           'W:moved_to_better_place', 'W:far_points', 'W:few_points_hold', 'W:weakly_held',
            'W:fit_not_checked', 'W:covers_part', 'not_converged', 'refused', 'broken', 'panic']
 
 def driver(checkout, work):
@@ -48,8 +51,14 @@ def write(folder, cases):
             if c.faces is not None:
                 c.faces.astype('<u8').tofile(folder / f'{c.name}.f')
             digests[c.name] = hashlib.sha256(points + json.dumps(c.params, sort_keys=True).encode()).hexdigest()
-            out.write(json.dumps({'name': c.name, 'part': c.part, 'search': c.search, 'params': c.params}) + '\n')
+            out.write(json.dumps({'name': c.name, 'part': c.part, 'search': c.search, 'params': c.params, 'pairs': c.pairs or []}) + '\n')
     return digests
+
+def plain(figures):
+    """Numbers that are written as the hexadecimal of their bits."""
+    def one(x):
+        return float(x) if not isinstance(x, str) else struct.unpack('>d', bytes.fromhex(x.removeprefix('0x').zfill(16)))[0]
+    return np.vectorize(one, otypes=[float])(np.array(figures, dtype=object))
 
 def judged(case, answer):
     """The answer with the verdict, the error in mm and the codes of the doubts."""
@@ -63,17 +72,25 @@ def judged(case, answer):
     row['doubts'] = sorted(said & judge.DOUBTS)
     row['error_mm'] = judge.error(case, r, t)
     row['verdict'] = judge.verdict(case, row['error_mm']) if answer['status'] == 'ok' else 'not_converged'
-    if row['verdict'] == 'WRONG' and not row['doubts']:
+    row['mirrored'] = case.mirrored
+    if case.part.startswith('faulty_'):
+        row['fault_mm'], row['fault_seen_mm'] = judge.fault(case, r, t)
+    if answer.get('replaced'):  # where the fit had settled first, and where it went from there
+        was = [judge.error(case, plain(p['r']), plain(p['t']) * 1000) for p in answer['replaced']]
+        row['before'] = [[judge.verdict(case, e), e] for e in was]
+    if row['verdict'] == 'WRONG' and set(row['doubts']) <= judge.MILD:
         row['shown_by_scan'] = judge.shown_by_scan(case, r, t)
     if row['verdict'] == 'RIGHT' and 'fits_another_way' in row['doubts']:
         row['other_place'] = judge.other_place(case)
     return row
 
-def run(names, program, work, workers):
+def run(names, program, work, workers, more, out=None):
     """Runs the cases in bundles, so that the files of a few only are there at a time, and shows how far it is."""
     rows, all_digests = [], hashlib.sha256()
     for k in range(0, len(names), BUNDLE):
         cases = {n: scans.build(n) for n in names[k:k + BUNDLE]}
+        for c in cases.values():
+            c.params |= more
         folder = Path(tempfile.mkdtemp(dir=work))
         digests = write(folder, cases.values())
         for n in cases:
@@ -82,6 +99,8 @@ def run(names, program, work, workers):
         answers = {a['name']: a for a in map(json.loads, done.splitlines())}
         rows += [judged(cases[n], answers[n]) | {'scan_sha256': digests[n]} for n in cases]
         shutil.rmtree(folder)
+        if out:
+            out.write_text(''.join(json.dumps(r) + '\n' for r in rows))
         print(f'{len(rows)} of {len(names)}', flush=True)
     return rows, all_digests.hexdigest()
 
@@ -106,6 +125,22 @@ def report(rows):
     for r in rows:
         if r['verdict'] == 'WRONG' and not r['doubts']:
             print(' ', line(r), '' if r['shown_by_scan'] else '*')
+    for title, what in (('WRONG with only a mild doubt', lambda d: d and d <= judge.MILD),
+                        ('WRONG with no more than that it went to a better place',
+                         lambda d: 'moved_to_better_place' in d and d <= judge.MILD | {'moved_to_better_place'})):
+        print(f'\n{title}:')
+        for r in rows:
+            if r['verdict'] == 'WRONG' and what(set(r['doubts'])):
+                print(' ', line(r), r['doubts'], '*' if r.get('shown_by_scan') is False else '')
+    faults = [r for r in rows if 'fault_mm' in r]
+    if faults:
+        print('\nFaults: the largest deviation at the true place, and at the place found')
+    for r in faults:
+        print(f"  {r['name']}  {r['verdict']}  {r['error_mm']:.2f} mm  {r['fault_mm']:.2f} -> {r['fault_seen_mm']:.2f}  {r['doubts']}")
+    print('\nLeft a place:', Counter((r['before'][0][0], r['verdict']) for r in rows if r.get('before')))
+    for r in rows:
+        if r.get('before') and r['before'][0][0] == 'RIGHT' and r['verdict'] != 'RIGHT':
+            print('  left a right place:', line(r), r['before'], r['doubts'])
     print('\nRIGHT but poor_fit:')
     for r in rows:
         if r['verdict'] == 'RIGHT' and 'poor_fit' in r['doubts']:
@@ -117,10 +152,12 @@ def report(rows):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__)
-    a.add_argument('--list', choices=['broad', 'search', 'targeted', 'silent'], default='broad')
+    a.add_argument('--list', choices=['broad', 'search', 'targeted', 'silent', 'clutter', 'leave', 'locks', 'faulty'], default='broad')
     a.add_argument('--seed', type=int, default=1, help='not used by the list silent')
     a.add_argument('--runs', type=int, default=100)
     a.add_argument('--case', help='one case only, by its name: part.seed.kind.start')
+    a.add_argument('--stay', action='store_true', help='the fit may not go to a better place')
+    a.add_argument('--only', help='only the parts named here, with commas between')
     a.add_argument('--checkout', type=Path, default=HERE.parents[1], help='the sources to measure')
     a.add_argument('--work', type=Path, required=True, help='a folder for the build and the scans, outside the repository')
     a.add_argument('--workers', type=int, default=2)
@@ -128,6 +165,8 @@ def main():
     a.add_argument('--dry', action='store_true', help='only name the cases, with the digest of each scan')
     o = a.parse_args()
     names = [o.case] if o.case else scans.names(o.list, o.seed, o.runs)
+    if o.only:
+        names = [n for n in names if n.split('.')[0] in o.only.split(',')]
     o.work.mkdir(parents=True, exist_ok=True)
     if o.dry:
         folder = Path(tempfile.mkdtemp(dir=o.work))
@@ -135,11 +174,9 @@ def main():
             print(n, write(folder, [scans.build(n)])[n])
         return shutil.rmtree(folder)
     program, start = driver(o.checkout.resolve(), o.work.resolve()), time.time()
-    rows, digest = run(names, program, o.work, o.workers)
+    rows, digest = run(names, program, o.work, o.workers, {'stay': True} if o.stay else {}, o.out)
     report(rows)
     print(f'\n{len(rows)} runs in {time.time() - start:.0f} s. Digest of the scans: {digest}')
-    if o.out:
-        o.out.write_text(''.join(json.dumps(r) + '\n' for r in rows))
 
 if __name__ == '__main__':
     main()

@@ -1,11 +1,12 @@
 //! Runs the alignments of a list: `align-oracle-driver DIR WORKERS`.
 //!
-//! `DIR/list` has a line `{"name", "part", "search", "params"}` for each case. `DIR/<part>.v` and `.f` are the nominal
+//! `DIR/list` has a line `{"name", "part", "search", "params", "pairs"}` for each case; `pairs` are picked
+//! points, `[seen, nominal]` in metres. `DIR/<part>.v` and `.f` are the nominal
 //! mesh, `DIR/<name>.p` the scan and, for one that is a mesh, `DIR/<name>.f` its triangles: little-endian f64 metres and
 //! u64 indexes, three each. One JSON line per case goes to the output, in the order in which they end.
 use fid_align::{
     rps_run::{Actor, Cloud, Sources, Surface},
-    runs::{BESTFIT_CMD, PREALIGN_CMD},
+    runs::{BESTFIT_CMD, PICK_PAIRS, PREALIGN_CMD},
     workspace::Workspace,
     PrincipalKind,
 };
@@ -79,8 +80,10 @@ fn run(dir: &Path, case: &V) -> Result<Members, Failed> {
     let mut w = Workspace::default();
     let mut call = |command: &str, to: u8, more: &[(&str, V)]| {
         let mut p = std::collections::BTreeMap::new();
-        p.insert("measured".to_string(), V::Str(key(SCAN).to_string()));
-        p.insert("reference".to_string(), V::Str(key(PART).to_string()));
+        if command != PICK_PAIRS {
+            p.insert("measured".to_string(), V::Str(key(SCAN).to_string()));
+            p.insert("reference".to_string(), V::Str(key(PART).to_string()));
+        }
         p.extend(more.iter().map(|(k, v)| (k.to_string(), v.clone())));
         w.run_solver(command, Some(key(to)), &V::Obj(p), &sources, ACTOR).map_err(|e| e.code.to_string())
     };
@@ -104,6 +107,19 @@ fn run(dir: &Path, case: &V) -> Result<Members, Failed> {
         out.push(("search", V::Str(text(&found, "status"))));
         params.push(("parent", V::Str(key(if several { CHOICE } else { SEARCH }).to_string())));
     }
+    if let Some(V::Arr(pairs)) = o.get("pairs").filter(|p| matches!(p, V::Arr(p) if !p.is_empty())) {
+        // Points that a person has picked: [seen, nominal].
+        let one = |pair: &V| match pair {
+            V::Arr(p) if p.len() == 2 => {
+                V::Obj([("measured", &p[0]), ("reference", &p[1])].map(|(k, v)| (k.to_string(), v.clone())).into())
+            }
+            _ => V::Null,
+        };
+        if let Err(code) = call(PICK_PAIRS, CHOICE, &[("pairs", V::Arr(pairs.iter().map(one).collect()))]) {
+            return Ok(vec![("refused", V::Str(format!("pairs: {code}")))]);
+        }
+        params.push(("parent", V::Str(key(CHOICE).to_string())));
+    }
     let made = match call(BESTFIT_CMD, FIT, &params) {
         Ok(made) => made,
         Err(code) => {
@@ -115,6 +131,16 @@ fn run(dir: &Path, case: &V) -> Result<Members, Failed> {
         return Err("the pose is not rigid".into());
     };
     let row = |x: [f64; 3]| V::Arr(x.map(V::Num).to_vec());
+    if let V::Obj(o) = &made {
+        // Where the fit was before it went to a better place.
+        if let Some(V::Arr(all)) = o.get("replaced") {
+            let one = |v: &V| match v {
+                V::Obj(o) => o.get("root_transform").cloned().unwrap_or(V::Null),
+                _ => V::Null,
+            };
+            out.push(("replaced", V::Arr(all.iter().map(one).collect())));
+        }
+    }
     out.extend([
         ("status", V::Str(text(&made, "status"))),
         ("r", V::Arr(pose.r().map(row).to_vec())),

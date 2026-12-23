@@ -3,6 +3,8 @@
 A part is a function of the number of facets of a full turn: 96 for the nominal mesh, 360 for the surface that is
 scanned, so the two never share their triangles. New parts go to the end, because the place in PARTS seeds the scans.
 """
+from functools import lru_cache
+
 import manifold3d as m
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -103,19 +105,24 @@ def ribs(n):
         p = p + box(16 + 26 * i, 0, 5, 20 + 26 * i, 80, 24)
     return p
 
-def hump(n):
-    # The steps are so small that the flat facets of the nominal are at most 0.02 mm off the true surface.
-    k = 150 if n < 200 else 190
-    x, y = np.linspace(0, 500, k + 1), np.linspace(0, 300, int(k * .6) + 1)
-    (nx, ny), (X, Y) = (len(x), len(y)), np.meshgrid(x, y, indexing='ij')
-    Z = 30 + 45 * np.exp(-((X - 200) / 90)**2 - ((Y - 170) / 60)**2) + 12 * np.exp(-((X - 390) / 60)**2 - ((Y - 90) / 70)**2)
-    v = np.concatenate([np.stack([X, Y, z], -1).reshape(-1, 3) for z in (Z, 0 * Z)])
+def sheet(X, Y, Z, thick):
+    """The solid under a height field, down to 0 or as thick as given."""
+    (nx, ny), low = X.shape, 0 * Z if thick is None else Z - thick
+    v = np.concatenate([np.stack([X, Y, z], -1).reshape(-1, 3) for z in (Z, low)])
     N, at = nx * ny, np.arange(nx * ny).reshape(nx, ny)
     a, b, c, d = (g.ravel() for g in (at[:-1, :-1], at[1:, :-1], at[1:, 1:], at[:-1, 1:]))
     f = [np.stack(t, 1) for t in ((a, b, c), (a, c, d), (N + a, N + c, N + b), (N + a, N + d, N + c))]
     r = np.concatenate([at[:-1, 0], at[-1, :-1], at[:0:-1, -1], at[0, :0:-1]])
     s = np.roll(r, -1)
     return solid(v, np.concatenate([*f, np.stack([r, N + r, N + s], 1), np.stack([r, N + s, s], 1)]))
+
+def hump(n):
+    # The steps are so small that the flat facets of the nominal are at most 0.02 mm off the true surface.
+    k = 150 if n < 200 else 190
+    x, y = np.linspace(0, 500, k + 1), np.linspace(0, 300, int(k * .6) + 1)
+    X, Y = np.meshgrid(x, y, indexing='ij')
+    Z = 30 + 45 * np.exp(-((X - 200) / 90)**2 - ((Y - 170) / 60)**2) + 12 * np.exp(-((X - 390) / 60)**2 - ((Y - 90) / 70)**2)
+    return sheet(X, Y, Z, None)
 
 def gear(n):
     """20 teeth and one drilled mark."""
@@ -179,6 +186,59 @@ def flangedsheet(n):
     s = extrude(p, 180).rotate([90, 0, 0]).translate([0, 180, 0])
     return s - cylz(6, 10, 40, 40, -5, n // 2) - cylz(6, 10, 90, 140, -5, n // 2)
 
+def beam(n):
+    """A channel 3 m long with a hole every 150 mm and one slot that tells the ends apart."""
+    b = box(0, 0, 0, 3000, 120, 80) - box(-1, 8, 8, 3001, 112, 81)
+    for i in range(20):
+        b = b - cylz(9, 20, 75 + 150 * i, 60, -5, n // 3)
+    return b - box(400, 20, -1, 430, 32, 9)
+
+def clip(n):
+    """5 mm long."""
+    return box(0, 0, 0, 5, 3, .8) + box(0, 0, 0, .7, 3, 2.2) + box(0, 0, 1.7, 1.3, 1.8, 2.2) - cylz(.5, 3, 3.6, 1.2, -1, n // 3)
+
+def marked(deep):
+    """A plain block with one shallow mark."""
+    return lambda n: box(0, 0, 0, 100, 60, 20) - box(78, 12, 20 - deep, 86, 15, 21)
+
+def coin(n):
+    return cylz(30, 6, 0, 0, 0, n) - cylz(3, 2, 20, 0, 5.7, n // 3)
+
+def pins(n):
+    """11 by 8 pins with a pitch of 10 mm, one missing."""
+    p = box(0, 0, 0, 120, 90, 4)
+    for i in range(11):
+        for j in range(8):
+            if (i, j) != (3, 2):
+                p = p + cylz(2, 13, 10 + 10 * i, 10 + 10 * j, 3, n // 6)
+    return p
+
+def panel(n):
+    """A curved sheet of 1200 by 800 by 1.2 mm with a crease."""
+    k = 100 if n < 200 else 130
+    x, y = np.linspace(0, 1200, k + 1), np.linspace(0, 800, k + 1)
+    X, Y = np.meshgrid(x, y, indexing='ij')
+    Z = 90 * (1 - ((X - 560) / 700)**2) * (1 - .5 * ((Y - 420) / 500)**2) + 6 * np.tanh((Y - 300 - .1 * X) / 25)
+    return sheet(X, Y, Z, 1.2)
+
+def knob(n):
+    """Seven lobes and a bore with a flat."""
+    a = np.arange(3 * n) * 2 * np.pi / (3 * n)
+    r = 30 + 3 * np.cos(7 * a)
+    return extrude(np.stack([r * np.cos(a), r * np.sin(a)], 1), 18) - (cylz(8, 30, 0, 0, -5, n) - box(6, -9, -6, 9, 9, 30))
+
+def bellows(n):
+    """Round, with 20 rings of a pitch of 4 mm between two collars."""
+    b = cylx(8, 0, 124, n) + cylx(13, 0, 6, n) + cylx(13, 116, 124, n)
+    for i in range(20):
+        b = b + cylx(11, 20 + 4 * i, 22 + 4 * i, n)
+    return b
+
+def handed(n):
+    """The left and the right one differ by a hole that lies 1.5 mm off the middle and a low pad."""
+    b = box(0, 0, 0, 90, 60, 6) + box(0, 0, 0, 6, 60, 40) - cylz(5, 20, 60, 31.5, -5, n // 3)
+    return b + box(20, 40, 5, 32, 52, 7)
+
 PARTS = dict(
     shaft=shaft,
     shaft_key=lambda n: shaft(n) - box(130, -4, 16, 165, 4, 30),
@@ -192,7 +252,11 @@ PARTS = dict(
     ringseg=ringseg, flange=flange, ribs=ribs,
     small_l=lambda n: box(0, 0, 0, 20, 12, 3) + box(0, 0, 0, 3, 12, 14) - cylz(2, 9, 13, 6, -3, n // 2),
     hump=hump, gear=gear, blade=blade, casting=casting, tube=tube, perforated=perforated, nearsquare=nearsquare,
-    flangedsheet=flangedsheet)
+    flangedsheet=flangedsheet, beam=beam, clip=clip, mark03=marked(.3), mark1=marked(1.), coin=coin, pins=pins, panel=panel,
+    knob=knob, bellows=bellows, handed=handed)
+MORE = {}  # the nominals of faulty.py: they are in no other list
+ROUND = ('shaft', 'bellows')  # every turn about x leaves them as they are
+CHIRAL = ('blade', 'casting', 'hump', 'flangedsheet', 'panel', 'clip', 'handed', 'mark03', 'mark1', 'housing')
 SHAFTS = ('shaft', 'shaft_key', 'shaft_hole')
 
 def half(axis, centre):
@@ -206,19 +270,31 @@ SYMMETRIES = dict(shaft_hole=[half(0, [0, 0, 0])], groove_sym=[half(2, [60, 40, 
 # Turns (axis, degrees) and shifts (axis, mm) after which a part nearly fits. All of them are wrong places.
 TURNS = dict(blk_hole=[(0, 180), (1, 180), (2, 180)], blk_chamfer=[(0, 180), (1, 180), (2, 180)], flange=[(2, 60), (2, 120), (2, 180)],
              gear=[(2, 18), (2, 90), (2, 180)], nearsquare=[(2, 90)], perforated=[(2, 180)], groove_off=[(2, 180)],
-             blk_boss=[(2, 180)], ubracket=[(2, 180)], housing=[(2, 180)], ribs=[(2, 180)], casting=[(2, 180)])
-PITCHES = dict(ribs=[(0, 26)], perforated=[(0, 12), (1, 12)], groove_off=[(1, 40)])
+             blk_boss=[(2, 180)], ubracket=[(2, 180)], housing=[(2, 180)], ribs=[(2, 180)], casting=[(2, 180)],
+             beam=[(2, 180)], mark03=[(0, 180), (1, 180), (2, 180)], mark1=[(0, 180), (1, 180), (2, 180)], coin=[(2, 90), (2, 180)],
+             pins=[(2, 180)], panel=[(2, 180)], knob=[(2, 51), (2, 103), (2, 154)])
+PITCHES = dict(ribs=[(0, 26)], perforated=[(0, 12), (1, 12)], groove_off=[(1, 40)], beam=[(0, 150)],
+               pins=[(0, 10), (1, 10)], bellows=[(0, 4)])
+DIAGONALS = dict(pins=10, perforated=12)
 
 def mesh(name, facets, longest=None):
     """Points and triangles; with `longest` no edge is longer."""
-    part = PARTS[name](facets)
+    part = (PARTS | MORE)[name](facets)
     if part.status() != m.Error.NoError or part.is_empty():
         raise ValueError(f'{name}: {part.status()}')
     if longest:
         part = part.refine_to_length(longest)
+    return as_arrays(part)
+
+def as_arrays(part):
     g = part.to_mesh()
     return np.array(g.vert_properties, float)[:, :3], np.array(g.tri_verts, int)
 
+def scale(name):
+    """1, and less for parts below 25 mm: noise, starts and limits shrink with them."""
+    return min(1., np.linalg.norm(np.ptp(nominal(name)[0], 0)) / 25)
+
+@lru_cache(8)
 def nominal(name):
     return mesh(name, NOMINAL, 25 if name in ('housing', 'lbracket', 'groove_off') else None)
 

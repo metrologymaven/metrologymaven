@@ -16,27 +16,31 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 import scans
-from parts import NOMINAL, SYMMETRIES, TURNS, Rotation, mesh, nominal, turn
+from parts import NOMINAL, ROUND, SYMMETRIES, TURNS, Rotation, mesh, nominal, scale, turn
 
 BASE, WRONG, FEW = .1, 1., 1000
-MILD = {'fit_not_checked', 'weakly_held'}
-DOUBTS = {'poor_fit', 'fits_another_way', 'covers_part'} | MILD
+MILD = {'fit_not_checked', 'weakly_held', 'few_points_hold'}
+DOUBTS = {'poor_fit', 'fits_another_way', 'covers_part', 'better_place', 'moved_to_better_place', 'far_points', 'not_judged',
+          'faces_not_scanned'} | MILD
 
 def limit(case):
-    return BASE + case.noise * (3 if len(case.points) < FEW else 1) + case.allow
+    return BASE * scale(case.part) + case.noise * (3 if len(case.points) < FEW else 1) + case.allow
 
 def error(case, r, t):
     """The largest displacement in mm of the part, put where the scan was and brought back by the pose found."""
     v = nominal(case.part)[0]
     turned, off = r @ case.R, r @ case.t + t
     same = [(np.eye(3), np.zeros(3)), *SYMMETRIES.get(case.part, [])]
-    if case.part == 'shaft':
+    if case.part in ROUND:
         a = np.arctan2(turned[2, 1] - turned[1, 2], turned[1, 1] + turned[2, 2])
         same.append((Rotation.from_rotvec([a, 0, 0]).as_matrix(), np.zeros(3)))
     return min(np.linalg.norm(v @ (turned - s).T + off - m, axis=1).max() for s, m in same)
 
 def verdict(case, err):
-    return 'RIGHT' if err <= limit(case) else 'WRONG' if err > WRONG else 'between'
+    """A mirrored part has no right place. Where the part itself differs by much, wrong begins at twice the allowance."""
+    if case.mirrored:
+        return 'WRONG'
+    return 'RIGHT' if err <= limit(case) else 'WRONG' if err > max(WRONG * scale(case.part), 2 * limit(case)) else 'between'
 
 @lru_cache(4)
 def _surface(part):
@@ -63,19 +67,20 @@ def _settled(part, p, steps=40):
 
 def _worse(case, there, here):
     """Whether the scan itself shows that it lies worse `there`: more than 3 points further off by 0.1 mm and 6 sigma."""
-    return (there > here + BASE + 6 * case.noise).sum() > 3
+    return (there > here + BASE * scale(case.part) + 6 * case.noise).sum() > 3
 
 def _some(case, p):
     return p[np.random.default_rng(1).permutation(len(p))[:4000]]
 
 def shown_by_scan(case, r, t):
     """Whether the points tell the place found from the true one. If not, no program can know, but it can say so."""
-    here, there = _feet(case.part, _some(case, case.places))[0], _feet(case.part, _some(case, case.points @ r.T + t))[0]
+    there = _feet(case.part, _some(case, case.points @ r.T + t))[0]
+    here = 0 * there if case.mirrored else _feet(case.part, _some(case, case.places))[0]
     return bool(_worse(case, there, here))
 
 def other_place(case):
     """Whether our own fit finds another place that the scan does not tell from the true one."""
-    if case.part in SYMMETRIES or case.part == 'shaft':
+    if case.part in SYMMETRIES or case.part in ROUND:
         return True
     p, middle = _some(case, case.places), scans.frame(case.part)[2]
     here = _feet(case.part, p)[0]
@@ -86,3 +91,10 @@ def other_place(case):
         if np.linalg.norm(q - p, axis=1).max() > WRONG and not _worse(case, _feet(case.part, q)[0], here):
             return True
     return False
+
+def fault(case, r, t):
+    """How far the faulty surface itself, without noise, is from the nominal in the true place and in the place found: the
+    20th largest of 40,000 points, so that no single edge decides."""
+    p, _ = scans.sampled(*scans.faulty.actual(case.part), 40_000, np.random.default_rng(2))
+    found = (p @ case.R.T + case.t) @ r.T + t
+    return tuple(float(np.sort(_feet(case.part, q)[0])[-20]) for q in (p, found))
