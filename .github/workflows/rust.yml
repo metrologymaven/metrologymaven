@@ -134,10 +134,14 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$MODE" = "full" ]; then
-            cargo nextest run --workspace --no-fail-fast --no-tests=pass
+            cargo nextest run --profile ci --workspace --no-fail-fast --no-tests=pass
           else
-            cargo nextest run $CRATES --no-fail-fast --no-tests=pass
+            cargo nextest run --profile ci $CRATES --no-fail-fast --no-tests=pass
           fi
+      - name: Tests that passed without checking anything
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 tools/not_checked.py --system linux --summary "$GITHUB_STEP_SUMMARY"
       - name: Doc tests
         if: ${{ !cancelled() }}
         shell: bash
@@ -474,10 +478,14 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$MODE" = "full" ]; then
-            cargo nextest run --workspace --no-fail-fast --no-tests=pass -E "$ELSEWHERE"
+            cargo nextest run --profile ci --workspace --no-fail-fast --no-tests=pass -E "$ELSEWHERE"
           else
-            cargo nextest run $CRATES --no-fail-fast --no-tests=pass -E "$ELSEWHERE"
+            cargo nextest run --profile ci $CRATES --no-fail-fast --no-tests=pass -E "$ELSEWHERE"
           fi
+      - name: Tests that passed without checking anything
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python tools/not_checked.py --system windows --summary "$GITHUB_STEP_SUMMARY"
       - name: Doc tests
         if: ${{ !cancelled() }}
         shell: bash
@@ -577,10 +585,14 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$MODE" = "full" ]; then
-            cargo nextest run --workspace --no-fail-fast --no-tests=pass
+            cargo nextest run --profile ci --workspace --no-fail-fast --no-tests=pass
           else
-            cargo nextest run $CRATES --no-fail-fast --no-tests=pass
+            cargo nextest run --profile ci $CRATES --no-fail-fast --no-tests=pass
           fi
+      - name: Tests that passed without checking anything
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 tools/not_checked.py --system macos --summary "$GITHUB_STEP_SUMMARY"
       - name: Doc tests
         if: ${{ !cancelled() }}
         shell: bash
