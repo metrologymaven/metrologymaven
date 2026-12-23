@@ -4,8 +4,8 @@
 //! **A derived model is a claim, not a measurement.** It takes a maker's maximum permissible errors
 //! (MPE) at their word, so no result that rests on it can be above evidence class UEC-1
 //! ([`UEC_MAX`]). What a term stands for is a judgement in the mapping table, which has to be
-//! reviewed by somebody who is not its author. This crate ships no table: it checks the state of
-//! the review a table declares, not who the reviewer is.
+//! reviewed by somebody who is not its author. The tables of this crate ([`shipped`]) are drafts. It checks
+//! the state of the review a table declares, not who the reviewer is.
 //!
 //! # The mapping table
 //!
@@ -82,6 +82,14 @@ use fid_types::text::is_forbidden_char;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+/// The table for tactile CMMs (`UNC.INST.MPE.CMM.TABLE`).
+const CMM_TACTILE: &str = include_str!("../../data/mpe-map-cmm-tactile.json");
+
+/// The table with this ID that the program ships. All of them are drafts, so only a dry run gives a model.
+pub fn shipped(id: &str) -> Option<&'static str> {
+    (id == "mpe-map/cmm-tactile@0.1.0").then_some(CMM_TACTILE)
+}
 
 /// The schema of a mapping table.
 pub const MAP_SCHEMA: &str = "mpe-map/v1";

@@ -255,14 +255,14 @@ impl fid_bus::handler::Handler for Panics {
 /// A panic in one command must not stop every other one that makes an ID, for this client or the next.
 #[test]
 fn a_panic_does_not_keep_others_from_making_ids() {
-    const PANICS: &str = "settings.list_values@1";
+    const PANICS: &str = "stats.list_dataset@1";
     let base = temp_dir("app-panic");
     let dir = new_project(&base);
     let mut sources = fid_compose::HANDLER_SOURCES.to_vec();
     sources.push(fid_compose::HandlerSource {
         krate: "panics",
         project: |set, parts| {
-            let def = fid_compose::workspace_defs()?.into_iter().find(|d| d.id == "settings.list_values").unwrap();
+            let def = fid_compose::workspace_defs()?.into_iter().find(|d| d.id == "stats.list_dataset").unwrap();
             set.register(def, Box::new(Panics(Arc::clone(&parts.ids))))
         },
         free: None,
@@ -275,7 +275,7 @@ fn a_panic_does_not_keep_others_from_making_ids() {
     let server = serve(&base, Arc::new(control_handler(AppSessions::new(confirming_host(), bus)).unwrap()));
     let group = |name: &str| run(Some(&base), &["project", "create-group", "--name", name, "--app"]).1;
     assert_eq!(group("before").outcome, Outcome::Committed);
-    let (code, broken) = run(Some(&base), &["settings", "list-values", "--app"]);
+    let (code, broken) = run(Some(&base), &["stats", "list-dataset", "--app"]);
     assert_ne!(code, 0, "{broken:?}");
     // Each call of the program is a client of its own.
     for name in ["one", "two"] {

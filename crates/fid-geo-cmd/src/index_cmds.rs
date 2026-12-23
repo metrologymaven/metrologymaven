@@ -494,6 +494,7 @@ fn resolve_query_points(
     entry: &GeoEntry,
     selections: &dyn SelectionStore,
     query: &QueryPoints,
+    metres: f64,
 ) -> Result<Vec<[f64; 3]>, GeoCmdError> {
     let expected = entry.facts.frame;
     match query {
@@ -506,7 +507,7 @@ fn resolve_query_points(
                     return Err(GeoCmdError::FrameMismatch { expected, found: *found });
                 }
             }
-            Ok(points.clone())
+            Ok(points.iter().map(|p| p.map(|c| c / metres)).collect())
         }
         QueryPoints::Selection(sel_id) => {
             let sel = selections.get_selection(sel_id).ok_or(GeoCmdError::NotFound(*sel_id))?;
@@ -594,7 +595,9 @@ pub fn query_knn(
         return Err(GeoCmdError::BadParams("k must be between 1 and 1024"));
     }
     let entry = lookup_geo(tree, &params.element)?;
-    let query_pts = resolve_query_points(entry, selections, &params.query)?;
+    // The caller works in metres of the part, the index in the coordinates of the element's frame.
+    let metres = tree.metres_per_unit(entry.facts.frame)?;
+    let query_pts = resolve_query_points(entry, selections, &params.query, metres)?;
     let pts = element_points(entry)?;
     let pt_tree = get_or_build_point_tree(entry, cache)?;
 
@@ -609,14 +612,14 @@ pub fn query_knn(
             let take: Vec<QueryHit> = hits
                 .into_iter()
                 .take(remaining)
-                .map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() })
+                .map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() * metres })
                 .collect();
             results.push(take);
             truncated = true;
             break;
         }
         let list: Vec<QueryHit> =
-            hits.into_iter().map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() }).collect();
+            hits.into_iter().map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() * metres }).collect();
         total += list.len();
         results.push(list);
     }
@@ -635,7 +638,9 @@ pub fn query_radius(
     params: &QueryRadiusParams,
 ) -> Result<QueryResult, GeoCmdError> {
     let entry = lookup_geo(tree, &params.element)?;
-    let query_pts = resolve_query_points(entry, selections, &params.query)?;
+    // The caller works in metres of the part, the index in the coordinates of the element's frame.
+    let metres = tree.metres_per_unit(entry.facts.frame)?;
+    let query_pts = resolve_query_points(entry, selections, &params.query, metres)?;
     let pts = element_points(entry)?;
     let pt_tree = get_or_build_point_tree(entry, cache)?;
 
@@ -644,20 +649,22 @@ pub fn query_radius(
     let mut truncated = false;
 
     for q in query_pts {
-        let hits = pt_tree.radius(pts, q, params.radius.metres).map_err(|e| GeoCmdError::Index(e.to_string()))?;
+        let hits = pt_tree
+            .radius(pts, q, crate::wider(params.radius.metres / metres, metres))
+            .map_err(|e| GeoCmdError::Index(e.to_string()))?;
         let remaining = MAX_RESULT_ENTRIES.saturating_sub(total);
         if hits.len() > remaining {
             let take: Vec<QueryHit> = hits
                 .into_iter()
                 .take(remaining)
-                .map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() })
+                .map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() * metres })
                 .collect();
             results.push(take);
             truncated = true;
             break;
         }
         let list: Vec<QueryHit> =
-            hits.into_iter().map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() }).collect();
+            hits.into_iter().map(|n| QueryHit { index: n.index, distance_m: n.dist2.sqrt() * metres }).collect();
         total += list.len();
         results.push(list);
     }
@@ -681,7 +688,12 @@ pub fn query_box(
     }
     let pts = element_points(entry)?;
     let pt_tree = get_or_build_point_tree(entry, cache)?;
-    let aabb = Aabb::new(params.min, params.max).map_err(GeoCmdError::Geometry)?;
+    let metres = tree.metres_per_unit(entry.facts.frame)?;
+    let aabb = Aabb::new(
+        params.min.map(|c| -crate::wider(-c / metres, metres)),
+        params.max.map(|c| crate::wider(c / metres, metres)),
+    )
+    .map_err(GeoCmdError::Geometry)?;
     let indices = pt_tree.in_box(pts, &aabb).map_err(|e| GeoCmdError::Index(e.to_string()))?;
 
     let truncated = indices.len() > MAX_RESULT_ENTRIES;
@@ -745,6 +757,30 @@ fn logged(
 
 fn encode_value(v: &CValue) -> Result<Vec<u8>, GeoCmdError> {
     to_canonical_bytes(v).map_err(|_| GeoCmdError::Internal("canonical json"))
+}
+
+/// The four commands.
+pub const COMMANDS: [&str; 4] = [BUILD_INDEX, QUERY_KNN, QUERY_RADIUS, QUERY_BOX];
+
+/// Runs one of [`COMMANDS`] on its parameter object.
+pub fn dispatch(
+    tree: &dyn ElementTree,
+    selections: &dyn SelectionStore,
+    cache: &mut IndexCache,
+    command: &str,
+    params: &CValue,
+) -> Result<CValue, GeoCmdError> {
+    let found = match command {
+        BUILD_INDEX => {
+            let built = build_index(tree, cache, &BuildIndexParams::from_value(params)?)?;
+            return Ok(build_result_to_value(&built));
+        }
+        QUERY_KNN => query_knn(tree, selections, cache, &QueryKnnParams::from_value(params)?)?,
+        QUERY_RADIUS => query_radius(tree, selections, cache, &QueryRadiusParams::from_value(params)?)?,
+        QUERY_BOX => query_box(tree, cache, &QueryBoxParams::from_value(params)?)?,
+        _ => return Err(GeoCmdError::BadParams("not an index command")),
+    };
+    Ok(query_result_to_value(&found))
 }
 
 // ------------------------------------------------------------------ MCP dispatch
@@ -1007,10 +1043,24 @@ fn uuid_schema(desc: &str) -> CValue {
 fn element_ref_schema(desc: &str) -> CValue {
     obj([
         ("type", text("string")),
-        ("x-ref", text("element")),
         ("pattern", text(ID_PATTERN)),
+        ("x-ref", text("entity")),
         ("description", text(desc)),
     ])
+}
+
+/// Where an answer begins. The bus adapter reads it; the functions here give all neighbours at once.
+fn start_schema() -> CValue {
+    obj([
+        ("type", text("integer")),
+        ("minimum", CValue::Num(0.0)),
+        ("maximum", CValue::Num(MAX_RESULT_ENTRIES as f64)),
+        ("description", text("The neighbour to begin with, counted through all queries: `next` of the answer before.")),
+    ])
+}
+
+fn state_schema(desc: &str) -> CValue {
+    obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(desc))])
 }
 
 fn query_result_schema() -> CValue {
@@ -1034,7 +1084,21 @@ fn query_result_schema() -> CValue {
             "properties",
             obj([
                 ("results", obj([("type", text("array")), ("items", obj([("type", text("array")), ("items", hit)]))])),
-                ("truncated", obj([("type", text("boolean"))])),
+                (
+                    "next",
+                    obj([
+                        ("type", text("integer")),
+                        (
+                            "description",
+                            text("Where the rest begins; the same call with it as `start`, and with `state`, goes on."),
+                        ),
+                    ]),
+                ),
+                ("state", state_schema("What this answer was made from, if there is a `next`.")),
+                (
+                    "truncated",
+                    obj([("type", text("boolean")), ("description", text("Whether there are more neighbours."))]),
+                ),
             ]),
         ),
     ])
@@ -1107,7 +1171,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let points_array = obj([
         ("type", text("array")),
         ("items", point3_schema()),
-        ("maxItems", CValue::Num(MAX_INLINE_QUERIES as f64)),
+        // The command refuses more with a code of its own, `too_many_queries`.
+        ("description", text("Query points in metres, at most 10000.")),
     ]);
 
     let knn_params = obj([
@@ -1129,6 +1194,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ),
                 ("points", points_array.clone()),
                 ("selection", uuid_schema("Optional selection handle providing query points.")),
+                ("start", start_schema()),
+                ("state", state_schema("The `state` of the answer before; needed with `start`. Refused when the project has changed since.")),
             ]),
         ),
     ]);
@@ -1151,6 +1218,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     ]),
                 ),
                 ("selection", uuid_schema("Optional selection handle providing query points.")),
+                ("start", start_schema()),
+                ("state", state_schema("The `state` of the answer before; needed with `start`. Refused when the project has changed since.")),
             ]),
         ),
     ]);
@@ -1166,12 +1235,14 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("frame", uuid_schema("Optional frame UUID of the query box.")),
                 ("max", point3_schema()),
                 ("min", point3_schema()),
+                ("start", start_schema()),
+                ("state", state_schema("The `state` of the answer before; needed with `start`. Refused when the project has changed since.")),
             ]),
         ),
     ]);
 
     let q_res = query_result_schema();
-    Ok(vec![
+    let defs = vec![
         build_r1_command(
             "geo.build_index",
             "Build spatial index",
@@ -1182,23 +1253,24 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         build_r1_command(
             "geo.query_knn",
             "Query k-nearest neighbours",
-            "Returns the k nearest neighbours in metres for each query point in deterministic (distance, index) order, capped at 1,000,000 entries.",
+            "Returns the k nearest neighbours in metres for each query point in deterministic (distance, index) order, capped at 1,000,000 entries. A long answer comes in parts: go on with `next` and `state`.",
             knn_params,
             q_res.clone(),
         )?,
         build_r1_command(
             "geo.query_radius",
             "Query neighbours within radius",
-            "Returns every neighbour within an authored length radius in deterministic (distance, index) order, capped at 1,000,000 entries.",
+            "Returns every neighbour within an authored length radius in deterministic (distance, index) order, capped at 1,000,000 entries. A long answer comes in parts: go on with `next` and `state`.",
             radius_params,
             q_res.clone(),
         )?,
         build_r1_command(
             "geo.query_box",
             "Query points inside axis-aligned box",
-            "Returns every point inside an axis-aligned bounding box in ascending index order, capped at 1,000,000 entries.",
+            "Returns every point inside an axis-aligned bounding box in ascending index order, capped at 1,000,000 entries. A long answer comes in parts: go on with `next` and `state`.",
             box_params,
             q_res,
         )?,
-    ])
+    ];
+    Ok(defs.into_iter().map(fid_registry::say_units).collect())
 }

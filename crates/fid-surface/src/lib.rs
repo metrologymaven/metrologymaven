@@ -17,6 +17,7 @@ pub mod hints;
 pub mod inproc;
 pub mod jobs;
 pub mod names;
+pub mod plain;
 pub mod projection;
 pub mod roots;
 pub mod value_types;

@@ -576,6 +576,8 @@ impl Destinations {
     /// located by `user_config_dir` for the user scope, whose values of this key are ignored. Fails
     /// closed when somebody who is no administrator can change the machine settings (D-101) or the value
     /// is not valid; the caller then uses [`Destinations::refused`].
+    ///
+    /// What the administrator locked counts here too: it is in the same file (D-112).
     pub fn from_machine_settings() -> Result<(Destinations, Vec<SettingWarning>), DestinationsError> {
         let os = std::env::consts::OS;
         let env = |k: &str| std::env::var_os(k);

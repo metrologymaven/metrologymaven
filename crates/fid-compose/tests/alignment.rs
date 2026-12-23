@@ -631,6 +631,18 @@ fn features_are_fitted_to_their_nominals() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// `point` as a person types it: each coordinate has its unit.
+fn as_typed(point: &V) -> String {
+    let with_unit = |v: &V| match v {
+        V::Arr(all) => V::Arr(all.iter().map(|x| s(&format!("{}m", num(x)))).collect()),
+        other => other.clone(),
+    };
+    let V::Obj(o) = point else { panic!("{point:?}") };
+    let lengths = |k: &str| ["measured", "nominal", "reference"].contains(&k);
+    let all = o.iter().map(|(k, v)| (k.clone(), if lengths(k) { with_unit(v) } else { v.clone() })).collect();
+    String::from_utf8(fid_canon::to_canonical_bytes(&V::Obj(all)).unwrap()).unwrap()
+}
+
 /// ALN.RPS.LOCK AC-1 to AC-3 as typed, on the panel whose pose `make_body_rps6.py` planted.
 #[test]
 fn reference_points_with_locks_from_the_command_line() {
@@ -642,7 +654,7 @@ fn reference_points_with_locks_from_the_command_line() {
     let argv = |points: &[V], mode: &str| -> Vec<String> {
         let mut argv = vec!["align".to_string(), "run-rps".into(), "--mode".into(), mode.into()];
         for p in points {
-            argv.extend(["--points".into(), String::from_utf8(fid_canon::to_canonical_bytes(p).unwrap()).unwrap()]);
+            argv.extend(["--points".into(), as_typed(p)]);
         }
         argv
     };
@@ -764,7 +776,7 @@ fn point_pairs_with_a_scale_from_the_command_line() {
     let pairs: Vec<String> = sides
         .map(|(m, r)| {
             let pair = obj(&[("measured", m.clone()), ("reference", r.clone())]);
-            String::from_utf8(fid_canon::to_canonical_bytes(&pair).unwrap()).unwrap()
+            as_typed(&pair)
         })
         .collect();
     let mut argv = vec!["align", "run-point-pairs", "--scale"];
@@ -813,7 +825,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         // How many distances are 20 um, to a nanometre.
         let hits = |result: &V| -> f64 {
             let field = text_at(&arr(at(result, &["outputs"]))[0], &["element"]).unwrap();
-            let bins = ran(&base, &["compare", "surface-bin", "--field", &field, "--bands", "0.000019999,0.000020001"]);
+            let bins = ran(&base, &["compare", "surface-bin", "--field", &field, "--bands", "19.999um,20.001um"]);
             num(at(&arr(at(&bins, &["summary"]))[1], &["count"]))
         };
         let says = |argv: &[&str], code: &str| {
@@ -855,7 +867,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let coarse = |v: &V| arr(at(v, &["warnings"])).contains(&s("coarse_alignment"));
         assert!(coarse(at(&rough, &["report", "alignment"])));
         let field = |result: &V| text_at(&arr(at(result, &["outputs"]))[0], &["element"]).unwrap();
-        let bins = |field: &str| ran(&base, &["compare", "surface-bin", "--field", field, "--bands", "0,0.00001"]);
+        let bins = |field: &str| ran(&base, &["compare", "surface-bin", "--field", field, "--bands", "0,10um"]);
         let shown = bins(&field(&rough));
         assert!(coarse(at(&shown, &["alignment"])), "{shown:?}");
         assert_eq!(at(&shown, &["alignment_state"]), &s("current"));
@@ -897,7 +909,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let scaled = text_at(&ran(&base, &[&argv[..], &more].concat()), &["alignment"]).unwrap();
         says(&[&compare[..], &["--alignment", &scaled]].concat(), "alignment_not_rigid");
         done(&base, "align.delete_alignment@1", &[("alignment", s(&quick)), ("mode", s("cascade"))]);
-        says(&["compare", "surface-bin", "--field", &field(&rough), "--bands", "0,0.00001"], "field_not_found");
+        says(&["compare", "surface-bin", "--field", &field(&rough), "--bands", "0,10um"], "field_not_found");
 
         // The alignment moves below another one. It is outdated, and an earlier comparison in it does not
         // make it usable; the earlier result itself stays.
@@ -1070,6 +1082,10 @@ fn a_length_with_a_unit_is_not_converted_twice() {
     for row in arr(at(&listed, &["frames"])) {
         assert_eq!(x(row, "root_transform"), 0.01);
     }
+    // A zero needs no unit, so it contradicts none.
+    let zero = ["--mode", "nested", "--translate", "10mm", "--translate", "0", "--translate", "0", "--unit", "mm"];
+    let (_, env) = typed(&base, &[&["align", "create-frame", "--name", "z"][..], &zero].concat());
+    assert_eq!(x(&env.result.unwrap_or_else(|| panic!("{:?}", env.error)), "transform"), 0.01);
     close();
     std::fs::remove_dir_all(base).unwrap();
 }

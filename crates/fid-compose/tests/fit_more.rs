@@ -202,7 +202,9 @@ fn zones_and_envelopes_of_a_shaft_section_and_a_shaft() {
         let other = text_at(&again, &["element"]).unwrap();
         assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
         let gone = send(&mut t, "project.show_value@1", obj(&[("id", s(&other))]));
-        assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound, "{command}");
+        let gone = gone.error.unwrap();
+        assert_eq!(gone.code, ErrorCode::ValidationError, "{command}");
+        assert!(gone.message.contains("the project has nothing with the ID"), "{command}: {}", gone.message);
     }
 }
 

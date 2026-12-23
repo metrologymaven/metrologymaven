@@ -1,6 +1,6 @@
 [package]
 name = "fid-unc-fit"
-description = "Metrology Maven uncertainty models made from the fitted features of a project: unc.derive_circle_model@1 (spec node UNC.MODEL.CONTRIB.FEAT)"
+description = "Metrology Maven uncertainty models made from the fitted features of a project: a diameter, a distance, an angle (spec nodes UNC.MODEL.CONTRIB.FEAT and UNC.MODEL.CONTRIB.PAIR)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,10 @@ fid-fit = { path = "../fid-fit" }
 fid-fit-cmd = { path = "../fid-fit-cmd" }
 # The points of a point set, and the value of an element (GEO.TYPES.GIVEN). Layer engine.
 fid-geo-cmd = { path = "../fid-geo-cmd" }
+# The error of its numbers (KRN.NUM). Layer num.
+fid-num = { path = "../fid-num" }
+# The JSON of operator parameters (KRN.MAN). Layer kernel.
+fid-kci = { path = "../fid-kci" }
 # The model, its operators and every number here (UNC.MODEL.GRAPH.SCHEMA, UNC.MODEL.CONTRIB). Layer kernel.
 fid-kunc = { path = "../fid-kunc" }
 # The active stage (CORE.PRJ.STAGE). Layer model.

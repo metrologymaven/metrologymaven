@@ -129,6 +129,7 @@ fn a_length_with_a_unit_is_converted_once() {
             for (what, more) in [
                 ("with units", vec![(name.as_str(), stated("4", "mm"))]),
                 ("with units and `unit`", vec![(name.as_str(), stated("4", "mm")), ("unit", mm.1.into())]),
+                ("with another unit", vec![(name.as_str(), stated("4000", "um"))]),
                 ("a number and `unit`", vec![(name.as_str(), value("4")), ("unit", mm.1.into())]),
             ] {
                 let mut more = more;
@@ -146,6 +147,30 @@ fn a_length_with_a_unit_is_converted_once() {
             // An angle is no length.
             assert!(run(&[(name, &stated("4", "deg"))]).is_err());
         }
+        if command == VECTOR {
+            // The nominals of the points: plain with `unit`, and each with its own.
+            let rows = |entry: &dyn Fn(f64) -> String| {
+                let row = |(i, (n, d)): (usize, ([f64; 3], [f64; 3]))| {
+                    let n = n.map(|x| entry(x * 1e3)).join(",");
+                    format!(
+                        r#"{{"name":"p{i}","nominal":[{n}],"vector":{d:?},"locked":true,"source":{{"Hit":{{"element":"{}"}}}}}}"#,
+                        key(i)
+                    )
+                };
+                format!("[{}]", HITS.into_iter().enumerate().map(row).collect::<Vec<_>>().join(","))
+            };
+            // Without how they were written, which stays with the result.
+            let same = |v: V| {
+                let V::Obj(o) = v else { panic!() };
+                ["transform", "deviations", "history"].map(|k| o[k].clone())
+            };
+            let plain = same(run(&[("unit", r#""mm""#)]).unwrap());
+            let mm = rows(&|x| format!(r#"{{"value":"{x}","unit":"mm"}}"#));
+            let um = rows(&|x| format!(r#"{{"value":"{}","unit":"um"}}"#, x * 1e3));
+            for own in [mm, um] {
+                assert_eq!(same(run(&[("points", &own)]).unwrap()), plain, "{own}");
+            }
+        }
         assert!(lengths > 0, "{command}");
         found.push(command);
     }
@@ -159,6 +184,11 @@ fn a_length_with_a_unit_is_converted_once() {
 fn an_entry_with_the_sign_of_a_zero_can_be_read() {
     let zeros = |zero: f64, r: [f64; 3]| V::Arr(r.map(|x| V::Num(if x == 0.0 { zero } else { x })).to_vec());
     let signed = r#""si_hex":"8000000000000000","text":"-0""#;
+    // The record of a length as the older version made it.
+    let older = |w: &Workspace| {
+        let entry = String::from_utf8(w.journal().last().unwrap().clone()).unwrap();
+        entry.replace(r#""si_hex":"0000000000000000","text":"-0""#, signed)
+    };
     let frame = |member: &str, value: V| {
         let V::Obj(mut o) = json(r#"{"mode":"nested","name":"f"}"#) else { panic!() };
         o.insert(member.into(), value);
@@ -171,7 +201,7 @@ fn an_entry_with_the_sign_of_a_zero_can_be_read() {
     ] {
         let mut made = Workspace::default();
         made.execute("align.create_frame@1", Some(key(1)), &call).unwrap();
-        let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
+        let entry = older(&made);
         assert!(entry.contains(sign), "this test needs such an entry: {entry}");
         Workspace::default().replay(entry.as_bytes()).unwrap();
         // Any other difference is still one.
@@ -212,10 +242,39 @@ fn an_entry_with_the_sign_of_a_zero_can_be_read() {
         let mut again = made.clone();
         let actor = Actor { principal: "qa-1", kind: PrincipalKind::Human, session: None };
         made.run_rps(command, Some(key(200)), &call, &sources(), actor).unwrap();
-        let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
+        let entry = older(&made);
         assert!(entry.contains(signed), "this test needs such an entry: {entry}");
         let other = entry.replace("0x3ff0000000000000", "0x3ff0000000000001");
         assert!(other != entry && again.replay_rps(other.as_bytes(), &sources()).is_err());
         again.replay_rps(entry.as_bytes(), &sources()).unwrap();
+    }
+}
+
+/// `-0` as a text means the place 0 as well, however it is spelled. The parameters keep what was written, and an
+/// entry of an older version, which kept the sign in the result, can be read.
+#[test]
+fn a_zero_as_a_text_has_no_sign_either() {
+    for text in ["-0", "-0.0", "-0.00", "-0e0", "-.0"] {
+        let mut made = Workspace::default();
+        let call = format!(
+            r#"{{"mode":"nested","name":"f","translate":[{{"unit":"mm","value":"{text}"}},{{"unit":"mm","value":"1"}},0]}}"#
+        );
+        if made.execute("align.create_frame@1", Some(key(1)), &json(&call)).is_err() {
+            assert!(["-0e0", "-.0"].contains(&text), "{text}");
+            continue;
+        }
+        let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
+        assert!(!entry.contains("8000000000000000"), "{entry}");
+        assert!(entry.contains(&format!(r#"{{"unit":"mm","value":"{text}"}}"#)), "{entry}");
+        let record = |si: &str| format!(r#""si_hex":"{si}","text":"{text}""#);
+        let place = |si: &str| format!(r#""{si}","0x3f50624dd2f1a9fc""#);
+        let older = entry
+            .replace(&record("0000000000000000"), &record("8000000000000000"))
+            .replace(&place("0x0000000000000000"), &place("0x8000000000000000"));
+        assert_eq!(older.matches("8000000000000000").count(), 2, "{older}");
+        Workspace::default().replay(older.as_bytes()).unwrap();
+        // The text of the record is still that of the parameters.
+        let other = older.replace(&record("8000000000000000"), r#""si_hex":"8000000000000000","text":"-0.000""#);
+        assert!(Workspace::default().replay(other.as_bytes()).is_err(), "{text}");
     }
 }

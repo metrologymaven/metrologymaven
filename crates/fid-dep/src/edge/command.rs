@@ -105,8 +105,8 @@ fn params_schema() -> CValue {
                     "element",
                     obj([
                         ("type", text("string")),
-                        ("x-ref", text("element")),
                         ("pattern", text(ID_PATTERN)),
+                        ("x-ref", text("entity")),
                         ("description", text("The element whose dependencies and dependents are listed.")),
                     ]),
                 ),

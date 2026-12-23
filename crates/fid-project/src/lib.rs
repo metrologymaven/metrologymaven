@@ -47,10 +47,10 @@ pub use template_pkg::{
     UNNAMED_ENTRY_LABEL,
 };
 pub use tree::{
-    group_list_id, tree_index_id, DomainTranslate, Element, ElementName, ElementState, ElementTypeDef,
-    ElementTypeRegistry, Group, Slot, Tree, TreeError, TreeEvent, ELEMENTS_MOVED, ELEMENT_CREATED, ELEMENT_SLOT_SET,
-    GROUP_CREATED, GROUP_KIND, GROUP_LIST_KIND, MAX_BATCH_IDS, MAX_GROUP_DEPTH, MAX_NAME_CHARS, RENAMED,
-    TREE_INDEX_KIND, VISIBILITY_SET,
+    group_list_id, tree_index_id, Deleted, DomainTranslate, Element, ElementName, ElementState, ElementTypeDef,
+    ElementTypeRegistry, Group, Slot, Tree, TreeError, TreeEvent, ELEMENTS_DELETED, ELEMENTS_MOVED, ELEMENT_CREATED,
+    ELEMENT_SLOT_SET, GROUP_CREATED, GROUP_KIND, GROUP_LIST_KIND, MAX_BATCH_IDS, MAX_GROUP_DEPTH, MAX_NAME_CHARS,
+    MAX_REASON_CHARS, RENAMED, TREE_INDEX_KIND, VISIBILITY_SET,
 };
 pub use tree_cmds::{
     create_group, move_element, rename_element, set_visibility, tree_root_id, CREATE_GROUP, MOVE_ELEMENT,

@@ -407,3 +407,23 @@ fn ac12_a_reader_follows_a_writer() {
     let of_run = send(&mut reader, "project.list_stages@1", obj(&[("run", s(&run))]));
     assert_eq!(of_run.outcome, Outcome::Computed, "{of_run:?}");
 }
+
+/// `CORE.DEP.DELETE.STATE` AC-5: a deletion of something that the project does not have stops the opening,
+/// whichever list has it.
+#[test]
+fn a_deletion_of_what_is_not_there_is_not_passed_over() {
+    for list in ["elements", "scans", "selections"] {
+        let base = temp_dir("deleted-unknown");
+        let dir = new_project(&base);
+        let ids = |of: &str| CValue::Arr(if of == list { vec![s(GROUP)] } else { Vec::new() });
+        let body = obj(&[
+            ("elements", ids("elements")),
+            ("reason", CValue::Null),
+            ("scans", ids("scans")),
+            ("selections", ids("selections")),
+        ]);
+        append(&dir, with_events(vec![event("ElementsDeleted", body)]));
+        let why = not_opened(&base, &dir);
+        assert!(why.contains(GROUP), "{list}: {why}");
+    }
+}

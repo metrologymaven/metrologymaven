@@ -497,6 +497,14 @@ impl<'a> CadEvaluatorImpl<'a> {
 }
 
 impl CadEvaluator for CadEvaluatorImpl<'_> {
+    fn count(&self, domain: Domain) -> Option<u64> {
+        match domain {
+            Domain::Faces => Some(count(self.body().faces().len())),
+            Domain::Edges => Some(count(self.body().edges().len())),
+            _ => None,
+        }
+    }
+
     fn eval(
         &self,
         element: &GeometryElement,

@@ -30,9 +30,10 @@ use fid_bus::principal::{Principal, PrincipalKind};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_program::check::{run_may_issue, StepClass};
 use fid_program::stage::{is_known, RecordedStage, NOT_STAGE_BOUND};
-use fid_program::{check_in_force, CheckDiag, CheckResult, Module, Program, Uuid7};
+use fid_program::{check_in_force, Arg, CheckDiag, CheckResult, Module, Program, Step, StepKind, Uuid7};
 use fid_registry::query::Audience;
-use fid_registry::{CommandDef, DefError, Manifest, ManifestInForce};
+use fid_registry::{CommandDef, CommandRef, DefError, Manifest, ManifestInForce};
+use fid_surface::plain::{on_the_shop_floor, plain_numbers};
 use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -131,7 +132,7 @@ fn drafts() -> [Draft; 4] {
             description: "Reads a program file and makes it the open draft of its program ID. A file that is not in canonical form is canonicalised. Replacing an open draft needs its digest.",
             params: r#""expected_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The digest of the open draft to replace. Leave it out if the program has none."},"source":{"type":"string","minLength":1,"maxLength":4096,"path_like":true,"x-extensions":["json"],"description":"The program file, as a read-root handle."}"#,
             required: r#""source""#,
-            result: "COUNTS",
+            result: r#"COUNTS,"notes":{"type":"array","items":{"type":"string"},"description":"Numbers in the steps that have no unit, and what they are read as."}"#,
             fs_effect: "read_root",
             web_note: "The web build has no file-system roots for handles.",
             writes: true,
@@ -609,8 +610,50 @@ fn run_import(c: &Call<'_>) -> Reply {
         ));
     }
     let steps = crate::edit::written(old, &program, None, state.provenance(), c.is_person())?;
-    let (event, result) = c.written(program, before, steps)?;
+    let notes = notes(&program, &*c.manifest()?);
+    let (event, mut result) = c.written(program, before, steps)?;
+    result.insert("notes".into(), notes.map_or_else(|| CValue::Arr(Vec::new()), |(_, all)| all));
     Ok((vec![event], Some(CValue::Obj(result))))
+}
+
+/// Most numbers without a unit that are told of one program.
+const MOST_NOTES: usize = 20;
+
+/// What the numbers without a unit in the steps of `program` are read as, as the member of an answer. In a program
+/// they are in SI; who wrote it by hand may have meant millimetres.
+fn notes(program: &Program, manifest: &Manifest) -> Option<(String, CValue)> {
+    fn walk(steps: &[Step], manifest: &Manifest, out: &mut Vec<String>) {
+        for step in steps {
+            match &step.kind {
+                StepKind::If { branches, else_body } => {
+                    branches.iter().for_each(|b| walk(&b.body, manifest, out));
+                    walk(else_body, manifest, out);
+                }
+                StepKind::Loop { body, .. } => walk(body, manifest, out),
+                StepKind::Invoke { command, major, args, .. } => {
+                    let of = CommandRef { id: command.clone(), major: *major };
+                    let Some(def) = manifest.commands.get(&of) else { continue };
+                    let value = |a: &Arg| if let Arg::Literal(v) = a { v.clone() } else { CValue::Bool(true) };
+                    let args = args.iter().map(|(name, a)| (name.clone(), value(a))).collect();
+                    let id = format!("{command}@{major}");
+                    let plain = plain_numbers(&id, &def.params_schema, &args, &|_| true);
+                    out.extend(
+                        plain.iter().map(|p| format!("step {} ({id}), {}", step.step_id, p.note(&on_the_shop_floor))),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&program.main, manifest, &mut out);
+    program.subroutines.iter().for_each(|s| walk(&s.body, manifest, &mut out));
+    let more = out.len().saturating_sub(MOST_NOTES);
+    out.truncate(MOST_NOTES);
+    if more > 0 {
+        out.push(format!("and {more} more numbers without a unit"));
+    }
+    (!out.is_empty()).then(|| ("notes".to_string(), CValue::Arr(out.into_iter().map(CValue::Str).collect())))
 }
 
 fn run_lift(c: &Call<'_>) -> Reply {
@@ -640,7 +683,11 @@ fn run_check(c: &Call<'_>) -> Reply {
             Detail::new("this build holds only the running manifest"),
         ));
     }
-    Ok((Vec::new(), Some(result.to_value())))
+    let mut value = result.to_value();
+    if let (CValue::Obj(o), Ok(program)) = (&mut value, Program::parse(&bytes)) {
+        o.extend(notes(&program, &*c.manifest()?));
+    }
+    Ok((Vec::new(), Some(value)))
 }
 
 fn not_found(id: Uuid7) -> BusError {

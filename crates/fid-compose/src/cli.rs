@@ -7,7 +7,7 @@ use std::fmt::Display;
 
 use fid_bus_api::{ApiError, PortKind};
 use fid_canon::CValue;
-use fid_cli::dispatch::{Channel, ChannelKind, TargetKind, TargetTransport};
+use fid_cli::dispatch::{Advice, Channel, ChannelKind, TargetKind, TargetTransport};
 use fid_cli::target::{Connector, Holder, OpenError, OpenMode, ProjectRef};
 use fid_cli::tree::{emit, parse_tree, CliTree};
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError};
@@ -29,7 +29,7 @@ pub fn workspace_tree() -> Result<CliTree, HostError> {
     for (id, _) in crate::unwired_list() {
         tree.not_available.insert(CommandId::parse(&id).map_err(|e| failed("command tree", &e))?);
     }
-    Ok(tree)
+    tree.with_result_schemas(&manifest.bytes).map_err(|e| failed("command tree", &e))
 }
 
 /// The parameter schema of a command in the manifest in force.
@@ -52,12 +52,14 @@ pub struct HostConnector {
     host: InProcessHost,
     /// The majors that run without a project, as `name@major`.
     free: BTreeSet<String>,
+    advice: Advice,
 }
 
 impl HostConnector {
     pub fn new(host: InProcessHost) -> Result<HostConnector, HostError> {
         let free = host.runs_without_project()?;
-        Ok(HostConnector { host, free })
+        let advice = host.advice();
+        Ok(HostConnector { host, free, advice })
     }
 }
 
@@ -79,6 +81,8 @@ impl Connector for HostConnector {
     }
 
     fn confirm_human(&mut self) -> Result<(), ApiError> {
+        // Nobody is asked to confirm what cannot run; the reason is the answer.
+        self.host.check_running()?;
         self.host.confirm_human()
     }
 
@@ -87,6 +91,10 @@ impl Connector for HostConnector {
     }
 
     fn open(mut self: Box<Self>, project: ProjectRef, mode: OpenMode) -> Result<Box<dyn TargetTransport>, OpenError> {
+        // Every call then gets the reason, and the settings can be read also when a project is named.
+        if self.host.is_stopped() {
+            return Ok(self.without_project());
+        }
         let project = match project {
             ProjectRef::Handle(handle) => host::ProjectRef::Handle(handle),
             // A person types a path as seen from the folder they are in.
@@ -100,12 +108,19 @@ impl Connector for HostConnector {
             OpenMode::Write => fid_store::OpenMode::Write,
         };
         self.host.open_project(project, mode).map_err(open_error)?;
-        Ok(Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::Headless }))
+        Ok(Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::Headless, advice: self.advice }))
     }
 
     fn open_settings(self: Box<Self>) -> Result<Box<dyn TargetTransport>, OpenError> {
+        if self.host.is_stopped() {
+            return Ok(self.without_project());
+        }
         let transport = self.host.into_settings_transport().map_err(open_error)?;
-        Ok(Box::new(Session { transport, kind: TargetKind::None }))
+        Ok(Box::new(Session { transport, kind: TargetKind::None, advice: self.advice }))
+    }
+
+    fn advice(&self) -> Advice {
+        self.advice.clone()
     }
 
     fn app(&self) -> Option<fid_ctrl::client::Target> {
@@ -113,7 +128,7 @@ impl Connector for HostConnector {
     }
 
     fn without_project(self: Box<Self>) -> Box<dyn TargetTransport> {
-        Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::None })
+        Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::None, advice: self.advice })
     }
 }
 
@@ -141,6 +156,7 @@ fn open_error(e: HostError) -> OpenError {
 struct Session {
     transport: HostTransport,
     kind: TargetKind,
+    advice: Advice,
 }
 
 impl Drop for Session {
@@ -179,6 +195,10 @@ impl TargetTransport for Session {
 
     fn principal_kind(&self) -> PrincipalKind {
         surface_kind(self.transport.principal_kind())
+    }
+
+    fn advice(&self) -> Advice {
+        self.advice.clone()
     }
 
     fn take_warnings(&mut self) -> Vec<String> {

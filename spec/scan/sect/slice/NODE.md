@@ -51,7 +51,7 @@ The "slice and fit" workflow from large-volume metrology: take the points of a c
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/slice_cylinder_cloud` (10⁶ points on a 100 mm diameter cylinder along z, 0.01 mm noise, seed 47), when `fid compare section-slice-cloud --cloud c --def parallel:z0=0.05,step=0.01,count=3 --thickness 0.0004 --json` runs, then each slice count equals the brute-force count of points with |z − zᵢ| ≤ 0.2 mm.
+- **AC-1** Given fixture `fixtures/scan/slice_cylinder_cloud` (10⁶ points on a 100 mm diameter cylinder along z, 0.01 mm noise, seed 47), when `fid compare section-slice-cloud --cloud c --def parallel:z0=50mm,step=10mm,count=3 --thickness 0.4mm --json` runs, then each slice count equals the brute-force count of points with |z − zᵢ| ≤ 0.2 mm.
 - **AC-2** Given a slice from AC-1, when `fid compare section-fit-slice --slice s --fit circle2d-ls` runs, then the fitted diameter is 100 mm ± 5 µm and the feature records the slice link and the KRN algorithm ID.
 - **AC-3** Given the cloud replaced by a version scaled 1.001 in x and y, when the project recomputes, then the slice and the fit are recomputed and the diameter becomes 100.1 mm ± 5 µm.
 - **AC-4** Given a slice of thickness 1e-9 m with 0 or 1 points, the circle fit fails with KRN's degenerate-input error and journals nothing.

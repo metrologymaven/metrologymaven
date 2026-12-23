@@ -867,6 +867,26 @@ fn validated_params_are_valid_params() {
     assert_eq!(v.value(), &p);
 }
 
+/// A refusal says what the limit is and, where a pattern is all there is, what the value stands for.
+#[test]
+fn a_refusal_says_what_is_allowed() {
+    let schema = r#"{"type":"object","properties":{
+        "serial":{"type":"string","pattern":"^[A-Z0-9-]+$","description":"The serial of the part: capital letters, digits and -."},
+        "name":{"type":"string","maxLength":4},"share":{"type":"number","exclusiveMaximum":1},
+        "ids":{"type":"array","minItems":2}}}"#;
+    let schema = fid_bus::validate::Compiled::compile(&fid_canon::parse(schema.as_bytes()).unwrap()).unwrap();
+    for (params, says) in [
+        (r#"{"serial":"SN 2"}"#, "string does not match the pattern. What it is: The serial of the part: capital"),
+        (r#"{"name":"longer"}"#, "string is too long: 6 characters, at most 4"),
+        (r#"{"share":1}"#, "value is out of range: it must be less than 1"),
+        (r#"{"ids":[1]}"#, "array has too few items: 1, at least 2"),
+    ] {
+        let params = fid_canon::parse(params.as_bytes()).unwrap();
+        let why = schema.evaluate(&params, &NoHooks).unwrap_err().message;
+        assert!(why.contains(says), "{why}");
+    }
+}
+
 /// The entry of a call keeps no sign of a zero, so its handler sees none, wherever the number came from. The
 /// smallest numbers get through as they are, and what is no number at all does not.
 #[test]

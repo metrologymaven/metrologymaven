@@ -187,6 +187,15 @@ fn object(required: &[&str], properties: CValue) -> CValue {
     ])
 }
 
+/// The ID of an entity of the project, whatever its kind (D-123).
+fn entity_schema(description: &str) -> CValue {
+    let mut schema = id_schema(description);
+    if let CValue::Obj(members) = &mut schema {
+        members.insert("x-ref".to_string(), text("entity"));
+    }
+    schema
+}
+
 fn id_schema(description: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(description))])
 }
@@ -412,7 +421,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ]),
     );
 
-    let describe_params = object(&["id"], obj([("id", id_schema("Element ID to describe."))]));
+    let describe_params = object(&["id"], obj([("id", entity_schema("Element ID to describe."))]));
 
     let specs: [(QueryOp, &str, &str, CValue, CValue); 2] = [
         (

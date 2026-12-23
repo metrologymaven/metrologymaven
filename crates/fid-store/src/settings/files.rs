@@ -12,17 +12,21 @@
 //! as a whole is never overwritten by a command (`scope_not_writable`), so a person can repair
 //! it by hand without losing the other values.
 
+use super::machine::content::{self, Content, MACHINE_FORMAT};
+use super::SettingsRegistry;
 use super::{
     is_valid_key, MachineSettingsRefused, Scope, SettingWarning, SettingsError, WarningReason, MAX_SETTINGS,
     MAX_VALUE_BYTES,
 };
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
+use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// `format` of a settings file.
 pub const FILE_FORMAT: &str = "fid-settings/1";
@@ -64,22 +68,50 @@ pub(crate) struct Loaded {
     pub unreadable: bool,
 }
 
+impl Loaded {
+    /// Makes a change and gives the bytes of the file with it, which can be read again.
+    fn change(&mut self, (key, value): (&str, Option<&CValue>)) -> Result<Vec<u8>, String> {
+        match value {
+            Some(v) => self.values.insert(key.to_string(), v.clone()),
+            None => self.values.remove(key),
+        };
+        if self.values.len() > MAX_SETTINGS {
+            return Err(format!("more than {MAX_SETTINGS} values"));
+        }
+        let bytes = encode(&self.values).map_err(|e| format!("no canonical form ({e})"))?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
+            return Err(format!("it would be larger than {MAX_FILE_BYTES} bytes; remove values that no setting uses"));
+        }
+        Ok(bytes)
+    }
+}
+
 /// One settings file of the user or machine scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FileStore {
     scope: Scope,
     path: PathBuf,
+    managed: Arc<Managed>,
     origin: Origin,
 }
 
 /// Where the values of a [`FileStore`] come from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Origin {
     /// The file at the path, opened at each read.
     Path,
-    /// These bytes, read already; `None` if there was no file. The path only names it.
-    Bytes(Option<Vec<u8>>),
+    /// The machine file, read already; empty if there was none. The path only names it.
+    Read(Arc<Content>),
+    /// Nothing, because the file is not used, with the reason. It counts as unreadable.
+    Refused {
+        why: String,
+        /// Whether it can lock settings that nobody knows of now.
+        locks: bool,
+    },
 }
+
+/// The values that an administrator locked (`PLAT.DEPLOY.MCONF`, D-112), by key.
+type Managed = BTreeMap<String, CValue>;
 
 impl FileStore {
     /// A store for `scope` at `path`. `scope` must be [`Scope::User`] or [`Scope::Machine`];
@@ -88,23 +120,107 @@ impl FileStore {
         if scope == Scope::Project {
             return Err(SettingsError::Validation("project values are not stored in a settings file".into()));
         }
-        Ok(FileStore { scope, path, origin: Origin::Path })
+        Ok(FileStore { scope, path, origin: Origin::Path, managed: Arc::default() })
+    }
+
+    /// The same store on a computer whose administrator locked `managed`. In the machine store these
+    /// values stand before those of every scope, whatever a key allows, and none of these keys can
+    /// be changed ([`Source::Managed`](super::Source)). In the user store only the telemetry consent
+    /// counts. Whoever gives them has checked them against the schemas ([`FileStore::check_rules`]).
+    pub fn with_managed(mut self, managed: Managed) -> FileStore {
+        self.managed = Arc::new(managed);
+        self
+    }
+
+    /// All locked values.
+    pub fn all_managed(&self) -> &BTreeMap<String, CValue> {
+        &self.managed
+    }
+
+    /// The value that is locked for `key`.
+    pub fn managed(&self, key: &str) -> Option<&CValue> {
+        self.managed.get(key)
     }
 
     /// The machine settings of this computer, as they are now, if only an administrator can change them
     /// ([`super::machine`]). The store keeps what was read: it does not open the file again, and no
-    /// command can write through it.
+    /// command can write through it. What the file locks holds from here on; whether it is a rule that
+    /// can be followed, [`FileStore::check_rules`] says.
     pub fn machine() -> Result<FileStore, MachineSettingsRefused> {
         let (path, bytes) = super::machine::read()?;
-        let store = FileStore::read_already(path, bytes);
-        if store.load().unreadable {
-            return Err(MachineSettingsRefused::NotSettings(store.path));
-        }
-        Ok(store)
+        FileStore::read_already(path, bytes)
     }
 
-    pub(super) fn read_already(path: PathBuf, bytes: Option<Vec<u8>>) -> FileStore {
-        FileStore { scope: Scope::Machine, path, origin: Origin::Bytes(bytes) }
+    pub(super) fn read_already(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<FileStore, MachineSettingsRefused> {
+        let content = match bytes.map(|b| content::read(&b)).transpose() {
+            Ok(content) => content.unwrap_or_default(),
+            Err(fault) => return Err(MachineSettingsRefused::of(path, fault)),
+        };
+        let managed = Arc::new(content.locked.clone());
+        Ok(FileStore { scope: Scope::Machine, path, origin: Origin::Read(Arc::new(content)), managed })
+    }
+
+    /// Checks the rules of [`FileStore::machine`] against the settings there are (D-112 rule 4). `further`
+    /// is what the schema of a setting does not say about its value.
+    pub fn check_rules(
+        &self,
+        registry: &SettingsRegistry,
+        further: &dyn Fn(&str, &CValue) -> Result<(), String>,
+    ) -> Result<(), MachineSettingsRefused> {
+        match &self.origin {
+            Origin::Read(content) => {
+                content.check(registry, further).map_err(|what| MachineSettingsRefused::Rule(self.path.clone(), what))
+            }
+            Origin::Path | Origin::Refused { .. } => Ok(()),
+        }
+    }
+
+    /// Whether [`FileStore::machine`] found a file with a rule to check, so that a program without one
+    /// need not collect its settings.
+    pub fn has_content(&self) -> bool {
+        matches!(&self.origin, Origin::Read(c) if c.digest.is_some())
+    }
+
+    /// The SHA-256 of the file that [`FileStore::machine`] read.
+    pub fn file_digest(&self) -> Option<Digest> {
+        match &self.origin {
+            Origin::Read(content) => content.digest,
+            Origin::Path | Origin::Refused { .. } => None,
+        }
+    }
+
+    /// The machine settings where [`FileStore::machine`] refuses the file, for readers that go on. None
+    /// of its values count, and a read says that the file is unreadable. Whoever needs a machine setting
+    /// asks [`FileStore::refusal`] first, so that no default passes for what the administrator wants
+    /// (D-101).
+    pub fn refused(why: &MachineSettingsRefused) -> FileStore {
+        let path = super::machine_config_dir().unwrap_or_default();
+        let origin = Origin::Refused { why: why.to_string(), locks: why.stops() };
+        FileStore { scope: Scope::Machine, path, origin, managed: Arc::default() }
+    }
+
+    /// Why the file of [`FileStore::refused`] is not used.
+    pub fn refusal(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Refused { why, .. } => Some(why),
+            Origin::Path | Origin::Read(_) => None,
+        }
+    }
+
+    /// The names in the file of [`FileStore::machine`] that are no settings, in words.
+    pub fn ignored_names(&self, registry: &SettingsRegistry) -> Vec<String> {
+        match &self.origin {
+            Origin::Read(content) => content.ignored(registry),
+            Origin::Path | Origin::Refused { .. } => Vec::new(),
+        }
+    }
+
+    /// Why nobody can tell which settings are locked, if that is so. Then no value is sure to be in force.
+    pub fn locks_unknown(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Refused { why, locks: true } => Some(why),
+            _ => None,
+        }
     }
 
     /// The scope this file holds.
@@ -117,11 +233,20 @@ impl FileStore {
         &self.path
     }
 
+    /// What the file holds for `key`, whether or not it is valid; `None` too when it is unreadable.
+    pub fn stored(&self, key: &str) -> Option<CValue> {
+        self.load().values.remove(key)
+    }
+
     /// Reads the file. A missing file is empty; an unreadable one is reported, not an error.
     pub(crate) fn load(&self) -> Loaded {
         let bytes = match &self.origin {
             Origin::Path => read_bounded(&self.path),
-            Origin::Bytes(bytes) => Ok(bytes.clone()),
+            Origin::Read(content) => {
+                let Content { values, malformed_keys, .. } = content.as_ref();
+                return Loaded { values: values.clone(), malformed_keys: *malformed_keys, unreadable: false };
+            }
+            Origin::Refused { .. } => Err(()),
         };
         let bytes = match bytes {
             Ok(Some(b)) => b,
@@ -153,14 +278,21 @@ impl FileStore {
     /// Missing directories are created for the probe and returned, deepest first, so the caller
     /// removes them again ([`remove_created`]) if the change does not go ahead; on a refusal
     /// they are removed here.
-    pub(crate) fn check_writable(&self) -> Result<Vec<PathBuf>, SettingsError> {
+    ///
+    /// `change` is the change to come: the file must still be one that can be read after it.
+    pub(crate) fn check_writable(&self, change: (&str, Option<&CValue>)) -> Result<Vec<PathBuf>, SettingsError> {
         let not_writable = |why: &str| SettingsError::ScopeNotWritable(format!("{} settings file: {why}", self.scope));
-        if self.origin != Origin::Path {
-            return Err(not_writable("only an administrator changes it, and by hand"));
+        if let Some(why) = self.refusal() {
+            return Err(not_writable(why));
         }
-        if self.load().unreadable {
+        if self.origin != Origin::Path {
+            return Err(not_writable(&self.by_hand(change.0, change.1, true)));
+        }
+        let mut loaded = self.load();
+        if loaded.unreadable {
             return Err(not_writable("the file is unreadable; repair or remove it by hand"));
         }
+        loaded.change(change).map_err(|why| not_writable(&why))?;
         let dir = self.path.parent().ok_or_else(|| not_writable("no parent directory"))?;
         let mut created = Vec::new();
         let mut at = Some(dir);
@@ -171,13 +303,20 @@ impl FileStore {
             created.push(d.to_path_buf());
             at = d.parent();
         }
-        let probe = fs::create_dir_all(dir)
-            .map_err(|e| format!("cannot create the directory ({})", e.kind()))
-            .and_then(|()| temp_file(dir).map_err(|e| format!("cannot write ({})", e.kind())))
-            .and_then(|(tmp, file)| {
-                drop(file);
-                fs::remove_file(&tmp).map_err(|e| format!("cannot remove a probe file ({})", e.kind()))
-            });
+        // Another process that only looked removes the directory it made for that; then again.
+        let make = || fs::create_dir_all(dir).and_then(|()| temp_file(dir));
+        let again = |r: &io::Result<_>| matches!(r, Err(e) if e.kind() == io::ErrorKind::NotFound);
+        let mut probe = make();
+        for _ in 0..16 {
+            if !again(&probe) {
+                break;
+            }
+            probe = make();
+        }
+        let probe = probe.map_err(|e| format!("cannot write ({})", e.kind())).and_then(|(tmp, file)| {
+            drop(file);
+            fs::remove_file(&tmp).map_err(|e| format!("cannot remove a probe file ({})", e.kind()))
+        });
         if let Err(why) = probe {
             remove_created(&created);
             return Err(not_writable(&why));
@@ -185,29 +324,35 @@ impl FileStore {
         Ok(created)
     }
 
+    /// How a machine setting is changed: no command does it (D-101, D-112 rule 9). `value` has passed the
+    /// schema of the setting.
+    pub(crate) fn by_hand(&self, key: &str, value: Option<&CValue>, default: bool) -> String {
+        let value = value.and_then(|v| to_canonical_bytes(v).ok()).and_then(|b| String::from_utf8(b).ok());
+        let value = value.map(|v| if v.len() > 200 { "(this value)".to_string() } else { v });
+        by_hand(&self.path, key, value.as_deref(), default)
+    }
+
+    /// Brings the file up to a committed change of its scope. An entry comes only from the
+    /// settings commands ([`super::plan_change`]) or from the journal they committed it to.
+    pub fn apply(&self, entry: &super::ChangeEntry) -> Result<(), SettingsError> {
+        if entry.scope() != self.scope {
+            return Err(SettingsError::Validation(format!("a change of scope {} is not kept here", entry.scope())));
+        }
+        self.write_value(entry.key(), entry.value())
+    }
+
     /// Sets (`Some`) or removes (`None`) `key`, keeping every other value, by temp file and
     /// rename. Only the settings commands call this, after the journal commit.
     pub(crate) fn write_value(&self, key: &str, value: Option<&CValue>) -> Result<(), SettingsError> {
         let fault = |why: String| SettingsError::Storage(format!("{} settings file: {why}", self.scope));
         if self.origin != Origin::Path {
-            return Err(fault("only an administrator changes it, and by hand".into()));
+            return Err(fault(self.by_hand(key, value, true)));
         }
         let mut loaded = self.load();
         if loaded.unreadable {
             return Err(fault("the file became unreadable".into()));
         }
-        match value {
-            Some(v) => {
-                loaded.values.insert(key.to_string(), v.clone());
-            }
-            None => {
-                loaded.values.remove(key);
-            }
-        }
-        if loaded.values.len() > MAX_SETTINGS {
-            return Err(fault(format!("more than {MAX_SETTINGS} values")));
-        }
-        let bytes = encode(&loaded.values).map_err(|e| fault(format!("no canonical form ({e})")))?;
+        let bytes = loaded.change((key, value)).map_err(fault)?;
         let dir = self.path.parent().ok_or_else(|| fault("no parent directory".into()))?;
         fs::create_dir_all(dir).map_err(|e| fault(format!("cannot create the directory ({})", e.kind())))?;
         let (tmp, mut file) =
@@ -221,6 +366,30 @@ impl FileStore {
         sync_dir(dir);
         Ok(())
     }
+}
+
+/// What to write into the machine file at `path` for the setting `key`; without a value, what to take out.
+/// `default`: the computer can have a value for it that a user may change. Otherwise the setting can only be
+/// locked, and a line in `values` would do nothing.
+pub fn by_hand(path: &Path, key: &str, value: Option<&str>, default: bool) -> String {
+    let what = match value {
+        Some(v) if !default => format!(
+            "the line \"{key}\": {v} goes into \"locked\", in place of the line that is there for this setting. It \
+             holds for everybody then: each user has a value of their own otherwise, and there is no default of the \
+             computer. The file needs \"format\": \"{MACHINE_FORMAT}\""
+        ),
+        Some(v) => format!(
+            "the line \"{key}\": {v} goes into \"values\", in place of the line that is there for this setting. To \
+             lock it for everybody it goes into \"locked\" instead, and not into both. The file needs \
+             \"format\": \"{MACHINE_FORMAT}\""
+        ),
+        None => format!("the line \"{key}\" is taken out, if it is there"),
+    };
+    format!(
+        "no command changes the machine settings. An administrator does it by hand, with administrator rights, in \
+         {}: {what}. See docs/cli/first-project.md.",
+        path.display()
+    )
 }
 
 /// Removes directories [`FileStore::check_writable`] created, deepest first; only empty ones

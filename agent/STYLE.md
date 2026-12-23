@@ -11,7 +11,7 @@ The linter reports `file:line: rule: detail`. Prose read from a JSON field is re
 Prose never states a measured or computed value. Values of record live in result records, with their unit, uncertainty and provenance. In prose, a number followed by a length unit (such as nm, µm, mm, m, inch), an angle unit (such as deg, °, rad, arcmin) or `%` is flagged, unless it sits inside a fenced command example. Step numbers, version numbers and counts without a unit are fine, and so are temperatures (`°C`, `°F`, `degrees Celsius`) and "degrees of freedom".
 
 - Compliant: "Fit a cylinder to the scan and read its diameter from the result record."
-- Compliant: a fenced command example such as `fid demo fit-cylinder --max-gap 0.2 mm`.
+- Compliant: a fenced command example such as `fid demo fit-cylinder --max-gap 0.2mm`.
 - Non-compliant: "The bore measures 12.004 mm, so it passes."
 
 This is a heuristic [unverified]. A maintainer can allow one finding by adding `<rule> <line> <file>` to the allow list (`--allow`), reviewed in the pull request like any other change.

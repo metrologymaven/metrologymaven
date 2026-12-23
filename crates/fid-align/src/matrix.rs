@@ -52,12 +52,21 @@ pub struct ConversionRecord {
 }
 
 impl ConversionRecord {
+    /// The record without the name of the parameter, as frames and RPS runs keep it.
+    pub(crate) fn of(q: &AuthoredQuantity) -> CValue {
+        let si = format!("{:016x}", unsigned(q.si()).to_bits());
+        CValue::Obj(
+            [("si_hex", si), ("text", q.text().to_owned()), ("unit", q.unit().symbol().to_owned())]
+                .map(|(k, v)| (k.to_owned(), CValue::Str(v)))
+                .into(),
+        )
+    }
     fn from_qty(name: &str, q: &AuthoredQuantity) -> Self {
         Self {
             name: name.to_owned(),
             text: q.text().to_owned(),
             unit: q.unit().symbol().to_owned(),
-            si_hex: q.si_hex(),
+            si_hex: format!("{:016x}", unsigned(q.si()).to_bits()),
         }
     }
 
@@ -443,7 +452,7 @@ pub(crate) fn solve(params: &SetMatrixParams) -> Result<FormSolution, SetMatrixE
                 if !v.is_finite() {
                     return Err(SetMatrixError::NanInput);
                 }
-                parsed[i] = v;
+                parsed[i] = unsigned(v);
             }
             // Convert the 3 translation components from authored length_unit to SI metres via GEO.FRAME.UNITS.
             let t_indices = match order {
@@ -453,7 +462,7 @@ pub(crate) fn solve(params: &SetMatrixParams) -> Result<FormSolution, SetMatrixE
             let t_names = ["tx", "ty", "tz"];
             for (&idx, &name) in t_indices.iter().zip(t_names.iter()) {
                 let qty = parse_authored(&entries[idx], Unit::Length(lu))?;
-                parsed[idx] = qty.si();
+                parsed[idx] = unsigned(qty.si());
                 param_set.insert(name, qty.text(), qty.unit().symbol())?;
                 conversions.push(ConversionRecord::from_qty(name, &qty));
             }
@@ -470,7 +479,7 @@ pub(crate) fn solve(params: &SetMatrixParams) -> Result<FormSolution, SetMatrixE
             let mut t_m = [0.0_f64; 3];
             for (i, name) in ["tx", "ty", "tz"].iter().enumerate() {
                 let qty = parse_authored(&translation[i], Unit::Length(lu))?;
-                t_m[i] = qty.si();
+                t_m[i] = unsigned(qty.si());
                 param_set.insert(name, qty.text(), qty.unit().symbol())?;
                 conversions.push(ConversionRecord::from_qty(name, &qty));
             }
@@ -489,7 +498,7 @@ pub(crate) fn solve(params: &SetMatrixParams) -> Result<FormSolution, SetMatrixE
                     param_set.insert("angle", aq.text(), aq.unit().symbol())?;
                     conversions.push(ConversionRecord::from_qty("angle", &aq));
                     (
-                        RotationInput::AxisAngle { axis: ax, angle_rad: aq.si() },
+                        RotationInput::AxisAngle { axis: ax, angle_rad: unsigned(aq.si()) },
                         "trs:axis_angle".to_owned(),
                         Some(au.symbol().to_owned()),
                     )
@@ -499,7 +508,7 @@ pub(crate) fn solve(params: &SetMatrixParams) -> Result<FormSolution, SetMatrixE
                     let mut a_rad = [0.0_f64; 3];
                     for (i, name) in ["angle_0", "angle_1", "angle_2"].iter().enumerate() {
                         let aq = parse_authored(&angles[i], Unit::Angle(au))?;
-                        a_rad[i] = aq.si();
+                        a_rad[i] = unsigned(aq.si());
                         param_set.insert(name, aq.text(), aq.unit().symbol())?;
                         conversions.push(ConversionRecord::from_qty(name, &aq));
                     }
@@ -935,7 +944,16 @@ fn parse_finite_f64(text: &str) -> Result<f64, SetMatrixError> {
     if !v.is_finite() {
         return Err(SetMatrixError::NanInput);
     }
-    Ok(v)
+    Ok(unsigned(v))
+}
+
+/// A zero has no sign, as in the numbers that the bus gives. `-0` stays as it was written in the parameters.
+pub(crate) fn unsigned(x: f64) -> f64 {
+    if x == 0.0 {
+        0.0
+    } else {
+        x
+    }
 }
 
 fn euler_kind_str(k: EulerKind) -> &'static str {

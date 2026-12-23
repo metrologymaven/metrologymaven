@@ -1,0 +1,120 @@
+# Commands that the spec calls built, or that the help of `fid` shows, and that a user cannot use.
+# command | where it is missing | why, in one word | why, in one sentence.
+# `offered.rs` checks it: what is offered has to leave this list.
+
+accept.show_report | fid, fid mcp | not wired | Other commands of the acceptance write the report; none that shows it again is registered.
+check.eval_angle | fid, fid mcp | not wired | The calculation is there, and nothing gives it the elements of a project.
+check.eval_caliper | fid, fid mcp | not wired | The calculation is there, and nothing gives it the elements of a project.
+check.eval_deviation | fid, fid mcp | not wired | The calculation is there, and nothing gives it the elements of a project.
+check.eval_distance | fid, fid mcp | not wired | The calculation is there, and nothing gives it the elements of a project.
+egress.send | fid, fid mcp | not wired | The rules for sending something out are there; the command that sends by them is not written.
+export.file | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
+export.list_formats | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
+export.mesh_obj | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
+export.mesh_ply | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
+export.mesh_stl | fid, fid mcp | not wired | The writer is written and tested, and nothing connects it to a project.
+export.results_csv | fid, fid mcp | not wired | The writer is written and tested, and the export of results does not call it.
+export.results_report | fid, fid mcp | not wired | The writer is written and tested, and the export of results does not call it.
+gdt.create_characteristic | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
+gdt.define_datum | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
+gdt.edit_characteristic | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
+gdt.export_rule_status | fid, fid mcp | not wired | The rules can be read by other code only; nothing shows them to a user.
+gdt.get_dmt_row | fid, fid mcp | not wired | The rules can be read by other code only; nothing shows them to a user.
+gdt.get_result | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
+gdt.publish_defaults_profile | fid, fid mcp | not wired | A project cannot keep a profile of default rules yet.
+gdt.repoint_defaults_profile | fid, fid mcp | not wired | A project cannot keep a profile of default rules yet.
+gdt.resolve_chain | fid, fid mcp | not wired | The rules can be read by other code only; nothing shows them to a user.
+gdt.set_governing_spec | fid, fid mcp | not wired | The calculation is there, and a project cannot keep characteristics and datums yet.
+import.dmis_list_dialects | fid, fid mcp | not wired | The dialects of DMIS are known to the reader, and no command imports a DMIS program.
+import.file | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
+import.list_formats | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
+import.mesh_obj | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
+import.mesh_ply | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
+import.mesh_stl | fid, fid mcp | not wired | The reader is written and tested, and nothing connects it to a project.
+journal.supersede_record | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing replaces a released record in a project yet.
+migrate.generate_coverage | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: no code computes the coverage for it.
+project.find_elements_by_tag | fid, fid mcp | not wired | Tags and notes of an element are written and tested, and nothing registers the commands.
+project.replace_input | fid, fid mcp | not wired | The rules for a replaced input are written, and no command changes the project by them.
+project.set_metadata | fid, fid mcp | not wired | Tags and notes of an element are written and tested, and nothing registers the commands.
+project.set_tags | fid, fid mcp | not wired | Tags and notes of an element are written and tested, and nothing registers the commands.
+report.add_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.add_char_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.add_drawing_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep drawing sheets yet.
+report.add_item_fai | fid, fid mcp | not wired | The form of a first article inspection exists in code only; a project cannot keep one.
+report.align_block_layout | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep the layout of a report yet.
+report.bind_block | fid, fid mcp | not wired | Reports of a project are made by other commands; its blocks cannot be edited one by one yet.
+report.carry_drawing_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep drawing sheets yet.
+report.check_gauge | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep typed readings and gauges yet.
+report.create_fai | fid, fid mcp | not wired | The form of a first article inspection exists in code only; a project cannot keep one.
+report.enter_reading | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep typed readings and gauges yet.
+report.enter_series_reading | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep typed readings and gauges yet.
+report.export_balloon_pack | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.extract_drawing_text | fid, fid mcp | not wired | The text of a drawing can be read by other code only; nothing starts it for a project.
+report.generate_fai | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the data of a project to it.
+report.group_block_layout | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep the layout of a report yet.
+report.list_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.list_drawing_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep drawing sheets yet.
+report.list_reading | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep typed readings and gauges yet.
+report.move_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.move_block_layout | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep the layout of a report yet.
+report.order_block_layout | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep the layout of a report yet.
+report.propose_balloons | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.relink_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.remove_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.remove_item_fai | fid, fid mcp | not wired | The form of a first article inspection exists in code only; a project cannot keep one.
+report.renumber_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.save_report | fid, fid mcp | not wired | Reports of a project are made by other commands; its blocks cannot be edited one by one yet.
+report.set_break_block_layout | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep the layout of a report yet.
+report.set_chart_block | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the data of a project to it.
+report.set_drawing_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep balloons yet.
+report.set_header_fai | fid, fid mcp | not wired | The form of a first article inspection exists in code only; a project cannot keep one.
+report.set_image_block | fid, fid mcp | not wired | Reports of a project are made by other commands; its blocks cannot be edited one by one yet.
+report.set_page_layout | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep the layout of a report yet.
+report.set_size_drawing_balloon | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep drawing sheets yet.
+report.set_table_block | fid, fid mcp | not wired | Reports of a project are made by other commands; its blocks cannot be edited one by one yet.
+report.set_text_block | fid, fid mcp | not wired | Reports of a project are made by other commands; its blocks cannot be edited one by one yet.
+report.set_view_block | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the data of a project to it.
+report.show_fai | fid, fid mcp | not wired | The form of a first article inspection exists in code only; a project cannot keep one.
+report.show_layout_fai | fid, fid mcp | not wired | The layout of the form is known to other code only; nothing prints it for a user.
+report.show_layout_ppap | fid, fid mcp | not wired | The layout of the form is known to other code only; nothing prints it for a user.
+report.show_page_layout | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep the layout of a report yet.
+report.void_reading | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep typed readings and gauges yet.
+stats.build_chart | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.build_control_chart | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.compare_parts | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.compare_reference | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.compute_capability | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.compute_dataset | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.compute_limits | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.compute_summary | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.exclude_dataset | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.freeze_limits | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep control limits yet.
+stats.list_dashboard | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep dashboards yet.
+stats.list_dataset | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.open_dashboard | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep dashboards yet.
+stats.query_results | fid mcp | not for assistants | The catalogue belongs to a person and has the results of all their projects; an assistant works in one.
+stats.register_catalog | fid mcp | not for assistants | The catalogue belongs to a person and has the results of all their projects; an assistant works in one.
+stats.reinclude_dataset | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.reindex_catalog | fid mcp | not for assistants | The catalogue belongs to a person and has the results of all their projects; an assistant works in one.
+stats.save_dashboard | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep dashboards yet.
+stats.save_dataset | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.save_query_catalog | fid mcp | not for assistants | The catalogue belongs to a person and has the results of all their projects; an assistant works in one.
+stats.step_dataset | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
+stats.unfreeze_limits | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep control limits yet.
+stats.unregister_catalog | fid mcp | not for assistants | The catalogue belongs to a person and has the results of all their projects; an assistant works in one.
+validate.register_golden | fid, fid mcp | not wired | The register of reference results is written, and no command fills it.
+verify.check_chain | fid, fid mcp | other program | The separate program fid-verify has it, so that a receiver needs no fid.
+verify.check_signature | fid, fid mcp | other program | The separate program fid-verify has it, so that a receiver needs no fid.
+verify.inspect_package | fid, fid mcp | other program | The separate program fid-verify has it, so that a receiver needs no fid.
+verify.list_files | fid mcp | other program | The separate program fid-verify has it, so that a receiver needs no fid.
+verify.package | fid, fid mcp | other program | The separate program fid-verify has it, so that a receiver needs no fid.
+verify.replay | fid mcp | other program | The separate program fid-verify has it, so that a receiver needs no fid.
+view.add_label | fid, fid mcp | not wired | The label is there as a type; no command that makes, edits or removes one was ever registered.
+view.apply_layout | fid, fid mcp | not wired | The layout of the window is known to other code only; no command is registered.
+view.edit_label | fid, fid mcp | not wired | The label is there as a type; no command that makes, edits or removes one was ever registered.
+view.fly_to | fid, fid mcp | not wired | The camera can be moved by other code only; no command is registered.
+view.get_render_info | fid, fid mcp | not wired | The renderer knows what it draws with, and no command that tells it is registered.
+view.list_layouts | fid, fid mcp | not wired | The layout of the window is known to other code only; no command is registered.
+view.remove_label | fid, fid mcp | not wired | The label is there as a type; no command that makes, edits or removes one was ever registered.
+view.save_layout | fid, fid mcp | not wired | The layout of the window is known to other code only; no command is registered.
+view.set_camera | fid, fid mcp | not wired | The camera can be moved by other code only; no command is registered.

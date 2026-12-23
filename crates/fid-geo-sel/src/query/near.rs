@@ -182,7 +182,8 @@ impl NearEvaluatorImpl<'_> {
                         return Err(invalid("cancelled"));
                     }
                     let p = queries.point(i).ok_or_else(|| invalid("missing query point"))?;
-                    if !index.radius(p, d).map_err(invalid)?.is_empty() {
+                    // The nearest one decides; a list of all within `d` can be as long as the element.
+                    if index.knn(p, 1).map_err(invalid)?.first().is_some_and(|n| n.dist2 <= d * d) {
                         output.push(i)?;
                     }
                 }

@@ -1086,6 +1086,18 @@ fn result_schema() -> CValue {
             ob([
                 ("diagnostics", ob([("type", s("array")), ("items", diag)])),
                 ("manifest_digest", digest()),
+                (
+                    "notes",
+                    ob([
+                        ("type", s("array")),
+                        ("items", ob([("type", s("string"))])),
+                        (
+                            "description",
+                            s("Numbers in the steps that have no unit, and what they are read as. Left out if there \
+                               are none."),
+                        ),
+                    ]),
+                ),
                 ("passed", ob([("type", s("boolean"))])),
                 (
                     "program_class",

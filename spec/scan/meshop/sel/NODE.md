@@ -54,7 +54,7 @@ The geometry-driven selection tools scan-inspection users rely on to pick parts 
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/mesh_cube_filleted` (100 mm cube, 5 mm edge fillets, 4·10⁵ triangles), when `fid mesh select-patch --seed <top-face triangle> --angle 0.035 --json` runs, then the selection equals the analytically known top-face triangle set (all triangles with centroid on the top face and none on fillets).
+- **AC-1** Given fixture `fixtures/scan/mesh_cube_filleted` (100 mm cube, 5 mm edge fillets, 4·10⁵ triangles), when `fid mesh select-patch --seed <top-face triangle> --angle 0.035rad --json` runs, then the selection equals the analytically known top-face triangle set (all triangles with centroid on the top face and none on fillets).
 - **AC-2** Given the same fixture, when `fid mesh select-curvature --min 80 --max 120` runs (a 5 mm cylindrical fillet has mean curvature 1/(2·0.005) = 100 1/m), then the selection agrees with the fixture's labelled edge-fillet triangle set on at least 98 % of triangles, and contains no flat-face triangle [unverified threshold].
 - **AC-3** Given fixture `fixtures/scan/mesh_two_shells` (outer and inner concentric spheres) and a through-selection of a lasso covering both, when `fid mesh select-visible` runs with the fixture camera, then only outer-shell triangles remain.
 - **AC-4** Given any selection from AC-1, when `fid mesh delete-selection` and `fid mesh isolate-selection` run, then their triangle counts sum to the input count and the input digest is unchanged.
