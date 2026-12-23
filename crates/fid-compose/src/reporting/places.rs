@@ -2,6 +2,7 @@
 
 use super::about::{cell, number, strong};
 use super::data::Place;
+use super::left_out::{LeftOut, Why};
 use super::scans::millimetres;
 use fid_bus::error::BusError;
 use fid_canon::CValue;
@@ -57,6 +58,18 @@ impl Points {
 
     pub fn is_empty(&self) -> bool {
         self.results.is_empty()
+    }
+
+    /// The places that the report has.
+    pub fn ids(&self) -> BTreeSet<Uuid> {
+        self.results.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// Takes out a place whose scan was measured in the removed `stage`.
+    pub fn leave_out(&mut self, id: &Uuid, stage: Option<String>) -> Option<LeftOut> {
+        let (id, of) = self.results.remove(self.results.iter().position(|(other, _)| other == id)?);
+        let bad = matches!(compared(&of), Some(Place::Above | Place::Below)).then(|| "outside its limits".to_owned());
+        Some(LeftOut { stage, bad, ..LeftOut::new(Why::Removed, name(&id, &of)) })
     }
 
     fn against(&self, id: &Uuid, of: &PointResult) -> String {

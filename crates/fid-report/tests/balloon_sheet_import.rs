@@ -388,6 +388,9 @@ fn registry_command_defs_validate_params_and_results_and_dry_run() {
     assert_eq!(defs[1].id.as_str(), "report.list_drawing_balloon");
     assert_eq!(defs[2].id.as_str(), "report.set_size_drawing_balloon");
     assert_eq!(defs[3].id.as_str(), "report.carry_drawing_balloon");
+    // The bus checks the parameter as a path only if it is marked as one.
+    let paths: Vec<_> = defs.iter().map(fid_bus::policy::fs::path_like_params).collect();
+    assert_eq!(paths, [vec!["file".to_string()], vec![], vec![], vec![]]);
 
     let add_params_schema = Compiled::compile(&defs[0].params_schema).expect("compile add params schema");
     let add_result_schema = Compiled::compile(&defs[0].result_schema).expect("compile add result schema");

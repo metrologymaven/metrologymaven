@@ -38,8 +38,8 @@ impl Project {
         ids: Vec<ReadingId>,
     ) -> Result<(EnteredSeries, Vec<Reading>), SeriesError> {
         let dry_run = step["dry_run"] == CValue::Bool(true);
-        let stamp = SeriesStamp { ids, operator: self.operator.clone(), at: Utc::parse(st(&step["at"])).unwrap() };
-        let entered = execute_series(&self.readings, &self.results, self.env(), who, stamp, &step["params"], dry_run)?;
+        let stamp = SeriesStamp { ids, operator: self.actor(who), at: Utc::parse(st(&step["at"])).unwrap() };
+        let entered = execute_series(&self.readings, &self.results, self.env(), stamp, &step["params"], dry_run)?;
         let Some(event) = entered.event().unwrap() else { return Ok((entered, Vec::new())) };
         let entry = self.journal(event.canonical_bytes().unwrap());
         let stored = commit_series(&mut self.readings, &mut self.results, &entered, entry)?.to_vec();
@@ -201,17 +201,28 @@ fn ac3_at_most_500_readings() {
     assert_eq!((out.outcome, out.readings), (ReplayOutcome::Identical, p.readings));
 }
 
-/// AC-4: the handler refuses an agent and a script too. The definition is checked with the others.
+/// AC-4: an agent and a script enter a series too, and every reading says who did.
 #[test]
-fn ac4_only_a_person_enters_a_series() {
-    let mut p = project();
-    let step = p.step("ac1");
-    let before = p.state();
-    for who in [Principal::Agent, Principal::Script] {
-        let refused = p.series(who, &step).unwrap_err();
-        assert_eq!(refused, SeriesError::Entry(EntryError::HumanRequired));
+fn ac4_everybody_enters_a_series_and_it_says_who() {
+    for (who, name) in [(Principal::Agent, "agent:Assistant 1"), (Principal::Script, "script:nightly")] {
+        let mut p = project();
+        let (_, readings) = p.series(who, &p.step("ac1")).unwrap();
+        assert_eq!(readings.len(), 5);
+        for r in &readings {
+            assert_eq!(r.reading().operator.to_string(), name);
+            assert_eq!(
+                p.results
+                    .get_stage(
+                        Principal::Human,
+                        &r.reading().run,
+                        &r.reading().characteristic,
+                        r.reading().stage.as_ref()
+                    )
+                    .unwrap(),
+                r.record()
+            );
+        }
     }
-    assert_eq!(p.state(), before);
 }
 
 /// A gauge cannot read a thread. That is said once for the series and not for each value.
@@ -259,8 +270,7 @@ fn a_series_is_committed_whole_or_not_at_all() {
         at: Utc::parse(st(&step["at"])).unwrap(),
     };
     let plan = |params: &CValue, first: usize, dry_run: bool| {
-        let human = Principal::Human;
-        execute_series(&p.readings, &p.results, p.env(), human, stamp(first), params, dry_run).unwrap()
+        execute_series(&p.readings, &p.results, p.env(), stamp(first), params, dry_run).unwrap()
     };
     let (late, dry) = (plan(&step["params"], 0, false), plan(&step["params"], 0, true));
     let mut last = step.clone();
@@ -268,7 +278,7 @@ fn a_series_is_committed_whole_or_not_at_all() {
     let last = {
         let mut stamp = stamp(5);
         stamp.ids.truncate(1);
-        execute_series(&p.readings, &p.results, p.env(), Principal::Human, stamp, &last["params"], false).unwrap()
+        execute_series(&p.readings, &p.results, p.env(), stamp, &last["params"], false).unwrap()
     };
     let (mut readings, mut results) = (ReadingStore::new(), ResultStore::new());
     let refused = commit_series(&mut readings, &mut results, &dry, Digest::TOMBSTONE).map(<[Reading]>::len);

@@ -286,7 +286,25 @@ fn evidence(dir: &Path, packages: &Path, plan: &mut Plan<'_>) -> Result<Evidence
     Ok((results, named))
 }
 
+/// Remove the verdict of an earlier run below `out`.
+fn withdraw(out: &Path) -> Result<(), String> {
+    let packages = out.join("packages");
+    for dir in [out, packages.as_path()] {
+        if fs::symlink_metadata(dir).is_ok_and(|m| linked(&m)) {
+            return Err("refusing linked output root".into());
+        }
+    }
+    match fs::remove_file(packages.join("gate.json")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("gate.json: {e}")),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
+    // Before anything can be refused, the flags included: a refusal must leave no verdict to read.
+    for pair in args.windows(2).filter(|pair| pair[0] == "--out" && !pair[1].starts_with("--")) {
+        withdraw(Path::new(&pair[1]))?;
+    }
     let opts = flags(
         args,
         &[
@@ -302,18 +320,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             "--phase",
         ],
     )?;
-    // Withdraw the verdict of an earlier run first: any refusal below must leave none to read.
-    let out = Path::new(required(&opts, "--out")?);
-    let packages = out.join("packages");
-    for dir in [out, packages.as_path()] {
-        if fs::symlink_metadata(dir).is_ok_and(|m| linked(&m)) {
-            return Err("refusing linked output root".into());
-        }
-    }
-    match fs::remove_file(packages.join("gate.json")) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("gate.json: {e}")),
-        _ => {}
-    }
+    let packages = Path::new(required(&opts, "--out")?).join("packages");
     let doc = json(&read(Path::new(required(&opts, "--plan")?), MAX_PLAN)?)?;
     let mut plan = validate(&doc)?;
     // A plan that leaves out a platform or an app would pass without its build.

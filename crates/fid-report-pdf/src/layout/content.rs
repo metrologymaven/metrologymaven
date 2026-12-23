@@ -6,6 +6,7 @@
 use super::LayoutError;
 use fid_canon::CValue;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 pub type Object = BTreeMap<String, CValue>;
 type Refusal = &'static str;
@@ -26,23 +27,42 @@ pub enum Content {
     Table(Table),
 }
 
+/// How a cell looks besides its type. None of these says anything that the text does not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Look {
+    #[default]
+    Plain,
+    /// On a light ground, as the name of the field beside it.
+    Label,
+    /// In grey, as the words that stand where a value is missing.
+    Faint,
+    /// On a light ground and in bold type: look here first.
+    Marked,
+}
+
 /// What a cell of a table shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     pub text: String,
-    /// Not to be broken between two characters, only at a space: half a number would be another number.
+    /// To be broken only between two words, such as a serial number. A number with its unit never is ([`unbroken`]).
     pub whole: bool,
     /// In bold type, as a value outside its limits is. Its text says so too.
     pub strong: bool,
+    pub look: Look,
 }
 
 impl Shown {
     fn name(text: &str) -> Shown {
-        Shown { text: text.to_owned(), whole: false, strong: false }
+        Shown { text: text.to_owned(), whole: false, strong: false, look: Look::Plain }
     }
 
     fn whole(text: &str) -> Shown {
-        Shown { text: text.to_owned(), whole: true, strong: false }
+        Shown { text: text.to_owned(), whole: true, strong: false, look: Look::Plain }
+    }
+
+    /// The range of the text whose words must not be broken.
+    pub(super) fn never_broken(&self) -> Option<Range<usize>> {
+        self.whole.then_some(0..self.text.len())
     }
 }
 
@@ -56,8 +76,22 @@ pub struct Table {
     /// Rows that stay on one page if they fit on one, each with its cells.
     pub groups: Vec<Vec<Vec<Shown>>>,
     pub notes: Vec<String>,
+    /// What the signs of each row stand for, for a reader that shows a row without the table. Empty if the
+    /// table does not say it; otherwise one entry for each row of `groups`. `notes` has each of them once.
+    pub row_notes: Vec<Vec<String>>,
     /// The keys of the columns that the template asks for and the report does not have.
     pub absent: Vec<String>,
+    /// How a form shows it; none for any other table.
+    pub form: Option<Form>,
+}
+
+/// A table with a ruled box around every cell.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Form {
+    /// The heading, in a bar over the table.
+    pub band: Option<Shown>,
+    /// The width of each column in percent of the page. None if the texts decide.
+    pub widths: Option<Vec<u8>>,
 }
 
 /// The signs of the labels, in the order in which they are first used.
@@ -104,12 +138,13 @@ pub fn read(block: &str, kind: &str, payload: &CValue, report: &str) -> Result<C
         ("table", None) => Err("a table without a repeated row is not supported"),
         _ => Err("no layout for this kind"),
     });
-    content.map_err(|reason| LayoutError::UnsupportedBlock { block: block.to_owned(), reason })
+    content.map_err(|reason| LayoutError::UnsupportedBlock { block: block.to_owned(), reason: reason.into() })
 }
 
 fn text_block(payload: &Object, report: &str) -> Result<Content, Refusal> {
     let Some(runs) = payload.get("runs") else {
-        let heading = optional_text(payload, "key").is_some_and(|key| key.ends_with("heading"));
+        let heading = optional_text(payload, "key").is_some_and(|key| key.ends_with("heading"))
+            || payload.get("heading") == Some(&CValue::Bool(true));
         return Ok(Content::Text {
             parts: vec![Part::Text(text(payload, "text")?.to_owned())],
             heading,
@@ -147,7 +182,7 @@ fn column_group(payload: &Object) -> Result<Table, Refusal> {
         groups.push(vec![vec![number, Shown::name(text(column, "kind")?), Shown::name(text(column, "id")?)]]);
     }
     let titles = ["Column", "Kind", "ID"].map(Shown::whole).into();
-    Ok(Table { titles, repeated: 1, named: 1, groups, notes: vec![], absent: vec![] })
+    Ok(Table { titles, repeated: 1, named: 1, groups, notes: vec![], row_notes: vec![], absent: vec![], form: None })
 }
 
 /// The results of a stage, one below the other.
@@ -288,17 +323,24 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
         if ids || !is_plain(&name) || named.get(name.as_str()).is_some_and(|n| *n > 1) {
             name = format!("{name}\n{}", text(row, "characteristic_id")?);
         }
-        let mut required: [String; RESULTS.len()] = Default::default();
-        required[0] = shown(row, "nominal", "", &mut notes)?;
+        let nominal = shown(row, "nominal", "", &mut notes)?;
+        let (mut lower, mut upper) = (String::new(), String::new());
         if limits && member(row, "limits")? != &CValue::Null {
             let of_row = object(member(row, "limits")?)?;
-            required[1] = shown(of_row, "lower", "min ", &mut notes)?;
-            required[2] = shown(of_row, "upper", "max ", &mut notes)?;
+            lower = shown(of_row, "lower", "min ", &mut notes)?;
+            upper = shown(of_row, "upper", "max ", &mut notes)?;
         }
-        if kept.len() < 3 {
+        let asked = if kept.len() < 3 {
             // One row for the nominal value and one for both limits.
-            let limits = [&required[1], &required[2]].map(String::as_str);
-            required[1] = limits.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(", ");
+            let limits = [lower, upper].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>();
+            vec![nominal, limits.join(", ")]
+        } else {
+            vec![nominal, lower, upper]
+        };
+        // They stand in the rows that are kept, whichever those are: a limit must not go with a row left out.
+        let mut required: [String; RESULTS.len()] = Default::default();
+        for (i, text) in kept.iter().zip(asked) {
+            required[*i] = text;
         }
         let mut group: Vec<Vec<Shown>> = RESULTS
             .iter()
@@ -334,7 +376,7 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
     notes.splice(0..0, said.collect::<Vec<_>>());
     notes.extend(absent.iter().map(|(_, title)| format!("This report does not have the column \"{title}\".")));
     let absent = absent.iter().map(|(key, _)| (*key).to_owned()).collect();
-    Ok(Table { titles, repeated: 3, named: 2, groups, notes, absent })
+    Ok(Table { titles, repeated: 3, named: 2, groups, notes, row_notes: vec![], absent, form: None })
 }
 
 /// The value `key` with `word` in front, or nothing if there is none.
@@ -369,6 +411,183 @@ fn stage_results(of_stage: &Object, kept: &[usize], notes: &mut Notes) -> Result
     Ok(shown)
 }
 
+/// The look of a form, if `payload` has one: `{"band": text, "widths": [percent]}`.
+pub fn form(payload: &Object, columns: usize) -> Result<Option<Form>, Refusal> {
+    let Some(of) = payload.get("form_look") else { return Ok(None) };
+    let of = object(of)?;
+    let band = optional_text(of, "band").map(|band| Shown { strong: true, look: Look::Label, ..Shown::name(band) });
+    if !of.contains_key("widths") {
+        return Ok(Some(Form { band, widths: None }));
+    }
+    let width = |w: &CValue| match w {
+        CValue::Str(w) => w.parse::<u8>().map_err(|_| "a width that is no number"),
+        _ => Err("a width that is no text"),
+    };
+    let widths = list(of, "widths")?.iter().map(width).collect::<Result<Vec<_>, _>>()?;
+    if widths.len() != columns || widths.contains(&0) || widths.iter().map(|w| u32::from(*w)).sum::<u32>() > 100 {
+        return Err("widths that do not fit the columns");
+    }
+    Ok(Some(Form { band, widths: Some(widths) }))
+}
+
+fn texts(of: &[CValue]) -> Result<Vec<String>, Refusal> {
+    let text = |v: &CValue| if let CValue::Str(v) = v { Ok(v.clone()) } else { Err("a note that is no text") };
+    of.iter().map(text).collect()
+}
+
+/// The notes of each row of a table that signs its texts itself, such as `[a] uncertainty not evaluated`; empty
+/// if it has none. A note belongs to rows, so that no reader of the table can lose it.
+pub fn row_notes(payload: &Object) -> Result<Vec<Vec<String>>, Refusal> {
+    if payload.contains_key("notes") {
+        return Err("notes that do not say to which rows they belong");
+    }
+    if !payload.contains_key("row_notes") {
+        return Ok(vec![]);
+    }
+    let of_rows = list(payload, "row_notes")?;
+    if of_rows.len() != list(payload, "rows")?.len() {
+        return Err("notes for another number of rows");
+    }
+    let of_row = |v: &CValue| if let CValue::Arr(v) = v { texts(v) } else { Err("the notes of a row are no list") };
+    let of_rows = of_rows.iter().map(of_row).collect::<Result<Vec<_>, _>>()?;
+    let mut meanings = BTreeMap::new();
+    for note in of_rows.iter().flatten() {
+        let (sign, _) =
+            note.split_once("] ").filter(|(sign, _)| sign.starts_with('[')).ok_or("a note without a sign")?;
+        if *meanings.entry(sign).or_insert(note) != note {
+            return Err("a sign with two meanings");
+        }
+    }
+    Ok(of_rows)
+}
+
+/// Each of these notes once, in the order of their signs.
+fn signed(row_notes: &[Vec<String>]) -> Vec<String> {
+    let mut notes: Vec<&String> = row_notes.iter().flatten().collect();
+    notes.sort_by_key(|note| (note.find(']'), *note));
+    notes.dedup();
+    notes.into_iter().cloned().collect()
+}
+
+/// What a table says when it has no rows.
+pub fn none(payload: &Object) -> Option<&str> {
+    optional_text(payload, "none")
+}
+
+/// A longer word with letters is no number, but an identifier or a digest.
+const MAX_NUMBER: usize = 30;
+/// Nor is a longer word without letters: it has no room on one line.
+const MAX_DIGITS: usize = 80;
+/// Most characters of a word that can be the unit of the number before it, as `arcmin` or `N\u{b7}m`.
+const MAX_UNIT: usize = 6;
+/// A longer word is a digest or a path, whose parts can stand below each other.
+const MAX_IDENTIFIER: usize = 40;
+/// What can stand around a number or a unit and does not belong to it.
+const AROUND: [char; 8] = ['(', ')', '[', ']', '"', ',', ';', ':'];
+
+/// `8.031`, `-0.5,`, `(7`, `8.000-8.025`, `1.25x10^-5`, `12.5mm`, `\u{d8}25`, `C1021` or `MTR-1001`: digits with what
+/// is written between them, and with up to four other characters on each side. A number without other characters can
+/// be longer.
+fn is_number(word: &str) -> bool {
+    const BETWEEN: &str = ".,:-\u{2013}\u{2212}+\u{b1}/xX*\u{d7}\u{b7}^eE\u{b0}'\u{2032}\u{2033}\u{a0}\u{202f}\u{2009}";
+    let word = word.trim_matches(AROUND).trim_end_matches('.');
+    let digits = |c: char| c.is_ascii_digit();
+    let (Some(first), Some(last)) = (word.find(digits), word.rfind(digits)) else { return false };
+    let others = |part: Option<&str>| part.map_or(usize::MAX, |part| part.chars().count());
+    let (before, after) = (others(word.get(..first)), others(word.get(last + 1..)));
+    let number = word.get(first..=last).is_some_and(|n| n.chars().all(|c| digits(c) || BETWEEN.contains(c)));
+    let most = if before.max(after) <= 1 { MAX_DIGITS } else { MAX_NUMBER };
+    number && before.max(after) <= 4 && word.chars().count() <= most
+}
+
+/// Whether `word` can be a unit. Every short word can: a unit that a list does not have would be torn from its
+/// number, and a line that ends one word earlier harms nobody. A unit has one digit at most, as in `mm2` or `s-2`.
+fn can_be_unit(word: &str) -> bool {
+    let word = word.trim_matches(AROUND).trim_end_matches('.');
+    word.chars().count() <= MAX_UNIT
+        && word.chars().filter(char::is_ascii_digit).count() <= 1
+        && word.chars().next().is_some_and(|c| !c.is_ascii_digit() && !"-+/\u{b1}".contains(c))
+}
+
+/// Most groups of digits in a number.
+const MAX_GROUPS: usize = 5;
+
+/// Whether `word` can be the start of a number with blanks between its thousands, or a group within it: `1`, `-12`
+/// or `000`.
+fn is_group(word: &str) -> bool {
+    let digits = word.trim_start_matches(AROUND).trim_start_matches(['+', '-', '\u{2212}', '\u{b1}']);
+    (1..=3).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `word` can go on such a number: three digits, and after them its decimals: `000`, `500,` or `000.25`.
+fn is_thousands(word: &str) -> bool {
+    let word = word.trim_end_matches(AROUND).trim_end_matches('.');
+    let (group, rest) = word.split_at_checked(3).unwrap_or((word, ""));
+    group.len() == 3
+        && group.bytes().all(|b| b.is_ascii_digit())
+        && (rest.is_empty() || rest.strip_prefix(['.', ',']).is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// Whether a line may not end between `before` and `after`, two words with one blank between them: `8.031 mm`,
+/// `+0.025 / 0`, `25 N / mm\u{b2}`, `\u{b1} 0.020`. `part` is what is kept together up to and with `before`.
+fn belong_together(part: &str, before: &str, after: &str) -> bool {
+    const SIGNS: [&str; 5] = ["/", "\u{b1}", "+", "-", "\u{2212}"];
+    let of_number = part.split(' ').next().is_some_and(is_number);
+    if is_group(before) && is_thousands(after) && part.split(' ').count() < MAX_GROUPS {
+        return true;
+    }
+    // A unit follows a number and no other unit, or a text of short words would be one part.
+    let first = part.rsplit(' ').skip(1).find(|word| !is_group(word)).is_none_or(|sign| SIGNS.contains(&sign));
+    let ends = before.ends_with([',', ';', ':', '.', ')', ']']);
+    match (before, after) {
+        ("/", after) if of_number => is_number(after) || can_be_unit(after),
+        (sign, after) if SIGNS.contains(&sign) => is_number(after),
+        (_, "/") => of_number,
+        (before, after) => first && !ends && is_number(before) && can_be_unit(after),
+    }
+}
+
+/// The parts of `text` within which no line may end, because half of a number would be another number: each number
+/// with its unit, and with `whole` every other word too.
+pub fn unbroken(text: &str, whole: bool) -> Vec<Range<usize>> {
+    let mut parts: Vec<Range<usize>> = Vec::new();
+    // The word before, if the last of `parts` goes up to it.
+    let mut before: Option<&str> = None;
+    let mut start = 0;
+    for piece in text.split_inclusive([' ', '\t', '\n', '\r']) {
+        let word = piece.trim_end_matches([' ', '\t', '\n', '\r']);
+        let range = start..start + word.len();
+        start += piece.len();
+        if !word.is_empty() {
+            match (before, parts.last_mut()) {
+                (Some(before), Some(last))
+                    if belong_together(text.get(last.clone()).unwrap_or_default(), before, word) =>
+                {
+                    last.end = range.end;
+                }
+                _ => parts.push(range),
+            }
+        }
+        before = (!word.is_empty() && piece[word.len()..] == *" ").then_some(word);
+    }
+    let number = |part: &Range<usize>| text.get(part.clone()).is_some_and(|part| is_number(part) || part.contains(' '));
+    parts.retain(|part| whole || number(part));
+    parts
+}
+
+/// The words of `text` with a digit, such as `SN-HOUSING-2026-0001`. A line ends within one only where its column has
+/// no room for the whole word.
+pub fn identifiers(text: &str) -> Vec<Range<usize>> {
+    let mut start = 0;
+    let word = |piece: &str| {
+        let word = piece.trim_end_matches([' ', '\t', '\n', '\r']);
+        let range = start..start + word.len();
+        start += piece.len();
+        (word.contains(|c: char| c.is_ascii_digit()) && word.chars().count() <= MAX_IDENTIFIER).then_some(range)
+    };
+    text.split_inclusive([' ', '\t', '\n', '\r']).filter_map(word).collect()
+}
+
 /// A table with a header and as many cells in every row.
 fn plain(payload: &Object) -> Result<Table, Refusal> {
     let mut titles = Vec::new();
@@ -385,15 +604,49 @@ fn plain(payload: &Object) -> Result<Table, Refusal> {
         }
         groups.push(vec![cells.iter().map(|c| cell(c, &mut notes)).collect::<Result<Vec<_>, _>>()?]);
     }
-    Ok(Table { titles, repeated: 1, named: 1, groups, notes: notes.texts, absent: vec![] })
+    let form = form(payload, titles.len())?;
+    if form.is_some() {
+        titles.iter_mut().for_each(|title| title.look = Look::Label);
+    }
+    let row_notes = row_notes(payload)?;
+    let notes = if row_notes.is_empty() {
+        notes.texts
+    } else if notes.texts.is_empty() {
+        signed(&row_notes)
+    } else {
+        // Both count their signs from [a].
+        return Err("a table with signs of its own and values with labels");
+    };
+    if let (true, Some(words)) = (groups.is_empty(), none(payload)) {
+        let mut row = vec![Shown::name(""); titles.len()];
+        if let Some(first) = row.first_mut() {
+            *first = Shown { look: Look::Faint, ..Shown::name(words) };
+        }
+        groups.push(vec![row]);
+    }
+    // How many columns tell what a row is about.
+    let named = match optional_text(payload, "named") {
+        None => 1,
+        Some(n) => {
+            n.parse().ok().filter(|n| (1..=2).contains(n)).ok_or("a table without a column that names its rows")?
+        }
+    };
+    Ok(Table { titles, repeated: named, named, groups, notes, row_notes, absent: vec![], form })
 }
 
 /// A cell with its `kind`.
 fn cell(v: &CValue, notes: &mut Notes) -> Result<Shown, Refusal> {
     let o = object(v)?;
-    let strong = o.get("strong") == Some(&CValue::Bool(true));
+    let look = match optional_text(o, "look") {
+        None => Look::Plain,
+        Some("label") => Look::Label,
+        Some("faint") => Look::Faint,
+        Some("marked") => Look::Marked,
+        Some(_) => return Err("an unknown look of a cell"),
+    };
+    let strong = o.get("strong") == Some(&CValue::Bool(true)) || look == Look::Marked;
     let whole = match text(o, "kind")? {
-        "text" => return Ok(Shown { strong, ..Shown::name(text(o, "text")?) }),
+        "text" => return Ok(Shown { strong, look, ..Shown::name(text(o, "text")?) }),
         // The words of a source file about a value, with its number as the file has it.
         "source_value" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => text(o, "text")?.to_owned(),
         "value" => value(member(o, "value")?, notes, None)?,
@@ -401,7 +654,7 @@ fn cell(v: &CValue, notes: &mut Notes) -> Result<Shown, Refusal> {
         "uncertainty" => value(member(o, "value")?, notes, Some(text(o, "class")?))?,
         _ => return Err("unknown kind of cell"),
     };
-    Ok(Shown { strong, ..Shown::whole(&whole) })
+    Ok(Shown { strong, look, ..Shown::whole(&whole) })
 }
 
 /// The digits as the formatter wrote them, with their unit, markers and the sign of their labels.
