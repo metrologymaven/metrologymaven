@@ -13,12 +13,21 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use common::J;
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, validate, Body, BodyBuilder, CurveDef, CurveParams, EntityIx, Frame, Sense,
-    SurfaceDef, SurfaceParams, TrimClass, TrimError, TrimIndex, Undecidable, DEFAULT_TOL_M, DEFAULT_VALID_TOL_M,
+    derive_pcurves, validate, Body, BodyBuilder, CurveDef, CurveParams, EntityIx, Frame, Sense, SurfaceDef,
+    SurfaceParams, TrimClass, TrimError, TrimIndex, Undecidable, DEFAULT_TOL_M, DEFAULT_VALID_TOL_M,
 };
 use fid_geo_nurbs::{AnalyticSurface, NurbsSurface, NurbsSurfaceParts, Surface};
 use solids::{metres, turns, Place, Rng, IDENTITY, P3, SKEW};
 use torus::{torus_face, Rect};
+
+/// `classify_uv`; wherever that says inside or outside, `inside_uv` has to say the same (REQ-006).
+fn classify_uv(index: &fid_geo_cad::TrimIndex, u: f64, v: f64, tol: f64) -> Result<TrimClass, fid_geo_cad::TrimError> {
+    let class = fid_geo_cad::classify_uv(index, u, v, tol);
+    if let Ok(c @ (TrimClass::Inside | TrimClass::Outside)) = class {
+        assert_eq!(fid_geo_cad::inside_uv(index, u, v), Ok(c == TrimClass::Inside), "({u:e}, {v:e})");
+    }
+    class
+}
 
 /// A torus with both its seams (`u = 0` and `v = 0`) as edges and a window `[-a, b] x [-c, d]` over the
 /// point where they cross, or `[-a, b] x [c, d]` over the one, or `[a, b] x [-c, d]` over the other.

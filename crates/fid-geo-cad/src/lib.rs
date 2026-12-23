@@ -92,10 +92,11 @@ pub use tess::{
     SampleError, SeedReport, UvError, VertexRef,
 };
 pub use topo::{
-    body_digest, classify_uv, decode, derive_coedge, derive_pcurves, encode, pcurve_disagreement, AdjError, Adjacency,
-    Body, BodyBuilder, Coedge, CoedgeIx, Curve2, CurveDef, CurveParams, DecodeError, DisagreementError, Edge, EdgeIx,
-    EntityIx, EntityKind, Face, FaceChart, FaceIx, FailReason, Frame, GeomError, IndexPath, InversionFault, Label,
-    Loop, LoopIx, PairingFault, PcurveError, Pcurves, Sense, Shell, ShellIx, SurfaceDef, SurfaceParams, TopoBuildError,
-    TopologyId, TrimClass, TrimCurve, TrimError, TrimIndex, TrimSeg, Undecidable, Vertex, VertexIx, DEFAULT_TOL_M,
+    body_digest, classify_uv, decode, derive_coedge, derive_pcurves, encode, inside_uv, pcurve_disagreement, AdjError,
+    Adjacency, Body, BodyBuilder, Coedge, CoedgeIx, Curve2, CurveDef, CurveParams, DecodeError, DisagreementError,
+    Edge, EdgeIx, EntityIx, EntityKind, Face, FaceChart, FaceIx, FailReason, Frame, GeomError, IndexPath,
+    InversionFault, Label, Loop, LoopIx, PairingFault, PcurveError, Pcurves, Sense, Shell, ShellIx, SurfaceDef,
+    SurfaceParams, TopoBuildError, TopologyId, TrimClass, TrimCurve, TrimError, TrimIndex, TrimSeg, Undecidable,
+    Vertex, VertexIx, DEFAULT_TOL_M,
 };
 pub use topo::{validate, Defect, DefectKind, Unchecked, ValidError, ValidationReport, DEFAULT_VALID_TOL_M};

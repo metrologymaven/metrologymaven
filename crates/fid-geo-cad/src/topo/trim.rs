@@ -1934,6 +1934,17 @@ fn encloses(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usiz
 /// Classifies `(u, v)` against the trimmed face of `index` with boundary band `tol_m` metres
 /// (REQ-001 to REQ-005). See the module documentation for the pinned rules.
 pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<TrimClass, TrimError> {
+    classify(index, u, v, tol_m, true)
+}
+
+/// Whether `(u, v)` lies on the side of the material of the trimming curves as [`TrimIndex::build`] has them
+/// (REQ-006). It does not look how near the boundary is, which is most of the work of [`classify_uv`]: within
+/// the flattening tolerance of the boundary either answer is right.
+pub fn inside_uv(index: &TrimIndex, u: f64, v: f64) -> Result<bool, TrimError> {
+    Ok(classify(index, u, v, index.flat_tol * 4.0, false)? != TrimClass::Outside)
+}
+
+fn classify(index: &TrimIndex, u: f64, v: f64, tol_m: f64, near: bool) -> Result<TrimClass, TrimError> {
     if !(tol_m.is_finite() && tol_m > 0.0) {
         return Err(TrimError::BadTolerance { value: tol_m });
     }
@@ -1980,6 +1991,11 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
     };
 
     let Some(counts) = count(index, asm, q)? else { return Ok(TrimClass::OnBoundary) };
+
+    if !near {
+        let inside = decide(index, asm, q, &counts)?;
+        return Ok(if inside { TrimClass::Inside } else { TrimClass::Outside });
+    }
 
     // The band.
     let big_q = eval_clamped(s, &index.periods, &index.domain, q)?;

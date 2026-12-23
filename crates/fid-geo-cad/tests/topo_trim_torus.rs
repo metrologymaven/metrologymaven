@@ -11,11 +11,20 @@ mod torus;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, mesh_face, tessellate_edges, validate, EdgeTessParams, FaceIx, FaceMeshParams, Sense,
-    TrimClass, TrimIndex, DEFAULT_TOL_M, DEFAULT_VALID_TOL_M,
+    derive_pcurves, mesh_face, tessellate_edges, validate, EdgeTessParams, FaceIx, FaceMeshParams, Sense, TrimClass,
+    TrimIndex, DEFAULT_TOL_M, DEFAULT_VALID_TOL_M,
 };
 use solids::{turns, Rng, Shape, IDENTITY, SKEW};
 use torus::{band_face, holds, torus_face, Band, Rect};
+
+/// `classify_uv`; wherever that says inside or outside, `inside_uv` has to say the same (REQ-006).
+fn classify_uv(index: &fid_geo_cad::TrimIndex, u: f64, v: f64, tol: f64) -> Result<TrimClass, fid_geo_cad::TrimError> {
+    let class = fid_geo_cad::classify_uv(index, u, v, tol);
+    if let Ok(c @ (TrimClass::Inside | TrimClass::Outside)) = class {
+        assert_eq!(fid_geo_cad::inside_uv(index, u, v), Ok(c == TrimClass::Inside), "({u:e}, {v:e})");
+    }
+    class
+}
 
 /// One window; two windows, one of them across both period lines; a patch with a hole; a patch
 /// that covers most of the torus.

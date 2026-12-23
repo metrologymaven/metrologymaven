@@ -13,10 +13,19 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use common::{build, builder, load, J};
 use fid_geo_cad::topo::trim::exact::{orient, Shifted};
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, Body, BodyBuilder, Curve2, EntityIx, FaceIx, FailReason, Label, Sense, SurfaceDef,
-    TopologyId, TrimClass, TrimError, TrimIndex, Undecidable, DEFAULT_TOL_M,
+    derive_pcurves, Body, BodyBuilder, Curve2, EntityIx, FaceIx, FailReason, Label, Sense, SurfaceDef, TopologyId,
+    TrimClass, TrimError, TrimIndex, Undecidable, DEFAULT_TOL_M,
 };
 use fid_geo_nurbs::{AnalyticSurface, NurbsCurve, NurbsCurveParts, NurbsSurface, NurbsSurfaceParts};
+
+/// `classify_uv`; wherever that says inside or outside, `inside_uv` has to say the same (REQ-006).
+fn classify_uv(index: &fid_geo_cad::TrimIndex, u: f64, v: f64, tol: f64) -> Result<TrimClass, fid_geo_cad::TrimError> {
+    let class = fid_geo_cad::classify_uv(index, u, v, tol);
+    if let Ok(c @ (TrimClass::Inside | TrimClass::Outside)) = class {
+        assert_eq!(fid_geo_cad::inside_uv(index, u, v), Ok(c == TrimClass::Inside), "({u:e}, {v:e})");
+    }
+    class
+}
 
 fn expected() -> J {
     load("trim_expected.json")
