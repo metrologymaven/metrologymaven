@@ -129,6 +129,7 @@ fn a_length_with_a_unit_is_converted_once() {
             for (what, more) in [
                 ("with units", vec![(name.as_str(), stated("4", "mm"))]),
                 ("with units and `unit`", vec![(name.as_str(), stated("4", "mm")), ("unit", mm.1.into())]),
+                ("with another unit", vec![(name.as_str(), stated("4000", "um"))]),
                 ("a number and `unit`", vec![(name.as_str(), value("4")), ("unit", mm.1.into())]),
             ] {
                 let mut more = more;
@@ -145,6 +146,30 @@ fn a_length_with_a_unit_is_converted_once() {
             }
             // An angle is no length.
             assert!(run(&[(name, &stated("4", "deg"))]).is_err());
+        }
+        if command == VECTOR {
+            // The nominals of the points: plain with `unit`, and each with its own.
+            let rows = |entry: &dyn Fn(f64) -> String| {
+                let row = |(i, (n, d)): (usize, ([f64; 3], [f64; 3]))| {
+                    let n = n.map(|x| entry(x * 1e3)).join(",");
+                    format!(
+                        r#"{{"name":"p{i}","nominal":[{n}],"vector":{d:?},"locked":true,"source":{{"Hit":{{"element":"{}"}}}}}}"#,
+                        key(i)
+                    )
+                };
+                format!("[{}]", HITS.into_iter().enumerate().map(row).collect::<Vec<_>>().join(","))
+            };
+            // Without how they were written, which stays with the result.
+            let same = |v: V| {
+                let V::Obj(o) = v else { panic!() };
+                ["transform", "deviations", "history"].map(|k| o[k].clone())
+            };
+            let plain = same(run(&[("unit", r#""mm""#)]).unwrap());
+            let mm = rows(&|x| format!(r#"{{"value":"{x}","unit":"mm"}}"#));
+            let um = rows(&|x| format!(r#"{{"value":"{}","unit":"um"}}"#, x * 1e3));
+            for own in [mm, um] {
+                assert_eq!(same(run(&[("points", &own)]).unwrap()), plain, "{own}");
+            }
         }
         assert!(lengths > 0, "{command}");
         found.push(command);
