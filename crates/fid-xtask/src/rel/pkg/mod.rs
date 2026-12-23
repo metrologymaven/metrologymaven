@@ -664,7 +664,12 @@ fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
         let status = match &done {
             Ok(files) => {
                 files.iter().for_each(|f| println!("{f}"));
-                "success"
+                // The gate of a release counts a "success" only.
+                if build.not_for_release {
+                    "not_for_release"
+                } else {
+                    "success"
+                }
             }
             Err(why) => {
                 all = false;
