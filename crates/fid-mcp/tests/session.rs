@@ -177,6 +177,8 @@ struct FakeBusState {
     /// Progress script to emit on `idle()` ticks for `demo.fit_large@1`.
     pending_progress: VecDeque<(Uuid, f64, String)>,
     disconnected: bool,
+    /// The connection ends as soon as the session has looked whether it is there.
+    ends_after_a_look: bool,
     principal_kind_override: Option<PrincipalKind>,
     fail_next_cancels: usize,
     failed_cancel_attempts: usize,
@@ -196,6 +198,7 @@ impl FakeBusState {
             mode,
             pending_progress: VecDeque::new(),
             disconnected: false,
+            ends_after_a_look: false,
             principal_kind_override: None,
             fail_next_cancels: 0,
             failed_cancel_attempts: 0,
@@ -490,7 +493,10 @@ impl McpTransport for FakeSessionBus {
     }
 
     fn is_disconnected(&self) -> bool {
-        self.state.lock().unwrap().disconnected
+        let mut st = self.state.lock().unwrap();
+        let now = st.disconnected;
+        st.disconnected |= st.ends_after_a_look;
+        now
     }
 
     fn idle(&mut self) {
@@ -2278,6 +2284,29 @@ fn fix4_failed_cancel_in_handle_cancelled_is_retried_on_shutdown() {
         let answer = String::from_utf8(std::mem::take(&mut out)).unwrap();
         assert_eq!(answer.contains(&format!("committed its change as entry {entry}")), told, "{answer}");
     }
+}
+
+/// The connection to the bus ends between two looks whether it is there: the open job is reported all the same, and
+/// not left as if it still ran.
+#[test]
+fn a_connection_that_ends_between_two_looks_leaves_no_open_job() {
+    let bus = FakeSessionBus::new(BusMode::Normal);
+    let config = SessionConfig { agent_name: "bridge-agent".to_string(), ..SessionConfig::default() };
+    let (profile, catalog) = (full_test_profile(), load_session_catalog());
+    let mut session =
+        Session::new(profile, catalog, bus.clone(), InstantClock::new(), SystemKeySource::new(), config).unwrap();
+    let mut out = Vec::new();
+    for line in [
+        r#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"points":999},"name":"demo_fit_large"}}"#,
+    ] {
+        session.handle_line(line.as_bytes(), &mut out).unwrap();
+    }
+    assert_eq!(session.active_job_count(), 1);
+    bus.state.lock().unwrap().ends_after_a_look = true;
+    session.serve_stdio_sync(BufReader::new(std::io::empty()), &mut out).unwrap();
+    assert_eq!(session.active_job_count(), 0);
 }
 
 #[test]
