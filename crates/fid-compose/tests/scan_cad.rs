@@ -11,7 +11,7 @@ use fid_compose::{Composition, InProcessHost, ProjectRef};
 use fid_geo_cad::{body_digest, encode};
 use fid_geo_cmd::scan_def::text;
 use fid_geo_cmd::{ElementFacts, GeoEntry, OriginKind, TreeEntry};
-use fid_geo_types::{Aabb, CadBodyRef, GeometryElement};
+use fid_geo_types::{Aabb, CadBodyRef, GeometryElement, PointCloud};
 use fid_project::Uuid;
 use fid_store::OpenMode;
 use fid_surface::Outcome;
@@ -21,7 +21,7 @@ use synth::{step_plate, step_plate_body, DEPTH, FRAME, STEPS, WIDTH};
 /// How much thicker the scanned part is.
 const EXCESS: f64 = 2e-5;
 
-/// Element 1 is the CAD body, element 2 the mesh of a thicker part. `intact` is whether the stored body
+/// Element 1 is the CAD body, element 2 the mesh of a thicker part, element 3 the points of its underside. `intact` is whether the stored body
 /// is the one the project names.
 fn session(base: &Path, intact: bool) -> Track {
     let composition = Composition::workspace().unwrap().with_geometry_loader(move |_, state| {
@@ -36,7 +36,9 @@ fn session(base: &Path, intact: bool) -> Track {
         let bounds = Aabb::new([0.; 3], [3. * WIDTH, DEPTH, STEPS[2]]);
         let cad = GeometryElement::CadBody(CadBodyRef::new(FRAME, *body.id(), digest, bounds.unwrap()));
         let mesh = GeometryElement::Mesh(step_plate(5, STEPS.map(|z| z + EXCESS), |_, _| false).0);
-        for (key, element) in [(1, cad), (2, mesh)] {
+        let under: Vec<[f64; 3]> = (0..600).map(|i| [f64::from(i % 30) * 1e-3, f64::from(i / 30) * 1e-3, 0.]).collect();
+        let under = GeometryElement::PointCloud(PointCloud::from_points(FRAME, &under).unwrap());
+        for (key, element) in [(1, cad), (2, mesh), (3, under)] {
             let id = Uuid::from_u128(key);
             let facts = ElementFacts::of(&element).unwrap();
             let entry = GeoEntry { element, facts, origin: OriginKind::Imported, source_id: Some(id.to_string()) };
@@ -221,4 +223,26 @@ fn comparison_points_are_read_on_the_project_bus() {
     assert_eq!(commit(&mut t, "compare.point_evaluate@1", &evaluate), report);
     assert_eq!(commit(&mut t, "compare.point_add_label@1", &[("source", points[0].clone())]), label);
     assert_eq!(journal_headers(&dir).len(), 10);
+}
+
+/// SCAN.CLOUD.NORM: the nominal chooses the side of a patch whose side was guessed, through the alignment that every
+/// command needs that puts a scan on a nominal.
+#[test]
+fn the_nominal_turns_a_patch_that_was_guessed_wrong() {
+    let base = temp_dir("scan-vote");
+    let dir = new_project(&base);
+    let id = |k| text(&Uuid::from_u128(k).to_string());
+    let mut t = session(&base, true);
+    let raw = element(&commit(&mut t, "cloud.estimate_normals@1", &[("cloud", id(3)), ("k", V::Num(8.))]));
+    let orient = [("cloud", raw), ("mode", text("propagate")), ("nominal", id(1))];
+    let refusal = format!("{:?}", send(&mut t, "cloud.orient_normals@1", obj(&orient)));
+    assert!(refusal.contains("no_active_alignment"), "{refusal}");
+    let orient = [&orient[..], &[("alignment", text("none"))]].concat();
+    let made = commit(&mut t, "cloud.orient_normals@1", &orient);
+    // Alone, the underside is guessed to face up.
+    assert_eq!(number(at(at(&made, "report"), "nominal_vote"), "turned"), 1., "{made:?}");
+    drop(t);
+    let mut t = session(&base, true);
+    assert_eq!(commit(&mut t, "cloud.orient_normals@1", &orient), made);
+    assert_eq!(journal_headers(&dir).len(), 3);
 }

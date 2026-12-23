@@ -45,7 +45,9 @@ const HELP: &[(&str, &str)] = &[
         "cloud.orient_normals",
         "Turns the normals of a cloud to the outside of the part. sensor_origin, the default, turns them to the \
          place of the scanner; --origin gives it if the file did not. propagate carries the side from neighbour \
-         to neighbour, starting at the farthest point along --axis (default z).",
+         to neighbour, starting at the farthest point along --axis (default z). Each separate patch starts anew, so \
+         an underside can come out turned: with --nominal, and the scan aligned, the nominal chooses the side of \
+         each whole patch. nominal_vote says how many it turned and for how many it could not tell.",
     ),
     ("cloud.group_clouds", "Puts clouds under one name. The clouds stay as they are."),
     (

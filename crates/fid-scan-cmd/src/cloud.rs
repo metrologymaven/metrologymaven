@@ -95,6 +95,8 @@ pub const SPECS: &[Spec] = &[
             ("outward?", "boolean"),
             ("axis?", "x|y|z"),
             ("k?", "integer"),
+            ("nominal?", "id"),
+            ("alignment?", "alignment|active"),
         ],
     },
 ];
@@ -260,6 +262,93 @@ pub(super) fn fit(r: &fid_scan_cloud::RegistrationReport) -> CValue {
         ("pairs", CValue::Arr(pairs.collect())),
     ])
 }
+/// Most points of a patch that vote.
+const VOTERS: usize = 2000;
+/// How near the nominal a voter lies, in spacings of the points, how well its normal agrees with that of the
+/// nominal or the opposite one, and how many it takes [unverified: choices of this program].
+const VOTER_NEAR: f64 = 3.;
+const VOTER_ALONG: f64 = 0.7;
+const VOTERS_LEAST: usize = 8;
+/// The share against the guessed side from which a patch is turned, and up to which it stays.
+const TURN: f64 = 0.8;
+const STAY: f64 = 0.2;
+
+/// Lets the nominal choose the side of whole patches whose side was guessed. Single points are never turned, and
+/// a patch that is not near the nominal, as a table is, stays as it was guessed. The sides stay guessed.
+fn vote(p: &Project, a: &Args, c: &PointCloud, guessed: Normals, patches: &[Option<u32>]) -> Result<(Normals, CValue)> {
+    let place = match a.alignment()?.map(|id| p.elements.get(&id)) {
+        None => fid_geo_frame::Rigid::IDENTITY,
+        Some(Some(Element::Alignment { from, pose, .. })) if *from == c.frame() => *pose,
+        Some(_) => return Err(Error::new("geo.frame.mismatch")),
+    };
+    let nominal = a.id("nominal")?;
+    if a.alignment()?.is_none() && p.frame_of(nominal)? != c.frame() {
+        return Err(Error::new("geo.frame.mismatch"));
+    }
+    let place = fid_geo_frame::Transform::Rigid(place);
+    let mut members: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (i, patch) in patches.iter().enumerate() {
+        if let Some(patch) = patch {
+            members.entry(*patch).or_default().push(i);
+        }
+    }
+    let index = PointIndex::build(c.buffer(), 1).map_err(|e| Error::new(e.code()))?;
+    let mut apart = Vec::new();
+    for i in (0..c.len()).step_by(usize::try_from(c.len()).unwrap_or(usize::MAX).div_ceil(200).max(1)) {
+        let near = index.knn(c.point(i).ok_or_else(bad)?, 2).map_err(|e| Error::new(e.code()))?;
+        apart.extend(near.iter().find(|h| h.index != i).map(|h| h.dist2));
+    }
+    apart.sort_by(f64::total_cmp);
+    let spacing = fid_num::f::sqrt(apart.get(apart.len() / 2).copied().unwrap_or(0.)).map_err(|_| bad())?;
+    let reach = VOTER_NEAR * spacing;
+    let mut vectors = guessed.vectors;
+    let [mut turned, mut unsure, mut away] = [0u64; 3];
+    if reach > 0. {
+        compare::run_target(p, nominal, None, false, compare::MIN_NORMALS, |surface| {
+            for rows in members.values() {
+                if p.cancel.is_cancelled() {
+                    return Err(Error::new("scan.cloud.cancelled"));
+                }
+                let (mut with, mut against) = (0usize, 0usize);
+                for &i in rows.iter().step_by(rows.len().div_ceil(VOTERS)) {
+                    let (Some(at), Some(Some(n))) = (c.point(i as u64), vectors.get(i)) else { continue };
+                    let at = place.apply_point(&at).map_err(|_| bad())?;
+                    let n = place.apply_dir(n).map_err(|_| bad())?;
+                    let near = fid_scan_cmp::dev::place::nearest(at, surface, reach);
+                    let near = near.map_err(|e| Error::with(e.code(), e.to_string()))?;
+                    let Some(m) = near.and_then(|f| f.normal) else { continue };
+                    let along = n[0] * m[0] + n[1] * m[1] + n[2] * m[2];
+                    with += usize::from(along >= VOTER_ALONG);
+                    against += usize::from(along <= 0. - VOTER_ALONG);
+                }
+                let share = against as f64 / (with + against).max(1) as f64;
+                if with + against < VOTERS_LEAST {
+                    away += 1;
+                } else if share >= TURN {
+                    turned += 1;
+                    for &i in rows {
+                        if let Some(Some(n)) = vectors.get_mut(i) {
+                            *n = n.map(|x| 0. - x);
+                        }
+                    }
+                } else if share > STAY {
+                    unsure += 1;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    let (flipped, components) = (guessed.flipped, guessed.components);
+    let normals = Normals { flipped, components, ..Normals::from_vectors(c, vectors)? };
+    let words = "the nominal chose the side of these patches; the sides stay guessed";
+    let report = obj([
+        ("turned", count(turned)),
+        ("side_not_known", count(unsure)),
+        ("not_near_the_nominal", count(away)),
+        ("note", text(words)),
+    ]);
+    Ok((normals, report))
+}
 /// The new version of `source` with its partial normals turned along.
 pub(super) fn registered(
     source: &Cloud,
@@ -322,8 +411,9 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
         &index
     };
     let q: &dyn Queries = &Asking(q, &p.cancel);
-    let inputs = a.inputs(handle)?;
+    let mut inputs = a.inputs(handle)?;
     if matches!(id, "cloud.estimate_normals" | "cloud.orient_normals") {
+        let mut voted = None;
         let n = if id == "cloud.estimate_normals" {
             let hood = match (a.has("k"), a.has("radius")) {
                 (true, false) => Neighbourhood::K(a.size("k")?),
@@ -358,14 +448,31 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
                 raw = Normals::from_cloud(c)?;
                 &raw
             };
-            normals::orient(c, q, original, mode)?
+            if a.has("nominal") {
+                if !matches!(mode, Orientation::Propagate { .. }) {
+                    return Err(wrong("--nominal goes with --mode propagate only; a scanner position needs none"));
+                }
+                let (guessed, patches) = normals::orient_patches(c, q, original, mode)?;
+                inputs.push(a.id("nominal")?);
+                inputs.extend(a.alignment()?);
+                let (n, vote) = vote(p, a, c, guessed, &patches)?;
+                voted = Some(vote);
+                n
+            } else if a.has("alignment") {
+                return Err(wrong("--alignment goes with --nominal only"));
+            } else {
+                normals::orient(c, q, original, mode)?
+            }
         };
-        let report = obj([
+        let mut report = obj([
             ("valid", count(n.valid_count)),
             ("invalid", count(n.invalid_count)),
             ("flipped", count(n.flipped)),
             ("components", count(n.components)),
         ]);
+        if let (Some(vote), CValue::Obj(o)) = (voted, &mut report) {
+            o.insert("nominal_vote".into(), vote);
+        }
         let out = if n.invalid_count == 0 {
             Cloud::new(n.dense(c)?)
         } else {

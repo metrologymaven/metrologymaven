@@ -47,6 +47,7 @@ pub(crate) const DOMAIN: &str = "scan@1";
 const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
 const SURFACE_ACTUAL: &str = "compare.surface_actual@1";
+const ORIENT: &str = "cloud.orient_normals@1";
 /// The points stay where they were measured.
 const NONE: &str = "none";
 const COLORMAP: &str = "view.set_colormap@1";
@@ -309,7 +310,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.3";
+const REPORTS: &str = "2026-12-23.4";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -561,7 +562,8 @@ impl Projection<'_> {
             Err(_) => id(params, "nominal").or_else(|_| id(params, "reference")).or_else(|_| id(params, "fixed")),
         };
         let to = self.frame_of_points(params).map_or_else(|| frame(nominal()?), Ok)?;
-        let actual = id(params, "actual").or_else(|_| id(params, "source")).or_else(|_| id(params, "moving"))?;
+        let actual = id(params, "actual").or_else(|_| id(params, "source")).or_else(|_| id(params, "moving"));
+        let actual = actual.or_else(|_| id(params, "cloud"))?;
         let alignment = Element::Alignment { from: frame(actual)?, to, pose };
         self.project.elements.insert(handle, alignment);
         Ok(())
@@ -985,7 +987,9 @@ fn deleted_with(body: &V) -> Vec<Uuid> {
 /// none compares a scan where it happens to lie without a word.
 fn places(command: &str, params: &V) -> bool {
     let both = member(params, "actual").is_some() && member(params, "nominal").is_some();
-    both || points::places(command, params)
+    // The nominal votes on the sides of the normals of a scan.
+    let votes = command == ORIENT && member(params, "nominal").is_some();
+    both || votes || points::places(command, params)
 }
 
 /// What a call that places points is evaluated in.
@@ -1028,7 +1032,7 @@ impl Command {
             let record = obj([("alignment", text(&id.to_string())), ("chosen", text("given"))]);
             return Ok(Some(Evaluated { params: params.clone(), bound: None, record }));
         }
-        let actual = id(params, "actual").or_else(|_| id(params, "source")).ok();
+        let actual = id(params, "actual").or_else(|_| id(params, "source")).or_else(|_| id(params, "cloud")).ok();
         let placed = if asked == Some(NONE) { None } else { self.poses.placed(view, ctx, handle, actual)? };
         Ok(Some(match placed {
             Some(p) => Evaluated {

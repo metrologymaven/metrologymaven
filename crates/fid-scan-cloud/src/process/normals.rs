@@ -108,6 +108,17 @@ fn flip(n: &mut V3, reference: V3) -> u64 {
 }
 
 pub fn orient(c: &PointCloud, q: &dyn Queries, input: &Normals, mode: Orientation) -> Result<Normals> {
+    orient_patches(c, q, input, mode).map(|(normals, _)| normals)
+}
+
+/// [`orient`], and for every point the number of its patch: `Propagate` guesses one side for all points that are
+/// neighbours of neighbours. `None` for a point without a normal and with another mode.
+pub fn orient_patches(
+    c: &PointCloud,
+    q: &dyn Queries,
+    input: &Normals,
+    mode: Orientation,
+) -> Result<(Normals, Vec<Option<u32>>)> {
     if input.input_digest != Digest::from(fid_geo_types::digest_point_cloud(c)) || input.vectors.len() as u64 != c.len()
     {
         return Err(BAD);
@@ -115,6 +126,7 @@ pub fn orient(c: &PointCloud, q: &dyn Queries, input: &Normals, mode: Orientatio
     let mut vectors = input.vectors.clone();
     let mut flipped = 0;
     let mut components = 0;
+    let mut patch = vec![None; vectors.len()];
     match mode {
         Orientation::Sensor { origin, outward } => {
             if origin.is_some_and(|o| o.iter().any(|x| !x.is_finite())) {
@@ -164,6 +176,8 @@ pub fn orient(c: &PointCloud, q: &dyn Queries, input: &Normals, mode: Orientatio
                     continue;
                 }
                 seen[root] = true;
+                let own = u32::try_from(components).map_err(|_| BAD)?;
+                patch[root] = Some(own);
                 components += 1;
                 let mut unit = [0.; 3];
                 unit[axis] = 1.;
@@ -177,10 +191,11 @@ pub fn orient(c: &PointCloud, q: &dyn Queries, input: &Normals, mode: Orientatio
                     let parent = vectors[from].ok_or(BAD)?;
                     flipped += flip(vectors[to].as_mut().ok_or(BAD)?, parent);
                     seen[to] = true;
+                    patch[to] = Some(own);
                     heap.extend(graph[to].iter().copied());
                 }
             }
         }
     }
-    make(c, vectors, flipped, components)
+    Ok((make(c, vectors, flipped, components)?, patch))
 }
