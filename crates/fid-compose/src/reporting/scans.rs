@@ -23,7 +23,7 @@ pub(super) type Facts = Vec<(String, Fact)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Fact {
     pub shown: String,
-    /// The same for a program that calculates with it, where the shown text has a plus or groups of digits.
+    /// The same for a program that calculates with it, without a plus and groups of digits. None for a text.
     pub number: Option<String>,
 }
 impl From<String> for Fact {
@@ -42,14 +42,19 @@ impl Fact {
             }
             shown.push(digit);
         }
-        Self { number: Some(digits).filter(|digits| *digits != shown), shown }
+        Self { number: Some(digits), shown }
+    }
+
+    /// A length that has no sign.
+    fn length(metres: Option<f64>) -> Result<Self, BusError> {
+        let shown = millimetres(metres)?;
+        Ok(Self { number: metres.is_some().then(|| shown.clone()), shown })
     }
 
     /// A deviation, as `+0.2030 mm`. `None` stands for a comparison without a compared point.
     fn deviation(metres: Option<f64>) -> Result<Self, BusError> {
         let Some(metres) = metres else { return Ok(millimetres(None)?.into()) };
-        let (shown, number) = (signed(metres)?, length(metres)?);
-        Ok(Self { number: Some(number).filter(|number| *number != shown), shown })
+        Ok(Self { number: Some(length(metres)?), shown: signed(metres)? })
     }
 }
 
@@ -641,10 +646,10 @@ fn facts(
         (&lowest, Fact::deviation(stats.min)?),
         (&highest, Fact::deviation(stats.max)?),
         ("Mean deviation", Fact::deviation(stats.mean)?),
-        ("RMS deviation", millimetres(rms)?.into()),
+        ("RMS deviation", Fact::length(rms)?),
         ("Uncertainty", "not evaluated".to_owned().into()),
         ("Method", from.algorithm_id.to_string().into()),
-        ("Search distance", millimetres(Some(from.max_distance_m))?.into()),
+        ("Search distance", Fact::length(Some(from.max_distance_m))?),
     ];
     // Said only where it is so, right below the points that they are among.
     let below = what.iter().position(|(what, _)| *what == "Points left out").unwrap_or(what.len());
@@ -934,19 +939,19 @@ mod tests {
     #[test]
     fn a_deviation_has_a_sign_and_a_large_number_has_groups() {
         for (metres, shown, number) in [
-            (0.000203, "+0.2030 mm", Some("0.2030 mm")),
-            (-0.000297, "-0.2970 mm", None),
-            (0., "0.0000 mm", None),
-            (1e-9, "0.0000 mm", None),
+            (0.000203, "+0.2030 mm", "0.2030 mm"),
+            (-0.000297, "-0.2970 mm", "-0.2970 mm"),
+            (0., "0.0000 mm", "0.0000 mm"),
+            (1e-9, "0.0000 mm", "0.0000 mm"),
         ] {
             let fact = Fact::deviation(Some(metres)).unwrap();
-            assert_eq!((fact.shown.as_str(), fact.number.as_deref()), (shown, number));
+            assert_eq!((fact.shown.as_str(), fact.number.as_deref()), (shown, Some(number)));
         }
         for (n, shown, number) in
-            [(999, "999", None), (19_980, "19 980", Some("19980")), (1_234_567, "1 234 567", Some("1234567"))]
+            [(999, "999", "999"), (19_980, "19 980", "19980"), (1_234_567, "1 234 567", "1234567")]
         {
             let fact = Fact::count(n);
-            assert_eq!((fact.shown.as_str(), fact.number.as_deref()), (shown, number));
+            assert_eq!((fact.shown.as_str(), fact.number.as_deref()), (shown, Some(number)));
         }
     }
 

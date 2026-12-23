@@ -862,9 +862,14 @@ fn a_picture_shows_the_front_of_the_scan() {
                     assert!(!shown.contains("the next picture shows"), "{format}: {shown}");
                     assert!(shown.contains("Highest deviation (A in the picture) +0."), "{format}: {shown}");
                 }
-                // A program finds the number without a plus and without a sign for a text in front of it.
-                "XLSX" => assert!(shown.contains("Highest deviation (A in the picture) 0."), "{shown}"),
-                _ => assert!(shown.contains("Highest deviation (A in the picture),0."), "{shown}"),
+                // A program finds numbers, without a plus and without an apostrophe, and the unit beside them.
+                "CSV" if name == "under" => {
+                    for row in ["Highest deviation (A in the picture),0.2000,mm", "Points compared,"] {
+                        assert!(shown.contains(row), "{shown}");
+                    }
+                    assert!(shown.contains("Lowest deviation (B in the picture),-0.3000,mm"), "{shown}");
+                }
+                _ => assert!(!shown.contains("'-") && !shown.contains('+'), "{shown}"),
             }
         }
         pc.done(&["report", "exclude-result", "--result", &field, "--reason", "seen"]);

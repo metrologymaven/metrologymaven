@@ -385,8 +385,39 @@ fn by_stage(payload: &Object) -> Result<Grid, Refusal> {
     Ok(Grid { titles, rows })
 }
 
+/// Names with what they are, a table without titles. A reader of the report needs none. A program gets the numbers as
+/// numbers, each with its unit in a column of its own, since a column has lengths and counts and texts.
+fn facts(payload: &Object) -> Result<Grid, Refusal> {
+    let (of_rows, no_notes) = (row_notes(payload)?, Vec::new());
+    let mut rows = Vec::new();
+    for row in list(payload, "rows")? {
+        let CValue::Arr(cells) = row else { return Err("a row that is no list") };
+        let [name, is] = cells.as_slice() else {
+            return Err("a row with another number of cells than the header");
+        };
+        let mut notes = Notes::default();
+        let name = cell(name, &mut notes)?;
+        let number = if object(is)?.contains_key("number") { repeated_number(is) } else { None };
+        let (is, unit) = match number.map_or_else(|| cell(is, &mut notes), Ok)? {
+            Raw::Number { canonical, unit: "" } => (Raw::Number { canonical, unit: "" }, Raw::Empty),
+            Raw::Number { canonical, unit } => (Raw::Number { canonical, unit: "" }, Raw::Text(unit.to_owned())),
+            other => (other, Raw::Empty),
+        };
+        for note in of_rows.get(rows.len()).unwrap_or(&no_notes) {
+            notes.add(note);
+        }
+        rows.push(vec![name, is, unit, notes.joined()]);
+    }
+    Ok(Grid { titles: vec![column("Name"), column("Value"), column("Unit"), column_of_notes("Notes")], rows })
+}
+
 /// A table with a header and as many cells in every row.
 fn plain(payload: &Object) -> Result<Grid, Refusal> {
+    let untitled = |title: &CValue| matches!(title, CValue::Str(title) if title.is_empty());
+    let header = list(payload, "header")?;
+    if header.len() == 2 && header.iter().all(untitled) && form(payload, 2)?.is_none() {
+        return facts(payload);
+    }
     let mut titles = Vec::new();
     for title in list(payload, "header")? {
         let CValue::Str(title) = title else { return Err("a title that is no text") };
