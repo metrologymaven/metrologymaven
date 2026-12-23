@@ -26,7 +26,7 @@ program 0 31
 project 0 26
 rdl 0 8
 registry 0 4
-report 63 52
+report 61 52
 script 0 6
 settings 7 6
 sign 0 3

@@ -29,6 +29,7 @@ fid-dep = { path = "../fid-dep" }
 fid-jobs = { path = "../fid-jobs" }
 fid-overlay = { path = "../fid-overlay" }
 fid-render = { path = "../fid-render" }
+fid-scan-cpt = { path = "../fid-scan-cpt" }
 # VIZ.CAPTURE: stills, scripted cameras, the recording policy and the video segments.
 fid-capture = { path = "../fid-capture" }
 fid-capture-video = { path = "../fid-capture-video" }
@@ -82,6 +83,7 @@ fid-construct-cmd = { path = "../fid-construct-cmd" }
 fid-geo-cmd = { path = "../fid-geo-cmd" }
 # The reads of what is built into the program (module `reads`): the register of migration sources
 # and the shipped uncertainty contributors. Layers services and engine.
+fid-gdt = { path = "../fid-gdt" }
 fid-io-reg = { path = "../fid-io-reg" }
 fid-io-res = { path = "../fid-io-res" }
 fid-qif = { path = "../fid-qif" }
@@ -157,6 +159,8 @@ fid-uuid = { path = "../fid-uuid" }
 fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
+# Starts a copied program in tests/doctor.rs.
+fid-testkit = { path = "../fid-testkit" }
 # Reads a stored frame back in tests/capture.rs.
 png = "0.18"
 

@@ -16,6 +16,7 @@ fid-report = { path = "../fid-report" }
 fid-report-pdf = { path = "../fid-report-pdf" }
 fid-store = { path = "../fid-store" }
 fid-types = { path = "../fid-types" }
+unicode-normalization = "0.1.24"
 
 [dev-dependencies]
 # Characteristics, decisions and uncertainty statements for the ballooned drawing of the tests.

@@ -145,15 +145,10 @@ pub(in crate::balloon) fn def_since(s: Spec, since: &str) -> Result<CommandDef, 
 
 /// A definition with a side-effect class other than the usual one, for example `W1`.
 pub(in crate::balloon) fn def_of_class(s: Spec, class: &str, since: &str) -> Result<CommandDef, DefError> {
-    def_for(s, class, false, since)
+    def_for(s, class, since)
 }
 
-/// A writing command that only a person may run (D-031). An agent can only ask for it.
-pub(in crate::balloon) fn def_for_person(s: Spec, since: &str) -> Result<CommandDef, DefError> {
-    def_for(s, "W2", true, since)
-}
-
-fn def_for(s: Spec, class: &str, human_only: bool, since: &str) -> Result<CommandDef, DefError> {
+fn def_for(s: Spec, class: &str, since: &str) -> Result<CommandDef, DefError> {
     let event = format!("{}@1", s.name);
     CommandDef::from_value(obj([
         ("id", text(s.name)),
@@ -163,7 +158,7 @@ fn def_for(s: Spec, class: &str, human_only: bool, since: &str) -> Result<Comman
         ("params_schema", s.params),
         ("result_schema", s.result),
         ("side_effect", text(class)),
-        ("mcp_projection", text(if human_only { "request_only" } else { "exposed" })),
+        ("mcp_projection", text("exposed")),
         ("determinism", text("D0")),
         ("idempotency", text(if s.write { "none" } else { "natural" })),
         ("fs_effect", text("none")),
@@ -173,7 +168,7 @@ fn def_for(s: Spec, class: &str, human_only: bool, since: &str) -> Result<Comman
         ("algorithms", CValue::Arr(Vec::new())),
         ("exposure", strs(&["cli", "mcp"])),
         ("lifecycle", obj([("state", text("active")), ("since", text(since))])),
-        ("human_only", CValue::Bool(human_only)),
+        ("human_only", CValue::Bool(false)),
         ("network", text("none")),
         ("web", text("available")),
         ("cli_bare", CValue::Bool(false)),

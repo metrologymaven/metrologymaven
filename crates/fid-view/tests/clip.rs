@@ -1,5 +1,7 @@
 //! `view.set_clip@1` (`VIZ.VIEW.CLIP`, AC-1..AC-5) on the view of `fixtures/viz/golden-cube`.
 //! The image of AC-5 is the path `cube-clipbox` of the display reference gate (`fid-golden`).
+// `fid_view::edit` is on the bus, which is not built for WebAssembly.
+#![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use fid_bus::handler::Event;
 use fid_canon::CValue as V;

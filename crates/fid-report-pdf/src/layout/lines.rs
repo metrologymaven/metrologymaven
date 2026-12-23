@@ -1,7 +1,9 @@
 //! Breaks texts into lines (greedy, at [`break_opportunities`]).
 
+use super::content::{identifiers, unbroken};
 use super::LayoutError;
 use crate::text::{break_opportunities, DefaultStyle, FontId, FontSet, Shaped, ShapedRun, TextError, TextWarning};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -39,6 +41,8 @@ pub(super) struct Shaper<'a> {
 pub(super) struct Needs {
     /// Of the widest part that has no break.
     pub part: i64,
+    /// Of the widest part that must not be broken.
+    pub whole: i64,
     /// Of the widest line as it was written.
     pub line: i64,
 }
@@ -52,7 +56,7 @@ struct Char {
     advance: i64,
     /// Whether a line may end before it.
     broken: bool,
-    /// Whether it belongs to the same value as the character before it.
+    /// Whether it must stay with the character before it.
     glued: bool,
 }
 
@@ -61,8 +65,8 @@ impl<'a> Shaper<'a> {
         Shaper { fonts, missing: BTreeMap::new(), block: String::new(), work: 0 }
     }
 
-    pub fn refused(&self, reason: &'static str) -> LayoutError {
-        LayoutError::UnsupportedBlock { block: self.block.clone(), reason }
+    pub fn refused(&self, reason: impl Into<Cow<'static, str>>) -> LayoutError {
+        LayoutError::UnsupportedBlock { block: self.block.clone(), reason: reason.into() }
     }
 
     /// Counts bytes of text that are set, or that are shown once more, so a hostile report has an end.
@@ -99,23 +103,45 @@ impl<'a> Shaper<'a> {
         let breaks = break_opportunities(text)?;
         let mut breaks = breaks.iter().peekable();
         let glyphs = shaped.runs.iter().flat_map(|r| &r.glyphs);
-        let mut whole = whole.iter().peekable();
+        let mut held = vec![false; text.len()];
+        let mut hold = |start: usize, parts: Vec<Range<usize>>| {
+            for part in parts {
+                if let Some(inner) = held.get_mut(start + part.start + 1..start + part.end) {
+                    inner.fill(true);
+                }
+            }
+        };
+        hold(0, unbroken(text, false));
+        let named = identifiers(text);
+        for range in whole {
+            let (start, end) = (range.start.max(offset) - offset, range.end.saturating_sub(offset).min(text.len()));
+            if let Some(value) = text.get(start..end) {
+                hold(start, unbroken(value, true));
+            }
+        }
         let chars = text.char_indices().zip(glyphs).map(|((at, c), g)| {
-            let broken = breaks.next_if(|b| **b == at).is_some();
-            while whole.next_if(|w| w.end <= offset + at).is_some() {}
-            let glued = whole.peek().is_some_and(|w| w.start < offset + at);
+            let glued = held.get(at) == Some(&true);
+            let inner = named.iter().any(|word| word.start < at && at < word.end);
+            let broken = breaks.next_if(|b| **b == at).is_some() && !glued && !inner;
             Char { at, c, advance: g.advance_um, broken, glued }
         });
         Ok(chars.collect())
     }
 
-    pub fn needs(&mut self, text: &str, style: &Style) -> Result<Needs, LayoutError> {
+    /// `whole` as for [`Shaper::wrap`].
+    pub fn needs(&mut self, text: &str, whole: &[Range<usize>], style: &Style) -> Result<Needs, LayoutError> {
         let mut needs = Needs::default();
-        for (_, written) in written_lines(text) {
-            let (mut part, mut line) = (0, 0);
-            for Char { c, advance, broken, .. } in self.chars(written, 0, &[], style)? {
+        for (offset, written) in written_lines(text) {
+            let (mut part, mut whole_part, mut line) = (0, 0, 0);
+            for Char { c, advance, broken, glued, .. } in self.chars(written, offset, whole, style)? {
                 if broken {
                     part = 0;
+                }
+                if glued {
+                    whole_part += advance;
+                    needs.whole = needs.whole.max(whole_part);
+                } else {
+                    whole_part = advance;
                 }
                 part += advance;
                 line += advance;
@@ -129,8 +155,8 @@ impl<'a> Shaper<'a> {
     }
 
     /// The lines of `text` in a column of this width. A part that is wider is broken between characters, so
-    /// nothing is lost but the spaces at which a line is broken. The `whole` ranges, in order, are not broken
-    /// there: if one is too wide, the block is refused.
+    /// nothing is lost but the spaces at which a line is broken. A number with its unit and, in the `whole` ranges,
+    /// every word is not broken: if one is too wide, the block is refused.
     pub fn wrap(
         &mut self,
         text: &str,
@@ -143,7 +169,8 @@ impl<'a> Shaper<'a> {
             let chars = self.chars(written, offset, whole, style)?;
             let mut start = 0;
             loop {
-                let end = line_end(&chars, start, width).ok_or_else(|| self.refused("a value wider than its line"))?;
+                let end = line_end(&chars, start, width)
+                    .ok_or_else(|| self.refused(format!("\"{}\" is wider than its line", shortened(written))))?;
                 let at = |i: usize| chars.get(i).map_or(written.len(), |c| c.at);
                 let shown = written.get(at(start)..at(end)).unwrap_or_default().trim_end_matches(is_space);
                 let shaped = self.shape(shown, style)?;
@@ -161,6 +188,16 @@ impl<'a> Shaper<'a> {
         }
         Ok(lines)
     }
+}
+
+/// At most the first 40 characters of `text`, for a message.
+pub(super) fn shortened(text: &str) -> String {
+    const MOST: usize = 40;
+    let mut short: String = text.chars().take(MOST).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if text.chars().nth(MOST).is_some() {
+        short.push('\u{2026}');
+    }
+    short
 }
 
 fn is_space(c: char) -> bool {

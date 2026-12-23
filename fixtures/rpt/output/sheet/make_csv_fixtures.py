@@ -6,6 +6,7 @@ without the Rust code: bracket-01.csv, bracket-02.csv and bracket-meta.json.
     python make_csv_fixtures.py [--check]
 """
 import csv
+import hashlib
 import io
 import json
 import pathlib
@@ -98,9 +99,13 @@ def files():
     of = report["provenance"]
     template = of["template"] and {"id": of["template"]["id"], "version": str(of["template"]["version"])}
     out["bracket-meta.json"] = canonical({
+        "files": [
+            {"bytes": str(len(data)), "name": name, "sha256": "sha256:" + hashlib.sha256(data).hexdigest()}
+            for name, data in out.items()
+        ],
         "formatters": sorted(of["formatters"], key=lambda f: (f["id"], f["version"])),
         "kernel_version": of["kernel_version"],
-        "renderer": {"id": "csv", "version": "1.1.0"},
+        "renderer": {"id": "csv", "version": "1.4.0"},
         "report_digest": report["digest"],
         "schema": "export_meta@1",
         "template": template,
