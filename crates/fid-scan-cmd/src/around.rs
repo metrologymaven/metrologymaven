@@ -37,12 +37,14 @@ pub struct Excluded {
     pub last: u64,
 }
 
-/// What a value is allowed to be, along `along`, a unit vector in the frame of the nominal.
+/// What a value is allowed to be.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Allowed {
     pub lower: f64,
     pub upper: f64,
-    pub along: V3,
+    /// The axis that the value is measured along, a unit vector in the frame of the nominal; `None` for the normal of
+    /// the surface. At a place that looks along an axis the two still differ: the face around it turns away.
+    pub along: Option<V3>,
 }
 
 /// The measured points in line with a place.
@@ -709,7 +711,7 @@ impl Project {
                             of => of,
                         };
                         let id = (*root, i);
-                        let share = if let Of::Face(_, n) = of { site.share(allowed, n) } else { 1. };
+                        let share = if let Of::Face(_, n) = of { Site::share(allowed, n) } else { 1. };
                         let judge = Judge { share, allowed, slack, inside: site.holds(foot) };
                         if seen.take(&judge, foot, of, id, left_out(i)) {
                             face.push(i);
@@ -767,12 +769,8 @@ impl Site<'_> {
     }
     /// The part of the deviation of a point that the limits are for, where the face has the normal `n`: all of it
     /// along the normal, else its component along the axis that is measured.
-    fn share(&self, allowed: &Allowed, n: V3) -> f64 {
-        if dot(self.probe.direction, allowed.along) >= 1. - 1e-9 {
-            1.
-        } else {
-            dot(n, allowed.along)
-        }
+    fn share(allowed: &Allowed, n: V3) -> f64 {
+        allowed.along.map_or(1., |axis| dot(n, axis))
     }
 }
 

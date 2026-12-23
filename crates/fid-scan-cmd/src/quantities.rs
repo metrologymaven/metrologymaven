@@ -83,7 +83,16 @@ pub(crate) fn result_schema(id: &str, reads: bool) -> CValue {
         return report;
     }
     if id == "compare.point_create" || id.ends_with("_create_points") {
-        return schema(&[("outputs", "ids"), ("offset?", "number")]);
+        let mut whole = schema(&[("outputs", "ids"), ("offset?", "number")]);
+        // The project adds what it doubts, such as a nominal of which nobody said that it is the design.
+        if let CValue::Obj(o) = &mut whole {
+            if let Some(CValue::Obj(properties)) = o.get_mut("properties") {
+                let kind = |k: &str| CValue::Obj(BTreeMap::from([("type".into(), text(k))]));
+                properties.insert("warnings".into(), kind("array"));
+                properties.insert("warnings_total".into(), kind("string"));
+            }
+        }
+        return whole;
     }
     let mut whole = schema(&[("outputs", "array"), ("report", "object")]);
     if let CValue::Obj(o) = &mut whole {
