@@ -47,6 +47,10 @@ The registry commands through which people, scripts and agents change the frame 
 - **REQ-GEO.FRAME.CMD-004** When `geo.apply_transform@1` commits, the new element shall be registered as derived from the source element and the frames, so CORE.DEP recomputes it when either frame's transform changes.
 - **REQ-GEO.FRAME.CMD-005** `geo.resolve_transform@1` and `geo.convert_units@1` shall be class R1, write no Record Journal entry and return the result as JSON with matrices in decimal and IEEE hex.
 - **REQ-GEO.FRAME.CMD-006** When an agent principal invokes a W2 frame command over MCP, the command shall commit to the agent's branch per CORE.BUS rules.
+- **REQ-GEO.FRAME.CMD-007** If a new frame is given the name of another frame of the project, whether `geo.create_frame@1` or `align.create_frame@1` made that one, then the command shall be refused.
+- **REQ-GEO.FRAME.CMD-008** The commands shall find a frame of `align.create_frame@1` by its name and by its ID; a command that cannot use it shall say why.
+- **REQ-GEO.FRAME.CMD-009** If a name stands for two frames of an old project, then a command that is given the name shall be refused with both IDs, while a replay of the journal shall take the frame that the recorded call took.
+- **REQ-GEO.FRAME.CMD-010** When `geo.resolve_transform@1` is given a frame that hangs on an alignment, the result shall name that alignment, and `geo.apply_transform@1` shall refuse such a frame and say what to do instead.
 
 ## Acceptance criteria
 
@@ -56,6 +60,10 @@ The registry commands through which people, scripts and agents change the frame 
 - **AC-4** Given `tree_7` loaded, when `fid geo resolve-transform --from align_1 --to inst_2 --json` runs, then the matrix equals the fixture value and no Record Journal entry is written.
 - **AC-5** (replay) Given the journal from AC-1 and AC-2, when replayed in exact mode, then the outcome is `IDENTICAL`.
 - **AC-6** Given the generated manifest, then the six MCP tools exist with the names in this node, W2 tools are projected as named tools and R1 tools as exposed.
+- **AC-7** (error path) Given a frame of either command, when the other one is given its name in other capitals, then it is refused.
+- **AC-8** Given a frame of `align.create_frame@1` in another one, when an element is put into it with `geo.apply_transform@1`, then its coordinates are those in that frame, and the way back gives the first ones.
+- **AC-9** Given `fixtures/geo/old_project/one_name_twice`, then the name is refused with both IDs, each ID gives its own frame, and an exact replay finds no difference.
+- **AC-10** Given a frame 1 mm from an alignment that moves by 100 mm, then it resolves at 101 mm with the alignment named, an element is not put into it, and what the refusal says gives a fixed frame at 101 mm.
 
 ## Design
 
