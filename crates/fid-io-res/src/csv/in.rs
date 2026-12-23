@@ -326,7 +326,9 @@ fn characteristic_of(
         let feature = row.cells.get(&feature).map(|c| c.trim()).filter(|c| !c.is_empty())?;
         name = Some(format!("{feature} {}", name.unwrap_or_default().trim()).trim().to_owned());
     }
-    input.link(text(Field::CharacteristicId).as_deref(), name.as_deref()).ok()
+    let id = text(Field::CharacteristicId);
+    // One that the project does not have is left out for that. It is still of its own characteristic.
+    input.link(id.as_deref(), name.as_deref()).ok().or(id).or(name)
 }
 /// The dialect of a reading.
 fn dialect_of(reading: &Reading) -> Result<map::Dialect> {
@@ -594,6 +596,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     if let Some(column) = units_named.contradiction(input.unit.filter(|_| !guessed)) {
         return Err(Error { code: "headings_unclear", at: heading_row.line.to_string(), column });
     }
+    // Which column is what the map says, and the heading of the values their unit, as it does without a map.
+    let unit_of_headings = unit_of_headings.or_else(|| units_named.of_values().filter(|_| !guessed));
     let mut rows: Vec<Row> = rows.collect();
     if guessed {
         let column = |f: Field| slots.iter().find(|(c, _)| c.field == f).map(|(_, i)| *i);

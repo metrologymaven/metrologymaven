@@ -134,7 +134,9 @@ def transcribe(doc):
             dropped.append({"row": str(n), "reason": "duplicate_row_key"})
             continue
         keys.add(key)
-        sd = side(g("value"), g("lower_limit"), g("upper_limit"))
+        # Every unit of these rows that the program knows. A value in another one is held against no limit.
+        known = blank(g("unit")) or g("unit") in ("mm", "deg")
+        sd = side(g("value"), g("lower_limit"), g("upper_limit")) if known else "UNDECIDABLE"
         status = g("status")
         reason = None
         if status is None or (status in ("pass", "fail", "undecided") and blank(g("status_text"))):
@@ -144,6 +146,8 @@ def transcribe(doc):
         elif status == "pass":
             if sd in ("BELOW_LOWER", "ABOVE_UPPER"):
                 outcome, reason = "NOT_DECIDABLE", "pass_outside_limit"
+            elif not known:
+                outcome, reason = "NOT_DECIDABLE", "unit_unknown"
             else:
                 outcome = "CONFORMS"
         elif status == "fail":

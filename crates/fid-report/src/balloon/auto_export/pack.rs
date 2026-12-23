@@ -1,7 +1,7 @@
 //! The two parts of the pack, from the state of the journal head.
 
 use super::draw::ballooned_pdf;
-use super::require::Requirement;
+use super::require::{count_of, Requirement};
 use crate::balloon::auto_propose::carried;
 use crate::balloon::auto_text::AutoTextError;
 use crate::balloon::block::{resolve, DrawingPayload, Sources};
@@ -195,6 +195,11 @@ pub fn pack(from: PackSources<'_>, options: &PackOptions) -> Result<Pack, PackEr
         let standards = spec.map_or(&[][..], |s| s.standards()).iter();
         let mut requirement = Requirement::of(stored.characteristic());
         requirement.more.extend(taken.get(&b.id).cloned());
+        // One balloon for `2X` asks for two features, and it has one result.
+        let features = count_of(stored.characteristic());
+        if let (Some(n), Some(_)) = (features.filter(|n| *n > 1), &result) {
+            requirement.more.push(format!("one result for {n} features: {} missing", n - 1));
+        }
         rows.push(Form3Row {
             number: b.number,
             sheet: sheet(b.sheet)?.index.saturating_add(1),

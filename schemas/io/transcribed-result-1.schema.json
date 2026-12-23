@@ -61,6 +61,24 @@
       "type": "string",
       "pattern": "^(0|[1-9][0-9]*)$"
     },
+    "rows_left_out": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "after"
+      ],
+      "properties": {
+        "before": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "after": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      }
+    },
     "characteristic": {
       "$ref": "#/$defs/text"
     },
@@ -162,7 +180,8 @@
             null,
             "no_source_status",
             "status_unrecognized",
-            "pass_outside_limit"
+            "pass_outside_limit",
+            "unit_unknown"
           ]
         }
       }

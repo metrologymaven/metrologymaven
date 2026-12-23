@@ -1588,3 +1588,33 @@ fn a_map_does_not_overrule_the_unit_of_a_heading() {
     assert_eq!(row("Hundertstel", "mm"), Err("unit_not_of_heading"));
     assert_eq!((row("kN", "kN"), row("mm", "MM"), row("mm", "N")), (Ok(()), Ok(()), Ok(())));
 }
+
+/// A row that is left out keeps its place among the results of its own characteristic, and of no other one.
+#[test]
+fn a_row_left_out_is_noted_beside_its_own_results() {
+    let of = |text: &str, input: &Input<'_>| {
+        let batch = csv::import(text.as_bytes(), None, None, true, input).unwrap();
+        let note = |r: &fid_io_res::trans::model::TranscribedResult| {
+            let json = String::from_utf8(r.to_canonical_json().unwrap()).unwrap();
+            let at = json.find("\"rows_left_out\":");
+            at.map_or("-".to_owned(), |at| json[at + 16..].split('}').next().unwrap().replace('"', ""))
+        };
+        batch.transcription.results().iter().map(note).collect::<Vec<_>>()
+    };
+    let head = "Characteristic;Part;Actual;Unit\n";
+    let rows = "A;1;1;mm\nB;1;1;mm\nA;2;bad;mm\nB;2;1;mm\nA;3;1;mm\nB;3;bad;mm\n";
+    let one = |before: u32, after: u32| format!("{{after:{after},before:{before}");
+    assert_eq!(of(&format!("{head}{rows}"), &shop()), ["-".to_owned(), "-".into(), one(0, 1), one(1, 0)]);
+    // One that names nothing can be of each of them, and an empty line is of none.
+    let nameless = format!("{head}A;1;1;mm\nB;1;1;mm\n;2;1;mm\n\nA;3;1;mm\n");
+    assert_eq!(of(&nameless, &shop()), ["-".to_owned(), one(0, 1), one(1, 0)]);
+    // One that the project does not have is left out for that, and is of none of the others.
+    let known = Input {
+        create_missing: false,
+        by_id: ["A", "B"].map(str::to_owned).into(),
+        by_name: [("A", "A"), ("B", "B")].map(|(n, i)| (n.to_owned(), i.to_owned())).into(),
+        ..shop()
+    };
+    let slot = format!("{head}A;1;1;mm\nB;1;1;mm\nSlot;2;1;mm\nA;3;1;mm\n");
+    assert_eq!(of(&slot, &known), ["-", "-", "-"]);
+}

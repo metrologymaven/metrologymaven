@@ -78,7 +78,7 @@ A table needs the characteristic and the measured value. Several parts need a co
 - A lower limit that is above the upper one.
 - A text such as `1,234` in a column whose other cells are numbers.
 - A table with commas between the columns in which no number has a decimal point, if digits stand behind a column of numbers, or in front of a measured value such as `01`: the comma can be the decimal mark. With whole numbers such as `1,45` the answer only points it out.
-- A word in the column of units that is nearly a length or an angle, such as `mmm` or `inhc`. `MM`, `Inches` and `micron` are read as mm, in and um, and the answer says so. `none` and `n/a` mean no unit. Any other word is kept and named.
+- A word in the column of units that is nearly a length or an angle, such as `mmm` or `inhc`. `MM`, `Inches` and `micron` are read as mm, in and um, and the answer says so. `none` and `n/a` mean no unit. Any other word is kept and named: a result with it is compared with no limit, goes into no statistics, and an OK beside it decides nothing.
 - A number that the workbook shows with another length than the row has, as `0.394 in` in a table in mm, or with a percent sign beside the unit %.
 - A number whose own unit, as in `0.394 in`, is not that of its row.
 - A row whose unit is not the one that a heading of its numbers names, such as `dm` beside `Upper limit [mm]`, also with a map. Nothing is converted. Degrees or newtons beside headings in mm are read.

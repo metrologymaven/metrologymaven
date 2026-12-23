@@ -4,7 +4,7 @@
 //! limits of a value in dm would make a wrong decision of it. This holds however the table is read: recognised, by a
 //! reading or by a map.
 
-use super::headings::{canonical, heading_unit, lengths_in, same_unit, unit_in, unit_word, UnitWord};
+use super::headings::{canonical, heading_unit, lengths_in, same_unit, unit_as_read, unit_in, unit_word, UnitWord};
 use super::map::Field;
 use super::r#in::Row;
 
@@ -59,6 +59,12 @@ impl Named {
         let named = columns.filter_map(|(field, h)| Some((field, shown(h), heading_unit(h)?)));
         // `Actual [Channel 1]` says where the value is from.
         Named(named.filter(|(field, _, unit)| *field != Field::Actual || of(unit).is_some()).collect())
+    }
+
+    /// The unit in the heading of the measured values.
+    pub(super) fn of_values(&self) -> Option<String> {
+        let (_, _, unit) = self.0.iter().find(|(field, ..)| *field == Field::Actual)?;
+        unit_as_read(unit)
     }
 
     /// Two headings with different units, or one with another unit than the one that the caller gives.

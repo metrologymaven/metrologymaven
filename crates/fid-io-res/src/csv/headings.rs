@@ -79,7 +79,7 @@ fn words(heading: &str) -> (String, Option<String>) {
 pub(super) fn heading_unit(heading: &str) -> Option<String> {
     let text = heading.trim();
     let inside = |open, close| Some(text.strip_suffix(close)?.rsplit_once(open)?.1.trim());
-    let bracket = inside('[', ']').filter(|unit| matches!(unit_word(unit), UnitWord::Known(_) | UnitWord::Kept(_)));
+    let bracket = inside('[', ']').filter(|unit| !matches!(unit_word(unit), UnitWord::None));
     let bracket = bracket.or_else(|| inside('(', ')').filter(|unit| unit_as_read(unit).is_some_and(|u| u != "1")));
     words(&heading.replace('_', " ")).1.or_else(|| bracket.map(str::to_owned))
 }
@@ -346,7 +346,7 @@ pub(super) enum UnitWord {
 }
 
 pub(super) fn unit_word(text: &str) -> UnitWord {
-    const OTHERS: &str = "nm|dm|km|mrad|rad|arcmin|arcsec|sec|min|s|ms|h|g|kg|mg|t|n|kn|mn|nmm|ncm|knm|mnm|\u{b5}nm|\u{3bc}nm|mn\u{b7}m|\u{b5}m\u{b2}|um2|in\u{b2}|in2|inch\u{b2}|in\u{b3}|in3|mm\u{2074}|mm4|m/m|n\u{b7}m|n*m|n.m|\
+    const OTHERS: &str = "nm|dm|km|mrad|rad|grad|gon|arcmin|arcsec|sec|min|s|ms|h|g|kg|mg|t|n|kn|mn|nmm|ncm|knm|mnm|\u{b5}nm|\u{3bc}nm|mn\u{b7}m|\u{b5}m\u{b2}|um2|in\u{b2}|in2|inch\u{b2}|in\u{b3}|in3|mm\u{2074}|mm4|m/m|n\u{b7}m|n*m|n.m|\
         kn\u{b7}m|kgf|pa|kpa|mpa|gpa|bar|mbar|psi|n/mm\u{b2}|n/mm2|mm\u{b2}|mm2|mm^2|cm\u{b2}|cm2|m\u{b2}|m2|mm\u{b3}|mm3|\
         cm\u{b3}|cm3|l|ml|%|\u{2030}|ppm|\u{b0}c|\u{b0}f|k|c|deg c|deg f|hrc|hrb|hra|hrbw|hb|hbw|hv|hv1|hv10|hv30|shore a|\
         shore d|sha|shd|db|db(a)|v|mv|a|ma|w|kw|ohm|\u{3c9}|\u{2126}|hz|khz|rpm|1/min|j|pcs|pc|st|stk|ea|count|1|m/s|mm/s|\
@@ -409,6 +409,12 @@ fn nearly(a: &str, b: &str) -> bool {
         (x, y) if x.len() + 1 == y.len() => b.len() > 2 && behind(y, 1).as_deref() == Some(x),
         _ => false,
     }
+}
+
+/// Whether a text is a unit that this program knows, or says that there is none. Of a value in any other one nobody
+/// can say how large it is, so it is held against no limit and goes into no statistics.
+pub fn is_known_unit(text: &str) -> bool {
+    matches!(unit_word(text), UnitWord::Known(_) | UnitWord::None)
 }
 
 /// [`unit_word`], if it is known.

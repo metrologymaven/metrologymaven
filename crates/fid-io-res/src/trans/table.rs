@@ -154,8 +154,8 @@ fn outcome(name: &str) -> Option<Outcome> {
 }
 
 fn reason(name: &str) -> Option<NotDecidableReason> {
-    use NotDecidableReason::{NoSourceStatus, PassOutsideLimit, StatusUnrecognized};
-    [NoSourceStatus, StatusUnrecognized, PassOutsideLimit].into_iter().find(|r| r.as_str() == name)
+    use NotDecidableReason::{NoSourceStatus, PassOutsideLimit, StatusUnrecognized, UnitUnknown};
+    [NoSourceStatus, StatusUnrecognized, PassOutsideLimit, UnitUnknown].into_iter().find(|r| r.as_str() == name)
 }
 
 fn side(name: &str) -> Option<Side> {

@@ -299,6 +299,12 @@ impl Requirement {
     }
 }
 
+/// For how many features the callout of this characteristic stands, if the drawing says so.
+pub(super) fn count_of(characteristic: &Characteristic) -> Option<u32> {
+    let CValue::Obj(all) = characteristic.to_value() else { return None };
+    drawing_count(all.get("ext_attrs")?)?.parse().ok()
+}
+
 /// The attribute that adopting a proposal adds for a callout such as `4X`.
 fn drawing_count(attributes: &CValue) -> Option<String> {
     let CValue::Arr(attributes) = attributes else { return None };

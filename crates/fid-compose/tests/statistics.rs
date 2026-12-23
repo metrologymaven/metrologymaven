@@ -213,6 +213,20 @@ fn a_row_left_out_at_the_import_moves_no_subgroup() {
     assert_eq!((count("without_place"), count("rows_left_out")), (1.0, 1.0), "{row:?}");
 }
 
+/// Nobody knows how large a value in an unknown unit is, so it goes into no index and no mean.
+#[test]
+fn a_value_in_an_unknown_unit_is_not_used() {
+    let lab = Lab::new("stats-unknown-unit");
+    let row = |i: u32| format!("P{i};Odd;5.{};Hundertstel;1;10;PASS", i % 9);
+    let known = |i: u32| format!("P{i};Torque;5.{};N\u{b7}m;1;10;PASS", i % 9);
+    lab.import("r.csv", &table((0..30).map(row).chain((0..30).map(known))));
+    let set = lab.everything();
+    let odd = capability(&lab, &set, "Odd");
+    assert_eq!((at(&odd, &["ppk"]), number(&odd, &["n"])), (&s("UNITS_DIFFER"), 0.0));
+    let torque = capability(&lab, &set, "Torque");
+    assert_eq!((at(&torque, &["status"]), number(&torque, &["n"])), (&s("OK"), 30.0));
+}
+
 /// The last row of a file keeps its place before the first one of the next file.
 #[test]
 fn a_row_left_out_at_the_end_of_a_file_keeps_its_place() {

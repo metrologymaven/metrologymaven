@@ -141,6 +141,10 @@ impl Reader<'_> {
         all
     }
 
+    fn has_text(&mut self, sheet: SheetId) -> bool {
+        self.lines(sheet).is_some_and(|lines| !lines.all.is_empty())
+    }
+
     /// The text at a point, and those right beside it.
     fn at(&mut self, sheet: SheetId, point: SheetPoint) -> Option<(String, Vec<String>)> {
         let lines = self.lines(sheet)?;
@@ -240,9 +244,10 @@ pub fn carried(
                             "the callout reads the same, and the notes on units or general tolerances differ",
                         ),
                     },
-                    (Some((was, _)), None) => {
-                        AtBalloon::Other { was: shown(&was), is: "no text that can be read".to_owned() }
+                    (Some(_), None) if !read.has_text(balloon.sheet) => {
+                        AtBalloon::NotCompared("no text of this sheet can be read")
                     }
+                    (Some((was, _)), None) => AtBalloon::Other { was: shown(&was), is: "no text at all".to_owned() },
                     (None, _) => AtBalloon::NotCompared("no text can be read at the balloon there"),
                 }
             }

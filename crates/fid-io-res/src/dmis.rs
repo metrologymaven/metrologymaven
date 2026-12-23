@@ -283,7 +283,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
             _ => "it has more than one number",
         };
         let label = Some(row.label.as_str()).filter(|l| !l.trim().is_empty());
-        left_out.push((read.len(), label.and_then(|l| input.link(Some(l), Some(l)).ok())));
+        left_out.push((read.len(), label.map(|l| input.link(Some(l), Some(l)).unwrap_or_else(|_| l.to_owned()))));
         // A report names what the file has and this import does not.
         skipped.push(SkippedRow {
             at: row.line.to_string(),

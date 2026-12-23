@@ -22,6 +22,7 @@ use fid_canon::CValue;
 use fid_catalog::{EntryStatus, RecordStatus};
 use fid_chart_series::Unit;
 use fid_io_reg::env::import::ImportEvent;
+use fid_io_res::csv::headings::is_known_unit;
 use fid_io_res::trans::model::MeasuredAt;
 use fid_project::{Tree, Uuid};
 use fid_stats_cmd::dataset::{
@@ -99,13 +100,14 @@ fn part_name(source: &str) -> String {
     }
 }
 
-/// The unit as the charts and the report write it, with its quantity. Any other unit is kept as the
+/// The unit as the charts and the report write it, with its quantity. Any other known unit is kept as the
 /// source wrote it, and only values in the same one are put together.
 fn unit(source: Option<&str>) -> (String, String) {
     let source = source.map(str::trim).unwrap_or_default();
     match Unit::from_symbol(source) {
         Some(unit) => (fid_chart_series::Quantity::of(unit).as_str().to_ascii_lowercase(), source.to_owned()),
-        None if source.is_empty() => ("none".to_owned(), String::new()),
+        // A value in a unit that nobody knows is used no more than one without a unit.
+        None if source.is_empty() || !is_known_unit(source) => ("none".to_owned(), String::new()),
         None => ("other".to_owned(), name(source)),
     }
 }

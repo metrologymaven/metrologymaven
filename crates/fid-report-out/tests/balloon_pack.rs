@@ -518,6 +518,31 @@ fn results_are_shown_as_the_formatter_wrote_them() {
     assert_eq!((second_lines("root/ballooned.pdf"), second_lines("root/plain-ballooned.pdf")), (1, 0));
 }
 
+/// One balloon for `2X` asks for two features, and one of them has no result.
+#[test]
+fn a_callout_for_several_features_says_how_many_results_are_missing() {
+    let mut p = Project::new("features", "vector_bracket.pdf");
+    let pack = read("rpt/balloon/auto/export/pack.json");
+    let mut bore = list(get(&pack, "balloons")).iter().find(|b| st(get(b, "number")) == "4").unwrap().clone();
+    if let CValue::Obj(balloon) = &mut bore {
+        if let Some(CValue::Obj(characteristic)) = balloon.get_mut("characteristic") {
+            let count = object([("name", text("drawing_count")), ("value", text("2"))]);
+            characteristic.insert("ext_attrs".to_owned(), CValue::Arr(vec![count]));
+        }
+    }
+    p.add(&[bore]);
+    let required = |p: &Project, base: &str| {
+        p.run(&[("base", text(base))]).unwrap();
+        let (_, csv) = p.files().into_iter().find(|(n, _)| n.ends_with(&format!("{base}-form3-starter.csv"))).unwrap();
+        records(std::str::from_utf8(&csv).unwrap())[1][11].clone()
+    };
+    let before = required(&p, "before");
+    assert!(before.contains("number of features: 2") && !before.contains("missing"), "{before}");
+    p.measure(4, 0.0065, Outcome::Conforms, ("0.0065", "0.006515"));
+    let after = required(&p, "after");
+    assert!(after.contains("one result for 2 features: 1 missing"), "{after}");
+}
+
 /// A number that says less than was found is a text with the marker, and so is an angle with its unit: a
 /// spreadsheet takes `12:30:00` for a time. Both labels of a decision are in the notes.
 #[test]
