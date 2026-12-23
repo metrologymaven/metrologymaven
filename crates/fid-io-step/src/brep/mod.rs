@@ -197,9 +197,6 @@ pub enum AdjustmentCode {
     /// A closed shell showed its inside to the outside, or a void its outside, and was turned round;
     /// the value is the number of its faces.
     ShellTurned,
-    /// The bounds of a face on a ball or a ring run against those of all its neighbours in the file; the
-    /// body has them the other way round.
-    BoundsTurned,
     /// It could not be seen on which side of a closed shell the material is.
     SideUnknown,
 }
@@ -218,7 +215,6 @@ impl AdjustmentCode {
             AdjustmentCode::TrimmedAtTolerance => "trimmed_at_tolerance",
             AdjustmentCode::EntityUsedTwice => "entity_used_twice",
             AdjustmentCode::ShellTurned => "shell_turned",
-            AdjustmentCode::BoundsTurned => "bounds_turned",
             AdjustmentCode::SideUnknown => "side_unknown",
         }
     }
@@ -616,7 +612,6 @@ pub fn build_bodies(
             seen.extend(s.faces.iter().map(|f| f.0));
         }
         let source = body::Source {
-            bounds: &BTreeSet::new(),
             entity: root.entity,
             shells: &shells,
             solid: root.kind == BodyKind::Solid,

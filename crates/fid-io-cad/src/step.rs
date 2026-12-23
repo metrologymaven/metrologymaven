@@ -435,11 +435,6 @@ fn adjusted(what: AdjustmentCode, n: usize, most: f64) -> String {
             "CHECK THE SIGN: the file has the body inside out, with the material on the outside, and it was turned \
              round. Its {most} faces are the same"
         ),
-        AdjustmentCode::BoundsTurned => format!(
-            "the file has the outlines of {n} faces on a ball or a ring the wrong way round, against all the faces \
-             beside them, which would make the rest of the ball or the ring the face. They were turned round. \
-             Compare the shape with the drawing"
-        ),
         AdjustmentCode::SideUnknown => {
             "it could not be checked on which side of the surface the material is. Check the sign of a deviation".into()
         }

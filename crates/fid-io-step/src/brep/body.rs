@@ -8,8 +8,6 @@ use fid_geo_cad::{
     DEFAULT_TOL_M,
 };
 
-use fid_geo_nurbs::AnalyticSurface;
-
 use super::edge::{dist, hull, range, resolve, Range, Ranged};
 use super::extent::reach;
 use super::side::{look, Sides};
@@ -317,7 +315,7 @@ impl Work<'_, '_> {
     }
 
     /// One face; `turned` when its shell uses it the other way round.
-    fn face(&mut self, n: u64, turned: bool, backwards: bool) -> Step<FaceIn> {
+    fn face(&mut self, n: u64, turned: bool) -> Step<FaceIn> {
         let file = self.run.file;
         let bad = |f: Fail| Ok(Err((Cause::Malformed(f), n)));
         self.run.faces = self.run.faces.saturating_add(1);
@@ -365,7 +363,7 @@ impl Work<'_, '_> {
                 }
                 Err(e) => return Ok(Err(e)),
             };
-            if (orientation == turned) != backwards {
+            if orientation == turned {
                 uses.reverse();
                 uses.iter_mut().for_each(|u| u.along = !u.along);
             }
@@ -538,10 +536,6 @@ impl Plan {
 }
 
 impl Plan {
-    fn backwards(&self) -> BTreeSet<u64> {
-        self.shells.iter().filter(|s| s.1).flat_map(|s| against_others(&s.2)).collect()
-    }
-
     /// The faces of closed shells that run along an edge in the same direction as the face on its other
     /// side, so that one of the two shows its inside: of each connected part of a shell the smaller group.
     fn faces_against(&self) -> BTreeSet<u64> {
@@ -585,78 +579,6 @@ impl Plan {
         }
         out
     }
-}
-
-/// The faces on spheres and tori whose bounds have to run the other way round to agree with all their
-/// neighbours in the shell; none where two neighbours ask for different things, or where no face on
-/// another surface is connected.
-fn against_others(faces: &[FaceIn]) -> BTreeSet<u64> {
-    let mut out = BTreeSet::new();
-    // The edges between two faces: whether both use them in the same direction.
-    let mut uses: BTreeMap<Key, Vec<(usize, bool)>> = BTreeMap::new();
-    for (i, f) in faces.iter().enumerate() {
-        for u in f.loops.iter().flat_map(|l| &l.uses) {
-            uses.entry(u.edge).or_default().push((i, u.along));
-        }
-    }
-    let mut next: Vec<Vec<(usize, bool)>> = vec![Vec::new(); faces.len()];
-    let mut wrong = false;
-    for list in uses.values() {
-        let [(a, x), (b, y)] = list.as_slice() else { continue };
-        if a == b {
-            continue;
-        }
-        wrong |= x == y;
-        for (from, to) in [(*a, *b), (*b, *a)] {
-            if let Some(n) = next.get_mut(from) {
-                n.push((to, x == y));
-            }
-        }
-    }
-    if !wrong {
-        return out;
-    }
-    let free: Vec<bool> = faces
-        .iter()
-        .map(|f| matches!(f.surface.as_analytic(), Some(AnalyticSurface::Sphere(_) | AnalyticSurface::Torus(_))))
-        .collect();
-    let is_free = |i: usize| free.get(i) == Some(&true);
-    let mut seen = vec![false; faces.len()];
-    for start in 0..faces.len() {
-        if !is_free(start) || seen.get(start) != Some(&false) {
-            continue;
-        }
-        // The spheres and tori that hang together, each with the way it has to run relative to the
-        // first one, and what their other neighbours ask of the first one.
-        let mut ways: BTreeMap<usize, bool> = BTreeMap::from([(start, false)]);
-        let mut open = vec![start];
-        let mut asked: Option<bool> = None;
-        let mut agree = true;
-        while let Some(i) = open.pop() {
-            if let Some(s) = seen.get_mut(i) {
-                *s = true;
-            }
-            let way = ways.get(&i).copied().unwrap_or(false);
-            for &(j, same) in next.get(i).into_iter().flatten() {
-                if is_free(j) {
-                    match ways.get(&j) {
-                        Some(&w) => agree &= w == (way != same),
-                        None => {
-                            ways.insert(j, way != same);
-                            open.push(j);
-                        }
-                    }
-                } else {
-                    let first = way != same;
-                    agree &= asked.map_or(true, |a| a == first);
-                    asked = Some(first);
-                }
-            }
-        }
-        let (Some(first), true) = (asked, agree) else { continue };
-        out.extend(ways.iter().filter(|(_, &way)| way != first).filter_map(|(&i, _)| faces.get(i)).map(|f| f.entity));
-    }
-    out
 }
 
 /// The coedges of the plan with their surface, in canonical order.
@@ -719,8 +641,6 @@ pub(super) struct Source<'s> {
     /// The solid, model or shell.
     pub entity: u64,
     pub shells: &'s [ShellIn],
-    /// Faces whose bounds run the other way round than the file says.
-    pub bounds: &'s BTreeSet<u64>,
     /// All shells after the first one are around voids.
     pub solid: bool,
     pub tol: f64,
@@ -738,15 +658,10 @@ pub(super) fn build(
     omitted: &[Omitted],
     seen: &mut BTreeSet<u64>,
 ) -> Result<Result<Made, Vec<Omitted>>, BrepError> {
-    let Built { mut made, inside_out, open, backwards } = match build_once(run, source, omitted.to_vec(), seen)? {
+    let (mut made, inside_out, open) = match build_once(run, source, omitted.to_vec(), seen)? {
         Ok(m) => m,
         Err(left) => return Ok(Err(left)),
     };
-    if !backwards.is_empty() {
-        if let Some(made) = bounds_turned(run, source, omitted, seen, &backwards)? {
-            return Ok(Ok(made));
-        }
-    }
     if inside_out.is_empty() || !made.turned.is_empty() {
         // Some faces are turned and the rest shows its inside: what is right cannot be told.
         made.turned.extend(
@@ -765,7 +680,7 @@ pub(super) fn build(
         s.faces.iter_mut().for_each(|f| f.1 = !f.1);
     }
     let again = Source { shells: &shells, ..*source };
-    let Built { mut made, inside_out: left, .. } = match build_once(run, &again, omitted.to_vec(), seen)? {
+    let (mut made, left, _) = match build_once(run, &again, omitted.to_vec(), seen)? {
         Ok(m) => m,
         Err(left) => return Ok(Err(left)),
     };
@@ -781,69 +696,15 @@ pub(super) fn build(
     Ok(Ok(made))
 }
 
-/// The body with the bounds of the faces `backwards` run the other way round (REQ-014), when that and
-/// only that makes a sound solid.
-///
-/// Faces on balls and rings that run against their neighbours either have wrong bounds, or show their
-/// inside as a whole. The body is built both ways, and each is held against every rule of
-/// [`super::side`] and [`super::region`].
-fn bounds_turned(
-    run: &mut Run<'_>,
-    source: &Source<'_>,
-    omitted: &[Omitted],
-    seen: &mut BTreeSet<u64>,
-    backwards: &BTreeSet<u64>,
-) -> Result<Option<Made>, BrepError> {
-    let sound = |b: &Built| {
-        let shells = b.made.body.shells();
-        let doubt = |a: &Adjustment| matches!(a.code, AdjustmentCode::SideUnknown | AdjustmentCode::ShellNotClosed);
-        shells.len() == source.shells.len()
-            && shells.iter().zip(source.shells).all(|(is, was)| is.closed() || !was.closed)
-            && b.inside_out.is_empty()
-            && b.made.turned.is_empty()
-            && b.made.unsure.is_empty()
-            && !b.made.adjustments.iter().any(doubt)
-    };
-    let bounds: BTreeSet<u64> = source.bounds.symmetric_difference(backwards).copied().collect();
-    let Ok(one) = build_once(run, &Source { bounds: &bounds, ..*source }, omitted.to_vec(), seen)? else {
-        return Ok(None);
-    };
-    if !sound(&one) {
-        return Ok(None);
-    }
-    let mut shells = source.shells.to_vec();
-    for f in shells.iter_mut().flat_map(|s| s.faces.iter_mut()).filter(|f| backwards.contains(&f.0)) {
-        f.1 = !f.1;
-    }
-    let other = build_once(run, &Source { shells: &shells, ..*source }, omitted.to_vec(), seen)?;
-    if other.is_ok_and(|b| sound(&b)) {
-        return Ok(None);
-    }
-    let mut made = one.made;
-    let note = |&entity| Adjustment { code: AdjustmentCode::BoundsTurned, entity, value: None };
-    made.adjustments.extend(backwards.iter().map(note));
-    made.adjustments.sort_by_key(|a| (a.code, a.entity));
-    Ok(Some(made))
-}
-
-/// A body and what is known of its sides.
-struct Built {
-    made: Made,
-    /// Closed shells that show their inside.
-    inside_out: BTreeSet<u64>,
-    open: BTreeSet<u64>,
-    /// Faces on balls and rings that run against their neighbours, see [`Plan::backwards`].
-    backwards: BTreeSet<u64>,
-}
-
 /// Builds one body and says which of its closed shells show their inside.
+#[allow(clippy::type_complexity)]
 fn build_once(
     run: &mut Run<'_>,
     source: &Source<'_>,
     mut omitted: Vec<Omitted>,
     seen: &mut BTreeSet<u64>,
-) -> Result<Result<Built, Vec<Omitted>>, BrepError> {
-    let Source { entity, shells, bounds, solid, tol, id } = *source;
+) -> Result<Result<(Made, BTreeSet<u64>, BTreeSet<u64>), Vec<Omitted>>, BrepError> {
+    let Source { entity, shells, solid, tol, id } = *source;
     let mut work = Work {
         run,
         tol,
@@ -857,7 +718,7 @@ fn build_once(
     for s in shells {
         let mut faces = Vec::new();
         for &(n, turned) in &s.faces {
-            match work.face(n, turned, bounds.contains(&n))? {
+            match work.face(n, turned)? {
                 Ok(f) => faces.push(f),
                 Err((cause, near)) => omitted.push(omission(work.run.file, n, cause, near)),
             }
@@ -959,5 +820,5 @@ fn build_once(
         turned,
         unsure: sides.unsure,
     };
-    Ok(Ok(Built { made, inside_out, open: sides.open, backwards: plan.backwards() }))
+    Ok(Ok((made, inside_out, sides.open)))
 }

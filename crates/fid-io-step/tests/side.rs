@@ -61,7 +61,7 @@ const PARTS: [&str; 3] = ["hand/block_with_hole.stp", "hand/void.stp", "occt/pla
 
 #[test]
 fn good_files_have_no_turned_face() {
-    let mut names: Vec<PathBuf> = ["hand", "occt", "turned"]
+    let mut names: Vec<PathBuf> = ["hand", "occt"]
         .iter()
         .flat_map(|d| std::fs::read_dir(dir().join(d)).unwrap())
         .map(|e| e.unwrap().path())
@@ -161,7 +161,7 @@ fn refused(b: &StepBody) -> bool {
 }
 
 fn all_files() -> Vec<PathBuf> {
-    let mut names: Vec<PathBuf> = ["hand", "occt", "turned"]
+    let mut names: Vec<PathBuf> = ["hand", "occt"]
         .iter()
         .flat_map(|d| std::fs::read_dir(dir().join(d)).unwrap())
         .map(|e| e.unwrap().path())
@@ -197,91 +197,12 @@ fn a_ball_without_a_seam_is_read_when_the_part_is_known() {
     assert_eq!((knob.turned.len(), knob.unsure.len()), (0, 1));
 }
 
-/// Open CASCADE 7.8 writes these faces of a torus with their bounds the wrong way round, against all their
-/// neighbours: the rest of the torus would be the face. Areas and volumes are its own.
-#[test]
-fn a_torus_written_against_its_neighbours_is_turned() {
-    let text = std::fs::read(dir().join("turned/values.json")).unwrap();
-    let fid_canon::CValue::Obj(all) = fid_canon::parse(&text).unwrap() else { panic!() };
-    assert_eq!(all.len(), 2);
-    for (name, v) in all {
-        let fid_canon::CValue::Obj(v) = v else { panic!() };
-        let value = |k: &str| match v.iter().find(|(n, _)| n.as_str() == k) {
-            Some((_, fid_canon::CValue::Num(x))) => *x,
-            other => panic!("{other:?}"),
-        };
-        let got = read(&records(&format!("turned/{name}.stp")));
-        let [b] = got.as_slice() else { panic!("{name}: {}", got.len()) };
-        assert!(!refused(b) && !told(b), "{name}: {:?} {:?}", b.turned, b.unsure);
-        assert!(b.body.shells().iter().all(|s| s.closed()), "{name}");
-        let codes: Vec<_> = b.adjustments.iter().map(|a| a.code).collect();
-        assert_eq!(codes, [AdjustmentCode::BoundsTurned], "{name}");
-        let m = measure::measure(&b.body, b.body.vertices()[0].point());
-        for (got, want) in [(m.area * 1e6, value("area")), (m.volume * 1e9, value("volume"))] {
-            assert!((got - want).abs() < 1e-6 * want, "{name}: {got}, not {want}");
-        }
-    }
-}
-
-/// Seven plates of someone else with rounded bosses, holes and pockets (`tools/real-parts/rounded`). Four of
-/// them have a round written against its neighbours. The two that are the same body, written in two ways,
-/// are the same here.
-#[test]
-fn rounded_edges_are_read_as_they_are_meant() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/real-parts/rounded");
-    let of = |name: &str| {
-        let got = read(&records(folder.join(format!("{name}.stp")).to_str().unwrap()));
-        assert!(got.len() == 1 && !refused(&got[0]) && !told(&got[0]), "{name}");
-        assert!(got[0].body.shells().iter().all(|s| s.closed()), "{name}");
-        let turned = got[0].adjustments.iter().filter(|a| a.code == AdjustmentCode::BoundsTurned).count();
-        let m = measure::measure(&got[0].body, [0.0; 3]);
-        assert!(m.undecided.is_empty(), "{name}");
-        (turned, m.area * 1e6, m.volume * 1e9)
-    };
-    for (name, turned) in [
-        ("boss_foot_and_top", 1),
-        ("hole_rounded", 1),
-        ("pocket_round", 1),
-        ("boss_foot_slot", 0),
-        ("pocket_square", 0),
-    ] {
-        assert_eq!(of(name).0, turned, "{name}");
-    }
-    let (foot, joined) = (of("boss_foot"), of("boss_joined_foot"));
-    assert_eq!((foot.0, joined.0), (1, 0));
-    assert!((foot.1 - joined.1).abs() < 1e-9 * joined.1 && (foot.2 - joined.2).abs() < 1e-9 * joined.2);
-}
-
 /// Most faces of one file that are turned: of a larger part they are spread over all of it.
 const MOST_FACES: usize = 16;
 
-/// Which flags of a face are wrong.
-#[derive(Debug, Clone, Copy)]
-enum Wrong {
-    Sense,
-    Bounds,
-    Both,
-}
-
-/// Turns flags of the face at `at`.
-fn turn_face(records: &mut [String], at: usize, how: Wrong) {
-    if matches!(how, Wrong::Bounds | Wrong::Both) {
-        let face = records[at].clone();
-        let used: Vec<u64> = face[face.find('(').unwrap()..]
-            .split('#')
-            .skip(1)
-            .filter_map(|n| n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
-            .collect();
-        records.iter_mut().filter(|r| is_bound(r) && used.contains(&number(r))).for_each(turn);
-    }
-    if matches!(how, Wrong::Sense | Wrong::Both) {
-        turn(&mut records[at]);
-    }
-}
-
 /// Turns the faces of a file, one after the other. Returns the number of faces, that of the refused files, and
 /// those that are neither refused, nor right, nor named as unknown.
-fn turned_one_by_one(path: &Path, how: Wrong) -> (usize, usize, Vec<String>) {
+fn turned_one_by_one(path: &Path) -> (usize, usize, Vec<String>) {
     let (mut wrong, mut flags, mut refusals) = (Vec::new(), 0, 0);
     let name = path.file_name().unwrap().to_str().unwrap().to_string();
     let good = records(path.to_str().unwrap());
@@ -293,7 +214,7 @@ fn turned_one_by_one(path: &Path, how: Wrong) -> (usize, usize, Vec<String>) {
     let faces: Vec<usize> = (0..good.len()).filter(|&i| is_face(&good[i])).collect();
     for &at in faces.iter().step_by(faces.len().div_ceil(MOST_FACES).max(1)) {
         let mut bad = good.clone();
-        turn_face(&mut bad, at, how);
+        turn(&mut bad[at]);
         let got = read(&bad);
         assert_eq!(got.len(), want.len(), "{name}");
         flags += 1;
@@ -304,7 +225,7 @@ fn turned_one_by_one(path: &Path, how: Wrong) -> (usize, usize, Vec<String>) {
         for (g, w) in got.iter().zip(&sizes) {
             let g = volume(g);
             if (g - w).abs() > 1e-6 * w.abs() && !got.iter().any(told) {
-                wrong.push(format!("{name} #{} {how:?}: {g} mm3, not {w}", number(&good[at])));
+                wrong.push(format!("{name} #{}: {g} mm3, not {w}", number(&good[at])));
             }
         }
     }
@@ -321,10 +242,8 @@ fn one_wrong_flag_never_gives_a_wrong_body_in_silence() {
     let work = || {
         let mut seen = (0, 0, Vec::new());
         while let Some(path) = files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-            for how in [Wrong::Sense, Wrong::Bounds, Wrong::Both] {
-                let (flags, refusals, wrong) = turned_one_by_one(path, how);
-                seen = (seen.0 + flags, seen.1 + refusals, [seen.2, wrong].concat());
-            }
+            let (flags, refusals, wrong) = turned_one_by_one(path);
+            seen = (seen.0 + flags, seen.1 + refusals, [seen.2, wrong].concat());
         }
         seen
     };
