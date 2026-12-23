@@ -243,9 +243,10 @@ impl Project {
     }
 
     /// A new stage of `run`, which is active from now on.
-    fn stage(&self, run: &str, serial: &str) {
+    fn stage(&self, run: &str, serial: &str) -> String {
         let stage = self.make("project.add_stage@1", &[("run", run), ("label", serial), ("serial", serial)], "stage");
         self.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+        stage
     }
 
     /// The ID of the result of C01 in the active stage.
@@ -829,7 +830,7 @@ fn an_uncertainty_is_attached_and_decides() {
 fn an_attached_uncertainty_is_that_of_one_measurement() {
     let p = Project::empty("select-stages");
     let run = p.run("P1");
-    p.stage(&run, "SN-1");
+    let removed = p.stage(&run, "SN-1");
     p.import("same", &[("C01", "10.004"), ("C02", "10.001")]);
     p.bound(false, &p.store(difference("stated", Some(0.9))), &["a:value", "b:C02.value"]);
     let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
@@ -853,6 +854,9 @@ fn an_attached_uncertainty_is_that_of_one_measurement() {
     for answer in [&done, &explain(&p), &p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))])] {
         assert_eq!((shown(answer), texts(answer, "warnings").len()), (first.clone(), 1));
     }
+    // Also once that stage is removed: its data stays in the project.
+    p.done(true, "project.remove_stage@1", &[("stage", s(&removed))]);
+    assert_eq!(shown(&explain(&p)), first);
     // A file with another value is another measurement.
     p.stage(&run, "SN-3");
     p.import("other", &[("C01", "10.003"), ("C02", "10.001")]);

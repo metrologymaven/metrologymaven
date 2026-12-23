@@ -286,16 +286,18 @@ impl<'a> Transcribed<'a> {
         rows.into_iter().flatten().filter_map(|i| self.rows.get(*i)).collect()
     }
 
-    /// The rows with this ID in every plan.
-    fn rows_of(&self, id: &str) -> impl Iterator<Item = &Row<'a>> {
-        self.by_id.get(id).into_iter().flat_map(|p| p.values()).flatten().filter_map(|i| self.rows.get(*i))
+    /// The rows with this ID in every plan, also those of removed stages.
+    fn rows_of<'s>(&'s self, id: &'s str) -> impl Iterator<Item = &'s Row<'a>> {
+        let live = self.by_id.get(id).into_iter().flat_map(|p| p.values()).flatten().filter_map(|i| self.rows.get(*i));
+        live.chain(self.removed.iter().filter(move |r| r.id == id))
     }
 
     /// Whether a result of this stage is stored with this digest.
     fn is_stored(&self, stage: Uuid, id: &str, digest: &Digest) -> bool {
         let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
-        let rows = place.map(|p| self.rows_at(&self.by_id, p)).unwrap_or_default();
-        rows.iter().any(|r| r.stage == stage && r.digest == *digest)
+        place.is_some_and(|(plan, id)| {
+            self.rows_of(id).any(|r| r.plan == plan && r.stage == stage && r.digest == *digest)
+        })
     }
 
     fn quantity(&self, row: &Row<'_>) -> Option<Quantity> {
@@ -331,7 +333,8 @@ impl<'a> Transcribed<'a> {
         }
     }
 
-    /// What was attached to the same measurement in another stage: the same file, imported there again (D-118).
+    /// What was attached to the same measurement in another stage: the same file, imported there again (D-118). A stage
+    /// that was removed counts, because its data stays in the project.
     fn attached_elsewhere(&self, row: &Row<'_>) -> Result<Vec<UncertaintyStatement>, ResultsError> {
         let measured = Self::measured(row)?;
         let mut out = Vec::new();

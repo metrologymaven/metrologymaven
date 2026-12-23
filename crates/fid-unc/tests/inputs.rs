@@ -320,7 +320,7 @@ fn a_length_that_goes_through_other_operators_is_still_a_size() {
 /// One model written in many ways: the same function has the same mark, however its operators are cut.
 mod rewritten {
     use super::common::{at, budget, normal, K, M, PER_K};
-    use super::{bound, inputs_for, Declarations, Mark, Project, UncertaintyModel, UnitCode};
+    use super::{bound, inputs_for, Declarations, Inputs, Mark, Project, UncertaintyModel, UnitCode};
     use fid_kunc::contrib::linear::{self, LinearParams, Term};
     use fid_kunc::contrib::product::{self, Power, ProductParams};
     use fid_kunc::model::{Edge, InPort, ModelParts, OperatorNode, OutPort};
@@ -330,8 +330,10 @@ mod rewritten {
         Input(&'static str),
         Sum(Vec<(f64, E)>),
         Product(f64, Vec<E>),
+        /// A number without a unit times a length: a sum of one term.
+        Metres(f64, Box<E>),
     }
-    use E::{Input, Product, Sum};
+    use E::{Input, Metres, Product, Sum};
 
     struct Rng(u64);
     impl Rng {
@@ -352,6 +354,8 @@ mod rewritten {
             match self {
                 Input("alpha") => (0, -1),
                 Input("dt") => (0, 1),
+                Input("count") => (0, 0),
+                Metres(..) => (1, 0),
                 Input(_) => (1, 0),
                 Sum(all) => all[0].1.dimension(),
                 Product(_, all) => all.iter().map(E::dimension).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
@@ -370,6 +374,7 @@ mod rewritten {
             match self {
                 Input(id) => x(id),
                 Sum(all) => all.iter().map(|(f, e)| f * e.at(x)).sum(),
+                Metres(f, e) => f * e.at(x),
                 Product(f, all) => f * all.iter().map(|e| e.at(x)).product::<f64>(),
             }
         }
@@ -378,6 +383,7 @@ mod rewritten {
         fn changed(self, r: &mut Rng) -> E {
             let e = match self {
                 Input(id) => Input(id),
+                Metres(f, e) => Metres(f, Box::new(e.changed(r))),
                 Sum(all) => Sum(all.into_iter().map(|(f, e)| (f, e.changed(r))).collect()),
                 Product(f, all) => Product(f, all.into_iter().map(|e| e.changed(r)).collect()),
             };
@@ -415,6 +421,7 @@ mod rewritten {
             let (ins, algorithm, factor) = match self {
                 Input(id) => return ((*id).to_owned(), "value"),
                 Sum(all) => (all.iter().map(|(_, e)| e).collect::<Vec<_>>(), linear::ALGORITHM_ID, 1.0),
+                Metres(f, e) => (vec![&**e], linear::ALGORITHM_ID, *f),
                 Product(f, all) => (all.iter().collect(), product::ALGORITHM_ID, *f),
             };
             let from: Vec<_> = ins.iter().map(|e| e.build(parts)).collect();
@@ -430,6 +437,10 @@ mod rewritten {
                         factor: *factor,
                     };
                     LinearParams::new(ports.iter().zip(all).map(term).collect(), unit).unwrap().to_json()
+                }
+                Metres(..) => {
+                    let (port, unit) = ports[0].clone();
+                    LinearParams::new(vec![Term { port, unit, factor }], M).unwrap().to_json()
                 }
                 _ => {
                     let terms = ports.iter().map(|(port, unit)| Power { port: port.clone(), unit: *unit, power: 1 });
@@ -456,11 +467,30 @@ mod rewritten {
         }
     }
 
+    /// A factor that turns kelvins or a strain into metres can have a size in it or not, so it is an advice and no mark.
+    #[test]
+    fn a_factor_into_metres_is_an_advice() {
+        let e = |second| Sum(vec![(1.0, Input("d")), (1.0, second)]);
+        let strain = Metres(0.025, Box::new(Product(1.0, vec![Input("alpha"), Input("dt")])));
+        for (second, said) in [(Metres(2.9e-7, Box::new(Input("dt"))), true), (strain, true), (Input("l0"), false)] {
+            let found = found(&e(second), 0.025, "value");
+            let advice = found.advice();
+            assert_eq!(advice.iter().filter(|a| a.contains("does not follow the part")).count(), usize::from(said));
+            assert!(!found.marks().contains(&Mark::OperatorSizeFixed));
+        }
+    }
+
     /// Whether the size is marked as fixed, with this mean of the length `l0` and this value of `d`.
     fn marked(e: &E, l0: f64, d: &str) -> bool {
+        found(e, l0, d).marks().contains(&Mark::OperatorSizeFixed)
+    }
+
+    fn found(e: &E, l0: f64, d: &str) -> Inputs {
         let mut parts = budget(&[
             ("d", "any", normal(0.0, 1e-7, M)),
             ("l0", "any", normal(l0, 1e-9, M)),
+            // The same length in millimetres, as a number without a unit.
+            ("count", "any", normal(l0 * 1e3, 1e-6, UnitCode::One)),
             ("alpha", "any", normal(1.15e-5, 1e-7, PER_K)),
             ("dt", "any", normal(0.0, 0.5, K)),
         ]);
@@ -473,8 +503,7 @@ mod rewritten {
         parts.inputs.retain(|i| used.contains(&i.id));
         let model = UncertaintyModel::new(parts).unwrap();
         let own = if d == "model" { vec![] } else { vec![("d", d)] };
-        let found = inputs_for(&model, &bound(&model, &own), "r1", &Project, &Declarations::default()).unwrap();
-        found.marks().contains(&Mark::OperatorSizeFixed)
+        inputs_for(&model, &bound(&model, &own), "r1", &Project, &Declarations::default()).unwrap()
     }
 
     #[test]
@@ -490,6 +519,10 @@ mod rewritten {
         let whole = Sum(vec![(1.0, Input("d")), (1.0, heat(&["d"]))]);
         // A length that is only added has no size in it.
         let offset = Sum(vec![(1.0, Input("d")), (1.0, Input("l0")), (1.0, heat(&["d"]))]);
+        let number = || Metres(1e-3, Box::new(Input("count")));
+        let of = |lengths: Vec<(f64, E)>| Product(1.0, vec![Sum(lengths), Input("alpha"), Input("dt")]);
+        let counted = Sum(vec![(1.0, Input("d")), (1.0, of(vec![(1.0, number()), (1.0, Input("d"))]))]);
+        let added = Sum(vec![(1.0, Input("d")), (1.0, number()), (1.0, heat(&["d"]))]);
         let mut r = Rng(1);
         for (name, model, l0, expected) in [
             ("nominal", &nominal, 0.025, true),
@@ -497,6 +530,9 @@ mod rewritten {
             ("whole", &whole, 0.025, false),
             ("offset", &offset, 0.025, false),
             ("deviation", &nominal, 0.0, false),
+            ("counted", &counted, 0.025, true),
+            ("counted deviation", &counted, 0.0, false),
+            ("added", &added, 0.025, false),
         ] {
             for d in ["value", "C-2.value"] {
                 assert_eq!(marked(model, l0, d), expected, "{name} {d}");
@@ -508,6 +544,7 @@ mod rewritten {
                     let x = |id: &str| match id {
                         "d" => 0.3,
                         "l0" => 0.7,
+                        "count" => 700.0,
                         "alpha" => 1.1,
                         _ => 1.3,
                     };
