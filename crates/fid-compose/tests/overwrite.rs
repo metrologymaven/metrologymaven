@@ -1,5 +1,6 @@
 //! Every command that writes a file to an export folder treats a file that is there in the same way: it is
-//! kept, and replaced only if the caller says `overwrite`. A link and a read-only file are never replaced.
+//! kept, and replaced only if the caller says `overwrite`. A link, a read-only file and a file of a project are
+//! never replaced, the journal names the file that was, and all of it is asked before anything is computed.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod common;
@@ -41,6 +42,27 @@ fn element(t: &mut Track, kind: &str) -> String {
     let Arr(rows) = &list["elements"] else { panic!() };
     let row = rows.iter().find(|r| text_at(r, &["type"]).as_deref() == Some(kind));
     text_at(row.unwrap(), &["id"]).unwrap()
+}
+
+/// How many entries of the journal say that a file with these bytes was replaced.
+fn records_of(dir: &Path, old: &[u8]) -> usize {
+    let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(old).0);
+    let member = format!(r#""replaced":{{"bytes":"{}","sha256":"{}"}}"#, old.len(), digest.as_str());
+    let (mut open, mut found) = (vec![dir.join("blobs")], 0);
+    while let Some(at) = open.pop() {
+        for entry in fs::read_dir(at).unwrap().map(|e| e.unwrap().path()) {
+            if entry.is_dir() {
+                open.push(entry);
+            } else if fs::read(&entry).unwrap().windows(member.len()).any(|w| w == member.as_bytes()) {
+                found += 1;
+            }
+        }
+    }
+    found
+}
+/// The text of a refusal, or nothing.
+fn told(reply: &fid_surface::Envelope) -> String {
+    format!("{:?}", reply.error)
 }
 
 #[test]
@@ -129,19 +151,65 @@ fn a_file_that_is_there_is_replaced_only_when_asked() {
         }
         let mut again = args.clone();
         again.push(("overwrite", Bool(true)));
-        fs::write(&file, "older").unwrap();
+        // Every file is another one, so that the journal has a record of each.
+        let older = format!("older {command}");
+        let older = older.as_bytes();
+        fs::write(&file, older).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        // Nothing is computed for a target that is in the way: not even what it is about is looked up. The name
+        // of a PiWeb file comes from the results, so they are read first.
+        if command != "export.results_piweb@1" {
+            let nothing = |args: &[(&'static str, CValue)]| -> Vec<(&'static str, CValue)> {
+                let nobody = "01890a5d-ac96-774b-bcce-b302099a8057";
+                let other = |(key, value): &(&'static str, CValue)| match (*key, value) {
+                    ("meshes" | "elements", _) => (*key, Arr(vec![s(nobody)])),
+                    ("source" | "resolved", _) => (*key, s(nobody)),
+                    ("stages", _) => (*key, s("no such stage")),
+                    _ => (*key, value.clone()),
+                };
+                args.iter().map(other).collect()
+            };
+            let early = told(&send(&mut t, command, obj(&nothing(&args))));
+            if !early.contains("--overwrite") {
+                wrong.push(format!("{command}: found late that the file exists: {early}"));
+            }
+            let mut gone = nothing(&args);
+            for (_, value) in gone.iter_mut().filter(|(key, _)| ["target", "root"].contains(key)) {
+                let Str(path) = value else { panic!() };
+                *path = path.replace("root:work", "root:work/no-such-folder");
+            }
+            let early = told(&send(&mut t, command, obj(&gone)));
+            // The root of a report has no folder in it, which the schema says.
+            if !["folder does not exist", "pattern at"].iter().any(|w| early.contains(w)) {
+                wrong.push(format!("{command}: found late that the folder does not exist: {early}"));
+            }
+        }
         let kept = send(&mut t, command, obj(&args));
-        if kept.error.is_none() || fs::read(&file).unwrap() != b"older" {
+        if !told(&kept).contains("--overwrite") || fs::read(&file).unwrap() != older {
             wrong.push(format!("{command}: replaced without being asked"));
         }
         let replaced = send(&mut t, command, obj(&again));
-        if replaced.outcome != Outcome::Committed || fs::read(&file).unwrap() == b"older" {
+        if replaced.outcome != Outcome::Committed || fs::read(&file).unwrap() == older {
             wrong.push(format!("{command}: not replaced: {:?}", replaced.error));
         }
-        fs::write(&file, "older").unwrap();
+        if fs::metadata(&file).unwrap().permissions().mode() & 0o777 != 0o600 {
+            wrong.push(format!("{command}: the new file has other rights"));
+        }
+        if records_of(&base.join("p"), older) != 1 {
+            wrong.push(format!("{command}: the journal does not name the file that was replaced"));
+        }
+        fs::write(&file, older).unwrap();
+        // As if the export folder lay in a project.
+        let marker = file.parent().unwrap().join("project.db");
+        fs::write(&marker, "").unwrap();
+        let inside = send(&mut t, command, obj(&again));
+        if inside.error.is_none() || fs::read(&file).unwrap() != older {
+            wrong.push(format!("{command}: replaced a file of a project"));
+        }
+        fs::remove_file(&marker).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
         let protected = send(&mut t, command, obj(&again));
-        if protected.error.is_none() || fs::read(&file).unwrap() != b"older" {
+        if protected.error.is_none() || fs::read(&file).unwrap() != older {
             wrong.push(format!("{command}: replaced a read-only file"));
         }
         fs::remove_file(&file).unwrap();

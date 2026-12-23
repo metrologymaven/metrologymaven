@@ -18,14 +18,16 @@ CORE.BUS.POL.FS-005 refused every export to a file that exists. The report expor
 
 Every command that writes a file to an export folder has `overwrite`, false by default, and it works.
 
-- Without it, a file that exists is refused with `would_overwrite`, and the refusal names the parameter.
-- With it, an ordinary file is replaced in one step: the new file is complete before the old one goes.
-- A link, a folder and a read-only file are refused in both cases. The export folder, the extensions of the command and the ban on raw paths hold as before.
-- This holds for people, scripts and agents alike, as it did for reports. The journal entry records `overwrite` and the digest of what was written, not what was there before.
+- Without it, a file that exists is refused with `would_overwrite`, and the refusal names `--overwrite`.
+- With it, an ordinary file in an approved folder for exports is replaced in one step: the new file is complete before the old one goes. It keeps the rights of the old file.
+- A link, a folder, a read-only file and any file in the folder of a project are refused in both cases. So is a file outside the approved folders, which a person can name by its path. The extensions of the command and the ban on raw paths hold as before.
+- This holds for people, scripts and agents alike. Nothing asks a person.
+- The journal entry names the replaced file with its digest and size, so that one can see later what was there. A file that changes after this was noted is not replaced.
+- Whether the target can be written is asked before anything is computed, and again when the file is written. The one exception is the name that PiWeb wants, which comes from the results: it is asked as soon as they are read.
 
 ## What this costs
 
-An agent that may export to a folder may replace files in it that somebody else put there, if they have an extension that the command writes. Whoever does not want that approves a folder of its own for exports, or makes the files read-only.
+An agent that may export to a folder may replace files in it that somebody else put there, if they have an extension that the command writes. The journal then says what the file was, but its content is gone. Whoever does not want that approves a folder of its own for exports, or makes the files read-only. The old file is read once more for its digest, and a file that the program may not read cannot be replaced.
 
 ## Not chosen
 

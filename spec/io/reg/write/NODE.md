@@ -46,6 +46,8 @@ The single code path through which every writer puts bytes on disk inside an exp
 - **REQ-IO.REG.WRITE-002** The writer shall write to a temporary file in the target's directory and rename it onto the target only after all bytes are written and flushed.
 - **REQ-IO.REG.WRITE-003** If the write fails, is cancelled or the writer is dropped before commit, then the temporary file shall be removed and the target shall be unchanged.
 - **REQ-IO.REG.WRITE-004** When a write commits, the writer shall return the SHA-256 digest and byte count of the committed file.
+- **REQ-IO.REG.WRITE-005** When a write replaces a file, the writer shall return the SHA-256 digest and byte count of that file, and the new file shall have its access rights.
+- **REQ-IO.REG.WRITE-006** If the file at the target is not the one whose digest was taken, then the commit shall fail with error `target_exists` and leave it as it is.
 
 ## Acceptance criteria
 
@@ -58,7 +60,7 @@ The single code path through which every writer puts bytes on disk inside an exp
 ## Design
 
 - **Registry commands:** none (library used by `IO.REG.ENV` export commands, class W1 `fs_effect: write_root`).
-- **Data structures:** `AtomicWriter { dir, target_name, tmp, hasher, bytes }` with `write`, `commit() -> Result<WriteReceipt, IoError>`; `WriteReceipt { sha256, bytes }`.
+- **Data structures:** `AtomicWriter { dir, target_name, tmp, hasher, bytes }` with `write`, `commit() -> Result<WriteReceipt, IoError>`; `WriteReceipt { sha256, bytes, replaced }`.
 - **Algorithm:** temp name `.fid-tmp-<uuidv7>`; create exclusive; stream with hashing; `sync_all`; rename (on Windows, `MoveFileEx` with replace semantics through std `fs::rename`); best-effort directory fsync on POSIX.
 - **Errors:** `target_exists`, `io{kind}`.
 - **Determinism:** D0 for bytes and digest; temp names are not part of any record.

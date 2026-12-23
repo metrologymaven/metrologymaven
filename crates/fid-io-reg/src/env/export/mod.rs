@@ -47,9 +47,9 @@ use crate::error::{IoError, Position};
 use crate::limits::{LimitKind, Principal, DEFAULT_BYTES};
 use crate::prov::VersionToken;
 use crate::report::{Code, ExportReport, FormatId, Location, ReportBuilder, ReportError, TypeName, MAX_LOSSY};
-use crate::roots::{plain_name, Direction, RootHandle, RootSet};
+use crate::roots::{plain_name, Direction, ExportTarget, RootHandle, RootSet};
 use crate::untrusted::UntrustedText;
-use crate::write::{AtomicWriter, TargetRefusal, WriteOptions, WriteReceipt};
+use crate::write::{AtomicWriter, Replaced, TargetRefusal, WriteOptions, WriteReceipt};
 use fid_canon::CValue;
 use fid_replay::ReplayOutcome;
 use fid_types::{CommandId, Digest};
@@ -134,7 +134,11 @@ impl CountingSink {
         if let Some(e) = self.failed {
             return Err(e);
         }
-        Ok(WriteReceipt { sha256: Digest::from_bytes(self.hasher.finalize().into()), bytes: self.bytes })
+        Ok(WriteReceipt {
+            sha256: Digest::from_bytes(self.hasher.finalize().into()),
+            bytes: self.bytes,
+            replaced: None,
+        })
     }
 }
 
@@ -629,6 +633,8 @@ pub struct ExportEvent {
     /// SHA-256 of the canonical [`ExportReport`] without its `dry_run` flag (the result
     /// digest, CONSTITUTION §3; the same for a dry run and the real run).
     pub report_sha256: Digest,
+    /// The file that was at the target before (D-136). The record has the member `replaced` only then.
+    pub replaced: Option<Replaced>,
 }
 
 const EVENT_KEYS: [&str; 13] = [
@@ -646,6 +652,19 @@ const EVENT_KEYS: [&str; 13] = [
     "target",
     "writer_version",
 ];
+
+/// The member of a record that names a replaced file.
+const REPLACED: &str = "replaced";
+
+fn replaced_field(v: &CValue) -> Result<Replaced, ExportError> {
+    let bad = || bad_event("replaced: not a file with its digest and size");
+    let CValue::Obj(o) = v else { return Err(bad()) };
+    if o.len() != 2 {
+        return Err(bad());
+    }
+    let sha256 = Digest::parse(str_field(o, "sha256")?).map_err(|_| bad())?;
+    Ok(Replaced { sha256, bytes: decimal_u64(str_field(o, "bytes")?).ok_or_else(bad)? })
+}
 
 fn bad_event(reason: &'static str) -> ExportError {
     ExportError::BadEvent(reason)
@@ -692,6 +711,9 @@ impl ExportEvent {
         o.insert("options".to_string(), self.options.clone());
         o.insert("overwrite".to_string(), CValue::Bool(self.overwrite));
         o.insert("principal".to_string(), s(self.principal.as_str()));
+        if let Some(old) = &self.replaced {
+            o.insert(REPLACED.to_string(), old.to_value());
+        }
         o.insert("report_sha256".to_string(), s(self.report_sha256.as_str()));
         o.insert("sha256".to_string(), s(self.sha256.as_str()));
         o.insert("source".to_string(), self.source.to_value());
@@ -716,7 +738,8 @@ impl ExportEvent {
             _ => return Err(bad_event("not in canonical form")),
         }
         let CValue::Obj(o) = v else { return Err(bad_event("must be an object")) };
-        if o.len() != EVENT_KEYS.len() || o.keys().any(|k| !EVENT_KEYS.contains(&k.as_str())) {
+        let known = |k: &&String| EVENT_KEYS.contains(&k.as_str());
+        if o.keys().filter(known).count() != EVENT_KEYS.len() || o.keys().any(|k| !known(&k) && k != REPLACED) {
             return Err(bad_event("unknown or missing field"));
         }
         let command = CommandId::parse(str_field(&o, "command")?).map_err(|_| bad_event("invalid command ID"))?;
@@ -762,6 +785,7 @@ impl ExportEvent {
             bytes,
             lossy,
             report_sha256,
+            replaced: o.get(REPLACED).map(replaced_field).transpose()?,
         })
     }
 }
@@ -1008,10 +1032,7 @@ fn prepare_with<W: Writer + ?Sized>(
     check_extension(env.registry, &format, name, params.force_extension)?;
 
     let wopts = WriteOptions { overwrite: params.overwrite, max_bytes: env.max_bytes };
-    AtomicWriter::check_classified(&target, wopts).map_err(|r| match r {
-        TargetRefusal::Protected(e) => ExportError::TargetProtected(e),
-        TargetRefusal::Other(e) => ExportError::Io(e),
-    })?;
+    check_free(&target, wopts)?;
 
     let mut report = ReportBuilder::new();
     for (code, text) in env.notes {
@@ -1019,10 +1040,10 @@ fn prepare_with<W: Writer + ?Sized>(
         report.warn(&code, None, &UntrustedText::new(text));
     }
     let (receipt, file) = if params.dry_run {
-        drop(target);
         let mut sink = CountingSink::new(env.max_bytes);
         write_guarded(env, writer, source, &options, &mut sink, &mut report)?;
-        (sink.finish()?, None)
+        let replaced = if params.overwrite { AtomicWriter::replaces(&target)? } else { None };
+        (WriteReceipt { replaced, ..sink.finish()? }, None)
     } else {
         // On every early return below, dropping `sink` removes its temp file.
         let mut sink = AtomicWriter::create(target, wopts)?;
@@ -1047,8 +1068,35 @@ fn prepare_with<W: Writer + ?Sized>(
         bytes: receipt.bytes,
         lossy: report.lossy().clone(),
         report_sha256,
+        replaced: receipt.replaced,
     };
     Ok(PreparedExport { file, out: ExportOutput { report, event }, prepared_at: Instant::now() })
+}
+
+/// Whether an export can write its target, asked before anything is computed: the rules of
+/// [`prepare_export`] for the target, and unless it is a dry run a temp file is created next to it and
+/// removed. [`prepare_export`] and the move check it all again, since a file can appear meanwhile.
+pub fn check_writable(
+    roots: &RootSet,
+    principal: Principal,
+    target: &str,
+    overwrite: bool,
+    dry_run: bool,
+) -> Result<(), ExportError> {
+    let target = roots.resolve_export(principal, target)?;
+    let opts = WriteOptions::overwrite(overwrite);
+    check_free(&target, opts)?;
+    if !dry_run {
+        AtomicWriter::create(target, opts)?.cancel();
+    }
+    Ok(())
+}
+
+fn check_free(target: &ExportTarget, opts: WriteOptions) -> Result<(), ExportError> {
+    AtomicWriter::check_classified(target, opts).map_err(|r| match r {
+        TargetRefusal::Protected(e) => ExportError::TargetProtected(e),
+        TargetRefusal::Other(e) => ExportError::Io(e),
+    })
 }
 
 fn caller(env: &ExportEnv<'_>) -> Authority {
@@ -1131,7 +1179,9 @@ pub fn replay_export<W: Writer + ?Sized>(
     params.force_extension = event.force_extension;
     let auth = Authority { force_allowed: event.principal == Principal::Human, record_as: event.principal };
     let out = run_with(env, auth, command, writer, &params, source)?;
-    Ok(if out.event == *event { ReplayOutcome::Identical } else { ReplayOutcome::Divergent })
+    // What was in the way then says nothing about what was written.
+    let again = ExportEvent { replaced: event.replaced, ..out.event };
+    Ok(if again == *event { ReplayOutcome::Identical } else { ReplayOutcome::Divergent })
 }
 
 /// The command ID `export.<format>@1` of a per-format command: the format ID with `-`

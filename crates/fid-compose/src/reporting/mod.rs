@@ -15,7 +15,7 @@ mod run;
 mod scans;
 
 use crate::inspection::align::Poses;
-use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeSnapshot};
+use crate::interop::{bad, fields, get, root_set, target, text, who, Fields, Reply, TreeSnapshot};
 use crate::ProjectParts;
 use data::Data;
 use fid_bus::{
@@ -24,7 +24,7 @@ use fid_bus::{
         Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, PreparedFile,
         StateView, ValidParams,
     },
-    policy::fs::{self, Roots},
+    policy::fs::Roots,
 };
 use fid_canon::CValue::{self, Arr, Bool, Null, Obj, Str};
 use fid_io_reg::{Principal, RootId};
@@ -307,23 +307,30 @@ impl Host {
     }
 
     fn export(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
-        let (report, content) = self.resolve(view, ctx, text(args, "resolved")?)?;
         let given = text(args, "root")?;
         let id = given.trim_start_matches("root:").trim_start_matches('/');
         let (root, overwrite) = (format!("root://{id}"), flag(args, "overwrite"));
         let name = text(args, "name").or_else(|_| text(args, "base"))?;
         // The policy of the bus: the folder is approved for exports and takes this kind of file.
-        let first = if self.def.id == trimmed(csv::EXPORT_CSV) { format!("{name}-meta.json") } else { name.to_owned() };
-        match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
-            Err(BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, _)) if overwrite => {}
-            checked => drop(checked?),
+        // Asked before the report is filled in, which can take minutes.
+        let dry = dry || flag(args, "preview");
+        let files = if self.def.id == trimmed(csv::EXPORT_CSV) {
+            vec![format!("{name}-meta.json"), format!("{name}-01.csv")]
+        } else {
+            vec![name.to_owned()]
+        };
+        for file in &files {
+            target(&self.roots, ctx, &self.def, ("root", &format!("root:{id}/{file}")), overwrite, dry)?;
         }
         let roots = root_set(&self.roots)?;
         // Every folder in the settings of this computer is a local one.
         let local: BTreeSet<RootId> = self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect();
         let sink = ExportSink::new(&roots, &local);
+        for file in &files {
+            sink.check(who(ctx), &root, file, b"", overwrite).map_err(bad)?;
+        }
+        let (report, content) = self.resolve(view, ctx, text(args, "resolved")?)?;
         let request = Request { report: &report, root: &root, name, overwrite, si: args.get("units") == Some(&si()) };
-        let dry = dry || flag(args, "preview");
         if !dry && content != Null && report.to_content_canonical_bytes().map_or(true, |b| b.len() > MAX_REPORT_BYTES) {
             return Err(bad("limit_exceeded: the report is too large for one journal entry"));
         }

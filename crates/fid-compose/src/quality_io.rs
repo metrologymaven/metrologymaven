@@ -90,9 +90,10 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     }
     let key = if host.id == tmf::IMPORT { "source" } else { "target" };
     let overwrite = params.get("overwrite") == Some(&Bool(true));
+    let dry = params.get("dry_run") == Some(&Bool(true));
     let Some(Str(path)) = params.get_mut(key) else { return Err(bad("missing file handle")) };
     *path = if key == "target" {
-        target(&host.roots, ctx, &host.def, path, overwrite)?
+        target(&host.roots, ctx, &host.def, (key, path), overwrite, dry)?
     } else {
         file(&host.roots, ctx, &host.def, key, path)?
     };

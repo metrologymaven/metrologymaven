@@ -61,4 +61,4 @@ pub use report::{
 pub use roots::{Direction, ExportTarget, ImportFile, RelPath, RootAccess, RootHandle, RootId, RootSet, RootWarning};
 pub use source::BoundedSource;
 pub use untrusted::{UntrustedDisplay, UntrustedText};
-pub use write::{AtomicWriter, WriteOptions, WriteReceipt};
+pub use write::{AtomicWriter, Replaced, WriteOptions, WriteReceipt};

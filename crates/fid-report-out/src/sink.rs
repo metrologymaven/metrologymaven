@@ -11,7 +11,7 @@
 //! - The file name is plain ([`ExportName`]).
 
 use fid_canon::{digest_bytes, CValue};
-use fid_io_reg::{AtomicWriter, ExportTarget, IoError, Principal, RootHandle, RootId, RootSet, WriteOptions};
+use fid_io_reg::{AtomicWriter, ExportTarget, IoError, Principal, Replaced, RootHandle, RootId, RootSet, WriteOptions};
 use fid_store::layout::is_network_folder;
 use fid_types::Digest;
 use std::collections::BTreeSet;
@@ -123,9 +123,20 @@ pub struct ExportReceipt {
     pub name: ExportName,
     pub bytes: u64,
     pub sha256: Digest,
+    /// The file that had this name before.
+    pub replaced: Option<Replaced>,
 }
 
 impl ExportReceipt {
+    /// [`ExportReceipt::to_value`] for the journal, which also names the file that was replaced (D-136).
+    pub fn to_record(&self) -> CValue {
+        let mut value = self.to_value();
+        if let (CValue::Obj(members), Some(old)) = (&mut value, &self.replaced) {
+            members.insert("replaced".to_owned(), old.to_value());
+        }
+        value
+    }
+
     pub fn to_value(&self) -> CValue {
         let text = |s: &str| CValue::Str(s.to_owned());
         let members = [
@@ -179,7 +190,8 @@ impl<'a> ExportSink<'a> {
         let mut writer = AtomicWriter::create(target, options(overwrite)).map_err(refused)?;
         writer.write_bytes(bytes).map_err(refused)?;
         let written = writer.prepare().map_err(refused)?;
-        Ok(PreparedFile { writer, receipt: ExportReceipt { root, name, bytes: written.bytes, sha256: written.sha256 } })
+        let (bytes, sha256, replaced) = (written.bytes, written.sha256, written.replaced);
+        Ok(PreparedFile { writer, receipt: ExportReceipt { root, name, bytes, sha256, replaced } })
     }
 
     /// A dry run of [`ExportSink::write`]: its checks, and the receipt it would give. Nothing is created
@@ -195,7 +207,9 @@ impl<'a> ExportSink<'a> {
         let (root, name, target) = self.target(principal, root, name)?;
         AtomicWriter::check(&target, options(overwrite)).map_err(|e| refusal(e, &name))?;
         let size = u64::try_from(bytes.len()).map_err(|_| ExportError::Io { kind: "too_large" })?;
-        Ok(ExportReceipt { root, name, bytes: size, sha256: Digest::from_bytes(digest_bytes(bytes).0) })
+        let replaced = if overwrite { AtomicWriter::replaces(&target).map_err(|e| refusal(e, &name))? } else { None };
+        let sha256 = Digest::from_bytes(digest_bytes(bytes).0);
+        Ok(ExportReceipt { root, name, bytes: size, sha256, replaced })
     }
 
     fn target(
