@@ -72,7 +72,7 @@ pub enum BindError {
     /// The model has several outputs and none, or more than one, is for the characteristic.
     OutputUnclear { characteristic: String },
     /// The model is made for one place of a scan, and this would be another one.
-    OnePlaceOnly { characteristic: String },
+    OnePlaceOnly { characteristic: String, other: String },
     /// The characteristics have exactly this binding already.
     BindingUnchanged,
     /// The model needs no adoption: a person made it, or somebody adopted it.
@@ -126,11 +126,12 @@ impl fmt::Display for BindError {
                 "{code}: {input} describes an effect in one direction only, and a value would take its mean away; \
                  map it to model and the value to another input"
             ),
-            BindError::OnePlaceOnly { characteristic } => write!(
+            BindError::OnePlaceOnly { characteristic, other } => write!(
                 f,
                 "{code}: this model is for one place of a scan, because a turn of the alignment counts more the \
-                 farther the place is from its centre, and {characteristic} is another one; make a model for each \
-                 place with unc.derive_place_model@1"
+                 farther the place is from its centre, so it cannot be for {characteristic} and for {other}, \
+                 which it was named for before or in the same call; make a model for each place with \
+                 unc.derive_place_model@1, and if {other} was a mistake, make this one again with another semver"
             ),
             BindError::ModelNotValid(x)
             | BindError::Journal(x)

@@ -2,7 +2,7 @@
 
 use crate::bind::{self, Author, Named, MAX_REASON_CHARS};
 use crate::evaluate::{
-    evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, ModelConnected, PROVISIONAL,
+    evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, IsPlace, ModelConnected, PROVISIONAL,
 };
 use crate::resolve::RuleBook;
 use crate::store::{DecEvent, Rules, Target, MAX_EVENT_BYTES, MAX_TARGETS};
@@ -55,6 +55,8 @@ pub struct DecCtx<'a> {
     /// Whether a model and a binding connect a characteristic in this project
     /// (`fid_unc::model_bind::ModelBindings::connects`).
     pub model_connected: &'a ModelConnected<'a>,
+    /// Whether the model in force for a characteristic is made for one place of a scan.
+    pub is_place: &'a IsPlace<'a>,
     /// The rules there are.
     pub book: &'a RuleBook,
     /// The rules chosen on that branch.
@@ -72,6 +74,7 @@ impl DecCtx<'_> {
             book: self.book,
             declarations: self.declarations,
             model_connected: self.model_connected,
+            is_place: self.is_place,
             results: self.results,
         }
     }

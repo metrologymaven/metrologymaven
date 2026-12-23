@@ -421,7 +421,10 @@ fn decision_outcomes_must_fit_rule_and_basis() {
         assert_eq!(check(Some(simple), nd(NotDecidableReason::SampledOnly), Some(&place)), None);
         assert_eq!(check(Some(label), nd(NotDecidableReason::LabelOnly), Some(&place)), None);
     }
-    assert_eq!(check(Some(simple), nd(NotDecidableReason::SampledOnly), Some(&u)), mismatch("sampled_only"));
+    // A project knows it also from the model that is bound to a characteristic.
+    assert_eq!(check(Some(simple), nd(NotDecidableReason::SampledOnly), Some(&u)), None);
+    assert_eq!(check(Some(simple), nd(NotDecidableReason::SampledOnly), Some(&marked)), None);
+    assert_eq!(check(Some(label), nd(NotDecidableReason::SampledOnly), Some(&u)), mismatch("label_only"));
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), Some(&u0)), None);
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), None), None);
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), Some(&u)), mismatch("u_missing"));

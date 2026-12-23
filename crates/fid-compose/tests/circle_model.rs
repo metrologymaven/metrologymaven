@@ -1108,6 +1108,10 @@ fn a_turn_counts_with_its_distance() {
     p.done(false, "unc.create_model@1", &[("inline", own("model"))]);
     let of_p18 = [("model", own("reference")), ("chars", CValue::Arr(vec![s("P18")])), ("map", own("map"))];
     p.done(true, "unc.bind_model@1", &of_p18);
+    // It has no turn in it, and is for one place all the same. The refusal names both and what to do after a mistake.
+    let of_p17 = [("model", own("reference")), ("chars", CValue::Arr(vec![s("P17")])), ("map", own("map"))];
+    let why = p.refused_by("unc.bind_model@1", &of_p17);
+    assert!(["one_place_only", "/P17 and for ", "/P18", "another semver"].iter().all(|w| why.contains(w)), "{why}");
     let at_centre = p.done(false, "unc.propagate_auto@1", &[("result", s("P18")), ("seed", n(7.0))]);
     assert!(texts(&at_centre, "advice").join(" ").contains("one scan at one place"), "{at_centre:?}");
     // Every evaluation says that the model is of one scan and one alignment.

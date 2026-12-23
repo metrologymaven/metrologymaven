@@ -311,6 +311,8 @@ pub fn terms(rule: &DecisionRule) -> Vec<String> {
     out
 }
 
+/// Whether the model in force for this characteristic is made for one place of a scan.
+pub type IsPlace<'a> = dyn Fn(&str) -> bool + 'a;
 /// Whether the model with this digest and the binding that the statement names, if it names one, connect the
 /// characteristic in this project: characteristic, model, binding.
 pub type ModelConnected<'a> = dyn Fn(&str, &Digest, Option<&str>) -> bool + 'a;
@@ -325,6 +327,9 @@ pub struct Inputs<'a> {
     pub declarations: &'a Declarations,
     /// It is asked for an evaluated uncertainty.
     pub model_connected: &'a ModelConnected<'a>,
+    /// Whether the model in force for a characteristic is made for one place of a scan
+    /// (`fid_unc::model_bind::ModelBindings::is_place`).
+    pub is_place: &'a IsPlace<'a>,
     /// The results, for an earlier uncertainty of one.
     pub results: &'a dyn Results,
 }
@@ -380,6 +385,7 @@ fn decided(
     statement: &UncertaintyStatement,
     guard: &GuardU,
     rule: Option<&DecisionRule>,
+    of_place: bool,
 ) -> Result<Decided, DecError> {
     let without = |reason| -> Result<_, DecError> {
         let basis = EvidenceBasis::of(statement)?;
@@ -388,6 +394,9 @@ fn decided(
     let Some(rule) = rule else { return without(NotDecidableReason::RuleMissing) };
     if rule.kind() == RuleKind::LabelOnly {
         return without(NotDecidableReason::LabelOnly);
+    }
+    if of_place {
+        return without(NotDecidableReason::SampledOnly);
     }
     let value = result.value.clone()?;
     let (lower, upper) = result.limits.clone()?;
@@ -432,8 +441,13 @@ pub fn evaluate(
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
     let now = inputs.declarations.in_force(result)?;
-    let (warnings, much_smaller) = (now.warnings(), now.much_smaller());
-    let InForce { statement, coverage_p, k_assumed, not_used, declared_not_used, replaced } = now;
+    let (mut warnings, much_smaller) = (now.warnings(), now.much_smaller());
+    // A scan samples a surface, so nothing is decided about a place of one, whatever uncertainty is used (D-130).
+    let of_place = now.of_place || (inputs.is_place)(&result.characteristic.id);
+    if of_place && !now.of_place {
+        warnings.insert(0, PLACE_BOUND.to_owned());
+    }
+    let InForce { statement, coverage_p, k_assumed, not_used, declared_not_used, replaced, .. } = now;
     let measured = result.value.as_ref().ok().map(|v| v.nearest);
     let guard = guard_uncertainty(&statement, coverage_p, measured)?;
     let resolution = resolve(inputs.rules, result)?;
@@ -442,14 +456,11 @@ pub fn evaluate(
         (None, Some((rule, level))) => (Some(inputs.book.get(rule)?), Some(*level)),
         (None, None) => (None, None),
     };
-    let (decision, record, mut flags, tolerance) = decided(result, &statement, &guard, rule.as_ref())?;
+    let (decision, record, mut flags, tolerance) = decided(result, &statement, &guard, rule.as_ref(), of_place)?;
     let risk = match (&record, &tolerance, &rule) {
         // A risk is a verdict in numbers, so there is none either without a decision (D-108 rule 5).
         (Some(record), Some(tolerance), Some(rule))
-            if with_risk
-                && ![fid_kunc::Mark::KernelUnreleased, fid_kunc::Mark::SampledOnly]
-                    .iter()
-                    .any(|m| statement.marks().contains(m)) =>
+            if with_risk && !statement.marks().contains(&fid_kunc::Mark::KernelUnreleased) =>
         {
             // Without a declared prior only the specific risk is computed, which does not read u.
             let figures = compute_risk(record, tolerance, rule, statement.u_std().unwrap_or(0.0), None)
@@ -521,7 +532,10 @@ pub fn evaluate(
             flags.push(mark.wire().to_owned());
         }
     }
-    let inputs_clear = !statement.marks().iter().any(|m| m.blocks_release());
+    if of_place && !flags.iter().any(|f| f == fid_kunc::Mark::SampledOnly.wire()) {
+        flags.push(fid_kunc::Mark::SampledOnly.wire().to_owned());
+    }
+    let inputs_clear = !of_place && !statement.marks().iter().any(|m| m.blocks_release());
     let view = DecisionView {
         result: result.id.clone(),
         characteristic: result.characteristic.id.clone(),
@@ -576,6 +590,8 @@ pub fn evaluate(
     Ok((view, rule))
 }
 
+/// What stands beside a decision about a characteristic whose model is made for a place of a scan.
+const PLACE_BOUND: &str = "The model that is bound to this characteristic is for one place of a scan. Such a place is described and not decided, whatever uncertainty is stated. If it was measured in another way, such as with a probe, bind the model of that measurement.";
 const KERNEL_UNRELEASED: &str = "kernel_unreleased";
 /// What a person has to know before declaring an uncertainty next to a calculated one of an unreleased program.
 const OTHER_SOURCE: &str = "a declared uncertainty has to come from another source than the calculated one that is shown here, such as a certificate or a comparison, and has to name that source; if it is not larger than the calculated one, the result cannot be released";
@@ -626,6 +642,9 @@ pub fn explain(inputs: &Inputs<'_>, result: &ResultFacts) -> Result<DecisionExpl
     let (decision, rule) = evaluate(inputs, result, None, true)?;
     let unknown =
         decision.outcome == Outcome::Indeterminate.wire() && decision.flags.iter().any(|f| f == COVERAGE_UNKNOWN);
-    let fixes = fixes(if unknown { Some(COVERAGE_UNKNOWN) } else { decision.reason.as_deref() });
+    // No other rule and no other uncertainty makes a place of a scan decidable.
+    let of_place = decision.flags.iter().any(|f| f == fid_kunc::Mark::SampledOnly.wire());
+    let reason = if unknown { Some(COVERAGE_UNKNOWN) } else { decision.reason.as_deref() };
+    let fixes = fixes(reason.filter(|_| !of_place));
     Ok(DecisionExplanation { decision, rule_terms: rule.as_ref().map(terms).unwrap_or_default(), fixes })
 }

@@ -229,6 +229,7 @@ impl World {
         let unconnected = self.unconnected;
         let mut ctx = DecCtx {
             model_connected: &|_, _, binding| !unconnected && binding.is_none_or(|b| b == ANSWERED),
+            is_place: &|_| false,
             principal: &principal(kind),
             branch,
             results: &Project,
@@ -759,6 +760,7 @@ fn a_change_too_large_for_one_event_is_refused() {
     let (mut rules, mut journal) = (Rules::default(), Journal::default());
     let mut ctx = DecCtx {
         model_connected: &|_, _, _| true,
+        is_place: &|_| false,
         principal: &principal(PrincipalKind::Human),
         branch: MAIN,
         results: &Many,
@@ -845,6 +847,7 @@ fn an_agent_chooses_rules_on_its_own_branch_only() {
         let (mut rules, mut journal) = (Rules::default(), Journal::default());
         let mut ctx = DecCtx {
             model_connected: &|_, _, _| true,
+            is_place: &|_| false,
             principal: &principal(kind),
             branch,
             results: &Project,

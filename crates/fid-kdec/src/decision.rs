@@ -159,11 +159,11 @@ impl Decision {
         // Both ways: also a decision that is rebuilt from a record cannot state a verdict here.
         // No release of a program makes a place of a scan decidable, so that reason goes first.
         let sampled = basis.as_ref().is_some_and(EvidenceBasis::is_sampled);
-        mismatch(
-            (sampled && !exempt) == (outcome == Outcome::NotDecidable(NotDecidableReason::SampledOnly)),
-            "sampled_only",
-        )?;
-        let unreleased = !sampled && basis.as_ref().is_some_and(EvidenceBasis::is_unreleased);
+        // A project can know it from elsewhere than the statement, such as from the model that is bound, so this outcome
+        // needs no mark.
+        let is_sampled = outcome == Outcome::NotDecidable(NotDecidableReason::SampledOnly);
+        mismatch(!sampled || exempt || is_sampled, "sampled_only")?;
+        let unreleased = !is_sampled && basis.as_ref().is_some_and(EvidenceBasis::is_unreleased);
         mismatch(
             (unreleased && !exempt) == (outcome == Outcome::NotDecidable(NotDecidableReason::KernelUnreleased)),
             "kernel_unreleased",
