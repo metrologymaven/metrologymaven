@@ -41,8 +41,6 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Held back because no person answers for the model or for the binding.
-pub const NOT_ANSWERED_FOR: &str = "model_not_answered_for";
 /// What the commands get.
 pub struct PropagateCtx<'a> {
     /// The bus-derived principal of the call.
@@ -124,7 +122,7 @@ pub enum PropagateError {
         /// The one that comes out.
         now: Digest,
     },
-    /// The result has this statement already, and a person answers for it.
+    /// The result has this statement already.
     AlreadyAttached,
     /// The journal did not take the event.
     Journal(String),
@@ -208,7 +206,7 @@ impl fmt::Display for PropagateError {
                 "{code}: with what the project has now, this seed and this kind the statement is {now}; look at it again before it is attached"
             ),
             PropagateError::AlreadyAttached => {
-                write!(f, "{code}: the result has this uncertainty, and a person answers for it")
+                write!(f, "{code}: the result has this uncertainty already")
             }
             PropagateError::Journal(e) => write!(f, "{code}: {e}"),
             PropagateError::Cancelled => f.write_str(code),
@@ -233,8 +231,6 @@ struct Prepared {
     /// The measured value.
     value: f64,
     inputs: Inputs,
-    /// Whether people answer for the model and the binding.
-    answered: bool,
     model: ValidModel,
     /// Ordinal of the output for the characteristic.
     output: usize,
@@ -291,7 +287,7 @@ impl Prepared {
     fn held_back_by(&self, y: f64, own: Option<&str>) -> Vec<String> {
         let marks = self.marks(y);
         let marks = marks.iter().filter(|m| m.blocks_release()).map(|m| m.wire());
-        marks.chain((!self.answered).then_some(NOT_ANSWERED_FOR)).chain(own).map(str::to_owned).collect()
+        marks.chain(own).map(str::to_owned).collect()
     }
 }
 
@@ -315,12 +311,10 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
     let not_used = before.not_used.as_ref().map(InForceRow::of);
     let value = evaluated.value.map_err(PropagateError::Project)?.nearest;
     let estimates = Estimates::new(&model, &inputs.measured()).map_err(PropagateError::Estimates)?;
-    let answered = ctx.bindings.answers_for(ctx.models, &characteristic, &bound.model.digest, Some(&bound.id));
     ctx.go_on()?;
     Ok(Prepared {
         value,
         inputs,
-        answered,
         model,
         output,
         estimates,
@@ -345,6 +339,10 @@ pub struct InForceRow {
     pub statement_digest: String,
     #[fid(description = "The evidence class, UEC-1 to UEC-3.")]
     pub class: String,
+    #[fid(description = "Who stated or attached it. Missing for one that is only calculated.")]
+    pub by: Option<String>,
+    #[fid(description = "What that author is: human, agent or script.")]
+    pub author_kind: Option<String>,
     #[fid(description = "The method, for example DECLARED.")]
     pub method: Option<String>,
     #[fid(rename = "U", description = "Expanded uncertainty in the unit of the result.")]
@@ -371,6 +369,8 @@ impl InForceRow {
         InForceRow {
             statement_digest: statement.digest().as_str().to_owned(),
             class: statement.class().wire().to_owned(),
+            by: statement.provenance().principal.clone(),
+            author_kind: statement.provenance().principal_kind.map(|k| k.wire().to_owned()),
             method: statement.method().map(|m| m.wire().to_owned()),
             u: statement.expanded().map(|e| shortest(e.value)),
             k: statement.expanded().map(|e| shortest(e.k)),
@@ -384,6 +384,8 @@ impl InForceRow {
     /// The JSON value.
     pub fn to_value(&self) -> CValue {
         let maybe = [
+            ("author_kind", &self.author_kind),
+            ("by", &self.by),
             ("method", &self.method),
             ("U", &self.u),
             ("k", &self.k),

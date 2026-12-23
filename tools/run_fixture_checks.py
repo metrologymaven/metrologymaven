@@ -59,6 +59,9 @@ ALWAYS_RUN_AFFECTED = (
     # TRUST.SIGN.KEYSTORE.TRAIT (PR #444): a call to UvRelease::issue can appear in any crate,
     # so the workspace-wide rule runs on every PR, not only when the keystore changes.
     "python ci/keystore/key-bytes-scan --uv-release-issue",
+    # ECO.REL.PKG: a library without a licence text gets into a program through any manifest, also one that is
+    # in Cargo.lock already.
+    "cargo xtask rel notices-check",
 )
 
 

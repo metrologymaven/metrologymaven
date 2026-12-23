@@ -251,7 +251,7 @@ COLUMNS = [
 
 
 def case(id, rule, value, lsl=LSL_S, usl=USL_S, cls="UEC-1", method="LPU", src=None, u=2e-6, U=4e-6,
-         lpu="", nlin=None, sel="unc-select@1", samples="", output="y", warn="", unit="si:m", hand=None,
+         lpu="", nlin=None, sel="unc-select@2", samples="", output="y", warn="", unit="si:m", hand=None,
          digest=""):  # fmt: skip
     if cls == "UEC-0":
         method, src, u, U, lpu, nlin, sel = "", "", None, None, "", "", ""
@@ -314,7 +314,7 @@ def solve_y(usl, u, target, lo, hi):
 def all_cases():
     c = []
     a = c.append
-    # --- conformance probability, normal approximation (LPU selected by unc-select@1)
+    # --- conformance probability, normal approximation (LPU selected by unc-select@2)
     a(case("cp_normal_center", ISO, 0.01, hand="CONFORMS"))
     a(case("cp_normal_z2", ISO, 0.010006, hand="CONFORMS"))
     a(case("cp_normal_z125", ISO, 0.0100075, hand="INDETERMINATE"))
@@ -327,6 +327,8 @@ def all_cases():
     a(case("cp_lpu_not_validated", ISO, 0.01, nlin="use_mcm", lpu="false", hand="NOT_DECIDABLE"))
     a(case("cp_lpu_no_selection", ISO, 0.01, sel="", hand="NOT_DECIDABLE"))
     a(case("cp_lpu_other_selection", ISO, 0.01, sel="other-select@1", hand="NOT_DECIDABLE"))
+    # Version 1 did not look at the shapes of the inputs (D-118 rule 4).
+    a(case("cp_lpu_first_selection", ISO, 0.01, sel="unc-select@1", hand="NOT_DECIDABLE"))
     a(case("cp_lpu_nlin_second_order", ISO, 0.01, nlin="second_order_needed", hand="NOT_DECIDABLE"))
     a(case("cp_lpu_no_nlin", ISO, 0.01, nlin="", hand="NOT_DECIDABLE"))
     a(case("cp_strict_center", STRICT, 0.01, hand="CONFORMS"))
@@ -517,7 +519,7 @@ def evaluate(row, samples):
     else:
         permitted = pdf == "mc_or_validated_normal" and u is not None and (
             row["lpu_validated"] == "true"
-            or (row["method"] == "LPU" and row["selection"] == "unc-select@1" and row["nlin"] == "linear_adequate")
+            or (row["method"] == "LPU" and row["selection"] == "unc-select@2" and row["nlin"] == "linear_adequate")
         )
         if permitted:
             yf, uf = Fraction(y), Fraction(u)

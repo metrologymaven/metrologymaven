@@ -49,7 +49,7 @@ Owns the **Uncertainty Model** (`um:<name>@x.y.z`): an explicit, content-address
 - **REQ-UNC.MODEL-004** When a model's content changes, the system shall require a new version and digest, and results computed under the previous version shall keep referencing it.
 - **REQ-UNC.MODEL-005** The contributor library shall provide versioned models for at least thermal expansion (sensor uncertainty and CTE uncertainty), probe or stylus qualification, sampling and unsampled form, and scan registration [unverified: completeness against ISO 15530 contributor lists].
 - **REQ-UNC.MODEL-006** When an ISO 15530-3 substitution evaluation is run, the system shall take the calibrated workpiece value and its uncertainty, at least the minimum number of repeated runs set by the procedure profile, and the production measurements, and shall report each component separately [unverified: component naming and minimum run count against ISO 15530-3:2011].
-- **REQ-UNC.MODEL-007** If an agent drafts or edits a model, then the system shall mark the model version as an agent proposal and shall refuse to release results computed under it until a human adopts it.
+- **REQ-UNC.MODEL-007** The system shall record and show who made a model version and what they are, a person, an agent or a script, and shall treat a model of an agent or a script like one of a person (D-072).
 
 ## Interfaces
 

@@ -126,8 +126,8 @@ RELEASE. Windows, Linux and `fid` for macOS are not held up.
 
 ### 11. The first release of reference data
 
-A person has to review it and freeze it. A computer account may not. No cost, but it needs somebody who knows
-measurement, and time. **Without it** the uncertainty calculation stays switched off in released programs.
+Somebody who knows measurement should review it before it is frozen. The program does not check that (D-072): it
+records and shows who froze it. No cost, but it needs time. **Without it** the uncertainty calculation stays switched off in released programs.
 
 ### 12. Real computers
 
