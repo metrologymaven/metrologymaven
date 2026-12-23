@@ -46,7 +46,7 @@ pub fn cli(args: &[String]) -> ExitCode {
 }
 
 fn build(b: &Build, e: &Entry, registration: &Path) -> Result<Vec<String>, String> {
-    let m = pkg::meta(&b.workspace, e.kind)?;
+    let m = pkg::meta(&b.workspace, e)?;
     // The one install manifest in the package names the default, per-user kind.
     let payload = b.payload(e, InstallKind::PerUser)?;
     let mut done = Vec::new();
@@ -134,8 +134,13 @@ fn source(b: &Build, e: &Entry, m: &Meta, payload: &Tree, win_key: Option<&str>)
     // `Secure`: an administrator's own process hands them on to the installer service.
     let properties = "    <Property Id=\"INSTALLDIR\" Secure=\"yes\"/>\n    \
          <Property Id=\"FID_SHORTCUTS\" Value=\"1\" Secure=\"yes\"/>";
+    // For the list of installed programs; the Start menu names it too.
+    let icon = win_key.map_or("", |_| {
+        "    <Icon Id=\"app.ico\" SourceFile=\"app.ico\"/>\n    <Property Id=\"ARPPRODUCTICON\" Value=\"app.ico\"/>\n"
+    });
     let menu = win_key.map_or("", |_| "\n      <Directory Id=\"ProgramMenuFolder\"/>");
-    let slots: [(&str, String); 16] = [
+    let slots: [(&str, String); 17] = [
+        ("ICON", icon.into()),
         ("PROPERTIES", properties.into()),
         ("MENU", menu.into()),
         ("GUARD", guard(b, e, win_key)?),
@@ -277,13 +282,13 @@ impl Writer<'_> {
         value(key, Some("order"), &order(version)?.to_string(), false);
         value(key, Some("exe"), &exe, false);
         value(key, Some("scope"), scope, false);
-        if win_key.is_some() {
+        if win_key.is_some() && m.opens_files {
             let class = format!("MetrologyMaven.{}.Project", e.package);
             let classes = "Software\\Classes";
             value(&format!("{classes}\\{class}"), None, "Metrology Maven project", false);
             value(&format!("{classes}\\{class}\\shell\\open\\command"), None, &format!("\"{exe}\" \"%1\""), false);
             value(&format!("{classes}\\.{}\\OpenWithProgids", m.project_extension), Some(&class), "", false);
-        } else {
+        } else if win_key.is_none() {
             let system = if scope == "machine" { "yes" } else { "no" };
             let _ = writeln!(
                 body,
@@ -305,7 +310,7 @@ impl Writer<'_> {
         let body = format!(
             "              <Condition>{SHORTCUT}</Condition>\n              \
              <Shortcut Id=\"start_menu\" Directory=\"ProgramMenuFolder\" Name=\"{}\" \
-             Target=\"[ProgramDir]bin\\{}\"/>\n              \
+             Target=\"[ProgramDir]bin\\{}\" Icon=\"app.ico\"/>\n              \
              <RegistryValue Root=\"HKMU\" Key=\"{key}\" Name=\"shortcut\" Type=\"string\" Value=\"yes\" KeyPath=\"yes\"/>\n",
             xml(&e.title()),
             e.program(),
@@ -336,6 +341,9 @@ fn compile(b: &Build, e: &Entry, payload: &Tree, source: &str) -> Result<(), Str
         }
     }
     fs::write(work.0.join("product.wxs"), source).map_err(io)?;
+    if e.kind == Kind::App {
+        fs::write(work.0.join("app.ico"), pkg::icon(&b.workspace, "ico")?).map_err(io)?;
+    }
     let arch = match e.arch {
         Arch::X86_64 => "x64",
         Arch::Aarch64 => "arm64",
@@ -460,7 +468,7 @@ mod tests {
     #[test]
     fn the_installer_source_says_what_the_node_asks() -> Result<(), String> {
         let (b, e) = inputs("fid")?;
-        let m = pkg::meta(&b.workspace, e.kind)?;
+        let m = pkg::meta(&b.workspace, &e)?;
         let tree = payload(&b, &e);
         let text = source(&b, &e, &m, &tree, None)?;
         assert_eq!(text, source(&b, &e, &m, &tree, None)?);
@@ -495,7 +503,7 @@ mod tests {
     #[test]
     fn codes_follow_windows_installer_rules() -> Result<(), String> {
         let (mut b, e) = inputs("fid")?;
-        let m = pkg::meta(&b.workspace, e.kind)?;
+        let m = pkg::meta(&b.workspace, &e)?;
         let tree = payload(&b, &e);
         let old = source(&b, &e, &m, &tree, None)?;
         b.plan.version = "1.4.1".into();
@@ -514,7 +522,7 @@ mod tests {
     #[test]
     fn an_app_is_registered() -> Result<(), String> {
         let (b, e) = inputs("report")?;
-        let m = pkg::meta(&b.workspace, e.kind)?;
+        let m = pkg::meta(&b.workspace, &e)?;
         let reg = pkg::registration(&repo().join("fixtures/rel/pkgwin/registration.toml"), "report")?;
         let text = source(&b, &e, &m, &payload(&b, &e), Some(&reg.win_key))?;
         for want in [
@@ -528,6 +536,20 @@ mod tests {
         assert_eq!(text.matches("<Shortcut ").count(), 1);
         assert!(text.contains("<Condition>FID_SHORTCUTS = \"1\"</Condition>"));
         assert!(text.contains("Name=\"Metrology Maven Report\" Target=\"[ProgramDir]bin\\report.exe\""), "{text}");
+        Ok(())
+    }
+
+    /// An app that takes no file is not offered for any, and is not in `PATH` either.
+    #[test]
+    fn an_app_that_opens_no_files_does_not_say_it_does() -> Result<(), String> {
+        let (b, mut e) = inputs("report")?;
+        e.package = "inspect".into();
+        let m = pkg::meta(&b.workspace, &e)?;
+        let reg = pkg::registration(&repo().join("packaging/registration.toml"), "inspect")?;
+        let text = source(&b, &e, &m, &payload(&b, &e), Some(&reg.win_key))?;
+        assert!(!text.contains("OpenWithProgids") && !text.contains("Software\\Classes") && !text.contains("PATH"));
+        assert!(text.contains("<Icon Id=\"app.ico\"") && text.contains(" Icon=\"app.ico\"/>"), "{text}");
+        assert!(m.summary.contains("3MF") && !m.summary.contains("CAD"), "{}", m.summary);
         Ok(())
     }
 }

@@ -210,6 +210,10 @@ fn principals_must_be_lowercase() {
     }
     let ok = Roster::load(&doc(&[entry("rev-a", "human:fictional-alpha.2_x", "")])).unwrap();
     assert!(ok.reviewer_of("human:fictional-alpha.2_x").is_some());
+    // A person on Windows is named by a SID, which has one spelling, with a capital S.
+    let sid = Roster::load(&doc(&[entry("rev-a", "human:S-1-5-21-1-2-3-1001", "")])).unwrap();
+    assert!(sid.reviewer_of("human:S-1-5-21-1-2-3-1001").is_some());
+    assert_eq!(err(&doc(&[entry("rev-a", "human:s-1-5-21-1-2-3-1001", "")])), "roster_invalid{principals}");
     // Lookup is exact: an upper-case query never matches.
     assert_eq!(ok.has_role("HUMAN:FICTIONAL-ALPHA.2_X", Dialect::Asme, date("2026-06-01")), None);
 }

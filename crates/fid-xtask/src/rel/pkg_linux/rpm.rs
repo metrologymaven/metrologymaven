@@ -19,6 +19,7 @@ pub struct Meta<'a> {
     pub vendor: &'a str,
     /// `name` or `name >= version`.
     pub requires: &'a [String],
+    pub recommends: &'a [String],
     pub time: u32,
 }
 
@@ -168,7 +169,7 @@ pub fn build(meta: &Meta<'_>, files: &Tree) -> Result<Vec<u8>, String> {
     let text = |s: &str| Value::Str(s.to_string());
     let same = |s: &str| Value::Strs(vec![s.to_string(); n]);
     let evr = format!("{}-{RELEASE}", meta.version);
-    let tags = [
+    let mut tags = vec![
         (100, Value::Strs(vec!["C".into()])),
         (1000, text(meta.name)),
         (1001, text(meta.version)),
@@ -214,6 +215,17 @@ pub fn build(meta: &Meta<'_>, files: &Tree) -> Result<Vec<u8>, String> {
         (5092, Value::Strs(vec![hex(&Sha256::digest(&packed))])),
         (5093, Value::I32(vec![8])),
     ];
+    if !meta.recommends.is_empty() {
+        // Name, version and flags, in the order of their numbers before 5092.
+        let n = meta.recommends.len();
+        let rows = [
+            (5046, Value::Strs(meta.recommends.to_vec())),
+            (5047, Value::Strs(vec![String::new(); n])),
+            (5048, Value::I32(vec![0; n])),
+        ];
+        let at = tags.partition_point(|(tag, _)| *tag < 5046);
+        tags.splice(at..at, rows);
+    }
     let main = header(63, &tags)?;
     let size = u32::try_from(main.len() + packed.len()).map_err(|_| "rpm: 4 GiB or more")?;
     let unpacked = u32::try_from(payload.len()).map_err(|_| "rpm: 4 GiB or more")?;

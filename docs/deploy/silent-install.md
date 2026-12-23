@@ -38,6 +38,8 @@ The commands run through `fid-unattended.sh`, a small script without a network c
 
 `<program>` is `fid` or `fid-verify`, and `<app>` the name of an app as people see it.
 
+An app also needs libraries of the window system. `dpkg` and `rpm` do not fetch them. Install an app with `apt-get install -y ./<file>.deb` or `dnf install -y ./<file>.rpm` after the `--`; these use the network if a library is missing.
+
 ### Linux: `.deb`
 
 Ubuntu. As an administrator:
@@ -67,7 +69,7 @@ sh fid-unattended.sh --log remove.log --unpack <file>.tar.gz -- sh ./uninstall.s
 
 ### macOS: `.tar.gz`
 
-macOS, for one user (tested on macOS 15, not yet on 26). As that user:
+macOS, for one user (tested on macOS 15 and 26). As that user:
 
 ```sh
 sh fid-unattended.sh --log install.log --unpack <file>.tar.gz -- sh -c 'sed -n "/^\`\`\`sh$/,/^\`\`\`$/p" docs/INSTALL.md | sed "/^\`\`\`/d" | sh -eu'
@@ -76,7 +78,7 @@ sh fid-unattended.sh --log remove.log --unpack <file>.tar.gz -- sh -c 'sed -n "/
 
 ### macOS: `.dmg`
 
-macOS, apps (none is released yet; tested on macOS 15, not yet on 26). As an administrator:
+macOS, apps (none is released yet; tested on macOS 15 and 26). As an administrator:
 
 ```sh
 sudo sh fid-unattended.sh --log install.log -- sh -c 'm=$(mktemp -d) && hdiutil attach -quiet -nobrowse -readonly -mountpoint "$m" "$1" && { test ! -e "/Applications/$2.app" && cp -R "$m/$2.app" /Applications/; code=$?; hdiutil detach -quiet "$m"; exit $code; }' sh <file>.dmg "<app>"
