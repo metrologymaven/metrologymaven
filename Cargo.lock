@@ -2325,7 +2325,11 @@ name = "fid-io-iges"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-geo-cad",
+ "fid-geo-nurbs",
  "fid-io-reg",
+ "fid-io-step",
+ "fid-num",
  "toml",
 ]
 
