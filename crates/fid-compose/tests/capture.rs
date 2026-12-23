@@ -1021,6 +1021,101 @@ fn the_part_has_exactly_the_colours_of_the_legend() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// `VIZ.RENDER.SHADE.REAL.PICT`: metal within the middle band, every other colour as in the key, and a picture and
+/// a manifest that say so. Without a look, the picture is the one that it always was.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn the_realistic_look_keeps_the_colours_and_names_itself() {
+    let base = temp_dir("capture-realistic");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    let strips = [-0.0008, -0.0003, 0., 0.0003, 0.0008, 0.0015];
+    corner(&base.join("in/scan.3mf"), 25, |x, _| strips[((x / 0.04 * 6.) as usize).min(5)], [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    let shot = |more: &[(&str, V)]| {
+        let mut params = picture(Some(&field), true);
+        let V::Obj(p) = &mut params else { panic!() };
+        p.extend(more.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let m = manifest(&dir, &e);
+        let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgba).unwrap();
+        // The colours of the part, right of the legend.
+        let mut seen = BTreeMap::new();
+        for (_, p) in rgba.chunks_exact(4).enumerate().filter(|(i, _)| i % 640 > 300) {
+            *seen.entry(format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2])).or_insert(0) += 1;
+        }
+        (m, seen, rgba)
+    };
+    let real = ("look", text("realistic"));
+    let (plain, _, first) = shot(&[]);
+    let (named, _, again) = shot(&[("look", text("measuring"))]);
+    assert!(first == again && !plain.contains_key("look") && !named.contains_key("look"));
+    let (m, seen, _) = shot(std::slice::from_ref(&real));
+    let (_, all, _) = shot(&[real.clone(), ("all_colours", V::Bool(true))]);
+    let V::Arr(rows) = m["legend"].clone().into_rows() else { panic!() };
+    for row in &rows {
+        let colour = text_at(row, &["colour"]).unwrap();
+        let is_metal = text_at(row, &["shown_as"]).is_some();
+        let count = |seen: &BTreeMap<String, i32>| seen.get(&colour).copied().unwrap_or(0);
+        assert!(count(&all) > 200, "{colour}: {}", count(&all));
+        assert_eq!(count(&seen) > 200, !is_metal, "{colour}: {}", count(&seen));
+    }
+    assert_eq!(rows.iter().filter(|r| text_at(r, &["shown_as"]).is_some()).count(), 1);
+    // The chequer of what has no value stays.
+    assert!(["#000000", "#606060"].iter().all(|c| seen.get(*c).is_some_and(|n| *n > 200)), "{seen:?}");
+    assert_eq!((&m["look"], &m["light_level"]), (&text("realistic"), &text("low")));
+    let V::Obj(material) = &m["material"] else { panic!() };
+    assert_eq!(material["measured"], V::Bool(false));
+    assert!(matches!(m["light_directions"], V::Num(x) if x >= 64.));
+    let V::Obj(legend) = &m["legend"] else { panic!() };
+    let said = words(&legend["remarks"]);
+    let has = |what: &str| said.iter().any(|w| w.contains(what));
+    assert!(has("shown as metal") && has("Realistic view") && has("not lit"), "{said:?}");
+
+    // A film: each frame is the same bytes again, and its manifest says the look.
+    let film = || {
+        let e = send(&mut files(&base), RENDER, turntable(3., &[real.clone(), ("field", text(&field))]));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        manifest(&dir, &e)
+    };
+    let (one, two) = (film(), film());
+    assert_eq!((&one["frames"], &one["look"]), (&two["frames"], &text("realistic")));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// What cannot be is refused before anything is drawn.
+#[test]
+fn a_realistic_picture_has_to_have_room_for_its_words() {
+    let base = temp_dir("capture-realistic-room");
+    new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    corner(&base.join("in/scan.3mf"), 21, |_, _| 0.0002, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    let ask = |more: &[(&str, V)]| {
+        let mut params = picture(Some(&field), false);
+        let V::Obj(p) = &mut params else { panic!() };
+        p.extend(more.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        let call = BusCall { command: CommandId::parse(SHOT).unwrap(), params, dry_run: true };
+        format!("{:?}", files_host(&base).into_port().call(&call))
+    };
+    let real = ("look", text("realistic"));
+    assert!(ask(std::slice::from_ref(&real)).contains("DryRun"));
+    let small = [("width", n(64.)), ("height", n(64.))];
+    let refused = ask(&[&small[..], std::slice::from_ref(&real)].concat());
+    assert!(refused.contains("make it larger"), "{refused}");
+    assert!(ask(&[("all_colours", V::Bool(true))]).contains("look realistic"));
+    assert!(ask(&[("look", text("shiny"))]).contains("Failed"));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// How a published sequence can be made again by a build without a video encoder. There is no replay
 /// command yet, so this runs the recorded commands: in the same project, with the parameters that the
 /// journal has, every frame and the manifest are the same bytes. In a new project the software draws new

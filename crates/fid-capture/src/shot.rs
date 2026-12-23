@@ -3,7 +3,10 @@
 //! are at most averaged down from a larger render of the same view.
 use fid_render::{
     headless::{HeadlessError, ImageManifest, Options, Renderer},
-    shade::oit::Quality,
+    shade::{
+        oit::Quality,
+        real::{Look, Progress},
+    },
 };
 use fid_view_state::{draw::Scene, state::ViewState};
 use std::sync::OnceLock;
@@ -55,6 +58,7 @@ pub struct Format {
     pub background: Background,
     /// The render is this many times larger on each side and averaged down in linear light: 1 to 4.
     pub supersample: u32,
+    pub look: Look,
 }
 
 #[derive(Debug)]
@@ -65,6 +69,8 @@ pub struct Still {
     pub rgba: Vec<u8>,
     /// What the renderer says of the render the still was made from.
     pub render: ImageManifest,
+    /// Of a picture in the realistic look: how much light it has.
+    pub light: Option<Progress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,8 +149,14 @@ fn reduce(src: &[[u8; 4]], width: usize, height: usize, n: usize) -> Vec<u8> {
     out
 }
 
-/// Renders `scene` as `view` shows it.
-pub fn still(renderer: &mut Renderer, scene: &Scene, view: &ViewState, format: Format) -> Result<Still, ShotError> {
+/// Renders `scene` as `view` shows it. Its meshes from `over` on are writing over the picture.
+pub fn still(
+    renderer: &mut Renderer,
+    scene: &Scene,
+    over: usize,
+    view: &ViewState,
+    format: Format,
+) -> Result<Still, ShotError> {
     if !SIDE_PX.contains(&format.width) || !SIDE_PX.contains(&format.height) {
         return Err(ShotError::SizeExceedsAdapterLimit);
     }
@@ -156,6 +168,8 @@ pub fn still(renderer: &mut Renderer, scene: &Scene, view: &ViewState, format: F
         quality: Quality::REPORT,
         read_ids: false,
         background: format.background.clear(),
+        look: format.look,
+        over,
         ..Default::default()
     };
     let image = renderer.render(scene, view, size, options).map_err(|e| match e {
@@ -167,7 +181,7 @@ pub fn still(renderer: &mut Renderer, scene: &Scene, view: &ViewState, format: F
     } else {
         reduce(&image.rgba, format.width as usize, format.height as usize, format.supersample as usize)
     };
-    Ok(Still { width: format.width, height: format.height, rgba, render: image.manifest })
+    Ok(Still { width: format.width, height: format.height, rgba, light: renderer.progress(), render: image.manifest })
 }
 
 /// PNG with fixed settings and no text or time in it: the same pixels give the same bytes.

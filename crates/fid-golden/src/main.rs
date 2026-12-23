@@ -1,7 +1,10 @@
 //! GPU bridge kept separate from fid-render-oracle so its dependency tree
 //! remains usable on CPU-only builders.
 use fid_render::headless::{HeadlessError, Options, Renderer};
-use fid_render::shade::oit::Quality;
+use fid_render::shade::{
+    oit::Quality,
+    real::{Look, Material},
+};
 use fid_render_oracle::{
     fixtures::fixture,
     gate::{self, Entry},
@@ -35,7 +38,17 @@ fn check(entry: &Entry, device: Option<&mut Renderer>, reason: Option<&str>) -> 
         _ if entry.mode.contains("edges") => Route::Edges,
         _ => Route::Mesh,
     };
-    let cpu = render(&scene, &view, entry.size, route).map_err(|e| format!("{e:?}"))?;
+    let mut cpu = render(&scene, &view, entry.size, route).map_err(|e| format!("{e:?}"))?;
+    let is_real = entry.module == "real";
+    if is_real {
+        // A body that loses no light, in light of 1 from everywhere, is as bright as that light in every place:
+        // the tone curve makes 1 to (1 + 1/9) / 1.75, which is code 209.
+        for (pixel, id) in cpu.rgba.iter_mut().zip(&cpu.ids) {
+            if id[0] != 0 {
+                *pixel = [209, 209, 209, 255];
+            }
+        }
+    }
     if let Some(why) = reason {
         gate::regen(root, entry, &cpu, why)?;
         if entry.id == "golden-cube" {
@@ -51,7 +64,7 @@ fn check(entry: &Entry, device: Option<&mut Renderer>, reason: Option<&str>) -> 
         use fid_render::{
             frame::tier::PointRasterPath as Raster,
             lod::{
-                attr::{Attributes, Material, Style},
+                attr::{Attributes, Material as Painted, Style},
                 raster::{Chunk, PointPass},
             },
         };
@@ -85,7 +98,7 @@ fn check(entry: &Entry, device: Option<&mut Renderer>, reason: Option<&str>) -> 
                 view,
                 chunk,
                 style,
-                material: Material::Rgb(rgb),
+                material: Painted::Rgb(rgb),
                 render_id: first.id[0],
                 index_base: 0,
                 total: pos.len() as u64,
@@ -93,9 +106,13 @@ fn check(entry: &Entry, device: Option<&mut Renderer>, reason: Option<&str>) -> 
             let frame = gpu.render_points(pass, Some(path)).map_err(|e| format!("{e:?}"))?;
             return gate::compare(entry, &cpu, &frame.rgba, &frame.ids, &out);
         }
-        let frame = gpu
-            .render(&scene, &view, entry.size, Options { force_software: true, quality, ..Default::default() })
-            .map_err(|e| format!("{e:?}"))?;
+        let mut options = Options { force_software: true, quality, ..Default::default() };
+        if is_real {
+            options.look = Look::Realistic;
+            options.even_light = true;
+            options.material = Material { base: [1.; 3], ..Default::default() };
+        }
+        let frame = gpu.render(&scene, &view, entry.size, options).map_err(|e| format!("{e:?}"))?;
         gate::compare(entry, &cpu, &frame.rgba, &frame.ids, &out)?;
     }
     Ok(())

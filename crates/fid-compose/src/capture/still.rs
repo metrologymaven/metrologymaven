@@ -11,7 +11,7 @@ use fid_capture::{
 };
 use fid_geo_cmd::scan_def::{obj, text};
 use fid_geo_ooc::ChunkStore;
-use fid_render::headless::Renderer;
+use fid_render::{headless::Renderer, shade::real::Look};
 use fid_types::Digest;
 use fid_view_defs::capture::TAKE_SCREENSHOT;
 use std::collections::BTreeMap;
@@ -38,7 +38,9 @@ impl Screenshot {
             height: size[1],
             background: background.ok_or_else(|| bad("bad background"))?,
             supersample: args.count("supersample")?.unwrap_or(1),
+            look: args.look()?,
         };
+        let all_colours = args.all_colours(format.look)?;
         let none = BTreeMap::new();
         let overlays = match args.0.get("overlays") {
             None => Args(&none),
@@ -49,6 +51,9 @@ impl Screenshot {
         let store = self.0.views(state)?;
         let looks = self.0.named(&[name], &store)?;
         let mut subject = self.0.subject(args.text("field")?, &looks, with, state, ctx, &mut None)?;
+        if format.look == Look::Realistic {
+            subject.realistic(all_colours)?;
+        }
         if name.starts_with("fit:") {
             subject.look_for_strays();
         }
@@ -59,16 +64,17 @@ impl Screenshot {
         }
         subject.bind(&mut view)?;
         format.background = super::background(args.text("background")?, subject.mapped)?;
-        format.supersample = format.supersample.max(subject.supersample(&view)?);
+        format.supersample = format.supersample.max(subject.supersample(&view, format.look)?);
         let notes = super::notes_of([&subject]);
         if dry_run {
             return Ok((vec![super::planned(TAKE_SCREENSHOT, notes)?], None));
         }
         let host = self.0.scan.as_ref().ok_or_else(|| missing("no project store"))?;
         subject.enlarge_points(format.supersample);
+        let over = subject.scene.meshes.len();
         subject.draw_legend(&view)?;
         let mut renderer = Renderer::new(false).map_err(|e| Refusal::from(ShotError::Render(e)))?;
-        let still = shot::still(&mut renderer, &subject.scene, &view, format).map_err(Refusal::from)?;
+        let still = shot::still(&mut renderer, &subject.scene, over, &view, format).map_err(Refusal::from)?;
         let png = shot::png(&still).map_err(Refusal::from)?;
         let blobs = host.store().blobs();
         let put = |bytes: &[u8]| blobs.put_blob(bytes).map(Digest::from_bytes).map_err(|_| storage("StorageFull"));
@@ -89,6 +95,7 @@ impl Screenshot {
             ("height".to_owned(), V::Num(size[1].into())),
             ("supersample".to_owned(), V::Num(format.supersample.into())),
         ]);
+        about.extend(super::lit(&still));
         let manifest = put(&to_canonical_bytes(&V::Obj(about)).map_err(|_| storage("manifest"))?)?;
         let body = obj([
             ("domain", text(DOMAIN)),
