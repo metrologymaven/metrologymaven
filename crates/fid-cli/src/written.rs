@@ -271,8 +271,9 @@ pub(crate) fn steps(
             steps(x, None, schemas, depth + 1)?;
             continue;
         }
-        match own.as_deref().filter(|own| schemas.contains_key(*own)) {
-            Some(own) => step(own, args, schemas)?,
+        match own.as_deref() {
+            Some(own) if schemas.contains_key(own) => step(own, args, schemas)?,
+            Some(own) => unknown(own, args)?,
             None => unnamed(args, schemas)?,
         }
     }
@@ -351,8 +352,36 @@ fn step(cmd: &str, args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<Strin
     Ok(())
 }
 
-/// The arguments of a call, or of a command that this program does not know: a name counts in whatever command it
-/// means a length, an area or an angle.
+/// Whether there is a number without a unit in `v`, plain or as a text, alone or in a list with commas.
+fn bare(v: &CValue) -> bool {
+    match v {
+        CValue::Num(x) => *x != 0.0,
+        CValue::Str(s) => s.split(',').any(|x| x.trim().parse::<f64>().is_ok_and(|x| x != 0.0)),
+        CValue::Arr(all) => all.iter().any(bare),
+        CValue::Obj(o) => o.values().any(bare),
+        _ => false,
+    }
+}
+
+/// The arguments of a command that this program does not know, as an old or a newer program can have one: whether a
+/// number is a length nobody can say, so none is kept.
+fn unknown(cmd: &str, args: &mut BTreeMap<String, CValue>) -> Result<(), String> {
+    for (name, given) in args.iter_mut() {
+        if literal(given).is_some_and(|v| bare(v)) {
+            return Err(format!(
+                "this version of the program does not know {}, so it cannot say whether the number in `{}` is a \
+                 length, an area or an angle. Give it in a file, as --params -, where such numbers are in metres, \
+                 square metres and radians",
+                escaped(cmd, 80),
+                escaped(name, 60)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The arguments of a step without a command, such as a call: a name counts in whatever command it means a
+/// length, an area or an angle.
 fn unnamed(args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<String, CValue>) -> Result<(), String> {
     let in_unit = args.contains_key("unit") || args.contains_key("length_unit");
     for (arg, given) in args.iter_mut() {

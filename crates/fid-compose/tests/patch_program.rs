@@ -170,6 +170,34 @@ fn the_unit_beside_them_and_another_command_count() {
     d.pc.read_with(&document, &["program", "edit-update-step"]);
 }
 
+/// An old or a newer program can have a command that this one does not know. Whether a number in it is a length
+/// is not known either, so none is kept as it is.
+#[test]
+fn a_command_that_nobody_knows_takes_no_number() {
+    let mut d = Draft::new("patch-unknown");
+    for (command, major) in [("mesh.remove_dust", 1), ("mesh.remove_noise", 9)] {
+        let step = d.step(&format!(r#""args":{{}},"command":"{command}","kind":"invoke","major":{major}"#));
+        for number in ["2", "\"2\"", "\" 2\"", "\"0,5\"", "[0,[\"1e-3\"]]", r#"{"a":{"b":2}}"#, r#"{"value":"2"}"#] {
+            let why = d.no(&step, &args("min_area", number));
+            assert!(why.contains(&format!("{command}@{major}")) && why.contains("does not know"), "{number}: {why}");
+            assert!(why.contains("--params"), "{number}: {why}");
+        }
+        assert!(d.done(&step, &args("name", "\"Dust\"")).contains("Dust"));
+        assert!(d.done(&step, &args("min_area", "0")).contains("min_area"));
+        assert!(d.done(&step, &args("min_area", "\"2mm2\"")).contains("2mm2"));
+    }
+    // Neither does a new step.
+    let new = r#"{"args":{"min_area":{"literal":"2"}},"command":"mesh.remove_dust","kind":"invoke","major":1}"#;
+    let to = ["--program", E, "--expected-digest", &d.digest, "--at", "main:0", "--steps", new];
+    let (code, why) = d.pc.no(&[&["program", "edit-insert-steps"][..], &to].concat());
+    assert!(code == ErrorCode::UsageError && why.contains("does not know mesh.remove_dust@1"), "{why}");
+    // A step that is not there.
+    let (_, why) = d.pc.no(&d.argv(FIRST, &args("min_area", "\"2\"")));
+    assert!(!why.is_empty());
+    let (code, why) = d.pc.no(&d.argv(E, &args("min_area", "\"2\"")));
+    assert!(code == ErrorCode::NotFound && why.contains(E), "{code:?} {why}");
+}
+
 /// A program longer than one page of the list of steps.
 #[test]
 fn a_step_on_the_second_page_is_found() {
