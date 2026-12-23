@@ -5,6 +5,9 @@
 //! dependency-free kernel crates check golden digests in their tests.
 
 use sha2::{Digest, Sha256};
+use std::io::{ErrorKind, Result};
+use std::process::{Child, Command};
+use std::time::Duration;
 
 /// The workspace root directory (absolute, `/`-joined onto this crate's manifest directory),
 /// for fixture paths. Kernel crates use it instead of `env!("CARGO_MANIFEST_DIR")`, which the
@@ -48,4 +51,46 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut h = Sha256Hasher::new();
     h.update(bytes);
     h.finish()
+}
+
+/// Starts a program that this process has just written or copied.
+///
+/// Another thread that starts a program at that moment hands the file, still open for writing, to its child until
+/// the child runs. The system refuses to start the file for so long ("Text file busy"). This waits and tries again
+/// for that reason only, two seconds at most; every other error comes back at once.
+pub fn spawn_new_program(command: &mut Command) -> Result<Child> {
+    const TRIES: u32 = 100;
+    for _ in 1..TRIES {
+        match command.spawn() {
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy => std::thread::sleep(Duration::from_millis(20)),
+            started => return started,
+        }
+    }
+    command.spawn()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::fs::{self, OpenOptions};
+
+    #[test]
+    fn a_program_that_is_still_open_for_writing_starts_a_little_later() {
+        let copy = std::env::temp_dir().join(format!("fid-testkit-busy-{}", std::process::id()));
+        fs::copy("/bin/true", &copy).unwrap();
+        let writer = OpenOptions::new().append(true).open(&copy).unwrap();
+        assert_eq!(Command::new(&copy).spawn().unwrap_err().kind(), ErrorKind::ExecutableFileBusy);
+        let closes = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(writer);
+        });
+        assert!(spawn_new_program(&mut Command::new(&copy)).unwrap().wait().unwrap().success());
+        closes.join().unwrap();
+        fs::remove_file(&copy).unwrap();
+        // Any other reason is no reason to wait.
+        let start = std::time::Instant::now();
+        assert_eq!(spawn_new_program(&mut Command::new(&copy)).unwrap_err().kind(), ErrorKind::NotFound);
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
 }

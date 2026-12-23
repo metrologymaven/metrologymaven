@@ -84,7 +84,7 @@ fn runs(layout: &Layout) -> impl Iterator<Item = &ShapedRun> {
     let items = layout.pages.iter().flat_map(|p| &p.boxes).flat_map(|b| &b.items);
     items.flat_map(|item| match item {
         Item::Line { runs, .. } => runs.as_slice(),
-        Item::Rule(_) => &[],
+        Item::Rule(_) | Item::Tone(_) => &[],
     })
 }
 

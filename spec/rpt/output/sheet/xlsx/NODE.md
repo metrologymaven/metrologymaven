@@ -18,7 +18,7 @@ determinism: D0
 cli: [fid report export-spreadsheet]
 mcp: [report_export_spreadsheet]
 journal: [report.export_spreadsheet@1]
-updated: 2026-12-13
+updated: 2026-12-22
 ---
 
 # RPT.OUTPUT.SHEET.XLSX: Deterministic spreadsheet workbook export
@@ -35,7 +35,7 @@ Writes a resolved report's table blocks as an Office Open XML spreadsheet (ISO/I
 
 ## Requirements
 
-- **REQ-RPT.OUTPUT.SHEET.XLSX-001** The workbook shall contain one worksheet per table block in block order, named `T01`, `T02`, and so on, plus a final worksheet `meta` holding the canonical `ExportMeta` with renderer `xlsx`.
+- **REQ-RPT.OUTPUT.SHEET.XLSX-001** The workbook shall contain one worksheet per table block in block order, named `T01`, `T02`, and so on, the table `not_in_this_report` (REQ-RPT.OUTPUT.SHEET.CELL-015) as `Not in this report`, plus a final worksheet `meta` holding the canonical `ExportMeta` with renderer `xlsx`.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-002** Each numeric cell shall store the canonical decimal string as its value and use a number format with exactly the cell's decimals, so a spreadsheet application shows the same digits as the PDF.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-003** Exporting the same resolved report twice with the same exporter version shall give byte-identical files: ZIP entries in a fixed order and not compressed, every entry timestamp 1980-01-01 00:00, no extra fields, and no creation time or author in document properties.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-004** The command shall be side-effect class W1 with `fs_effect: write_root`, write through the export sink and journal one event holding the resolved-report digest, the renderer version and the receipt.
@@ -84,7 +84,7 @@ The workbook, the dry run, the two steps of the write and the event are built. O
 
 - **Digits (maintainer decision, 2026-12-13).** Spreadsheet applications keep 15 significant digits of a number and replace the rest by zeros. The formatter can give 17. Such a number is written as a text: the digits are right, and the cell cannot be used in a calculation.
 - **No compression (maintainer decision, 2026-12-13).** A compressor would be more code whose output must never change. The workbook of the bracket report has 90 kB without it, and 100 000 cells have 4 MB.
-- **Sheet names (maintainer decision, 2026-12-13).** This node allowed the caption of the block as a name. Captions can be equal, empty or longer than the 31 characters a sheet name may have, so the names are always `T01` and so on.
+- **Sheet names (maintainer decision, 2026-12-13).** This node allowed the caption of the block as a name. Captions can be equal, empty or longer than the 31 characters a sheet name may have, so the names are always `T01` and so on. The one sheet with a fixed text of its own says what the report does not show, so that a reader finds it without opening each.
 - Text that could be a formula keeps the apostrophe of the cell model although a workbook marks it as text. It stays safe when somebody saves the sheet as CSV.
 - Spreadsheet applications show separators by their own locale settings; equality with the PDF is checked on digits in canonical form.
 

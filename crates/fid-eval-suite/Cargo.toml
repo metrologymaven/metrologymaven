@@ -19,5 +19,8 @@ fid-canon = { path = "../fid-canon" }
 fid-eval-pred = { path = "../fid-eval-pred" }
 fid-types = { path = "../fid-types" }
 
+[dev-dependencies]
+fid-testkit = { path = "../fid-testkit" }
+
 [lints]
 workspace = true

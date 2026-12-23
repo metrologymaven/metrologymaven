@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 103] = [
+const NEVER: [&str; 107] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -47,14 +47,18 @@ const NEVER: [&str; 103] = [
     "cloud.merge_clouds",
     "cloud.register_pair",
     "cloud.split_cloud",
+    "compare.edge_create_points",
     "compare.edge_trim",
     "compare.extreme_search",
     "compare.point_add_label",
     "compare.point_add_labels_extremes",
+    "compare.point_create",
+    "compare.point_evaluate",
     "compare.section_compare",
     "compare.section_create",
     "compare.section_fit_slice",
     "compare.section_slice_cloud",
+    "compare.thickness_create_points",
     "compare.thickness_material",
     "compare.thickness_stats",
     "compare.thickness_wall",

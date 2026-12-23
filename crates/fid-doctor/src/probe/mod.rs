@@ -30,6 +30,9 @@ use std::time::{Duration, Instant};
 pub const SCHEMA_VERSION: u32 = 1;
 /// Default per-probe deadline (REQ-PLAT.DOCTOR.PROBE-002: 2 s).
 pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(2);
+/// Deadline of the display probe of `fid doctor` (REQ-PLAT.DOCTOR.PROBE-002). On Windows it starts
+/// PowerShell, whose first start after the computer was switched on takes several seconds.
+pub const DISPLAY_DEADLINE: Duration = Duration::from_secs(8);
 /// Maximum length of [`Probed::Unknown`] `detail` strings, in Unicode scalar values.
 pub const MAX_DETAIL_CHARS: usize = 200;
 /// Largest snapshot JSON accepted by [`EnvSnapshot::from_json`] and [`FakeEnv::from_file`] (1 MiB).
@@ -107,6 +110,14 @@ impl<T> Probed<T> {
     /// Constructs [`Probed::Unknown`] with `detail` sanitised and bounded to [`MAX_DETAIL_CHARS`].
     pub fn unknown(reason: UnknownReason, detail: impl AsRef<str>) -> Self {
         Probed::Unknown { reason, detail: bound_detail(detail.as_ref()) }
+    }
+
+    /// With `detail` as [`Probed::unknown`] makes it.
+    fn bounded(self) -> Self {
+        match self {
+            Probed::Unknown { reason, detail } => Probed::unknown(reason, detail),
+            known => known,
+        }
     }
 
     pub fn is_known(&self) -> bool {
@@ -394,6 +405,23 @@ where
     }
 }
 
+/// [`collect_probe`] up to `last`; calls `waiting` if there is no answer by `first`.
+fn collect_late<T>(
+    rx: ProbeRx<T>,
+    first: Option<Instant>,
+    last: Option<Instant>,
+    waiting: &mut dyn FnMut(),
+) -> Probed<T> {
+    if let (ProbeRx::Ready(r), Some(first)) = (&rx, first.filter(|_| first != last)) {
+        match r.recv_timeout(first.saturating_duration_since(Instant::now())) {
+            Ok(probed) => return probed.bounded(),
+            Err(mpsc::RecvTimeoutError::Timeout) => waiting(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {}
+        }
+    }
+    collect_probe(rx, last)
+}
+
 fn collect_probe<T>(rx: ProbeRx<T>, deadline: Option<Instant>) -> Probed<T> {
     let rx = match rx {
         ProbeRx::Ready(r) => r,
@@ -406,8 +434,7 @@ fn collect_probe<T>(rx: ProbeRx<T>, deadline: Option<Instant>) -> Probed<T> {
         None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
     };
     match res {
-        Ok(Probed::Known(v)) => Probed::Known(v),
-        Ok(Probed::Unknown { reason, detail }) => Probed::unknown(reason, detail),
+        Ok(probed) => probed.bounded(),
         Err(mpsc::RecvTimeoutError::Timeout) => Probed::unknown(UnknownReason::Timeout, "probe exceeded deadline"),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             Probed::unknown(UnknownReason::Error, "probe thread terminated unexpectedly")
@@ -419,8 +446,21 @@ fn collect_probe<T>(rx: ProbeRx<T>, deadline: Option<Instant>) -> Probed<T> {
 /// [`EnvSnapshot`] in fixed field order (`os`, `arch`, `cpu`, `ram`, `storage`, `display`, `gpu`).
 /// Never panics; every error, timeout or worker panic becomes [`Probed::Unknown`].
 pub fn probe_all<E: Env>(env: E, per_probe_deadline: Duration) -> EnvSnapshot {
+    probe_all_waiting(env, per_probe_deadline, per_probe_deadline, &mut || {})
+}
+
+/// [`probe_all`] with a longer deadline for the display. `waiting` is called once if the display is
+/// the only thing still missing after `per_probe_deadline`.
+pub fn probe_all_waiting<E: Env>(
+    env: E,
+    per_probe_deadline: Duration,
+    display_deadline: Duration,
+    waiting: &mut dyn FnMut(),
+) -> EnvSnapshot {
     let env = Arc::new(env);
-    let deadline = Instant::now().checked_add(per_probe_deadline);
+    let start = Instant::now();
+    let deadline = start.checked_add(per_probe_deadline);
+    let display_deadline = start.checked_add(display_deadline.max(per_probe_deadline));
 
     let os_rx = {
         let e = Arc::clone(&env);
@@ -451,16 +491,14 @@ pub fn probe_all<E: Env>(env: E, per_probe_deadline: Duration) -> EnvSnapshot {
         spawn_probe("doctor-probe-gpu", move || e.probe_gpu(per_probe_deadline))
     };
 
-    EnvSnapshot {
-        schema_version: SCHEMA_VERSION,
-        os: collect_probe(os_rx, deadline),
-        arch: collect_probe(arch_rx, deadline),
-        cpu: collect_probe(cpu_rx, deadline),
-        ram: collect_probe(ram_rx, deadline),
-        storage: collect_probe(storage_rx, deadline),
-        display: collect_probe(display_rx, deadline),
-        gpu: collect_probe(gpu_rx, deadline),
-    }
+    let os = collect_probe(os_rx, deadline);
+    let arch = collect_probe(arch_rx, deadline);
+    let cpu = collect_probe(cpu_rx, deadline);
+    let ram = collect_probe(ram_rx, deadline);
+    let storage = collect_probe(storage_rx, deadline);
+    let gpu = collect_probe(gpu_rx, deadline);
+    let display = collect_late(display_rx, deadline, display_deadline, waiting);
+    EnvSnapshot { schema_version: SCHEMA_VERSION, os, arch, cpu, ram, storage, display, gpu }
 }
 
 // ------------------------------------------------------------------ canonical JSON & schema validation

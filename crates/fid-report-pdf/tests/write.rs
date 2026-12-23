@@ -10,7 +10,7 @@ use fid_types::Digest;
 
 const BRACKET: &str = include_str!("../../../fixtures/rpt/model/golden/bracket_3stage.resolved.json");
 const GOLDEN: &[u8] = include_bytes!("../../../fixtures/rpt/output/pdf/bracket_3stage.pdf");
-/// The record of the CSV export of the same report, which names that renderer.
+/// The record of the CSV export of the same report, which names that renderer and its version.
 const META: &str = include_str!("../../../fixtures/rpt/output/sheet/bracket-meta.json");
 
 fn digest() -> Digest {
@@ -27,8 +27,11 @@ fn find(file: &[u8], part: &str) -> usize {
 fn ac1_the_bracket_report_gives_the_recorded_file() {
     let fonts = FontSet::bundled().unwrap();
     let layout = lay_out(&parse(BRACKET.as_bytes()).unwrap(), &Setup::default(), &fonts).unwrap();
-    assert_eq!(META.matches(r#""id":"csv""#).count(), 1);
-    let file = write(&layout, &fonts, &digest(), &META.replace(r#""id":"csv""#, r#""id":"pdf""#)).unwrap();
+    const CSV: &str = r#""id":"csv","version":"1.4.0""#;
+    assert_eq!(META.matches(CSV).count(), 1);
+    // Only an export of several files names them.
+    let meta = format!("{{{}", &META[META.find(r#""formatters""#).unwrap()..]);
+    let file = write(&layout, &fonts, &digest(), &meta.replace(CSV, r#""id":"pdf","version":"1.2.0""#)).unwrap();
     if std::env::var_os("FID_BLESS").is_some() {
         std::fs::write("../../fixtures/rpt/output/pdf/bracket_3stage.pdf", &file).unwrap();
         return;

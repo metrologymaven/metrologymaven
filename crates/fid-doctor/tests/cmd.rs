@@ -131,6 +131,57 @@ fn ac4_a_hanging_probe_times_out() {
     assert!(r.out.contains(r#""gpu":{"detail":"probe exceeded deadline","reason":"timeout","status":"unknown"}"#));
 }
 
+/// A screen that takes a while to be found, as in the first PowerShell after a Windows computer was
+/// switched on.
+struct SlowDisplay(FakeEnv, Duration);
+
+impl Env for SlowDisplay {
+    fn probe_os(&self) -> Probed<OsInfo> {
+        self.0.probe_os()
+    }
+    fn probe_arch(&self) -> Probed<Arch> {
+        self.0.probe_arch()
+    }
+    fn probe_cpu(&self) -> Probed<CpuInfo> {
+        self.0.probe_cpu()
+    }
+    fn probe_ram(&self) -> Probed<RamInfo> {
+        self.0.probe_ram()
+    }
+    fn probe_storage(&self) -> Probed<Vec<VolumeInfo>> {
+        self.0.probe_storage()
+    }
+    fn probe_display(&self) -> Probed<(u32, u32)> {
+        std::thread::sleep(self.1);
+        self.0.probe_display()
+    }
+    fn probe_gpu(&self, d: Duration) -> Probed<GpuSelection> {
+        self.0.probe_gpu(d)
+    }
+}
+
+/// The screen has longer than the other probes, a person is told that it goes on, and `--json` says nothing.
+#[test]
+fn a_slow_screen_is_waited_for() {
+    let t = Tree::new("slow-screen");
+    let slow = |seconds| {
+        let env = FakeEnv::from_file(&fixture("doctor/env-win11-discrete.json")).unwrap();
+        SlowDisplay(env, Duration::from_secs(seconds))
+    };
+    let quick = run_env(&t, slow(0), &["run-check"], b"");
+    let late = run_env(&t, slow(3), &["run-check"], b"");
+    assert_eq!((late.code, late.out), (quick.code, quick.out));
+    assert_eq!(quick.err, "");
+    assert_eq!(late.err, "still looking for the screen; this can take a few seconds\n");
+    assert_eq!(run_env(&t, slow(3), &["run-check", "--json"], b"").err, "");
+    let start = Instant::now();
+    let never = run_env(&t, slow(30), &["run-check", "--json"], b"");
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(never
+        .out
+        .contains(r#""display":{"detail":"probe exceeded deadline","reason":"timeout","status":"unknown"}"#));
+}
+
 /// AC-6: show-report renders a report from a file or standard input; a schema it does not know and
 /// input it cannot read are exit 64.
 #[test]

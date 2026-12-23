@@ -212,3 +212,14 @@ fn accepts_the_trace_generator_golden_and_keeps_failed_commands_out() -> TestRes
     assert!(!text.contains("X.B.02") && !text.contains("run_two"), "{text}");
     Ok(())
 }
+
+#[test]
+fn a_check_that_finds_no_guide_does_not_pass() -> TestResult {
+    let g = Guide::new("basic")?;
+    fs::write(g.guide(), "# Notes\n\nNo migration guide.\n")?;
+    let o = g.run("check", 2)?;
+    assert!(String::from_utf8(o.stdout)?.contains("no migration guide found"));
+    fs::remove_file(g.guide())?;
+    g.run("check", 2)?;
+    Ok(())
+}

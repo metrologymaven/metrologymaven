@@ -20,6 +20,7 @@ pub mod encode;
 pub mod geom;
 pub mod model;
 pub mod pcurve;
+mod side;
 pub mod trim;
 pub(crate) mod uuid;
 pub mod valid;

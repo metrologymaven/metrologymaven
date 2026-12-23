@@ -60,7 +60,7 @@ nightly key; `beta`, `stable` and `lts` releases stop at sign-approval.
 | 16 | `notes` | Generate the release notes | `ci` | `notes` | - | nightly, beta, stable, lts | planned |
 | 17 | `sign-approval` | Approve signing of the exact pre-sign digest | `role:release-approver` | - | - | beta, stable, lts | planned |
 | 18 | `sign-programs` | Sign the programs, before they are packaged | `ci` | `sign-programs` | - | beta, stable, lts | planned |
-| 19 | `package-signed` | Build the packages from the signed programs | `ci` | `package-signed` | - | beta, stable, lts | planned |
+| 19 | `package-signed` | Build the packages from the signed programs | `ci` | `package-signed` | `pkg-plan` | beta, stable, lts | planned |
 | 20 | `os-sign` | Sign and notarise the packages | `ci` | `os-sign` | `os-sign` | beta, stable, lts | planned |
 | 21 | `sbom-signed` | Write the SBOMs again, for the signed packages | `ci` | `sbom-signed` | - | beta, stable, lts | available |
 | 22 | `gates-publication` | Evaluate every gate again after the signing | `ci` | `gates-publication` | - | nightly, beta, stable, lts | available |
@@ -299,14 +299,16 @@ its files. A program that is signed afterwards is reported as modified by
 
 - Performer: `ci`
 - Workflow job: `package-signed`
-- Gates: -
+- Gates: `pkg-plan`
 - Channels: beta, stable, lts
 - Status: planned
 - Tool: `cargo xtask rel pkg-win --plan <package-plan.json> --bin <signed programs> --require-signed yes --out <dir>`
 
 The builders exist (ECO.REL.PKG.LINUX, WIN and MAC; `pkg-mac` and `pkg-linux` take the same options but
 the last). `--require-signed yes` refuses a Windows program without a signature. Planned: the job. These
-packages take the place of those of step `build-packages`, whose programs are not signed.
+packages take the place of those of step `build-packages`, whose programs are not signed. So the job runs
+`rel pkg-gate` once more, with the build results and the folder of these packages: the first verdict is
+about files that are not published.
 
 ### 20. `os-sign`: Sign and notarise the packages
 
