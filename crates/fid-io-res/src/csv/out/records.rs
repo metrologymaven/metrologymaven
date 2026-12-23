@@ -30,8 +30,26 @@ pub struct ResultRow {
     pub(crate) recorded_at: Option<String>,
     // The unit is not that of the source; the caller of the import gave it.
     pub(crate) unit_given: bool,
+    // An earlier version imported it and did not compare its unit with the headings of the file.
+    pub(crate) unit_unchecked: bool,
     // Raw field strings cannot attest that a GD&T record is signed off.
     gdt: Option<crate::ilabel::Interpretation>,
+}
+
+/// What an export says of results whose unit was not compared with the headings of their file.
+pub(crate) fn units_not_compared(rows: &[ResultRow]) -> Option<(&'static str, String)> {
+    let doubtful: Vec<&ResultRow> = rows.iter().filter(|r| r.unit_unchecked).collect();
+    let first = doubtful.first()?;
+    let name = first.get(Field::CharacteristicName).or(first.get(Field::CharacteristicId)).unwrap_or_default();
+    let name: String = name.chars().take(40).collect();
+    let unit: String = first.get(Field::Unit).unwrap_or_default().chars().take(12).collect();
+    let text = format!(
+        "{} of {} results were imported by an earlier version that did not compare their unit with the headings of the \
+         file, the first is {name} in {unit}. Import the file again to be certain",
+        doubtful.len(),
+        rows.len()
+    );
+    Some(("unit_not_compared", text))
 }
 
 impl ResultRow {
@@ -44,6 +62,7 @@ impl ResultRow {
             source_occurrence: None,
             recorded_at: None,
             unit_given: false,
+            unit_unchecked: false,
         }
     }
 
@@ -57,6 +76,11 @@ impl ResultRow {
     pub fn with_given_unit(mut self) -> Self {
         self.unit_given = true;
         self
+    }
+
+    /// An earlier version of this program imported the row and did not compare its unit with that of its limits.
+    pub fn unit_not_compared(&mut self) {
+        self.unit_unchecked = true;
     }
 
     /// When the result came into the project. Only the name of a file goes by it, no column does.
@@ -255,4 +279,21 @@ pub fn records_digest(rows: &[ResultRow]) -> Result<Digest, OutError> {
     top.insert("records".to_owned(), CValue::Arr(ordered.iter().map(|(_, r)| r.to_cvalue()).collect()));
     let bytes = fid_canon::to_canonical_bytes(&CValue::Obj(top)).map_err(|_| bad("json_syntax", None))?;
     Ok(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_export_names_units_that_were_not_compared() {
+        let row = |name: &str| ResultRow::new("r").with(Field::CharacteristicName, name).with(Field::Unit, "dm");
+        let mut rows = vec![row("Pin"), row(&"Bore".repeat(100)), row("Slot")];
+        assert_eq!(units_not_compared(&rows), None);
+        rows.iter_mut().skip(1).for_each(ResultRow::unit_not_compared);
+        let (code, text) = units_not_compared(&rows).unwrap_or_default();
+        assert!(code == "unit_not_compared" && text.starts_with("2 of 3 results"), "{text}");
+        // One detail of an answer holds 256 characters.
+        assert!(text.contains("BoreBore") && text.contains(" in dm.") && text.chars().count() <= 256, "{text}");
+    }
 }

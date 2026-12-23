@@ -1,4 +1,5 @@
 //! Resolve transcriptions and their immutable source identity at this head.
+use super::unchecked::{unchecked, Value};
 use super::*;
 use fid_io_res::csv::units::is_known_unit;
 pub(super) type Rows = BTreeMap<Uuid, Vec<ResultRow>>;
@@ -118,6 +119,7 @@ fn decided<'a>(unit: Option<&CValue>, outcome: &'a str) -> &'a str {
 /// [`rows`], of one stage only if `only` names one: what is wrong in another stage is not its business.
 fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Rows, BusError> {
     let mut rows = Rows::new();
+    let (mut values, mut places) = (Vec::new(), Vec::new());
     for id in tree.tree_order() {
         let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else { continue };
         for (stage, slot) in element.slots().iter().filter(|(s, _)| only.is_none_or(|o| o == *s)) {
@@ -166,7 +168,16 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
                     row = row.with(field, v);
                 }
             }
-            rows.entry(*stage).or_default().push(row);
+            let has_limits = row.get(Field::LowerLimit).or(row.get(Field::UpperLimit)).is_some();
+            values.push(Value { element: *id, file: d, unit: row.get(Field::Unit).map(str::to_owned), has_limits });
+            let rows = rows.entry(*stage).or_default();
+            places.push((*stage, rows.len()));
+            rows.push(row);
+        }
+    }
+    for (stage, i) in unchecked(view, &values)?.into_iter().filter_map(|i| places.get(i)) {
+        if let Some(row) = rows.get_mut(stage).and_then(|rows| rows.get_mut(*i)) {
+            row.unit_not_compared();
         }
     }
     Ok(rows)

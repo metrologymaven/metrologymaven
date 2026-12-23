@@ -6,6 +6,7 @@ pub(crate) mod history;
 pub(crate) mod imports;
 mod readings;
 pub(crate) mod records;
+pub(crate) mod unchecked;
 use crate::ProjectParts;
 use fid_bus::{
     error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason},

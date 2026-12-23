@@ -26,7 +26,7 @@
 
 mod event;
 mod kit;
-mod records;
+pub(crate) mod records;
 mod render;
 mod write;
 

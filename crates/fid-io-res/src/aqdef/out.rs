@@ -287,6 +287,9 @@ impl Writer for DfqWriter {
         }
         let given = src.iter().filter(|r| r.unit_given).count();
         let without = src.iter().filter(|r| r.get(Field::Unit).is_none()).count();
+        if let Some((code, text)) = crate::csv::out::records::units_not_compared(src) {
+            report.warn(&Code::new(code).map_err(|_| malformed("code"))?, None, &UntrustedText::new(&text));
+        }
         for (code, n, what) in [
             ("unit_given", given, "have a unit that their source does not state; it was given at the import"),
             ("unit_not_stated", without, "have no unit"),
