@@ -10,6 +10,7 @@
 weekly | crates/fid-align-solve/tests/bfit_bench.rs | every_case_is_recovered_point_to_plane | 16 s
 weekly | crates/fid-align-solve/tests/bfit_bench.rs | full_run_writes_the_results_file | 24 s, 1 GB of memory
 weekly | crates/fid-align-solve/tests/bfit_bench.rs | the_timing_case_does_not_depend_on_the_threads | 38 s, 1 GB of memory
+weekly | crates/fid-align/tests/doubt_rates.rs | how_often_a_fit_is_wrong_and_what_it_says | many minutes; the figures of D-131
 weekly | crates/fid-capture/tests/anim.rs | a_still_of_the_golden_cube_matches_the_golden | draws, needs a graphics adapter
 weekly | crates/fid-capture/tests/anim.rs | ac2_two_renders_give_the_same_manifest_and_backgrounds_are_exact | draws, needs a graphics adapter
 never | crates/fid-catalog/tests/workflows.rs | query_1m | a time on reference hardware
@@ -37,6 +38,7 @@ weekly | crates/fid-compose/tests/capture.rs | the_map_that_was_set_last_is_the_
 weekly | crates/fid-compose/tests/capture.rs | the_part_has_exactly_the_colours_of_the_legend | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | the_realistic_look_keeps_the_colours_and_names_itself | draws, needs a graphics adapter
 weekly | crates/fid-compose/tests/capture.rs | what_is_below_nominal_can_have_lines | draws, needs a graphics adapter
+never | crates/fid-compose/tests/first_project.rs | a_session_starts_within_twice_its_budget | a time of an optimised build; a debug build leaves it out
 never | crates/fid-compose/tests/package.rs | a_trial_with_the_reference_kernel | needs FID_KERNEL_WASM, the sealed kernel module
 never | crates/fid-compose/tests/programs.rs | batch_speed | a measurement, checks nothing
 weekly | crates/fid-compose/tests/scan.rs | a_high_fanout_conversion_is_reachable_from_one_entry_after_copy | 15 s, 4096 files
@@ -64,6 +66,9 @@ never | crates/fid-geo-ooc/tests/writer_1e9.rs | ac3_one_billion_points_under_on
 never | crates/fid-geo-types/tests/points.rs | ac6_more_than_2_pow_31_points | 64 GB of memory
 never | crates/fid-golden/tests/display.rs | reference_10m_meshlets | a time on reference hardware
 never | crates/fid-hal-runtime/tests/conv.rs | ac6_throughput | a time on reference hardware
+weekly | crates/fid-io-cloud/tests/ascii.rs | ac7_ten_million_rows_stay_below_the_memory_limit | 10 million rows, a test of its own for the peak of its memory
+never | crates/fid-io-cloud/tests/e57.rs | write_the_fixtures | writes the fixtures for its author
+never | crates/fid-io-cloud/tests/las.rs | write_the_fixtures | writes the fixtures for its author
 never | crates/fid-io-dmis/tests/acceptance.rs | ignored_inventory_probe | empty; the list of tests must not have it
 never | crates/fid-io-mesh/src/outward.rs | how_long_a_large_mesh_takes | a measurement
 never | crates/fid-io-mesh/tests/stl.rs | ac7_ten_million_triangles_benchmark | a time on reference hardware
