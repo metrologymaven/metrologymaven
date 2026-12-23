@@ -1,0 +1,71 @@
+{
+ "name": "same_id",
+ "common": [
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "a",
+    "value": 506
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "b",
+    "value": 940
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "c",
+    "value": 195
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "d",
+    "value": 94
+   }
+  }
+ ],
+ "main": [
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "p",
+    "value": 7
+   }
+  }
+ ],
+ "agent": [
+  {
+   "command": "demo.set@1",
+   "args": {
+    "id": "a",
+    "value": 621
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "p",
+    "value": 7
+   }
+  }
+ ],
+ "expected": {
+  "steps": [
+   {
+    "before": 621,
+    "after": 621,
+    "outcome": "IDENTICAL"
+   }
+  ],
+  "conflict": {
+   "step": 2,
+   "code": "conflict"
+  }
+ }
+}

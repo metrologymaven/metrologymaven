@@ -116,6 +116,47 @@ pub const NO_KERNEL_MANIFEST: Digest = Digest::from_bytes([
     0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24, 0x27, 0xae, 0x41,
     0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
 ]);
+/// Schema versions of an entry that are read, and the members of its header, its manifests and its command, in byte
+/// order. A test compares them with `schema/entry.schema.json`: this crate does not link the journal.
+pub const ENTRY_VERSIONS: [f64; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+pub const HEADER_MEMBERS: [&str; 21] = [
+    "agent_coedited",
+    "ai_assistance",
+    "branch",
+    "command",
+    "hash",
+    "head_move",
+    "human_assertion",
+    "kind",
+    "logical_parent",
+    "manifests",
+    "prev",
+    "principal",
+    "promoted_entry",
+    "promoted_from",
+    "reason_commit",
+    "schema_version",
+    "seq",
+    "session",
+    "stream",
+    "time",
+    "upgrade",
+];
+pub const MANIFESTS_MEMBERS: [&str; 3] = ["kernel", "kernel_state", "registry"];
+pub const COMMAND_MEMBERS: [&str; 12] = [
+    "algorithms",
+    "args_commit",
+    "class",
+    "determinism",
+    "event_sources",
+    "events_commit",
+    "id",
+    "inputs",
+    "major",
+    "outputs",
+    "replay_commit",
+    "seed",
+];
 /// Most ResultRecords in a package.
 pub const MAX_RECORDS: usize = 1_000_000;
 /// Most entries in a segment.
@@ -232,7 +273,7 @@ impl fmt::Display for SelectError {
 
 impl std::error::Error for SelectError {}
 
-fn bad(member: &str, reason: &'static str, detail: impl Into<String>) -> SelectError {
+pub(crate) fn bad(member: &str, reason: &'static str, detail: impl Into<String>) -> SelectError {
     SelectError::Malformed { member: member.to_string(), reason, detail: detail.into() }
 }
 
@@ -573,7 +614,7 @@ impl Entry {
 
 // ------------------------------------------------------------------ JSON helpers
 
-type Obj = BTreeMap<String, CValue>;
+pub(crate) type Obj = BTreeMap<String, CValue>;
 
 pub(crate) fn parse_json(member: &str, bytes: &[u8]) -> Result<CValue, SelectError> {
     parse_with(member, bytes, MAX_ELEMENTS)
@@ -584,30 +625,35 @@ fn parse_with(member: &str, bytes: &[u8], max_elements: usize) -> Result<CValue,
         .map_err(|e| bad(member, "json", e.to_string()))
 }
 
-fn as_obj<'a>(member: &str, v: &'a CValue, what: &str) -> Result<&'a Obj, SelectError> {
+pub(crate) fn as_obj<'a>(member: &str, v: &'a CValue, what: &str) -> Result<&'a Obj, SelectError> {
     match v {
         CValue::Obj(o) => Ok(o),
         _ => Err(bad(member, "shape", format!("{what}: not an object"))),
     }
 }
 
-fn get<'a>(member: &str, o: &'a Obj, key: &str, reason: &'static str) -> Result<&'a CValue, SelectError> {
+pub(crate) fn get<'a>(member: &str, o: &'a Obj, key: &str, reason: &'static str) -> Result<&'a CValue, SelectError> {
     o.get(key).ok_or_else(|| bad(member, reason, format!("{key}: missing")))
 }
 
-fn get_str<'a>(member: &str, o: &'a Obj, key: &str, reason: &'static str) -> Result<&'a str, SelectError> {
+pub(crate) fn get_str<'a>(member: &str, o: &'a Obj, key: &str, reason: &'static str) -> Result<&'a str, SelectError> {
     match get(member, o, key, reason)? {
         CValue::Str(s) => Ok(s),
         _ => Err(bad(member, reason, format!("{key}: not a string"))),
     }
 }
 
-fn get_digest(member: &str, o: &Obj, key: &str, reason: &'static str) -> Result<Digest, SelectError> {
+pub(crate) fn get_digest(member: &str, o: &Obj, key: &str, reason: &'static str) -> Result<Digest, SelectError> {
     let s = get_str(member, o, key, reason)?;
     Digest::parse(s).map_err(|_| bad(member, reason, format!("{key}: not a sha256: digest")))
 }
 
-fn get_arr<'a>(member: &str, o: &'a Obj, key: &str, reason: &'static str) -> Result<&'a [CValue], SelectError> {
+pub(crate) fn get_arr<'a>(
+    member: &str,
+    o: &'a Obj,
+    key: &str,
+    reason: &'static str,
+) -> Result<&'a [CValue], SelectError> {
     match get(member, o, key, reason)? {
         CValue::Arr(a) if a.len() <= MAX_DIGESTS_PER_ENTRY => Ok(a),
         CValue::Arr(_) => Err(SelectError::Limit { member: member.to_string(), what: "entry_list" }),
@@ -615,17 +661,17 @@ fn get_arr<'a>(member: &str, o: &'a Obj, key: &str, reason: &'static str) -> Res
     }
 }
 
-fn sha256(bytes: &[u8]) -> Digest {
+pub(crate) fn sha256(bytes: &[u8]) -> Digest {
     Digest::from_bytes(digest_bytes(bytes).0)
 }
 
-fn canonical(member: &str, v: &CValue) -> Result<Vec<u8>, SelectError> {
+pub(crate) fn canonical(member: &str, v: &CValue) -> Result<Vec<u8>, SelectError> {
     to_canonical_bytes(v).map_err(|e| bad(member, "json", e.to_string()))
 }
 
 /// Algorithm ID with exact version: `<module>.<feature>.<method>@<major>.<minor>.<patch>`
 /// (KRN.MAN.CARD), each name `[a-z][a-z0-9_]*`, each version part a u32 without leading zeros.
-fn is_algorithm_id(s: &str) -> bool {
+pub(crate) fn is_algorithm_id(s: &str) -> bool {
     if s.len() > 128 {
         return false;
     }
@@ -765,7 +811,7 @@ fn parse_kernel_manifest(bytes: &[u8]) -> Result<BTreeSet<String>, SelectError> 
     Ok(ids)
 }
 
-fn parse_salt(s: &str) -> Option<[u8; 16]> {
+pub(crate) fn parse_salt(s: &str) -> Option<[u8; 16]> {
     if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return None;
     }
@@ -797,7 +843,19 @@ fn payload_args(m: &str, payload: Option<&CValue>, args_commit: &Digest) -> Resu
     Ok(Some(if same { Ok(Arc::new(args)) } else { Err(()) }))
 }
 
-fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
+/// Refuses a member that this reader does not know: it may say what the entry is worth (D-128), so it is not
+/// passed over.
+fn known(index: usize, at: &str, o: &BTreeMap<String, CValue>, members: &[&str]) -> Result<(), SelectError> {
+    match o.keys().find(|k| !members.contains(&k.as_str())) {
+        None => Ok(()),
+        Some(k) => {
+            Err(bad(SEGMENT_PATH, "unknown_member", format!("line {index}: {at}{k:?} is not known to this program")))
+        }
+    }
+}
+
+/// One line of the segment whose hash, form and members are right: the hash of its entry, and `{header, payload}`.
+pub(crate) fn checked_line(index: usize, line: &[u8]) -> Result<(Digest, Obj), SelectError> {
     let m = SEGMENT_PATH;
     if line.len() > MAX_LINE_BYTES {
         return Err(SelectError::Limit { member: m.to_string(), what: "line_size" });
@@ -811,29 +869,66 @@ fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
     if canonical(m, &v)? != line {
         return Err(bad(m, "non_canonical", format!("line {index}")));
     }
-    let o = as_obj(m, &v, "line")?;
+    let CValue::Obj(o) = v else { return Err(bad(m, "shape", "line: not an object")) };
     if o.keys().any(|k| k != "header" && k != "payload") {
         return Err(bad(m, "shape", format!("line {index}: unknown field")));
     }
-    let header = get(m, o, "header", "shape")?;
-    let h = as_obj(m, header, "header")?;
+    let h = as_obj(m, get(m, &o, "header", "shape")?, "header")?;
     match h.get("schema_version") {
-        Some(CValue::Num(x)) if *x == 1.0 => {}
-        _ => return Err(bad(m, "shape", format!("line {index}: schema_version is not 1"))),
+        Some(CValue::Num(x)) if ENTRY_VERSIONS.contains(x) => {}
+        Some(CValue::Num(x)) => {
+            return Err(bad(
+                m,
+                "entry_version",
+                format!("line {index}: schema_version {x}, which this program does not know"),
+            ))
+        }
+        _ => return Err(bad(m, "shape", format!("line {index}: schema_version is not a number"))),
     }
+    known(index, "", h, &HEADER_MEMBERS)?;
     let hash = get_digest(m, h, "hash", "shape")?;
     let mut without = h.clone();
     without.remove("hash");
     if sha256(&canonical(m, &CValue::Obj(without))?) != hash {
         return Err(bad(m, "entry_hash_mismatch", format!("line {index}")));
     }
+    Ok((hash, o))
+}
+
+/// The kernel that a header attests, [`NO_KERNEL_MANIFEST`] if none. One in development is not released, so
+/// nothing calculated with it is checked against it: it counts as none (CORE.JRN.ENTRY REQ-027). Its state and
+/// version 6 come together, and never with the reserved digest (REQ-026).
+pub(crate) fn attested_kernel(m: &str, header: &Obj) -> Result<Digest, SelectError> {
+    let manifests = as_obj(m, get(m, header, "manifests", "shape")?, "manifests")?;
+    let named = get_digest(m, manifests, "kernel", "shape")?;
+    let sixth = header.get("schema_version") == Some(&CValue::Num(6.0));
+    match manifests.get("kernel_state") {
+        None if !sixth => Ok(named),
+        Some(CValue::Str(state)) if sixth && state == "development" && named != NO_KERNEL_MANIFEST => {
+            Ok(NO_KERNEL_MANIFEST)
+        }
+        _ => Err(bad(m, "shape", "manifests.kernel_state does not fit the version of the header")),
+    }
+}
+
+fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
+    let m = SEGMENT_PATH;
+    let (hash, o) = checked_line(index, line)?;
+    let h = as_obj(m, get(m, &o, "header", "shape")?, "header")?;
     let manifests = as_obj(m, get(m, h, "manifests", "shape")?, "manifests")?;
-    let kernel = get_digest(m, manifests, "kernel", "shape")?;
+    known(index, "manifests.", manifests, &MANIFESTS_MEMBERS)?;
+    let kernel = attested_kernel(m, h).map_err(|e| match e {
+        SelectError::Malformed { member, reason, detail } => {
+            SelectError::Malformed { member, reason, detail: format!("line {index}: {detail}") }
+        }
+        other => other,
+    })?;
     let kind = get_str(m, h, "kind", "shape")?;
     let command = match kind {
         "session_header" | "principal_upgrade" | "head_move" => None,
         "command" => {
             let c = as_obj(m, get(m, h, "command", "shape")?, "command")?;
+            known(index, "command.", c, &COMMAND_MEMBERS)?;
             let determinism_n = match get_str(m, c, "determinism", "shape")? {
                 "D0" | "D1" | "D2" | "D3" => false,
                 "N" => true,
@@ -875,7 +970,8 @@ fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
     Ok(Entry { hash, kernel, command })
 }
 
-fn parse_segment(bytes: &[u8]) -> Result<Vec<Entry>, SelectError> {
+/// The lines of a segment, which are at most [`MAX_ENTRIES`] and not empty.
+pub(crate) fn lines(bytes: &[u8]) -> Result<Vec<&[u8]>, SelectError> {
     let m = SEGMENT_PATH;
     if bytes.is_empty() {
         return Ok(Vec::new());
@@ -883,17 +979,21 @@ fn parse_segment(bytes: &[u8]) -> Result<Vec<Entry>, SelectError> {
     let Some(body) = bytes.strip_suffix(b"\n") else {
         return Err(bad(m, "truncated", "the last line has no newline"));
     };
-    let mut entries = Vec::new();
+    let mut out = Vec::new();
     for (i, line) in body.split(|&b| b == b'\n').enumerate() {
         if line.is_empty() {
             return Err(bad(m, "empty_line", format!("line {i}")));
         }
-        if entries.len() >= MAX_ENTRIES {
+        if out.len() >= MAX_ENTRIES {
             return Err(SelectError::Limit { member: m.to_string(), what: "entries" });
         }
-        entries.push(parse_entry(i, line)?);
+        out.push(line);
     }
-    Ok(entries)
+    Ok(out)
+}
+
+fn parse_segment(bytes: &[u8]) -> Result<Vec<Entry>, SelectError> {
+    lines(bytes)?.into_iter().enumerate().map(|(i, line)| parse_entry(i, line)).collect()
 }
 
 /// Packaged digests: every `points/<hex>.<ext>` member, whose name must equal its digest.
@@ -1254,6 +1354,41 @@ mod tests {
             assert_eq!(Reason::parse(r.as_str()), Some(r));
         }
         assert_eq!(MAX_PLAN_CALLS, 100_000);
+    }
+
+    /// Every schema version of an entry header is read; an unknown one is refused.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn header_versions() {
+        let with = |version: f64, state: Option<&str>, kernel: &Digest| {
+            let s = |t: &str| CValue::Str(t.to_string());
+            let mut manifests = BTreeMap::from([("kernel".to_string(), s(kernel.as_ref()))]);
+            manifests.extend(state.map(|state| ("kernel_state".to_string(), s(state))));
+            let kernel = CValue::Obj(manifests);
+            let mut header = BTreeMap::from([
+                ("schema_version".to_string(), CValue::Num(version)),
+                ("kind".to_string(), s("session_header")),
+                ("manifests".to_string(), kernel),
+            ]);
+            let hash = sha256(&canonical("t", &CValue::Obj(header.clone())).unwrap());
+            header.insert("hash".to_string(), s(hash.as_ref()));
+            canonical("t", &CValue::Obj([("header".to_string(), CValue::Obj(header))].into())).unwrap()
+        };
+        let named = sha256(b"k");
+        let line = |version: f64| with(version, None, &named);
+        for version in ENTRY_VERSIONS {
+            // Version 6 is the one that says something of the kernel, and it says that.
+            let state = (version == 6.0).then_some("development");
+            let entry = parse_entry(0, &with(version, state, &named)).unwrap();
+            assert_eq!(entry.kernel, if state.is_some() { NO_KERNEL_MANIFEST } else { named }, "{version}");
+            let other = if state.is_some() { None } else { Some("development") };
+            assert!(parse_entry(0, &with(version, other, &named)).is_err(), "{version}");
+        }
+        assert!(parse_entry(0, &with(6.0, Some("released"), &named)).is_err());
+        assert!(parse_entry(0, &with(6.0, Some("development"), &NO_KERNEL_MANIFEST)).is_err());
+        for version in [0.0, 1.5, 7.0] {
+            assert!(parse_entry(0, &line(version)).is_err(), "{version}");
+        }
     }
 
     #[test]

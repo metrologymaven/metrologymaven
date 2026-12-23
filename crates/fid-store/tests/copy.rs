@@ -586,11 +586,41 @@ fn req011_read_only_open_writes_nothing() {
     }
     assert_eq!(snapshot(&root), before);
     assert_eq!(Store::open_at(&ro, OpenMode::Write).unwrap_err().code(), "invariant_violated");
-    // A log without content holds no change; one with content does.
+    // Files with content may hold commits that the database lacks.
+    for (suffix, code) in [("-wal", "read_only_unavailable"), ("-journal", "leftover_journal")] {
+        let file = root.join(format!("{DB_FILE}{suffix}"));
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), code, "{suffix}");
+        std::fs::remove_file(file).unwrap();
+    }
+    // A log without content holds no change.
     std::fs::write(root.join(format!("{DB_FILE}-wal")), b"").unwrap();
     assert_eq!(entries(&Store::open_at(&ro, OpenMode::Read).unwrap()).len(), 3);
-    std::fs::write(root.join(format!("{DB_FILE}-wal")), b"x").unwrap();
+    std::fs::remove_file(root.join(format!("{DB_FILE}-wal"))).unwrap();
+    // An index without its log: the log was lost. A link or a folder is no log either.
+    let beside = |suffix: &str| root.join(format!("{DB_FILE}{suffix}"));
+    std::fs::write(beside("-shm"), b"x").unwrap();
     assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable");
+    std::fs::remove_file(beside("-shm")).unwrap();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        std::fs::create_dir(beside(suffix)).unwrap();
+        assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable", "{suffix}");
+        std::fs::remove_dir(beside(suffix)).unwrap();
+        #[cfg(unix)]
+        {
+            let empty = root.parent().unwrap().join("empty");
+            std::fs::write(&empty, b"").unwrap();
+            std::os::unix::fs::symlink(&empty, beside(suffix)).unwrap();
+            assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable", "{suffix}");
+            std::fs::remove_file(beside(suffix)).unwrap();
+        }
+    }
+    // What a session that only reads leaves behind holds nothing.
+    assert_eq!(entries(&Store::open(&root, OpenMode::Read).unwrap()).len(), 3);
+    assert_eq!(std::fs::metadata(root.join(format!("{DB_FILE}-wal"))).unwrap().len(), 0);
+    let before = snapshot(&root);
+    assert_eq!(entries(&Store::open_at(&ro, OpenMode::Read).unwrap()).len(), 3);
+    assert_eq!(snapshot(&root), before);
 }
 
 fn copy_folder(from: &Path, to: &Path) {
@@ -979,4 +1009,48 @@ fn an_own_store_needs_no_special_rename() {
     set_copy_fault(None);
     assert_eq!(std::fs::read_dir(&late).unwrap().count(), 1);
     assert!(temps(&t.0).is_empty());
+}
+
+fn is_lost(w: &StoreWarning) -> bool {
+    matches!(w, StoreWarning::LogLost)
+}
+
+/// CORE.STO.LAYOUT, REQ-016: a folder that was copied without its log opens, and the person is told that the
+/// last commits are missing. With the log nothing is lost, and nobody is told anything.
+#[test]
+fn a_lost_log_is_told_once() {
+    let t = TempDir::new("lost-log");
+    let root = t.0.join("src");
+    drop(source(&t.0, 3, 4, 0));
+    let writer = Store::open(&root, OpenMode::Write).unwrap();
+    commit_entry(&writer, 4, &[b"last".to_vec()]);
+    let copy = |name: &str, change: &dyn Fn(&Path)| {
+        let to = t.0.join(name);
+        copy_folder(&root, &to);
+        change(&to.join(format!("{DB_FILE}-wal")));
+        to
+    };
+    let cut = |log: &Path| {
+        let bytes = std::fs::read(log).unwrap();
+        std::fs::write(log, &bytes[..bytes.len() / 2]).unwrap();
+    };
+    let whole = copy("whole", &|_| {});
+    let lost = copy("lost", &|log| std::fs::remove_file(log).unwrap());
+    let lost_and_read = copy("lost-read", &|log| std::fs::remove_file(log).unwrap());
+    let half = copy("half", &cut);
+    let no_index = copy("no-index", &|log| std::fs::remove_file(log.with_file_name(format!("{DB_FILE}-shm"))).unwrap());
+    // Beside a program that has the project open.
+    assert!(!Store::open(&root, OpenMode::Read).unwrap().lock_warnings().iter().any(is_lost));
+    drop(writer);
+    let told = |root: &Path, mode| {
+        let store = Store::open(root, mode).unwrap();
+        (store.lock_warnings().iter().any(is_lost), entries(&store).len())
+    };
+    assert_eq!(told(&whole, OpenMode::Write), (false, 4));
+    assert_eq!(told(&no_index, OpenMode::Write), (false, 4));
+    assert_eq!(told(&lost, OpenMode::Write), (true, 3));
+    assert_eq!(told(&lost, OpenMode::Write), (false, 3), "the trace is gone");
+    assert_eq!(told(&lost_and_read, OpenMode::Read), (true, 3));
+    assert_eq!(told(&half, OpenMode::Write), (true, 3));
+    assert_eq!(told(&root, OpenMode::Write), (false, 4));
 }

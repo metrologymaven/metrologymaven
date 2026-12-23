@@ -57,6 +57,8 @@ pub struct Options<'a> {
     pub frame: FrameId,
     pub unit: Unit,
     pub journal_timestamp: &'a str,
+    /// The version of the program that the file names.
+    pub program_version: &'a str,
     pub margin_m: f64,
     pub skip_unsupported: bool,
 }
@@ -282,16 +284,17 @@ fn extent(v: &CValue, geom: &Geometry) -> Result<Extent> {
     }
 }
 
-/// The host supplies one immutable selection index and the command journal time.
+/// The host supplies one immutable selection index, the command journal time and the program version.
 /// The command binds the requested order, frame, extents and output unit.
 pub fn run(
     env: &ExportEnv<'_>,
     tree: &FrameTree,
     available: &[Selected<'_>],
     timestamp: &str,
+    version: &str,
     value: &CValue,
 ) -> Result<ExportOutput> {
-    let (params, doc) = export_plan(tree, available, timestamp, value)?;
+    let (params, doc) = export_plan(tree, available, timestamp, version, value)?;
     command()?.run(env, &params, &doc).map_err(|e| e.code().into())
 }
 
@@ -299,6 +302,7 @@ pub fn export_plan(
     tree: &FrameTree,
     available: &[Selected<'_>],
     timestamp: &str,
+    version: &str,
     value: &CValue,
 ) -> Result<(ExportParams, Document)> {
     let Obj(mut args) = value.clone() else { return Err("bad_params".into()) };
@@ -368,7 +372,10 @@ pub fn export_plan(
         }
     }
     let params = ExportParams::from_value(&Obj(args), false).map_err(|e| e.code())?;
-    let doc =
-        render(tree, &selected, &Options { frame, unit, journal_timestamp: timestamp, margin_m, skip_unsupported })?;
+    let doc = render(
+        tree,
+        &selected,
+        &Options { frame, unit, journal_timestamp: timestamp, program_version: version, margin_m, skip_unsupported },
+    )?;
     Ok((params, doc))
 }

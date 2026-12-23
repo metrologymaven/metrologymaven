@@ -185,3 +185,55 @@ fn ac16_a_refused_move_writes_nothing() {
     let listed = send(&mut t, "journal.list_branches@1", obj(&[])).result.unwrap();
     assert!(format!("{listed:?}").contains("trial/a"));
 }
+
+/// The first step in a project that somebody created, by a person's command line or by an agent on its branch: after the
+/// undo the project is empty, a redo brings the import back, and behind it there is only the creation. A project of
+/// `new_project` has no entry of its creation, so there the first step has no state before it.
+#[test]
+fn the_import_that_a_project_begins_with_can_be_undone() {
+    for kind in [PortKind::Cli, PortKind::Mcp] {
+        let base = temp_dir(&format!("undo-first-{kind:?}"));
+        let maker = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        let mut t = tracker(maker.into_transport());
+        let target = obj(&[("target", s("root:work/p")), ("label", s("P"))]);
+        assert_eq!(send(&mut t, "project.create_project@1", target).outcome, Outcome::Committed);
+        drop(t);
+        std::fs::create_dir(base.join("in")).unwrap();
+        let mesh = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/io/mesh/tmf/cube_mm.3mf");
+        std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+        let both = CValue::Arr(vec![
+            obj(&[("id", s("work")), ("kind", s("export")), ("path", s(base.to_str().unwrap()))]),
+            obj(&[("id", s("src")), ("kind", s("import")), ("path", s(base.join("in").to_str().unwrap()))]),
+        ]);
+        let both = fid_bus::policy::fs::Roots::from_value(&both).unwrap();
+        let mut h = match kind {
+            PortKind::Cli => host(plain_host(), PortKind::Cli, both),
+            _ => {
+                let all = fid_compose::Composition::workspace().unwrap();
+                fid_compose::InProcessHost::with_agent(plain_host(), "bot", both, all).unwrap()
+            }
+        };
+        h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+        let mut t = tracker(h.into_transport());
+        let count = |t: &mut Track| {
+            let listed = send(t, "project.list_elements@1", obj(&[])).result.unwrap();
+            let CValue::Obj(o) = listed else { panic!() };
+            let CValue::Arr(list) = &o["elements"] else { panic!() };
+            list.len()
+        };
+        assert_eq!(count(&mut t), 0);
+        let (_, import) = commit(&mut t, "import.mesh_3mf@1", obj(&[("source", s("root:src/cube.3mf"))]));
+        assert_eq!(count(&mut t), 1, "{kind:?}");
+        commit(&mut t, UNDO, obj(&[]));
+        assert_eq!(count(&mut t), 0, "{kind:?}");
+        let entries = journal_headers(&base.join("p")).len();
+        let more = send(&mut t, UNDO, obj(&[])).error.unwrap();
+        assert_eq!(more.code, ErrorCode::PreconditionFailed);
+        assert!(more.message.contains("nothing to undo: the project is as it was created"), "{kind:?}: {more:?}");
+        assert_eq!(journal_headers(&base.join("p")).len(), entries);
+        let (back, _) = commit(&mut t, REDO, obj(&[]));
+        assert_eq!((text_at(&back, &["to"]).unwrap(), count(&mut t)), (import, 1), "{kind:?}");
+        drop(t);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}

@@ -45,15 +45,15 @@ pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<
     // shows as a gap, the last one too.
     let mut made: BTreeSet<(String, u32)> = BTreeSet::new();
     let read = Journal::visit_verified_store(store, stream, |entry| {
-        if matches!(&entry.header.body, HeaderBody::Command(c) if ATTACH.contains(&c.id.as_str())) {
-            if let Some(V::Obj(args)) = entry.payload.values.get(&Field::Args) {
+        if matches!(&entry.header().body, HeaderBody::Command(c) if ATTACH.contains(&c.id.as_str())) {
+            if let Some(V::Obj(args)) = entry.payload().values.get(&Field::Args) {
                 if let Some((key, attached)) = attached(args, recording) {
                     found.entry(key).or_default().push(attached);
                 }
             }
         }
-        if matches!(&entry.header.body, HeaderBody::Command(c) if [ANIMATION, STOP].contains(&c.id.as_str())) {
-            if let Some(V::Arr(events)) = entry.payload.values.get(&Field::Events) {
+        if matches!(&entry.header().body, HeaderBody::Command(c) if [ANIMATION, STOP].contains(&c.id.as_str())) {
+            if let Some(V::Arr(events)) = entry.payload().values.get(&Field::Events) {
                 made.extend(events.iter().filter_map(|e| segments_of(e, recording)).flatten());
             }
         }
@@ -61,7 +61,7 @@ pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<
     });
     match read {
         Ok(Ok(())) => {}
-        Err(JournalError::AppendFailed(e)) => return Err(VerifyError::Storage(e)),
+        Err(JournalError::AppendFailed(e) | JournalError::NotSaved(e)) => return Err(VerifyError::Storage(e)),
         Err(_) => {
             return Ok(row([("chain", text("chain_invalid")), ("segments", V::Arr(vec![])), ("gaps", V::Arr(vec![]))]))
         }

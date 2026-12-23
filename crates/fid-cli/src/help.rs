@@ -117,6 +117,7 @@ const OPTIONS: &str =
     --json              print the whole answer as one line of JSON
     --dry-run           show what the command would do, and write nothing
     --confirm-human     ask the person at this computer to confirm the command, for what only a person may do
+    --damaged           read what is left of a damaged project; a warning says what is missing
     --params <file>     read parameters from a JSON file, such as root:in/params.json, or from standard input: -
 A list is given by its flag once for each entry. An object goes best into a file for --params.
 A file or folder is named by an approved folder and the path in it, such as root:work/parts/a.csv

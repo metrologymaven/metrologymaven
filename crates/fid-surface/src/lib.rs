@@ -13,6 +13,7 @@
 //! in-process bus transport and the one bus-error to envelope-code table (spec node
 //! `AUTO.SURF.INPROC`). Module [`value_types`] names the JSON types a parameter takes.
 
+pub mod hints;
 pub mod inproc;
 pub mod jobs;
 pub mod names;
@@ -21,10 +22,11 @@ pub mod projection;
 pub mod roots;
 pub mod value_types;
 
+pub use hints::Hints;
 pub use names::{derive as derive_names, DerivedNames, MCP_NAME_MAX};
 pub use projection::{
-    project, ArrayInput, DeclaredProjection, DocText, GuideProjection, McpProjection, NameKind, ParamSpec, ProjError,
-    Projection, SurfaceProjection,
+    project, project_noun, ArrayInput, DeclaredProjection, DocText, GuideProjection, McpProjection, NameKind,
+    ParamSpec, ProjError, Projection, SurfaceProjection,
 };
 
 pub use value_types::{ItemSpec, JsonTypes};

@@ -55,9 +55,20 @@ OPTIONS:
 Without --project, --headless or --bridge, the running app is used if there is one, and otherwise
 the admin setting mcp.app_closed_action says what to do: headless, launch or refuse (the default).
 
-An agent writes only to its own branch. Releases, sending data out and motion are never run for
-it: at most it files a request that a person decides.
+An agent writes to a branch of its own. Every tool says what it does, and your AI client decides
+what it asks you. Some commands of this version still refuse an agent and say so. No tool moves a
+machine.
 ";
+
+/// What an agent is told of a project that is damaged or has lost its end. Its answers cannot say it.
+const DAMAGED: &str =
+    "The project of this session is damaged. Only its history can be read, and a list of it may lack \
+entries without saying so: do not take it for complete. journal.verify_chain@1 names what is damaged. Tell the person \
+who started you.";
+/// What an agent is told of a project whose last changes are lost with the log of its database.
+const LOG_LOST: &str = "The last changes of the project of this session are lost: a file in its folder was missing \
+when it was opened. What is there is sound. Tell the person who started you before you change anything; `fid mcp` has \
+written on its standard error how the file can be put back.";
 
 impl McpTransport for HostTransport {
     fn principal_kind(&self) -> PrincipalKind {
@@ -72,7 +83,7 @@ pub struct AgentHost(InProcessHost);
 impl AgentHost {
     /// `host` has to have the port of the agent the session is for ([`InProcessHost::for_agent`]).
     pub fn new(host: InProcessHost) -> AgentHost {
-        AgentHost(host)
+        AgentHost(host.reading_damaged())
     }
 }
 
@@ -129,6 +140,11 @@ impl HeadlessHost for AgentHost {
                     access = Access::ReadOnly { reason: "it is below a root for reading only".to_string() };
                     host.open_project(handle, OpenMode::Read).map_err(|e| failure(&e))?;
                 }
+                // An agent may look at the history of a damaged project and say what is damaged.
+                Err(e) if e.code() == "internal" || e.code() == "chain_invalid" => {
+                    host.open_project(handle, OpenMode::Read).map_err(|_| failure(&e))?;
+                    access = Access::ReadOnly { reason: e.to_string() };
+                }
                 Err(e) => return Err(failure(&e)),
             }
         }
@@ -138,7 +154,17 @@ impl HeadlessHost for AgentHost {
             (Access::ReadOnly { .. }, Err(_)) => 1,
             (Access::Bus, Err(e)) => return Err(failure(&e)),
         };
-        Ok(Opened { transport: host.into_transport(), access, branch_index })
+        let transport = host.into_transport();
+        // However it was opened: also below a root for reading, or while somebody else has it open.
+        let notice = match transport.is_unreadable() {
+            true => Some(DAMAGED),
+            false => transport.log_lost().then_some(LOG_LOST),
+        };
+        // Standard output belongs to the client, and an answer has no place for what a person has to know.
+        for warning in transport.take_warnings() {
+            eprintln!("warning: {}", warning.replace(char::is_control, " "));
+        }
+        Ok(Opened { transport, access, branch_index, notice })
     }
 }
 

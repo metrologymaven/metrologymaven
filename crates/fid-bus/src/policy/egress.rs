@@ -73,7 +73,7 @@ use crate::error::{BusError, Detail, PolicyReason, Untrusted, ValidationReason};
 use crate::handler::{CancelToken, Event, EventType, HandlerCtx, StateView, ValidParams};
 use crate::policy::fs::{open_checked, windows_device};
 use crate::policy::projection::{
-    authorise as authorise_projection_call, forbidden_in_reason, is_mcp_channel, Approval, Decision, Filing, RequestId,
+    authorise as authorise_projection_call, forbidden_in_reason, is_mcp_channel, Approval, Ask, Decision, Filing,
 };
 use crate::principal::{
     Channel, ConfirmMethod, OsUser, PresenceOutcome, Principal, PrincipalKind, PrincipalRef, SessionTable, UpgradeClock,
@@ -979,15 +979,13 @@ pub enum EgressDecision {
 }
 
 /// The authorise stage for `egress.send@1`. The principal is derived from `channel` by
-/// `table`; `approval_of` and `consent` come from the invocation, never from the
+/// `table`; `ask` and `consent` come from the invocation, never from the
 /// parameters. Order:
 ///
 /// 1. `def` must be `egress.send@1` (X1), else `no_approval`; parameters
 ///    ([`SendParams::parse`], `validation/schema`); the destination must be configured
 ///    (`bad_destination`), for every principal, before anything is filed.
-/// 2. The projection, approval and class checks (`policy::projection::authorise`): an MCP
-///    or `agent` call files a request; an `approval_of` from anyone but a human outside MCP
-///    is `bad_approval`.
+/// 2. The projection, approval and class checks (`policy::projection::authorise`).
 /// 3. A call the projection lets run: `agent` or `script` files a request (REQ-002);
 ///    `service`, `device` and `system` are `no_approval`; a `human` needs `consent` naming
 ///    that human, the artifact, the destination ID and its current configuration digest
@@ -1004,7 +1002,7 @@ pub fn authorise(
     channel: &dyn Channel,
     def: &CommandDef,
     params: &ValidParams,
-    approval_of: Option<&RequestId>,
+    ask: Ask<'_>,
     consent: Option<EgressApproval>,
     destinations: &Destinations,
     view: &dyn StateView,
@@ -1015,7 +1013,7 @@ pub fn authorise(
     }
     let p = SendParams::parse(params.value())?;
     let destination = destinations.lookup(&p.destination)?;
-    let (principal, decision) = authorise_projection_call(table, channel, def, params, approval_of, view)?.into_parts();
+    let (principal, decision) = authorise_projection_call(table, channel, def, params, ask, view)?.into_parts();
     let request = match decision {
         Decision::File(f) => return Ok((principal, EgressDecision::File(Box::new(f)))),
         Decision::RunApproved(a) => Some(a),

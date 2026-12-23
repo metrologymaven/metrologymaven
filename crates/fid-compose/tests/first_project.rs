@@ -202,18 +202,19 @@ fn a_first_project_with_only_the_program() {
     let (code, message) = pc.refused(project, &["journal", "undo", "--steps", "7"]);
     assert!(code == ErrorCode::PreconditionFailed && message.contains("project.create_project"), "{message}");
 
-    // The session header, the genesis, five containers and stages, the points, undo and redo.
+    // The genesis, five containers and stages, the points, undo and redo, each by a program of its own
+    // and so with a session header before it (D-077).
     let checked = || text_at(&pc.done(project, &["journal", "verify-chain"]).1, &["checked", "entries"]).unwrap();
-    assert_eq!(checked(), "10");
+    assert_eq!(checked(), "18");
 
-    // Open it again: the same project, with one more session on its journal.
+    // Open it again: the same project, and opening it leaves no entry.
     let (_, opened) = pc.done(None, &["project", "open-project", "--source", "root:work/housing"]);
     for (key, expected) in
         [("project", text(&made, "project").as_str()), ("handle", "root:work/housing"), ("label", "Housing")]
     {
         assert_eq!((text(&opened, key).as_str(), text(&made, key).as_str()), (expected, expected));
     }
-    assert_eq!((checked().as_str(), elements()), ("11", 1));
+    assert_eq!((checked().as_str(), elements()), ("18", 1));
 
     // A copy has an identity of its own, the source goes on, and both verify.
     let copy = ["project", "save-project-as", "--target", "root:work/copy", "--label", "Copy"];
@@ -224,7 +225,8 @@ fn a_first_project_with_only_the_program() {
     assert_eq!((text(&saved, "handle"), text(&saved, "label")), ("root:work/copy".into(), "Copy".into()));
     assert_eq!(pc.refused(project, &copy).0, ErrorCode::PolicyRefused);
     pc.done(project, &["project", "create-group", "--name", "Datums"]);
-    assert_eq!(checked(), "13");
+    // The entry of the copy and the group, with a header each.
+    assert_eq!(checked(), "22");
     let there = Some("root:work/copy");
     assert_eq!(items(&pc.done(there, &["project", "list-elements"]).1, "elements").len(), 1);
     pc.done(there, &["project", "create-group", "--name", "Datums"]);
@@ -237,7 +239,7 @@ fn a_first_project_with_only_the_program() {
 
     let (_, closed) = pc.done(project, &["project", "close-project"]);
     assert_eq!(closed, CValue::Obj([("checkpointed".to_string(), CValue::Bool(true))].into()));
-    assert_eq!(checked(), "13", "closing adds no entry");
+    assert_eq!(checked(), "22", "closing adds no entry");
     assert_eq!(lock_record(&work.join("housing")).trim(), "");
     let close = ["project", "close-project"];
     assert_eq!(pc.refused(None, &close).0, ErrorCode::UsageError, "nothing to close");
@@ -469,14 +471,13 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     let modern = r#"{"id":1,"jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
     assert!(pc.mcp(&["--headless"], &[modern]).1.contains("No project is open"));
 
-    // Adopting what an agent did needs a person, and the command line says so.
+    // Adopting asks for no person: what is missing is the branch.
     pc.done(None, &["project", "create-project", "--target", "root:work/adopt", "--label", "A"]);
     let none = format!("sha256:{}", "0".repeat(64));
     let promote = ["journal", "promote-branch", "--source", "agent/x/1", "--target", "main", "--source-head", &none];
-    let promote = [&promote[..], &["--target-head", &none, "--diff", &none]].concat();
+    let promote = [&promote[..], &["--target-head", &none]].concat();
     let (code, message) = pc.refused(Some("root:work/adopt"), &promote);
-    assert!(code == ErrorCode::PolicyRefused && message.contains("a person has to confirm"), "{message}");
-    assert!(message.contains(GUIDE), "{message}");
+    assert!(code == ErrorCode::NotFound && message.contains("no branch named"), "{message}");
 
     // As the guide says it, it works, and nothing is said of a missing project.
     pc.done(None, &["project", "create-project", "--target", "root:work/part", "--label", "Part"]);
@@ -593,7 +594,7 @@ fn a_project_that_does_not_open_says_why() {
         ("truncate -s -1 $p/project.db", false, "schema_invalid: ".to_owned()),
         ("truncate -s 8192 $p/project.db; rm -r $p/kernels", false, "schema_invalid: ".to_owned()),
         ("echo x > $p/format", false, "format_invalid: ".to_owned()),
-        ("sed -i s/layout@1/layout@2/ $p/format", false, "layout_too_new: ".to_owned()),
+        ("sed -i s/layout@2/layout@3/ $p/format", false, "layout_too_new: ".to_owned()),
         ("rm -r $p/*", false, "not_a_project: ".to_owned()),
         ("echo x > $p/project.db-journal", false, "leftover_journal: the file project.db-journal".to_owned()),
         ("chmod 0 $p/format", true, format!("{may_not} read the file `format`")),
@@ -638,6 +639,83 @@ fn a_project_that_does_not_open_says_why() {
         assert_eq!(files(&name), before, "{change}");
     }
     sh("chmod -R u+rwX .");
+}
+
+/// AUTO.CLI.TARGET.HEADLESS, AC-9: the program reads what is left of a damaged project if it is asked to, and
+/// says on standard error that something is missing.
+#[test]
+fn a_damaged_project_is_read_with_the_flag_and_a_warning() {
+    let pc = Computer::new("damaged");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    let p = Some("root:work/p");
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    let cloud = |name: &str| {
+        let at = "0 0 0; 1 0 0; 0 1 0; 1 1 0.5";
+        text(
+            &pc.done(p, &["geo", "create-point-set", "--name", name, "--coordinates", at, "--unit", "mm"]).1,
+            "element",
+        )
+    };
+    let (first, second) = (cloud("first"), cloud("second"));
+    let find = r#"grep -l "$0" -r p/blobs/sha256 | xargs truncate -s -1"#;
+    let done = Command::new("sh").args(["-c", find, &first]).current_dir(&work).status().unwrap();
+    assert!(done.success());
+
+    let list = ["project", "list-elements"];
+    let (code, envelope, _) = pc.fid_with_messages(p, &list);
+    assert_ne!(code, 0);
+    assert!(envelope.error.unwrap().message.contains("with --damaged"));
+    let (code, envelope, warned) = pc.fid_with_messages(p, &["project", "list-elements", "--damaged"]);
+    assert_eq!(code, 0, "{envelope:?}");
+    let listed: Vec<String> =
+        items(envelope.result.as_ref().unwrap(), "elements").iter().map(|e| text(e, "id")).collect();
+    assert_eq!(listed, [second]);
+    assert!(warned.contains("damaged") && warned.contains("fid journal verify-chain"), "{warned}");
+    let (_, said) = pc.refused(p, &["project", "describe-element", "--id", &first, "--damaged"]);
+    assert!(said.contains("which is left out"), "{said}");
+    for more in [&["--damaged"][..], &[]] {
+        let write = [&["project", "create-part", "--label", "No"], more].concat();
+        assert!(pc.refused(p, &write).1.contains("damaged"));
+    }
+    let (_, checked) = pc.done(p, &["journal", "verify-chain"]);
+    assert!(matches!(&checked, CValue::Obj(o) if o["ok"] == CValue::Bool(false)), "{checked:?}");
+}
+
+/// CORE.JRN.CHAIN.VERIFY, REQ-017 and REQ-018: the refusal of a project without its last entry names the
+/// command to go on, and that command works as it is written there.
+#[test]
+fn a_project_that_lost_its_last_entry_says_how_to_go_on() {
+    let pc = Computer::new("lost-end");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    let p = Some("root:work/p");
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    pc.done(p, &["project", "create-part", "--label", "One"]);
+    pc.done(p, &["project", "create-part", "--label", "Two"]);
+    {
+        use fid_store::{schema::open_write, OpenMode, ProjectLocation};
+        let (location, lock) = ProjectLocation::open(&work.join("p"), OpenMode::Write).unwrap();
+        let db = open_write(&location, &lock.unwrap()).unwrap();
+        let of = |what: &str| -> String {
+            let query = format!("SELECT group_concat({what}, ';') FROM sqlite_master WHERE type = 'trigger'");
+            db.connection().query_row(&query, [], |r| r.get(0)).unwrap()
+        };
+        let (drop, make) = (of("'DROP TRIGGER ' || name"), of("sql"));
+        let lose = "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)";
+        db.connection().execute_batch(&format!("PRAGMA foreign_keys = OFF; {drop}; {lose}; {make}")).unwrap();
+    }
+    let (_, said) = pc.refused(p, &["project", "create-part", "--label", "Three"]);
+    let (_, way) = said.split_once("`fid journal accept-loss ").unwrap_or_else(|| panic!("{said}"));
+    let words: Vec<&str> = way.split('`').next().unwrap().split(' ').collect();
+    assert_eq!(words[0], "--last-entry", "{said}");
+    pc.done(p, &["project", "list-elements", "--damaged"]);
+    let (_, wrong) = pc.refused(p, &["journal", "accept-loss", "--last-entry", "1"]);
+    assert!(wrong.contains(&format!("is {}, not 1", words[1])), "{wrong}");
+    pc.done(p, &[&["journal", "accept-loss"], &words[..]].concat());
+    pc.done(p, &["project", "create-part", "--label", "Three"]);
+    let (_, checked) = pc.done(p, &["journal", "verify-chain"]);
+    assert!(matches!(&checked, CValue::Obj(o) if o["ok"] == CValue::Bool(false)), "{checked:?}");
 }
 
 /// The results of a user are in one store and one catalog beside it, which the first command makes. Commands

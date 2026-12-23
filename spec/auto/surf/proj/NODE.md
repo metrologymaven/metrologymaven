@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-15
+updated: 2026-12-22
 ---
 
 # AUTO.SURF.PROJ: Surface projection model and name derivation
@@ -48,11 +48,12 @@ A pure function from the registry manifest to one `SurfaceProjection` per regist
 - **REQ-AUTO.SURF.PROJ-002** The projection shall derive the CLI path of `domain.verb_object@major` as `fid domain verb-object`, replacing underscores with hyphens in the verb-object part.
 - **REQ-AUTO.SURF.PROJ-003** The projection shall derive the MCP tool name by dropping `@major` and replacing dots with underscores, appending `_vN` when the major N is 2 or more, and shall reject any name outside `[a-z0-9_]` or longer than 64 characters.
 - **REQ-AUTO.SURF.PROJ-004** The projection shall derive the Python name of a command as module `fiducial.<domain>` and function `<verb_object>`, appending `_vN` when the major N is 2 or more; where the module segment or the function name is a Python hard keyword, the projection shall append one trailing underscore to it (`import.run` gives `fiducial.import_.run`, `x.class@1` gives function `class_`). Soft keywords are not escaped, and CLI paths and MCP tool names are never escaped.
-- **REQ-AUTO.SURF.PROJ-005** The projection shall map side-effect classes to MCP projections as R0, R1 and I1 to `exposed`; W1 and W2 to `named`; W3, X1 and D1 to `request_only`; M1, S1 and A0 to `none`.
-- **REQ-AUTO.SURF.PROJ-006** The projection of a command shall be the stricter of its declared MCP projection (`human_only` clamping `exposed` to `request_only`) and the class mapping, as the bus decides it (`CORE.BUS.POL.PROJ`); if the declared projection is looser than the class mapping, then projection shall fail with error `projection_mismatch` naming the command.
+- **REQ-AUTO.SURF.PROJ-005** The projection shall map side-effect classes to MCP projections as R0, R1 and I1 to `exposed`; W1, W2, W3, X1, D1 and A0 to `named`; M1 and S1 to `none`.
+- **REQ-AUTO.SURF.PROJ-006** The projection of a command shall be `none` when it declares `never`, and otherwise that of its class, whatever `human_only` or a `request_only` declaration say, as the bus decides it (`CORE.BUS.POL.PROJ`); if a command of the class M1 or S1 declares anything but `never`, then projection shall fail with error `projection_mismatch` naming the command.
 - **REQ-AUTO.SURF.PROJ-007** If two commands derive the same CLI path, MCP tool name or Python name, then projection shall fail with error `name_collision` naming both commands.
 - **REQ-AUTO.SURF.PROJ-008** The projection list shall be ordered by command ID and major in byte order, and serialised as RFC 8785 canonical JSON.
 - **REQ-AUTO.SURF.PROJ-009** The projection shall declare dry-run support for the commands of the classes W1, W2, W3 and X1, and for no other.
+- **REQ-AUTO.SURF.PROJ-010** The projection shall say of every command whether it only reads, whether it may change or take away something that is there, and whether data may leave the computer or something outside it is reached, and shall give the stronger answer wherever the definition leaves it open (D-072).
 
 ## Acceptance criteria
 
@@ -62,6 +63,7 @@ A pure function from the registry manifest to one `SurfaceProjection` per regist
 - **AC-4** (error path) Given fixture `fixtures/manifest/collision.json` where `demo.run_fit@2` and `demo.run_fit_v2@1` both derive the MCP name `demo_run_fit_v2`, then projection fails with `name_collision` naming both IDs.
 - **AC-5** (error path) Given a command whose derived MCP name has 65 characters, then projection fails with `name_too_long`.
 - **AC-6** (determinism) Given the same manifest bytes, two projections on Windows and Linux produce byte-identical output.
+- **AC-7** Given every command of the workspace registry, then its hints equal those that a test derives from its class, declared events, file effect and network use; every command that is said to only add something is in a reviewed list, exists, is of class W1 or W2 and writes no file.
 
 ## Design
 
@@ -85,6 +87,7 @@ Synthetic manifests written by hand under `fixtures/manifest/` (CC-BY-4.0, proje
 
 ## Open questions
 
+- **D-072 (2026-12-22).** REQ-005 and REQ-006 changed with the decision of the owner, and REQ-010 is new. `fid_surface::hints::ADDITIVE` is the list of AC-7. A command that is not on it counts as destructive, so a new one is never understated, but its author should look whether it belongs there.
 - Switch `crates/fid-registry-build/tests/surface_projection.rs` from walking `SOURCES` to the shared `all_defs()` helper once #348 merges.
 - The `import.*` commands of #359 (IO.REG.ENV.IMPORT) are now in `fid-registry-build`'s `test_support::all_defs`, so the surface and MCP walks project them. Like the export commands, they are not in `SOURCES`: they are built over the format registry, which the build step does not have.
 - `exposure` without `mcp` makes the bus treat a command as `never`; the projection does not fold that into `mcp_projection` (the MCP emitter, `AUTO.MCP.PROJ`, applies it).

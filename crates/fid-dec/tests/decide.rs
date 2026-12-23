@@ -652,9 +652,12 @@ fn bind_ac5_a_rule_counts_the_same_whoever_bound_it() {
         let mut forged = w.journal.events.clone();
         forged[1].principal_kind = PrincipalKind::Human;
         assert_eq!(replayed(&forged), ReplayOutcome::Divergent);
-        // The bus still refuses this class to everybody but a person; nothing here does.
+        // The default rule is no matter for a person only either, and needs a reason from everybody.
         let default = w.run(kind, SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}"}}"#)).unwrap_err();
-        assert_eq!(default.to_string(), "policy_refused: class_forbidden");
+        assert_eq!(default.to_string(), "reason_required");
+        w.run(kind, SET_DEFAULT_RULE, &format!(r#"{{"rule":"{GUARD}","reason":"r"}}"#)).unwrap();
+        assert_eq!(w.journal.events.len(), 3);
+        assert_eq!(replayed(&w.journal.events), ReplayOutcome::Identical);
     }
 }
 

@@ -228,6 +228,7 @@ pub fn commit_recompute_entry(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: RECOMPUTE_COMMAND_NAME.to_owned(),
             major: 1,
@@ -241,6 +242,7 @@ pub fn commit_recompute_entry(
             outputs,
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
 
@@ -277,6 +279,7 @@ pub fn commit_recompute_entry_owned(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: RECOMPUTE_COMMAND_NAME.to_owned(),
             major: 1,
@@ -290,6 +293,7 @@ pub fn commit_recompute_entry_owned(
             outputs,
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
 

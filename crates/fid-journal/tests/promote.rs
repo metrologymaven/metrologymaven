@@ -226,7 +226,7 @@ fn params_of(p: &Obj) -> PromoteParams {
             CValue::Str(s) => Some(digest(s)),
             other => panic!("{other:?}"),
         },
-        diff: digest(st(p, "diff")),
+        diff: p.contains_key("diff").then(|| digest(st(p, "diff"))),
         assertion: p.get("assertion").map(|a| if let CValue::Str(s) = a { s.clone() } else { panic!() }),
         note: p.get("note").map(|a| if let CValue::Str(s) = a { s.clone() } else { panic!() }),
     }
@@ -489,7 +489,7 @@ fn the_three_commands_are_declared_as_the_spec_says() {
     assert_eq!(ids, [PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH, REQUEST_PROMOTE_BRANCH]);
     let by: BTreeMap<&str, &fid_registry::CommandDef> = defs.iter().map(|d| (d.id.as_str(), d)).collect();
     let p = by[PROMOTE_BRANCH];
-    assert_eq!((p.side_effect, p.human_only), (SideEffect::W2, true));
+    assert_eq!((p.side_effect, p.human_only), (SideEffect::W2, false));
     assert_eq!(p.effects, [BRANCH_PROMOTED]);
     let w3 = by[PROMOTE_PROTECTED_BRANCH];
     assert_eq!(w3.side_effect, SideEffect::W3);

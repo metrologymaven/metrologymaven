@@ -67,6 +67,17 @@ const DEFECTS: &str = "degenerates.locations[].point[] duplicates.locations[].po
      nonmanifold_edges.locations[].point[] nonmanifold_vertices.locations[].point[] \
      self_intersections.locations[].point[] winding_inconsistencies.locations[].point[]";
 
+/// Names the members that the reports of the scan commands have. Before the first release it changes
+/// whenever a member is added or changed; from then on such a change needs a new major of the command or
+/// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
+///
+/// A date and a number of that day. A replay takes the name in an entry into account only if the entry names another
+/// registry of commands as well (`CORE.RPL.EXEC.REPORT` REQ-024). So the definition of one command holds it, and the
+/// digest of the registry changes with it.
+pub const REPORTS: &str = "2026-12-23.60";
+/// The command whose definition holds [`REPORTS`].
+const NAMES_THE_FORM: &str = "compare.surface_actual";
+
 /// The result schema of a command: its outputs and its report, or the report alone for one that makes no
 /// element. The commands of comparison points (`fid-scan-cpt`) are described here too.
 pub(crate) fn result_schema(id: &str, reads: bool) -> CValue {
@@ -104,6 +115,9 @@ pub(crate) fn result_schema(id: &str, reads: bool) -> CValue {
     if let CValue::Obj(o) = &mut whole {
         if let Some(CValue::Obj(properties)) = o.get_mut("properties") {
             properties.insert("report".into(), report);
+        }
+        if id == NAMES_THE_FORM {
+            o.insert("$comment".into(), text(&format!("Form of the scan reports: {REPORTS}")));
         }
     }
     whole

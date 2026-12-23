@@ -60,6 +60,7 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **REQ-AUTO.CLI.OUT-015** When an answer at a terminal has a number other than zero that has no unit and that its schema does not call a count or a pure number, the CLI shall say that such numbers are as stored, in SI unless the help of the command says otherwise; whole numbers are no exception. A length in a frame that has units of its own shall be shown as a length of the part or, if the scale of the frame is not known, be said to be in units of that frame, and never as metres. With `--si` each length, area and angle that a schema or a name declares shall have its SI unit beside it at a terminal.
 - **REQ-AUTO.CLI.OUT-016** When a list goes on in another page, the CLI shall say so at a terminal, with the flags that get it.
 - **REQ-AUTO.CLI.OUT-017** The CLI shall leave nothing out of a result at a terminal without a word: a value that is null shall be shown as `-`, and what is too deep to show shall be named.
+- **REQ-AUTO.CLI.OUT-018** For the computed result of `journal.replay_exact@1` and `journal.replay_verify@1`, the CLI shall exit 0 only if the aggregate is `IDENTICAL` and neither the trusted head nor the signature was found wrong; 9 if the replay found a difference, another head than the trusted one or an invalid signature; 5 if it was cancelled; and 10 if anything was not checked.
 
 ## Acceptance criteria
 
@@ -85,6 +86,7 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **AC-19** Given a list of 50,000 entries, then it is shown in a time that grows with its length.
 - **AC-20** (error path) Given a program that ran and failed, then the first line is not "Done.", and its reason and its warnings are shown.
 - **AC-21** Given a list of numbers that is longer than a line, then each number stands whole in one line.
+- **AC-23** Given replay reports with each aggregate, trusted head and signature, then the exit codes match REQ-AUTO.CLI.OUT-018, and a report without an aggregate is 10.
 
 ## Design
 

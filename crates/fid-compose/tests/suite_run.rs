@@ -127,7 +127,7 @@ fn journaled(dir: &Path) -> CValue {
     let store = fid_store::Store::open(dir, OpenMode::Write).unwrap();
     let mut bodies = Vec::new();
     let read = Journal::on_store(&store, "record").unwrap().for_each_verified_entry::<()>(|entry| {
-        let Some(CValue::Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(()) };
+        let Some(CValue::Arr(events)) = entry.payload().values.get(&Field::Events) else { return Ok(()) };
         for event in events {
             let event = Event::from_value(event.clone()).unwrap();
             assert_eq!(event.type_id().as_str(), RUN_SUITE);

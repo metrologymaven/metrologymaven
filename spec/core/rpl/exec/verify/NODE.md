@@ -41,6 +41,7 @@ Runs a verifier replay in a separate worker process that can read the project bu
 - **REQ-CORE.RPL.EXEC.VERIFY-005** The `KernelSource` shall look a kernel up by manifest digest in this order: artifacts bundled with the application, artifacts carried in the project, then the user's local kernel cache, and shall load an artifact only if its SHA-256 equals the digest in the kernel manifest.
 - **REQ-CORE.RPL.EXEC.VERIFY-006** The worker shall report, per kernel used, the kernel manifest digest and the source it came from (`bundled`, `project`, `local_cache`).
 - **REQ-CORE.RPL.EXEC.VERIFY-007** If the worker exits abnormally or exceeds its memory or time budget, then the engine shall report the affected steps `NOT_REPLAYABLE(resource)` and leave the project unchanged.
+- **REQ-CORE.RPL.EXEC.VERIFY-008** If the process that started the worker is gone, or the time budget is over, then the worker shall end by itself without a report and delete its scratch folder.
 
 ## Acceptance criteria
 
@@ -71,6 +72,8 @@ Runs a verifier replay in a separate worker process that can read the project bu
 
 ## Open questions
 
+- **Partial build (2026-12-22; not marked `built_in`).** `fid replay-worker` (`fid-compose`, `compose/worker.rs`) reads its task from standard input and gives the report on standard output, both as size-capped canonical JSON. It opens the project for reading only, gets none of the caller's environment but the folder for temporary files, and looks in no cache, since no replayed command has one. On Linux it is started by `/usr/bin/unshare` in an empty network namespace if the system lets a user do that, and without it otherwise. The worker looks at its own network interfaces and reports what it finds (`os_network_denial`). One verification may take an hour; then, or when it ends without a report, every entry is `NOT_REPLAYABLE`. Only `fid` has the worker: another program that opens a project, such as the desktop app, has to name a `fid` of the same build.
+- **Not built:** kernel artifacts of any source (REQ-005 and REQ-006; a `kernel` digest that is not the program's own checks nothing), a memory limit (REQ-007), results that arrive one by one, denial of the network on Windows and macOS, and the fixtures of the criteria.
 - Exact OS mechanisms for network denial on Windows and macOS are [unverified]; AC-4 runs on Linux only until `PLAT` names them.
 - The kernel artifact layout inside a project (where a carried artifact lives) must match `CORE.STO.LAYOUT`'s fixed paths; this leaf assumes `kernels/<digest>.wasm` and LAYOUT reserves it.
 

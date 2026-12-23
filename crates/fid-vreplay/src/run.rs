@@ -27,6 +27,14 @@
 //! A step whose output has another digest than the entry in the journal did not give what the package says, so a result
 //! that depends on it is `DIVERGENT` with [`Reason::OutputChanged`], unless a compared field already says more.
 //!
+//! # Values of a project
+//!
+//! A package with [`VALUES_PATH`] says where the values of a project are, and [`value`](crate::value) says of each
+//! whether the kernel calculates it again. Its records rest on those values in a way that nothing here knows yet, so
+//! each is not replayable with [`VALUES_BEHIND`]. Only a kernel that the entries and the package name can show that the
+//! project is right. One that the person gives is for trials: it says something of each value, and the package stays
+//! not replayable whatever it says.
+//!
 //! # Seeds
 //!
 //! An entry always has a seed, and `0` also stands for "none". The kernel refuses a seed for an algorithm that draws
@@ -42,10 +50,12 @@ use crate::sandbox::{
 };
 use crate::select::{
     self, parse_json, plan, ArtifactSource, InputSource, KernelCall, PackageView, SelectError, Selected,
-    KERNEL_MANIFEST_PATH, MAX_KERNEL_MANIFEST_BYTES, MAX_RECORDS_BYTES, POINTS_DIR, RECORDS_PATH,
+    KERNEL_MANIFEST_PATH, MAX_KERNEL_MANIFEST_BYTES, MAX_RECORDS_BYTES, MAX_SEGMENT_BYTES, NO_KERNEL_MANIFEST,
+    POINTS_DIR, RECORDS_PATH, SEGMENT_PATH,
 };
+use crate::value::{self, judge, Answer, Call, Judgement, VALUES_PATH};
 use fid_canon::{digest_bytes, parse_with_budget, parse_with_limits, CValue};
-use fid_rep::Outcome;
+use fid_rep::{NotReplayableCause, Outcome};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -64,6 +74,8 @@ pub const KERNEL_ANSWER: &str = "KERNEL_ANSWER";
 pub const OUTPUTS_TOO_LARGE: &str = "OUTPUTS_TOO_LARGE";
 /// An input is larger than a call can be.
 pub const INPUT_TOO_LARGE: &str = "INPUT_TOO_LARGE";
+/// The record rests on values of the project, which are judged one by one.
+pub const VALUES_BEHIND: &str = "VALUES_BEHIND";
 /// Most bytes of outputs that are kept for later calls.
 pub const MAX_KEPT_BYTES: usize = 256 * 1024 * 1024;
 
@@ -114,6 +126,8 @@ pub struct Replayed {
     pub calls: usize,
     /// Those of them that gave the output that the journal has.
     pub calls_same: usize,
+    /// What was found of the values of the project, if the package names some.
+    pub values: Option<Judgement>,
 }
 
 struct Available(bool);
@@ -152,6 +166,9 @@ pub fn run(
     rep1: &Rep1,
     options: &Options,
 ) -> Result<Replayed, SelectError> {
+    if has_values(pkg) {
+        return run_values(pkg, source, rep1, options, None);
+    }
     let time = Time::new(options);
     let manifest = pkg.read_member(KERNEL_MANIFEST_PATH, MAX_KERNEL_MANIFEST_BYTES).map_err(SelectError::Package)?;
     let kernel = manifest.map(|bytes| {
@@ -233,7 +250,169 @@ pub fn run(
         kernel: kernel.map(|((_, origin), digest)| (digest, origin)),
         calls: calls.len(),
         calls_same: done.iter().filter(|d| d.same).count(),
+        values: None,
     })
+}
+
+/// Whether the package names values of a project.
+pub fn has_values(pkg: &dyn PackageView) -> bool {
+    pkg.members().iter().any(|m| m.path == VALUES_PATH)
+}
+
+/// Calculates the values of a project again that the package names. `given` is a kernel of the person, for a trial.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_values(
+    pkg: &mut dyn PackageView,
+    source: &OfflineArtifactSource,
+    rep1: &Rep1,
+    options: &Options,
+    given: Option<&[u8]>,
+) -> Result<Replayed, SelectError> {
+    let time = Time::new(options);
+    let mut read = |path: &str, max: u64| pkg.read_member(path, max).map_err(SelectError::Package);
+    let rows = read(VALUES_PATH, value::MAX_VALUES_BYTES)?.unwrap_or_default();
+    let segment = read(SEGMENT_PATH, MAX_SEGMENT_BYTES)?.unwrap_or_default();
+    let records = read(RECORDS_PATH, MAX_RECORDS_BYTES)?.map_or(Ok(Vec::new()), |b| record_ids(&b))?;
+    let named = pkg.kernel_manifest_digest();
+    let packaged;
+    let (module, why) = match given {
+        Some(bytes) => (Some((bytes, sha256(bytes), Origin::Given)), String::new()),
+        None if named == NO_KERNEL_MANIFEST => (None, "the package names none".to_string()),
+        None => match packaged_kernel(pkg, source)? {
+            Ok((bytes, digest, origin)) => {
+                packaged = bytes;
+                (Some((&packaged[..], digest, origin)), String::new())
+            }
+            Err(why) => (None, why),
+        },
+    };
+    let mut asked = Asked {
+        engine: module.map(|(bytes, digest, _)| Engine::new(bytes, digest, options, time)),
+        time,
+        trial: given.is_some(),
+        named,
+        why,
+        calls: 0,
+    };
+    let judgement = judge(&rows, &segment, &mut asked)?;
+    let calls = asked.calls;
+
+    let judge = Judge { rep1, context: ReplayContext { same_manifest: true, same_platform_class: true } };
+    let mut package = compare_package(rep1, &judge.context, &[]);
+    package.results = records.iter().filter_map(|id| judge.lost(id, VALUES_BEHIND)).collect();
+    let mut outcomes: Vec<Outcome> = package.results.iter().map(|r| r.outcome).collect();
+    outcomes.extend(judgement.values.iter().map(value_outcome));
+    if given.is_some() {
+        // Neither praise nor blame: this kernel is not the one that the project names.
+        outcomes = vec![NOT_REPLAYABLE];
+    }
+    package.outcome = aggregate(&outcomes);
+    Ok(Replayed {
+        details: vec![None; package.results.len()],
+        package,
+        kernel: module.map(|(_, digest, origin)| (digest, origin)),
+        calls,
+        calls_same: judgement.values.iter().filter(|v| matches!(v.answer, Answer::Same { .. })).count(),
+        values: Some(judgement),
+    })
+}
+
+const NOT_REPLAYABLE: Outcome = Outcome::NotReplayable(NotReplayableCause::Other);
+
+/// What a value counts as for the package.
+pub fn value_outcome(v: &value::Judged) -> Outcome {
+    match (&v.answer, v.later) {
+        (Answer::Other { .. } | Answer::Contradiction { .. }, _) | (Answer::Same { .. }, Some(_)) => Outcome::Divergent,
+        (Answer::Same { .. }, None) => Outcome::Identical,
+        (Answer::Cannot(_), _) => NOT_REPLAYABLE,
+    }
+}
+
+type Packaged = Result<(Vec<u8>, Digest, Origin), String>;
+
+/// The module of the kernel that the package names, or why there is none.
+fn packaged_kernel(pkg: &mut dyn PackageView, source: &OfflineArtifactSource) -> Result<Packaged, SelectError> {
+    let bytes = pkg.read_member(KERNEL_MANIFEST_PATH, MAX_KERNEL_MANIFEST_BYTES).map_err(SelectError::Package)?;
+    let Some(bytes) = bytes else { return Ok(Err("the package has no kernel manifest".into())) };
+    if sha256(&bytes) != pkg.kernel_manifest_digest() {
+        return Err(select::bad(
+            KERNEL_MANIFEST_PATH,
+            "kernel_manifest_digest",
+            "does not hash to the package manifest's kernel_manifest_digest",
+        ));
+    }
+    let cut = |why: String| why.chars().take(MAX_DETAIL_CHARS).collect::<String>();
+    let found = KernelManifest::parse(&bytes).map_err(|e| e.to_string()).and_then(|m| {
+        let (module, origin) = source.get(&m, Some(&mut *pkg)).map_err(|e| e.to_string())?;
+        let digest = m.wasm32_wasip1_digest.ok_or("the kernel manifest has no WebAssembly module")?;
+        Ok((module, digest, origin))
+    });
+    Ok(found.map_err(cut))
+}
+
+/// The IDs of the records, each once.
+fn record_ids(bytes: &[u8]) -> Result<Vec<String>, SelectError> {
+    let CValue::Arr(records) = parse_json(RECORDS_PATH, bytes)? else {
+        return Err(select::bad(RECORDS_PATH, "shape", "not an array"));
+    };
+    let mut seen = BTreeSet::new();
+    for r in &records {
+        let id = select::get_str(RECORDS_PATH, select::as_obj(RECORDS_PATH, r, "record")?, "id", "record_field")?;
+        if !seen.insert(id) {
+            return Err(select::bad(RECORDS_PATH, "duplicate_record_id", format!("{id:?}")));
+        }
+    }
+    Ok(seen.into_iter().map(str::to_string).collect())
+}
+
+/// The kernel for the values of a project.
+struct Asked<'a> {
+    engine: Option<Engine<'a>>,
+    time: Time,
+    /// The person gave it, so it does not matter what the entries name.
+    trial: bool,
+    /// The kernel that the package names.
+    named: Digest,
+    /// Why there is no engine.
+    why: String,
+    calls: usize,
+}
+
+impl value::Kernel for Asked<'_> {
+    fn output(&mut self, call: &Call) -> Result<Vec<u8>, value::Reason> {
+        if !self.trial {
+            if call.kernel == NO_KERNEL_MANIFEST {
+                return Err(value::Reason::KernelUnnamed);
+            }
+            if call.kernel != self.named {
+                return Err(value::Reason::KernelUnavailable("the package has another one".into()));
+            }
+        }
+        let Some(engine) = &mut self.engine else {
+            return Err(value::Reason::KernelUnavailable(self.why.clone()));
+        };
+        self.calls += 1;
+        let request = CallRequest {
+            algorithm: call.algorithm.clone(),
+            params: call.params.clone(),
+            seed: call.seed,
+            inputs: vec![CallInput::new(call.input.clone())],
+        };
+        let over = self.time;
+        engine.answer(&request).map_err(|l| {
+            if l.code == BUDGET || over.over() {
+                return value::Reason::Late;
+            }
+            let more = if l.detail.is_empty() { String::new() } else { format!(", {}", l.detail) };
+            value::Reason::Kernel(format!("{}{more}", l.code))
+        })
+    }
+
+    fn over(&self) -> bool {
+        self.time.over()
+    }
 }
 
 struct Judge<'a> {
@@ -460,12 +639,13 @@ impl<'a> Engine<'a> {
             request.seed = None;
             answer = self.ask(&request)?;
         }
-        if let Some((code, reason)) = refusal(&answer) {
-            let detail = reason.map_or_else(String::new, |r| format!("the kernel says {r}"));
-            return Err(Lost::new(&format!("KERNEL_{code}"), detail));
-        }
-        read_answer(&answer, &call.algorithm_id)
-            .ok_or_else(|| Lost::new(KERNEL_ANSWER, "the answer of the kernel does not fit the call"))
+        read(&answer, &call.algorithm_id)
+    }
+
+    /// The output for a call whose seed is known.
+    fn answer(&mut self, request: &CallRequest) -> Result<Vec<u8>, Lost> {
+        let answer = self.ask(request)?;
+        read(&answer, &request.algorithm)
     }
 
     fn ask(&mut self, request: &CallRequest) -> Result<CallResult, Lost> {
@@ -490,6 +670,15 @@ impl<'a> Engine<'a> {
         };
         answer.map_err(|e| if self.time.over() { late() } else { Lost::sandbox(&e) })
     }
+}
+
+fn read(answer: &CallResult, algorithm: &str) -> Result<Vec<u8>, Lost> {
+    if let Some((code, reason)) = refusal(answer) {
+        let detail = reason.map_or_else(String::new, |r| format!("the kernel says {r}"));
+        return Err(Lost::new(&format!("KERNEL_{code}"), detail));
+    }
+    read_answer(answer, algorithm)
+        .ok_or_else(|| Lost::new(KERNEL_ANSWER, "the answer of the kernel does not fit the call"))
 }
 
 /// Code and reason, if the kernel refused the call. A name that is none becomes [`KERNEL_ANSWER`]'s.

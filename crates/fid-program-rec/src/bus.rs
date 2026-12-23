@@ -297,7 +297,7 @@ pub fn state_at(host: &dyn ProgramHost, view: &dyn StateView) -> Result<ProgramS
 pub const COMMAND_UNAVAILABLE: &str = "command_unavailable";
 
 /// Largest shared file, in bytes.
-const MAX_SHARED_FILE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_SHARED_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Why no run sends the resolved command of a step: this build has no handler for it, or nobody has
 /// looked yet where that handler reads and writes. The second is refused too, not let through.

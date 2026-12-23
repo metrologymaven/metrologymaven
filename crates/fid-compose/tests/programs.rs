@@ -232,11 +232,15 @@ fn an_agent_asks_for_the_release_of_its_program() {
     done(life(&mut t, "register", &id, &digest));
     let nobody = "01900000-0000-7000-8000-000000000001";
     let other = format!("sha256:{}", "ab".repeat(32));
+    let mut ask = |id: &str, digest: &str| {
+        let release = obj(&[("expected_digest", s(digest)), ("program", s(id))]);
+        send(&mut t, FILE_REQUEST, asked("program.release@1", release))
+    };
     for (id, digest) in [(nobody, &digest), (id.as_str(), &other)] {
-        let refused = life(&mut t, "release", id, digest);
+        let refused = ask(id, digest);
         assert_eq!((refused.outcome.clone(), refused.request_id.clone()), (Outcome::Failed, None), "{refused:?}");
     }
-    let filed = life(&mut t, "release", &id, &digest);
+    let filed = ask(&id, &digest);
     assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
 }
 
@@ -454,8 +458,8 @@ fn stage_opened(dir: &Path, branch: &str) -> CValue {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut first = None;
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if e.header.branch == branch && first.is_none() {
-            first = Some(e.payload.values[&fid_journal::Field::Events].clone());
+        if e.header().branch == branch && first.is_none() {
+            first = Some(e.payload().values[&fid_journal::Field::Events].clone());
         }
         Ok::<(), fid_bus::error::BusError>(())
     })
@@ -472,8 +476,8 @@ fn made_on(dir: &Path, branch: &str) -> Vec<String> {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut out = Vec::new();
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if e.header.branch == branch {
-            if let Some(CValue::Arr(events)) = e.payload.values.get(&fid_journal::Field::Events) {
+        if e.header().branch == branch {
+            if let Some(CValue::Arr(events)) = e.payload().values.get(&fid_journal::Field::Events) {
                 let record = |v| field(&field(v, "body")?, "record").and_then(|r| field(&r, "entities"));
                 events.iter().filter_map(record).for_each(|ids| uuids(&ids, &mut out));
             }
@@ -838,9 +842,9 @@ fn entries_of(dir: &Path, command: &str) -> String {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut out = None;
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if let fid_journal::HeaderBody::Command(c) = &e.header.body {
-            if c.id == command && e.header.branch == "main" {
-                out.get_or_insert(e.header.hash.to_string());
+        if let fid_journal::HeaderBody::Command(c) = &e.header().body {
+            if c.id == command && e.header().branch == "main" {
+                out.get_or_insert(e.header().hash.to_string());
             }
         }
         Ok::<(), fid_bus::error::BusError>(())
@@ -1042,9 +1046,9 @@ fn entries(dir: &Path) -> Vec<(String, String, CValue)> {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut out = Vec::new();
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if let fid_journal::HeaderBody::Command(c) = &e.header.body {
-            let args = e.payload.values[&fid_journal::Field::Args].clone();
-            out.push((e.header.branch.clone(), c.id.clone(), args));
+        if let fid_journal::HeaderBody::Command(c) = &e.header().body {
+            let args = e.payload().values[&fid_journal::Field::Args].clone();
+            out.push((e.header().branch.clone(), c.id.clone(), args));
         }
         Ok::<(), fid_bus::error::BusError>(())
     })
@@ -1765,8 +1769,7 @@ fn an_operator_answers_and_every_answer_is_an_entry() {
     drop(t);
     // A script's run asks nobody, though a desk is there to answer.
     let (mut t, desk) = open_desk(&base, false, Script { answers: vec![obj(&[])], ..Script::default() });
-    let e = send(&mut t, "program.answer_step@1", given);
-    assert_eq!(detail(&e, "bus_reason").as_deref(), Some("human_only"));
+    assert!(refused(send(&mut t, "program.answer_step@1", given)).1.starts_with("not_waiting"));
     let ran = run_it(&mut t, READING);
     assert_eq!(text_at(&ran, &["error", "code"]).unwrap(), "human_required");
     assert_eq!(desk.lock().unwrap().answers.len(), 1);
@@ -2672,8 +2675,8 @@ fn started(dir: &Path, branch: &str) -> CValue {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut first = None;
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if e.header.branch == branch && first.is_none() {
-            first = Some(e.payload.values[&fid_journal::Field::Events].clone());
+        if e.header().branch == branch && first.is_none() {
+            first = Some(e.payload().values[&fid_journal::Field::Events].clone());
         }
         Ok::<(), fid_bus::error::BusError>(())
     })
@@ -3176,9 +3179,9 @@ fn the_outcome_of_a_run_lists_its_steps() {
     let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
     let mut groups = Vec::new();
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if let fid_journal::HeaderBody::Command(c) = &e.header.body {
-            if e.header.branch == text(&ran, "branch") && c.id == "project.create_group" {
-                groups.push(e.header.hash.to_string());
+        if let fid_journal::HeaderBody::Command(c) = &e.header().body {
+            if e.header().branch == text(&ran, "branch") && c.id == "project.create_group" {
+                groups.push(e.header().hash.to_string());
             }
         }
         Ok::<(), fid_bus::error::BusError>(())
@@ -3415,8 +3418,8 @@ fn a_row_that_was_cut_off_is_shown_alike_everywhere() {
     }
 }
 
-/// The requests of a project over sessions: an agent asks, the list says that nobody can approve it yet, only the
-/// one who asked withdraws, only a person rejects, and everybody hears of what they do not see.
+/// The requests about a program over sessions (D-072): an agent leaves the release to somebody else, everybody
+/// sees that, and whoever answers it does so once. To release needs no request.
 #[test]
 fn the_requests_of_a_project_are_listed_withdrawn_and_rejected() {
     let base = temp_dir("programs-requests");
@@ -3427,49 +3430,45 @@ fn the_requests_of_a_project_are_listed_withdrawn_and_rejected() {
     let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
     done(life(&mut t, "register", &id, &digest));
     drop(t);
-    // Every agent of one computer is the same requester to the bus: it is known by the person who runs it.
     let agent = |name: &str| {
         let composition = Composition::workspace().unwrap();
         let mut host = InProcessHost::with_agent(plain_host(), name, both_roots(&base), composition).unwrap();
         host.open_project(ProjectRef::Handle("root:work/p".to_owned()), OpenMode::Write).unwrap();
         tracker(host.into_transport())
     };
-    let list = |t: &mut Track| {
+    let list = |t: &mut Track| -> Vec<String> {
         let CValue::Obj(o) = done(send(t, "request.list_requests@1", obj(&[]))) else { panic!() };
+        assert_eq!(o.keys().collect::<Vec<_>>(), ["requests"], "nothing is said to be hidden");
         let CValue::Arr(rows) = &o["requests"] else { panic!() };
-        let states: Vec<String> = rows.iter().map(|r| text(r, "state")).collect();
-        (states, o.contains_key("note"), o.get("not_shown").cloned())
+        rows.iter().map(|r| text(r, "state")).collect()
     };
+    let release = obj(&[("expected_digest", s(&digest)), ("program", s(&id))]);
     let mut t = agent("robot");
     let mut filed = Vec::new();
     for _ in 0..2 {
-        let e = life(&mut t, "release", &id, &digest);
+        let e = send(&mut t, FILE_REQUEST, asked("program.release@1", release.clone()));
         assert_eq!(e.outcome, Outcome::RequestFiled, "{e:?}");
         filed.push(e.request_id.unwrap());
     }
-    let pending = |n: usize| vec!["pending".to_owned(); n];
-    assert_eq!(list(&mut t), (pending(2), true, None));
+    assert_eq!(list(&mut t), ["pending", "pending"]);
+    drop(t);
     let withdraw = |t: &mut Track, id: &str| send(t, "request.withdraw_request@1", obj(&[("request", s(id))]));
     let reject = |t: &mut Track, id: &str| {
         send(t, "request.reject_request@1", obj(&[("reason", s("not yet")), ("request", s(id))]))
     };
-    assert_eq!(refused(reject(&mut t, &filed[0])).0, "unknown_command");
-    drop(t);
     let mut t = open(&base, false);
-    assert_eq!(list(&mut t), (vec![], false, Some(CValue::Num(2.0))));
-    refused(reject(&mut t, &filed[0]));
-    assert_eq!(refused(withdraw(&mut t, &filed[0])).0, "not_requester");
-    drop(t);
-    let mut t = agent("robot");
-    done(withdraw(&mut t, &filed[0]));
+    assert_eq!(list(&mut t), ["pending", "pending"], "a script sees them as well");
+    done(reject(&mut t, &filed[0]));
     assert_eq!(refused(withdraw(&mut t, &filed[0])).0, "invalid_transition");
     drop(t);
-    let mut t = open(&base, true);
-    assert_eq!(list(&mut t), (vec!["withdrawn".to_owned(), "pending".to_owned()], true, None));
-    done(reject(&mut t, &filed[1]));
-    assert_eq!(list(&mut t), (vec!["withdrawn".to_owned(), "rejected".to_owned()], false, None));
+    let mut t = agent("another");
+    done(withdraw(&mut t, &filed[1]));
+    assert_eq!(refused(reject(&mut t, &filed[1])).0, "invalid_transition");
+    assert_eq!(list(&mut t), ["rejected", "withdrawn"]);
     drop(t);
-    assert_eq!(list(&mut agent("robot")), (vec!["withdrawn".to_owned(), "rejected".to_owned()], false, None));
+    let mut t = open(&base, true);
+    assert_eq!(list(&mut t), ["rejected", "withdrawn"]);
+    done(life(&mut t, "release", &id, &digest));
 }
 
 /// A desk that keeps the summary of a cycle, as the kiosk does.
@@ -3519,8 +3518,8 @@ fn the_summary_of_a_cycle_names_the_entry_of_an_export() {
     let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
     let mut export = None;
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if matches!(&e.header.body, fid_journal::HeaderBody::Command(c) if c.id == "export.results_aqdef") {
-            export = Some(e.header.hash.to_string());
+        if matches!(&e.header().body, fid_journal::HeaderBody::Command(c) if c.id == "export.results_aqdef") {
+            export = Some(e.header().hash.to_string());
         }
         Ok::<(), fid_bus::error::BusError>(())
     })
@@ -3823,7 +3822,8 @@ fn what_was_read_once_is_what_a_full_read_finds() {
     drop(t);
     let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
     let count = fid_compose::compare_with_full_reads(store).unwrap();
-    assert_eq!(count, 25);
+    // The header of the session and 25 entries.
+    assert_eq!(count, 26);
 }
 
 /// A project that is open for reading notices that entries it has read are gone, and answers from what is
@@ -5124,4 +5124,43 @@ fn a_negative_zero_in_a_program_file_is_a_zero() {
     let digest = written(&mut t, &base, &doc);
     let ran = done(try_out(&mut t, &digest, &[]));
     assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+}
+
+/// D-076, 9: the entries of a batch on the working branch replay without its table and its parts, and also after
+/// it was cut off and resumed. Its runs are on branches of their own. `replay_record.rs` relies on this.
+#[test]
+fn a_batch_replays_from_its_entries() {
+    let base = two_parts("programs-batch-replay");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    drop(t);
+    let table = "input_1,{serial}\nroot:in/part2.csv,A\nroot:in/part1.csv,B\nroot:in/part2.csv,C\n";
+    std::fs::write(base.join("in/batch.csv"), table).unwrap();
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(1), ..Script::default() });
+    let batch = obj(&[("program", s(WRITTEN)), ("table", s("root:in/batch.csv"))]);
+    let cut = done(send(&mut t, "program.run_batch@1", batch));
+    assert_eq!(states(&cut), ["cancelled", "pending", "pending"]);
+    drop(t);
+    let mut t = open(&base, false);
+    assert_eq!(states(&done(send(&mut t, "program.resume_batch@1", obj(&[])))), ["succeeded"; 3]);
+    drop(t);
+    std::fs::remove_dir_all(base.join("in")).unwrap();
+    for serial in ["A", "B", "C"] {
+        std::fs::write(base.join(format!("{serial}.dfq")), "of somebody else").unwrap();
+    }
+    let report = worker(&base.join("p"), &base.join("fid-replay-0"), &[]).unwrap();
+    let mut found = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+    for (command, outcome) in
+        text_in(&report, "entries", "command").into_iter().zip(text_in(&report, "entries", "outcome"))
+    {
+        found.entry(command).or_default().insert(outcome);
+    }
+    for command in ["program.run_batch@1", "project.record_batch_run@1", "program.resume_batch@1"] {
+        assert_eq!(found[command], ["IDENTICAL".to_owned()].into(), "{report:?}");
+    }
 }

@@ -7,12 +7,9 @@
 //! - **Audience** ([`Audience`]). [`Audience::Agent`] is any MCP channel or `agent` principal;
 //!   [`invoke_mcp`] always uses it. To it a command whose MCP projection ([`mcp_projection`])
 //!   is `never` does not exist: it is never listed (not even with `include_hidden`), describing
-//!   it is `not_found`, and it is never suggested (D-035, CORE.BUS.POL.PROJ). A `human_only`
-//!   command an agent can see is shown as `request_only`, which is exactly what the bus does
-//!   with it. [`Audience::Person`] (a human or script outside MCP) sees every command.
-//! - **MCP projection**: the stricter of the declared projection (`human_only` clamps it to
-//!   `request_only`, D-031) and the ceiling of the class (R0 R1 I1 W1 W2 `exposed`, W3 X1 D1
-//!   `request_only`, M1 S1 A0 `never`), and `never` when `mcp` is not in the exposure. This is
+//!   it is `not_found`, and it is never suggested (D-035, CORE.BUS.POL.PROJ). [`Audience::Person`] (a human or script outside MCP) sees every command.
+//! - **MCP projection**: `never` when it is declared, when `mcp` is not in the exposure, for
+//!   M1 and S1 and for a command of the administrator; otherwise `exposed` (D-072). This is
 //!   [`crate::validate::mcp_projection`], which `fid_bus::policy::projection` re-exports, so
 //!   there is one rule and no copy.
 //! - **list_commands**: summaries `{id, major, title, lifecycle, side_effect,

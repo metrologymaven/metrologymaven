@@ -18,12 +18,14 @@ use super::{
 use crate::error::{BusError, ConflictReason, Detail, PreconditionReason};
 use crate::handler::{check_events_for, CancelToken, Event, HandlerCtx, PreparedFile, StateView};
 use crate::policy::egress::EgressApproval;
+use crate::policy::fs::no_full_paths;
 use crate::principal::{Principal, PrincipalKind};
 use crate::route::{IdempotencyDecision, RouteTarget, SessionHandle};
 use crate::validate::Validated;
 use fid_canon::{CValue, Digest};
 use fid_journal::branch::{BranchName, EventSource, SessionId as JournalSessionId};
 use fid_journal::stream::Locality;
+use fid_journal::DraftBody;
 use fid_registry::{CommandDef, FsEffect};
 use fid_types::CommandId;
 use fid_uuid::Uuid;
@@ -296,6 +298,7 @@ pub(crate) fn build_submitted_job(
             &params_work,
             &ctx,
             bus_work.handshake_hosts.as_deref(),
+            (&bus_work.table, &bus_work.handlers),
         )?;
         Ok(JobWorkOutput { events: outcome.events, result: outcome.result, prepared: outcome.prepared })
     });
@@ -312,6 +315,7 @@ pub(crate) fn build_submitted_job(
                 check_prepared_allowed(&prepared, &def, false, true)?;
                 let checked = check_events_for(cmd_id, &handler_def, raw_events, &principal)?;
                 let (_, _, events) = checked.into_parts();
+                no_full_paths(&def, &inv.params, validated.entry_params(), &events, commit_ctx.record())?;
                 if let Some(ref val) = result {
                     bus.table.validate_result_for_id(&inv.command, val)?;
                 }
@@ -368,7 +372,7 @@ pub(crate) fn build_submitted_job(
                                 )),
                             ));
                         }
-                        let fork_now = bus.resolve_branch_head(create.fork_from_branch.as_str())?;
+                        let fork_now = bus.fork_head(create.fork_from_branch.as_str())?;
                         if fork_now != create.fork_from {
                             return Err(BusError::Conflict(
                                 ConflictReason::HeadMoved,
@@ -398,6 +402,7 @@ pub(crate) fn build_submitted_job(
                 check_prepared_allowed(&prepared, &def, false, read)?;
                 let checked = check_events_for(cmd_id, &handler_def, raw_events, &principal)?;
                 let (_, _, mut events) = checked.into_parts();
+                no_full_paths(&def, &inv.params, validated.entry_params(), &events, commit_ctx.record())?;
                 if let Some(ref val) = result {
                     bus.table.validate_result_for_id(&inv.command, val)?;
                 }
@@ -428,6 +433,10 @@ pub(crate) fn build_submitted_job(
                     unset_time(),
                 )?;
                 draft.agent_coedited = cstate.coedited;
+                if let DraftBody::Command(c) = &mut draft.body {
+                    c.replay = bus.replay_record(commit_ctx.record())?;
+                    commit_ctx.record().add_algorithms(&mut c.algorithms)?;
+                }
                 let mut target = TargetOwned {
                     route: cstate.route,
                     branch: cstate.branch,

@@ -21,7 +21,7 @@
 //! headers (`journal.diff_branch@1`); with feature `store` it reads them from the project
 //! database and declares the command. The bus handler is in `fid-journal-cmd`.
 //!
-//! Module `promote` (`CORE.JRN.BR.PROMO`) is the person/agent gate: the planner and the
+//! Module `promote` (`CORE.JRN.BR.PROMO`) adopts the work of one branch into another: the planner and the
 //! origin-bound fold of `journal.promote_branch@1`, `journal.promote_protected_branch@1` and
 //! `journal.request_promote_branch@1`, the `Rebaser` and `AssertionCheck` traits, and with
 //! feature `store` the three definitions. The bus handlers are in `fid-journal-cmd`.
@@ -72,19 +72,21 @@ pub use append::FaultHook;
 pub use append::{
     idempotency_no_result_digest, replay_branches_store, utc_instant, utc_order, Append, AppendRequest, Clock,
     CrashPoint, Durability, EntryHash, IdempotencyRecord, IdempotencyWrite, Journal, JournalError, JournalRef,
-    SystemClock, Tail, VerifiedEntry, MAX_AHEAD_SECS, MAX_BATCH, MAX_BATCH_BYTES, MAX_BLOBS, MAX_HEADER_BYTES,
-    MAX_IDEMPOTENCY_KEY_BYTES, MAX_IDEMPOTENCY_RESULT_BYTES, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF, SYNCHRONOUS_FULL,
+    RecordedCall, SystemClock, Tail, VerifiedEntry, MAX_AHEAD_SECS, MAX_BATCH, MAX_BATCH_BYTES, MAX_BLOBS,
+    MAX_HEADER_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_IDEMPOTENCY_RESULT_BYTES, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF,
+    ROLE_SOURCE, SYNCHRONOUS_FULL,
 };
 
 pub use entry::{
     build, commitment, parse_digest, same_attested_kernel, session_start, validate_header_value, verify_commitment,
     verify_header_value, AiAssistance, CommandDraft, CommandHeader, CommitError, ConfirmMethod, DraftBody, Entry,
     EntryDraft, EntryError, EntryHeader, EntryKind, EntryPayload, EntryTime, EventSource, Field, HeadMove, HeaderBody,
-    KernelAttestation, Manifests, ObjectShape, OsSalts, OutputDigest, PrincipalCommit, PrincipalDraft, PrincipalKind,
-    RecordedSalts, Salt, SaltSource, SessionInfo, TaggedDigest, UpgradeDraft, UpgradeHeader, ALGORITHM_PATTERN,
-    BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN, FIRST_SEQ, GENESIS_PREV, HEADER_SHAPE,
-    IDENT_PATTERN, NO_KERNEL_MANIFEST, R1_RESULT_TAG, SALT_BYTES, SCHEMA_V1, SCHEMA_V2, SCHEMA_VERSION, SEQ_PATTERN,
-    SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
+    KernelAttestation, KernelState, Manifests, ObjectShape, ObservedInput, OsSalts, OutputDigest, OutputValue,
+    PrincipalCommit, PrincipalDraft, PrincipalKind, Promoted, RecordedSalts, ReplayRecord, Salt, SaltSource,
+    SessionInfo, TaggedDigest, UpgradeDraft, UpgradeHeader, ALGORITHM_PATTERN, BODY_KEYS, BRANCH_PATTERN,
+    COMMAND_ID_PATTERN, DIGEST_PATTERN, FIRST_SEQ, GENESIS_PREV, HEADER_SHAPE, IDENT_PATTERN, NO_KERNEL_MANIFEST,
+    R1_RESULT_TAG, SALT_BYTES, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_VERSION,
+    SEQ_PATTERN, SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
 };
 
 pub use ledger::{

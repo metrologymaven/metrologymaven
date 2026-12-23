@@ -5,6 +5,7 @@
 //! (`fid_program_rec::state`); here are the verified journal behind it, the running manifest, the
 //! ID source and the file policy.
 
+use crate::program_files;
 use crate::reads::Commands;
 use crate::seen::Seen;
 use crate::sources::{FreeParts, ProjectParts, NO_PROJECT_OPEN};
@@ -19,7 +20,7 @@ use fid_journal_cmd::{BranchSource, UndoSource};
 use fid_program::interp::links::identities;
 use fid_program::stage::RecordedStage;
 use fid_program::Uuid7;
-use fid_program_rec::bus::ProgramHost;
+use fid_program_rec::bus::{ProgramHost, MAX_SHARED_FILE_BYTES};
 use fid_program_rec::conv::RecordedCommand;
 use fid_program_rec::state::EntryMeta;
 use fid_project::{uuid_v7, ElementTypeRegistry, Tree, Uuid, DEFAULT_STAGE_LABEL};
@@ -38,6 +39,9 @@ fn invariant(what: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(what))
 }
 
+/// What a replay says of a file that could not be read when the command was recorded.
+const UNREAD: &str = "the file could not be read";
+
 /// What reads one journal: its entries, the undo tree and the branch table.
 pub(crate) type JournalSources = (Arc<dyn EntrySource>, Arc<dyn UndoSource>, Arc<dyn BranchSource>);
 
@@ -53,6 +57,8 @@ pub(crate) struct Host {
     ids: SharedSource,
     namespace: Uuid,
     branch: String,
+    /// The folder of the project, for copies of input files.
+    root: Option<Arc<PathBuf>>,
     /// The project at any entry; only the handlers of an open project have it.
     revisions: Option<Arc<dyn crate::RevisionSource>>,
 }
@@ -82,6 +88,7 @@ impl Host {
     ) -> Host {
         let (commands, roots) = (Arc::clone(&free.commands), Arc::clone(&free.roots));
         Host {
+            root: free.project_root.clone(),
             entries,
             seen,
             undo,
@@ -147,14 +154,15 @@ pub(crate) fn meta_of(header: &EntryHeader, c: &CommandHeader) -> EntryMeta {
 }
 
 fn recorded(e: VerifiedEntry) -> Result<Option<RecordedCommand>, BusError> {
-    let HeaderBody::Command(c) = &e.header.body else { return Ok(None) };
-    let mut values = e.payload.values;
-    let bad = || invariant(&format!("entry {} has no readable payload", e.header.hash));
+    let header = e.header().clone();
+    let HeaderBody::Command(c) = &header.body else { return Ok(None) };
+    let mut values = e.into_payload().values;
+    let bad = || invariant(&format!("entry {} has no readable payload", header.hash));
     let Some(CValue::Str(id)) = values.remove(&Field::Identity) else { return Err(bad()) };
-    let principal = PrincipalRef { kind: e.header.principal.kind, id: PrincipalId::new(&id).map_err(|_| bad())? };
+    let principal = PrincipalRef { kind: header.principal.kind, id: PrincipalId::new(&id).map_err(|_| bad())? };
     let Some(CValue::Arr(events)) = values.remove(&Field::Events) else { return Err(bad()) };
     Ok(Some(RecordedCommand {
-        entry: Digest::from_bytes(e.header.hash.0),
+        entry: Digest::from_bytes(header.hash.0),
         principal,
         command: c.id.clone(),
         major: c.major,
@@ -167,12 +175,13 @@ fn recorded(e: VerifiedEntry) -> Result<Option<RecordedCommand>, BusError> {
 impl ProgramHost for Host {
     fn metas(&self) -> Result<Arc<BTreeMap<Digest, EntryMeta>>, BusError> {
         if let Some(seen) = &self.seen {
+            seen.note_read()?;
             return seen.metas();
         }
         let mut out = BTreeMap::new();
         self.entries.visit(&mut |e| {
-            if let HeaderBody::Command(c) = &e.header.body {
-                let meta = meta_of(&e.header, c);
+            if let HeaderBody::Command(c) = &e.header().body {
+                let meta = meta_of(e.header(), c);
                 out.insert(meta.hash, meta);
             }
             Ok(())
@@ -185,7 +194,7 @@ impl ProgramHost for Host {
         let place: BTreeMap<Digest, usize> = path.iter().enumerate().map(|(i, d)| (*d, i)).collect();
         let mut out: Vec<Option<RecordedCommand>> = path.iter().map(|_| None).collect();
         self.entries.visit(&mut |e| {
-            let at = place.get(&Digest::from_bytes(e.header.hash.0)).copied();
+            let at = place.get(&Digest::from_bytes(e.header().hash.0)).copied();
             if let Some(slot) = at.and_then(|i| out.get_mut(i)) {
                 *slot = recorded(e)?;
             }
@@ -205,7 +214,16 @@ impl ProgramHost for Host {
     }
 
     fn place(&self, handle: &str) -> Option<PathBuf> {
-        place(&self.roots, handle)
+        program_files::place(|| place(&self.roots, handle))
+    }
+
+    fn digest(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<Digest, BusError> {
+        let take = || {
+            let bytes = self.open(principal, def, param, handle, MAX_SHARED_FILE_BYTES)?;
+            Ok(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0))
+        };
+        let unread = || BusError::Internal(InternalReason::Storage, Detail::new(UNREAD));
+        program_files::digest(take, unread)
     }
 
     fn wired(&self, command: &str) -> bool {
@@ -235,6 +253,21 @@ impl ProgramHost for Host {
         handle: &str,
         limit: usize,
     ) -> Result<Vec<u8>, BusError> {
+        let store = || crate::observe::blobs(self.root.as_deref().map(PathBuf::as_path));
+        program_files::bytes(store, || self.open(principal, def, param, handle, limit))
+    }
+}
+
+impl Host {
+    /// The bytes of a file, by the policy of files; at most `limit`.
+    fn open(
+        &self,
+        principal: &Principal,
+        def: &CommandDef,
+        param: &str,
+        handle: &str,
+        limit: usize,
+    ) -> Result<Vec<u8>, BusError> {
         let file = fs::resolve(principal, def, param, handle, &self.roots)?.open_read()?;
         let mut bytes = Vec::new();
         file.take(limit as u64 + 1)
@@ -256,8 +289,16 @@ impl RunProject for Host {
         param: &str,
         handle: &str,
     ) -> Result<Digest, String> {
-        let file = fs::resolve(principal, def, param, handle, &self.roots).and_then(|f| f.open_read());
-        fid_run::sha256_stream(file.map_err(|e| e.detail().as_untrusted_str().to_owned())?)
+        let take = || {
+            let file = fs::resolve(principal, def, param, handle, &self.roots).and_then(|f| f.open_read());
+            fid_run::sha256_stream(file.map_err(|e| e.detail().as_untrusted_str().to_owned())?)
+        };
+        program_files::digest(take, || UNREAD.to_owned())
+    }
+
+    fn input_digest(&self, principal: &Principal, param: &str, handle: &str) -> Result<Digest, String> {
+        let take = || fid_run::sha256_stream(self.open_input(principal, param, handle)?);
+        program_files::digest(take, || UNREAD.to_owned())
     }
 
     /// Opens an input of a run by the rules of a command that reads such files: the first of the
@@ -282,6 +323,10 @@ impl RunProject for Host {
     }
 
     fn check_output(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<(), String> {
+        // The recorded call has passed it, and a replay reaches no root of this computer.
+        if crate::observe::replay_roots().is_some() {
+            return Ok(());
+        }
         fs::resolve(principal, def, param, handle, &self.roots)
             .map(|_| ())
             .map_err(|e| e.detail().as_untrusted_str().to_owned())
@@ -319,7 +364,9 @@ impl RunProject for Host {
     }
 
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError> {
-        self.seen.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?.runs()
+        let seen = self.seen.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?;
+        seen.note_read()?;
+        seen.runs()
     }
 }
 

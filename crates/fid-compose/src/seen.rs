@@ -15,26 +15,21 @@
 use crate::compose::RECORD_STREAM;
 use crate::programs::meta_of;
 use fid_bus::error::{BusError, Detail, InternalReason};
-use fid_bus::handler::{Event, EventType};
 use fid_bus::pipeline::journal_error;
-use fid_bus::policy::projection::{
-    params_commitment, EntryOrigin as Filed, RequestBook, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED,
-    REQUEST_WITHDRAWN,
-};
-use fid_bus::principal::{PrincipalId, PrincipalRef};
+use fid_bus::policy::projection::{RequestBook, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED, REQUEST_WITHDRAWN};
 use fid_canon::{CValue, Digest as EntryDigest};
 use fid_journal::branch::{
     BranchEvent, BranchName, Branches, EntryOrigin, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET,
 };
-use fid_journal::undo::{undo_store, UndoEntry, UndoTree, MAX_TREE_ENTRIES};
-use fid_journal::{CommandHeader, Field, HeaderBody, Journal, JournalError, VerifiedEntry, GENESIS_PREV};
+use fid_journal::undo::{undo_store, UndoTree, MAX_TREE_ENTRIES};
+use fid_journal::{Field, HeaderBody, Journal, JournalError, VerifiedEntry, GENESIS_PREV};
 use fid_program::interp::links::identities;
 use fid_program::Uuid7;
 use fid_program_rec::state::EntryMeta;
 use fid_run::bus::{fold_run, PROGRAM_RUN, RUN_EVENTS};
 use fid_run::{RunRecord, FINALISE_RUN_COMMAND};
 use fid_store::Store;
-use fid_types::{CommandId, Digest};
+use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -80,6 +75,12 @@ impl Seen {
         self.writable
     }
 
+    /// Notes for the running command that it read the journal here, as `History::observed` does for the commands
+    /// that read it themselves (D-076). Outside of a command nothing is noted.
+    pub(crate) fn note_read(&self) -> Result<(), BusError> {
+        crate::observe::journal_read(|| crate::compose::newest_state(&self.store))
+    }
+
     /// Reads what is new and answers from all of it.
     fn with<T>(&self, answer: impl FnOnce(&mut Read) -> T) -> Result<T, BusError> {
         self.with_limit(None, answer)
@@ -94,7 +95,7 @@ impl Seen {
             let through = limit.map_or(i64::MAX, |n| last.saturating_add(n));
             Journal::visit_verified_range(&self.store, RECORD_STREAM, after, through, |e| {
                 read.add(&e, &self.undoable)?;
-                read.at = Some((e.header.seq, e.header.hash));
+                read.at = Some((e.header().seq, e.header().hash));
                 Ok::<(), BusError>(())
             })
         };
@@ -187,31 +188,31 @@ impl Read {
     }
 
     fn add(&mut self, e: &VerifiedEntry, undoable: &BTreeSet<String>) -> Result<(), BusError> {
-        let hash = Digest::from_bytes(e.header.hash.0);
+        let hash = Digest::from_bytes(e.header().hash.0);
         // The runs first: nothing else may stand when an entry is refused, for it is read again.
-        if let HeaderBody::Command(c) = &e.header.body {
-            let meta = meta_of(&e.header, c);
+        if let HeaderBody::Command(c) = &e.header().body {
+            let meta = meta_of(e.header(), c);
             if [PROGRAM_RUN, FINALISE_RUN_COMMAND].contains(&meta.command.as_str()) {
                 self.add_run(e, &meta)?;
             }
-            if !e.header.branch.starts_with("run/") {
+            if !e.header().branch.starts_with("run/") {
                 let mut own = BTreeSet::new();
                 for field in [Field::Args, Field::Events] {
-                    e.payload.values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
+                    e.payload().values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
                 }
                 self.named.insert(hash, own);
             }
             Arc::make_mut(&mut self.metas).insert(hash, meta);
             if let Ok(book) = &mut self.requests {
-                if let Err(e) = add_requests(book, c, e) {
+                if let Err(e) = add_requests(book, e) {
                     self.requests = Err(e);
                 }
             }
         }
-        let tree = self.tree.take().filter(|_| e.header.seq <= MAX_TREE_ENTRIES);
+        let tree = self.tree.take().filter(|_| e.header().seq <= MAX_TREE_ENTRIES);
         self.tree = tree.and_then(|mut tree| {
-            let entry = UndoEntry::from_header(&e.header, |id, major| undoable.contains(&format!("{id}@{major}")));
-            tree.apply(&entry).ok().map(|()| tree)
+            let undoable = |id: &str, major| undoable.contains(&format!("{id}@{major}"));
+            tree.apply_header(e.header(), undoable).ok().map(|()| tree)
         });
         let branches = self.branches.take();
         self.branches = branches.and_then(|table| with_entry(table, e));
@@ -219,7 +220,7 @@ impl Read {
     }
 
     fn add_run(&mut self, e: &VerifiedEntry, meta: &EntryMeta) -> Result<(), BusError> {
-        let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) else {
+        let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) else {
             return Err(invariant("a run entry has no readable events"));
         };
         let runs = Arc::make_mut(&mut self.runs);
@@ -234,39 +235,23 @@ impl Read {
 }
 
 /// Notes what `e` says of requests. Any command can carry an approval, so the events are looked at.
-fn add_requests(book: &mut Arc<RequestBook>, c: &CommandHeader, e: &VerifiedEntry) -> Result<(), BusError> {
-    let values = &e.payload.values;
-    let Some(CValue::Arr(events)) = values.get(&Field::Events) else { return Ok(()) };
-    let found = request_events(events)?;
-    if found.is_empty() {
+fn add_requests(book: &mut Arc<RequestBook>, e: &VerifiedEntry) -> Result<(), BusError> {
+    const KINDS: [&str; 4] = [REQUEST_FILED, REQUEST_APPROVED, REQUEST_WITHDRAWN, REQUEST_REJECTED];
+    let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) else { return Ok(()) };
+    let kind = |e: &CValue| match e {
+        CValue::Obj(o) => matches!(o.get("type"), Some(CValue::Str(kind)) if KINDS.contains(&kind.as_str())),
+        _ => false,
+    };
+    if !events.iter().any(kind) {
         return Ok(());
     }
-    let bad = |what: &str| invariant(&format!("a request entry: {what}"));
-    let Some(CValue::Str(id)) = values.get(&Field::Identity) else { return Err(bad("its principal")) };
-    let id = PrincipalId::new(id).map_err(|_| bad("its principal"))?;
-    let principal = PrincipalRef { kind: e.header.principal.kind, id };
-    let command = CommandId::parse(&format!("{}@{}", c.id, c.major)).map_err(|_| bad("its command"))?;
-    let args = values.get(&Field::Args).ok_or_else(|| bad("its parameters cannot be read"))?;
-    let origin = Filed::new(principal, command, params_commitment(args)?);
-    Arc::make_mut(book).apply_entry(&origin, &found)
-}
-
-/// The events about requests among those of an entry.
-fn request_events(events: &[CValue]) -> Result<Vec<Event>, BusError> {
-    let mut found = Vec::new();
-    for event in events {
-        let CValue::Obj(o) = event else { continue };
-        let Some(CValue::Str(kind)) = o.get("type") else { continue };
-        if [REQUEST_FILED, REQUEST_APPROVED, REQUEST_WITHDRAWN, REQUEST_REJECTED].contains(&kind.as_str()) {
-            found.push(Event::new(EventType::new(kind)?, o.get("body").cloned().unwrap_or(CValue::Null)));
-        }
-    }
-    Ok(found)
+    Arc::make_mut(book).apply_verified(e)
 }
 
 /// `table` after `e`, by the rules of [`fid_journal::replay_branches_store`]; `None` when it breaks one.
 fn with_entry(mut table: Branches, e: &VerifiedEntry) -> Option<Branches> {
-    if let (HeaderBody::Command(_), Some(CValue::Arr(events))) = (&e.header.body, e.payload.values.get(&Field::Events))
+    if let (HeaderBody::Command(_), Some(CValue::Arr(events))) =
+        (&e.header().body, e.payload().values.get(&Field::Events))
     {
         for (i, event) in events.iter().enumerate() {
             let CValue::Obj(o) = event else { continue };
@@ -276,13 +261,13 @@ fn with_entry(mut table: Branches, e: &VerifiedEntry) -> Option<Branches> {
                 continue;
             };
             let body = o.get("body").filter(|_| o.len() == 2)?;
-            let origin = EntryOrigin::of_event(&e.header, i).ok()?;
+            let origin = EntryOrigin::of_event(e.header(), i).ok()?;
             table.apply(&origin, &BranchEvent::from_parts(kind, body).ok()?).ok()?;
         }
     }
-    if let Ok(name) = BranchName::parse(&e.header.branch) {
-        if table.get(name.as_str()).is_some() {
-            table.set_head(&name, Digest::from_bytes(e.header.hash.0)).ok()?;
+    if let Ok(name) = BranchName::parse(&e.header().branch) {
+        if !e.header().body.says_who_works() && table.get(name.as_str()).is_some() {
+            table.set_head(&name, Digest::from_bytes(e.header().hash.0)).ok()?;
         }
     }
     Some(table)
@@ -319,9 +304,9 @@ pub fn compare_with_full_reads(store: Store) -> Result<usize, String> {
     // The same by the plainest way, with nothing kept from entry to entry but what is asked for.
     let (mut metas, mut runs, mut named) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     Journal::visit_verified_store(&store, RECORD_STREAM, |e| {
-        let HeaderBody::Command(c) = &e.header.body else { return Ok(()) };
-        let (hash, meta) = (Digest::from_bytes(e.header.hash.0), meta_of(&e.header, c));
-        if let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) {
+        let HeaderBody::Command(c) = &e.header().body else { return Ok(()) };
+        let (hash, meta) = (Digest::from_bytes(e.header().hash.0), meta_of(e.header(), c));
+        if let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) {
             for event in events.iter().filter_map(|e| if let CValue::Obj(o) = e { Some(o) } else { None }) {
                 if RUN_EVENTS.iter().any(|t| event.get("type") == Some(&CValue::Str((*t).to_owned()))) {
                     fold_run(&mut runs, &meta, event.get("body").unwrap_or(&CValue::Null))?;
@@ -330,7 +315,7 @@ pub fn compare_with_full_reads(store: Store) -> Result<usize, String> {
         }
         let mut own = BTreeSet::new();
         for field in [Field::Args, Field::Events] {
-            e.payload.values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
+            e.payload().values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
         }
         named.insert(hash, own);
         metas.insert(hash, meta);

@@ -10,7 +10,7 @@ use fid_bus::handler::{
     effects_check, CancelSource, CancelToken, EntityId, EntityRef, Handler, HandlerCtx, HandlerError, HandlerSet,
     SettingKey, StateView, ValidParams,
 };
-use fid_bus::policy::projection::{authorise_projection, Projected};
+use fid_bus::policy::projection::authorise_projection;
 use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, SessionId, SessionKey, SessionTable};
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
@@ -208,6 +208,7 @@ fn channel(actor: &str) -> ChannelKind {
         "human" => ChannelKind::Gui,
         "agent" => ChannelKind::Mcp,
         "script" => ChannelKind::Cli,
+        "service" => ChannelKind::Service,
         other => panic!("{other}"),
     }
 }
@@ -296,17 +297,14 @@ fn the_params_schema_refuses_bad_calls() {
     assert!(s.evaluate(&CValue::Obj(no_reason), &NoHooks).is_err());
 }
 
-/// AC-2 at the bus: an agent's call over MCP becomes a pending request (nothing is
-/// superseded); the class check refuses an agent and a script; a human passes.
+/// AC-2 at the bus: a person, a script and an agent pass (D-072).
 #[test]
 fn ac2_projection_and_class() {
     let def = def();
-    assert_eq!(authorise_projection(ChannelKind::Mcp, &def).unwrap(), Projected::PendingRequest);
-    for kind in [ChannelKind::Mcp, ChannelKind::Cli] {
-        let e = authorise_class(ctx(kind).principal(), &def).unwrap_err();
-        assert_eq!((e.code(), e.reason()), (Code::Policy, "class_forbidden"), "{kind:?}");
+    authorise_projection(ChannelKind::Mcp, &def).unwrap();
+    for kind in [ChannelKind::Mcp, ChannelKind::Cli, ChannelKind::Gui] {
+        authorise_class(ctx(kind).principal(), &def).unwrap();
     }
-    authorise_class(ctx(ChannelKind::Gui).principal(), &def).unwrap();
 }
 
 #[test]

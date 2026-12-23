@@ -181,7 +181,7 @@
        "title": "Fixture align.run_bestfit@1",
        "lifecycle": "active",
        "side_effect": "W2",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "align.set_datum",
@@ -229,7 +229,7 @@
        "title": "Fixture record.release_fai@1",
        "lifecycle": "active",
        "side_effect": "W3",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "sign.set_profile",
@@ -300,7 +300,7 @@
        "title": "Fixture align.run_bestfit@1",
        "lifecycle": "active",
        "side_effect": "W2",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "align.run_bestfit",
@@ -356,7 +356,7 @@
        "title": "Fixture record.release_fai@1",
        "lifecycle": "active",
        "side_effect": "W3",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "sign.set_profile",
@@ -441,7 +441,7 @@
        "title": "Fixture align.run_bestfit@1",
        "lifecycle": "active",
        "side_effect": "W2",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "gdt.evaluate_flatness",
@@ -473,7 +473,7 @@
        "title": "Fixture record.release_fai@1",
        "lifecycle": "active",
        "side_effect": "W3",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "sim.read_prob",
@@ -536,7 +536,7 @@
        "title": "Fixture align.run_bestfit@1",
        "lifecycle": "active",
        "side_effect": "W2",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "align.run_bestfit",
@@ -576,7 +576,7 @@
        "title": "Fixture record.release_fai@1",
        "lifecycle": "active",
        "side_effect": "W3",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "sim.read_prob",
@@ -647,7 +647,7 @@
        "title": "Fixture align.run_bestfit@1",
        "lifecycle": "active",
        "side_effect": "W2",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "align.set_datum",
@@ -680,7 +680,7 @@
        "title": "Fixture align.run_bestfit@1",
        "lifecycle": "active",
        "side_effect": "W2",
-       "mcp_projection": "request_only"
+       "mcp_projection": "exposed"
       },
       {
        "id": "align.run_bestfit",
@@ -1387,7 +1387,7 @@
    }
   },
   {
-   "name": "agent_describe_human_only_request_only",
+   "name": "agent_describe_human_only",
    "source": "qry",
    "audience": "agent",
    "tool": "describe",

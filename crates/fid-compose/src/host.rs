@@ -35,6 +35,7 @@
 //! `AUTO.SURF.INPROC` transport over the port, then the project guard. Dropping it closes the
 //! port first and then releases the project and its lock (REQ-013).
 
+use crate::compose::damaged::{tell, Rest};
 use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use crate::lifecycle::Warnings;
 use crate::managed::{Administrator, Stop};
@@ -50,7 +51,7 @@ use fid_bus::principal::{
     SessionTable, UpgradeGrant,
 };
 use fid_bus::route::{next_agent_branch_number, reduce_client_name};
-use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo, PortKind, PrincipalKind};
 use fid_capture::rec::policy::RecordingPolicy;
 use fid_cli::dispatch::Advice;
 use fid_cli::units::Units;
@@ -138,6 +139,14 @@ impl HostError {
 
     pub(crate) fn from_journal(e: &JournalError) -> HostError {
         HostError::Store { code: e.code().to_string(), detail: e.to_string(), holder: None, advice: None }
+    }
+
+    /// The same with what is damaged in the journal in `store`, if this is such an error.
+    pub(crate) fn about_damage(mut self, store: &Store) -> HostError {
+        if let HostError::Store { detail, .. } = &mut self {
+            *detail = tell(store, invariant(detail), &Rest::Unsaid).detail().as_untrusted_str().to_string();
+        }
+        self
     }
 }
 
@@ -339,6 +348,17 @@ pub enum ProjectRef {
     RawPath(PathBuf),
 }
 
+/// What a session does with a project that is damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Damaged {
+    /// It does not open.
+    Refused,
+    /// Its history can be looked at.
+    History,
+    /// What is left of it can be read.
+    Rest,
+}
+
 /// The session host, the one port and, once opened, the project of a process (module docs).
 pub struct InProcessHost {
     /// `None` once the port was closed because it could not leave a released project's bus.
@@ -360,6 +380,9 @@ pub struct InProcessHost {
     /// Whether there is a way to confirm that a person is present.
     asks_a_person: bool,
     desk: Box<dyn RunDesk>,
+    damaged: Damaged,
+    /// The next project is opened for `journal.accept_loss@1`.
+    accepts_loss: bool,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -418,6 +441,33 @@ impl InProcessHost {
         session.machine_not_read = computer.not_read;
         session.machine_ignored = computer.ignored;
         Ok(session)
+    }
+
+    /// Lets `journal.replay_verify@1` start `program` as its worker, which must be `fid` of the same
+    /// build. Without it the command is refused. Call it before a project is opened.
+    pub fn with_verifier(mut self, program: PathBuf) -> InProcessHost {
+        self.composition.set_verifier(program);
+        self
+    }
+
+    /// Opens a project for reading also if its state cannot be read because it is damaged. The history can then
+    /// be checked and listed, and every other command that needs the project says what is damaged (D-134).
+    pub fn reading_damaged(mut self) -> InProcessHost {
+        self.damaged = Damaged::History;
+        self
+    }
+
+    /// Opens a project for writing also if its last entries are lost. Only for a session that runs
+    /// `journal.accept_loss@1` and nothing else: any other entry would cover the loss.
+    pub fn accepting_a_loss(&mut self) {
+        self.accepts_loss = true;
+    }
+
+    /// Reads what is left of a damaged project (D-134, part 3). Only for somebody who has asked for it and is
+    /// told what [`HostTransport::take_warnings`] says: the answers themselves do not say that something is
+    /// missing.
+    pub fn reading_the_rest(&mut self) {
+        self.damaged = Damaged::Rest;
     }
 
     /// A host over a given session host, roots and composition, with one port of `kind` on the
@@ -488,6 +538,8 @@ impl InProcessHost {
             display_units: Default::default(),
             asks_a_person,
             desk: Box::new(Quiet),
+            damaged: Damaged::Refused,
+            accepts_loss: false,
         })
     }
 
@@ -668,6 +720,16 @@ impl InProcessHost {
         if raw && port.principal_kind() != PrincipalKind::Human && !port.has_pending_upgrade() {
             return Err(raw_path_refused());
         }
+        if self.accepts_loss && port.has_pending_upgrade() {
+            // The confirmation would be an entry, and that would take the place of the first lost one.
+            return Err(HostError::bus(&BusError::Precondition(
+                PreconditionReason::False,
+                Detail::new(
+                    "a loss is accepted without a confirmation, which would be an entry itself and cover the loss; \
+                     leave out --confirm-human and name the project by its handle, such as root:work/housing",
+                ),
+            )));
+        }
         let opened = match &project {
             ProjectRef::Handle(handle) => self.open_handle(handle, mode)?,
             ProjectRef::RawPath(path) => {
@@ -683,7 +745,28 @@ impl InProcessHost {
         };
         let (uuid, found) = opened.lock_warnings();
         self.composition.warnings().lock_taken(uuid, found);
-        let (bus, guard) = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?.into_parts();
+        let store = opened.scan_store();
+        let read = (mode == OpenMode::Read).then_some(self.damaged);
+        let composed = if self.accepts_loss && mode == OpenMode::Write {
+            self.composition.compose_with_a_lost_end(opened)
+        } else {
+            self.composition.compose_project(opened)
+        };
+        let composed = composed.or_else(|e| match read {
+            Some(Damaged::Rest) if matches!(e, BusError::Internal(..)) => {
+                match self.composition.rest_of(Arc::clone(&store)) {
+                    Ok((composed, said)) => {
+                        self.composition.warnings().damaged(said);
+                        Ok(composed)
+                    }
+                    // Then its history is all that is left.
+                    Err(why) => self.composition.unreadable_project(store, e, Rest::None(why)),
+                }
+            }
+            Some(Damaged::History | Damaged::Rest) => self.composition.unreadable_project(store, e, Rest::Unasked),
+            _ => Err(tell(&store, e, if self.accepts_loss { &Rest::Accepting } else { &Rest::Unsaid })),
+        });
+        let (bus, guard) = composed.map_err(|e| HostError::bus(&e))?.into_parts();
         let Some(port) = self.port.as_mut() else { return Err(HostError::Bus(self.closed.clone())) };
         // Attach before the transport is handed out: a pending upgrade is recorded first. A
         // failed attach leaves the port on the no-project bus; the project is released.
@@ -878,7 +961,7 @@ impl BusPort for ScopedPort {
     fn confirm_human(&mut self) -> Result<(), ApiError> {
         self.port.confirm_human()
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
         if let Some(refused) =
             self.stop.as_ref().and_then(|s| s.refuses(call.command.as_str(), self.port.channel().kind))
         {
@@ -927,14 +1010,20 @@ impl BusPort for ScopedPort {
             self.on_settings = user;
         }
         if let Some(open) = self.open.as_ref().filter(|_| crate::runs::is_run(call)) {
-            let ran =
-                crate::runs::run(&self.composition, open, &self.ordinary, &mut self.port, self.desk.as_mut(), call);
+            let ran = crate::runs::run(
+                &self.composition,
+                open,
+                &self.ordinary,
+                &mut self.port,
+                self.desk.as_mut(),
+                (call, cancel),
+            );
             return ran.unwrap_or_else(|e| {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
             });
         }
         let (live, policy) = self.composition.recording();
-        let reply = crate::capture::session::call(&mut self.port, live, policy, call);
+        let reply = crate::capture::session::call(&mut self.port, live, policy, call, &cancel);
         let mut failed = Vec::new();
         for next in crate::capture::attachments(call, &reply) {
             if let ApiReply::Failed(error) = self.port.call(&next) {
@@ -977,7 +1066,7 @@ impl BusPort for ClosedPort {
         Err(self.error.clone())
     }
 
-    fn call(&mut self, _call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, _: &BusCall, _: Arc<dyn CancelFlag>) -> ApiReply {
         ApiReply::Failed(self.error.clone())
     }
 }
@@ -997,6 +1086,12 @@ impl HostPort {
     }
 }
 
+impl fmt::Debug for HostPort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostPort").finish_non_exhaustive()
+    }
+}
+
 impl BusPort for HostPort {
     fn channel(&self) -> ChannelInfo {
         self.port.channel()
@@ -1007,8 +1102,8 @@ impl BusPort for HostPort {
     fn confirm_human(&mut self) -> Result<(), ApiError> {
         self.port.confirm_human()
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
-        self.port.call(call)
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        self.port.call_cancellable(call, cancel)
     }
 }
 
@@ -1046,6 +1141,24 @@ impl HostTransport {
     /// Whether a project is open.
     pub fn has_project(&self) -> bool {
         self.project.is_some()
+    }
+
+    /// Ends the journal session of the open project with its `close` checkpoint (D-077). A drop does the
+    /// same, but hides a failure. The project is released with this transport and not before: its port
+    /// reads the database until then, and if a reader is the last to leave, the commits stay in SQLite's
+    /// log, as after a crash.
+    pub fn close(&mut self) -> Result<(), HostError> {
+        self.project.as_mut().map_or(Ok(()), |project| project.checkpoint().map(|_| ()))
+    }
+
+    /// Whether the project is damaged and only its history can be read.
+    pub(crate) fn is_unreadable(&self) -> bool {
+        self.warnings.is_unreadable()
+    }
+
+    /// Whether the last commits of the project are lost with the log of its database.
+    pub(crate) fn log_lost(&self) -> bool {
+        self.warnings.log_lost()
     }
 
     /// What the user has to know and no answer says, each once: that the lock of a program that did not

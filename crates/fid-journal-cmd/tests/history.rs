@@ -13,6 +13,7 @@ use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, CValue};
 use fid_journal::entry::HEADER_SHAPE;
+use fid_journal::verify::loss::LostEnd;
 use fid_journal::verify::{
     Anchor, Checked, Failure, FailureKind, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport, LIST_ENTRIES,
     VERIFY_CHAIN,
@@ -65,6 +66,7 @@ fn ctx(kind: ChannelKind, cancel: CancelToken) -> HandlerCtx {
 struct Asked {
     verify: Mutex<Vec<VerifyOptions>>,
     list: Mutex<Vec<ListQuery>>,
+    lost: Option<LostEnd>,
 }
 
 fn failed() -> Failure {
@@ -87,12 +89,17 @@ impl HistorySource for Asked {
             anchor: Anchor::Genesis,
             checked: Checked::default(),
             failure: Some(failed()),
+            damage: None,
         })
     }
 
     fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError> {
         self.list.lock().unwrap().push(query.clone());
-        Ok(ListPage { headers: Vec::new(), next: Some("token".into()) })
+        Ok(ListPage { headers: Vec::new(), next: Some("token".into()), incomplete: None })
+    }
+
+    fn lost_end(&self) -> Result<Option<LostEnd>, ReadError> {
+        Ok(self.lost.clone())
     }
 }
 
@@ -119,6 +126,41 @@ fn both_commands_are_registered_as_reads() {
         assert_eq!((def.id.as_str(), def.side_effect), (id, SideEffect::R0));
     }
     assert!(register_history(&mut set, &source).is_err());
+}
+
+/// REQ-018: the caller names the last entry that is there, and the event holds what is known of the lost ones.
+#[test]
+fn a_loss_is_accepted_with_its_last_entry_only() {
+    let human = ctx(ChannelKind::Gui, CancelToken::never());
+    let hash = |n: u8| format!("sha256:{}", format!("{n:02x}").repeat(32));
+    let ask = |lost: Option<LostEnd>, json: &str| {
+        let source: Arc<dyn HistorySource> = Arc::new(Asked { lost, ..Asked::default() });
+        let handler = HistoryHandler::new(HistoryOp::AcceptLoss, source);
+        handler.run_with_result(&NoView, &ValidParams::for_tests(parse(json.as_bytes()).unwrap()), &human)
+    };
+    let lost = LostEnd {
+        last: (7, fid_canon::Digest([7; 32])),
+        entries: [[9; 32], [8; 32]].into_iter().collect(),
+        known_to: Some(10),
+    };
+    let (events, result) = ask(Some(lost.clone()), r#"{"last_entry":"7"}"#).unwrap();
+    assert_eq!(result.unwrap(), parse(br#"{"known_lost":"2","last_entry":"7"}"#).unwrap());
+    let [event] = &events[..] else { panic!("{events:?}") };
+    assert_eq!(event.type_id().as_str(), "LostEntriesAccepted");
+    let want = format!(
+        r#"{{"entries":["{}","{}"],"known_to":"10","last_entry":"7","last_hash":"{}"}}"#,
+        hash(8),
+        hash(9),
+        hash(7)
+    );
+    assert_eq!(event.body(), &parse(want.as_bytes()).unwrap());
+    let none = |r: Result<_, HandlerError>| refusal(r.map(|_| CValue::Null));
+    for (lost, json) in [(Some(lost.clone()), r#"{"last_entry":"8"}"#), (None, r#"{"last_entry":"7"}"#)] {
+        assert_eq!(none(ask(lost, json)), ("precondition".to_string(), "false".to_string()));
+    }
+    for json in ["{}", r#"{"last_entry":"x"}"#] {
+        assert_eq!(none(ask(Some(lost.clone()), json)).0, "validation");
+    }
 }
 
 /// Every parameter reaches the read, and what is left out stays left out.
@@ -243,8 +285,17 @@ fn the_list_has_the_schema_of_a_header() {
     let page = |header: &CValue| CValue::Obj([("headers".to_string(), CValue::Arr(vec![header.clone()]))].into());
     let fits = |header: &CValue| schema.evaluate(&page(header), &NoHooks).is_ok();
 
-    let vectors = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/core/jrn/entry/vectors.json");
-    let CValue::Arr(vectors) = parse(&std::fs::read(vectors).unwrap()).unwrap() else { panic!("vectors") };
+    // Of every schema version.
+    let mut vectors = Vec::new();
+    for file in ["vectors", "replay_record", "profile_digest", "promoted"] {
+        let file = format!("{}/../../fixtures/core/jrn/entry/{file}.json", env!("CARGO_MANIFEST_DIR"));
+        let mut read = parse(&std::fs::read(file).unwrap()).unwrap();
+        if let CValue::Obj(o) = &mut read {
+            read = o.remove("vectors").unwrap();
+        }
+        let CValue::Arr(read) = read else { panic!("vectors") };
+        vectors.extend(read);
+    }
     let mut keys = std::collections::BTreeSet::new();
     for v in &vectors {
         let CValue::Obj(v) = v else { panic!("a vector") };

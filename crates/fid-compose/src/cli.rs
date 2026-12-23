@@ -11,7 +11,7 @@ use fid_cli::dispatch::{Advice, Channel, ChannelKind, TargetKind, TargetTranspor
 use fid_cli::target::{Connector, Holder, OpenError, OpenMode, ProjectRef};
 use fid_cli::tree::{emit, parse_tree, CliTree};
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError};
-use fid_surface::project;
+use fid_surface::project_noun;
 use fid_surface::roots::PrincipalKind;
 use fid_types::CommandId;
 
@@ -20,10 +20,26 @@ use crate::{host, HostError, HostTransport, InProcessHost};
 /// The command tree of the `fid` program: the manifest in force, which is also that of the bus
 /// ([`crate::Composition::workspace`]), as the command line sees it.
 pub fn workspace_tree() -> Result<CliTree, HostError> {
+    tree_of(None)
+}
+
+/// The part of [`workspace_tree`] that a call with these arguments needs: the commands of the noun that it
+/// names, else all of them, as for the help of the program or for a word that is no noun.
+pub fn workspace_tree_for(args: &[String]) -> Result<CliTree, HostError> {
+    if let Some(noun) = args.first().filter(|a| !a.starts_with('-')) {
+        let tree = tree_of(Some(noun))?;
+        if !tree.domains.is_empty() {
+            return Ok(tree);
+        }
+    }
+    tree_of(None)
+}
+
+fn tree_of(noun: Option<&str>) -> Result<CliTree, HostError> {
     let failed = |what: &str, e: &dyn Display| HostError::Internal(format!("{what}: {e}"));
     let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| failed("catalogue", &e))?;
     let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| failed("manifest", &e))?;
-    let projection = project(&manifest.bytes).map_err(|e| failed("projection", &e))?;
+    let projection = project_noun(&manifest.bytes, noun).map_err(|e| failed("projection", &e))?;
     let file = emit(&projection).map_err(|e| failed("command tree", &e))?;
     let mut tree = parse_tree(&file.bytes).map_err(|e| failed("command tree", &e))?;
     for (id, _) in crate::unwired_list() {
@@ -59,7 +75,7 @@ impl HostConnector {
     pub fn new(host: InProcessHost) -> Result<HostConnector, HostError> {
         let free = host.runs_without_project()?;
         let advice = host.advice();
-        Ok(HostConnector { host, free, advice })
+        Ok(HostConnector { host: host.reading_damaged(), free, advice })
     }
 }
 
@@ -84,6 +100,14 @@ impl Connector for HostConnector {
         // Nobody is asked to confirm what cannot run; the reason is the answer.
         self.host.check_running()?;
         self.host.confirm_human()
+    }
+
+    fn read_damaged(&mut self) {
+        self.host.reading_the_rest();
+    }
+
+    fn accept_loss(&mut self) {
+        self.host.accepting_a_loss();
     }
 
     fn runs_without_project(&self, command: &CommandId) -> bool {
@@ -157,6 +181,15 @@ struct Session {
     transport: HostTransport,
     kind: TargetKind,
     advice: Advice,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Err(e) = self.transport.close() {
+            // The commands are committed; only the checkpoint is missing (D-077).
+            eprintln!("warning: the journal has no checkpoint for this session: {e}");
+        }
+    }
 }
 
 impl BusTransport for Session {

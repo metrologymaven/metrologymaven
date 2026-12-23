@@ -56,7 +56,7 @@ The engine every app and surface stands on:
 - **REQ-CORE-001** The registry shall be the single source of command definitions: ID, parameters with units, result type, side-effect class, MCP projection and determinism class. Its manifest shall be content-addressed.
 - **REQ-CORE-002** When any surface invokes a command, the bus shall authenticate the principal from the channel (never from the request body) and enforce the side-effect class rules in CONSTITUTION §3.
 - **REQ-CORE-003** When a W1 or W2 command commits, the system shall append one journal entry to an append-only, hash-chained journal using RFC 8785 canonical JSON and SHA-256.
-- **REQ-CORE-004** The journal shall support branches, undo and redo. Agent W2 commands shall commit to an agent branch that only a human can promote.
+- **REQ-CORE-004** The journal shall support branches, undo and redo. Agent W2 commands shall commit to an agent branch by default; whoever promotes it is named (D-072).
 - **REQ-CORE-005** The replay engine shall support the exact, re-targeted, verifier, dry-run and cross-version-diff modes, and report `IDENTICAL | EQUIVALENT | DIVERGENT | NOT_REPLAYABLE`.
 - **REQ-CORE-006** The project model shall hold Part → Revision → Plan → Run, with stages for multiple parts or measurements, and an element tree with tags and metadata.
 - **REQ-CORE-007** When an input element changes (for example, the measured mesh is replaced), the dependency graph shall recompute every dependent element and journal the recompute as one entry.
@@ -82,7 +82,7 @@ REG (registry and manifest), BUS (execution, principals, classes), JRN (journal,
 The dividing principle is **one responsibility per stage of a command's life**: a command is *described* (REG), *executed under policy* (BUS), possibly *run as a job* (JOB), *recorded* (JRN) on *durable storage* (STO), and later *reconstructed or re-executed* (RPL). The document it changes is the *project model* (PRJ), and the *dependency graph* (DEP) keeps that document consistent when inputs change. This follows the parent's decomposition hints one for one, and each child maps to a crate-level boundary that the no-side-doors rules need anyway (only BUS reaches mutable state; only STO touches the disk).
 
 Shared responsibilities are resolved by ownership plus `depends_on`:
-- REQ-CORE-004 (agent branches): BUS routes agent commits to agent branches; JRN owns branches and the human-only promotion.
+- REQ-CORE-004 (agent branches): BUS routes agent commits to agent branches; JRN owns branches and promotion.
 - REQ-CORE-008 (crash safety): STO guarantees atomic durable commits; JRN guarantees an acknowledged append is durable; RPL restores state on restart.
 - REQ-CORE-009 (offline, no telemetry): STO owns the no-account operation and the telemetry switch; BUS guarantees no network use outside X1, I1 or D1 commands.
 

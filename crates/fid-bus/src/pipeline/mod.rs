@@ -10,7 +10,8 @@
 //!    (R0, R1) that carries `expected_head`, `idempotency_key` or `consumed_r1` is
 //!    `validation/schema`, since a read has no branch head to guard and no entry to carry
 //!    them;
-//! 3. **authorise**: [`check_raw_paths`] and [`check_handles`] (CORE.BUS.POL.FS REQ-001, REQ-029), then
+//! 3. **authorise**: [`crate::policy::fs::check_raw_paths`] and
+//!    [`crate::policy::fs::check_handles`] (CORE.BUS.POL.FS REQ-001, REQ-029), then
 //!    [`authorise`] (projection, approval and class checks): run, run as an approval, or
 //!    file a pending request;
 //! 4. **precondition**: [`Resolved::check_preconditions`];
@@ -18,7 +19,7 @@
 //!    ([`crate::route::SessionRouter`] in production); then the bus's own check, independent
 //!    of the router, that the name is a valid branch name (`validation/bad_branch_name`) and
 //!    that an `agent` principal's branch is either in the `agent/` namespace or carries an
-//!    independently verified human co-editing opt-in (`policy/agent_write_forbidden`); then
+//!    independently verified co-editing opt-in (`policy/agent_write_forbidden`); then
 //!    the branch's FIFO writer ticket ([`BranchLocks`], CORE.BUS.ROUTE REQ-005), held until
 //!    the call returns; then, under it, the guards: idempotency check (REQ-006..008, replaying
 //!    matching committed calls before `expected_head` and refusing mismatched arguments with
@@ -90,7 +91,9 @@
 //! their digests (the outputs, if the bus has an [`OutputSource`]), the entry time taken under the
 //! commit lock and,
 //! for a command registered with [`Bus::set_reason_param`], that parameter as the entry's
-//! `reason`. The stage writes no `human_assertion` and no `promoted_from`.
+//! `reason`. A bus with a replay context ([`Bus::set_replay_context`], D-076) adds what the call
+//! observed and decided. With a [`SessionStart`] (D-077) the first commit of the bus appends the
+//! `session_header` directly before its entry; the hooks judge both before either is appended. The stage writes no `human_assertion` and no `promoted_from`.
 //!
 //! [`Bus::run_handlers_as_system`] (REQ-009) runs resolve, validate, precondition, handler and
 //! effects for each listed command against one view and commits nothing; only a `system`
@@ -118,6 +121,7 @@ mod jobs;
 mod outputs;
 mod promote;
 mod rebuild;
+mod session;
 
 pub use egress::{EgressConfig, HandshakeHostsSource};
 pub use hooks::{CommitHook, CommitRecord, StagedFold, Watch};
@@ -126,6 +130,7 @@ pub use jobs::{
     StateSnapshotProvider, SubmittedJob,
 };
 pub use outputs::OutputSource;
+pub use session::SessionStart;
 
 use crate::error::{
     BusError, ConflictReason, Detail, IdempotencyMismatchReason, InternalReason, PolicyReason, PreconditionReason,
@@ -133,12 +138,13 @@ use crate::error::{
 };
 use crate::handler::{
     effects_check, own_entry, run_stage_extended, CancelToken, CheckedEvents, CheckedOutcome, Event, EventType,
-    ExecCaps, HandlerCtx, HandlerSet, StateView,
+    ExecCaps, HandlerCtx, HandlerError, HandlerSet, StateView,
 };
+use crate::observe::{CallRecord, EGRESS_RESPONSE, KEPT_ARGUMENTS, REQUEST_ID_KIND};
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
-use crate::policy::fs::{check_handles, check_raw_paths};
+use crate::policy::fs::{check_handles, check_paths, has_raw_path, no_full_paths};
 use crate::policy::projection::{
-    authorise, authorise_projection, is_mcp_channel, Decision, EntryOrigin, Filing, Projected, RecordContext,
+    asked_command, authorise, authorise_projection, is_mcp_channel, Ask, Decision, EntryOrigin, Filing, RecordContext,
     RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
 use crate::principal::{Channel, ChannelKind, JournalAppend, Principal, PrincipalKind, SessionTable};
@@ -156,10 +162,11 @@ use fid_journal::branch::{
     SessionId as JournalSessionId, AGENT_PREFIX, MAIN,
 };
 use fid_journal::stream::{CallOutcome, Locality, ProgramStepRef, Streams, ACTIVITY_STREAM};
+use fid_journal::verify::MAX_PAYLOAD_BYTES;
 use fid_journal::{
     build, idempotency_no_result_digest, AiAssistance, AppendRequest, CommandDraft, DraftBody, Entry, EntryDraft,
     EntryHash, EntryTime, IdempotencyRecord, IdempotencyWrite, Journal, JournalError, Manifests, OsSalts,
-    RecordedSalts, VerifiedEntry, GENESIS_PREV, MAX_IDEMPOTENCY_RESULT_BYTES,
+    RecordedSalts, ReplayRecord, VerifiedEntry, GENESIS_PREV, MAX_BLOBS, MAX_IDEMPOTENCY_RESULT_BYTES,
 };
 use fid_registry::{CommandDef, PredContext};
 use fid_types::{CommandId, Digest as TypesDigest, SideEffect};
@@ -330,7 +337,7 @@ pub struct SystemCall {
 
 /// The route stage's branch choice; [`crate::route::SessionRouter`] implements CORE.BUS.ROUTE's
 /// rules. The bus does not trust it on agent writes: whatever a router returns, an `agent`
-/// principal's commit or request branch must start with `agent/`, or carry a human co-editing
+/// principal's commit or request branch must start with `agent/`, or carry a co-editing
 /// opt-in independently verified against authoritative [`BranchState`], else
 /// `policy/agent_write_forbidden`.
 pub trait Router: Send + Sync {
@@ -359,7 +366,7 @@ pub trait Router: Send + Sync {
         let branch = BranchName::parse(&raw).map_err(|e| {
             BusError::Validation(ValidationReason::BadBranchName, Detail::new(&format!("routed branch: {e}")))
         })?;
-        Ok(RouteTarget { branch, coedited: false, create_agent_branch: None })
+        Ok(RouteTarget { branch, coedited: false, promotion: false, create_agent_branch: None })
     }
 
     /// Full routing decision for a pending request filing. Default delegates to
@@ -374,7 +381,7 @@ pub trait Router: Send + Sync {
         let branch = BranchName::parse(&raw).map_err(|e| {
             BusError::Validation(ValidationReason::BadBranchName, Detail::new(&format!("routed branch: {e}")))
         })?;
-        Ok(RouteTarget { branch, coedited: false, create_agent_branch: None })
+        Ok(RouteTarget { branch, coedited: false, promotion: false, create_agent_branch: None })
     }
 
     /// The session's working/open branch from which a lazily created `agent/<client>/<n>`
@@ -391,6 +398,10 @@ pub trait Router: Send + Sync {
     /// Confirms a tentative `agent/<client>/<n>` reservation once its commit has appended (or
     /// reached `AppendOutcome::Unknown`). Default is a no-op.
     fn confirm_agent_branch(&self, _channel: &dyn Channel, _branch: &BranchName) {}
+
+    /// All of `source` has been promoted, by whomever. The next commit of the session that works on it
+    /// begins a new branch from the target, so that it can be promoted as well. Default is a no-op.
+    fn promoted(&self, _source: &BranchName) {}
 
     /// Cross-thread equivalent of [`Router::release_tentative_branch`] keyed by an owned
     /// [`SessionHandle`] for long-running commands (`CORE.BUS.PIPE.STAGE` REQ-004). Default is
@@ -492,7 +503,7 @@ impl AppendFailure {
     }
 }
 
-/// Whether nothing was appended when `Journal::append` returned `e`. Only `append_failed` (a
+/// Whether nothing was appended when `Journal::append` returned `e`. Only [`JournalError::AppendFailed`] (a
 /// write or COMMIT that failed, including after the COMMIT, and every append of a journal
 /// poisoned by one) and `chain_invalid` have an unknown outcome; every other error is a
 /// refusal checked before anything is written.
@@ -506,6 +517,8 @@ pub fn append_outcome(e: &JournalError) -> AppendOutcome {
         | JournalError::TimeRegressed { .. }
         | JournalError::TimeAhead { .. }
         | JournalError::EmptyStream(_)
+        | JournalError::NotSaved(_)
+        | JournalError::Newer(_)
         | JournalError::ReadOnly(_)
         | JournalError::NotOpened { .. } => AppendOutcome::NotAppended,
     }
@@ -532,7 +545,9 @@ pub fn journal_error(e: &JournalError) -> BusError {
             BusError::Precondition(PreconditionReason::False, Detail::new(&format!("clock: {e}")))
         }
         JournalError::ReadOnly(_) => BusError::Precondition(PreconditionReason::ProjectLocked, d),
+        JournalError::Newer(_) => BusError::Precondition(PreconditionReason::False, d),
         JournalError::AppendFailed(_)
+        | JournalError::NotSaved(_)
         | JournalError::MissingBlob(_)
         | JournalError::ChainInvalid(_)
         | JournalError::EmptyStream(_)
@@ -640,6 +655,8 @@ pub(crate) struct BusHandle {
     pub(crate) branches: Option<Arc<dyn BranchState>>,
     pub(crate) outputs: Option<Arc<dyn OutputSource>>,
     pub(crate) reasons: Arc<BTreeMap<String, String>>,
+    pub(crate) session: Option<Arc<dyn SessionStart>>,
+    pub(crate) replay: Option<Arc<BTreeMap<String, String>>>,
     pub(crate) probe: Arc<dyn StageProbe>,
     pub(crate) egress: Option<Arc<EgressConfig>>,
     pub(crate) handshake_hosts: Option<Arc<dyn HandshakeHostsSource>>,
@@ -662,6 +679,8 @@ pub struct Bus {
     decision_state: Option<Arc<dyn DecisionState>>,
     scheduler: Option<Arc<dyn JobScheduler>>,
     snapshot_provider: Option<Arc<dyn StateSnapshotProvider>>,
+    /// The calls come from entries (D-107), so a path is what the project has kept of it.
+    recorded: bool,
 }
 
 impl fmt::Debug for Bus {
@@ -683,7 +702,7 @@ pub(crate) fn invariant(detail: &str) -> BusError {
 /// Project handlers name their immutable content in the signed event body.
 /// Attach it to the same journal append so copy and garbage collection see
 /// the references. Only the top-level list in a project operation is trusted.
-fn project_blob_refs(events: &[Event]) -> Result<Vec<Digest>, BusError> {
+pub fn project_blob_refs(events: &[Event]) -> Result<Vec<Digest>, BusError> {
     let mut addresses = BTreeSet::new();
     for e in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
         let CValue::Obj(fields) = e.body() else { continue };
@@ -738,7 +757,7 @@ fn locality(kind: ChannelKind) -> Locality {
 /// The bus's own branch check, independent of the [`Router`]: an `agent` principal commits and
 /// files requests only on a branch it owns as an agent ([`Owner::Agent`], the `agent/`
 /// namespace; CONSTITUTION §3), OR on a non-agent branch when `route.coedited` is set AND
-/// authoritative [`BranchState`] independently confirms a recorded human co-editing opt-in for
+/// authoritative [`BranchState`] independently confirms a recorded co-editing opt-in for
 /// that branch and agent session (REQ-002).
 fn check_agent_branch(
     principal: &Principal,
@@ -765,12 +784,17 @@ pub(crate) fn check_agent_branch_with_sid(
 ) -> Result<(), BusError> {
     let name = &route.branch;
     if principal.kind() == PrincipalKind::Agent {
-        if name.owner() != Owner::Agent {
+        if route.promotion {
+            // The commit stage lets no other entry through this way.
+            if name.owner() == Owner::Agent || route.coedited || route.create_agent_branch.is_some() {
+                return Err(invariant("a promotion is routed to a branch that takes none"));
+            }
+        } else if name.owner() != Owner::Agent {
             if !route.coedited {
                 return Err(BusError::Policy(
                     PolicyReason::AgentWriteForbidden,
                     Detail::new(&format!(
-                        "an agent writes only to an {AGENT_PREFIX} branch unless human co-editing is opted in; \
+                        "an agent writes only to an {AGENT_PREFIX} branch unless co-editing is allowed there; \
                          the call was routed to {name}"
                     )),
                 ));
@@ -796,7 +820,7 @@ pub(crate) fn check_agent_branch_with_sid(
                 return Err(BusError::Policy(
                     PolicyReason::AgentWriteForbidden,
                     Detail::new(&format!(
-                        "no recorded human co-editing opt-in on branch {name} for agent session {}",
+                        "no recorded co-editing opt-in on branch {name} for agent session {}",
                         sid.as_str()
                     )),
                 ));
@@ -811,7 +835,7 @@ pub(crate) fn check_agent_branch_with_sid(
                 }
             }
         }
-    } else if route.coedited || route.create_agent_branch.is_some() {
+    } else if route.coedited || route.promotion || route.create_agent_branch.is_some() {
         return Err(invariant("non-agent principal cannot carry agent routing flags"));
     }
     Ok(())
@@ -993,6 +1017,14 @@ pub(crate) struct TargetOwned {
     pub(crate) _ticket: BranchTicket,
 }
 
+/// What the idempotency key of a call says.
+enum Known {
+    /// Nothing yet: the key to record, if there is one.
+    New(Option<(String, Digest)>),
+    /// The call was committed before.
+    Replay { entry: EntryHash, result: Option<CValue>, events: Vec<Event> },
+}
+
 /// Result of the route guard: proceed to handler/commit under `Target`, or short-circuit with
 /// a verified idempotency replay.
 enum GuardOutcome<'r, 'c> {
@@ -1168,6 +1200,17 @@ impl BusHandle {
         Ok(GENESIS_PREV)
     }
 
+    /// The head at which a new branch leaves `source`: that of the branch table, for the newest entry can be
+    /// the header of a session, which is no state that work starts from (D-077). Without a table it is that
+    /// entry.
+    pub(crate) fn fork_head(&self, source: &str) -> Result<Digest, BusError> {
+        let table = self.branches.as_ref().map(|state| state.branches()).transpose()?;
+        match table.as_ref().and_then(|table| table.head(source)) {
+            Some(head) => Ok(Digest(head.to_bytes())),
+            None => self.resolve_branch_head(source),
+        }
+    }
+
     /// Checks `(branch, key)` against the idempotency table: mismatched arguments fail with
     /// `idempotency_mismatch/args_digest_differs`, matching arguments decode and verify the
     /// stored result, branch binding, committed entry events, and replay kind consistency, and
@@ -1319,6 +1362,7 @@ impl BusHandle {
             reason,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: def.id.clone(),
                 major: def.major,
@@ -1332,16 +1376,22 @@ impl BusHandle {
                 outputs: Vec::new(),
                 algorithms: validated.algorithms(),
                 event_sources: sources.to_vec(),
+                replay: None,
             }),
         })
     }
 
-    /// The record a hook sees of `built`, a command entry or a move of the head.
+    /// The replay record of a call for its entry, `None` on a bus that records none.
+    pub(crate) fn replay_record(&self, record: &CallRecord) -> Result<Option<Box<ReplayRecord>>, BusError> {
+        self.replay.as_ref().map(|context| record.snapshot(context).map(Box::new)).transpose()
+    }
+
+    /// The record a hook sees of `built`, a command entry, a session header or a move of the head.
     fn record<'b>(&self, built: &'b Built, decided_at: Digest) -> Result<CommitRecord<'b>, BusError> {
         let d = &built.draft;
         let c = match &d.body {
             DraftBody::Command(c) => c,
-            DraftBody::HeadMove(_) => {
+            DraftBody::HeadMove(_) | DraftBody::SessionHeader(_) => {
                 return Ok(CommitRecord {
                     origin: None,
                     journal: None,
@@ -1378,6 +1428,7 @@ impl BusHandle {
     fn commit_common(
         &self,
         reserved: Option<&RecordedSalts>,
+        Deed { cancel, acted, landed }: Deed<'_>,
         route: &RouteTarget,
         branch: &str,
         expected_head: Digest,
@@ -1414,8 +1465,9 @@ impl BusHandle {
                         Detail::new(&format!("branch {branch} already has entry {existing} before lazy creation")),
                     ));
                 }
-                let fork_now = self.resolve_branch_head(create.fork_from_branch.as_str())?;
-                if fork_now != create.fork_from {
+                let fork_now = self.fork_head(create.fork_from_branch.as_str())?;
+                // A deed is recorded all the same, on a branch that leaves its source where it was.
+                if fork_now != create.fork_from && !acted {
                     return Err(BusError::Conflict(
                         ConflictReason::HeadMoved,
                         Detail::new(&format!(
@@ -1464,12 +1516,22 @@ impl BusHandle {
             draft.logical_parent = Some(moved.to);
             draft.body = DraftBody::HeadMove(moved);
         }
-        if let Some(source_head) = promote::source_of(events, branch)? {
-            draft.logical_parent = Some(source_head);
+        match promote::source_of(events, branch)? {
+            Some(source_head) => draft.logical_parent = Some(source_head),
+            None if route.promotion => return Err(invariant("a promotion that promotes nothing")),
+            None => {}
         }
         if let (DraftBody::Command(cmd), Some(source)) = (&mut draft.body, &self.outputs) {
             cmd.outputs = outputs::checked(source.outputs(branch, events)?)?;
         }
+        // The header of the session goes directly before its first entry (D-077).
+        let opening = match &self.session {
+            None => None,
+            Some(session) => session.pending(tail_hash)?.map(|mut header| {
+                header.time = self.env.now();
+                header
+            }),
+        };
         draft.time = self.env.now();
         // Prepare optional idempotency row before staging hooks / appending.
         let idem_write = match idempotency {
@@ -1501,29 +1563,64 @@ impl BusHandle {
             None => None,
         };
         // 2. build.
-        let built = self.build(draft, tail_seq, tail_hash, reserved)?;
-        // 3. stage and precommit.
+        let opening = opening.map(|header| self.build(header, tail_seq, tail_hash, None)).transpose()?;
+        let (tail_seq, tail_hash) = match &opening {
+            Some(b) => (b.entry.header.seq, b.entry.header.hash),
+            None => (tail_seq, tail_hash),
+        };
         let blobs = project_blob_refs(events)?;
-        let staged = self.hooks.stage(&[(self.record(&built, decided_at)?, events.as_slice())])?;
+        let built = if !has_record(&draft) {
+            self.build(draft, tail_seq, tail_hash, reserved)?
+        } else {
+            // A replay record is never the reason why a command cannot commit (D-076).
+            let fits = blobs.len().saturating_add(source_count(&draft)) <= MAX_BLOBS;
+            let whole = if fits { self.build(draft.clone(), tail_seq, tail_hash, reserved) } else { Err(no_room()) };
+            match whole {
+                Ok(built) if payload_fits(&built.entry)? => built,
+                _ => {
+                    limit_record(&mut draft);
+                    self.build(draft, tail_seq, tail_hash, reserved)?
+                }
+            }
+        };
+        // 3. stage and precommit.
+        let command = (self.record(&built, decided_at)?, events.as_slice());
+        let staged = match &opening {
+            Some(b) => self.hooks.stage(&[(self.record(b, decided_at)?, &[]), command])?,
+            None => self.hooks.stage(&[command])?,
+        };
         // 4. append on the tail of step 1 (atomically with idempotency when present).
+        let opening = opening.map(|b| {
+            Box::new(AppendRequest {
+                expected_prev: Some(b.entry.header.prev),
+                salts: Some(RecordedSalts(b.entry.payload.salts)),
+                ..AppendRequest::new(b.draft)
+            })
+        });
         let Built { draft, entry } = built;
         let req = AppendRequest {
             draft,
             blobs,
             expected_prev: Some(tail_hash),
             salts: Some(RecordedSalts(entry.payload.salts)),
+            // In the same transaction: the journal gets both entries or neither (D-077).
+            opening,
         };
+        // The last moment to stop (D-093, 3).
+        cancel.map_or(Ok(()), |c| c.check("cancel requested before the commit"))?;
         let append_res = match idem_write {
             Some(idem) => self.journal.append_idempotent(req, idem),
             None => self.journal.append(req),
         };
         let hash = match append_res {
             Ok(hash) => {
+                landed.set(Landed::Yes);
                 confirm_reservation();
                 hash
             }
             Err(f) => {
                 if f.outcome == AppendOutcome::Unknown {
+                    landed.set(Landed::Unknown);
                     // The entry may have landed without being folded: keep the branch bound and poison.
                     confirm_reservation();
                     self.poison();
@@ -1565,6 +1662,8 @@ impl BusHandle {
         let mut confirm = || reservation.confirm();
         self.commit_common(
             ctx.entry_salts(),
+            // The scheduler has ended the job as succeeded: from then on nobody can cancel it.
+            Deed { cancel: None, acted: ctx.has_acted_outside(), landed: &Cell::default() },
             route,
             branch,
             head,
@@ -1602,6 +1701,61 @@ impl BusHandle {
     }
 }
 
+/// How many files the replay record of `draft` names.
+fn source_count(draft: &EntryDraft) -> usize {
+    match &draft.body {
+        DraftBody::Command(CommandDraft { replay: Some(record), .. }) => record.blobs().len(),
+        _ => 0,
+    }
+}
+
+fn has_record(draft: &EntryDraft) -> bool {
+    matches!(&draft.body, DraftBody::Command(CommandDraft { replay: Some(_), .. }))
+}
+
+fn no_room() -> BusError {
+    invariant("the entry has no room for its replay record")
+}
+
+fn payload_fits(entry: &Entry) -> Result<bool, BusError> {
+    let bytes = to_canonical_bytes(&entry.payload.to_value())
+        .map_err(|e| invariant(&format!("the payload is not canonical: {e}")))?;
+    Ok(bytes.len() <= MAX_PAYLOAD_BYTES)
+}
+
+/// Leaves only the context in the replay record of `draft`, and says so.
+fn limit_record(draft: &mut EntryDraft) {
+    if let DraftBody::Command(CommandDraft { replay: Some(record), .. }) = &mut draft.body {
+        let context = std::mem::take(&mut record.context);
+        let gaps = [crate::observe::RECORD_LIMIT.to_string()].into();
+        **record = ReplayRecord { context, gaps, ..ReplayRecord::default() };
+    }
+}
+
+/// Whoever approves such a request could not see what it does, nor could it be run.
+fn not_whole() -> BusError {
+    let why = "a request cannot hold arguments that the journal does not keep whole";
+    BusError::Validation(ValidationReason::Schema, Detail::new(why))
+}
+
+/// Whether the entry of a call is in the journal.
+#[derive(Clone, Copy, Default)]
+enum Landed {
+    #[default]
+    No,
+    Unknown,
+    Yes,
+}
+
+/// What the commit of a call has to know of what the call did.
+struct Deed<'a> {
+    /// What stops the commit.
+    cancel: Option<&'a CancelToken>,
+    /// The command has acted outside the project.
+    acted: bool,
+    landed: &'a Cell<Landed>,
+}
+
 /// Stage 3 outcome when proceeding to Stage 4..8.
 enum Stage3Exec {
     Handler { approval: Option<Event> },
@@ -1630,6 +1784,8 @@ impl Bus {
             branches: None,
             outputs: None,
             reasons: Arc::new(BTreeMap::new()),
+            session: None,
+            replay: None,
             probe: Arc::new(NoProbe),
             egress: None,
             handshake_hosts: None,
@@ -1647,6 +1803,7 @@ impl Bus {
             decision_state: None,
             scheduler: None,
             snapshot_provider: None,
+            recorded: false,
         }
     }
 
@@ -1666,6 +1823,19 @@ impl Bus {
     /// Sets what names the entities that a commit changes. Without it the bus records no outputs.
     pub fn set_output_source(&mut self, source: Arc<dyn OutputSource>) {
         self.handle.outputs = Some(source);
+    }
+
+    /// Sets what opens the journal session of this bus. Without it no `session_header` is
+    /// written.
+    pub fn set_session_start(&mut self, session: Arc<dyn SessionStart>) {
+        self.handle.session = Some(session);
+    }
+
+    /// Commits a replay record with every entry ([`crate::observe`], D-076). `context` holds
+    /// the inputs that all handlers of the project share. Only a composition whose handlers
+    /// record everything they observe may set it: the record claims that nothing is missing.
+    pub fn set_replay_context(&mut self, context: BTreeMap<String, String>) {
+        self.handle.replay = Some(Arc::new(context));
     }
 
     /// Records the top-level string parameter `field` of `command` as its entries' `reason`
@@ -1701,6 +1871,11 @@ impl Bus {
     /// for commands marked via [`Bus::mark_long_running`] (`REQ-004`, `AC-4`).
     pub fn set_job_scheduler(&mut self, scheduler: Arc<dyn JobScheduler>) {
         self.scheduler = Some(scheduler);
+    }
+
+    /// Makes this the bus on which a replay runs one recorded command again.
+    pub(crate) fn set_recorded(&mut self) {
+        self.recorded = true;
     }
 
     /// Attaches an optional [`StateSnapshotProvider`] supplying owned [`StateView`] snapshots
@@ -1816,33 +1991,98 @@ impl Bus {
         allow_async: bool,
         at: &Cell<Option<Stage>>,
     ) -> Result<CommandResult, BusError> {
+        let (running, landed) = (Cell::new(None), Cell::default());
+        self.run_stages(call, inv, extras, allow_async, at, (&running, &landed)).map_err(|e| {
+            if !running.take().is_some_and(|ctx: HandlerCtx| ctx.has_acted_outside()) {
+                return e;
+            }
+            // The caller has to know that something was done, and whether an entry tells it: who does it
+            // again because none seems to be there does it twice.
+            e.after(match landed.get() {
+                Landed::No => "the command has already acted, and the journal does not hold it",
+                Landed::Unknown => "the command has already acted, and it is not known whether the journal holds it",
+                Landed::Yes => "the command has already acted, and the journal holds its entry",
+            })
+        })
+    }
+
+    /// The stages of a call. `running` holds its context until it is done with its entry, and `landed` says
+    /// whether that is in the journal.
+    fn run_stages(
+        &self,
+        call: &Call<'_>,
+        inv: &Invocation,
+        extras: ExecuteExtras,
+        allow_async: bool,
+        at: &Cell<Option<Stage>>,
+        (running, landed): (&Cell<Option<HandlerCtx>>, &Cell<Landed>),
+    ) -> Result<CommandResult, BusError> {
         // 1. resolve
         self.enter(at, Stage::Resolve)?;
         let derived = call.sessions.derive_principal(call.channel).inspect_err(|_| at.set(None))?;
+        // `request.file_request@1` names the command that the request is for: that command goes
+        // through the same stages, and the authorise stage files it instead of running it.
+        let asked = if inv.command.name() == FILE_REQUEST && inv.command.major() == 1 {
+            self.handle.table.resolve_id(&inv.command, &derived)?;
+            if inv.approval_of.is_some() || !inv.consumed_r1.is_empty() || inv.program_step.is_some() {
+                return Err(BusError::Validation(
+                    ValidationReason::Schema,
+                    Detail::new("a request takes no approval, consumed results or program step"),
+                ));
+            }
+            let (command, params) = asked_command(&inv.params)?;
+            Some(Invocation { command, params, ..inv.clone() })
+        } else {
+            None
+        };
+        let filing = asked.is_some();
+        let inv = asked.as_ref().unwrap_or(inv);
+        let ask = match &inv.approval_of {
+            _ if filing => Ask::File,
+            Some(request) => Ask::Approve(request),
+            None => Ask::Run,
+        };
         let resolved = self.handle.table.resolve_id(&inv.command, &derived)?;
         let def = resolved.def();
-        if self.without_handler.contains(&inv.command)
-            && (is_mcp_channel(call.channel.kind()) || derived.kind() == PrincipalKind::Agent)
-            && authorise_projection(ChannelKind::Mcp, def)? == Projected::PendingRequest
-        {
-            return Err(crate::validate::unknown_command(&def.id, def.major));
+        if filing {
+            if is_mcp_channel(call.channel.kind()) || derived.kind() == PrincipalKind::Agent {
+                authorise_projection(ChannelKind::Mcp, def)?;
+            }
+            // Nobody could carry it out.
+            if self.without_handler.contains(&inv.command) {
+                return Err(crate::validate::unknown_command(&def.id, def.major));
+            }
         }
         // 2. validate
         self.enter(at, Stage::Validate)?;
-        let validated = resolved.validate_value(&inv.params, call.view).map_err(BusError::from)?;
+        let mut validated = resolved.validate_value(&inv.params, call.view).map_err(BusError::from)?;
         let read = is_read(def.side_effect);
+        // The handler may keep less of its arguments in the journal (D-110).
+        let kept = self.handle.handlers.kept_params(inv.command.as_str(), validated.params());
+        let shortened = kept.is_some();
+        if let Some(kept) = kept {
+            validated.keep(def, kept);
+        }
         if read {
             read_envelope(inv)?;
         }
         // 3. authorise
         self.enter(at, Stage::Authorise)?;
-        check_raw_paths(&derived, def, &inv.params)?;
+        check_paths(&derived, def, &inv.params, self.recorded)?;
         check_handles(def, &inv.params)?;
+        if inv.idempotency_key.is_some() && (shortened || has_raw_path(def, &inv.params)) {
+            // The project keeps the name of the file only, so another file of that name would pass for a
+            // retry (D-110).
+            return Err(BusError::Validation(
+                ValidationReason::Schema,
+                Detail::new("an idempotency key needs arguments that the journal keeps whole, not a path"),
+            ));
+        }
         let ExecuteExtras { egress_approval, owned_view, job_opts } = extras;
         let (principal, exec_mode, idem_kind) = if def.side_effect == SideEffect::X1 {
             let (principal, decision) = authorise_egress(
                 call,
-                inv,
+                ask,
                 &derived,
                 def,
                 &validated,
@@ -1851,6 +2091,7 @@ impl Bus {
                 self.handle.env.as_ref(),
             )?;
             match decision {
+                EgressDecision::File(_) if shortened => return Err(not_whole()),
                 EgressDecision::File(filing) => {
                     return self.file(call, inv, &principal, &filing, (&resolved, &validated), at)
                 }
@@ -1879,10 +2120,10 @@ impl Bus {
                     Detail::new("egress_approval applies to X1 commands only"),
                 ));
             }
-            let authorised =
-                authorise(call.sessions, call.channel, def, validated.params(), inv.approval_of.as_ref(), call.view)?;
+            let authorised = authorise(call.sessions, call.channel, def, validated.params(), ask, call.view)?;
             let (principal, decision) = authorised.into_parts();
             let (approval, idem_kind) = match decision {
+                Decision::File(_) if shortened => return Err(not_whole()),
                 Decision::File(filing) => {
                     return self.file(call, inv, &principal, &filing, (&resolved, &validated), at)
                 }
@@ -1905,12 +2146,18 @@ impl Bus {
         // 4. precondition
         self.enter(at, Stage::Precondition)?;
         resolved.check_preconditions(validated.params(), call.roots)?;
+        let seed = self.handle.env.seed();
+        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?;
+        if shortened {
+            ctx.record().gap(KEPT_ARGUMENTS)?;
+        }
+        running.set(Some(ctx.clone()));
         // 5. route
         let target = if read {
             None
         } else {
             self.enter(at, Stage::Route)?;
-            match self.route(call, inv, &principal, def, validated.entry_params(), idem_kind)? {
+            match self.route(call, inv, &principal, def, &validated, idem_kind, &ctx)? {
                 GuardOutcome::Proceed(t) => Some(t),
                 GuardOutcome::Replay { entry, result, events } => {
                     self.handle.refuse_if_poisoned()?;
@@ -1922,6 +2169,7 @@ impl Bus {
             }
         };
 
+        ctx.stops_call().check("cancel requested before the handler")?;
         // Long-running job hand-off (REQ-004, REQ-005, AC-4, AC-5): only for live (non-dry-run)
         // commands explicitly registered as long-running. Fast path for R0 / sync commands does
         // a single `BTreeSet::is_empty()` check with zero allocations or locks.
@@ -1952,6 +2200,8 @@ impl Bus {
                 self.handle.refuse_if_poisoned()?;
             }
             let (snap_branch, expected_head, read_branch) = match &target {
+                // The guard has found that the call's state is that of a branch that is still to be made.
+                Some(t) if t.create_agent_branch.is_some() => (t.branch.clone(), call.view.head(), None),
                 Some(t) => (t.branch.clone(), t.head, None),
                 None => {
                     let b = self.handle.router.branch(&principal, call.channel, def)?;
@@ -2008,6 +2258,9 @@ impl Bus {
                     (DeferredMode::Read(DeferredReadState { branch, locality: locality(call.channel.kind()) }), None)
                 }
             };
+            if shortened {
+                base_ctx.record().gap(KEPT_ARGUMENTS)?;
+            }
             let submitted = build_submitted_job(
                 self.handle.clone(),
                 inv.clone(),
@@ -2029,8 +2282,8 @@ impl Bus {
 
         // 6. handler  &  7. effects
         self.enter(at, Stage::Handler)?;
-        let seed = self.handle.env.seed();
-        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?
+        ctx.stops_call().check("cancel requested before the handler")?;
+        let ctx = ctx
             .with_review_branch(if principal.kind() == PrincipalKind::Agent {
                 self.handle.router.review_branch(call.channel)?
             } else {
@@ -2040,6 +2293,10 @@ impl Bus {
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;
+                if !inv.dry_run {
+                    ctx.acted_outside();
+                }
+                ctx.record().gap(EGRESS_RESPONSE)?;
                 self.enter(at, Stage::Effects)?;
                 effects_check(def, &sent.events)?;
                 resolved.validate_result(&sent.result)?;
@@ -2088,11 +2345,16 @@ impl Bus {
                     inv.dry_run,
                     self.handle.handshake_hosts.as_deref(),
                     &append_unknown,
+                    &self.handle.table,
                 );
                 if own.is_some() && append_unknown.get() {
                     self.handle.poison();
                 }
                 let ran = ran?;
+                if !inv.dry_run && ctx.stops_commit(def.side_effect).is_none() {
+                    // A machine has moved, or the like.
+                    ctx.acted_outside();
+                }
                 self.enter(at, Stage::Effects)?;
                 let committed = ran.committed();
                 if committed.is_some() != own.is_some() {
@@ -2113,6 +2375,7 @@ impl Bus {
                 if let Some(entry) = committed {
                     return Ok(CommandResult::Done { result, events, entry: Some(entry), activity: None });
                 }
+                no_full_paths(def, &inv.params, validated.entry_params(), &events, ctx.record())?;
                 if unchanged {
                     return Ok(if inv.dry_run {
                         CommandResult::DryRun { events }
@@ -2181,40 +2444,64 @@ impl Bus {
             unset_time(),
         )?;
         draft.agent_coedited = target.coedited;
-        // The last moment to stop: from here on the entry is written. What a command has already
-        // done outside the project (sent, moved a machine) is always recorded.
-        let inside = matches!(def.side_effect, SideEffect::W1 | SideEffect::W2 | SideEffect::W3);
-        if inside && ctx.cancel().is_cancelled() {
-            let detail = Detail::new("cancel requested before the commit");
-            return Err(BusError::Cancelled(crate::error::CancelledReason::Requested, detail));
+        if let DraftBody::Command(c) = &mut draft.body {
+            c.replay = self.handle.replay_record(ctx.record())?;
+            ctx.record().add_algorithms(&mut c.algorithms)?;
         }
         let hash = self.commit(
             &mut target,
-            (&principal, ctx.entry_salts()),
+            (
+                &principal,
+                ctx.entry_salts(),
+                Deed { cancel: ctx.stops_commit(def.side_effect), acted: ctx.has_acted_outside(), landed },
+            ),
             call.channel,
             draft,
             &mut events,
             result.as_ref(),
         )?;
+        running.set(None);
         // REQ-011 / AC-11: place prepared files STRICTLY AFTER commit returns Ok(hash).
         prepared.place_all()?;
         Ok(CommandResult::Done { result, events, entry: Some(hash), activity: None })
     }
 
-    /// The route stage of a commit-class call.
+    /// The route stage of a commit-class call. What the handler does ahead ([`Handler::ahead`]) comes
+    /// before the call queues for the branch.
+    #[allow(clippy::too_many_arguments)]
     fn route<'r, 'c>(
         &'r self,
         call: &Call<'c>,
         inv: &Invocation,
         principal: &Principal,
         def: &CommandDef,
-        entry_params: &CValue,
+        validated: &Validated,
         idem_kind: IdempotencyKind<'_>,
+        ctx: &HandlerCtx,
     ) -> Result<GuardOutcome<'r, 'c>, BusError> {
         let route_target = self.handle.router.route(principal, call.channel, def, self.handle.journal.as_ref())?;
         let reservation = TentativeReservationGuard::new(self.handle.router.as_ref(), call.channel, &route_target);
         check_agent_branch(principal, &route_target, call.channel, self.handle.branches.as_deref())?;
-        self.guard(call, inv, principal, route_target, reservation, entry_params, idem_kind)
+        // An approval holds for one run only, and only the look at the head after the call has its turn
+        // tells whether somebody else has used it. So nothing is done ahead on the strength of one.
+        let may = !inv.dry_run && inv.approval_of.is_none() && def.side_effect != SideEffect::X1;
+        if may && !self.long_running.contains(&inv.command) {
+            // Nothing is done for a call that the guard will refuse, or answer from an earlier one.
+            let new = match self.known(inv, route_target.branch.as_str(), validated.entry_params(), idem_kind)? {
+                Known::New(_) => true,
+                Known::Replay { .. } => false,
+            };
+            let expected = match inv.expected_head {
+                Some(head) => self.base(&route_target, call.channel)?.0 == head,
+                None => true,
+            };
+            if let (true, true, Ok(handler)) = (new, expected, self.handle.handlers.get(inv.command.as_str())) {
+                self.handle.refuse_if_poisoned()?;
+                ctx.cancel().check("cancel requested before the handler")?;
+                handler.ahead(validated.params(), ctx).map_err(HandlerError::into_bus_error)?;
+            }
+        }
+        self.guard(call, inv, principal, route_target, reservation, validated.entry_params(), idem_kind, ctx)
     }
 
     /// The branch's writer ticket (CORE.BUS.ROUTE REQ-005; taken while the call holds no
@@ -2236,55 +2523,42 @@ impl Bus {
         reservation: TentativeReservationGuard<'r, 'c>,
         entry_params: &CValue,
         idem_kind: IdempotencyKind<'_>,
+        ctx: &HandlerCtx,
     ) -> Result<GuardOutcome<'r, 'c>, BusError> {
-        let ticket = self.handle.sync.branch_locks.acquire(&route.branch)?;
+        let ticket = self.handle.sync.branch_locks.acquire_unless(&route.branch, &ctx.stops_call())?;
         // Re-verify co-editing / agent branch authority immediately after acquiring the branch
         // ticket so a revocation that committed while we queued fails fast before any work.
         check_agent_branch(principal, &route, call.channel, self.handle.branches.as_deref())?;
         let branch = route.branch.as_str().to_string();
 
-        let idempotency = if let Some(key) = inv.idempotency_key.as_deref() {
-            validate_idempotency_key(key)?;
-            let req_args = match idem_kind {
-                IdempotencyKind::Run => args_digest(&inv.command, entry_params)?,
-                IdempotencyKind::RunApproved { request, .. } => {
-                    approval_args_digest(&inv.command, entry_params, request)?
-                }
-                IdempotencyKind::File { .. } => filing_args_digest(&inv.command, entry_params)?,
-            };
-            match self.handle.check_idempotency(&branch, key, req_args, idem_kind)? {
-                IdempotencyDecision::Replay { entry, result, events } => {
-                    return Ok(GuardOutcome::Replay { entry, result, events });
-                }
-                IdempotencyDecision::Proceed => Some((key.to_string(), req_args)),
-            }
-        } else {
-            None
+        let acted = ctx.has_acted_outside();
+        let idempotency = match self.known(inv, &branch, entry_params, idem_kind) {
+            Ok(Known::New(key)) => key,
+            Ok(Known::Replay { entry, result, events }) => return Ok(GuardOutcome::Replay { entry, result, events }),
+            // Another command has taken the key since the lookup before `ahead`. The deed is recorded
+            // without it.
+            Err(BusError::IdempotencyMismatch(..)) if acted => None,
+            Err(e) => return Err(e),
         };
-
-        let current_branch_head = self.handle.journal.branch_head(&branch)?;
-        let (head, create_agent_branch) = match (current_branch_head, &route.create_agent_branch) {
-            (Some(h), _) => (h, None),
-            (None, Some((client, n))) => {
-                let fork_from_branch = match self.handle.router.fork_source(call.channel)? {
-                    Some(b) => b,
-                    None => BranchName::parse(MAIN).map_err(|e| branch_error_to_bus(&e))?,
-                };
-                let fork_from = self.handle.resolve_branch_head(fork_from_branch.as_str())?;
-                (
-                    fork_from,
-                    Some(PendingAgentCreate { client: client.clone(), number: *n, fork_from_branch, fork_from }),
-                )
-            }
-            (None, None) => (self.handle.resolve_branch_head(&branch)?, None),
-        };
-        check_expected_head(&branch, inv.expected_head, head)?;
+        let (head, create_agent_branch) = self.base(&route, call.channel)?;
+        // What a command has done ahead is recorded wherever the branch is now (D-093, 8).
+        if !acted {
+            check_expected_head(&branch, inv.expected_head, head)?;
+        }
         let seen = call.view.head();
-        if seen != head {
-            return Err(BusError::Conflict(
-                ConflictReason::HeadMoved,
-                Detail::new(&format!("the call's state is at {seen}, branch {branch} is at {head}")),
-            ));
+        if seen != head && !acted {
+            // The state of the branch that a new one leaves is at its newest entry, also if that is the
+            // header of a session.
+            let at = match &create_agent_branch {
+                Some(create) => self.handle.resolve_branch_head(create.fork_from_branch.as_str())?,
+                None => head,
+            };
+            if seen != at {
+                return Err(BusError::Conflict(
+                    ConflictReason::HeadMoved,
+                    Detail::new(&format!("the call's state is at {seen}, branch {branch} is at {at}")),
+                ));
+            }
         }
         let coedited = route.coedited;
         Ok(GuardOutcome::Proceed(Box::new(Target {
@@ -2297,6 +2571,63 @@ impl Bus {
             reservation,
             ticket,
         })))
+    }
+
+    /// Looks the idempotency key of the call up, if it has one.
+    fn known(
+        &self,
+        inv: &Invocation,
+        branch: &str,
+        entry_params: &CValue,
+        idem_kind: IdempotencyKind<'_>,
+    ) -> Result<Known, BusError> {
+        let Some(key) = inv.idempotency_key.as_deref() else { return Ok(Known::New(None)) };
+        validate_idempotency_key(key)?;
+        let req_args = match idem_kind {
+            IdempotencyKind::Run => args_digest(&inv.command, entry_params)?,
+            IdempotencyKind::RunApproved { request, .. } => approval_args_digest(&inv.command, entry_params, request)?,
+            IdempotencyKind::File { .. } => filing_args_digest(&inv.command, entry_params)?,
+        };
+        Ok(match self.handle.check_idempotency(branch, key, req_args, idem_kind)? {
+            IdempotencyDecision::Replay { entry, result, events } => Known::Replay { entry, result, events },
+            IdempotencyDecision::Proceed => Known::New(Some((key.to_string(), req_args))),
+        })
+    }
+
+    /// The head that a call on `route` starts from: that of its branch, or where a branch that it has to
+    /// make for an agent leaves its source.
+    fn base(
+        &self,
+        route: &RouteTarget,
+        channel: &dyn Channel,
+    ) -> Result<(Digest, Option<PendingAgentCreate>), BusError> {
+        let branch = route.branch.as_str();
+        match (self.handle.journal.branch_head(branch)?, &route.create_agent_branch) {
+            (Some(head), _) => Ok((head, None)),
+            (None, None) => Ok((self.handle.resolve_branch_head(branch)?, None)),
+            (None, Some((client, n))) => {
+                let fork_from_branch = match self.handle.router.fork_source(channel)? {
+                    Some(b) => b,
+                    None => BranchName::parse(MAIN).map_err(|e| branch_error_to_bus(&e))?,
+                };
+                let fork_from = self.handle.fork_head(fork_from_branch.as_str())?;
+                let create = PendingAgentCreate { client: client.clone(), number: *n, fork_from_branch, fork_from };
+                Ok((fork_from, Some(create)))
+            }
+        }
+    }
+
+    /// Runs `write`, which appends an entry past the pipeline, while no call writes to `branch` and none
+    /// commits. It gets the time for the entry, which is not before that of any other.
+    pub(crate) fn alone_on<T>(
+        &self,
+        branch: &BranchName,
+        write: impl FnOnce(EntryTime) -> Result<T, BusError>,
+    ) -> Result<T, BusError> {
+        let _ticket = self.handle.sync.branch_locks.acquire(branch)?;
+        let _lock = self.handle.sync.commit_lock.lock().map_err(|_| invariant("the commit lock is poisoned"))?;
+        self.handle.refuse_if_poisoned()?;
+        write(self.handle.env.now())
     }
 
     /// Refuses a request whose own parameters rule it out: they name something that does not exist, do not fit, or are
@@ -2331,6 +2662,7 @@ impl Bus {
                 true,
                 None,
                 &Cell::new(false),
+                &self.handle.table,
             );
             match ran {
                 Err(
@@ -2387,6 +2719,7 @@ impl Bus {
                 command_major: filing.command().major(),
                 params_commitment: filing.params_commitment(),
             },
+            &HandlerCtx::derive(call.sessions, call.channel, 0, call.channel.cancel())?,
         )? {
             GuardOutcome::Proceed(t) => t,
             GuardOutcome::Replay { entry, result, events } => {
@@ -2432,7 +2765,7 @@ impl Bus {
     fn commit(
         &self,
         target: &mut Target<'_, '_>,
-        (principal, reserved): (&Principal, Option<&RecordedSalts>),
+        (principal, reserved, deed): (&Principal, Option<&RecordedSalts>, Deed<'_>),
         channel: &dyn Channel,
         draft: EntryDraft,
         events: &mut Vec<Event>,
@@ -2454,8 +2787,9 @@ impl Bus {
         let idem = target.idempotency.as_ref();
         let reservation = &mut target.reservation;
         let mut confirm = || reservation.confirm();
-        self.handle.commit_common(
+        let entry = self.handle.commit_common(
             reserved,
+            deed,
             route,
             branch,
             head,
@@ -2468,7 +2802,14 @@ impl Bus {
             events,
             result,
             &mut confirm,
-        )
+        )?;
+        if let Some((source, head)) = promote::source_branch(events) {
+            // With later commits on it that nobody promoted, the branch stays in use.
+            if self.handle.journal.branch_head(source.as_str()).ok().flatten() == Some(head) {
+                self.handle.router.promoted(&source);
+            }
+        }
+        Ok(entry)
     }
 
     /// REQ-009: validate, precondition, handler and effects check of each command against
@@ -2494,10 +2835,11 @@ impl Bus {
                 )),
             ));
         }
-        let ctx = HandlerCtx::derive(sessions, channel, self.handle.env.seed(), CancelToken::never())?;
+        let ctx = HandlerCtx::derive(sessions, channel, self.handle.env.seed(), channel.cancel())?;
         let caps = ExecCaps::new(true, None, None);
         let mut out = Vec::with_capacity(calls.len());
         for c in calls {
+            ctx.cancel().check("cancel requested between two commands")?;
             let resolved = self.handle.table.resolve_id(&c.command, &principal)?;
             if permits_network(resolved.def().side_effect) {
                 return Err(BusError::Policy(
@@ -2554,12 +2896,19 @@ impl JournalAppend for FilingSink<'_, '_, '_> {
             c.events.insert(0, created.to_value());
             c.event_sources = sources;
         }
+        let record = CallRecord::default();
+        record.observe([(REQUEST_ID_KIND, CValue::Str(self.request_id.to_string()))])?;
+        c.replay = self.bus.handle.replay_record(&record)?;
         draft.agent_coedited = self.target.coedited;
         let filed_result =
             CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(self.request_id.to_string()))]));
         let hash = self.bus.commit(
             self.target,
-            (self.principal, None),
+            (
+                self.principal,
+                None,
+                Deed { cancel: Some(&self.channel.cancel()), acted: false, landed: &Cell::default() },
+            ),
             self.channel,
             draft,
             &mut events,

@@ -362,9 +362,13 @@ fn ac7_open_project_names_the_cause() {
         use std::os::unix::{fs::PermissionsExt, process::CommandExt};
         let t = Tree::new();
         std::fs::set_permissions(&t.0, PermissionsExt::from_mode(0o777)).unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        // The build folder may be one that the other user cannot reach.
+        let program = t.p("test");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        let mut child = std::process::Command::new(&program);
         child.args(["--exact", "ac7_open_project_names_the_cause"]).env("TMPDIR", &t.0).uid(65534).gid(65534);
-        let out = child.output().unwrap();
+        let out = child.output().expect("every user has to reach the temporary folder");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
         return;
     }

@@ -736,7 +736,7 @@ fn ac5_viewport_1280x720_at_150pct_and_zero_idle_3d_passes() {
 const TEST_MANIFEST_DIGEST: Digest = Digest([0x42; 32]);
 
 fn test_manifests() -> Manifests {
-    Manifests { registry: TEST_MANIFEST_DIGEST, kernel: Digest([0x11; 32]) }
+    Manifests { registry: TEST_MANIFEST_DIGEST, kernel: Digest([0x11; 32]), kernel_state: None }
 }
 
 fn gui_action_def(id: &str, title: &str, side_effect: &str, lifecycle: &str) -> CommandDef {

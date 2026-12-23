@@ -17,7 +17,7 @@
 
 use fid_bus::error::{BusError, Code, Detail, ValidationReason};
 use fid_bus::policy::fs::{check_raw_paths, path_like_params, FileHandle};
-use fid_bus::policy::projection::{authorise_projection, mcp_projection as bus_projection, Projected};
+use fid_bus::policy::projection::{authorise_projection, mcp_projection as bus_projection};
 use fid_bus::principal::{
     Channel, ChannelKind, Identity, OsUser, Principal, PrincipalId, PrincipalKind, SessionId, SessionKey, SessionTable,
 };
@@ -176,12 +176,9 @@ fn mcp_projection_agrees_with_the_bus_on_every_declared_command() {
     for (krate, def) in &all {
         assert_eq!(query::mcp_projection(def), bus_projection(def), "{krate} {}@{}", def.id, def.major);
     }
-    // Every human_only command of the workspace that MCP never projects is invisible to an
-    // agent, and the rest appear at most as request_only.
-    let human_only: Vec<&CommandDef> = all.iter().map(|(_, d)| d).filter(|d| d.human_only).collect();
-    assert!(!human_only.is_empty());
-    for d in human_only {
-        assert!(query::mcp_projection(d) <= Projection::RequestOnly, "{}@{}", d.id, d.major);
+    // No command appears as request_only: `human_only` and that declaration restrict nobody (D-072).
+    for (_, d) in &all {
+        assert_ne!(query::mcp_projection(d), Projection::RequestOnly, "{}@{}", d.id, d.major);
     }
 }
 
@@ -206,7 +203,9 @@ fn an_agent_sees_exactly_the_workspace_commands_the_bus_runs_or_files() {
     assert!(all.len() >= 30);
     let expected: BTreeSet<_> = all.iter().filter(|(_, p)| p != "never").cloned().collect();
     assert_eq!(agent, expected);
-    assert!(!agent.iter().any(|(id, _)| id == "request.reject_request"), "never-projected human_only command leaked");
+    for hidden in ["settings.set_admin_value", "settings.set_telemetry_consent"] {
+        assert!(!agent.iter().any(|(id, _)| id == hidden), "never-projected command {hidden} leaked");
+    }
     for id in ["registry.list_commands", "registry.describe_command", "registry.diff_manifests"] {
         assert!(agent.contains(&(id.to_string(), "exposed".to_string())), "{id}");
     }
@@ -247,7 +246,7 @@ fn agent() -> Principal {
 fn ac6_agent_raw_path_is_refused_by_the_bus_and_a_handle_succeeds() {
     let def = &defs()["registry.diff_manifests"];
     let agent = agent();
-    assert_eq!(authorise_projection(ChannelKind::Mcp, def).unwrap(), Projected::Run);
+    authorise_projection(ChannelKind::Mcp, def).unwrap();
     let raw = j(r#"{"a":"/home/me/v1.json","b":"root:imports/v2.json"}"#);
     let e = check_raw_paths(&agent, def, &raw).unwrap_err();
     assert_eq!((e.code(), e.reason()), (Code::Policy, "raw_path_refused"), "{e}");

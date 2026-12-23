@@ -129,6 +129,14 @@ pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Re
             Ok((digest.to_string(), value))
         })
         .collect::<Result<Fields, BusError>>()?;
+    // The decisions that came with the results, in the order of the entities (D-076).
+    if let Arr(hashes) = &manifest {
+        for value in hashes.iter().filter_map(|h| if let Str(h) = h { values.get(h) } else { None }) {
+            if let Some(Obj(decision)) = fields(value).ok().and_then(|v| v.get("decision")) {
+                crate::observe::decide(text(decision, "outcome")?)?;
+            }
+        }
+    }
     let tree =
         plan.events().iter().filter(|ev| ev.event_type != record.command.as_str()).map(|ev| ev.body.clone()).collect();
     let body =

@@ -100,6 +100,14 @@ pub fn send(t: &mut Track, command: &str, params: CValue) -> Envelope {
     report.envelope
 }
 
+/// The command that leaves a call for somebody else to decide.
+pub const FILE_REQUEST: &str = "request.file_request@1";
+
+/// Its parameters, for a call of `command` with `params`.
+pub fn asked(command: &str, params: CValue) -> CValue {
+    obj(&[("command", CValue::Str(command.to_string())), ("params", params)])
+}
+
 /// `{"<k>": <v>, ...}`.
 pub fn obj(pairs: &[(&str, CValue)]) -> CValue {
     CValue::Obj(pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect())
@@ -116,10 +124,26 @@ pub fn detail(env: &Envelope, key: &str) -> Option<String> {
     }
 }
 
-/// The headers of the Record Journal of the project in `dir`, in order.
-pub fn journal_headers(dir: &Path) -> Vec<CValue> {
+/// The headers of the Record Journal of the project in `dir`, in order, session headers included.
+pub fn all_headers(dir: &Path) -> Vec<CValue> {
     let store = Store::open(dir, OpenMode::Read).unwrap();
     list_store(&store, "record", &ListQuery::default()).unwrap().headers.into_iter().map(|h| h.header).collect()
+}
+
+/// The headers of the entries that something was done with, in order: [`all_headers`] without the
+/// `session_header` entries. Checks of those what holds for every journal of this composition
+/// (D-077): the first entry is one, each is followed by another entry, and no two name the same
+/// session.
+pub fn journal_headers(dir: &Path) -> Vec<CValue> {
+    let all = all_headers(dir);
+    let opens = |h: &CValue| text_at(h, &["kind"]).as_deref() == Some("session_header");
+    assert!(all.first().is_none_or(opens), "a journal starts with a session header");
+    assert!(!all.last().is_some_and(opens), "a session without an entry leaves no header");
+    assert!(all.windows(2).all(|w| !(opens(&w[0]) && opens(&w[1]))), "two session headers in a row");
+    let ids: Vec<_> =
+        all.iter().filter(|h| opens(h)).map(|h| text_at(h, &["session", "session_id"]).unwrap()).collect();
+    assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "a session has one header");
+    all.into_iter().filter(|h| !opens(h)).collect()
 }
 
 /// `v[a][b]...` as text.
@@ -273,6 +297,34 @@ pub fn copy_project(dir: &Path, dest: &Path) {
     let target = Target(dest, FolderId::of_path(dest).unwrap());
     let from = Store::open(dir, OpenMode::Read).unwrap();
     drop(from.copy_to(&target, |_| Ok(()), |rename| rename().map_err(fid_store::TxnError::from)).unwrap());
+}
+
+/// Runs `fid replay-worker`, as `journal.replay_verify@1` does. It opens the project without a
+/// session. `None`: it ended without a report, as for a database that the program does not open.
+pub fn worker(project: &Path, scratch: &Path, more: &[(&str, CValue)]) -> Option<CValue> {
+    use fid_canon::{parse_with_limits, to_canonical_bytes, MAX_DEPTH};
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    std::fs::create_dir_all(scratch).unwrap();
+    let path = |p: &Path| CValue::Str(p.to_str().unwrap().to_string());
+    let mut task = vec![("immutable", CValue::Bool(false)), ("project", path(project)), ("scratch", path(scratch))];
+    task.extend(more.iter().cloned());
+    let mut line = to_canonical_bytes(&obj(&task)).unwrap();
+    line.push(b'\n');
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fid"))
+        .arg("replay-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It stops when its caller closes this.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&line).unwrap();
+    let mut out = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    let ended = child.wait().unwrap();
+    drop(stdin);
+    ended.success().then(|| parse_with_limits(&out, 1 << 24, MAX_DEPTH).unwrap())
 }
 
 /// Writes the times of its frames as the file. No encoder is part of this workspace (D-073).

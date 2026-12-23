@@ -95,7 +95,7 @@ fn test_pseudonymiser(seed: u8) -> Pseudonymiser {
 }
 
 fn test_manifests() -> Manifests {
-    Manifests { registry: digest_bytes(b"test-registry-manifest"), kernel: NO_KERNEL_MANIFEST }
+    Manifests { registry: digest_bytes(b"test-registry-manifest"), kernel: NO_KERNEL_MANIFEST, kernel_state: None }
 }
 
 fn sample_ledger_draft(p: &Pseudonymiser, sec_offset: u32) -> LedgerDraft {
@@ -147,6 +147,7 @@ fn sample_record_draft(utc: &str) -> EntryDraft {
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "test.op".into(),
             major: 1,
@@ -160,6 +161,7 @@ fn sample_record_draft(utc: &str) -> EntryDraft {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     }
 }

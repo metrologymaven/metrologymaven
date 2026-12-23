@@ -554,7 +554,7 @@ pub(super) fn surface_field(
                 actual_selection: selection_digest(selected),
                 nominal_selection: selection_digest(target_sel),
                 algorithm_id: fid_kci::AlgorithmId::parse(method.algorithm()).map_err(|_| invalid())?,
-                kernel_version: STORED_KERNEL_VERSION.into(),
+                kernel_version: crate::FIELD_VERSION.into(),
             };
             let edges = match target {
                 NominalRef::Cad(c) => Some(c.incidence()),

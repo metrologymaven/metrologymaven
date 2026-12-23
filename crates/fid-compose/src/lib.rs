@@ -25,6 +25,7 @@
 //! listed presence provider and a `principal_upgrade` entry on the open project's journal.
 
 pub mod app;
+mod audited;
 mod capture;
 mod cli;
 mod compose;
@@ -42,8 +43,12 @@ pub mod leftover;
 mod lifecycle;
 mod managed;
 pub mod mcp;
+mod newer;
+pub mod observe;
+mod package;
 mod pins;
 pub mod presence;
+mod program_files;
 mod programs;
 mod proposals;
 mod quality;
@@ -58,6 +63,7 @@ mod runs;
 pub mod scan;
 mod scan_mesh;
 mod seen;
+mod session;
 mod settings;
 mod shown;
 mod sources;
@@ -67,10 +73,10 @@ mod unreleased;
 mod uses;
 mod views;
 
-pub use cli::{workspace_params, workspace_tree, HostConnector};
+pub use cli::{workspace_params, workspace_tree, workspace_tree_for, HostConnector};
 pub use compose::{
-    host_time, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard, SystemUpgradeClock,
-    NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,
+    host_time, replay_worker, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard,
+    SystemUpgradeClock, NO_KERNEL_MANIFEST, RECORD_STREAM, REPLAY_WORKER, UNFOLDED_EVENTS, WORKING_BRANCH,
 };
 pub use fid_bus::port::CallCanceller;
 pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};

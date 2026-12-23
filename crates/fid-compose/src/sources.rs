@@ -101,6 +101,8 @@ pub struct FreeParts {
     pub displays: crate::views::interactive::Displays,
     pub inspection: Arc<crate::inspection::Inputs>,
     pub(crate) catalog_path: Option<Result<std::path::PathBuf, String>>,
+    /// Whether the host supplied `inspection`; no entry holds it (D-076).
+    pub(crate) host_inspection: bool,
     /// Set only by project composition, never from command parameters.
     pub project_root: Option<Arc<std::path::PathBuf>>,
     /// Initial viewport state provided by the host.
@@ -116,6 +118,9 @@ pub struct FreeParts {
     pub(crate) life: crate::lifecycle::LifeParts,
     pub(crate) settings: crate::settings::Parts,
     pub(crate) jobs: crate::jobs::JobPool,
+    /// The version of the program, for session headers and for the texts that name it. A handler asks
+    /// [`crate::observe::program_version`], because a replay has the recorded one.
+    pub(crate) version: Arc<str>,
 }
 
 /// Registers a crate's handlers for an open project.
@@ -217,7 +222,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 45] = [
+pub const HANDLER_SOURCES: [HandlerSource; 46] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -251,6 +256,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 45] = [
     src("fid-overlay", crate::scan::overlay),
     src("fid-pick", crate::views::interactive::picks),
     src("fid-profile-cmd", crate::ledger::profile),
+    src("fid-pkg", crate::package::register),
     src("fid-program", crate::programs::check),
     src("fid-program-rec", crate::programs::records),
     HandlerSource { krate: "fid-project-cmd", project: project_cmd, free: Some(crate::lifecycle::free) },

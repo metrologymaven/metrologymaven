@@ -70,7 +70,11 @@
     "requests": []
    },
    "expect": {
-    "outcome": "ok"
+    "code": "validation",
+    "keyword": "additionalProperties",
+    "outcome": "error",
+    "pointer": "/not_shown",
+    "reason": "schema"
    },
    "target": "result"
   },
@@ -83,7 +87,7 @@
    },
    "expect": {
     "code": "validation",
-    "keyword": "minimum",
+    "keyword": "additionalProperties",
     "outcome": "error",
     "pointer": "/not_shown",
     "reason": "schema"
@@ -318,6 +322,95 @@
     "keyword": "pattern",
     "outcome": "error",
     "pointer": "/requests/0/params_commitment",
+    "reason": "schema"
+   },
+   "target": "result"
+  },
+  {
+   "case": "list_result_with_params",
+   "command": "request.list_requests@1",
+   "document": {
+    "requests": [
+     {
+      "command": "align.run_321@1",
+      "filed_at_head": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "params": {
+       "untrusted": {
+        "name": "x"
+       }
+      },
+      "params_commitment": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "requester": {
+       "id": "agent-1",
+       "kind": "agent"
+      },
+      "seq": 1,
+      "state": "pending"
+     }
+    ]
+   },
+   "expect": {
+    "outcome": "ok"
+   },
+   "target": "result"
+  },
+  {
+   "case": "list_result_params_unmarked",
+   "command": "request.list_requests@1",
+   "document": {
+    "requests": [
+     {
+      "command": "align.run_321@1",
+      "filed_at_head": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "params": {
+       "name": "x"
+      },
+      "params_commitment": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "requester": {
+       "id": "agent-1",
+       "kind": "agent"
+      },
+      "seq": 1,
+      "state": "pending"
+     }
+    ]
+   },
+   "expect": {
+    "code": "validation",
+    "keyword": "required",
+    "outcome": "error",
+    "pointer": "/requests/0/params",
+    "reason": "schema"
+   },
+   "target": "result"
+  },
+  {
+   "case": "list_result_params_text",
+   "command": "request.list_requests@1",
+   "document": {
+    "requests": [
+     {
+      "command": "align.run_321@1",
+      "filed_at_head": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "params": "x",
+      "params_commitment": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "requester": {
+       "id": "agent-1",
+       "kind": "agent"
+      },
+      "seq": 1,
+      "state": "pending"
+     }
+    ]
+   },
+   "expect": {
+    "code": "validation",
+    "keyword": "type",
+    "outcome": "error",
+    "pointer": "/requests/0/params",
     "reason": "schema"
    },
    "target": "result"
@@ -681,12 +774,23 @@
   "request.file_request@1": {
    "params_schema": {
     "additionalProperties": false,
+    "examples": [
+     {
+      "command": "project.rename_element@1",
+      "params": {
+       "id": "0193a5b0-1c2d-7e3f-8a4b-0123456789ab",
+       "name": "Bore A"
+      }
+     }
+    ],
     "properties": {
      "command": {
+      "description": "The command to leave for somebody, as name@major.",
       "pattern": "^[a-z0-9]([a-z0-9_.]*[a-z0-9])?@[0-9]{1,5}$",
       "type": "string"
      },
      "params": {
+      "description": "Its parameters, as you would call it with. They are checked now.",
       "type": "object"
      }
     },
@@ -714,8 +818,14 @@
   "request.list_requests@1": {
    "params_schema": {
     "additionalProperties": false,
+    "examples": [
+     {
+      "state": "pending"
+     }
+    ],
     "properties": {
      "state": {
+      "description": "Only the requests in this state. Without it, all of them.",
       "enum": [
        "pending",
        "approved",
@@ -730,15 +840,6 @@
    "result_schema": {
     "additionalProperties": false,
     "properties": {
-     "not_shown": {
-      "description": "How many requests of others there are. Only a person whom this computer confirmed sees them.",
-      "minimum": 1,
-      "type": "integer"
-     },
-     "note": {
-      "description": "Said if a request is pending: what this version cannot do with it.",
-      "type": "string"
-     },
      "requests": {
       "items": {
        "additionalProperties": false,
@@ -751,6 +852,19 @@
          "description": "Branch head when the request was filed.",
          "pattern": "^sha256:[0-9a-f]{64}$",
          "type": "string"
+        },
+        "params": {
+         "additionalProperties": false,
+         "properties": {
+          "untrusted": {
+           "description": "What the command is to be called with, as the requester gave it.",
+           "type": "object"
+          }
+         },
+         "required": [
+          "untrusted"
+         ],
+         "type": "object"
         },
         "params_commitment": {
          "description": "Digest of the request's canonical parameters.",
@@ -851,6 +965,12 @@
   "request.reject_request@1": {
    "params_schema": {
     "additionalProperties": false,
+    "examples": [
+     {
+      "reason": "Datum A is on the wrong face.",
+      "request": "0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
+     }
+    ],
     "properties": {
      "reason": {
       "description": "Why the request is rejected; untrusted text, 1 to 2000 characters.",
@@ -881,6 +1001,11 @@
   "request.withdraw_request@1": {
    "params_schema": {
     "additionalProperties": false,
+    "examples": [
+     {
+      "request": "0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
+     }
+    ],
     "properties": {
      "request": {
       "description": "Request ID, a lowercase UUIDv7.",

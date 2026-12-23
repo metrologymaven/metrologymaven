@@ -3,11 +3,12 @@
 
 use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::{
-    build, commitment, parse_digest, session_start, validate_header_value, verify_commitment, verify_header_value,
-    AiAssistance, CommitError, ConfirmMethod, DraftBody, Entry, EntryDraft, EntryKind, EntryTime, Field, HeaderBody,
-    Manifests, OsSalts, OutputDigest, PrincipalDraft, PrincipalKind, RecordedSalts, Salt, SessionInfo, TaggedDigest,
-    ALGORITHM_PATTERN, BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN, FIRST_SEQ, GENESIS_PREV,
-    HEADER_SHAPE, IDENT_PATTERN, R1_RESULT_TAG, SEQ_PATTERN, SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
+    build, commitment, parse_digest, same_attested_kernel, session_start, validate_header_value, verify_commitment,
+    verify_header_value, AiAssistance, CommitError, ConfirmMethod, DraftBody, Entry, EntryDraft, EntryHeader,
+    EntryKind, EntryTime, Field, HeaderBody, KernelAttestation, Manifests, OsSalts, OutputDigest, PrincipalDraft,
+    PrincipalKind, RecordedSalts, ReplayRecord, Salt, SessionInfo, TaggedDigest, ALGORITHM_PATTERN, BODY_KEYS,
+    BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN, FIRST_SEQ, GENESIS_PREV, HEADER_SHAPE, IDENT_PATTERN,
+    NO_KERNEL_MANIFEST, R1_RESULT_TAG, SCHEMA_V3, SEQ_PATTERN, SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
 };
 use fid_types::{Determinism, SideEffect};
 use std::collections::BTreeMap;
@@ -212,7 +213,8 @@ fn ac4_human_assertion_preimage() {
 /// AC-5: a session starts with a `session_header` entry holding the manifests and app version.
 #[test]
 fn ac5_session_header_first() {
-    let manifests = Manifests { registry: digest(&format!("sha256:{}", "ab".repeat(32))), kernel: TOMBSTONE };
+    let manifests =
+        Manifests { registry: digest(&format!("sha256:{}", "ab".repeat(32))), kernel: TOMBSTONE, kernel_state: None };
     let draft = session_start(
         "record",
         "main",
@@ -220,7 +222,7 @@ fn ac5_session_header_first() {
         PrincipalDraft { kind: PrincipalKind::Script, identity: CValue::Str("op-17".into()), on_behalf_of: None },
         AiAssistance::None,
         manifests,
-        SessionInfo { session_id: "s-1".into(), app_version: "0.0.1".into() },
+        SessionInfo { session_id: "s-1".into(), app_version: "0.0.1".into(), profile_digest: None },
     );
     let first = build(&draft, FIRST_SEQ, GENESIS_PREV, &mut OsSalts).unwrap();
     assert_eq!(first.header.kind(), EntryKind::SessionHeader);
@@ -435,4 +437,250 @@ fn commitment_layout() {
     assert_eq!(Salt::from_hex(&salt.to_hex()).unwrap(), salt);
     assert!(Salt::from_hex("11").is_err());
     assert!(Salt::from_hex(&"A".repeat(32)).is_err());
+}
+
+// ------------------------------------------------------------------ replay record (D-076)
+
+fn replay_fixture() -> Obj {
+    let CValue::Obj(o) = parse(&std::fs::read(fixture("replay_record.json")).unwrap()).unwrap() else { panic!() };
+    o
+}
+
+fn list(o: &Obj, k: &str) -> Vec<Obj> {
+    let Some(CValue::Arr(items)) = o.get(k) else { panic!("{k}") };
+    items.iter().map(|v| if let CValue::Obj(o) = v { o.clone() } else { panic!("{k}") }).collect()
+}
+
+/// AC-12: version 3 entries match the independent reference, read back, and open.
+#[test]
+fn ac12_replay_record_vectors_match_reference() {
+    let vectors = list(&replay_fixture(), "vectors");
+    assert_eq!(vectors.len(), 7);
+    for vec in &vectors {
+        let name = st(vec, "name");
+        let entry = rebuild(vec);
+        assert_eq!(canon(&entry.header.to_value()), canon(&vec["header"]), "{name}: header");
+        assert_eq!(canon(&entry.payload.to_value()), canon(&vec["payload"]), "{name}: payload");
+        assert_eq!(entry.header.schema_version(), SCHEMA_V3, "{name}");
+        assert_eq!(EntryHeader::from_value(&vec["header"]).unwrap(), entry.header, "{name}: reads back");
+        let commit = entry.header.commitment(Field::Replay).unwrap();
+        assert_eq!(commit.to_string(), st(ob(vec, "commitments"), "replay"), "{name}");
+        let (salt, value) = (entry.payload.salts.get(&Field::Replay), entry.payload.values.get(&Field::Replay));
+        assert_eq!(verify_commitment(&entry.header, Field::Replay, salt, value), Ok(()), "{name}");
+        assert_eq!(
+            verify_commitment(&entry.header, Field::Replay, None, None),
+            Err(CommitError::PayloadMissing),
+            "{name}: detached"
+        );
+        let record = ReplayRecord::from_value(value.unwrap()).unwrap();
+        assert_eq!(canon(&record.to_value().unwrap()), canon(value.unwrap()), "{name}: one form");
+
+        // The same draft without its record is the version 1 or 2 entry of before.
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        let DraftBody::Command(c) = &mut draft.body else { panic!() };
+        c.replay = None;
+        let seq = st(vec, "seq").parse().unwrap();
+        let plain = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap();
+        assert_eq!(canon(&plain.header.to_value()), canon(&vec["without"]), "{name}: without");
+        assert_ne!(plain.header.schema_version(), SCHEMA_V3, "{name}");
+        assert_eq!(plain.header.commitment(Field::Replay), None, "{name}");
+    }
+}
+
+/// AC-13: `replay_commit` belongs to version 3 command headers only, and a record has one form.
+#[test]
+fn ac13_malformed_replay_records_and_headers_are_refused() {
+    let fixture = replay_fixture();
+    let headers = list(&fixture, "invalid_headers");
+    assert_eq!(headers.len(), 10);
+    for case in &headers {
+        let name = st(case, "name");
+        let want = if name == "version_7" { "newer_version" } else { "schema" };
+        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), want, "{name}");
+        assert!(EntryHeader::from_value(&case["header"]).is_err(), "{name}");
+    }
+    ReplayRecord::from_value(&fixture["valid_record"]).unwrap();
+    let base = list(&fixture, "vectors")[1].clone();
+    let records = list(&fixture, "invalid_records");
+    assert_eq!(records.len(), 22);
+    for case in &records {
+        let name = st(case, "name");
+        let mut record = ob(case, "record").clone();
+        if let Some(CValue::Obj(repeat)) = case.get("repeat") {
+            let Some(CValue::Num(n)) = repeat.get("times") else { panic!() };
+            record.insert("observations".into(), CValue::Arr(vec![repeat["observation"].clone(); *n as usize]));
+        }
+        let mut draft = ob(&base, "draft").clone();
+        let Some(CValue::Obj(command)) = draft.get_mut("command") else { panic!() };
+        command.insert("replay".into(), CValue::Obj(record));
+        let built = EntryDraft::from_value(&CValue::Obj(draft))
+            .and_then(|d| build(&d, 1, GENESIS_PREV, &mut recorded_salts(&base)));
+        let code = built.map(|_| ()).unwrap_err().code();
+        let want = if matches!(name, "value_infinite" | "value_nan") { "non_finite_number" } else { "schema" };
+        assert_eq!(code, want, "{name}");
+    }
+}
+
+// ------------------------------------------------------------------ the profile of a session
+
+/// AC-14: a session header with a profile is version 4 and equals the reference; without one it is the
+/// version 1 header of before, and says that nothing was recorded.
+#[test]
+fn ac14_a_session_header_names_the_profile() {
+    let CValue::Obj(fixture) = parse(&std::fs::read(fixture("profile_digest.json")).unwrap()).unwrap() else {
+        panic!()
+    };
+    let vectors = list(&fixture, "vectors");
+    assert_eq!(vectors.len(), 3);
+    let profile = |e: &EntryHeader| match &e.body {
+        fid_journal::HeaderBody::SessionHeader(s) => s.profile_digest,
+        other => panic!("{other:?}"),
+    };
+    for vec in &vectors {
+        let name = st(vec, "name");
+        let entry = rebuild(vec);
+        assert_eq!(canon(&entry.header.to_value()), canon(&vec["header"]), "{name}: header");
+        assert_eq!(canon(&entry.payload.to_value()), canon(&vec["payload"]), "{name}: payload");
+        assert_eq!(entry.header.schema_version(), 4, "{name}");
+        assert_eq!(EntryHeader::from_value(&vec["header"]).unwrap(), entry.header, "{name}: reads back");
+        let session = ob(ob(vec, "draft"), "session");
+        assert_eq!(profile(&entry.header), Some(digest(st(session, "profile_digest"))), "{name}");
+
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        let DraftBody::SessionHeader(s) = &mut draft.body else { panic!() };
+        s.profile_digest = None;
+        let seq = st(vec, "seq").parse().unwrap();
+        let plain = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap();
+        assert_eq!(canon(&plain.header.to_value()), canon(&vec["without"]), "{name}: without");
+        assert_eq!((plain.header.schema_version(), profile(&plain.header)), (1, None), "{name}");
+    }
+
+    let invalid = list(&fixture, "invalid_headers");
+    assert_eq!(invalid.len(), 12);
+    for case in &invalid {
+        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{}", st(case, "name"));
+    }
+}
+
+/// AC-15: an entry of a version that this program does not know is said to be from a newer program, also
+/// if it has members that nobody knows here.
+#[test]
+fn ac15_a_newer_version_is_named_as_that() {
+    let CValue::Obj(fixture) = parse(&std::fs::read(fixture("profile_digest.json")).unwrap()).unwrap() else {
+        panic!()
+    };
+    for (case, version) in list(&fixture, "newer").iter().zip(["7", "1000"]) {
+        let mut header = ob(case, "header").clone();
+        for round in 0..2 {
+            let e = EntryHeader::from_value(&CValue::Obj(header.clone())).unwrap_err();
+            assert_eq!(e.code(), "newer_version");
+            let said = e.to_string();
+            assert!(said.starts_with("this was written by a newer version of the program"), "{said}");
+            assert!(said.contains(&format!("entry version {version};")), "{said}");
+            header.insert("something_new".to_string(), CValue::Num(f64::from(round)));
+            header.insert("kind".to_string(), CValue::Str("a_new_kind".to_string()));
+            // Without its own hash it is a damaged entry, not one of a newer program.
+            let e = EntryHeader::from_value(&CValue::Obj(header.clone())).unwrap_err();
+            assert_eq!(e.code(), "hash_mismatch");
+            let mut bare = header.clone();
+            bare.remove("hash");
+            assert_eq!(EntryHeader::from_value(&CValue::Obj(bare.clone())).unwrap_err().code(), "schema");
+            let hash = fid_canon::digest_bytes(canon(&CValue::Obj(bare)).as_bytes());
+            header.insert("hash".to_string(), CValue::Str(hash.to_string()));
+        }
+    }
+}
+
+// ------------------------------------------------------------------ promoted copies (D-126)
+
+/// AC-16: an entry that is a promoted copy is version 5 and equals the reference; without its origin it is
+/// the version 3 entry of before.
+#[test]
+fn ac16_a_promoted_copy_says_where_it_comes_from() {
+    let CValue::Obj(fixture) = parse(&std::fs::read(fixture("promoted.json")).unwrap()).unwrap() else { panic!() };
+    let vectors = list(&fixture, "vectors");
+    assert_eq!(vectors.len(), 3);
+    for vec in &vectors {
+        let name = st(vec, "name");
+        let entry = rebuild(vec);
+        assert_eq!(canon(&entry.header.to_value()), canon(&vec["header"]), "{name}: header");
+        assert_eq!(canon(&entry.payload.to_value()), canon(&vec["payload"]), "{name}: payload");
+        assert_eq!(entry.header.schema_version(), 5, "{name}");
+        assert_eq!(EntryHeader::from_value(&vec["header"]).unwrap(), entry.header, "{name}: reads back");
+        let draft = ob(vec, "draft");
+        let origin = entry.header.promoted.unwrap();
+        assert_eq!(origin.from, digest(st(draft, "promoted_from")), "{name}");
+        assert_eq!(origin.entry, digest(st(draft, "promoted_entry")), "{name}");
+
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        draft.promoted = None;
+        let seq = st(vec, "seq").parse().unwrap();
+        let plain = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap();
+        assert_eq!(canon(&plain.header.to_value()), canon(&vec["without"]), "{name}: without");
+        assert_eq!((plain.header.schema_version(), plain.header.promoted), (SCHEMA_V3, None), "{name}");
+
+        // What no reader accepts is not built either.
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        let DraftBody::Command(c) = &mut draft.body else { panic!() };
+        c.replay = None;
+        let e = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap_err();
+        assert_eq!(e.code(), "schema", "{name}");
+        draft.promoted.as_mut().unwrap().entry = GENESIS_PREV;
+        assert!(build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).is_err(), "{name}");
+    }
+    let invalid = list(&fixture, "invalid_headers");
+    assert_eq!(invalid.len(), 14);
+    for case in &invalid {
+        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{}", st(case, "name"));
+    }
+}
+
+// ------------------------------------------------------------------ a kernel in development (D-128)
+
+/// AC-17: an entry of any kind that names a kernel in development is version 6 and equals the reference;
+/// without the state it is the entry of its older version, byte for byte.
+#[test]
+fn ac17_a_kernel_in_development_is_named_as_that() {
+    let CValue::Obj(fixture) = parse(&std::fs::read(fixture("development.json")).unwrap()).unwrap() else { panic!() };
+    let vectors = list(&fixture, "vectors");
+    assert_eq!(vectors.len(), 13);
+    let mut older = Vec::new();
+    for vec in &vectors {
+        let name = st(vec, "name");
+        let entry = rebuild(vec);
+        assert_eq!(canon(&entry.header.to_value()), canon(&vec["header"]), "{name}: header");
+        assert_eq!(canon(&entry.payload.to_value()), canon(&vec["payload"]), "{name}: payload");
+        assert_eq!(entry.header.schema_version(), 6, "{name}");
+        assert_eq!(EntryHeader::from_value(&vec["header"]).unwrap(), entry.header, "{name}: reads back");
+
+        // It attests nothing, not even to itself.
+        let manifests = entry.header.manifests;
+        assert_eq!(manifests.kernel_attestation(), KernelAttestation::Development(manifests.kernel), "{name}");
+        assert_eq!((manifests.attested_kernel(), manifests.attested_or_none()), (None, NO_KERNEL_MANIFEST));
+        assert!(!same_attested_kernel(&manifests, &manifests), "{name}");
+        let released = Manifests { kernel_state: None, ..manifests };
+        assert!(!same_attested_kernel(&manifests, &released) && !same_attested_kernel(&released, &manifests));
+
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        draft.manifests.kernel_state = None;
+        let seq = st(vec, "seq").parse().unwrap();
+        let plain = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap();
+        assert_eq!(canon(&plain.header.to_value()), canon(&vec["without"]), "{name}: without");
+        assert_eq!(plain.header.manifests.attested_kernel(), Some(manifests.kernel), "{name}");
+        older.push(plain.header.schema_version());
+
+        // No kernel has no state.
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        draft.manifests.kernel = NO_KERNEL_MANIFEST;
+        let e = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap_err();
+        assert_eq!(e.code(), "schema", "{name}");
+    }
+    older.sort_unstable();
+    older.dedup();
+    assert_eq!(older, [1, 2, 3, 4, 5], "each older version has its counterpart");
+    let invalid = list(&fixture, "invalid_headers");
+    assert_eq!(invalid.len(), 24);
+    for case in &invalid {
+        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{}", st(case, "name"));
+    }
 }

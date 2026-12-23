@@ -206,6 +206,12 @@ impl Dir {
         f.sync_all()
     }
 
+    /// Moves the file `name` of this directory to `to`, over the file of that name, and makes that last.
+    pub(super) fn move_over(&self, name: &str, to: &Dir) -> io::Result<()> {
+        rfs::renameat(&self.fd, name, &to.fd, name)?;
+        Ok(rfs::fsync(&to.fd)?)
+    }
+
     pub(super) fn drive(&self) -> io::Result<Drive> {
         let st = rfs::fstatfs(&self.fd)?;
         Ok(drive_of(&st, || rfs::fstat(&self.fd)))

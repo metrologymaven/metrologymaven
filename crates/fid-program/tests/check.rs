@@ -346,7 +346,7 @@ fn agent_audience_does_not_see_never_projected_commands() {
     assert!(check_diags(&person).is_empty());
 
     let agent = check_in_force(&bytes, &mif, Audience::Agent).unwrap();
-    assert_eq!(agent.manifest_digest, mif.agent_view().digest);
+    assert_eq!(agent.manifest_digest, mif.agent_view().unwrap().digest);
     assert_ne!(agent.manifest_digest, mif.digest());
     assert_eq!(agent.program_class, None);
     assert_eq!(agent.steps[0].class, None);

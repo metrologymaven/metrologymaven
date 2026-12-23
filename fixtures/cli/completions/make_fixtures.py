@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 TREE = ROOT / "fixtures" / "cli" / "min-classes.tree.json"
 OUT = HERE / "min-classes"
 
-RESERVED = ["--json", "--dry-run", "--major", "--help", "--params", "--project", "--app", "--confirm-human", "--version", "--si", "--show-ids"]
+RESERVED = ["--json", "--dry-run", "--major", "--help", "--params", "--project", "--app", "--confirm-human", "--damaged", "--version", "--si", "--show-ids"]
 HOSTS = ["ctrl", "mcp"]
 HELP_WORDS = ["--help", "--version", "help"]
 UNITS = {

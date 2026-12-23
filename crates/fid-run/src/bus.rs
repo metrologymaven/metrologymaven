@@ -129,6 +129,10 @@ pub trait RunProject: ProgramHost {
     /// Opens the file `handle` bound to parameter `param`, through the bus file policy for
     /// `principal`; `Err` is display-safe.
     fn open_input(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read>, String>;
+    /// The digest of that file, of any size. A host that records what a command reads records it here.
+    fn input_digest(&self, principal: &Principal, param: &str, handle: &str) -> Result<Digest, String> {
+        crate::sha256_stream(self.open_input(principal, param, handle)?)
+    }
     /// The digest of the file `handle` as `param` of the command `def` reads it, of any size; `Err` is
     /// display-safe.
     fn file_digest(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str)
@@ -242,6 +246,10 @@ struct Files<'a>(&'a dyn RunProject);
 impl InputSource for Files<'_> {
     fn open(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read + '_>, String> {
         self.0.open_input(principal, param, handle).map(|r| r as Box<dyn Read>)
+    }
+
+    fn digest(&self, principal: &Principal, param: &str, handle: &str) -> Result<Digest, String> {
+        self.0.input_digest(principal, param, handle)
     }
 }
 

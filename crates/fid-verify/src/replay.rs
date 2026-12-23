@@ -9,10 +9,11 @@ use fid_pkg::reader::{PackageOpener, PackageReader, PackageSource, ReadError};
 use fid_registry::{fid_command, fid_commands, FidSchema};
 use fid_types::Digest;
 use fid_vreplay::compare::{Rep1, MAX_TABLE_BYTES};
-use fid_vreplay::kart::{default_cache_dir, OfflineArtifactSource, Origin};
-use fid_vreplay::run::{run as run_package, Options, Replayed};
+use fid_vreplay::kart::{default_cache_dir, OfflineArtifactSource, Origin, DEFAULT_MAX_ARTIFACT_BYTES};
+use fid_vreplay::run::{has_values, run as run_package, run_values, value_outcome, Options, Replayed};
 use fid_vreplay::sandbox::Limits;
 use fid_vreplay::select::{MemberInfo, PackageError, PackageView, SelectError};
+use fid_vreplay::value::{Answer, Judged, Judgement};
 use std::fmt::Write as _;
 use std::io::Read;
 use std::time::Duration;
@@ -66,6 +67,16 @@ pub enum ReplayLimit {
     KernelFromCache,
     #[fid(rename = "rep1_table_not_released")]
     Rep1TableNotReleased,
+    #[fid(rename = "kernel_not_named_by_project")]
+    KernelNotNamedByProject,
+    #[fid(rename = "uncertainty_and_decision_not_calculated")]
+    UncertaintyAndDecisionNotCalculated,
+    #[fid(rename = "names_not_checked")]
+    NamesNotChecked,
+    #[fid(rename = "undo_not_followed")]
+    UndoNotFollowed,
+    #[fid(rename = "steps_not_read")]
+    StepsNotRead,
 }
 
 impl ReplayLimit {
@@ -77,6 +88,11 @@ impl ReplayLimit {
             ReplayLimit::KernelFromPackage => "kernel_from_package",
             ReplayLimit::KernelFromCache => "kernel_from_cache",
             ReplayLimit::Rep1TableNotReleased => "rep1_table_not_released",
+            ReplayLimit::KernelNotNamedByProject => "kernel_not_named_by_project",
+            ReplayLimit::UncertaintyAndDecisionNotCalculated => "uncertainty_and_decision_not_calculated",
+            ReplayLimit::NamesNotChecked => "names_not_checked",
+            ReplayLimit::UndoNotFollowed => "undo_not_followed",
+            ReplayLimit::StepsNotRead => "steps_not_read",
         }
     }
 
@@ -94,6 +110,21 @@ impl ReplayLimit {
                 "the kernel came from the store of this computer, by the digest that the package names, and not with this verifier"
             }
             ReplayLimit::Rep1TableNotReleased => "the REP-1 table is not the released one",
+            ReplayLimit::KernelNotNamedByProject => {
+                "the project did not name this kernel: it was given for a trial, and shows neither that the project is right nor that it is wrong"
+            }
+            ReplayLimit::UncertaintyAndDecisionNotCalculated => {
+                "only fitted features were calculated again, from the points in the journal: no uncertainty, no decision and nothing else that the results say"
+            }
+            ReplayLimit::NamesNotChecked => {
+                "the names come from the project: nothing here checks that a value was measured on the feature that its name says"
+            }
+            ReplayLimit::UndoNotFollowed => {
+                "a later value was looked for in the order of the journal; a value that was undone, or that is on another branch, is not told apart"
+            }
+            ReplayLimit::StepsNotRead => {
+                "steps of the journal are without their record or were changed: a later value can be in one of them"
+            }
         }
     }
 }
@@ -121,6 +152,40 @@ pub struct ReplayedResult {
     pub marginal: bool,
 }
 
+/// What was found of one value of the project.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct ReplayedValue {
+    #[fid(description = "The element of the project that has the value.")]
+    pub element: String,
+    pub stage: String,
+    #[fid(description = "The entry of the journal that made it.")]
+    pub entry: String,
+    #[fid(description = "What the project calls the element. Not checked.")]
+    pub name: Option<String>,
+    pub outcome: ReplayStatus,
+    #[fid(description = "The first member of the value that is not what the kernel calculates, or does not fit.")]
+    pub first_diff: Option<String>,
+    #[fid(description = "Why it cannot be calculated again, or LATER_VALUE.")]
+    pub reason: Option<String>,
+    #[fid(description = "For people; may be reworded.")]
+    pub detail: Option<String>,
+    #[fid(description = "Members of the value that the kernel does not calculate.")]
+    pub unchecked: Vec<String>,
+    #[fid(description = "The entry that gives the element another value later.")]
+    pub later: Option<String>,
+}
+
+/// What `verify.replay@1` found of the values of a project.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct ReplayedValues {
+    #[fid(description = "One entry per value, in the order of the package.")]
+    pub values: Vec<ReplayedValue>,
+    #[fid(description = "The last entry of the journal in which a later value was looked for.")]
+    pub until: Option<String>,
+    #[fid(description = "Steps of the journal whose record could not be read.")]
+    pub unread: u32,
+}
+
 /// What `verify.replay@1` found.
 #[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -145,6 +210,8 @@ pub struct ReplayReport {
     pub exit_code: u8,
     #[fid(description = "What this replay does not show, each at most once.")]
     pub limitations: Vec<ReplayLimitEntry>,
+    #[fid(description = "The values of the project, if the package names some.")]
+    pub values: Option<ReplayedValues>,
 }
 
 // ------------------------------------------------------------------ running
@@ -190,6 +257,23 @@ pub(crate) fn replay_reader(
     options: &Options,
 ) -> Result<Replayed, SelectError> {
     run_package(&mut View(reader), &kernels(), rep1, options)
+}
+
+/// Whether the package names values of a project, which only this command judges.
+pub(crate) fn names_values(reader: &mut PackageReader<Box<dyn PackageSource>>) -> bool {
+    has_values(&View(reader))
+}
+
+/// A kernel that the person gives.
+fn given_kernel(ctx: &dyn PackageOpener, handle: &str) -> Result<Vec<u8>, VerifyError> {
+    let open = |e: String| VerifyError::Open(format!("kernel: {e}"));
+    let mut bytes = Vec::new();
+    let source = ctx.open_package(handle).map_err(|e| open(e.to_string()))?;
+    source.take(DEFAULT_MAX_ARTIFACT_BYTES + 1).read_to_end(&mut bytes).map_err(|e| open(e.to_string()))?;
+    if bytes.len() as u64 > DEFAULT_MAX_ARTIFACT_BYTES {
+        return Err(open("larger than 128 MiB".to_string()));
+    }
+    Ok(bytes)
 }
 
 /// The number before one of `units`, times its factor.
@@ -251,11 +335,29 @@ fn table(ctx: &dyn PackageOpener, handle: Option<&str>) -> Result<Rep1, VerifyEr
     web_note = "Packages and kernels are opened from the local file system, which the web build cannot reach.",
 )]
 pub fn replay_package(ctx: &dyn PackageOpener, params: ReplayParams) -> Result<ReplayReport, VerifyError> {
-    let options = options(&params)?;
+    replay_with(ctx, &params, None)
+}
+
+/// `kernel` is a file that the person names on the command line. It is no parameter of the command, so that no client of
+/// the MCP server can choose what calculates.
+fn replay_with(
+    ctx: &dyn PackageOpener,
+    params: &ReplayParams,
+    kernel: Option<&str>,
+) -> Result<ReplayReport, VerifyError> {
+    let options = options(params)?;
     let rep1 = table(ctx, params.rep1_table.as_deref())?;
+    let kernel = kernel.map(|k| given_kernel(ctx, k)).transpose()?;
     let mut reader = crate::command::open_package(ctx, &params.package)?;
-    let replayed = replay_reader(&mut reader, &rep1, &options).map_err(VerifyError::Replay)?;
-    Ok(report(&replayed))
+    let replayed = match kernel {
+        None => replay_reader(&mut reader, &rep1, &options),
+        Some(_) if !names_values(&mut reader) => {
+            let why = "--kernel is for a package that names values of a project; this one has only results";
+            return Err(VerifyError::Params(why.to_string()));
+        }
+        Some(k) => run_values(&mut View(&mut reader), &kernels(), &rep1, &options, Some(&k)),
+    };
+    Ok(report(&replayed.map_err(VerifyError::Replay)?))
 }
 
 fid_commands![replay_package];
@@ -265,6 +367,7 @@ pub(crate) fn limits(kernel: Option<Origin>) -> impl Iterator<Item = ReplayLimit
     let origin = match kernel {
         Some(Origin::Package) => Some(ReplayLimit::KernelFromPackage),
         Some(Origin::Cache) => Some(ReplayLimit::KernelFromCache),
+        Some(Origin::Given) => Some(ReplayLimit::KernelNotNamedByProject),
         Some(Origin::Bundled) | None => None,
     };
     std::iter::once(ReplayLimit::OtherFieldsNotCompared).chain(origin)
@@ -278,6 +381,51 @@ impl ReplayLimitEntry {
     pub(crate) fn to_value(&self) -> CValue {
         object([("code", Some(text(self.code.as_str()))), ("text", Some(text(&self.text)))])
     }
+}
+
+fn value_report(v: &Judged, trial: bool) -> ReplayedValue {
+    let cause = if trial {
+        "the kernel that was given calculates something else"
+    } else {
+        "the kernel calculates something else. Another processor or build of the kernel can be the cause too"
+    };
+    let (first_diff, reason, detail) = match (&v.answer, v.later) {
+        (Answer::Other { what }, _) => (Some(what.clone()), None, Some(cause.to_string())),
+        (Answer::Contradiction { what }, _) => (
+            Some(what.clone()),
+            Some("CONTRADICTION".to_string()),
+            Some("The package contradicts itself, so nothing was calculated.".to_string()),
+        ),
+        (Answer::Cannot(why), _) => (None, Some(why.code().to_string()), Some(why.sentence())),
+        (Answer::Same { .. }, Some(_)) => (
+            None,
+            Some("LATER_VALUE".to_string()),
+            Some("The kernel calculates this value, but the project has another one since.".to_string()),
+        ),
+        (Answer::Same { .. }, None) => (None, None, None),
+    };
+    ReplayedValue {
+        element: v.row.element.clone(),
+        stage: v.row.stage.clone(),
+        entry: v.row.entry.to_string(),
+        name: v.name.clone(),
+        outcome: ReplayStatus::of(value_outcome(v)),
+        first_diff,
+        reason,
+        detail,
+        unchecked: match &v.answer {
+            Answer::Same { unchecked } => unchecked.clone(),
+            _ => Vec::new(),
+        },
+        later: v.later.map(|h| h.to_string()),
+    }
+}
+
+/// What a replay of the values of a project does not show.
+fn value_limits(j: &Judgement) -> impl Iterator<Item = ReplayLimit> {
+    [ReplayLimit::UncertaintyAndDecisionNotCalculated, ReplayLimit::NamesNotChecked, ReplayLimit::UndoNotFollowed]
+        .into_iter()
+        .chain((j.unread > 0).then_some(ReplayLimit::StepsNotRead))
 }
 
 fn report(r: &Replayed) -> ReplayReport {
@@ -302,11 +450,22 @@ fn report(r: &Replayed) -> ReplayReport {
         rep1_sha256: r.package.rep1_digest.to_string(),
         exit_code: package_outcome.exit_bit(),
         limitations: limits(r.kernel.map(|k| k.1))
+            .filter(|l| r.values.is_none() || *l != ReplayLimit::OtherFieldsNotCompared)
+            .chain(r.values.iter().flat_map(value_limits))
             .chain([ReplayLimit::SignaturesNotChecked])
             .chain(table)
             .map(ReplayLimitEntry::new)
             .collect(),
+        values: r.values.as_ref().map(|j| ReplayedValues {
+            values: j.values.iter().map(|v| value_report(v, trial(r.kernel.map(|k| k.1)))).collect(),
+            until: j.until.map(|h| h.to_string()),
+            unread: whole(j.unread),
+        }),
     }
+}
+
+fn trial(kernel: Option<Origin>) -> bool {
+    kernel == Some(Origin::Given)
 }
 
 // ------------------------------------------------------------------ writing
@@ -334,6 +493,7 @@ impl ReplayReport {
             ("rep1_sha256", Some(text(&self.rep1_sha256))),
             ("exit_code", Some(CValue::Num(f64::from(self.exit_code)))),
             ("limitations", Some(CValue::Arr(self.limitations.iter().map(ReplayLimitEntry::to_value).collect()))),
+            ("values", self.values.as_ref().map(ReplayedValues::to_value)),
         ])
     }
 
@@ -350,13 +510,20 @@ impl ReplayReport {
         let mut out = String::new();
         let o = &mut out;
         let _ = writeln!(o, "{TOOL_NAME} {TOOL_VERSION}, replay");
-        let _ = writeln!(o, "{} (exit code {})", self.package_outcome.as_str(), self.exit_code);
+        let trial = self.limitations.iter().any(|l| l.code == ReplayLimit::KernelNotNamedByProject);
+        let mark = if trial { ": a trial with a kernel that the project did not name" } else { "" };
+        let _ = writeln!(o, "{} (exit code {}){mark}", self.package_outcome.as_str(), self.exit_code);
+        if let Some(v) = &self.values {
+            v.summary(o);
+        }
         let _ = match &self.kernel {
             Some(k) => writeln!(o, "kernel      {}, origin: {}", k.digest, k.origin),
             None => writeln!(o, "kernel      none"),
         };
         let calls = count(self.calls as usize, "call", "calls");
-        let _ = writeln!(o, "journal     {} of {calls} gave the output that it has", self.calls_same);
+        if self.values.is_none() {
+            let _ = writeln!(o, "journal     {} of {calls} gave the output that it has", self.calls_same);
+        }
         let _ = writeln!(o, "results     {}, REP-1 {}", self.results.len(), safe(&self.rep1_version));
         // What is wrong first, so that a long list cannot hide it.
         let mut all: Vec<_> = self.results.iter().collect();
@@ -379,6 +546,70 @@ impl ReplayReport {
             let _ = writeln!(o, "  - {}", l.text);
         }
         out
+    }
+}
+
+impl ReplayedValues {
+    fn to_value(&self) -> CValue {
+        let value = |v: &ReplayedValue| {
+            object([
+                ("element", Some(text(&v.element))),
+                ("stage", Some(text(&v.stage))),
+                ("entry", Some(text(&v.entry))),
+                ("name", v.name.as_deref().map(text)),
+                ("outcome", Some(text(v.outcome.as_str()))),
+                ("first_diff", v.first_diff.as_deref().map(text)),
+                ("reason", v.reason.as_deref().map(text)),
+                ("detail", v.detail.as_deref().map(text)),
+                ("unchecked", Some(CValue::Arr(v.unchecked.iter().map(|k| text(k)).collect()))),
+                ("later", v.later.as_deref().map(text)),
+            ])
+        };
+        object([
+            ("values", Some(CValue::Arr(self.values.iter().map(value).collect()))),
+            ("until", self.until.as_deref().map(text)),
+            ("unread", Some(CValue::Num(f64::from(self.unread)))),
+        ])
+    }
+
+    /// The lines for people, right after the outcome.
+    fn summary(&self, o: &mut String) {
+        let of = |outcome: ReplayStatus| self.values.iter().filter(|v| v.outcome == outcome).count();
+        let all = count(self.values.len(), "value", "values");
+        let same = of(ReplayStatus::Identical);
+        let _ = writeln!(
+            o,
+            "values      {same} of {all} calculated again from the points in the journal, with the same result"
+        );
+        let _ = writeln!(
+            o,
+            "            {} differ, {} not calculated again",
+            of(ReplayStatus::Divergent),
+            of(ReplayStatus::NotReplayable)
+        );
+        let _ = writeln!(o, "not checked names, uncertainty, decisions");
+        let until = self.until.as_deref().unwrap_or("none");
+        let _ = writeln!(
+            o,
+            "looked up to entry {until}, {} without a readable record",
+            count(self.unread as usize, "step", "steps")
+        );
+        let mut all: Vec<_> = self.values.iter().collect();
+        all.sort_by_key(|v| match v.outcome {
+            ReplayStatus::Divergent => 0,
+            ReplayStatus::Identical => 2,
+            _ => 1,
+        });
+        list(
+            o,
+            all.iter().map(|v| {
+                let name = v.name.as_deref().map(|n| format!(" named {:?}", safe(n))).unwrap_or_default();
+                let field = v.first_diff.as_deref().map(|f| format!(", {}", safe(f))).unwrap_or_default();
+                let why = v.reason.as_deref().map(|r| format!(" ({})", safe(r))).unwrap_or_default();
+                let detail = v.detail.as_deref().map(|d| format!(": {}", safe(d))).unwrap_or_default();
+                format!("{}: {}{name}{field}{why}{detail}", v.outcome.as_str(), safe(&v.element))
+            }),
+        );
     }
 }
 
@@ -414,7 +645,7 @@ pub fn invoke_mcp(opener: &dyn PackageOpener, tool: &str, params: &[u8]) -> Resu
 }
 
 const USAGE: &str =
-    "usage: fid-verify replay <package> [--rep1-table <file>] [--memory-limit <size>] [--time-budget <time>] [--json]\n";
+    "usage: fid-verify replay <package> [--rep1-table <file>] [--memory-limit <size>] [--time-budget <time>] [--kernel <file>] [--json]\n";
 const HELP: &str = "\
 Computes the results of a Result Package again from its points and compares them. Works offline. Does not check
 signatures or the journal chain: `fid-verify <package> --replay` does all of it.
@@ -424,6 +655,8 @@ signatures or the journal chain: `fid-verify <package> --replay` does all of it.
   --memory-limit <size>  most memory for the kernel, like 512MiB; default 1GiB, at most 4GiB
   --time-budget <time>   most time, like 90s or 500ms; default 120s. One large fit can take more than 10s. Opening
                          the package and planning count, but are not cut short
+  --kernel <file>        a trial with this kernel, for a package that names values of a project. The project did not
+                         name it, so the outcome is never IDENTICAL and never DIVERGENT, but NOT_REPLAYABLE
   --json                 print the whole report as JSON, or the error
   --                     what follows is the package, even if it begins with a hyphen
 
@@ -449,7 +682,7 @@ pub fn run(opener: &dyn PackageOpener, args: &[&str]) -> Output {
     if let ["--help" | "-h"] = args {
         return Output { code: 0, stdout: format!("{USAGE}\n{HELP}").into_bytes(), stderr: Vec::new() };
     }
-    let p = match read_args(args) {
+    let (p, kernel) = match read_args(args) {
         Ok(p) => p,
         Err(why) => {
             let mut out = failed(&VerifyError::Params(why));
@@ -459,7 +692,7 @@ pub fn run(opener: &dyn PackageOpener, args: &[&str]) -> Output {
             return out;
         }
     };
-    let report = match replay_package(opener, p) {
+    let report = match replay_with(opener, &p, kernel.as_deref()) {
         Ok(r) => r,
         Err(e) => return failed(&e),
     };
@@ -473,9 +706,11 @@ pub fn run(opener: &dyn PackageOpener, args: &[&str]) -> Output {
     Output { code: report.exit_code, stdout, stderr: Vec::new() }
 }
 
-fn read_args(args: &[&str]) -> Result<ReplayParams, String> {
+/// The parameters, and the file of `--kernel`.
+fn read_args(args: &[&str]) -> Result<(ReplayParams, Option<String>), String> {
     let mut p = ReplayParams::default();
     let mut package = None;
+    let mut kernel = None;
     let (mut json, mut only_names) = (false, false);
     let mut it = args.iter().copied();
     while let Some(a) = it.next() {
@@ -495,6 +730,7 @@ fn read_args(args: &[&str]) -> Result<ReplayParams, String> {
             "--rep1-table" => &mut p.rep1_table,
             "--memory-limit" => &mut p.memory_limit,
             "--time-budget" => &mut p.time_budget,
+            "--kernel" => &mut kernel,
             _ => return Err(format!("unknown option {a}")),
         };
         match it.next() {
@@ -507,5 +743,5 @@ fn read_args(args: &[&str]) -> Result<ReplayParams, String> {
         }
     }
     p.package = package.ok_or("no package given")?.to_string();
-    Ok(p)
+    Ok((p, kernel))
 }

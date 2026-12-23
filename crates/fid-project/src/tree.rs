@@ -696,7 +696,9 @@ pub struct Tree {
     root: Uuid,
     stages: Vec<Uuid>,
     active_stage: Uuid,
-    elements: BTreeMap<Uuid, Element>,
+    /// Shared between the states of a project: each commit starts from a copy of the state before, and only the
+    /// elements that it changes are copied.
+    elements: BTreeMap<Uuid, Arc<Element>>,
     groups: BTreeMap<Uuid, Group>,
     /// Ordered child IDs (groups and elements) per parent group (`CORE.PRJ.TREE.GROUP`).
     child_order: BTreeMap<Uuid, Vec<Uuid>>,
@@ -986,11 +988,11 @@ impl Tree {
     }
 
     pub fn element(&self, id: &Uuid) -> Option<&Element> {
-        self.elements.get(id)
+        self.elements.get(id).map(Arc::as_ref)
     }
 
     pub(crate) fn element_mut(&mut self, id: &Uuid) -> Option<&mut Element> {
-        self.elements.get_mut(id)
+        self.elements.get_mut(id).map(Arc::make_mut)
     }
 
     pub fn group(&self, id: &Uuid) -> Option<&Group> {
@@ -999,7 +1001,7 @@ impl Tree {
 
     /// Every element, in ascending ID order.
     pub fn elements(&self) -> impl Iterator<Item = &Element> {
-        self.elements.values()
+        self.elements.values().map(Arc::as_ref)
     }
 
     /// Every group, the root included, in ascending ID order.
@@ -1185,7 +1187,7 @@ impl Tree {
                 for u in undo.into_iter().rev() {
                     match u {
                         Undo::Element(id, Some(old)) => {
-                            self.elements.insert(id, old);
+                            self.elements.insert(id, Arc::new(old));
                         }
                         Undo::Element(id, None) => {
                             self.elements.remove(&id);
@@ -1204,7 +1206,7 @@ impl Tree {
                             self.list_body = snap.list_body;
                         }
                         Undo::StageSlots { stage, adopted_from } => {
-                            for e in self.elements.values_mut() {
+                            for e in self.elements.values_mut().map(Arc::make_mut) {
                                 let slot = e.take_slot(&stage);
                                 if let (Some(old), Some(slot)) = (adopted_from, slot) {
                                     e.put_slot(old, slot);
@@ -1314,7 +1316,7 @@ impl Tree {
                     undo.push(Undo::Deleted(id, Some(old)));
                 }
                 self.child_order.entry(parent).or_default().push(id);
-                self.elements.insert(id, e);
+                self.elements.insert(id, Arc::new(e));
                 created.push(id);
             }
             ELEMENT_SLOT_SET => {
@@ -1327,7 +1329,7 @@ impl Tree {
                         self.rebuild_list();
                     }
                 }
-                let Some(e) = self.elements.get_mut(&id) else {
+                let Some(e) = self.elements.get_mut(&id).map(Arc::make_mut) else {
                     return Err(invariant(format!("element {id} vanished")));
                 };
                 undo.push(Undo::Element(id, Some(e.clone())));
@@ -1359,7 +1361,7 @@ impl Tree {
                 }
                 let mut moved_group = false;
                 for id in &ids {
-                    if let Some(e) = self.elements.get_mut(id) {
+                    if let Some(e) = self.elements.get_mut(id).map(Arc::make_mut) {
                         undo.push(Undo::Element(*id, Some(e.clone())));
                         e.parent = to;
                         e.rebuild_body();
@@ -1420,7 +1422,7 @@ impl Tree {
             }
             RENAMED => {
                 let (id, name) = self.check_renamed(body)?;
-                if let Some(e) = self.elements.get_mut(&id) {
+                if let Some(e) = self.elements.get_mut(&id).map(Arc::make_mut) {
                     undo.push(Undo::Element(id, Some(e.clone())));
                     e.name = name;
                     e.rebuild_body();
@@ -1435,7 +1437,7 @@ impl Tree {
             VISIBILITY_SET => {
                 let (ids, visible) = self.check_visibility_set(body)?;
                 for id in ids {
-                    let Some(e) = self.elements.get_mut(&id) else {
+                    let Some(e) = self.elements.get_mut(&id).map(Arc::make_mut) else {
                         return Err(invariant(format!("element {id} vanished")));
                     };
                     undo.push(Undo::Element(id, Some(e.clone())));
@@ -1476,7 +1478,7 @@ impl Tree {
                     created.push(d);
                 }
                 undo.push(Undo::StageSlots { stage: id, adopted_from: adopt });
-                for e in self.elements.values_mut() {
+                for e in self.elements.values_mut().map(Arc::make_mut) {
                     let slot = match adopt {
                         Some(old) => e.take_slot(&old).unwrap_or(Slot::NEW),
                         None => Slot::NEW,
@@ -1862,7 +1864,7 @@ impl Tree {
             if e.slots.values().any(|s| s.state == ElementState::Current && s.digest.is_none()) {
                 return Err(invariant(format!("element {} has a current slot without a digest", e.id)));
             }
-            let mut fresh = e.clone();
+            let mut fresh = e.as_ref().clone();
             fresh.rebuild_body();
             if fresh.body != e.body {
                 return Err(invariant(format!("element {} body is stale", e.id)));
@@ -2031,7 +2033,7 @@ mod tests {
     #[test]
     fn missing_slot_is_an_invariant_breach() {
         let (mut tree, id) = tree_with_element();
-        tree.elements.get_mut(&id).unwrap().slots.clear();
+        Arc::make_mut(tree.elements.get_mut(&id).unwrap()).slots.clear();
         let body = set(&tree, id, "current", Some(D));
         assert_eq!(tree.apply(ELEMENT_SLOT_SET, &body).unwrap_err().code(), "invariant_violated");
         assert_eq!(tree.verify().unwrap_err().code(), "invariant_violated");
@@ -2041,7 +2043,7 @@ mod tests {
     fn verify_refuses_a_current_slot_without_digest() {
         let (mut tree, id) = tree_with_element();
         let stage = tree.active_stage();
-        let e = tree.elements.get_mut(&id).unwrap();
+        let e = Arc::make_mut(tree.elements.get_mut(&id).unwrap());
         e.slots.insert(stage, Slot { digest: None, state: ElementState::Current });
         e.rebuild_body();
         assert!(tree.verify().unwrap_err().to_string().contains("without a digest"));
@@ -2071,6 +2073,44 @@ mod tests {
         let e = misfiled.elements.remove(&id).unwrap();
         misfiled.elements.insert(a, e);
         assert!(misfiled.verify().unwrap_err().to_string().contains("filed under"));
+    }
+
+    /// The work of a commit does not grow with the project: the state after it shares every element but the ones
+    /// that it changed with the state before.
+    #[test]
+    fn a_commit_copies_only_the_elements_that_it_changes() {
+        let (mut tree, first) = tree_with_element();
+        let id = |n: u128| Uuid::from_u128(first.as_u128() + n);
+        for n in 1..500 {
+            let body = obj([
+                ("id", uuid_value(&id(n))),
+                ("meta", obj([])),
+                ("name", text("e")),
+                ("parent", uuid_value(&tree.root())),
+                ("type", text("test.alpha")),
+                ("visible", CValue::Bool(true)),
+            ]);
+            tree.apply(ELEMENT_CREATED, &body).unwrap();
+        }
+        let copied = |before: &Tree, after: &Tree| {
+            let same = |id: &Uuid, e: &Arc<Element>| before.elements.get(id).is_some_and(|b| Arc::ptr_eq(b, e));
+            after.elements.iter().filter(|(id, e)| !same(id, e)).count()
+        };
+        let hide = |ids: &[Uuid]| {
+            let ids = CValue::Arr(ids.iter().map(uuid_value).collect());
+            obj([("ids", ids), ("visible", CValue::Bool(false))])
+        };
+        for (kind, body, changes) in [
+            (RENAMED, obj([("id", uuid_value(&id(7))), ("name", text("n"))]), 1),
+            (ELEMENT_SLOT_SET, set(&tree, id(9), "current", Some(D)), 1),
+            (VISIBILITY_SET, hide(&[id(1), id(2), id(3)]), 3),
+        ] {
+            let before = tree.clone();
+            assert_eq!(copied(&before, &tree), 0);
+            tree.apply(kind, &body).unwrap();
+            assert_eq!(copied(&before, &tree), changes, "{kind}");
+            assert!(before.verify().is_ok() && tree.verify().is_ok());
+        }
     }
 
     #[test]

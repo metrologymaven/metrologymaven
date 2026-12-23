@@ -28,8 +28,8 @@
 //!
 //! - [`PromoteHandler`], [`run_promote`] and [`register_promote`] (module `promote`):
 //!   `journal.promote_branch@1`, `journal.promote_protected_branch@1` and
-//!   `journal.request_promote_branch@1` (spec node `CORE.JRN.BR.PROMO`), the person/agent
-//!   gate; [`promote_bus_error`] maps their refusals (catalogue v3).
+//!   `journal.request_promote_branch@1` (spec node `CORE.JRN.BR.PROMO`);
+//!   [`promote_bus_error`] maps their refusals (catalogue v3).
 //!
 //! - [`SupersedeHandler`], [`run_supersede`] and [`register_supersede`] (module `supersede`):
 //!   `journal.supersede_record@1` (spec node `CORE.JRN.UNDO.SUPER`, W3), reading the folded
@@ -39,7 +39,8 @@
 //! (`CORE.BUS.ROUTE`) adds them through the journal's crate-private route planner.
 
 use fid_bus::error::{
-    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason,
+    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
+    ValidationReason,
 };
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
@@ -75,7 +76,7 @@ pub use undo::{register_undo, run_undo, undo_bus_error, UndoHandler, UndoOp, Und
 /// Contract: [`BranchSource::branches`] is `Branches::replay` over the branch events of every
 /// committed entry, in append order, each with its entry's origin (`EntryOrigin`: the entry's
 /// principal kind, command, class, branch and adding stage, as the entry records them), and
-/// each branch's head is its last entry. It covers every committed entry whatever later head moves
+/// each branch's head is its last entry that is neither a session header nor an upgrade (D-077). It covers every committed entry whatever later head moves
 /// or undo did: a branch, once created or protected, stays.
 ///
 /// Every replayed event must be one of its entry's committed events: the bus wiring must check
@@ -182,7 +183,7 @@ pub fn run(
         Op::List => return Ok((Vec::new(), b.to_value())),
         Op::Create => {
             let name = text(params, "name")?;
-            let planned = plan_create(&b, actor, name, text(params, "from")?, &is_head);
+            let planned = plan_create(&b, name, text(params, "from")?, &is_head);
             (Some(planned.map_err(|e| unread.take().unwrap_or_else(|| to_bus_error(&e)))?), name)
         }
         Op::Protect => {
@@ -295,6 +296,7 @@ pub fn diff_bus_error(e: &DiffError) -> BusError {
     let d = Detail::new(&e.detail());
     match e {
         DiffError::UnknownBranch(_) => BusError::NotFound(NotFoundReason::UnknownBranch, d),
+        DiffError::Corrupt(f) if f.newer().is_some() => BusError::Precondition(PreconditionReason::False, d),
         DiffError::Corrupt(_) | DiffError::Tampered(_) => BusError::Internal(InternalReason::InvariantViolated, d),
         DiffError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         DiffError::Cancelled => BusError::Cancelled(CancelledReason::Requested, d),

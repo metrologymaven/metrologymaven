@@ -54,9 +54,10 @@ updated: 2026-11-25
 - **REQ-CORE.BUS.API-005** The bus API shall define `ApiReply` as exactly one of `Committed { entry, result }`, `Computed { result }`, `RequestFiled { request_id }`, `DryRun { result }` or `Failed(ApiError)`, where `entry` is a `sha256:` digest and `result` is an optional canonical JSON value (required for `DryRun`).
 - **REQ-CORE.BUS.API-006** `ApiError` shall carry the bus error's code, reason and detail strings unchanged and the stage that raised it, one of `session`, `resolve`, `validate`, `authorise`, `precondition`, `route`, `handler`, `effects` or `commit`.
 - **REQ-CORE.BUS.API-007** If an `ApiError` is built with a code or reason that is not 1 to 64 bytes of `[a-z0-9_]`, or with a detail longer than 2,000 characters (the `Detail` limit in the Design of `CORE.BUS.PIPE.ERR`), then the constructor shall return `invalid_api_error` and build nothing.
-- **REQ-CORE.BUS.API-008** The bus API shall define `BusPort` with exactly the operations `channel()`, `principal_kind()`, `confirm_human()` and `call(&BusCall)`, none of which takes a presence provider, principal, identity, session or upgrade argument.
+- **REQ-CORE.BUS.API-008** The bus API shall define `BusPort` with exactly the operations `channel()`, `principal_kind()`, `confirm_human()`, `call(&BusCall)` and `call_cancellable(&BusCall, Arc<dyn CancelFlag>)`, none of which takes a presence provider, principal, identity, session or upgrade argument.
 - **REQ-CORE.BUS.API-009** The bus API shall report principal kinds only as `fid_types::PrincipalKind`, a type with exactly the wire strings `human`, `agent`, `script`, `service`, `device` and `system` (REQ-CORE.BUS.PRIN-001) that this leaf adds to `fid-types`.
 - **REQ-CORE.BUS.API-010** The bus API shall define `PortKind` with exactly the variants `cli`, `python`, `control` and `mcp`, and `ChannelInfo { kind, identity, session }` as plain read-only data that grants nothing, where `session` is the session's display label (`<label>#<number>`, CORE.BUS.PRIN) and never the session key.
+- **REQ-CORE.BUS.API-012** The bus API shall define `CancelFlag` with exactly the operation `is_cancelled()`, provide `call` as `call_cancellable` with a flag that is never set, and give `call_cancellable` no default (D-093).
 - **REQ-CORE.BUS.API-011** The bus API crate shall build for the target `wasm32-unknown-unknown`.
 
 ## Acceptance criteria
@@ -65,7 +66,7 @@ updated: 2026-11-25
 - **AC-2** Given a test that builds `BusCall { command, params, dry_run }` and matches every `ApiReply` variant with an exhaustive struct pattern and no `..`, then it compiles, so a field added to either type fails the build until this test and REQ-004 or REQ-005 change.
 - **AC-3** (error path) Given fixture `fixtures/core/bus/api/errors.json` (hand-labelled: valid code and reason pairs from `bus-errors.json`; an empty code; a 65-byte reason; an upper-case code; a reason with `-`; details of 2,000 and 2,001 characters, the latter with a multi-byte character at the limit), when each case is built, then the valid ones build with their strings unchanged and every invalid one returns `invalid_api_error`.
 - **AC-4** Given each `PrincipalKind`, when written as its wire string and parsed back, then the value is unchanged; given `Human`, `"HUMAN"`, `"user"` and `""`, then parsing fails for each.
-- **AC-5** Given a test double that implements `BusPort`, when it is used as `&mut dyn BusPort`, then the trait is object-safe and the four operations are callable; `confirm_human` takes only `&mut self`.
+- **AC-5** Given a test double that implements `BusPort`, when it is used as `&mut dyn BusPort`, then the trait is object-safe and the five operations are callable, `call` reaches `call_cancellable` with a flag that is not set; `confirm_human` takes only `&mut self`.
 - **AC-6** Given `cargo build -p fid-bus-api --target wasm32-unknown-unknown`, then it succeeds.
 
 ## Design

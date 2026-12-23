@@ -7,7 +7,7 @@ use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::CValue;
 use fid_cli::args::{Args, HandleReader};
 use fid_cli::dispatch::ArgParser;
-use fid_compose::{workspace_params, workspace_tree};
+use fid_compose::{workspace_params, workspace_tree, workspace_tree_for};
 
 fn words(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -204,4 +204,22 @@ fn the_program_finds_the_schema_of_a_command() {
     assert!(matches!(workspace_params(&id), Some(CValue::Obj(o)) if o.contains_key("properties")));
     let gone = fid_types::CommandId::parse("construct.relate_elements@99").unwrap();
     assert_eq!(workspace_params(&gone), None);
+}
+
+/// A call builds the commands of its noun only, and they are those of the whole tree. A word that is no noun gets
+/// the whole tree, so that the refusal can name the nearest one.
+#[test]
+fn the_tree_of_a_noun_is_a_part_of_the_whole() {
+    let whole = workspace_tree().unwrap();
+    let of = |args: &[&str]| workspace_tree_for(&args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>()).unwrap();
+    assert!(whole.domains.len() > 20);
+    for (noun, commands) in &whole.domains {
+        let part = of(&[noun, "anything"]);
+        assert_eq!(part.domains.len(), 1, "{noun}");
+        assert_eq!(part.domains.get(noun), Some(commands), "{noun}");
+        assert_eq!((&part.manifest_digest, &part.not_available), (&whole.manifest_digest, &whole.not_available));
+    }
+    for args in [&[][..], &["--help"], &["projct", "list-elements"], &["mcp"]] {
+        assert_eq!(of(args).domains, whole.domains, "{args:?}");
+    }
 }

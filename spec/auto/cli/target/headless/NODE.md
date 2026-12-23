@@ -54,6 +54,7 @@ Runs a `fid` command in an in-process session on a project file without any wind
 - **REQ-AUTO.CLI.TARGET.HEADLESS-009** When `--confirm-human` is given, the CLI shall open the project for writing whatever the class, because the confirmation is an entry of the project's journal.
 - **REQ-AUTO.CLI.TARGET.HEADLESS-010** If `--confirm-human` is given and no project is selected, then the CLI shall exit 2 with `confirmation_needs_project` and ask nobody.
 - **REQ-AUTO.CLI.TARGET.HEADLESS-005** If the project value is a raw path and the session principal is not `human`, then the CLI shall exit 3 with `raw_path_refused` and open nothing.
+- **REQ-AUTO.CLI.TARGET.HEADLESS-011** (D-134) If a project is damaged so that its state cannot be read, then a command that needs it shall be refused with the damage; when `--damaged` is given and the command only reads, it shall run on what is left of the project, and a warning on standard error shall name the damage, the number of entries that are missing, and the elements that a missing entry changed.
 - **REQ-AUTO.CLI.TARGET.HEADLESS-006** When `--confirm-human` is given, the CLI shall request the OS user-presence upgrade from `CORE.BUS.PRIN` before opening the project, and if the check fails or is unavailable, then it shall exit 3 with `human_confirmation_failed` and run nothing.
 - **REQ-AUTO.CLI.TARGET.HEADLESS-007** The headless target shall produce envelopes through the same `AUTO.SURF.ENV` encoder as the app target, with no target-specific fields.
 
@@ -65,6 +66,7 @@ Runs a `fid` command in an in-process session on a project file without any wind
 - **AC-4** (interrupt) Given a long fixture command `demo.slow_job@1`, when SIGINT (Ctrl+C on Windows) arrives mid-run, then the job is cancelled and the lock file is gone when the process exits.
 - **AC-5** (error path) Given principal `script` and `--project C:\data\min.fid`, then exit 3 with `raw_path_refused` and nothing is opened.
 - **AC-6** (error path) Given `--confirm-human` and a fake user-presence provider that denies, then exit 3 with `human_confirmation_failed`; given one that approves and a raw path, the command runs and the journal entry's principal kind is `human`.
+- **AC-9** (D-134) Given a project in which the payload of one group is damaged, when its elements are listed, then the command is refused; with `--damaged`, then the other elements are listed, the group and what is in it are not, and standard error names the damaged entry; given a parameter that names the group, then the refusal names its entry; given a command that writes, then it is refused with and without the flag.
 - **AC-7** Given an approving provider, when R0 `project.list_elements@1` runs with `--confirm-human` on a handle and on a raw path, then it succeeds and the journal grows by one `principal_upgrade` entry each time; given no project, then exit 2 with `confirmation_needs_project` and the provider is not asked.
 - **AC-8** Given a command with a major 1 for everyone and a major 2 that only a `human` may see, when it is given with `--confirm-human`, then major 1 is checked and sent, and every usage error reads as without the flag.
 

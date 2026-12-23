@@ -216,7 +216,7 @@ def compose(fail_fast, pkg, sig, cha, rep):
     states = [m["status"] for m in PACKAGES[pkg]["members"]]
     damaged = 64 if set(states) - {"ok", "io"} else 70 if "io" in states else 0
     bits, limits, ran = 0, [], []
-    out = {"report_version": "1.1.0", "tool": {"name": "fid-verify", "version": VERSION}, "package": PACKAGES[pkg],
+    out = {"report_version": "1.2.0", "tool": {"name": "fid-verify", "version": VERSION}, "package": PACKAGES[pkg],
            "signatures": {"status": "skipped"}, "chain": {"status": "skipped"}, "replay": {"status": "skipped"}}
 
     if not (fail_fast and damaged):
@@ -305,7 +305,7 @@ def listed(lines):
 def summary(r):
     p = r["package"]
     bad = [m for m in p["members"] if m["status"] != "ok"]
-    o = ["fid-verify %s, report 1.1.0" % VERSION, "%s (exit code %d)" % (r["verdict"], r["exit_code"]),
+    o = ["fid-verify %s, report 1.2.0" % VERSION, "%s (exit code %d)" % (r["verdict"], r["exit_code"]),
          "package     format %s, tier %s, %s, %s" % (p["format_version"], p["evidence_tier"],
                                                      count(len(p["members"]), "file", "files"),
                                                      "%d not intact" % len(bad) if bad else "intact")]

@@ -29,11 +29,12 @@ use crate::programs::place as place_of;
 use fid_bus::error::{
     BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
 };
+use fid_bus::handler::CancelToken;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
 use fid_bus::{CommandResult, Invocation};
-use fid_bus_api::{ApiReply, BusCall, BusPort};
+use fid_bus_api::{ApiReply, BusCall, BusPort, CancelFlag};
 use fid_canon::{CValue, Digest as EntryHash};
 use fid_journal::GENESIS_PREV;
 use fid_program::check::run_may_issue;
@@ -72,6 +73,8 @@ struct Session<'a> {
     run: RefCell<Option<(String, ForkedBus)>>,
     /// The files the run recorded, before its steps read them.
     pins: Arc<Pins>,
+    /// Of the caller. It stops the step that runs, and the run at the next one.
+    cancel: Arc<dyn CancelFlag>,
 }
 
 impl Session<'_> {
@@ -145,7 +148,11 @@ impl RunBus for Session<'_> {
         let def = manifest.commands.get(&CommandRef { id: name.to_owned(), major: inv.command.major() });
         let writes = def.is_none_or(|d| !matches!(d.side_effect, SideEffect::R0 | SideEffect::R1));
         self.pins.on(inv.program_step.as_ref().map(|at| (at.step.clone(), writes)));
-        let reply = port.call(&call);
+        // Only a step is stopped: a run that is cancelled still has to write how it ended.
+        let reply = match inv.program_step {
+            Some(_) => port.call_cancellable(&call, Arc::clone(&self.cancel)),
+            None => port.call(&call),
+        };
         self.pins.on(None);
         let done = match &reply {
             ApiReply::Committed { result, .. } => Some(result.as_ref()),
@@ -272,13 +279,13 @@ pub(crate) fn run(
     working: &Arc<LocalBus>,
     port: &mut LocalPort,
     desk: &mut dyn RunDesk,
-    call: &BusCall,
+    (call, cancel): (&BusCall, Arc<dyn CancelFlag>),
 ) -> Result<ApiReply, BusError> {
-    let place = Place { composition, open, working, control: desk.control() };
+    let place = Place { composition, open, working, control: desk.control(), cancel };
     if call.command.as_str() != PROGRAM_RUN {
         return batch(&place, port, desk, call);
     }
-    let record = match prepare(port, call)? {
+    let record = match prepare(port, call, Arc::clone(&place.cancel))? {
         Ok(record) => record,
         Err(refusal) => return Ok(refusal),
     };
@@ -294,11 +301,21 @@ struct Place<'a> {
     open: &'a Arc<OpenProject>,
     working: &'a Arc<LocalBus>,
     control: RunControl,
+    cancel: Arc<dyn CancelFlag>,
+}
+
+/// For a call that is not to be stopped: a row that is only being looked at must not count as failed.
+fn never() -> Arc<dyn CancelFlag> {
+    Arc::new(std::sync::atomic::AtomicBool::new(false))
 }
 
 /// A dry run of `call`: the run it would start, or the answer that refuses it.
-fn prepare(port: &mut LocalPort, call: &BusCall) -> Result<Result<RunRecord, ApiReply>, BusError> {
-    match port.call(&BusCall { dry_run: true, ..call.clone() }) {
+fn prepare(
+    port: &mut LocalPort,
+    call: &BusCall,
+    cancel: Arc<dyn CancelFlag>,
+) -> Result<Result<RunRecord, ApiReply>, BusError> {
+    match port.call_cancellable(&BusCall { dry_run: true, ..call.clone() }, cancel) {
         ApiReply::DryRun { result } => planned(&result).map(Ok).ok_or_else(|| invariant("the dry run gave no run")),
         other => Ok(Err(other)),
     }
@@ -315,10 +332,18 @@ fn one(
     batch: Option<BatchPlace>,
 ) -> Result<Result<Ran, BusError>, BusError> {
     let principal = port.principal().map_err(|e| wire(&e))?;
-    let Place { composition, open, working, control } = place;
+    let Place { composition, open, working, control, cancel } = place;
     let roots = Arc::clone(&composition.free_parts().roots);
     let pins = Arc::new(Pins::new(&record, &open.scratch(), move |handle| place_of(&roots, handle)));
-    let session = Session { composition, open, working, port: RefCell::new(port), run: RefCell::new(None), pins };
+    let session = Session {
+        composition,
+        open,
+        working,
+        port: RefCell::new(port),
+        run: RefCell::new(None),
+        pins,
+        cancel: Arc::clone(cancel),
+    };
     let done = steps(&session, record, &principal, control, (desk, batch));
     let back = session.attach(WORKING_BRANCH);
     let ran = done?;
@@ -335,7 +360,7 @@ fn batch(
     desk: &mut dyn RunDesk,
     call: &BusCall,
 ) -> Result<ApiReply, BusError> {
-    let (entry, started) = match port.call(call) {
+    let (entry, started) = match port.call_cancellable(call, Arc::clone(&place.cancel)) {
         ApiReply::Committed { entry, result: Some(CValue::Obj(o)) } => (entry, o),
         other => return Ok(other),
     };
@@ -367,10 +392,21 @@ fn batch(
         }
         now.broke(refusal(&e));
         desk.show(Live::Batch(now));
-        return Err(e);
+        return Err(cut_short(id, e));
     }
-    let (batch, runs) = read()?;
+    let (batch, runs) = read().map_err(|e| cut_short(id, e))?;
     Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs, true)) })
+}
+
+/// `e`, which ended the batch `id` between its first and its last step. It speaks of the step that it refused, and who
+/// reads it asked for the batch: what was done is saved, and the same call would begin another batch.
+fn cut_short(id: Uuid7, e: BusError) -> BusError {
+    let text = format!(
+        "the batch {id} was cut short; what it did before is saved. When the cause is gone, go on with \
+         `fid program resume-batch --batch {id}` and do not start it again. The step that failed: {}",
+        e.detail().as_untrusted_str()
+    );
+    BusError::from_wire(e.code().as_str(), e.reason(), &text).unwrap_or(e)
 }
 
 /// Runs the open `entries` of `batch` in order, and keeps `now` and the screen up to date.
@@ -384,9 +420,13 @@ fn rows(
     let command = |name: &str| CommandId::parse(name).map_err(|_| invariant("command id"));
     let (id, count) = (batch.id, entries.len());
     for e in entries.into_iter().filter(|e| !e.is_final()) {
+        // The rows that are left stay open, so that the batch can be resumed.
+        if place.cancel.is_cancelled() {
+            break;
+        }
         let row = e.index.saturating_add(1);
         let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
-        let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
+        let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true }, never())?;
         let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
         let note_down = |port: &mut LocalPort, what: &str, text: &str| {
             let note = BTreeMap::from([
@@ -505,7 +545,7 @@ fn steps(
         manifest_digest: host.manifest().export().digest,
         catalogue: Arc::new(host.manifest().catalogue().clone()),
         gates: vec![control.gate()],
-        cancel: control.token(),
+        cancel: CancelToken::either(control.token(), CancelToken::of(Arc::clone(&session.cancel))),
         stage: run_stage(host.namespace(), record_id),
         batch,
         host: desk,
@@ -540,4 +580,27 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
         ("unrecorded_files", CValue::Arr(o.unrecorded_files.iter().map(UnrecordedFile::to_value).collect())),
         ("warnings", warnings(o.steps_missing.as_deref(), o.unrecorded_files.len())),
     ])
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Who asked for a batch is not told to send it again, which would begin another one.
+    #[test]
+    fn a_batch_that_is_cut_short_says_how_to_go_on() {
+        let id = Uuid7::parse("019a9a9b-0004-7001-8000-000000000001").unwrap();
+        for e in [
+            BusError::Internal(InternalReason::JournalUnavailable, Detail::new("no room")),
+            // Also if a step was refused, such as after the clock was put back.
+            BusError::Precondition(PreconditionReason::False, Detail::new("no room")),
+            BusError::Conflict(ConflictReason::ExpectedHeadMismatch, Detail::new("no room")),
+        ] {
+            let said = cut_short(id, e.clone());
+            assert_eq!((said.code().as_str(), said.reason()), (e.code().as_str(), e.reason()));
+            let text = said.detail().as_untrusted_str();
+            assert!(text.contains(&format!("resume-batch --batch {id}")) && text.ends_with("no room"), "{text}");
+        }
+    }
 }

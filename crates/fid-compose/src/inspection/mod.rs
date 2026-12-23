@@ -26,7 +26,7 @@ use fid_bus::{
     },
 };
 use fid_canon::{parse, to_canonical_bytes, CValue as V};
-use fid_project::{Observation, ObservationSource, Recording, ReplaySource, SystemSource, Uuid};
+use fid_project::{Observation, ObservationSource, Recording, ReplaySource, Uuid};
 use fid_registry::{CommandDef, DefError};
 use fid_report::{doc, style, tmpl::ver};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
@@ -120,7 +120,13 @@ struct Adapter {
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
     catalog_path: Option<Result<std::path::PathBuf, String>>,
+    warnings: crate::lifecycle::Warnings,
     execute: Execute,
+}
+impl Adapter {
+    fn call(&self, v: &dyn StateView, p: &V, c: &HandlerCtx, preview: bool) -> Reply {
+        (self.execute)(self, v, p, c, preview)
+    }
 }
 impl Handler for Adapter {
     fn unchanged(&self, result: &V) -> bool {
@@ -138,7 +144,7 @@ impl Handler for Adapter {
         if c.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let (events, output) = (self.execute)(self, v, p.value(), c, false)?;
+        let (events, output) = self.call(v, p.value(), c, false)?;
         Ok((events, Some(wire(&output)?)))
     }
     fn run_extended(
@@ -151,7 +157,7 @@ impl Handler for Adapter {
         if c.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let (events, output) = (self.execute)(self, v, p.value(), c, caps.dry_run())?;
+        let (events, output) = self.call(v, p.value(), c, caps.dry_run())?;
         Ok(HandlerOutcome::with_result(events, Some(wire(&output)?)))
     }
 }
@@ -173,6 +179,7 @@ fn register(
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
                 catalog_path: p.free.catalog_path.clone(),
+                warnings: p.free.life.warnings.clone(),
                 execute,
             }),
         )?;

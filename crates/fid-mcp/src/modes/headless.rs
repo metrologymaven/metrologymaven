@@ -25,6 +25,9 @@ pub struct Opened<T> {
     pub access: Access,
     /// The `<n>` of `agent/<client>/<n>`, the branch that the first commit of the session creates.
     pub branch_index: u64,
+    /// What the client should know of the project before its first call, and tell its person. A text of the program,
+    /// so nothing of a project gets into it (REQ-AUTO.MCP.SESS-019).
+    pub notice: Option<&'static str>,
 }
 
 /// Opens the project of a headless session.
@@ -83,6 +86,6 @@ where
         .map_err(|e| ModeFailure::new("io_error", EXIT_FAILED, &format!("the bus thread: {e}")))?;
     // A bus in this process cannot get lost, so a long command is waited for. The client can cancel.
     let transport = ModeTransport::new(bus, opened.access, surface, &profile).with_call_timeout(MAX_WAIT);
-    let notice = options.project.is_none().then_some(NO_PROJECT);
+    let notice = if options.project.is_none() { Some(NO_PROJECT) } else { opened.notice };
     run_session(surface, options, transport, Some(opened.branch_index), ("headless", reason, notice), input, output)
 }

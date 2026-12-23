@@ -59,15 +59,15 @@ fn ac1_a_command_runs_in_the_app_as_an_agent() {
     assert_eq!((code, there.outcome.clone()), (0, Outcome::Computed), "{there:?}");
     let (code, dry) = run(Some(&base), &["project", "create-group", "--name", "g", "--app", "--dry-run"]);
     assert_eq!((code, dry.outcome.clone()), (0, Outcome::DryRun), "{dry:?}");
-    // A person at the command line is still an agent there: this only files a request.
+    // The command line is an agent there. It may promote (D-072), once it has a branch with work on it.
     let zero = format!("sha256:{}", "0".repeat(64));
     let promote = [
         &["journal", "promote-branch", "--source", "agent/ctrl/1", "--target", "main", "--source-head", &zero][..],
         &["--target-head", &zero, "--diff", &zero, "--app"],
     ]
     .concat();
-    let (_, filed) = run(Some(&base), &promote);
-    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+    let (_, refused) = run(Some(&base), &promote);
+    assert_eq!(detail(&refused, "bus_reason").as_deref(), Some("unknown_branch"), "{refused:?}");
     // AC-4: there is no way to ask the person in front of the app, so nothing is sent.
     let before = journal_headers(&dir).len();
     let (code, refused) = run(Some(&base), &["project", "create-group", "--name", "g", "--app", "--confirm-human"]);

@@ -14,9 +14,9 @@ Writes, from the spec's rules and never from the Rust code:
 Stdlib only. `--check` regenerates in memory and fails if any committed file differs.
 
 Pinned rules (mirrored by crates/fid-mcp, stated in the PR):
-- tool kind: the stricter of the declared projection (human_only clamps it to request_only) and the
-  class ceiling (R0 R1 I1 W1 W2 exposed; W3 X1 D1 request_only; M1 S1 A0 never), and never unless
-  "mcp" is in the exposure; never = no tool, request_only = request-only tool, exposed = direct tool;
+- tool kind (D-072): no tool when `never` is declared, for M1 and S1, and unless "mcp" is in the
+  exposure; otherwise a direct tool, whatever human_only and request_only say; request.file_request@1,
+  which only files a request, is the one request-only tool;
 - name: domain_verb, plus _vN for major N >= 2; title: the registry title; description: the registry
   description, plus " " + REQUEST_ONLY_SENTENCE for a request-only tool (the sentence alone if the
   description is empty);
@@ -32,7 +32,8 @@ Pinned rules (mirrored by crates/fid-mcp, stated in the PR):
   anything else is schema_unrepresentable;
 - output schema: schema/envelope-v1.json without $id and $schema, properties.result = the result type
   mapped the same way;
-- annotations: read_only_hint for R0 R1; request_only; destructive_hint = direct and not read-only;
+- annotations: read_only_hint for R0 R1 without an event and a written file; destructive_hint = not
+  read-only and not one of ADDITIVE; open_world_hint for a network use and I1 X1 D1; request_only;
 - motion: an effect run_ticket.create|approve|release (ASCII case-insensitive, optional @suffix) on a
   listed tool is motion_tool_forbidden unless the command is cmm.request_hold@1 or R0;
 - text: any key or string of a tool holding a forbidden code point (the CORE.BUS.POL.PROJ reason
@@ -52,7 +53,9 @@ MCP = ROOT / "fixtures" / "mcp"
 MAN = ROOT / "fixtures" / "manifest"
 QCD = "sha256:" + "ab" * 32
 
-REQUEST_ONLY_SENTENCE = "Calling this tool only files a request for a human to review; it performs nothing itself."
+REQUEST_ONLY_SENTENCE = (
+    "Calling this tool only leaves a request for somebody else to decide; the command does not run."
+)
 QUANTITY_TEMPLATE = "A quantity ({kind}): the value as a decimal string and its unit."
 UNIT_TEMPLATE = "The unit is for example {unit}."
 UNIT_ONE = "The unit is 1."
@@ -66,12 +69,9 @@ COPIED = {
 MOTION_EFFECTS = {"run_ticket.create", "run_ticket.approve", "run_ticket.release"}
 MOTION_ALLOWLIST = {"cmm.request_hold@1"}
 JSON_TYPES = {"array", "boolean", "integer", "null", "number", "object", "string"}
-RANK = {"never": 0, "request_only": 1, "exposed": 2}
-CEILING = {
-    "R0": "exposed", "R1": "exposed", "I1": "exposed", "W1": "exposed", "W2": "exposed",
-    "W3": "request_only", "X1": "request_only", "D1": "request_only",
-    "M1": "never", "S1": "never", "A0": "never",
-}
+FILE_REQUEST = "request.file_request@1"
+# Of the commands in these fixtures, those that only add something (fid_surface::hints::ADDITIVE).
+ADDITIVE = {FILE_REQUEST}
 # CORE.BUS.POL.PROJ REASON_FORBIDDEN_RANGES (Unicode 16.0 Cc, Cf, Zl, Zp, noncharacters, tags).
 FORBIDDEN = [
     (0x0000, 0x001F), (0x007F, 0x009F), (0x00AD, 0x00AD), (0x0600, 0x0605), (0x061C, 0x061C),
@@ -219,14 +219,9 @@ def shown(p, cid):
 
 
 def kind_of(d):
-    declared = d["mcp_projection"]
-    if d.get("human_only", False) and RANK[declared] > RANK["request_only"]:
-        declared = "request_only"
-    ceiling = CEILING[d["side_effect"]]
-    p = declared if RANK[declared] <= RANK[ceiling] else ceiling
-    if "mcp" not in d["exposure"]:
+    if "mcp" not in d["exposure"] or d["mcp_projection"] == "never" or d["side_effect"] in ("M1", "S1"):
         return None
-    return {"never": None, "request_only": "request_only", "exposed": "direct"}[p]
+    return "request_only" if f"{d['id']}@{d['major']}" == FILE_REQUEST else "direct"
 
 
 def envelope_output(result_schema):
@@ -274,10 +269,13 @@ def tool_of(d):
         desc = REQUEST_ONLY_SENTENCE if d["description"] == "" else d["description"] + " " + REQUEST_ONLY_SENTENCE
     else:
         desc = d["description"]
-    read_only = d["side_effect"] in ("R0", "R1")
+    writes = d["fs_effect"] not in ("none", "read_root")
+    read_only = d["side_effect"] in ("R0", "R1") and not d["effects"] and not writes
+    adds = d["side_effect"] in ("W1", "W2") and not writes and cid in ADDITIVE
     tool = {
         "annotations": {
-            "destructive_hint": kind == "direct" and not read_only,
+            "destructive_hint": not read_only and not adds,
+            "open_world_hint": d.get("network", "none") != "none" or d["side_effect"] in ("I1", "X1", "D1", "M1"),
             "read_only_hint": read_only,
             "request_only": kind == "request_only",
         },
@@ -340,6 +338,9 @@ def calls():
                    params={"offset": {"type": "number", "x-quantity": "length", "x-unit": "mm"}},
                    required=("offset",), description="Sets the probe offset."),
         definition("demo.show_plan", 1, "R0", "exposed", params={"plan": {"type": "string"}}),
+        definition("request.file_request", 1, "W1", "exposed", params={
+            "command": {"type": "string"}, "params": {"type": "object"}}, required=("command", "params"),
+                   description="Leaves a call for somebody else to decide."),
         definition("demo.erase_disk", 1, "A0", "never"),
         definition("demo.move_axis", 1, "M1", "never"),
     ])
@@ -373,6 +374,10 @@ def params_described():
             "shift": {"type": "array", "items": {"type": "number", "x-quantity": "length"}},
             "where": {"description": "A name or a point.", "oneOf": [{"type": "string", "const": "origin"}, point]},
             "frame": {"$ref": "#/$defs/frame", "description": "The frame."},
+            "limits": {"type": "object", "minProperties": 1, "maxProperties": 4, "additionalProperties": {
+                "type": "number", "x-quantity": "length", "x-unit": "m", "description": "A limit."}},
+            "range": {"allOf": [{"type": "array", "minItems": 2, "maxItems": 2}, {"type": "array", "prefixItems": [
+                {"type": "integer", "description": "The first."}, {"type": "integer", "description": "The last."}]}]},
             "file": {"type": "string", "path_like": True, "description": "A file to read."},
             "options": {"type": "object", "additionalProperties": False, "required": ["mode"], "x-ui": {"a": 1},
                         "x-extensions": {"b": 2}, "properties": {
@@ -406,10 +411,13 @@ def cases():
             plain("demo.internal", "W1", "exposed", exposure=()),
             plain("demo.listed", "R0", "exposed"),
         ]),
-        # human_only tightens W1 and R0 to request-only.
+        # human_only and request_only restrict nobody (D-072); a filing is what it is.
         "human-only": manifest([
             plain("demo.adopt_plan", "W2", "exposed", human_only=True),
             plain("demo.read_secret", "R0", "request_only", human_only=True),
+            plain("demo.wipe_all", "A0", "exposed", human_only=True),
+            plain("demo.send_out", "X1", "request_only"),
+            plain("request.file_request", "W1", "exposed"),
         ]),
         # Text: bidi override, C0 control and a tag character are refused; µ and é are fine.
         "text-bidi": manifest([plain("demo.show_a", "R0", "exposed", description="Shows ‮A")]),

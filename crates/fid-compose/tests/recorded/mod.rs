@@ -21,23 +21,30 @@ pub fn entries(folder: &Path) -> Vec<VerifiedEntry> {
 
 /// Records `entry` once more with `events`.
 pub fn record(folder: &Path, entry: &VerifiedEntry, events: Vec<V>) {
-    let HeaderBody::Command(h) = &entry.header.body else { panic!() };
-    let payload = |field| entry.payload.values.get(&field).cloned().unwrap();
+    record_after(folder, entry, entry.header().logical_parent, events);
+}
+
+/// The same after another entry than before.
+#[allow(dead_code)]
+pub fn record_after(folder: &Path, entry: &VerifiedEntry, parent: Option<fid_canon::Digest>, events: Vec<V>) {
+    let HeaderBody::Command(h) = &entry.header().body else { panic!() };
+    let payload = |field| entry.payload().values.get(&field).cloned().unwrap();
     let draft = EntryDraft {
         stream: fid_compose::RECORD_STREAM.into(),
-        branch: entry.header.branch.clone(),
-        logical_parent: entry.header.logical_parent,
+        branch: entry.header().branch.clone(),
+        logical_parent: parent,
         time: fid_compose::host_time(),
         principal: PrincipalDraft {
-            kind: entry.header.principal.kind,
+            kind: entry.header().principal.kind,
             identity: payload(Field::Identity),
             on_behalf_of: None,
         },
-        ai_assistance: entry.header.ai_assistance,
-        manifests: entry.header.manifests,
+        ai_assistance: entry.header().ai_assistance,
+        manifests: entry.header().manifests,
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: h.id.clone(),
             major: h.major,
@@ -50,6 +57,7 @@ pub fn record(folder: &Path, entry: &VerifiedEntry, events: Vec<V>) {
             consumed_r1: vec![],
             outputs: h.outputs.clone(),
             algorithms: h.algorithms.clone(),
+            replay: None,
             event_sources: h.event_sources.clone().unwrap_or_else(|| vec![EventSource::Handler]),
         }),
     };

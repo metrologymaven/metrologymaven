@@ -857,11 +857,35 @@
     }
    ],
    "expect": {
-    "entry": 2,
-    "outcome": "refused"
+    "outcome": "ok",
+    "views": [
+     {
+      "at": "sha256:80b1ae88f48ae585fef78afc689e0d0d820a97ccd8c0adda5a238633a2efa9fe",
+      "branch": "main",
+      "released": [
+       {
+        "entry": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+        "record": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3"
+       },
+       {
+        "entry": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+        "record": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+       }
+      ],
+      "superseded": [
+       {
+        "by": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+        "entry": "sha256:80b1ae88f48ae585fef78afc689e0d0d820a97ccd8c0adda5a238633a2efa9fe",
+        "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
+        "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34",
+        "reason_commit": "sha256:9308b67f6bcc264e22d4c0fe1bd81393f949b7e8ed1655274dbb64eeb585946e"
+       }
+      ]
+     }
+    ]
    },
-   "name": "forged_agent",
-   "rule": "(a) the principal is human"
+   "name": "by_agent",
+   "rule": "(a) an agent supersedes (D-072)"
   },
   {
    "entries": [
@@ -934,11 +958,266 @@
     }
    ],
    "expect": {
+    "outcome": "ok",
+    "views": [
+     {
+      "at": "sha256:80b1ae88f48ae585fef78afc689e0d0d820a97ccd8c0adda5a238633a2efa9fe",
+      "branch": "main",
+      "released": [
+       {
+        "entry": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+        "record": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3"
+       },
+       {
+        "entry": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+        "record": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+       }
+      ],
+      "superseded": [
+       {
+        "by": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+        "entry": "sha256:80b1ae88f48ae585fef78afc689e0d0d820a97ccd8c0adda5a238633a2efa9fe",
+        "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
+        "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34",
+        "reason_commit": "sha256:9308b67f6bcc264e22d4c0fe1bd81393f949b7e8ed1655274dbb64eeb585946e"
+       }
+      ]
+     }
+    ]
+   },
+   "name": "by_script",
+   "rule": "(a) a script supersedes (D-072)"
+  },
+  {
+   "entries": [
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "test.release_record",
+     "events": [],
+     "hash": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+     "head_before": null,
+     "kind": "human",
+     "major": 1,
+     "outputs": [
+      "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+     ],
+     "params_commitment": "sha256:a2001df333beb1e9c13efe7f078432ec88f20bc5b612cfbb4924f8e42abef43d",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": null,
+     "reason_opening": null,
+     "source": "handler"
+    },
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "test.release_record",
+     "events": [],
+     "hash": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+     "head_before": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+     "kind": "human",
+     "major": 1,
+     "outputs": [
+      "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3"
+     ],
+     "params_commitment": "sha256:a2e174cab0ddae3d62ab6fa168cdd519dd887e1c6b0bf9d6537ca2f7758e22b8",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": null,
+     "reason_opening": null,
+     "source": "handler"
+    },
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "journal.supersede_record",
+     "events": [
+      {
+       "body": {
+        "head": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+        "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
+        "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+       },
+       "type": "RecordSuperseded"
+      }
+     ],
+     "hash": "sha256:80b1ae88f48ae585fef78afc689e0d0d820a97ccd8c0adda5a238633a2efa9fe",
+     "head_before": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+     "kind": "service",
+     "major": 1,
+     "outputs": [],
+     "params_commitment": "sha256:b9b1647be52ba3e9f9708e1e3e91c8d808d44444027166b809319081122bb78f",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": "sha256:9308b67f6bcc264e22d4c0fe1bd81393f949b7e8ed1655274dbb64eeb585946e",
+     "reason_opening": {
+      "reason": "wrong part revision",
+      "salt": "11111111111111111111111111111111"
+     },
+     "source": "handler"
+    }
+   ],
+   "expect": {
     "entry": 2,
     "outcome": "refused"
    },
-   "name": "forged_script",
-   "rule": "(a) the principal is human"
+   "name": "forged_service",
+   "rule": "(a) not by a service"
+  },
+  {
+   "entries": [
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "test.release_record",
+     "events": [],
+     "hash": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+     "head_before": null,
+     "kind": "human",
+     "major": 1,
+     "outputs": [
+      "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+     ],
+     "params_commitment": "sha256:a2001df333beb1e9c13efe7f078432ec88f20bc5b612cfbb4924f8e42abef43d",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": null,
+     "reason_opening": null,
+     "source": "handler"
+    },
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "test.release_record",
+     "events": [],
+     "hash": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+     "head_before": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+     "kind": "human",
+     "major": 1,
+     "outputs": [
+      "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3"
+     ],
+     "params_commitment": "sha256:a2e174cab0ddae3d62ab6fa168cdd519dd887e1c6b0bf9d6537ca2f7758e22b8",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": null,
+     "reason_opening": null,
+     "source": "handler"
+    },
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "journal.supersede_record",
+     "events": [
+      {
+       "body": {
+        "head": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+        "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
+        "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+       },
+       "type": "RecordSuperseded"
+      }
+     ],
+     "hash": "sha256:80b1ae88f48ae585fef78afc689e0d0d820a97ccd8c0adda5a238633a2efa9fe",
+     "head_before": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+     "kind": "device",
+     "major": 1,
+     "outputs": [],
+     "params_commitment": "sha256:b9b1647be52ba3e9f9708e1e3e91c8d808d44444027166b809319081122bb78f",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": "sha256:9308b67f6bcc264e22d4c0fe1bd81393f949b7e8ed1655274dbb64eeb585946e",
+     "reason_opening": {
+      "reason": "wrong part revision",
+      "salt": "11111111111111111111111111111111"
+     },
+     "source": "handler"
+    }
+   ],
+   "expect": {
+    "entry": 2,
+    "outcome": "refused"
+   },
+   "name": "forged_device",
+   "rule": "(a) not by a device"
+  },
+  {
+   "entries": [
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "test.release_record",
+     "events": [],
+     "hash": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+     "head_before": null,
+     "kind": "human",
+     "major": 1,
+     "outputs": [
+      "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+     ],
+     "params_commitment": "sha256:a2001df333beb1e9c13efe7f078432ec88f20bc5b612cfbb4924f8e42abef43d",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": null,
+     "reason_opening": null,
+     "source": "handler"
+    },
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "test.release_record",
+     "events": [],
+     "hash": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+     "head_before": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+     "kind": "human",
+     "major": 1,
+     "outputs": [
+      "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3"
+     ],
+     "params_commitment": "sha256:a2e174cab0ddae3d62ab6fa168cdd519dd887e1c6b0bf9d6537ca2f7758e22b8",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": null,
+     "reason_opening": null,
+     "source": "handler"
+    },
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "journal.supersede_record",
+     "events": [
+      {
+       "body": {
+        "head": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+        "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
+        "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+       },
+       "type": "RecordSuperseded"
+      }
+     ],
+     "hash": "sha256:80b1ae88f48ae585fef78afc689e0d0d820a97ccd8c0adda5a238633a2efa9fe",
+     "head_before": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+     "kind": "system",
+     "major": 1,
+     "outputs": [],
+     "params_commitment": "sha256:b9b1647be52ba3e9f9708e1e3e91c8d808d44444027166b809319081122bb78f",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": "sha256:9308b67f6bcc264e22d4c0fe1bd81393f949b7e8ed1655274dbb64eeb585946e",
+     "reason_opening": {
+      "reason": "wrong part revision",
+      "salt": "11111111111111111111111111111111"
+     },
+     "source": "handler"
+    }
+   ],
+   "expect": {
+    "entry": 2,
+    "outcome": "refused"
+   },
+   "name": "forged_system",
+   "rule": "(a) not by the system"
   },
   {
    "entries": [
@@ -4221,7 +4500,7 @@
      "events": [],
      "hash": "sha256:f70f712db15cd1a1ff8d524c1fba724a597e0b14792f18316f35456c42117210",
      "head_before": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
-     "kind": "agent",
+     "kind": "service",
      "major": 1,
      "outputs": [
       "sha256:3cd1dd76b42d83a03730640562333bf89ef3172a569de0637f749c50b624b85c"
@@ -4254,7 +4533,7 @@
      }
     ]
    },
-   "name": "promoted_copy_by_agent_skipped",
+   "name": "promoted_copy_by_service_skipped",
    "rule": "(e) promoted copies are skipped before the release origin check"
   },
   {
@@ -4318,11 +4597,31 @@
     }
    ],
    "expect": {
-    "entry": 2,
-    "outcome": "refused"
+    "outcome": "ok",
+    "views": [
+     {
+      "at": "sha256:3d895b5db649d564cf1cd7144aea91190ecc4a8f63110b9483e93fce20ee19c4",
+      "branch": "main",
+      "released": [
+       {
+        "entry": "sha256:3d895b5db649d564cf1cd7144aea91190ecc4a8f63110b9483e93fce20ee19c4",
+        "record": "sha256:3cd1dd76b42d83a03730640562333bf89ef3172a569de0637f749c50b624b85c"
+       },
+       {
+        "entry": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+        "record": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3"
+       },
+       {
+        "entry": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+        "record": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+       }
+      ],
+      "superseded": []
+     }
+    ]
    },
    "name": "release_by_agent",
-   "rule": "a W3 release by an agent is refused"
+   "rule": "an agent releases (D-072)"
   },
   {
    "entries": [
@@ -4385,11 +4684,98 @@
     }
    ],
    "expect": {
+    "outcome": "ok",
+    "views": [
+     {
+      "at": "sha256:3d895b5db649d564cf1cd7144aea91190ecc4a8f63110b9483e93fce20ee19c4",
+      "branch": "main",
+      "released": [
+       {
+        "entry": "sha256:3d895b5db649d564cf1cd7144aea91190ecc4a8f63110b9483e93fce20ee19c4",
+        "record": "sha256:3cd1dd76b42d83a03730640562333bf89ef3172a569de0637f749c50b624b85c"
+       },
+       {
+        "entry": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+        "record": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3"
+       },
+       {
+        "entry": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+        "record": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+       }
+      ],
+      "superseded": []
+     }
+    ]
+   },
+   "name": "release_by_script",
+   "rule": "a script releases (D-072)"
+  },
+  {
+   "entries": [
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "test.release_record",
+     "events": [],
+     "hash": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+     "head_before": null,
+     "kind": "human",
+     "major": 1,
+     "outputs": [
+      "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+     ],
+     "params_commitment": "sha256:a2001df333beb1e9c13efe7f078432ec88f20bc5b612cfbb4924f8e42abef43d",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": null,
+     "reason_opening": null,
+     "source": "handler"
+    },
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "test.release_record",
+     "events": [],
+     "hash": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+     "head_before": "sha256:52910005611cf0766075de4196e08c0e86490916118b4679e66982553c4244cb",
+     "kind": "human",
+     "major": 1,
+     "outputs": [
+      "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3"
+     ],
+     "params_commitment": "sha256:a2e174cab0ddae3d62ab6fa168cdd519dd887e1c6b0bf9d6537ca2f7758e22b8",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": null,
+     "reason_opening": null,
+     "source": "handler"
+    },
+    {
+     "branch": "main",
+     "class": "W3",
+     "command": "test.release_record",
+     "events": [],
+     "hash": "sha256:3d895b5db649d564cf1cd7144aea91190ecc4a8f63110b9483e93fce20ee19c4",
+     "head_before": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+     "kind": "service",
+     "major": 1,
+     "outputs": [
+      "sha256:3cd1dd76b42d83a03730640562333bf89ef3172a569de0637f749c50b624b85c"
+     ],
+     "params_commitment": "sha256:cd17d8f8780f8237146f0c6b7555909b1f3f09d1fd68122e3d78782f660c2b7e",
+     "principal": "sha256:214c8f84c99ce23411870efe688f348aa1084faf908b780add159f3c026bd539",
+     "promoted_from": null,
+     "reason_commit": null,
+     "reason_opening": null,
+     "source": "handler"
+    }
+   ],
+   "expect": {
     "entry": 2,
     "outcome": "refused"
    },
-   "name": "release_by_script",
-   "rule": "a W3 release by a script is refused"
+   "name": "release_by_service",
+   "rule": "a W3 release by a service is refused"
   },
   {
    "entries": [
@@ -4543,7 +4929,7 @@
     ]
    },
    "name": "release_by_bus_release",
-   "rule": "a human W3 entry the commit stage added release protection to is a release"
+   "rule": "a W3 entry the commit stage added release protection to is a release"
   },
   {
    "entries": [
@@ -4592,7 +4978,7 @@
      "events": [],
      "hash": "sha256:3d895b5db649d564cf1cd7144aea91190ecc4a8f63110b9483e93fce20ee19c4",
      "head_before": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
-     "kind": "agent",
+     "kind": "service",
      "major": 1,
      "outputs": [
       "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -4625,7 +5011,7 @@
      }
     ]
    },
-   "name": "agent_w3_tombstone_only",
+   "name": "service_w3_tombstone_only",
    "rule": "a W3 entry with only the tombstone releases nothing"
   },
   {
@@ -6189,7 +6575,7 @@
      ],
      "hash": "sha256:80b1ae88f48ae585fef78afc689e0d0d820a97ccd8c0adda5a238633a2efa9fe",
      "head_before": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
-     "kind": "agent",
+     "kind": "service",
      "major": 1,
      "outputs": [],
      "params_commitment": "sha256:b9b1647be52ba3e9f9708e1e3e91c8d808d44444027166b809319081122bb78f",
@@ -6268,10 +6654,14 @@
    "actor": "agent",
    "branch": "main",
    "expect": {
-    "error": [
-     "policy",
-     "class_forbidden"
-    ]
+    "event": {
+     "body": {
+      "head": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+      "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
+      "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+     },
+     "type": "RecordSuperseded"
+    }
    },
    "head": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
    "log": "two_releases",
@@ -6281,16 +6671,20 @@
     "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34",
     "reason": "wrong part revision"
    },
-   "rule": "AC-2: W3 is human only"
+   "rule": "AC-2: an agent supersedes as a person does"
   },
   {
    "actor": "script",
    "branch": "main",
    "expect": {
-    "error": [
-     "policy",
-     "class_forbidden"
-    ]
+    "event": {
+     "body": {
+      "head": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+      "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
+      "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34"
+     },
+     "type": "RecordSuperseded"
+    }
    },
    "head": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
    "log": "two_releases",
@@ -6300,10 +6694,10 @@
     "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34",
     "reason": "wrong part revision"
    },
-   "rule": "W3 is human only"
+   "rule": "AC-2: and a script"
   },
   {
-   "actor": "agent",
+   "actor": "service",
    "branch": "main",
    "expect": {
     "error": [
@@ -6313,7 +6707,26 @@
    },
    "head": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
    "log": "two_releases",
-   "name": "agent_before_reason",
+   "name": "service",
+   "params": {
+    "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
+    "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34",
+    "reason": "wrong part revision"
+   },
+   "rule": "AC-2: not a service"
+  },
+  {
+   "actor": "service",
+   "branch": "main",
+   "expect": {
+    "error": [
+     "policy",
+     "class_forbidden"
+    ]
+   },
+   "head": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
+   "log": "two_releases",
+   "name": "service_before_reason",
    "params": {
     "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
     "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34",
@@ -6997,7 +7410,7 @@
     ],
     "hash": "sha256:80b1ae88f48ae585fef78afc689e0d0d820a97ccd8c0adda5a238633a2efa9fe",
     "head_before": "sha256:c0205324b826839e50cf428f7c19dffba6297a6ebe06a26fd5e987970223c3d6",
-    "kind": "agent",
+    "kind": "service",
     "major": 1,
     "outputs": [],
     "params_commitment": "sha256:b9b1647be52ba3e9f9708e1e3e91c8d808d44444027166b809319081122bb78f",
@@ -7015,13 +7428,13 @@
     "invariant_violated"
    ],
    "log": "two_releases",
-   "name": "agent",
+   "name": "service",
    "params": {
     "new": "sha256:605f7ee7b354fbf317ac05a7373f680aac798e7a0b9f83c1ce9444fd90995fd3",
     "old": "sha256:e301d7540774a18df2c810ce4148159112ae951f1336c2b4f3b9d8276e274a34",
     "reason": "wrong part revision"
    },
-   "rule": "(a) the principal is human"
+   "rule": "(a) not by a service"
   },
   {
    "entry": {

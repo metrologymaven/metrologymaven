@@ -64,6 +64,7 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **REQ-CORE.BUS.POL.FS-027** When the folder comes from a human's raw path, the bus shall apply REQ-012 to REQ-021 without the root-kind rule, the hard-link rule and the root extension list, and give that path, as the person gave it, as the handle text.
 - **REQ-CORE.BUS.POL.FS-028** `ReadFolder`, `RootFolders`, their listings and their refusals shall never expose a path the policy derived; they give the handle or root ID, entry names, entry kinds and counts only (REQ-010).
 - **REQ-CORE.BUS.POL.FS-029** If a call carries, in a parameter declared `path_like`, a handle that can name neither a file or folder below a root nor a root itself, then the bus shall return `policy` with reason `outside_root` for a `..` segment and `bad_handle` otherwise, before it files a request or runs the command.
+- **REQ-CORE.BUS.POL.FS-030** If a call passes `file:<name>` for a `path_like` parameter, or an idempotency key together with a path of this computer, or its events hold such a path, the path after links are resolved, or the folder of either, without its file saying so, then the bus shall refuse the call and commit nothing (D-110).
 
 ## Acceptance criteria
 

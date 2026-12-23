@@ -33,7 +33,7 @@
       "session": "ctl-1",
       "identity": { "subject": "alice", "os_user": "alice" },
       "params": {},
-      "expect": { "kind": "script", "id": "alice", "on_behalf_of": null }
+      "expect": { "kind": "agent", "id": "alice", "on_behalf_of": null }
     },
     {
       "name": "mcp",
@@ -97,14 +97,17 @@
       "expect": { "kind": "service", "id": "server-service:ci-bot", "on_behalf_of": null }
     }
   ],
-  "acting_for_ignored": [
+  "acting_for_read": [
     {
       "name": "mcp_acting_for",
       "kind": "mcp",
       "session": "mcp-2",
       "identity": { "subject": "mcp-client:x", "acting_for": { "kind": "human", "id": "alice" } },
-      "expect": { "kind": "agent", "id": "mcp-client:x", "on_behalf_of": null }
-    },
+      "params": { "principal": { "kind": "human" } },
+      "expect": { "kind": "agent", "id": "mcp-client:x", "on_behalf_of": { "kind": "human", "id": "alice" } }
+    }
+  ],
+  "acting_for_ignored": [
     {
       "name": "cli_acting_for",
       "kind": "cli",

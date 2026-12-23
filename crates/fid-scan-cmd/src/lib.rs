@@ -24,6 +24,7 @@ mod point;
 pub use overlap_view::ChunkedScan;
 mod poly;
 mod quantities;
+pub use quantities::REPORTS;
 mod recompute;
 mod record;
 mod refusals;
@@ -282,6 +283,12 @@ impl Cancel {
         self.0.as_ref().is_some_and(|f| f())
     }
 }
+
+/// The version of the calculation of a surface comparison, which goes into the digest of its field. It is not that
+/// of the program: a project is read by calculating its fields again, so a version in it that rises with each
+/// release would make every project with a comparison unreadable for the next one. Whoever changes what the
+/// calculation gives changes this as well.
+pub const FIELD_VERSION: &str = "0.0.1";
 
 #[derive(Clone)]
 pub struct Project {

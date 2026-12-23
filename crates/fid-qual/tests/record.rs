@@ -132,6 +132,7 @@ fn sample_meta(version: &str) -> JournalMeta {
         manifests: Manifests {
             registry: CanonDigest(synthetic_digest("registry-manifest").to_bytes()),
             kernel: CanonDigest(synthetic_digest(&format!("{version}:kernel")).to_bytes()),
+            kernel_state: None,
         },
         args: CValue::Obj(BTreeMap::new()),
         reason: Some("release qualification".to_string()),

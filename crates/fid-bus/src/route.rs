@@ -4,7 +4,7 @@
 //! - **Branch selection (REQ-001..003):** [`SessionRouter`] routes every non-agent principal
 //!   (`human`, `script`, `service`, `device`, `system`) to the branch its session has open
 //!   (defaulting to the project's working branch). An `agent` principal's commit-class call
-//!   checks first for a recorded human co-editing opt-in on the session's open non-agent
+//!   checks first for a recorded co-editing opt-in on the session's open non-agent
 //!   branch ([`BranchState`] / [`BranchHook`], setting [`RouteTarget::coedited`] = `true`);
 //!   otherwise it routes to `agent/<client>/<n>`, where `<client>` is the authenticated client
 //!   name (never [`crate::principal::SelfAsserted`]) reduced by [`reduce_client_name`] to
@@ -35,7 +35,7 @@
 //! digests derive solely from authenticated inputs and durable journal state.
 
 use crate::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason};
-use crate::handler::Event;
+use crate::handler::{CancelToken, Event};
 use crate::pipeline::{is_read, CommitHook, CommitRecord, RecordJournal, Router, StagedFold, Watch};
 use crate::principal::{forbidden, Channel, Principal, PrincipalKind, SessionKey};
 use fid_canon::{digest as canon_digest, digest_bytes, CValue, Digest};
@@ -43,12 +43,14 @@ use fid_journal::branch::{
     BranchError, BranchEvent, BranchName, Branches, EntryOrigin as JournalOrigin, Owner, SessionId as JournalSessionId,
     AGENT_PREFIX, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET,
 };
+use fid_journal::promote::{BRANCH_PROMOTED, PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH, PROTECTED_BRANCH_PROMOTED};
 use fid_journal::{EntryHash, Journal, MAX_IDEMPOTENCY_KEY_BYTES as JOURNAL_MAX_IDEMPOTENCY_KEY_BYTES};
 use fid_registry::CommandDef;
 use fid_types::{CommandId, Digest as TypesDigest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use unicode_normalization::is_nfc;
 
 /// Maximum length in bytes of a reduced agent `<client>` branch segment (REQ-001).
@@ -261,6 +263,12 @@ impl BranchHook {
         Ok(BranchHook::new(branches))
     }
 
+    /// Puts `branches` in place of the table, for a replay that moves through a journal.
+    pub fn replace(&self, branches: Branches) -> Result<(), BusError> {
+        *self.lock_branches()? = branches;
+        Ok(())
+    }
+
     fn lock_branches(&self) -> Result<MutexGuard<'_, Branches>, BusError> {
         self.branches.lock().map_err(|_| invariant("the branch hook's lock is poisoned"))
     }
@@ -270,6 +278,20 @@ impl BranchState for BranchHook {
     fn branches(&self) -> Result<Branches, BusError> {
         Ok(self.lock_branches()?.clone())
     }
+}
+
+/// Whether `command` (without its major) adopts the work of one branch into another. Its entry
+/// belongs on the target, whoever calls it.
+pub fn is_promotion(command: &str) -> bool {
+    [PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH].contains(&command)
+}
+
+/// Whether an entry is a promotion and nothing else: what an agent may write to a branch that is
+/// not its own (D-072).
+fn is_promotion_entry(header: &fid_journal::EntryHeader, events: &[Event]) -> bool {
+    let command = matches!(&header.body, fid_journal::HeaderBody::Command(c) if is_promotion(&c.id));
+    let event = matches!(events, [e] if [BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED].contains(&e.type_id().as_str()));
+    command && event && !header.agent_coedited
 }
 
 struct BranchStage<'a> {
@@ -303,7 +325,7 @@ impl StagedFold for BranchStage<'_> {
                     return Err(invariant("session_header entry cannot carry agent_coedited"));
                 }
             } else if hdr.principal.kind == PrincipalKind::Agent {
-                if bname.owner() != Owner::Agent {
+                if bname.owner() != Owner::Agent && !is_promotion_entry(hdr, events) {
                     let has_opt_in = self.copy.coediting(bname.as_str()).is_some_and(|set| !set.is_empty());
                     if !hdr.agent_coedited || !has_opt_in {
                         return Err(BusError::Policy(
@@ -332,7 +354,7 @@ impl StagedFold for BranchStage<'_> {
             self.copy.apply(&origin, &branch_ev).map_err(|e| branch_error_to_bus(&e))?;
         }
         if let Ok(bname) = BranchName::parse(&hdr.branch) {
-            if self.copy.get(bname.as_str()).is_some() {
+            if !hdr.body.says_who_works() && self.copy.get(bname.as_str()).is_some() {
                 self.copy
                     .set_head(&bname, TypesDigest::from_bytes(record.hash().0))
                     .map_err(|e| branch_error_to_bus(&e))?;
@@ -354,9 +376,12 @@ impl StagedFold for BranchStage<'_> {
 pub struct RouteTarget {
     /// The target branch.
     pub branch: BranchName,
-    /// True iff an agent commits to a non-agent branch under a recorded human co-editing
+    /// True iff an agent commits to a non-agent branch under a recorded co-editing
     /// opt-in (REQ-002).
     pub coedited: bool,
+    /// True iff an agent adopts work into a non-agent branch (D-072). The entry goes there and
+    /// holds the promotion and nothing else.
+    pub promotion: bool,
     /// `Some((client, n))` when this call will lazily create `agent/<client>/<n>` from the
     /// session's working head on its first commit (REQ-001).
     pub create_agent_branch: Option<(String, u64)>,
@@ -441,7 +466,7 @@ impl SessionRouter {
     }
 
     /// A router attached to authoritative [`BranchState`] (typically a [`BranchHook`]
-    /// registered on the same [`crate::pipeline::Bus`]) so human co-editing opt-ins and
+    /// registered on the same [`crate::pipeline::Bus`]) so co-editing opt-ins and
     /// existing branches are observed deterministically.
     pub fn with_branches(working: BranchName, branches: Arc<dyn BranchState>) -> SessionRouter {
         SessionRouter {
@@ -494,6 +519,13 @@ impl SessionRouter {
     /// Returns `None` for tentative (uncommitted / dry-run / failed) allocations.
     pub fn agent_branch_of(&self, session: &SessionKey) -> Result<Option<BranchName>, BusError> {
         Ok(self.agent_branch_state()?.committed.get(&session_id(session)).cloned())
+    }
+
+    /// For a replay (D-107): the calls of `session` go to the agent branch `branch`, as if the session had
+    /// committed there before. If the branch does not exist yet, the next commit creates it.
+    pub(crate) fn assume_agent_branch(&self, session: &SessionKey, branch: BranchName) -> Result<(), BusError> {
+        self.agent_branch_state()?.committed.insert(session_id(session), branch);
+        Ok(())
     }
 
     /// Forgets the open branch, any committed agent branch, and any bound agent client name
@@ -559,7 +591,7 @@ impl SessionRouter {
     ) -> Result<RouteTarget, BusError> {
         let open = self.open_branch_of(session)?;
         if is_read(class) || principal.kind() != PrincipalKind::Agent {
-            return Ok(RouteTarget { branch: open, coedited: false, create_agent_branch: None });
+            return Ok(RouteTarget { branch: open, coedited: false, promotion: false, create_agent_branch: None });
         }
 
         let branches_table = match &self.branches {
@@ -567,14 +599,19 @@ impl SessionRouter {
             None => None,
         };
 
-        // 1. Check recorded human co-editing opt-in first (REQ-002, AC-2).
+        // 1. Check recorded co-editing opt-in first (REQ-002, AC-2).
         // Never swallow errors from `branch_session_id`.
         if open.owner() != Owner::Agent {
             if let Some(ref table) = branches_table {
                 if let Some(allowed) = table.coediting(open.as_str()) {
                     let sid = branch_session_id(session)?;
                     if allowed.contains(&sid) {
-                        return Ok(RouteTarget { branch: open, coedited: true, create_agent_branch: None });
+                        return Ok(RouteTarget {
+                            branch: open,
+                            coedited: true,
+                            promotion: false,
+                            create_agent_branch: None,
+                        });
                     }
                 }
             }
@@ -617,7 +654,12 @@ impl SessionRouter {
                     });
                 }
             }
-            return Ok(RouteTarget { branch: assigned, coedited: false, create_agent_branch: create });
+            return Ok(RouteTarget {
+                branch: assigned,
+                coedited: false,
+                promotion: false,
+                create_agent_branch: create,
+            });
         }
 
         if let Some(idx) = state.tentative.iter().position(|r| r.session == Some(key)) {
@@ -630,7 +672,12 @@ impl SessionRouter {
                     res.in_flight = res.in_flight.saturating_add(1);
                 }
             }
-            return Ok(RouteTarget { branch: assigned, coedited: false, create_agent_branch: create });
+            return Ok(RouteTarget {
+                branch: assigned,
+                coedited: false,
+                promotion: false,
+                create_agent_branch: create,
+            });
         }
 
         let n = next_agent_branch_number(
@@ -645,7 +692,7 @@ impl SessionRouter {
         if reserve {
             state.tentative.push(TentativeReservation { session: Some(key), branch: branch.clone(), in_flight: 1 });
         }
-        Ok(RouteTarget { branch, coedited: false, create_agent_branch: Some((client, n)) })
+        Ok(RouteTarget { branch, coedited: false, promotion: false, create_agent_branch: Some((client, n)) })
     }
 
     fn release_tentative(&self, session: &SessionKey, branch: &BranchName) {
@@ -752,6 +799,10 @@ impl Router for SessionRouter {
         journal: &dyn RecordJournal,
     ) -> Result<RouteTarget, BusError> {
         if principal.kind() == PrincipalKind::Agent && !is_read(def.side_effect) {
+            if is_promotion(&def.id) {
+                let open = self.fork_source(channel)?.unwrap_or_else(|| self.working.clone());
+                return Ok(RouteTarget { branch: open, coedited: false, promotion: true, create_agent_branch: None });
+            }
             let existing = journal.branch_names()?;
             return self.route_target_inner(principal, channel.session(), def.side_effect, &existing, true);
         }
@@ -768,7 +819,12 @@ impl Router for SessionRouter {
             let existing = journal.branch_names()?;
             return self.route_target_inner(principal, channel.session(), SideEffect::W1, &existing, true);
         }
-        Ok(RouteTarget { branch: self.open_branch_of(channel.session())?, coedited: false, create_agent_branch: None })
+        Ok(RouteTarget {
+            branch: self.open_branch_of(channel.session())?,
+            coedited: false,
+            promotion: false,
+            create_agent_branch: None,
+        })
     }
 
     fn fork_source(&self, channel: &dyn Channel) -> Result<Option<BranchName>, BusError> {
@@ -782,6 +838,11 @@ impl Router for SessionRouter {
 
     fn confirm_agent_branch(&self, channel: &dyn Channel, branch: &BranchName) {
         self.confirm_tentative(channel.session(), branch);
+    }
+
+    fn promoted(&self, source: &BranchName) {
+        let mut state = self.agent_branches.lock().unwrap_or_else(PoisonError::into_inner);
+        state.committed.retain(|_, branch| branch != source);
     }
 
     fn release_tentative_branch_by_handle(&self, session: SessionHandle, branch: &BranchName) {
@@ -829,12 +890,17 @@ pub fn check_expected_head(branch: &str, expected: Option<Digest>, current: Dige
 
 // ------------------------------------------------------------------ branch locks
 
+/// How often a caller that waits for a branch looks whether it was cancelled.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
 /// One branch's ticket counters: `next` is the next ticket to hand out, `serving` the ticket
-/// that holds the branch. `next - serving` callers hold or wait for the branch.
+/// that holds the branch. `next - serving` callers, without those that `left`, hold or wait for it.
 #[derive(Debug, Default)]
 struct Queue {
     next: u64,
     serving: u64,
+    /// Tickets whose callers have given up waiting.
+    left: BTreeSet<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -850,6 +916,28 @@ impl LocksInner {
     /// lost, and every later writer of the branch would wait forever).
     fn queues(&self) -> MutexGuard<'_, BTreeMap<String, Queue>> {
         self.queues.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl LocksInner {
+    /// Ends the turn that is served on `branch` and begins the next one whose caller still waits.
+    fn pass_on(&self, branch: &str) {
+        let mut queues = self.queues();
+        let empty = match queues.get_mut(branch) {
+            Some(q) => {
+                q.serving = q.serving.saturating_add(1);
+                while q.left.remove(&q.serving) {
+                    q.serving = q.serving.saturating_add(1);
+                }
+                q.serving >= q.next
+            }
+            None => false,
+        };
+        if empty {
+            queues.remove(branch);
+        }
+        drop(queues);
+        self.turn.notify_all();
     }
 }
 
@@ -885,50 +973,84 @@ impl BranchLocks {
     /// the order they took their tickets. Must not be called while holding a ticket of the
     /// same branch, nor while holding the bus's commit lock (module docs).
     pub fn acquire(&self, branch: &BranchName) -> Result<BranchTicket, BusError> {
-        let name = branch.as_str();
-        let mut queues = self.inner.queues();
-        let queue = queues.entry(name.to_string()).or_default();
-        let ticket = queue.next;
-        queue.next = ticket.checked_add(1).ok_or_else(|| invariant("branch ticket counter overflow"))?;
-        // From here the ticket is taken: every exit must serve it, which the ticket's drop does.
-        let held = BranchTicket { inner: Arc::clone(&self.inner), branch: name.to_string() };
+        self.acquire_unless(branch, &CancelToken::never())
+    }
+
+    /// [`BranchLocks::acquire`] that gives up with `cancelled/requested` once `cancel` is set (REQ-009).
+    /// The callers behind it keep their order.
+    pub fn acquire_unless(&self, branch: &BranchName, cancel: &CancelToken) -> Result<BranchTicket, BusError> {
+        let mut place = {
+            let mut queues = self.inner.queues();
+            let queue = queues.entry(branch.as_str().to_string()).or_default();
+            let ticket = queue.next;
+            queue.next = ticket.checked_add(1).ok_or_else(|| invariant("branch ticket counter overflow"))?;
+            Place { inner: &self.inner, branch: branch.as_str(), ticket, waits: true }
+        };
         loop {
-            let served = queues.get(name).map(|q| q.serving == ticket);
-            match served {
-                Some(true) => break,
-                Some(false) => {}
-                None => {
-                    // Release the map before `held` is dropped: its drop locks the map.
-                    drop(queues);
-                    return Err(invariant("a branch queue vanished while a ticket was waiting"));
+            // The flag may be code of the caller, so no lock is held here.
+            cancel.check("cancel requested while the call waited for the branch")?;
+            let mut queues = self.inner.queues();
+            let served = |queues: &BTreeMap<String, Queue>| {
+                let queue = queues.get(branch.as_str());
+                queue
+                    .map(|q| q.serving == place.ticket)
+                    .ok_or_else(|| invariant("a branch queue vanished while a ticket was waiting"))
+            };
+            while !served(&queues)? {
+                if !cancel.can_be_set() {
+                    queues = self.inner.turn.wait(queues).unwrap_or_else(PoisonError::into_inner);
+                    continue;
                 }
+                // Nobody wakes this thread when the flag is set.
+                queues = self.inner.turn.wait_timeout(queues, CANCEL_POLL).unwrap_or_else(PoisonError::into_inner).0;
+                break;
             }
-            queues = self.inner.turn.wait(queues).unwrap_or_else(PoisonError::into_inner);
+            if served(&queues)? {
+                break;
+            }
         }
-        drop(queues);
-        Ok(held)
+        place.waits = false;
+        Ok(BranchTicket { inner: Arc::clone(&self.inner), branch: branch.as_str().to_string() })
     }
 
     /// How many callers hold or wait for `branch` (0 when it is free).
     pub fn queued(&self, branch: &str) -> u64 {
-        self.inner.queues().get(branch).map_or(0, |q| q.next.saturating_sub(q.serving))
+        self.inner
+            .queues()
+            .get(branch)
+            .map_or(0, |q| q.next.saturating_sub(q.serving).saturating_sub(q.left.len() as u64))
     }
 }
 
 impl Drop for BranchTicket {
     fn drop(&mut self) {
-        let mut queues = self.inner.queues();
-        let empty = match queues.get_mut(&self.branch) {
-            Some(q) => {
-                q.serving = q.serving.saturating_add(1);
-                q.serving >= q.next
-            }
-            None => false,
-        };
-        if empty {
-            queues.remove(&self.branch);
+        self.inner.pass_on(&self.branch);
+    }
+}
+
+/// A place in the queue of a branch. Dropped while it still waits, also by a panic, it is given up.
+struct Place<'a> {
+    inner: &'a LocksInner,
+    branch: &'a str,
+    ticket: u64,
+    waits: bool,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        if !self.waits {
+            return;
         }
-        drop(queues);
-        self.inner.turn.notify_all();
+        let mut queues = self.inner.queues();
+        match queues.get_mut(self.branch) {
+            Some(q) if q.serving != self.ticket => {
+                q.left.insert(self.ticket);
+            }
+            // Its turn has come in the meantime.
+            _ => {
+                drop(queues);
+                self.inner.pass_on(self.branch);
+            }
+        }
     }
 }

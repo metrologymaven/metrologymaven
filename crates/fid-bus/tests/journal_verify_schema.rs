@@ -12,8 +12,9 @@ use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::verify::{
-    list_rows, plan_list, verify_rows, Anchor, BlobSource, BlobState, Checked, CheckpointRow, Failure, ListPage,
-    ListQuery, ReadError, Start, StoredEntry, VerifyOptions, VerifyReport, LIST_ENTRIES, REASONS, VERIFY_CHAIN,
+    damage_of_rows, list_rows, plan_list, verify_rows, Anchor, BlobSource, BlobState, Checked, CheckpointRow, Failure,
+    ListPage, ListQuery, ReadError, Start, StoredEntry, VerifyOptions, VerifyReport, LIST_ENTRIES, REASONS,
+    VERIFY_CHAIN,
 };
 use fid_journal::{
     build, command_defs, AiAssistance, CommandDraft, DraftBody, EntryDraft, EntryTime, Manifests, OsSalts,
@@ -65,10 +66,11 @@ fn draft(seq: u64) -> EntryDraft {
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: m, kernel: m },
+        manifests: Manifests { registry: m, kernel: m, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "project.set_tags".into(),
             major: 1,
@@ -82,6 +84,7 @@ fn draft(seq: u64) -> EntryDraft {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     }
 }
@@ -130,7 +133,16 @@ fn report_with(failure: Option<Failure>, anchor: Anchor, from_seq: u64) -> Verif
         from_seq,
         anchor,
         failure,
-        checked: Checked { entries: 3, blobs: 1, checkpoints: 0, without_payload: 2, without_kernel: 1 },
+        checked: Checked {
+            entries: 3,
+            blobs: 1,
+            checkpoints: 0,
+            without_payload: 2,
+            last_checkpoint: Some(2),
+            after_checkpoint: Some(1),
+            without_kernel: 1,
+        },
+        damage: None,
     }
 }
 
@@ -174,12 +186,20 @@ fn verify_results_validate_against_the_published_schema() {
         Start::GENESIS,
         &VerifyOptions::default(),
         Vec::new(),
-        tampered.into_iter().map(Ok),
+        tampered.iter().cloned().map(Ok),
         &mut blobs,
     )
     .unwrap();
     assert!(!got.ok());
     assert_valid(&result, &got.to_value(), "real failure");
+
+    // The list of everything that is damaged.
+    let damage =
+        damage_of_rows(STREAM, &VerifyOptions::default(), tampered.into_iter().map(Ok), &mut Blobs(Vec::new()));
+    let damage = damage.unwrap();
+    assert_eq!((damage.count, damage.without_payload.count, damage.dependants.count), (1, 4, 0));
+    let whole = VerifyReport { failure: damage.first.first().cloned(), damage: Some(Box::new(damage)), ..got };
+    assert_valid(&result, &whole.to_value(), "a list of damage");
 
     // Both anchors, and every pinned reason with and without a sequence and with any row id.
     for (anchor, from) in [(Anchor::Genesis, 1), (Anchor::Trusted { seq: 300 }, 301)] {
@@ -224,7 +244,7 @@ fn list_pages_and_parameters_validate_against_the_published_schemas() {
     let last = list_rows(&plan2, rows.iter().filter(|r| r.seq as u64 >= plan2.start).cloned().map(Ok)).unwrap();
     assert_eq!((last.headers.len(), last.next.is_none()), (100, true));
     assert_valid(&result, &last.to_value(), "page without next");
-    assert_valid(&result, &ListPage { headers: Vec::new(), next: None }.to_value(), "empty page");
+    assert_valid(&result, &ListPage { headers: Vec::new(), next: None, incomplete: None }.to_value(), "empty page");
 
     let vp = compiled(&def_of(VERIFY_CHAIN).params_schema);
     for ok in [r#"{}"#, r#"{"from_seq":"251"}"#, r#"{"stream":"record","from_seq":"1"}"#] {

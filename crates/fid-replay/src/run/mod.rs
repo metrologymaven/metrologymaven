@@ -28,9 +28,10 @@ pub mod types;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fid_canon::CValue;
+use fid_journal::promote::{PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH};
 use fid_journal::{
     commitment, same_attested_kernel, validate_header_value, verify_commitment, EntryHeader, EntryPayload, Field,
-    HeaderBody, FIRST_SEQ, GENESIS_PREV,
+    HeaderBody, Manifests, FIRST_SEQ, GENESIS_PREV,
 };
 use fid_types::{CommandId, CommandName, Determinism, Digest};
 
@@ -45,6 +46,8 @@ pub use bus::{
 pub use catalog::{MigratorRegistry, MigratorTransform, ReplayCatalog, ReplayMigrator, ResolvedCommand};
 #[cfg(feature = "store")]
 pub use store_adapter::{StoreBlobSource, StoreSpanSource};
+#[cfg(feature = "test-support")]
+pub use types::span_to_recorded_span_trusting;
 pub use types::{
     entry_to_recorded_step, is_replay_engine_principal, is_w_class, payload_from_value, span_to_recorded_span,
     CallerPrincipal, CancelCheck, JournalSink, MigratorId, NeverCancel, PrincipalCheck, RecordedOutput, RecordingSink,
@@ -73,6 +76,22 @@ fn validate_decisions(label: &str, decisions: &[String], max_decisions: usize) -
     Ok(())
 }
 
+/// Whether `entry` is a promotion that gives its branch the state `parent` of another one, as its event
+/// says. Without a payload that cannot be seen, and such an entry is not replayable anyway.
+fn brings_state(entry: &ReplayEntry, parent: &fid_canon::Digest) -> bool {
+    let HeaderBody::Command(command) = &entry.header.body else { return false };
+    if ![PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH].contains(&command.id.as_str()) {
+        return false;
+    }
+    let Some(payload) = &entry.payload else { return true };
+    let Some(CValue::Arr(events)) = payload.values.get(&Field::Events) else { return false };
+    let head = CValue::Str(parent.to_string());
+    events.iter().any(|event| match event {
+        CValue::Obj(o) => matches!(o.get("body"), Some(CValue::Obj(body)) if body.get("source_head") == Some(&head)),
+        _ => false,
+    })
+}
+
 fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLimits) -> Result<(), RunError> {
     span.validate()?;
     limits.validate()?;
@@ -87,6 +106,10 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
     let mut expected_stream: Option<&str> = None;
     let mut last: Option<(u64, fid_canon::Digest)> = None;
     let mut last_state: Option<fid_canon::Digest> = None;
+    // The entries after the last state. A session or a confirmation changes no state, but the work that
+    // follows can start from any of them: others may have come and gone since, as an agent does whose work
+    // is on a branch of its own (CORE.BUS.ROUTE).
+    let mut since_state: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut seen_hashes: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut saw_head_move = false;
 
@@ -177,7 +200,7 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
                 let lp_ok = if saw_head_move {
                     seen_hashes.contains(&lp.0)
                 } else if let Some(last_st) = last_state {
-                    lp == last_st || lp == prev_hash
+                    lp == last_st || lp == prev_hash || since_state.contains(&lp.0)
                 } else if started_at_genesis {
                     seen_hashes.contains(&lp.0)
                 } else {
@@ -187,7 +210,7 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
                     // `StoreSpanSource` / `MemSpanSource`).
                     true
                 };
-                if !lp_ok {
+                if !lp_ok && !brings_state(entry, &lp) {
                     return Err(RunError::SpanInvalid(format!(
                         "entry {}: logical_parent {lp} does not link to prior branch state (prev_seq={prev_seq})",
                         hdr.seq
@@ -212,6 +235,9 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
         seen_hashes.insert(hdr.hash.0);
         if matches!(hdr.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_)) {
             last_state = Some(hdr.hash);
+            since_state.clear();
+        } else if hdr.body.says_who_works() {
+            since_state.insert(hdr.hash.0);
         }
         last = Some((hdr.seq, hdr.hash));
     }
@@ -757,8 +783,13 @@ where
     let recorded_command = CommandId::new(&cmd_name, cmd.major)
         .map_err(|e| RunError::SpanInvalid(format!("entry {seq}: invalid command id {}@{}: {e}", cmd.id, cmd.major)))?;
 
-    let replay_kernel_canon = fid_canon::Digest(config.replay_kernel.to_bytes());
-    let same_kernel = same_attested_kernel(&entry.header.manifests.kernel, &replay_kernel_canon);
+    let recorded = entry.header.manifests;
+    let replaying = Manifests {
+        registry: recorded.registry,
+        kernel: fid_canon::Digest(config.replay_kernel.to_bytes()),
+        kernel_state: None,
+    };
+    let same_kernel = same_attested_kernel(&recorded, &replaying);
     let same_platform = config.same_platform_class;
     let class = cmd.determinism;
     let limits = &config.limits;
@@ -1047,6 +1078,11 @@ where
                                     Field::OnBehalfOf => principal.on_behalf_of().to_value(),
                                     Field::Reason => {
                                         payload.values.get(&Field::Reason).cloned().unwrap_or(CValue::Null)
+                                    }
+                                    // The record is not computed again here: the observations were
+                                    // served from it, and its decisions and values are compared.
+                                    Field::Replay => {
+                                        payload.values.get(&Field::Replay).cloned().unwrap_or(CValue::Null)
                                     }
                                     Field::UpgradeIdentity => {
                                         payload.values.get(&Field::UpgradeIdentity).cloned().unwrap_or(CValue::Null)

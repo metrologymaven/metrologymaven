@@ -76,7 +76,7 @@ use fid_registry::{
 use fid_types::{CommandId, CommandName};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Largest parameter document, in bytes of JSON text or of RFC 8785 canonical form (REQ-008).
 pub const MAX_PARAMS_BYTES: usize = 16 * 1024 * 1024;
@@ -171,18 +171,39 @@ impl std::error::Error for TableError {}
 
 // ------------------------------------------------------------------ table
 
+/// A command. What a call needs is made at its first call: a program has hundreds of commands and most
+/// processes call one or two.
 struct Command {
     def: CommandDef,
     lifecycle: Lifecycle,
-    schema: Result<Compiled, CompileError>,
-    result_schema: Result<Compiled, CompileError>,
-    preds: Result<Vec<Predicate>, String>,
-    param_types: ParamSchema,
+    schema: OnceLock<Result<Compiled, CompileError>>,
+    result_schema: OnceLock<Result<Compiled, CompileError>>,
+    preds: OnceLock<Result<Vec<Predicate>, String>>,
+    param_types: OnceLock<ParamSchema>,
+}
+
+impl Command {
+    fn schema(&self) -> &Result<Compiled, CompileError> {
+        self.schema.get_or_init(|| Compiled::compile(&self.def.params_schema))
+    }
+
+    fn result_schema(&self) -> &Result<Compiled, CompileError> {
+        self.result_schema.get_or_init(|| Compiled::compile(&self.def.result_schema))
+    }
+
+    fn preds(&self, context: &ContextTypes) -> &Result<Vec<Predicate>, String> {
+        self.preds.get_or_init(|| compile_command(&self.def, context).map_err(|e| e.to_string()))
+    }
+
+    fn param_types(&self) -> &ParamSchema {
+        self.param_types.get_or_init(|| ParamSchema::from_json_schema(&self.def.params_schema))
+    }
 }
 
 /// The commands of one Registry Manifest, with their schemas compiled and preconditions
-/// type-checked once.
+/// type-checked once, when a command is called for the first time.
 pub struct CommandTable {
+    context: ContextTypes,
     digest: Digest,
     catalogue: Catalogue,
     commands: BTreeMap<(String, u32), Command>,
@@ -199,8 +220,8 @@ impl CommandTable {
     /// Builds the table of the manifest with digest `manifest_digest` from its definitions
     /// (removed majors may be included; they resolve to `not_found/removed_major`), the
     /// manifest's quantity catalogue and the types of the precondition context roots other
-    /// than `params`. A schema or precondition that does not compile is kept as such and
-    /// refuses every call of its command ([`CommandTable::compile_errors`] lists them).
+    /// than `params`. A schema or precondition that does not compile is found at the first call of
+    /// its command and refuses every one ([`CommandTable::compile_errors`] compiles and lists all).
     pub fn build(
         manifest_digest: Digest,
         defs: Vec<CommandDef>,
@@ -213,18 +234,21 @@ impl CommandTable {
             let name = format!("{}@{}", def.id, def.major);
             let lifecycle = Lifecycle::from_map(&def.lifecycle)
                 .map_err(|e| TableError::Lifecycle { command: name.clone(), message: e.to_string() })?;
-            let schema = Compiled::compile(&def.params_schema);
-            let result_schema = Compiled::compile(&def.result_schema);
-            let preds = compile_command(&def, context).map_err(|e| e.to_string());
-            let param_types = ParamSchema::from_json_schema(&def.params_schema);
             let key = (def.id.clone(), def.major);
             names.insert(def.id.clone());
-            let cmd = Command { def, lifecycle, schema, result_schema, preds, param_types };
+            let cmd = Command {
+                def,
+                lifecycle,
+                schema: OnceLock::new(),
+                result_schema: OnceLock::new(),
+                preds: OnceLock::new(),
+                param_types: OnceLock::new(),
+            };
             if commands.insert(key, cmd).is_some() {
                 return Err(TableError::Duplicate(name));
             }
         }
-        Ok(CommandTable { digest: manifest_digest, catalogue, commands, names })
+        Ok(CommandTable { context: context.clone(), digest: manifest_digest, catalogue, commands, names })
     }
 
     /// The manifest digest this table was built for.
@@ -236,13 +260,13 @@ impl CommandTable {
     pub fn compile_errors(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for ((id, major), c) in &self.commands {
-            if let Err(e) = &c.schema {
+            if let Err(e) = c.schema() {
                 out.push((format!("{id}@{major}"), format!("params_schema {e}")));
             }
-            if let Err(e) = &c.result_schema {
+            if let Err(e) = c.result_schema() {
                 out.push((format!("{id}@{major}"), format!("result_schema {e}")));
             }
-            if let Err(e) = &c.preds {
+            if let Err(e) = c.preds(&self.context) {
                 out.push((format!("{id}@{major}"), e.clone()));
             }
         }
@@ -320,7 +344,7 @@ impl CommandTable {
                 Detail::new(&format!("result of {id} failed canonical/size prescan: {e}")),
             ));
         }
-        let schema = cmd.result_schema.as_ref().map_err(|e| {
+        let schema = cmd.result_schema().as_ref().map_err(|e| {
             BusError::Internal(
                 InternalReason::InvariantViolated,
                 Detail::new(&format!("the result_schema of {id} does not compile: {e}")),
@@ -502,7 +526,7 @@ impl<'a> Resolved<'a> {
         // something else when the entry is read again. This is the one place for every command. Every other finite
         // number is kept exactly, and the canonical form refuses NaN and the infinities.
         signless(&mut value);
-        let schema = self.cmd.schema.as_ref().map_err(|e| {
+        let schema = self.cmd.schema().as_ref().map_err(|e| {
             ValidationError::new(
                 JsonPointer::root(),
                 "schema",
@@ -521,7 +545,11 @@ impl<'a> Resolved<'a> {
         }
         let entered = (!lits.is_empty()).then(|| value.clone());
         let literals = lits.into_iter().map(|(pointer, normalised)| NormalisedParam { pointer, normalised }).collect();
-        Ok(Validated { params: ValidParams::from_validated(normalised, entered), entry_params: value, literals })
+        Ok(Validated {
+            params: ValidParams::from_validated(normalised, entered),
+            entry_params: crate::policy::fs::kept_params(&self.cmd.def, value),
+            literals,
+        })
     }
 
     /// Validates a handler's result value against the command's compiled `result_schema`
@@ -535,13 +563,13 @@ impl<'a> Resolved<'a> {
     /// parameters (root `params`) and `roots` (every other context root) (REQ-006, REQ-007).
     pub fn check_preconditions(&self, params: &ValidParams, roots: &dyn PredContext) -> Result<(), BusError> {
         let id = self.command_id();
-        let preds = self.cmd.preds.as_ref().map_err(|e| {
+        let preds = self.cmd.preds(&self.table.context).as_ref().map_err(|e| {
             BusError::Precondition(
                 PreconditionReason::False,
                 Detail::new(&format!("{id}: a precondition does not compile: {e}")),
             )
         })?;
-        let ctx = ParamsContext { params: params.value(), types: &self.cmd.param_types, roots };
+        let ctx = ParamsContext { params: params.value(), types: self.cmd.param_types(), roots };
         for p in preds {
             let eval = evaluate(p, &ctx);
             let named = format!("{id}: precondition {} ({})", p.message_key, p.src);
@@ -631,9 +659,15 @@ impl Validated {
         self.params
     }
 
-    /// The document as entered, literals included, for the journal entry's arguments.
+    /// The document as entered, literals included, for the journal entry's arguments. Of a path of this
+    /// computer it holds the file name only (D-110).
     pub fn entry_params(&self) -> &CValue {
         &self.entry_params
+    }
+
+    /// Puts `kept` in place of the entry's arguments.
+    pub(crate) fn keep(&mut self, def: &CommandDef, kept: CValue) {
+        self.entry_params = crate::policy::fs::kept_params(def, kept);
     }
 
     /// Each normalised literal, in document order.

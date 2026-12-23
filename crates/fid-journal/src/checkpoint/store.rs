@@ -13,11 +13,15 @@
 //!   read transaction as the cache row. Before it is returned, the cache is put right: a row that
 //!   an append left behind, naming an earlier entry of its branch, is written alone, and so is the
 //!   first row of a new branch; a cache without rows, or a row naming anything else, is rebuilt
-//!   whole. Schema v1
+//!   whole. A row naming an entry that the journal does not have is left as it is, until an append
+//!   writes it or somebody asks for [`Journal::rebuild_heads`]: it is not an old copy but a trace of a
+//!   lost entry, and it can be the only one (`super::super::verify::loss`). Schema v1
 //!   has no `digest` column on `heads`, so the "stored digest" of the spec is this
 //!   comparison of the cached entry hash with the journal's, which is at least as strong.
 //!   `fid-store` offers no delete, so a stale row for a branch that has no entry cannot be
-//!   removed; it is never answered (the journal says there is no head).
+//!   removed; it is never answered (the journal says there is no head). An append writes the row of its
+//!   branch in its own transaction, so a rebuild happens only for a cache that was lost or damaged, or
+//!   that an earlier program left behind.
 //! - **Rebuild.** One read of `entries` (the last entry of every branch, through the
 //!   `entries_by_branch` index), then one transaction upserting every row that differs, both
 //!   under the journal's store lock so no append interleaves. At most [`MAX_BRANCHES`]
@@ -34,10 +38,10 @@
 //!   head, checkpoint and verify calls refuse, like `tail`.
 
 use super::{format_time, verify, Checkpoint, CheckpointError, Coverage, Format, LedgerHead, Link, Reason, Verified};
-use crate::append::{failed, guard, read_tail, Core, Journal, JournalError};
+use crate::append::{failed, guard, not_saved, read_tail, Core, Journal, JournalError, MAKE_ROOM};
 use crate::entry::parse_digest;
 use fid_canon::Digest;
-use fid_store::Value;
+use fid_store::{Value, STRAY_HEADS};
 
 /// Most branches the head cache holds.
 pub const MAX_BRANCHES: usize = 65_536;
@@ -70,8 +74,13 @@ pub struct StoredCheckpoint {
 /// One branch's journal head and its cached entry hash (if any).
 type HeadRow = (String, i64, String, Option<String>);
 
+/// Whether the journal has an entry with this hash.
+const HAS_ENTRY: &str = "SELECT 1 FROM entries WHERE hash = ?1";
+
 /// The last entry of every branch, with the cache row joined.
-const HEADS_SQL: &str = "SELECT e.branch, e.seq, e.hash, h.entry_hash FROM entries e \
+/// The entry that a row of the cache names; a value of another type than text names none and is written again.
+const HEADS_SQL: &str = "SELECT e.branch, e.seq, e.hash, \
+     CASE WHEN typeof(h.entry_hash) IN ('text', 'null') THEN h.entry_hash ELSE '' END FROM entries e \
      JOIN (SELECT max(seq) AS m FROM entries GROUP BY branch) t ON e.seq = t.m \
      LEFT JOIN heads h ON h.branch = e.branch ORDER BY e.branch LIMIT ?1";
 
@@ -98,7 +107,9 @@ impl Core<'_> {
                     conn.prepare("SELECT seq, hash FROM entries WHERE branch = ?1 ORDER BY seq DESC LIMIT 1")?;
                 let mut rows = st.query_map([branch], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
                 let journal = rows.next().transpose()?;
-                let mut st = conn.prepare("SELECT entry_hash FROM heads WHERE branch = ?1")?;
+                let mut st = conn.prepare(
+                    "SELECT CASE typeof(entry_hash) WHEN 'text' THEN entry_hash ELSE '' END FROM heads WHERE branch = ?1",
+                )?;
                 let mut rows = st.query_map([branch], |r| r.get::<_, String>(0))?;
                 let cached = rows.next().transpose()?;
                 Ok((journal, cached))
@@ -118,13 +129,18 @@ impl Core<'_> {
     /// That is for a row left behind: `cached` is an earlier entry of the branch, or the branch is new to
     /// a cache that has others. A cache without any row is missing, and a row that names anything else is
     /// wrong: then the whole cache is rebuilt (REQ-004), for the other rows may be wrong too.
+    ///
+    /// A row that names an entry which is not there is left alone (module documentation).
     fn cache_head(&self, branch: &str, cached: Option<&str>) -> Result<(), JournalError> {
+        if cached.map_or(Ok(false), |hash| self.is_trace(hash))? {
+            return Ok(());
+        }
         let left_behind = self.store.read(|conn| match cached {
             None => conn.prepare("SELECT 1 FROM heads LIMIT 1")?.exists([]),
             Some(hash) => conn.prepare("SELECT 1 FROM entries WHERE hash = ?1 AND branch = ?2")?.exists([hash, branch]),
         });
         if !left_behind.map_err(|e| failed("read head cache", e))? {
-            return self.rebuild_heads().map(|_| ());
+            return self.write_heads(false).map(|_| ());
         }
         let _gate = guard(self.gate);
         self.check_poison()?;
@@ -141,7 +157,7 @@ impl Core<'_> {
         branch_head(branch.to_string(), 0, &hash)?;
         let mut txn = self.store.transaction();
         txn.upsert("heads", &[("branch", Value::Text(branch.to_string()))], &[("entry_hash", Value::Text(hash))]);
-        txn.commit().map_err(|e| failed("write head cache", e)).map(|_| ())
+        txn.commit().map_err(|e| not_saved("write head cache", e)).map(|_| ())
     }
 
     /// The head of every branch, in branch order, checked against the cache as
@@ -150,10 +166,25 @@ impl Core<'_> {
         self.check_poison()?;
         let rows = self.read_heads()?;
         let stale = rows.iter().any(|(_, _, hash, cached)| cached.as_deref() != Some(hash.as_str()));
-        if stale {
-            self.rebuild_heads()?;
+        if stale || self.has_stray_heads()? {
+            self.write_heads(false)?;
         }
         rows.into_iter().map(|(branch, seq, hash, _)| branch_head(branch, seq, &hash)).collect()
+    }
+
+    /// Whether a cache row with this hash is the trace of a lost entry.
+    fn is_trace(&self, hash: &str) -> Result<bool, JournalError> {
+        if parse_digest(hash).is_none() {
+            return Ok(false);
+        }
+        let there = self.store.read(|conn| conn.prepare(HAS_ENTRY)?.exists([hash]));
+        there.map(|there| !there).map_err(|e| failed("read head cache", e))
+    }
+
+    /// Whether the cache has rows that no entry can put right (D-134, 15).
+    fn has_stray_heads(&self) -> Result<bool, JournalError> {
+        let found = self.store.read(|conn| conn.prepare(&format!("SELECT 1 {STRAY_HEADS} LIMIT 1"))?.exists([]));
+        found.map_err(|e| failed("read head cache", e))
     }
 
     fn read_heads(&self) -> Result<Vec<HeadRow>, JournalError> {
@@ -172,18 +203,50 @@ impl Core<'_> {
         Ok(rows)
     }
 
+    /// [`Journal::sealed`].
+    pub(crate) fn sealed(&self, reason: Reason) -> Result<Option<Checkpoint>, JournalError> {
+        self.check_poison()?;
+        let Some(tail) = read_tail(self.store, self.stream)? else { return Ok(None) };
+        let sql = "SELECT body FROM checkpoints WHERE stream = ?1 AND entry_hash = ?2 ORDER BY id DESC LIMIT 1000";
+        let bodies: Vec<Vec<u8>> = self
+            .store
+            .read(|conn| {
+                let mut st = conn.prepare(sql)?;
+                let rows = st.query_map([self.stream, &tail.hash.to_string()], |r| r.get(0))?;
+                rows.collect()
+            })
+            .map_err(|e| failed("read checkpoints", e))?;
+        let seals = |c: &Checkpoint| {
+            (c.stream == self.stream && c.head == tail.hash && c.seq == tail.seq && c.count == tail.seq)
+                && c.reason == reason
+                && c.ledger.is_none()
+        };
+        Ok(bodies.iter().filter_map(|b| Checkpoint::from_bytes(b).ok()).find(seals))
+    }
+
     /// Rebuilds the head cache from the entries: one row per branch, in one transaction.
     pub(crate) fn rebuild_heads(&self) -> Result<HeadsRebuilt, JournalError> {
+        self.write_heads(true)
+    }
+
+    /// Writes every row that differs; those naming a lost entry only with `traces`.
+    fn write_heads(&self, traces: bool) -> Result<HeadsRebuilt, JournalError> {
         self.check_poison()?;
         let _gate = guard(self.gate);
         self.check_poison()?;
         let rows = self.read_heads()?;
         let mut txn = self.store.transaction();
-        let mut behind = false;
+        let mut behind = self.has_stray_heads()?;
+        if behind {
+            txn.drop_stray_heads();
+        }
         for (branch, seq, hash, cached) in &rows {
             // Checked before writing: the cache only ever names well-formed rows.
             branch_head(branch.clone(), *seq, hash)?;
             if cached.as_ref() == Some(hash) {
+                continue;
+            }
+            if !traces && cached.as_deref().map_or(Ok(false), |hash| self.is_trace(hash))? {
                 continue;
             }
             behind = true;
@@ -196,7 +259,7 @@ impl Core<'_> {
         if !behind {
             txn.abort();
         } else {
-            txn.commit().map_err(|e| failed("write head cache", e))?;
+            txn.commit().map_err(|e| not_saved("write head cache", e))?;
         }
         Ok(HeadsRebuilt { branches: rows.len() })
     }
@@ -290,7 +353,13 @@ impl Journal {
                 ("body", Value::Blob(body)),
             ],
         );
-        txn.commit().map_err(|e| failed("store checkpoint", e))?;
+        // The steps are what a person asks about: a checkpoint is no part of them.
+        txn.commit().map_err(|e| {
+            JournalError::AppendFailed(format!(
+                "every step saved before is still there, but it is not certain whether the checkpoint after them was \
+                 saved. {MAKE_ROOM} (store checkpoint: {e})"
+            ))
+        })?;
         Ok(cp)
     }
 
@@ -315,6 +384,13 @@ impl Journal {
             return Err(bad("row columns differ from the body".into()));
         }
         Ok(Some(StoredCheckpoint { id, digest: fid_canon::digest_bytes(&body), checkpoint }))
+    }
+
+    /// The checkpoint for `reason` that seals the newest entry, if there is one: it names the entry, its
+    /// sequence and the count, and no Access Ledger, whose head can be another one by now. A row that cannot
+    /// be read is none; the verification names it.
+    pub fn sealed(&self, reason: Reason) -> Result<Option<Checkpoint>, JournalError> {
+        self.core().sealed(reason)
     }
 
     /// Checks `cp` against this journal's stored chain ([`super::verify`]), streaming the

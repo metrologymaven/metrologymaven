@@ -411,6 +411,72 @@
   {
    "emit": [],
    "expect": {
+    "exit": 0,
+    "human": [
+     "computed"
+    ],
+    "stdout_lines": 1
+   },
+   "name": "replay identical",
+   "reply": {
+    "command_id": "journal.replay_exact@1",
+    "envelope_version": 1,
+    "outcome": "computed",
+    "result": {
+     "aggregate": "IDENTICAL",
+     "cancelled": false,
+     "signature": "not_checked",
+     "trusted_head": "not_checked"
+    }
+   }
+  },
+  {
+   "emit": [],
+   "expect": {
+    "exit": 9,
+    "human": [
+     "computed"
+    ],
+    "stdout_lines": 1
+   },
+   "name": "replay differs",
+   "reply": {
+    "command_id": "journal.replay_exact@1",
+    "envelope_version": 1,
+    "outcome": "computed",
+    "result": {
+     "aggregate": "DIVERGENT",
+     "cancelled": false,
+     "signature": "not_checked",
+     "trusted_head": "not_checked"
+    }
+   }
+  },
+  {
+   "emit": [],
+   "expect": {
+    "exit": 10,
+    "human": [
+     "computed"
+    ],
+    "stdout_lines": 1
+   },
+   "name": "replay incomplete",
+   "reply": {
+    "command_id": "journal.replay_exact@1",
+    "envelope_version": 1,
+    "outcome": "computed",
+    "result": {
+     "aggregate": "NOT_REPLAYABLE",
+     "cancelled": false,
+     "signature": "not_checked",
+     "trusted_head": "not_checked"
+    }
+   }
+  },
+  {
+   "emit": [],
+   "expect": {
     "exit": 1,
     "human": [],
     "stdout_lines": 0

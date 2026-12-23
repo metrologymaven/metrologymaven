@@ -54,6 +54,8 @@ impl Port {
             added: vec![],
             changed: vec![],
             removed: vec![],
+            target_at_ancestor: true,
+            source_at_ancestor: false,
         }
     }
     fn new(source: &Arc<Source>, kind: PrincipalKind, fail: Option<Digest>) -> Self {
@@ -73,7 +75,7 @@ impl BusPort for Port {
     fn confirm_human(&mut self) -> Result<(), ApiError> {
         Ok(())
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         assert_eq!(self.kind, PrincipalKind::Human);
         let params = &call.params;
         let name = call.command.name();
@@ -84,8 +86,8 @@ impl BusPort for Port {
             "journal.list_branches" => read(self.source.0.lock().unwrap().branches.to_value()),
             "journal.create_branch" => {
                 let mut j = self.source.0.lock().unwrap();
-                let create = branch::plan_create(&j.branches, Actor::Human, arg("name"), arg("from"), &|h| {
-                    j.entries.iter().any(|e| e.header.hash.0 == h.to_bytes())
+                let create = branch::plan_create(&j.branches, arg("name"), arg("from"), &|h| {
+                    j.entries.iter().any(|e| e.header().hash.0 == h.to_bytes())
                 })
                 .unwrap();
                 j.branches

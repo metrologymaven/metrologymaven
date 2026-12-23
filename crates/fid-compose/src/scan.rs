@@ -46,7 +46,7 @@ mod needed;
 pub(crate) mod points;
 
 pub(crate) const DOMAIN: &str = "scan@1";
-const OPERATION: &str = "ProjectOperation";
+pub(crate) const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
 const SURFACE_ACTUAL: &str = "compare.surface_actual@1";
 /// The points stay where they were measured.
@@ -181,6 +181,20 @@ impl Host {
     /// Read the state for a viewer handler at its own journal head. The result
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
+        let all = self.snapshot_for_some(view, cancel)?;
+        if let Some(why) = all.unread.values().next() {
+            crate::observe::cannot_read(why);
+        }
+        Ok(all)
+    }
+
+    /// The same for a caller that uses some of it only, and says [itself](crate::observe::cannot_read) if one of
+    /// those cannot be read.
+    pub(crate) fn snapshot_for_some(
+        &self,
+        view: &dyn StateView,
+        cancel: &CancelToken,
+    ) -> Result<Snapshot, HandlerError> {
         let state = self.project(view, cancel, None)?;
         if let Some(observer) = &self.inputs.chunk_observer {
             state.unread.iter().for_each(|(id, why)| observer.unread(*id, why));
@@ -343,10 +357,8 @@ fn named(params: &V) -> Vec<&V> {
     out
 }
 
-/// Names the members that the reports of the scan commands have. Before the first release it changes
-/// whenever a member is added or changed; from then on such a change needs a new major of the command or
-/// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.51";
+pub(crate) use fid_scan_cmd::REPORTS;
+pub(crate) use points::EVENT as POINTS_EVENT;
 
 /// Whether an event is one of the scan commands.
 fn of_scans(e: &&Event) -> bool {
@@ -944,6 +956,7 @@ impl Projection<'_> {
             let stops = |i: &Uuid| wanted.contains(i) && !call.replaces.contains(i);
             let why = self.unread.iter().find(|(i, _)| stops(i)).map(|(_, why)| why);
             if let Some(why) = why {
+                crate::observe::cannot_read(why);
                 return Err(refused(why));
             }
         }
@@ -1244,7 +1257,7 @@ fn output_rows(result: &V) -> V {
 /// of them are computed again, which takes as long as they did the first time; that is done only when `check`.
 pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &CancelToken) -> Result<V, HandlerError> {
     let (unread, reversed) = if check {
-        let now = host.snapshot(view, stop)?;
+        let now = host.snapshot_for_some(view, stop)?;
         (Some(now.unread), now.reversed)
     } else {
         (None, BTreeMap::new())
@@ -1658,7 +1671,7 @@ impl Command {
                 ("params", params.clone()),
                 ("bindings", bindings),
                 ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
-                ("reports", text(REPORTS)),
+                ("reports", text(&crate::observe::scan_reports(REPORTS))),
                 ("result_digest", digest(&result)?),
             ]);
             if let (Some((event, outputs)), V::Obj(o)) = (kept, &mut body) {
@@ -1792,6 +1805,37 @@ mod tests {
             unnamed.remove("project_outputs");
             assert!(same_result(&V::Obj(unnamed), &result(1.)).is_err());
         }
+    }
+
+    /// `CORE.RPL.EXEC.REPORT` REQ-024: with another form of the reports the registry has another digest, without anybody
+    /// having to think of it.
+    #[test]
+    fn the_digest_of_the_registry_holds_the_form_of_the_reports() {
+        fn renamed(v: &mut V) -> usize {
+            match v {
+                V::Str(s) if s.contains(REPORTS) => {
+                    *s = s.replace(REPORTS, "2030-01-01.1");
+                    1
+                }
+                V::Arr(items) => items.iter_mut().map(renamed).sum(),
+                V::Obj(o) => o.values_mut().map(renamed).sum(),
+                _ => 0,
+            }
+        }
+        let digest = |defs: Vec<_>| {
+            let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+            let sources = crate::HANDLER_SOURCES.to_vec();
+            crate::Composition::new(defs, catalogue, sources, crate::sources::unwired_list())
+                .unwrap()
+                .manifests()
+                .registry
+        };
+        let mut defs = crate::workspace_defs().unwrap();
+        let now = digest(defs.clone());
+        assert_eq!(now, crate::Composition::workspace().unwrap().manifests().registry);
+        let found: usize = defs.iter_mut().map(|def| renamed(&mut def.result_schema)).sum();
+        assert_eq!(found, 1);
+        assert_ne!(digest(defs), now);
     }
 
     struct Journal(Vec<(fid_canon::Digest, Arc<Event>)>);

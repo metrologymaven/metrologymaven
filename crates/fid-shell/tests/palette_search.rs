@@ -104,7 +104,7 @@ impl BusPort for StubBusPort {
         Ok(())
     }
 
-    fn call(&mut self, _call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, _call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.reply_refused {
             let err = ApiError::new("policy", "class_forbidden", "refused by stub", fid_bus_api::ApiStage::Authorise)

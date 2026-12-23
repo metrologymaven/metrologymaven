@@ -375,6 +375,7 @@ fn published_schema() {
     let pinned = [
         ("1.0.0", "sha256:df7e34cc24fece21abd2a33650852440ad994f2b78494a865205e386c11ccf39"),
         ("1.1.0", "sha256:d3664525d4377e702f254a4695bf022639bbad903a749ddb08bf2a5a57428753"),
+        ("1.2.0", "sha256:461d9134fb32f7b0872b9696db9760cda7f40d64dbf3e5c8cd410edfab78cd2b"),
     ];
     let last = pinned[pinned.len() - 1];
     assert_eq!((REPORT_VERSION, sha256_hex(want.as_bytes()).as_str()), last);

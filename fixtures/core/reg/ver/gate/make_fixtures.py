@@ -226,10 +226,12 @@ case("class_change", edit(changes={E: setter(["side_effect"], "W1")}),
 # AC-4: a baseline (ID, major) missing without a transition to removed.
 case("silent_removal", edit(drop=[E]), [fail("demo.export", 1, "", "silent_removal")])
 
-# REQ-002: human_only true lowers the effective projection exposed -> request_only.
+# REQ-002: a changed declaration is reported, and so is a changed effective projection. `never`
+# changes it; human_only and request_only do not (D-072).
 case("projection_change", edit(changes={P: setter(["human_only"], True)}),
-     [fail("demo.private", 1, "/human_only", "human_only_changed"),
-      fail("demo.private", 1, "/mcp_projection", "mcp_projection_changed")])
+     [fail("demo.private", 1, "/human_only", "human_only_changed")])
+case("projection_hidden", edit(changes={P: setter(["mcp_projection"], "never")}),
+     [fail("demo.private", 1, "/mcp_projection", "mcp_projection_changed")])
 
 # COMPAT fails closed on a keyword without a rule; so does the gate.
 case("unclassified", edit(changes={M: setter(["params_schema", "oneOf"], [{"required": ["tol"]}])}),

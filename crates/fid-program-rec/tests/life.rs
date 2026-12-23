@@ -363,7 +363,11 @@ fn cli_session(table: &mut SessionTable, subject: &str, upgrade: bool) -> Princi
         let ctx = UpgradeContext {
             stream: "record".into(),
             branch: "main".into(),
-            manifests: Manifests { registry: CanonDigest([0x11; 32]), kernel: CanonDigest([0x22; 32]) },
+            manifests: Manifests {
+                registry: CanonDigest([0x11; 32]),
+                kernel: CanonDigest([0x22; 32]),
+                kernel_state: None,
+            },
         };
         ch.grant = Some(table.commit_upgrade(confirmed, &mut NullJournal, &ctx).unwrap());
     }
@@ -1182,7 +1186,7 @@ fn declarations_classes_and_projection() {
                 d.def.major,
                 d.def.side_effect.as_str().to_string(),
                 d.def.human_only,
-                d.def.effective_projection(),
+                d.def.mcp_projection,
             )
         })
         .collect();

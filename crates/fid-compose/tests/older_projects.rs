@@ -10,7 +10,7 @@ mod recorded;
 use computer::{items, text, Computer};
 use fid_canon::CValue as V;
 use fid_journal::{Field, VerifiedEntry};
-use recorded::{entries, record};
+use recorded::{entries, record_after};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -72,7 +72,7 @@ fn reported(pc: &Computer, what: &str) {
 
 /// The bodies of the scan events of an entry.
 fn scans(entry: &VerifiedEntry) -> Vec<V> {
-    let Some(V::Arr(events)) = entry.payload.values.get(&Field::Events) else { return Vec::new() };
+    let Some(V::Arr(events)) = entry.payload().values.get(&Field::Events) else { return Vec::new() };
     let body = |e: &V| if let V::Obj(e) = e { e.get("body").cloned() } else { None };
     let of_scans = |b: &V| matches!(b, V::Obj(b) if b.get("domain") == Some(&V::Str("scan@1".into())));
     events.iter().filter_map(body).filter(of_scans).collect()
@@ -135,11 +135,9 @@ fn a_project_with_every_result_twice_is_read() {
         let (pc, folder) = opened(&format!("older-pairs-{name}"), &version);
         let before = all_readable(&pc, &name);
         for entry in entries(&folder).into_iter().filter(|e| !scans(e).is_empty()) {
-            let Some(V::Arr(events)) = entry.payload.values.get(&Field::Events).cloned() else { panic!() };
-            let head = entries(&folder).pop().unwrap().header.hash;
-            let mut again = entry;
-            again.header.logical_parent = Some(head);
-            record(&folder, &again, events);
+            let Some(V::Arr(events)) = entry.payload().values.get(&Field::Events).cloned() else { panic!() };
+            let head = entries(&folder).pop().unwrap().header().hash;
+            record_after(&folder, &entry, Some(head), events);
         }
         assert_eq!(all_readable(&pc, &name).len(), before.len(), "{name}");
         reported(&pc, &name);
@@ -174,10 +172,10 @@ fn a_result_in_its_older_and_its_newer_form_is_read() {
             assert!(name.as_str() > "f", "{name}: both are the same");
             continue;
         }
-        for entry in &mut newer {
-            entry.header.logical_parent = Some(entries(&folder).pop().unwrap().header.hash);
-            let Some(V::Arr(events)) = entry.payload.values.get(&Field::Events).cloned() else { panic!() };
-            record(&folder, entry, events);
+        for entry in &newer {
+            let head = entries(&folder).pop().unwrap().header().hash;
+            let Some(V::Arr(events)) = entry.payload().values.get(&Field::Events).cloned() else { panic!() };
+            record_after(&folder, entry, Some(head), events);
         }
         all_readable(&pc, &name);
         reported(&pc, &name);
@@ -235,7 +233,7 @@ fn differing(name: &str, version: &str, differs: &str) -> (Computer, Vec<Verifie
         pc.done(PROJECT, &["journal", "undo"]);
     }
     for entry in all[first..].iter().filter(|e| !scans(e).is_empty()) {
-        let Some(V::Arr(mut events)) = entry.payload.values.get(&Field::Events).cloned() else { panic!() };
+        let Some(V::Arr(mut events)) = entry.payload().values.get(&Field::Events).cloned() else { panic!() };
         if is(entry) {
             let V::Obj(e) = &mut events[0] else { panic!() };
             let Some(V::Obj(body)) = e.get_mut("body") else { panic!() };
@@ -243,9 +241,8 @@ fn differing(name: &str, version: &str, differs: &str) -> (Computer, Vec<Verifie
             let V::Obj(row) = &mut rows[0] else { panic!() };
             row.insert("digest".into(), V::Str(format!("sha256:{}", "7".repeat(64))));
         }
-        let mut entry = entry.clone();
-        entry.header.logical_parent = Some(entries(&folder).pop().unwrap().header.hash);
-        record(&folder, &entry, events);
+        let head = entries(&folder).pop().unwrap().header().hash;
+        record_after(&folder, entry, Some(head), events);
     }
     (pc, all)
 }

@@ -84,7 +84,9 @@ fn handshake_profile() -> ResolvedProfile {
 
 fn full_test_profile() -> ResolvedProfile {
     let mut p = handshake_profile();
+    p.served.insert(cmd("request.file_request@1"));
     p.front_door = vec![
+        cmd("request.file_request@1"),
         cmd("tools.search_tools@1"),
         cmd("tools.describe_tool@1"),
         cmd("tools.list_domains@1"),
@@ -432,7 +434,7 @@ impl BusTransport for FakeSessionBus {
                         res.insert("point_count".to_string(), CValue::Num(42.0));
                         Envelope::computed(cmd_str, CValue::Obj(res))
                     }
-                    "demo.release_plan@1" => {
+                    "request.file_request@1" => {
                         if matches!(st.mode, BusMode::HostileRunRequestOnly) {
                             Envelope {
                                 journal_entry_hash: Some(format!("sha256:{}", "aa".repeat(32))),
@@ -445,7 +447,7 @@ impl BusTransport for FakeSessionBus {
                             }
                         }
                     }
-                    "demo.import_mesh@1" | "demo.set_offset@1" => Envelope {
+                    "demo.import_mesh@1" | "demo.set_offset@1" | "demo.release_plan@1" => Envelope {
                         journal_entry_hash: Some(format!("sha256:{}", "bb".repeat(32))),
                         ..Envelope::bare(cmd_str, Outcome::Committed)
                     },
@@ -1207,7 +1209,7 @@ fn security_d035_roots_audit_sink_taint_and_non_agent_fail_closed() {
     aout.clear();
     audit_sess
         .handle_line(
-            br#"{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"plan":"P-9"},"name":"demo_release_plan"}}"#,
+            br#"{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"command":"demo.release_plan@1","params":{"plan":"P-9"}},"name":"request_file_request"}}"#,
             &mut aout,
         )
         .unwrap();
@@ -1255,7 +1257,8 @@ fn downstream_seams_enable_tools_cancel_on_eof_init_meta_and_inproc_trait() {
     assert_mcp_transport::<NoBusTransport>();
 
     let catalog = load_session_catalog();
-    let profile = handshake_profile();
+    let mut profile = handshake_profile();
+    profile.served.insert(cmd("request.file_request@1"));
     let bus = FakeSessionBus::new(BusMode::Normal);
 
     // 1. AUTO.MCP.MODES.SELECT extensible init_meta (cannot override reserved session keys!).
@@ -1294,7 +1297,7 @@ fn downstream_seams_enable_tools_cancel_on_eof_init_meta_and_inproc_trait() {
 
     let added = session
         .enable_tools(
-            &["demo_set_offset".to_string(), "demo_fit_large".to_string(), "demo_release_plan".to_string()],
+            &["demo_set_offset".to_string(), "demo_fit_large".to_string(), "request_file_request".to_string()],
             &mut out,
         )
         .unwrap();
@@ -1310,7 +1313,7 @@ fn downstream_seams_enable_tools_cancel_on_eof_init_meta_and_inproc_trait() {
     // Honest request-only tool returns request_filed with isError=false and zero audit violations.
     session
         .handle_line(
-            br#"{"id":"req-w3","jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"plan":"P-10"},"name":"demo_release_plan"}}"#,
+            br#"{"id":"req-w3","jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"command":"demo.release_plan@1","params":{"plan":"P-10"}},"name":"request_file_request"}}"#,
             &mut out,
         )
         .unwrap();
@@ -2847,7 +2850,7 @@ fn iter4_fix5_audit_violations_in_memory_bounded_while_sink_receives_all() {
     session.handle_line(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, &mut out).unwrap();
 
     let total = MAX_RETAINED_VIOLATIONS + 25;
-    let req = br#"{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"plan":"P-cap"},"name":"demo_release_plan"}}"#;
+    let req = br#"{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"command":"demo.release_plan@1","params":{"plan":"P-cap"}},"name":"request_file_request"}}"#;
     for _ in 0..total {
         out.clear();
         session.handle_line(req, &mut out).unwrap();
@@ -3882,7 +3885,7 @@ fn iter6_fix1_real_fid_bus_error_envelopes_taint_and_balance_delimiters() {
     }"#;
     let cmd_def = CommandDef::from_value(parse(def_json).unwrap()).unwrap();
 
-    let manifests = Manifests { registry: Digest([9; 32]), kernel: Digest([3; 32]) };
+    let manifests = Manifests { registry: Digest([9; 32]), kernel: Digest([3; 32]), kernel_state: None };
     let table =
         CommandTable::build(manifests.registry, vec![cmd_def.clone()], catalogue, &ContextTypes::new()).unwrap();
     assert!(table.compile_errors().is_empty(), "{:?}", table.compile_errors());

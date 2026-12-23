@@ -39,6 +39,7 @@ fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-scan-cmd = { path = "../fid-scan-cmd" }
 fid-scan-preview = { path = "../fid-scan-preview" }
 serde_json = "1"
+
 base64 = "0.23"
 fid-accept = { path = "../fid-accept" }
 fid-align = { path = "../fid-align" }
@@ -53,6 +54,8 @@ fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-mesh = { path = "../fid-io-mesh" }
 fid-io-score = { path = "../fid-io-score" }
 fid-num = { path = "../fid-num" }
+# The package of values that fid-verify calculates again (TRUST.PKG.EXPORT). Layer model.
+fid-pkg = { path = "../fid-pkg", features = ["export"] }
 fid-report = { path = "../fid-report" }
 fid-report-forms = { path = "../fid-report-forms" }
 fid-report-out = { path = "../fid-report-out" }
@@ -126,7 +129,8 @@ fid-unc = { path = "../fid-unc" }
 fid-unc-inst = { path = "../fid-unc-inst" }
 fid-unc-fit = { path = "../fid-unc-fit" }
 
-# Scratch copies without a name of the files a program run reads. Already in the lock.
+# Scratch copies without a name of the files a program run reads, and the scratch project of a replay.
+# Already in the lock.
 tempfile = "3"
 
 # AUTO.MCP.MODES: the sessions of AI clients that `fid mcp` serves. Layer services.
@@ -156,6 +160,9 @@ fid-canon = { path = "../fid-canon" }
 # CAD bodies of a host for the selection queries (GEO.SEL.QUERY.CMD).
 fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+# A package of the real program is calculated again by the verifier (TRUST.REPLAY.VALUE).
+fid-verify = { path = "../fid-verify" }
+fid-vreplay = { path = "../fid-vreplay" }
 # A program run through the kiosk logic on a real project (VIZ.KIOSK). Test-only.
 fid-kiosk = { path = "../fid-kiosk" }
 # The synthetic parts of fid-scan-cmd's tests.

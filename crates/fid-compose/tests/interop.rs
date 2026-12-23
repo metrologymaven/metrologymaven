@@ -30,7 +30,7 @@ fn import_record(base: &Path, kind: &str) -> String {
     Journal::on_store(&store, "record")
         .unwrap()
         .for_each_verified_entry::<()>(|entry| {
-            let Some(Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(()) };
+            let Some(Arr(events)) = entry.payload().values.get(&Field::Events) else { return Ok(()) };
             for event in events {
                 let event = Event::from_value(event.clone()).unwrap();
                 if event.type_id().as_str() != kind {
@@ -38,7 +38,7 @@ fn import_record(base: &Path, kind: &str) -> String {
                 }
                 let Obj(o) = event.body() else { panic!() };
                 let record = fid_io_reg::env::import::ImportEvent::from_value(&o["record"]).unwrap();
-                let principal = entry.header.principal;
+                let principal = entry.header().principal;
                 assert_eq!(text_at(&record.provenance, &["principal", "kind"]).unwrap(), principal.kind.as_str());
                 assert_eq!(
                     text_at(&record.provenance, &["principal", "commit"]).unwrap(),

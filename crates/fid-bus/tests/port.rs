@@ -88,7 +88,7 @@ fn user(s: &str) -> OsUser {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: MANIFEST, kernel: Digest([2; 32]) }
+    Manifests { registry: MANIFEST, kernel: Digest([2; 32]), kernel_state: None }
 }
 
 // ------------------------------------------------------------------ the in-memory journal
@@ -98,6 +98,12 @@ fn manifests() -> Manifests {
 #[derive(Default)]
 struct Store {
     entries: Mutex<Vec<Entry>>,
+    /// Set when the commit of a call has begun, under the commit lock.
+    committing: Mutex<Option<Arc<AtomicBool>>>,
+    /// Every append of the bus fails, as on a full disk.
+    full: AtomicBool,
+    /// Every append of the bus writes its entry and cannot tell that it did.
+    unknown: AtomicBool,
 }
 
 impl Store {
@@ -125,6 +131,9 @@ struct MemRecord(Arc<Store>);
 
 impl RecordJournal for MemRecord {
     fn tail(&self) -> Result<Option<(u64, Digest)>, BusError> {
+        if let Some(flag) = &*self.0.committing.lock().unwrap() {
+            flag.store(true, Ordering::SeqCst);
+        }
         Ok(self.0.entries.lock().unwrap().last().map(|e| (e.header.seq, e.header.hash)))
     }
 
@@ -133,6 +142,12 @@ impl RecordJournal for MemRecord {
     }
 
     fn append(&self, req: AppendRequest) -> Result<EntryHash, AppendFailure> {
+        if self.0.full.load(Ordering::SeqCst) {
+            return Err(AppendFailure {
+                error: BusError::Internal(InternalReason::Storage, Detail::new("the disk is full")),
+                outcome: AppendOutcome::NotAppended,
+            });
+        }
         let mut entries = self.0.entries.lock().unwrap();
         let (seq, prev) = Store::next(&entries);
         if req.expected_prev.is_some_and(|p| p != prev) {
@@ -151,6 +166,12 @@ impl RecordJournal for MemRecord {
         })?;
         let hash = entry.header.hash;
         entries.push(entry);
+        if self.0.unknown.load(Ordering::SeqCst) {
+            return Err(AppendFailure {
+                error: BusError::Internal(InternalReason::Storage, Detail::new("the disk went away")),
+                outcome: AppendOutcome::Unknown,
+            });
+        }
         Ok(hash)
     }
 }
@@ -350,23 +371,63 @@ fn table() -> Arc<CommandTable> {
     Arc::new(t)
 }
 
+/// How many calls of [`Probe`] have begun to wait to be asked.
+static HOLDING: AtomicUsize = AtomicUsize::new(0);
+/// How many calls with the target `acts slowly` have begun.
+static SLOW: AtomicUsize = AtomicUsize::new(0);
+
 /// Writes one `TestWritten` event for a commit class (`TestOther`, which no command declares,
 /// for target `undeclared`), nothing for a read. For target `wait` it runs until it is cancelled.
 struct Probe {
     emits: bool,
+    /// What target `asks` sets for the calls that wait for it.
+    asked: Arc<AtomicBool>,
 }
 
 impl Handler for Probe {
+    fn ahead(&self, params: &ValidParams, ctx: &HandlerCtx) -> Result<(), HandlerError> {
+        if obj(params.value()).get("target") == Some(&CValue::Str("asks".into())) {
+            self.asked.store(true, Ordering::SeqCst);
+            ctx.acted_outside();
+        }
+        Ok(())
+    }
+
     fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         if !self.emits {
             return Ok(Vec::new());
         }
         let p = obj(params.value());
-        if p.get("target") == Some(&CValue::Str("wait".into())) {
+        let until_cancelled = || {
             while !ctx.cancel().is_cancelled() {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
             }
-            return Err(HandlerError::Cancelled);
+        };
+        match p.get("target") {
+            Some(CValue::Str(s)) if s == "stops" || s == "wait" => {
+                until_cancelled();
+                return Err(HandlerError::Cancelled);
+            }
+            Some(CValue::Str(s)) if s == "does not stop" => until_cancelled(),
+            Some(CValue::Str(s)) if s == "is asked to stop" || s == "is asked and commits" => {
+                HOLDING.fetch_add(1, Ordering::SeqCst);
+                while !self.asked.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if s == "is asked to stop" {
+                    return Err(HandlerError::Cancelled);
+                }
+            }
+            Some(CValue::Str(s)) if s == "acts slowly" => {
+                SLOW.fetch_add(1, Ordering::SeqCst);
+                ctx.acted_outside();
+                until_cancelled();
+            }
+            Some(CValue::Str(s)) if s == "acts" => {
+                ctx.acted_outside();
+                until_cancelled();
+            }
+            _ => {}
         }
         let mut body = Obj::new();
         body.insert("target".into(), p.get("target").cloned().unwrap_or(CValue::Null));
@@ -405,12 +466,14 @@ impl Handler for Lookup {
 
 fn handlers() -> HandlerSet {
     let mut set = HandlerSet::new();
+    let asked = Arc::new(AtomicBool::new(false));
     for d in defs() {
         let h: Box<dyn Handler> = match d.id.as_str() {
             "test.echo_principal" => Box::new(EchoPrincipal),
             "test.lookup" => Box::new(Lookup),
             _ => Box::new(Probe {
                 emits: !matches!(d.side_effect, fid_types::SideEffect::R0 | fid_types::SideEffect::R1),
+                asked: Arc::clone(&asked),
             }),
         };
         set.register(d, h).unwrap();
@@ -516,7 +579,7 @@ fn expected_kind(kind: PortKind) -> PrincipalKind {
     match kind {
         PortKind::Cli => PrincipalKind::Script,
         PortKind::Python => PrincipalKind::Script,
-        PortKind::Control => PrincipalKind::Script,
+        PortKind::Control => PrincipalKind::Agent,
         PortKind::Mcp => PrincipalKind::Agent,
     }
 }
@@ -744,9 +807,8 @@ fn ac7_each_failure_reports_its_stage() {
     let cases = [
         (call("test.nope@1", "{}"), ("not_found", "unknown_command", ApiStage::Resolve)),
         (call("test.write@1", r#"{"target":1,"count":1}"#), ("validation", "schema", ApiStage::Validate)),
-        // A script may not run W3 (CORE.BUS.POL.CLASS). The leaf's "W3 from an mcp port" files a
-        // request instead (CORE.BUS.POL.PROJ), checked below.
-        (call("test.release@1", release), ("policy", "class_forbidden", ApiStage::Authorise)),
+        // Only a person signs (CORE.BUS.POL.CLASS).
+        (call("test.sign@1", r#"{"target":"a","count":1}"#), ("policy", "class_forbidden", ApiStage::Authorise)),
         (call("test.write@1", r#"{"target":"a","count":0}"#), ("precondition", "false", ApiStage::Precondition)),
         (call("test.lookup@1", "{}"), ("not_found", "unknown_entity", ApiStage::Handler)),
         (
@@ -761,8 +823,8 @@ fn ac7_each_failure_reports_its_stage() {
     let e = failed(cli.call(&call("test.lookup@1", "{}")));
     assert_eq!(e.detail(), "no entity e-1", "detail unchanged");
 
-    // An agent's W3 call becomes a request; the session router refuses an agent's write to
-    // `main` at the route stage.
+    // An agent's W3 call goes as far as any other write; the session router of this test refuses
+    // an agent's write to `main` at the route stage.
     let e = failed(mcp.call(&call("test.release@1", release)));
     assert_eq!(parts(&e), ("policy", "agent_write_forbidden", ApiStage::Route));
 
@@ -867,7 +929,7 @@ fn ac10_control_and_mcp_ports_cannot_be_upgraded() {
     let without = host(None);
     let (store, bus) = project();
     for h in [&with, &without] {
-        for (kind, base) in [(PortKind::Mcp, PrincipalKind::Agent), (PortKind::Control, PrincipalKind::Script)] {
+        for (kind, base) in [(PortKind::Mcp, PrincipalKind::Agent), (PortKind::Control, PrincipalKind::Agent)] {
             let mut port = open(h, kind, &format!("{kind}-1"), &bus);
             let e = port.confirm_human().unwrap_err();
             assert_eq!(parts(&e), ("upgrade_refused", "channel", ApiStage::Session), "{kind}");
@@ -908,6 +970,176 @@ fn every_bus_error_fits_an_api_error() {
         }
     }
     assert!(pairs > 50, "{pairs}");
+}
+
+// ------------------------------------------------------------------ AC-11: cancellation (D-093)
+
+fn cancelled(reply: &ApiReply) -> &str {
+    let ApiReply::Failed(e) = reply else { panic!("not cancelled: {reply:?}") };
+    assert_eq!((e.code(), e.reason()), ("cancelled", "requested"), "{e:?}");
+    e.detail()
+}
+
+fn write_call(target: &str) -> BusCall {
+    call("test.write@1", &format!(r#"{{"target":"{target}","count":1}}"#))
+}
+
+#[test]
+fn ac11_a_caller_stops_its_call_from_another_thread() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "a", &bus);
+    // A handler that looks, and one that finishes all the same: the bus looks again.
+    for target in ["stops", "does not stop"] {
+        let flag = Arc::new(AtomicBool::new(false));
+        let other = Arc::clone(&flag);
+        let asked = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            other.store(true, Ordering::SeqCst);
+            Instant::now()
+        });
+        let reply = port.call_cancellable(&write_call(target), flag);
+        assert!(asked.join().unwrap().elapsed() < Duration::from_millis(200), "{target}");
+        cancelled(&reply);
+        assert_eq!(store.len(), 0, "{target}");
+    }
+    // The flag was for those calls only.
+    assert!(matches!(port.call(&write_call("next")), ApiReply::Committed { .. }));
+    assert_eq!(store.len(), 1);
+    // One that is set before the call is seen, and nothing runs.
+    let reply = port.call_cancellable(&write_call("does not stop"), Arc::new(AtomicBool::new(true)));
+    assert_eq!(cancelled(&reply), "cancel requested before the handler");
+    let reply = port.call_cancellable(&r0(), Arc::new(AtomicBool::new(true)));
+    assert_eq!(cancelled(&reply), "cancel requested before the handler");
+    assert_eq!(store.len(), 1);
+}
+
+/// STAGE AC-14: the last look is under the commit lock.
+#[test]
+fn ac11_a_cancellation_during_the_commit_stops_it() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "a", &bus);
+    let flag = Arc::new(AtomicBool::new(false));
+    *store.committing.lock().unwrap() = Some(Arc::clone(&flag));
+    let reply = port.call_cancellable(&w2(), flag);
+    assert_eq!(cancelled(&reply), "cancel requested before the commit");
+    assert_eq!(store.len(), 0);
+    *store.committing.lock().unwrap() = None;
+    assert!(matches!(port.call(&w2()), ApiReply::Committed { .. }));
+}
+
+/// STAGE AC-14: what was done outside the project is recorded.
+#[test]
+fn ac11_a_command_that_has_acted_is_committed() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "a", &bus);
+    let flag = Arc::new(AtomicBool::new(false));
+    let other = Arc::clone(&flag);
+    let asked = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        other.store(true, Ordering::SeqCst);
+    });
+    let reply = port.call_cancellable(&write_call("acts"), flag);
+    asked.join().unwrap();
+    assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+    assert_eq!(store.len(), 1);
+}
+
+/// STAGE AC-15: a command that stops another one does not wait for the branch that the other holds.
+#[test]
+fn ac15_a_command_asks_another_to_stop_without_its_turn() {
+    for (first, entries) in [("is asked to stop", 1), ("is asked and commits", 2)] {
+        let (store, bus) = project();
+        let host = host(None);
+        let mut a = open(&host, PortKind::Cli, "a", &bus);
+        let mut b = open(&host, PortKind::Cli, "b", &bus);
+        let running = std::thread::spawn(move || (a.call(&write_call(first)), Instant::now()));
+        let begun = Instant::now();
+        while HOLDING.load(Ordering::SeqCst) < entries {
+            assert!(begun.elapsed() < Duration::from_secs(20), "the first command has not begun");
+            std::thread::yield_now();
+        }
+        // A dry run does nothing to the other command.
+        let mut dry = write_call("asks");
+        dry.dry_run = true;
+        let flag = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&flag);
+        let waits = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            stop.store(true, Ordering::SeqCst);
+        });
+        assert!(cancelled(&b.call_cancellable(&dry, flag)).contains("waited for the branch"));
+        waits.join().unwrap();
+        assert!(!running.is_finished());
+
+        let asked = Instant::now();
+        // If the command waits after all, this fails instead of hanging.
+        let late = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&late);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            stop.store(true, Ordering::SeqCst);
+        });
+        let reply = b.call_cancellable(&write_call("asks"), late);
+        assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+        let (first_reply, ended) = running.join().unwrap();
+        assert!(ended.duration_since(asked) < Duration::from_millis(200));
+        assert_eq!(matches!(first_reply, ApiReply::Committed { .. }), entries == 2, "{first_reply:?}");
+        assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+        assert_eq!(store.len(), entries);
+    }
+}
+
+/// REQ-017: while a call runs, ports open and end, another port calls, and a person confirms. The entry
+/// of the confirmation waits for its turn, so the call that runs still commits.
+#[test]
+fn ac12_a_running_call_keeps_no_other_port_waiting() {
+    let (store, bus) = project();
+    let host = host(Some(&Scripted::confirms(USER)));
+    let mut a = open(&host, PortKind::Cli, "a", &bus);
+    let mut b = open(&host, PortKind::Cli, "b", &bus);
+    let mut c = open(&host, PortKind::Cli, "c", &bus);
+    let flag = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&flag);
+    let running = std::thread::spawn(move || a.call_cancellable(&write_call("acts slowly"), flag));
+    while SLOW.load(Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
+    let confirming = std::thread::spawn(move || (c.confirm_human(), c.principal_kind()));
+    let begun = Instant::now();
+    drop(open(&host, PortKind::Cli, "d", &bus));
+    assert!(matches!(b.call(&r0()), ApiReply::Computed { .. }));
+    cancelled(&b.call_cancellable(&w2(), Arc::new(AtomicBool::new(true))));
+    assert_eq!(b.principal_kind(), PrincipalKind::Script);
+    assert!(begun.elapsed() < Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!running.is_finished() && !confirming.is_finished());
+    stop.store(true, Ordering::SeqCst);
+    let reply = running.join().unwrap();
+    assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+    assert_eq!(confirming.join().unwrap(), (Ok(()), PrincipalKind::Human));
+    let kinds: Vec<EntryKind> = store.kinds().into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(kinds, [EntryKind::Command, EntryKind::PrincipalUpgrade]);
+}
+
+/// STAGE REQ-017: whoever has something done that then cannot be recorded is told so.
+#[test]
+fn ac15_a_deed_without_an_entry_is_told() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "a", &bus);
+    store.full.store(true, Ordering::SeqCst);
+    for (target, told) in [("asks", true), ("a", false)] {
+        let ApiReply::Failed(e) = port.call(&write_call(target)) else { panic!("{target}") };
+        assert_eq!((e.code(), e.reason()), ("internal", "storage"), "{target}: {e:?}");
+        assert!(e.detail().ends_with("the disk is full"), "{e:?}");
+        assert_eq!(e.detail().starts_with("the command has already acted, and the journal does not hold it"), told);
+        assert_eq!(store.len(), 0);
+    }
+    // Nobody is told that an entry is missing which may be there.
+    store.full.store(false, Ordering::SeqCst);
+    store.unknown.store(true, Ordering::SeqCst);
+    let ApiReply::Failed(e) = port.call(&write_call("asks")) else { panic!() };
+    let told = "the command has already acted, and it is not known whether the journal holds it: the disk went away";
+    assert_eq!((e.detail(), store.len()), (told, 1));
 }
 
 #[test]

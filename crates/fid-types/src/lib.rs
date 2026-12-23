@@ -17,10 +17,12 @@
 //! No dependencies, no serde: every type has `as_str` / `parse` over its wire string.
 //! Errors are one small enum, [`TypesError`], with stable codes.
 
+pub mod actor;
 mod class;
 mod command;
 mod digest;
 mod error;
+mod kept;
 pub mod kinds;
 mod principal;
 mod reason;
@@ -31,6 +33,7 @@ pub use class::{Determinism, PrincipalKind, SideEffect};
 pub use command::{CommandId, CommandName};
 pub use digest::Digest;
 pub use error::TypesError;
+pub use kept::{kept_path, FILE_LABEL};
 pub use principal::{is_principal_id, MAX_PRINCIPAL_ID_BYTES};
 pub use reason::{reason_text, REASONS, UNKNOWN_REASON};
 pub use untrusted::Untrusted;

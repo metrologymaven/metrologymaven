@@ -20,6 +20,14 @@
 //! 1, byte for byte as before, so each content has one encoding and old entries are never
 //! rewritten. Readers accept both versions; a version 2 header holding only the defaults is
 //! a `schema` error.
+//!
+//! Version 3 (decision D-076, REQ-016..REQ-018) is a `command` header with
+//! `command.replay_commit`, the commitment to the [replay record](ReplayRecord) in the payload.
+//! It always has `agent_coedited` and `command.event_sources`. A header is version 3 exactly
+//! when its entry has a replay record; without one nothing changes.
+//!
+//! Version 6 (decision D-128, REQ-025..REQ-027) is any header with `manifests.kernel_state`. It always has
+//! `agent_coedited`, and every other member that versions 2 to 5 brought exactly when it says something.
 
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, CanonError, Digest};
 use fid_kci::AlgorithmId;
@@ -28,11 +36,18 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 mod json;
+mod replay;
 mod shape;
 
+pub(crate) use json::known_version;
 pub use json::{
     validate_header_value, verify_header_value, ALGORITHM_PATTERN, BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN,
     DIGEST_PATTERN, IDENT_PATTERN, SEQ_PATTERN, U64_PATTERN, UTC_PATTERN,
+};
+pub use replay::{
+    ObservedInput, OutputValue, ReplayRecord, MAX_CONTEXT, MAX_DECISIONS, MAX_GAPS, MAX_GAP_BYTES,
+    MAX_INLINE_OBSERVATION_BYTES, MAX_NAME_BYTES, MAX_OBSERVATIONS, MAX_OUTPUT_VALUES, MAX_TEXT_BYTES,
+    REPLAY_RECORD_SCHEMA,
 };
 pub use shape::{
     ObjectShape, COMMAND_SHAPE, HEADER_SHAPE, HEAD_MOVE_SHAPE, INPUT_SHAPE, MANIFESTS_SHAPE, OUTPUT_SHAPE,
@@ -40,11 +55,19 @@ pub use shape::{
 };
 
 /// The highest header schema version this module reads and writes (module docs).
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 6;
 /// Schema version 1: no `agent_coedited`, no `event_sources` (every event from the handler).
 pub const SCHEMA_V1: u32 = 1;
 /// Schema version 2: `agent_coedited` and, on a `command` entry, `event_sources`.
 pub const SCHEMA_V2: u32 = 2;
+/// Schema version 3: `command.replay_commit`, with both fields of version 2 (D-076).
+pub const SCHEMA_V3: u32 = 3;
+/// Schema version 4: `session.profile_digest`, on a `session_header` only.
+pub const SCHEMA_V4: u32 = 4;
+/// Schema version 5: version 3 with `promoted_from` and `promoted_entry` (D-126).
+pub const SCHEMA_V5: u32 = 5;
+/// Schema version 6: `manifests.kernel_state`, with each other member that says something (D-128).
+pub const SCHEMA_V6: u32 = 6;
 /// Reserved output digest of a deleted entity: `sha256:` followed by 64 zeros (REQ-012).
 /// Only an output that names its entity may carry it.
 pub const TOMBSTONE: Digest = Digest([0; 32]);
@@ -82,6 +105,8 @@ pub enum EntryError {
     RngUnavailable,
     /// A header's `hash` field does not equal the recomputed entry hash.
     HashMismatch,
+    /// The entry has this schema version, which is higher than any that this program knows.
+    Newer(u64),
 }
 
 impl EntryError {
@@ -93,6 +118,7 @@ impl EntryError {
             EntryError::MissingSalt(_) => "missing_salt",
             EntryError::RngUnavailable => "rng_unavailable",
             EntryError::HashMismatch => "hash_mismatch",
+            EntryError::Newer(_) => "newer_version",
         }
     }
 }
@@ -102,6 +128,11 @@ impl fmt::Display for EntryError {
         match self {
             EntryError::Schema(m) => write!(f, "schema: {m}"),
             EntryError::MissingSalt(field) => write!(f, "missing_salt: {field}"),
+            EntryError::Newer(version) => write!(
+                f,
+                "{NEWER_SAYS} (entry version {version}; this one reads up to \
+                 {SCHEMA_VERSION}); update the program to open it"
+            ),
             other => f.write_str(other.code()),
         }
     }
@@ -117,6 +148,9 @@ impl From<CanonError> for EntryError {
         }
     }
 }
+
+/// How the message of [`EntryError::Newer`] begins.
+pub(crate) const NEWER_SAYS: &str = "this was written by a newer version of the program";
 
 /// Why [`verify_commitment`] failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +269,7 @@ wire_enum!(
     Field, "field" {
         Args => "args", Events => "events", Identity => "identity",
         OnBehalfOf => "on_behalf_of", Reason => "reason", UpgradeIdentity => "upgrade_identity",
+        Replay => "replay",
     }
 );
 
@@ -332,11 +367,19 @@ pub struct EntryTime {
     pub sync: String,
 }
 
+wire_enum!(
+    /// What a header says of the kernel that it names, beside its digest (D-128).
+    KernelState, "manifests.kernel_state" { Development => "development" }
+);
+
 /// Registry and kernel manifest digests in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Manifests {
     pub registry: Digest,
     pub kernel: Digest,
+    /// [`KernelState::Development`] if `kernel` names a kernel that has not been released (schema version 6).
+    /// `None` for a released one and for [`NO_KERNEL_MANIFEST`].
+    pub kernel_state: Option<KernelState>,
 }
 
 /// What an entry's `manifests.kernel` attests about the kernel it ran under.
@@ -346,11 +389,14 @@ pub enum KernelAttestation {
     Unattested,
     /// The header attests the kernel manifest with this digest.
     Attested(Digest),
+    /// The header names a kernel in development, which attests nothing (REQ-027). Whoever shows it says so.
+    Development(Digest),
 }
 
 impl KernelAttestation {
-    /// Reads a recorded `manifests.kernel` digest: [`NO_KERNEL_MANIFEST`] is
-    /// [`KernelAttestation::Unattested`], anything else an attestation of that digest.
+    /// Reads the `manifests.kernel` digest of a header without `kernel_state`: [`NO_KERNEL_MANIFEST`] is
+    /// [`KernelAttestation::Unattested`], anything else an attestation of that digest. Of a header use
+    /// [`Manifests::kernel_attestation`], which sees the state.
     pub fn of(kernel: &Digest) -> KernelAttestation {
         if *kernel == NO_KERNEL_MANIFEST {
             KernelAttestation::Unattested
@@ -362,7 +408,7 @@ impl KernelAttestation {
     /// The attested kernel manifest digest, `None` when no kernel is attested.
     pub fn digest(&self) -> Option<Digest> {
         match self {
-            KernelAttestation::Unattested => None,
+            KernelAttestation::Unattested | KernelAttestation::Development(_) => None,
             KernelAttestation::Attested(d) => Some(*d),
         }
     }
@@ -374,26 +420,33 @@ impl KernelAttestation {
 }
 
 impl Manifests {
-    /// What `kernel` attests: [`KernelAttestation::Unattested`] for [`NO_KERNEL_MANIFEST`].
+    /// What `kernel` attests: [`KernelAttestation::Unattested`] for [`NO_KERNEL_MANIFEST`], and
+    /// [`KernelAttestation::Development`] for a kernel in development.
     pub fn kernel_attestation(&self) -> KernelAttestation {
-        KernelAttestation::of(&self.kernel)
+        match self.kernel_state {
+            Some(KernelState::Development) => KernelAttestation::Development(self.kernel),
+            None => KernelAttestation::of(&self.kernel),
+        }
     }
 
     /// The attested kernel manifest digest, `None` when the entry attests no kernel.
     pub fn attested_kernel(&self) -> Option<Digest> {
         self.kernel_attestation().digest()
     }
+
+    /// [`Manifests::attested_kernel`] for a reader that knows no state: [`NO_KERNEL_MANIFEST`] if there is none.
+    pub fn attested_or_none(&self) -> Digest {
+        self.attested_kernel().unwrap_or(NO_KERNEL_MANIFEST)
+    }
 }
 
 /// Whether a replay ran under the same attested kernel as its recording: both digests
 /// attest a kernel and they are equal. [`NO_KERNEL_MANIFEST`] on either side is never the
 /// same kernel, not even as itself, because it says nothing about the code that ran; a
-/// replay must then not claim the bit-identity owed to the same kernel.
-pub fn same_attested_kernel(recorded: &Digest, replayed: &Digest) -> bool {
-    match (KernelAttestation::of(recorded), KernelAttestation::of(replayed)) {
-        (KernelAttestation::Attested(a), KernelAttestation::Attested(b)) => a == b,
-        _ => false,
-    }
+/// replay must then not claim the bit-identity owed to the same kernel. The same holds for a kernel in
+/// development (REQ-027).
+pub fn same_attested_kernel(recorded: &Manifests, replayed: &Manifests) -> bool {
+    matches!((recorded.attested_kernel(), replayed.attested_kernel()), (Some(a), Some(b)) if a == b)
 }
 
 /// An input digest with its role tag, e.g. `param`, `entity` or `r1_result`.
@@ -422,6 +475,9 @@ impl OutputDigest {
 pub struct SessionInfo {
     pub session_id: String,
     pub app_version: String,
+    /// The profile that governed the project when the session started (`TRUST.PROFILE.GATE.STAMP`). `None`
+    /// means that it was not recorded, and never that there was none.
+    pub profile_digest: Option<Digest>,
 }
 
 /// A head move between two logical states (the rules belong to `CORE.JRN.UNDO`).
@@ -429,6 +485,15 @@ pub struct SessionInfo {
 pub struct HeadMove {
     pub from: Digest,
     pub to: Digest,
+}
+
+/// Where a promoted copy comes from (D-126).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Promoted {
+    /// The head of the source branch that was promoted.
+    pub from: Digest,
+    /// The entry of that branch that this one is a copy of. It may be a copy itself.
+    pub entry: Digest,
 }
 
 // ------------------------------------------------------------------ drafts
@@ -459,6 +524,9 @@ pub struct CommandDraft {
     /// The stage that added each event, in event order. Empty means every event came from
     /// the handler; otherwise it has exactly one source per event (else `schema`).
     pub event_sources: Vec<EventSource>,
+    /// The replay record (D-076). `None` writes a header of version 1 or 2, which a replay
+    /// reports as not replayable; a command that observed nothing records an empty one.
+    pub replay: Option<Box<ReplayRecord>>,
 }
 
 /// The `principal_upgrade` part of a draft (REQ-007, D-012).
@@ -496,6 +564,8 @@ pub struct EntryDraft {
     /// An agent commit the bus routed to a non-agent branch under a human opt-in
     /// (`CORE.BUS.ROUTE` REQ-002).
     pub agent_coedited: bool,
+    /// Set by the commit stage on the entries of a promotion, and by nobody else.
+    pub promoted: Option<Promoted>,
     pub body: DraftBody,
 }
 
@@ -538,6 +608,7 @@ pub fn session_start(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::SessionHeader(session),
     }
 }
@@ -568,6 +639,8 @@ pub struct CommandHeader {
     /// `event_sources` of a version 2 header, one per event; `None` in version 1 (every
     /// event from the handler).
     pub event_sources: Option<Vec<EventSource>>,
+    /// The commitment to the replay record (versions 3, 5 and 6).
+    pub replay_commit: Option<Digest>,
 }
 
 /// The `principal_upgrade` part of a header (REQ-007).
@@ -605,6 +678,8 @@ pub struct EntryHeader {
     pub human_assertion: Option<String>,
     /// `agent_coedited` (version 2; `false` in version 1).
     pub agent_coedited: bool,
+    /// Where a promoted copy comes from (versions 5 and 6).
+    pub promoted: Option<Promoted>,
     pub body: HeaderBody,
     pub hash: Digest,
 }
@@ -625,6 +700,14 @@ fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> BTreeMap<String, CValue> {
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
+impl HeaderBody {
+    /// Whether the entry only says who works on the project, as a session header and an upgrade do. It
+    /// changes no state, so it is not the head that work on a branch starts from.
+    pub fn says_who_works(&self) -> bool {
+        matches!(self, HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_))
+    }
+}
+
 impl EntryHeader {
     /// The header's entry kind.
     pub fn kind(&self) -> EntryKind {
@@ -636,9 +719,22 @@ impl EntryHeader {
         }
     }
 
-    /// The schema version this header is written in: 2 when it records a non-handler event
-    /// source or `agent_coedited: true` (or holds `event_sources` at all), else 1.
+    /// The schema version this header is written in: 6 when it names a kernel in development, 5 when it is a
+    /// promoted copy, 4 when it records a profile, 3 when it commits to a replay record, else 2 when it records
+    /// a non-handler event source or `agent_coedited: true` (or holds `event_sources` at all), else 1.
     pub fn schema_version(&self) -> u32 {
+        if self.manifests.kernel_state.is_some() {
+            return SCHEMA_V6;
+        }
+        if self.promoted.is_some() {
+            return SCHEMA_V5;
+        }
+        if matches!(&self.body, HeaderBody::Command(c) if c.replay_commit.is_some()) {
+            return SCHEMA_V3;
+        }
+        if matches!(&self.body, HeaderBody::SessionHeader(s) if s.profile_digest.is_some()) {
+            return SCHEMA_V4;
+        }
         let sources = matches!(&self.body, HeaderBody::Command(c) if c.event_sources.is_some());
         if self.agent_coedited || sources {
             SCHEMA_V2
@@ -690,6 +786,10 @@ impl EntryHeader {
         if let Some(c) = &self.principal.on_behalf_of_commit {
             principal.insert("on_behalf_of_commit".into(), dg(c));
         }
+        let mut manifests = obj([("registry", dg(&self.manifests.registry)), ("kernel", dg(&self.manifests.kernel))]);
+        if let Some(state) = self.manifests.kernel_state {
+            manifests.insert("kernel_state".into(), s(state.as_str()));
+        }
         let version = self.schema_version();
         let mut o = obj([
             ("schema_version", CValue::Num(f64::from(version))),
@@ -709,10 +809,7 @@ impl EntryHeader {
             ),
             ("principal", CValue::Obj(principal)),
             ("ai_assistance", s(self.ai_assistance.as_str())),
-            (
-                "manifests",
-                CValue::Obj(obj([("registry", dg(&self.manifests.registry)), ("kernel", dg(&self.manifests.kernel))])),
-            ),
+            ("manifests", CValue::Obj(manifests)),
         ]);
         if let Some(c) = &self.reason_commit {
             o.insert("reason_commit".into(), dg(c));
@@ -720,13 +817,21 @@ impl EntryHeader {
         if let Some(a) = &self.human_assertion {
             o.insert("human_assertion".into(), s(a));
         }
-        if version == SCHEMA_V2 {
+        if version != SCHEMA_V1 {
             o.insert("agent_coedited".into(), CValue::Bool(self.agent_coedited));
+        }
+        if let Some(p) = &self.promoted {
+            o.insert("promoted_from".into(), dg(&p.from));
+            o.insert("promoted_entry".into(), dg(&p.entry));
         }
         let (key, body) = match &self.body {
             HeaderBody::Command(c) => ("command", command_value(c)),
             HeaderBody::SessionHeader(si) => {
-                ("session", obj([("session_id", s(&si.session_id)), ("app_version", s(&si.app_version))]))
+                let mut o = obj([("session_id", s(&si.session_id)), ("app_version", s(&si.app_version))]);
+                if let Some(d) = &si.profile_digest {
+                    o.insert("profile_digest".into(), dg(d));
+                }
+                ("session", o)
             }
             HeaderBody::PrincipalUpgrade(u) => (
                 "upgrade",
@@ -785,6 +890,7 @@ impl EntryHeader {
             (Field::Reason, _) => self.reason_commit,
             (Field::Args, HeaderBody::Command(c)) => Some(c.args_commit),
             (Field::Events, HeaderBody::Command(c)) => Some(c.events_commit),
+            (Field::Replay, HeaderBody::Command(c)) => c.replay_commit,
             (Field::UpgradeIdentity, HeaderBody::PrincipalUpgrade(u)) => Some(u.identity_commit),
             _ => None,
         }
@@ -818,6 +924,9 @@ fn command_value(c: &CommandHeader) -> BTreeMap<String, CValue> {
     ]);
     if let Some(sources) = &c.event_sources {
         o.insert("event_sources".into(), CValue::Arr(sources.iter().map(|e| s(e.as_str())).collect()));
+    }
+    if let Some(c) = &c.replay_commit {
+        o.insert("replay_commit".into(), dg(c));
     }
     o
 }
@@ -890,9 +999,17 @@ pub fn build(draft: &EntryDraft, seq: u64, prev: Digest, salts: &mut dyn SaltSou
                     c.events.len()
                 )));
             }
+            if let Some(record) = &c.replay {
+                let named = |v: &OutputValue| c.outputs.iter().any(|o| o.entity.as_deref() == Some(&v.entity));
+                if c.outputs.len() <= MAX_OUTPUT_VALUES && !record.values.iter().all(named) {
+                    return Err(EntryError::Schema("draft.command.replay.values: an entity is not an output".into()));
+                }
+            }
             // Version 2 only when it records something version 1 cannot (module docs).
             let bus_added = c.event_sources.iter().any(|e| *e != EventSource::Handler);
-            let event_sources = (bus_added || draft.agent_coedited).then(|| {
+            // Version 3 and those after it leave them out if the handler made every event (D-076).
+            let version_2 = draft.agent_coedited && c.replay.is_none() && draft.manifests.kernel_state.is_none();
+            let event_sources = (bus_added || version_2).then(|| {
                 if c.event_sources.is_empty() {
                     vec![EventSource::Handler; c.events.len()]
                 } else {
@@ -913,6 +1030,10 @@ pub fn build(draft: &EntryDraft, seq: u64, prev: Digest, salts: &mut dyn SaltSou
                 outputs: c.outputs.clone(),
                 algorithms: c.algorithms.clone(),
                 event_sources,
+                replay_commit: match &c.replay {
+                    Some(record) => Some(commit(Field::Replay, record.to_value()?)?),
+                    None => None,
+                },
             })
         }
         DraftBody::SessionHeader(si) => HeaderBody::SessionHeader(si.clone()),
@@ -937,6 +1058,7 @@ pub fn build(draft: &EntryDraft, seq: u64, prev: Digest, salts: &mut dyn SaltSou
         reason_commit,
         human_assertion: draft.human_assertion.clone(),
         agent_coedited: draft.agent_coedited,
+        promoted: draft.promoted,
         body,
         hash: TOMBSTONE,
     };

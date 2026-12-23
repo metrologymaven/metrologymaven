@@ -1,0 +1,136 @@
+{
+ "name": "diverged",
+ "common": [
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "a",
+    "value": 506
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "b",
+    "value": 940
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "c",
+    "value": 195
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "d",
+    "value": 94
+   }
+  }
+ ],
+ "main": [
+  {
+   "command": "demo.set@1",
+   "args": {
+    "id": "c",
+    "value": 559
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "m",
+    "value": 156
+   }
+  },
+  {
+   "command": "demo.drop@1",
+   "args": {
+    "id": "d"
+   }
+  }
+ ],
+ "agent": [
+  {
+   "command": "demo.set@1",
+   "args": {
+    "id": "a",
+    "value": 530
+   }
+  },
+  {
+   "command": "demo.add@1",
+   "args": {
+    "id": "p",
+    "value": 221
+   }
+  },
+  {
+   "command": "demo.sum@1",
+   "args": {
+    "id": "q",
+    "of": [
+     "a",
+     "p"
+    ]
+   }
+  },
+  {
+   "command": "demo.set@1",
+   "args": {
+    "id": "b",
+    "value": 489
+   }
+  },
+  {
+   "command": "demo.set@1",
+   "args": {
+    "id": "q",
+    "value": 533
+   }
+  },
+  {
+   "command": "demo.drop@1",
+   "args": {
+    "id": "b"
+   }
+  }
+ ],
+ "expected": {
+  "steps": [
+   {
+    "before": 530,
+    "after": 530,
+    "outcome": "IDENTICAL"
+   },
+   {
+    "before": 221,
+    "after": 221,
+    "outcome": "IDENTICAL"
+   },
+   {
+    "before": 751,
+    "after": 751,
+    "outcome": "IDENTICAL"
+   },
+   {
+    "before": 489,
+    "after": 489,
+    "outcome": "IDENTICAL"
+   },
+   {
+    "before": 533,
+    "after": 533,
+    "outcome": "IDENTICAL"
+   },
+   {
+    "before": null,
+    "after": null,
+    "outcome": "IDENTICAL"
+   }
+  ],
+  "conflict": null
+ }
+}

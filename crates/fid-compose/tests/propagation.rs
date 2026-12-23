@@ -262,6 +262,11 @@ impl Project {
         command: &str,
         params: &[(&str, CValue)],
     ) -> Envelope {
+        let given = inspection::Inputs { uncertainty: inputs, ..Default::default() };
+        self.call_on(Composition::workspace().unwrap().with_inspection(given), person, command, params)
+    }
+
+    fn call_on(&self, composition: Composition, person: bool, command: &str, params: &[(&str, CValue)]) -> Envelope {
         let root = |id: &str, kind: &str, dir: PathBuf| {
             obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
         };
@@ -269,8 +274,6 @@ impl Project {
             root("work", "export", self.0.clone()),
             root("in", "import", self.0.join("in")),
         ]));
-        let given = inspection::Inputs { uncertainty: inputs, ..Default::default() };
-        let composition = Composition::workspace().unwrap().with_inspection(given);
         let session = if person { confirming_host() } else { plain_host() };
         let mut h = InProcessHost::with_host(session, PortKind::Cli, roots.unwrap(), composition).unwrap();
         if person {
@@ -1319,4 +1322,52 @@ fn fields(line: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// D-076, 9: what the shipped program stores of models, bindings and uncertainties replays from the entries alone,
+/// without the files. `replay_record.rs` relies on this for every command of `unc` that commits.
+#[test]
+fn what_the_shipped_program_stores_replays() {
+    use fid_compose::observe::AUDITED;
+    use std::collections::BTreeSet;
+    let p = Project::new("unc-replay");
+    let shipped = |person: bool, command: &str, params: &[(&str, CValue)]| {
+        // Without inputs of a host, whose entries would say that they lack them.
+        let e = p.call_on(Composition::workspace().unwrap(), person, command, params);
+        assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{command} {e:?}");
+        e.result.unwrap()
+    };
+    let input = p.0.join("in");
+    let model = UncertaintyModel::new(diameter()).unwrap();
+    std::fs::write(input.join("model.json"), model.canonical_json()).unwrap();
+    std::fs::write(input.join("tracker.json"), fixture("unc/inst/tracker_example.json")).unwrap();
+    shipped(false, "unc.create_model@1", &[("file", s("root:in/model.json"))]);
+    let reference = format!("{}#{}", model.id(), model.digest());
+    let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| s(i)).collect());
+    let bind = [("model", s(&reference)), ("chars", list(&["C01"])), ("map", list(&DIAMETER))];
+    shipped(true, "unc.bind_model@1", &bind);
+    shipped(true, "unc.adopt_model@1", &[("model", s(&reference))]);
+    shipped(false, "unc.import_instrument_model@1", &[("file", s("root:in/tracker.json"))]);
+    // The same again stores nothing, and its entry names the file all the same.
+    shipped(false, "unc.import_instrument_model@1", &[("file", s("root:in/tracker.json"))]);
+    let tracker = [("model", s("im:tracker-example@1.0.0")), ("project", CValue::Bool(true))];
+    shipped(false, "unc.bind_instrument_model@1", &tracker);
+    let got = shipped(false, AUTO, &seeded("C01"));
+    shipped(true, COMMIT, &attach("C01", &text(&got, "statement_digest")));
+    let declare = [("char", s("C02")), ("U", s("0.1")), ("unit", s("um")), ("source", s("cert"))];
+    shipped(true, "unc.declare_uncertainty@1", &declare);
+
+    std::fs::remove_dir_all(&input).unwrap();
+    let report = worker(&p.0.join("p"), &p.0.join("fid-replay-0"), &[]).unwrap();
+    let (mut run, mut wrong) = (BTreeSet::new(), Vec::new());
+    for e in rows(&report, "entries") {
+        let command = text(e, "command");
+        if command.starts_with("unc.") && text(e, "outcome") != "IDENTICAL" {
+            wrong.push(format!("{e:?}"));
+        }
+        run.insert(command);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let missing: Vec<_> = AUDITED.iter().filter(|c| c.starts_with("unc.") && !run.contains(**c)).collect();
+    assert!(missing.is_empty(), "audited and not run here: {missing:?}");
 }

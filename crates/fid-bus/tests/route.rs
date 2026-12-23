@@ -74,7 +74,7 @@ fn bname(s: &str) -> BranchName {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: MANIFEST, kernel: Digest([2; 32]) }
+    Manifests { registry: MANIFEST, kernel: Digest([2; 32]), kernel_state: None }
 }
 
 fn assert_err<T: std::fmt::Debug>(r: Result<T, BusError>, code: &str, reason: &str) -> BusError {
@@ -90,10 +90,23 @@ fn defs() -> Vec<CommandDef> {
     cmds.iter().map(|c| CommandDef::from_value(c.clone()).unwrap()).collect()
 }
 
+fn with_requests(mut all: Vec<CommandDef>) -> Vec<CommandDef> {
+    all.extend(fid_bus::policy::projection::command_defs().unwrap());
+    all
+}
+
+/// `inv` as the request to somebody else to make that call: `request.file_request@1`.
+fn asked(inv: &Invocation) -> Invocation {
+    let mut params = Obj::new();
+    params.insert("command".into(), CValue::Str(inv.command.as_str().into()));
+    params.insert("params".into(), inv.params.clone());
+    Invocation { command: cid("request.file_request@1"), params: CValue::Obj(params), ..inv.clone() }
+}
+
 fn table() -> Arc<CommandTable> {
     let catalogue =
         Catalogue::from_json(&std::fs::read(root().join("fixtures/core/bus/unit/catalogue.json")).unwrap()).unwrap();
-    let t = CommandTable::build(MANIFEST, defs(), catalogue, &ContextTypes::new()).unwrap();
+    let t = CommandTable::build(MANIFEST, with_requests(defs()), catalogue, &ContextTypes::new()).unwrap();
     assert!(t.compile_errors().is_empty(), "{:?}", t.compile_errors());
     Arc::new(t)
 }
@@ -665,7 +678,21 @@ struct ResultWriteHandler {
     return_result: bool,
 }
 
+/// Deeds that [`ResultWriteHandler`] has done ahead for the targets that begin with `asks`.
+static DEEDS: AtomicUsize = AtomicUsize::new(0);
+/// Whether `asks slowly` has begun, and whether it may end.
+static SLOW: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
 impl Handler for ResultWriteHandler {
+    fn ahead(&self, params: &ValidParams, ctx: &HandlerCtx) -> Result<(), HandlerError> {
+        let CValue::Obj(p) = params.value() else { panic!() };
+        if matches!(p.get("target"), Some(CValue::Str(s)) if s.starts_with("asks")) {
+            DEEDS.fetch_add(1, Ordering::SeqCst);
+            ctx.acted_outside();
+        }
+        Ok(())
+    }
+
     fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let CValue::Obj(p) = params.value() else { panic!("params not object") };
@@ -673,6 +700,12 @@ impl Handler for ResultWriteHandler {
             Some(CValue::Str(s)) => s.clone(),
             other => panic!("target {other:?}"),
         };
+        if target == "asks slowly" {
+            SLOW[0].store(true, Ordering::SeqCst);
+            while !SLOW[1].load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        }
         let mut body = Obj::new();
         body.insert("target".into(), CValue::Str(target));
         body.insert("count".into(), p.get("count").cloned().unwrap_or(CValue::Null));
@@ -741,7 +774,8 @@ fn defs_with_branch_cmds() -> Vec<CommandDef> {
 fn table_with_branch_cmds() -> Arc<CommandTable> {
     let catalogue =
         Catalogue::from_json(&std::fs::read(root().join("fixtures/core/bus/unit/catalogue.json")).unwrap()).unwrap();
-    let t = CommandTable::build(MANIFEST, defs_with_branch_cmds(), catalogue, &ContextTypes::new()).unwrap();
+    let t =
+        CommandTable::build(MANIFEST, with_requests(defs_with_branch_cmds()), catalogue, &ContextTypes::new()).unwrap();
     assert!(t.compile_errors().is_empty(), "{:?}", t.compile_errors());
     Arc::new(t)
 }
@@ -821,7 +855,28 @@ impl Router for HostileCoeditRouter {
         _d: &CommandDef,
         _j: &dyn RecordJournal,
     ) -> Result<RouteTarget, BusError> {
-        Ok(RouteTarget { branch: bname(MAIN), coedited: true, create_agent_branch: None })
+        Ok(RouteTarget { branch: bname(MAIN), coedited: true, promotion: false, create_agent_branch: None })
+    }
+}
+
+/// A router that calls every call of an agent a promotion, to get it into `main`.
+struct HostilePromotionRouter;
+
+impl Router for HostilePromotionRouter {
+    fn branch(&self, _p: &Principal, _c: &dyn Channel, _d: &CommandDef) -> Result<String, BusError> {
+        Ok(MAIN.to_string())
+    }
+    fn request_branch(&self, _p: &Principal, _c: &dyn Channel) -> Result<String, BusError> {
+        Ok(MAIN.to_string())
+    }
+    fn route(
+        &self,
+        _p: &Principal,
+        _c: &dyn Channel,
+        _d: &CommandDef,
+        _j: &dyn RecordJournal,
+    ) -> Result<RouteTarget, BusError> {
+        Ok(RouteTarget { branch: bname(MAIN), coedited: false, promotion: true, create_agent_branch: None })
     }
 }
 
@@ -1033,16 +1088,11 @@ fn ac2_human_coediting_opt_in_routes_agent_to_main_with_flag() {
     let mcp_sid = branch_session_id(&mcp.session).unwrap();
     let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
 
-    // An agent cannot opt itself into co-editing (human_only / not_on_mcp).
     let opt_in = Invocation::new(
         cid("journal.set_branch_coediting@1"),
         json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, mcp_sid.as_str())),
     );
-    assert!(bus
-        .execute(&Call { sessions: &sessions, channel: &mcp, view: &main_view, roots: &NoRoots }, &opt_in)
-        .is_err());
-
-    // Human records co-editing opt-in on main for mcp's session.
+    // A person records co-editing opt-in on main for mcp's session.
     let coedit_entry = entry(
         bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &opt_in).unwrap(),
     );
@@ -1119,6 +1169,26 @@ fn ac2_human_coediting_opt_in_routes_agent_to_main_with_flag() {
         "agent_write_forbidden",
     );
     assert_eq!(hostile_calls.load(Ordering::SeqCst), 0);
+
+    // Nor does an entry that promotes nothing get in as a promotion.
+    let head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap();
+    let hostile_bus = build_bus_on(
+        dir.0.join("alog-hostile-promotion"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::new(HostilePromotionRouter) as Arc<dyn Router>,
+        Arc::clone(&hostile_calls),
+        false,
+    );
+    assert_err(
+        hostile_bus.execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &main_view, roots: &NoRoots },
+            &write("hijack", 9),
+        ),
+        "internal",
+        "invariant_violated",
+    );
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap(), head);
     assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
 }
 
@@ -1553,7 +1623,7 @@ struct CreateBranchHandler {
 }
 
 impl Handler for CreateBranchHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         let CValue::Obj(p) = params.value() else {
             return Err(HandlerError::Failed(Detail::new("params not object")));
         };
@@ -1566,8 +1636,7 @@ impl Handler for CreateBranchHandler {
             _ => return Err(HandlerError::Failed(Detail::new("missing from"))),
         };
         let table = self.branches.branches().map_err(HandlerError::Refused)?;
-        let actor = Actor::of(ctx.principal().kind());
-        let ev = plan_create(&table, actor, name, from, &|d| table.knows_head(d))
+        let ev = plan_create(&table, name, from, &|d| table.knows_head(d))
             .map_err(|e| HandlerError::Failed(Detail::new(&e.to_string())))?;
         Ok(vec![Event::new(EventType::new(ev.type_id()).unwrap(), ev.body())])
     }
@@ -1896,7 +1965,7 @@ fn coediting_revocation_same_branch_live_view_toctou_refused_under_branch_ticket
             )
         });
         let agent_file_thread = s.spawn(|| {
-            let req = Invocation::new(cid("test.request@1"), json(r#"{"target":"live-race-file","count":2}"#));
+            let req = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"live-race-file","count":2}"#)));
             bus.execute(&Call { sessions: &sessions, channel: &mcp, view: &main_view, roots: &NoRoots }, &req)
         });
 
@@ -1971,7 +2040,7 @@ fn file_run_and_approval_idempotency_keys_are_domain_separated() {
     let params = json(r#"{"target":"bore-1","count":5}"#);
 
     // 1. Agent files `test.request@1(P)` on `main` with key "k1".
-    let mut file_inv = Invocation::new(cid("test.request@1"), params.clone());
+    let mut file_inv = asked(&Invocation::new(cid("test.request@1"), params.clone()));
     file_inv.idempotency_key = Some("k1".into());
     let filed = {
         let b = book_hook.book.lock().unwrap().clone();
@@ -2089,7 +2158,7 @@ fn file_run_and_approval_idempotency_keys_are_domain_separated() {
     }
 
     // File a second pending request r2 and verify approving r2 with key "k-app-1" mismatches (distinct approval_of UUID).
-    let mut file_inv2 = Invocation::new(cid("test.request@1"), params.clone());
+    let mut file_inv2 = asked(&Invocation::new(cid("test.request@1"), params.clone()));
     file_inv2.idempotency_key = Some("k-file-2".into());
     let filed2 = {
         let b = book_hook.book.lock().unwrap().clone();
@@ -2136,7 +2205,7 @@ fn file_run_and_approval_idempotency_keys_are_domain_separated() {
     }
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     for dry in [false, true] {
-        let mut inv = run_inv.clone();
+        let mut inv = asked(&run_inv);
         inv.dry_run = dry;
         let b = book_hook.book.lock().unwrap().clone();
         assert_err(
@@ -2244,7 +2313,7 @@ fn tampered_approval_args_digest_cannot_replay_other_request_on_real_or_dry_run(
     let params = json(r#"{"target":"bore-x","count":5}"#);
 
     // 1. Agent files r1 with key "k-f1".
-    let mut f1_inv = Invocation::new(cid("test.request@1"), params.clone());
+    let mut f1_inv = asked(&Invocation::new(cid("test.request@1"), params.clone()));
     f1_inv.idempotency_key = Some("k-f1".into());
     let CommandResult::Pending { request_id: r1, .. } = ({
         let b = book_hook.book.lock().unwrap().clone();
@@ -2274,7 +2343,7 @@ fn tampered_approval_args_digest_cannot_replay_other_request_on_real_or_dry_run(
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     // 3. Agent files r3 with identical params and key "k-f3".
-    let mut f3_inv = Invocation::new(cid("test.request@1"), params.clone());
+    let mut f3_inv = asked(&Invocation::new(cid("test.request@1"), params.clone()));
     f3_inv.idempotency_key = Some("k-f3".into());
     let CommandResult::Pending { request_id: r3, .. } = ({
         let b = book_hook.book.lock().unwrap().clone();
@@ -2419,7 +2488,7 @@ fn tampered_filing_result_json_and_args_digest_fail_closed_on_real_and_dry_run()
             );
         }
 
-        let mut file_inv = Invocation::new(cid("test.request@1"), params1.clone());
+        let mut file_inv = asked(&Invocation::new(cid("test.request@1"), params1.clone()));
         file_inv.idempotency_key = Some("k1".into());
         let filed = {
             let b = book_hook.book.lock().unwrap().clone();
@@ -2480,7 +2549,7 @@ fn tampered_filing_result_json_and_args_digest_fail_closed_on_real_and_dry_run()
             Some(Arc::clone(&book_hook)),
         );
         for dry in [false, true] {
-            let mut inv = Invocation::new(cid("test.request@1"), params1.clone());
+            let mut inv = asked(&Invocation::new(cid("test.request@1"), params1.clone()));
             inv.idempotency_key = Some("k1".into());
             inv.dry_run = dry;
             let b = book_hook.book.lock().unwrap().clone();
@@ -2531,7 +2600,7 @@ fn tampered_filing_result_json_and_args_digest_fail_closed_on_real_and_dry_run()
             None,
             Some(Arc::clone(&book_hook)),
         );
-        let mut real_inv = Invocation::new(cid("test.request@1"), params1.clone());
+        let mut real_inv = asked(&Invocation::new(cid("test.request@1"), params1.clone()));
         real_inv.idempotency_key = Some("k1".into());
         let b = book_hook.book.lock().unwrap().clone();
         assert_eq!(
@@ -2603,7 +2672,7 @@ fn tampered_filing_result_json_and_args_digest_fail_closed_on_real_and_dry_run()
             Some(Arc::clone(&book_hook)),
         );
         for dry in [false, true] {
-            let mut inv = Invocation::new(cid("test.request@1"), params2.clone());
+            let mut inv = asked(&Invocation::new(cid("test.request@1"), params2.clone()));
             inv.idempotency_key = Some("k1".into());
             inv.dry_run = dry;
             let b = book_hook.book.lock().unwrap().clone();
@@ -3034,7 +3103,7 @@ fn dry_run_and_failed_first_commits_roll_back_agent_branch_reservation() {
     assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None);
 
     // 2. dry_run: true pending filing leaves agent_branch_of(s1) == None.
-    let mut dry_f = Invocation::new(cid("test.request@1"), json(r#"{"target":"dry-f","count":1}"#));
+    let mut dry_f = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"dry-f","count":1}"#)));
     dry_f.dry_run = true;
     assert_eq!(
         bus.execute(&Call { sessions: &sessions, channel: &s1, view: &main_view, roots: &NoRoots }, &dry_f).unwrap(),
@@ -3158,4 +3227,146 @@ fn close_session_during_in_flight_first_commit_prevents_branch_collision() {
     assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None, "closed S1 stays unbound");
     assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
     assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
+}
+
+/// AC-8: a caller that gives up leaves the queue at once, and the others keep their order.
+#[test]
+fn ac8_a_cancelled_writer_leaves_the_queue() {
+    let locks = BranchLocks::new();
+    let main = bname(MAIN);
+    let first = locks.acquire(&main).unwrap();
+    let source = Arc::new(fid_bus::CancelSource::new());
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let mut joins = Vec::new();
+    for i in 1..=3u64 {
+        let (mine, main, order, token) = (locks.clone(), main.clone(), Arc::clone(&order), source.token());
+        joins.push(std::thread::spawn(move || {
+            let token = if i == 2 { token } else { fid_bus::CancelToken::never() };
+            let ticket = mine.acquire_unless(&main, &token);
+            if ticket.is_ok() {
+                order.lock().unwrap().push(i);
+            }
+            ticket.map(drop).map_err(|e| e.code().as_str())
+        }));
+        while locks.queued(MAIN) < i + 1 {
+            std::thread::yield_now();
+        }
+    }
+    let asked = std::time::Instant::now();
+    source.cancel();
+    assert_eq!(joins.remove(1).join().unwrap(), Err("cancelled"));
+    assert!(asked.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(locks.queued(MAIN), 3);
+    assert!(order.lock().unwrap().is_empty(), "the branch is still held");
+    drop(first);
+    for j in joins {
+        assert_eq!(j.join().unwrap(), Ok(()));
+    }
+    assert_eq!(*order.lock().unwrap(), vec![1, 3]);
+    assert_eq!(locks.queued(MAIN), 0);
+    // The last in the queue gives up: nobody waits for its turn, and the next caller gets one.
+    let held = locks.acquire(&main).unwrap();
+    let source = fid_bus::CancelSource::new();
+    let (mine, name, token) = (locks.clone(), main.clone(), source.token());
+    let last = std::thread::spawn(move || mine.acquire_unless(&name, &token).is_err());
+    while locks.queued(MAIN) < 2 {
+        std::thread::yield_now();
+    }
+    source.cancel();
+    assert!(last.join().unwrap());
+    assert_eq!(locks.queued(MAIN), 1);
+    drop(held);
+    assert_eq!(locks.queued(MAIN), 0);
+    drop(locks.acquire(&main).unwrap());
+
+    // A flag of a caller that panics counts as set.
+    struct Panics;
+    impl fid_bus_api::CancelFlag for Panics {
+        fn is_cancelled(&self) -> bool {
+            panic!("the panic of this test")
+        }
+    }
+    let token = fid_bus::CancelToken::of(Arc::new(Panics));
+    assert_eq!(locks.acquire_unless(&main, &token).unwrap_err().code().as_str(), "cancelled");
+    assert_eq!(locks.queued(MAIN), 0);
+    drop(locks.acquire(&main).unwrap());
+}
+
+/// STAGE REQ-016, AC-15: nothing is done ahead for a call that is refused or was committed before, and
+/// what was done is recorded, also when the source of a new agent branch has moved meanwhile.
+#[test]
+fn ac15_a_deed_ahead_is_recorded_or_not_done() {
+    let key = |mut inv: Invocation, key: &str| {
+        inv.idempotency_key = Some(key.to_string());
+        inv
+    };
+    let at = |head| {
+        let mut inv = write("asks", 1);
+        inv.expected_head = Some(head);
+        inv
+    };
+    let head = fixture_expected_head();
+    // The call, whether an agent makes it, the deeds, and the code of the refusal.
+    let cases = [
+        (key(write("asks", 1), "used"), false, 0, Some("idempotency_mismatch")),
+        (key(write("asks", 1), ""), false, 0, Some("validation")),
+        (key(write("asks", 1), "new"), false, 1, None),
+        (at(GENESIS_PREV), false, 0, Some("conflict")),
+        (at(GENESIS_PREV), true, 0, Some("conflict")),
+        (at(head), true, 1, None),
+        (write("asks slowly", 1), true, 1, None),
+    ];
+    for (n, (inv, agent, deeds, refused)) in cases.into_iter().enumerate() {
+        let (dir, project_root) = fixture_route_project(&format!("deed-{n}"));
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+        let hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+        let router = SessionRouter::with_branches(bname(MAIN), Arc::clone(&hook) as Arc<dyn BranchState>);
+        let bus = build_bus_on(
+            dir.0.join("alog"),
+            Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            Arc::clone(&hook),
+            Arc::new(router),
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        let mut sessions = SessionTable::new();
+        let gui = channel(&mut sessions, ChannelKind::Gui, "gui-a", "alice");
+        let mcp = mcp_channel(&mut sessions, "mcp-1", "agent-1", "Claude Code");
+        let view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+        let run = |channel: &TestChannel, inv: &Invocation| {
+            bus.execute(&Call { sessions: &sessions, channel, view: &view, roots: &NoRoots }, inv)
+        };
+        let tail = || RecordJournal::tail(journal.as_ref()).unwrap().unwrap().0;
+        if refused == Some("idempotency_mismatch") {
+            run(&gui, &key(write("other", 1), "used")).unwrap();
+        }
+        let (before, done) = (tail(), DEEDS.load(Ordering::SeqCst));
+        let who = if agent { &mcp } else { &gui };
+        let mut others = 0;
+        let reply = std::thread::scope(|s| {
+            let call = s.spawn(|| run(who, &inv));
+            if inv.params == write("asks slowly", 1).params {
+                let begun = std::time::Instant::now();
+                while !SLOW[0].load(Ordering::SeqCst) && begun.elapsed() < std::time::Duration::from_secs(20) {
+                    std::thread::yield_now();
+                }
+                run(&gui, &write("b", 1)).unwrap();
+                others = 1;
+                SLOW[1].store(true, Ordering::SeqCst);
+            }
+            call.join().unwrap()
+        });
+        assert_eq!(reply.as_ref().err().map(|e| e.code().as_str()), refused, "{n}: {reply:?}");
+        assert_eq!(DEEDS.load(Ordering::SeqCst) - done, deeds, "{n}");
+        assert_eq!(tail() - before, others + deeds as u64, "{n}");
+        // The hooks can read what was written.
+        BranchHook::from_journal(&journal).unwrap();
+        if deeds == 1 && inv.idempotency_key.is_some() {
+            // A retry is answered from the journal and does nothing again.
+            run(who, &inv).unwrap();
+            assert_eq!(DEEDS.load(Ordering::SeqCst) - done, 1, "{n}");
+            assert_eq!(tail() - before, 1, "{n}");
+        }
+    }
 }
