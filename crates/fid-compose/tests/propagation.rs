@@ -1103,9 +1103,16 @@ fn a_place_of_a_scan_stays_one_whatever_is_attached() {
     let made = p.done(false, "unc.derive_place_model@1", &place_model("p17"));
     p.done(false, "unc.create_model@1", &[("inline", get(&made, "model").clone())]);
     let chars = CValue::Arr(vec![s("C01")]);
+    // The rule of a result from a file decides nothing, and another one would not help this place either.
+    let fixes = || {
+        let why = p.done(false, "decide.explain_decision@1", &[("result", s("C01"))]);
+        (text(get(&why, "decision"), "reason"), rows(&why, "fixes").len())
+    };
+    assert_eq!(fixes(), ("label_only".into(), 1));
     let bind =
         [("model", get(&made, "reference").clone()), ("chars", chars.clone()), ("map", get(&made, "map").clone())];
     p.done(false, "unc.bind_model@1", &bind);
+    assert_eq!(fixes(), ("label_only".into(), 0));
     let cert =
         [("char", s("C01")), ("U", s("0.0004")), ("unit", s("mm")), ("source", s("cert")), ("coverage_p", s("0.95"))];
     p.done(false, "unc.declare_uncertainty@1", &cert);
@@ -1223,15 +1230,8 @@ fn any_name_survives_the_csv_of_a_budget() {
     parts.outputs[0].characteristic = None;
     let model = p.store(parts);
     let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| s(i)).collect());
-    // The rule of a result from a file decides nothing, and another one would not help this place either.
-    let fixes = || {
-        let why = p.done(false, "decide.explain_decision@1", &[("result", s("C01"))]);
-        (text(get(&why, "decision"), "reason"), rows(&why, "fixes").len())
-    };
-    assert_eq!(fixes(), ("label_only".into(), 1));
     let bind = [("model", s(&model)), ("chars", list(&[name])), ("map", list(&["indication:value"]))];
     p.done(false, "unc.bind_model@1", &bind);
-    assert_eq!(fixes(), ("label_only".into(), 0));
     let got = p.done(false, BUDGET, &[("result", s(name)), ("format", s("csv"))]);
     assert_eq!(get(&got, "printout_only"), &CValue::Bool(true));
     let rows: Vec<Vec<String>> = texts(&got, "printout").iter().map(|l| fields(l)).collect();
