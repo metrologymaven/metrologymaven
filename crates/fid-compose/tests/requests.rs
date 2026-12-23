@@ -226,20 +226,24 @@ fn an_approval_that_is_refused_leaves_the_request() {
         assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
         filed.request_id.unwrap()
     };
+    let made = send(&mut t, GROUP, obj(&[("name", s("goes"))])).result.unwrap();
+    let goes = text_at(&made, &["group"]).unwrap();
     let late = ask(&mut t, "project.rename_element@1", obj(&[("id", s(&group)), ("name", s("late"))]));
     assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Failed, "a request is a barrier");
     drop(t);
     // On the branch of an agent that has renamed it away nothing is different, but a group that is gone is.
     let before = journal_headers(&base.join("p")).len();
     let mut t = script(&base);
-    let gone = ask(
-        &mut t,
-        "project.rename_element@1",
-        obj(&[("id", s("0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b")), ("name", s("x"))]),
-    );
+    // What names nothing is refused at once. What names something waits, and that can be deleted meanwhile.
+    let rename = |id: &str| asked("project.rename_element@1", obj(&[("id", s(id)), ("name", s("x"))]));
+    let nothing = send(&mut t, FILE_REQUEST, rename("0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"));
+    assert_eq!((nothing.outcome.clone(), reason(&nothing).as_str()), (Outcome::Failed, "bad_reference"), "{nothing:?}");
+    let gone = ask(&mut t, "project.rename_element@1", obj(&[("id", s(&goes)), ("name", s("x"))]));
+    let deleted = send(&mut t, "project.delete_element@1", obj(&[("ids", CValue::Arr(vec![s(&goes)]))]));
+    assert_eq!(deleted.outcome, Outcome::Committed, "{deleted:?}");
     let refused = send(&mut t, APPROVE, obj(&[("request", s(&gone))]));
     assert_eq!(refused.outcome, Outcome::Failed, "{refused:?}");
-    assert_eq!(journal_headers(&base.join("p")).len(), before + 1, "only the request itself");
+    assert_eq!(journal_headers(&base.join("p")).len(), before + 2, "only the request itself and the deletion");
     assert_eq!(list(&mut t, &[("state", s("pending"))]).len(), 2);
     assert_eq!(send(&mut t, APPROVE, obj(&[("request", s(&late))])).outcome, Outcome::Committed);
     // Nobody asks for an approval, which could go round in circles.

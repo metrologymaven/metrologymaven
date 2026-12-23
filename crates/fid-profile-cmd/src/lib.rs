@@ -450,7 +450,8 @@ pub fn run_set(
     ctx: &HandlerCtx,
 ) -> Result<(Vec<Event>, CValue), BusError> {
     let principal = ctx.principal();
-    if principal.kind() != PrincipalKind::Human {
+    // The window of the app only claims a person, and opens nothing that is closed to a script.
+    if principal.rights() != PrincipalKind::Human {
         return Err(BusError::Policy(
             PolicyReason::HumanOnly,
             Detail::new(&format!("a {} principal may not set the governance profile", principal.kind().as_str())),

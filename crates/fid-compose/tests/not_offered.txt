@@ -79,7 +79,6 @@ report.show_layout_fai | fid, fid mcp | not wired | The layout of the form is kn
 report.show_layout_ppap | fid, fid mcp | not wired | The layout of the form is known to other code only; nothing prints it for a user.
 report.show_page_layout | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep the layout of a report yet.
 report.void_reading | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: a project cannot keep typed readings and gauges yet.
-request.file_request | fid, fid mcp | library | The bus writes this entry itself when somebody asks for a release; nobody calls it.
 stats.build_chart | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
 stats.build_control_chart | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.
 stats.compare_parts | fid, fid mcp | not wired | The help shows it, and it only answers that it is not wired: nothing brings the results of a project to the statistics.

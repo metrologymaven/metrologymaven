@@ -29,7 +29,9 @@ fn name(d: &CommandDef) -> String {
 }
 
 const PROGRAMS: &str = "of the programs, whose own work opens it";
-const NOT_WIRED: &str = "nobody can call it yet, neither a person: whoever wires it has to open it";
+const PROFILE: &str =
+    "decided on 2026-12-23 and not built: it opens to everybody when the entry and every later release say \
+                       that a weaker profile came after a stronger one (TRUST.PROFILE.SELECT, Open questions)";
 const RECORDING: &str = "it records the session of the person at the computer; its handler refuses everybody else";
 const RELEASE: &str = "its definition still says so, and it keeps nobody out (REQ-UNC.RDL.FREEZE-004)";
 
@@ -45,7 +47,7 @@ const KEPT_BY_DEFINITION: &[(&str, &str)] = &[
     ("script.adopt_version@1", PROGRAMS),
     ("script.deprecate@1", PROGRAMS),
     ("script.release@1", PROGRAMS),
-    ("sign.set_profile@1", NOT_WIRED),
+    ("sign.set_profile@1", PROFILE),
 ];
 
 #[test]
@@ -64,7 +66,7 @@ fn no_other_definition_keeps_a_command_for_people() {
     found.sort();
     assert_eq!(found, KEPT_BY_DEFINITION.iter().map(|(id, _)| *id).collect::<Vec<_>>());
     for (id, reason) in KEPT_BY_DEFINITION {
-        assert_eq!(*reason == NOT_WIRED, !wired.contains(*id), "{id}: its reason is no longer true");
+        assert!(wired.contains(*id), "{id}: nobody can call it, so {reason:?} is not true");
     }
 }
 
@@ -122,6 +124,7 @@ const KEPT_BY_HANDLER: &[(&str, &str)] = &[
     ("script.register@1", PROGRAMS),
     ("script.release@1", PROGRAMS),
     ("script.unregister@1", PROGRAMS),
+    ("sign.set_profile@1", PROFILE),
 ];
 
 /// The commands for which an MCP client has no tool: its session holds one project, a run writes them itself, or they
@@ -139,6 +142,7 @@ const NOT_ON_MCP: &[&str] = &[
     "project.list_projects@1",
     "project.record_batch_run@1",
     "project.save_project_as@1",
+    "sign.set_profile@1",
     "stats.query_results@1",
     "stats.register_catalog@1",
     "stats.reindex_catalog@1",
@@ -198,10 +202,13 @@ fn every_command_answers_a_script_and_an_agent_as_it_answers_a_person() {
     for ((id, who), (person, other)) in &found {
         let refused = other.contains("human_only");
         let absent = *who == Who::Agent && other.contains("unknown_command") && NOT_ON_MCP.contains(&id.as_str());
+        // The administrator's settings and a consent in one's own name stay closed to whoever is no confirmed person.
+        let reserved = ["class_forbidden", "unknown_command"].iter().any(|why| other.contains(why))
+            && id.split_once('@').is_some_and(|(name, _)| is_reserved_command(name, 1));
         let own_state = *who == Who::Agent && OWN_BRANCH.contains(&id.as_str());
         if refused && KEPT_BY_HANDLER.iter().any(|(k, _)| k == id) {
             left.insert(id);
-        } else if !absent && !own_state {
+        } else if !absent && !own_state && !reserved {
             unexpected.push(format!("{id} {who:?}: a person gets {person}, they get {other}"));
         }
     }
@@ -367,6 +374,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-compose/src/inspection/mod.rs", 1, "the catalogue of all projects of the user: a session of an agent has one project; a script has it"),
     ("fid-compose/src/lifecycle.rs", 1, "an agent does not take the write lock of a project on `main`; a script does, and an agent writes over `fid mcp`"),
     ("fid-compose/src/reads.rs", 1, "which commands a list is for: an agent sees those with a tool"),
+    ("fid-compose/src/settings.rs", 3, "the two reserved commands; an agent changes the settings of its project only, and is not told where folders are"),
     ("fid-compose/src/uncertainty.rs", 2, "to pass on a refusal of the bus, and the branch of an agent"),
     ("fid-ctrl/src/exec.rs", 1, "the port of the control channel has to be that of an agent"),
     ("fid-dec/src/command.rs", 1, BRANCH),
@@ -395,7 +403,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-mig/src/explain/cat.rs", 1, NAMES),
     ("fid-mig/src/parallel/pair.rs", 1, NOT_REACHED),
     ("fid-mig/src/templ/adopt.rs", 1, "not to name the kind of an adopter who is a person, as before D-072"),
-    ("fid-profile-cmd/src/lib.rs", 3, NOT_REACHED),
+    ("fid-profile-cmd/src/lib.rs", 3, PROFILE),
     ("fid-program-rec/src/adopt/command.rs", 1, OF_PROGRAMS),
     ("fid-program-rec/src/adopt/mod.rs", 4, OF_PROGRAMS),
     ("fid-program-rec/src/adopt/replay.rs", 1, OF_PROGRAMS),
@@ -414,7 +422,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-scan-cpt/src/lib.rs", 1, "which branch holds a result; on the bus everybody has the one of the call"),
     ("fid-shell/src/tree/problems.rs", 2, SCREEN),
     ("fid-store/src/privacy.rs", 2, "the two reserved commands"),
-    ("fid-store/src/settings/commands.rs", 3, "the reserved commands, and settings, which no command of `fid` reaches yet"),
+    ("fid-store/src/settings/commands.rs", 3, "the two reserved commands, and that an agent changes the settings of its project and not those of the user"),
     ("fid-surface/src/roots.rs", 2, "a path outside of the approved folders, and the two reserved commands"),
     ("fid-unc-inst/src/command.rs", 1, BRANCH),
     ("fid-unc/src/model_bind/event.rs", 2, NAMED),

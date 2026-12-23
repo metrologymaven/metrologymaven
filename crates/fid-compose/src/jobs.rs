@@ -87,7 +87,8 @@ impl JobPool {
 /// authenticated, if any did. The ID is hashed: the service takes only lowercase
 /// names, and a name of a person has no place in it.
 pub fn job_owner(principal: &Principal) -> Result<Caller, BusError> {
-    let kind = match principal.kind() {
+    // The window of the app only claims a person, and has the rights of a script (D-072).
+    let kind = match principal.rights() {
         Kind::Human => PrincipalKind::Human,
         Kind::Agent => PrincipalKind::Agent,
         Kind::Script => PrincipalKind::Script,

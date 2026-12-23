@@ -1,5 +1,5 @@
 //! `CORE.BUS.POL.PROJ`, `TRUST.PROFILE.SELECT`, `TRUST.ESIG.MEANING` and the qualification status
-//! on the composed host: what an agent asks for, what a person decides, and what a project still
+//! on the composed host: what an agent asks for, who answers it, and what a project still
 //! knows when it is opened again.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -28,8 +28,7 @@ fn project(name: &str) -> PathBuf {
     base
 }
 
-/// An agent whose client has authenticated, on a port of the composed bus. No local session has a
-/// client yet, so the program itself refuses all that an agent would write.
+/// An agent whose client has authenticated, on a port of the composed bus.
 struct Agent {
     port: LocalPort,
     _project: ComposedProject,
@@ -50,7 +49,8 @@ impl Agent {
     }
 
     fn file(&mut self, branch: &str) -> String {
-        let reply = self.call("journal.protect_branch@1", &[("branch", s(branch))]);
+        let asked = [("command", s("journal.protect_branch@1")), ("params", obj(&[("branch", s(branch))]))];
+        let reply = self.call("request.file_request@1", &asked);
         let ApiReply::RequestFiled { request_id } = reply else { panic!("{reply:?}") };
         request_id
     }
@@ -107,17 +107,14 @@ fn requests(t: &mut Track, params: &[(&str, CValue)]) -> Vec<CValue> {
     list
 }
 
-/// CORE.BUS.POL.PROJ AC-1, AC-2, AC-5 and AC-6, over three sessions of one project on disk.
+/// CORE.BUS.POL.PROJ AC-1, AC-2, AC-5 and AC-6, over three sessions of one project on disk. A request waits for nobody
+/// in particular (D-072): everybody sees it and may answer it, and the entry names who did.
 #[test]
-fn what_an_agent_asks_for_waits_for_a_person() {
+fn what_an_agent_asks_for_is_there_for_everybody() {
     let base = project("ledger-requests");
     let dir = base.join("p");
-    // Every session writes once: the host holds the state of `main` only, so a second write of an
-    // agent, which would go on its own branch, is refused as a conflict.
-    let agent = || Agent::open(&base, OpenMode::Write);
-    let ids: Vec<String> = (0..3).map(|_| agent().file("main")).collect();
-    let withdraw = |i: usize| agent().call("request.withdraw_request@1", &[("request", s(&ids[i]))]);
-    let mut agent = agent();
+    let mut agent = Agent::open(&base, OpenMode::Write);
+    let ids: Vec<String> = (0..3).map(|_| agent.file("main")).collect();
     let filed = agent.requests(&[]);
     assert_eq!(filed.iter().map(|r| text(r, "request")).collect::<Vec<_>>(), ids);
     for r in &filed {
@@ -128,33 +125,25 @@ fn what_an_agent_asks_for_waits_for_a_person() {
     let commands =
         || -> Vec<String> { journal_headers(&dir).iter().filter_map(|h| text_at(h, &["command", "id"])).collect() };
     assert_eq!(commands(), ["request.file_request"; 3]);
-    drop(agent);
-    let reply = withdraw(0);
+    let reply = agent.call("request.withdraw_request@1", &[of(0)]);
     assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
-    let mut agent = Agent::open(&base, OpenMode::Write);
     assert_eq!(agent.no("request.withdraw_request@1", &[of(0)]), "precondition");
     let unknown = ("request", s("01900000-0000-7000-8000-000000000001"));
     assert_eq!(agent.no("request.withdraw_request@1", std::slice::from_ref(&unknown)), "not_found");
-    // An agent rejects nothing, and nobody writes a request by hand.
-    let reason = ("reason", s("not now"));
-    agent.no("request.reject_request@1", &[of(1), reason.clone()]);
-    let by_hand = [("command", s("journal.protect_branch@1")), ("params", obj(&[]))];
-    agent.no("request.file_request@1", &by_hand);
     drop(agent);
 
-    // A script has asked for nothing, sees nothing and takes nothing back.
+    // A script sees all of them, and answers one.
+    let reason = ("reason", s("not now"));
     let mut script = open(&base, Who::Script, OpenMode::Write);
-    assert!(requests(&mut script, &[]).is_empty());
-    assert_eq!(no(&mut script, "request.withdraw_request@1", &[of(1)]), ErrorCode::PolicyRefused);
-    no(&mut script, "request.reject_request@1", &[of(1), reason.clone()]);
-    no(&mut script, "request.file_request@1", &by_hand);
+    let all = requests(&mut script, &[]);
+    assert_eq!(all.iter().map(|r| text(r, "state")).collect::<Vec<_>>(), ["withdrawn", "pending", "pending"]);
+    ok(&mut script, "request.reject_request@1", &[of(1), reason.clone()]);
     drop(script);
-    assert_eq!(commands().len(), 4);
+    assert_eq!(commands().len(), 5);
+    let header = journal_headers(&dir).pop().unwrap();
+    assert_eq!(text_at(&header, &["principal", "kind"]).as_deref(), Some("script"));
 
     let mut person = open(&base, Who::Person, OpenMode::Write);
-    let all = requests(&mut person, &[]);
-    assert_eq!(all.iter().map(|r| text(r, "state")).collect::<Vec<_>>(), ["withdrawn", "pending", "pending"]);
-    ok(&mut person, "request.reject_request@1", &[of(1), reason.clone()]);
     assert_eq!(no(&mut person, "request.reject_request@1", &[of(1), reason.clone()]), ErrorCode::PreconditionFailed);
     assert_eq!(no(&mut person, "request.reject_request@1", &[unknown, reason]), ErrorCode::NotFound);
     let pending = requests(&mut person, &[("state", s("pending"))]);
