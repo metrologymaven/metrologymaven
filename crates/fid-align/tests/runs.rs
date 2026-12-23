@@ -223,6 +223,26 @@ fn an_old_321_says_that_its_origin_can_be_wrong() {
     assert!(w.has_old_origin(key(0x60)) && w.frame_doubt(key(0x61)).old_origin);
 }
 
+/// A 3-2-1 of version 1.0.0 is not solved again by this version under the old name: another input leaves the place as it
+/// was, and the recompute says that it failed.
+#[test]
+fn an_old_321_gets_no_new_place_from_a_recompute() {
+    let recorded = include_str!("../../../fixtures/aln/model/recorded/runs-366946e56.jsonl");
+    let mut w = Workspace::default();
+    for line in recorded.lines().filter(|l| l.contains("align.run_321@1")) {
+        w.restore_run(line.as_bytes()).unwrap();
+    }
+    let old = w.model.iter().find(|a| w.has_old_origin(a.id())).unwrap().clone();
+    let mut now = sources([1e-4, -2e-4, 3e-4]);
+    now.points.insert(key(5), cloud(&[[0.75, 0., 0.]]));
+    let entry = w.recompute(&[key(5)], Arc::new(now)).unwrap();
+    let items: Vec<_> = entry.items.iter().map(|i| (i.id, i.status, i.failure.as_deref())).collect();
+    assert_eq!(items, [(old.id(), AlignmentStatus::Failed, Some("stale_input"))]);
+    let new = w.model.get(&old.id()).unwrap();
+    assert_eq!((new.transform(), new.algorithm()), (old.transform(), old.algorithm()));
+    assert!(w.has_old_origin(old.id()));
+}
+
 /// A changed input outdates what was solved with it and what hangs below; a recompute solves both again
 /// and keeps their IDs, parameters and provenance (REQ-ALN.BFIT.ICP.CMD-006).
 #[test]
