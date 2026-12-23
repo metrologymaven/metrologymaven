@@ -1710,6 +1710,7 @@ dependencies = [
  "fid-surface",
  "fid-types",
  "fid-unc",
+ "fid-unc-fit",
  "fid-unc-inst",
  "fid-uuid",
  "fid-view",
@@ -2379,7 +2380,12 @@ dependencies = [
 name = "fid-io-pmi"
 version = "0.0.1"
 dependencies = [
+ "fid-canon",
+ "fid-gdt",
+ "fid-geo-frame",
+ "fid-io-reg",
  "fid-io-step",
+ "fid-types",
 ]
 
 [[package]]
@@ -2446,6 +2452,7 @@ name = "fid-io-step"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-geo-cad",
  "fid-geo-nurbs",
  "fid-io-reg",
  "fid-num",
@@ -3028,6 +3035,7 @@ dependencies = [
  "fid-store",
  "fid-surface",
  "fid-unc",
+ "fid-unc-fit",
  "fid-unc-inst",
  "fid-uuid",
  "fid-verify",
@@ -3599,6 +3607,21 @@ dependencies = [
  "fid-replay",
  "fid-store",
  "fid-types",
+]
+
+[[package]]
+name = "fid-unc-fit"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-canon",
+ "fid-fit",
+ "fid-fit-cmd",
+ "fid-geo-cmd",
+ "fid-kunc",
+ "fid-project",
+ "fid-project-cmd",
+ "fid-registry",
 ]
 
 [[package]]

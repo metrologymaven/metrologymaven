@@ -114,6 +114,7 @@ fid-ors = { path = "../fid-ors" }
 fid-rdl = { path = "../fid-rdl" }
 fid-unc = { path = "../fid-unc" }
 fid-unc-inst = { path = "../fid-unc-inst" }
+fid-unc-fit = { path = "../fid-unc-fit" }
 
 # Scratch copies without a name of the files a program run reads. Already in the lock.
 tempfile = "3"
