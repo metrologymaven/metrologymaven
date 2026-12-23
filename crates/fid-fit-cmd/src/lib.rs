@@ -394,6 +394,43 @@ fn result_value(
 
 // ------------------------------------------------------------------ the command
 
+/// Why [`fit_points`] gave no value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PointsError {
+    /// The fit itself refused, for example too few points.
+    Fit(Box<FitError>),
+    /// A parameter of the call is wrong, or the result has no value form.
+    Call(BusError),
+}
+
+impl From<PointsError> for BusError {
+    fn from(e: PointsError) -> BusError {
+        match e {
+            PointsError::Fit(e) => fit_error(&e),
+            PointsError::Call(e) => e,
+        }
+    }
+}
+
+/// The computation of the command `c` on points another element holds, for example a cloud slice
+/// (SCAN.SECT.SLICE): the same parameters, fit and value as [`run_fit`], which calls it. `element`
+/// and `input` are recorded as what was fitted.
+pub fn fit_points(
+    c: &FitCommand,
+    points: &[[f64; 3]],
+    call: &CValue,
+    element: &Uuid,
+    input: &Digest,
+) -> Result<CValue, PointsError> {
+    let CValue::Obj(o) = call else { return Err(PointsError::Call(schema("parameters must be an object"))) };
+    let mut params = fit_params(c, o).map_err(PointsError::Call)?;
+    let extra = more::read(c, o, &mut params).map_err(PointsError::Call)?;
+    let xyz: Vec<f64> = points.iter().flatten().copied().collect();
+    let pts = PointsView::new(&xyz, None).map_err(|e| PointsError::Fit(Box::new(e)))?;
+    let found = c.run(&pts, &params, &extra).map_err(|e| PointsError::Fit(Box::new(e)))?;
+    result_value(c, &pts, &found, (&params, &extra), element, input).map_err(PointsError::Call)
+}
+
 /// Runs one fit on the state `view`: the event of the new element (REQ-KRN.LSQ.CMD-001 to -004).
 pub fn run_fit(
     c: &FitCommand,

@@ -32,7 +32,7 @@ The operator `unc.op.linear@1.0.0`, `y = c_1 x_1 + ... + c_n x_n`. It joins a me
 
 **In:** the operator with units, derivatives, spec card and reference values; the three shipped operators as algorithms for the kernel table; the table `unc-operators@1` that says which operators hold a size and which correct the value (D-089).
 
-**Out:** products and other functions of inputs; correlation between inputs, which only the model declares (`UNC.MODEL.GRAPH`); the registration in the kernel table (`KRN.MAN.ASM`).
+**Out:** products (`UNC.MODEL.CONTRIB.PROD`) and other functions of inputs; correlation between inputs, which only the model declares (`UNC.MODEL.GRAPH`); the registration in the kernel table (`KRN.MAN.ASM`).
 
 ## Requirements
 

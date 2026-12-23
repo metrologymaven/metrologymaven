@@ -1,0 +1,16 @@
+# Spec card (UNC.MODEL.CONTRIB.PROD). Cite designators and clause numbers only; never paste standards text.
+id = "unc.op.product@1.0.0"
+title = "Product and quotient of the values of a budget"
+method = "y = f * x_1^p_1 * ... * x_n^p_n for 1 to 16 terms with whole powers from -4 to 4 other than zero. The values with a positive power are multiplied onto f one after the other in the order of the terms, those with a negative power onto 1, and the first is divided by the second. Every multiplication and the division is rounded once, without FMA. The parameters give the factor f, which has no unit, and for each term the input port, the power and the unit of x_i, and the unit of y. The partial derivatives p_i * f * x_i^(p_i - 1) times the other powers are worked out by the same rules."
+applicability = "Products, quotients and whole powers of independent or correlated inputs, for example a length times an expansion coefficient times a temperature difference. A radian counts as the number 1. Roots and broken powers are not covered. Away from small relative uncertainties linear propagation of a product is not good enough; the assessment of the nonlinearity says so and not this operator."
+references = [
+  "JCGM 100:2008, clause 5.1 (functional relationship, uncorrelated inputs) [unverified: clause numbering]",
+]
+determinism = "D0"
+input_arity = "1..=16"
+failure_modes = [
+  "Parameters that are not an object of exactly the keys factor, terms and unit, no term or more than 16, a power that is 0 or outside -4 to 4, a port name that is empty or there twice, a unit that is not known, metres or kelvins that do not come out, and a factor that is zero, not finite or not 16 lowercase hex digits return invalid_params with the reason.",
+  "Another number of values than of terms returns input_count. A value that is not a finite number returns not_finite. A zero with a negative power returns division_by_zero. A partial product that overflows, or that is zero or subnormal although no value is zero, returns numeric.",
+  "A node whose ports have other names, another order, more than one edge or other units than the parameters is refused before anything is evaluated (operator_ports). For the derivatives, a value in another unit returns unit.",
+]
+validation = "The seeded and boundary cases of fixtures/unc/model/contrib/product_cases.json, values and derivatives, lie within a relative error of 1.01 * 2^-53 for each multiplication and division (their number is the sum of the sizes of the powers, and one more for a derivative) of the exact value computed with rational arithmetic in Python. The derivatives agree with central differences."

@@ -172,8 +172,9 @@ enum Place {
     Kernels(u32),
 }
 
-/// Whether `dir`, the folder at `place` in a project, holds nothing but what the store puts there. Links
-/// are not followed and are not ours.
+/// Whether `dir`, the folder at `place` in a project, holds nothing but what the store puts there. It puts
+/// only folders and regular files there, so a link is not ours, whatever its name is. In `kernels/` and in
+/// `tmp/` a file can be told only by the form of its name.
 fn only_ours(dir: &sys::Dir, place: Place) -> io::Result<bool> {
     let hex = |name: &str, len: usize| name.len() == len && HexName::new(name).is_ok();
     let db =
@@ -194,10 +195,12 @@ fn only_ours(dir: &sys::Dir, place: Place) -> io::Result<bool> {
             }
             _ => return Ok(false),
         };
-        if let Some(place) = below {
-            if !only_ours(&dir.sub(&name, false)?, place)? {
-                return Ok(false);
-            }
+        let ours = match below {
+            Some(place) => only_ours(&dir.sub(&name, false)?, place)?,
+            None => dir.is_file(&name)?,
+        };
+        if !ours {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -229,10 +232,44 @@ fn leftover(parent: &sys::Dir, name: &str) -> Leftover {
 
 /// The error of a no-replace rename that failed for no reason found in the folder.
 fn rename_refusal(e: io::Error) -> StoreError {
-    match e.kind() {
-        // `EINVAL`, and `ENOSYS` or `EOPNOTSUPP`: the file system or the system lacks the flag.
-        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => StoreError::RenameUnsupported,
-        _ => StoreError::Io(e),
+    if lacks_the_flag(&e) {
+        StoreError::RenameUnsupported
+    } else {
+        StoreError::Io(e)
+    }
+}
+
+/// `EINVAL`, and `ENOSYS` or `EOPNOTSUPP`: the file system or the system lacks the flag.
+fn lacks_the_flag(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported)
+}
+
+/// Renames the folder `from` to the free name `to` without the flag. If something appears there after the
+/// look, the system replaces an empty folder at most, never a file or a folder that holds something.
+fn rename_free(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+    }
+}
+
+/// A folder of the program itself, as the target of a creation.
+struct OwnFolder<'a> {
+    parent: PathBuf,
+    id: FolderId,
+    name: &'a str,
+}
+
+impl CopyTarget for OwnFolder<'_> {
+    fn parent_path(&self) -> &Path {
+        &self.parent
+    }
+    fn parent_id(&self) -> FolderId {
+        self.id
+    }
+    fn target_name(&self) -> &str {
+        self.name
     }
 }
 
@@ -464,6 +501,8 @@ struct Staged {
     guard: TempGuard,
     /// Folders in the parent that look like leftovers and hold something of somebody else.
     foreign: Vec<String>,
+    /// Whether [`rename_free`] will do on a file system without a no-replace rename.
+    plain: bool,
 }
 
 impl Staged {
@@ -496,7 +535,7 @@ impl Staged {
         let lock = acquire_on_local_disk(&dir)?;
         let id = dir.identity()?;
         step(CopyStep::TempLocked)?;
-        Ok((Staged { parent, parent_path, name, temp, id, guard, foreign }, dir, lock))
+        Ok((Staged { parent, parent_path, name, temp, id, guard, foreign, plain: false }, dir, lock))
     }
 
     fn path(&self) -> &Path {
@@ -509,7 +548,7 @@ impl Staged {
         project: Store,
         publish: impl FnOnce(&dyn Fn() -> Result<(), StoreError>) -> Result<(), TxnError>,
     ) -> Result<Published, TxnError> {
-        let Staged { parent, parent_path, name, temp, id: temp_id, guard, foreign } = &mut self;
+        let Staged { parent, parent_path, name, temp, id: temp_id, guard, foreign, plain } = &mut self;
         let (temp_id, temp_path) = (*temp_id, guard.path.clone());
         // 5. Close everything inside the temporary folder (the connection checkpoints its WAL
         // into project.db), then flush every file and folder. Closing first means no handle of
@@ -546,8 +585,17 @@ impl Staged {
             if calls.get() > 1 {
                 return Err(StoreError::Io(io::Error::other("the rename may be called only once")));
             }
-            step(CopyStep::BeforeRename)?;
-            match parent.rename_noreplace(temp, name) {
+            let done = match step(CopyStep::BeforeRename) {
+                Ok(()) => parent.rename_noreplace(temp, name),
+                // A test stands in for a file system without the flag.
+                Err(StoreError::RenameUnsupported) => Err(io::ErrorKind::Unsupported.into()),
+                Err(e) => return Err(e),
+            };
+            let done = match done {
+                Err(e) if *plain && lacks_the_flag(&e) => rename_free(&temp_path, &parent_path.join(&*name)),
+                done => done,
+            };
+            match done {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(StoreError::NotEmpty),
                 Err(e) if fs::symlink_metadata(&temp_path).is_err() => {
@@ -616,13 +664,42 @@ impl Store {
         target: &dyn CopyTarget,
         finish: impl FnOnce(&Store) -> Result<(), TxnError>,
     ) -> Result<Published, TxnError> {
-        let (staged, dir, lock) = Staged::new(target)?;
+        Store::make_at(target, false, finish)
+    }
+
+    fn make_at(
+        target: &dyn CopyTarget,
+        plain: bool,
+        finish: impl FnOnce(&Store) -> Result<(), TxnError>,
+    ) -> Result<Published, TxnError> {
+        let (mut staged, dir, lock) = Staged::new(target)?;
+        staged.plain = plain;
         let loc = super::lay_out(staged.path().to_path_buf(), dir)?;
         let project = Store::open_locked(loc, lock)?;
         step(CopyStep::Opened)?;
         finish(&project)?;
         step(CopyStep::Finished)?;
         staged.publish(project, |rename| rename().map_err(TxnError::from))
+    }
+
+    /// Creates a store that the program keeps for itself at `root`, such as that of the user's settings, with
+    /// the folders above it: whole or not at all, like a project. An empty folder at `root` is replaced, and
+    /// it is no error if another process has just made the store.
+    ///
+    /// Nobody else puts anything at that place, so a file system that cannot rename without replacing (some
+    /// home folders are on one) will do: the store appears there with a plain rename.
+    pub fn create_own(root: &Path) -> Result<(), TxnError> {
+        let named = root.parent().zip(root.file_name().and_then(|n| n.to_str()));
+        let (parent, name) = named.ok_or_else(|| StoreError::InvalidName(root.display().to_string()))?;
+        fs::create_dir_all(parent).map_err(StoreError::Io)?;
+        let parent = parent.canonicalize().map_err(StoreError::Io)?;
+        // Fails for anything but an empty folder.
+        let _ = fs::remove_dir(parent.join(name));
+        let id = FolderId::of_path(&parent).map_err(StoreError::Io)?;
+        match Store::make_at(&OwnFolder { parent, id, name }, true, |_| Ok(())) {
+            Ok(_) | Err(TxnError::Store(StoreError::NotEmpty)) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Copies this project to `target` and opens the copy for writing: [`Store::copy_into`], then
@@ -702,17 +779,25 @@ impl Store {
         for d in referenced(&db_path)? {
             copy_object(self.blobs(), &dst_blobs, d, &mut seen)?;
         }
-        copy_kernels(
-            &self.location().dir.sub(KERNELS_DIR, false).map_err(StoreError::from)?,
-            &dir.sub(KERNELS_DIR, false).map_err(StoreError::from)?,
-            0,
-        )?;
+        match self.location().dir.sub(KERNELS_DIR, false) {
+            Ok(kernels) => copy_kernels(&kernels, &dir.sub(KERNELS_DIR, false).map_err(StoreError::from)?, 0)?,
+            // It was not there when the project was opened to be read ([`ProjectLocation::open`]).
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(StoreError::from(e).into()),
+        }
         writer_free()?;
 
         // 4. format, open with every check, then the caller's finish.
         let uuid = new_uuid();
         dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes()).map_err(StoreError::from)?;
-        let loc = ProjectLocation { root: temp_path.clone(), uuid, layout_version: LAYOUT_VERSION, dir };
+        let loc = ProjectLocation {
+            root: temp_path.clone(),
+            uuid,
+            layout_version: LAYOUT_VERSION,
+            dir,
+            created: false,
+            absent: Vec::new(),
+        };
         let copy = Store::open_locked(loc, lock)?;
         let ok: String = copy.read(|c| c.query_row("PRAGMA integrity_check", [], |r| r.get(0)))?;
         if ok != "ok" {
