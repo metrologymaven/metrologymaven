@@ -314,7 +314,8 @@ pub trait Env: Send + Sync + 'static {
     fn probe_cpu(&self) -> Probed<CpuInfo>;
     fn probe_ram(&self) -> Probed<RamInfo>;
     fn probe_storage(&self) -> Probed<Vec<VolumeInfo>>;
-    /// `deadline`: after it nobody waits for the answer any more, and what was started for it has to be gone.
+    /// `deadline`: after it nobody waits for the answer any more. On Windows the program that was started for it is
+    /// ended before that.
     fn probe_display(&self, deadline: Duration) -> Probed<(u32, u32)>;
     fn probe_gpu(&self, deadline: Duration) -> Probed<GpuSelection>;
 }
