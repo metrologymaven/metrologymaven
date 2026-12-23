@@ -258,13 +258,21 @@ fn no_number_stands_in_the_place_of_another() {
     let rad = |value| Quantity { value, unit: UnitCode::Radian };
     let q = |value| Quantity { value, unit: M };
     let turn = Distribution::normal(rad(0.0), rad(5e-6)).unwrap();
+    let kelvin = |value| Quantity { value, unit: UnitCode::Kelvin };
+    let heat = Distribution::normal(kelvin(0.0), kelvin(0.5)).unwrap();
     let tri = Distribution::tri(q(-1e-7), q(1e-7), q(0.0)).unwrap();
-    let mut parts = budget(&[("a", "length", normal(0.0, 3e-7, M)), ("t", "angle", turn), ("w", "length", tri)]);
+    let mut parts = budget(&[
+        ("a", "length", normal(0.0, 3e-7, M)),
+        ("t", "angle", turn),
+        ("w", "length", tri),
+        ("h", "temperature", heat),
+    ]);
     let term = |port: &str, unit, factor| Term { port: port.into(), unit, factor };
-    let terms = vec![term("a", M, 2.0), term("t", UnitCode::Radian, 0.2), term("w", M, 1.0)];
+    let terms =
+        vec![term("a", M, 2.0), term("t", UnitCode::Radian, 0.2), term("w", M, 1.0), term("h", UnitCode::Kelvin, 3e-7)];
     parts.operators[0].params = LinearParams::new(terms, M).unwrap().to_json();
     let w = World::new(parts, &["a"]);
-    let u_c = (0.36 + 1.0 + 0.01 / 6.0_f64).sqrt() * 1e-6;
+    let u_c = (0.36 + 1.0 + 0.01 / 6.0 + 0.0225_f64).sqrt() * 1e-6;
     let csv = printed(&w, "csv");
     let row = |name: &str| csv.lines().map(|l| l.split(',').collect::<Vec<_>>()).find(|l| l[1] == name).unwrap();
     let is =
@@ -290,9 +298,10 @@ fn no_number_stands_in_the_place_of_another() {
         ("t ", &["5.00 urad", "0.200 um/urad", "1.00 um"][..]),
         ("a ", &["0.300 um", " 2.00 ", "0.600 um"]),
         ("w ", &["triangular"]),
+        ("h ", &["0.500 K", "0.300 um/K", "0.150 um"]),
         ("value of the model", &["20.008"]),
         ("held back by", &["value_differs"]),
-        ("u_c = 1.17 um", &["U = 2.33 um"]),
+        ("u_c = 1.18 um", &["U = 2.35 um"]),
     ] {
         assert!(parts.iter().all(|p| line(start).contains(p)), "{start}\n{table}");
     }
