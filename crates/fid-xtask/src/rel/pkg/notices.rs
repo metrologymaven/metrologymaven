@@ -427,10 +427,11 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("fid-notices-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         // The folders of the crates are named from where the metadata is.
-        let base = repo().join("fixtures/rel/notices").canonicalize().map_err(io)?;
+        // With `/` on Windows too: a `\` would need another before it in JSON.
+        let base = repo().join("fixtures/rel/notices").display().to_string().replace('\\', "/");
         let json = change(fs::read_to_string(repo().join(METADATA)).map_err(io)?);
-        let json = json.replace("\"manifest_path\":\"", &format!("\"manifest_path\":\"{}/", base.display()));
-        let json = json.replace("\"manifest_path\": \"", &format!("\"manifest_path\": \"{}/", base.display()));
+        let json = json.replace("\"manifest_path\":\"", &format!("\"manifest_path\":\"{}/", base));
+        let json = json.replace("\"manifest_path\": \"", &format!("\"manifest_path\": \"{}/", base));
         fs::create_dir_all(&folder).map_err(io)?;
         fs::write(folder.join("metadata.json"), json).map_err(io)?;
         let plan = super::super::Plan { version: "1.0.0".into(), commit_time: None, entries: vec![entry("fid")] };
