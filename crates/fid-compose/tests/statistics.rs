@@ -290,8 +290,8 @@ fn a_value_that_cannot_be_compared_with_its_limits_is_not_used() {
         assert!(why.contains("stats.limits_not_comparable") && why.contains("lower_deviation"), "{why}");
     }
     let row = capability(&lab, &set, "Mixed");
-    let record = text_at(&row, &["excluded", "0", "record"]).unwrap();
-    assert_eq!(at(&row, &["excluded", "0", "reason"]), &s("LIMITS_NOT_COMPARABLE"));
+    let record = text_at(&list(&row, &["excluded"])[0], &["record"]).unwrap();
+    assert_eq!(at(&list(&row, &["excluded"])[0], &["reason"]), &s("LIMITS_NOT_COMPARABLE"));
     let note = [("dataset", s(&set)), ("record", s(&record)), ("reason", s("written as a deviation"))];
     lab.ok("stats.exclude_dataset@1", &note);
     let row = capability(&lab, &set, "Mixed");
@@ -362,10 +362,16 @@ fn no_index_without_enough_values_or_one_tolerance() {
         // The source passes one value beyond its limit, and writes one limit in two ways.
         let (value, upper) = if i == 3 { (25.021, "25.02") } else { (value, "25.020") };
         rows.push(format!("P{i};Judged;{value:.3};mm;24.980;{upper};CONFORMS"));
-        rows.push(format!("P{i};Mixed;{value:.3};{};24.970;25.030;", if i == 4 { "in" } else { "mm" }));
+        rows.push(format!("P{i};Mixed;{value:.3};{};;25.030;", if i == 4 { "in" } else { "mm" }));
         rows.push(format!("P{i};Same;25.020;mm;24.980;25.020;"));
     }
-    lab.import("r.csv", &table(rows));
+    // One limit without a nominal is one of a size only if somebody says so.
+    let map = MAP.replacen(r#""layout""#, r#""limits_are":"sizes","layout""#, 1);
+    fs::write(lab.0.join("in/map.json"), map).unwrap();
+    fs::write(lab.0.join("in/r.csv"), table(rows)).unwrap();
+    let files = [("source", s("root:src/r.csv")), ("map", s("root:src/map.json"))];
+    let how = [("source_software", s("G")), ("create_missing", CValue::Bool(true))];
+    lab.ok("import.results_csv@1", &[&files[..], &how[..]].concat());
     lab.ok("stats.import_history@1", &[("folder", s("root:src/swapped"))]);
     let set = lab.everything();
     let all = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);

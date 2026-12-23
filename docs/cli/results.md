@@ -55,14 +55,14 @@ You can also say what the numbers under the limits are:
 
 A size cannot be compared with deviations, nor a deviation with sizes. Where the numbers of a result show that, or do not show what they are, `fid` says "not comparable" in place of inside or outside. The most common case is one limit without a nominal: 0.5 with an upper limit of 300.01 can be a small size or a deviation from 300. This holds also for results that an earlier version imported.
 
-- The answer to the import names them (`limits_not_comparable`). Undo the import and import the file again with the right columns, or with `limits_are=sizes` if all numbers are sizes. For `deviation` no column may be read as `actual`.
+- The answer to the import names them (`limits_not_comparable`). Undo the import and import the file again with the right columns, or with `limits_are=sizes` if all numbers are sizes and the file has no nominals. For `deviation` no column may be read as `actual`.
 - The report names them on its first page and counts them as no outcome.
 - Statistics leave them out, and give no index for their characteristic until you have excluded them with a reason.
 - What the source file calls bad stays bad.
 
-Forms and positions have the nominal 0. `fid` knows them by their names, such as Flatness, Roundness, True position or Rundlauf, and the answer names them (`read_as_form`). `Position` alone is none of them, because it can be a coordinate or the number of a line. If you say `limits_are=sizes` and the numbers look like something else, the answer warns (`limits_said_sizes`).
+Forms and positions have the nominal 0. `fid` knows them by their names, such as Flatness, Roundness, True position or Rundlauf, and the answer names them (`read_as_form`). `Position` alone is none of them, because it can be a coordinate or the number of a line. `limits_are=sizes` stands for a missing nominal. It does not help against numbers that show something else, such as 299.5 with a nominal of 300 and a lower limit of -0.01.
 
-Two limits without a nominal are compared, and the answer and the report say that nothing confirms them (`limits_not_confirmed`). A table with nominals is safer.
+Two limits without a nominal, or with the nominal 0, are compared, and the answer and the report say that nothing confirms them (`limits_not_confirmed`). A table with nominals is safer.
 
 ## Headings that are recognised
 

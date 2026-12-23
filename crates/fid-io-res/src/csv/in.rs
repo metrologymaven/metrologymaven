@@ -1068,7 +1068,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             let source_line = u32::try_from(row.line).ok();
             let result =
                 SourceRow { source_line, angle: turned, deviations, limits_are, ..source_row(&fields, char_id) };
-            let result = result.as_form();
+            let result = result.into_form();
             // An angle by its name gets no length of the table, and its numbers stand in the same columns all the same.
             let stated = result.unit.as_deref().or(own.get(&Field::Actual).map(String::as_str));
             let of_table_too = unit_of_headings.as_deref().filter(|_| !no_unit);

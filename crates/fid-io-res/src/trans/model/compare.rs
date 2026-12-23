@@ -9,7 +9,7 @@ use fid_types::kinds::{compare, Kinds, Mismatch};
 /// What the limits of a result are, as far as it is known without its numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LimitsAre {
-    /// A person says that value and limits are sizes.
+    /// A person says that value and limits are sizes. Numbers that show something else still count.
     Sizes,
     /// The file states deviations from the nominal, and the import has added them to it.
     Deviations,
@@ -69,10 +69,6 @@ pub fn judge(numbers: Numbers<'_>) -> Kinds {
     let optional = |text: Option<&str>| text.and_then(number);
     let Some(value) = number(numbers.value) else { return Kinds::Same };
     let [nominal, lower, upper] = [numbers.nominal, numbers.lower, numbers.upper].map(optional);
-    let nominal = if numbers.limits_are == Some(LimitsAre::Form) { Some(0.0) } else { nominal };
-    if numbers.limits_are == Some(LimitsAre::Sizes) {
-        return Kinds::Same;
-    }
     let found = compare(value, nominal, lower, upper);
     match (numbers.limits_are, found) {
         // One of the two is known, so only the other one can be the wrong kind.
@@ -81,9 +77,17 @@ pub fn judge(numbers: Numbers<'_>) -> Kinds {
         }
         (Some(LimitsAre::Deviations), _) => Kinds::Same,
         (_, Kinds::Different(Mismatch::ValueIsDeviation)) if numbers.value_calculated => Kinds::Same,
-        (Some(LimitsAre::Form | LimitsAre::Format), Kinds::Unsaid) => Kinds::Same,
-        // Beside a nominal the numbers say it: 100 for 300 with -0.01 fits no reading.
-        (Some(LimitsAre::Format), Kinds::Different(Mismatch::Unclear)) if nominal.is_none() => Kinds::Same,
+        // A flatness of 300.001 is a size.
+        (Some(LimitsAre::Form), Kinds::Different(Mismatch::LimitsAreDeviations)) => found,
+        (Some(LimitsAre::Form), _) => match compare(value, Some(0.0), lower, upper) {
+            Kinds::Unsaid => Kinds::Same,
+            beside_zero => beside_zero,
+        },
+        // What is said stands for a nominal that is missing, and not against what the numbers show: 100 for 300 with -0.01
+        // fits no reading. Programs write deviations as limits against their format, so that stays unconfirmed.
+        (Some(LimitsAre::Format), Kinds::Different(Mismatch::Unclear)) if nominal.is_none() => Kinds::Unsaid,
+        (Some(LimitsAre::Sizes), Kinds::Different(Mismatch::Unclear)) if nominal.is_none() => Kinds::Same,
+        (Some(LimitsAre::Sizes), Kinds::Unsaid) => Kinds::Same,
         _ => found,
     }
 }
@@ -170,14 +174,7 @@ pub(crate) fn warnings(rows: &[super::SourceRow], table: bool) -> Vec<(&'static 
         name.unwrap_or_default().trim().chars().take(40).collect::<String>()
     };
     let (mut apart, mut unsaid, mut forms) = (Vec::new(), Vec::new(), Vec::new());
-    let mut against = Vec::new();
     for row in rows {
-        let by_numbers = || mismatch(Numbers { limits_are: None, ..row.numbers() });
-        if row.limits_are == Some(LimitsAre::Sizes)
-            && matches!(by_numbers(), Some(Mismatch::LimitsAreDeviations | Mismatch::ValueIsDeviation))
-        {
-            against.push(name(row));
-        }
         match judge(row.numbers()) {
             Kinds::Different(why) => apart.push((name(row), why)),
             Kinds::Unsaid => unsaid.push(name(row)),
@@ -191,8 +188,8 @@ pub(crate) fn warnings(rows: &[super::SourceRow], table: bool) -> Vec<(&'static 
     if let Some((first, why)) = apart.first() {
         let what = if table {
             "If the limits are deviations, or the values, import the table again with its nominals and those columns as \
-             lower_deviation and upper_deviation, or deviation. If all are sizes, say so with limits_are=sizes in the reading \
-             or \"limits_are\": \"sizes\" in the map. Undo this import first"
+             lower_deviation and upper_deviation, or deviation. If all are sizes and the file has no nominals, say so with \
+             limits_are=sizes in the reading or \"limits_are\": \"sizes\" in the map. Undo this import first"
         } else {
             "Look into the file, and compare them by hand"
         };
@@ -208,17 +205,12 @@ pub(crate) fn warnings(rows: &[super::SourceRow], table: bool) -> Vec<(&'static 
             ),
         ));
     }
-    if !against.is_empty() {
-        let text =
-            "compared as sizes, as the map or the reading says, and the numbers look like a size beside deviations";
-        said.push(("limits_said_sizes", format!("{} {text}: {}. Check them", results(against.len()), all(&against))));
-    }
     if !unsaid.is_empty() {
         said.push((
             "limits_not_confirmed",
             format!(
-                "{} compared with limits as they stand, and without a nominal nothing confirms that these are sizes as the \
-                 values are: {}",
+                "{} compared with limits as they stand, and nothing in the file confirms that these are of the kind of \
+                 the values, sizes or deviations: {}",
                 results(unsaid.len()),
                 all(&unsaid)
             ),
@@ -265,7 +257,7 @@ pub(crate) fn is_form(name: &str) -> bool {
 impl super::SourceRow {
     /// Takes the row for a form if its name says so and its numbers can be those of one: a zone from 0 on, and no nominal
     /// but the zone itself or the size of the feature.
-    pub(crate) fn as_form(mut self) -> super::SourceRow {
+    pub(crate) fn into_form(mut self) -> super::SourceRow {
         let number = |t: &Option<String>| t.as_deref().and_then(|t| t.trim().parse::<f64>().ok());
         let (nominal, lower, upper) = (number(&self.nominal), number(&self.lower_limit), number(&self.upper_limit));
         let named = [&self.measurand, &self.characteristic].into_iter().flatten().any(|name| is_form(name));
@@ -314,6 +306,8 @@ mod tests {
         assert_eq!(judged("9.5", None, Some("9"), None, None, false), Some(Unclear));
         assert_eq!(judged("9.5", None, Some("9"), None, sizes, false), None);
         assert_eq!(judged("9.5", None, Some("9"), None, format, false), None);
+        assert_eq!(judged("299.5", three, Some("-0.01"), None, sizes, false), Some(LimitsAreDeviations));
+        assert_eq!(judged("300.001", three, None, Some("0.02"), form, false), Some(LimitsAreDeviations));
         assert_eq!(judged("299.5", three, Some("-0.01"), None, format, false), Some(LimitsAreDeviations));
         assert_eq!(judged("100", three, Some("-0.01"), None, format, false), Some(Unclear));
         assert_eq!(judged("299.5", Some("0"), Some("-0.01"), None, format, false), Some(Unclear));
@@ -357,7 +351,7 @@ mod tests {
                 value: own(Some("0.01")),
                 ..Default::default()
             };
-            row.as_form().limits_are == Some(LimitsAre::Form)
+            row.into_form().limits_are == Some(LimitsAre::Form)
         };
         assert!(taken(None, None, Some("0.02")) && taken(Some("0"), Some("0"), Some("0.02")));
         assert!(taken(Some("0.02"), None, Some("0.02")) && taken(Some("300"), None, Some("0.02")));

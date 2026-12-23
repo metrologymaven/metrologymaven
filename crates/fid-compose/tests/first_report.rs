@@ -552,8 +552,8 @@ fn a_size_beside_deviations_is_not_judged() {
     write_file(&pc, "kinds", &rows.map(str::to_owned));
     import(&pc, "kinds", &[]);
     for (format, shown) in all_formats(&pc, &new_report(&pc), "kinds") {
-        assert!(shown.contains("not comparable, the limits look like deviations"), "{format}: {shown}");
-        assert!(shown.contains("not comparable, the value looks like a deviation"), "{format}: {shown}");
+        assert!(shown.contains("not comparable, the limits look"), "{format}: {shown}");
+        assert!(shown.contains("not comparable, the value looks"), "{format}: {shown}");
         assert!(!shown.contains("above") && !shown.contains("below"), "{format}: {shown}");
         if matches!(format, "PDF" | "HTML") {
             for fact in [
@@ -567,11 +567,13 @@ fn a_size_beside_deviations_is_not_judged() {
         }
     }
     // Read as what they are, they are judged.
-    let reading =
-        "separator=comma,decimal=point,characteristic=1,nominal=2,actual=3,lower_deviation=4,upper_deviation=5,\
-                   unit=6,status=7";
+    let headings = fid_io_res::csv::reading::headings_of(&COLUMNS);
+    let reading = format!(
+        "headings={headings},separator=comma,decimal=point,id=1,nominal=2,actual=3,lower_deviation=4,upper_deviation=5,\
+         unit=6,status=7"
+    );
     write_file(&pc, "again", &rows[..2].iter().map(|r| (*r).to_owned()).collect::<Vec<_>>());
-    let source = ["import", "results-csv", "--source", "root:in/again.csv", "--reading", reading];
+    let source = ["import", "results-csv", "--source", "root:in/again.csv", "--reading", &reading];
     pc.done(&[&source[..], &["--source-software", "Shop CMM", "--create-missing", "true"]].concat());
     for (format, shown) in all_formats(&pc, &new_report(&pc), "again") {
         assert!(shown.contains("below the lower limit") && shown.contains("299.99"), "{format}: {shown}");

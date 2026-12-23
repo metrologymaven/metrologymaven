@@ -269,7 +269,9 @@ fn a_person_can_say_what_the_limits_are() {
         csv::import(table.as_bytes(), Some(&map), None, false, &input()).map_err(|e| format!("{} {}", e.code, e.column))
     };
     let is = |word, row, want| assert_eq!(one(&all(word, row).unwrap()), want, "{word} {row}");
-    is("sizes", "Wall;0.5;0.5;0.2;;;mm", "0.5 in 0.2 to null INSIDE");
+    is("sizes", "Wall;;0.5;0.2;;;mm", "0.5 in 0.2 to null INSIDE");
+    // Beside a nominal the numbers can show that it is not so.
+    is("sizes", "Bore;300;299.5;-0.01;;;mm", "299.5 in -0.01 to null UNDECIDABLE");
     is("sizes", "Force;;0.5;;300.01;;mm", "0.5 in null to 300.01 INSIDE");
     is("deviations", "Bore;300;300.001;-0.01;0.01;;mm", "300.001 in 299.99 to 300.01 INSIDE");
     is("deviations", "Bore;300;299.5;-0.01;;;mm", "299.5 in 299.99 to null BELOW_LOWER");
@@ -282,7 +284,7 @@ fn a_person_can_say_what_the_limits_are() {
     assert!(why("sizes", "Bore;300;300;299;301;relative;mm").contains("limits_are_unknown"));
     assert!(why("deviations", "Bore;;300;-1;1;;mm").contains("nominal_missing"));
     // It is kept with the result, for the decision and the report.
-    let kept = all("sizes", "Wall;0.5;0.5;0.2;;;mm").unwrap();
+    let kept = all("sizes", "Wall;;0.5;0.2;;;mm").unwrap();
     let json = String::from_utf8(kept.transcription.results()[0].to_canonical_json().unwrap()).unwrap();
     assert!(json.contains(r#""limits_are":"sizes""#), "{json}");
     assert!(!kept.warnings.iter().any(|(code, _)| code.starts_with("limits_not")), "{:?}", kept.warnings);

@@ -395,7 +395,7 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
     let unconfirmed = all.iter().filter(|i| i.unconfirmed).count();
     if unconfirmed > 0 {
         lines.push(format!(
-            "The limits of {} are taken as they stand: the file has no nominal that confirms that they are no deviations.",
+            "The limits of {} are taken as they stand: nothing in the file confirms that they are of the kind of the value, a size or a deviation.",
             count(unconfirmed, "value")
         ));
     }
@@ -628,7 +628,10 @@ pub(super) fn add(
     // What is outside of its limits comes first, so that no number of other words can push it off the page.
     out.sort_by_key(|i| !misplaced(i));
     if !out.is_empty() {
-        blocks.add_text("out.heading", "Outside the limits, or with another status than OK in the source file")?;
+        blocks.add_text(
+            "out.heading",
+            "Outside the limits, not comparable with them, or with another status than OK in the source file",
+        )?;
         let (header, rows) = source_table(out.iter().copied().take(MAX_FIRST), stages, false, data);
         blocks.add_table("out", &header, rows)?;
         if out.len() > MAX_FIRST {
