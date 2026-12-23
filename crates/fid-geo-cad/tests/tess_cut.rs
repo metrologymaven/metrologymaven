@@ -18,7 +18,7 @@ use fid_geo_cad::{
     DEFAULT_TOL_M,
 };
 use fid_geo_nurbs::{NurbsSurface, NurbsSurfaceParts, Surface};
-use solids::{add, cross, diff, dot, len, metres, sc, turns, Place, Shape, IDENTITY, P3, SKEW};
+use solids::{add, cross, diff, dot, len, metres, sc, turns, Place, Rng, Shape, IDENTITY, P3, SKEW};
 use torus::{band_face, torus_face, Band, Rect};
 
 /// Chordal tolerance of the solids, metres.
@@ -226,16 +226,16 @@ fn fat_tori() {
     assert!(closer > 0);
 }
 
-/// A square sheet of 100 mm with 40 x 40 knot spans, flat but for one control point `up` metres high:
-/// a bump four spans wide, 4/9 `up` high.
-fn sheet(up: f64) -> (Body, NurbsSurface) {
+/// A square sheet of 100 mm with 40 x 40 knot spans, flat but for the control point `at`, which is
+/// `up` metres high: a bump four spans wide, 4/9 `up` high away from the rim.
+fn sheet(at: (usize, usize), up: f64) -> (Body, NurbsSurface) {
     let (spans, n) = (40, 43);
     let mut knots = vec![0.0; 3];
     knots.extend((0..=spans).map(|k| f64::from(k) / f64::from(spans)));
     knots.extend([1.0; 3]);
     // At the Greville places x and y are linear in u and v.
     let place = |i: usize| 0.1 * (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
-    let high = |i, j| if (i, j) == (17, 9) { up } else { 0.0 };
+    let high = |i, j| if (i, j) == at { up } else { 0.0 };
     let ctrl = (0..n * n).map(|k| (k / n, k % n)).map(|(i, j)| [place(i), place(j), high(i, j)]).collect();
     let s = NurbsSurface::new(NurbsSurfaceParts {
         degree_u: 3,
@@ -267,37 +267,62 @@ fn sheet(up: f64) -> (Body, NurbsSurface) {
     (b.build().unwrap(), s)
 }
 
+/// Meshes [`sheet`] and compares the heights over the bump. The surface is nowhere farther from the
+/// mesh than the mesh says, and that is within what the mesher allows.
+fn bump(at: (usize, usize), up: f64, t: f64) {
+    let (body, s) = sheet(at, up);
+    let m = Joined::of(&body, t).unwrap();
+    // The height of the mesh over (x, y), and how much a distance shrinks from there to the plane.
+    let height = |x: f64, y: f64| {
+        m.tris.iter().find_map(|t| {
+            let [a, b, c] = t.map(|i| m.points[i]);
+            let side = |p: P3, q: P3| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+            let (wa, wb, wc) = (side(b, c), side(c, a), side(a, b));
+            let n = cross(diff(b, a), diff(c, a));
+            (wa.min(wb).min(wc) >= -1e-18)
+                .then(|| ((wa * a[2] + wb * b[2] + wc * c[2]) / (wa + wb + wc), n[2] / len(n)))
+        })
+    };
+    // The place of the control point is the top of the bump.
+    let top = [at.0, at.1].map(|i| (i as f64 - 1.0).clamp(0.0, 40.0));
+    let mut far = 0.0f64;
+    for i in -14..=14 {
+        for j in -14..=14 {
+            let [u, v] =
+                [top[0] + f64::from(i) / 7.0, top[1] + f64::from(j) / 7.0].map(|x| (x / 40.0).clamp(1e-3, 0.999));
+            let p = s.eval(u, v, 0).unwrap().p;
+            let (z, slope) = height(p[0], p[1]).unwrap();
+            far = far.max((p[2] - z).abs() * slope);
+        }
+    }
+    let name = format!("{at:?} {up} {t} {} triangles, {far:e} m off, says {:e}", m.tris.len(), m.deviation);
+    println!("{name}");
+    assert!(far <= m.deviation * (1.0 + 1e-9) + 1e-15, "{name}");
+    assert!(m.deviation <= 8.0 * t, "{name}");
+    // Nothing of the surface is farther away than the point is raised.
+    assert!(m.deviation <= 1.1 * up.abs(), "{name}");
+}
+
 /// A detail that lies between the corners, the middles of the sides and the centroids of large
 /// triangles is seen: the mesh follows it, or says how far it is off.
 #[test]
 fn a_bump_narrower_than_a_triangle() {
     for up in [2e-3, 2e-4, 5e-5] {
         for t in [1e-5, 1e-4] {
-            let (body, s) = sheet(up);
-            let m = Joined::of(&body, t).unwrap();
-            // The height of the mesh over (x, y).
-            let height = |x: f64, y: f64| {
-                m.tris.iter().find_map(|t| {
-                    let [a, b, c] = t.map(|i| m.points[i]);
-                    let side = |p: P3, q: P3| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
-                    let (wa, wb, wc) = (side(b, c), side(c, a), side(a, b));
-                    let in_it = wa >= 0.0 && wb >= 0.0 && wc >= 0.0;
-                    in_it.then(|| (wa * a[2] + wb * b[2] + wc * c[2]) / (wa + wb + wc))
-                })
-            };
-            let mut far = 0.0f64;
-            for i in 0..=28 {
-                for j in 0..=28 {
-                    let (u, v) = ((14.0 + f64::from(i) / 7.0 + 1e-6) / 40.0, (6.0 + f64::from(j) / 7.0 + 2e-6) / 40.0);
-                    let p = s.eval(u, v, 0).unwrap().p;
-                    far = far.max((p[2] - height(p[0], p[1]).unwrap()).abs());
-                }
-            }
-            let name = format!("{up} {t} {} triangles, {far:e} m off, says {:e}", m.tris.len(), m.deviation);
-            println!("{name}");
-            assert!(far <= 12.0 * t, "{name}");
-            assert!(far <= 1.5 * m.deviation + 1e-9, "{name}");
+            bump((17, 9), up, t);
         }
+    }
+}
+
+/// Single raised points anywhere on the sheet but on its rim, up or down, high and low against the
+/// chord.
+#[test]
+fn single_raised_points() {
+    let mut rng = Rng::new("raised");
+    for k in 0..60 {
+        let at = (1 + rng.within(0.0, 41.0) as usize, 1 + rng.within(0.0, 41.0) as usize);
+        let up = 1e-4 * 10f64.powf(rng.within(-1.0, 1.3)) * if k % 2 == 0 { 1.0 } else { -1.0 };
+        bump(at, up, 1e-4);
     }
 }
 

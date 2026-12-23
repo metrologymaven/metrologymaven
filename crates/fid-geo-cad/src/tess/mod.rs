@@ -22,6 +22,7 @@ pub mod body;
 mod cut;
 pub mod edge;
 pub mod face;
+mod hull;
 pub mod predicates;
 pub mod refine;
 

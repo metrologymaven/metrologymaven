@@ -105,19 +105,19 @@
 //!    order), then seeds (row-major), only those a triangle uses; each triangle starts at its
 //!    smallest vertex number (orientation kept) and the list is sorted, so the output does not
 //!    depend on memory layout (REQ-006).
-//! 9. **Distance from the surface.** The centroid and the three side midpoints of every triangle
-//!    are measured against the untrimmed surface: an analytic one in closed form, a NURBS one by
-//!    projection from the parameters of the point, which never gives less than the true distance.
-//!    What a triangle spans without noticing is found from the other side: in every knot span of a
-//!    NURBS surface up to [`SPAN_PROBES`]^2 points of the surface are measured against the triangle
-//!    whose part of the chart holds them, so that a detail narrower than a triangle counts.
+//! 9. **Distance from the surface.** On a NURBS surface this is a bound: from the control points
+//!    follows how far the surface over a triangle's part of the chart gets from the plane of the
+//!    triangle at most (`super::hull`), and no detail is too narrow to count. On an analytic surface,
+//!    which has no details, it is a sample: the centroid and the three side midpoints of every
+//!    triangle are measured in closed form, and a point between them can lie a little farther.
 //!    The largest is [`FaceMesh::deviation_m`]. It may be [`FAR_CHORDS`]` * t`, or as many times
 //!    the sagitta of the spacing used, where the grid of rule 5 is least curved, if `max_seeds`
 //!    widened it, and twice the distance of the
-//!    midpoints of the boundary segments, which the caller sampled. Beyond that the face is meshed again with seeds as much closer ([`FaceNote::SeedsCloser`]), as long as that
-//!    helps, on a NURBS surface with the curvature at those points too in rule 5; a face that stays farther away is [`FaceFailReason::FarFromSurface`]. So a triangle
-//!    that runs through the inside of a part never comes out. What lies between
-//!    these points is not measured: a guaranteed bound is GEO.CAD.TESS.REFINE's.
+//!    midpoints of the boundary segments, which the caller sampled. Beyond that the face is meshed again with seeds as much closer
+//!    ([`FaceNote::SeedsCloser`]), as long as that helps. A NURBS surface is meshed again from
+//!    [`NEAR_CHORDS`]` * t` on, first with the curvature at [`SPAN_PROBES`]^2 points of every knot span in
+//!    rule 5. A face that stays farther away is [`FaceFailReason::FarFromSurface`]. So a triangle that
+//!    runs through the inside of a part never comes out.
 //!
 //! # Bounds
 //!
@@ -138,6 +138,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::cut::{self, Chart};
 use super::edge::{EdgeTess, UvError};
+use super::hull::Hull;
 use super::predicates::{incircle, orient};
 use crate::topo::model::{Body, CoedgeIx, FaceIx, LoopIx, Sense, TopologyId};
 use crate::topo::pcurve::{hypot, larger, Pcurves, Surf, DEFAULT_TOL_M};
@@ -167,7 +168,9 @@ pub const REG_PER_CELL: usize = 8;
 /// seed grid has a circumradius of `h / sqrt 2` and stays within `kappa h^2 / 4 = 2 t`; this allows
 /// one of twice that radius.
 pub const FAR_CHORDS: f64 = 8.0;
-/// Most points per direction at which a knot span of a NURBS surface is compared with the mesh.
+/// The same for the first attempt on a NURBS surface: a sagitta for each direction of the seed grid.
+pub const NEAR_CHORDS: f64 = 2.0;
+/// Most points per direction at which a knot span of a NURBS surface is asked for its curvature.
 pub const SPAN_PROBES: usize = 3;
 /// Most times a face is meshed again with closer seeds.
 const MAX_CLOSER: usize = 5;
@@ -392,7 +395,8 @@ pub enum FaceNote {
     /// A sphere was meshed about another axis (rule 3b).
     ChartTurned,
     /// The seeds were set for this chordal tolerance, because those for `chordal_m` left triangles
-    /// too far from the surface (rule 9).
+    /// too far from the surface (rule 9). The same as `chordal_m` when a NURBS surface was only asked
+    /// for its curvature at more places.
     SeedsCloser { chordal_m: f64 },
 }
 
@@ -455,9 +459,10 @@ pub struct FaceMesh {
 }
 
 impl FaceMesh {
-    /// The largest distance between the triangles and the surface at the points of rule 9, metres:
-    /// at the centroid and the side midpoints of each triangle, and at up to nine points of each knot
-    /// span of a NURBS surface. A measurement, not a proven bound.
+    /// The distance between the triangles and the surface (rule 9), metres. On a NURBS surface a
+    /// bound: no point of it is farther from the plane of the triangle that stands for it. On an
+    /// analytic surface the largest of four samples per triangle (its centroid and the middles of its
+    /// sides): what lies between them is not seen, so this is a measurement and not a bound.
     pub fn deviation_m(&self) -> f64 {
         self.deviation_m
     }
@@ -622,7 +627,7 @@ fn distance(s: Surf<'_>, q: [f64; 3], uv: [f64; 2]) -> f64 {
     best
 }
 
-/// Where the knot spans of a NURBS surface are compared with the mesh, along one parameter.
+/// Where the knot spans of a NURBS surface are asked for their curvature, along one parameter.
 pub(super) struct Probes {
     at: Vec<f64>,
     lo: f64,
@@ -666,54 +671,6 @@ impl Probes {
             copy += 1.0;
         }
         out
-    }
-}
-
-/// The largest distance from the triangle `ps` of the surface points in `probes` that lie in its
-/// part `uvs` of the chart.
-fn missed(s: Surf<'_>, probes: &[Probes; 2], uvs: [[f64; 2]; 3], ps: [[f64; 3]; 3]) -> f64 {
-    let side = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
-    let turn = side(uvs[0], uvs[1], uvs[2]);
-    let (lo, hi) = uv_box(uvs.iter().copied());
-    let [us, vs] = [0, 1].map(|k| probes[k].between(lo[k], hi[k]));
-    let mut worst = 0.0;
-    for &v in &vs {
-        for &u in &us {
-            let q = [u, v];
-            if (0..3).any(|k| side(uvs[k], uvs[(k + 1) % 3], q) * turn < 0.0) {
-                continue;
-            }
-            worst = larger(worst, s.point(q).map_or(f64::INFINITY, |p| from_triangle(p, ps)));
-        }
-    }
-    worst
-}
-
-/// The distance of `q` from a triangle.
-fn from_triangle(q: [f64; 3], t: [[f64; 3]; 3]) -> f64 {
-    let normal = cross(sub3(t[1], t[0]), sub3(t[2], t[0]));
-    let mut best = f64::INFINITY;
-    let mut over = true;
-    for k in 0..3 {
-        let (a, along) = (t[k], sub3(t[(k + 1) % 3], t[k]));
-        let e = sub3(q, a);
-        over &= dot3(cross(normal, along), e) >= 0.0;
-        let len2 = dot3(along, along);
-        let x = if len2 > 0.0 { dot3(e, along) / len2 } else { 0.0 };
-        let x = if x < 0.0 { 0.0 } else { smaller(x, 1.0) };
-        let foot = core::array::from_fn(|i| a[i] + x * along[i]);
-        best = smaller(best, norm3(sub3(q, foot)).unwrap_or(f64::INFINITY));
-    }
-    match norm3(normal) {
-        Some(n) if over && n > 0.0 => {
-            let d = dot3(sub3(q, t[0]), normal) / n;
-            if d < 0.0 {
-                -d
-            } else {
-                d
-            }
-        }
-        _ => best,
     }
 }
 
@@ -2089,6 +2046,10 @@ fn run(
             rim = if d.is_finite() { larger(rim, d) } else { rim };
         }
     }
+    let hull = match s {
+        Surf::N(n) => Some(Hull::of(n)),
+        Surf::A(_) => None,
+    };
     let mut deviation_m = 0.0;
     let sign = if reversed { -1.0 } else { 1.0 };
     let mut tris: Vec<[u64; 3]> = Vec::with_capacity(kept.len());
@@ -2135,14 +2096,17 @@ fn run(
             return Err(Fail::OrientationMismatch);
         }
         checks.orientations += 1;
-        let centre = core::array::from_fn(|i| ((ps[0][i] + ps[1][i]) + ps[2][i]) / 3.0);
-        deviation_m = larger(deviation_m, distance(s, centre, c));
-        for k in 0..3 {
-            let j = (k + 1) % 3;
-            deviation_m = larger(deviation_m, distance(s, mid(ps[k], ps[j]), mid(uvs[k], uvs[j])));
-        }
-        if let Some(probes) = &probes {
-            deviation_m = larger(deviation_m, missed(s, probes, uvs, ps));
+        if let Some(hull) = &hull {
+            let mut cells = 0;
+            deviation_m = hull.bound(uvs, ps, deviation_m, chord / 1024.0, &mut cells).at_most;
+            cdt.tick(cells)?;
+        } else {
+            let centre = core::array::from_fn(|i| ((ps[0][i] + ps[1][i]) + ps[2][i]) / 3.0);
+            deviation_m = larger(deviation_m, distance(s, centre, c));
+            for k in 0..3 {
+                let j = (k + 1) % 3;
+                deviation_m = larger(deviation_m, distance(s, mid(ps[k], ps[j]), mid(uvs[k], uvs[j])));
+            }
         }
         for k in 0..3 {
             let (a, b) = (end(x[k]), end(x[(k + 1) % 3]));
@@ -2184,7 +2148,9 @@ fn run(
         }
         checks.boundary_segments += usize::from(kind);
     }
-    let limit_m = FAR_CHORDS * chord + 2.0 * rim;
+    // A detail between the curvature samples shows here first; the next attempt asks every span.
+    let chords = if hull.is_some() && !spans { NEAR_CHORDS } else { FAR_CHORDS };
+    let limit_m = chords * chord + 2.0 * rim;
     if deviation_m > limit_m {
         return Err(Fail::FarFromSurface { deviation_m, limit_m });
     }

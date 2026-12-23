@@ -14,9 +14,10 @@
 //!    three corners and at the centroid; a corner where the surface has no normal (the pole of a sphere) is
 //!    left out. A triangle without an area in space has infinite errors, but one whose boundary edge is a
 //!    pole: nothing of the surface is missing there.
-//!    On a B-spline surface the chordal error also counts the *probes* of the triangle, up to
-//!    [`PROBES_PER_SPAN`] places in every knot span and direction: a detail that is as small as one span
-//!    can lie between the eleven points of a large triangle.
+//!    On a B-spline surface the chordal error is a bound and not a sample: `super::hull` gives from the control
+//!    points how far the surface over the triangle's part of the chart can get from its plane, a sixteenth too
+//!    much at most. A detail that is as small as one knot span can lie between the eleven points of a large
+//!    triangle. These points are then only used to choose where to insert.
 //! 2. **Order.** The error of a triangle over its tolerance, the larger of the two, decides: the largest
 //!    first, and of equal ones the triangle that was made first. A triangle counts as made anew when a
 //!    corner of it changes.
@@ -52,20 +53,16 @@ use std::collections::{BTreeMap, BinaryHeap};
 use super::cut::Chart;
 use super::edge::angle;
 use super::face::{abs, cross, dot3, eval1, norm3, sub3, Cdt, FaceMesh, VertexRef, DEFAULT_MAX_WORK, NONE};
+use super::hull::Hull;
 use super::predicates::orient;
 use crate::topo::model::{Body, FaceIx, Sense, TopologyId};
-use crate::topo::pcurve::{floor, larger, Surf};
+use crate::topo::pcurve::{larger, Surf};
 
 /// Triangles of one face at most, by default: 2 million (REQ-004).
 pub const DEFAULT_MAX_TRIS_FACE: usize = 2_000_000;
 /// A triangle that is thinner than this part of the chordal tolerance is not refined: its normal says nothing
 /// about the surface any more.
 pub const SHORTEST: f64 = 0.01;
-
-/// Probes of a B-spline surface in each knot span and direction, at most; as many as its degree if that is less.
-pub const PROBES_PER_SPAN: usize = 3;
-/// Above this number of probes there are fewer in each span, but never less than one.
-const MANY_PROBES: usize = 1_000_000;
 
 const THIRD: f64 = 1.0 / 3.0;
 /// The samples of a triangle as weights of its corners: the middles of the edges opposite the corners, the
@@ -160,35 +157,6 @@ struct Measure {
     points: [Option<[f64; 2]>; 2],
 }
 
-/// A place of the surface that a triangle has to come near to: in the chart and in space.
-struct Probe {
-    at: [f64; 2],
-    xyz: [f64; 3],
-}
-
-/// The places along one direction of a B-spline surface between `lo` and `hi`: `per` in each knot span, in
-/// every period.
-fn along(knots: &[f64], (start, end): (f64, f64), period: Option<f64>, [lo, hi]: [f64; 2], per: usize) -> Vec<f64> {
-    let mut out = Vec::new();
-    let first = period.map_or(0.0, |p| floor((lo - start) / p));
-    let last = period.map_or(0.0, |p| floor((hi - start) / p));
-    let mut turn = first;
-    // A face covers two periods at most; the bound only makes an end certain.
-    while turn <= last && turn < first + 4.0 {
-        let shift = turn * period.unwrap_or(0.0);
-        for pair in knots.windows(2) {
-            let (a, b) = (larger(pair[0], start), if pair[1] < end { pair[1] } else { end });
-            if a < b {
-                let step = (b - a) / per as f64;
-                let place = |i: usize| (a + (i as f64 + 0.5) * step) + shift;
-                out.extend((0..per).map(place).filter(|x| *x > lo && *x < hi));
-            }
-        }
-        turn += 1.0;
-    }
-    out
-}
-
 /// A triangle in the queue: its error over the tolerance, when it was made, and its place.
 struct Task {
     error: f64,
@@ -225,106 +193,11 @@ struct Work<'a> {
     made: Vec<u64>,
     count: u64,
     heap: BinaryHeap<Task>,
-    probes: Vec<Probe>,
-    /// Of each triangle, the probes in it; one on an edge belongs to one of the two.
-    probes_of: Vec<Vec<u32>>,
+    /// Of a B-spline surface.
+    hull: Option<Hull<'a>>,
 }
 
 impl Work<'_> {
-    /// Lays the probes of a B-spline surface over the mesh.
-    fn lay_probes(&mut self) -> Option<()> {
-        self.probes_of = vec![Vec::new(); self.cdt.tri.len()];
-        let Surf::N(n) = self.surf else { return Some(()) };
-        let mut span = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-        for p in &self.cdt.pts {
-            for ([lo, hi], x) in span.iter_mut().zip(self.uv(*p)) {
-                *lo = if x < *lo { x } else { *lo };
-                *hi = larger(*hi, x);
-            }
-        }
-        let (du, dv) = n.domain();
-        let [pu, pv] = self.surf.periods();
-        let lines = |most: usize| {
-            let per = |degree: usize| degree.clamp(1, most);
-            let us = along(n.knots_u().as_slice(), du, pu, span[0], per(n.degree_u()));
-            let vs = along(n.knots_v().as_slice(), dv, pv, span[1], per(n.degree_v()));
-            (us, vs)
-        };
-        let mut most = PROBES_PER_SPAN;
-        let (mut us, mut vs) = lines(most);
-        while most > 1 && us.len().saturating_mul(vs.len()) > MANY_PROBES {
-            most -= 1;
-            (us, vs) = lines(most);
-        }
-        us.iter_mut().for_each(|u| *u *= self.metric[0]);
-        vs.iter_mut().for_each(|v| *v *= self.metric[1]);
-        let mut taken = vec![false; us.len().checked_mul(vs.len())?];
-        for (t, x) in self.cdt.tri.iter().enumerate() {
-            let [a, b, c] = x.map(|v| self.cdt.pts.get(v as usize).copied());
-            let corners = [a?, b?, c?];
-            let low = corners.iter().fold(f64::INFINITY, |m, p| if p[1] < m { p[1] } else { m });
-            let high = corners.iter().fold(f64::NEG_INFINITY, |m, p| larger(m, p[1]));
-            let rows = vs.partition_point(|v| *v < low)..vs.partition_point(|v| *v <= high);
-            for row in rows {
-                let v = *vs.get(row)?;
-                // Where the line of this row crosses the edges; one place more on each side for the rounding.
-                let mut cut = [f64::INFINITY, f64::NEG_INFINITY];
-                for k in 0..3 {
-                    let (p, q) = (corners[k], corners[(k + 1) % 3]);
-                    if (p[1] <= v && v <= q[1]) || (q[1] <= v && v <= p[1]) {
-                        let ends = if p[1] == q[1] {
-                            [p[0], q[0]]
-                        } else {
-                            [p[0] + (v - p[1]) / (q[1] - p[1]) * (q[0] - p[0]); 2]
-                        };
-                        for u in ends {
-                            cut[0] = if u < cut[0] { u } else { cut[0] };
-                            cut[1] = larger(cut[1], u);
-                        }
-                    }
-                }
-                let from = us.partition_point(|u| *u < cut[0]).saturating_sub(1);
-                let to = (us.partition_point(|u| *u <= cut[1]) + 1).min(us.len());
-                for col in from..to {
-                    let at = [*us.get(col)?, v];
-                    let seen = taken.get_mut(row * us.len() + col)?;
-                    if *seen || !within(corners, at)? {
-                        continue;
-                    }
-                    *seen = true;
-                    let xyz = self.surf.point(self.uv(at)).ok()?;
-                    if !xyz.iter().all(|c| c.is_finite()) {
-                        return None;
-                    }
-                    self.probes_of.get_mut(t)?.push(u32::try_from(self.probes.len()).ok()?);
-                    self.probes.push(Probe { at, xyz });
-                }
-            }
-        }
-        Some(())
-    }
-
-    /// Gives the probes of the triangles around a new point to those that have them now.
-    fn share_probes(&mut self, around: &[u32]) -> Option<()> {
-        self.probes_of.resize(self.cdt.tri.len(), Vec::new());
-        let mut all = Vec::new();
-        for &t in around {
-            all.append(self.probes_of.get_mut(t as usize)?);
-        }
-        all.sort_unstable();
-        for i in all {
-            let at = self.probes.get(i as usize)?.at;
-            for &t in around {
-                let [a, b, c] = self.cdt.t(t).ok()?.map(|v| self.cdt.pts.get(v as usize).copied());
-                if within([a?, b?, c?], at)? {
-                    self.probes_of.get_mut(t as usize)?.push(i);
-                    break;
-                }
-            }
-        }
-        Some(())
-    }
-
     fn uv(&self, at: [f64; 2]) -> [f64; 2] {
         [at[0] / self.metric[0], at[1] / self.metric[1]]
     }
@@ -423,7 +296,21 @@ impl Work<'_> {
         // How far the boundary edges themselves are off, whatever plane goes through them: nothing inside
         // changes that.
         let mut fixed_m = 0.0;
+        let bound = self.hull.as_ref().map(|h| {
+            // A clockwise triangle of the chart is the same one.
+            h.bound(flat.map(|p| self.uv(p)), space, 0.0, 0.125 * self.params.chordal_m, &mut 0)
+        });
+        let near = bound.is_some_and(|b| b.at_most <= self.params.chordal_m);
+        if let Some(b) = bound {
+            if !b.at_most.is_finite() {
+                return None;
+            }
+            chordal_m = b.at_most;
+        }
         for (k, &w) in PATTERN.iter().enumerate() {
+            if near && !(k < 3 && nbr[k] == NONE) {
+                continue;
+            }
             let at = Self::mix(flat, w);
             let uv = self.uv(at);
             let p = self.surf.point(uv).ok()?;
@@ -431,7 +318,7 @@ impl Work<'_> {
             if !off.is_finite() {
                 return None;
             }
-            chordal_m = larger(chordal_m, off);
+            chordal_m = if bound.is_some() { chordal_m } else { larger(chordal_m, off) };
             if k < 3 && nbr[k] == NONE {
                 let (a, b) = (space[(k + 1) % 3], space[(k + 2) % 3]);
                 // Out of the surface only: a boundary edge at a pole has its middle beside it in the chart.
@@ -446,18 +333,15 @@ impl Work<'_> {
                 (most, point) = (off, Some(at));
             }
         }
-        for &i in self.probes_of.get(tri as usize)? {
-            let probe = self.probes.get(i as usize)?;
-            let off = abs(dot3(sub3(probe.xyz, space[0]), unit));
-            chordal_m = larger(chordal_m, off);
-            if off > most {
-                let mut inside = true;
-                for k in (0..3).filter(|&k| nbr[k] == NONE) {
-                    inside &= orient(flat[(k + 1) % 3], flat[(k + 2) % 3], probe.at)? == Ordering::Greater;
-                }
-                if inside {
-                    (most, point) = (off, Some(probe.at));
-                }
+        if let Some(at) = bound.and_then(|b| b.at).filter(|(_, off)| *off > most) {
+            let (place, off) = ([at.0[0] * self.metric[0], at.0[1] * self.metric[1]], at.1);
+            // Not on an edge of the boundary, which is never split.
+            let mut inside = true;
+            for k in (0..3).filter(|&k| nbr[k] == NONE) {
+                inside &= orient(flat[(k + 1) % 3], flat[(k + 2) % 3], place)? == Ordering::Greater;
+            }
+            if inside && !flat.contains(&place) {
+                (most, point) = (off, Some(place));
             }
         }
         let angular_rad = self.turned(*x)?;
@@ -469,7 +353,9 @@ impl Work<'_> {
                 fixed_rad = larger(fixed_rad, 0.5 * angle(a, b));
             }
         }
-        let far = most > self.params.chordal_m && (fixed_m <= self.params.chordal_m || most > 1.5 * fixed_m);
+        // The bound can be over the tolerance where no point that was met is.
+        let over = bound.is_some() && !near && most > 0.5 * self.params.chordal_m;
+        let far = (over || most > self.params.chordal_m) && (fixed_m <= self.params.chordal_m || most > 1.5 * fixed_m);
         // Beside an edge that is off itself a triangle is turned the more the narrower it is.
         let turned = angular_rad > self.params.angular_rad
             && fixed_rad < self.params.angular_rad
@@ -591,7 +477,6 @@ impl Work<'_> {
             }
         }
         around.sort_unstable();
-        self.share_probes(&around)?;
         for t in around {
             self.renew(t)?;
         }
@@ -611,12 +496,6 @@ impl Work<'_> {
         self.put(tri, [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])], true)?;
         Some(())
     }
-}
-
-/// Whether a place lies in a counterclockwise triangle of the chart, its edges included.
-fn within([a, b, c]: [[f64; 2]; 3], at: [f64; 2]) -> Option<bool> {
-    let left = |p, q| orient(p, q, at).map(|o| o != Ordering::Less);
-    Some(left(a, b)? && left(b, c)? && left(c, a)?)
 }
 
 /// The triangulation of a face mesh in its chart: neighbours by their common edge, and none beyond the
@@ -714,14 +593,15 @@ fn refine(
         made: Vec::new(),
         count: 0,
         heap: BinaryHeap::new(),
-        probes: Vec::new(),
-        probes_of: Vec::new(),
+        hull: match surf {
+            Surf::N(n) => Some(Hull::of(n)),
+            Surf::A(_) => None,
+        },
     };
     for uv in &mesh.chart {
         let normal = work.surface_normal(*uv);
         work.normal.push(normal);
     }
-    work.lay_probes()?;
     for edge in split {
         work.halve(*edge)?;
     }
