@@ -240,6 +240,11 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
     for said in &found {
         s.push_str(&format!("warning: {}\n", sanitize(said)));
     }
+    if let Some(CValue::Arr(notes)) = o.get("notes") {
+        for note in notes.iter().filter_map(|n| text(Some(n))) {
+            s.push_str(&format!("note: {note}\n"));
+        }
+    }
     // How something stands that a read shows, such as an old run, with the reason if it did not go well.
     if let (Some(state), Some(why)) = (text(o.get("state")), text(o.get("why"))) {
         s.push_str(&format!("state: {state}\nreason: {why}\n"));

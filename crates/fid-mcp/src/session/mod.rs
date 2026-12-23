@@ -27,6 +27,7 @@ mod rpc;
 mod sanitize;
 
 pub use fid_surface::jobs::Uuid;
+use fid_surface::plain::{on_the_shop_floor, plain_numbers};
 pub use rpc::{
     ProgressToken, RequestId, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
     ERR_NOT_INITIALIZED, ERR_PARSE, ERR_UNSUPPORTED_VERSION, MAX_MESSAGE_DEPTH, MAX_MESSAGE_ELEMENTS,
@@ -1691,7 +1692,13 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         )
     }
 
-    fn dispatch_bus_call<W: Write>(&mut self, call: LongRunningCall<'_>, out: &mut W) -> Result<(), SessionError> {
+    fn dispatch_bus_call<W: Write>(&mut self, mut call: LongRunningCall<'_>, out: &mut W) -> Result<(), SessionError> {
+        // A number without a unit is in SI here. An assistant that meant millimetres reads it and can call again.
+        if let CValue::Obj(args) = &call.cleaned_args {
+            let command = call.entry.tool.command.as_str();
+            let plain = plain_numbers(command, call.entry.effective_params_schema(), args, &|_| true);
+            call.warnings.extend(plain.iter().take(MAX_PLAIN_NOTES).map(|p| p.note(&on_the_shop_floor)));
+        }
         let is_long_running = (call.entry.long_running
             || self.config.long_running_commands.contains(&call.entry.tool.command))
             && call.entry.tool.kind == ToolKind::Direct;
@@ -2552,6 +2559,9 @@ fn mcp_wire_tool(tool: &McpTool) -> CValue {
 /// Before the answer of a call that filed a request. A model that reads only `request_filed` may report the work as
 /// done. The third sentence goes when requests can be approved (D-072).
 const REQUEST_FILED_TEXT: &str = "Nothing has changed: a person has to decide on this request first. If it is approved, everything is checked again. This version cannot approve requests yet, so tell the person what you asked for.\n";
+
+/// Most parameters of a call whose plain numbers are explained.
+const MAX_PLAIN_NOTES: usize = 10;
 
 /// Formats an MCP `CallToolResult` with `AUTO.MCP.TAINT` untrusted-content marking,
 /// `isError`, `structuredContent`, `content`, and optional `_meta.warnings`.

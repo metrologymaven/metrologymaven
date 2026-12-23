@@ -209,7 +209,7 @@ mod tests {
         for rows in [&as_it_is, &assigned, &called] {
             for cmd in [RUN, BATCH] {
                 assert!(sent(cmd, false, r#""2""#, rows).unwrap_err().contains("2mm2 or 2m2"), "{rows}");
-                assert_eq!(sent(cmd, false, r#""2mm2""#, rows).unwrap(), r#""2e-6""#, "{rows}");
+                assert_eq!(sent(cmd, false, r#""2mm2""#, rows).unwrap(), r#""2mm2""#, "{rows}");
             }
         }
         // Made into something else on the way.

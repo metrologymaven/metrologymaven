@@ -438,7 +438,7 @@ fn a_length_in_typed_json_has_its_unit() {
     assert!(one("compare.section_create", &expr("definition", r#""\"single:z=5\"""#)).is_err());
     assert!(one("compare.section_create", &literal("definition", r#""single:Z=5""#)).is_err());
     let area = one("mesh.remove_noise", &expr("min_area", r#""\"2mm2\"""#)).unwrap();
-    assert!(area.contains(r#""min_area":{"literal":"2e-6"}"#), "{area}");
+    assert!(area.contains(r#""min_area":{"literal":"2mm2"}"#), "{area}");
     for other in [r#""a""#, r#""\"2\" + a""#, r#""\"a\" + \"b\"""#] {
         let sent = one("mesh.remove_noise", &expr("min_area", other)).unwrap();
         assert!(sent.contains(&expr("min_area", other)), "{sent}");
@@ -458,7 +458,7 @@ fn a_length_in_typed_json_has_its_unit() {
     };
     assert!(call(&literal("min_area", "\"2\"")).unwrap_err().contains("2mm2 or 2m2"));
     assert!(call(&expr("min_area", r#""\"2\"""#)).unwrap_err().contains("2mm2 or 2m2"));
-    assert!(call(&literal("min_area", "\"2mm2\"")).unwrap().contains(r#""literal":"2e-6""#));
+    assert!(call(&literal("min_area", "\"2mm2\"")).unwrap().contains(r#""literal":"2mm2""#));
     assert!(call(&literal("mesh", "\"5\"")).unwrap().contains(r#""literal":"5""#));
     let point = r#"[{"measured":[0,0,6],"name":"a","nominal":[0,0,5],"normal":[0,0,1]}]"#;
     let why = one("align.run_rps_vector", &literal("points", point)).unwrap_err();

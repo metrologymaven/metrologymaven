@@ -2864,6 +2864,7 @@ dependencies = [
  "fid-program",
  "fid-registry",
  "fid-replay",
+ "fid-surface",
  "fid-types",
 ]
 

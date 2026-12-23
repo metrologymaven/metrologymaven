@@ -179,6 +179,13 @@ impl Computer {
         text
     }
 
+    /// What such a command prints and what it says beside it.
+    pub fn said_with(&self, document: &str, args: &[&str]) -> (String, String) {
+        let out = self.with_document(document, args);
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    }
+
     /// What such a command says that is refused.
     pub fn refused_with(&self, document: &str, args: &[&str]) -> String {
         let out = self.with_document(document, args);

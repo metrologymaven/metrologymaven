@@ -359,6 +359,23 @@ fn a_command_that_cannot_work_is_not_offered() {
     c.end().unwrap();
 }
 
+/// AUTO.CLI.ARGS REQ-015: an assistant that gives a number without a unit is told what it was read as.
+#[test]
+fn a_plain_number_is_explained_to_the_assistant() {
+    let base = temp_dir("mcp-plain");
+    new_project(&base);
+    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/p", "--server", "inspect"]);
+    let mut build = |x: &str| {
+        let args = format!(r#"{{"name":"P","variant":"coords","x":{x},"y":0,"z":0}}"#);
+        assert_eq!(c.run("construct.build_point@1", &args).outcome, Outcome::Committed);
+        let reply = c.ask("tools/call", &format!(r#"{{"name":"construct_build_point","arguments":{args}}}"#));
+        format!("{reply:?}")
+    };
+    let told = build("5");
+    assert!(told.contains("WARNING: `x`: 5 was read as 5 m, which is 5000 mm."), "{told}");
+    assert!(!build(r#"{"unit":"mm","value":"5"}"#).contains("was read as"));
+}
+
 fn ids_in(s: &fid_mcp::modes::EmbeddedSurface, profile: &str) -> Vec<String> {
     s.profile(Some(profile)).unwrap().served.iter().map(|c| c.to_string()).collect()
 }

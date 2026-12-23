@@ -94,9 +94,9 @@ fn a_patch_follows_the_rules_of_its_step() {
             "mesh.remove_noise",
             "min_area",
             &["2", "\"2\""],
-            &[("\"2mm2\"", r#""literal":"2e-6""#), ("\"1e-6m2\"", r#""literal":"1e-6""#)],
+            &[("\"2mm2\"", r#""literal":"2mm2""#), ("\"1e-6m2\"", r#""literal":"1e-6m2""#)],
         ),
-        ("mesh.check_defects", "degenerate_area", &["\"2\""], &[("\"1cm2\"", r#""literal":"1e-4""#)]),
+        ("mesh.check_defects", "degenerate_area", &["\"2\""], &[("\"1cm2\"", r#""literal":"1cm2""#)]),
         (
             "export.cad_step",
             "extents",
@@ -259,4 +259,32 @@ fn a_binding_means_what_the_steps_do_with_it() {
     // The right one gets to the bus, where only a person may run a draft.
     let (code, why) = pc.no(&run(r#"{"area":"2mm2","off":"5mm"}"#));
     assert!(code == ErrorCode::PolicyRefused && why.contains("not_released"), "{why}");
+}
+
+/// REQ-015, AC-14: a number without a unit in a document is in SI, and that is said.
+#[test]
+fn a_plain_number_in_a_document_is_not_taken_in_silence() {
+    let pc = Computer::with_project("plain");
+    let point = r#"{"name":"C","variant":"coords","x":5,"y":0,"z":{"unit":"mm","value":"3"}}"#;
+    let said = |document: &str, args: &[&str]| pc.said_with(document, args);
+    let (out, err) = said(point, &["construct", "build-point"]);
+    assert!(err.contains("note: `x`: 5 was read as 5 m, which is 5000 mm."), "{err}");
+    assert!(!err.contains("`y`") && !err.contains("`z`") && !out.contains("note"), "{out}{err}");
+    // What is typed has its unit, so nothing is said of it.
+    let typed =
+        ["construct", "build-point", "--name", "D", "--variant", "coords", "--x", "5mm", "--y", "0", "--z", "0"];
+    assert!(!pc.said_on_project(&typed).1.contains("note:"));
+
+    // A program that somebody wrote by hand: once when it comes in, and when it is checked.
+    let args = r#"{"mesh":{"literal":"m"},"min_area":{"literal":"2"}}"#;
+    let text = format!(
+        r#"{{"format":"fid-program","format_version":1,"main":[{{"args":{args},"command":"mesh.remove_noise",
+            "kind":"invoke","major":1,"step_id":"{FIRST}"}}],"meta":{{"title":"P"}},"params":[],
+            "program_id":"{E}","subroutines":[],"variables":[]}}"#
+    );
+    std::fs::write(pc.base.join("in/p.json"), text).unwrap();
+    let says = format!("step {FIRST} (mesh.remove_noise@1), `min_area`: 2 was read as 2 m2, which is 2000000 mm2");
+    let brought = pc.read(&["program", "import-draft", "--source", "root:in/p.json"]);
+    assert!(brought.contains(&format!("note: {says}")), "{brought}");
+    assert!(pc.read(&["program", "check", "--program-id", E]).contains(&says));
 }

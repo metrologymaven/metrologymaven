@@ -9,44 +9,7 @@ use fid_num::kdec::Decimal;
 
 use crate::args::{escaped, quantity_value, split_quantity, without_unit};
 
-/// Command, parameter and kind. The kind of `value` is that of the relation in `variant`.
-pub const WRITTEN: [(&str, &str, &str); 35] = [
-    ("align.set_matrix@1", "matrix", "length"),
-    ("align.set_matrix@1", "translation", "length"),
-    ("compare.section_create@1", "definition", "planes"),
-    ("compare.section_slice_cloud@1", "definition", "planes"),
-    ("construct.relate_elements@1", "lower_deviation", "value"),
-    ("construct.relate_elements@1", "nominal", "value"),
-    ("construct.relate_elements@1", "upper_deviation", "value"),
-    ("geo.create_frame@1", "translation", "length"),
-    ("geo.extract_nominal@1", "merge_angle", "angle"),
-    ("geo.extract_nominal@1", "merge_tolerance", "length"),
-    ("geo.extract_nominal@1", "tolerance", "length"),
-    ("geo.grow_selection@1", "radius", "length"),
-    ("geo.project_points@1", "max_distance", "length"),
-    ("geo.query_radius@1", "radius", "length"),
-    ("geo.set_transform@1", "translation", "length"),
-    ("geo.validate_body@1", "tolerance", "length"),
-    ("mesh.check_defects@1", "degenerate_area", "area"),
-    ("mesh.remove_noise@1", "min_area", "area"),
-    ("mesh.repair@1", "degenerate_area", "area"),
-    ("report.move_block_layout@1", "dh", "length"),
-    ("report.move_block_layout@1", "dw", "length"),
-    ("report.move_block_layout@1", "dx", "length"),
-    ("report.move_block_layout@1", "dy", "length"),
-    ("report.move_block_layout@1", "h", "length"),
-    ("report.move_block_layout@1", "w", "length"),
-    ("report.move_block_layout@1", "x", "length"),
-    ("report.move_block_layout@1", "y", "length"),
-    ("report.set_page_layout@1", "footer", "length"),
-    ("report.set_page_layout@1", "header", "length"),
-    ("report.set_page_layout@1", "height", "length"),
-    ("report.set_page_layout@1", "margins", "length"),
-    ("report.set_page_layout@1", "width", "length"),
-    ("view.set_clip@1", "centre", "metres"),
-    ("view.set_clip@1", "half", "metres"),
-    ("view.set_clip@1", "point", "metres"),
-];
+pub use fid_surface::plain::{DEFINED, WRITTEN};
 
 /// Those of them that are objects or lists in JSON, for which the schema has the rule.
 const LISTED: [(&str, &str); 3] =
@@ -151,13 +114,6 @@ fn number_alone(v: &CValue) -> Option<String> {
 /// These are lengths, but for the names of directions.
 const INSIDE: [(&str, &[&str]); 2] =
     [("align.run_321_iterative@1", &["primary", "secondary", "tertiary"]), ("align.run_rps_vector@1", &["points"])];
-/// Definitions with lengths and angles inside, in SI, that have no place for a unit.
-const DEFINED: [(&str, &str); 4] = [
-    ("geo.evaluate_curve@1", "def"),
-    ("geo.evaluate_surface@1", "def"),
-    ("geo.invert_point@1", "def"),
-    ("geo.resolve_selection@1", "camera"),
-];
 /// Members of these that are no length and no angle.
 const PURE: [&str; 27] = [
     "axis",
@@ -639,9 +595,11 @@ fn written(raw: &str, kind: &str) -> Result<String, String> {
                 _ => format!("{value}mm"),
             })
         }
-        // The command takes an area as the bare number of square metres, which nobody has to know.
         given if kind == "area" => given
-            .and_then(|(value, unit)| in_square_metres(value, unit))
+            .and_then(|(value, unit)| {
+                let unit = unit.replace(['\u{b5}', '\u{3bc}'], "u").replace('\u{b2}', "2");
+                in_square_metres(value, &unit).map(|_| format!("{value}{unit}"))
+            })
             .ok_or_else(|| format!("`{}` is not an area with a unit, such as {}", escaped(raw, 60), such_as(kind))),
         // Anything else is for the command to judge, but for a number that the bus could not read.
         None if raw.starts_with(['.', '+', '-']) || raw.ends_with('.') => {

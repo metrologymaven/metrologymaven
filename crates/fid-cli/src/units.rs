@@ -154,6 +154,20 @@ pub(crate) fn lengths(metres: &[f64], units: Option<Units>) -> Option<String> {
     }
 }
 
+/// A quantity in SI as its digits and its unit, as the user reads them and could type them.
+pub(crate) fn shown(kind: &str, x: f64, units: Option<Units>) -> Option<(String, String)> {
+    let quantity = match kind {
+        "length" => Quantity::Length,
+        "area" => Quantity::Area,
+        "angle" => Quantity::Angle,
+        _ => return None,
+    };
+    let walk = Walk { root: None, units: units?, people: true, whole: false };
+    let (digits, unit) =
+        walk.text(x, quantity, 1.0)?.split_once(' ').map(|(d, u)| (d.to_string(), u.replace('^', "")))?;
+    Some((digits, unit))
+}
+
 const NO_SCALE: &str = "in units of the frame, whose scale is not known";
 
 struct Walk<'s> {

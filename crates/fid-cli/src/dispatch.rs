@@ -917,11 +917,28 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
         }
     }
     let (given, tried) = (given(&invocation.params), is_trial(&invocation.params));
+    // What came in a document has its units in the schema; a reader is told where nobody said one.
+    let plain = match (&invocation.params, view.params.get(id.as_str())) {
+        (CValue::Obj(all), Some(schema)) => {
+            let from_a_document = |name: &str| !flags.typed.contains(name) || flags.read.contains(name);
+            fid_surface::plain::plain_numbers(id.as_str(), schema, all, &from_a_document)
+        }
+        _ => Vec::new(),
+    };
     let envelope = send(target, clock, keys, progress, invocation, timeout);
     let envelope = target.advice().on(envelope);
     if is_absent_answer(&envelope) {
         let (outcome, tree) = absent_refusal(view, &id, argv);
         return crate::render_outcome(&tree, version, outcome, stdout, stderr);
+    }
+    if envelope.error.is_none() {
+        let mut out = Output::new(json, stdout, stderr);
+        for one in plain.iter().take(MOST_NOTES) {
+            out.log(&format!("note: {}", one.note(&|kind, x| crate::units::shown(kind, x, units))));
+        }
+        if plain.len() > MOST_NOTES {
+            out.log(&format!("note: and {} more parameters with such numbers", plain.len() - MOST_NOTES));
+        }
     }
     let people = view.terminal.map(|width| People {
         width,
@@ -953,6 +970,9 @@ impl<K: KeySource> KeySource for Lent<&mut K> {
         self.0.next_key()
     }
 }
+
+/// Most notes about numbers without a unit.
+const MOST_NOTES: usize = 10;
 
 /// The steps of `program` as `program.show` has them, and whether these are of an open draft.
 fn steps_of<C: MonotonicClock, K: KeySource>(
