@@ -528,7 +528,28 @@ impl Subject {
             is_seen = is_seen || back::has_border(part, cancelled).ok_or(HandlerError::Cancelled)?;
         }
         if is_seen {
+            // A picture that has room for its key without this line is not refused for it.
+            let fits = |s: &Self| views.first().is_none_or(|v| s.panel(v).is_ok());
+            let had_room = fits(self);
             self.remark(back::WORDS)?;
+            if had_room && !fits(self) {
+                self.take_back_remark()?;
+                self.hint(&format!("no room in the key to say \"{}\"; a larger picture says it", back::WORDS));
+            }
+        }
+        Ok(())
+    }
+
+    fn take_back_remark(&mut self) -> Result<(), Refusal> {
+        match (&mut self.legend, &mut self.notes) {
+            (Some((legend, _)), _) => {
+                legend.remarks.pop();
+                self.about.insert("legend".into(), legend.to_value());
+                self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
+            }
+            (None, notes) => {
+                notes.as_mut().and_then(|n| n.facts.pop());
+            }
         }
         Ok(())
     }

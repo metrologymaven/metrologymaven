@@ -627,14 +627,18 @@ fn the_committed_results_are_drawn_each_with_its_own_legend() {
         let shown = [which, ("legend", V::Bool(true)), ("start_view", text("fit:top"))];
         let e = send(&mut files(&base), RENDER, turntable(3., &shown));
         assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
-        manifest(&dir, &e)
+        let said = words(find(e.result.as_ref().unwrap(), "notes").unwrap());
+        (manifest(&dir, &e), said.iter().any(|w| w.contains("no room in the key to say \"Hatched or dull")))
     };
     let images = |m: &std::collections::BTreeMap<String, V>| -> Vec<String> {
         let V::Arr(f) = &m["frames"] else { panic!() };
         f.iter().map(|f| text_at(f, &["image"]).unwrap()).collect()
     };
     let (one, other) = (alone(("field", text(&narrow))), alone(("field", text(&field))));
-    let two = alone(("fields", V::Arr(vec![text(&narrow), text(&field)])));
+    // The key of the first one is full, so the answer says how a back is drawn, and the film is made all the same.
+    assert!(one.1 && !other.1);
+    let ((one, _), (other, _)) = (one, other);
+    let two = alone(("fields", V::Arr(vec![text(&narrow), text(&field)]))).0;
     let (one, other) = (images(&one), images(&other));
     assert_eq!(images(&two), [&one[0], &other[1], &other[2]].map(String::clone));
     assert!(one.iter().all(|i| !other.contains(i)));
