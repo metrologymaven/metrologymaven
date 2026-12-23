@@ -5,7 +5,7 @@ use super::data::{end_of, Data, Origin, Place, SourceFile, Value};
 use super::left_out;
 use super::places::{self, Points};
 use super::run::{self, RunPart};
-use super::scans::Comparisons;
+use super::scans::{Comparisons, Fact};
 use super::{bad, obj, State, VERSION};
 use crate::capture::report::Picture;
 use fid_bus::error::BusError;
@@ -561,11 +561,14 @@ fn one_of(names: BTreeSet<&str>, plural: &str, none: &str) -> String {
 }
 
 /// What the report is about, and of when.
-fn subject(data: &Data, comparisons: &Comparisons, run: Option<&RunPart>, state: &State) -> String {
+///
+/// `titled` says that the title above it is the name of the project.
+fn subject(data: &Data, comparisons: &Comparisons, run: Option<&RunPart>, state: &State, titled: bool) -> String {
     let parts = data.values.iter().filter_map(|i| i.part.as_deref()).collect();
     let mut measured: Vec<&str> = data.values.iter().filter_map(|i| i.measured.as_deref()).collect();
     measured.sort_unstable();
-    let mut lines = vec![format!("Project: {}", state.label)];
+    let project = (!titled).then(|| format!("Project: {}", state.label));
+    let mut lines: Vec<String> = project.into_iter().collect();
     lines.extend(run.map(RunPart::subject));
     lines.extend(data.stated.iter().cloned());
     lines.extend(comparisons.subject());
@@ -594,8 +597,15 @@ fn subject(data: &Data, comparisons: &Comparisons, run: Option<&RunPart>, state:
     lines.join("\n")
 }
 
-fn fact_rows(facts: &[(String, String)]) -> Vec<Vec<CValue>> {
-    facts.iter().map(|(what, is)| vec![cell(what), number(is)]).collect()
+fn fact_rows(facts: &[(String, Fact)]) -> Vec<Vec<CValue>> {
+    let is = |fact: &Fact| match (number(&fact.shown), &fact.number) {
+        (CValue::Obj(mut cell), Some(number)) => {
+            cell.insert("number".to_owned(), string(number));
+            CValue::Obj(cell)
+        }
+        (cell, _) => cell,
+    };
+    facts.iter().map(|(what, fact)| vec![cell(what), is(fact)]).collect()
 }
 
 fn alignment(view: &dyn StateView, run: Option<&RunPart>, data: &Data, compared: bool) -> String {
@@ -788,6 +798,10 @@ pub(super) fn add(
         page.blocks = without_empty_tables(without_decisions(std::mem::take(&mut page.blocks), &sentence));
     }
 
+    let title = of.as_ref().map(|(_, title)| title.clone()).filter(|title| !title.trim().is_empty());
+    let title = title.unwrap_or_else(|| "Measurement report".to_owned());
+    // A name that is the title and the project at once is said once.
+    let titled = title.trim() == state.label.trim();
     let imported = data.values.iter().any(Value::imported);
     let measured = data.values.iter().any(|i| !i.imported());
     let heading = match (measured, imported) {
@@ -795,7 +809,7 @@ pub(super) fn add(
         (true, false) => &format!("Measured in {}", data.here),
         (true, true) => "All values, and where they come from",
     };
-    blocks.add_text("subject", &subject(data, comparisons, run, state))?;
+    blocks.add_text("subject", &subject(data, comparisons, run, state, titled))?;
     let known = !data.values.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
     let mut first = run.map(RunPart::first).unwrap_or_default();
     first.extend(comparisons.largest());
@@ -919,7 +933,7 @@ pub(super) fn add(
         true => "Not evaluated. What a source file states stands with its values.",
         false => "Not evaluated.",
     };
-    let mut facts = vec![
+    let mut facts: Vec<(String, String)> = vec![
         ("Alignment".to_owned(), alignment(view, run, data, !comparisons.all.is_empty())),
         ("Uncertainty".to_owned(), uncertain(&data.values).unwrap_or_else(|| stated.to_owned())),
         ("Signed".to_owned(), signed(view)),
@@ -934,13 +948,12 @@ pub(super) fn add(
     for (id, label) in &data.stages {
         facts.push((format!("ID of {}", labels.get(id).unwrap_or(label)), id.to_string()));
     }
+    let mut facts: Vec<(String, Fact)> = facts.into_iter().map(|(what, is)| (what, is.into())).collect();
     facts.extend(run.map(RunPart::facts).unwrap_or_default());
     blocks.add_table("facts", &["", ""], fact_rows(&facts))?;
     let below = std::mem::take(&mut blocks.made);
 
-    let title = of.map(|(_, title)| title).filter(|title| !title.trim().is_empty());
-    let title = title.unwrap_or_else(|| "Measurement report".to_owned());
-    let footer = format!("{title}, {}", state.label);
+    let footer = if titled { title.clone() } else { format!("{title}, {}", state.label) };
     let title = blocks.text("title.heading", &title)?;
     // The first page gets what the report is about, and the last one its sources. Any other page that nobody put
     // anything on, not even a header or a footer, would come out blank.

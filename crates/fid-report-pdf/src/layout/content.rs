@@ -88,6 +88,13 @@ pub struct Table {
     pub form: Option<Form>,
 }
 
+impl Table {
+    /// Whether it has names with what they are: such a table needs no titles.
+    pub fn is_facts(&self) -> bool {
+        self.form.is_none() && self.titles.len() == 2 && self.titles.iter().all(|title| title.text.is_empty())
+    }
+}
+
 /// A table with a ruled box around every cell.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Form {

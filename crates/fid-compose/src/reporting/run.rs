@@ -203,7 +203,7 @@ impl RunPart {
                     .to_owned(),
             ),
         ]
-        .map(|(what, is)| (what.to_owned(), is))
+        .map(|(what, is)| (what.to_owned(), is.into()))
         .into()
     }
 }

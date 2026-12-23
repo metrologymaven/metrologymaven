@@ -160,7 +160,7 @@ fn picture(out: &mut String, picture: &Picture, file: &[u8]) {
 /// The rows of a group are one `tbody`. The name at its head spans the rows that leave theirs empty.
 fn table(out: &mut String, table: &Table, longest: usize) {
     let Some(form) = &table.form else {
-        out.push_str("<table>\n");
+        out.push_str(if table.is_facts() { "<table style=\"width:100%\">\n" } else { "<table>\n" });
         return rows(out, table, longest);
     };
     out.push_str("<table class=\"f\">\n");

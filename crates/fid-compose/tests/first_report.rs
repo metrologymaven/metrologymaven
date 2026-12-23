@@ -794,8 +794,8 @@ fn a_scan_comparison_is_in_the_report() {
             "Points compared 3",
             "Points without a match 0",
             "Lowest deviation (B in the picture) -0.0100 mm",
-            "Highest deviation (A in the picture) 0.0150 mm",
-            "Mean deviation 0.0030 mm",
+            "Highest deviation (A in the picture) +0.0150 mm",
+            "Mean deviation +0.0030 mm",
             "Uncertainty not evaluated",
             "Alignment None. The scan was compared in the coordinates that it came in.",
             "so this report does not decide whether a part conforms.",
@@ -810,7 +810,8 @@ fn a_scan_comparison_is_in_the_report() {
         let order = [
             "Scan: scan",
             "Reference: points calculated in this project (",
-            "Highest deviation 0.0150 mm at x 1.2000 mm, y 1.3000 mm, z 0.0150 mm (A in the picture), lowest -0.0100 mm",
+            "The scan was not aligned: its deviations are in the coordinates that it came in.",
+            "Highest deviation +0.0150 mm at x 1.2000 mm, y 1.3000 mm, z 0.0150 mm (A in the picture), lowest -0.0100 mm",
             "Scan comparison 1 of 1",
             "Isometric view, seen from",
             "Points compared 3",
@@ -823,6 +824,77 @@ fn a_scan_comparison_is_in_the_report() {
             assert!(!shown.contains(decided), "{decided}: {shown}");
         }
     }
+}
+
+/// The first picture is taken from outside of the material: from behind, a bump would look like a hollow. A deviation
+/// has the sign of its label, and the tables for a program have it without a plus.
+#[test]
+fn a_picture_shows_the_front_of_the_scan() {
+    let pc = Computer::new("front");
+    let other = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != other).unwrap();
+    // On the lower face of the wedge, which faces down, a bump at (40, 20) and a dent at (80, 40).
+    let under = |x: f64, y: f64| match (x, y) {
+        (40., 20.) => -0.2,
+        (80., 40.) => 0.3,
+        _ => 0.,
+    };
+    // The same on a triangle of the upper face, which leans to -x and -y.
+    let over = |x: f64, y: f64| 30. + x / 8. + (60. - 30. - 110. / 8.) / 65. * y - under(x, y);
+    let grid = |z: &dyn Fn(f64, f64) -> f64| {
+        let at = |i: usize| (f64::from(i as u32 % 11) * 10. + 10., f64::from(i as u32 / 11) * 10. + 10.);
+        let inside = (0..55).map(at).filter(|(x, y)| *x <= 90. && y / x < 0.55);
+        inside.map(|(x, y)| format!("{x} {y} {:.9}", z(x, y))).collect::<Vec<_>>().join("; ")
+    };
+    for (name, points, from) in [("under", grid(&under), "+x, +y and -z"), ("over", grid(&over), "-x, -y and +z")] {
+        let scan = element(&pc, &["geo", "create-point-set", "--name", name, "--unit", "mm", "--coordinates", &points]);
+        let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
+        let CValue::Obj(made) = pc.done(&[&compare[..], &["--max-distance", "1 mm"]].concat()) else { panic!() };
+        let CValue::Arr(made) = &made["outputs"] else { panic!() };
+        let field = text(&made[0], &["element"]);
+        let id = new_report(&pc);
+        for (format, shown) in all_formats(&pc, &id, name) {
+            match format {
+                "PDF" | "HTML" => {
+                    let said =
+                        format!("Isometric view, seen from {from}. A is the highest deviation, B the lowest one.");
+                    assert!(shown.contains(&said), "{format}: {shown}");
+                    assert!(!shown.contains("the next picture shows"), "{format}: {shown}");
+                    assert!(shown.contains("Highest deviation (A in the picture) +0."), "{format}: {shown}");
+                }
+                // A program finds the number without a plus and without a sign for a text in front of it.
+                "XLSX" => assert!(shown.contains("Highest deviation (A in the picture) 0."), "{shown}"),
+                _ => assert!(shown.contains("Highest deviation (A in the picture),0."), "{shown}"),
+            }
+        }
+        pc.done(&["report", "exclude-result", "--result", &field, "--reason", "seen"]);
+    }
+}
+
+/// A report that is called as its project says the name once in its head and once in its footer.
+#[test]
+fn a_name_of_the_project_and_the_report_is_said_once() {
+    let pc = Computer::new("name");
+    let exported = |title: &str, name: &str| {
+        let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", title]);
+        let id = text(&made, &["report_id"]);
+        let file = |command: &str, end: &str| {
+            let name = format!("{name}.{end}");
+            pc.done(&["report", command, "--resolved", &id, "--root", "root:out", "--name", &name]);
+            std::fs::read(pc.base.join("out").join(name)).unwrap()
+        };
+        let html = html_texts(&String::from_utf8(file("export-html", "html")).unwrap());
+        // What the first page says, the HTML in lines, since a name can have blanks.
+        (html.join("\n"), pdf_pages(&file("export-pdf", "pdf")).remove(0))
+    };
+    let (html, page) = exported("Housing", "other");
+    let label = html.lines().find_map(|line| line.strip_prefix("Project: ")).unwrap().to_owned();
+    assert!(page.contains(&format!("Housing, {label} · Page 1 of")), "{page}");
+    let (html, page) = exported(&label, "same");
+    assert_eq!(html.matches(&label).count(), 1, "{html}");
+    // Once in the head and once in the footer.
+    assert_eq!(page.matches(&label).count(), 2, "{page}");
+    assert!(page.contains(&format!("{label} · Page 1 of")), "{page}");
 }
 
 /// Without anything that can draw, the report says so in the place of the picture and is written all the same.
@@ -905,7 +977,7 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     let told =
         format!("Alignment by picked point pairs ({on}). An agent or a script made or changed it. It is a proposal");
     let now = shown("now");
-    for fact in [&told, "It was made from numbers only", "Highest deviation (A in the picture) 0.0150 mm"] {
+    for fact in [&told, "It was made from numbers only", "Highest deviation (A in the picture) +0.0150 mm"] {
         assert!(now.contains(fact), "{fact}: {now}");
     }
     assert!(!now.contains("utdated") && !now.contains("OUTDATED"), "{now}");

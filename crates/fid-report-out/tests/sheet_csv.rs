@@ -579,3 +579,19 @@ fn ac8_numbers_with_decimal_commas() {
     let CValue::Obj(event) = prepare(&comma, &root.sink(), Principal::Agent).unwrap().event() else { panic!() };
     assert_eq!(event["decimal_mark"], CValue::Str("comma".into()));
 }
+
+/// A plus and groups of digits are for a reader. A file for a program has the number without them.
+#[test]
+fn a_number_has_no_plus_and_no_groups_in_a_file() {
+    for header in [r#""","""#, r#""Name","Is""#] {
+        let row = |shown: &str, number: &str| {
+            format!(r#"[{{"kind":"text","text":"A"}},{{"kind":"source_value","number":"{number}","text":"{shown}"}}]"#)
+        };
+        let rows = [row("19 980", "19980"), row("1 234 567", "1234567")].join(",");
+        let csv = csv_of(&format!(r#"{{"header":[{header}],"rows":[{rows}],"schema":"resolved_table@1"}}"#));
+        assert!(csv.contains("A,19980") && csv.contains("A,1234567") && !csv.contains(' '), "{csv}");
+        let rows = row("+0.2030 mm", "0.2030 mm");
+        let csv = csv_of(&format!(r#"{{"header":[{header}],"rows":[{rows}],"schema":"resolved_table@1"}}"#));
+        assert!(csv.contains("A,0.2030") && !csv.contains('+'), "{csv}");
+    }
+}

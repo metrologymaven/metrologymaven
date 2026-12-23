@@ -17,7 +17,48 @@ use fid_view::draw::Point;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What is known, and what it is.
-pub(super) type Facts = Vec<(String, String)>;
+pub(super) type Facts = Vec<(String, Fact)>;
+
+/// What a report says in a cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Fact {
+    pub shown: String,
+    /// The same for a program that calculates with it, where the shown text has a plus or groups of digits.
+    pub number: Option<String>,
+}
+impl From<String> for Fact {
+    fn from(shown: String) -> Self {
+        Self { shown, number: None }
+    }
+}
+impl Fact {
+    /// A number of points, as `19 980`.
+    fn count(n: u64) -> Self {
+        let digits = n.to_string();
+        let mut shown = String::new();
+        for (i, digit) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                shown.push(' ');
+            }
+            shown.push(digit);
+        }
+        Self { number: Some(digits).filter(|digits| *digits != shown), shown }
+    }
+
+    /// A deviation, as `+0.2030 mm`. `None` stands for a comparison without a compared point.
+    fn deviation(metres: Option<f64>) -> Result<Self, BusError> {
+        let Some(metres) = metres else { return Ok(millimetres(None)?.into()) };
+        let (shown, number) = (signed(metres)?, length(metres)?);
+        Ok(Self { number: Some(number).filter(|number| *number != shown), shown })
+    }
+}
+
+/// Millimetres to 0.1 µm with a plus or a minus. Nothing stands before a zero.
+fn signed(metres: f64) -> Result<String, BusError> {
+    let shown = length(metres)?;
+    let plus = metres > 0. && shown.bytes().any(|b| (b'1'..=b'9').contains(&b));
+    Ok(if plus { format!("+{shown}") } else { shown })
+}
 
 /// Millimetres to 0.1 µm. `None` stands for a comparison without a compared point.
 pub(super) fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
@@ -184,6 +225,8 @@ pub(super) struct Comparisons {
 struct About {
     scan: String,
     reference: String,
+    /// How the scan came to lie on the reference, as a line.
+    alignment: String,
     /// When the scan was imported.
     imported: Option<String>,
     /// The highest and the lowest deviation with their places.
@@ -202,10 +245,13 @@ impl Comparisons {
         let imported =
             |about: &About| about.imported.as_ref().map_or_else(String::new, |at| format!(", imported {at}"));
         if let [one] = self.about.as_slice() {
-            return vec![format!("Scan: {}{}", one.scan, imported(one)), format!("Reference: {}", one.reference)];
+            let [scan, reference] = [&one.scan, &one.reference];
+            let scan = format!("Scan: {scan}{}", imported(one));
+            return vec![scan, format!("Reference: {reference}"), one.alignment.clone()];
         }
         let line = |(n, about): (usize, &About)| {
-            format!("Scan of comparison {}: {}{}. Reference: {}", n + 1, about.scan, imported(about), about.reference)
+            let About { scan, reference, alignment, .. } = about;
+            format!("Scan of comparison {}: {scan}{}. Reference: {reference}. {alignment}", n + 1, imported(about))
         };
         let lines = self.about.iter().enumerate().take(Self::FIRST).map(line);
         lines.chain(self.others()).collect()
@@ -271,6 +317,18 @@ fn doubt(code: &str) -> String {
             "It was made from numbers only, so nothing shows that it belongs to this scan.".to_owned()
         }
         other => format!("The project recorded a doubt about it that this version does not know: {other}."),
+    }
+}
+
+/// The line of the first page about the alignment `id` of a comparison. What is doubtful about it stands further down.
+fn aligned(id: &str, behind: Option<&Behind>) -> String {
+    match behind {
+        _ if id == "identity" => {
+            "The scan was not aligned: its deviations are in the coordinates that it came in.".to_owned()
+        }
+        None => "Alignment: one that this project does not follow".to_owned(),
+        Some(Behind { kind, recalled: Some(name), .. }) => format!("Alignment: {kind}, by the saved method \"{name}\""),
+        Some(Behind { kind, .. }) => format!("Alignment: {kind}"),
     }
 }
 
@@ -572,34 +630,35 @@ fn facts(
             (fid_num::red::sum_sq(&values).map_err(|_| bad("the deviations cannot be summed up"))? / n as f64).sqrt(),
         ),
     };
-    let mut what = vec![
-        ("Scan", names.of(actual)),
-        ("Reference", reference),
-        ("Points compared", stats.valid.to_string()),
-        ("Points without a match", stats.no_match.to_string()),
-        ("Points left out", stats.excluded.to_string()),
-        (&lowest, millimetres(stats.min)?),
-        (&highest, millimetres(stats.max)?),
-        ("Mean deviation", millimetres(stats.mean)?),
-        ("RMS deviation", millimetres(rms)?),
-        ("Uncertainty", "not evaluated".to_owned()),
-        ("Alignment", alignment(&from.alignment_id, applied.behind.as_ref(), &made_from, &applied.doubts)),
-        ("Method", from.algorithm_id.to_string()),
-        ("Search distance", millimetres(Some(from.max_distance_m))?),
+    let alignment = alignment(&from.alignment_id, applied.behind.as_ref(), &made_from, &applied.doubts);
+    let mut what: Vec<(&str, Fact)> = vec![
+        ("Scan", names.of(actual).into()),
+        ("Reference", reference.into()),
+        ("Alignment", alignment.into()),
+        ("Points compared", Fact::count(stats.valid)),
+        ("Points without a match", Fact::count(stats.no_match)),
+        ("Points left out", Fact::count(stats.excluded)),
+        (&lowest, Fact::deviation(stats.min)?),
+        (&highest, Fact::deviation(stats.max)?),
+        ("Mean deviation", Fact::deviation(stats.mean)?),
+        ("RMS deviation", millimetres(rms)?.into()),
+        ("Uncertainty", "not evaluated".to_owned().into()),
+        ("Method", from.algorithm_id.to_string().into()),
+        ("Search distance", millimetres(Some(from.max_distance_m))?.into()),
     ];
     // Said only where it is so, right below the points that they are among.
     let below = what.iter().position(|(what, _)| *what == "Points left out").unwrap_or(what.len());
-    what.splice(below..below, unsure(field)?);
+    what.splice(below..below, unsure(field)?.into_iter().map(|(what, is)| (what, is.into())));
     // In the coordinates of the reference, right below each of the two.
     for (at, name) in places.into_iter().flatten().zip(["Highest deviation at", "Lowest deviation at"]) {
         let after = if name.starts_with("Highest") { &highest } else { &lowest };
         let row = what.iter().position(|(what, _)| *what == after.as_str()).map_or(what.len(), |row| row + 1);
-        what.insert(row, (name, place(at)?));
+        what.insert(row, (name, place(at)?.into()));
     }
     let mut facts: Facts = what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect();
     // A table that stands alone, as in a CSV file, says which pictures belong to it.
     let all = pictures.into_iter().flat_map(|pictures| &pictures.all);
-    facts.extend(all.map(|picture| ("SHA-256 of the picture".to_owned(), picture.digest.as_str().to_owned())));
+    facts.extend(all.map(|picture| ("SHA-256 of the picture".to_owned(), picture.digest.as_str().to_owned().into())));
     Ok(facts)
 }
 
@@ -615,7 +674,7 @@ fn largest(
     let said = |value: f64, at: Option<Point>, letter: Option<&String>| {
         let at = at.map(place).transpose()?.map_or_else(String::new, |at| format!(" at {at}"));
         let letter = letter.map_or_else(String::new, |letter| format!(" ({letter})"));
-        Ok::<_, BusError>(format!("{}{at}{letter}", length(value)?))
+        Ok::<_, BusError>(format!("{}{at}{letter}", signed(value)?))
     };
     let high = said(max, high, pictures.map(|p| &p.highest))?;
     let low = said(min, low, pictures.map(|p| &p.lowest))?;
@@ -745,6 +804,7 @@ pub(super) fn read(
         let mut said = facts(actual, field, &names, &applied, drawn.as_ref(), places)?;
         out.about.push(About {
             reference: reference.map_or_else(|| "not in the project any more".to_owned(), |id| names.of(id)),
+            alignment: aligned(&field.provenance().alignment_id, applied.behind.as_ref()),
             imported: time(actual).map(|at| super::about::time(&at)),
             largest: largest(field, drawn.as_ref(), places)?,
             outside: None,
@@ -756,11 +816,11 @@ pub(super) fn read(
         }
         // Right below the name of the scan, before any number.
         if let Some(what) = remark(actual) {
-            said.insert(said.len().min(1), ("Remark on the scan".to_owned(), what));
+            said.insert(said.len().min(1), ("Remark on the scan".to_owned(), what.into()));
         }
         if let Some(what) = reference.and_then(of_reference) {
             let at = said.iter().position(|(what, _)| what == "Reference").map_or(said.len(), |at| at + 1);
-            said.insert(at, ("Remark on the reference".to_owned(), what));
+            said.insert(at, ("Remark on the reference".to_owned(), what.into()));
         }
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
@@ -818,7 +878,8 @@ pub(super) fn read(
     for (id, why) in state.unread.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id))) {
         out.unread.push(*id);
         out.elements.insert(*id);
-        out.all.push(vec![("Result".to_owned(), id.to_string()), ("Not shown".to_owned(), format!("{why}."))]);
+        let result = ("Result".to_owned(), id.to_string().into());
+        out.all.push(vec![result, ("Not shown".to_owned(), format!("{why}.").into())]);
     }
     Ok(out)
 }
@@ -867,6 +928,25 @@ mod tests {
             "know: new_doubt",
         ] {
             assert!(shown.contains(said), "{said}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_deviation_has_a_sign_and_a_large_number_has_groups() {
+        for (metres, shown, number) in [
+            (0.000203, "+0.2030 mm", Some("0.2030 mm")),
+            (-0.000297, "-0.2970 mm", None),
+            (0., "0.0000 mm", None),
+            (1e-9, "0.0000 mm", None),
+        ] {
+            let fact = Fact::deviation(Some(metres)).unwrap();
+            assert_eq!((fact.shown.as_str(), fact.number.as_deref()), (shown, number));
+        }
+        for (n, shown, number) in
+            [(999, "999", None), (19_980, "19 980", Some("19980")), (1_234_567, "1 234 567", Some("1234567"))]
+        {
+            let fact = Fact::count(n);
+            assert_eq!((fact.shown.as_str(), fact.number.as_deref()), (shown, number));
         }
     }
 

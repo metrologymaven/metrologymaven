@@ -1012,7 +1012,13 @@ fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>
             used += c.good;
             group.push(c);
         }
-        groups.push(fit(&group, room).ok_or_else(|| widest.refused("columns that are", shaper))?.0);
+        let mut group = fit(&group, room).ok_or_else(|| widest.refused("columns that are", shaper))?.0;
+        let all: i64 = group.iter().map(|column| column.width).sum();
+        // Names with what they are, as a table without titles has them, are as wide as the text and the pictures.
+        if let (Some(last), true) = (group.last_mut(), table.is_facts() && all < room) {
+            last.width += room - all;
+        }
+        groups.push(group);
     }
     Ok(groups)
 }
