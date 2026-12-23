@@ -1633,7 +1633,7 @@ impl RunHost for Desk {
             for file in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
                 if file.file_name().unwrap().to_string_lossy().starts_with("t-") {
                     std::fs::copy(folder.join("cube.3mf"), &file).unwrap();
-                    std::fs::OpenOptions::new().append(true).open(&file).unwrap().set_len(1).unwrap();
+                    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(1).unwrap();
                 }
             }
         }

@@ -168,7 +168,8 @@ fn ac3_the_program_checks_this_machine_and_writes_nothing() {
     assert_eq!(report.to_json().unwrap(), run.stdout);
     assert!(run.stderr.is_empty(), "{}", String::from_utf8_lossy(&run.stderr));
     assert!(report.redacted && !String::from_utf8_lossy(&run.stdout).contains("doctor-test-user"));
-    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "the home folder was written to");
+    let written: Vec<_> = std::fs::read_dir(&home).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(written.is_empty(), "the home folder was written to: {written:?}");
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
     let text = fid(&program, &home, &["doctor"]);
     assert!(String::from_utf8_lossy(&text.stdout).starts_with("Metrology Maven doctor report\n"));
