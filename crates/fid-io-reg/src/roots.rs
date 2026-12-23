@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -311,12 +311,42 @@ impl ExportTarget {
             Err(e) => Err(io_err(e)),
         }
     }
+
+    /// What is in the target now, read through the held folder handle: `None` if there is nothing, no plain
+    /// file, or one of more than `max` bytes. A link is not followed, since it can lead anywhere.
+    pub fn read_existing(&self, max: u64) -> Result<Option<Vec<u8>>, IoError> {
+        if self.final_link {
+            return Ok(None);
+        }
+        match self.dir.symlink_metadata(&self.name) {
+            Ok(meta) if meta.is_file() && meta.len() <= max => {}
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_err(e)),
+        }
+        // A link that takes its place now cannot lead out of the folder either.
+        let file = self.dir.open(&self.name).map_err(io_err)?;
+        let mut bytes = Vec::new();
+        // It may have grown since it was looked at.
+        file.take(max.saturating_add(1)).read_to_end(&mut bytes).map_err(io_err)?;
+        Ok(Some(bytes).filter(|bytes| u64::try_from(bytes.len()).is_ok_and(|len| len <= max)))
+    }
 }
 
-#[derive(Debug, Clone)]
+/// Opens the folder of a root.
+type OpenRoot = Box<dyn Fn() -> Result<Dir, IoError> + Send + Sync>;
+
 struct RootEntry {
     access: RootAccess,
     path: PathBuf,
+    /// Opens the folder instead of its name, and only the one that is approved.
+    open: Option<OpenRoot>,
+}
+
+impl fmt::Debug for RootEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RootEntry").field("access", &self.access).field("path", &self.path).finish_non_exhaustive()
+    }
 }
 
 /// A test hook run between the link walk and the open (feature `test-hooks` only).
@@ -361,7 +391,19 @@ impl RootSet {
 
     /// Adds or replaces a root.
     pub fn insert(&mut self, id: RootId, access: RootAccess, path: impl Into<PathBuf>) {
-        self.roots.insert(id, RootEntry { access, path: path.into() });
+        self.roots.insert(id, RootEntry { access, path: path.into(), open: None });
+    }
+
+    /// Adds or replaces a root whose folder `open` opens, instead of whatever is at `path` at that moment.
+    /// Files are read and written below what it gives.
+    pub fn insert_opened(
+        &mut self,
+        id: RootId,
+        access: RootAccess,
+        path: impl Into<PathBuf>,
+        open: impl Fn() -> Result<Dir, IoError> + Send + Sync + 'static,
+    ) {
+        self.roots.insert(id, RootEntry { access, path: path.into(), open: Some(Box::new(open)) });
     }
 
     /// Puts `guard` before every file that [`RootSet::resolve_import`] opens, by a handle or a raw path.
@@ -569,7 +611,10 @@ impl RootSet {
         self.tick();
         let canon = std::fs::canonicalize(&entry.path).map_err(io_err)?;
         self.tick();
-        let root_dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(io_err)?;
+        let root_dir = match &entry.open {
+            Some(open) => open()?,
+            None => Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(io_err)?,
+        };
         let comps = self.walk(&canon, handle.rel.components())?;
         Ok((root_dir, canon, comps))
     }

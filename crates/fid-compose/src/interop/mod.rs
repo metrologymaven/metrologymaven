@@ -23,7 +23,7 @@ use fid_io_reg::{
         export::{ExportEnv, ExportParams, ExportRun, PreparedExport, SourceRef},
         import::{ImportEnv, ImportParams, ImportRun, MemoryBlobs},
     },
-    Principal, RootAccess, RootId, RootSet,
+    IoError, Position, Principal, RootAccess, RootId, RootSet,
 };
 use fid_io_res::{
     aqdef,
@@ -96,7 +96,15 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
             RootKind::Import => RootAccess::Import,
             RootKind::Export => RootAccess::Export,
         };
-        io.insert(RootId::new(r.id().as_str()).ok_or_else(|| bad("invalid root ID"))?, access, r.path());
+        let id = RootId::new(r.id().as_str()).ok_or_else(|| bad("invalid root ID"))?;
+        let root = r.clone();
+        let open = move || {
+            root.open().map_err(|e| match e {
+                BusError::Policy(..) => IoError::PathOutsideRoot,
+                _ => IoError::Io { kind: std::io::ErrorKind::NotFound, at: Position::default() },
+            })
+        };
+        io.insert_opened(id, access, r.path(), open);
     }
     if let Some(guard) = roots.guard().cloned() {
         let told = guard.clone();
@@ -271,4 +279,63 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         writer.prepare(&env, &params, &rows).map_err(bad)?
     };
     staged_export(plan)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A program that puts a link in the place of an allowed folder and takes it away again, without a pause,
+    /// gets no file written where the link leads: neither by an export nor by a staged file.
+    #[test]
+    fn no_file_goes_behind_a_link_that_comes_and_goes() {
+        const ROUNDS: usize = 3000;
+        let base = std::env::temp_dir().join(format!("fid-compose-link-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = std::fs::canonicalize(base).unwrap();
+        let (place, link, outside) = (base.join("place"), base.join("link"), base.join("outside"));
+        std::fs::create_dir(&place).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let settings = base.join("settings.json");
+        let list = format!(r#"[{{"id":"place","kind":"export","path":{place:?}}}]"#);
+        std::fs::write(&settings, format!(r#"{{"format":"fid-settings/1","values":{{"bus.own_folders":{list}}}}}"#))
+            .unwrap();
+        // Read while the folder is there: a link in its place now would be refused before anything is opened.
+        let roots = crate::folders::read(Some(&settings), false).unwrap().roots();
+        let root = roots.iter().next().unwrap().clone();
+        let io = root_set(&roots).unwrap();
+        let options = fid_io_reg::WriteOptions { overwrite: false, max_bytes: 100 };
+        let export = |n: usize| {
+            let target = io.resolve_export(Principal::Agent, &format!("root://place/{n}.csv"))?;
+            let mut writer = fid_io_reg::AtomicWriter::create(target, options)?;
+            writer.write_bytes(b"a")?;
+            writer.commit()
+        };
+        let staged = |n: usize| {
+            let file = fid_bus::StagedTempFile::prepare_in(root.open()?, &format!("{n}.txt"), b"a")?;
+            fid_bus::PreparedFile::place(Box::new(file))
+        };
+        let stop = AtomicBool::new(false);
+        let written = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::SeqCst) {
+                    renameat_with(CWD, &place, CWD, &link, RenameFlags::EXCHANGE).unwrap();
+                }
+            });
+            let written: usize =
+                (0..ROUNDS).map(|n| usize::from(export(n).is_ok()) + usize::from(staged(n).is_ok())).sum();
+            stop.store(true, Ordering::SeqCst);
+            written
+        });
+        let left: Vec<_> = std::fs::read_dir(&outside).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(left.is_empty(), "{left:?}");
+        // The loop has to leave some through, or it shows nothing.
+        assert!(written > 0);
+    }
 }

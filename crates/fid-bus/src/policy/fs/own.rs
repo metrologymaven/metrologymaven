@@ -20,6 +20,7 @@
 //! of the program are found anew at each read, so a link of the user's own in their documents leads to them. The
 //! administrator's paths hold as they are written ([`limit`](super::limit)).
 
+use super::exact;
 use super::limit::place_here;
 use super::{
     has_prefix, path_key, policy, KeyPart, Root, RootId, RootKind, RootOrigin, Roots, RootsError, Snapshot,
@@ -527,10 +528,8 @@ impl Folders {
             Err(e) => return Err(look(&e)),
         };
         if missing && !dry_run {
-            std::fs::create_dir_all(&path).map_err(|e| {
-                let why = format!("{} cannot be made: {e}", path.display());
-                BusError::Precondition(PreconditionReason::False, Detail::new(&why))
-            })?;
+            // Not by its name: a link may have taken the place of a folder on the way since it was looked at.
+            make(&path, "")?;
         }
         let added = Some((new.at.to_owned(), new.by.to_owned()));
         let root = Root { id, kind: new.kind, path, extensions: None, origin: RootOrigin::User, added, fixed: true };
@@ -557,6 +556,19 @@ impl Folders {
         };
         let gone = list.remove(at);
         Ok((to_value(&list), gone))
+    }
+}
+
+/// Makes the folder at `path`, which has no link in it, with those above it.
+fn make(path: &Path, what: &str) -> Result<(), BusError> {
+    let refused = |why: &str| {
+        let why = format!("{what}{} cannot be made: {why}", path.display());
+        BusError::Precondition(PreconditionReason::False, Detail::new(&why))
+    };
+    match exact::open(path, true) {
+        Ok(_) => Ok(()),
+        Err(exact::Astray::Link) => Err(refused("something on the way to it is a link, or no folder")),
+        Err(exact::Astray::Io(e)) => Err(refused(&e.to_string())),
     }
 }
 
@@ -702,10 +714,7 @@ impl Roots {
             return Ok(());
         }
         for root in self.iter().filter(of_program) {
-            std::fs::create_dir_all(&root.path).map_err(|e| {
-                let why = format!("the folder {} cannot be made: {e}", root.path.display());
-                BusError::Precondition(PreconditionReason::False, Detail::new(&why))
-            })?;
+            make(&root.path, "the folder ")?;
         }
         Ok(())
     }
@@ -922,6 +931,44 @@ mod tests {
 
     fn why<T: fmt::Debug>(refused: Result<T, BusError>) -> String {
         refused.unwrap_err().detail().as_untrusted_str().to_owned()
+    }
+
+    /// The path is looked at and then opened. What takes the place of the folder, or of one above it, in between
+    /// is not opened.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_takes_the_place_in_between_is_not_opened() {
+        use super::super::test_hooks;
+        let ada = User::new("swap");
+        let folder = ada.at("data/a/b");
+        let (list, ..) = ada.folders("", "").unwrap().add(&new(&folder, RootKind::Export), false).unwrap();
+        let roots = ada.folders(&own(&list), "").unwrap().roots();
+        let root = roots.get(&RootId::new("b").unwrap()).unwrap().clone();
+        root.open().unwrap().write("before", "x").unwrap();
+        assert!(folder.join("before").is_file());
+        for swapped in ["data/a/b", "data/a"] {
+            let (place, aside) = (ada.at(swapped), ada.at("data/aside"));
+            let outside = ada.at("outside");
+            std::fs::create_dir_all(outside.join("b")).unwrap();
+            let (from, to, target) = (place.clone(), aside.clone(), outside.clone());
+            test_hooks::set(Some(Box::new(move |point| {
+                if point == "root:checked" {
+                    std::fs::rename(&from, &to).unwrap();
+                    std::os::unix::fs::symlink(&target, &from).unwrap();
+                }
+            })));
+            let opened = root.open();
+            test_hooks::set(None);
+            assert!(why(opened).contains("a link has taken the place"), "{swapped}");
+            std::fs::remove_file(&place).unwrap();
+            std::fs::rename(&aside, &place).unwrap();
+        }
+        // Once it is open, it stays what it was.
+        let held = root.open().unwrap();
+        std::fs::rename(&folder, ada.at("data/aside")).unwrap();
+        std::os::unix::fs::symlink(ada.at("outside"), &folder).unwrap();
+        held.write("after", "x").unwrap();
+        assert!(ada.at("data/aside/after").is_file() && !ada.at("outside/after").exists());
     }
 
     #[test]

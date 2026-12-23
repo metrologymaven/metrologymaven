@@ -524,6 +524,37 @@ fn a_new_project_replaces_nothing() {
     assert!(!t.0.join("p").exists() && temps(&t.0).is_empty());
 }
 
+/// REQ-011: a program that puts a link in the place of the parent folder and takes it away again, without a
+/// pause, gets nothing made where the link leads.
+#[cfg(target_os = "linux")]
+#[test]
+fn req011_nothing_is_made_behind_a_link_that_comes_and_goes() {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    const ROUNDS: usize = 300;
+    let t = TempDir::new("link-loop");
+    let (place, link, outside) = (t.0.join("place"), t.0.join("link"), t.0.join("outside"));
+    std::fs::create_dir(&place).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let target = |n: usize| Target { name: format!("p{n}"), ..Target::new(&place, "") };
+    let targets: Vec<Target> = (0..ROUNDS).map(target).collect();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                renameat_with(CWD, &place, CWD, &link, RenameFlags::EXCHANGE).unwrap();
+            }
+        });
+        for target in &targets {
+            // Most are refused, and which ones is chance.
+            let _ = Store::create_into(target, |_| Ok(()));
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+    let left: Vec<_> = std::fs::read_dir(&outside).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// REQ-011: a folder whose identity is not the verified one is refused (`outside_root`), when
 /// opened and when checked again after the database is open.
 #[test]

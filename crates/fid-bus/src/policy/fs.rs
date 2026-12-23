@@ -121,6 +121,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, OnceLock};
 use unicode_normalization::is_nfc;
 
+mod exact;
 mod limit;
 mod own;
 mod read_folder;
@@ -609,6 +610,12 @@ pub struct Root {
 }
 
 impl Root {
+    /// The folder itself, held open: what takes its name later is another one. Everything below it is reached
+    /// through what this gives, and never by [`Root::path`].
+    pub fn open(&self) -> Result<Dir, BusError> {
+        open_root(self).map(|(_, _, dir)| dir)
+    }
+
     /// The root ID.
     pub fn id(&self) -> &RootId {
         &self.id
@@ -2148,7 +2155,12 @@ fn open_root(root: &Root) -> Result<(PathBuf, Vec<KeyPart>, Dir), BusError> {
     if std::fs::metadata(&canon).is_ok_and(|there| !there.is_dir()) {
         return Err(missing(&format!("what is at the place of root:{}/ is a file and no folder", root.id)));
     }
-    let dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(|e| storage(&e))?;
+    reach("root:checked");
+    // Not by its name: a link may have taken the place of a folder on the way since.
+    let dir = exact::open(&canon, false).map_err(|astray| match astray {
+        exact::Astray::Link => outside("a link has taken the place of the approved root"),
+        exact::Astray::Io(e) => storage(&e),
+    })?;
     Ok((canon, root_key, dir))
 }
 

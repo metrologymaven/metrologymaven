@@ -301,17 +301,13 @@ impl<'a> ExportSink<'a> {
 
     /// The file `name` of the root, if it is a plain file of at most `max` bytes.
     pub(crate) fn existing(&self, root: &str, name: &str, max: u64) -> Result<Option<Vec<u8>>, ExportError> {
-        let folder = self.roots.export_folder(ExportRoot::parse(root)?.id()).ok_or(ExportError::RootNotFound)?;
+        let root = ExportRoot::parse(root)?;
+        let folder = self.roots.export_folder(root.id()).ok_or(ExportError::RootNotFound)?;
         let name = ExportName::parse(name)?.spelled(folder);
-        let path = folder.join(name.map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })?.as_str());
-        // A link can lead anywhere.
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() && meta.len() <= max => {}
-            Ok(_) => return Ok(None),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(ExportError::Io { kind: kind_name(e.kind()) }),
-        }
-        std::fs::read(path).map(Some).map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })
+        let name = name.map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })?;
+        // A handle is resolved alike for everybody, and this one is always a handle.
+        let target = self.roots.resolve_export(Principal::Agent, &format!("{root}/{}", name.as_str()));
+        target.and_then(|target| target.read_existing(max)).map_err(|e| refusal(e, &name))
     }
 
     fn target(

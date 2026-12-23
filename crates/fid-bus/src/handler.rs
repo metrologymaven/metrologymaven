@@ -35,6 +35,7 @@ use crate::error::{
 };
 use crate::policy::egress::{HandshakePermit, NetPermit};
 use crate::principal::{Channel, Principal, SessionTable};
+use cap_std::fs::{Dir, OpenOptions};
 use fid_canon::{parse_with_limits, CValue, CanonError, Digest, MAX_DEPTH, MAX_INPUT_BYTES};
 use fid_journal::{Field as JournalField, OsSalts, SaltSource};
 use fid_registry::CommandDef;
@@ -42,9 +43,8 @@ use fid_types::{CommandId, CommandName};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::OpenOptions;
 use std::io::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -711,12 +711,14 @@ pub trait PreparedFile: Send {
 static PREPARED_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Concrete [`PreparedFile`] backed by a sibling `.fid-prepared-*.tmp` file in the target's
-/// parent directory, placed atomically without overwriting via `std::fs::hard_link` + unlink
+/// parent directory, placed atomically without overwriting with a hard link and an unlink
 /// (safe on Linux, macOS, and Windows).
 #[derive(Debug)]
 pub struct StagedTempFile {
-    temp_path: Option<PathBuf>,
-    target_path: PathBuf,
+    dir: Dir,
+    /// The temporary name while it is staged.
+    temp: Option<String>,
+    target: String,
 }
 
 fn storage_io_err(what: &str, err: std::io::Error) -> BusError {
@@ -746,18 +748,19 @@ impl StagedTempFile {
     /// if `file_name` is not a single normal file name, or `internal/storage` if `parent_dir`
     /// is not an existing directory or writing/syncing the temporary file fails.
     pub fn prepare(parent_dir: &Path, file_name: &str, bytes: &[u8]) -> Result<Self, BusError> {
+        let dir = Dir::open_ambient_dir(parent_dir, cap_std::ambient_authority())
+            .map_err(|e| storage_io_err("open prepared parent dir", e))?;
+        Self::prepare_in(dir, file_name, bytes)
+    }
+
+    /// [`StagedTempFile::prepare`] in a folder that is held open, such as that of
+    /// [`Root::open`](crate::policy::fs::Root::open). Whatever takes the name of the folder later, the file
+    /// is staged and placed in this one.
+    pub fn prepare_in(dir: Dir, file_name: &str, bytes: &[u8]) -> Result<Self, BusError> {
         if !is_single_normal_file_name(file_name) {
             return Err(schema("prepared file_name must be a single normal path component"));
         }
-        let meta = std::fs::metadata(parent_dir).map_err(|e| storage_io_err("inspect prepared parent dir", e))?;
-        if !meta.is_dir() {
-            return Err(BusError::Internal(
-                InternalReason::Storage,
-                Detail::new("prepared file parent path is not a directory"),
-            ));
-        }
-        let target_path = parent_dir.join(file_name);
-        match std::fs::symlink_metadata(&target_path) {
+        match dir.symlink_metadata(file_name) {
             Ok(_) => {
                 return Err(BusError::Policy(
                     PolicyReason::WouldOverwrite,
@@ -771,17 +774,15 @@ impl StagedTempFile {
         for _ in 0..8 {
             let seq = PREPARED_SEQ.fetch_add(1, Ordering::Relaxed);
             let rand = random_hex_suffix()?;
-            let temp_name = format!(".fid-prepared-{pid}-{seq}-{rand}.tmp");
-            let temp_path = parent_dir.join(temp_name);
-            match OpenOptions::new().write(true).create_new(true).open(&temp_path) {
+            let temp = format!(".fid-prepared-{pid}-{seq}-{rand}.tmp");
+            match dir.open_with(&temp, OpenOptions::new().write(true).create_new(true)) {
                 Ok(mut file) => {
                     if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
                         drop(file);
-                        let _ = std::fs::remove_file(&temp_path);
+                        let _ = dir.remove_file(&temp);
                         return Err(storage_io_err("write prepared temp file", e));
                     }
-                    drop(file);
-                    return Ok(StagedTempFile { temp_path: Some(temp_path), target_path });
+                    return Ok(StagedTempFile { dir, temp: Some(temp), target: file_name.to_owned() });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(storage_io_err("create prepared temp file", e)),
@@ -793,24 +794,26 @@ impl StagedTempFile {
         ))
     }
 
-    /// The staged temporary file path while still staged (`None` once placed or discarded).
-    pub fn temp_path(&self) -> Option<&Path> {
-        self.temp_path.as_deref()
+    /// What is in the staged file, read from the disk. An error once it is placed.
+    pub fn read_back(&self) -> Result<Vec<u8>, BusError> {
+        let temp = self.temp.as_ref().ok_or_else(|| invariant("prepared file was already placed or discarded"))?;
+        self.dir.read(temp).map_err(|e| storage_io_err("read prepared temp file", e))
     }
 
-    /// The final target path where [`PreparedFile::place`] will hard-link the staged file.
-    pub fn target_path(&self) -> &Path {
-        &self.target_path
+    fn unstage(&mut self) {
+        if let Some(temp) = self.temp.take() {
+            let _ = self.dir.remove_file(temp);
+        }
     }
 }
 
 impl PreparedFile for StagedTempFile {
     fn place(mut self: Box<Self>) -> Result<(), BusError> {
-        let Some(temp) = self.temp_path.take() else {
+        let Some(temp) = self.temp.take() else {
             return Err(invariant("prepared file was already placed or discarded"));
         };
-        let link_res = std::fs::hard_link(&temp, &self.target_path);
-        let remove_res = std::fs::remove_file(&temp);
+        let link_res = self.dir.hard_link(&temp, &self.dir, &self.target);
+        let remove_res = self.dir.remove_file(&temp);
         match link_res {
             Ok(()) => {
                 if let Err(e) = remove_res {
@@ -827,17 +830,13 @@ impl PreparedFile for StagedTempFile {
     }
 
     fn discard(mut self: Box<Self>) {
-        if let Some(temp) = self.temp_path.take() {
-            let _ = std::fs::remove_file(&temp);
-        }
+        self.unstage();
     }
 }
 
 impl Drop for StagedTempFile {
     fn drop(&mut self) {
-        if let Some(temp) = self.temp_path.take() {
-            let _ = std::fs::remove_file(&temp);
-        }
+        self.unstage();
     }
 }
 
