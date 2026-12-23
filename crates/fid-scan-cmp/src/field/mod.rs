@@ -318,6 +318,25 @@ impl DeviationField {
         Ok(st)
     }
 
+    /// This field under the ID of an earlier version of its method, when that is the one that was `recorded`: then
+    /// both versions gave every point the same status and value.
+    pub fn as_recorded(&self, recorded: Digest) -> Option<DeviationField> {
+        let json = std::str::from_utf8(&self.provenance_json).ok()?;
+        let named = |id: &str| format!("\"algorithm_id\":\"{id}\"");
+        self.provenance.method.earlier().into_iter().find_map(|was| {
+            let algorithm_id = AlgorithmId::parse(was).ok()?;
+            let written = json.replacen(&named(&self.provenance.algorithm_id.to_string()), &named(was), 1).into_bytes();
+            let digest = layout_digest(&written, &self.status, &self.values);
+            let provenance = FieldProvenance { algorithm_id, ..self.provenance.clone() };
+            (digest == recorded).then(|| DeviationField {
+                provenance,
+                provenance_json: written,
+                digest,
+                ..self.clone()
+            })
+        })
+    }
+
     /// Streams layout version 1 to `sink` in blocks.
     pub fn write_layout(&self, sink: impl FnMut(&[u8])) {
         write_layout(&self.provenance_json, &self.status, &self.values, sink);
@@ -435,6 +454,17 @@ impl FieldBuilder {
         }
     }
 
+    /// Fails `scan.cmp.not_judged` when too many of `compared` points are so far ([`crate::NOT_JUDGED_LIMIT`]).
+    pub(crate) fn enough_judged(&self, compared: u64) -> Result<(), FieldError> {
+        let count = self.not_judged.len() as u64;
+        match self.not_judged.iter().copied().min_by_key(|x| x.0) {
+            Some((first, why)) if count > most_not_judged(compared) => {
+                Err(FieldError::NotJudged { count, compared, first, why })
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The finished field. Fails `scan.cmp.field_incomplete` naming the lowest index that
     /// is unset or was set more than once.
     ///
@@ -446,13 +476,8 @@ impl FieldBuilder {
         }
         self.not_judged.sort_unstable();
         let compared = self.status.iter().filter(|s| **s != DevStatus::Excluded).count() as u64;
-        let count = self.not_judged.len() as u64;
         self.loose.sort_unstable_by_key(|x| x.0);
-        if let Some(&(first, why)) = self.not_judged.first() {
-            if count > most_not_judged(compared) {
-                return Err(FieldError::NotJudged { count, compared, first, why });
-            }
-        }
+        self.enough_judged(compared)?;
         let digest = layout_digest(&self.provenance_json, &self.status, &self.values);
         Ok(DeviationField {
             values: self.values,

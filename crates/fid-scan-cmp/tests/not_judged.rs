@@ -5,6 +5,9 @@
 #[path = "../../fid-geo-cad/tests/common/solids.rs"]
 mod solids;
 
+#[path = "../../fid-geo-dist/tests/common/prism.rs"]
+mod prism;
+
 use core::sync::atomic::AtomicBool;
 
 use fid_geo_cad::{
@@ -32,6 +35,10 @@ const WHY: Unanswered = Unanswered::Search;
 
 /// The field of `points` against `set`, by the shortest distance.
 fn field(set: &FaceSetTarget<'_>, points: &[[f64; 3]]) -> Result<DeviationField, DevError> {
+    field_with(set, points, &BatchConfig::default())
+}
+
+fn field_with(set: &FaceSetTarget<'_>, points: &[[f64; 3]], config: &BatchConfig) -> Result<DeviationField, DevError> {
     let nominal = NominalRef::Cad(set);
     let points = PointSet::from_points(FRAME, points).unwrap();
     let d = |b: u8| Digest::from_bytes([b; 32]);
@@ -49,7 +56,7 @@ fn field(set: &FaceSetTarget<'_>, points: &[[f64; 3]]) -> Result<DeviationField,
         algorithm_id: AlgorithmId::parse(Method::Shortest.algorithm()).unwrap(),
         kernel_version: "0.0.1".to_string(),
     };
-    deviation_field(&points, nominal, provenance, &BatchConfig::default(), &AtomicBool::new(false))
+    deviation_field(&points, nominal, provenance, config, &AtomicBool::new(false))
 }
 
 fn face(body: &Body, k: usize) -> FaceIx {
@@ -133,6 +140,22 @@ fn edges_off_their_faces_are_told() {
     }
 }
 
+/// Points over a face that lies inside its edges at a sharp tip: the edge is nearest, the side is that of the face.
+#[test]
+fn points_beside_a_sharp_edge_keep_their_side() {
+    let part = |gap: f64| prism::Part { off: vec![0.0, -gap, 0.0], ..prism::tip(10.0, [prism::Side::Flat; 2]) };
+    let points = [[0.2107729146768017e-3, -2.2180040055347265e-3, 51.99961933307833e-3], [0.05, -1e-3, 0.03]];
+    for gap in [0.0, 1e-6, 1e-5, 3e-5] {
+        let body = part(gap).body();
+        let faces: Vec<FaceIx> = (0..body.faces().len()).map(|k| face(&body, k)).collect();
+        let f = field(&FaceSetTarget::new(&body, FRAME, &faces).unwrap(), &points).unwrap();
+        for (k, p) in points.iter().enumerate() {
+            let v = f.value(k).unwrap();
+            assert!((v + p[1]).abs() <= 1.1 * gap + 1e-9, "{gap}: {v} at {p:?}");
+        }
+    }
+}
+
 #[test]
 fn a_lost_point_is_named_and_the_others_are_compared() {
     let body = POST.body(IDENTITY).unwrap().body;
@@ -183,6 +206,28 @@ fn a_whole_ball_is_compared() {
                 let got = f.value(i).unwrap();
                 assert!((got - w).abs() < 1e-12, "{r}: {:?} {got:e} for {w:e}", points[i]);
             }
+        }
+    }
+}
+
+/// Too many lost points end the comparison long before the last one, at the same place for any number of threads.
+#[test]
+fn too_many_lost_points_end_the_comparison_early() {
+    let body = corner(40e-6);
+    let set = FaceSetTarget::new(&body, FRAME, &[face(&body, 0), face(&body, 1)]).unwrap();
+    // Every third point is beside the edge that lies too far off its face.
+    let at = |i: usize| if i % 3 == 1 { [L + 1e-3, L / 2.0, 1e-3] } else { [L / 2.0, L / 2.0, 1e-3] };
+    let points: Vec<[f64; 3]> = (0..20_000).map(at).collect();
+    for threads in [1, 2, 5] {
+        for block in [64, 1024] {
+            // One in 20 is reached in the fourth part of 1,000 points.
+            let refused = DevError::Field(FieldError::NotJudged {
+                count: 1333,
+                compared: 20_000,
+                first: 1,
+                why: Unanswered::EdgeOffFace,
+            });
+            assert_eq!(field_with(&set, &points, &BatchConfig { threads, block }), Err(refused));
         }
     }
 }

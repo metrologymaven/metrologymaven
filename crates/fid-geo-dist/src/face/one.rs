@@ -78,9 +78,9 @@
 //!
 //! **Cone nappes** (added by GEO.DIST.FACE.BODY): GEO.CAD.TOPO.TRIM does not treat a cone's
 //! apex line `v = v_apex` (`r0 + v tan a = 0`) as boundary, so a candidate on the other nappe
-//! of a face whose trim lies on one nappe could classify Inside. When every trimming segment
-//! end lies on one side of `v_apex` (farther than [`DEFAULT_TOL_M`] along the generators), a
-//! candidate on the other side is dropped before classification ([`cone_nappe`]), without any
+//! of a face whose trim lies on one nappe could classify Inside. When the face lies on one side
+//! of `v_apex` ([`cone_nappe`]; a tip vertex a little past the apex changes nothing in that), a
+//! candidate on the other side is dropped before classification, without any
 //! tolerance: the normal of the other nappe points the opposite way, and on a flat cone a foot
 //! `h` past the apex along the axis lies `h / tan(base angle)` from it. The apex is a candidate of
 //! its own, so what rounding drops there costs no distance.
@@ -107,8 +107,8 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::fmt;
 
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, Body, Curve2, EdgeIx, FaceIx, PcurveError, Pcurves, TopologyId, TrimClass, TrimError,
-    TrimIndex, VertexIx, DEFAULT_TOL_M,
+    classify_uv, derive_pcurves, Body, CoedgeIx, Curve2, EdgeIx, FaceIx, PcurveError, Pcurves, TopologyId, TrimClass,
+    TrimError, TrimIndex, VertexIx, DEFAULT_TOL_M,
 };
 use fid_geo_nurbs::{
     invert_surface, AnalyticCurve, AnalyticSurface, Circle, Curve, InvertError, Line, NurbsSurface, Surface,
@@ -1212,9 +1212,14 @@ impl<'a> FaceProjector<'a> {
 }
 
 /// The nappe of a cone face with radius `r0` at `v = 0` and half-angle `a`: `(v_apex, +1)`
-/// when no trimming segment end of `trim` lies more than [`DEFAULT_TOL_M`] below `v_apex` along
-/// the generators and some lies that far above, `(v_apex, -1)` for the mirror case, else `None`
-/// (no segments, or segments on both nappes). `v_apex = -(r0 / tan a)`.
+/// when the face lies above `v_apex = -(r0 / tan a)`, `(v_apex, -1)` below it, else `None` (no
+/// segments, or a face on both nappes).
+///
+/// Ends up to [`DEFAULT_TOL_M`] past the apex, along the generators, do not count. An edge farther
+/// past it does not put the face on both nappes either: the tip vertex of a file can lie some
+/// micrometres beyond the apex, and the edges to it then cross over. A face with material on both
+/// nappes has an edge on each of them that does not cross over (or meets the apex); without one, the
+/// face lies on the nappe that its edges reach farther into.
 pub(crate) fn cone_nappe(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<(f64, f64)> {
     let ta = fid_num::f::tan(half_angle).ok()?;
     let va = -(r0 / ta);
@@ -1222,20 +1227,30 @@ pub(crate) fn cone_nappe(trim: &TrimIndex, r0: f64, half_angle: f64) -> Option<(
     if !(va.is_finite() && slant.is_finite()) {
         return None;
     }
-    let (mut pos, mut neg) = (false, false);
-    for s in trim.segments() {
+    // How far each edge reaches above and below the apex.
+    let mut edges: Vec<(CoedgeIx, [f64; 2])> = Vec::new();
+    for s in trim.segments().iter().filter(|s| !s.seam) {
+        if edges.last().is_none_or(|e| e.0 != s.coedge_ix) {
+            edges.push((s.coedge_ix, [0.0; 2]));
+        }
+        let (_, reach) = edges.last_mut()?;
         for v in [s.a[1], s.b[1]] {
             let along = (v - va) * slant;
-            if along > DEFAULT_TOL_M {
-                pos = true;
-            } else if along < -DEFAULT_TOL_M {
-                neg = true;
+            for (r, x) in reach.iter_mut().zip([along, -along]) {
+                if x > *r {
+                    *r = x;
+                }
             }
         }
     }
-    match (pos, neg) {
+    let far = |k: usize| edges.iter().map(|e| e.1[k]).fold(0.0, |a: f64, b| if b > a { b } else { a });
+    let whole = |k: usize| edges.iter().any(|e| e.1[k] > DEFAULT_TOL_M && e.1[1 - k] <= DEFAULT_TOL_M);
+    let (up, down) = (far(0), far(1));
+    match (up > DEFAULT_TOL_M, down > DEFAULT_TOL_M) {
         (true, false) => Some((va, 1.0)),
         (false, true) => Some((va, -1.0)),
+        (true, true) if whole(0) && whole(1) => None,
+        (true, true) => Some((va, if up > down { 1.0 } else { -1.0 })),
         _ => None,
     }
 }

@@ -78,8 +78,8 @@ pub struct Legend {
 pub struct Unjudged {
     /// Those with no nominal surface within the search distance...
     pub far: u64,
-    /// ...of them the distance of the furthest, zero without any, and the search distance, in metres.
-    pub farthest_m: f64,
+    /// ...of them the distance of the furthest, `None` where it is not known, zero without any, and the search distance, in metres.
+    pub farthest_m: Option<f64>,
     pub radius_m: f64,
     /// Those with a surface within that distance that does not match: it faces another way, ends there, or has
     /// no certain side.
@@ -165,7 +165,7 @@ impl Facts {
                         ("too_far".into(), V::Str(u.far.to_string())),
                         ("unmatched".into(), V::Str(u.unmatched.to_string())),
                         ("no_answer".into(), V::Str(u.no_answer.to_string())),
-                        ("largest_distance_m".into(), V::Num(u.farthest_m)),
+                        ("largest_distance_m".into(), u.farthest_m.map_or(V::Null, V::Num)),
                         ("search_radius_m".into(), V::Num(u.radius_m)),
                     ]))
                 }),

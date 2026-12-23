@@ -93,7 +93,7 @@ use core::f64::consts::PI;
 use core::fmt;
 use core::sync::atomic::AtomicBool;
 
-use fid_geo_dist::batch::{map_indexed, BatchConfig, MapError};
+use fid_geo_dist::batch::{map_indexed, BatchConfig, MapError, BLOCK_QUANTUM, MAX_BLOCK};
 use fid_geo_dist::mesh::COORD_LIMIT;
 use fid_geo_dist::{
     cad_sign, FaceFeature, FaceHit, FaceSetTarget, Feature, MeshHit, MeshProjection, MeshQuery, ProjectionOptions,
@@ -145,11 +145,21 @@ impl Method {
     }
 
     /// The algorithm ID a field computed with this method records. Its version goes up with
-    /// every change that can change a value.
+    /// every change that can change a value (1.0.1: the side of a CAD face on a torus whose seam is
+    /// cut away in part, GEO.CAD.TOPO.TRIM; 1.0.2: the side of a point beside an edge that lies off its
+    /// faces, GEO.DIST.FACE.INCID).
     pub fn algorithm(self) -> &'static str {
         match self {
-            Method::Normal => "scan.cmp_dev.normal@1.0.0",
-            Method::Shortest => "scan.cmp_dev.shortest@1.0.0",
+            Method::Normal => "scan.cmp_dev.normal@1.0.2",
+            Method::Shortest => "scan.cmp_dev.shortest@1.0.2",
+        }
+    }
+
+    /// The IDs that fields of earlier versions carry. Most of their values are the same.
+    pub fn earlier(self) -> [&'static str; 2] {
+        match self {
+            Method::Normal => ["scan.cmp_dev.normal@1.0.0", "scan.cmp_dev.normal@1.0.1"],
+            Method::Shortest => ["scan.cmp_dev.shortest@1.0.0", "scan.cmp_dev.shortest@1.0.1"],
         }
     }
 }
@@ -384,11 +394,14 @@ fn touches_other_face(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<bool, Poin
     Ok(false)
 }
 
-fn cad_side(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<(Side, Incidents, f64), PointError> {
+/// The side of `p` at its foot `hit`: the incident faces that tell it, which at an edge off its faces depends on
+/// where the point is ([`fid_geo_dist::Incid::incident_from`]).
+fn cad_side(c: &FaceSetTarget<'_>, p: &V3, hit: &FaceHit) -> Result<(Side, Incidents, f64), PointError> {
     let incid = c.incidence();
+    let border = touches_other_face(c, hit)?;
     let mut gap = 0.0;
     let mut list = |h: &FaceHit| -> Result<Result<Incidents, SignUndefined>, PointError> {
-        match incid.incident_at(h) {
+        match if border { incid.incident_at(h) } else { incid.incident_from(*p, h) } {
             Ok(v) => {
                 gap = v.iter().fold(gap, |g, i| if i.gap_m > g { i.gap_m } else { g });
                 Ok(Ok(v.iter().map(|i| (i.normal, i.angle)).collect()))
@@ -398,7 +411,7 @@ fn cad_side(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<(Side, Incidents, f6
         }
     };
     match list(hit)? {
-        Ok(v) if !touches_other_face(c, hit)? => Ok((weighted(&v).map_or(Side::None, Side::Normal), v, gap)),
+        Ok(v) if !border => Ok((weighted(&v).map_or(Side::None, Side::Normal), v, gap)),
         Ok(_) | Err(SignUndefined::Boundary) => {
             // The hit face's own normal at the foot: the same query for an interior foot.
             let inner = FaceHit { feature: FaceFeature::Interior, ..hit.clone() };
@@ -510,7 +523,7 @@ fn evaluate_at(
                 Ok(None) => return Ok(beyond),
                 Err(e) => return e.of_the_point().map(not_judged).ok_or(PointError::Body(e)),
             };
-            let (side, list, gap) = match cad_side(c, &hit) {
+            let (side, list, gap) = match cad_side(c, p, &hit) {
                 Ok(found) => found,
                 Err(e) => return e.of_the_point().map(not_judged).ok_or(e),
             };
@@ -687,15 +700,11 @@ pub(crate) fn deviation_batch(
         let p = points.point(i as u64).ok_or(PointError::Inconsistent)?;
         evaluate(&p, points.attributes().normal_at(i as u64).as_ref(), &nominal, &params)
     };
-    let results = evaluate_batch(n, config, cancel, each)?;
     let mut builder = FieldBuilder::new(n, provenance).map_err(DevError::Field)?;
     if let Some(rule) = nominal.sign_rule() {
         builder.actual(rule).map_err(DevError::Field)?;
     }
-    for (i, (r, gap_m)) in results.into_iter().enumerate() {
-        builder.set(i, r).map_err(DevError::Field)?;
-        builder.loose(i, r, gap_m);
-    }
+    evaluate_into(&mut builder, n, n, config, cancel, |i| i, each)?;
     Ok(builder)
 }
 
@@ -718,6 +727,45 @@ pub fn deviation_field(
     cancel: &AtomicBool,
 ) -> Result<DeviationField, DevError> {
     deviation_batch(points, nominal, provenance, config, cancel)?.finish().map_err(DevError::Field)
+}
+
+/// Evaluates the points `0 .. n` into the places `place` gives, in parts of about a twentieth of all `compared`
+/// points, and stops at the first part after which too many are without an answer ([`NOT_JUDGED_LIMIT`]): each
+/// can cost as much as thousands of others. The parts depend on `compared` alone, so the outcome is the same for
+/// any number of threads.
+fn evaluate_into(
+    builder: &mut FieldBuilder,
+    n: usize,
+    compared: usize,
+    config: &BatchConfig,
+    cancel: &AtomicBool,
+    place: impl Fn(usize) -> usize,
+    each: impl Fn(usize) -> Result<Judged, PointError> + Sync,
+) -> Result<(), DevError> {
+    let part = (compared / NOT_JUDGED_LIMIT as usize).clamp(1 << 8, 1 << 14);
+    // Blocks small enough that all threads have work in a part.
+    let sound = config.block.is_multiple_of(BLOCK_QUANTUM) && (1..=MAX_BLOCK).contains(&config.block);
+    let fine = BatchConfig { block: if sound { BLOCK_QUANTUM } else { config.block }, ..*config };
+    let mut from = 0;
+    loop {
+        let size = part.min(n - from);
+        let at = |i: usize| place(from + i) as u64;
+        let results = evaluate_batch(size, &fine, cancel, |i| each(from + i)).map_err(|e| match e {
+            DevError::Point { index, error } => DevError::Point { index: at(index as usize), error },
+            DevError::NonFinite { index } => DevError::NonFinite { index: at(index as usize) },
+            e => e,
+        })?;
+        for (i, (r, gap_m)) in results.into_iter().enumerate() {
+            let at = place(from + i);
+            builder.set(at, r).map_err(DevError::Field)?;
+            builder.loose(at, r, gap_m);
+        }
+        builder.enough_judged(compared as u64).map_err(DevError::Field)?;
+        from += size;
+        if from >= n {
+            return Ok(());
+        }
+    }
 }
 
 fn evaluate_batch(

@@ -332,7 +332,7 @@ fn too_many(count: u64, compared: u64, (first, why): (u64, Unanswered), at: Opti
         format!(" at ({x:.3}, {y:.3}, {z:.3}) mm in the coordinates of the nominal")
     });
     format!(
-        "no deviation is known for {count} of {compared} points, too many for a comparison. The first is point \
+        "no deviation is known for at least {count} of {compared} points, too many for a comparison. The first is point \
          {first}{place}: {}. Look at the nominal there, or compare without that part of the scan or with other faces \
          (--actual-selection, --nominal-selection)",
         in_words(why)
@@ -516,7 +516,7 @@ pub(super) fn surface_field(
     };
     let method = if a.string("method")? == "normal" { Method::Normal } else { Method::Shortest };
     let aligned = alignment.transform;
-    let (field, (far, farthest), edges_off) = run_target(
+    let (field, far, edges_off) = run_target(
         p,
         nominal,
         target_sel,
@@ -583,30 +583,33 @@ pub(super) fn surface_field(
     };
     let mut attention = Vec::new();
     // What was always sound gets the report it always had, so a journal of before can be replayed.
-    let mut told = not_judged(far, farthest);
+    let mut told = not_judged(&far);
     if !field.not_judged().is_empty() {
         let compared = stats.valid + stats.no_match;
         let (sentence, lost) = no_answer(&field, compared, place);
         attention.push(sentence);
         let count = field.not_judged().len() as u64;
         let mut all = vec![
-            ("count", num(count + far)),
+            ("count", num(count + far.count)),
             ("no_answer", lost),
             (
                 "note",
-                text(if far > 0 {
+                text(if far.count > 0 {
                     "no_answer says where and why no deviation is known; the others are too far away"
                 } else {
                     "no_answer says where and why no deviation is known"
                 }),
             ),
         ];
-        if far > 0 {
-            all.push(("largest_distance", CValue::Num(farthest)));
+        if far.count > 0 {
+            all.extend(far.largest());
         }
         told = object(all);
     }
     entries.push(("not_judged", told));
+    if let Some(sentence) = far.unknown_told() {
+        attention.push(sentence);
+    }
     if let Some((text, told)) = loose_edges(&field, edges_off) {
         attention.push(text);
         entries.push(("loose_edges", told));
@@ -626,27 +629,68 @@ fn beyond(
     place: &Transform,
     nominal: NominalRef<'_, '_>,
     limit: f64,
-) -> Result<(u64, f64)> {
-    let (mut count, mut most) = (0, 0.);
+) -> Result<Beyond> {
+    let mut far = Beyond { least: limit, ..Beyond::default() };
     for (i, _) in (0u64..).zip(field.statuses()).filter(|(_, s)| **s == DevStatus::NoMatch) {
         if i.is_multiple_of(1024) && p.cancel.is_cancelled() {
             return Err(Error::new("scan.cmp.cancelled"));
         }
         let q = place.apply_point(&points.point(i).ok_or_else(invalid)?).map_err(|_| invalid())?;
         if let Some(d) = further_than(limit, q, nominal)? {
-            count += 1;
-            most = if d > most { d } else { most };
+            far.count += 1;
+            match d {
+                Some(d) => far.most = if d > far.most { d } else { far.most },
+                None => far.unknown += 1,
+            }
         }
     }
-    Ok((count, most))
+    Ok(far)
+}
+
+/// The points that are further from the nominal than the search radius.
+#[derive(Default)]
+struct Beyond {
+    count: u64,
+    /// The largest distance that is known, in metres.
+    most: f64,
+    /// How many of them have no known distance, and what it is at least: the search radius.
+    unknown: u64,
+    least: f64,
+}
+impl Beyond {
+    /// The largest distance, or what it is at least where some are not known.
+    fn largest(&self) -> Vec<(&'static str, CValue)> {
+        if self.unknown == 0 {
+            return vec![("largest_distance", CValue::Num(self.most))];
+        }
+        let least = if self.most > self.least { self.most } else { self.least };
+        vec![
+            ("largest_distance", CValue::Null),
+            ("largest_distance_at_least", CValue::Num(least)),
+            ("distance_unknown", num(self.unknown)),
+        ]
+    }
+
+    /// What to tell a person where the largest distance is not known.
+    fn unknown_told(&self) -> Option<String> {
+        let points = match self.unknown {
+            0 => return None,
+            1 => "1 measured point that is".to_owned(),
+            n => format!("{n} measured points that are"),
+        };
+        Some(format!(
+            "For {points} further from the nominal than the search radius the distance is not known. The largest \
+             distance is therefore only given as at least that much."
+        ))
+    }
 }
 
 /// The largest distance from the nominal that is looked for, in metres.
 const FAR: f64 = 1e3;
 
-/// The distance of `q` from the nominal when it is more than `limit`. Where the nominal has no side at the
-/// closest point only `limit` is known of it.
-pub(super) fn further_than(limit: f64, q: [f64; 3], nominal: NominalRef<'_, '_>) -> Result<Option<f64>> {
+/// Whether `q` is further than `limit` from the nominal, and then how far; `Some(None)` where that is not known: the
+/// nominal has no side at the closest point, or the search for that has no answer.
+fn further_than(limit: f64, q: [f64; 3], nominal: NominalRef<'_, '_>) -> Result<Option<Option<f64>>> {
     let within = |max_distance| {
         let params = DevParams { method: Method::Shortest, max_distance, max_angle: std::f64::consts::PI };
         deviation(q, None, nominal, &params).map_err(|e| Error::with(e.code(), e.to_string()))
@@ -654,17 +698,19 @@ pub(super) fn further_than(limit: f64, q: [f64; 3], nominal: NominalRef<'_, '_>)
     if within(limit)? != DevResult::NoMatch(NoMatchReason::BeyondDistance) {
         return Ok(None);
     }
-    Ok(Some(if let DevResult::Valid(d) = within(FAR)? { d.abs() } else { limit }))
+    Ok(Some(if let DevResult::Valid(d) = within(FAR)? { Some(d.abs()) } else { None }))
 }
 
 /// Says how many measured points are too far from the nominal to be judged; null when there is none.
-pub fn not_judged(count: u64, farthest: f64) -> CValue {
-    if count == 0 {
+fn not_judged(far: &Beyond) -> CValue {
+    if far.count == 0 {
         return CValue::Null;
     }
     let note = "these measured points are further from the nominal than the search radius and were not judged: \
                 use a larger search radius, or they belong to the table or a fixture";
-    obj([("count", CValue::Num(count as f64)), ("largest_distance", CValue::Num(farthest)), ("note", text(note))])
+    let mut all = vec![("count", num(far.count)), ("note", text(note))];
+    all.extend(far.largest());
+    object(all)
 }
 /// Says how many measured points lie behind the opposite face of the nominal; null when there is none.
 pub fn behind(count: u64, farthest: f64) -> CValue {

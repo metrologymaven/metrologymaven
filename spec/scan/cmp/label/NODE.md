@@ -48,6 +48,7 @@ Deviation labels (annotations) show the value of a deviation field or a comparis
 - **REQ-SCAN.CMP.LABEL-005** When `compare.point_add_labels_extremes@1` runs on an extremes element, the system shall create one label per reported extreme, anchored at its position.
 - **REQ-SCAN.CMP.LABEL-006** Label evaluation shall be determinism class D0, with nearest-point ties broken by lowest point index.
 - **REQ-SCAN.CMP.LABEL-007** When a label holds a value read from a field, the label shall be anchored at the field point that the value was read from and shall record the position that was asked for and its distance from that point.
+- **REQ-SCAN.CMP.LABEL-008** A label that an earlier version recorded shall be read as it was recorded; what it did not record then (the typed place and its distance, before 2026-12-22) is not made up. It shall never make other results of the project unreadable.
 
 ## Acceptance criteria
 
@@ -57,6 +58,7 @@ Deviation labels (annotations) show the value of a deviation field or a comparis
 - **AC-4** Given an extremes element with 3 + 3 extremes, `fid compare point-add-labels-extremes` creates 6 labels at the extreme positions with their values.
 - **AC-6** Given a position 0.2 mm from a field point and snap 0.5 mm, the label's anchor equals the field point bit for bit and the label records the position asked for and the distance.
 - **AC-5** (replay) Exact replay of AC-1 and AC-4 yields `IDENTICAL`.
+- **AC-7** Given the projects that earlier shared versions wrote (`fixtures/projects/older`), every result of a scan command can be read, a report shows the comparison, and new labels and searches work (`crates/fid-compose/tests/older_projects.rs`).
 
 ## Design
 

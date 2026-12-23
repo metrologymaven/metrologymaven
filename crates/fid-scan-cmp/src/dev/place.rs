@@ -39,7 +39,7 @@ pub fn nearest(point: [f64; 3], nominal: NominalRef<'_, '_>, reach: f64) -> Resu
             let Some((_, hit)) = c.closest(point, &opts).map_err(|e| failed(PointError::Body(e)))? else {
                 return Ok(None);
             };
-            (hit.foot, hit.distance, cad_side(c, &hit).map_err(failed)?.0)
+            (hit.foot, hit.distance, cad_side(c, &point, &hit).map_err(failed)?.0)
         }
         _ => return Err(DevError::InvalidParameter { name: "nominal" }),
     };
