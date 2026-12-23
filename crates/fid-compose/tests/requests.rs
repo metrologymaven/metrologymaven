@@ -121,3 +121,31 @@ fn only_what_could_run_is_filed() {
     assert!(list(&mut t, &[]).is_empty());
     assert_eq!(journal_headers(&base.join("p")).len(), before);
 }
+
+/// Whoever reads a request gets the parameters as they were typed, units and all, so running the command with them
+/// does what was asked.
+#[test]
+fn a_request_keeps_the_units_that_were_typed() {
+    let base = temp_dir("requests-units");
+    new_project(&base);
+    // One length with its own unit and two plain numbers in the unit of the call.
+    let stated = obj(&[("value", s("25.4")), ("unit", s("mm"))]);
+    let moved = CValue::Arr(vec![stated, CValue::Num(2.0), CValue::Num(0.0)]);
+    let frame = obj(&[("name", s("fixture")), ("mode", s("nested")), ("translate", moved), ("unit", s("mm"))]);
+    let command = "align.create_frame@1";
+    let mut t = agent(&base);
+    let filed = send(&mut t, FILE_REQUEST, asked(command, frame.clone()));
+    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+    drop(t);
+    let mut t = script(&base);
+    let waiting = list(&mut t, &[]);
+    let CValue::Obj(row) = &waiting[0] else { panic!() };
+    let CValue::Obj(params) = &row["params"] else { panic!() };
+    assert_eq!(params["untrusted"], frame);
+    let done = send(&mut t, command, params["untrusted"].clone());
+    assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
+    let Some(CValue::Obj(result)) = &done.result else { panic!() };
+    let CValue::Obj(transform) = &result["transform"] else { panic!() };
+    let bits = |x: f64| s(&format!("0x{:016x}", x.to_bits()));
+    assert_eq!(transform["t"], CValue::Arr([0.0254, 0.002, 0.0].map(bits).to_vec()));
+}
