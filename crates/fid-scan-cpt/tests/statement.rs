@@ -665,3 +665,49 @@ fn what_lies_under_a_sheet_is_not_the_sheet() {
         assert!(could_miss(row(&report, &point)) >= 3., "{:?}", row(&report, &point));
     }
 }
+
+/// A step in a CAD part, scanned from above without any deviation.
+#[test]
+fn beside_a_step_of_a_part() {
+    let step = |h: f64| {
+        let profile = [[-10., -5.], [10., -5.], [10., h], [0., h], [0., 0.], [-10., 0.]];
+        let mut corners = Vec::new();
+        for y in [-10., 10.] {
+            corners.extend(profile.map(|[x, z]: [f64; 2]| [x * 1e-3, y * 1e-3, z * 1e-3]));
+        }
+        let mut faces: Vec<Vec<usize>> = vec![(0..6).collect(), (6..12).rev().collect()];
+        faces.extend((0..6).map(|k| vec![k, k + 6, (k + 1) % 6 + 6, (k + 1) % 6]));
+        planar_body(&corners, &faces)
+    };
+    println!("h  s(mm, below 0: on the lower face) shift | value um | within outside no_answer elsewhere behind | against");
+    for h in [3.] {
+        for shift in [0.1, 0.12, 0.124, 0.] {
+            for s in [-2., -0.6, -0.3, 0.3, 0.6, 2.] {
+                let mut p = Project::default();
+                p.elements.insert(id(1), Element::Cad { body: Box::new(step(h)), frame: FRAME });
+                let mut points = Vec::new();
+                for i in -30..30 {
+                    for j in -30..30 {
+                        let (x, y) = (0.25 * f64::from(i) + 0.125 + shift, 0.25 * f64::from(j) + 0.03);
+                        points.push([x * 1e-3, y * 1e-3, if x > 0. { h * 1e-3 } else { 0. }]);
+                    }
+                }
+                p.elements.insert(id(2), oriented(&points, &vec![[0., 0., 1.]; points.len()]));
+                let mut w = World::new(p);
+                let at = place([s * 1e-3, 0., if s > 0. { h * 1e-3 } else { 0. }], [0., 0., 1.]);
+                let limits = "--upper 0.1mm --lower -0.1mm --search-radius 5mm";
+                let point = w.create(&format!("{at} {limits}")).remove(0);
+                let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+                let r = row(&report, &point);
+                let value = if let V::Num(x) = field(r, "value") { format!("{:.2}", x * 1e6) } else { string(field(r, "reason")).to_owned() };
+                println!(
+                    "{h} {s} {shift} | {value} | {} {} {} | {:?}",
+                    count(r, "this_face", "within_limits"),
+                    count(r, "this_face", "outside_limits"),
+                    count(r, "unclear", "count"),
+                    against(r)
+                );
+            }
+        }
+    }
+}

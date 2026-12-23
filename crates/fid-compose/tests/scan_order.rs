@@ -39,7 +39,11 @@ fn file(points: &[V3], triangles: &[[u64; 3]]) -> Vec<u8> {
         unreferenced_vertices: 0,
     };
     let geometry = BuiltMesh { mesh, source_precision: SourcePrecision::F64, counts, custom_attrs: BTreeMap::new() };
-    tmf::write(&[tmf::Item { object: 1, geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }], None).unwrap()
+    tmf::write(
+        &[tmf::Item { object: 1, geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }],
+        None,
+    )
+    .unwrap()
 }
 /// A plate of 100 x 100 x 5 mm with its top at z = 0.
 fn plate() -> Vec<u8> {
@@ -165,6 +169,8 @@ impl Shop {
         let rows = |key: &str| if let Some(V::Arr(rows)) = o.get(key) { rows.clone() } else { vec![] };
         let points = if args[1] == "point-evaluate" { rows("points") } else { vec![] };
         let mut made: Vec<String> = rows("outputs").iter().map(id).collect();
+        // Of a colour map.
+        made.extend(o.get("spec_id").map(id));
         for point in &points {
             let V::Obj(p) = point else { panic!() };
             let value = if let Some(V::Num(x)) = p.get("value") { Some(x * 1e3) } else { None };
@@ -324,13 +330,14 @@ fn what_cannot_be_read_can_be_made_again() {
     if shop.made(&[&["compare", "point-evaluate", "--points", &places[0]], &on[..]].concat()).is_none() {
         wrong.push("one place alone cannot be read again");
     }
-    // Then the other one, and both can be used.
+
+    // The other one as well: now both have a value that can be read, and neither needs what was read first.
     if shop.made(&[&["compare", "point-evaluate", "--points", &places[1]], &on[..]].concat()).is_none() {
-        wrong.push("the other place cannot be read again");
+        wrong.push("the other place alone cannot be read again");
     }
     for place in &places {
         if shop.made(&["compare", "point-add-label", "--source", place]).is_none() {
-            wrong.push("a place that was read again cannot get a label");
+            wrong.push("a place that was read again gets no label, because of the other one");
         }
     }
 
@@ -535,7 +542,7 @@ fn random(seed: u64, steps: u64) {
         let mesh = if dice.below(2) == 0 { newest } else { dice.of(&shop.meshes) };
         let other = dice.of(&shop.meshes);
         let (x, y) = (format!("{}mm", 10 + dice.below(80)), format!("{}mm", 10 + dice.below(80)));
-        match dice.below(17) {
+        match dice.below(20) {
             0 => {
                 let by = ["0.01mm", "0.03mm"][dice.below(2)];
                 let made = shop.run(&["mesh", "smooth", "--mesh", &mesh, "--max-displacement", by]);
@@ -616,6 +623,18 @@ fn random(seed: u64, steps: u64) {
                 if dice.below(3) > 0 {
                     shop.run(&["journal", "redo"]);
                 }
+            }
+            17..=19 if !fields.is_empty() => {
+                let field = dice.of(&fields);
+                let spec = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
+                let map = format!(r#"{{"field":"{field}","spec":{spec}}}"#);
+                std::fs::write(shop.pc.base.join("in/map.json"), map).unwrap();
+                let made = shop.made(&["view", "set-colormap", "--params", "root:scans/map.json"]);
+                if let Some(made) = made.filter(|_| dice.below(2) == 0) {
+                    shop.differ(&made, Other::Digest);
+                }
+                let how = ["--count", "2", "--separation", "5mm"];
+                extremes.extend(shop.run(&[&["compare", "extreme-search", "--field", &field], &how[..]].concat()));
             }
             _ => continue,
         }
