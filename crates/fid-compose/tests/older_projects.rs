@@ -313,7 +313,7 @@ fn what_is_computed_differently_now_has_a_way_forward() {
 /// Of places that are evaluated differently now the sentence gives the names and the command, and that helps.
 #[test]
 fn places_that_are_evaluated_differently_now_are_named() {
-    let (pc, all) = differing("older-places", "f30d3f38c", "compare.point_evaluate@1");
+    let (pc, all) = differing("older-places", "468a48c95", "compare.point_evaluate@1");
     let before = lost(&pc);
     let places: Vec<_> = before.iter().filter(|r| r[0] == "compare.point_evaluate@1").collect();
     assert_eq!(places.len(), 2, "{before:?}");

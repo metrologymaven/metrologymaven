@@ -1012,19 +1012,22 @@ impl Seen {
     /// Notes a point without an answer, at any height, as on the bottom of a deep hole ([`Seen::hidden`]).
     fn lost(&mut self, site: &Site<'_>, at: V3, spacing: f64) {
         let ([u, v], _) = site.seen(at);
-        if u * u + v * v <= HERE * spacing * HERE * spacing {
-            self.lost.push((u * u + v * v, spacing));
-        }
+        self.lost.push((u * u + v * v, spacing));
     }
     /// Whether a point without an answer takes the value away, because the value would be read from the points
-    /// beside it: it is within one spacing of the line through the place, or no point of the face is nearer.
+    /// beside it: it is within one spacing of the line through the place, or no point of the face is nearer. A scan can
+    /// be denser elsewhere, so the spacing is that of the face around the place where that is larger.
     fn hidden(&self, site: &Site<'_>) -> bool {
         let beside = |q: &V3| {
             let ([u, v], _) = site.seen(*q);
             u * u + v * v
         };
         let nearest = self.face.iter().map(beside).fold(f64::INFINITY, |a, b| if b < a { b } else { a });
-        self.lost.iter().any(|(b, spacing)| *b < spacing * spacing || *b <= nearest)
+        let around = if self.spacing.is_finite() { self.spacing } else { 0. };
+        self.lost.iter().any(|(b, spacing)| {
+            let here = HERE * if around > *spacing { around } else { *spacing };
+            *b < spacing * spacing || (*b <= nearest && *b <= here * here)
+        })
     }
     /// Counts a point; whether it is one of the face that was not left out.
     fn take(&mut self, by: &Judge<'_>, foot: V3, of: Of, (root, index): (Uuid, u64), left_out: bool) -> bool {

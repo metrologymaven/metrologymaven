@@ -1150,6 +1150,14 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
             order.retain(|i| *i != gone);
         }
     }
+    // What an event made that does not name it is told as well.
+    for (made, why) in unread.iter().flatten().filter(|(i, _)| !rows.contains_key(i)).collect::<Vec<_>>() {
+        let by = "a command that does not name its results";
+        let row =
+            [("id", text(&made.to_string())), ("made_by", text(by)), ("readable", text("no")), ("why", text(why))];
+        order.push(*made);
+        rows.insert(*made, obj(row));
+    }
     let count = |n: usize| V::Num(n as f64);
     let left_out = unread.as_ref().map_or(V::Null, |u| count(order.iter().filter(|i| u.contains_key(i)).count()));
     let shown: Vec<V> = order.iter().take(fid_project::MAX_PAGE_SIZE).filter_map(|i| rows.remove(i)).collect();
@@ -1531,7 +1539,10 @@ mod tests {
                 body.insert("project_outputs".into(), outputs);
             }
             let event = (fid_canon::Digest([0; 32]), Arc::new(Event::new(EventType::new(OPERATION).unwrap(), body)));
-            let read = host.snapshot(&Journal(vec![event]), &CancelToken::never()).unwrap();
+            let (journal, stop) = (Journal(vec![event]), CancelToken::never());
+            let listed = list(&host, &journal, true, &stop).unwrap();
+            assert_eq!([member(&listed, "count"), member(&listed, "cannot_be_read")], [Some(&V::Num(1.)); 2]);
+            let read = host.snapshot(&journal, &stop).unwrap();
             assert_eq!(read.project.elements.keys().copied().collect::<Vec<_>>(), [nominal, scan]);
             assert!(read.project.journal.is_empty() && read.unjudged.is_empty());
             // What it made is named as left out, although the event does not name it.
