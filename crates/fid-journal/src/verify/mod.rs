@@ -857,6 +857,14 @@ fn placed(f: Found, row: &StoredEntry, prev: &Digest) -> Found {
     f
 }
 
+/// Whether `row` says, in its header and in its column, that the entry before it is `hash`. Nothing else of it
+/// is checked.
+fn names_before(row: &StoredEntry, hash: &str) -> bool {
+    let header = parse_with_limits(&row.header, MAX_HEADER_BYTES, MAX_DEPTH);
+    let said = matches!(&header, Ok(CValue::Obj(o)) if header_text(o, "prev") == hash);
+    said && row.prev_hash.as_deref() == Some(hash)
+}
+
 /// Steps 1 to 14 on one row at position `p` of `stream` whose predecessor hashes to `prev`
 /// (the zero digest at sequence 1), for readers that use headers only (module `diff`): the
 /// same checks and the same located failures as [`verify_rows`], without the blob steps.
@@ -1273,7 +1281,7 @@ where
                 if f.newer() {
                     // The entry after it names it, unless somebody has changed it.
                     if let Some(next) = rows.next().transpose()? {
-                        if next.prev_hash.as_deref() != Some(row.hash.as_str()) {
+                        if !names_before(&next, &row.hash) {
                             let detail = "the entry after it does not follow from it";
                             f = found(FailureKind::Link, "broken", detail);
                         }

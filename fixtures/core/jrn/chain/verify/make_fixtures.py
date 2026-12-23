@@ -49,7 +49,7 @@ Then the entries in sequence order, position p = 1, 2, ... For each row:
     REQ-013..015, adds `agent_coedited` and `command.event_sources`). A whole number above them is of a
     newer program only where the entry has its place (VERIFY REQ-012). Else: hash column != header.hash is
     `hash`/`column_mismatch`; header.prev != the hash of the entry before, prev_hash column != header.prev,
-    or prev_hash column of the entry after != header.hash is `link`/`broken`.
+    or header.prev or the prev_hash column of the entry after != header.hash is `link`/`broken`.
  8. header fails the entry schema: `hash`/`schema`.
  9. hash column != header.hash: `hash`/`column_mismatch`.
 10. header.seq != column seq: `sequence`/`header_seq`.
@@ -749,6 +749,13 @@ def check_row(r, p, stream):
     return h
 
 
+def prev_said(r):
+    try:
+        return strict_parse(r["header"], MAX_HEADER).get("prev")
+    except (Malformed, AttributeError):
+        return None
+
+
 def of_newer_program(r):
     """Whether steps 2 to 6 hold for row r and its version is a whole number above those known."""
     try:
@@ -780,10 +787,11 @@ def walk(m, stream, first, prev, trusted):
             raise Fail(p, "sequence", "gap" if r["seq"] > p else "reorder")
         if of_newer_program(r):
             n = strict_parse(r["header"], MAX_HEADER)
-            after = [x["prev_hash"] for x in rows if x["seq"] > p][:1]
+            after = [x for x in rows if x["seq"] > p][:1]
             if r["hash"] != n["hash"]:
                 raise Fail(p, "hash", "column_mismatch")
-            if n.get("prev") != prev or r["prev_hash"] != prev or after not in ([], [n["hash"]]):
+            if n.get("prev") != prev or r["prev_hash"] != prev or any(
+                    x["prev_hash"] != n["hash"] or prev_said(x) != n["hash"] for x in after):
                 raise Fail(p, "link", "broken")
         h = check_row(r, p, stream)
         if h["prev"] != prev:
@@ -991,6 +999,13 @@ def cases(good):
         h = rehash(h)
         add(name, [{"op": "set_header", "seq": 77, "header": canon(h)},
                    {"op": "set_column", "seq": 77, "column": "hash", "value": h["hash"]}])
+    # The same as unknown_version, with the column of the next row changed as well; its header still says the old.
+    h = header_of(good, 77)
+    h["schema_version"] = 7
+    h = rehash(h)
+    add("newer_next_column", [{"op": "set_header", "seq": 77, "header": canon(h)},
+                              {"op": "set_column", "seq": 77, "column": "hash", "value": h["hash"]},
+                              {"op": "set_column", "seq": 78, "column": "prev_hash", "value": h["hash"]}])
     # Of a newer program (REQ-012): the last entry, and the same where it does not follow from entry 499 or its
     # column names another hash.
     for name, edit, column in [

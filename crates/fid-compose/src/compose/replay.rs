@@ -741,15 +741,22 @@ impl<'a> Replay<'a> {
         {
             *name = "journal.redo@1".to_string();
             if let Some(child) = forth.get(at + 1) {
+                if !tree.is_of(child, &entry.header.branch) {
+                    return Err(cannot(OTHER_RULES));
+                }
                 params.push(("child", text(child.as_str())));
             }
             // The first one is named, and so it counts whatever it is.
             1 + forth.iter().skip(at + 2).filter(|d| counts(d)).count()
         } else if tree.path(&from).is_ok_and(|p| p.contains(&to)) || tree.path(&to).is_ok_and(|p| p.contains(&from)) {
-            return Err(cannot("an earlier version of the program moved the head by other rules for promotions"));
+            return Err(cannot(OTHER_RULES));
         } else {
             return Err(differs("head_move", "the head moved to a state that no undo or redo leads to"));
         };
+        // A redo over more than that names an export first, which only counts when it is named.
+        if distance > fid_journal::undo::MAX_STEPS as usize {
+            return Err(cannot("the head moved by more steps than one call can name"));
+        }
         params.push(("steps", CValue::Num(distance as f64)));
         let command = fid_types::CommandId::parse(name).map_err(cannot)?;
         let entry = verified(entry, payload)?;
@@ -761,6 +768,8 @@ impl<'a> Replay<'a> {
         Err(header_differs(&differing))
     }
 }
+
+const OTHER_RULES: &str = "an earlier version of the program moved the head by other rules for promotions";
 
 /// The entry with its checks, which the loop has made of the same parts.
 fn verified(entry: &ReplayEntry, payload: &EntryPayload) -> Result<VerifiedEntry, BusStepError> {

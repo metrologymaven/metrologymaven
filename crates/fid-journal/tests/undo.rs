@@ -764,3 +764,75 @@ fn ac9_a_redo_stays_on_its_branch() {
     }
     assert_eq!(tree.plan_redo("trial", None, 2).unwrap().to, at(8));
 }
+
+/// REQ-002: what another branch goes back to says nothing about where this one was last.
+#[test]
+fn a_redo_does_not_follow_the_visits_of_another_branch() {
+    let at = |n: u8| Digest::from_bytes([n; 32]);
+    let write = || called("t.write", SideEffect::W2);
+    let back = |from: u8, to: u8| UndoEntryKind::HeadMove { from: at(from), to: at(to) };
+    let tree = UndoTree::fold(&[
+        numbered(1, "main", None, write()),
+        numbered(2, "main", Some(1), write()),
+        numbered(3, "agent/a/1", Some(2), write()),
+        numbered(4, "main", Some(1), back(2, 1)),
+        numbered(5, "main", Some(1), write()),
+        numbered(6, "main", Some(1), back(5, 1)),
+        numbered(7, "agent/a/1", Some(2), back(3, 2)),
+    ])
+    .unwrap();
+    assert_eq!(tree.plan_redo("main", None, 1).unwrap().to, at(5));
+    assert_eq!(tree.plan_redo("agent/a/1", None, 1).unwrap().to, at(3));
+}
+
+/// REQ-011: a request that the promotion brings hides nothing; into a branch without a command nobody knows
+/// where an undo would go; and the tree shows a promotion where undo and redo find it.
+#[test]
+fn an_undo_of_a_promotion_with_requests_or_into_an_empty_branch() {
+    let at = |n: u8| Digest::from_bytes([n; 32]);
+    let fixed = |command: &str, class| match called(command, class) {
+        UndoEntryKind::Command { command, major, class, .. } => {
+            UndoEntryKind::Command { command, major, class, undoable: false }
+        }
+        other => other,
+    };
+    let journal = |brought: UndoEntryKind| {
+        UndoTree::fold(&[
+            numbered(1, "main", None, called("t.write", SideEffect::W2)),
+            numbered(2, "agent/a/1", Some(1), called("t.write", SideEffect::W2)),
+            numbered(3, "agent/a/1", Some(2), brought),
+            numbered(4, "main", Some(3), called("journal.promote_branch", SideEffect::W2)),
+            numbered(5, "trial", Some(3), called("journal.promote_branch", SideEffect::W2)),
+        ])
+        .unwrap()
+    };
+    let tree = journal(fixed("request.file_request", SideEffect::W1));
+    assert_eq!(tree.plan_undo("main", 1).unwrap().to, at(1));
+    assert_eq!(tree.plan_undo("trial", 1).unwrap_err().bus_code(), ("precondition", "not_undoable"));
+    for other in [fixed("request.file_request", SideEffect::W2), fixed("t.fixed", SideEffect::W1)] {
+        assert_eq!(journal(other).plan_undo("main", 1).unwrap_err().bus_code(), ("precondition", "not_undoable"));
+    }
+    let shown = tree.show_tree("main", None, None).unwrap().nodes;
+    let of = |n: u8| shown.iter().find(|node| node.state == at(n)).unwrap();
+    assert_eq!(of(1).children, [at(2), at(4)]);
+    assert_eq!(of(4).parent, Some(at(1)));
+    assert!(!of(3).children.contains(&at(4)));
+}
+
+/// REQ-009: a long run of exports with nothing after it is looked through once, not once for each of them.
+#[test]
+fn many_exports_do_not_make_a_redo_slow() {
+    let hash = |n: u64| Digest::parse(&format!("sha256:{n:064x}")).unwrap();
+    let mut tree = UndoTree::new();
+    for n in 1..=20_000u64 {
+        let command = if n == 1 { called("t.write", SideEffect::W2) } else { called("t.export", SideEffect::W1) };
+        let parent = (n > 1).then(|| hash(n - 1));
+        tree.apply(&UndoEntry { seq: n, hash: hash(n), branch: "main".into(), logical_parent: parent, kind: command })
+            .unwrap();
+    }
+    let tree = tree.pass_over(|c| c == "t.export@1");
+    let start = std::time::Instant::now();
+    assert_eq!(tree.plan_redo("main", None, 1).unwrap_err().bus_code(), ("precondition", "nothing_to_redo"));
+    // Squared it is 200 million steps.
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}

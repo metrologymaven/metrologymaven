@@ -244,3 +244,72 @@ fn a_stopped_replay_of_an_agent_branch_accuses_nobody() {
     drop(port);
     assert_eq!(journal_headers(&base.join("p")), headers);
 }
+
+/// Earlier versions moved the head by other rules: a redo on main could step onto the branch of an agent, and an
+/// undo of a promotion onto the last state of the agent. A project with such a move is sound, so its replay says
+/// that it cannot tell, and never that the project differs.
+#[test]
+fn a_move_by_older_rules_is_no_difference() {
+    use fid_journal::{AiAssistance, DraftBody, EntryDraft, EntryTime, HeadMove, Manifests, PrincipalDraft};
+    let hash = |h: &CValue| fid_journal::parse_digest(&text_at(h, &["hash"]).unwrap()).unwrap();
+    for promoted in [false, true] {
+        let base = temp_dir(&format!("replay-agents-older-{promoted}"));
+        new_project(&base);
+        let mut t = tracker(script(&base, OpenMode::Write).into_transport());
+        group(&mut t, "shared");
+        drop(t);
+        let mut t = agent(&base);
+        group(&mut t, "own");
+        drop(t);
+        if promoted {
+            let mut t = tracker(script(&base, OpenMode::Write).into_transport());
+            let ask = obj(&[("source", s("agent/claude/1")), ("target", s("main"))]);
+            let diff = send(&mut t, "journal.diff_branch@1", ask).result.unwrap();
+            let head = |side: &str| s(&text_at(&diff, &[side, "head"]).unwrap());
+            let params = [
+                ("source", s("agent/claude/1")),
+                ("target", s("main")),
+                ("source_head", head("source")),
+                ("target_head", head("target")),
+            ];
+            committed(&mut t, "journal.promote_branch@1", &params);
+        }
+        let headers = journal_headers(&base.join("p"));
+        let last = |branch: &str| {
+            let of = |h: &&CValue| {
+                text_at(h, &["branch"]).as_deref() == Some(branch)
+                    && text_at(h, &["kind"]).as_deref() == Some("command")
+            };
+            headers.iter().rev().find(of).unwrap()
+        };
+        let (from, to) = (hash(last("main")), hash(last("agent/claude/1")));
+        {
+            let (location, lock) = fid_store::ProjectLocation::open(&base.join("p"), OpenMode::Write).unwrap();
+            let journal = fid_journal::Journal::open(location, lock.unwrap(), "record").unwrap();
+            let like = fid_journal::EntryHeader::from_value(headers.last().unwrap()).unwrap();
+            let draft = EntryDraft {
+                stream: "record".into(),
+                branch: "main".into(),
+                logical_parent: Some(to),
+                time: EntryTime { utc: like.time.utc.clone(), mono_ns: 0, sync: "unsynced".into() },
+                principal: PrincipalDraft {
+                    kind: fid_types::PrincipalKind::Script,
+                    identity: obj(&[("id", s("someone"))]),
+                    on_behalf_of: None,
+                },
+                ai_assistance: AiAssistance::None,
+                manifests: Manifests { ..like.manifests },
+                reason: None,
+                human_assertion: None,
+                agent_coedited: false,
+                promoted: None,
+                body: DraftBody::HeadMove(HeadMove { from, to }),
+            };
+            journal.append(fid_journal::append::AppendRequest::new(draft)).unwrap();
+        }
+        let (_, aggregate, report) = replay(&base, "main");
+        assert_eq!(aggregate, "NOT_REPLAYABLE", "{promoted}: {report:?}");
+        assert!(format!("{report:?}").contains("an earlier version of the program moved the head"), "{report:?}");
+        assert_eq!(text_at(&report, &["counts", "divergent"]).as_deref(), Some("0"), "{report:?}");
+    }
+}

@@ -32,7 +32,7 @@ pub use defs::{command_defs, head_path, undo_store, undo_store_upto};
 
 use crate::branch::NAME_PATTERN;
 use crate::entry::{parse_digest, EntryHeader, HeadMove, HeaderBody, GENESIS_PREV};
-use crate::promote::REQUEST_PROMOTE_BRANCH;
+use crate::promote::{PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH, REQUEST_PROMOTE_BRANCH};
 use crate::verify::{check_linked, Failure, ReadError, StoredEntry};
 use fid_canon::CValue;
 use fid_types::{Digest, SideEffect};
@@ -328,6 +328,8 @@ impl UndoTreeView {
 pub struct UndoTree {
     nodes: BTreeMap<Digest, UndoNode>,
     heads: BTreeMap<String, Digest>,
+    /// The last sequence at which each branch came to a state. Two branches can go to the same one.
+    visits: BTreeMap<String, BTreeMap<Digest, u64>>,
     /// The state that each entry without a state of its own stands for, because the next command
     /// names the newest entry of its branch as its `logical_parent`: for a `head_move` its `to`,
     /// for a session header or a principal upgrade the head of the branch, `None` before the first
@@ -413,6 +415,10 @@ impl UndoTree {
                 if let Some(before) = came_from.and_then(|head| self.nodes.get_mut(&head)) {
                     before.promotions.push(entry.hash);
                 }
+                // The head of a branch without a command is not known here, so nothing says where an undo of a
+                // promotion into it would go.
+                let promotes = [PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH].contains(&command.as_str());
+                let nowhere = promotes && self.head(&entry.branch).is_none();
                 let node = UndoNode {
                     state: entry.hash,
                     branch: entry.branch.clone(),
@@ -423,12 +429,13 @@ impl UndoTree {
                     visited_at: entry.seq,
                     command: format!("{command}@{major}"),
                     class: *class,
-                    undoable: *undoable,
+                    undoable: *undoable && !nowhere,
                     passed_over: false,
                     seq: entry.seq,
                 };
                 self.nodes.insert(entry.hash, node);
                 self.heads.insert(entry.branch.clone(), entry.hash);
+                self.visits.entry(entry.branch.clone()).or_default().insert(entry.hash, entry.seq);
                 Ok(())
             }
             UndoEntryKind::HeadMove { from, to } => {
@@ -464,6 +471,7 @@ impl UndoTree {
                 }
                 self.stands_for.insert(entry.hash, Some(to_state));
                 self.heads.insert(entry.branch.clone(), to_state);
+                self.visits.entry(entry.branch.clone()).or_default().insert(to_state, entry.seq);
                 Ok(())
             }
         }
@@ -547,13 +555,15 @@ impl UndoTree {
     }
 
     /// Checks what the promotion `node` brought to a branch that was at `before`: an undo takes that back as
-    /// well (`REQ-011`). A request for a promotion is no deed that the undo would hide.
+    /// well (`REQ-011`). A request changes nothing, is on the branch of whoever asks, and stays in the list of
+    /// requests, so an undo hides none.
     fn check_brought(&self, node: &UndoNode, before: &Digest) -> Result<(), UndoError> {
         let had: BTreeSet<Digest> = self.path(before)?.into_iter().collect();
         let mut at = node.parent;
         while let Some(state) = at.filter(|state| !had.contains(state)) {
             let brought = self.nodes.get(&state).ok_or(UndoError::UnknownState(state))?;
-            if brought.command != format!("{REQUEST_PROMOTE_BRANCH}@1") {
+            let name = brought.command.split('@').next().unwrap_or_default();
+            if name != REQUEST_PROMOTE_BRANCH && !(brought.class == SideEffect::W1 && name.starts_with("request.")) {
                 barrier(brought)?;
             }
             at = brought.parent;
@@ -580,7 +590,7 @@ impl UndoTree {
     }
 
     /// Whether `state` was committed on `branch` or a state committed there follows from it (`REQ-012`).
-    fn is_of(&self, state: &Digest, branch: &str) -> bool {
+    pub fn is_of(&self, state: &Digest, branch: &str) -> bool {
         let mut open = vec![*state];
         while let Some(node) = open.pop().and_then(|state| self.nodes.get(&state)) {
             if node.branch == branch {
@@ -603,7 +613,7 @@ impl UndoTree {
             bases.push(parent);
             at = self.nodes.get(&parent).ok_or(UndoError::UnknownState(parent))?;
         }
-        let (mut cur, mut left) = (start, steps);
+        let (mut cur, mut left, mut from) = (start, steps, None);
         match child {
             Some(want) => {
                 let named = self.nodes.get(&want).ok_or(UndoError::UnknownState(want))?;
@@ -617,17 +627,20 @@ impl UndoTree {
                 (cur, left) = (want, left - 1);
             }
             None => {
+                // What follows from the state after `base` was looked at already.
+                let mut seen = None;
                 for base in bases {
-                    if self.most_recent_child(&base, branch)?.is_some() {
-                        cur = base;
+                    if self.most_recent_child(&base, branch, seen)?.is_some() {
+                        (cur, from) = (base, seen);
                         break;
                     }
+                    seen = Some(base);
                 }
             }
         }
         while left > 0 {
             cur = self
-                .most_recent_child(&cur, branch)?
+                .most_recent_child(&cur, branch, from.take())?
                 .ok_or_else(|| UndoError::NothingToRedo(format!("state {cur} has no child states")))?;
             left -= u32::from(!self.nodes.get(&cur).is_some_and(|n| n.passed_over));
         }
@@ -655,15 +668,20 @@ impl UndoTree {
         node.children.iter().filter(|ch| !self.is_promotion(ch)).chain(&node.promotions)
     }
 
-    fn most_recent_child(&self, state: &Digest, branch: &str) -> Result<Option<Digest>, UndoError> {
+    /// The child of `state`, other than `not`, that `branch` came to last and that leads on.
+    fn most_recent_child(
+        &self,
+        state: &Digest,
+        branch: &str,
+        not: Option<Digest>,
+    ) -> Result<Option<Digest>, UndoError> {
+        let visits = self.visits.get(branch);
+        let visit = |n: &UndoNode| (visits.and_then(|v| v.get(&n.state)).copied().unwrap_or(0), n.seq);
         let mut best: Option<&UndoNode> = None;
         let node = self.nodes.get(state).ok_or(UndoError::UnknownState(*state))?;
-        for ch in self.after(node) {
+        for ch in self.after(node).filter(|ch| Some(**ch) != not) {
             let cn = self.nodes.get(ch).ok_or(UndoError::UnknownState(*ch))?;
-            let better = best.is_none_or(|b| {
-                (cn.visited_at, cn.seq) > (b.visited_at, b.seq)
-                    || ((cn.visited_at, cn.seq) == (b.visited_at, b.seq) && cn.state < b.state)
-            });
+            let better = best.is_none_or(|b| visit(cn) > visit(b) || (visit(cn) == visit(b) && cn.state < b.state));
             if better && self.leads_on(ch, branch) {
                 best = Some(cn);
             }
@@ -701,9 +719,11 @@ impl UndoTree {
                 break;
             }
             let node = self.nodes.get(&state).ok_or(UndoError::UnknownState(state))?;
-            out.push(node.clone());
+            // As undo and redo go, so that a caller can name a child of it (`REQ-011`).
+            let children: Vec<Digest> = self.after(node).copied().collect();
+            out.push(UndoNode { parent: node.came_from.or(node.parent), children: children.clone(), ..node.clone() });
             if d < max_depth {
-                for &child in &node.children {
+                for child in children {
                     if visited.insert(child) {
                         queue.push_back((child, d + 1));
                     }
@@ -718,7 +738,7 @@ impl UndoTree {
         let mut cur = start;
         let mut guard = 0usize;
         while let Some(node) = self.nodes.get(&cur) {
-            match node.parent {
+            match node.came_from.or(node.parent) {
                 Some(p) => {
                     guard += 1;
                     if guard > self.nodes.len() {
