@@ -1,1 +1,1 @@
-{"arch":"x86_64","os":"windows","package":"report","status":"success","version":"0.0.1"}
+{"arch":"x86_64","files":{"metrologymaven-report-0.0.1-windows-x86_64.msi":"sha256:abba19e685af2c978da5b40ab0561d2e1acd80e11a335bc5e1a9629c86154c01"},"os":"windows","package":"report","status":"success","version":"0.0.1"}

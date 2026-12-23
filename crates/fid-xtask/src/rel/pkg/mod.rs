@@ -20,7 +20,7 @@ pub mod notices;
 mod pe;
 
 use crate::rel::sbom::is_valid_time;
-use crate::rel::sums::is_valid_name;
+use crate::rel::sums::{hash_file, is_valid_name};
 use archive::{Node, Tree};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_install::install_manifest::{FileEntry, InstallKind, InstallManifest, SUPPORTED_SCHEMA};
@@ -204,6 +204,10 @@ pub fn parse_plan(bytes: &[u8]) -> Result<Plan, String> {
         }
         if !is_valid_name(&target) || !is_valid_name(&file_name) {
             return Err(bad("`target` and `file_name` must be [A-Za-z0-9._+-]"));
+        }
+        // The notices are those of the target, so another one would give the list of another system.
+        if crate::rel::pkgplan::matrix::target(os.as_str(), arch.as_str()).as_ref() != Ok(&target) {
+            return Err(bad(&format!("`target` {target} is not that of {} {}", os.as_str(), arch.as_str())));
         }
         if !names.insert(file_name.clone()) || !ids.insert((os, arch, package.clone())) {
             return Err(bad("listed twice"));
@@ -660,12 +664,19 @@ fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
         Build { plan, workspace, bin, out, time, toolset, metadata, require_signed, not_for_release, single_target };
     let mut all = true;
     for e in &entries {
-        let done = (cmd.build)(&build, e, &registration);
+        let done = (cmd.build)(&build, e, &registration).and_then(|files| {
+            let digest = |f: String| match hash_file(&build.out.join(&f)) {
+                Ok((digest, _)) => Ok((f, CValue::Str(digest.to_string()))),
+                Err(why) => Err(format!("{f}: {why}")),
+            };
+            files.into_iter().map(digest).collect::<Result<BTreeMap<_, _>, _>>()
+        });
         let status = match &done {
             Ok(files) => {
-                files.iter().for_each(|f| println!("{f}"));
-                // The gate of a release counts a "success" only.
-                if build.not_for_release {
+                files.keys().for_each(|f| println!("{f}"));
+                // The gate of a release counts a "success" only. With `--metadata` the notices are not those of
+                // the workspace.
+                if build.not_for_release || build.metadata.is_some() {
                     "not_for_release"
                 } else {
                     "success"
@@ -680,6 +691,8 @@ fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
         let text = |s: &str| CValue::Str(s.to_string());
         let record = CValue::Obj(BTreeMap::from([
             ("arch".to_string(), text(e.arch.as_str())),
+            // `rel pkg-gate` compares them with the files that are to be released.
+            ("files".to_string(), CValue::Obj(done.unwrap_or_default())),
             ("os".to_string(), text(e.os.as_str())),
             ("package".to_string(), text(&e.package)),
             ("status".to_string(), text(status)),
@@ -727,7 +740,7 @@ mod tests {
     fn a_verifier_package_holds_only_the_verifier() {
         let plan = |bin: &str| {
             format!(
-                r#"{{"version":"1.0.0","artefacts":[{{"package":"fid-verify","kind":"verify","os":"ubuntu","arch":"x86_64","target":"t","contents":["{bin}"],"file_name":"v.tar.gz"}}]}}"#
+                r#"{{"version":"1.0.0","artefacts":[{{"package":"fid-verify","kind":"verify","os":"ubuntu","arch":"x86_64","target":"x86_64-unknown-linux-gnu","contents":["{bin}"],"file_name":"v.tar.gz"}}]}}"#
             )
         };
         assert!(parse_plan(plan("fid-verify").as_bytes()).is_ok());
