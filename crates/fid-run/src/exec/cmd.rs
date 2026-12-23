@@ -59,8 +59,8 @@ use fid_program::interp::{
     HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunState, StartError, StepBus, StepHook, StepReply,
     Stop,
 };
-use fid_program::output::resolve;
-use fid_program::refs::{asked_names, elsewhere, given_name, is_file, naming, Name, BAD_LINKS, FOREIGN_ELEMENT};
+use fid_program::output::{resolve, takes_placeholder};
+use fid_program::refs::{asked_names, elsewhere, given_name, naming, Name, BAD_LINKS, FOREIGN_ELEMENT};
 use fid_program::stage::{
     computed_stages, is_stage_arg, unbound, Given, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY,
 };
@@ -262,7 +262,7 @@ impl OwnStage {
             let recorded = is_stage_arg(name) && self.recorded.as_ref().is_some_and(|r| r.is(s));
             if recorded || (name == "stage" && *s == ACTIVE) {
                 *s = self.id.clone();
-            } else if def.is_some_and(|d| is_file(d, name)) {
+            } else if def.is_some_and(|d| takes_placeholder(d, name)) {
                 let file = resolve(s, &self.run, self.serial.as_deref());
                 *s = file.ok_or(("serial_missing", format!("{name} names the serial, and the run has none")))?;
             }

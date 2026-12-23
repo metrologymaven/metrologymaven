@@ -52,13 +52,10 @@
    "failed": {}
   },
   "torus": {
-   "meshed": [],
-   "failed": {
-    "f-torus": {
-     "reason": "Trim",
-     "undecidable": "DoublyPeriodicSeam"
-    }
-   }
+   "meshed": [
+    "f-torus"
+   ],
+   "failed": {}
   },
   "plate_offset": {
    "meshed": [],

@@ -27,9 +27,9 @@ use crate::draft::{obj, text_of, StepSource, WrittenStep};
 use fid_bus::principal::PrincipalRef;
 use fid_canon::{digest_bytes, CValue};
 use fid_program::interp::links::{fixed_identities, identities, places, Elements, FileLink, Link, MAX_LINKS};
-use fid_program::output::{is_part_file, writes_file};
+use fid_program::output::{is_part_file, one_file, writes_file};
 use fid_program::refs::{asked_names, given_name, is_file, naming, Name};
-use fid_program::stage::{is_stage_arg, RecordedStage, STAGE_COMMANDS};
+use fid_program::stage::{is_stage_arg, RecordedStage, STAGE_COMMANDS, VIEW_ONLY};
 use fid_program::{Arg, Program, Step, StepKind, Uuid7, FORMAT_VERSION, MAX_STEPS};
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use fid_types::{Digest, SideEffect};
@@ -211,8 +211,11 @@ fn skip_reason(c: &RecordedCommand) -> Option<&'static str> {
     match (c.class, domain) {
         (SideEffect::W1 | SideEffect::W2, "program" | "script") => Some("program_command"),
         (SideEffect::W1 | SideEffect::W2, "journal") => Some("branch_command"),
+        // An answer to somebody who asked, on another part.
+        (SideEffect::W1 | SideEffect::W2, "request") => Some("request_command"),
         // A run has its own stage. Steps on both sides of a switch are `several_stages`.
         (SideEffect::W1 | SideEffect::W2, _) if STAGE_COMMANDS.contains(&c.command.as_str()) => Some("stage_command"),
+        (SideEffect::W1 | SideEffect::W2, _) if VIEW_ONLY.contains(&c.command.as_str()) => Some("view_command"),
         // What a run itself writes, such as a batch's note.
         (SideEffect::W1 | SideEffect::W2, _) if !fid_program::check::run_may_issue(&c.command) => {
             Some("program_command")
@@ -220,6 +223,34 @@ fn skip_reason(c: &RecordedCommand) -> Option<&'static str> {
         (SideEffect::W1 | SideEffect::W2, _) => None,
         _ => Some("class"),
     }
+}
+
+/// The arguments of `c` with the version of the report template that it took if it was given none, since the
+/// latest one may be another by the time the program runs. `None` for every other command.
+fn with_version(c: &RecordedCommand) -> Option<BTreeMap<String, CValue>> {
+    fn taken(v: &CValue) -> Option<String> {
+        match v {
+            CValue::Obj(o) => match o.get("template") {
+                Some(CValue::Obj(template)) => match template.get("version") {
+                    Some(CValue::Num(n)) => Some(n.to_string()),
+                    Some(CValue::Str(s)) => Some(s.clone()),
+                    _ => None,
+                },
+                _ => o.values().find_map(taken),
+            },
+            CValue::Arr(items) => items.iter().find_map(taken),
+            _ => None,
+        }
+    }
+    let CValue::Obj(args) = &c.args else { return None };
+    let open = matches!(args.get("version"), None | Some(CValue::Null));
+    if !open || c.command != "report.apply_template" {
+        return None;
+    }
+    let version = c.events.iter().find_map(taken)?;
+    let mut args = args.clone();
+    args.insert("version".to_owned(), CValue::Str(version));
+    Some(args)
 }
 
 /// The ID of the step converted from `entry` (module docs).
@@ -263,6 +294,8 @@ pub(crate) fn convert_if(
     let manifest = project.manifest;
     // The files kept steps wrote, and the folders they wrote into, each with the last such step.
     let (mut wrote, mut folders): (BTreeMap<PathBuf, (usize, FileLink)>, BTreeMap<PathBuf, usize>) = Default::default();
+    // The files that a report export wrote: it has a new name in every run.
+    let mut reports: BTreeSet<PathBuf> = BTreeSet::new();
     let mut in_folder = BTreeSet::new();
     let mut elements = Elements { shared: shared.iter().cloned().collect(), ..Elements::default() };
     let mut foreign = BTreeSet::new();
@@ -283,6 +316,7 @@ pub(crate) fn convert_if(
         identities(&c.args, &mut given);
         let mut shown = BTreeSet::new();
         c.events.iter().for_each(|e| identities(e, &mut shown));
+        let versioned = with_version(c);
         let step = match (inside, reason) {
             (true, None) => {
                 let key = CommandRef { id: c.command.clone(), major: c.major };
@@ -295,6 +329,7 @@ pub(crate) fn convert_if(
                 }
                 let own = Some(&stage.now);
                 let CValue::Obj(args) = &c.args else { return Err(ConvError::BadEntry(c.entry)) };
+                let args = versioned.as_ref().unwrap_or(args);
                 let (mut named, mut fixed) = (BTreeSet::new(), BTreeSet::new());
                 let elements_of = naming(def, args, own);
                 identities(&elements_of, &mut named);
@@ -344,6 +379,9 @@ pub(crate) fn convert_if(
                         let link = FileLink { step: id, param: k.clone(), target: handle.to_owned() };
                         if writes_file(def, k) {
                             wrote.insert(place, (i, link));
+                        } else if let Some(file) = one_file(def, args) {
+                            // The rest of the folder is not this step's.
+                            reports.insert((project.place)(&file).unwrap_or_else(|| PathBuf::from(file)));
                         } else {
                             folders.insert(place, i);
                         }
@@ -360,7 +398,7 @@ pub(crate) fn convert_if(
                             elements.files.insert(handle.to_owned(), link.clone());
                         }
                         // The files in a folder get other names in every run, so none can be followed.
-                        _ if folder.is_some() => {
+                        _ if folder.is_some() || reports.contains(&place) => {
                             in_folder.insert(handle.to_owned());
                         }
                         _ => {}

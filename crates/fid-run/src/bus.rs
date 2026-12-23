@@ -33,10 +33,11 @@ use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
 use fid_program::output::{
-    call_files, has_placeholder, is_part_file, is_serial, reads, resolve, wants_serial, words, writes_file, written,
+    call_files, has_placeholder, is_part_file, is_serial, outputs, reads, resolve, tables_beside, wants_serial, words,
+    written, Output,
 };
 use fid_program::{
-    binding_from_value, binding_to_value, Arg, Binding, BoundValue, Family, ParamType, Program, StepKind, Uuid7,
+    binding_from_value, binding_to_value, Binding, BoundValue, Family, ParamType, Program, StepKind, Uuid7,
 };
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_program_rec::life::{ArtifactId, LifeState};
@@ -59,12 +60,12 @@ pub const RUN_STAGE_OPENED: &str = "RunStageOpened";
 
 const RUN_DEF: &str = r#"{
  "id":"program.run","major":1,"title":"Run program",
- "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs for any principal; a draft or registered one only as a person's trial run. Returns when the run has ended, with its outcome.",
+ "description":"Runs a program version on the given inputs, on a journal branch of its own. A released program runs for any person or script; a draft or registered one only as a person's trial run. Returns when the run has ended, with its outcome.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["program"],"properties":{
   "binding":{"type":"object","description":"The program's parameters by name; a quantity is {unit, value}. Not together with variant: inputs names the files a variant leaves open."},
   "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
   "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
-  "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The program, by its program_id."},
+  "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The program: program_id in the answer of the command that made it, or of program.list_operator_programs@1."},
   "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the open draft for a trial run, else the newest released version."},
   "serial":{"type":["string","null"],"pattern":"^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$","description":"The serial of the part. It stands for {serial} in the names of the files the program writes."},
   "trial":{"type":"boolean","description":"Mark the run as a trial."},
@@ -82,9 +83,9 @@ const RUN_DEF: &str = r#"{
   "steps_missing":{"type":["string","null"],"description":"Why the outcome does not list the steps of the run; null if it does. Such a run cannot be compared with another."},
   "steps_run":{"type":"integer","minimum":0},
   "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}},
-  "warnings":{"type":"array","description":"What a person has to know of a run that ended all the same: that it cannot be compared, or read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"enum":["steps_missing","unrecorded_files"]},"message":{"type":"string"}}}}}},
- "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
- "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","mcp","gui"],
+  "warnings":{WARN}}},
+ "side_effect":"W2","mcp_projection":"never","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
+ "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
 const FINALISE_DEF: &str = r#"{
@@ -110,6 +111,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = own_defs()?;
     defs.extend(crate::batch::command_defs()?);
     defs.extend([crate::play::answer::command_def()?, crate::play::select::command_def()?]);
+    defs.push(crate::play::results::command_def()?);
     defs.extend(crate::play::state::command_defs()?);
     Ok(defs)
 }
@@ -117,6 +119,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 fn own_defs() -> Result<Vec<CommandDef>, DefError> {
     [RUN_DEF, FINALISE_DEF]
         .into_iter()
+        .map(|t| t.replace("{WARN}", crate::play::state::WARNINGS))
         .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
         .collect()
 }
@@ -140,6 +143,8 @@ pub trait RunProject: ProgramHost {
     /// Every run of the project, on whichever branch, with its outcome: [`fold_run`] over the
     /// verified journal.
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError>;
+    /// What the stage of `run` holds at the end of its branch.
+    fn results(&self, run: &RunRecord) -> Result<crate::play::results::RunResults, BusError>;
     /// The [`RUN_STAGE_OPENED`] event of a run that starts at the state `view`: a stage
     /// [`crate::run_stage`] with the label `run/<run_id>` becomes the active one, and those of the
     /// `shared` elements that are current in the stage in use have the same values in it.
@@ -282,9 +287,6 @@ pub fn version_of(record: &RunRecord) -> (CValue, CValue) {
     (CValue::Str(record.program_digest().as_str().to_owned()), version)
 }
 
-/// Longest name of a file or folder that common file systems take.
-const MAX_NAME_BYTES: usize = 255;
-
 /// What the preparations of one call share, since a batch prepares many runs: the files that the runs
 /// prepared so far will write.
 #[derive(Default)]
@@ -371,7 +373,15 @@ pub fn plan(
     known: &Known,
 ) -> Result<RunPlan, BusError> {
     let digest = request.version(state).ok_or_else(|| {
-        let what = format!("program_not_found: {} has no released version", request.program);
+        let program = request.program;
+        let versions = state.life().versions(&ArtifactId::Program(program));
+        let registered = versions.iter().any(|v| v.state == LifeState::Registered);
+        let how = match (registered, state.draft(&program).is_some()) {
+            (true, _) => "it is registered: release it, or give its program_digest with trial",
+            (false, true) => "it is a draft: a person can try it out with trial",
+            (false, false) => "the project has no draft of it either",
+        };
+        let what = format!("program_not_found: {program} has no released version; {how}");
         BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&what))
     })?;
     let draft = state.draft(&request.program).filter(|p| p.digest().ok() == Some(digest));
@@ -474,7 +484,9 @@ pub fn plan(
         recorded.extend(taken.map(|(param, i)| format!("{param} ({}, from the variant)", i.handle)));
         if !recorded.is_empty() {
             let what = recorded.join(", ");
-            let text = format!("recorded_input: name this run's file for {what}, or set use_recorded_inputs");
+            let text = format!(
+                "recorded_input: name this run's files with inputs, such as {{\"input_1\": \"root:<folder>/<file>\"}}, or set use_recorded_inputs. Missing: {what}"
+            );
             return Err(schema(&text));
         }
     }
@@ -485,7 +497,7 @@ pub fn plan(
     // Whatever else a step reads by its name, so that the record says it and nobody replaces it on the way.
     let here = |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref());
     let mine: BTreeSet<_> =
-        written(&parsed, manifest).iter().filter_map(|(_, _, f)| project.place(&here(f)?)).collect();
+        written(&parsed, manifest).iter().filter_map(|(_, o)| project.place(&here(&o.file)?)).collect();
     let mut looked = BTreeSet::new();
     for r in reads(&parsed, manifest).into_iter().filter(|r| !elements.shared.contains(&r.file)) {
         let Some(file) = here(&r.file) else { continue };
@@ -506,8 +518,7 @@ pub fn plan(
         let StepKind::Invoke { command, major, args, .. } = &step.kind else { continue };
         let key = CommandRef { id: command.clone(), major: *major };
         let Some(def) = manifest.commands.get(&key) else { continue };
-        for (name, a) in args.iter().filter(|(name, _)| writes_file(def, name)) {
-            let Arg::Literal(CValue::Str(file)) = a else { continue };
+        for Output { param: name, file, .. } in outputs(def, args) {
             if !twice.insert(file.clone()) {
                 let what = format!("output_unusable: {file}: two steps write it ({name} of step {})", step.step_id);
                 return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
@@ -520,21 +531,26 @@ pub fn plan(
         place.unwrap_or_else(|| file.to_owned()).to_lowercase()
     };
     let mut files = BTreeSet::new();
-    for (command, param, file) in written(&parsed, manifest) {
+    for (command, Output { judged, file, longest, tables, .. }) in written(&parsed, manifest) {
         let Some(file) = resolve(&file, &run_id.to_string(), request.serial.as_deref()) else { continue };
-        let long = file.split('/').any(|name| name.len() > MAX_NAME_BYTES);
+        let long = file.split('/').any(|name| name.len() > longest);
         let usable = if long {
-            Err("a name has more than 255 bytes".into())
+            Err(format!("a name has more than {longest} bytes"))
         } else if known.files.borrow().contains(&place(&file)) {
             Err("an earlier run of the batch writes it, or one that differs only in capitals".into())
         } else {
             Ok(())
         };
         let def = manifest.commands.get(&command).ok_or_else(|| invariant("the command is gone"))?;
-        usable.and_then(|()| project.check_output(principal, def, &param, &file)).map_err(|why| {
-            let what = Detail::new(&format!("output_unusable: {file}: {why}"));
-            BusError::Precondition(PreconditionReason::False, what)
-        })?;
+        let unusable = |file: &str, why: String| {
+            BusError::Precondition(PreconditionReason::False, Detail::new(&format!("output_unusable: {file}: {why}")))
+        };
+        usable
+            .and_then(|()| project.check_output(principal, def, &judged, &file))
+            .map_err(|why| unusable(&file, why))?;
+        for table in tables_beside(&file).filter(|_| tables) {
+            project.check_output(principal, def, &judged, &table).map_err(|why| unusable(&table, why))?;
+        }
         files.insert(place(&file));
     }
     known.files.borrow_mut().extend(files);
@@ -703,6 +719,14 @@ impl Handler for Start {
     }
 }
 
+/// Refuses an outcome that neither lists its steps nor says why not, and one that does both (D-109).
+fn one_list(outcome: &BTreeMap<String, CValue>) -> Result<(), BusError> {
+    if outcome.contains_key("steps") == outcome.contains_key("steps_missing") {
+        return Err(schema(&"an outcome has either steps or steps_missing"));
+    }
+    Ok(())
+}
+
 struct Finalise(Arc<dyn RunProject>);
 
 impl Finalise {
@@ -722,9 +746,7 @@ impl Finalise {
         if *record.principal() != ctx.principal().reference() {
             return Err(BusError::Policy(PolicyReason::NotJobOwner, Detail::new("the run is another principal's")));
         }
-        if o.contains_key("steps") == o.contains_key("steps_missing") {
-            return Err(schema(&"an outcome has either steps or steps_missing"));
-        }
+        one_list(o)?;
         if o.contains_key("failure") && text(o.get("outcome")) != Some("failed") {
             return Err(schema(&"only a failed run has a failure"));
         }
@@ -778,6 +800,8 @@ pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(
     let def = |d: Result<CommandDef, DefError>| d.map_err(|e| invariant(&e.to_string()));
     set.register(def(crate::play::answer::command_def())?, Box::new(crate::play::answer::Answer(Arc::clone(project))))?;
     set.register(def(crate::play::select::command_def())?, Box::new(crate::play::select::List(Arc::clone(project))))?;
+    let show = crate::play::results::Show(Arc::clone(project));
+    set.register(crate::play::results::definition()?, Box::new(show))?;
     for def in own_defs().map_err(|e| invariant(&e.to_string()))? {
         let handler: Box<dyn Handler> = match def.id.as_str() {
             "program.run" => Box::new(Start(Arc::clone(project))),
@@ -786,4 +810,16 @@ pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(
         set.register(def, handler)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outcome_lists_its_steps_or_says_why_not() {
+        let check = |keys: &[&str]| one_list(&keys.iter().map(|k| ((*k).to_owned(), CValue::Null)).collect()).is_ok();
+        assert!(check(&["outcome", "steps"]) && check(&["outcome", "steps_missing"]));
+        assert!(!check(&["outcome", "run"]) && !check(&["outcome", "steps", "steps_missing"]));
+    }
 }

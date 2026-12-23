@@ -59,6 +59,7 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `stats.register_catalog`, `unregister_catalog`, `reindex_catalog`, `save_query_catalog` | Change a catalogue outside the project | No |
 | `view.pick_point`, `view.resolve_lasso`, `view.highlight` | Take every cloud and mesh of the project as the scene | No |
 | `report.save_style`, `report.set_block_style` | Without `report`, take the last one touched | With `report` only |
+| `report.generate_report`, `report.export_pdf`, `export_html`, `export_csv`, `export_spreadsheet` | Collect over the project | Yes: on the branch of a run they show the run alone ([D-125](D-125-the-report-of-a-program-run.md)) |
 | `report.generate_ppap` | Takes the latest reading of every part | No |
 | `align.delete_alignment` | `cascade` and `re_parent` change alignments nobody named | `reject` only |
 | `compare.surface_cad` | Without `alignment`, takes the active alignment, which may be the one of the recorded part | With `alignment` only; `none` is one |
@@ -114,4 +115,5 @@ The table comes from reading the handlers of all wired commands with the same qu
 - A program that creates a layer, group or frame still stops if the working branch has one of that name: these names are unique in a project. The stop names the thing and says to rename it or to give the step another name.
 - The outputs of scan and mesh commands have IDs made from the command and its inputs, with no stage in them. The same file in two runs gives the same ID on two branches; within a branch D-080 guards them.
 - A batch names the serial of every part in its table or list ([D-082](D-082-a-batch-is-three-events-and-the-runs-outcomes.md), 5 and 6).
+- An agent starts no run and no batch in this version. The bus puts everything an agent writes on the agent's branch, and a run has a branch of its own beside the working one. `program.run`, `program.run_batch` and `program.resume_batch` are therefore not projected to agents (`mcp_projection: never`), which refuses them like a command that does not exist, before anything is written. `AUTO.RUN.EXEC.CMD` and `AUTO.RUN.BATCH` want runs that fork from the agent's branch; that stays open and needs the rule for trials ([D-100](D-100-trial-runs-without-a-confirmed-person.md)).
 - `Stage::run` may name a program run, which is no container. `project.list_stages`, `add_stage` and `reorder_stages` refuse such an ID as a parameter; every other reader takes it.

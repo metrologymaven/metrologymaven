@@ -84,7 +84,7 @@ ANG = {"type": "number", "x-quantity": "angle", "x-unit": "deg"}
 
 
 def obj(props):
-    return {"properties": props, "type": "object"}
+    return {"properties": props, "required": sorted(props), "type": "object"}
 
 
 COMMANDS = [

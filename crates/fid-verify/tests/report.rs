@@ -15,7 +15,7 @@ use fid_sign_core::troot::{PackageStatus, SignatureEntry, SignatureReport, Signa
 use fid_testkit::sha256_hex;
 use fid_types::Digest;
 use fid_verify::report::{
-    compose, schema, Checks, Limitation, Mode, Options, ReplayRun, ReplayStatus, SectionStatus, Verdict,
+    compose, schema, Checks, Limitation, Mode, Options, Replay, ReplayRun, ReplayStatus, SectionStatus, Verdict,
     VerificationReport, EXIT_SIGNATURES, REPORT_VERSION,
 };
 use fid_vreplay::compare::{FieldPath, PackageOutcome, Reason, ResultOutcome};
@@ -241,9 +241,12 @@ impl Checks for Prepared<'_> {
         self.ran.push("chain");
         Ok(chain(self.part("chains", self.chain)))
     }
-    fn replay(&mut self) -> Result<Option<ReplayRun>, String> {
+    fn replay(&mut self) -> Result<Replay, String> {
         self.ran.push("replay");
-        Ok((self.replay != "not_available").then(|| replay(self.part("replays", self.replay))))
+        Ok(match self.replay {
+            "not_available" => Replay::NotAvailable,
+            name => Replay::Done(replay(self.part("replays", name))),
+        })
     }
 }
 
@@ -369,7 +372,10 @@ fn published_schema() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), want, "regenerate with FID_UPDATE_SCHEMAS=1");
     // A published version never changes: raise REPORT_VERSION first (the minor for a new optional
     // or required field, the major for anything else), then write the new digest here.
-    let pinned = [("1.0.0", "sha256:df7e34cc24fece21abd2a33650852440ad994f2b78494a865205e386c11ccf39")];
+    let pinned = [
+        ("1.0.0", "sha256:df7e34cc24fece21abd2a33650852440ad994f2b78494a865205e386c11ccf39"),
+        ("1.1.0", "sha256:d3664525d4377e702f254a4695bf022639bbad903a749ddb08bf2a5a57428753"),
+    ];
     let last = pinned[pinned.len() - 1];
     assert_eq!((REPORT_VERSION, sha256_hex(want.as_bytes()).as_str()), last);
 }
@@ -387,7 +393,7 @@ fn check_errors_are_passed_on() {
         fn chain(&mut self) -> Result<ChainReport, &'static str> {
             panic!("called after an error")
         }
-        fn replay(&mut self) -> Result<Option<ReplayRun>, &'static str> {
+        fn replay(&mut self) -> Result<Replay, &'static str> {
             panic!("called after an error")
         }
     }
