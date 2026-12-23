@@ -10,7 +10,7 @@
 mod prism;
 
 use fid_geo_cad::{Body, BodyBuilder, Curve2, CurveDef, CurveParams, FaceIx, Frame, Sense, SurfaceDef, SurfaceParams};
-use fid_geo_dist::FaceSetTarget;
+use fid_geo_dist::{FaceSetTarget, Projection, ProjectionOptions};
 use fid_geo_types::FrameRef;
 use fid_scan_cmp::{deviation, DevParams, DevResult, Method, NoMatchReason, NominalRef};
 use prism::{Part, Side};
@@ -299,4 +299,50 @@ fn an_edge_off_its_walls() {
         }
     }
     assert!(strip > 7_500, "{strip}");
+}
+
+/// Of a body only some faces are compared. With one wall of a knife alone its own normal tells the side, right beside
+/// the edge as anywhere else; with both walls the knife does.
+#[test]
+fn one_wall_of_a_knife_alone() {
+    let mut beside = 0;
+    for k in all() {
+        let body = k.body([0.0; 2]);
+        let every: Vec<FaceIx> = body.shells().iter().flat_map(|s| s.faces().to_vec()).collect();
+        let only = |faces: &[FaceIx]| FaceSetTarget::new(&body, FrameRef::from_bytes([7; 16]), faces).unwrap();
+        let (free, mid) = (ProjectionOptions::default(), 0.5 * k.end()[0]);
+        let walls = [false, true].map(|upper| {
+            let p = k.place(k.over(upper, mid, 0.0), 0.23);
+            let on = |f: &&FaceIx| only(&[**f]).closest(p, &free).unwrap().unwrap().1.distance < 1e-9;
+            *every.iter().find(on).unwrap()
+        });
+        let both = only(&walls);
+        for (upper, face) in [(false, walls[0]), (true, walls[1])] {
+            let t = only(&[face]);
+            for x in [2e-8, 1e-7, 3e-7, 6e-7, 6.5e-7, 1e-6, 1e-5] {
+                for d in HEIGHTS.iter().flat_map(|d| [*d, -d]) {
+                    for &a in along(&k) {
+                        let p = k.place(k.over(upper, x, d), a);
+                        for m in BOTH {
+                            let what = format!("{k:?} upper {upper} x {x:e} d {d:e} at {a} {m:?}");
+                            let DevResult::Valid(v) = ask(&t, p, None, m, 180.0) else {
+                                panic!("{what}: {:?}", ask(&t, p, None, m, 180.0))
+                            };
+                            assert!((v - k.sign() * d).abs() < 1e-9, "{what}: {v:e}");
+                            if x < 6.4e-7 {
+                                // Behind the one wall is before the other one.
+                                let DevResult::Valid(v) = ask(&both, p, None, m, 180.0) else { panic!("{what}: both") };
+                                assert!((v - k.sign() * d.abs()).abs() < 1e-9, "{what}: {v:e} with both");
+                                beside += usize::from(d < 0.0);
+                            }
+                        }
+                        let Projection::Hit(hit) = t.project_brute(p, &free).unwrap() else { panic!("{p:?}") };
+                        let v = hit.signed_distance;
+                        assert!((v - k.sign() * d).abs() < 1e-9, "{k:?} upper {upper} x {x:e} d {d:e} at {a}: {v:e}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(beside > 1_000, "{beside}");
 }

@@ -405,7 +405,11 @@ fn cad_side(c: &FaceSetTarget<'_>, p: &V3, hit: &FaceHit) -> Result<(Side, Incid
     let border = touches_other_face(c, hit)?;
     let mut gap = 0.0;
     let mut ask = |h: &FaceHit| -> Result<Result<FootSide, SignUndefined>, PointError> {
-        match if border { incid.incident_at(h).map(FootSide::Normals) } else { incid.incident_from(*p, h) } {
+        match if border {
+            incid.incident_at(h).map(FootSide::Normals)
+        } else {
+            incid.incident_among(*p, h, &|f| c.holds(f))
+        } {
             Ok(told) => {
                 let (FootSide::Normals(v) | FootSide::Known { faces: v, .. }) = &told;
                 gap = v.iter().fold(gap, |g, i| if i.gap_m > g { i.gap_m } else { g });

@@ -716,7 +716,18 @@ impl<'b> Incid<'b> {
     /// result has status [`SignStatus::Undefined`] and the unsigned distance; that is not an
     /// error.
     pub fn signed(&self, p: [f64; 3], hit: &FaceHit) -> Result<Signed, IncidError> {
-        match self.judged(p, hit) {
+        self.signed_among(p, hit, &|_| true)
+    }
+
+    /// [`Incid::signed`] for a closest point among those faces of the body that `held` names: inside one of them
+    /// the side is that face's own beside a knife whose other face is not held.
+    pub fn signed_among(
+        &self,
+        p: [f64; 3],
+        hit: &FaceHit,
+        held: &dyn Fn(FaceIx) -> bool,
+    ) -> Result<Signed, IncidError> {
+        match self.judged(p, hit, held) {
             Ok(Judged { list, clear, near, told, .. }) => {
                 // With `told` only the distance and its bound are asked for: they do not depend on the normals.
                 let pairs: Vec<(V3, f64)> = match told {
@@ -765,7 +776,17 @@ impl<'b> Incid<'b> {
     /// them that `p` lies over when the edge or vertex at the foot lies off its faces, or beside a knife the side
     /// itself (module docs). [`IncidError::Mapping`] where they do not tell it.
     pub fn incident_from(&self, p: [f64; 3], hit: &FaceHit) -> Result<FootSide, Undefined> {
-        let Judged { list, clear, told, ahead, gap, .. } = self.judged(p, hit)?;
+        self.incident_among(p, hit, &|_| true)
+    }
+
+    /// [`Incid::incident_from`] for a closest point among the faces that `held` names, as [`Incid::signed_among`].
+    pub fn incident_among(
+        &self,
+        p: [f64; 3],
+        hit: &FaceHit,
+        held: &dyn Fn(FaceIx) -> bool,
+    ) -> Result<FootSide, Undefined> {
+        let Judged { list, clear, told, ahead, gap, .. } = self.judged(p, hit, held)?;
         if clear {
             return Ok(match told {
                 Some(outside) if ahead => FootSide::Known { outside, faces: list },
@@ -783,9 +804,9 @@ impl<'b> Incid<'b> {
     }
 
     /// The faces that tell the side of `p`, and whether they do.
-    fn judged(&self, p: V3, hit: &FaceHit) -> Result<Judged, Undefined> {
+    fn judged(&self, p: V3, hit: &FaceHit, held: &dyn Fn(FaceIx) -> bool) -> Result<Judged, Undefined> {
         let own = self.around(hit)?;
-        let (around, inside) = match self.beside_a_knife(hit)? {
+        let (around, inside) = match self.beside_a_knife(hit, held)? {
             Some(knife) => (knife, own.list.first().copied()),
             None => (own, None),
         };
@@ -835,8 +856,9 @@ impl<'b> Incid<'b> {
     }
 
     /// What lies around the knife that a foot inside a face is beside, within the first step from it. The other face
-    /// is as near there, and which of the two has the foot does not tell the side.
-    fn beside_a_knife(&self, hit: &FaceHit) -> Result<Option<Around>, Undefined> {
+    /// is as near there, and which of the two has the foot does not tell the side. With the other face not `held` the
+    /// foot is the closest point of this face alone, whose normal does.
+    fn beside_a_knife(&self, hit: &FaceHit, held: &dyn Fn(FaceIx) -> bool) -> Result<Option<Around>, Undefined> {
         let f = self.face_ix(&hit.face)?;
         if !matches!(hit.feature, FaceFeature::Interior) {
             return Ok(None);
@@ -844,7 +866,7 @@ impl<'b> Incid<'b> {
         for &e in self.loose_edges().knives.get(f.index()).into_iter().flatten() {
             if let Some((id, at, t)) = self.place_on(e, KNIFE_STEP * DEFAULT_TOL_M, hit.foot)? {
                 let around = self.at_edge(f, id, at, Some(t), self.gap_limit_m)?;
-                if around.has_knife() {
+                if around.has_knife() && around.faces.iter().all(|&f| held(f)) {
                     return Ok(Some(around));
                 }
             }
