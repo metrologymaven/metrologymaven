@@ -107,7 +107,7 @@ fn eight(bytes: &[u8], at: usize) -> Result<[u8; 8], IoError> {
 /// `import.mesh_obj@1` or `import.mesh_3mf@1` staged, in metres and in `frame`.
 pub fn decode(bytes: &[u8], unit: LengthUnit, frame: FrameRef, budget: &mut Budget) -> Result<Staged, IoError> {
     match bytes.get(..8) {
-        Some(b"FIDSTL01") => {
+        Some(b"FIDSTL01" | b"FIDSTL02") => {
             let read = stl::decode_staged_geometry(bytes, unit, frame, SourcePrecision::F64, budget)?;
             joined(read.mesh, budget).map(Staged::Mesh)
         }
@@ -118,6 +118,37 @@ pub fn decode(bytes: &[u8], unit: LengthUnit, frame: FrameRef, budget: &mut Budg
         Some(m) if m == POINTS_MAGIC => points(bytes, unit, frame, budget).map(Staged::Points),
         _ => Err(malformed(0, "unknown_staged_payload")),
     }
+}
+
+/// As [`decode`], with the corners of an STL file as they are in the file: three vertices of its own for each
+/// triangle, also where the import has given those at one place one number. For a reader that has to find out
+/// itself which triangles are neighbours: two bodies that touch have corners at one place too. (Where a file has
+/// 0 and -0 at one place, both have the sign of the first.)
+pub fn decode_as_in_file(
+    bytes: &[u8],
+    unit: LengthUnit,
+    frame: FrameRef,
+    budget: &mut Budget,
+) -> Result<Staged, IoError> {
+    if !bytes.starts_with(stl::JOINED_BY_PLACE) {
+        return match bytes.get(..8) {
+            Some(b"FIDSTL01") => stl::decode_staged_geometry(bytes, unit, frame, SourcePrecision::F64, budget)
+                .map(|read| Staged::Mesh(read.mesh)),
+            _ => decode(bytes, unit, frame, budget),
+        };
+    }
+    let mesh = stl::decode_staged_geometry(bytes, unit, frame, SourcePrecision::F64, budget)?.mesh;
+    let count = mesh.triangle_count();
+    budget.charge_alloc(count.saturating_mul(4 * 24), Position::byte(0))?;
+    let room = usize::try_from(count).map_err(|_| malformed(16, "face_count_overflow"))?;
+    let (mut points, mut faces) = (Vec::with_capacity(room.saturating_mul(3)), Vec::with_capacity(room));
+    for (t, i) in mesh.triangles().zip(0u64..) {
+        for v in t {
+            points.push(mesh.vertex(v).ok_or(malformed(0, "vertex_missing"))?);
+        }
+        faces.push([3 * i, 3 * i + 1, 3 * i + 2]);
+    }
+    Mesh::from_points(frame, &points, &faces).map(Staged::Mesh).map_err(|_| malformed(0, "loose_mesh"))
 }
 
 /// A mesh of loose triangles with its equal vertices joined, in order of first use. Any other mesh

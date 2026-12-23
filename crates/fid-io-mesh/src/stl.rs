@@ -836,14 +836,25 @@ pub fn register_stl(reg: &mut Registry) -> Result<(), IoError> {
 /// Canonical deterministic binary mesh payload stored in the CAS blob by [`StlReader`].
 /// Layout: magic `"FIDSTL01"` (8B) + vertex count (u64 LE) + face count (u64 LE) +
 /// vertices (`3 * f64` LE each, exact `f32`-widened raw coordinates) + faces (`3 * u64` LE each).
+/// The faces have the numbers of the file.
 pub fn encode_staged_mesh_payload(mesh: &Mesh) -> Vec<u8> {
+    encode_with(AS_IN_FILE, mesh)
+}
+
+const AS_IN_FILE: &[u8; 8] = b"FIDSTL01";
+/// The magic of the same layout for a file without numbers, where corners at one place got one vertex. That
+/// saves space and says nothing of which triangles belong to one body: [`crate::staged::decode_as_in_file`]
+/// gives the corners as the file has them.
+pub(crate) const JOINED_BY_PLACE: &[u8; 8] = b"FIDSTL02";
+
+fn encode_with(magic: &[u8; 8], mesh: &Mesh) -> Vec<u8> {
     let v_count = mesh.vertex_count();
     let f_count = mesh.triangle_count();
     let cap = 24usize
         .saturating_add(usize::try_from(v_count).unwrap_or(0).saturating_mul(24))
         .saturating_add(usize::try_from(f_count).unwrap_or(0).saturating_mul(24));
     let mut out = Vec::with_capacity(cap);
-    out.extend_from_slice(b"FIDSTL01");
+    out.extend_from_slice(magic);
     out.extend_from_slice(&v_count.to_le_bytes());
     out.extend_from_slice(&f_count.to_le_bytes());
     for i in 0..v_count {
@@ -880,7 +891,7 @@ pub(crate) fn decode_staged_geometry(
     budget: &mut Budget,
 ) -> Result<BuiltMesh, IoError> {
     let at0 = Position::byte(0);
-    if bytes.get(..8) != Some(b"FIDSTL01".as_slice()) {
+    if ![AS_IN_FILE, JOINED_BY_PLACE].iter().any(|magic| bytes.starts_with(*magic)) {
         return Err(IoError::Malformed { at: at0, reason: "bad_staged_mesh_magic" });
     }
     let read_u64 = |off: usize| -> Result<u64, IoError> {
@@ -1076,7 +1087,8 @@ impl Reader for StlReader {
             StlEncoding::Ascii => decoded.header_text.clone(),
             StlEncoding::Binary => UntrustedText::new(""),
         };
-        let payload = encode_staged_mesh_payload(&decoded.built.mesh);
+        let magic = if joins(opts) { JOINED_BY_PLACE } else { AS_IN_FILE };
+        let payload = encode_with(magic, &decoded.built.mesh);
         sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;
         sink.size_in_file_unit(crate::staged::mesh_size(&decoded.built.mesh));
         Ok(())
