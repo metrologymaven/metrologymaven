@@ -13,6 +13,11 @@
 //! - **Most recently visited child.** Each state records `visited_at`, initialised to its commit
 //!   sequence and updated to the sequence of any `head_move` entry whose `to` is that state. Redo
 //!   without a `child` parameter selects the child with the highest `visited_at` (`REQ-002`, `AC-3`).
+//! - **A promotion is one step (`REQ-011`).** Its entry has the source head as `logical_parent`, for that
+//!   is what the state follows from, and it stands behind another head on its branch. Undo goes back to that
+//!   head, not through the entries of the source, and redo from there finds the promotion again. A W3
+//!   entry that came in with it is crossed like any other and refuses the undo; a command declared
+//!   `not_undoable` does not, because the source keeps it.
 //! - **Barriers (all-or-nothing, `REQ-005`, `REQ-006`, `REQ-008`).** Walking `steps` (`1..=100`)
 //!   backwards from the current head checks every crossed command entry before committing anything:
 //!   - A W3 entry returns `UndoError::ReleasedRecord` (`precondition/released_record`).
@@ -29,6 +34,7 @@ pub use defs::{command_defs, head_path, undo_store, undo_store_upto};
 
 use crate::branch::NAME_PATTERN;
 use crate::entry::{parse_digest, EntryHeader, HeadMove, HeaderBody, GENESIS_PREV};
+use crate::promote::{PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH};
 use crate::verify::{check_linked, Failure, ReadError, StoredEntry};
 use fid_canon::CValue;
 use fid_types::{Digest, SideEffect};
@@ -271,6 +277,10 @@ pub struct UndoNode {
     pub branch: String,
     pub parent: Option<Digest>,
     pub children: Vec<Digest>,
+    /// The state that undo leads to: the parent, or for a promotion the head its branch had before it.
+    pub before: Option<Digest>,
+    /// The promotions that undo leads back here from; they are children for redo, but not of this state.
+    pub promotions: Vec<Digest>,
     pub visited_at: u64,
     pub command: String,
     pub class: SideEffect,
@@ -355,6 +365,11 @@ impl UndoTree {
         self.resolve_entry(h).flatten()
     }
 
+    /// Whether two entries are or stand for the same state, such as a command and an undo back to it.
+    pub fn same_state(&self, a: Digest, b: Digest) -> bool {
+        a == b || self.resolve_entry(a).is_some_and(|state| self.resolve_entry(b) == Some(state))
+    }
+
     /// Folds one verified entry in sequence order.
     pub fn apply(&mut self, entry: &UndoEntry) -> Result<(), UndoError> {
         if entry.seq == 0 || entry.seq <= self.last_seq {
@@ -399,11 +414,22 @@ impl UndoTree {
                         pnode.children.push(entry.hash);
                     }
                 }
+                // Only a promotion follows from another state than the head of its branch.
+                let before = if [PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH].contains(&command.as_str()) {
+                    self.head(&entry.branch)
+                } else {
+                    parent
+                };
+                if let Some(node) = before.filter(|b| Some(*b) != parent).and_then(|b| self.nodes.get_mut(&b)) {
+                    node.promotions.push(entry.hash);
+                }
                 let node = UndoNode {
                     state: entry.hash,
                     branch: entry.branch.clone(),
                     parent,
                     children: Vec::new(),
+                    before,
+                    promotions: Vec::new(),
                     visited_at: entry.seq,
                     command: format!("{command}@{major}"),
                     class: *class,
@@ -524,13 +550,30 @@ impl UndoTree {
             if !node.undoable {
                 return Err(UndoError::NotUndoable { entry: cur, command: node.command.clone() });
             }
-            let Some(parent) = node.parent else {
+            let Some(before) = node.before else {
                 return Err(UndoError::NothingToUndo(format!("nothing to undo: {cur} is the first state")));
             };
+            if node.parent != node.before {
+                self.check_brought(node.parent, before)?;
+            }
             left -= u32::from(!node.passed_over);
-            cur = parent;
+            cur = before;
         }
         Ok(HeadMovedEvent { branch: branch.to_string(), from: start, to: cur })
+    }
+
+    /// Refuses the undo of a promotion that brought a W3 entry: what lies between its source, `from`,
+    /// and the head `before` it.
+    fn check_brought(&self, from: Option<Digest>, before: Digest) -> Result<(), UndoError> {
+        let mut at = from.filter(|state| *state != before);
+        while let Some(state) = at {
+            let node = self.nodes.get(&state).ok_or(UndoError::UnknownState(state))?;
+            if node.class == SideEffect::W3 {
+                return Err(UndoError::ReleasedRecord { entry: state, command: node.command.clone() });
+            }
+            at = node.parent.filter(|state| *state != before);
+        }
+        Ok(())
     }
 
     /// Plans `journal.redo@1` on `branch` to `child` (if given, for the first step) or the most
@@ -549,7 +592,9 @@ impl UndoTree {
         match child {
             Some(want) => {
                 let named = self.nodes.get(&want).ok_or(UndoError::UnknownState(want))?;
-                if bases.contains(&want) || !named.parent.is_some_and(|parent| bases.contains(&parent)) {
+                if bases.contains(&want)
+                    || ![named.parent, named.before].into_iter().flatten().any(|at| bases.contains(&at))
+                {
                     return Err(UndoError::NothingToRedo(format!(
                         "state {want} is not a child of current head {start}"
                     )));
@@ -582,14 +627,15 @@ impl UndoTree {
             if !node.passed_over {
                 return true;
             }
-            open.extend(&node.children);
+            open.extend(node.children.iter().chain(&node.promotions));
         }
         false
     }
 
     fn most_recent_child(&self, state: &Digest) -> Result<Option<Digest>, UndoError> {
         let mut best: Option<&UndoNode> = None;
-        for ch in &self.nodes.get(state).ok_or(UndoError::UnknownState(*state))?.children {
+        let node = self.nodes.get(state).ok_or(UndoError::UnknownState(*state))?;
+        for ch in node.children.iter().chain(&node.promotions) {
             let cn = self.nodes.get(ch).ok_or(UndoError::UnknownState(*ch))?;
             let better = best.is_none_or(|b| {
                 (cn.visited_at, cn.seq) > (b.visited_at, b.seq)

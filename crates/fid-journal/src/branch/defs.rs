@@ -70,7 +70,7 @@ fn branch_info() -> CValue {
                 obj([
                     ("type", text("string")),
                     ("enum", strs(&["agent", "human"])),
-                    ("description", text("agent for the agent/ namespace, else human.")),
+                    ("description", text("agent: under agent/, for the work of one agent session. human: every other branch, whoever made it.")),
                 ]),
             ),
             (

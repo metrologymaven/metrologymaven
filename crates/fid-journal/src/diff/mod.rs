@@ -287,6 +287,9 @@ impl BranchSide {
 pub struct BranchDiff {
     /// The nearest common ancestor, `None` when the heads share none.
     pub ancestor: Option<Digest>,
+    /// Whether the target is in the state of the ancestor: behind it are at most undos and redos, whose own state is
+    /// that. The wire result does not say it.
+    pub target_at_ancestor: bool,
     pub source: BranchSide,
     pub target: BranchSide,
     pub added: Vec<EntityDelta>,
@@ -704,8 +707,13 @@ where
     }
     let hash_of =
         |i: Option<usize>| -> Result<Option<Digest>, DiffError> { i.map(|i| w.node(i).map(|n| n.hash)).transpose() };
+    let mut target_at_ancestor = true;
+    for i in tside {
+        target_at_ancestor &= w.node(*i)?.command.is_none();
+    }
     Ok(BranchDiff {
         ancestor: hash_of(ancestor)?,
+        target_at_ancestor,
         source: BranchSide { branch: src.name.as_str().to_string(), head: hash_of(sh)?, owner: src.owner() },
         target: BranchSide { branch: tgt.name.as_str().to_string(), head: hash_of(th)?, owner: tgt.owner() },
         added,

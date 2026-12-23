@@ -87,11 +87,13 @@ impl Record {
         let agent = branch.starts_with("agent/");
         let seq = self.entries.len() as u64 + 1;
         let parent = canon(self.branches.head(branch).unwrap());
+        // The head of an empty journal is no entry, and nothing follows from it.
+        let known = self.entries.iter().any(|e| e.header.hash == parent);
         let prev = self.entries.last().map(|e| e.header.hash).unwrap_or(fid_journal::GENESIS_PREV);
         let draft = EntryDraft {
             stream: "record".into(),
             branch: branch.to_string(),
-            logical_parent: (seq > 1 || agent).then_some(parent),
+            logical_parent: known.then_some(parent),
             time: EntryTime { utc: format!("2026-12-01T12:00:{seq:02}Z"), mono_ns: seq, sync: "local".into() },
             principal: PrincipalDraft {
                 kind: if agent { PrincipalKind::Agent } else { PrincipalKind::Human },

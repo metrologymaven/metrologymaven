@@ -1,4 +1,4 @@
-//! Human-only W2. Rejection is an immutable review event scoped to an exact branch head.
+//! W2, for a person, an agent or a script (D-072). Rejection is an immutable review event scoped to an exact branch head.
 use crate::{
     field, journal_error,
     list::{ProposalSummary, State},
@@ -8,8 +8,8 @@ use fid_bus::error::{BusError, ConflictReason, Detail, NotFoundReason, PolicyRea
 use fid_bus::handler::{Event, EventType, HandlerCtx};
 use fid_canon::CValue;
 use fid_types::{Digest, PrincipalKind};
-use std::collections::BTreeSet;
 
+pub(crate) const COMMAND: &str = "view.reject_proposal";
 pub(crate) const EVENT: &str = "ProposalRejected";
 
 #[derive(Clone, PartialEq, Eq, Debug, PartialOrd, Ord)]
@@ -21,13 +21,18 @@ pub struct Rejection {
 }
 
 impl Rejection {
-    fn of(p: &ProposalSummary) -> Self {
+    pub(crate) fn of(p: &ProposalSummary) -> Self {
         Self {
             id: p.id.clone(),
             branch: p.branch.to_string(),
             span: p.span.as_ref().map(|t| t.as_untrusted().clone()),
             head: p.head,
         }
+    }
+    /// The same rejection, with the head that `work_at` gives for its own.
+    pub(crate) fn at(mut self, work_at: impl Fn(Digest) -> Digest) -> Self {
+        self.head = work_at(self.head);
+        self
     }
     pub(crate) fn from_entry(value: &CValue) -> Result<Self, BusError> {
         let id = text(value, "id").ok_or_else(journal_error)?;
@@ -58,9 +63,6 @@ impl Rejection {
     }
 }
 
-pub fn is_rejected(proposal: &ProposalSummary, reviews: &BTreeSet<Rejection>) -> bool {
-    reviews.contains(&Rejection::of(proposal))
-}
 pub(crate) fn valid_reason(reason: &str) -> bool {
     !reason.is_empty() && reason.len() <= 8000 && reason.chars().count() <= 2000
 }
