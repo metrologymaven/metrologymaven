@@ -213,7 +213,8 @@ fn ac5_forbidden_classes_do_not_exist() {
     for group in replies[3..].chunks(3) {
         assert_eq!(text(&group[0], &["result", "structuredContent", "outcome"]), "failed");
         assert_eq!(text(&group[1], &["result", "structuredContent", "outcome"]), "failed");
-        assert!(text(&group[2], &["error", "message"]).starts_with("unknown tool"));
+        let why = text(&group[2], &["error", "message"]);
+        assert!(["moves a machine", "is not offered", "signs in the name"].iter().any(|w| why.contains(w)), "{why}");
     }
     assert!(seen.sent.lock().unwrap().is_empty());
 }

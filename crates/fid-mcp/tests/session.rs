@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{digest as canon_digest, parse, to_canonical_bytes, CValue};
+use fid_mcp::disclosure::Withheld;
 use fid_mcp::framing::MAX_MESSAGE_BYTES;
 use fid_mcp::profiles::ResolvedProfile;
 use fid_mcp::session::{
@@ -79,7 +80,13 @@ fn handshake_profile() -> ResolvedProfile {
         cmd("demo.show_plan@1"),
     ];
 
-    ResolvedProfile { name: "core".to_string(), title: "Metrology Maven Core".to_string(), served, front_door }
+    ResolvedProfile {
+        name: "core".to_string(),
+        title: "Metrology Maven Core".to_string(),
+        served,
+        elsewhere: BTreeSet::new(),
+        front_door,
+    }
 }
 
 fn full_test_profile() -> ResolvedProfile {
@@ -1097,7 +1104,7 @@ fn security_d035_roots_audit_sink_taint_and_non_agent_fail_closed() {
         assert!(catalog.get(forbidden).is_none(), "catalog must never contain {forbidden}");
     }
 
-    // 3. D-035 unknown vs M1/S1/A0/root-config/disabled indistinguishability + hostile echo sanitization.
+    // 3. None of them can be called, and the answer says why (REQ-AUTO.MCP.DISC-003) + hostile echo sanitization.
     let bus = FakeSessionBus::new(BusMode::Normal);
     let mut session = Session::new(
         handshake_profile(),
@@ -1113,13 +1120,19 @@ fn security_d035_roots_audit_sink_taint_and_non_agent_fail_closed() {
     session.handle_line(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, &mut out).unwrap();
     out.clear();
 
-    for (idx, name) in [
-        "demo_does_not_exist",
-        "demo_move_axis",
-        "demo_sign_record",
-        "demo_erase_disk",
-        "demo_configure_roots",
-        "demo_set_offset", // served by profile, not yet enabled
+    for (idx, (name, why)) in [
+        ("demo_does_not_exist", format!("unknown tool: demo_does_not_exist{WAY_ON}")),
+        ("demo_move_axis", format!("demo_move_axis {}", Withheld::Motion.why())),
+        ("demo_sign_record", format!("demo_sign_record {}", Withheld::Signature.why())),
+        ("demo_erase_disk", format!("demo_erase_disk {}", Withheld::NotOffered.why())),
+        ("demo_configure_roots", format!("demo_configure_roots {}", Withheld::Folders.why())),
+        // Served by the profile, not yet enabled.
+        (
+            "demo_set_offset",
+            "demo_set_offset is not enabled in this session: enable it first with tools_enable_tools and the command \
+             demo.set_offset@1"
+                .to_string(),
+        ),
     ]
     .iter()
     .enumerate()
@@ -1131,7 +1144,7 @@ fn security_d035_roots_audit_sink_taint_and_non_agent_fail_closed() {
         let msg = parse_jsonl(&line_out).remove(0);
         let err_obj = obj_get(&msg, "error");
         assert_eq!(as_num(obj_get(err_obj, "code")), f64::from(ERR_INVALID_PARAMS));
-        assert_eq!(as_str(obj_get(err_obj, "message")), format!("unknown tool: {name}{WAY_ON}"));
+        assert_eq!(as_str(obj_get(err_obj, "message")), why);
     }
 
     // Hostile tool name with bidi/delimiters is redacted to `<invalid>`.
@@ -1583,7 +1596,13 @@ fn fix1_schema_aware_override_stripping_preserves_declared_branch_and_nested_rol
     let served: BTreeSet<CommandId> =
         ["agent.compute_impact@1", "construct.build_element@1", "demo.show_plan@1"].into_iter().map(cmd).collect();
     let front_door: Vec<CommandId> = served.iter().cloned().collect();
-    let profile = ResolvedProfile { name: "custom".to_string(), title: "Custom".to_string(), served, front_door };
+    let profile = ResolvedProfile {
+        elsewhere: BTreeSet::new(),
+        name: "custom".to_string(),
+        title: "Custom".to_string(),
+        served,
+        front_door,
+    };
 
     // A. Full manifest catalog: preserves top-level `branch` AND nested `inputs[].role` with zero warnings,
     // while still stripping always-disallowed security overrides and undeclared/case-mismatched domain nouns.
@@ -1747,7 +1766,13 @@ fn fix1b_schema_aware_override_stripping_preserves_declared_principal_kind_for_j
 
     let served: BTreeSet<CommandId> = ["journal.list_entries@1", "demo.show_plan@1"].into_iter().map(cmd).collect();
     let front_door: Vec<CommandId> = served.iter().cloned().collect();
-    let profile = ResolvedProfile { name: "journal".to_string(), title: "Journal".to_string(), served, front_door };
+    let profile = ResolvedProfile {
+        elsewhere: BTreeSet::new(),
+        name: "journal".to_string(),
+        title: "Journal".to_string(),
+        served,
+        front_door,
+    };
 
     let catalog = SessionCatalog::from_projection_and_manifest(&proj, &manifest_val).expect("catalog with manifest");
     let bus = FakeSessionBus::new(BusMode::Normal);
@@ -3318,6 +3343,7 @@ fn iter5_fix3_closes_exotic_casing_spellings_while_preserving_declared_keys() {
 
     let served: BTreeSet<CommandId> = [cmd("journal.list_entries@1")].into_iter().collect();
     let profile = ResolvedProfile {
+        elsewhere: BTreeSet::new(),
         name: "exotic-case".to_string(),
         title: "Exotic Case".to_string(),
         front_door: served.iter().cloned().collect(),
@@ -3492,6 +3518,7 @@ fn iter6_fix1_error_and_result_none_envelopes_always_balance_delimiters_and_tain
 
     let served: BTreeSet<CommandId> = [cmd("taint.with_schema@1"), cmd("demo.release_plan@1")].into_iter().collect();
     let profile = ResolvedProfile {
+        elsewhere: BTreeSet::new(),
         name: "taint-errors".to_string(),
         title: "Taint Errors".to_string(),
         front_door: served.iter().cloned().collect(),
@@ -3860,6 +3887,7 @@ fn iter6_fix1_real_fid_bus_error_envelopes_taint_and_balance_delimiters() {
     let catalog = SessionCatalog::from_projection_and_manifest(&proj, &manifest_val).unwrap();
     let served: BTreeSet<CommandId> = [cmd("taint.with_schema@1")].into_iter().collect();
     let profile = ResolvedProfile {
+        elsewhere: BTreeSet::new(),
         name: "real-bus-taint".to_string(),
         title: "Real Bus Taint".to_string(),
         front_door: served.iter().cloned().collect(),
@@ -3973,6 +4001,7 @@ fn iter6_fix2_symmetric_override_prefix_stripped_in_session_and_live_binary() {
     let catalog = SessionCatalog::from_projection_and_manifest(&proj, &manifest_val).unwrap();
     let served: BTreeSet<CommandId> = [cmd("demo.run_plan@1")].into_iter().collect();
     let profile = ResolvedProfile {
+        elsewhere: BTreeSet::new(),
         name: "override-prefix".to_string(),
         title: "Override Prefix".to_string(),
         front_door: served.iter().cloned().collect(),

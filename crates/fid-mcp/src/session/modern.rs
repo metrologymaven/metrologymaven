@@ -34,7 +34,9 @@ const LIST_TTL_MS: f64 = 300_000.0;
 
 /// What a model is told about this server. Project-authored; nothing from a project or a request.
 const INSTRUCTIONS: &str = "Metrology Maven: inspection of measured parts. Find a command with \
-tools_search_tools and read its parameters with tools_describe_tool. What you change goes to your own branch of \
+tools_search_tools and read its parameters with tools_describe_tool; tools_list_domains says what there is. From files \
+to a report: import the part and the scan (import), bring them together (align), compare them (compare), then make a \
+report from a template and write it as PDF (report). What you change goes to your own branch of \
 the project. Lengths are in metres and angles in radians wherever a tool takes plain numbers, unless its \
 parameter says otherwise: 50 mm is 0.05. No step waits for a person, though a few commands of this version still refuse you and say so: ask your user yourself where they want to be asked. The annotations of \
 every tool say whether it only reads, whether it can change or take away something that is there, and whether \
@@ -56,7 +58,7 @@ pub(super) enum Era {
 }
 
 impl Era {
-    /// The end of every refusal of a tool name. It is the same whether there is such a tool or not (D-035).
+    /// The end of the refusal of a tool name that does not exist.
     pub(super) fn how_to_find_a_tool(self) -> &'static str {
         match self {
             Era::Modern => "; find commands with tools_search_tools",

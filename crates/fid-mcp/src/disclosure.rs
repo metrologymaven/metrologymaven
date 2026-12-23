@@ -71,8 +71,8 @@ pub const MAX_ENABLED_BEYOND_FRONT_DOOR: usize = 64;
 /// Maximum UTF-8 byte length accepted for a search continuation cursor.
 pub const MAX_CURSOR_BYTES: usize = 128;
 
-/// Single fixed `not_found` error message shared across all hidden, unknown, and unserved lookups
-/// (`REQ-AUTO.MCP.DISC-003`, `AC-2`, D-035). Never interpolates command IDs or tool names.
+/// Single fixed `not_found` error message for a command that does not exist (`REQ-AUTO.MCP.DISC-003`,
+/// `AC-2`). Never interpolates command IDs or tool names.
 pub const NOT_FOUND_MESSAGE: &str = "command not found";
 
 /// Fixed error message returned when `tools.enable_tools@1` runs outside an MCP session
@@ -156,8 +156,8 @@ pub(crate) fn cmp_command_id(a: &CommandId, b: &CommandId) -> Ordering {
 ///
 /// Defence-in-depth gate enforcing every concealment rule (`REQ-AUTO.MCP.DISC-003`, `-004`,
 /// `AUTO.SURF.ROOTS` REQ-006, D-035): excludes `M1`/`S1`, `mcp_projection == none`,
-/// non-`mcp` exposure, `decide(...) == None`, `is_root_config`, and commands outside
-/// `profile.served`.
+/// non-`mcp` exposure, `decide(...) == None`, `is_root_config`, and commands that no profile
+/// serves ([`ResolvedProfile::reaches`]).
 pub fn is_visible_entry(entry: &CatalogEntry, profile: &ResolvedProfile) -> bool {
     let sp = &entry.projection;
     if matches!(sp.side_effect, SideEffect::M1 | SideEffect::S1) {
@@ -176,13 +176,13 @@ pub fn is_visible_entry(entry: &CatalogEntry, profile: &ResolvedProfile) -> bool
     if is_root_config(sp) {
         return false;
     }
-    profile.served.contains(&entry.tool.command)
+    profile.reaches(&entry.tool.command)
 }
 
 /// Resolves `raw_command` through the single shared D-035 visibility gate.
 ///
 /// Returns `None` for invalid `CommandId` syntax, unknown commands, `M1`/`S1`, `Never`,
-/// non-`mcp`, root-configuring commands, and commands served only by another profile.
+/// non-`mcp`, root-configuring commands, and commands that no profile serves.
 pub fn resolve_visible_command<'a>(
     catalog: &'a SessionCatalog,
     profile: &ResolvedProfile,
@@ -199,10 +199,47 @@ pub fn resolve_visible_command<'a>(
 
 /// Constructs the single shared `not_found` envelope (`REQ-AUTO.MCP.DISC-003`, `AC-2`).
 ///
-/// Uses [`NOT_FOUND_MESSAGE`] with `details: None` so hidden, unknown, and other-profile lookups
-/// produce byte-identical error messages.
+/// Uses [`NOT_FOUND_MESSAGE`] with `details: None`, and repeats nothing of what was asked for. Only for a command that
+/// does not exist: see [`unavailable_envelope`].
 pub fn not_found_envelope(caller_command: &str) -> Envelope {
     Envelope::failed(caller_command, ErrorCode::NotFound, NOT_FOUND_MESSAGE, None)
+}
+
+/// Why a command that the program knows is not there for an assistant (REQ-AUTO.MCP.DISC-003).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Withheld {
+    /// Class M1.
+    Motion,
+    /// Class S1.
+    Signature,
+    /// It changes the approved folders.
+    Folders,
+    /// The registry keeps it from this surface.
+    NotOffered,
+    /// This version knows the command and has nothing that carries it out.
+    NotYet,
+}
+
+impl Withheld {
+    /// The rest of a sentence that begins with the command.
+    pub const fn why(self) -> &'static str {
+        match self {
+            Withheld::Motion => "moves a machine, which no assistant can do here",
+            Withheld::Signature => "signs in the name of a person, which no assistant can do",
+            Withheld::Folders => "changes the approved folders, which is for the administrator of this computer",
+            Withheld::NotOffered => "is not offered to assistants",
+            Withheld::NotYet => "is not available yet: this version knows the command and cannot carry it out",
+        }
+    }
+}
+
+/// The answer for a command that [`resolve_visible_command`] does not give: [`not_found_envelope`] for one that does
+/// not exist, and otherwise a refusal that says why it is not there. Only names that the registry knows are repeated.
+pub fn unavailable_envelope(caller_command: &str, catalog: &SessionCatalog, raw_command: &str) -> Envelope {
+    let known = CommandId::parse(raw_command).ok().and_then(|id| catalog.withheld(&id).map(|why| (id, why)));
+    let Some((id, why)) = known else { return not_found_envelope(caller_command) };
+    let code = if why == Withheld::NotYet { ErrorCode::NotFound } else { ErrorCode::PolicyRefused };
+    Envelope::failed(caller_command, code, &format!("`{}` {}", id.as_str(), why.why()), None)
 }
 
 /// Constructs the `no_mcp_session` failure envelope for `tools.enable_tools@1` outside MCP
@@ -523,7 +560,7 @@ pub fn search_tools_counted(
 /// Executes `tools.describe_tool@1` against `catalog` and `profile` (`REQ-AUTO.MCP.DISC-002`, `-003`).
 ///
 /// Returns the exact `AUTO.MCP.PROJ` [`crate::tools::McpTool::to_value`] representation on hit, or
-/// the shared [`not_found_envelope`] on hidden, unknown, or unserved commands.
+/// [`unavailable_envelope`] otherwise.
 pub fn describe_tool(catalog: &SessionCatalog, profile: &ResolvedProfile, args: &CValue) -> Envelope {
     let CValue::Obj(map) = args else {
         return validation_err(CMD_DESCRIBE_TOOL, "arguments must be a JSON object");
@@ -537,7 +574,7 @@ pub fn describe_tool(catalog: &SessionCatalog, profile: &ResolvedProfile, args: 
         return validation_err(CMD_DESCRIBE_TOOL, "`command` must be a string");
     };
     let Some(entry) = resolve_visible_command(catalog, profile, raw_command) else {
-        return not_found_envelope(CMD_DESCRIBE_TOOL);
+        return unavailable_envelope(CMD_DESCRIBE_TOOL, catalog, raw_command);
     };
     Envelope::computed(CMD_DESCRIBE_TOOL, entry.tool.to_value())
 }
@@ -588,10 +625,10 @@ pub(crate) fn resolve_invoke_readonly<'a>(
         }
     };
 
-    // Step 1 (D-035): conceal hidden (M1/S1/A0, Never, non-mcp, root-config), unknown, and
-    // unserved commands identically BEFORE checking side-effect class.
+    // Step 1: a command that is not there for an assistant (M1, S1, never, not on mcp, changes the roots, not wired)
+    // is refused before its class is looked at.
     let Some(entry) = resolve_visible_command(catalog, profile, raw_command) else {
-        return ReadonlyTarget::Rejected(Box::new(not_found_envelope(CMD_INVOKE_READONLY)));
+        return ReadonlyTarget::Rejected(Box::new(unavailable_envelope(CMD_INVOKE_READONLY, catalog, raw_command)));
     };
 
     // Step 2 (REQ-AUTO.MCP.DISC-006, AC-4, CONSTITUTION §3.1): strictly R0/R1 only.

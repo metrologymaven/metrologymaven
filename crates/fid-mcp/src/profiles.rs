@@ -68,6 +68,10 @@ pub struct ResolvedProfile {
     pub title: String,
     /// Served command IDs in canonical sorted order; never includes M1, S1, A0 or `none`.
     pub served: BTreeSet<CommandId>,
+    /// What only other profiles of the index serve. The server does not list these, but every session can find, enable
+    /// and call them (REQ-AUTO.MCP.SRV-009): a profile decides what is offered first and hides nothing. Not written to
+    /// `mcp-profiles.json`, for it follows from the served sets.
+    pub elsewhere: BTreeSet<CommandId>,
     /// Authored front-door order (<= [`MAX_FRONT_DOOR`], subset of `served`, includes all `tools.*`).
     pub front_door: Vec<CommandId>,
 }
@@ -489,10 +493,12 @@ pub fn resolve_profiles(projection: &Projection, specs: &[ProfileSpec]) -> Resul
             name: spec.name.clone(),
             title: spec.title.clone(),
             served,
+            elsewhere: BTreeSet::new(),
             front_door: spec.front_door.clone(),
         });
     }
 
+    share(&mut resolved_profiles);
     Ok(ProfileIndex { manifest_digest: projection.manifest_digest, profiles: resolved_profiles })
 }
 
@@ -532,7 +538,25 @@ fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
+/// Fills [`ResolvedProfile::elsewhere`] of every profile.
+fn share(profiles: &mut [ResolvedProfile]) {
+    let all: BTreeSet<CommandId> = profiles.iter().flat_map(|p| p.served.iter().cloned()).collect();
+    for profile in profiles {
+        profile.elsewhere = all.difference(&profile.served).cloned().collect();
+    }
+}
+
 impl ResolvedProfile {
+    /// Whether a session with this profile can find, enable and call `command`.
+    pub fn reaches(&self, command: &CommandId) -> bool {
+        self.served.contains(command) || self.elsewhere.contains(command)
+    }
+
+    /// Every command that a session with this profile can find, enable and call: its own ones first.
+    pub fn reachable(&self) -> impl Iterator<Item = &CommandId> {
+        self.served.iter().chain(&self.elsewhere)
+    }
+
     /// Canonical JSON value of one resolved profile.
     pub fn to_value(&self) -> CValue {
         let served = self.served.iter().map(|id| s(id.as_str())).collect();
@@ -611,9 +635,10 @@ impl ProfileIndex {
                 served.insert(id);
             }
             let front_door = parse_cvalue_cmd_array(po.get("front_door"), "front_door", &name)?;
-            profiles.push(ResolvedProfile { name, title, served, front_door });
+            profiles.push(ResolvedProfile { name, title, served, elsewhere: BTreeSet::new(), front_door });
         }
         profiles.sort_by(|a, b| a.name.cmp(&b.name));
+        share(&mut profiles);
 
         Ok(ProfileIndex { manifest_digest, profiles })
     }

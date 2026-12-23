@@ -37,9 +37,9 @@ pub use sanitize::{
 
 use crate::adapter::{nothing_ran, AgentSession, AuditSink, Severity, Violation, CHANNEL};
 use crate::disclosure::{
-    cmp_command_id, default_result_schema, describe_tool, no_mcp_session_envelope, not_found_envelope,
-    parse_enable_commands, resolve_invoke_readonly, resolve_visible_command, search_tools, tool_cap_reached_envelope,
-    EnableResult, ReadonlyTarget, CMD_DESCRIBE_TOOL, CMD_ENABLE_TOOLS, CMD_INVOKE_READONLY, CMD_SEARCH_TOOLS,
+    cmp_command_id, default_result_schema, describe_tool, no_mcp_session_envelope, parse_enable_commands,
+    resolve_invoke_readonly, resolve_visible_command, search_tools, tool_cap_reached_envelope, unavailable_envelope,
+    EnableResult, ReadonlyTarget, Withheld, CMD_DESCRIBE_TOOL, CMD_ENABLE_TOOLS, CMD_INVOKE_READONLY, CMD_SEARCH_TOOLS,
     MAX_ENABLED_BEYOND_FRONT_DOOR,
 };
 use crate::framing::{write_canonical_line, FrameLine, FrameWriteError, LineReader, MAX_MESSAGE_BYTES};
@@ -533,6 +533,8 @@ pub struct SessionCatalog {
     commands_digest: [u8; 32],
     by_name: BTreeMap<String, usize>,
     by_command: BTreeMap<CommandId, usize>,
+    /// The commands that the program knows and that are not there for an assistant, with their tool name and the reason.
+    withheld: BTreeMap<CommandId, (String, Withheld)>,
 }
 
 pub(crate) fn manifest_major(v: &CValue) -> Option<u32> {
@@ -550,11 +552,19 @@ impl SessionCatalog {
     /// Builds a catalog from `projection`, excluding all forbidden and root-config commands.
     pub fn from_projection(projection: &Projection) -> Result<Self, McpError> {
         let mut entries = Vec::new();
+        let mut withheld = BTreeMap::new();
         for sp in &projection.commands {
+            let keep = |why| (sp.command_id.clone(), (sp.mcp_name.clone(), why));
             if is_root_config(sp) {
+                withheld.extend([keep(Withheld::Folders)]);
                 continue;
             }
             let Some(tool) = tool_for(sp)? else {
+                withheld.extend([keep(match sp.side_effect {
+                    fid_types::SideEffect::M1 => Withheld::Motion,
+                    fid_types::SideEffect::S1 => Withheld::Signature,
+                    _ => Withheld::NotOffered,
+                })]);
                 continue;
             };
             entries.push(CatalogEntry {
@@ -592,7 +602,7 @@ impl SessionCatalog {
             search_haystacks.push(haystack);
         }
         let commands_digest = digest_bytes(&digest_buf).0;
-        Ok(Self { entries, search_haystacks, max_search_field_len, commands_digest, by_name, by_command })
+        Ok(Self { entries, search_haystacks, max_search_field_len, commands_digest, by_name, by_command, withheld })
     }
 
     /// Builds a catalog from `projection` and binds each tool's full `params_schema` (for
@@ -628,6 +638,25 @@ impl SessionCatalog {
             }
         }
         Ok(catalog)
+    }
+
+    /// Notes of `commands` that this program cannot carry them out, for the answer to who asks for one.
+    pub fn not_yet<'a>(&mut self, commands: impl IntoIterator<Item = &'a CommandId>) {
+        for command in commands {
+            if let Some(name) = self.tool_name_for_command(command).map(str::to_string) {
+                self.withheld.insert(command.clone(), (name, Withheld::NotYet));
+            }
+        }
+    }
+
+    /// Why `command` is not there for an assistant, if the program knows it and keeps it back.
+    pub fn withheld(&self, command: &CommandId) -> Option<Withheld> {
+        self.withheld.get(command).map(|(_, why)| *why)
+    }
+
+    /// [`SessionCatalog::withheld`] by the name that the tool of the command would have.
+    pub fn withheld_tool(&self, name: &str) -> Option<Withheld> {
+        self.withheld.values().find(|(tool, _)| tool == name).map(|(_, why)| *why)
     }
 
     /// Marks `command` as long-running in this catalog; returns `true` if the command was present.
@@ -889,6 +918,8 @@ pub struct Session<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> {
     enabled_tools: BTreeSet<String>,
     /// Every tool the profile serves.
     served_tools: BTreeSet<String>,
+    /// The tools of every profile: what can be found, enabled and called (REQ-AUTO.MCP.SRV-009).
+    reachable_tools: BTreeSet<String>,
     branch: BranchRef,
     catalog: SessionCatalog,
     tracker: Tracker<T, C, K>,
@@ -967,8 +998,9 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             }
         }
         let front_door_tools = enabled_tools.clone();
-        let served_tools =
-            profile.served.iter().filter_map(|c| catalog.tool_name_for_command(c)).map(str::to_string).collect();
+        let name = |c: &CommandId| catalog.tool_name_for_command(c).map(str::to_string);
+        let served_tools = profile.served.iter().filter_map(name).collect();
+        let reachable_tools = profile.reachable().filter_map(name).collect();
 
         let tracker = Tracker::new(transport, clock.clone(), keys);
 
@@ -979,6 +1011,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             front_door_tools,
             enabled_tools,
             served_tools,
+            reachable_tools,
             branch,
             catalog,
             tracker,
@@ -1104,7 +1137,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             let Some(entry) = self.catalog.get(name) else {
                 return Err(SessionError::ToolNotInCatalog { tool: name.clone() });
             };
-            if !self.profile.served.contains(&entry.tool.command) {
+            if !self.profile.reaches(&entry.tool.command) {
                 return Err(SessionError::ToolNotInProfile { tool: name.clone() });
             }
         }
@@ -1659,16 +1692,11 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             }
         };
 
-        // Step 1 (D-035): unknown, disabled/unserved, and forbidden M1/S1/A0/root-config tools
-        // return the exact same -32602 error shape and message format, with the same way on.
-        let callable = if self.era == Era::Modern { &self.served_tools } else { &self.enabled_tools };
-        let entry = if callable.contains(&tool_name) { self.catalog.get(&tool_name).cloned() } else { None };
+        // Step 1: a tool that cannot be called gets a -32602 that says why: it does not exist, it is not enabled in
+        // this session, or it is not there for an assistant (REQ-AUTO.MCP.DISC-003).
+        let entry = if self.callable().contains(&tool_name) { self.catalog.get(&tool_name).cloned() } else { None };
         let Some(entry) = entry else {
-            let resp = error_response(
-                Some(&id),
-                ERR_INVALID_PARAMS,
-                format!("unknown tool: {}{}", safe_echo_tool_name(&tool_name), self.era.how_to_find_a_tool()),
-            );
+            let resp = error_response(Some(&id), ERR_INVALID_PARAMS, self.why_not_callable(&tool_name));
             write_canonical_line(out, &resp)?;
             return Ok(());
         };
@@ -1704,6 +1732,28 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         )
     }
 
+    /// The tools that a request can call now.
+    fn callable(&self) -> &BTreeSet<String> {
+        if self.era == Era::Modern {
+            &self.reachable_tools
+        } else {
+            &self.enabled_tools
+        }
+    }
+
+    fn why_not_callable(&self, tool: &str) -> String {
+        if let Some(why) = self.catalog.withheld_tool(tool) {
+            return format!("{tool} {}", why.why());
+        }
+        match self.catalog.get(tool).filter(|_| self.reachable_tools.contains(tool)) {
+            Some(entry) => format!(
+                "{tool} is not enabled in this session: enable it first with tools_enable_tools and the command {}",
+                entry.tool.command.as_str()
+            ),
+            None => format!("unknown tool: {}{}", safe_echo_tool_name(tool), self.era.how_to_find_a_tool()),
+        }
+    }
+
     fn dispatch_bus_call<W: Write>(&mut self, call: LongRunningCall<'_>, out: &mut W) -> Result<(), SessionError> {
         let is_long_running = (call.entry.long_running
             || self.config.long_running_commands.contains(&call.entry.tool.command))
@@ -1728,8 +1778,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let result_schema = effective_disclosure_result_schema(entry);
         match kind {
             LocalDisclosure::SearchTools => {
-                let callable = if self.era == Era::Modern { &self.served_tools } else { &self.enabled_tools };
-                let env = search_tools(&self.catalog, &self.profile, Some(callable), cleaned_args);
+                let env = search_tools(&self.catalog, &self.profile, Some(self.callable()), cleaned_args);
                 let result = format_call_tool_result(&env, result_schema.as_ref(), warnings);
                 self.reply(id, result, out)?;
                 Ok(())
@@ -1771,7 +1820,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let mut resolved_names: BTreeSet<String> = BTreeSet::new();
         for raw_cmd in raw_commands {
             let Some(target) = resolve_visible_command(&self.catalog, &self.profile, raw_cmd) else {
-                let env = not_found_envelope(CMD_ENABLE_TOOLS);
+                let env = unavailable_envelope(CMD_ENABLE_TOOLS, &self.catalog, raw_cmd);
                 let result = format_call_tool_result(&env, result_schema, warnings);
                 self.reply(id, result, out)?;
                 return Ok(());

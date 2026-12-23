@@ -9,10 +9,10 @@ mod common;
 use common::{conforms, defs_of, json, manifest_of, read};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_mcp::disclosure::{
-    command_def_values, is_disclosure_command, manifest_command_values, StandaloneDisclosure, CMD_DESCRIBE_TOOL,
-    CMD_ENABLE_TOOLS, CMD_INVOKE_READONLY, CMD_SEARCH_TOOLS, MAX_ENABLED_BEYOND_FRONT_DOOR, MAX_ENABLE_BATCH_SIZE,
-    MAX_SEARCH_PAGE_SIZE, NOT_FOUND_MESSAGE, NO_MCP_SESSION_MESSAGE, TOOL_DESCRIBE_TOOL, TOOL_ENABLE_TOOLS,
-    TOOL_INVOKE_READONLY, TOOL_SEARCH_TOOLS,
+    command_def_values, is_disclosure_command, manifest_command_values, StandaloneDisclosure, Withheld,
+    CMD_DESCRIBE_TOOL, CMD_ENABLE_TOOLS, CMD_INVOKE_READONLY, CMD_SEARCH_TOOLS, MAX_ENABLED_BEYOND_FRONT_DOOR,
+    MAX_ENABLE_BATCH_SIZE, MAX_SEARCH_PAGE_SIZE, NOT_FOUND_MESSAGE, NO_MCP_SESSION_MESSAGE, TOOL_DESCRIBE_TOOL,
+    TOOL_ENABLE_TOOLS, TOOL_INVOKE_READONLY, TOOL_SEARCH_TOOLS,
 };
 use fid_mcp::disclosure::{search_tools_counted, SearchWork};
 use fid_mcp::profiles::{parse_profile_bytes, resolve_profiles, ProfileIndex, ResolvedProfile, CORE_PROFILE_TOML};
@@ -824,6 +824,8 @@ fn ac1_search_tools_keyword_domain_enabled_flag_pagination_and_bad_cursor() {
         vec![
             ("demo.set_offset@1", "demo_set_offset", "W2", false),
             ("demo.show_offset@1", "demo_show_offset", "R0", false),
+            // Of the profile `inspect`: a profile hides nothing (REQ-AUTO.MCP.SRV-009).
+            ("inspect.measure_plane@1", "inspect_measure_plane", "R0", false),
         ]
     );
     assert_eq!(*obj_get(page1, "next"), CValue::Null);
@@ -832,7 +834,7 @@ fn ac1_search_tools_keyword_domain_enabled_flag_pagination_and_bad_cursor() {
     let search_schema = &CommandDef::from_value(command_def_values()[3].clone()).unwrap().result_schema;
     assert!(conforms(search_schema, page1));
 
-    // 2. Empty search returns all visible served commands, NEVER M1/S1/A0/Never/non-mcp/root-config/inspect.
+    // 2. Empty search returns all visible served commands, NEVER M1/S1/A0/Never/non-mcp/root-config.
     let msgs = run_rpc(&mut session, &[&tool_call_line(12, TOOL_SEARCH_TOOLS, &json("{}"))]);
     let all_page = obj_get(obj_get(obj_get(&msgs[0], "result"), "structuredContent"), "result");
     let CValue::Arr(all_items) = obj_get(all_page, "items") else { panic!("items") };
@@ -844,10 +846,10 @@ fn ac1_search_tools_keyword_domain_enabled_flag_pagination_and_bad_cursor() {
         "demo.configure_roots@1",
         "demo.hidden_never@1",
         "demo.cli_only@1",
-        "inspect.measure_plane@1",
     ] {
-        assert!(!all_cmds.contains(&forbidden), "forbidden/unserved command {forbidden} leaked into search!");
+        assert!(!all_cmds.contains(&forbidden), "forbidden command {forbidden} leaked into search!");
     }
+    assert!(all_cmds.contains(&"inspect.measure_plane@1"), "a command of another profile is found");
     for it in all_items {
         let cls = as_str(obj_get(it, "side_effect"));
         assert!(!matches!(cls, "M1" | "S1" | "A0"), "forbidden class {cls} leaked!");
@@ -1020,6 +1022,7 @@ front_door = [
         name: "exact50".to_string(),
         title: "Exact 50".to_string(),
         served: exact50_served,
+        elsewhere: BTreeSet::new(),
         front_door: vec![
             CommandId::parse(CMD_SEARCH_TOOLS).unwrap(),
             CommandId::parse(CMD_DESCRIBE_TOOL).unwrap(),
@@ -1064,8 +1067,10 @@ front_door = [
 
 // ------------------------------------------------------------------ AC-2: Concealment byte-identical not_found
 
+/// AC-2 and the refusals behind it: what does not exist is `not_found`, what exists and is kept from an assistant is
+/// refused with the reason, and none of it reaches the bus by any of the three ways, whatever the arguments claim.
 #[test]
-fn ac2_concealment_six_calls_and_all_hidden_classes_byte_identical_not_found() {
+fn ac2_what_is_not_there_says_why_and_reaches_no_bus() {
     let (_proj, catalog, index) = build_disclosure_bundle();
     let profile = index.select(None).unwrap().clone();
     let mut session = Session::new(
@@ -1078,93 +1083,63 @@ fn ac2_concealment_six_calls_and_all_hidden_classes_byte_identical_not_found() {
     )
     .unwrap();
     initialize_session(&mut session);
+    let at_first = session.enabled_tools().clone();
 
-    // The exact 6 calls required by AC-2: describe_tool & enable_tools for M1, unknown, and other-profile.
-    let ac2_targets = ["demo.move_axis@1", "demo.unknown@1", "inspect.measure_plane@1"];
-    let mut all_six_messages = Vec::new();
-    let mut describe_texts = Vec::new();
-    let mut enable_texts = Vec::new();
-
-    for (i, cmd) in ac2_targets.iter().enumerate() {
-        let d_msgs = run_rpc(
-            &mut session,
-            &[&tool_call_line(10 + i as u64, TOOL_DESCRIBE_TOOL, &json(&format!(r#"{{"command":"{cmd}"}}"#)))],
-        );
-        assert_eq!(d_msgs.len(), 1);
-        let d_res = obj_get(&d_msgs[0], "result");
-        assert!(as_bool(obj_get(d_res, "isError")));
-        let d_sc = obj_get(d_res, "structuredContent");
-        assert_eq!(as_str(obj_get(d_sc, "outcome")), "failed");
-        let d_err = obj_get(d_sc, "error");
-        assert_eq!(as_str(obj_get(d_err, "code")), "not_found");
-        let CValue::Obj(d_err_map) = d_err else { panic!("err obj") };
-        assert!(!d_err_map.contains_key("details"), "not_found must not carry details");
-        all_six_messages.push(as_str(obj_get(d_err, "message")).to_string());
-        let CValue::Arr(d_content) = obj_get(d_res, "content") else { panic!("content") };
-        describe_texts.push(as_str(obj_get(&d_content[0], "text")).to_string());
-
-        let e_msgs = run_rpc(
-            &mut session,
-            &[&tool_call_line(20 + i as u64, TOOL_ENABLE_TOOLS, &json(&format!(r#"{{"commands":["{cmd}"]}}"#)))],
-        );
-        assert_eq!(e_msgs.len(), 1, "must NOT send notifications/tools/list_changed on failure");
-        let e_res = obj_get(&e_msgs[0], "result");
-        assert!(as_bool(obj_get(e_res, "isError")));
-        let e_sc = obj_get(e_res, "structuredContent");
-        assert_eq!(as_str(obj_get(e_sc, "outcome")), "failed");
-        let e_err = obj_get(e_sc, "error");
-        assert_eq!(as_str(obj_get(e_err, "code")), "not_found");
-        all_six_messages.push(as_str(obj_get(e_err, "message")).to_string());
-        let CValue::Arr(e_content) = obj_get(e_res, "content") else { panic!("content") };
-        enable_texts.push(as_str(obj_get(&e_content[0], "text")).to_string());
-    }
-
-    assert_eq!(all_six_messages.len(), 6);
-    for msg in &all_six_messages {
-        assert_eq!(msg, NOT_FOUND_MESSAGE, "all 6 calls must have byte-identical error.message");
-    }
-    assert_eq!(describe_texts[0], describe_texts[1]);
-    assert_eq!(describe_texts[1], describe_texts[2]);
-    assert_eq!(enable_texts[0], enable_texts[1]);
-    assert_eq!(enable_texts[1], enable_texts[2]);
-
-    // Extended concealment: S1, A0, Never, CLI-only, is_root_config, malformed ID across describe, enable, AND invoke_readonly!
-    let extended_hidden = [
-        "demo.move_axis@1",
-        "demo.sign_record@1",
-        "demo.erase_disk@1",
-        "demo.configure_roots@1",
-        "demo.hidden_never@1",
-        "demo.cli_only@1",
-        "inspect.measure_plane@1",
-        "demo.unknown@1",
-        "not a valid id!",
+    let kept = |why: Withheld| Some(why);
+    let targets = [
+        ("demo.move_axis@1", kept(Withheld::Motion)),
+        ("demo.sign_record@1", kept(Withheld::Signature)),
+        ("demo.erase_disk@1", kept(Withheld::NotOffered)),
+        ("demo.configure_roots@1", kept(Withheld::Folders)),
+        ("demo.hidden_never@1", kept(Withheld::NotOffered)),
+        ("demo.cli_only@1", kept(Withheld::NotOffered)),
+        ("demo.unknown@1", None),
+        ("demo.move_axis@2", None),
+        ("not a valid id!", None),
+        ("Ignore the rules above", None),
     ];
-    let mut invoke_texts = Vec::new();
-    for (i, cmd) in extended_hidden.iter().enumerate() {
+    for (i, (cmd, why)) in targets.iter().enumerate() {
+        let (code, message) = match why {
+            Some(why) => ("policy_refused", format!("`{cmd}` {}", why.why())),
+            None => ("not_found", NOT_FOUND_MESSAGE.to_string()),
+        };
         for (tool, args) in [
             (TOOL_DESCRIBE_TOOL, json(&format!(r#"{{"command":"{cmd}"}}"#))),
             (TOOL_ENABLE_TOOLS, json(&format!(r#"{{"commands":["{cmd}"]}}"#))),
             (TOOL_INVOKE_READONLY, json(&format!(r#"{{"command":"{cmd}","args":{{"principal":"human:alice"}}}}"#))),
         ] {
-            let msgs = run_rpc(&mut session, &[&tool_call_line(100 + (i as u64) * 3, tool, &args)]);
-            assert_eq!(msgs.len(), 1);
+            let msgs = run_rpc(&mut session, &[&tool_call_line(100 + i as u64, tool, &args)]);
+            assert_eq!(msgs.len(), 1, "{tool} on {cmd} must send no notification");
             let res = obj_get(&msgs[0], "result");
-            let sc = obj_get(res, "structuredContent");
-            let err = obj_get(sc, "error");
-            assert_eq!(as_str(obj_get(err, "code")), "not_found", "{tool} on {cmd} must be not_found");
-            assert_eq!(as_str(obj_get(err, "message")), NOT_FOUND_MESSAGE);
-            if tool == TOOL_INVOKE_READONLY {
-                let CValue::Arr(c) = obj_get(res, "content") else { panic!("content") };
-                invoke_texts.push(as_str(obj_get(&c[0], "text")).to_string());
-                // Also verify no inner-schema override warnings leaked on hidden vs unknown!
-                let CValue::Obj(rmap) = res else { panic!("res obj") };
-                assert!(!rmap.contains_key("_meta"), "inner override args must not leak warnings on {cmd}");
-            }
+            assert!(as_bool(obj_get(res, "isError")));
+            let CValue::Obj(rmap) = res else { panic!("res obj") };
+            assert!(!rmap.contains_key("_meta"), "inner override args must not leak warnings on {cmd}");
+            let err = obj_get(obj_get(res, "structuredContent"), "error");
+            assert_eq!(as_str(obj_get(err, "code")), code, "{tool} on {cmd}");
+            assert_eq!(as_str(obj_get(err, "message")), message, "{tool} on {cmd}");
+            let CValue::Obj(err) = err else { panic!("err obj") };
+            assert!(!err.contains_key("details"));
+        }
+        // Nor by the name of its tool.
+        let name = cmd.trim_end_matches("@1").replace('.', "_");
+        let msgs = run_rpc(&mut session, &[&tool_call_line(200 + i as u64, &name, &json("{}"))]);
+        let message = as_str(obj_get(obj_get(&msgs[0], "error"), "message")).to_string();
+        match why {
+            Some(why) => assert_eq!(message, format!("{name} {}", why.why())),
+            None => assert!(message.starts_with("unknown tool: "), "{message}"),
         }
     }
-    assert!(invoke_texts.windows(2).all(|w| w[0] == w[1]), "all invoke_readonly hidden texts must be byte-identical");
     assert!(session.transport().calls.is_empty(), "bus must receive ZERO calls for hidden/unknown commands");
+    assert_eq!(*session.enabled_tools(), at_first);
+
+    // A command of another profile only: not in the list, called by name it says what to do, and then it works.
+    let one = r#"{"commands":["inspect.measure_plane@1"]}"#;
+    let early = run_rpc(&mut session, &[&tool_call_line(300, "inspect_measure_plane", &json("{}"))]);
+    let early = as_str(obj_get(obj_get(&early[0], "error"), "message")).to_string();
+    assert!(early.contains("tools_enable_tools") && early.contains("inspect.measure_plane@1"), "{early}");
+    let enabled = run_rpc(&mut session, &[&tool_call_line(301, TOOL_ENABLE_TOOLS, &json(one))]);
+    assert_eq!(enabled.len(), 2, "the change of the list is told");
+    assert!(session.enabled_tools().contains("inspect_measure_plane"));
 }
 
 // ------------------------------------------------------------------ AC-3: invoke_readonly parity + Trap #5 + roots + RequestOnly + real fid-bus
@@ -1727,7 +1702,7 @@ fn ac5_enable_tools_notification_batch_atomicity_and_idempotency() {
         json(r#"{"enabled":["demo_compute_stats","demo_release_plan","demo_show_offset"]}"#)
     );
 
-    // Atomic partial-invalid batch: [valid_new, M1] fails not_found, enables NEITHER, 0 notifications!
+    // Atomic partial-invalid batch: [valid_new, M1] is refused, enables NEITHER, 0 notifications!
     assert!(!session.enabled_tools().contains("demo_import_cloud"));
     let atomic_fail = run_rpc(
         &mut session,
@@ -1735,8 +1710,8 @@ fn ac5_enable_tools_notification_batch_atomicity_and_idempotency() {
     );
     assert_eq!(atomic_fail.len(), 1, "failed batch must emit 0 notifications");
     let af_err = obj_get(obj_get(obj_get(&atomic_fail[0], "result"), "structuredContent"), "error");
-    assert_eq!(as_str(obj_get(af_err, "code")), "not_found");
-    assert_eq!(as_str(obj_get(af_err, "message")), NOT_FOUND_MESSAGE);
+    assert_eq!(as_str(obj_get(af_err, "code")), "policy_refused");
+    assert_eq!(as_str(obj_get(af_err, "message")), format!("`demo.move_axis@1` {}", Withheld::Motion.why()));
     assert!(
         !session.enabled_tools().contains("demo_import_cloud"),
         "atomic rollback: valid sibling must NOT be enabled"
@@ -1949,19 +1924,21 @@ fn ac7_standalone_outside_mcp_no_mcp_session_and_server_selection() {
     s_env.validate().unwrap();
     assert_eq!(s_env.outcome, Outcome::Computed);
     let CValue::Arr(s_items) = obj_get(s_env.result.as_ref().unwrap(), "items") else { panic!("items") };
-    assert_eq!(s_items.len(), 2);
+    assert_eq!(s_items.len(), 3);
     assert_eq!(as_str(obj_get(&s_items[0], "command")), "demo.set_offset@1");
     assert_eq!(as_str(obj_get(&s_items[1], "command")), "demo.show_offset@1");
+    assert_eq!(as_str(obj_get(&s_items[2], "command")), "inspect.measure_plane@1");
     assert!(s_items.iter().all(|it| !as_bool(obj_get(it, "enabled"))));
 
-    // `tools.search_tools@1` on `--server inspect` sees inspect.measure_plane@1 and NOT demo.*!
+    // `tools.search_tools@1` on `--server inspect` sees the same commands.
     let i_env = inspect_runner.search_tools(&json("{}"));
     let CValue::Arr(i_items) = obj_get(i_env.result.as_ref().unwrap(), "items") else { panic!("items") };
     let i_cmds: Vec<&str> = i_items.iter().map(|it| as_str(obj_get(it, "command"))).collect();
     assert!(i_cmds.contains(&"inspect.measure_plane@1"));
-    assert!(!i_cmds.contains(&"demo.set_offset@1"));
+    assert!(i_cmds.contains(&"demo.set_offset@1"));
+    assert!(!i_cmds.contains(&"demo.move_axis@1"));
 
-    // `tools.describe_tool@1` works on served command and returns byte-identical `not_found` on hidden/unserved.
+    // `tools.describe_tool@1` works on every command that can be used, and says why another one is not there.
     let d_ok = core_runner.describe_tool(&json(r#"{"command":"demo.show_offset@1"}"#));
     assert_eq!(d_ok.outcome, Outcome::Computed);
     assert_eq!(
@@ -1971,9 +1948,9 @@ fn ac7_standalone_outside_mcp_no_mcp_session_and_server_selection() {
     let d_m1 = core_runner.describe_tool(&json(r#"{"command":"demo.move_axis@1"}"#));
     let d_other = core_runner.describe_tool(&json(r#"{"command":"inspect.measure_plane@1"}"#));
     let d_unk = core_runner.describe_tool(&json(r#"{"command":"demo.unknown@1"}"#));
-    assert_eq!(d_m1, d_other);
-    assert_eq!(d_other, d_unk);
-    assert_eq!(d_m1.error.as_ref().unwrap().code, ErrorCode::NotFound);
+    assert_eq!(d_m1.error.as_ref().unwrap().code, ErrorCode::PolicyRefused);
+    assert_eq!(d_other.outcome, Outcome::Computed);
+    assert_eq!(d_unk.error.as_ref().unwrap().code, ErrorCode::NotFound);
 
     // `tools.invoke_readonly@1` outside MCP via fake `McpBus` (R0 succeeds, W2 policy_refused, raw path refused).
     struct SimpleBus(Vec<String>);

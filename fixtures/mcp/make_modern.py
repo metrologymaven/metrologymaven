@@ -25,7 +25,9 @@ SERVER = {P + "serverInfo": {"name": "fid-mcp", "version": "0.0.1"}}
 SERVED = ("align_set_datum", "project_list_features", "rpt_release_report")
 INSTRUCTIONS = (
     "Metrology Maven: inspection of measured parts. Find a command with tools_search_tools and read its "
-    "parameters with tools_describe_tool. What you change goes to your own branch of the project. "
+    "parameters with tools_describe_tool; tools_list_domains says what there is. From files to a report: import the "
+    "part and the scan (import), bring them together (align), compare them (compare), then make a report from a "
+    "template and write it as PDF (report). What you change goes to your own branch of the project. "
     "Lengths are in metres and angles in radians wherever a tool takes plain numbers, unless its parameter says "
     "otherwise: 50 mm is 0.05. No step waits "
     "for a person, though a few commands of this version still refuse you and say so: ask your user yourself where "
@@ -104,7 +106,7 @@ def transcript():
     yield ask("tools/call", {"name": "rpt_release_report"}), [
         ok("CallToolResult", called("rpt.release_report@1", "request_filed", request_id="req-1"))]
     yield ask("tools/call", {"name": "motion_move_axis"}), [
-        error("JSONRPCErrorResponse", -32602, "unknown tool: motion_move_axis; find commands with tools_search_tools")]
+        error("JSONRPCErrorResponse", -32602, "motion_move_axis moves a machine, which no assistant can do here")]
     yield ask("tools/list", m=meta("2027-01-01")), [error(
         "UnsupportedProtocolVersionError", -32022, "unsupported protocol version",
         {**supported, "requested": "2027-01-01"})]

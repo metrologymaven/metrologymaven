@@ -24,6 +24,7 @@
 
 pub mod adapter;
 pub mod disclosure;
+pub mod domains;
 pub mod framing;
 pub mod modes;
 pub mod param;
@@ -44,7 +45,7 @@ pub use adapter::{
 pub use disclosure::{
     command_def_values, describe_tool, is_disclosure_command, is_visible_entry, manifest_command_values,
     no_mcp_session_envelope, not_found_envelope, resolve_visible_command, search_tools, tool_cap_reached_envelope,
-    EnableResult, SearchPage, StandaloneDisclosure, ToolSummary, CMD_DESCRIBE_TOOL, CMD_ENABLE_TOOLS,
+    EnableResult, SearchPage, StandaloneDisclosure, ToolSummary, Withheld, CMD_DESCRIBE_TOOL, CMD_ENABLE_TOOLS,
     CMD_INVOKE_READONLY, CMD_SEARCH_TOOLS, DISCLOSURE_COMMANDS, MAX_CURSOR_BYTES, MAX_ENABLED_BEYOND_FRONT_DOOR,
     MAX_ENABLE_BATCH_SIZE, MAX_SEARCH_PAGE_SIZE, NOT_FOUND_MESSAGE, NO_MCP_SESSION_MESSAGE, TOOL_DESCRIBE_TOOL,
     TOOL_ENABLE_TOOLS, TOOL_INVOKE_READONLY, TOOL_SEARCH_TOOLS,

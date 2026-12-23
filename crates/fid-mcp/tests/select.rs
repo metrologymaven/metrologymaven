@@ -265,7 +265,7 @@ fn bridge_calls_run_in_the_app() {
     assert!(done.contains(r#""outcome":"committed""#), "{done}");
     assert_eq!(*ran.lock().unwrap(), ["align.set_datum@1"]);
     c.call("motion_move_axis");
-    assert!(c.read().contains("unknown tool"));
+    assert!(c.read().contains("moves a machine"));
     drop(c.to);
     c.session.join().unwrap().unwrap();
     assert_eq!(ran.lock().unwrap().len(), 1);

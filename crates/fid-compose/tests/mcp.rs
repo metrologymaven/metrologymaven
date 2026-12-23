@@ -323,8 +323,8 @@ fn the_shipped_profiles_serve_every_command() {
     assert_eq!(surface.profiles().known_names(), ["core", "inspect"]);
 }
 
-/// A command without a handler is not offered: not in the list, not by search, and a call by name is one of
-/// an unknown tool. Every other command of the profile is there.
+/// A command without a handler is not offered: not in the list and not by search, and who calls it by name is told
+/// that this version cannot carry it out. Every other command of the profile is there.
 #[test]
 fn a_command_that_cannot_work_is_not_offered() {
     let unwired: Vec<String> = fid_compose::unwired_list().into_iter().map(|(id, _)| id).collect();
@@ -348,14 +348,13 @@ fn a_command_that_cannot_work_is_not_offered() {
     );
     assert!(!format!("{:?}", c.ask("tools/call", &search)).contains(&tool), "{tool}");
     assert!(!format!("{:?}", c.ask("tools/list", &format!("{{{meta}}}"))).contains(&format!("{tool:?}")), "{tool}");
-    // Who knows its name gets the answer that a made-up one gets, but for the name.
     let mut call = |name: &str| {
         let reply = c.reply("tools/call", &format!(r#"{{"name":"{name}","arguments":{{}},{meta}}}"#));
         format!("{:?}", reply["error"]).replace(name, "<name>")
     };
     let known = call(&tool);
-    assert!(known.contains("-32602") && known.contains("unknown tool"), "{known}");
-    assert_eq!(known, call("no_such_tool"));
+    assert!(known.contains("-32602") && known.contains("is not available yet"), "{known}");
+    assert!(call("no_such_tool").contains("unknown tool"));
     c.end().unwrap();
 }
 

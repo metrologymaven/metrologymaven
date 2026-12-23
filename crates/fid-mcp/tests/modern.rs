@@ -180,6 +180,7 @@ fn ac6_the_transcript_of_a_new_client() {
         name: "core".into(),
         title: "Fixture".into(),
         served: served.iter().map(|c| CommandId::parse(c).unwrap()).collect(),
+        elsewhere: Default::default(),
         front_door: vec![],
     };
     let (mut s, ran) = session(catalog, profile, SessionConfig::default());
@@ -244,13 +245,22 @@ fn disc_ac9_tools_are_called_by_name_and_never_enabled() {
     let refused = one(&mut s, &call(4, "tools_invoke_readonly", write));
     assert_eq!(at(&refused, "result.structuredContent.error.code"), &text("policy_refused"));
 
-    // Hidden, unserved and unknown names are not told apart.
-    for name in ["motion_move_axis", "trust_sign_record", "plugin_install_pack", "no_such_tool"] {
+    // Who asks for a tool that is not there gets the reason.
+    for (name, why) in [
+        ("motion_move_axis", " moves a machine, which no assistant can do here"),
+        ("trust_sign_record", " signs in the name of a person, which no assistant can do"),
+        ("plugin_install_pack", " is not offered to assistants"),
+        ("no_such_tool", ""),
+    ] {
         let e = one(&mut s, &call(5, name, "{}"));
         assert_eq!(at(&e, "error.code"), &CValue::Num(-32602.0));
         assert_eq!(
             at(&e, "error.message"),
-            &text(&format!("unknown tool: {name}; find commands with tools_search_tools"))
+            &text(&if why.is_empty() {
+                format!("unknown tool: {name}; find commands with tools_search_tools")
+            } else {
+                format!("{name}{why}")
+            })
         );
     }
     assert_eq!(ran.lock().unwrap().len(), 1);

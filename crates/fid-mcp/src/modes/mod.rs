@@ -62,7 +62,7 @@ const GET_WORKFLOW: &str = "tools.get_workflow@1";
 
 /// The two lookups about the server itself that no registry crate declares. They are answered by
 /// [`ModeTransport`] and never reach a bus.
-const SERVER_COMMANDS: &str = r#"[{"algorithms":[],"description":"Fetch a named metrology workflow guide. Without a name, list the guides there are.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.get_workflow","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"additionalProperties":false,"properties":{"name":{"description":"The ID of a guide, as this tool lists them without a name.","maxLength":128,"type":"string"}},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"Get workflow","undo":"not_undoable","web":"available"},{"algorithms":[],"description":"List command domains served by this profile.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.list_domains","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"additionalProperties":false,"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"List domains","undo":"not_undoable","web":"available"}]"#;
+const SERVER_COMMANDS: &str = r#"[{"algorithms":[],"description":"Fetch a named metrology workflow guide. Without a name, list the guides there are.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.get_workflow","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"additionalProperties":false,"properties":{"name":{"description":"The ID of a guide, as this tool lists them without a name.","maxLength":128,"type":"string"}},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"Get workflow","undo":"not_undoable","web":"available"},{"algorithms":[],"description":"List every domain of commands, with what it is for and how many tools it has.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.list_domains","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"additionalProperties":false,"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"List domains","undo":"not_undoable","web":"available"}]"#;
 
 // ------------------------------------------------------------------ failures to start
 
@@ -295,12 +295,14 @@ impl EmbeddedSurface {
     }
 
     /// Leaves `commands` out of every profile. For commands that this program knows and cannot carry out: an
-    /// agent is not offered them, and a call by name is one of an unknown tool.
+    /// agent is not offered them, and who asks for one by name is told so.
     pub fn leave_out(&mut self, commands: &std::collections::BTreeSet<CommandId>) {
         for profile in &mut self.index.profiles {
             profile.served.retain(|c| !commands.contains(c));
+            profile.elsewhere.retain(|c| !commands.contains(c));
             profile.front_door.retain(|c| !commands.contains(c));
         }
+        self.catalog.not_yet(commands);
     }
 
     /// Marks `command` as one that runs as a job. False if there is no such tool.
@@ -336,7 +338,7 @@ pub struct ModeTransport<T> {
     access: Access,
     /// The class of every tool, by command.
     classes: BTreeMap<CommandId, SideEffect>,
-    /// The domains the profile serves, with the number of its tools in each.
+    /// Every domain of the program, with the number of tools that can be enabled in it.
     domains: BTreeMap<String, u64>,
     guides: Arc<BTreeMap<String, Skill>>,
     profile: String,
@@ -356,7 +358,7 @@ impl<T> ModeTransport<T> {
         let entries = surface.catalog.entries_by_command();
         let classes = entries.iter().map(|e| (e.tool.command.clone(), e.projection.side_effect)).collect();
         let mut domains = BTreeMap::new();
-        for command in &profile.served {
+        for command in profile.reachable() {
             *domains.entry(crate::profiles::domain_of(command).to_string()).or_insert(0) += 1;
         }
         ModeTransport {
@@ -420,6 +422,10 @@ impl<T> ModeTransport<T> {
             LIST_DOMAINS => {
                 let row = |(domain, tools): (&String, &u64)| {
                     CValue::Obj(BTreeMap::from([
+                        (
+                            "about".to_string(),
+                            CValue::Str(crate::domains::about(domain).unwrap_or_default().to_string()),
+                        ),
                         ("domain".to_string(), CValue::Str(domain.clone())),
                         ("tools".to_string(), CValue::Num(*tools as f64)),
                     ]))
