@@ -1,12 +1,12 @@
 //! GEO.CAD.TESS.BODY on blocks with one wavy side: its edges and the plane faces beside them have to keep the
-//! chord as well.
+//! chord as well, and curves that end a little beside their vertices take no face away.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::atomic::AtomicBool;
 
 use fid_geo_cad::{
     tessellate, Body, BodyBuilder, CurveDef, CurveParams, FaceProblem, Frame, Sense, SurfaceDef, SurfaceParams,
-    TessTolerance, Tessellation,
+    TessTolerance, Tessellation, ToleranceCause,
 };
 use fid_geo_nurbs::{Curve, NurbsCurve, NurbsCurveParts, NurbsSurface, NurbsSurfaceParts};
 use fid_geo_types::FrameRef;
@@ -249,6 +249,42 @@ fn a_bent_curve_between_two_plane_faces_keeps_the_chord() {
                 .sum::<f64>();
             assert!((area - want).abs() <= 1.2 * L * t, "{k} {t}: {area:e} {want:e}");
         }
+    }
+}
+
+/// Files round the vertices and the curves on their own: up to 0.1 micrometres apart is sound.
+#[test]
+fn vertices_beside_their_curves_take_no_face_away() {
+    let side = Side::waves(4, 2e-3);
+    let straight = Side::new(vec![0.0; 4]);
+    for gap in [0.0, 1e-14, 1e-11, 2.7e-10, 1e-9, 1e-8, 9e-8] {
+        for (side, name) in [(&side, "waves"), (&straight, "straight")] {
+            let m = mesh(&side.block(gap), 1e-5);
+            assert!(m.failed_faces.is_empty(), "{name} {gap:e}: {:?}", m.failed_faces);
+            assert!(m.is_closed() && m.mesh.facts().degenerate == 0, "{name} {gap:e}: {:?}", m.mesh.facts());
+            assert!(m.coarse_faces.is_empty() && m.achieved_chordal_m <= 1e-5, "{name} {gap:e}: {:?}", m.coarse_faces);
+            let want = H * side.area();
+            assert!((volume(&m) - want).abs() <= H * 0.4 * 1e-5 + 1e-2 * gap, "{name} {gap:e}");
+        }
+    }
+}
+
+/// What lies farther off than the tolerance is never told as good.
+#[test]
+fn vertices_far_beside_their_curves_are_told() {
+    for gap in [2e-5, 1e-4] {
+        let m = mesh(&Side::new(vec![0.0; 4]).block(gap), 1e-5);
+        let coarse = m.coarse_faces.iter().filter(
+            |f| matches!(f.problem, FaceProblem::Coarse { achieved_chordal_m, .. } if achieved_chordal_m >= gap),
+        );
+        assert_eq!(coarse.count() + m.failed_faces.len(), 6, "{gap:e}: {:?} {:?}", m.coarse_faces, m.failed_faces);
+        assert!(m.achieved_chordal_m > 1e-5 || m.failed_faces.len() == 6);
+        let edge = |f: &fid_geo_cad::FaceIssue| matches!(f.problem, FaceProblem::Coarse { cause, .. } if cause == ToleranceCause::Edge);
+        println!(
+            "{gap:e}: {} of {} by the edge",
+            m.coarse_faces.iter().filter(|f| edge(f)).count(),
+            m.coarse_faces.len()
+        );
     }
 }
 

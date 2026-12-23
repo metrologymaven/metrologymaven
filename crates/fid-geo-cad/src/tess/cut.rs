@@ -37,8 +37,8 @@ use core::cmp::Ordering;
 
 use super::edge::angle;
 use super::face::{
-    abs, dot3, metric_at, norm3, round_k, seed_grid, spend, sub3, unit_normal, uv_box, BPt, FaceMeshParams, Fail, Poly,
-    JOIN_REL,
+    abs, dot3, metric_at, norm3, round_k, seed_grid, spend, sub3, unit_normal, uv_box, BPt, FaceMeshParams, Fail,
+    Joints, Poly, JOIN_REL,
 };
 use super::predicates::orient;
 use crate::topo::pcurve::{hypot, larger, Surf};
@@ -761,8 +761,8 @@ pub(super) fn turn_at_poles(s: Surf<'_>, loops: &mut [(Poly, [i64; 2])], reverse
 
 /// Gives a point that a polygon meets again the uv it had before, so that the two sides of a slit
 /// coincide: in the same copy of the chart, or with `copies` in any.
-pub(super) fn join_slits(s: Surf<'_>, poly: &mut Poly, copies: bool) {
-    let (per, poles) = (s.periods(), s.poles());
+pub(super) fn join_slits(joints: &Joints<'_>, poly: &mut Poly, copies: bool) {
+    let (per, poles) = (joints.s.periods(), joints.s.poles());
     let mut seen: BTreeMap<u64, Vec<[f64; 2]>> = BTreeMap::new();
     for b in poly.0.iter_mut().filter(|b| !at_pole(&poles, b.uv)) {
         let old = seen.entry(b.ix).or_default();
@@ -772,7 +772,7 @@ pub(super) fn join_slits(s: Surf<'_>, poly: &mut Poly, copies: bool) {
                 _ => f[i],
             })
         };
-        let near = |uv: &[f64; 2]| (0..2).all(|i| abs(uv[i] - b.uv[i]) <= JOIN_REL * larger(1.0, abs(uv[i])));
+        let near = |uv: &[f64; 2]| joints.same(b.ix, *uv, b.uv);
         match old.iter().map(place).find(near) {
             Some(uv) => b.uv = uv,
             None => old.push(b.uv),

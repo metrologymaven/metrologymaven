@@ -25,9 +25,12 @@
 //!    meridian or a cone's side line up to its apex, goes one period to the material side); with
 //!    two, each coedge after the first by `-round((s - e) / P) P` (`s` its first uv, `e` the
 //!    previous coedge's last uv). Consecutive points with the
-//!    same vertex index whose uv agree within [`JOIN_REL`] relative per coordinate are one
-//!    point, the first one's uv kept (coedge joints, loop closure: a closed edge's two ends
-//!    differ by rounding); any other pair of points with the same uv is
+//!    same vertex index are one point, the first one's uv kept (coedge joints, loop closure), when their uv
+//!    agree within [`JOIN_REL`] relative per coordinate (a closed edge's two ends differ by rounding), or
+//!    when the way between them on the surface is no longer than their distances from that
+//!    vertex and [`JOIN_M`]: curves of a file end beside their vertex, not on it. A way of more than
+//!    [`JOIN_BOX`] of the chart box of the face is no such gap but the line of a pole or a
+//!    collapsed side. Any other pair of points with the same uv is
 //!    [`FaceFailReason::SelfIntersectingBoundary`] (a pinch), except along a slit, an edge the
 //!    face uses twice in the same chart copy: its two sides are the same vertices, and the
 //!    face lies on both sides of it. Consecutive points with different uv are joined by a segment: a
@@ -163,6 +166,10 @@ pub const ORIENT_MARGIN: f64 = 1.0 / 1_099_511_627_776.0;
 /// Consecutive points of one vertex index closer than this (relative, per uv coordinate) are
 /// one point: `2^-32`.
 pub const JOIN_REL: f64 = 1.0 / 4_294_967_296.0;
+/// Curves end this near to their vertex, metres: as far off as a body that is found valid may have it.
+pub const JOIN_M: f64 = crate::topo::DEFAULT_VALID_TOL_M;
+/// The largest gap at a vertex as a part of the chart box of the face.
+pub const JOIN_BOX: f64 = 1.0 / 64.0;
 /// Bucket registrations allowed per seed cell (the memory bound of the seed clearance test).
 pub const REG_PER_CELL: usize = 8;
 /// As many as this are always accepted (1 MiB): a small face has few cells for its boundary segments.
@@ -1320,10 +1327,32 @@ struct Part {
     pts: Vec<(u64, [f64; 2])>,
 }
 
-/// Same vertex index and uv within [`JOIN_REL`] relative per coordinate (the rounding gap
-/// between a closed edge's two ends, or between two pcurves at a joint).
-fn same(a: &BPt, ix: u64, uv: [f64; 2]) -> bool {
-    a.ix == ix && (0..2).all(|i| abs(a.uv[i] - uv[i]) <= JOIN_REL * larger(1.0, larger(abs(a.uv[i]), abs(uv[i]))))
+/// Which places of the chart are one vertex (rule 3).
+pub(super) struct Joints<'a> {
+    pub s: Surf<'a>,
+    /// The mesh points of the vertices.
+    pub points: &'a [[f64; 3]],
+    /// The size of the chart box of the face.
+    pub size: [f64; 2],
+}
+
+impl Joints<'_> {
+    pub(super) fn same(&self, ix: u64, a: [f64; 2], b: [f64; 2]) -> bool {
+        let gap: [f64; 2] = core::array::from_fn(|i| abs(a[i] - b[i]));
+        if (0..2).all(|i| gap[i] <= JOIN_REL * larger(1.0, larger(abs(a[i]), abs(b[i])))) {
+            return true;
+        }
+        if (0..2).any(|i| gap[i] > JOIN_BOX * self.size[i]) {
+            return false;
+        }
+        let Some(&at) = usize::try_from(ix).ok().and_then(|i| self.points.get(i)) else { return false };
+        let look = |uv: [f64; 2]| {
+            let (p, su, sv) = eval1(self.s, uv).ok()?;
+            Some((norm3(sub3(p, at))?, norm3(su)? * gap[0] + norm3(sv)? * gap[1]))
+        };
+        let (Some((da, la)), Some((db, lb))) = (look(a), look(b)) else { return false };
+        larger(la, lb) <= JOIN_M + 2.0 * (da + db)
+    }
 }
 
 /// One loop's points and, per point `m`, whether the segment ending at `m` (from `m - 1`,
@@ -1388,6 +1417,8 @@ fn polygons(
         loops.push((lx, parts));
     }
     // Flatten into polygons.
+    let (lo, hi) = uv_box(loops.iter().flat_map(|l| &l.1).flat_map(|p| p.pts.iter().map(|x| x.1)));
+    let joints = Joints { s, points: &edges.points, size: [hi[0] - lo[0], hi[1] - lo[1]] };
     let mut out = Vec::with_capacity(loops.len());
     let mut zero = 0usize;
     for (j, (lx, parts)) in loops.iter().enumerate() {
@@ -1396,7 +1427,7 @@ fn polygons(
         for (pi, part) in parts.iter().enumerate() {
             for (si, &(ix, uv)) in part.pts.iter().enumerate() {
                 if let Some(last) = poly.last_mut() {
-                    if same(last, ix, uv) {
+                    if last.ix == ix && joints.same(ix, last.uv, uv) {
                         if last.tag.0 == pi && si > 0 {
                             zero += 1;
                         }
@@ -1423,7 +1454,7 @@ fn polygons(
                         end[i] += wind[i] as f64 * p;
                     }
                 }
-                if same(&BPt { uv: end, ..first }, last.ix, last.uv) {
+                if first.ix == last.ix && joints.same(first.ix, end, last.uv) {
                     let k = kinds.pop().unwrap_or(false);
                     poly.pop();
                     if let Some(k0) = kinds.first_mut() {
@@ -1770,20 +1801,22 @@ fn run(
         loops.into_iter().map(|l| l.0).collect()
     } else {
         cut::turn_at_poles(s, &mut loops, reversed);
+        let (lo, hi) = uv_box(loops.iter().flat_map(|l| l.0 .0.iter().map(|b| b.uv)));
+        let joints = Joints { s, points: &edges.points, size: [hi[0] - lo[0], hi[1] - lo[1]] };
         for l in loops.iter_mut() {
-            cut::join_slits(s, &mut l.0, false);
+            cut::join_slits(&joints, &mut l.0, false);
         }
         if cut::is_polygon(&loops, reversed) {
             loops.into_iter().map(|l| l.0).collect()
         } else {
             for l in loops.iter_mut() {
-                cut::join_slits(s, &mut l.0, true);
+                cut::join_slits(&joints, &mut l.0, true);
             }
             let job = cut::Job { chart, trim: &trim, reversed, first_new, params };
             let mut open = cut::open(job, &loops, &mut work)?;
             // Moved by whole periods, the two sides of a slit may differ by rounding again.
             for p in core::iter::once(&mut open.poly).chain(&mut open.holes) {
-                cut::join_slits(s, p, false);
+                cut::join_slits(&joints, p, false);
             }
             new_points = open.new_points;
             cuts = open.cuts;
