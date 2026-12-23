@@ -162,7 +162,7 @@ fn the_first_change_of_a_new_project_can_be_undone() {
         assert_eq!(elements(&mut t), there, "{command}");
     }
     let refused = send(&mut t, "journal.undo@1", obj(&[]));
-    assert!(refusal(&refused).1.contains("project.create_project"), "{refused:?}");
+    assert!(refusal(&refused).1.contains("nothing to undo: the project is as it was created"), "{refused:?}");
     let checked = send(&mut t, "journal.verify_chain@1", obj(&[]));
     assert_eq!(checked.outcome, Outcome::Computed, "{checked:?}");
     let _ = std::fs::remove_dir_all(&base);

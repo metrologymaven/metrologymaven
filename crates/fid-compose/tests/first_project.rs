@@ -67,7 +67,7 @@ fn a_first_project_with_only_the_program() {
     pc.done(project, &["journal", "redo"]);
     assert_eq!(elements(), 1);
     let (code, message) = pc.refused(project, &["journal", "undo", "--steps", "7"]);
-    assert!(code == ErrorCode::PreconditionFailed && message.contains("project.create_project"), "{message}");
+    assert!(code == ErrorCode::PreconditionFailed && message.contains("the project is as it was created"), "{message}");
 
     // The genesis, five containers and stages, the points, undo and redo, each by a program of its own
     // and so with a session header before it (D-077).
