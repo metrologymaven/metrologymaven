@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
 satisfies: [REQ-PLAT.DEPLOY.SILENT-002, REQ-PLAT.DEPLOY.SILENT-005, REQ-PLAT.DEPLOY.SILENT-006]
 covers: []
 depends_on: []
@@ -74,7 +75,7 @@ Fixture packages built in CI from test sources (one blocking on stdin, one delet
 
 - As built: no package of the plan is an "admin tools" package, so `fid-unattended.sh` is in `docs/` of every `fid` package for Linux and macOS (and in the repository as `packaging/fid-unattended.sh`).
 - As built: standard input is a pipe that stays open and says nothing, not a closed one. A script that reads a closed input goes on with an empty answer, and the question would stay unseen.
-- **Not flagged as built:** AC-1 passed on 2026-12-22 on Ubuntu 24.04, Ubuntu 26.04 and macOS 15 with the real packages. The job for macOS 26 is in the `packages` workflow, but no machine for it was free.
+- AC-1 passed on 2026-12-22 with the real packages on Ubuntu 24.04, Ubuntu 26.04, macOS 15 and macOS 26 (the `packages` workflow at 5fe433020).
 - As built: `plat-deploy silent-jobs --phase <P>` prints the jobs in the form of `plat-matrix jobs`, so `plat-matrix gate` can block a release on them. The release workflow that collects job results does not exist yet.
 - As built: an `.rpm` is tested on Fedora 43, which is not in the support matrix. Unsigned ones need `%_pkgverify_level digest` there.
 - Package formats are ECO.REL's choice; this node tests what the plan lists.

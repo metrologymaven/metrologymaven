@@ -461,7 +461,8 @@ fn extrusion_and_revolution_are_exact_nurbs() {
         let p = s.eval(v[0], v[1], 0).unwrap().p;
         assert!(dist(p, [v[2], v[3], v[4]]) <= 1e-12);
     }
-    // Revolution of a segment parallel to the axis: a cylinder of radius 7 mm, u in [0, 15].
+    // Revolution of a segment parallel to the axis: a cylinder of radius 7 mm, v in [0, 15]. The
+    // normal of the sweep is that of the angle times that of the curve: outward here.
     let check = |n: u64, f: &dyn Fn([f64; 3]) -> f64| {
         let s = match surface(&m, n) {
             SurfaceRef::Revolution { nurbs, .. } | SurfaceRef::Extrusion { nurbs, .. } => nurbs,
@@ -481,8 +482,12 @@ fn extrusion_and_revolution_are_exact_nurbs() {
     };
     let r17 = one(file, 17, "cylinder_radius")[0];
     let ((u0, u1), (v0, v1)) = check(17, &|p| p[0].hypot(p[1]) - r17);
-    assert_eq!([u0, u1], [one(file, 17, "u_range")[0], one(file, 17, "u_range")[1]]);
-    assert_eq!([v0, v1], [0.0, core::f64::consts::TAU]);
+    assert_eq!([v0, v1], [one(file, 17, "u_range")[0], one(file, 17, "u_range")[1]]);
+    assert_eq!([u0, u1], [0.0, core::f64::consts::TAU]);
+    let SurfaceRef::Revolution { nurbs, .. } = surface(&m, 17) else { panic!() };
+    let d = nurbs.eval(0.3, 0.005, 1).unwrap();
+    let normal = fid_geo_nurbs::surface_normal(d.su.unwrap(), d.sv.unwrap()).unwrap().unwrap();
+    assert!(normal[0] * d.p[0] + normal[1] * d.p[1] > 0.99 * r17);
     let t = one(file, 22, "torus");
     check(22, &|p| (p[0].hypot(p[1]) - t[0]).hypot(p[2]) - t[1]);
     let r24 = one(file, 24, "cylinder_radius")[0];
@@ -630,7 +635,8 @@ fn unitless_2d_context_is_still_parameter_space() {
     let bytes = std::fs::read(dir().join("swept.stp")).unwrap();
     let file = parse(&bytes).unwrap();
     let header = resolve_header(&file, &HeaderOptions::default()).unwrap();
-    assert_eq!(header.unitless, [9205]);
+    assert_eq!((header.unitless.as_slice(), header.parametric), ([9205].as_slice(), 1));
+    assert!(!header.contexts.contains_key(&9205));
     let m = map_geometry(&file, &header, &GeomOptions::default()).unwrap();
     let given = map_with("swept.stp", Some(LengthUnit::Mm), &GeomOptions::default());
     assert_eq!(m.to_records(), given.to_records());

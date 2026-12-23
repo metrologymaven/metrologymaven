@@ -111,6 +111,21 @@ fn every_planned_file_is_built() {
     );
 }
 
+/// A build for a test is no success for the gate of a release, which `rel_pkgplan` tests with other words.
+#[test]
+fn a_build_for_a_test_is_recorded_as_one() {
+    let t = Temp::new("test-only");
+    let build = |more: &[&str]| build_with(&t.0, &fixture("plan.json"), &fixture("bin"), more);
+    ok(&build(&["--not-for-release", "yes"]));
+    let records = files(&t.0.join("results"));
+    assert_eq!(records.len(), 3);
+    for (name, bytes) in records {
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains(r#""status":"not_for_release""#), "{name}: {text}");
+    }
+    assert_eq!(build(&["--not-for-release", "no"]).status.code(), Some(2));
+}
+
 /// D1: the same inputs give the same bytes.
 #[test]
 fn builds_are_reproducible() {
