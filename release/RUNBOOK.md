@@ -308,7 +308,8 @@ The builders exist (ECO.REL.PKG.LINUX, WIN and MAC; `pkg-mac` and `pkg-linux` ta
 the last). `--require-signed yes` refuses a Windows program without a signature. Planned: the job. These
 packages take the place of those of step `build-packages`, whose programs are not signed. So the job runs
 `rel pkg-gate` once more, with the build results and the folder of these packages: the first verdict is
-about files that are not published.
+about files that are not published. Step `os-sign` then changes the .msi, .rpm and .dmg, so the digests in
+the build results are those before that signature; step `sums` has the digests of the published files.
 
 ### 20. `os-sign`: Sign and notarise the packages
 

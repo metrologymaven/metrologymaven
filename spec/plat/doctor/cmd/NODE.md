@@ -91,6 +91,7 @@ All fixtures from `PLAT.DOCTOR.PROBE`, `LOOKUP` and `REPORT` under `fixtures/pla
 
 ## Open questions
 
+- **`--check-install` within the 10 seconds (REQ-005, measured 2026-12-23).** It hashes every installed file after the probes. An installed `fid` of 83 MB, nothing of it in memory, on a Linux machine with 4 cores of 2.1 GHz: 0.4 s; with the disk held at 100, 50 and 20 MB/s: 0.8, 1.6 and 4.1 s. Not measured on the minimum hardware profile.
 - Bare `fid doctor` needs AUTO's CLI generator to honour a registry-declared single-verb form (CONSTITUTION §3.1); not yet in AUTO's spec.
 - Whether R0 runs are journaled follows CORE; AC-8 is conditional on that rule.
 

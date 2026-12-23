@@ -110,8 +110,8 @@ impl Env for SlowGpu {
     fn probe_storage(&self) -> Probed<Vec<VolumeInfo>> {
         self.0.probe_storage()
     }
-    fn probe_display(&self) -> Probed<(u32, u32)> {
-        self.0.probe_display()
+    fn probe_display(&self, _: Duration) -> Probed<(u32, u32)> {
+        self.0.probe_display(Duration::from_secs(1))
     }
     fn probe_gpu(&self, deadline: Duration) -> Probed<GpuSelection> {
         std::thread::sleep(Duration::from_secs(20));
@@ -151,9 +151,9 @@ impl Env for SlowDisplay {
     fn probe_storage(&self) -> Probed<Vec<VolumeInfo>> {
         self.0.probe_storage()
     }
-    fn probe_display(&self) -> Probed<(u32, u32)> {
+    fn probe_display(&self, _: Duration) -> Probed<(u32, u32)> {
         std::thread::sleep(self.1);
-        self.0.probe_display()
+        self.0.probe_display(Duration::from_secs(1))
     }
     fn probe_gpu(&self, d: Duration) -> Probed<GpuSelection> {
         self.0.probe_gpu(d)

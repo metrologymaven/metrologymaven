@@ -604,13 +604,11 @@ fn error_codes() {
 }
 
 /// Performance budget (10^6 samples in under 50 ms [unverified]): measured only with
-/// `UNC_MCM_SAMP_PERF=1 cargo test --release -p fid-kunc --test samples perf -- --nocapture`.
+/// `cargo test --release -p fid-kunc --test samples perf -- --ignored --nocapture`.
 #[cfg(not(target_family = "wasm"))]
 #[test]
+#[ignore = "measures"]
 fn perf_encode_one_million() {
-    if std::env::var("UNC_MCM_SAMP_PERF").is_err() {
-        return;
-    }
     let n = 1_000_000u64;
     let col: Vec<f64> = (0..n).map(|i| i as f64 * 0.5).collect();
     let bs = vec![BlockOut { block_index: 0, values: vec![col], failed: Vec::new() }];

@@ -24,7 +24,6 @@ def fixtures():
         for package, kind, binary in PACKAGES:
             key = {"os": os, "arch": arch, "package": package}
             name = f"metrologymaven-{package}-0.0.1-{os}-{arch}.{ext}"
-            content = f"{name}: no package, only its bytes count\n".encode("ascii")
             artefacts.append({
                 **key,
                 "kind": kind,
@@ -34,8 +33,12 @@ def fixtures():
                 "contents": [binary],
                 "assets": ["licences", "docs"],
             })
-            yield f"packages/{name}", content
-            files = {name: "sha256:" + hashlib.sha256(content).hexdigest()}
+            beside = {"ubuntu": ["deb", "rpm"], "windows": [] if kind == "app" else ["zip"]}[os]
+            files = {}
+            for made in [name, *(name.removesuffix(ext) + other for other in beside)]:
+                content = f"{made}: no package, only its bytes count\n".encode("ascii")
+                yield f"packages/{made}", content
+                files[made] = "sha256:" + hashlib.sha256(content).hexdigest()
             yield f"results/{os}-{arch}-{package}.json", {
                 **key, "files": files, "status": "success", "version": "0.0.1"}
     yield "expected-plan.json", {"version": "0.0.1", "branding_placeholder": False, "artefacts": artefacts}

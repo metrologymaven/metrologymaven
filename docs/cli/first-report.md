@@ -16,7 +16,8 @@ fid --version
 fid …
 ```
 
-If the terminal does not know `fid`, open a new one. On Linux and macOS, `~/.local/bin` has to be in your `PATH`.
+If the terminal does not know `fid`, open a new one. On Linux, log out of the computer and in again after the first
+installation. On macOS, there is a line in the installation note to type once: see "The short name" there.
 
 ## 2. Allow two folders (once, as administrator)
 

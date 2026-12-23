@@ -314,7 +314,9 @@ pub trait Env: Send + Sync + 'static {
     fn probe_cpu(&self) -> Probed<CpuInfo>;
     fn probe_ram(&self) -> Probed<RamInfo>;
     fn probe_storage(&self) -> Probed<Vec<VolumeInfo>>;
-    fn probe_display(&self) -> Probed<(u32, u32)>;
+    /// `deadline`: after it nobody waits for the answer any more. On Windows the program that was started for it is
+    /// ended before that.
+    fn probe_display(&self, deadline: Duration) -> Probed<(u32, u32)>;
     fn probe_gpu(&self, deadline: Duration) -> Probed<GpuSelection>;
 }
 
@@ -376,7 +378,7 @@ impl Env for FakeEnv {
         self.snapshot.storage.clone()
     }
 
-    fn probe_display(&self) -> Probed<(u32, u32)> {
+    fn probe_display(&self, _deadline: Duration) -> Probed<(u32, u32)> {
         self.snapshot.display.clone()
     }
 
@@ -460,7 +462,8 @@ pub fn probe_all_waiting<E: Env>(
     let env = Arc::new(env);
     let start = Instant::now();
     let deadline = start.checked_add(per_probe_deadline);
-    let display_deadline = start.checked_add(display_deadline.max(per_probe_deadline));
+    let display_time = display_deadline.max(per_probe_deadline);
+    let display_deadline = start.checked_add(display_time);
 
     let os_rx = {
         let e = Arc::clone(&env);
@@ -484,7 +487,7 @@ pub fn probe_all_waiting<E: Env>(
     };
     let display_rx = {
         let e = Arc::clone(&env);
-        spawn_probe("doctor-probe-display", move || e.probe_display())
+        spawn_probe("doctor-probe-display", move || e.probe_display(display_time))
     };
     let gpu_rx = {
         let e = Arc::clone(&env);

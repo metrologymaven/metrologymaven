@@ -262,6 +262,7 @@ fn ac6_a_network_share_is_not_local() {
     let share = folder.to_str().unwrap().replacen(':', "$", 1);
     let share = PathBuf::from(format!(r"\\localhost\{share}"));
     if fs::read_dir(&share).is_err() {
+        eprintln!("skipped: the share of this computer cannot be read");
         return;
     }
     r.set.insert(RootId::new("exports").unwrap(), RootAccess::Export, share);

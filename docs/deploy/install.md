@@ -27,15 +27,20 @@ network.
 ## For yourself, without administrator rights
 
 **Windows.** Open the `.msi`. It installs below `%LOCALAPPDATA%\Programs\Fiducial` and adds the program to
-your `PATH`; open a new terminal to use it. Remove it under Settings, Apps.
+your `PATH`; open a new terminal to use it. Remove it under Settings, Apps. The `.zip` does none of that: unpack it where
+you like and start `bin\fid.exe` in it with its whole path; to remove it, delete the folder.
 
 **Linux.** Unpack the `.tar.gz` and run `./install.sh` in the new folder. The program goes to
-`~/.local/share/fiducial/app`, with a link in `~/.local/bin`. Run the script of a newer version to upgrade; an
+`~/.local/share/fiducial/app`, with a link in `~/.local/bin`. After the first installation, log out of the computer and
+in again; until then a terminal may not know the name `fid`. If you don't want to wait, type the line that the script
+prints after `For this terminal:`. With another shell than bash, such as zsh or fish, add `~/.local/bin` to its `PATH`
+yourself. Run the script of a newer version to upgrade; an
 older one stops unless you add `--downgrade`. If an upgrade fails, for example because the disk is full, the
 old version stays. The last line it prints names the script that removes the program again.
 
 **macOS.** Unpack the `.tar.gz` and follow `docs/INSTALL.md` in it: its commands copy the program to
-`~/.local/opt` and link it in `~/.local/bin`. To upgrade, remove the old version first.
+`~/.local/opt`, link it in `~/.local/bin`, and tell the terminal once to look there. Open a new terminal then. The same
+commands of a newer version upgrade it.
 
 ## For everybody on the computer
 

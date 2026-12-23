@@ -84,6 +84,7 @@ pub mod crate_graph;
 pub mod deny_scope;
 pub mod fmt;
 pub mod help_gaps;
+pub mod ignored_tests;
 pub mod kernel_allow;
 pub mod licence_check;
 pub mod lint_gate;

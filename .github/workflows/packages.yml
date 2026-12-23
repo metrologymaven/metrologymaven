@@ -66,7 +66,7 @@ jobs:
         # they are checked again below as they are shipped.
         run: |
           shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
-          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/linux/with-libraries.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh packaging/*/window.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/*/first-ten.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/linux/with-libraries.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh packaging/*/window.sh
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
@@ -142,6 +142,10 @@ jobs:
           for image in $IMAGES; do
             for p in fid fid-verify; do packaging/linux/upgrade.sh "$image" dist dist-next "$p"; done
           done
+      - name: The first ten minutes, from the package to a report, an update and the removal
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do packaging/linux/first-ten.sh "$image" dist dist-next target/debug/fid-xtask; done
       - name: Upgrade when the disk is too small
         run: |
           set -euo pipefail
@@ -282,6 +286,11 @@ jobs:
           ./packaging/windows/smoke.ps1 -Dist dist -Next dist-next -Package fid-verify -Program fid-verify -Check --version
           ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid
           ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid-verify
+      - name: The first ten minutes, from the package to a report, an update and the removal
+        shell: pwsh
+        env:
+          MM_THROW_AWAY: "yes"
+        run: ./packaging/windows/first-ten.ps1 -Old dist -New dist-next -Xtask target/debug/fid-xtask.exe
       - name: Collect what the test without anybody there needs
         run: |
           set -euo pipefail
@@ -335,7 +344,7 @@ jobs:
     name: packages (macos)
     # The oldest Tier 1 version.
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -411,6 +420,23 @@ jobs:
           sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
           cd /tmp
           sudo -u mmsmoke -H "$share/packaging/macos/page.sh" "$share/dist" "$share/fid-xtask" "$page" "$folder"
+      - name: Build the same commit as the next version
+        run: *next
+      - name: The first ten minutes, from the package to a report, an update and the removal
+        run: |
+          set -euo pipefail
+          sudo sysadminctl -addUser mmten -password "$(uuidgen)" -home /Users/mmten
+          sudo createhomedir -c -u mmten > /dev/null
+          share=$(mktemp -d /tmp/mm-ten.XXXXXX)
+          cp -R dist dist-next packaging docs target/debug/fid-xtask "$share"
+          chmod -R a+rX "$share"
+          page="$share/docs/cli/first-report.md" folder="/Users/mmten/Meßraum 测量 1"
+          # Those of the step before, for another person. Only here, where the machine is thrown away: on anybody's own
+          # computer this file is what its administrator allowed.
+          sudo rm '/Library/Application Support/fiducial/settings.json'
+          sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
+          cd /tmp
+          sudo -u mmten -H env MM_THROW_AWAY=yes "$share/packaging/macos/first-ten.sh" "$share/dist" "$share/dist-next" "$share/fid-xtask" "$page" "$folder"
       - name: Install and remove with nobody there to answer
         run: |
           set -euo pipefail

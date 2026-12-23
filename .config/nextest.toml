@@ -1,0 +1,5 @@
+# The tests in CI (`cargo nextest run --profile ci`). The output of tests that passed is kept, because some say
+# there that they could not check anything on this machine: tools/not_checked.py names them.
+[profile.ci.junit]
+path = "junit.xml"
+store-success-output = true

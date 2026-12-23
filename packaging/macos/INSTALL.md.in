@@ -1,19 +1,49 @@
 # Installing @TITLE@ @VERSION@ on macOS
 
-There is nothing to run as an administrator and no install script. In Terminal, in the unpacked
-folder:
+There is nothing to run as an administrator and no install script. Copy these lines into Terminal, in the unpacked
+folder, and into one window only. The same lines update an older version:
 
 ```sh
-mkdir -p ~/.local/opt ~/.local/bin
-test ! -e ~/.local/bin/@BINARY@ && test ! -L ~/.local/bin/@BINARY@ &&
-  mkdir ~/.local/opt/@PACKAGE@ && cp -R . ~/.local/opt/@PACKAGE@ &&
-  ln -s ~/.local/opt/@PACKAGE@/bin/@BINARY@ ~/.local/bin/@BINARY@ &&
-  ~/.local/bin/@BINARY@ --version
+app=~/.local/opt/@PACKAGE@ link=~/.local/bin/@BINARY@ work=~/.local/opt/.@PACKAGE@-update
+back() { test -e "$app" || test ! -e "$work/old" || mv "$work/old" "$app"; }
+if test ! -x bin/@BINARY@ || test ! -f docs/INSTALL.md; then
+  echo "Nothing was changed: go to the unpacked folder first, with cd"
+  false
+elif test "$(readlink "$link")" = "$app/bin/@BINARY@" ||
+  { test ! -e "$link" && test ! -L "$link" && { test ! -e "$app" || test -x "$app/bin/@BINARY@"; }; }; then
+  back && rm -rf "$work" && mkdir -p "$work" ~/.local/bin && cp -R . "$work/new" &&
+    "$work/new/bin/@BINARY@" --version && { test ! -e "$app" || mv "$app" "$work/old"; } &&
+    mv "$work/new" "$app" && ln -sfn "$app/bin/@BINARY@" "$link" && rm -rf "$work" && echo "Installed: $link" ||
+    { back && rm -rf "$work"; echo "Not installed: the new version did not start or could not be copied"; false; }
+else
+  echo "Nothing was changed: $link or $app is there and is not from this package"
+  false
+fi
 ```
 
-It worked if the last line prints the version. Otherwise nothing was replaced: another version, or
-another program of that name, is there already. To upgrade, remove the old version first and then
-install the new one.
+It worked if the last line begins with `Installed`. A new version is tried before it takes the place of the old one, so if
+it does not start, the old one stays. If the update was interrupted, copy the lines in again: the old one is put back
+first. If something else has the name `@BINARY@` there, nothing is changed.
+
+An update replaces the whole folder `~/.local/opt/@PACKAGE@`, so keep nothing of yours in it. Your projects and settings
+are elsewhere and stay.
+
+## The short name
+
+A new Mac does not look for programs in `~/.local/bin`. Type this once, and open a new terminal; from then on
+`@BINARY@` is enough:
+
+```sh path
+if LC_ALL=C grep -qs '^[^#]*/\.local/bin' ~/.zprofile; then
+  echo "Nothing was changed: ~/.zprofile has a line for ~/.local/bin"
+else
+  test -z "$(tail -c 1 ~/.zprofile 2>/dev/null)" || echo >> ~/.zprofile
+  echo 'export PATH="$HOME/.local/bin:$PATH" # Metrology Maven' >> ~/.zprofile &&
+    echo "One line was added at the end of ~/.zprofile, which a new terminal reads"
+fi
+```
+
+## To remove it
 
 To remove the program:
 
@@ -22,12 +52,30 @@ if test "$(readlink ~/.local/bin/@BINARY@)" = ~/.local/opt/@PACKAGE@/bin/@BINARY
   rm ~/.local/bin/@BINARY@
 fi
 rm -r ~/.local/opt/@PACKAGE@
+rm -rf ~/.local/opt/.@PACKAGE@-update
+if LC_ALL=C grep -qs ' # Metrology Maven$' ~/.zprofile && ! ls ~/.local/opt | grep -q '^metrologymaven-'; then
+  copy= new=
+  if copy=$(mktemp ~/.zprofile.XXXXXX) && new=$(mktemp ~/.zprofile.XXXXXX) && cat ~/.zprofile > "$copy" &&
+    LC_ALL=C sed '/^export PATH="$HOME\/\.local\/bin:$PATH" # Metrology Maven$/d' "$copy" > "$new"; then
+    if cat "$new" > ~/.zprofile; then
+      rm "$copy"
+      echo "The line for ~/.local/bin was taken out of ~/.zprofile again"
+    else
+      echo "Look at ~/.zprofile: its line for Metrology Maven could not be taken out. As it was before: $copy"
+    fi
+    rm "$new"
+  else
+    test -z "$copy" || rm "$copy"
+    test -z "$new" || rm "$new"
+    echo "Nothing was changed in ~/.zprofile: take the line for Metrology Maven out by hand if you like"
+  fi
+fi
 ```
 
 This deletes the folder `~/.local/opt/@PACKAGE@` with everything in it, so move away anything you put
-there. A program of the same name that is not from this folder stays.
+there. A program of the same name that is not from this folder stays. The line that was added to `~/.zprofile` goes with the
+last program of Metrology Maven; every other line of that file stays as it is.
 
-Add `~/.local/bin` to your `PATH` to use the short name. Your projects and settings are elsewhere and
-stay.
+Your projects and settings are elsewhere and stay.
 
 See `VERIFY.md` for how to check the download.
