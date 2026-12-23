@@ -189,7 +189,7 @@ impl Host {
         &'a self,
         view: &dyn StateView,
         cancel: &'a CancelToken,
-        call: Option<&V>,
+        call: Option<&Call>,
     ) -> Result<Projection<'a>, HandlerError> {
         if cancel.is_cancelled() {
             return Err(HandlerError::Cancelled);
@@ -310,7 +310,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.4";
+const REPORTS: &str = "2026-12-23.7";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -344,6 +344,14 @@ fn unread(command: &str, made: &[Uuid], e: HandlerError) -> String {
         command.split('@').next().unwrap_or(command),
         e.detail().as_untrusted_str()
     )
+}
+
+/// What a call depends on.
+struct Call {
+    /// Its parameters and bindings.
+    names: V,
+    /// Results that it makes anew under the same ID.
+    replaces: BTreeSet<Uuid>,
 }
 
 struct Projection<'a> {
@@ -592,12 +600,12 @@ impl Projection<'_> {
     /// Computes the recorded scan commands again, with `call` those that it depends on. One that does not give
     /// what the project recorded takes nothing else with it: its results, and what was made from them, are
     /// left out and named in [`Projection::unread`]. A call that depends on them is refused with their name.
-    fn restore(&mut self, view: &dyn StateView, call: Option<&V>) -> Result<(), HandlerError> {
+    fn restore(&mut self, view: &dyn StateView, call: Option<&Call>) -> Result<(), HandlerError> {
         let of_scans =
             |e: &&Event| e.type_id().as_str() == OPERATION && string(e.body(), "domain").ok() == Some(DOMAIN);
         let events: Vec<&V> =
             view.project_events().iter().map(|(_, e)| e.as_ref()).filter(of_scans).map(Event::body).collect();
-        let needed = call.map(|params| needed::events(events.iter().copied(), params));
+        let needed = call.map(|call| needed::events(events.iter().copied(), &call.names));
         for (k, body) in events.into_iter().enumerate() {
             if needed.as_ref().is_some_and(|n| n.get(k) != Some(&true)) {
                 continue;
@@ -608,7 +616,6 @@ impl Projection<'_> {
                 Some(V::Arr(rows)) => rows.iter().filter_map(|row| id(row, "element").ok()).collect(),
                 _ => Vec::new(),
             };
-            let new: Vec<Uuid> = made.iter().filter(|i| !self.project.elements.contains_key(i)).copied().collect();
             let again = self.again(view, body);
             self.project.namespace = namespace;
             match again {
@@ -617,24 +624,36 @@ impl Projection<'_> {
                 Err(HandlerError::Cancelled) => return Err(HandlerError::Cancelled),
                 Err(e) => {
                     self.project.journal.truncate(done);
-                    for i in &new {
+                    // An earlier result of the same element goes too: shown in place of this one it would look
+                    // like the latest.
+                    for i in &made {
                         self.project.elements.remove(i);
                         self.project.selections.remove(i);
                         self.project.effects.remove(i);
                     }
-                    let why = unread(string(body, "command")?, &new, e);
-                    self.unread.extend(new.into_iter().map(|i| (i, why.clone())));
+                    let command = string(body, "command")?;
+                    if let (COLORMAP, Some(Ok(field))) = (command, member(body, "params").map(|p| id(p, "field"))) {
+                        self.maps.remove(&field);
+                        self.map_order.retain(|of| *of != field);
+                    }
+                    let why = unread(command, &made, e);
+                    self.unread.extend(made.into_iter().map(|i| (i, why.clone())));
                 }
             }
         }
-        if let (Some(_), Some(why)) = (call, self.unread.values().next()) {
-            return Err(refused(why));
+        if let Some(call) = call {
+            // What the call makes anew does not have to be read.
+            let why = self.unread.iter().find(|(i, _)| !call.replaces.contains(i)).map(|(_, why)| why);
+            if let Some(why) = why {
+                return Err(refused(why));
+            }
         }
         // At the end, because an event before the deletion may use what it deleted.
         for (_, event) in view.project_events() {
             for gone in deleted_with(event.body()) {
                 self.project.elements.remove(&gone);
                 self.maps.remove(&gone);
+                self.unread.remove(&gone);
             }
         }
         Ok(())
@@ -931,6 +950,46 @@ fn output_rows(result: &V) -> V {
     V::Arr(Vec::new())
 }
 
+/// The results of the scan commands of a project, for a list of its elements. To know whether one can be read all
+/// of them are computed again, which takes as long as they did the first time; that is done only when `check`.
+pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &CancelToken) -> Result<V, HandlerError> {
+    let unread = if check { Some(host.snapshot(view, stop)?.unread) } else { None };
+    let mut rows: BTreeMap<Uuid, V> = BTreeMap::new();
+    let mut order: Vec<Uuid> = Vec::new();
+    for (_, event) in view.project_events() {
+        let body = event.body();
+        let command = string(body, "command").unwrap_or_default().to_owned();
+        for made in outputs(body) {
+            let same = string(body, "reports").ok() == Some(REPORTS);
+            let why = unread.as_ref().and_then(|u| u.get(&made));
+            let read = match (&unread, why) {
+                (Some(_), None) => "yes",
+                (Some(_), Some(_)) => "no",
+                (None, _) if same => "not_checked",
+                (None, _) => "made_by_another_version",
+            };
+            let mut row = BTreeMap::from([
+                ("id".to_owned(), text(&made.to_string())),
+                ("made_by".to_owned(), text(&command)),
+                ("readable".to_owned(), text(read)),
+            ]);
+            if let Some(why) = why {
+                row.insert("why".to_owned(), text(why));
+            }
+            order.retain(|i| *i != made);
+            order.push(made);
+            rows.insert(made, V::Obj(row));
+        }
+        for gone in deleted_with(body) {
+            order.retain(|i| *i != gone);
+        }
+    }
+    let count = |n: usize| V::Num(n as f64);
+    let left_out = unread.as_ref().map_or(V::Null, |u| count(order.iter().filter(|i| u.contains_key(i)).count()));
+    let shown: Vec<V> = order.iter().take(fid_project::MAX_PAGE_SIZE).filter_map(|i| rows.remove(i)).collect();
+    Ok(obj([("count", count(order.len())), ("cannot_be_read", left_out), ("results", V::Arr(shown))]))
+}
+
 /// The elements that a scan event made.
 pub(crate) fn outputs(body: &V) -> Vec<Uuid> {
     let rows = member(body, "project_outputs").filter(|_| string(body, "domain").ok() == Some(DOMAIN));
@@ -1078,7 +1137,9 @@ impl Command {
             }
         } else {
             let bindings = Projection::bindings(host.inputs.project.namespace, view, params)?;
-            host.project(view, ctx.cancel(), Some(&V::Arr(vec![params.clone(), bindings])))?
+            let replaces = if points::is(&self.id) { points::evaluated_by(&self.id, params) } else { BTreeSet::new() };
+            let call = Call { names: V::Arr(vec![params.clone(), bindings]), replaces };
+            host.project(view, ctx.cancel(), Some(&call))?
         };
         state.principal = match ctx.principal().kind() {
             fid_types::PrincipalKind::Human => PrincipalKind::Human,

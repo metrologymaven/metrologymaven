@@ -85,20 +85,37 @@ fn were(n: u64) -> &'static str {
     }
 }
 
-/// The sentences for a person. `radius` is the search radius in metres.
-fn words(around: Option<&Around>, radius: f64) -> String {
+/// In which coordinates the points were taken, as the end of a sentence.
+fn whence(pose: Option<&[String]>) -> &'static str {
+    let has = |code: &str| pose.is_some_and(|p| p.iter().any(|c| c == code));
+    match pose {
+        None => "",
+        Some(_) if has("not_aligned") => ", in the coordinates that the scan came in",
+        Some(_) if has("made_from_this_scan") => ", in this alignment, which was fitted to this same scan",
+        Some(_) => ", in this alignment",
+    }
+}
+
+/// The sentences for a person. `radius` is the search radius in metres. They say what is in the file and nothing
+/// about what lies between its points.
+fn words(around: Option<&Around>, radius: f64, pose: Option<&[String]>) -> String {
     let Some(a) = around else {
         return "Nobody looked at the measured points around this place.".to_owned();
     };
     let all = a.within + a.outside;
+    let whence = whence(pose);
     let mut said = Vec::new();
     said.push(match (a.within, a.outside) {
         (0, 0) if a.unplaced > 0 => "No point of this face could be judged.".to_owned(),
-        (0, 0) => format!("No point of this face was measured within {} of the place.", mm(radius)),
-        (_, 0) if all == 1 => "The only measured point of this face is within the limits.".to_owned(),
-        (_, 0) => format!("All {all} measured points of this face are within the limits."),
-        (_, 1) if all > 1 => format!("1 of {all} measured points of this face is outside the limits."),
-        (_, out) => format!("{out} of {all} measured points of this face are outside the limits."),
+        (0, 0) => format!("No point in the file is taken for this face within {} of the place.", mm(radius)),
+        (_, 0) if all == 1 => {
+            format!("The only point in the file that is taken for this face lies within the limits{whence}.")
+        }
+        (_, 0) => format!("All {all} points in the file that are taken for this face lie within the limits{whence}."),
+        (_, out) => {
+            let lies = if out == 1 { "lies" } else { "lie" };
+            format!("{out} of {all} points in the file that are taken for this face {lies} outside the limits{whence}.")
+        }
     });
     if a.nothing_here && all > 0 {
         let how = if a.unplaced > 0 { "No point that could be judged" } else { "None of them" };
@@ -130,13 +147,14 @@ fn words(around: Option<&Around>, radius: f64) -> String {
         };
         said.push(format!("{} {} left out by name{outside}.", points(a.left_out), were(a.left_out)));
     }
-    said.push(match a.could_miss {
+    let size = match a.could_miss {
         // Rounded up, so that it never says more than is known.
         Some(size) => {
             format!("A defect narrower than about {} could be missed.", up_to(size))
         }
         None => "How large a defect could be missed here is not known.".to_owned(),
-    });
+    };
+    said.extend(a.sized.then_some(size));
     if let Some(t) = a.thin {
         said.push(format!(
             "The part is only {} thick here and the limits reach through it: something right behind it, such as a \
@@ -157,6 +175,8 @@ fn placed(doubts: &[String]) -> String {
             "The alignment was made from numbers only, so nothing shows that it belongs to this scan.".to_owned()
         }
         "fits_another_way" => "The part also fits another way, and nobody has said which is right.".to_owned(),
+        // The first sentence says it.
+        "made_from_this_scan" => String::new(),
         "not_aligned" => "The scan was read in the coordinates that it came in, without an alignment.".to_owned(),
         other => format!("The project recorded a doubt about the alignment that this version does not know: {other}."),
     };
@@ -167,7 +187,7 @@ fn placed(doubts: &[String]) -> String {
         (_, true) => Some("The alignment states no uncertainty."),
         _ => Some("The alignment states neither an uncertainty nor whether the part also fits another way."),
     };
-    let all: Vec<String> = doubts.iter().map(one).chain(open.map(str::to_owned)).collect();
+    let all: Vec<String> = doubts.iter().map(one).filter(|s| !s.is_empty()).chain(open.map(str::to_owned)).collect();
     all.join(" ")
 }
 
@@ -204,7 +224,7 @@ fn texts(v: Option<&CValue>) -> Option<Vec<String>> {
 impl Told {
     /// The sentences for a person.
     pub fn words(&self) -> String {
-        let around = words(self.around.as_ref(), self.radius);
+        let around = words(self.around.as_ref(), self.radius, self.pose.as_deref());
         match &self.pose {
             Some(doubts) if self.around.is_some() => format!("{around} {}", placed(doubts)),
             _ => around,
@@ -256,7 +276,8 @@ impl Told {
                 ("measured_at_the_place", CValue::Bool(!a.nothing_here)),
                 ("thinner_than_limits", a.thin.map_or(CValue::Null, CValue::Num)),
             ];
-            out.extend(members.into_iter().map(|(k, v)| (k.to_owned(), v)));
+            let given = members.into_iter().filter(|(k, _)| *k != "could_miss" || a.sized);
+            out.extend(given.map(|(k, v)| (k.to_owned(), v)));
         }
         CValue::Obj(out)
     }
@@ -297,6 +318,7 @@ impl Told {
                     left_out_outside: n(other, "left_out_outside_limits")?,
                     left_out_worst: read(other.get("left_out_worst")).unwrap_or(0.),
                     could_miss: read(o.get("could_miss")),
+                    sized: o.contains_key("could_miss"),
                     thin: read(o.get("thinner_than_limits")),
                     nothing_here: o.get("measured_at_the_place") != Some(&CValue::Bool(true)),
                 })
@@ -336,6 +358,7 @@ mod tests {
             behind: 34,
             behind_farthest: 0.01,
             could_miss: Some(0.000591),
+            sized: true,
             thin: None,
             ..Around::default()
         };
@@ -347,7 +370,7 @@ mod tests {
         told.pose = Some(vec![]);
         assert_eq!(
             told.words(),
-            "1 of 212 measured points of this face is outside the limits. 1 point lies up to 0.30 mm off, and the \
+            "1 of 212 points in the file that are taken for this face lies outside the limits, in this alignment. 1 point lies up to 0.30 mm off, and the \
              program cannot tell whether it belongs to this face. 34 points were not judged: they lie beside or \
              behind the part. A defect narrower than about 0.60 mm could be missed. The alignment states neither an \
              uncertainty nor whether the part also fits another way."
@@ -357,6 +380,15 @@ mod tests {
             .words()
             .contains("also fits another way, and nobody has said which is right. The alignment states no"));
         assert_eq!(told.reasons().map(|r| r.0).collect::<Vec<_>>(), ["points_unclear"]);
+        // Where no size is worked out, none is spoken of.
+        if let Some(a) = &mut told.around {
+            (a.sized, a.could_miss) = (false, None);
+        }
+        told.pose = Some(vec!["made_from_this_scan".to_owned()]);
+        assert_eq!(Told::of(&told.data()), Some(told.clone()));
+        let words = told.words();
+        assert!(!words.contains("defect") && !words.contains("missed"), "{words}");
+        assert!(words.contains("in this alignment, which was fitted to this same scan."), "{words}");
         told.around = None;
         assert_eq!(Told::of(&told.data()), Some(told));
     }

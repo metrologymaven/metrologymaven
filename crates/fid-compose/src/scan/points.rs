@@ -27,6 +27,15 @@ pub(super) fn places(command: &str, params: &V) -> bool {
     command.strip_suffix("@1") == Some(EVALUATE.id) && member(params, "actual").is_some()
 }
 
+/// The points whose latest result an evaluation makes anew.
+pub(super) fn evaluated_by(command: &str, params: &V) -> BTreeSet<Uuid> {
+    let Some(V::Arr(points)) = member(params, "points").filter(|_| command.strip_suffix("@1") == Some(EVALUATE.id))
+    else {
+        return BTreeSet::new();
+    };
+    points.iter().filter_map(|p| if let V::Str(p) = p { Uuid::parse(p).ok() } else { None }).collect()
+}
+
 /// What is known against the alignment, by its codes.
 fn doubts(alignment: Option<&V>) -> Option<Vec<String>> {
     let alignment = alignment?;
@@ -34,7 +43,14 @@ fn doubts(alignment: Option<&V>) -> Option<Vec<String>> {
         return Some(vec!["not_aligned".to_owned()]);
     }
     let Some(V::Arr(warnings)) = member(alignment, "warnings") else { return Some(Vec::new()) };
-    Some(warnings.iter().filter_map(|w| if let V::Str(w) = w { Some(w.clone()) } else { None }).collect())
+    let mut all: Vec<String> =
+        warnings.iter().filter_map(|w| if let V::Str(w) = w { Some(w.clone()) } else { None }).collect();
+    // Of an alignment it is known whether this scan is among what it was made from; of a frame it is not.
+    let elsewhere = ["actual_not_an_input", "alignment_without_inputs"];
+    if member(alignment, "alignment").is_some() && !all.iter().any(|w| elsewhere.contains(&w.as_str())) {
+        all.push("made_from_this_scan".to_owned());
+    }
+    Some(all)
 }
 
 impl Projection<'_> {

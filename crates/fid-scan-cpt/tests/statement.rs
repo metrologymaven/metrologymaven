@@ -275,7 +275,7 @@ fn leaving_points_out_is_said_and_leaves_enough() {
     let line = format!("{EVALUATE} {point} --actual {}", id(2));
     let report = w.run(&format!("{line} --excluded {}:0-{} --exclusion-reason x", id(2), all - 1)).unwrap();
     let r = row(&report, &point);
-    assert!(words(r).starts_with("No point of this face was measured within 2.00 mm"), "{}", words(r));
+    assert!(words(r).starts_with("No point in the file is taken for this face within 2.00 mm"), "{}", words(r));
     assert!(words(r).ends_with("How large a defect could be missed here is not known."), "{}", words(r));
 
     let one = format!("{line} --excluded {}:{high} --exclusion-reason dust", id(2));
@@ -418,7 +418,7 @@ fn a_mesh_over_a_hole_measured_nothing() {
                     if radius < 1. && wide > 0.001 {
                         assert_eq!(verdict(&report, &point), said("NONE", "no_match"), "{wide}: {r:?}");
                         assert_eq!((field(r, "value"), field(r, "record")), (&V::Null, &V::Null));
-                        assert!(words(r).starts_with("No point of this face was measured"), "{}", words(r));
+                        assert!(words(r).starts_with("No point in the file is taken for this face"), "{}", words(r));
                     }
                 }
             }

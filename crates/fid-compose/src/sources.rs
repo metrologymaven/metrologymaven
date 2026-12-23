@@ -161,7 +161,10 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 /// (`CORE.PRJ.TREE.GROUP`), its two queries (`CORE.PRJ.TREE.QUERY`) and the project lifecycle
 /// (`CORE.PRJ.CONT.LIFE`).
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_project_cmd::register(set, parts.namespace, &parts.ids)?;
+    let scans = parts.scan.clone().map(|host| -> fid_project_cmd::query::ScanResults {
+        Arc::new(move |view, check, ctx| crate::scan::list(&host, view, check, ctx.cancel()))
+    });
+    fid_project_cmd::register_with(set, parts.namespace, &parts.ids, scans)?;
     crate::lifecycle::project(set, parts)
 }
 
