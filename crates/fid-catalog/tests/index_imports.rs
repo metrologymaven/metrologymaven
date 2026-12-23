@@ -67,7 +67,6 @@ fn at_stage(command: &str, stage: Uuid) -> (V, Value) {
         format_named: true,
         name: None,
         unit: None,
-        name: None,
         kept_source: None,
         stage,
         options: V::Obj(BTreeMap::new()),

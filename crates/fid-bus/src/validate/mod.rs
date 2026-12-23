@@ -497,7 +497,11 @@ impl<'a> Resolved<'a> {
         self.validate_checked(params.clone(), view)
     }
 
-    fn validate_checked(&self, value: CValue, view: &dyn StateView) -> Result<Validated, ValidationError> {
+    fn validate_checked(&self, mut value: CValue, view: &dyn StateView) -> Result<Validated, ValidationError> {
+        // The entry keeps no sign of a zero, so a handler must not see one either: what it makes of `-0.0` would be
+        // something else when the entry is read again. This is the one place for every command. Every other finite
+        // number is kept exactly, and the canonical form refuses NaN and the infinities.
+        signless(&mut value);
         let schema = self.cmd.schema.as_ref().map_err(|e| {
             ValidationError::new(
                 JsonPointer::root(),
@@ -512,6 +516,7 @@ impl<'a> Resolved<'a> {
         for (p, n) in &lits {
             if let Some(slot) = get_mut(&mut normalised, p) {
                 *slot = n.si_value();
+                signless(slot);
             }
         }
         let entered = (!lits.is_empty()).then(|| value.clone());
@@ -574,6 +579,16 @@ pub fn resolve<'a>(table: &'a CommandTable, id: &str, major: u32, p: &Principal)
 /// parsing rounded; callers holding JSON text must use [`validate_params_json`].
 pub fn validate_params(cmd: &Resolved<'_>, params: &CValue, view: &dyn StateView) -> Result<Validated, BusError> {
     cmd.validate_value(params, view).map_err(BusError::from)
+}
+
+/// Takes the sign from every zero in `value`, as its canonical form does.
+fn signless(value: &mut CValue) {
+    match value {
+        CValue::Num(x) if *x == 0.0 => *x = 0.0,
+        CValue::Arr(all) => all.iter_mut().for_each(signless),
+        CValue::Obj(o) => o.values_mut().for_each(signless),
+        _ => {}
+    }
 }
 
 /// [`Resolved::validate_json`] with the refusal as a [`BusError`].

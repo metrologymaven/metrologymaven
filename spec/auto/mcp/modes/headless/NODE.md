@@ -84,7 +84,7 @@ updated: 2026-11-17
 - The lock rule matches `AUTO.CLI.TARGET.HEADLESS` (write lock for W-classes, read-only otherwise) but is implemented twice; a shared helper may belong in `AUTO.SURF` or `CORE.STO.LAYOUT`.
 
 - **Built 2026-12-22.** `fid-mcp` is a surface crate, so it opens no project itself: the composition root does, behind `HeadlessHost` (`fid-compose`, module `mcp`), which also handles the signals. The workspace has no `demo.*` commands with handlers, so AC-1 and AC-4 are tested with `project.create_group@1`, `program.release@1` and `project.list_elements@1`. AC-6 is tested in two parts, because no in-process command runs as a job yet: a fake bus shows that a stop cancels the running job before the transport is dropped, and a real process shows that SIGTERM frees the project's lock. The Windows console events go through the same crate and are not tested here. The lock record is a fixed file that is emptied, never deleted (`REQ-CORE.STO.LAYOUT-003`), so "no lock file" means an empty record.
-- The start-up budget (300 ms) is not measured.
+- **The start-up budget (300 ms) is not met on Windows.** Measured 2026-12-23 on a GitHub machine with Windows Server 2025, release build, without a project, from the start of the process to the answer to `initialize`, three new copies of the program with four starts each. Virus scanner off: 1.2 s for the first start of a copy, 0.9 s after that. Its live protection on: 1.5 to 1.9 s, then 0.9 s (runs 51238599961 and 51253241919). `fid --version` takes 0.2 s there, so most of the time is spent in the start of the session. Not measured: the first `tools/list`, which the budget names, a start with `min.fid`, Linux and macOS.
 
 ## Children
 

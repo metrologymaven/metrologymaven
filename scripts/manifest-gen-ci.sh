@@ -83,7 +83,7 @@ test ! -e "$work/no-rdl/core.json"
 # through fid-xart, finish), not a release. The resulting manifest pairs the toy core with these
 # artifacts; it stays in RUNNER_TEMP, is never uploaded or published, and is deleted with the
 # runner.
-constant=crates/fid-kernel-wasm/src/manifest_core_digest.rs
+constant=crates/fid-kernel/src/manifest_core_digest.rs
 trap 'git checkout -- "$constant"' EXIT
 cp "$work/run-a/toy/ws/shim/src/manifest_core_digest.rs" "$constant"
 cargo build -q --locked --release --target wasm32-wasip1 -p fid-kernel-wasm --target-dir target/manifest-gen-wasm

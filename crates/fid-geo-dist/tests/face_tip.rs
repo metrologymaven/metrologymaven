@@ -8,7 +8,7 @@ mod solids;
 
 use std::f64::consts::{PI, TAU};
 
-use fid_geo_cad::{Body, BodyBuilder, CurveDef, CurveParams, Frame, Sense, SurfaceDef, SurfaceParams};
+use fid_geo_cad::{Body, BodyBuilder, Curve2, CurveDef, CurveParams, Frame, Sense, SurfaceDef, SurfaceParams};
 use fid_geo_dist::{BodyTarget, HitSign, Projection, ProjectionOptions, ProjectionTarget, SignStatus};
 use fid_geo_types::FrameRef;
 use solids::{metres, turns, Place, Rng, Shape, IDENTITY, SKEW};
@@ -389,6 +389,75 @@ fn a_rim_beside_the_apex_does_not_turn_the_side() {
                     } else if let Some(f) = fault(Shape::Cone(r, 0.0, h), at, &t, l, off) {
                         out.push(format!("r {r} h {h} {small} {at:?} {f}"));
                     }
+                }
+            }
+        }
+    }
+    assert!(out.is_empty(), "{} of {asked} wrong:\n{}", out.len(), out.join("\n"));
+}
+
+/// A tiny rim as far past the apex as it is wide, with its trim curve as a file gives it: not turned by the half
+/// turn between the two nappes, so that it leads to the place opposite on the surface.
+#[test]
+fn a_rim_past_the_apex_whose_trim_curve_is_not_turned() {
+    let mut rng = Rng::new("opposite");
+    let (mut out, mut asked) = (Vec::new(), 0);
+    let (yes, no) = (Sense::Same, Sense::Reversed);
+    // Half-angle 45 degrees: the radius of the surface is the height below the apex at `h`.
+    let h = 60.0;
+    for small in [5e-5, 2e-4, 4e-4, 4.9e-4, 5.1e-4, 7e-4, 2e-3] {
+        for at in [IDENTITY, SKEW].into_iter().chain(turns(3)) {
+            let mut b = BodyBuilder::new([9; 16]);
+            let frame = |z: f64, axis: [f64; 3], x: [f64; 3]| Frame {
+                origin: metres(at.point([0.0, 0.0, z])),
+                axis: at.dir(axis),
+                ref_dir: at.dir(x),
+            };
+            let (up, down, x) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+            let top = h + small;
+            let rims = [(h, 0.0), (small, top)].map(|(rho, z)| {
+                let v = b.add_vertex(metres(at.point([rho, 0.0, z])), None);
+                let c = CurveParams::Circle { frame: frame(z, up, x), radius: rho / 1000.0 };
+                (v, b.add_edge(Some(CurveDef::analytic(c).unwrap()), v, v, [0.0, TAU], None))
+            });
+            let len = (h - small).hypot(top);
+            let line = Frame {
+                origin: metres(at.point([h, 0.0, 0.0])),
+                axis: at.dir([0.0, 1.0, 0.0]),
+                ref_dir: at.dir([(small - h) / len, 0.0, top / len]),
+            };
+            let line = CurveDef::analytic(CurveParams::Line { frame: line }).unwrap();
+            let seam = b.add_edge(Some(line), rims[0].0, rims[1].0, [0.0, len / 1000.0], None);
+            // The axis of the surface leads down, so its angle runs against that of the rims.
+            let cone = SurfaceParams::Cone { frame: frame(0.0, down, x), radius: h / 1000.0, half_angle: PI / 4.0 };
+            let trim = |o, d| Some(Curve2::line(o, d).unwrap());
+            let run = [0.0, -top / len];
+            let cs = [
+                (rims[0].1, yes, trim([TAU, 0.0], [-1.0, 0.0])),
+                (seam, yes, trim([0.0, 0.0], run)),
+                (rims[1].1, no, trim([TAU, -top / 1000.0], [-1.0, 0.0])),
+                (seam, no, trim([TAU, 0.0], run)),
+            ];
+            let mut face = |surface, cs: Vec<(_, _, Option<Curve2>)>| {
+                let cs = cs.into_iter().map(|(e, s, p)| b.add_coedge(e, s, p, None)).collect();
+                let l = b.add_loop(cs, true, None);
+                b.add_face(SurfaceDef::analytic(surface).unwrap(), Sense::Same, vec![l], None)
+            };
+            let faces = vec![
+                face(SurfaceParams::Plane { frame: frame(0.0, down, x) }, vec![(rims[0].1, no, None)]),
+                face(cone, cs.to_vec()),
+                face(SurfaceParams::Plane { frame: frame(top, up, x) }, vec![(rims[1].1, yes, None)]),
+            ];
+            b.add_shell(faces, true);
+            let body = b.build().unwrap();
+            let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
+            for k in 0..120 {
+                let (a, w) = (rng.within(0.0, TAU), [1.5 * h, 0.1 * h][k % 2]);
+                let (rho, z) = (rng.within(0.0, w), [rng.within(-0.5, 1.5), rng.within(0.9, 1.1)][k % 2]);
+                asked += 1;
+                let l = [rho * a.cos(), rho * a.sin(), z * h];
+                if let Some(f) = fault(Shape::Cone(h, 0.0, h), at, &t, l, 4.0 * small) {
+                    out.push(format!("rim {small} {at:?} {f}"));
                 }
             }
         }
