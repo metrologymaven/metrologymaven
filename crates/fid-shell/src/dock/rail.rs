@@ -11,7 +11,7 @@ use fid_canon::CValue;
 use fid_types::CommandId;
 use fid_view_state::state::visib::{EntityFacts, EntityQuery};
 use fid_view_state::state::EntityId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Panel ID of the rail.
@@ -151,18 +151,33 @@ pub struct StepStatus {
     pub blocked: bool,
     /// It is done, and an earlier attempt failed.
     pub failed_before: bool,
+    /// It was done for a part of what it is for; the state is [`StepState::Todo`].
+    pub partly: bool,
+}
+
+/// What the elements of a project say about the steps beside their own states. It is worked out from the document
+/// each time and never kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RailFacts {
+    /// Elements that a later attempt replaced, which succeeded (REQ-VIZ.SHELL.DOCK.RAIL-005).
+    pub replaced: BTreeSet<String>,
+    /// Steps that have results, but none yet for something that the step before made: `Todo`; or only older ones:
+    /// `Outdated` (REQ-VIZ.SHELL.DOCK.RAIL-006).
+    pub behind: BTreeMap<String, StepState>,
 }
 
 /// The state of every step for the elements of a project (REQ-VIZ.SHELL.DOCK.RAIL-001, -002, -004).
 pub fn evaluate(spec: &RailSpec, elements: &[TreeRowModel]) -> Vec<StepStatus> {
-    evaluate_without(spec, elements, &BTreeSet::new())
+    evaluate_with(spec, elements, &RailFacts::default())
 }
 
-/// The same, where some elements were replaced by a later attempt that succeeded: they say nothing about the state
-/// of their step (REQ-VIZ.SHELL.DOCK.RAIL-005).
-pub fn evaluate_without(spec: &RailSpec, elements: &[TreeRowModel], replaced: &BTreeSet<String>) -> Vec<StepStatus> {
-    let facts: Vec<_> =
-        elements.iter().filter_map(|row| Some((facts(row)?, row.state, replaced.contains(&row.entity_id)))).collect();
+/// The same, where elements that were replaced say nothing about the state of their step, and a step that is behind
+/// the one before it is not done.
+pub fn evaluate_with(spec: &RailSpec, elements: &[TreeRowModel], more: &RailFacts) -> Vec<StepStatus> {
+    let facts: Vec<_> = elements
+        .iter()
+        .filter_map(|row| Some((facts(row)?, row.state, more.replaced.contains(&row.entity_id))))
+        .collect();
     let mut open = false;
     let mut out = Vec::with_capacity(spec.steps.len());
     for step in &spec.steps {
@@ -199,7 +214,10 @@ pub fn evaluate_without(spec: &RailSpec, elements: &[TreeRowModel], replaced: &B
                 }
             }
         };
-        out.push(StepStatus { state, blocked: open, failed_before: failed && state == StepState::Done });
+        let behind = more.behind.get(&step.id).filter(|_| state == StepState::Done);
+        let state = behind.copied().unwrap_or(state);
+        let partly = behind.is_some() && state == StepState::Todo;
+        out.push(StepStatus { state, blocked: open, failed_before: failed && state == StepState::Done, partly });
         open |= state != StepState::Done;
     }
     out
@@ -241,11 +259,11 @@ impl WorkflowRail {
     }
     /// Reads the steps from the elements of the project again.
     pub fn update(&mut self, elements: &[TreeRowModel]) {
-        self.update_without(elements, &BTreeSet::new());
+        self.update_with(elements, &RailFacts::default());
     }
-    /// The same, where some elements were replaced by a later attempt that succeeded.
-    pub fn update_without(&mut self, elements: &[TreeRowModel], replaced: &BTreeSet<String>) {
-        self.statuses = evaluate_without(&self.spec, elements, replaced);
+    /// The same, with what else the document says about the steps.
+    pub fn update_with(&mut self, elements: &[TreeRowModel], more: &RailFacts) {
+        self.statuses = evaluate_with(&self.spec, elements, more);
     }
 
     /// The command whose form to open for a step. The rail submits nothing itself (REQ-003).
@@ -279,7 +297,11 @@ impl WorkflowRail {
                     (state, _) => state.as_str().to_string(),
                 };
                 ui.ax_action("start", label, step.start.clone(), &state);
-                let word = msg(if status.failed_before { "rail.state.done_again" } else { status.state.message() });
+                let word = msg(match status {
+                    s if s.failed_before => "rail.state.done_again",
+                    s if s.partly => "rail.state.partly",
+                    s => s.state.message(),
+                });
                 ui.ax_status_chip(
                     "state",
                     status.state.glyph(),

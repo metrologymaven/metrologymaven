@@ -1701,6 +1701,7 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("rail.state.done_again", "Done, an earlier one failed"),
     ("rail.state.failed", "Failed"),
     ("rail.state.outdated", "Out of date"),
+    ("rail.state.partly", "Partly done"),
     ("rail.state.todo", "To do"),
     ("rail.state.unavailable", "Unavailable"),
     ("rail.step", "{number}. {title}"),

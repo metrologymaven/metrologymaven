@@ -732,7 +732,11 @@ impl Session {
         let Some(rows) = &self.listed else { return };
         let (rows, labels) = self.with_view(rows.clone());
         let replaced = self.frame.as_ref().map(|f| fits::replaced(&f.fits, &f.made)).unwrap_or_default();
-        lock(&self.rail).update_without(&rows, &replaced);
+        let behind = self.frame.as_ref().and_then(|f| fits::not_compared(f));
+        let behind = behind.map(|state| ("compare".to_string(), state)).into_iter().collect();
+        let facts = fid_shell::RailFacts { replaced, behind };
+        lock(&self.rail).update_with(&rows, &facts);
+        let replaced = facts.replaced;
         self.list_failed_fits(&labels, &replaced);
         self.names = labels.values().cloned().collect();
         let set = {

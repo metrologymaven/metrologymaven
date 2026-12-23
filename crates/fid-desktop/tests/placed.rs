@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use fid_canon::CValue as V;
+use fid_desktop::paint::Rect;
 use fid_desktop::view3d::View3d;
 use fid_desktop::Session;
 use fid_shell::AxTree;
@@ -394,6 +395,15 @@ fn a_second_scan_takes_the_place_of_the_first_and_has_its_own_fit() {
     session.activate(&format!("viz.tree/{scan}"));
     let drawn = |session: &Session, id: &str| session.scene().0.meshes.iter().any(|m| m.entity.to_string() == id);
     fit(&mut session, &scan2, &block);
+    // The message leaves the buttons of the view free.
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let at = shown.frame.bounds["viz.notice"];
+    let covers = |r: &Rect| r.x < at.right() && r.right() > at.x && r.y < at.bottom() && r.bottom() > at.y;
+    let buttons =
+        shown.frame.bounds.iter().filter(|(id, r)| id.starts_with("viz.viewport/") && r.h < 40. && r.y < 120.);
+    let (all, covered): (Vec<_>, Vec<_>) = (buttons.clone().collect(), buttons.filter(|(_, r)| covers(r)).collect());
+    assert!(all.len() > 5 && covered.is_empty(), "{at:?} covers {covered:?}");
+    assert!(all.iter().any(|(_, r)| r.x < at.right() && r.right() > at.x), "it stands below them");
     let ax = see(&mut session, "placed-second-fitted");
     let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
     assert!(said.starts_with("scan2.3mf was moved onto block.3mf"), "{said}");

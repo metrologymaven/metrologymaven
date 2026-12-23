@@ -321,3 +321,27 @@ fn the_next_step_means_the_part_that_was_just_imported() {
     session.close_dialog();
     assert!(limit);
 }
+
+/// The step of the comparison is done when each scan that was fitted has been compared after that.
+#[test]
+fn a_comparison_is_not_done_while_a_fitted_scan_has_none() {
+    use fid_shell::StepState::{Done, Outdated, Todo};
+    let (_project, mut session, [block, a, b]) = opened("one-place-done", ["block", "a", "b"], blocks);
+    let session = &mut session;
+    let step = |session: &Session| session.rail().statuses().last().map(|s| (s.state, s.partly)).unwrap();
+    let by = fit(session, &a, &block);
+    assert_eq!(step(session), (Todo, false));
+    compare(session, &a, &block, &by);
+    assert_eq!(step(session), (Done, false));
+    // Another scan is fitted: there is a comparison, and this one has none.
+    let by = fit(session, &b, &block);
+    assert_eq!(step(session), (Todo, true));
+    assert_eq!(said(session, "one-place-partly", "Partly done").len(), 1);
+    compare(session, &b, &block, &by);
+    assert_eq!(step(session), (Done, false));
+    // Fitted once more: its colours are of the fit before.
+    fit(session, &b, &block);
+    assert_eq!(step(session), (Outdated, false));
+    session.submit("journal.undo@1", obj(&[])).unwrap();
+    assert_eq!(step(session), (Done, false));
+}

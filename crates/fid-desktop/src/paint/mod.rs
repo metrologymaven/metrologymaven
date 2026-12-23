@@ -390,7 +390,8 @@ impl Painter<'_> {
         Placed { rect, body: rect, content: size }
     }
 
-    /// A box right below the control that was pressed, or above it where there is no room.
+    /// A box right below the control that was pressed, or above it where there is no room. It leaves the buttons at
+    /// the top of the view free, because the next step can be one of them.
     fn notice(&mut self, id: &PanelId, content: &PanelContent, near: Option<&str>, window: Rect) {
         let d = self.dims;
         let w = (420. * d.unit).min(window.w - 4. * d.pad).max(0.).round();
@@ -404,7 +405,24 @@ impl Painter<'_> {
         (self.canvas, self.hits, self.bounds) = kept;
         let below = near.bottom() + 4. * d.unit;
         let above = (near.y - h - 4. * d.unit).max(0.);
-        let y = if below + h <= window.bottom() { below } else { above };
+        let mut y = if below + h <= window.bottom() { below } else { above };
+        let most = y + 4. * d.row;
+        let covered = |y: f32| {
+            let is_under = |r: &Rect| r.x < x + w && r.right() > x && r.y < y + h && r.bottom() > y;
+            let buttons = self.hits.iter().filter(|hit| {
+                matches!(&hit.target, Target::Widget { id, .. } if id.starts_with("viz.viewport/"))
+                    && hit.rect.h < 2. * d.row
+                    && is_under(&hit.rect)
+            });
+            buttons.map(|hit| hit.rect.bottom()).reduce(f32::min)
+        };
+        while let Some(bottom) = covered(y).filter(|_| y >= below) {
+            let next = bottom + 4. * d.unit;
+            if next <= y || next > most || next + h > window.bottom() {
+                break;
+            }
+            y = next;
+        }
         let rect = Rect::new(x, y.min(window.bottom() - h).max(0.).round(), w, h);
         let (edge, under) = (self.colour(UiStyleToken::BorderStrong), self.colour(UiStyleToken::SurfaceRaised));
         self.canvas.fill(rect.inset(-2. * d.unit), edge, window);

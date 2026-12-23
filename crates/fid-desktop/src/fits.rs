@@ -3,9 +3,9 @@
 use crate::guide::Fitted;
 use crate::names::say;
 use fid_compose::{beginnings, DisplayFrame, Fit, Made, MappedField, Moves};
-use fid_shell::{Args, ElementTree, UiText};
+use fid_shell::{Args, ElementTree, StepState, UiText};
 use fid_uuid::Uuid;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The alignments that say nothing about the step of the fit: those that a later fit of the same scan to the same
 /// target replaced, and a rough move, which is no fit yet.
@@ -19,6 +19,41 @@ pub(crate) fn replaced(fits: &[Fit], made: &[Made]) -> BTreeSet<String> {
         _ => fits.iter().skip(i + 1).any(|later| is_fit(later) && same(later, f)),
     };
     fits.iter().enumerate().filter(is_old).map(|(_, f)| f.id.to_string()).collect()
+}
+
+/// What keeps the step of the comparison from being done although there is one: a fitted scan without any (to do), or
+/// one whose comparisons are all older than its last fit, or were made with a fit that has changed (out of date).
+pub(crate) fn not_compared(frame: &DisplayFrame) -> Option<StepState> {
+    let from = beginnings(&frame.made);
+    let start = |id: Uuid| from.get(&id).copied().unwrap_or(id);
+    let mut last: BTreeMap<Uuid, &Fit> = BTreeMap::new();
+    for fit in frame.fits.iter().filter(|f| f.is_usable() && !f.coarse) {
+        if let Some(scan) = fit.measured.map(start) {
+            let known = last.entry(scan).or_insert(fit);
+            if fit.at >= known.at {
+                *known = fit;
+            }
+        }
+    }
+    let state = |(scan, fit): (&Uuid, &&Fit)| {
+        let is_of = |m: &&Made| {
+            m.kind == "scan.field"
+                && m.command.starts_with("compare.")
+                && m.from.first().is_some_and(|id| start(*id) == *scan)
+        };
+        let is_later = |m: &Made| frame.fields.iter().any(|f| f.field == m.element && f.at > fit.at);
+        let mut any = false;
+        for m in frame.made.iter().filter(is_of) {
+            any = true;
+            let applied = m.alignment.as_ref();
+            let took_it = applied.is_some_and(|a| a.id == fit.id.to_string());
+            if (took_it || is_later(m)) && applied.is_none_or(|a| a.current != Some(false)) {
+                return None;
+            }
+        }
+        Some(if any { StepState::Outdated } else { StepState::Todo })
+    };
+    last.iter().filter_map(state).max()
 }
 
 /// The alignments that a form can offer.
