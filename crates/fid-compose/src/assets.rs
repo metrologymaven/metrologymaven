@@ -192,6 +192,9 @@ pub(crate) fn provenance<'a>(view: &'a dyn StateView, element: &CValue) -> Resul
     Ok(record.and_then(|r| member(r.body, &["provenance"])))
 }
 
+/// The points of a scan, and the place of its scanner.
+pub(crate) type Scan = (PointCloud, Option<doc::Pose>);
+
 /// Reads and keeps the imported geometry of one open project.
 pub(crate) struct Assets {
     store: Arc<Store>,
@@ -258,6 +261,17 @@ impl Assets {
         };
         keep(&self.elements, r, r.bytes, &asset);
         Ok(asset)
+    }
+
+    /// An imported cloud with the points as its scanner had them, and the place of the scanner, or
+    /// `None` for other geometry. It is not kept, and takes at most `memory` bytes.
+    pub fn scan(&self, view: &dyn StateView, r: &Reference, memory: u64) -> Result<Option<Scan>, BusError> {
+        let bytes = self.payload(view, r)?;
+        if !CloudDoc::is(&bytes) || CadDoc::is(&bytes) {
+            return Ok(None);
+        }
+        let (doc, cloud) = doc::read(&bytes, &Chunks(&self.store), memory).map_err(storage)?;
+        Ok(Some((cloud, doc.meta.pose)))
     }
 
     /// The names of the points of a cloud, if its file had any.

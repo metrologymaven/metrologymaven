@@ -7,7 +7,8 @@ use crate::role::{Roles, NOT_IN_THE_FILE};
 use crate::scan;
 use fid_bus::handler::CancelToken;
 use fid_io_cloud::ascii::{self, CloudExport};
-use fid_io_cloud::{doc::Role, e57, las, ptx};
+use fid_io_cloud::doc::{Role, LOAD_BYTES};
+use fid_io_cloud::{e57, las, ptx};
 use fid_io_mesh::{obj, ply, staged::Staged, stl, tmf};
 use fid_io_reg::detect::{list, OriginFilter};
 use fid_io_reg::env::import::{PreparedImport, IMPORT_FILE};
@@ -218,6 +219,39 @@ pub(crate) fn notes(view: &dyn StateView, source: &SourceRef) -> Result<Notes, B
     Ok(notes)
 }
 
+/// Clouds for a file that holds each as its scanner had it. What a command made is where the project
+/// has it, without a scanner.
+fn scans(
+    host: &Host,
+    view: &dyn StateView,
+    tree: &Tree,
+    ctx: &HandlerCtx,
+    ids: &[String],
+) -> Result<Vec<e57::ScanExport>, BusError> {
+    let mut left = LOAD_BYTES;
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let key = Uuid::parse(id).map_err(|_| bad("invalid element ID"))?;
+        let found = assets::reference(view, &key, Some(&tree.active_stage()))?;
+        let scan = found.map(|r| assets(host)?.scan(view, &r, left)).transpose()?.flatten();
+        let (cloud, pose) = match scan {
+            Some(scan) => scan,
+            None => match geometry(host, view, tree, ctx, id)? {
+                Staged::Points(set) => {
+                    let (frame, buffer, attributes) = (set.frame(), set.buffer().clone(), set.attributes().clone());
+                    (fid_geo_types::PointCloud::new(frame, buffer, attributes).map_err(failure)?, None)
+                }
+                Staged::Mesh(_) => return Err(bad("this format holds point clouds, not a mesh")),
+            },
+        };
+        let size = fid_geo_ooc::ChannelSet::of(cloud.attributes()).record_bytes().saturating_mul(cloud.len() as u64);
+        left = left.checked_sub(size).ok_or_else(|| bad("too many points for one export: export fewer clouds"))?;
+        let name = tree.element(&key).map_or_else(|| id.clone(), |e| e.name().as_untrusted_str().to_string());
+        out.push(e57::ScanExport { cloud, pose, name });
+    }
+    Ok(out)
+}
+
 /// The names of the points of an imported cloud.
 fn labels(host: &Host, view: &dyn StateView, tree: &Tree, id: &str) -> Result<Option<Vec<String>>, BusError> {
     let key = Uuid::parse(id).map_err(|_| bad("invalid element ID"))?;
@@ -235,6 +269,21 @@ fn export(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
     let target = file(&host.roots, ctx, &host.def, "target", text(&params, "target")?)?;
     params.insert("target".into(), Str(target));
     let params = ExportParams::from_value(&Obj(params), false).map_err(bad)?;
+    if host.id.as_str() == "export.cloud_e57@1" {
+        let ids = match &params.source {
+            SourceRef::One(id) => std::slice::from_ref(id),
+            SourceRef::Selection(ids) => ids,
+        };
+        let scans = scans(host, view, tree, ctx, ids)?;
+        let (reg, roots) = (formats()?, root_set(&host.roots)?);
+        let mut env = ExportEnv::new(&reg, &roots, who(ctx));
+        let stop = ctx.cancel().flag();
+        env.cancel = stop.as_deref();
+        env.notes = notes(view, &params.source)?;
+        let refused = |e: fid_io_reg::env::export::ExportError| bad(format!("{}: {e}", e.code()));
+        let plan = e57::export_command().map_err(refused)?.prepare(&env, &params, &scans[..]);
+        return staged_export(plan.map_err(refused)?);
+    }
     let id = match &params.source {
         SourceRef::One(id) => id,
         SourceRef::Selection(ids) if ids.len() == 1 => ids.first().ok_or_else(|| bad("no element"))?,

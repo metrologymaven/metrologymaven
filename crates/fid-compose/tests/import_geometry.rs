@@ -380,6 +380,18 @@ fn a_table_a_scanner_file_and_a_las_file_become_clouds() {
     let centre = [1000.0, 2000.0, 3000.0];
     assert!(turned.iter().all(|p| (0..3).all(|k| (p[k] - centre[k]).abs() <= 1000.0)), "{turned:?}");
 
+    // Both scans go out into one file, where the points and the place of each scanner are kept.
+    let both = V::Arr(ids.iter().map(|id| s(id)).collect());
+    commit(&base, "export.cloud_e57@1", &[("source", both), ("target", s("root:work/both.e57"))]);
+    fs::copy(base.join("both.e57"), base.join("in/both.e57")).unwrap();
+    let again = commit(&base, "import.cloud_e57@1", &[("source", s("root:src/both.e57"))]);
+    assert_eq!(created(&again, "geo."), created(&scans, "geo."));
+    let V::Str(second) = &list(&again, "elements")[1] else { panic!() };
+    commit(&base, "export.cloud_ascii@1", &in_mm(second, "turned-again.csv"));
+    for (a, b) in turned.iter().flatten().zip(table(&base.join("turned-again.csv")).iter().flatten()) {
+        assert!((a - b).abs() < 1e-9, "{a} {b}");
+    }
+
     // A LAS file names its unit; the cloud commands take what it holds.
     let las = commit(&base, "import.cloud_las@1", &[("source", cloud_fixture(&base, "las/cmd/small_mm.las"))]);
     let las = imported(&las);

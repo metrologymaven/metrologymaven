@@ -6,12 +6,13 @@ mod common;
 
 use common::{obj, text, Bench, Blobs, Seeded};
 use fid_canon::CValue;
-use fid_geo_types::PointCloud;
+use fid_geo_types::{AttributeSet, PointBuffer, PointCloud};
 use fid_io_cloud::doc::{self, CloudDoc};
-use fid_io_cloud::e57::import_command;
+use fid_io_cloud::e57::{export_command, import_command, ScanExport};
 use fid_io_e57::cvec::{CvecWriter, FieldColumn, RecordBatch};
 use fid_io_e57::xml::{scan_tree, write_tree, FieldDesc, FieldKind, Key, Pose, Precision, ScanDesc, XmlText};
 use fid_io_e57::LogicalWriter;
+use fid_io_reg::env::export::{ExportEnv, ExportError, ExportParams, ExportRun, SourceRef};
 use fid_io_reg::env::import::{ImportParams, ImportRun, PreparedImport};
 use fid_replay::ReplayOutcome;
 use std::io::Cursor;
@@ -436,4 +437,88 @@ fn the_damaged_files_of_the_format_crate_are_refused() {
         }
     }
     assert!(seen > 25, "{seen}");
+}
+
+/// Three clouds in three places, with 10^5 points each.
+fn to_write() -> Vec<ScanExport> {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let (s, c) = 2.5f64.sin_cos();
+    let poses = [
+        None,
+        Some(doc::Pose { r: [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], t: [1.0, 2.0, 3.0] }),
+        // About x and then about z, more than a quarter turn, so that w is not the largest part.
+        Some(doc::Pose {
+            r: [[c, -s * half, s * half], [s, c * half, -c * half], [0.0, half, half]],
+            t: [-1e3, 1e-7, 12.25],
+        }),
+    ];
+    let scan = |(i, pose): (usize, Option<doc::Pose>)| {
+        let points = triples(20 + i as u64, 100_000, [3.0, 7.0, 0.1], [-1.0, 1e-9, -50.0]);
+        let axis = |k: usize| points.iter().map(|p| p[k]).collect();
+        let attributes = AttributeSet {
+            intensity: Some((0..points.len()).map(|n| n as f32 * 0.1).collect()),
+            colour: Some((0..points.len()).map(|n| [n as u8, 7, 255]).collect()),
+            quality: (i == 0).then(|| vec![3; points.len()]),
+            ..AttributeSet::default()
+        };
+        let cloud = PointCloud::new(doc::WORLD, PointBuffer::new(axis(0), axis(1), axis(2)), attributes).unwrap();
+        ScanExport { cloud, pose, name: format!("Place {i} <&>") }
+    };
+    poses.into_iter().enumerate().map(scan).collect()
+}
+fn export(bench: &Bench, scans: &[ScanExport], name: &str, options: CValue) -> Result<String, ExportError> {
+    let env = ExportEnv::new(&bench.reg, &bench.roots, fid_io_reg::Principal::Agent);
+    let id = SourceRef::One("6f1c0f5e-0000-5000-8000-000000000001".into());
+    let mut p = ExportParams::new(id, None, &format!("root://out/{name}"));
+    p.options = options;
+    let plan = export_command().unwrap().prepare(&env, &p, scans)?;
+    let report = fid_canon::to_canonical_bytes(&plan.report().to_cvalue()).unwrap();
+    plan.place()?;
+    Ok(String::from_utf8(report).unwrap())
+}
+
+/// `IO.CLOUD.E57.WRITE`, AC-1 to AC-4.
+#[test]
+fn clouds_written_and_read_again_are_the_same() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("e57-out", &[&command]);
+    let scans = to_write();
+    let report = export(&bench, &scans, "all.e57", obj([])).unwrap();
+    assert!(report.contains(r#""lossy":["quality"]"#), "{report}");
+    export(&bench, &scans, "twice.e57", obj([])).unwrap();
+    let folder = bench.dir.join("out");
+    let out = |name: &str| std::fs::read(folder.join(name)).unwrap();
+    let file = out("all.e57");
+    assert!(file == out("twice.e57"));
+
+    bench.put("all.e57", &file);
+    let plan = bench.prepare(&command, &params("all.e57")).unwrap();
+    let back = read(&bench, &plan);
+    assert_eq!(back.len(), 3);
+    for (wrote, (meta, cloud)) in scans.iter().zip(&back) {
+        assert!(bits(&wrote.cloud) == bits(cloud), "{}", wrote.name);
+        assert!(wrote.cloud.attributes().intensity == cloud.attributes().intensity);
+        assert!(wrote.cloud.attributes().colour == cloud.attributes().colour);
+        match (&wrote.pose, &meta.meta.pose) {
+            (Some(a), Some(b)) => {
+                assert_eq!(a.t, b.t);
+                for (a, b) in a.r.iter().flatten().zip(b.r.iter().flatten()) {
+                    assert!((a - b).abs() <= 1e-15, "{a} {b}");
+                }
+            }
+            (a, b) => assert_eq!(a, b),
+        }
+    }
+
+    let only = |a: &str| obj([("attributes", CValue::Arr(vec![text(a)]))]);
+    export(&bench, &scans[1..], "less.e57", only("intensity")).unwrap();
+    let less = out("less.e57");
+    bench.put("less.e57", &less);
+    let plan = bench.prepare(&command, &params("less.e57")).unwrap();
+    let a = read(&bench, &plan)[0].1.attributes().clone();
+    assert!(a.intensity.is_some() && a.colour.is_none());
+
+    let refused = export(&bench, &scans, "normal.e57", only("normal")).unwrap_err();
+    assert_eq!(refused.code(), "attribute_unsupported");
+    assert!(!bench.dir.join("out").join("normal.e57").exists());
 }

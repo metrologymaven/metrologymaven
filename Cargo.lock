@@ -2308,6 +2308,7 @@ dependencies = [
  "fid-registry",
  "fid-replay",
  "fid-types",
+ "fid-uuid",
 ]
 
 [[package]]

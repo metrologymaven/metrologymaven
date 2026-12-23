@@ -30,14 +30,20 @@ pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::Def
     let bad = |e: String| fid_registry::DefError::BadId(e);
     register(&mut reg).map_err(|e| bad(e.code().into()))?;
     let mut defs = Vec::new();
-    for (format, writes) in [(ascii::FORMAT, true), (e57::FORMAT, false), (las::FORMAT, true), (ptx::FORMAT, false)] {
+    for (format, writes) in [(ascii::FORMAT, true), (e57::FORMAT, true), (las::FORMAT, true), (ptx::FORMAT, false)] {
         let id = fid_io_reg::FormatId::new(format).map_err(|e| bad(e.code().into()))?;
         use fid_io_reg::env::{export, import};
         defs.push(import::command::format_def(&reg, &id, &[]).map_err(|e| bad(e.to_string()))?);
         if writes {
-            defs.push(export::command::format_def(&reg, &id, &[]).map_err(|e| bad(e.to_string()))?);
+            let mut def = export::command::format_def(&reg, &id, &[]).map_err(|e| bad(e.to_string()))?;
+            // An E57 file holds many scans; the others hold one cloud.
+            if format == e57::FORMAT {
+                export::command::several_sources(&mut def);
+            } else {
+                export::command::single_source(&mut def);
+            }
+            defs.push(def);
         }
     }
-    defs.iter_mut().for_each(fid_io_reg::env::export::command::single_source);
     Ok(defs)
 }

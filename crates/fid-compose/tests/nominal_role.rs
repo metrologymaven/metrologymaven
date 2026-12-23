@@ -66,9 +66,10 @@ impl Bench {
         let mut params = vec![("target", s(&format!("root:work/{file}")))];
         match format {
             "mesh_3mf" => params.push(("meshes", V::Arr(vec![s(element)]))),
+            "cloud_e57" => params.push(("source", V::Arr(vec![s(element)]))),
             _ => params.push(("source", s(element))),
         }
-        if format != "cloud_las" && format != "mesh_3mf" {
+        if !HAVE_UNITS.contains(&format) {
             params.push(("options", obj(&[("unit", s("mm"))])));
         }
         if format == "mesh_3mf" {
@@ -184,9 +185,12 @@ const OTHERS: &[&str] = &[
     "import.results_csv@1",
 ];
 
+/// The formats whose files say their unit.
+const HAVE_UNITS: [&str; 3] = ["cloud_e57", "cloud_las", "mesh_3mf"];
 /// The exports of clouds and meshes with the file that the test below writes and reads again.
 const EXPORTS: &[(&str, &str)] = &[
     ("export.cloud_ascii@1", "table.csv"),
+    ("export.cloud_e57@1", "copy.e57"),
     ("export.cloud_las@1", "copy.las"),
     ("export.mesh_3mf@1", "copy.3mf"),
     ("export.mesh_obj@1", "copy.obj"),
@@ -293,7 +297,7 @@ fn a_file_that_the_project_wrote_from_the_design_comes_back_as_the_design() {
         });
         assert!(warned, "{file}: {report:?}");
         let mut params = vec![("source", s(&format!("root:src/{file}")))];
-        if !["cloud_las", "mesh_3mf"].contains(&format) {
+        if !HAVE_UNITS.contains(&format) {
             params.push(("unit", s("mm")));
         }
         let back = bench.commit(&format!("import.{format}@1"), &params);
