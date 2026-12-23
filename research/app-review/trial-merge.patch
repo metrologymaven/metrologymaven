@@ -1,0 +1,260 @@
+diff --git a/crates/fid-compose/src/scan.rs b/crates/fid-compose/src/scan.rs
+index 96fba2c79..66e21f67e 100644
+--- a/crates/fid-compose/src/scan.rs
++++ b/crates/fid-compose/src/scan.rs
+@@ -27,6 +27,7 @@ use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, Pr
+ use fid_overlay::cmap::rebin::{self, Binned};
+ use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
+ use fid_overlay::cmap::usual;
++use fid_overlay::legend::Unjudged;
+ use fid_project::{StageListing, Uuid};
+ use fid_project_cmd::BusView;
+ use fid_registry::{CommandDef, DefError};
+@@ -95,6 +96,8 @@ pub struct Snapshot {
+     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
+     /// The mapped fields in the order in which they were made or their maps were set, the last one last.
+     pub map_order: Vec<Uuid>,
++    /// The points that a comparison did not judge, by its field. A field without any is not here.
++    pub unjudged: BTreeMap<Uuid, Unjudged>,
+     /// Committed storage representations keyed by scan element.
+     pub chunks: BTreeMap<Uuid, Version>,
+ }
+@@ -149,7 +152,7 @@ impl Snapshot {
+ }
+ 
+ impl Host {
+-    pub(crate) fn store(&self) -> &Store {
++    pub(crate) fn store(&self) -> &Arc<Store> {
+         &self.store
+     }
+ 
+@@ -169,6 +172,7 @@ impl Host {
+             project: state.project,
+             color_maps: state.maps,
+             map_order: state.map_order,
++            unjudged: state.unjudged,
+             chunks: state.chunks.versions,
+         })
+     }
+@@ -186,6 +190,7 @@ impl Host {
+             chunks: Clouds::default(),
+             maps: BTreeMap::new(),
+             map_order: Vec::new(),
++            unjudged: BTreeMap::new(),
+             poses: BTreeMap::new(),
+         };
+         state.restore(view)?;
+@@ -287,7 +292,7 @@ fn named(params: &V) -> Vec<&V> {
+ /// Names the members that the reports of the scan commands have. Before the first release it changes
+ /// whenever a member is added or changed; from then on such a change needs a new major of the command or
+ /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
+-const REPORTS: &str = "2026-12-22.6";
++const REPORTS: &str = "2026-12-22.7";
+ 
+ /// Whether a command run again gave what the project recorded. An event of an earlier development version
+ /// can differ although nothing is damaged.
+@@ -314,6 +319,7 @@ struct Projection<'a> {
+     chunks: Clouds,
+     maps: BTreeMap<Uuid, ColorMapSpec>,
+     map_order: Vec<Uuid>,
++    unjudged: BTreeMap<Uuid, Unjudged>,
+     /// Poses of committed alignments, as bound by the call or its record.
+     poses: BTreeMap<Uuid, Rigid>,
+ }
+@@ -503,6 +509,22 @@ impl Projection<'_> {
+         Ok(())
+     }
+ 
++    /// The report of a comparison says how many points it did not judge, and why; the field does not.
++    fn keep_unjudged(&mut self, result: &V) {
++        let number = |v: Option<&V>| if let Some(V::Num(n)) = v { Some(*n) } else { None };
++        let Some(report) = member(result, "report") else { return };
++        let Some(all) = number(member(report, "no_match")).filter(|n| *n > 0.) else { return };
++        let of_far = |key: &str| member(report, "not_judged").and_then(|f| number(member(f, key)));
++        let (far, farthest_m) = (of_far("count").unwrap_or(0.), of_far("largest_distance").unwrap_or(0.));
++        let Some(V::Arr(rows)) = member(result, "outputs") else { return };
++        for made in rows.iter().filter_map(|r| id(r, "element").ok()) {
++            let Some(Element::Field { field, .. }) = self.project.elements.get(&made) else { continue };
++            let radius_m = field.provenance().max_distance_m;
++            let unjudged = Unjudged { far: far as u64, farthest_m, radius_m, unmatched: (all - far).max(0.) as u64 };
++            self.unjudged.insert(made, unjudged);
++        }
++    }
++
+     fn restore(&mut self, view: &dyn StateView) -> Result<(), HandlerError> {
+         for (_, event) in view.project_events() {
+             let body = event.body();
+@@ -525,6 +547,7 @@ impl Projection<'_> {
+             self.project.namespace = current;
+             self.note_fields(&result);
+             same_result(body, &result)?;
++            self.keep_unjudged(&result);
+         }
+         // At the end, because an event before the deletion may use what it deleted.
+         for (_, event) in view.project_events() {
+@@ -1012,6 +1035,7 @@ impl Command {
+                 chunks: Clouds::default(),
+                 maps: BTreeMap::new(),
+                 map_order: Vec::new(),
++                unjudged: BTreeMap::new(),
+                 poses: BTreeMap::new(),
+             }
+         } else {
+diff --git a/crates/fid-compose/src/views/interactive.rs b/crates/fid-compose/src/views/interactive.rs
+index 474863cf2..1361a911e 100644
+--- a/crates/fid-compose/src/views/interactive.rs
++++ b/crates/fid-compose/src/views/interactive.rs
+@@ -29,7 +29,7 @@ use std::{
+     time::Instant,
+ };
+ 
+-mod colour;
++pub(crate) mod colour;
+ mod display;
+ mod document;
+ mod extreme;
+@@ -45,7 +45,7 @@ pub use moves::{beginnings, Moves, Rooms};
+ pub use origin::Fit;
+ pub use shared::Facings;
+ 
+-struct Interactive {
++pub(crate) struct Interactive {
+     tool: String,
+     initial: Arc<Store>,
+     displays: Displays,
+@@ -58,7 +58,7 @@ struct Interactive {
+     nominal: Arc<nominal::Found>,
+     imported: Arc<points::Imported>,
+ }
+-fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
++pub(crate) fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
+     let CValue::Obj(o) = p else { return Err(invalid("InvalidParams")) };
+     let Some(CValue::Str(name)) = o.get("view") else { return Err(invalid("UnknownView")) };
+     let view = store
+@@ -73,7 +73,7 @@ fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError
+     Ok((name.clone(), view))
+ }
+ 
+-fn samples(element: &GeometryElement) -> u64 {
++pub(crate) fn samples(element: &GeometryElement) -> u64 {
+     match element {
+         GeometryElement::Mesh(m) => m.vertex_count(),
+         GeometryElement::PointCloud(c) => c.len(),
+@@ -90,7 +90,7 @@ pub fn neighbour_colour() -> [f32; 3] {
+     colour::rgb(NEIGHBOUR_COLOUR)
+ }
+ 
+-fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
++pub(crate) fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
+     let mut table = IdTable::new();
+     let mut scene = Scene::default();
+     // A map that the view hides colours nothing.
+@@ -165,7 +165,37 @@ fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable
+     }
+     Ok((scene, table))
+ }
++fn shown(
++    elements: BTreeMap<Uuid, GeometryElement>,
++    hidden: &BTreeMap<Uuid, String>,
++    ctx: &HandlerCtx,
++) -> Result<Targets, HandlerError> {
++    let mut targets = Targets::new();
++    for (id, element) in elements.into_iter().filter(|(id, _)| !hidden.contains_key(id)) {
++        if ctx.cancel().is_cancelled() {
++            return Err(HandlerError::Cancelled);
++        }
++        targets.insert(id, Target::new(element, false).map_err(|_| invalid("InvalidGeometry"))?);
++    }
++    Ok(targets)
++}
+ impl Interactive {
++    pub(crate) fn new(parts: &ProjectParts, tool: String, poses: Arc<Poses>) -> Self {
++        Interactive {
++            tool,
++            initial: parts.free.viewport.clone(),
++            namespace: parts.namespace,
++            displays: parts.free.displays.clone(),
++            revisions: parts.revisions.clone(),
++            branches: parts.branches.clone(),
++            geometry: parts.geometry.clone(),
++            scan: parts.scan.clone(),
++            poses,
++            nominal: Arc::default(),
++            imported: Arc::default(),
++        }
++    }
++
+     fn source(&self, store: &Store, id: &str, heads: &multi::Branches) -> Result<Option<Digest>, BusError> {
+         if store.layout.is_none() || !store.viewports.contains_key(id) {
+             return Ok(None);
+@@ -209,7 +239,7 @@ impl Interactive {
+         let mut colours = colour::Mapped::default();
+         if let Some(host) = &self.scan {
+             let snapshot = host.snapshot(state, ctx.cancel())?;
+-            colours = colour::of(&snapshot, ctx)?;
++            colours = colour::of(&snapshot, &|| ctx.cancel().is_cancelled())?;
+             colours.nominal = self.nominal.of(&snapshot, &colours.fields);
+             for field in &mut colours.fields {
+                 field.unsigned_edge = self.nominal.has_unsigned_edge(&snapshot, field);
+@@ -254,14 +284,25 @@ impl Interactive {
+     ) -> Result<(Targets, colour::Mapped, BTreeMap<Uuid, String>), HandlerError> {
+         let (elements, colours, document) = self.read(active, ctx, source, &[view])?;
+         let hidden = document.hidden(view);
+-        let mut targets = Targets::new();
+-        for (id, element) in elements.into_iter().filter(|(id, _)| !hidden.contains_key(id)) {
+-            if ctx.cancel().is_cancelled() {
+-                return Err(HandlerError::Cancelled);
+-            }
+-            targets.insert(id, Target::new(element, false).map_err(|_| invalid("InvalidGeometry"))?);
++        Ok((shown(elements, &hidden, ctx)?, colours, hidden))
++    }
++
++    /// What all of `views` show of the project, for a picture. A sequence has one scene, so views that
++    /// hide different elements are refused.
++    pub(crate) fn pictured(
++        &self,
++        active: &dyn StateView,
++        ctx: &HandlerCtx,
++        views: &[ViewState],
++    ) -> Result<(Targets, colour::Colours), HandlerError> {
++        let views: Vec<_> = views.iter().collect();
++        let (elements, mapped, document) = self.read(active, ctx, None, &views)?;
++        let mut hidden = views.iter().map(|v| document.hidden(v));
++        let first = hidden.next().unwrap_or_default();
++        if hidden.any(|other| other != first) {
++            return Err(invalid("the views hide different elements").into());
+         }
+-        Ok((targets, colours, hidden))
++        Ok((shown(elements, &first, ctx)?, mapped.colours))
+     }
+ 
+     /// The scene of a revision as `view` shows it, and what the frame says about it.
+@@ -447,17 +488,9 @@ fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::C
+         set.register(
+             def,
+             Box::new(Interactive {
+-                tool,
+-                initial: parts.free.viewport.clone(),
+-                namespace: parts.namespace,
+-                displays: parts.free.displays.clone(),
+-                revisions: parts.revisions.clone(),
+-                branches: parts.branches.clone(),
+-                geometry: parts.geometry.clone(),
+-                scan: parts.scan.clone(),
+-                poses: Arc::clone(&poses),
+                 nominal: Arc::clone(&nominal),
+                 imported: Arc::clone(&imported),
++                ..Interactive::new(parts, tool, Arc::clone(&poses))
+             }),
+         )?;
+     }
+diff --git a/crates/fid-render/src/shade/mod.rs b/crates/fid-render/src/shade/mod.rs
+index 79139c865..b72f47e49 100644
+--- a/crates/fid-render/src/shade/mod.rs
++++ b/crates/fid-render/src/shade/mod.rs
+@@ -2,4 +2,5 @@
+ pub mod clipr;
+ pub mod mesh;
+ pub mod oit;
++pub mod real;
+ pub mod transition;
