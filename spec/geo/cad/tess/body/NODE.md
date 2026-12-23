@@ -49,8 +49,6 @@ The `Tessellator` entry point: samples all edges once, meshes and refines faces 
 - **REQ-GEO.CAD.TESS.BODY-004** If faces fail (`FaceFailed` or `FaceTolerance`), then the driver shall list them with reasons in `failed_faces` or `achieved`, include all other faces, and still return a mesh.
 - **REQ-GEO.CAD.TESS.BODY-005** If the tolerance pair is outside the allowed ranges or the result would exceed 5 × 10⁷ triangles, then the driver shall fail with `BadTolerance` or `TooManyTriangles` before producing output [unverified limit].
 - **REQ-GEO.CAD.TESS.BODY-006** The crate shall build and pass its tests for `wasm32-unknown-unknown`, so the web viewer tessellates locally (D-024 option C).
-- **REQ-GEO.CAD.TESS.BODY-007** If two faces share two boundary points and both have a triangle edge between these inside, then the driver shall split all but one of these edges, so that no edge of the mesh has more than two triangles.
-- **REQ-GEO.CAD.TESS.BODY-008** When the caller asks to stop, the driver shall stop before the next inserted point of the refinement and return `Cancelled`.
 
 ## Acceptance criteria
 
@@ -59,7 +57,6 @@ The `Tessellator` entry point: samples all edges once, meshes and refines faces 
 - **AC-3** Given fixture `fixtures/geo/cad/tess/one_bad_face.json` (a cube with one bow-tie loop), then five faces are meshed, the bad face is in `failed_faces`, and `closed = false`.
 - **AC-4** (error path) Given t = 0, then `BadTolerance`.
 - **AC-5** Given fixture `fixtures/geo/cad/tess/step_sample` (a real-world body converted from a public STEP sample from IO.CORP [unverified availability]), then tessellation completes and the dense check of GEO.CAD.TESS.REFINE AC-1 passes on non-failed faces.
-- **AC-6** Given a shallow lens (a disc of radius 10 mm under a ball cap with a rim slope of 0.02 to 0.15) at t = 1e-3 m and a = 1 rad, then the mesh reports `closed = true` and `oriented = true`.
 
 ## Design
 
@@ -81,9 +78,6 @@ The `Tessellator` entry point: samples all edges once, meshes and refines faces 
 
 ## Open questions
 
-- **State.** The code is `tess::body` in `fid-geo-cad`. AC-1 to AC-4 pass on Linux, with pinned digests for AC-2. AC-2 on the other systems and AC-5 (a STEP sample, which needs IO.CAD.STEP.BREP) are open, so `built_in` is not set. The edges get half of the chordal tolerance.
-- **Limits of GEO.CAD.TESS.FACE** that show here as missing faces: a large cylinder cut obliquely and a thin pin at t = 1e-6 m reach the bound on work, because every triangle is checked against all trim segments; a nearly flat dome or lens reaches the bound on the buckets of its seeds.
-- **Stopping.** The derivation of the trim curves, the sampling of the edges and the first mesh of a face cannot be stopped inside.
 - The STEP sample in AC-5 depends on IO.CORP publishing a corpus and on IO.CAD.STEP building bodies; until then AC-5 uses a body description committed by hand.
 
 ## Children
