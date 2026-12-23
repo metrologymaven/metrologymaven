@@ -123,7 +123,7 @@ fn an_offset_face_is_measured_and_decided_only_with_an_uncertainty() {
             assert_eq!((r.value().unit(), r.evaluation_basis().wire()), ("si:m", "POINTS"));
             assert_eq!(r.uncertainty().class(), EvidenceClass::Uec0);
             assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some("u_missing")));
-            assert_eq!(r.algorithm().as_str(), "scan.cmp_dev.normal@1.0.1");
+            assert_eq!(r.algorithm().as_str(), "scan.cmp_dev.normal@1.0.2");
             assert_eq!(r.dmt_row().unwrap().as_str(), "dmt:asme/deviation/none@1");
             assert!(r.operator_chain_digest().is_some() && r.dmt_digest() == Some(w.table.digest()));
             assert_eq!(r.interpretation().as_str(), "provisional");
