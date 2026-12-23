@@ -341,7 +341,6 @@ pub struct ModeTransport<T> {
     /// Every domain of the program, with the number of tools that can be enabled in it.
     domains: BTreeMap<String, u64>,
     guides: Arc<BTreeMap<String, Skill>>,
-    profile: String,
     queue: VecDeque<BusEvent>,
     keys: SystemKeySource,
     call_timeout: Duration,
@@ -367,7 +366,6 @@ impl<T> ModeTransport<T> {
             classes,
             domains,
             guides: Arc::clone(&surface.guides),
-            profile: profile.name.clone(),
             queue: VecDeque::new(),
             keys: SystemKeySource::new(),
             call_timeout: DEFAULT_CALL_TIMEOUT,
@@ -385,12 +383,12 @@ impl<T> ModeTransport<T> {
         &self.inner
     }
 
-    /// The workflow guides of this profile: all by name and title, or the text of the one named.
+    /// The workflow guides: all by name and title, or the text of the one named.
     fn workflow(&self, id: &str, params: &CValue) -> Envelope {
         let object = |pairs: &[(&str, &str)]| {
             CValue::Obj(pairs.iter().map(|(k, v)| ((*k).to_string(), CValue::Str((*v).to_string()))).collect())
         };
-        let mut guides = self.guides.values().filter(|g| g.profile == self.profile);
+        let mut guides = self.guides.values();
         match params {
             CValue::Obj(o) if o.keys().any(|k| k != "name") => {
                 Envelope::failed(id, ErrorCode::ValidationError, "the only parameter is name", None)

@@ -5,12 +5,13 @@
 //! `human`, reads the project with its own changes, and commits to its own branch only
 //! (CONSTITUTION §3). Nothing an agent sends chooses the project, the branch or the principal.
 
+use fid_bus::policy::fs::RootKind;
 use fid_bus_api::PrincipalKind;
 use fid_canon::CValue;
 use fid_cli::ctrl::{RUNTIME_DIR_ENV, TOKEN_FILE_ENV};
 use fid_ctrl::client::Target;
 use fid_mcp::modes::bridge::{self, BridgeTransport, CONNECT_TIMEOUT};
-use fid_mcp::modes::headless::{locked_by, HeadlessHost, Holder, Opened};
+use fid_mcp::modes::headless::{locked_by, Folder, HeadlessHost, Holder, Opened};
 use fid_mcp::modes::select::{
     resolve_mode, AppClosedAction, AppLauncher, Limits, ModeChoice, Probe, APP_CLOSED_ACTION,
 };
@@ -144,7 +145,12 @@ impl HeadlessHost for AgentHost {
             (Access::ReadOnly { .. }, Err(_)) => 1,
             (Access::Bus, Err(e)) => return Err(failure(&e)),
         };
-        Ok(Opened { transport: host.into_transport(), access, branch_index })
+        let folder = |r: &fid_bus::policy::fs::Root| {
+            let kind = if r.kind() == RootKind::Import { Folder::Read } else { Folder::Write };
+            (r.id().as_str().to_string(), kind)
+        };
+        let folders = host.approved_roots().iter().map(folder).collect();
+        Ok(Opened { transport: host.into_transport(), access, branch_index, folders })
     }
 }
 

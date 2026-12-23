@@ -29,7 +29,7 @@ Most clients have a settings file with a list of MCP servers. The name of the fi
 
 Replace `my-assistant` by the name of your assistant, in small letters. The project records under that name what the assistant did, and its branches carry it.
 
-The assistant can use every command for a whole inspection, from import to report. It sees only a few tools at first, because more of them take more of what the model can keep in mind, and finds and enables the others itself. Clients of MCP 2026-07-28 get a list of tools at the start; `"--server", "inspect"` in `args` puts all of them into it.
+The assistant can use every command for a whole inspection, from import to report. It sees only a few tools at first, because more of them take more of what the model can keep in mind, and finds and enables the others itself. Clients of MCP 2026-07-28 get a list of tools at the start, with those for the way from import to report in it. Some of these clients let the assistant call only what is in the list: if yours does and a tool is missing, add `"--server", "inspect"` to `args`, which lists all of them.
 
 If the client does not find `fid`, write the full path of the program in `command`. Restart the client after the change.
 

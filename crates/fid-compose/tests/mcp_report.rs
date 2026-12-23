@@ -45,10 +45,21 @@ struct Assistant {
     from: BufReader<ChildStdout>,
     next: u32,
     told: String,
+    /// A client of MCP 2026-07-28: no handshake, nothing to enable, and it calls only what is listed.
+    listed: Option<Vec<String>>,
 }
+
+const META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
 
 impl Assistant {
     fn new(pc: &Computer, more: &[&str]) -> Assistant {
+        let mut it = Assistant::start(pc, more);
+        let hello = it.ask("initialize", r#"{"capabilities":{},"clientInfo":{"name":"c","version":"1"}}"#);
+        it.told = text(&hello["result"], "instructions");
+        it
+    }
+
+    fn start(pc: &Computer, more: &[&str]) -> Assistant {
         let mut process = Command::new("unshare")
             .args(pc.unshare)
             .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
@@ -65,15 +76,27 @@ impl Assistant {
             .spawn()
             .unwrap();
         let (to, from) = (process.stdin.take(), BufReader::new(process.stdout.take().unwrap()));
-        let mut it = Assistant { process, to, from, next: 1, told: String::new() };
-        let hello = it.ask("initialize", r#"{"capabilities":{},"clientInfo":{"name":"c","version":"1"}}"#);
-        it.told = text(&hello["result"], "instructions");
+        Assistant { process, to, from, next: 1, told: String::new(), listed: None }
+    }
+
+    /// The same program for a client of the newer revision.
+    fn newer(pc: &Computer) -> Assistant {
+        let mut it = Assistant::start(pc, &[]);
+        it.listed = Some(vec![]);
+        it.told = text(&it.ask("server/discover", "{}")["result"], "instructions");
+        let list = it.ask("tools/list", "{}");
+        it.listed = Some(items(&list["result"], "tools").iter().map(|t| text(t, "name")).collect());
         it
     }
 
     fn ask(&mut self, method: &str, params: &str) -> BTreeMap<String, V> {
         let id = self.next;
         self.next += 1;
+        let params = match &self.listed {
+            Some(_) if params == "{}" => format!("{{{META}}}"),
+            Some(_) => format!("{{{META},{}", &params[1..]),
+            None => params.to_string(),
+        };
         let to = self.to.as_mut().unwrap();
         writeln!(to, r#"{{"id":{id},"jsonrpc":"2.0","method":"{method}","params":{params}}}"#).unwrap();
         if method == "initialize" {
@@ -110,7 +133,10 @@ impl Assistant {
         let command = text(&items(&found, "items")[0], "command");
         let tool = text(&items(&found, "items")[0], "tool");
         self.call("tools_describe_tool", &format!(r#"{{"command":"{command}"}}"#)).unwrap();
-        self.call("tools_enable_tools", &format!(r#"{{"commands":["{command}"]}}"#)).unwrap();
+        match &self.listed {
+            Some(listed) => assert!(listed.contains(&tool), "{tool} is not listed"),
+            None => _ = self.call("tools_enable_tools", &format!(r#"{{"commands":["{command}"]}}"#)).unwrap(),
+        }
         self.call(&tool, args).unwrap_or_else(|e| panic!("{tool} {args}: {e:?}"))
     }
 
@@ -149,7 +175,20 @@ fn from_two_files_to_a_report_with_plain_fid_mcp() {
     // The server offers little at first, and says where the rest is.
     let list = a.ask("tools/list", "{}");
     assert_eq!(items(&list["result"], "tools").len(), 6);
-    for word in ["tools_list_domains", "import", "align", "compare", "report", "PDF"] {
+    to_the_report(&pc, a);
+}
+
+/// The same for a client of MCP 2026-07-28 that lets its model call only what is listed.
+#[test]
+fn from_two_files_to_a_report_with_a_newer_client() {
+    let pc = computer("mcp-report-newer");
+    let a = Assistant::newer(&pc);
+    assert!(a.told.contains("--server inspect"), "{}", a.told);
+    to_the_report(&pc, a);
+}
+
+fn to_the_report(pc: &Computer, mut a: Assistant) {
+    for word in ["tools_list_domains", "import", "align", "compare", "report", "PDF", "root:scans (to read from)"] {
         assert!(a.told.contains(word), "{word}: {}", a.told);
     }
     let domains = a.call("tools_list_domains", "{}").unwrap();
@@ -189,51 +228,75 @@ fn from_two_files_to_a_report_with_plain_fid_mcp() {
     assert!(items(&entries, "headers").len() >= 4, "{entries:?}");
 }
 
-/// That a command can be enabled gives no right: the bus refuses the same calls with the same words, whether the
-/// profile lists the command or not, and nothing is written.
+/// That a command can be enabled gives no right: the bus refuses the same calls for the same reason, whether the
+/// profile lists the command or not, and nothing is written, to the journal or to a folder.
 #[test]
 fn an_enabled_command_has_no_more_rights() {
     let pc = computer("mcp-rights");
+    let project = Some("root:work/p");
     std::fs::write(pc.base.join("secret.3mf"), plate(0.)).unwrap();
+    let made =
+        pc.done(project, &["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "T"]).1;
+    let report = text(&made, "report_id");
+    let to = |root: &str| format!(r#"{{"resolved":"{report}","root":"{root}","name":"x.pdf"}}"#);
     let calls = [
-        // Outside the approved folders, by a path, by a handle that climbs, and in a folder nobody approved.
-        ("import.mesh_3mf@1", format!(r#"{{"source":"{}"}}"#, pc.base.join("secret.3mf").display())),
-        ("import.mesh_3mf@1", r#"{"source":"root:scans/../secret.3mf"}"#.to_string()),
-        ("import.mesh_3mf@1", r#"{"source":"root:other/part.3mf"}"#.to_string()),
-        // Into a folder that is approved for reading only.
+        // Outside the approved folders: by a path, by a handle that climbs, and in a folder that nobody approved.
         (
-            "report.export_pdf@1",
-            r#"{"resolved":"01a29cfe-df40-7e45-8c0f-1305ba26c463","root":"root:scans","name":"x.pdf"}"#.to_string(),
+            "import.mesh_3mf@1",
+            format!(r#"{{"source":"{}"}}"#, pc.base.join("secret.3mf").display()),
+            "raw_path_refused",
         ),
+        ("import.mesh_3mf@1", r#"{"source":"root:scans/../secret.3mf"}"#.to_string(), "root_escape"),
+        ("import.mesh_3mf@1", r#"{"source":"root:other/part.3mf"}"#.to_string(), "policy_refused"),
+        // A report that there is, into a folder that is approved for reading only, and into none.
+        ("report.export_pdf@1", to("root:scans"), "policy_refused"),
+        ("report.export_pdf@1", to("root:other"), "policy_refused"),
+        // Out of the approved folder again.
+        ("report.export_pdf@1", to("root:work/../in"), "validation_error"),
     ];
+    let withheld = [
+        ("settings.set_admin_value@1", "changes a setting that only the administrator of this computer decides"),
+        ("settings.set_telemetry_consent@1", "is a consent that a person gives in their own name"),
+        ("geo.describe_element@1", "is not available yet: this version knows the command and cannot carry it out"),
+    ];
+    let files = |folder: &str| std::fs::read_dir(pc.base.join(folder)).unwrap().count();
+    let written = || {
+        // Every entry on every branch, but for the headers of sessions.
+        let store = fid_store::Store::open(&pc.base.join("work/p"), fid_store::OpenMode::Read).unwrap();
+        let mut n = 0;
+        let read = fid_journal::Journal::visit_verified_store::<()>(&store, fid_compose::RECORD_STREAM, |entry| {
+            n += u32::from(matches!(entry.header().body, fid_journal::HeaderBody::Command(_)));
+            Ok(())
+        });
+        read.unwrap().unwrap();
+        (n, files("work"), files("in"))
+    };
+    let before = written();
     let mut said = Vec::new();
     for more in [&[][..], &["--server", "inspect"][..]] {
         let mut a = Assistant::new(&pc, more);
-        let refusals: Vec<_> = calls
-            .iter()
-            .map(|(command, args)| {
-                a.call("tools_enable_tools", &format!(r#"{{"commands":["{command}"]}}"#)).unwrap();
-                a.call(&command.trim_end_matches("@1").replace('.', "_"), args).expect_err(args)
-            })
-            .collect();
-        // What the registry keeps from an assistant cannot be enabled by any profile.
-        for command in ["settings.set_admin_value@1", "geo.describe_element@1", "no.such_command@1"] {
-            let e = a.call("tools_enable_tools", &format!(r#"{{"commands":["{command}"]}}"#)).unwrap_err();
-            said.push((command, e));
+        for (command, args, code) in &calls {
+            a.call("tools_enable_tools", &format!(r#"{{"commands":["{command}"]}}"#)).unwrap();
+            let refused = a.call(&command.trim_end_matches("@1").replace('.', "_"), args).expect_err(args);
+            assert_eq!(refused.0, *code, "{args}: {refused:?}");
+            said.push(refused);
         }
+        for (command, why) in withheld {
+            let refused = a.call("tools_enable_tools", &format!(r#"{{"commands":["{command}"]}}"#)).unwrap_err();
+            assert_eq!(refused.1, format!("`{command}` {why}"));
+            said.push(refused);
+        }
+        let none = a.call("tools_enable_tools", r#"{"commands":["no.such_command@1"]}"#).unwrap_err();
+        assert_eq!(none, ("not_found".to_string(), "command not found".to_string()));
+        said.push(none);
         a.end();
-        assert!(refusals.iter().all(|(code, _)| code != "rpc"), "{refusals:?}");
-        said.extend(calls.iter().map(|(c, _)| *c).zip(refusals));
     }
     let (core, inspect) = said.split_at(said.len() / 2);
     assert_eq!(core, inspect);
-    assert_eq!(
-        core[1].1 .1,
-        "`geo.describe_element@1` is not available yet: this version knows the command and cannot carry it out"
-    );
-    assert_eq!(core[2].1 .1, "command not found");
-    let files = |folder: &str| std::fs::read_dir(pc.base.join(folder)).unwrap().count();
-    assert_eq!(files("in"), 2);
-    let list = pc.done(Some("root:work/p"), &["project", "list-elements"]).1;
-    assert!(items(&list, "elements").is_empty(), "{list:?}");
+    assert_eq!(written(), before);
+    // The same export works where it is allowed, so it was the folder that was refused.
+    let mut a = Assistant::new(&pc, &[]);
+    a.find("report", "export_pdf", &to("root:work"));
+    a.end();
+    assert!(pc.base.join("work/x.pdf").exists());
 }

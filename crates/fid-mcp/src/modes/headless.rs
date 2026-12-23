@@ -25,6 +25,33 @@ pub struct Opened<T> {
     pub access: Access,
     /// The `<n>` of `agent/<client>/<n>`, the branch that the first commit of the session creates.
     pub branch_index: u64,
+    /// The approved folders by ID, and what each is approved for.
+    pub folders: Vec<(String, Folder)>,
+}
+
+/// What a folder is approved for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folder {
+    /// Files are read from it.
+    Read,
+    /// Files are written into it.
+    Write,
+}
+
+/// How a file is named, with the approved folders: an assistant has no other way to learn their IDs.
+fn folders_told(folders: &[(String, Folder)]) -> String {
+    if folders.is_empty() {
+        return "No folder is approved, so no file can be read or written: the administrator of this computer approves \
+                folders."
+            .to_string();
+    }
+    let named: Vec<String> = folders
+        .iter()
+        .map(|(id, kind)| {
+            format!("root:{id} ({})", if *kind == Folder::Read { "to read from" } else { "to write into" })
+        })
+        .collect();
+    format!("Name a file as root:<folder>/<file>. The approved folders are {}.", named.join(", "))
 }
 
 /// Opens the project of a headless session.
@@ -83,6 +110,11 @@ where
         .map_err(|e| ModeFailure::new("io_error", EXIT_FAILED, &format!("the bus thread: {e}")))?;
     // A bus in this process cannot get lost, so a long command is waited for. The client can cancel.
     let transport = ModeTransport::new(bus, opened.access, surface, &profile).with_call_timeout(MAX_WAIT);
-    let notice = options.project.is_none().then_some(NO_PROJECT);
-    run_session(surface, options, transport, Some(opened.branch_index), ("headless", reason, notice), input, output)
+    let mut notice = folders_told(&opened.folders);
+    if options.project.is_none() {
+        notice.push(' ');
+        notice.push_str(NO_PROJECT);
+    }
+    let mode = ("headless", reason, Some(notice.as_str()));
+    run_session(surface, options, transport, Some(opened.branch_index), mode, input, output)
 }

@@ -1090,7 +1090,7 @@ fn ac2_what_is_not_there_says_why_and_reaches_no_bus() {
         ("demo.move_axis@1", kept(Withheld::Motion)),
         ("demo.sign_record@1", kept(Withheld::Signature)),
         ("demo.erase_disk@1", kept(Withheld::NotOffered)),
-        ("demo.configure_roots@1", kept(Withheld::Folders)),
+        ("demo.configure_roots@1", kept(Withheld::Administrator)),
         ("demo.hidden_never@1", kept(Withheld::NotOffered)),
         ("demo.cli_only@1", kept(Withheld::NotOffered)),
         ("demo.unknown@1", None),

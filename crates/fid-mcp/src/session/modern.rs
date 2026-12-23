@@ -48,6 +48,10 @@ outcome is not_run or no_reply, do not report the work as done.";
 const ENABLE_FIRST: &str = " Before you call the tool of a command that is not in your list, enable it with \
 tools_enable_tools.";
 
+/// The same for a client of the newer revision, which has nothing to enable.
+const CALL_BY_NAME: &str = " A tool that is not in your list can be called by its name all the same. If your client \
+lets you call only what is listed, ask your user to start `fid mcp` with `--server inspect`, which lists every tool.";
+
 /// By which rules a request is served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Era {
@@ -148,7 +152,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
 
     /// What a client of `era` is told about this server and this session.
     pub(super) fn instructions(&self, era: Era) -> String {
-        let enable = if era == Era::Handshake { ENABLE_FIRST } else { "" };
+        let enable = if era == Era::Handshake { ENABLE_FIRST } else { CALL_BY_NAME };
         let gap = if self.config.notice.is_some() { " " } else { "" };
         format!("{INSTRUCTIONS}{enable}{gap}{}", self.config.notice.as_deref().unwrap_or_default())
     }

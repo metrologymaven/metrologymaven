@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
-use fid_mcp::modes::headless::{self, HeadlessHost, Opened};
+use fid_mcp::modes::headless::{self, Folder, HeadlessHost, Opened};
 use fid_mcp::modes::{stoppable, Access, EmbeddedSurface, ModeFailure, Options, StopHandle};
 use fid_mcp::profiles::ResolvedProfile;
 use fid_mcp::session::modern::MAX_SUBSCRIPTIONS;
@@ -362,7 +362,12 @@ impl HeadlessHost for Host {
     type Transport = Bus;
 
     fn open(self, _project: Option<&str>, _agent: &str) -> Result<Opened<Bus>, ModeFailure> {
-        Ok(Opened { transport: self.0, access: Access::Bus, branch_index: 1 })
+        Ok(Opened {
+            transport: self.0,
+            access: Access::Bus,
+            branch_index: 1,
+            folders: vec![("scans".into(), Folder::Read), ("out".into(), Folder::Write)],
+        })
     }
 }
 

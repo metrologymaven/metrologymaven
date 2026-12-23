@@ -16,8 +16,8 @@
 //!   tracking (`REQ-AUTO.MCP.SESS-003`, `-004`, `AC-3`, `AC-4`).
 //! - Honest `not_run` / `no_reply` outcomes on timeouts, refusals, or transport drops — never
 //!   reporting success (`REQ-AUTO.MCP.SESS-005`).
-//! - Defence-in-depth enforcement of `AUTO.MCP.PROJ` (D-035 unknown/hidden indistinguishability
-//!   and request-only post-call [`AuditSink`] checks), `AUTO.SURF.ROOTS` (`admit`), and
+//! - Defence-in-depth enforcement of `AUTO.MCP.PROJ` (nothing hidden can be called, and
+//!   request-only post-call [`AuditSink`] checks), `AUTO.SURF.ROOTS` (`admit`), and
 //!   `AUTO.MCP.TAINT` (`taint_envelope`).
 
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
@@ -517,6 +517,9 @@ impl CatalogEntry {
     }
 }
 
+/// The one reserved command that is no setting of the administrator.
+const TELEMETRY_CONSENT: &str = "settings.set_telemetry_consent@1";
+
 /// Projected MCP tool catalog for a session.
 ///
 /// Built strictly through [`crate::tools::tool_for`] and `!fid_surface::roots::is_root_config`,
@@ -556,7 +559,11 @@ impl SessionCatalog {
         for sp in &projection.commands {
             let keep = |why| (sp.command_id.clone(), (sp.mcp_name.clone(), why));
             if is_root_config(sp) {
-                withheld.extend([keep(Withheld::Folders)]);
+                withheld.extend([keep(if sp.command_id.as_str() == TELEMETRY_CONSENT {
+                    Withheld::Consent
+                } else {
+                    Withheld::Administrator
+                })]);
                 continue;
             }
             let Some(tool) = tool_for(sp)? else {

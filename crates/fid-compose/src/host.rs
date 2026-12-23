@@ -540,6 +540,11 @@ impl InProcessHost {
         self.project.is_some()
     }
 
+    /// The folders that an administrator approved.
+    pub fn approved_roots(&self) -> &Roots {
+        &self.roots
+    }
+
     /// The `<n>` that the first commit of the agent `client` gives its branch
     /// `agent/<client>/<n>` in the open project (REQ-CORE.BUS.ROUTE-001); 1 with none open.
     pub fn next_agent_branch(&self, client: &str) -> Result<u64, HostError> {

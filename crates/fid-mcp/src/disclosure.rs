@@ -21,10 +21,11 @@
 //!   Outside an MCP session, always fails with `no_mcp_session` and changes nothing
 //!   (`REQ-AUTO.MCP.DISC-009`, `AC-7`).
 //!
-//! All hidden (`M1`, `S1`, `A0`, `mcp_projection == none`, non-`mcp` exposure, `is_root_config`),
-//! unknown, and other-profile commands share one visibility gate ([`resolve_visible_command`]) and
-//! one constant error message ([`NOT_FOUND_MESSAGE`]) so every concealment case returns
-//! byte-identical `not_found` responses (`REQ-AUTO.MCP.DISC-003`, `AC-2`, D-035).
+//! Commands that are not there for an assistant (`M1`, `S1`, `mcp_projection == none`, non-`mcp`
+//! exposure, `is_root_config`, not wired) and unknown ones share one visibility gate
+//! ([`resolve_visible_command`]) and one answer ([`unavailable_envelope`]): the reason for a command
+//! that exists, and `not_found` for one that does not (`REQ-AUTO.MCP.DISC-003`, `AC-2`, D-070).
+//! Which profile lists a command changes nothing about it.
 
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
@@ -212,8 +213,10 @@ pub enum Withheld {
     Motion,
     /// Class S1.
     Signature,
-    /// It changes the approved folders.
-    Folders,
+    /// It changes what an administrator decides for the computer, the approved folders among it.
+    Administrator,
+    /// A person gives it in their own name.
+    Consent,
     /// The registry keeps it from this surface.
     NotOffered,
     /// This version knows the command and has nothing that carries it out.
@@ -226,7 +229,8 @@ impl Withheld {
         match self {
             Withheld::Motion => "moves a machine, which no assistant can do here",
             Withheld::Signature => "signs in the name of a person, which no assistant can do",
-            Withheld::Folders => "changes the approved folders, which is for the administrator of this computer",
+            Withheld::Administrator => "changes a setting that only the administrator of this computer decides",
+            Withheld::Consent => "is a consent that a person gives in their own name",
             Withheld::NotOffered => "is not offered to assistants",
             Withheld::NotYet => "is not available yet: this version knows the command and cannot carry it out",
         }
@@ -238,7 +242,7 @@ impl Withheld {
 pub fn unavailable_envelope(caller_command: &str, catalog: &SessionCatalog, raw_command: &str) -> Envelope {
     let known = CommandId::parse(raw_command).ok().and_then(|id| catalog.withheld(&id).map(|why| (id, why)));
     let Some((id, why)) = known else { return not_found_envelope(caller_command) };
-    let code = if why == Withheld::NotYet { ErrorCode::NotFound } else { ErrorCode::PolicyRefused };
+    let code = if why == Withheld::NotYet { ErrorCode::PreconditionFailed } else { ErrorCode::PolicyRefused };
     Envelope::failed(caller_command, code, &format!("`{}` {}", id.as_str(), why.why()), None)
 }
 
@@ -940,7 +944,7 @@ fn search_tools_def() -> CValue {
     def_value(
         "tools.search_tools",
         "Search MCP tools",
-        "Search served MCP tools by keyword or domain.",
+        "Search every tool of this program by keyword or domain.",
         "R0",
         params_schema,
         result_schema,
@@ -1017,7 +1021,7 @@ fn describe_tool_def() -> CValue {
     def_value(
         "tools.describe_tool",
         "Describe MCP tool",
-        "Describe one MCP tool definition served by this profile.",
+        "Describe one MCP tool: its parameters, result and side effects.",
         "R0",
         params_schema,
         result_schema,
@@ -1087,7 +1091,7 @@ fn enable_tools_def() -> CValue {
     def_value(
         "tools.enable_tools",
         "Enable MCP tools",
-        "Enable served commands as named MCP tools for the current session.",
+        "Enable commands as named MCP tools for the current session.",
         "R0",
         params_schema,
         result_schema,

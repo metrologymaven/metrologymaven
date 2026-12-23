@@ -1125,7 +1125,7 @@ fn security_d035_roots_audit_sink_taint_and_non_agent_fail_closed() {
         ("demo_move_axis", format!("demo_move_axis {}", Withheld::Motion.why())),
         ("demo_sign_record", format!("demo_sign_record {}", Withheld::Signature.why())),
         ("demo_erase_disk", format!("demo_erase_disk {}", Withheld::NotOffered.why())),
-        ("demo_configure_roots", format!("demo_configure_roots {}", Withheld::Folders.why())),
+        ("demo_configure_roots", format!("demo_configure_roots {}", Withheld::Administrator.why())),
         // Served by the profile, not yet enabled.
         (
             "demo_set_offset",

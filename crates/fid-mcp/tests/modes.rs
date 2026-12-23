@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
-use fid_mcp::modes::headless::{self, locked_by, HeadlessHost, Holder, Opened};
+use fid_mcp::modes::headless::{self, locked_by, Folder, HeadlessHost, Holder, Opened};
 use fid_mcp::modes::{stoppable, Access, EmbeddedSurface, ModeFailure, Options};
 use fid_mcp::session::McpTransport;
 use fid_surface::jobs::{uuid_v7, BusEvent, BusRequest, BusTransport, Purpose, SendError};
@@ -115,7 +115,12 @@ impl HeadlessHost for FakeHost {
     type Transport = FakeBus;
     fn open(self, _: Option<&str>, _: &str) -> Result<Opened<FakeBus>, ModeFailure> {
         let transport = FakeBus { seen: self.seen, kind: self.kind, events: VecDeque::new(), running: None };
-        Ok(Opened { transport, access: self.access, branch_index: 3 })
+        Ok(Opened {
+            transport,
+            access: self.access,
+            branch_index: 3,
+            folders: vec![("scans".into(), Folder::Read), ("out".into(), Folder::Write)],
+        })
     }
 }
 
@@ -328,7 +333,7 @@ fn a_modern_cancellation_reaches_the_job() {
     assert_eq!(at(&replies[0], &["id"]), &CValue::Num(2.0));
 }
 
-/// AUTO.MCP.SKILLS over MCP: a client finds the guides of its profile and reads their Skills. Neither
+/// AUTO.MCP.SKILLS over MCP: a client finds the guides and reads their Skills. Neither
 /// this nor the list of domains reaches the bus.
 #[test]
 fn workflows_and_domains_are_answered_by_the_server() {
@@ -359,14 +364,14 @@ fn workflows_and_domains_are_answered_by_the_server() {
     assert!(bytes(at(&replies[5], &result)).contains("demo"));
     assert!(seen.sent.lock().unwrap().is_empty());
 
-    // The guide is not for this profile.
+    // Another profile finds it too: it hides nothing.
     let seen = Arc::new(Seen::default());
     let host = FakeHost { seen, access: Access::Bus, kind: PrincipalKind::Agent };
     let mut out = Vec::new();
     let input = Cursor::new(format!("{HELLO}{lines}").into_bytes());
     let other = options(&["--server", "other"]).unwrap();
     headless::run(host, &of("other"), &other, "flag", input, &mut out).unwrap();
-    assert!(!String::from_utf8(out).unwrap().contains("demo_release_plan"));
+    assert!(String::from_utf8(out).unwrap().contains("Call `demo_release_plan`"));
 }
 
 /// A transport that would act as a person is refused before anything is served.
