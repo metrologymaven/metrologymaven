@@ -87,6 +87,7 @@ impl Unfit {
             "surface_unsupported" => "a crease inside the surface, for which there is no closest point yet",
             "no_closest_point" => "no closest point could be found on the surface",
             "approximated_too_far" => "the surface could only be replaced by one too far off to measure on",
+            "offset_folds" => "an offset deeper than the surface is bent, so that it folds over itself",
             _ => "no comparison is possible",
         }
     }

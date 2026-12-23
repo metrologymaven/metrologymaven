@@ -74,13 +74,17 @@ def points(shape):
     return out
 
 
-s = sheet(2.0)
-w = STEPControl_Writer()
-w.Transfer(s, STEPControl_AsIs)
-w.Write(f"{OUT}/sheet_2.stp")
-w = IGESControl_Writer("MM", 1)
-w.AddShape(s)
-w.ComputeModel()
-w.Write(f"{OUT}/sheet_2.igs")
+truth = {}
+for name, thick in (("sheet_2", 2.0), ("sheet_05", 0.5)):
+    s = sheet(thick)
+    w = STEPControl_Writer()
+    w.Transfer(s, STEPControl_AsIs)
+    w.Write(f"{OUT}/{name}.stp")
+    if name == "sheet_2":
+        w = IGESControl_Writer("MM", 1)
+        w.AddShape(s)
+        w.ComputeModel()
+        w.Write(f"{OUT}/{name}.igs")
+    truth[name] = points(s)
 with open(f"{OUT}/truth.json", "w", encoding="utf-8") as f:
-    f.write(json.dumps({"sheet_2": points(s)}, separators=(",", ":")).replace("],[", "],\n[") + "\n")
+    f.write(json.dumps(truth, separators=(",", ":")).replace("],[", "],\n[") + "\n")

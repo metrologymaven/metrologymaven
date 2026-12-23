@@ -40,7 +40,7 @@ fn numbers(v: &CValue) -> Vec<f64> {
 
 #[test]
 fn a_thick_sheet_is_measured_as_the_program_that_made_it_does() {
-    let b = read(&std::fs::read_to_string(dir().join("sheet_2.stp")).unwrap());
+    let b = read(&std::fs::read_to_string(dir().join("sheet_05.stp")).unwrap());
     assert!(
         b.blind.is_empty() && b.turned.is_empty() && b.omitted.is_empty(),
         "{:?} {:?} {:?} {:?}",
@@ -56,7 +56,7 @@ fn a_thick_sheet_is_measured_as_the_program_that_made_it_does() {
     let CValue::Obj(all) = fid_canon::parse(&std::fs::read(dir().join("truth.json")).unwrap()).unwrap() else {
         panic!()
     };
-    let CValue::Arr(points) = &all["sheet_2"] else { panic!() };
+    let CValue::Arr(points) = &all["sheet_05"] else { panic!() };
     assert!(points.len() > 50);
     for p in points {
         let v: Vec<f64> = numbers(p).iter().map(|x| x * 1e-3).collect();
@@ -66,10 +66,14 @@ fn a_thick_sheet_is_measured_as_the_program_that_made_it_does() {
     }
 }
 
-/// The base with one inner control point far away: it folds, and its normal turns round. The boundary stays.
+/// `sheet_2` is thicker than the bend at one of its borders, and the base with one inner control point far away
+/// folds itself. The boundary stays.
 #[test]
-fn an_offset_of_a_surface_that_folds_is_none_to_measure_on() {
-    let text = std::fs::read_to_string(dir().join("sheet_2.stp")).unwrap().replace(['\n', '\r'], "");
+fn an_offset_that_folds_is_none_to_measure_on() {
+    let whole = std::fs::read_to_string(dir().join("sheet_2.stp")).unwrap();
+    let whys = |b: &StepBody| b.blind.iter().map(|b| b.1).collect::<Vec<_>>();
+    assert_eq!(whys(&read(&whole)), ["offset_folds"]);
+    let text = whole.replace(['\n', '\r'], "");
     let mut records: Vec<String> = text.split(';').map(String::from).collect();
     let refs = |r: &str| -> Vec<String> {
         r.split('#').skip(1).map(|n| n.chars().take_while(char::is_ascii_digit).collect()).collect()
@@ -81,7 +85,15 @@ fn an_offset_of_a_surface_that_folds_is_none_to_measure_on() {
     let (start, end) = (records[far].rfind('(').unwrap() + 1, records[far].rfind("))").unwrap());
     records[far].replace_range(start..end, "-60.,90.,0.");
     let b = read(&records.join(";\n"));
-    let (n, a) = b.approximations.iter().next().unwrap();
-    assert!(a.max_dev_m > 2e-6, "{:e}", a.max_dev_m);
-    assert!(b.blind.contains(&(*n, "approximated_too_far")), "{:?}", b.blind);
+    assert_eq!(whys(&b), ["offset_folds"]);
+}
+
+/// An offset deeper than the surface is bent is named as that, one with a gap as too far off.
+#[test]
+fn a_fold_and_a_gap_are_told_apart() {
+    for (file, why) in [("offset_deep.stp", "offset_folds"), ("offset_ridge.stp", "approximated_too_far")] {
+        let b = read(&std::fs::read_to_string(dir().join("../../step/brep/hand").join(file)).unwrap());
+        let whys: Vec<&str> = b.blind.iter().map(|b| b.1).collect();
+        assert_eq!(whys, [why], "{file}");
+    }
 }

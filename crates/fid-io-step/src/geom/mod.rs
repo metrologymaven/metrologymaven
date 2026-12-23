@@ -250,7 +250,7 @@ pub struct Approx {
     pub tolerance_m: f64,
     /// Sample points measured (`grid[0] * grid[1]`).
     pub samples: u64,
-    /// Sample points per direction: `32 spans + 1`.
+    /// Sample points per direction.
     pub grid: [usize; 2],
     /// Knot spans per direction.
     pub spans: [usize; 2],
@@ -261,6 +261,9 @@ pub struct Approx {
     /// True when an unbounded parameter got `[0, 1]` for want of a caller box, including the
     /// `v` of an extrusion basis built without one.
     pub domain_defaulted: bool,
+    /// Whether the offset is turned over against its basis surface somewhere on the part that is used
+    /// (REQ-IO.CAD.STEP.GEOM-008).
+    pub folds: bool,
     /// Within or out of tolerance.
     pub status: ApproxStatus,
 }
@@ -764,7 +767,8 @@ fn map_one(
             let base_hint = hint.or_else(|| opts.domains.get(&base_n));
             let base = map_surface(file, base_inst, base_kind, units, base_hint, &mut out.warnings)?;
             let base_defaulted = matches!(base, SurfaceRef::Extrusion { domain_defaulted: true, .. });
-            let (nurbs, mut approx) = approx::offset(&base, d, opts, hint)?;
+            let (nurbs, mut approx) =
+                approx::offset(&base, d, opts, &approx::Part { outer: hint.copied(), ..Default::default() })?;
             approx.domain_defaulted = approx.domain_defaulted || base_defaulted;
             out.surfaces.insert(n, SurfaceRef::Approximated(nurbs));
             out.approximations.insert(n, approx);

@@ -294,6 +294,7 @@ fn files_with_one_trap_each_are_imported_or_refused_with_the_reason() {
             ("loop_apart", 1, 1, ""),
             ("metres", 6, 0, ""),
             ("non_manifold", 3, 0, ""),
+            ("offset_deep", 1, 0, ""),
             ("offset_ridge", 1, 0, ""),
             ("offsets", 3, 0, ""),
             ("open_loop", 2, 0, ""),

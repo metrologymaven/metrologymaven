@@ -23,6 +23,12 @@ use crate::Param;
 /// A face whose surface is replaced by one further off than this, in metres, is not one to measure on: more
 /// than a coordinate measuring machine tells \[unverified: a choice of this program\].
 const MAX_APPROX_M: f64 = 2e-6;
+
+/// Whether nothing may be measured on a surface that is off by this; one whose error is no number is too far.
+fn too_far(dev_m: f64) -> bool {
+    dev_m.is_nan() || dev_m > MAX_APPROX_M
+}
+
 /// Tracked memory of a face, a coedge and an edge.
 const FACE_BYTES: u64 = 2048;
 const COEDGE_BYTES: u64 = 256;
@@ -955,12 +961,16 @@ fn build_once(
     notes.sort_by_key(|a| (a.code, a.entity));
     notes.dedup();
     let approximations = work.approximations;
-    let mut blind = sides.blind;
-    // Not finite is too far as well.
-    let near = |a: &Approx| a.max_dev_m <= MAX_APPROX_M;
-    blind.extend(approximations.iter().filter(|(_, a)| !near(a)).map(|(&n, _)| (n, "approximated_too_far")));
-    // One reason for each face.
-    blind.sort_unstable();
+    // What is wrong with the surface comes first: its outline can be undecided because of that.
+    let surfaces = approximations.iter().filter_map(|(&n, a)| match a {
+        // That it folds says more than how far off it is.
+        a if a.folds => Some((n, "offset_folds")),
+        a if too_far(a.max_dev_m) => Some((n, "approximated_too_far")),
+        _ => None,
+    });
+    let mut blind: Vec<(u64, &'static str)> = surfaces.chain(sides.blind).collect();
+    // One reason for each face, the first.
+    blind.sort_by_key(|b| b.0);
     blind.dedup_by_key(|b| b.0);
     let made = Made {
         body,
@@ -975,4 +985,15 @@ fn build_once(
         unsure: sides.unsure,
     };
     Ok(Ok(Built { made, inside_out, open: sides.open, backwards: plan.backwards(), proven: sides.proven }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_micrometres_are_the_limit_of_a_replaced_surface() {
+        assert!(!too_far(0.0) && !too_far(1.9e-6) && !too_far(2e-6));
+        assert!(too_far(2.1e-6) && too_far(f64::INFINITY) && too_far(f64::NAN));
+    }
 }

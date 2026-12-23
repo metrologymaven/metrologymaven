@@ -286,6 +286,10 @@ impl Listed<'_> {
                     "face_not_comparable",
                     "its surface could only be replaced by one that is too far off to measure on",
                 ),
+                "offset_folds" => (
+                    "face_not_comparable",
+                    "it is an offset deeper than its surface is bent, so that it folds over itself",
+                ),
                 _ => ("face_not_comparable", "no closest point could be found on the surface"),
             };
             let text = format!(

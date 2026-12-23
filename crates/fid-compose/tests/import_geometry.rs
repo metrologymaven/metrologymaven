@@ -761,6 +761,7 @@ fn a_body_that_nothing_can_be_compared_with_is_refused_by_every_command() {
         ("brep/hand/outline_aside.stp", 38, "face_inside_undecided", "cad_body_not_comparable", "which part"),
         ("brep/occt/revolve.stp", 17, "face_not_comparable", "cad_body_not_comparable", "a crease inside"),
         ("brep/occt/ellipse_moved_in.stp", 17, "face_not_comparable", "cad_body_not_comparable", "no closest point"),
+        ("brep/hand/offset_deep.stp", 445, "face_not_comparable", "cad_body_not_comparable", "folds over itself"),
         ("brep/hand/offset_ridge.stp", 45, "face_not_comparable", "cad_body_not_comparable", "too far off"),
     ];
     let base = start("import-unfit");

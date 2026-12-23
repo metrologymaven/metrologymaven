@@ -461,6 +461,32 @@ def offset_ridge(s):
     sheet(s, a, b, c, d, *ends, side)
 
 
+@case("A flat of 20 mm that runs into a parabola with a radius of 10 mm at its sharpest, moved in by 12 mm: past the "
+      "middle of the bend, so the offset runs back over itself.")
+def offset_deep(s):
+    pts = [[(x, y, z) for y in (0, 20)] for x, z in ((-20, 0), (-10, 0), (0, 0), (10, 0), (20, 20))]
+    grid = ",".join("(%s)" % ",".join(f"#{s.point(p)}" for p in row) for row in pts)
+    base = s.add(f"B_SPLINE_SURFACE_WITH_KNOTS('',2,1,({grid}),.UNSPECIFIED.,.F.,.F.,.F.,(3,2,3),(2,2),(0.,1.,2.),"
+                 "(0.,1.),.UNSPECIFIED.)")
+    side = s.add(f"OFFSET_SURFACE('',#{base},12.,.F.)")
+
+    def at(x):
+        # z = x^2 / 20, its normal (-x / 10, 0, 1) / n and the tangent of the offset.
+        slope = x / 10 if x > 0 else 0
+        n = math.hypot(slope, 1)
+        return x - 12 * slope / n, (x * x / 20 if x > 0 else 0) + 12 / n
+
+    ends = []
+    for y in (0, 20):
+        line = [at(-20)] + [at(20 * i / 200) for i in range(201)]
+        row = ",".join(f"#{s.point((x, y, z))}" for x, z in line)
+        ms = ",".join(["2"] + ["1"] * (len(line) - 2) + ["2"])
+        ks = ",".join(num(k) for k in range(len(line)))
+        ends.append(s.add(f"B_SPLINE_CURVE_WITH_KNOTS('',1,({row}),.UNSPECIFIED.,.F.,.F.,({ms}),({ks}),.UNSPECIFIED.)"))
+    (x0, z0), (x1, z1) = at(-20), at(20)
+    sheet(s, (x0, 0, z0), (x1, 0, z1), (x1, 20, z1), (x0, 20, z0), *ends, side)
+
+
 def main():
     bad = []
     for name, make in CASES.items():

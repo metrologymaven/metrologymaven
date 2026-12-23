@@ -13,7 +13,7 @@ use fid_geo_nurbs::{
 };
 
 use super::edge::{dist, frame_of, resolve, Shape};
-use crate::geom::approx::offset as approximate;
+use crate::geom::approx::{offset as approximate, Part};
 use crate::geom::place::{axis1, axpy, cross, dot, norm, scale, sub, unit, vector3};
 use crate::geom::read::{arg, arity, boolean, get, real, reference};
 use crate::geom::surface::{analytic, bspline_surface, extrusion, revolution};
@@ -285,9 +285,9 @@ fn revolved(file: &P21File, n: u64, units: Units) -> Result<Resolved, Fail> {
     }
 }
 
-/// The part of the parameters that a face uses whose boundary goes through `bound`, with a margin; `None`
-/// for all of them. Programs carry a surface on beyond its face, where it can fold and has no offset.
-fn used(n: &NurbsSurface, d: f64, bound: &[[f64; 3]]) -> Option<ParamBox> {
+/// The part of the parameters that a face uses whose boundary goes through `bound`, with a margin and
+/// without; `None` for all of them. Programs carry a surface on beyond its face, where it can fold and has no offset.
+fn used(n: &NurbsSurface, d: f64, bound: &[[f64; 3]]) -> Option<(ParamBox, ParamBox)> {
     if n.periodic_u() || n.periodic_v() || bound.is_empty() {
         return None;
     }
@@ -312,7 +312,8 @@ fn used(n: &NurbsSurface, d: f64, bound: &[[f64; 3]]) -> Option<ParamBox> {
         let above = knots.iter().copied().filter(|k| (hi - still..=hi + margin).contains(k));
         (below.fold((lo - margin).max(from), f64::max), above.fold((hi + margin).min(to), f64::min))
     });
-    Some(ParamBox { u, v }).filter(|b| b.u.0 < b.u.1 && b.v.0 < b.v.1)
+    let inner = ParamBox { u: all[0].into(), v: all[1].into() };
+    Some((ParamBox { u, v }, inner)).filter(|(b, _)| b.u.0 < b.u.1 && b.v.0 < b.v.1)
 }
 
 /// The surface at distance `d` along the normal of the file's surface: exact on an analytic
@@ -350,9 +351,69 @@ fn offset(
         }),
         Def::Nurbs(n) => {
             let part = used(n, along.abs(), &bound());
-            let (nurbs, approx) = approximate(&SurfaceRef::Nurbs(n.clone()), along, opts, part.as_ref())?;
+            let part = Part { outer: part.map(|p| p.0), inner: part.map(|p| p.1), even: true };
+            let (nurbs, approx) = approximate(&SurfaceRef::Nurbs(n.clone()), along, opts, &part)?;
             return Ok(Resolved { def: Def::Nurbs(nurbs), flipped: base.flipped, approx: Some(approx) });
         }
     };
     Ok(Resolved { def, flipped: base.flipped, approx: None })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use fid_geo_nurbs::NurbsSurfaceParts;
+
+    /// A flat square of 10 x 1 over `u` in 0 to 10 with knots at 4 and 6, bent up beyond `u = 6` when asked.
+    fn sheet(bent: bool) -> NurbsSurface {
+        let xs = [0.0, 4.0, 6.0, 10.0];
+        let ctrl = xs.iter().flat_map(|&x| [0.0, 1.0].map(|y| [x, y, if bent && x > 6.0 { 4.0 } else { 0.0 }]));
+        NurbsSurface::new(NurbsSurfaceParts {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 4.0, 6.0, 10.0, 10.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            n_u: 4,
+            n_v: 2,
+            ctrl: ctrl.collect(),
+            weights: None,
+            periodic_u: false,
+            periodic_v: false,
+        })
+        .unwrap()
+    }
+
+    fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4
+    }
+
+    #[test]
+    fn the_part_a_face_uses_has_a_margin_and_ends_at_knots() {
+        let n = sheet(false);
+        let at = |x: f64, y: f64| [x, y, 0.5];
+        // The extremes are in the middle of the list: every point counts.
+        let bound = [at(2.0, 0.5), at(1.0, 0.2), at(3.0, 0.8), at(2.0, 0.5)];
+        let (outer, inner) = used(&n, 0.5, &bound).unwrap();
+        assert!(near(inner.u, (1.0, 3.0)) && near(inner.v, (0.2, 0.8)), "{inner:?}");
+        assert!(near(outer.u, (0.8, 3.2)) && near(outer.v, (0.14, 0.86)), "{outer:?}");
+        // From the knot at 4, and to the one at 6: beyond either there can be a kink.
+        let (outer, _) = used(&n, 0.5, &[at(4.0, 0.2), at(6.0, 0.8)]).unwrap();
+        assert!(near(outer.u, (4.0, 6.0)), "{outer:?}");
+        // A knot within the margin ends it as well.
+        let (outer, _) = used(&n, 0.5, &[at(1.0, 0.2), at(3.9, 0.8)]).unwrap();
+        assert!(near(outer.u, (0.71, 4.0)), "{outer:?}");
+        // The margin does not leave the surface.
+        let (outer, _) = used(&n, 0.5, &[at(0.1, 0.0), at(3.0, 1.0)]).unwrap();
+        assert!(outer.u.0 == 0.0 && outer.v == (0.0, 1.0), "{outer:?}");
+    }
+
+    #[test]
+    fn a_boundary_that_is_not_at_the_distance_says_nothing_about_the_part() {
+        let n = sheet(true);
+        assert!(used(&n, 0.5, &[[1.0, 0.2, 0.5], [3.0, 0.8, 0.5]]).is_some());
+        // The second point is as far from the flat part as asked, and nearer to the bent one.
+        assert!(used(&n, 2.0, &[[1.0, 0.2, 2.0], [6.5, 0.8, 2.0]]).is_none());
+        assert!(used(&n, 0.5, &[]).is_none());
+    }
 }
