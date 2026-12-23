@@ -49,13 +49,13 @@ fid program run --program <program_id> --serial SN-2 --inputs '{"input_1":"root:
 fid program show-results --run <run_id>
 ```
 
-A program with a step that asks something, such as a reading from a gauge, does not run from the command line, which cannot ask. The kiosk screen asks it, and an assistant gets the question with its unit and limits. The report says who entered the answer. The last lines of the answer say how the run ended, and why if it failed. Read `warnings` too: they say if the same file was measured before for another serial, if the file names another part than the serial, and what the import warned of. `list-runs` and the report say the first two again.
+A program with a step that asks something, such as a reading from a gauge, does not run from the command line, which cannot ask. The kiosk screen asks it, and an assistant gets the question with its unit and limits. The report says who entered the answer. The last lines of the answer say how the run ended, and why if it failed. Read `warnings` too: they say if the same file was measured before for another serial, if the file names another part than the serial, if a new version of `fid` calculates a step otherwise than in the last run, and what the import warned of. `list-runs` and the report say all but the last again.
 
 The report that a step of the program exports, here `bracket-<run_id>.pdf`, shows the part of the run and nothing of the recorded one. Its export comes last in a program, so that a run that fails before it leaves no report. If one of several exports failed, the others are there: ask `fid program get-run-state --run <run_id>` whether the run succeeded.
 
 The results of a run are kept apart from those of every other part, in a place of their own, so `project list-elements` does not show them. `show-results` does, for characteristics and for elements with a value, such as fitted features. Look at `origin` and `same_outside`: a value that was typed in while recording is the same in every run and says nothing of the part. `list-runs` lists the runs, the newest first.
 
-An assistant's program may give up on a long call. So `program.run` answers it after some 20 seconds at the latest: with the result, with the question that the program asks, or with how far it is. `program.get_run_state`, `program.answer_step` and `program.cancel_run` go on from there. An assistant works on a branch of its own, and its runs start from there; `whereabouts` in the answer says where the results are and how they get into `main`.
+An assistant's program may give up on a long call. So `program.run` answers it after some 20 seconds at the latest: with the result, with the question that the program asks, or with how far it is. `program.get_run_state`, `program.answer_step` and `program.cancel_run` go on from there. An assistant works on a branch of its own, and its runs start from there; `whereabouts` in the answer says where the results are and how they get into `main`. `fid journal undo` takes what an assistant brought into `main` out again in one step, unless a release or a batch came with it.
 
 ## 5. Many parts
 
