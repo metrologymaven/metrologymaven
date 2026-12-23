@@ -1327,8 +1327,8 @@ impl Folded {
         let mut values = Values::new();
         for e in self.tree.into_iter().flatten() {
             if crate::interop::IMPORTS.contains(&e.event_type.as_str()) {
-                for (id, value) in crate::interop::into_values(&e.event_type, e.body)? {
-                    values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value)));
+                for (id, kept_as, value) in crate::interop::into_values(&e.event_type, e.body)? {
+                    values.entry(id).or_insert_with(|| (kept_as, Arc::new(value)));
                 }
             } else {
                 add_value(&mut values, &e.event_type, &e.body)?;

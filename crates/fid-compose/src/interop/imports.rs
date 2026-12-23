@@ -91,13 +91,19 @@ pub(crate) fn values<'a>(kind: &str, body: &'a CValue) -> Result<Vec<(EntityId, 
         .collect()
 }
 
-/// [`values`], taken out of the body.
-pub(crate) fn into_values(kind: &str, body: CValue) -> Result<Vec<(EntityId, CValue)>, BusError> {
+/// What the event of an import brings, taken out of its body: its [`values`] and its [`import_record`], each
+/// with the kind it is kept as.
+pub(crate) fn into_values(kind: &str, body: CValue) -> Result<Vec<(EntityId, &'static str, CValue)>, BusError> {
     let ids: Vec<EntityId> = values(kind, &body)?.into_iter().map(|(id, _)| id).collect();
+    let (record, _) = import_record(&body)?;
     let Obj(mut o) = body else { return Err(failure("import body is not an object")) };
-    let Some(Obj(values)) = o.remove("values") else { return Err(failure("import without values")) };
+    let (Some(Obj(values)), Some(said)) = (o.remove("values"), o.remove("record")) else {
+        return Err(failure("import without values"));
+    };
     // The keys are in the same order both times.
-    Ok(ids.into_iter().zip(values.into_values()).collect())
+    let mut out: Vec<_> = ids.into_iter().zip(values.into_values()).map(|(id, v)| (id, IMPORTED_VALUE, v)).collect();
+    out.push((record, IMPORT_RECORD, said));
+    Ok(out)
 }
 
 /// The record in the event of an import, by the digest of its provenance.
