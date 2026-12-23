@@ -429,7 +429,7 @@ const POWERSHELL_POLL: Duration = Duration::from_millis(20);
 ///
 /// The script is always a fixed string literal: no path or other caller data is ever
 /// interpolated into it, so there is nothing to quote. The child is killed and reaped when it
-/// outlives [`super::DEFAULT_DEADLINE`] (REQ-PLAT.DOCTOR.PROBE-002), so a slow PowerShell or
+/// outlives `limit` (REQ-PLAT.DOCTOR.PROBE-002), so a slow PowerShell or
 /// WinForms start-up cannot leave a process running after `probe_all` has given up on it.
 /// Its stdout is read only after exit and is bounded; stdin and stderr are null.
 ///
@@ -437,7 +437,7 @@ const POWERSHELL_POLL: Duration = Duration::from_millis(20);
 /// folder, and this crate writes nothing (REQ-PLAT.DOCTOR.CMD-003). So the child is told a file as its
 /// home, this program, below which nothing can be made.
 #[cfg(target_os = "windows")]
-fn run_powershell(script: &'static str) -> Result<String, String> {
+fn run_powershell(script: &'static str, limit: Duration) -> Result<String, PowerShellFailure> {
     use std::process::{Command, Stdio};
     use std::time::Instant;
     let started = Instant::now();
@@ -456,7 +456,7 @@ fn run_powershell(script: &'static str) -> Result<String, String> {
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
-                    return Err("powershell command failed".to_string());
+                    return Err("powershell command failed".to_string().into());
                 }
                 let mut buf = Vec::new();
                 if let Some(out) = child.stdout.take() {
@@ -464,16 +464,31 @@ fn run_powershell(script: &'static str) -> Result<String, String> {
                 }
                 return Ok(String::from_utf8_lossy(&buf).trim().to_string());
             }
-            Ok(None) if started.elapsed() < super::DEFAULT_DEADLINE => std::thread::sleep(POWERSHELL_POLL),
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(POWERSHELL_POLL),
             Ok(None) => {
                 kill_and_reap(&mut child);
-                return Err("powershell command exceeded the probe time budget".to_string());
+                return Err(PowerShellFailure::Late);
             }
             Err(e) => {
                 kill_and_reap(&mut child);
-                return Err(e.to_string());
+                return Err(e.to_string().into());
             }
         }
+    }
+}
+
+/// Why [`run_powershell`] has no answer.
+#[cfg(target_os = "windows")]
+enum PowerShellFailure {
+    /// It took longer than it may, which says nothing about the question.
+    Late,
+    Failed(String),
+}
+
+#[cfg(target_os = "windows")]
+impl From<String> for PowerShellFailure {
+    fn from(why: String) -> Self {
+        PowerShellFailure::Failed(why)
     }
 }
 
@@ -496,13 +511,14 @@ fn probe_os_impl() -> Probed<OsInfo> {
             }
         }
     }
-    match run_powershell("[System.Environment]::OSVersion.Version.ToString()") {
+    match run_powershell("[System.Environment]::OSVersion.Version.ToString()", super::DEFAULT_DEADLINE) {
         Ok(v) if !v.is_empty() => {
             let three = v.split('.').take(3).collect::<Vec<_>>().join(".");
             Probed::Known(OsInfo { family: "windows".to_string(), version: three })
         }
         Ok(_) => Probed::unknown(UnknownReason::Error, "empty Windows version"),
-        Err(e) => Probed::unknown(UnknownReason::Error, e),
+        Err(PowerShellFailure::Late) => Probed::unknown(UnknownReason::Timeout, "PowerShell did not answer in time"),
+        Err(PowerShellFailure::Failed(e)) => Probed::unknown(UnknownReason::Error, e),
     }
 }
 
@@ -564,9 +580,16 @@ fn probe_ram_impl() -> Probed<RamInfo> {
 fn probe_display_impl() -> Probed<(u32, u32)> {
     let script =
         "Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; \"$($b.Width)x$($b.Height)\"";
-    let text = match run_powershell(script) {
+    // A little less than the probe has, so that the child is gone when `fid` ends.
+    let limit = super::DISPLAY_DEADLINE.saturating_sub(Duration::from_millis(250));
+    let text = match run_powershell(script, limit) {
         Ok(t) => t,
-        Err(_) => return Probed::unknown(UnknownReason::NoDisplay, "no primary display available"),
+        Err(PowerShellFailure::Late) => {
+            return Probed::unknown(UnknownReason::Timeout, "PowerShell did not answer in time");
+        }
+        Err(PowerShellFailure::Failed(_)) => {
+            return Probed::unknown(UnknownReason::NoDisplay, "no primary display available")
+        }
     };
     let Some((w_s, h_s)) = text.split_once('x') else {
         return Probed::unknown(UnknownReason::NoDisplay, "no primary display resolution");
@@ -795,7 +818,8 @@ mod windows_tests {
     #[test]
     fn powershell_probe_honours_the_time_budget() {
         let started = std::time::Instant::now();
-        let _ = run_powershell("Start-Sleep -Seconds 10; 'late'");
+        let late = run_powershell("Start-Sleep -Seconds 10; 'late'", crate::probe::DEFAULT_DEADLINE);
+        assert!(matches!(late, Err(PowerShellFailure::Late)));
         assert!(started.elapsed() < Duration::from_secs(4), "took {:?}", started.elapsed());
     }
 }

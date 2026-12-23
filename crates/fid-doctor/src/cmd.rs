@@ -13,7 +13,7 @@
 
 use crate::install_check;
 use crate::lookup::{assess_installed, Assessment};
-use crate::probe::{probe_all, Env, EnvSnapshot, RealEnv};
+use crate::probe::{probe_all_waiting, Env, EnvSnapshot, RealEnv, DISPLAY_DEADLINE};
 use crate::report::{DoctorReport, Identity, InstallSection, Redactor, ReportError, MAX_REPORT_BYTES};
 use fid_platform_core::hw_profile::{self, HwProfiles};
 use fid_platform_core::matrix::{self, Matrix, Phase};
@@ -23,8 +23,8 @@ use std::time::Duration;
 
 /// Phase of this build (a build-time constant; `PLAT.MATRIX.FILE` applies tiers from it on).
 pub const PHASE: Phase = Phase::P1a;
-/// Deadline of the probes, which run side by side: well inside the 8 s overall deadline of
-/// REQ-PLAT.DOCTOR.CMD-005.
+/// Deadline of the probes, which run side by side. Only the display has longer, up to the 8 s overall
+/// deadline of REQ-PLAT.DOCTOR.CMD-005 ([`DISPLAY_DEADLINE`]).
 pub const PROBE_DEADLINE: Duration = Duration::from_secs(2);
 /// Exit code of a usage error and of a report that cannot be read.
 pub const EXIT_USAGE: u8 = 64;
@@ -142,7 +142,19 @@ pub fn run_check<E: Env>(
     options: Options,
     identity: impl FnOnce() -> Result<Identity, ReportError>,
 ) -> Result<DoctorReport, ReportError> {
-    let snapshot = probe_all(env, PROBE_DEADLINE);
+    run_check_waiting(env, install, options, identity, &mut || {})
+}
+
+/// [`run_check`]; `waiting` is called once if only the display is still missing after
+/// [`PROBE_DEADLINE`].
+pub fn run_check_waiting<E: Env>(
+    env: E,
+    install: &Install,
+    options: Options,
+    identity: impl FnOnce() -> Result<Identity, ReportError>,
+    waiting: &mut dyn FnMut(),
+) -> Result<DoctorReport, ReportError> {
+    let snapshot = probe_all_waiting(env, PROBE_DEADLINE, DISPLAY_DEADLINE, waiting);
     let assessment = install.assess(&snapshot);
     let mut report = DoctorReport::new(&install.version, PHASE, snapshot, assessment)?;
     if options.check_install {
@@ -212,7 +224,14 @@ pub fn cli_with<E: Env>(
         e => (e.to_string(), EXIT_INTERNAL),
     };
     let (report, checked) = match names.as_slice() {
-        [] | ["run-check"] => (run_check(env, install, options, identity).map_err(internal), true),
+        [] | ["run-check"] => {
+            let mut waiting = || {
+                if !json {
+                    let _ = writeln!(stderr, "still looking for the screen; this can take a few seconds");
+                }
+            };
+            (run_check_waiting(env, install, options, identity, &mut waiting).map_err(internal), true)
+        }
         ["show-report", source] if options == Options::default() => {
             let read = read_report(source, stdin).and_then(|b| show_report(&b).map_err(|e| e.to_string()));
             (read.map_err(|e| (e, EXIT_USAGE)), false)
