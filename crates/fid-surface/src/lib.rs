@@ -24,8 +24,8 @@ pub mod value_types;
 pub use hints::Hints;
 pub use names::{derive as derive_names, DerivedNames, MCP_NAME_MAX};
 pub use projection::{
-    project, ArrayInput, DeclaredProjection, DocText, GuideProjection, McpProjection, NameKind, ParamSpec, ProjError,
-    Projection, SurfaceProjection,
+    project, project_noun, ArrayInput, DeclaredProjection, DocText, GuideProjection, McpProjection, NameKind,
+    ParamSpec, ProjError, Projection, SurfaceProjection,
 };
 
 pub use value_types::{ItemSpec, JsonTypes};

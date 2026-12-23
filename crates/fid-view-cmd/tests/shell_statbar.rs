@@ -311,7 +311,7 @@ fn live_bus_statbar_r0_handlers_min_fid_d035_and_lod_recovery() {
     let manifest_in_force = Arc::new(ManifestInForce::new(&decls, cat.clone()).expect("ManifestInForce"));
     assert_ne!(
         manifest_in_force.digest(),
-        manifest_in_force.agent_view().digest,
+        manifest_in_force.agent_view().unwrap().digest,
         "D-035: agent view digest must differ when a hidden command exists"
     );
 
@@ -382,7 +382,10 @@ fn live_bus_statbar_r0_handlers_min_fid_d035_and_lod_recovery() {
         .expect("MCP show_manifest R0 query");
     assert_eq!(mcp_env.outcome, Outcome::Computed);
     let CValue::Obj(mcp_res) = mcp_env.result.expect("MCP show_manifest result") else { panic!("obj") };
-    assert_eq!(mcp_res.get("digest"), Some(&CValue::Str(manifest_in_force.agent_view().digest.as_str().to_string())));
+    assert_eq!(
+        mcp_res.get("digest"),
+        Some(&CValue::Str(manifest_in_force.agent_view().unwrap().digest.as_str().to_string()))
+    );
     assert_eq!(mcp_res.get("view"), Some(&CValue::Str("agent".to_string())));
     let Some(CValue::Str(agent_bytes)) = mcp_res.get("bytes") else { panic!("agent bytes") };
     assert!(

@@ -23,7 +23,7 @@ use fid_cli::target::{self, PROJECT_VARIABLE};
 use fid_cli::tree::CliTree;
 use fid_cli::{ExitCode as Fx, Output, ResolveOutcome, CLI_COMMAND_ID};
 use fid_compose::{
-    port_kind_for, replay_worker, workspace_params, workspace_tree, HostConnector, InProcessHost, REPLAY_WORKER,
+    port_kind_for, replay_worker, workspace_params, workspace_tree_for, HostConnector, InProcessHost, REPLAY_WORKER,
 };
 use fid_surface::jobs::{InstantClock, SystemKeySource};
 use fid_surface::roots::PrincipalKind;
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some(KERNEL_CALL) {
         return kernel_call(&args[1..]);
     }
-    let full = match workspace_tree() {
+    let full = match workspace_tree_for(&args) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("error: the command tree could not be built: {e}");

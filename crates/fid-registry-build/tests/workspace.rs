@@ -639,7 +639,7 @@ fn the_workspace_agent_view_hides_every_command_mcp_never_projects() {
             assert!(!names_in(&view, &d.id), "{full}: {} named in the agent view", d.id);
         }
     }
-    assert_eq!(m.agent_view().definitions.len(), defs.len() - hidden.len());
+    assert_eq!(m.agent_view().unwrap().definitions.len(), defs.len() - hidden.len());
     assert_eq!(m.export().definitions.len(), defs.len());
 }
 

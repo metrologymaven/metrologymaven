@@ -737,7 +737,7 @@ fn read_def(index: usize, mut o: BTreeMap<String, CValue>, definition_digest: Di
 }
 
 /// Parses and checks the manifest envelope and every definition.
-fn read_manifest(manifest: &[u8]) -> Result<(Vec<Entry>, Vec<GuideProjection>), ProjError> {
+fn read_manifest(manifest: &[u8], noun: Option<&str>) -> Result<(Vec<Entry>, Vec<GuideProjection>), ProjError> {
     let value = parse_with_limits(manifest, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH)
         .map_err(|e| parse_err(format!("json: {}", e.code())))?;
     let canonical = to_canonical_bytes(&value).map_err(|e| parse_err(format!("json: {}", e.code())))?;
@@ -776,6 +776,9 @@ fn read_manifest(manifest: &[u8]) -> Result<(Vec<Entry>, Vec<GuideProjection>), 
         let CValue::Obj(mut obj) = item else {
             return Err(parse_err(format!("commands[{index}] must be an object")));
         };
+        if noun.is_some_and(|noun| !is_under(&obj, noun)) {
+            continue;
+        }
         let stated = match obj.remove("definition_digest") {
             Some(CValue::Str(s)) => Digest::parse(&s)
                 .map_err(|_| parse_err(format!("commands[{index}].definition_digest is not a sha256: digest")))?,
@@ -797,6 +800,12 @@ fn read_manifest(manifest: &[u8]) -> Result<(Vec<Entry>, Vec<GuideProjection>), 
     Ok((out, guides))
 }
 
+/// Whether the command line has the command `obj` under `noun`. One that cannot be read is not left out.
+fn is_under(obj: &BTreeMap<String, CValue>, noun: &str) -> bool {
+    let Some(CValue::Str(name)) = obj.get("id") else { return true };
+    derive(name, name, 1).map_or(true, |names| names.cli_path.get(1).is_none_or(|first| first == noun))
+}
+
 /// Records `name` for `id` in a collision map, failing on a repeat.
 fn claim(map: &mut BTreeMap<String, String>, kind: NameKind, name: String, id: &str) -> Result<(), ProjError> {
     if let Some(first) = map.get(&name) {
@@ -811,8 +820,14 @@ fn claim(map: &mut BTreeMap<String, String>, kind: NameKind, name: String, id: &
 /// Takes only the manifest bytes. Returns every command's projection, or the first error in
 /// command order and no projection at all.
 pub fn project(manifest: &[u8]) -> Result<Projection, ProjError> {
+    project_noun(manifest, None)
+}
+
+/// [`project`] of the commands under one noun of the command line only, as one call of a program needs them:
+/// the others are not looked at, so nothing is said of an error in them.
+pub fn project_noun(manifest: &[u8], noun: Option<&str>) -> Result<Projection, ProjError> {
     let manifest_digest = Digest::from_bytes(digest_bytes(manifest).0);
-    let (entries, guides) = read_manifest(manifest)?;
+    let (entries, guides) = read_manifest(manifest, noun)?;
     let mut commands = Vec::new();
     commands.try_reserve_exact(entries.len()).map_err(|_| ProjError::AllocFailed)?;
     let mut cli: BTreeMap<Vec<String>, (String, String)> = BTreeMap::new();

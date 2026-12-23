@@ -63,7 +63,7 @@ pub mod uncertainty;
 mod unreleased;
 mod views;
 
-pub use cli::{workspace_params, workspace_tree, HostConnector};
+pub use cli::{workspace_params, workspace_tree, workspace_tree_for, HostConnector};
 pub use compose::{
     host_time, replay_worker, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard,
     SystemUpgradeClock, NO_KERNEL_MANIFEST, RECORD_STREAM, REPLAY_WORKER, UNFOLDED_EVENTS, WORKING_BRANCH,
