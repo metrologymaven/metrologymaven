@@ -18,6 +18,10 @@ const MAY: [&str; 7] = [
     "crates/fid-compose/tests/recorded_run.rs",
 ];
 
+/// The list of places that ask for a person or an agent names the file of the module. That one text is no use of it;
+/// anything else in this file is.
+const LISTED: (&str, &str) = ("crates/fid-compose/tests/who_may.rs", "\"fid-bus/src/recorded_run.rs\"");
+
 /// The names of [`NAMES`] in `source`, comments included: leaving those out would need a parser, or
 /// something could hide behind what looks like one.
 fn named(source: &str) -> Vec<&'static str> {
@@ -49,7 +53,12 @@ fn only_the_replay_uses_recorded_run() {
     let mut found = Vec::new();
     for file in files {
         let path = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
-        let names = named(&String::from_utf8_lossy(&std::fs::read(&file).unwrap()));
+        let bytes = std::fs::read(&file).unwrap();
+        let mut source = String::from_utf8_lossy(&bytes).into_owned();
+        if path == LISTED.0 {
+            source = source.replacen(LISTED.1, "", 1);
+        }
+        let names = named(&source);
         if !names.is_empty() && !MAY.contains(&path.as_str()) {
             found.push((path, names));
         }
