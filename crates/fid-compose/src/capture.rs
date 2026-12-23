@@ -1216,6 +1216,7 @@ mod tests {
                 map_order: vec![field],
                 unjudged: BTreeMap::new(),
                 chunks: BTreeMap::new(),
+                unread: BTreeMap::new(),
             },
             field,
         )
@@ -1326,6 +1327,7 @@ mod tests {
                 map_order: vec![field],
                 unjudged: BTreeMap::new(),
                 chunks: BTreeMap::new(),
+                unread: BTreeMap::new(),
             },
             field,
         )

@@ -106,7 +106,9 @@ impl Recorded {
         };
         Some(Recorded {
             command: string("command")?.to_owned(),
-            principal: [Principal::Human, Principal::Agent].into_iter().find(|p| p.as_str() == who)?,
+            principal: [Principal::Human, Principal::Agent, Principal::Script]
+                .into_iter()
+                .find(|p| p.as_str() == who)?,
             params: m.get("params")?.clone(),
             created,
         })

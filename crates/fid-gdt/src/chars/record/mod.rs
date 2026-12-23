@@ -10,9 +10,8 @@
 //!   [`fid_kdec::Decision`] returned by a UNC decision rule, and there is no API that sets an
 //!   outcome (REQ-002, AC-7 below);
 //! - `NOT_DECIDABLE` with reason `no_rule_bound` or `unc_no_decision` when no rule is bound
-//!   or UNC returned no decision (REQ-003), and with `shape_changed`,
-//!   `doubtful_registration` or `points_outside_tolerance`
-//!   when the evaluating command doubts its data (REQ-011);
+//!   or UNC returned no decision (REQ-003), and with `sampled_only`
+//!   when the evaluating command only describes a sampled surface (REQ-011);
 //! - UEC-0 carries no uncertainty value (`uec0_with_value`, REQ-004);
 //! - `evaluation_basis` is stored exactly as declared and never changed (`basis_changed`,
 //!   REQ-005).

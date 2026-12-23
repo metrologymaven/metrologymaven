@@ -62,14 +62,17 @@ fn origin(c: &PointCloud) -> Option<[f64; 3]> {
 pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     let rule = Rule::named(a.string("rule").ok())?;
     if a.has("scans") == a.has("cloud") {
-        return Err(Error::new("scan.poly.invalid_parameter"));
+        return Err(Error::with("scan.poly.invalid_parameter", "give either --scans or --cloud".into()));
     }
     let inputs = if a.has("cloud") { vec![a.id("cloud")?] } else { a.ids("scans")? };
     let mut unique = inputs.clone();
     unique.sort_unstable();
     unique.dedup();
     if unique.len() != inputs.len() || (a.has("scans") && inputs.len() < 2) {
-        return Err(Error::new("scan.poly.invalid_parameter"));
+        return Err(Error::with(
+            "scan.poly.invalid_parameter",
+            "--scans needs two scans or more, and each only once".into(),
+        ));
     }
     let clouds = inputs.iter().map(|&id| p.cloud(id)).collect::<Result<Vec<_>>>()?;
     let first = clouds.first().ok_or_else(bad)?;
@@ -91,7 +94,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     }
     let scans: Vec<&Cloud> = if parts.is_empty() { clouds.clone() } else { parts.iter().collect() };
     if scans.len() < 2 {
-        return Err(Error::new("scan.poly.invalid_parameter"));
+        return Err(Error::with("scan.poly.invalid_parameter", "the cloud has fewer than two scans in it".into()));
     }
     let views = scans
         .iter()

@@ -81,6 +81,19 @@ pub(super) struct Value {
     pub shown: bool,
 }
 
+impl Place {
+    pub(super) fn words(self) -> &'static str {
+        match self {
+            Place::Inside => "inside",
+            Place::Above => "above the upper limit",
+            Place::Below => "below the lower limit",
+            Place::NoLimits => "no limits",
+            Place::Contradiction => "limits contradict each other",
+            Place::Unknown => "cannot be compared",
+        }
+    }
+}
+
 impl Value {
     pub(super) fn imported(&self) -> bool {
         matches!(self.origin, Origin::File(_))
@@ -89,13 +102,8 @@ impl Value {
     /// Where the value is, in words.
     pub(super) fn compared(&self) -> &'static str {
         match self.place {
-            Place::Inside => "inside",
-            Place::Above => "above the upper limit",
-            Place::Below => "below the lower limit",
             Place::NoLimits if self.imported() => "no limits in the file",
-            Place::NoLimits => "no limits",
-            Place::Contradiction => "limits contradict each other",
-            Place::Unknown => "cannot be compared",
+            place => place.words(),
         }
     }
 }

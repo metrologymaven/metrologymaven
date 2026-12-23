@@ -589,7 +589,7 @@ fn a_report_stays_the_same_until_the_project_changes() {
     assert_ne!(export("3.pdf").0, first.0);
 }
 
-/// A person sees on the page that a character has no glyph, and that a page between others was left empty.
+/// A person sees on the page that a character has no glyph. A page that nobody put anything on is not printed.
 #[test]
 fn what_the_pdf_cannot_show_is_said_on_the_page() {
     let pc = Computer::new("glyphs");
@@ -601,10 +601,9 @@ fn what_the_pdf_cannot_show_is_said_on_the_page() {
     pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "g.pdf"]);
     let pages = pdf_pages(&std::fs::read(pc.base.join("out/g.pdf")).unwrap());
     assert!(pages[0].contains("a box stands for each of them: U+5B54, U+5F84."), "{}", pages[0]);
-    // The first page and the last one have something on them.
-    let empty: Vec<bool> = pages.iter().map(|p| p.contains("This page of the report is empty.")).collect();
-    assert_eq!(empty.iter().filter(|e| **e).count(), 1, "{pages:?}");
-    assert!(!empty[0] && !empty[pages.len() - 1], "{pages:?}");
+    for page in &pages {
+        assert!(!page.contains("empty") && page.split_whitespace().count() > 20, "{pages:?}");
+    }
 }
 
 /// A report of a project without anything to show says what to do.
@@ -832,32 +831,57 @@ fn wedge(pc: &Computer) -> String {
     element(pc, &["geo", "create-point-set", "--name", "scan", "--unit", "mm", "--coordinates", &on.join("; ")])
 }
 
-/// The IDs of everything in the project.
+/// The IDs of all elements.
 fn elements(pc: &Computer) -> Vec<String> {
     let CValue::Obj(list) = pc.done(&["project", "list-elements"]) else { panic!() };
     let CValue::Arr(all) = &list["elements"] else { panic!() };
     all.iter().map(|e| text(e, &["id"])).collect()
 }
 
-/// Two files of the same shop give their part the same name. The report says which file each one came from, and when.
+/// A program calls the first part of every file the same. The report names a scan by its file, also if it is the only
+/// one, and by the folder too if two files have one name.
 #[test]
-fn parts_with_the_same_name_are_told_apart_by_their_file() {
+fn scans_are_named_by_their_files() {
     let pc = Computer::new("same-name");
     let scan = wedge(&pc);
-    std::fs::copy(pc.base.join("in/wedge.3mf"), pc.base.join("in/second wedge.3mf")).unwrap();
     let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
     pc.done(&["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"]);
     let id = new_report(&pc);
-    let [_, (_, alone), _, _] = all_formats(&pc, &id, "alone");
-    assert!(!alone.contains("3mf-1-0 ("), "{alone}");
-    pc.done(&["import", "mesh-3mf", "--source", "root:in/second wedge.3mf"]);
-    let missing = left_out(&pc.done(&["report", "generate-report", "--report", &id])).join(" ");
-    assert!(missing.contains("3mf-1-0 (second wedge.3mf, imported 20"), "{missing}");
-    for (format, shown) in all_formats(&pc, &id, "both") {
-        for file in ["3mf-1-0 (wedge.3mf, imported 20", "3mf-1-0 (second wedge.3mf, imported 20"] {
-            assert!(shown.contains(file), "{format}: {file}: {shown}");
-        }
+    let import = |to: &str| {
+        let to = pc.base.join("in").join(to);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        // The project refuses the same file twice, and a comment in the archive makes it another one.
+        let mut bytes = std::fs::read(pc.base.join("in/wedge.3mf")).unwrap();
+        let n = u8::try_from(to.as_os_str().len()).unwrap();
+        let at = bytes.len() - 2;
+        assert_eq!(&bytes[at..], [0, 0], "an archive without a comment");
+        bytes[at] = n;
+        bytes.extend(vec![b'x'; usize::from(n)]);
+        std::fs::write(&to, bytes).unwrap();
+        let known = elements(&pc);
+        pc.done(&[
+            "import",
+            "mesh-3mf",
+            "--source",
+            &format!("root:in/{}", to.strip_prefix(pc.base.join("in")).unwrap().display()),
+        ]);
+        elements(&pc).into_iter().find(|id| !known.contains(id)).unwrap()
+    };
+    for (format, shown) in all_formats(&pc, &id, "alone") {
+        assert!(shown.contains("wedge.3mf") && !shown.contains("3mf-1-0"), "{format}: {shown}");
     }
+    let second = import("second wedge.3mf");
+    let missing = |pc: &Computer| left_out(&pc.done(&["report", "generate-report", "--report", &id])).join(" ");
+    assert!(missing(&pc).contains("used it: second wedge.3mf."), "{}", missing(&pc));
+    let third = import("tuesday/second wedge.3mf");
+    let said = missing(&pc);
+    assert!(said.contains("second wedge.3mf (folder root:in)"), "{said}");
+    assert!(said.contains("second wedge.3mf (folder root:in/tuesday)"), "{said}");
+    // What a person called it is its name.
+    pc.done(&["project", "rename-element", "--id", &second, "--name", "Left half"]);
+    let said = missing(&pc);
+    assert!(said.contains("Left half") && said.contains("second wedge.3mf") && !said.contains("folder"), "{said}");
+    drop(third);
 }
 
 const FIT: [&str; 8] =
@@ -1102,6 +1126,60 @@ fn a_wall_outside_its_limits_is_on_the_first_page() {
     let shown = first("bad");
     let at = shown.find(&told);
     assert!(at.is_some(), "{told}: {shown}");
+}
+
+/// A place of `nominal` that lies 0.1 mm below its limits on the mesh `actual`. Gives its ID.
+fn low_place(pc: &Computer, name: &str, [nominal, actual]: [&str; 2]) -> String {
+    let at = ["--position", "60mm", "--position", "35mm", "--position", "0mm"];
+    let out = ["--direction", "0", "--direction", "0", "--direction", "-1"];
+    let limits = ["--search-radius", "2mm", "--lower", "0.1mm", "--upper", "0.2mm", "--name", name];
+    let CValue::Obj(done) =
+        pc.done(&[&["compare", "point-create", "--nominal", nominal], &at[..], &out, &limits].concat())
+    else {
+        panic!()
+    };
+    let CValue::Arr(outputs) = &done["outputs"] else { panic!("{done:?}") };
+    let CValue::Str(id) = &outputs[0] else { panic!("{done:?}") };
+    pc.done(&["compare", "point-evaluate", "--points", id, "--actual", actual, "--alignment", "none"]);
+    id.clone()
+}
+
+/// A place on a scan is a value of the report: the first page says that it is outside its limits, also when the stage
+/// of its scan was removed. Neither its scan nor its nominal is named as unused.
+#[test]
+fn a_place_outside_its_limits_is_on_the_first_page() {
+    let pc = Computer::new("place-stages");
+    let id = |field: &str, argv: &[&str]| text(&pc.done(argv), &[field]);
+    let part = id("part", &["project", "create-part", "--label", "Wedge"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    let stages =
+        ["Op 10", "Op 20"].map(|label| id("stage", &["project", "add-stage", "--run", &run, "--label", label]));
+    pc.done(&["project", "set-active-stage", "--stage", &stages[0]]);
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    low_place(&pc, "Foot", [&mesh, &mesh]);
+    let report = new_report(&pc);
+    let shown = |name: &str| {
+        let file = format!("{name}.pdf");
+        pc.done(&["report", "export-pdf", "--resolved", &report, "--root", "root:out", "--name", &file]);
+        pdf_pages(&std::fs::read(pc.base.join("out").join(file)).unwrap())
+    };
+    let pages = shown("there");
+    assert!(pages[0].contains("1 of 1 place on a scan is outside its limits: Foot."), "{}", pages[0]);
+    let all = pages.join(" ");
+    assert!(all.contains("Foot at 60.000, 35.000, 0.000 mm") && all.contains("below the lower limit"), "{all}");
+    // The points of the wedge were used for nothing.
+    assert!(all.contains("1 scan or model is not in this report because no scan comparison used it: scan."), "{all}");
+    assert!(!all.contains("comparison point"), "{all}");
+
+    pc.done(&["project", "remove-stage", "--stage", &stages[0]]);
+    let pages = shown("gone");
+    let gone = "1 value is not in this report because its stage was removed: Foot (outside its limits in Op 10).";
+    assert!(pages[0].contains(gone), "{}", pages[0]);
+    let all = pages.join(" ");
+    assert!(!all.contains("Places on scans") && !all.contains("comparison point"), "{all}");
 }
 
 /// Another stage in use changes no result, and what was measured in a removed stage is named and not shown.

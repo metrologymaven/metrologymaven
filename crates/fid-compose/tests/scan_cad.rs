@@ -59,7 +59,7 @@ fn at<'a>(v: &'a V, k: &str) -> &'a V {
     o.get(k).unwrap_or_else(|| panic!("{k}: {v:?}"))
 }
 fn number(v: &V, k: &str) -> f64 {
-    let V::Num(x) = at(v, k) else { panic!() };
+    let V::Num(x) = at(v, k) else { panic!("{k}: {v:?}") };
     *x
 }
 fn element(result: &V) -> V {
@@ -76,7 +76,11 @@ fn a_scan_is_compared_with_the_cad_body_of_the_project() {
 
     // A section along the steps: the top is 0.02 mm high everywhere, the bottom fits.
     let definition = text("single:y=0.01");
-    let section = [("definition", definition), ("actual", id(2)), ("nominal", id(1))];
+    let without = [("definition", definition), ("actual", id(2)), ("nominal", id(1))];
+    // Every command that puts a scan on a nominal asks by which alignment.
+    let refusal = format!("{:?}", send(&mut t, "compare.section_create@1", obj(&without)));
+    assert!(refusal.contains("no_active_alignment"), "{refusal}");
+    let section = [&without[..], &[("alignment", text("none"))]].concat();
     let made = commit(&mut t, "compare.section_create@1", &section);
     let compare = [("section", element(&made)), ("spacing", V::Num(5e-4)), ("max_distance", V::Num(1e-4))];
     let compared = commit(&mut t, "compare.section_compare@1", &compare);
@@ -152,4 +156,69 @@ fn deviations_are_labelled_on_the_project_bus() {
     let missing = [("source", id(9)), one[1].clone()];
     assert_eq!(send(&mut t, "compare.point_add_label@1", obj(&missing)).outcome, Outcome::Failed);
     assert_eq!(journal_headers(&dir).len(), 6);
+}
+
+/// Comparison points through the bus (`SCAN.CMP.CPT` REQ-024): the value, its limits and what speaks against
+/// the place, but no decision and no record. The project opens again with them.
+#[test]
+fn comparison_points_are_read_on_the_project_bus() {
+    let base = temp_dir("scan-points");
+    let dir = new_project(&base);
+    let id = |k| text(&Uuid::from_u128(k).to_string());
+    let mut t = session(&base, true);
+    let numbers = |v: [f64; 3]| V::Arr(v.map(V::Num).to_vec());
+    let place = |upper: f64| {
+        [
+            ("nominal", id(1)),
+            ("position", numbers([WIDTH / 2., DEPTH / 2., STEPS[0]])),
+            ("direction", numbers([0., 0., 1.])),
+            // The mesh has cells of 1 mm.
+            ("search_radius", V::Num(6e-3)),
+            ("lower", V::Num(-1e-5)),
+            ("upper", V::Num(upper)),
+        ]
+    };
+    let mut points = Vec::new();
+    for upper in [5e-5, 1e-5] {
+        let made = commit(&mut t, "compare.point_create@1", &place(upper));
+        let V::Arr(made) = at(&made, "outputs") else { panic!() };
+        points.push(made[0].clone());
+    }
+    let mut evaluate = vec![("points", V::Arr(points.clone())), ("actual", id(2))];
+    // Nothing says where the scan lies until an alignment is chosen or none is asked for.
+    let refusal = format!("{:?}", send(&mut t, "compare.point_evaluate@1", obj(&evaluate)));
+    assert!(refusal.contains("no_active_alignment"), "{refusal}");
+    evaluate.push(("alignment", text("none")));
+    let report = commit(&mut t, "compare.point_evaluate@1", &evaluate);
+    let V::Arr(rows) = at(&report, "points") else { panic!() };
+    for (row, inside) in rows.iter().zip([true, false]) {
+        assert!((number(row, "value") - EXCESS).abs() < 1e-12, "{row:?}");
+        assert_eq!(at(at(row, "comparison"), "inside"), &V::Bool(inside));
+        assert_eq!((at(row, "decision"), at(row, "record")), (&text("NOT_DECIDABLE"), &V::Null));
+        assert_eq!(at(row, "reason"), &text("sampled_only"));
+        let V::Arr(against) = at(row, "speaks_against") else { panic!() };
+        let codes: Vec<&V> = against.iter().map(|a| at(a, "reason")).collect();
+        let out = if inside { None } else { Some("points_outside_limits") };
+        let want: Vec<V> = out.into_iter().chain(["no_governing_spec", "no_uncertainty"]).map(text).collect();
+        assert!(codes.into_iter().eq(&want), "{row:?}");
+    }
+    // Not with the axes of another frame, and not in a plan that is not there.
+    for extra in [("frame", id(3)), ("plan", text("other"))] {
+        let wrong = [&place(5e-5)[..], &[("type", text("axis_x")), extra]].concat();
+        assert_eq!(send(&mut t, "compare.point_create@1", obj(&wrong)).outcome, Outcome::Failed);
+    }
+    // A plan of the project can be named.
+    let part = commit(&mut t, "project.create_part@1", &[("label", text("Housing"))]);
+    let in_part = [("part", at(&part, "part").clone()), ("label", text("A"))];
+    let revision = commit(&mut t, "project.create_revision@1", &in_part);
+    let plan = commit(&mut t, "project.create_plan@1", &[("revision", at(&revision, "revision").clone())]);
+    let own = [&place(5e-5)[..], &[("plan", at(&plan, "plan").clone())]].concat();
+    commit(&mut t, "compare.point_create@1", &own);
+    let label = commit(&mut t, "compare.point_add_label@1", &[("source", points[0].clone())]);
+    assert!((number(at(&label, "report"), "value") - EXCESS).abs() < 1e-12);
+    drop(t);
+    let mut t = session(&base, true);
+    assert_eq!(commit(&mut t, "compare.point_evaluate@1", &evaluate), report);
+    assert_eq!(commit(&mut t, "compare.point_add_label@1", &[("source", points[0].clone())]), label);
+    assert_eq!(journal_headers(&dir).len(), 10);
 }

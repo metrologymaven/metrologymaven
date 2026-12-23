@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) type Facts = Vec<(String, String)>;
 
 /// Millimetres to 0.1 µm. `None` stands for a comparison without a compared point.
-fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
+pub(super) fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
     metres.map_or_else(|| Ok("none, because no point was compared".to_owned()), length)
 }
 
@@ -110,15 +110,29 @@ pub(super) struct Comparisons {
     /// The pictures of the comparisons in `all` by their place there, or why there are none. A comparison that has no
     /// compared point, or whose picture nobody wants, is not here.
     pub pictures: BTreeMap<usize, Result<Vec<Picture>, String>>,
+    /// Results that cannot be read; each has a section of its own among `all`.
+    pub unread: Vec<Uuid>,
 }
 
 impl Comparisons {
     /// What a person must know before looking at the numbers, the worst first.
     pub fn first(&self) -> Vec<String> {
+        /// More names say nothing more.
+        const NAMES: usize = 5;
+        let named: Vec<String> = self.unread.iter().take(NAMES).map(Uuid::to_string).collect();
+        let more = self.unread.len().saturating_sub(NAMES);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        let missing = match self.unread.len() {
+            0 => None,
+            1 => Some("1 result of a scan command cannot be read and is not in this report".to_owned()),
+            n => Some(format!("{n} results of scan commands cannot be read and are not in this report")),
+        };
+        let missing = missing.map(|what| format!("{what}: {}{more}.", named.join(", ")));
         let numbers =
             |open: Open| self.open.iter().filter(|(o, _)| *o == open).map(|(_, n)| *n).collect::<Vec<usize>>();
         let found = Open::ALL.into_iter().map(|open| (open, numbers(open)));
-        found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers)).collect()
+        let open = found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers));
+        missing.into_iter().chain(open).collect()
     }
 }
 
@@ -488,24 +502,32 @@ fn facts(
 /// What the report of a run says of a scan.
 type Remark<'a> = &'a dyn Fn(&Uuid) -> Option<String>;
 
-/// Every comparison at the head of `view`, in the order of their IDs, or those among `only`. `drawer` draws a picture of
-/// each. One that cannot be drawn never stops the report.
-#[allow(clippy::too_many_arguments)]
+/// Which results a report shows, and what the report of a run says of the scans in them.
+pub(super) struct Wanted<'a> {
+    /// `None` for all.
+    pub only: Option<&'a BTreeSet<Uuid>>,
+    pub remark: Remark<'a>,
+    pub of_reference: Remark<'a>,
+    /// Draws a picture of each comparison. One that cannot be drawn never stops the report.
+    pub drawer: Option<Drawer<'a>>,
+}
+
+/// Every comparison at the head of `view`, in the order of their IDs, or those among `only`.
 pub(super) fn read(
     host: &crate::scan::Host,
     poses: &Poses,
     view: &dyn StateView,
     ctx: &HandlerCtx,
     tree: &Tree,
-    only: Option<&BTreeSet<Uuid>>,
-    [remark, of_reference]: [Remark<'_>; 2],
-    mut drawer: Option<Drawer<'_>>,
+    Wanted { only, remark, of_reference, mut drawer }: Wanted<'_>,
+    points: &mut super::places::Points,
 ) -> Result<Comparisons, BusError> {
     let told = |e: HandlerError| match e {
         HandlerError::Refused(e) => e,
         _ => bad("the scans of the project cannot be read"),
     };
     let state = host.snapshot(view, ctx.cancel()).map_err(told)?;
+    points.fill(&state.project, only);
     let elements = &state.project.elements;
     let fields = || {
         let of_run = elements.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id)));
@@ -571,10 +593,18 @@ pub(super) fn read(
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
         out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
     }
+    // The table of the places has no column for the stage either.
+    let places = points.ids();
+    for id in &places {
+        if let Some(stage) = removed(view, tree, id).filter(|_| only.is_none()) {
+            out.left_out.extend(points.leave_out(id, stage));
+        }
+    }
     let references: BTreeSet<_> = fields().map(|(.., field)| field.provenance().nominal_digest).collect();
     let used = elements.iter().filter(|(_, element)| references.contains(&element.digest())).map(|(id, _)| *id);
     // What a scan was made from is behind the comparison too.
-    let used = crate::scan::with_sources(view, used.chain(fields().map(|(_, actual, _)| *actual)).collect());
+    let used = used.chain(fields().map(|(_, actual, _)| *actual)).chain(crate::scan::points::nominals(view, &places));
+    let used = crate::scan::with_sources(view, used.chain(places).collect());
     let mut not_shown = vec![];
     for (id, element) in elements {
         if matches!(element, Element::Field { .. } | Element::Alignment { .. }) {
@@ -591,6 +621,12 @@ pub(super) fn read(
     // Their IDs have no order that a person sees.
     not_shown.sort_by_cached_key(|left| super::data::natural(&left.name));
     out.left_out.extend(not_shown);
+    // What could not be read is named, so that nobody takes the report for complete.
+    for (id, why) in state.unread.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id))) {
+        out.unread.push(*id);
+        out.elements.insert(*id);
+        out.all.push(vec![("Result".to_owned(), id.to_string()), ("Not shown".to_owned(), format!("{why}."))]);
+    }
     Ok(out)
 }
 
