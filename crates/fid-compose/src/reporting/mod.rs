@@ -38,6 +38,7 @@ use fid_geo_ooc::ChunkStore as _;
 use fid_io_reg::{Principal, RootId};
 use fid_journal_cmd::UndoSource;
 use fid_project::Uuid;
+use fid_project_cmd::tree::TreeState;
 use fid_registry::{CommandDef, DefError};
 use fid_report::bind::{
     generate_report, GenerateCmdEnv, GenerateReportParams, MemoryScratch, ResolvedReport, ResolverRegistry,
