@@ -422,9 +422,27 @@ fn a_file_of_a_system_needs_a_verified_signature() {
     starts(code(t.release("ok")), "SIGN-OS-SIGNATURE");
 }
 
+/// A good signature of the system on something that was not approved.
+#[test]
+fn a_signed_file_is_the_approved_one_but_for_its_signature() {
+    let sha = |b: &[u8]| fid_canon::digest_bytes(b).to_string().replace("sha256:", "");
+    for file in [RPM, MSI] {
+        let t = Temp::new("content");
+        let path = t.0.join("ok/signed").join(file);
+        let old = std::fs::read(&path).unwrap();
+        let mut new = old.clone();
+        *new.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &new).unwrap();
+        // The system vouches for it, and the SBOM has its digest.
+        t.edit("ok/os-readiness.json", &sha(&old), &sha(&new));
+        t.edit(&format!("ok/signed/{file}.spdx.json"), &sha(&old), &sha(&new));
+        starts(code(t.release("ok")), &format!("SIGN-RELEASE-MISMATCH signed/{file}: "));
+    }
+}
+
 #[test]
 fn an_sbom_may_change_in_the_digests_of_signed_files_only() {
-    let file = format!("ok/signed/{MSI}.spdx.json");
+    let file = format!("ok/signed/{RPM}.spdx.json");
     let one = "1".repeat(64);
     let two = "2".repeat(64);
     for (from, to) in [("a-crate", "b-crate"), (one.as_str(), two.as_str()), ("SPDX-2.3", "SPDX-2.2")] {
@@ -572,7 +590,7 @@ fn drafts_that_disagree_are_not_signed() {
         ("feed.json", "https://metrologymaven.example/download", "https://evil.example/", "SIGN-RELEASE-MISMATCH"),
         ("feed.json", "\"signing_key\":\"release\"", "\"signing_key\":\"nightly\"", "SIGN-KEY-CLASS"),
         ("feed.json", "\"channel\":\"stable\"", "\"channel\":\"lts\"", "SIGN-RELEASE-MISMATCH"),
-        (DEB, "unsigned", "changed", "SIGN-RELEASE-MISMATCH"),
+        (DEB, "content", "context", "SIGN-RELEASE-MISMATCH"),
     ] {
         let t = Temp::new("disagree");
         t.edit(&format!("ok/presign/{file}"), from, to);
@@ -605,6 +623,22 @@ fn the_other_lines_of_an_lts_feed_come_from_a_signed_feed() {
     let t = Temp::new("previous");
     std::fs::remove_file(t.0.join(previous)).unwrap();
     refused(&t);
+    // An older feed than the one before this release: its number has to go up.
+    let t = Temp::new("sequence");
+    t.edit("lts/presign/feed.json", "\"sequence\":5", "\"sequence\":4");
+    refused(&t);
+    // A line that is gone is not hidden from the reader of the record.
+    let t = Temp::new("dropped");
+    let feed = std::fs::read_to_string(t.0.join("lts/presign/feed.json")).unwrap();
+    let CValue::Obj(mut o) = parsed(feed.as_bytes()) else { panic!() };
+    let Some(CValue::Arr(lines)) = o.get_mut("lines") else { panic!() };
+    lines.remove(0);
+    let bytes = fid_canon::to_canonical_bytes(&CValue::Obj(o)).unwrap();
+    std::fs::write(t.0.join("lts/presign/feed.json"), bytes).unwrap();
+    approve_again(&t, "lts");
+    let signed = t.release("lts").unwrap();
+    let record = signed.iter().find(|(n, _)| n == "signing-record.json").unwrap();
+    assert!(String::from_utf8_lossy(&record.1).contains("\"dropped_lines\":[\"1.0\"]"));
     // Not signed, signed by the nightly key, or another signed statement.
     let t = Temp::new("unsigned-feed");
     t.edit(previous, "\"sig\":\"", "\"sig\":\"AAAA");
@@ -797,15 +831,18 @@ fn the_approval_record_is_the_one_the_signing_asks_for() {
     // REQ-003
     let expected = std::fs::read(fixtures().join("ok-approval.json")).unwrap();
     let digest = presign_digest(&fixtures().join("ok/presign")).unwrap();
-    let what = Approved { tag: "v1.4.0", presign_digest: &digest, at: "2026-12-01T09:00:00Z" };
+    let what =
+        Approved { git_ref: "refs/tags/v1.4.0", tag: "v1.4.0", presign_digest: &digest, at: "2026-12-01T09:00:00Z" };
     let run = |by: &str, again: &str| {
-        format!(r#"{{"id":4711,"actor":{{"login":"{by}"}},"triggering_actor":{{"login":"{again}"}}}}"#)
+        format!(
+            r#"{{"id":4711,"head_branch":"v1.4.0","actor":{{"login":"{by}"}},"triggering_actor":{{"login":"{again}"}}}}"#
+        )
     };
     let started = run("b-person", "c-person");
     let started = started.as_bytes();
     let row = |state: &str, environment: &str, login: &str, kind: &str| {
         format!(
-            r#"{{"state":"{state}","comment":"","environments":[{{"name":"{environment}"}}],"user":{{"login":"{login}","type":"{kind}"}}}}"#
+            r#"{{"state":"{state}","comment":"I approve {digest}","environments":[{{"name":"{environment}"}}],"user":{{"login":"{login}","type":"{kind}"}}}}"#
         )
     };
     let good = row("approved", "release-signing", "a-person", "User");
@@ -821,8 +858,21 @@ fn the_approval_record_is_the_one_the_signing_asks_for() {
         assert!(approval_record(bad.as_bytes(), started, what).is_err(), "{bad}");
     }
     let list = format!("[{good}]");
+    // What the person wrote names the digest, and the run is of that tag: another digest or tag in the call
+    // does not become approved by it.
+    let other_digest = format!("sha256:{}", "0".repeat(64));
+    for (from, to) in [(digest.as_str(), ""), (digest.as_str(), other_digest.as_str()), ("sha256:", "sha256:0")] {
+        let bad = list.replace(from, to);
+        assert!(approval_record(bad.as_bytes(), started, what).is_err(), "{bad}");
+    }
+    let of_branch = run("b-person", "c-person").replace("v1.4.0", "main");
+    assert!(approval_record(list.as_bytes(), of_branch.as_bytes(), what).is_err());
     for wrong in [
-        Approved { tag: "1.4.0", ..what },
+        Approved { presign_digest: &other_digest, ..what },
+        Approved { git_ref: "refs/tags/v1.4.1", tag: "v1.4.1", ..what },
+        Approved { git_ref: "refs/heads/v1.4.0", ..what },
+        Approved { git_ref: "v1.4.0", ..what },
+        Approved { git_ref: "refs/tags/1.4.0", tag: "1.4.0", ..what },
         Approved { presign_digest: "sha256:00", ..what },
         Approved { at: "now", ..what },
     ] {
@@ -832,8 +882,8 @@ fn the_approval_record_is_the_one_the_signing_asks_for() {
         run("A-Person", "c-person"),
         run("b-person", "a-person"),
         run("", "c-person"),
-        r#"{"id":4711,"actor":{"login":"b-person"}}"#.to_string(),
-        r#"{"actor":{"login":"b-person"},"triggering_actor":{"login":"b-person"}}"#.to_string(),
+        r#"{"id":4711,"head_branch":"v1.4.0","actor":{"login":"b-person"}}"#.to_string(),
+        r#"{"head_branch":"v1.4.0","actor":{"login":"b-person"},"triggering_actor":{"login":"b-person"}}"#.to_string(),
     ] {
         assert!(approval_record(list.as_bytes(), bad.as_bytes(), what).is_err(), "{bad}");
     }

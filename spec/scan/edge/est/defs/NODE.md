@@ -9,6 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-scan-edge]
 satisfies: [REQ-SCAN.EDGE.EST-002, REQ-SCAN.EDGE.EST-003]
 covers: []
 depends_on: [SCAN.EDGE.EST.TANG, SCAN.EDGE.EST.SILH, GDT.CHAR.DPROF]
@@ -71,6 +72,8 @@ Placeholder defaults profile `fixtures/scan/edge/dprof_edge_placeholder.json` (C
 - The key `scan.edge.extraction_method` must be added to the defaults-profile key schema owned by `GDT.RES`; until then only explicit and built-in sources occur.
 - `SCAN.EDGE.EDEV` must call `resolve_method` when `--method` is omitted and record `MethodChoice.source`; that is an edit to EDEV for its owner.
 - D-028's default table is accepted but asks for confirmation with at least two sheet-metal users [unverified].
+- As built: the resolver takes `ProfileMethods`, the profile reference with the method for a mesh and for a cloud, instead of a `DefaultsProfile`: that type is in the services layer, above this crate. No caller reads the key `scan.edge.extraction_method` from a real profile yet, so commands use the named method or the built-in table.
+- As built: the error is `ExtractError::UnknownMethod`, which has the code `scan.edge.unknown_method`.
 
 ## Children
 

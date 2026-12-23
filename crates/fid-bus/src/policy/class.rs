@@ -158,10 +158,21 @@ pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), Bu
         ClassRule::Allow => Ok(()),
         ClassRule::Refuse(reason) => {
             let what = if reason == PolicyReason::HumanOnly { "the human-only command" } else { "the command" };
+            // A person at the command line is a script to the bus, and has to learn why.
+            let way_on = match (reason, kind) {
+                (PolicyReason::HumanOnly, PrincipalKind::Script) if def.id == "journal.promote_branch" => {
+                    "; it needs the confirmation of a person, which this version cannot take yet \
+                     (docs/cli/connect-an-agent.md says what you can do instead)"
+                }
+                (PolicyReason::HumanOnly, PrincipalKind::Script) => {
+                    "; it needs the confirmation of a person, which this version cannot take yet"
+                }
+                _ => "",
+            };
             Err(BusError::Policy(
                 reason,
                 Detail::new(&format!(
-                    "a {} principal may not invoke {what} {}@{} (class {})",
+                    "a {} principal may not invoke {what} {}@{} (class {}){way_on}",
                     kind.as_str(),
                     def.id,
                     def.major,

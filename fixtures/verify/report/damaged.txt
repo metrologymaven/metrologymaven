@@ -1,4 +1,4 @@
-fid-verify 0.0.0-test, report 1.0.0
+fid-verify 0.0.0-test, report 1.1.0
 ERROR (exit code 64)
 package     format 1.0.0, tier points, 12 files, 12 not intact
   digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}0

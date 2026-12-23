@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 pub const SETTING: &str = "stats.saved_queries";
 pub const COMMAND: &str = "stats.save_query_catalog@1";
 pub const CLI: &str = "fid stats save-query-catalog";
-pub const MCP: &str = "stats_save_query_catalog";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedQuery {
     pub id: Uuid,

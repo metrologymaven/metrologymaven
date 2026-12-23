@@ -70,7 +70,7 @@ The user-facing `mesh.repair@1`: detect, fix topology, remove self-intersections
 
 ## Open questions
 
-- None.
+- Built 2026-12-22 except AC-4: the 10⁸-triangle benchmark of REQ-004 has not been run, so the leaf is not marked built.
 
 ## Children
 

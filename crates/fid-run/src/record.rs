@@ -15,7 +15,11 @@
 //!  "program_id": "<uuidv7>",
 //!  "program_version": <n> | null,           null for a draft (no version)
 //!  "run_id": "<uuidv7>",
+//!  "serial": "<serial>" | null,              the part's serial, as given
+//!  "shared_files": {"<handle>": "sha256:<hex>", ...},  the program's files that every run reads
+//!  "step_files": {"<handle>": "sha256:<hex>", ...},  the files steps name with a placeholder
 //!  "trial": <bool>,                         as requested
+//!  "use_recorded_inputs": <bool>,           files of the recording may be read
 //!  "variant": "<name>" | null}
 //! ```
 //!
@@ -26,7 +30,8 @@
 //!
 //! ```text
 //! {"binding": {..}, "inputs": {<param>: "<handle>", ..}, "override_deprecated": <bool>,
-//!  "program": "<uuidv7>", "program_digest": "sha256:..", "trial": <bool>, "variant": "<name>" | null}
+//!  "program": "<uuidv7>", "program_digest": "sha256:..", "serial": "<serial>" | null, "trial": <bool>,
+//!  "use_recorded_inputs": <bool>, "variant": "<name>" | null}
 //! ```
 //!
 //! `binding` is the binding the run uses (for a variant run, the variant's binding, which the
@@ -36,13 +41,15 @@
 
 use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
 use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_program::output::is_serial;
 use fid_program::{binding_from_value, binding_to_value, Binding, Uuid7};
 use fid_program_rec::life::LifeState;
+use fid_project::Uuid;
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 13] = [
+pub const RECORD_KEYS: [&str; 17] = [
     "binding",
     "branch",
     "inputs",
@@ -54,9 +61,17 @@ pub const RECORD_KEYS: [&str; 13] = [
     "program_id",
     "program_version",
     "run_id",
+    "serial",
+    "shared_files",
+    "step_files",
     "trial",
+    "use_recorded_inputs",
     "variant",
 ];
+
+/// The members that records of older builds do not have: they gave no serial, shared no files that
+/// they knew of, and nobody said that recorded files may be read.
+const LATER_KEYS: [&str; 4] = ["serial", "shared_files", "step_files", "use_recorded_inputs"];
 
 /// Most bound inputs one record may name (the family's parameter limit).
 pub const MAX_INPUTS: usize = fid_program::family::MAX_PARAMS;
@@ -102,6 +117,22 @@ pub struct InputDigest {
     pub sha256: Digest,
 }
 
+/// Why a run failed, as its outcome says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub code: String,
+    /// In words, untrusted text.
+    pub text: String,
+    /// The step it failed at; `None` if it failed before its first step or at its end.
+    pub step: Option<Uuid7>,
+}
+
+impl Failure {
+    pub(crate) fn said(&self) -> crate::Said {
+        crate::Said { code: self.code.clone(), text: self.text.clone(), advice: None }
+    }
+}
+
 /// The record of one run (module docs). Fields are private: a record comes from
 /// [`crate::prepare_run`] or from [`RunRecord::from_value`], and the only change after
 /// preparation is naming its branch ([`RunRecord::with_branch`]).
@@ -116,7 +147,21 @@ pub struct RunRecord {
     pub(crate) variant: Option<String>,
     pub(crate) inputs: BTreeMap<String, InputDigest>,
     pub(crate) principal: PrincipalRef,
+    pub(crate) serial: Option<String>,
+    pub(crate) shared_files: BTreeMap<String, Digest>,
+    pub(crate) step_files: BTreeMap<String, Digest>,
+    /// The handles that the outcome of the run lists as `unrecorded_files`. They come from there and are no
+    /// member of the record.
+    pub(crate) unrecorded: BTreeSet<String>,
+    /// The last row with an entry in the list of steps that the outcome has ([`crate::steps`]); it is no
+    /// member of the record either.
+    pub(crate) last_row: Option<CValue>,
+    /// Why the run failed, as its outcome says; no member of the record either.
+    pub(crate) failure: Option<Failure>,
+    /// Why its outcome has no list of steps; no member of the record either.
+    pub(crate) steps_missing: Option<String>,
     pub(crate) trial: bool,
+    pub(crate) use_recorded_inputs: bool,
     pub(crate) override_deprecated: bool,
     pub(crate) branch: Option<String>,
     pub(crate) outcome: Outcome,
@@ -179,9 +224,47 @@ impl RunRecord {
     pub fn principal(&self) -> &PrincipalRef {
         &self.principal
     }
+    /// The files that steps name with a placeholder, under the names of this run.
+    pub fn step_files(&self) -> &BTreeMap<String, Digest> {
+        &self.step_files
+    }
+
+    /// The row of the last step that wrote an entry, once the run has ended.
+    pub fn last_row(&self) -> Option<&CValue> {
+        self.last_row.as_ref()
+    }
+
+    /// Why the outcome does not list the steps, so that the run cannot be compared, if it says so.
+    pub fn steps_missing(&self) -> Option<&str> {
+        self.steps_missing.as_deref()
+    }
+
+    /// Why the run failed. `None` for any other run, and for a failed one of an older build.
+    pub fn failure(&self) -> Option<&Failure> {
+        self.failure.as_ref()
+    }
+
+    /// The files that steps read and that the record does not name, once the run has ended.
+    pub fn unrecorded(&self) -> &BTreeSet<String> {
+        &self.unrecorded
+    }
+
+    /// The files of the program that every run shares, with the digest each had.
+    pub fn shared_files(&self) -> &BTreeMap<String, Digest> {
+        &self.shared_files
+    }
+
+    /// The serial of the part, if the caller gave one ([`fid_program::output`]).
+    pub fn serial(&self) -> Option<&str> {
+        self.serial.as_deref()
+    }
     /// Whether this is a trial run (REQ-005); results of a trial run carry the trial mark.
     pub fn trial(&self) -> bool {
         self.trial
+    }
+    /// Whether the run may read files of the recording that nobody named (decision D-099).
+    pub fn use_recorded_inputs(&self) -> bool {
+        self.use_recorded_inputs
     }
     /// Whether a person's deprecation override was applied (REQ-002).
     pub fn override_deprecated(&self) -> bool {
@@ -202,6 +285,12 @@ impl RunRecord {
         self
     }
 
+    /// The record with the run's final outcome (folded from `project.finalise_run@1`).
+    pub(crate) fn with_outcome(mut self, outcome: Outcome) -> RunRecord {
+        self.outcome = outcome;
+        self
+    }
+
     /// The JSON value (module docs).
     pub fn to_value(&self) -> CValue {
         let inputs = self
@@ -214,7 +303,7 @@ impl RunRecord {
                 (k.clone(), CValue::Obj(o))
             })
             .collect();
-        let pairs: [(&str, CValue); 13] = [
+        let pairs: [(&str, CValue); 17] = [
             ("binding", binding_to_value(&self.binding)),
             ("branch", opt_str(&self.branch)),
             ("inputs", CValue::Obj(inputs)),
@@ -226,7 +315,11 @@ impl RunRecord {
             ("program_id", s(&self.program_id.to_string())),
             ("program_version", self.program_version.map_or(CValue::Null, |v| CValue::Num(f64::from(v)))),
             ("run_id", s(&self.run_id.to_string())),
+            ("serial", opt_str(&self.serial)),
+            ("shared_files", files_value(&self.shared_files)),
+            ("step_files", files_value(&self.step_files)),
             ("trial", CValue::Bool(self.trial)),
+            ("use_recorded_inputs", CValue::Bool(self.use_recorded_inputs)),
             ("variant", opt_str(&self.variant)),
         ];
         CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
@@ -248,10 +341,11 @@ impl RunRecord {
     }
 
     /// Reads a record value strictly: exactly the members of [`RECORD_KEYS`], each of its
-    /// type; a draft has `program_version: null` and nothing else does.
+    /// type, except that a record of an older build may lack the [`LATER_KEYS`]; a draft has `program_version: null` and nothing else does.
     pub fn from_value(v: &CValue) -> Result<RunRecord, RecordError> {
         let CValue::Obj(o) = v else { return Err(RecordError("not an object")) };
-        if o.len() != RECORD_KEYS.len() || !RECORD_KEYS.iter().all(|k| o.contains_key(*k)) {
+        let there = |k: &&str| o.contains_key(*k) || LATER_KEYS.contains(k);
+        if !o.keys().all(|k| RECORD_KEYS.contains(&k.as_str())) || !RECORD_KEYS.iter().all(there) {
             return Err(RecordError("members are not exactly the record's"));
         }
         let get = |k: &str| o.get(k).ok_or(RecordError("missing member"));
@@ -314,7 +408,19 @@ impl RunRecord {
             variant: opt_text("variant")?,
             inputs,
             principal,
+            serial: match o.get("serial") {
+                None | Some(CValue::Null) => None,
+                Some(CValue::Str(t)) if is_serial(t) => Some(t.clone()),
+                Some(_) => return Err(RecordError("serial")),
+            },
+            shared_files: read_files(o, "shared_files")?,
+            step_files: read_files(o, "step_files")?,
+            unrecorded: BTreeSet::new(),
+            last_row: None,
+            failure: None,
+            steps_missing: None,
             trial: flag("trial")?,
+            use_recorded_inputs: o.contains_key("use_recorded_inputs") && flag("use_recorded_inputs")?,
             override_deprecated: flag("override_deprecated")?,
             branch: opt_text("branch")?,
             outcome: Outcome::parse(text("outcome")?).ok_or(RecordError("outcome"))?,
@@ -322,16 +428,47 @@ impl RunRecord {
     }
 }
 
+fn files_value(files: &BTreeMap<String, Digest>) -> CValue {
+    CValue::Obj(files.iter().map(|(f, d)| (f.clone(), s(d.as_str()))).collect())
+}
+
+/// Handles and their digests under `key`; a record of an older build has none.
+fn read_files(o: &BTreeMap<String, CValue>, key: &'static str) -> Result<BTreeMap<String, Digest>, RecordError> {
+    let one = |(f, d): (&String, &CValue)| match d {
+        CValue::Str(d) => Some((f.clone(), Digest::parse(d).ok()?)),
+        _ => None,
+    };
+    match o.get(key) {
+        None => Ok(BTreeMap::new()),
+        Some(CValue::Obj(files)) => files.iter().map(one).collect::<Option<_>>().ok_or(RecordError(key)),
+        Some(_) => Err(RecordError(key)),
+    }
+}
+
+/// The `program.run@1` parameters as older builds sent them, without the [`LATER_KEYS`]; `None` for a
+/// record that says more than they could.
+pub(crate) fn older_params(record: &RunRecord) -> Option<CValue> {
+    let plain = record.serial.is_none()
+        && !record.use_recorded_inputs
+        && record.shared_files.is_empty()
+        && record.step_files.is_empty();
+    let CValue::Obj(mut params) = run_params(record) else { return None };
+    params.retain(|k, _| !LATER_KEYS.contains(&k.as_str()));
+    plain.then_some(CValue::Obj(params))
+}
+
 /// The `program.run@1` parameters of `record` (module docs).
 pub fn run_params(record: &RunRecord) -> CValue {
     let inputs = record.inputs.iter().map(|(k, d)| (k.clone(), s(&d.handle))).collect();
-    let pairs: [(&str, CValue); 7] = [
+    let pairs: [(&str, CValue); 9] = [
         ("binding", binding_to_value(&record.binding)),
         ("inputs", CValue::Obj(inputs)),
         ("override_deprecated", CValue::Bool(record.override_deprecated)),
         ("program", s(&record.program_id.to_string())),
         ("program_digest", s(record.program_digest.as_str())),
+        ("serial", opt_str(&record.serial)),
         ("trial", CValue::Bool(record.trial)),
+        ("use_recorded_inputs", CValue::Bool(record.use_recorded_inputs)),
         ("variant", opt_str(&record.variant)),
     ];
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
@@ -340,6 +477,13 @@ pub fn run_params(record: &RunRecord) -> CValue {
 /// The journal branch of run `run_id`: exactly `run/<run_id>`.
 pub fn run_branch(run_id: Uuid7) -> String {
     format!("run/{run_id}")
+}
+
+/// The ID of the stage of run `run_id`: the UUIDv5 of the project's namespace and the run ID, so no
+/// clock is read.
+pub fn run_stage(namespace: Uuid, run_id: Uuid7) -> String {
+    let name = format!(r#"{{"kind":"program.run_stage","run":"{run_id}"}}"#);
+    fid_project::uuid_v5(&namespace, name.as_bytes()).to_string()
 }
 
 /// The JSON Schema (2020-12) of a record: the Run entity's fields (module docs).
@@ -381,7 +525,11 @@ pub const RECORD_SCHEMA: &str = r#"{
     "program_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
     "program_version": {"type": ["integer", "null"], "minimum": 1, "maximum": 4294967295},
     "run_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+    "shared_files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+    "step_files": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+    "serial": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$"},
     "trial": {"type": "boolean"},
+    "use_recorded_inputs": {"type": "boolean"},
     "variant": {"type": ["string", "null"], "minLength": 1, "maxLength": 64}
   }
 }"#;

@@ -176,6 +176,16 @@ pub(super) fn made(project: &fid_scan_cmd::Project) -> Vec<Made> {
                 Element::Mesh(_) | Element::DerivedMesh(_) => "scan.mesh",
                 Element::Alignment { .. } => "scan.alignment",
                 Element::Cad { .. } => "scan.cad",
+                // The window has a row for each of these and draws none yet.
+                Element::Section(_) | Element::SectionComparison { .. } => "scan.section",
+                Element::Slice(_) => "scan.slice",
+                Element::Thickness { .. } => "scan.thickness",
+                Element::Region(_) => "scan.selection",
+                Element::Record(r) => match r.kind {
+                    "label" => "scan.label",
+                    "extremes" => "scan.extremes",
+                    _ => "scan.result",
+                },
                 Element::Field { actual, field } => {
                     // The inputs can hold selections too, so nothing is told from their number.
                     let against = ["nominal", "reference"].iter().find_map(|k| match &entry.params {

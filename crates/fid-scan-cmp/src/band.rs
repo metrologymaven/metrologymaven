@@ -5,6 +5,8 @@ use fid_kci::kci::Sha256;
 use fid_types::Digest;
 use std::sync::atomic::{AtomicBool, Ordering};
 pub const NO_DATA: u16 = u16::MAX;
+/// The bin of a point whose value is kept out of the bands (D-095).
+pub const EDGE_LIMITED: u16 = NO_DATA - 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     BadBandSet,
@@ -38,7 +40,7 @@ fn opt(v: Option<f64>) -> Result<String> {
 }
 impl BandSet {
     pub fn new(edges: Vec<f64>, lower: Option<f64>, upper: Option<f64>) -> Result<Self> {
-        if edges.len() >= NO_DATA as usize
+        if edges.len() >= EDGE_LIMITED as usize
             || edges.iter().any(|x| !x.is_finite())
             || edges.windows(2).any(|x| x[0] >= x[1])
             || lower.zip(upper).is_some_and(|(l, u)| l > u)
@@ -81,6 +83,8 @@ pub struct Binned {
     pub bins: Vec<u16>,
     pub summary: Vec<Summary>,
     pub no_data_count: u64,
+    /// Points in no band because an edge limits their value; `None` for a field without that mark.
+    pub edge_limited_count: Option<u64>,
 }
 impl Binned {
     pub fn canonical_json(&self) -> Result<Vec<u8>> {
@@ -99,8 +103,9 @@ impl Binned {
             })
             .collect::<Result<Vec<String>>>()?;
         let bins = self.bins.iter().map(u16::to_string).collect::<Vec<_>>().join(",");
+        let marked = self.edge_limited_count.map_or(String::new(), |n| format!(r#""edge_limited_count":{n},"#));
         Ok(format!(
-            r#"{{"band_set_digest":"{}","bins":[{bins}],"field_digest":"{}","no_data_count":{},"summary":[{}]}}"#,
+            r#"{{"band_set_digest":"{}","bins":[{bins}],{marked}"field_digest":"{}","no_data_count":{},"summary":[{}]}}"#,
             self.band_set_digest.as_str(),
             self.field_digest.as_str(),
             self.no_data_count,
@@ -179,8 +184,19 @@ pub fn surface_bin_cancellable(
     selection: Option<&[bool]>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Binned> {
+    surface_bin_marked(f, None, bands, selection, cancel)
+}
+
+/// Like [`surface_bin_cancellable`], with the points in `marked` in the bin [`EDGE_LIMITED`].
+pub fn surface_bin_marked(
+    f: ScalarField<'_>,
+    marked: Option<&[bool]>,
+    bands: &BandSet,
+    selection: Option<&[bool]>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Binned> {
     let n = f.values.len();
-    if f.status.len() != n || f.weights.is_some_and(|w| w.len() != n) {
+    if marked.is_some_and(|m| m.len() != n) || f.status.len() != n || f.weights.is_some_and(|w| w.len() != n) {
         return Err(Error::InvalidField);
     }
     if selection.is_some_and(|s| s.len() != n) {
@@ -190,6 +206,7 @@ pub fn surface_bin_cancellable(
     let mut bins = Vec::with_capacity(n);
     let mut total = Sum::default();
     let mut no_data_count = 0;
+    let mut edge_limited = 0;
     for (i, &v) in f.values.iter().enumerate() {
         if i % 4096 == 0 && cancel() {
             return Err(Error::Cancelled);
@@ -197,6 +214,11 @@ pub fn surface_bin_cancellable(
         if f.status[i] != DevStatus::Valid || selection.is_some_and(|s| !s[i]) {
             bins.push(NO_DATA);
             no_data_count += 1;
+            continue;
+        }
+        if marked.is_some_and(|m| m[i]) {
+            bins.push(EDGE_LIMITED);
+            edge_limited += 1;
             continue;
         }
         let w = f.weights.map_or(1., |weights| weights[i]);
@@ -222,5 +244,12 @@ pub fn surface_bin_cancellable(
             upper: bands.edges.get(i).copied(),
         })
         .collect();
-    Ok(Binned { field_digest: f.digest, band_set_digest: bands.digest, bins, summary, no_data_count })
+    Ok(Binned {
+        field_digest: f.digest,
+        band_set_digest: bands.digest,
+        bins,
+        summary,
+        no_data_count,
+        edge_limited_count: marked.map(|_| edge_limited),
+    })
 }

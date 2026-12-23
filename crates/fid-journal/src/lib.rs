@@ -48,6 +48,8 @@ pub mod diff;
 pub mod entry;
 pub mod ledger;
 pub mod promote;
+#[cfg(feature = "store")]
+pub mod replay;
 pub mod stream;
 pub mod supersede;
 pub mod undo;

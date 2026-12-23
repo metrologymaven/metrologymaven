@@ -60,7 +60,7 @@ Read-only queries that answer "what is this result's uncertainty and why": the f
 
 - **Registry command(s):** `unc.show_statement@1` (R0; either `result` or `digest`; returns the statement) and `unc.explain_result@1` (R0; `result_id`, `top: u32 = 5`; returns `Explanation`).
 - **Data structures:** `Explanation { label, class, class_meaning, method_facts: Option<{method, k_or_interval, model, lpu_validated_by_mc, nonlinearity}>, contributors: Vec<Contributor>, uec0: Option<{reason, fixes: Vec<FixAction{command_id, hint_key}>}> }`. Text is returned as message keys plus parameters, not prose, so surfaces localize it.
-- **Algorithm:** load the result, read its statement, sort contributors by descending `variance_share` with ties broken by `input_id`, truncate to `top`, look up fixes in the static catalogue `uec-fix@1`.
+- **Algorithm:** load the result, read its statement, sort contributors by descending `variance_share` with ties broken by `input_id`, truncate to `top`, look up fixes in the static catalogue `uec-fix@1`. An evaluated statement without contributors has `contributors_not_stated`, so that an empty list is not read as nothing contributing.
 - **Errors:** `result_not_found`, `statement_not_found`, `top_out_of_range` (top must be 1..100).
 - **Determinism:** D0 (read and sort only).
 - **Performance budget:** under 5 ms per call on a 10,000-result project [unverified until measured].

@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-cloud, fid-scan-cmd]
 satisfies: [REQ-SCAN.CLOUD-001, REQ-SCAN.CLOUD-007]
 covers: [SA.SCN.01, PCD.LAS.02]
 depends_on: [GEO.TYPES, GEO.SEL, GEO.FRAME]
@@ -84,6 +85,10 @@ The point-cloud management operations users expect from large-volume and laser-s
 ## Open questions
 
 - Whether groups should be allowed to hold meshes as well as clouds; currently clouds only.
+- As built: the per-point scan ID is the `scanner_id` channel of GEO.TYPES (32 bits); a new one is the first four bytes of the UUIDv5 of the source element ID and is raised by one while taken. Sensor origins are the `scan_origins` of the cloud.
+- As built: attribute channels have fixed types in GEO.TYPES so their types cannot differ; `scan.cloud.attribute_conflict` is returned when two inputs give one scan ID different sensor origins.
+- As built: splitting by scan a cloud without scan IDs fails with `scan.cloud.no_scan_ids`; grid cells count from the lowest corner of the cloud.
+- As built: the test clouds are generated in the test (seed 21) and are not stored as a fixture; the 10⁸-point budget was not measured.
 
 ## Children
 

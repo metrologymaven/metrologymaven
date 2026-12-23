@@ -105,6 +105,12 @@ pub(crate) fn source_files(body: &CValue) -> Result<Vec<(EntityId, CValue)>, Bus
     ids.map(|id| Ok((source_file_key(&id)?, Str(file.to_string())))).collect()
 }
 
+/// The record in the event of an import, by the digest of its provenance.
+pub(crate) fn import_record(body: &CValue) -> Result<(EntityId, &CValue), BusError> {
+    let record = get(fields(body)?, "record")?;
+    Ok((EntityId::new(text(fields(record)?, "provenance_sha256")?)?, record))
+}
+
 pub(crate) fn mesh_blob(v: &CValue) -> Result<Vec<u8>, BusError> {
     let Str(value) = v else { return Err(failure("binary occurrence expected")) };
     BASE64_STANDARD.decode(value).map_err(|_| failure("invalid mesh encoding"))

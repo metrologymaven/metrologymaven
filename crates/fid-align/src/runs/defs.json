@@ -1399,7 +1399,8 @@
     },
     "note": {
      "type": "string",
-     "maxLength": 1024
+     "maxLength": 1024,
+     "description": "Why the person adopts it, in their own words: at most 1024 bytes, kept in the journal with the adoption."
     }
    },
    "required": [

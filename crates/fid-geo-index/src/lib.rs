@@ -18,6 +18,7 @@
 pub mod budget;
 pub mod bvh;
 pub mod kdtree;
+pub mod ray;
 
 pub use budget::{
     build_bvh, build_bvh_triangles, build_point_index, build_point_tree, checked_estimate_bytes, estimate_bytes,
@@ -30,3 +31,4 @@ pub use bvh::{
 pub use kdtree::{
     dist2, leaf_depth, overhead_bytes, Neighbour, PointIndex, PointIndexError, PointTree, BUCKET, MAX_K, MAX_POINTS,
 };
+pub use ray::RayShear;

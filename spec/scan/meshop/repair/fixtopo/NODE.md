@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-mesh]
 satisfies: [REQ-SCAN.MESHOP.REPAIR-005, REQ-SCAN.MESHOP.REPAIR-006]
 covers: []
 depends_on: [SCAN.MESHOP.REPAIR.DETECT, SCAN.MESHOP.PROV]
@@ -43,6 +44,7 @@ The topological fixes that need no geometry construction beyond collapsing: remo
 - **REQ-SCAN.MESHOP.REPAIR.FIXTOPO-002** A non-manifold vertex shall be split into one vertex per edge-connected fan, the copies ordered by the fan's lowest triangle index, with the original index kept by the first fan.
 - **REQ-SCAN.MESHOP.REPAIR.FIXTOPO-003** Triangles kept unchanged shall be copied with `copy_triangle`, flipped triangles shall be produced with `derive_triangle`, and no triangle shall be created from nothing.
 - **REQ-SCAN.MESHOP.REPAIR.FIXTOPO-004** The passes shall be pure and determinism class D0 and shall return per-pass counts of removed, split and flipped elements.
+- **REQ-SCAN.MESHOP.REPAIR.FIXTOPO-005** A component whose triangles already agree shall keep its winding, whatever the sign of its volume, because a void inside a body has a negative one. A component that disagrees shall be made to agree by turning the smaller number of triangles; with equal numbers a closed component gets a positive volume and an open one keeps its lowest triangle. The number of closed components with a negative volume shall be reported.
 
 ## Acceptance criteria
 
@@ -50,6 +52,7 @@ The topological fixes that need no geometry construction beyond collapsing: remo
 - **AC-2** Given a bow-tie vertex (two fans), the output has two vertices at the same position and the fans are disconnected at it.
 - **AC-3** Given a Möbius strip fixture, the orientation pass reports component 0 as non-orientable and leaves winding consistent everywhere except along one seam edge, which is listed.
 - **AC-4** Given a flipped synthesized triangle, its flipped output is flagged synthesized.
+- **AC-5** Given a hollow sphere with outward-wound outer and void surfaces, the output is the input and one closed component with a negative volume is reported; given the same with a tenth of the triangles of each surface flipped, the output has the winding of the sound sphere.
 
 ## Design
 
@@ -65,11 +68,11 @@ The topological fixes that need no geometry construction beyond collapsing: remo
 
 ## Build prompt
 
-> In the Rust crate `fid-scan-mesh`, module `repair::topo`, implement `fix_topology(mesh, opts, out)` writing through `MeshOpBuilder`: remove duplicates and degenerates; on non-manifold edges keep the two triangles with the dihedral angle closest to flat (ties lowest indexes); split non-manifold vertices per fan (first fan keeps the index); unify winding per component by BFS from the lowest triangle, choosing positive signed volume for closed components, and report non-orientable components and their seam edges. Return per-pass counts. Constraints: KNP-1 (no FMA, fixed-order sums, no std HashMap/HashSet), §8. Tests: AC-1..AC-4.
+> In the Rust crate `fid-scan-mesh`, module `repair::topo`, implement `fix_topology(mesh, opts, out)` writing through `MeshOpBuilder`: remove duplicates and degenerates; on non-manifold edges keep the two triangles with the dihedral angle closest to flat (ties lowest indexes); split non-manifold vertices per fan (first fan keeps the index); unify winding per component by BFS from the lowest triangle, turning the smaller number of triangles of a component that disagrees and none of one that agrees (a void has a negative volume), and report non-orientable components and their seam edges. Return per-pass counts. Constraints: KNP-1 (no FMA, fixed-order sums, no std HashMap/HashSet), §8. Tests: AC-1..AC-4.
 
 ## Open questions
 
-- None.
+- Corrected 2026-12-22 (REQ-005, AC-5): the Build prompt asked for a positive volume of every closed component, which turned the voids of a hollow part inside out.
 
 ## Children
 

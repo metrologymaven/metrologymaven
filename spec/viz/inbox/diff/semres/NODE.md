@@ -69,6 +69,7 @@ Builds the semantic layer (entities added, changed, removed, and conflicts) from
 
 ## Open questions
 
+- **Entities of the project state (2026-12-22).** The journal names an ordinary entity by the digest of its body, which is in no object store. The host gives the state at the two heads (`EntrySource::state`), so such an entity is found, is no characteristic and gets no row; only a digest that neither has is `record_missing`. A proposal on a project whose `main` has no entry is compared with nothing, and its target head is the all-zero digest.
 - Resolves the parent's question: the result diff is computed by `AGENT.PROPOSE.IMPACT` over `CORE.JRN.BR.DIFF`, with values read from stored ResultRecords; no new kernel service is needed.
 
 ## Children

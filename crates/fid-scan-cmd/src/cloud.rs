@@ -11,6 +11,7 @@ use fid_scan_cloud::{
     reg::global,
     Bitmask, ScanInput,
 };
+use fid_scan_mesh::ShapeChange;
 
 pub const SPECS: &[Spec] = &[
     Spec {
@@ -97,6 +98,26 @@ pub const SPECS: &[Spec] = &[
         ],
     },
 ];
+/// Queries that fail once the command is to stop.
+pub(super) struct Asking<'a>(pub &'a dyn Queries, pub &'a Cancel);
+impl Asking<'_> {
+    fn poll(&self) -> process::Result<()> {
+        if self.1.is_cancelled() {
+            return Err(process::Error::Cancelled);
+        }
+        Ok(())
+    }
+}
+impl Queries for Asking<'_> {
+    fn knn(&self, q: [f64; 3], k: usize) -> process::Result<Vec<Neighbour>> {
+        self.poll()?;
+        self.0.knn(q, k)
+    }
+    fn radius(&self, q: [f64; 3], r: f64) -> process::Result<Vec<Neighbour>> {
+        self.poll()?;
+        self.0.radius(q, r)
+    }
+}
 impl From<process::Error> for Error {
     fn from(e: process::Error) -> Self {
         Self::new(e.code())
@@ -130,7 +151,7 @@ impl Project {
         let params = fid_canon::parse_with_limits(raw, 65536, 6).map_err(|_| bad())?;
         let a = Args::new(spec, &params)?;
         let cmp = spec.id.starts_with("compare.");
-        let cloud = self.cloud(a.id(if cmp { "actual" } else { "cloud" })?)?;
+        let cloud = self.cloud(a.id(if cmp && !a.has("cloud") { "actual" } else { "cloud" })?)?;
         if fid_geo_types::digest_point_cloud(&cloud.data) != m.original_digest {
             return Err(Error::new("integrity_failed"));
         }
@@ -145,7 +166,11 @@ impl Project {
                 Provenance::Untrusted,
             )
             .map_err(|e| Error::new(e.code()))?;
-            let pending = compare::run(self, spec.id, &a, Some(&mut src))?;
+            let pending = self.compute(spec, &a, Some(&mut src))?;
+            return self.publish(spec, params, pending);
+        }
+        if spec.id != poly::SPEC.id && !SPECS.iter().any(|s| s.id == spec.id) {
+            let pending = self.compute(spec, &a, None)?;
             return self.publish(spec, params, pending);
         }
         let mut index = ChunkedIndex::new(m, store, cache, Default::default(), Provenance::Untrusted)
@@ -188,24 +213,12 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
         .collect::<Result<Vec<_>>>()?;
     let scans = clouds.iter().zip(&masks).map(|(c, valid)| ScanInput { cloud: &c.data, valid }).collect::<Vec<_>>();
     let channels = clouds.iter().map(|c| c.sparse.as_deref()).collect::<Vec<_>>();
-    let result =
-        global::register_partial(&scans, &channels, &opts).map_err(|e| Error::with(e.code(), format!("{e:?}")))?;
+    let result = global::register_partial(&scans, &channels, &opts, &|| p.cancel.is_cancelled())
+        .map_err(|e| Error::with(e.code(), format!("{e:?}")))?;
     let report = fid_canon::parse_with_limits(result.report.canonical_json(), 64 << 20, 16).map_err(|_| bad())?;
     let mut outputs = Vec::with_capacity(clouds.len());
     for (source, version) in clouds.iter().zip(result.versions) {
-        let (data, input_digest, marker) = version.into_parts();
-        let mut cloud = Cloud::new(data);
-        if let Some(n) = &source.sparse {
-            let transform = fid_geo_frame::Transform::Rigid(marker.pose());
-            let transformed = n
-                .vectors
-                .iter()
-                .map(|v| v.as_ref().map(|n| transform.apply_dir(n).map_err(|_| bad())).transpose())
-                .collect::<Result<Vec<_>>>()?;
-            cloud.sparse = Some(Normals::from_vectors(&cloud.data, transformed)?.into());
-        }
-        cloud.registration = Some(Registration { input_digest, source_digest: source.digest(), marker });
-        outputs.push(Element::Cloud(Box::new(cloud)));
+        outputs.push(registered(source, version, None)?);
     }
     Ok(Pending {
         inputs: ids,
@@ -215,10 +228,54 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
             ("registration", report),
             ("gauge", text(a.string("gauge").unwrap_or("fixed_scan"))),
         ]),
+        effect: None,
     })
+}
+/// The new version of `source` with its partial normals turned along.
+pub(super) fn registered(
+    source: &Cloud,
+    version: fid_scan_cloud::NewCloudVersion,
+    fit: Option<PairFit>,
+) -> Result<Element> {
+    let (data, input_digest, marker) = version.into_parts();
+    let mut cloud = Cloud::new(data);
+    if let Some(n) = &source.sparse {
+        let transform = fid_geo_frame::Transform::Rigid(marker.pose());
+        let transformed = n
+            .vectors
+            .iter()
+            .map(|v| v.as_ref().map(|n| transform.apply_dir(n).map_err(|_| bad())).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        cloud.sparse = Some(Normals::from_vectors(&cloud.data, transformed)?.into());
+    }
+    cloud.registration = Some(Registration { input_digest, source_digest: source.digest(), marker, fit });
+    Ok(Element::Cloud(Box::new(cloud)))
 }
 fn count(v: u64) -> CValue {
     CValue::Num(v as f64)
+}
+/// The largest distance of a point of `all` that is not among the ascending indices `kept` from the
+/// nearest one of `left`, the kept points.
+fn removed_distance(p: &Project, all: &PointCloud, kept: &[u64], left: &PointCloud) -> Result<f64> {
+    if left.is_empty() || left.len() == all.len() {
+        return Ok(0.);
+    }
+    let index = PointIndex::build(left.buffer(), 1).map_err(|e| Error::new(e.code()))?;
+    let mut most = 0.;
+    let mut kept = kept.iter().copied().peekable();
+    for i in 0..all.len() {
+        if kept.next_if_eq(&i).is_some() {
+            continue;
+        }
+        if i.is_multiple_of(4096) && p.cancel.is_cancelled() {
+            return Err(Error::new("scan.cloud.cancelled"));
+        }
+        let q = all.point(i).ok_or_else(bad)?;
+        for near in index.knn(q, 1).map_err(|e| Error::new(e.code()))? {
+            most = if near.dist2 > most { near.dist2 } else { most };
+        }
+    }
+    fid_num::f::sqrt(most).map_err(|_| bad())
 }
 pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> Result<Pending> {
     if id == "cloud.register_global" {
@@ -227,7 +284,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
     let handle = a.id("cloud")?;
     let cloud = p.cloud(handle)?;
     let c = &cloud.data;
-    let mask = p.selection(a, "selection", handle, "scan.cloud.stale_selection")?;
+    let mask = p.selection(a, "selection", handle, "scan.cloud.stale_selection", Rows::Points)?;
     let index;
     let q = if let Some(q) = q {
         q
@@ -235,6 +292,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
         index = PointIndex::build(c.buffer(), 1).map_err(|e| Error::new(e.code()))?;
         &index
     };
+    let q: &dyn Queries = &Asking(q, &p.cancel);
     let inputs = a.inputs(handle)?;
     if matches!(id, "cloud.estimate_normals" | "cloud.orient_normals") {
         let n = if id == "cloud.estimate_normals" {
@@ -284,7 +342,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
         } else {
             Cloud { data: c.clone(), sparse: Some(n.into()), registration: None }
         };
-        return Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report });
+        return Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report, effect: None });
     }
     let filtered = if id == "cloud.remove_outliers" {
         let f = match a.string("method")? {
@@ -324,6 +382,11 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
         ("removed", count(filtered.removed)),
     ]);
     let mut out = Cloud::new(filtered.cloud);
+    let effect = Some(Effect {
+        change: ShapeChange { removed_points: filtered.removed, ..Default::default() },
+        removed_distance: removed_distance(p, c, &filtered.indices, &out.data)?,
+        shifts: [].into(),
+    });
     if let Some(n) = &cloud.sparse {
         let vectors = filtered
             .indices
@@ -332,5 +395,5 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
             .collect::<Result<Vec<_>>>()?;
         out.sparse = Some(Normals::from_vectors(&out.data, vectors)?.into());
     }
-    Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report })
+    Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report, effect })
 }

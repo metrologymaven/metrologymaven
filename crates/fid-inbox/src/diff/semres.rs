@@ -2,6 +2,7 @@
 //! formatter once, from the original ResultRecord bits. All object opening,
 //! digest checks, interpretation and classification remain in CORE.AGENT.
 use crate::{journal_error, obj, validation};
+use fid_agent::handlers::impact_bus_error;
 use fid_agent::impact::{compute_impact_at_head, row_of, ImpactError, ImpactProject, ImpactRow, RecordFacts};
 use fid_bus::error::BusError;
 use fid_canon::CValue as V;
@@ -79,11 +80,12 @@ pub fn build(project: &ImpactProject<'_>, branch: &str, target: &str) -> Result<
                         d.id.clone(),
                         obj([("id", V::Str(d.id.clone())), ("status", V::Str("record_missing".into()))]),
                     )),
-                    Err(_) => return Err(journal_error()),
+                    Err(e) => return Err(impact_bus_error(&e)),
                 }
             }
         }
-        _ => return Err(journal_error()),
+        Err(e) => return Err(impact_bus_error(&e)),
+        Ok(_) => return Err(journal_error()),
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     Ok(Layers { semantic, results: rows.into_iter().map(|(_, _, v)| v).collect() })

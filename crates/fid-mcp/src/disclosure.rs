@@ -77,7 +77,8 @@ pub const NOT_FOUND_MESSAGE: &str = "command not found";
 
 /// Fixed error message returned when `tools.enable_tools@1` runs outside an MCP session
 /// (`REQ-AUTO.MCP.DISC-009`, `AC-7`).
-pub const NO_MCP_SESSION_MESSAGE: &str = "tools.enable_tools@1 requires an active MCP session";
+pub const NO_MCP_SESSION_MESSAGE: &str = "tools.enable_tools@1 needs an MCP session that began with `initialize`. \
+     Without one nothing has to be enabled: call the command directly";
 
 const CURSOR_VERSION: &str = "v1";
 const CURSOR_DOMAIN_SEP: &[u8] = b"fid.mcp.disc.cursor.v1\0";
@@ -362,12 +363,41 @@ pub fn search_tools(
     enabled_tools: Option<&BTreeSet<String>>,
     args: &CValue,
 ) -> Envelope {
+    search_tools_counted(catalog, profile, enabled_tools, args, &mut SearchWork::default())
+}
+
+/// What a search did, for tests: time depends on the machine, this does not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchWork {
+    /// Commands looked at.
+    pub commands: usize,
+    /// Bytes of ID, title and description that the keyword was looked for in.
+    pub searched_bytes: usize,
+    /// Matches folded into the tags of cursors.
+    pub folded: usize,
+    /// Commands put on the page.
+    pub listed: usize,
+    /// Bytes of names, IDs and titles copied for the page.
+    pub copied_bytes: usize,
+}
+
+/// [`search_tools`], and what it took.
+pub fn search_tools_counted(
+    catalog: &SessionCatalog,
+    profile: &ResolvedProfile,
+    enabled_tools: Option<&BTreeSet<String>>,
+    args: &CValue,
+    work: &mut SearchWork,
+) -> Envelope {
     let CValue::Obj(map) = args else {
         return validation_err(CMD_SEARCH_TOOLS, "arguments must be a JSON object");
     };
     for key in map.keys() {
         if !matches!(key.as_str(), "keyword" | "domain" | "cursor") {
-            return validation_err(CMD_SEARCH_TOOLS, "unknown parameter in tools.search_tools@1");
+            return validation_err(
+                CMD_SEARCH_TOOLS,
+                "unknown parameter in tools.search_tools@1, which takes `keyword`, `domain` and `cursor`",
+            );
         }
     }
 
@@ -415,12 +445,14 @@ pub fn search_tools(
             .zip(haystacks.iter())
             .enumerate()
             .filter_map(|(idx, (entry, haystack))| {
+                work.commands = work.commands.saturating_add(1);
                 if let Some(d) = domain {
                     if domain_of(&entry.tool.command) != d {
                         return None;
                     }
                 }
                 if !needle_str.is_empty() {
+                    work.searched_bytes = work.searched_bytes.saturating_add(haystack.len());
                     let hit = if !needle_has_nul {
                         haystack.contains(needle_str.as_str())
                     } else {
@@ -441,33 +473,43 @@ pub fn search_tools(
 
     let offset = match cursor {
         None => 0usize,
-        Some(raw) => match parse_and_verify_cursor(raw, catalog, profile, domain, needle_lower, &matched) {
-            Some(off) => off,
-            None => {
-                return Envelope::failed(
-                    CMD_SEARCH_TOOLS,
-                    ErrorCode::BadCursor,
-                    "invalid or expired search cursor",
-                    None,
-                );
+        Some(raw) => {
+            work.folded = work.folded.saturating_add(matched.len());
+            match parse_and_verify_cursor(raw, catalog, profile, domain, needle_lower, &matched) {
+                Some(off) => off,
+                None => {
+                    return Envelope::failed(
+                        CMD_SEARCH_TOOLS,
+                        ErrorCode::BadCursor,
+                        "invalid or expired search cursor",
+                        None,
+                    );
+                }
             }
-        },
+        }
     };
 
     let end = offset.saturating_add(MAX_SEARCH_PAGE_SIZE).min(matched.len());
     let slice = matched.get(offset..end).unwrap_or(&[]);
     let items: Vec<ToolSummary> = slice
         .iter()
-        .map(|(_, entry)| ToolSummary {
-            tool: entry.tool.name.clone(),
-            command: entry.tool.command.clone(),
-            title: entry.projection.help.title.clone(),
-            side_effect: entry.projection.side_effect,
-            enabled: enabled_tools.is_some_and(|set| set.contains(&entry.tool.name)),
+        .map(|(_, entry)| {
+            let texts = [entry.tool.name.as_str(), entry.tool.command.as_str(), entry.projection.help.title.as_str()];
+            work.copied_bytes = texts.iter().fold(work.copied_bytes, |n, t| n.saturating_add(t.len()));
+            ToolSummary {
+                tool: entry.tool.name.clone(),
+                command: entry.tool.command.clone(),
+                title: entry.projection.help.title.clone(),
+                side_effect: entry.projection.side_effect,
+                enabled: enabled_tools.is_some_and(|set| set.contains(&entry.tool.name)),
+            }
         })
         .collect();
 
+    work.listed = items.len();
+
     let next = if end < matched.len() {
+        work.folded = work.folded.saturating_add(matched.len());
         Some(format_cursor(catalog, profile, domain, needle_lower, &matched, end))
     } else {
         None
@@ -488,7 +530,7 @@ pub fn describe_tool(catalog: &SessionCatalog, profile: &ResolvedProfile, args: 
     };
     for key in map.keys() {
         if key != "command" {
-            return validation_err(CMD_DESCRIBE_TOOL, "unknown parameter in tools.describe_tool@1");
+            return validation_err(CMD_DESCRIBE_TOOL, "unknown parameter in tools.describe_tool@1, which takes `command`, for example `project.list_features@1`");
         }
     }
     let Some(CValue::Str(raw_command)) = map.get("command") else {
@@ -528,7 +570,7 @@ pub(crate) fn resolve_invoke_readonly<'a>(
         if !matches!(key.as_str(), "command" | "args") {
             return ReadonlyTarget::Rejected(Box::new(validation_err(
                 CMD_INVOKE_READONLY,
-                "unknown parameter in tools.invoke_readonly@1",
+                "unknown parameter in tools.invoke_readonly@1, which takes `command` and `args`",
             )));
         }
     }
@@ -562,7 +604,7 @@ pub(crate) fn resolve_invoke_readonly<'a>(
             CMD_INVOKE_READONLY,
             ErrorCode::PolicyRefused,
             &format!(
-                "command `{}` has side-effect class {}; enable tool `{}` with tools.enable_tools@1 instead",
+                "command `{}` has side-effect class {}; call the tool `{}` instead (a client that began with initialize enables it first with tools.enable_tools@1)",
                 entry.tool.command.as_str(),
                 entry.projection.side_effect.as_str(),
                 entry.tool.name
@@ -593,7 +635,10 @@ pub(crate) fn parse_enable_commands(args: &CValue) -> Result<Vec<&str>, Box<Enve
     };
     for key in map.keys() {
         if key != "commands" {
-            return Err(Box::new(validation_err(CMD_ENABLE_TOOLS, "unknown parameter in tools.enable_tools@1")));
+            return Err(Box::new(validation_err(
+                CMD_ENABLE_TOOLS,
+                "unknown parameter in tools.enable_tools@1, which takes `commands`, an array of command IDs",
+            )));
         }
     }
     let Some(CValue::Arr(items)) = map.get("commands") else {
@@ -761,6 +806,14 @@ fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|x| s(x)).collect())
 }
 
+/// What a command ID is, for a client that has not seen one.
+const COMMAND_TEXT: &str = "A command ID as tools_search_tools gives it, such as fit.ls_plane@1.";
+
+/// The schema of a parameter with what it means.
+fn told(description: &str, ty: CValue) -> CValue {
+    obj([("description", s(description)), ("type", ty)])
+}
+
 fn def_value(
     id: &str,
     title: &str,
@@ -800,9 +853,19 @@ fn search_tools_def() -> CValue {
         (
             "properties",
             obj([
-                ("cursor", obj([("type", strs(&["string", "null"]))])),
-                ("domain", obj([("type", strs(&["string", "null"]))])),
-                ("keyword", obj([("type", strs(&["string", "null"])), ("x-untrusted", CValue::Bool(true))])),
+                ("cursor", told("The `next` of the page before, for the same search.", strs(&["string", "null"]))),
+                ("domain", told("The first part of a command ID, such as fit in fit.ls_plane@1.", strs(&["string", "null"]))),
+                (
+                    "keyword",
+                    obj([
+                        (
+                            "description",
+                            s("One word, or a part of one, in the ID, title or description of a tool, such as cylinder."),
+                        ),
+                        ("type", strs(&["string", "null"])),
+                        ("x-untrusted", CValue::Bool(true)),
+                    ]),
+                ),
             ]),
         ),
         ("type", s("object")),
@@ -850,7 +913,7 @@ fn search_tools_def() -> CValue {
 fn describe_tool_def() -> CValue {
     let params_schema = obj([
         ("additionalProperties", CValue::Bool(false)),
-        ("properties", obj([("command", obj([("type", s("string"))]))])),
+        ("properties", obj([("command", told(COMMAND_TEXT, s("string")))])),
         ("required", strs(&["command"])),
         ("type", s("object")),
     ]);
@@ -928,7 +991,13 @@ fn invoke_readonly_def() -> CValue {
         ("additionalProperties", CValue::Bool(false)),
         (
             "properties",
-            obj([("args", obj([("type", strs(&["object", "null"]))])), ("command", obj([("type", s("string"))]))]),
+            obj([
+                (
+                    "args",
+                    told("The command's own parameters, as tools_describe_tool shows them.", strs(&["object", "null"])),
+                ),
+                ("command", told(COMMAND_TEXT, s("string"))),
+            ]),
         ),
         ("required", strs(&["command"])),
         ("type", s("object")),
@@ -952,7 +1021,7 @@ fn enable_tools_def() -> CValue {
             obj([(
                 "commands",
                 obj([
-                    ("items", obj([("type", s("string"))])),
+                    ("items", told(COMMAND_TEXT, s("string"))),
                     ("maxItems", CValue::Num(MAX_ENABLE_BATCH_SIZE as f64)),
                     ("minItems", CValue::Num(1.0)),
                     ("type", s("array")),
