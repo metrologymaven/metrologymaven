@@ -44,9 +44,39 @@ pub fn actor_words(kind: PrincipalKind, id: &str) -> String {
     }
 }
 
+/// [`actor_words`] with the place, where the entry says on which `channel` the call came (`channel` in the context of
+/// its replay record): "a person, in the app window" and "the account of this computer, at the command line".
+///
+/// Both say what is known. Nobody has checked that a person clicked and no assistant, and nobody knows whether a
+/// person typed the line or a script did: such an entry has the kind `script`, whose other calls stay "a script".
+pub fn actor_words_on(kind: PrincipalKind, id: &str, channel: Option<&str>) -> String {
+    match (kind, channel) {
+        (PrincipalKind::Human, Some("gui")) => format!("{}, in the app window", actor_words(kind, id)),
+        (PrincipalKind::Script, Some("cli")) => "the account of this computer, at the command line".to_string(),
+        _ => actor_words(kind, id),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_place_is_named_where_it_is_known() {
+        let on = |kind, channel| actor_words_on(kind, "claude-code", channel);
+        assert_eq!(on(PrincipalKind::Human, Some("gui")), "a person, in the app window");
+        assert_eq!(on(PrincipalKind::Script, Some("cli")), "the account of this computer, at the command line");
+        for kind in PrincipalKind::ALL {
+            for channel in [None, Some("mcp"), Some("python"), Some("x")] {
+                assert_eq!(on(*kind, channel), actor_words(*kind, "claude-code"));
+            }
+            // An assistant stays one, wherever its call came in, and nothing is called confirmed.
+            for channel in ["gui", "cli"] {
+                assert_eq!(on(*kind, Some(channel)).contains("assistant"), *kind == PrincipalKind::Agent);
+                assert!(!on(*kind, Some(channel)).contains("confirm"));
+            }
+        }
+    }
 
     #[test]
     fn the_words_name_the_true_actor() {

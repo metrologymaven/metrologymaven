@@ -382,6 +382,11 @@ pub(crate) fn shipped() -> Result<Composition, HostError> {
     Ok(composition.with_capture_policy(capture_policy_from_settings()))
 }
 
+/// Whether a person has confirmed that they are at `port`. The window of the app only claims one.
+fn confirmed(port: &LocalPort) -> bool {
+    port.principal().is_ok_and(|p| p.rights() == PrincipalKind::Human)
+}
+
 impl InProcessHost {
     /// The host of this process (REQ-007, REQ-008, REQ-016): the OS user of the process, the
     /// provider [`PRESENCE_PROVIDERS`] lists for the platform (none today), the shipped
@@ -602,7 +607,7 @@ impl InProcessHost {
         }
         let Some(port) = self.port.as_ref() else { return Err(HostError::Bus(self.closed.clone())) };
         let raw = matches!(project, ProjectRef::RawPath(_));
-        if raw && port.principal_kind() != PrincipalKind::Human && !port.has_pending_upgrade() {
+        if raw && !confirmed(port) && !port.has_pending_upgrade() {
             return Err(raw_path_refused());
         }
         let opened = match &project {
@@ -628,7 +633,7 @@ impl InProcessHost {
             drop(guard);
             return Err(if raw { raw_path_refused_by(&e) } else { HostError::Bus(e) });
         }
-        if raw && port.principal_kind() != PrincipalKind::Human {
+        if raw && !confirmed(port) {
             // The confirmation could not be recorded on this project's journal: give nothing.
             let back = port.attach(Arc::clone(&self.no_project));
             if back.is_err() {

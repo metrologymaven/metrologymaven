@@ -80,15 +80,16 @@ fn ac2_channel_info_and_port_kind_are_closed() {
     assert_eq!((kind, identity.as_str(), session.as_str()), (PortKind::Cli, "user-a", "fid/42#1"));
     assert_ne!(copy, info);
 
-    // REQ-010: exactly four port kinds, and no `gui`. An exhaustive match with four arms.
+    // REQ-010: exactly five port kinds. An exhaustive match with five arms.
     let wire = |k: PortKind| match k {
         PortKind::Cli => "cli",
         PortKind::Python => "python",
         PortKind::Control => "control",
         PortKind::Mcp => "mcp",
+        PortKind::Gui => "gui",
     };
     let names: Vec<&str> = PortKind::ALL.iter().map(|k| k.as_str()).collect();
-    assert_eq!(names, ["cli", "python", "control", "mcp"]);
+    assert_eq!(names, ["cli", "python", "control", "mcp", "gui"]);
     for k in PortKind::ALL {
         assert_eq!(k.as_str(), wire(*k));
         assert_eq!(k.to_string(), wire(*k));

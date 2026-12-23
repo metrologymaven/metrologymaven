@@ -558,11 +558,14 @@ fn open(host: &Arc<SessionHost>, kind: PortKind, name: &str, bus: &Arc<LocalBus>
 // ------------------------------------------------------------------ REQ-001 and threads
 
 #[test]
-fn ports_open_only_the_four_kinds_and_none_starts_human() {
+fn ports_open_only_the_five_kinds_and_only_the_window_names_a_person() {
     let kinds: Vec<ChannelKind> = PortKind::ALL.iter().map(|k| channel_kind(*k)).collect();
-    assert_eq!(kinds, [ChannelKind::Cli, ChannelKind::Python, ChannelKind::Control, ChannelKind::Mcp]);
+    assert_eq!(
+        kinds,
+        [ChannelKind::Cli, ChannelKind::Python, ChannelKind::Control, ChannelKind::Mcp, ChannelKind::Gui]
+    );
     for k in &kinds {
-        assert_ne!(k.base_kind(), PrincipalKind::Human, "{k}");
+        assert_eq!(k.base_kind() == PrincipalKind::Human, *k == ChannelKind::Gui, "{k}");
     }
     fn send_sync<T: Send + Sync>() {}
     fn send<T: Send>() {}
@@ -573,14 +576,75 @@ fn ports_open_only_the_four_kinds_and_none_starts_human() {
 
 // ------------------------------------------------------------------ AC-1
 
-/// Exactly four arms: a port kind added to `PortKind` fails to build here until it is mapped,
-/// and no arm is `human`.
+/// Exactly five arms: a port kind added to `PortKind` fails to build here until it is mapped,
+/// and only the window is `human`.
 fn expected_kind(kind: PortKind) -> PrincipalKind {
     match kind {
         PortKind::Cli => PrincipalKind::Script,
         PortKind::Python => PrincipalKind::Script,
         PortKind::Control => PrincipalKind::Agent,
         PortKind::Mcp => PrincipalKind::Agent,
+        PortKind::Gui => PrincipalKind::Human,
+    }
+}
+
+// ------------------------------------------------------------------ AC-13
+
+/// The rights of the person at the window of the app are those of a script: that a person is there is the word of the
+/// program, and an agent can click as well. Above all no motion, no signature and no setting of the administrator.
+#[test]
+fn ac13_the_window_opens_nothing_that_the_command_line_does_not() {
+    use fid_bus::policy::class::authorise_class;
+    let host = host(None);
+    let (_store, bus) = project();
+    let [window, line] = [PortKind::Gui, PortKind::Cli].map(|k| open(&host, k, "w", &bus).principal().unwrap());
+    let confirmed = {
+        let host = host_as(USER, Some(&Scripted::confirms(USER)), FakeClock::prompt_takes(1));
+        let mut port = open(&host, PortKind::Cli, "c", &project().1);
+        port.confirm_human().unwrap();
+        port.principal().unwrap()
+    };
+    assert_eq!((window.kind(), window.rights()), (PrincipalKind::Human, PrincipalKind::Script));
+    assert_eq!((confirmed.kind(), confirmed.rights()), (PrincipalKind::Human, PrincipalKind::Human));
+    let mut closed = Vec::new();
+    for class in fid_types::SideEffect::ALL {
+        for human_only in [false, true] {
+            for id in ["test.any", "settings.set_admin_value", "settings.set_telemetry_consent"] {
+                let mut def = defs().remove(0);
+                (def.id, def.side_effect, def.human_only) = (id.to_string(), *class, human_only);
+                let code = |p| authorise_class(p, &def).err().map(|e| e.reason().to_string());
+                assert_eq!(code(&window), code(&line), "{id} {class:?}");
+                assert_eq!(code(&confirmed), None, "{id} {class:?}");
+                if code(&window).is_some() && id == "test.any" && !human_only {
+                    closed.push(*class);
+                }
+            }
+        }
+    }
+    closed.sort();
+    assert_eq!(closed, [fid_types::SideEffect::M1, fid_types::SideEffect::S1]);
+}
+
+/// The entry names a person, and on which channel. No confirmation is recorded, because there was none.
+#[test]
+fn ac13_the_entry_of_the_window_names_the_person_and_the_channel() {
+    for (kind, principal) in [(PortKind::Gui, PrincipalKind::Human), (PortKind::Cli, PrincipalKind::Script)] {
+        let store = Arc::new(Store::default());
+        let mut bus = bus_over(&store);
+        bus.set_replay_context(BTreeMap::new());
+        let bus = Arc::new(LocalBus::new(bus, Arc::new(Parts(Arc::clone(&store), Arc::default())), None));
+        let mut port = open(&host(None), kind, "w-1", &bus);
+        let signed = failed(port.call(&call("test.sign@1", r#"{"target":"a","count":1}"#)));
+        assert_eq!(parts(&signed), ("policy", "class_forbidden", ApiStage::Authorise));
+        committed(port.call(&w2()));
+        assert_eq!(store.kinds(), [(EntryKind::Command, principal)]);
+        let entries = store.entries.lock().unwrap().clone();
+        let payload = format!("{:?}", entries[0].payload);
+        assert!(payload.contains(&format!(r#""channel": Str("{kind}")"#)), "{payload}");
+        // It cannot be confirmed either: whoever wants to sign does that elsewhere.
+        if kind == PortKind::Gui {
+            assert_eq!(parts(&port.confirm_human().unwrap_err()).1, "channel");
+        }
     }
 }
 
