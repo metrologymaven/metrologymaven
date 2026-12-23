@@ -1,0 +1,37 @@
+# TEMPORARY, to be deleted: single tests of claude/mm-agentio on Windows, at the commit they named.
+name: one-try
+on:
+  push:
+    branches: [claude/mm-release]
+    paths: [".github/workflows/one-try.yml"]
+permissions:
+  contents: read
+jobs:
+  ctrl:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: c7fa7aa664a06908df0849bcb7a417c1911f5f81
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: The tests
+        shell: pwsh
+        run: cargo test --locked --no-fail-fast -p fid-ctrl --lib --test exec --test client --test acceptance --test auth
+      - name: The one that failed, twenty times
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($i in 1..20) {
+              $clock = [Diagnostics.Stopwatch]::StartNew()
+              $said = cargo test -q --locked -p fid-ctrl --test exec -- --exact a_session_that_ends_begins_nothing_more 2>&1
+              if ($LASTEXITCODE) { $bad++; $said }
+              "round ${i}: exit code $LASTEXITCODE after $([int]$clock.Elapsed.TotalSeconds) s; $($said | Select-String 'finished in')"
+          }
+          "$bad of 20 failed"; if ($bad) { exit 1 }
