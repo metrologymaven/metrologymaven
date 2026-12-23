@@ -62,8 +62,6 @@ say 'first report'
 ask='export FID_PROJECT=root:work/block; fid project list-elements --json && fid journal verify-chain --json'
 window "$ask" >"$HOME/before"
 unpack "$new" new
-# As the note says: remove the old version first.
-note old 'sh remove'
 note new sh
 window "$ask" >"$HOME/after"
 cmp "$HOME/before" "$HOME/after" || fail 'the project is another one after the update'

@@ -82,10 +82,17 @@ else
     [ ! -e "$HOME/.local/opt/$package" ]
     rm "$HOME/.local/bin/$program"
     offline sh -eu "$work/install"
-    if offline sh -eu "$work/install"; then
-        echo "smoke.sh: a second install did not stop" >&2
-        exit 1
-    fi
+    # The same lines update: nothing of the version before stays, and no folder of the change.
+    echo old >"$HOME/.local/opt/$package/old.txt"
+    offline sh -eu "$work/install"
+    [ ! -e "$HOME/.local/opt/$package/old.txt" ]
+    [ ! -e "$HOME/.local/opt/$package.new" ] && [ ! -e "$HOME/.local/opt/$package.old" ]
+    # One that does not start replaces nothing.
+    (
+        mkdir "$work/broken" && cp -R . "$work/broken" && cd "$work/broken"
+        printf '#!/bin/sh\nexit 1\n' >"bin/$program"
+        ! offline sh -eu "$work/install"
+    )
     offline "$HOME/.local/bin/$program" "$check"
     # A `fid` that has the doctor must find its own install as the archive shipped it. (The exit
     # code also judges the computer, so the report is what counts.)

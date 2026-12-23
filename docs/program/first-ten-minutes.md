@@ -28,6 +28,9 @@ c2fbdc2a5 to one of f450c4d70, a few hours apart: the older project is read, rep
 - **Ubuntu: a new terminal did not know `fid`.** The folder `~/.local/bin` is looked for at a login only. The installer now
   prints a line for the open terminal, and the page says to log out and in.
 - **macOS: no terminal ever knew `fid`.** The note in the package now has a line to type once.
+- **macOS: an update was a removal and a new installation**, both typed. Now the lines that install also update, and the
+  old version stays if the new one does not start. Tried in `sh` and `zsh` on Linux, on a Mac not yet.
+- **Windows: the pages did not say that the `.zip` puts nothing in the `PATH`.**
 - **Windows: `fid doctor` found no screen on a computer just switched on.** It now waits longer and says so.
 
 ## Still in the way, the worst first
@@ -37,11 +40,9 @@ c2fbdc2a5 to one of f450c4d70, a few hours apart: the older project is read, rep
 | **There is nothing to download.** No release, no page with files | all | owner: items 1, 2, 4 and 8 |
 | **An administrator has to write a settings file by hand**, in JSON, before the first project. In many companies that is a ticket and a day | all | us: own folders without an administrator (D-131) |
 | **The system warns of an unknown program.** Windows says of the package: not signed, from the internet. The check of macOS (`spctl`) rejects the program | Windows, macOS | owner: items 1 and 2 |
-| **The app opens nothing** when it is started from the menu | all | us: the start screen is being built |
-| **There is no app for the Mac**: 13 licence texts are missing | macOS | owner: item 10 |
+| **The app opens nothing** when it is started from the menu | all | us: the start screen exists on a branch of its own and is not in the shared version yet |
+| **There is no app for the Mac**: the licence texts of 13 libraries are missing, 12 of the project objc2 and one, `dispatch`. All say MIT; whether their projects have the text was not looked at | macOS | owner: item 10 |
 | **Long numbers are copied by hand.** Many commands of the first report need an ID out of an answer before them | all | us: not planned yet; the app makes it unnecessary |
-| **An update is a removal and a new installation**, both typed | macOS | us: an install script as on Linux |
-| **The `.zip` puts nothing in the `PATH`**, and the pages follow the `.msi` only | Windows | us: a sentence on the page |
 
 ## Not known
 
