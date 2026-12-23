@@ -85,6 +85,16 @@ pub fn host(session: Arc<SessionHost>, kind: PortKind, roots: Roots) -> InProces
     InProcessHost::with_host(session, kind, roots, Composition::workspace().unwrap()).unwrap()
 }
 
+/// [`host`], where an assistant has a name, as in each session that the program opens.
+pub fn host_of_named(kind: PortKind, roots: Roots) -> InProcessHost {
+    match kind {
+        PortKind::Mcp => {
+            InProcessHost::with_agent(plain_host(), "tester", roots, Composition::workspace().unwrap()).unwrap()
+        }
+        _ => host(plain_host(), kind, roots),
+    }
+}
+
 pub type Track = Tracker<HostTransport, ManualClock, CountingKeySource>;
 
 pub fn tracker(transport: HostTransport) -> Track {

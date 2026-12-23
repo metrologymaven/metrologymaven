@@ -428,6 +428,11 @@ impl Lifecycle {
 }
 
 impl Handler for Lifecycle {
+    /// Open and close write by themselves, and nothing that is an entry of the journal of this bus.
+    fn unchanged(&self, _result: &CValue) -> bool {
+        matches!(self.op, Op::Open | Op::Close)
+    }
+
     fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         // Only `run_extended` knows whether the call is a dry run.
         Err(HandlerError::Refused(invariant("a lifecycle command needs the capabilities of its call")))

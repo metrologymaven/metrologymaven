@@ -181,6 +181,10 @@ fn base_def(
     ]))
 }
 
+/// What open and close write themselves: neither is an event that the bus commits.
+const SESSION_START: &str = "session_start";
+const CHECKPOINT: &str = "checkpoint";
+
 /// Registry definition of `project.create_project@1` (W2, D0, `write_root`).
 pub fn create_project_def() -> Result<CommandDef, DefError> {
     let params = obj([
@@ -221,7 +225,8 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
     )
 }
 
-/// Registry definition of `project.open_project@1` (R0, D0, `read_root`).
+/// Registry definition of `project.open_project@1` (W1, D0, `read_root`). It writes nothing in the project that
+/// this bus commits to, but a session entry in the one it opens, and the user's list of recent projects.
 pub fn open_project_def() -> Result<CommandDef, DefError> {
     let params = obj([
         ("additionalProperties", CValue::Bool(false)),
@@ -249,17 +254,17 @@ pub fn open_project_def() -> Result<CommandDef, DefError> {
         Agents::Yes,
         OPEN_PROJECT,
         "Open project",
-        "Opens a project folder, acquiring its lock and starting a journal session (or opening read-only in an import root).",
-        "R0",
+        "Opens a project folder, says what is in it and closes it again. In an export root this takes the write lock, adds a session entry to the project's journal and puts the project in the user's list of recent projects. In an import root it only reads.",
+        "W1",
         "read_root",
         "not_undoable",
-        &[],
+        &[SESSION_START],
         params,
         result,
     )
 }
 
-/// Registry definition of `project.close_project@1` (R0, D0).
+/// Registry definition of `project.close_project@1` (W1, D0).
 pub fn close_project_def() -> Result<CommandDef, DefError> {
     let params = obj([
         ("additionalProperties", CValue::Bool(false)),
@@ -276,11 +281,11 @@ pub fn close_project_def() -> Result<CommandDef, DefError> {
         Agents::No,
         CLOSE_PROJECT,
         "Close project",
-        "Writes a close checkpoint (when writable), releases the project lock and ends the session.",
-        "R0",
+        "Writes a checkpoint of the journal into the project (when it is writable), releases its lock and ends the session. No entry is added.",
+        "W1",
         "none",
         "not_undoable",
-        &[],
+        &[CHECKPOINT],
         params,
         result,
     )

@@ -163,7 +163,7 @@ fn lifecycle_on(kind: PortKind) {
     let recent = base.join("recent-projects.json");
     let settings = base.join("catalog-settings");
     let session = |kind, root: &str, open: Option<OpenMode>| {
-        let h = host(plain_host(), kind, roots("work", root, &work)).with_catalog_settings(settings.clone());
+        let h = host_of_named(kind, roots("work", root, &work)).with_catalog_settings(settings.clone());
         let mut h = h.with_recent_projects(recent.clone()).unwrap();
         if let Some(mode) = open {
             h.open_project(fid_compose::ProjectRef::Handle("root:work/p".into()), mode).unwrap();
@@ -490,7 +490,8 @@ fn ac10_the_same_with_a_project() {
             assert_eq!(error_of(with).1, "the project is open read-only");
             continue;
         }
-        let without = ask(PortKind::Cli, command, params);
+        let closed = host(plain_host(), PortKind::Cli, roots("work", "export", &base)).into_transport();
+        let without = send(&mut tracker(closed), command, json(params));
         assert_eq!(with.outcome, without.outcome, "{command}");
         if command == "doctor.run_check@1" {
             // It measures this computer (determinism N): free memory and disk space change from one

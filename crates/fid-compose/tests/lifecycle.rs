@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{host, journal_headers, obj, plain_host, roots, send, temp_dir, text_at, tracker, Track};
+use common::{host_of_named, journal_headers, obj, roots, send, temp_dir, text_at, tracker, Track};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::ProjectRef;
@@ -25,7 +25,7 @@ fn s(text: &str) -> CValue {
 
 /// A session of `kind` with `base` approved as `root:work`, on the project `open` names.
 fn session(base: &Path, kind: PortKind, root: &str, open: Option<(&str, OpenMode)>) -> Track {
-    let mut host = host(plain_host(), kind, roots("work", root, base));
+    let mut host = host_of_named(kind, roots("work", root, base));
     host = host.with_recent_projects(base.join("user/recent-projects.json")).unwrap();
     if let Some((handle, mode)) = open {
         host.open_project(ProjectRef::Handle(handle.into()), mode).unwrap();

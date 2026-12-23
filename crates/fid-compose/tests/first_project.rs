@@ -737,3 +737,82 @@ fn a_params_document_is_read_from_an_approved_folder_only() {
     std::os::unix::fs::symlink("plain.json", c.base.join("in/link.json")).unwrap();
     c.done(Some("root:work/p"), &["project", "create-part", "--params", "root:in/link.json"]);
 }
+
+/// The bytes of every file below `folder`, by path.
+fn bytes_below(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    let mut open = vec![folder.to_path_buf()];
+    while let Some(folder) = open.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                all.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+    }
+    all
+}
+
+/// A client asks its user by the class of a command (CONSTITUTION, "Truthful tools"): what calls itself a read
+/// changes no byte of the project or of the list of recent projects. A new read has to be added here.
+#[test]
+fn a_read_of_the_project_commands_writes_nothing() {
+    let c = Computer::new("read-only");
+    let work = c.base.join("work");
+    c.approve(&[("work", "export", &work), ("in", "import", &c.base.join("in"))]);
+    let p = "root:work/p";
+    let project = Some(p);
+    c.done(None, &["project", "create-project", "--target", p, "--label", "P"]);
+    let id = |field: &str, args: &[&str]| text(&c.done(project, args).1, field);
+    let part = id("part", &["project", "create-part", "--label", "Housing"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    id("stage", &["project", "add-stage", "--run", &run, "--label", "1"]);
+    let points = ["geo", "create-point-set", "--name", "Top", "--unit", "mm", "--coordinates", "0 0 0; 1 0 0"];
+    let points = id("element", &points);
+
+    let recent = c.base.join("home/.config/fiducial/recent-projects.json");
+    // A reader of a project makes two files of SQLite's own: a log, which stays empty, and an index of the log.
+    let state = || {
+        let mut files = bytes_below(&work);
+        files.retain(|path, bytes| {
+            !(path.ends_with("project.db-shm") || path.ends_with("project.db-wal") && bytes.is_empty())
+        });
+        (files, std::fs::read(&recent).unwrap())
+    };
+    let mut reads = 0;
+    for def in fid_project_cmd::command_defs().unwrap() {
+        if def.side_effect != fid_types::SideEffect::R0 {
+            continue;
+        }
+        let args: &[&str] = match def.id.as_str() {
+            "project.list_projects" | "project.list_elements" | "project.list_stages" | "project.list_templates" => &[],
+            "project.describe_element" => &["--id", &points],
+            "project.show_value" => &["--id", &points],
+            other => panic!("{other} calls itself a read: add its parameters here"),
+        };
+        let (domain, verb) = def.id.split_once('.').unwrap();
+        let before = state();
+        c.done(project, &[&[domain, &verb.replace('_', "-")], args].concat());
+        let after = state();
+        let changed = after.0.iter().filter(|(path, bytes)| before.0.get(*path) != Some(*bytes)).map(|(path, _)| path);
+        let gone = before.0.keys().filter(|path| !after.0.contains_key(*path));
+        assert!(before == after, "{} changed {:?}", def.id, changed.chain(gone).collect::<Vec<_>>());
+        reads += 1;
+    }
+    assert_eq!(reads, 6);
+
+    // These two write, and say so. The project that the first one names can be the one in use.
+    let of = |id: &str| fid_project_cmd::command_defs().unwrap().into_iter().find(|d| d.id == id).unwrap();
+    for (command, args) in [("open-project", &["--source", p][..]), ("close-project", &[])] {
+        let before = state();
+        let (done, _) = c.done(project, &[&["project", command], args].concat());
+        // The journal in use gets no entry, so there is none to name.
+        assert_eq!(done.outcome, Outcome::Computed, "{done:?}");
+        assert!(before != state(), "{command}");
+        assert_eq!(of(&format!("project.{}", command.replace('-', "_"))).side_effect, fid_types::SideEffect::W1);
+    }
+}
