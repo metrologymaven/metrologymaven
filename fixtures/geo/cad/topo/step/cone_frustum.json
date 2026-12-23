@@ -1,0 +1,36 @@
+{
+ "description": "the body of cone_frustum.stp of IO.CAD.STEP.BREP, in metres",
+ "license": "CC-BY-4.0",
+ "tolerance_m": 1e-7,
+ "body_id": "0f000000000000005757575757575757",
+ "vertices": [
+  {"point": [0.004, -9.797174393178998e-19, 0.02]},
+  {"point": [0.01, -2.449293598295e-18, 0.0]}
+ ],
+ "edges": [
+  {"start": 0, "end": 0, "range": [0.0, 6.283185307179586], "curve": {"type": "circle", "radius": 0.004, "origin": [0.0, 0.0, 0.02], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}},
+  {"start": 1, "end": 0, "range": [0.0, 0.020880613017821105], "curve": {"type": "line", "origin": [0.01, -2.449293598295e-18, 0.0], "axis": [-0.957826285221234, 0.0, -0.2873478855660702], "ref_dir": [-0.2873478855660702, 7.037993366013719e-17, 0.957826285221234]}},
+  {"start": 1, "end": 1, "range": [0.0, 6.283185307179586], "curve": {"type": "circle", "radius": 0.01, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}}
+ ],
+ "coedges": [
+  {"edge": 0, "sense": "reversed", "pcurve": null},
+  {"edge": 1, "sense": "reversed", "pcurve": null},
+  {"edge": 2, "sense": "same", "pcurve": null},
+  {"edge": 1, "sense": "same", "pcurve": null},
+  {"edge": 0, "sense": "same", "pcurve": null},
+  {"edge": 2, "sense": "reversed", "pcurve": null}
+ ],
+ "loops": [
+  {"coedges": [0, 1, 2, 3], "outer": false},
+  {"coedges": [4], "outer": false},
+  {"coedges": [5], "outer": false}
+ ],
+ "faces": [
+  {"sense": "same", "loops": [0], "surface": {"type": "cone", "radius": 0.01, "half_angle": 0.291456794478, "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, -1.0], "ref_dir": [1.0, 0.0, 0.0]}},
+  {"sense": "same", "loops": [1], "surface": {"type": "plane", "origin": [0.0, 0.0, 0.02], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}},
+  {"sense": "reversed", "loops": [2], "surface": {"type": "plane", "origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "ref_dir": [1.0, 0.0, 0.0]}}
+ ],
+ "shells": [
+  {"faces": [0, 1, 2], "closed": true}
+ ]
+}
