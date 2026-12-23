@@ -16,7 +16,7 @@ use fid_overlay::{
 use fid_project::Uuid;
 use fid_scan_cmd::{Judged, Label};
 use fid_view::{
-    draw::{cross, dot, sub, unit, Mesh, Point, Scene},
+    draw::{cross, dot, sub, unit, Mesh, Point, Scene, Sprite},
     state::{Projection, ViewState},
 };
 use std::collections::BTreeSet;
@@ -286,8 +286,10 @@ pub(super) fn hidden(p: Point, view: &ViewState, scene: &Scene) -> bool {
     behind(p, view, &scene.meshes) || covered(p, view, scene)
 }
 
-/// Whether a point of a cloud is drawn over the one at `p`. A cloud has no surface: what lies nearer to the viewer by
-/// more than a fiftieth of the depth of all points, and at the same place of the picture, belongs to another side.
+/// Whether points of a cloud stand before the one at `p`. A cloud has no surface: what lies nearer to the viewer by more
+/// than a fiftieth of the depth of all points belongs to another side. It hides `p` if it is drawn at the same place, or
+/// if `p` is as close to its line of sight as the points of the cloud are to each other: a wall is no window because its
+/// points are far apart.
 fn covered(p: Point, view: &ViewState, scene: &Scene) -> bool {
     let c = &view.camera;
     let ahead = unit(sub(c.target_m, c.eye_m));
@@ -297,11 +299,42 @@ fn covered(p: Point, view: &ViewState, scene: &Scene) -> bool {
     let (near, far) = all()
         .map(|s| depth(s.position))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(near, far), d| (near.min(d), far.max(d)));
-    let before = depth(p) - (far - near) / 50.;
-    all().filter(|s| depth(s.position) < before).any(|s| {
+    let apart = spacing(p, || all().map(|s| s.position));
+    let nearer = |s: &&Sprite| depth(p) - depth(s.position);
+    // The surface of `p` itself comes nearer beside it, the more the flatter it is seen.
+    const FLATTEST: f64 = 4.;
+    let between = |s: &&Sprite| {
+        let off = sub(s.position, p);
+        let along = dot(off, ahead);
+        dot(off, off) - along * along <= apart * apart && nearer(s) > apart * FLATTEST
+    };
+    all().filter(|s| nearer(s) > (far - near) / 50.).any(|s| {
         let half = f64::from(s.size_px) / 2.;
-        project(view, s.position).is_some_and(|[u, v]| (u - x).abs() <= half && (v - y).abs() <= half)
+        between(&s) || project(view, s.position).is_some_and(|[u, v]| (u - x).abs() <= half && (v - y).abs() <= half)
     })
+}
+
+/// How far the points of a cloud are from each other near `p`: the distance of the fourth nearest one, or that of the
+/// neighbour of `p`, if `p` is a stray point. Zero for a cloud of less than five points.
+fn spacing<I: Iterator<Item = Point>>(p: Point, all: impl Fn() -> I) -> f64 {
+    let nearest = |to: Point| {
+        let mut four = [(f64::INFINITY, to); 4];
+        for q in all() {
+            let off = sub(q, to);
+            let mut found = (dot(off, off), q);
+            if found.0 > 0. {
+                for kept in &mut four {
+                    if found.0 < kept.0 {
+                        std::mem::swap(kept, &mut found);
+                    }
+                }
+            }
+        }
+        four
+    };
+    let [(_, neighbour), .., (own, _)] = nearest(p);
+    let [.., (others, _)] = nearest(neighbour);
+    Some(own.min(others).sqrt()).filter(|apart| apart.is_finite()).unwrap_or(0.)
 }
 
 /// Whether a surface that is drawn lies between the sample at `p` and the viewer (Möller and Trumbore). The

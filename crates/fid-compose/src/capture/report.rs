@@ -609,6 +609,40 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    /// A plate of points 3 mm apart, 90 mm wide, with a wall of such points on it. In a picture of the plate there are
+    /// 18 pixels from one to the next, and a point is drawn 5 pixels wide.
+    #[test]
+    fn a_wall_of_points_hides_what_is_behind_it() {
+        use fid_view::draw::{Scene, Sprite};
+        let sprite = |position| Sprite { id: [1, 0], position, colour: [0.; 3], size_px: 5 };
+        let grid = || (0..31 * 31).map(|i| [f64::from(i % 31) * 3e-3, f64::from(i / 31) * 3e-3]);
+        let plate = || grid().map(|[x, y]| [x, y, 0.]);
+        let wall = || grid().filter(|[_, z]| *z > 0.).map(|[y, z]| [0.0601, y, z]);
+        let sides = Side::corners();
+        let seen = |p: Point, points: Vec<Point>| -> Vec<&str> {
+            let sphere = BoundingSphere::from_points(&points).unwrap();
+            let scene =
+                Scene { points: vec![(Uuid::NIL, points.into_iter().map(sprite).collect())], ..Scene::default() };
+            let shown = |side: &&Side| {
+                side.from.ends_with("+z")
+                    && !super::super::labels::hidden(p, &around((side.dir, side.up), sphere, SIZE), &scene)
+            };
+            sides.iter().filter(shown).map(|side| side.from.as_str()).collect()
+        };
+        let above = ["+x, +y and +z", "-x, +y and +z", "+x, -y and +z", "-x, -y and +z"];
+        // A place on the plate, and a stray point over it. Nothing but the wall hides them, and only from its other side.
+        for (place, stray) in [([0.036, 0.045, 0.], None), ([0.036, 0.045, 0.004], Some([0.036, 0.045, 0.004]))] {
+            let mut open = seen(place, plate().chain(stray).collect());
+            open.sort_unstable();
+            let mut all = above;
+            all.sort_unstable();
+            assert_eq!(open, all);
+            let mut open = seen(place, plate().chain(wall()).chain(stray).collect());
+            open.sort_unstable();
+            assert_eq!(open, ["-x, +y and +z", "-x, -y and +z"], "{place:?}");
+        }
+    }
+
     #[test]
     fn a_decimal_is_written_without_rounding() {
         for (units, exponent, shown) in [
