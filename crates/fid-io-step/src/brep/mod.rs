@@ -52,11 +52,20 @@ pub struct BrepOptions {
     pub max_faces: u64,
     /// Most edge uses of all bodies together.
     pub max_coedges: u64,
+    /// Whether a shell that shows its inside, and bounds written against their neighbours, are turned
+    /// round (REQ-010, REQ-014). Without it the body is as the file says and the faces are named; for a
+    /// caller that decides the sides itself.
+    pub turn: bool,
 }
 
 impl Default for BrepOptions {
     fn default() -> Self {
-        BrepOptions { geometry: GeomOptions::default(), max_faces: DEFAULT_MAX_FACES, max_coedges: DEFAULT_MAX_COEDGES }
+        BrepOptions {
+            geometry: GeomOptions::default(),
+            max_faces: DEFAULT_MAX_FACES,
+            max_coedges: DEFAULT_MAX_COEDGES,
+            turn: true,
+        }
     }
 }
 

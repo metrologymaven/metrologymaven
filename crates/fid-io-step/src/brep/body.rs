@@ -742,6 +742,9 @@ pub(super) fn build(
         Ok(m) => m,
         Err(left) => return Ok(Err(left)),
     };
+    if !run.opts.turn {
+        return Ok(Ok(made));
+    }
     if !backwards.is_empty() {
         if let Some(made) = bounds_turned(run, source, omitted, seen, &backwards)? {
             return Ok(Ok(made));

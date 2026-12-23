@@ -485,11 +485,16 @@ impl Run<'_, '_> {
         }
     }
 
+    /// The sides are decided here ([`sides`]), so the builder leaves them as they are.
+    fn brep(&self) -> BrepOptions {
+        BrepOptions { turn: false, ..self.opts.brep.clone() }
+    }
+
     /// Builds the graph with the builder of STEP bodies.
     fn bodies(&mut self, g: Graph<'_>, tol: f64) -> Result<(Vec<StepBody>, BTreeMap<u64, u32>), EntError> {
         let (file, header, origin) = g.finish(tol);
         let id = |n: u64| (self.body_id)(origin.get(&n).copied().unwrap_or(0));
-        let made = build_bodies(&file, &header, &self.opts.brep, &id, self.reader.budget, self.reader.cancel)?;
+        let made = build_bodies(&file, &header, &self.brep(), &id, self.reader.budget, self.reader.cancel)?;
         Ok((made.bodies, origin))
     }
 
@@ -593,7 +598,7 @@ impl Run<'_, '_> {
         let (bodies, _) = {
             let (file, header, origin) = g.finish(self.tolerance());
             let made =
-                build_bodies(&file, &header, &self.opts.brep, &|_| [0; 16], self.reader.budget, self.reader.cancel)?;
+                build_bodies(&file, &header, &self.brep(), &|_| [0; 16], self.reader.budget, self.reader.cancel)?;
             for o in &made.empty {
                 // The shell itself says only that it has no face.
                 if o.detail == "no_face" || o.type_name.ends_with("SHELL") {
