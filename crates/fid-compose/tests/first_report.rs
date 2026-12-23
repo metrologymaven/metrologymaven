@@ -1081,8 +1081,9 @@ fn what_was_made_from_a_scan_is_named_by_its_kind() {
         let extremes = made(&pc, &search);
         pc.done(&["compare", "point-add-labels-extremes", "--extremes", &extremes]);
     }
-    // Each search finds the largest and the smallest deviation, and each of them gets a label.
-    let details = "6 things made from scans are not in this report: label (4 of this kind), largest deviations (2 of \
+    // Each search finds the largest and the smallest deviation, and each of them gets a label. The pictures have
+    // these: A and B stand for them.
+    let details = "2 things made from scans are not in this report: largest deviations (2 of \
                    this kind).";
     assert_eq!(missing(&pc), [details]);
     for (format, shown) in all_formats(&pc, &new_report(&pc), "kinds") {
@@ -1107,8 +1108,7 @@ fn what_was_made_from_a_scan_is_named_by_its_kind() {
         "3 other scan results are not in this report: section comparison, statistics of a wall thickness, wall thickness.",
         "1 point set is not in this report: spare.",
         "1 scan or model is not in this report because no scan comparison used it: points calculated in this project (",
-        "8 things made from scans are not in this report: label (4 of this kind), largest deviations (2 of this kind), \
-         section, slice.",
+        "4 things made from scans are not in this report: largest deviations (2 of this kind), section, slice.",
     ];
     assert_eq!(missing.len(), expected.len(), "{missing:#?}");
     assert!(missing.iter().zip(expected).all(|(line, start)| line.starts_with(start)), "{missing:#?}");

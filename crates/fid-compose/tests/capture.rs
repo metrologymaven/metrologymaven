@@ -1244,8 +1244,8 @@ fn block(path: &Path, side: usize, top: impl Fn(f64, f64) -> f64, under: impl Fn
 }
 
 /// A block whose scan has a dent of 0.1 mm on the top and a bump of 0.2 mm in the middle of the underside, compared
-/// with the one without them, and a report. The project has no colour map.
-fn bumpy_report(base: &Path, side: usize) -> String {
+/// with the one without them, and a report. The project has no colour map. Gives the report and the comparison.
+fn bumpy_report(base: &Path, side: usize) -> (String, String) {
     for folder in ["in", "out"] {
         std::fs::create_dir(base.join(folder)).unwrap();
     }
@@ -1272,9 +1272,16 @@ fn bumpy_report(base: &Path, side: usize) -> String {
         ("max_distance", n(0.002)),
         ("max_angle", n(1.)),
     ];
-    done(base, "compare.surface_cad@1", obj(&compare));
+    let compared = done(base, "compare.surface_cad@1", obj(&compare));
     let report = [("template", text("tmpl:char-table")), ("title", text("Block"))];
-    text_at(&done(base, "report.apply_template@1", obj(&report)), &["report_id"]).unwrap()
+    let report = text_at(&done(base, "report.apply_template@1", obj(&report)), &["report_id"]).unwrap();
+    (report, first_output(&compared))
+}
+
+fn first_output(result: &V) -> String {
+    let V::Obj(o) = result else { panic!() };
+    let V::Arr(outputs) = &o["outputs"] else { panic!() };
+    text_at(&outputs[0], &["element"]).unwrap()
 }
 
 /// Exports `report` as `name` with the command `report.export_<what>@1` in a session that `policy` holds for.
@@ -1319,7 +1326,7 @@ fn holds(file: &[u8], part: &[u8]) -> bool {
 fn a_report_has_pictures_of_its_comparison() {
     let base = temp_dir("report-pictures");
     let dir = new_project(&base);
-    let report = bumpy_report(&base, 21);
+    let (report, field) = bumpy_report(&base, 21);
     let export = |of: &str, what: &str, name: &str| export_under(&base, None, of, what, name, &[]);
     let read = |name: &str| std::fs::read(base.join("out").join(name)).unwrap();
 
@@ -1360,6 +1367,21 @@ fn a_report_has_pictures_of_its_comparison() {
     export(&report, "html", "b.html");
     assert_eq!(images_of(&String::from_utf8(read("b.html")).unwrap()), images);
 
+    // The labels that the project has on the comparison are at A and B, and one that is elsewhere has its own mark.
+    let search = [("field", text(&field)), ("count", n(1.)), ("separation", n(0.005))];
+    let found = first_output(&done(&base, "compare.extreme_search@1", obj(&search)));
+    done(&base, "compare.point_add_labels_extremes@1", obj(&[("extremes", text(&found))]));
+    export(&report, "html", "labels.html");
+    let labelled = String::from_utf8(read("labels.html")).unwrap();
+    for said in [
+        "Largest deviation (A in the picture, where the project has a label)",
+        "Smallest deviation (B in the picture, where the project has a label)",
+        "The labels that the project has on this comparison are in the picture too, as far as there is room.",
+    ] {
+        assert!(labelled.contains(said), "{said}: {labelled}");
+    }
+    assert!(!labelled.contains("label (2 of this kind)"), "{labelled}");
+
     // A report of the project as it is now draws a lost picture anew. One that is there already says that it is missing.
     let resolved = text_at(&first, &["report"]).unwrap();
     let lost = digests[0].strip_prefix("sha256:").unwrap().to_owned();
@@ -1395,7 +1417,7 @@ fn a_report_has_pictures_of_its_comparison() {
 fn a_report_without_a_picture_says_why() {
     let base = temp_dir("report-no-pictures");
     new_project(&base);
-    let report = bumpy_report(&base, 5);
+    let (report, _) = bumpy_report(&base, 5);
     let forbidden = Policy {
         recording: Some(Recording::Allowed),
         window_capture: Some(Permission::Allowed),

@@ -531,7 +531,7 @@ fn facts(
     let made_from = applied.behind.iter().flat_map(|b| &b.from);
     let made_from: Vec<String> = made_from.map(|id| names.of(id)).collect();
     let lettered = |what: &str, letter: fn(&Pictures) -> &String| match pictures {
-        Some(pictures) => format!("{what} ({} in the picture)", letter(pictures)),
+        Some(pictures) => format!("{what} ({})", letter(pictures)),
         None => what.to_owned(),
     };
     let (smallest, largest) =
@@ -648,6 +648,8 @@ pub(super) fn read(
     let mut out = Comparisons::default();
     let time = |id: &Uuid| super::import_time(host.store(), id).ok().flatten();
     let names = Names::new(tree, elements, view, &time);
+    // Those that can be read in a picture.
+    let mut labels = BTreeSet::new();
     for (id, actual, field) in fields() {
         // Its values are not in the report either. The stage of a run is never removed while it runs.
         if let Some(stage) = removed(view, tree, id).filter(|_| only.is_none()) {
@@ -688,6 +690,7 @@ pub(super) fn read(
         };
         let mut said = facts(actual, field, &names, &applied, drawn.as_ref(), places)?;
         if let Some(drawn) = drawn {
+            labels.extend(drawn.labels);
             out.pictures.insert(out.all.len(), Ok(drawn.all));
         }
         // Right below the name of the scan, before any number.
@@ -742,7 +745,7 @@ pub(super) fn read(
         if only.is_some_and(|only| !only.contains(id)) {
             continue;
         }
-        if !used.contains(id) {
+        if !used.contains(id) && !labels.contains(id) {
             not_shown.extend(unused(&names, id, element)?);
         }
     }

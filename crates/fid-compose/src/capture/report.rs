@@ -59,9 +59,11 @@ pub(crate) struct Picture {
 #[derive(Default)]
 pub(crate) struct Pictures {
     pub all: Vec<Picture>,
-    /// The letters of the largest and of the smallest deviation.
+    /// What the picture calls the places of the largest and of the smallest deviation.
     pub largest: String,
     pub smallest: String,
+    /// The labels of the project that can be read in one of them.
+    pub labels: BTreeSet<Uuid>,
 }
 
 /// The file that an earlier export stored for a key.
@@ -278,10 +280,14 @@ impl Drawer<'_> {
         let mut subject = self.subject(&what, placed()?, ctx)?;
         // Before anything else stands in the scene.
         let mut wanted = None;
+        let labelled: Vec<bool> =
+            (0..marks.len()).map(|n| subject.labels.as_ref().is_some_and(|l| l.is_labelled(n))).collect();
+        let mut labels = BTreeSet::new();
         let first = {
             let side = Side::along(dir, up);
             let view = fitted((side.dir, side.up), std::slice::from_ref(&subject), SIZE, false).map_err(Refusal)?;
             subject.place_labels(&view)?;
+            labels.extend(subject.labels.iter().flat_map(Labels::readable));
             let behind = subject.labels.as_ref().map(Labels::behind).unwrap_or_default();
             let hidden: Vec<&Mark> = marks.iter().zip(behind).filter(|(_, behind)| *behind).map(|(m, _)| m).collect();
             if !hidden.is_empty() {
@@ -289,6 +295,12 @@ impl Drawer<'_> {
             }
             let hidden: Vec<&str> = wanted.iter().flat_map(|(_, h)| h.iter().map(|m| m.letter.as_str())).collect();
             let mut lines = vec![format!("Isometric view, seen from {}. {}", side.from, what.letters())];
+            if snapshot.project.labels().any(|(_, label)| label.source == id) {
+                lines.push(
+                    "The labels that the project has on this comparison are in the picture too, as far as there is room."
+                        .to_owned(),
+                );
+            }
             lines.push(what.colours().to_owned());
             if !hidden.is_empty() {
                 let more = match wanted.as_ref().is_some_and(|(side, _)| side.is_some()) {
@@ -305,6 +317,7 @@ impl Drawer<'_> {
             let mut subject = self.subject(&what, placed()?, ctx)?;
             let view = fitted((side.dir, side.up), std::slice::from_ref(&subject), SIZE, false).map_err(Refusal)?;
             subject.place_labels(&view)?;
+            labels.extend(subject.labels.iter().flat_map(Labels::readable));
             let behind = subject.labels.as_ref().map(Labels::behind).unwrap_or_default();
             let still: Vec<&str> =
                 marks.iter().zip(behind).filter(|(_, behind)| *behind).map(|(m, _)| m.letter.as_str()).collect();
@@ -314,11 +327,20 @@ impl Drawer<'_> {
             }
             all.push(self.draw(&what, subject, &side, view, lines, ctx)?);
         }
-        let smallest = if marks.len() == 1 { "A" } else { "B" };
-        Ok(Some(Pictures { all, largest: "A".to_owned(), smallest: smallest.to_owned() }))
+        // The same letter for both if there is one place.
+        let named = |at: usize| {
+            let at = at.min(marks.len().saturating_sub(1));
+            let letter = if at == 0 { "A" } else { "B" };
+            match labelled.get(at) {
+                Some(true) => format!("{letter} in the picture, where the project has a label"),
+                _ => format!("{letter} in the picture"),
+            }
+        };
+        Ok(Some(Pictures { all, largest: named(0), smallest: named(1), labels }))
     }
 
     fn subject(&self, what: &Comparison<'_>, placed: placed::Placed, ctx: &HandlerCtx) -> Result<Subject, Unpictured> {
+        let pose = Transform::Rigid(placed.pose);
         let cancelled = || ctx.cancel().is_cancelled();
         let mut subject = mapped_subject(what.id, what.map, true, false, what.snapshot, placed, &cancelled)
             .map_err(|e| if cancelled() { Unpictured::Cancelled } else { e.into() })?;
@@ -326,7 +348,11 @@ impl Drawer<'_> {
             // A picture can be taken out of the report.
             legend.remarks.push("Scale chosen by the report, no tolerance".to_owned());
         }
-        subject.labels = Some(Labels::marks(what.marks, what.field.digest(), what.map.input().display_unit)?);
+        let own = what.snapshot.project.labels();
+        let unit = what.map.input().display_unit;
+        let place = |p| pose.apply_point(&p).ok();
+        let field = (what.id, what.field.digest());
+        subject.labels = Some(Labels::with_marks(what.marks, field, own, unit, &place)?);
         Ok(subject)
     }
 

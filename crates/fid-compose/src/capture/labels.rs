@@ -19,6 +19,7 @@ use fid_view::{
     draw::{cross, dot, sub, unit, Mesh, Point, Scene},
     state::{Projection, ViewState},
 };
+use std::collections::BTreeSet;
 
 pub(super) struct Labels {
     contents: Vec<Content>,
@@ -26,6 +27,8 @@ pub(super) struct Labels {
     placed: Option<Placed>,
     /// Whether a point of a cloud hides what lies behind it.
     solid_points: bool,
+    /// The labels of the project that each letter of a report stands for, by the place of the letter in `contents`.
+    lettered: Vec<Vec<Uuid>>,
 }
 
 /// A place of a field that a report names by a letter.
@@ -104,17 +107,42 @@ impl Labels {
             let template = Template::new(vec![number]).map_err(|_| legend::Error::Stale)?;
             contents.push(resolve(&source, &template, unit, &pen)?);
         }
-        Ok(Self { contents, pen, placed: None, solid_points: false })
+        Ok(Self { contents, pen, placed: None, solid_points: false, lettered: Vec::new() })
     }
 
-    /// The letters of `marks` with the deviation at each. `digest` is that of the field they are read from.
-    pub fn marks(marks: &[Mark], digest: fid_types::Digest, unit: LengthUnit) -> Result<Self, Refusal> {
+    /// The letters of `marks` with the deviation at each, then the labels among `all` that were read from `field`, which
+    /// has the digest `digest`. A label at the place of a letter with the same deviation is not drawn beside it: the
+    /// letter stands for both.
+    pub fn with_marks(
+        marks: &[Mark],
+        (field, digest): (Uuid, fid_types::Digest),
+        all: impl Iterator<Item = (Uuid, Label)>,
+        unit: LengthUnit,
+        place: &dyn Fn(Point) -> Option<Point>,
+    ) -> Result<Self, Refusal> {
+        // A label keeps the coordinates of the point that it was read from. This is only for rounding, in metres.
+        const SAME: f64 = 1e-9;
+        let mut own: Vec<(Uuid, Label)> = all.filter(|(_, l)| l.source == field).collect();
         let pen = Pen::new()?;
         let template = Template::new(vec![Field::Name, Field::Deviation]).map_err(|_| legend::Error::Stale)?;
-        let content = |(id, mark): (u128, &Mark)| {
+        let (mut contents, mut lettered) = (Vec::new(), Vec::new());
+        for (n, mark) in (0..).zip(marks) {
+            let id = Uuid::from_u128(MARK_ID + n);
+            let at_mark = |p: Point| p.iter().zip(mark.at).all(|(a, b)| (a - b).abs() <= SAME);
+            let here = |l: &Label| {
+                !l.stale
+                    && l.value == Some(mark.deviation)
+                    && l.quantity == "deviation"
+                    && place(l.anchor).is_some_and(at_mark)
+            };
+            let (at_it, others): (Vec<_>, Vec<_>) = own.into_iter().partition(|(_, label)| here(label));
+            own = others;
+            let notes: BTreeSet<&str> = at_it.iter().filter_map(|(_, label)| label.note.as_deref()).collect();
+            let notes = notes.into_iter().collect::<Vec<_>>().join("; ");
+            lettered.push(at_it.iter().map(|(id, _)| *id).collect());
             let deviation = Some(Quantity { metres: mark.deviation, from: Provenance::Computed });
             let source = Source {
-                id: Uuid::from_u128(MARK_ID + id),
+                id,
                 digest,
                 name: Some(mark.letter.clone()),
                 anchor_m: mark.at,
@@ -122,12 +150,25 @@ impl Labels {
                 state: None,
                 evidence: Evidence::default(),
                 interpretation: None,
-                note: None,
+                note: Some(notes).filter(|notes| !notes.is_empty()),
             };
-            resolve(&source, &template, unit, &pen)
-        };
-        let contents = (0..).zip(marks).map(content).collect::<Result<_, _>>()?;
-        Ok(Self { contents, pen, placed: None, solid_points: true })
+            contents.push(resolve(&source, &template, unit, &pen)?);
+        }
+        contents.extend(Self::of(field, own.into_iter(), unit, place)?.contents);
+        Ok(Self { contents, pen, placed: None, solid_points: true, lettered })
+    }
+
+    /// Whether the letter at the place `n` of the list stands for a label of the project too.
+    pub fn is_labelled(&self, n: usize) -> bool {
+        self.lettered.get(n).is_some_and(|labels| !labels.is_empty())
+    }
+
+    /// The labels of the project that can be read in the picture, itself or by the letter that stands for them.
+    pub fn readable(&self) -> BTreeSet<Uuid> {
+        let Some(placed) = &self.placed else { return BTreeSet::new() };
+        let gone: BTreeSet<Uuid> = placed.hidden().chain(placed.covered()).collect();
+        let shown = self.contents.iter().enumerate().filter(|(_, c)| !gone.contains(&c.id));
+        shown.flat_map(|(n, c)| self.lettered.get(n).cloned().unwrap_or_else(|| vec![c.id])).collect()
     }
 
     /// Which labels, by their place in the list, have their point behind something in the view that they were placed in.
@@ -233,8 +274,8 @@ impl Labels {
         V::Arr(self.contents.iter().map(one).collect())
     }
 }
-/// Of the first mark. It names no project entity.
-const MARK_ID: u128 = 0x4d61_726b_0000_8000_8000_0000_0000_0001;
+/// Of the first mark. It names no project entity. The smallest ID gets its place in the picture first.
+const MARK_ID: u128 = 0x0000_0000_0000_8000_8000_0000_0000_0001;
 const LABELS_ID: Uuid = Uuid::from_u128(0x4c61_6265_6c73_8000_8000_0000_0000_0001);
 const FAR: &str = "behind the surface";
 /// The key of the open mark.
