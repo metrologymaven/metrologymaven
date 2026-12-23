@@ -392,7 +392,7 @@ impl Authorised {
 ///    not pending, names another command or major, or whose parameters commitment differs from
 ///    `params` is `policy/bad_approval`. Then the class check ([`authorise_class`]) applies to
 ///    the one who approves; then [`Decision::RunApproved`].
-/// 4. [`Ask::Run`]: the class check, then [`Decision::Run`].
+/// 4. [`Ask::Run`]: the class check, then [`Decision::Run`]. [`Ask::Host`] the same, without check 1.
 ///
 /// Pure: commits nothing and changes no request. Both [`Approval`] and [`Filing`] carry
 /// the head they were decided at; the commit stage must re-check it when it appends.
@@ -405,7 +405,8 @@ pub fn authorise(
     view: &dyn StateView,
 ) -> Result<Authorised, BusError> {
     let principal = table.derive_principal(channel)?;
-    if is_mcp_channel(channel.kind()) || principal.kind() == PrincipalKind::Agent {
+    let on_mcp = is_mcp_channel(channel.kind()) || principal.kind() == PrincipalKind::Agent;
+    if on_mcp && ask != Ask::Host {
         // D-035: to an MCP or agent caller a `never` command does not exist, so it is refused
         // as unknown before anything else (an approval would otherwise answer
         // `policy/bad_approval` and so reveal the command).
@@ -421,7 +422,7 @@ pub fn authorise(
             authorise_class(&principal, def)?;
             Decision::RunApproved(approval)
         }
-        Ask::Run => {
+        Ask::Run | Ask::Host => {
             authorise_class(&principal, def)?;
             Decision::Run
         }
@@ -435,6 +436,9 @@ pub fn authorise(
 pub enum Ask<'a> {
     /// Run the command.
     Run,
+    /// The same for a call that the host makes itself for the program run it carries out
+    /// ([`crate::pipeline::Invocation::for_run`]): the caller need not see that there is such a command.
+    Host,
     /// Run it as the approval of this request.
     Approve(&'a RequestId),
     /// Do not run it: file a request for it.

@@ -340,6 +340,7 @@ pub(crate) fn build_submitted_job(
                     &cstate.route,
                     cstate.agent_sid.as_ref(),
                     bus.branches.as_deref(),
+                    (inv.command.as_str(), bus.journal.as_ref()),
                 )?;
                 // Re-check idempotency in case an identical retry committed while the job ran.
                 if let Some((ref key, req_args)) = cstate.idempotency {

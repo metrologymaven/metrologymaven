@@ -44,8 +44,8 @@ use fid_bus::error::{
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
 use fid_journal::branch::{
-    command_defs, plan_coediting, plan_create, plan_protect, Actor, BranchError, BranchEvent, Branches, EntryOrigin,
-    EventSource, CREATE_BRANCH, LIST_BRANCHES, MAIN, PROTECT_BRANCH, SET_BRANCH_COEDITING,
+    command_defs, plan_coediting, plan_create, plan_protect, plan_run_branch, Actor, BranchError, BranchEvent,
+    Branches, EntryOrigin, EventSource, CREATE_BRANCH, LIST_BRANCHES, MAIN, PROTECT_BRANCH, SET_BRANCH_COEDITING,
 };
 use fid_journal::diff::{BranchDiff, CancelFlag, DiffError, DiffOptions};
 use fid_types::Digest;
@@ -182,7 +182,12 @@ pub fn run(
         Op::List => return Ok((Vec::new(), b.to_value())),
         Op::Create => {
             let name = text(params, "name")?;
-            let planned = plan_create(&b, name, text(params, "from")?, &is_head);
+            let from = text(params, "from")?;
+            let planned = if ctx.for_run() {
+                plan_run_branch(&b, name, from, &is_head)
+            } else {
+                plan_create(&b, name, from, &is_head)
+            };
             (Some(planned.map_err(|e| unread.take().unwrap_or_else(|| to_bus_error(&e)))?), name)
         }
         Op::Protect => {

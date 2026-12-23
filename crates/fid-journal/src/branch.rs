@@ -42,6 +42,8 @@ pub const NAME_PATTERN: &str = "^[a-z0-9][a-z0-9/_.-]{0,99}$";
 pub const MAX_NAME_BYTES: usize = 100;
 /// The namespace of agent branches.
 pub const AGENT_PREFIX: &str = "agent/";
+/// The branches of program runs.
+pub const RUN_PREFIX: &str = "run/";
 /// The branch every project starts with.
 pub const MAIN: &str = "main";
 /// JSON Schema pattern of an agent session ID.
@@ -187,6 +189,20 @@ impl BranchName {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Whether this is the name that a program run gives its branch: `run/<UUIDv7>`. Who may write on it is for
+    /// the bus to say, from the first entry there (D-072).
+    pub fn is_run(&self) -> bool {
+        let Some(id) = self.0.strip_prefix(RUN_PREFIX) else { return false };
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        id.len() == 36
+            && id.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                14 => b == b'7',
+                19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
+                _ => hex(b),
+            })
     }
 
     /// `Agent` for a name in the `agent/` namespace, else `Human`.
@@ -638,6 +654,32 @@ pub fn plan_create(
     if name.owner() == Owner::Agent {
         return Err(bad(format!("{name}: the agent/ namespace is reserved for the bus routing module")));
     }
+    if name.is_run() {
+        return Err(bad(format!("{name}: only the start of a program run makes such a branch")));
+    }
+    planned(b, name, from, is_head)
+}
+
+/// The branch `name` of a program run at `from`, for the code that starts the run, whoever asked for it (D-072).
+pub fn plan_run_branch(
+    b: &Branches,
+    name: &str,
+    from: &str,
+    is_head: &dyn Fn(&Digest) -> bool,
+) -> Result<BranchEvent, BranchError> {
+    let name = BranchName::parse(name)?;
+    if !name.is_run() {
+        return Err(bad(format!("{name}: the branch of a program run is {RUN_PREFIX}<UUIDv7>")));
+    }
+    planned(b, name, from, is_head)
+}
+
+fn planned(
+    b: &Branches,
+    name: BranchName,
+    from: &str,
+    is_head: &dyn Fn(&Digest) -> bool,
+) -> Result<BranchEvent, BranchError> {
     if b.table.contains_key(&name) {
         return Err(bad(format!("{name} exists already; branch names are never reused")));
     }
@@ -769,5 +811,32 @@ mod tests {
         // The same event from a handler is refused.
         let forged = EntryOrigin { source: EventSource::Handler, command: CREATE_BRANCH.into(), ..route };
         assert_eq!(b.clone().apply(&forged, &e).unwrap_err().reason(), "invariant_violated");
+    }
+
+    /// D-072: whoever starts a program run gets the branch of it, and only the start of a run makes one.
+    #[test]
+    fn a_run_branch_comes_only_from_the_start_of_a_run() {
+        let b = Branches::genesis(head());
+        let known = |d: &Digest| *d == head();
+        let from = head();
+        let run = "run/01900000-0000-7000-8000-000000000001";
+        let e = plan_run_branch(&b, run, from.as_str(), &known).unwrap();
+        for kind in [PrincipalKind::Agent, PrincipalKind::Script, PrincipalKind::Human] {
+            let made = EntryOrigin {
+                kind,
+                command: CREATE_BRANCH.into(),
+                major: 1,
+                class: SideEffect::W1,
+                branch: "main".into(),
+                source: EventSource::Handler,
+                human_assertion: None,
+            };
+            b.clone().apply(&made, &e).unwrap();
+        }
+        assert_eq!(plan_create(&b, run, from.as_str(), &known).unwrap_err().reason(), "bad_branch_name");
+        let upper = run.replace('0', "A");
+        for name in ["side", "run/1", "run/01900000-0000-4000-8000-000000000001", "agent/claude/1", &upper] {
+            assert!(plan_run_branch(&b, name, from.as_str(), &known).is_err(), "{name}");
+        }
     }
 }

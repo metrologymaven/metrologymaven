@@ -32,8 +32,8 @@ use fid_bus::route::{
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest as canon_digest, digest_bytes, parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::branch::{
-    command_defs as branch_command_defs, plan_coediting, plan_create, Actor, BranchName, EventSource, CREATE_BRANCH,
-    SET_BRANCH_COEDITING,
+    command_defs as branch_command_defs, plan_coediting, plan_create, plan_run_branch, Actor, BranchName, EventSource,
+    CREATE_BRANCH, SET_BRANCH_COEDITING,
 };
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, RecordingFlag, Streams};
 use fid_journal::{
@@ -3207,4 +3207,144 @@ fn close_session_during_in_flight_first_commit_prevents_branch_collision() {
     assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None, "closed S1 stays unbound");
     assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
     assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
+}
+
+// ------------------------------------------------------------------ the branch of a program run (D-072)
+
+const RUN_BRANCH: &str = "run/01900000-0000-7000-8000-000000000001";
+
+/// `journal.create_branch@1`: the branch of a run for the host that starts one, else the plain command.
+struct CreateHandler(Arc<BranchHook>);
+
+impl Handler for CreateHandler {
+    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        let CValue::Obj(p) = params.value() else { panic!("params not object") };
+        let (Some(CValue::Str(name)), Some(CValue::Str(from))) = (p.get("name"), p.get("from")) else { panic!() };
+        let table = self.0.branches().map_err(HandlerError::Refused)?;
+        let known = |_: &fid_types::Digest| true;
+        let planned = if ctx.for_run() {
+            plan_run_branch(&table, name, from, &known)
+        } else {
+            plan_create(&table, name, from, &known)
+        };
+        let e = planned.map_err(|e| HandlerError::Failed(Detail::new(&e.to_string())))?;
+        Ok(vec![Event::new(EventType::new(e.type_id()).unwrap(), e.body())])
+    }
+}
+
+/// `program.run@1` as far as the bus reads it: `RunStarted` with who started the run.
+struct StartHandler;
+
+impl Handler for StartHandler {
+    fn run(&self, _view: &dyn StateView, _params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        let record = CValue::Obj(Obj::from([("principal".to_string(), ctx.principal().reference().to_value())]));
+        let body = CValue::Obj(Obj::from([("record".to_string(), record)]));
+        Ok(vec![Event::new(EventType::new("RunStarted").unwrap(), body)])
+    }
+}
+
+/// A bus whose sessions have `open` as their branch, with the commands above.
+fn run_bus(alog: PathBuf, journal: &Arc<Journal>, hook: &Arc<BranchHook>, open: &str) -> Bus {
+    let mut all = defs_with_branch_cmds();
+    let start = all.iter().find(|d| d.id == "test.write").unwrap().to_value();
+    let CValue::Obj(mut start) = start else { panic!("a command is an object") };
+    start.insert("id".into(), CValue::Str("program.run".into()));
+    start.insert("effects".into(), CValue::Arr(vec![CValue::Str("RunStarted".into())]));
+    all.push(CommandDef::from_value(CValue::Obj(start.clone())).unwrap());
+    start.insert("id".into(), CValue::Str("project.finalise_run".into()));
+    start.insert("mcp_projection".into(), CValue::Str("never".into()));
+    all.push(CommandDef::from_value(CValue::Obj(start.clone())).unwrap());
+    start.insert("id".into(), CValue::Str("test.hidden".into()));
+    all.push(CommandDef::from_value(CValue::Obj(start)).unwrap());
+    let mut handlers = HandlerSet::new();
+    for d in all.clone() {
+        let handler: Box<dyn Handler> = match d.id.as_str() {
+            CREATE_BRANCH => Box::new(CreateHandler(Arc::clone(hook))),
+            "program.run" | "project.finalise_run" | "test.hidden" => Box::new(StartHandler),
+            _ => Box::new(ResultWriteHandler { calls: Arc::default(), return_result: false }),
+        };
+        handlers.register(d, handler).unwrap();
+    }
+    let catalogue =
+        Catalogue::from_json(&std::fs::read(root().join("fixtures/core/bus/unit/catalogue.json")).unwrap()).unwrap();
+    let table = CommandTable::build(MANIFEST, with_requests(all), catalogue, &ContextTypes::new()).unwrap();
+    assert!(table.compile_errors().is_empty(), "{:?}", table.compile_errors());
+    let activity = Arc::new(ActivityLog::new(alog, ActivityLogConfig::default(), manifests()));
+    let router = SessionRouter::with_branches(bname(open), Arc::clone(hook) as Arc<dyn BranchState>);
+    let mut bus = Bus::new(BusParts {
+        table: Arc::new(table),
+        handlers,
+        router: Arc::new(router),
+        journal: Arc::clone(journal) as Arc<dyn RecordJournal>,
+        streams: Streams::with_flag(activity, Arc::new(RecordingFlag::new())),
+        env: Arc::new(Env { mono: AtomicU64::new(1) }) as Arc<dyn BusEnv>,
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus.register_hook(Arc::clone(hook) as Arc<dyn CommitHook>);
+    bus.set_branch_state(Arc::clone(hook) as Arc<dyn BranchState>);
+    bus
+}
+
+/// D-072: the branch of a program run is the agent's own if that agent started the run, which the first entry
+/// there says. Only the start of a run makes such a branch, and only `program.run` begins it.
+#[test]
+fn a_run_branch_belongs_to_the_agent_that_started_the_run() {
+    let (dir, project_root) = fixture_route_project("run-branch");
+    let main_head = fixture_expected_head();
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let project = run_bus(dir.0.join("alog1"), &journal, &hook, MAIN);
+    let running = run_bus(dir.0.join("alog2"), &journal, &hook, RUN_BRANCH);
+    let mut sessions = SessionTable::new();
+    let mine = mcp_channel(&mut sessions, "mcp-1", "agent-1", "Claude Code");
+    let other = mcp_channel(&mut sessions, "mcp-2", "agent-2", "Claude Code");
+    let view = |branch: &str| LiveView { journal: Arc::clone(&journal), branch: branch.to_string() };
+    let on = |bus: &Bus, ch: &TestChannel, branch: &str, inv: &Invocation| {
+        bus.execute(&Call { sessions: &sessions, channel: ch, view: &view(branch), roots: &NoRoots }, inv)
+    };
+    let from = fid_types::Digest::from_bytes(main_head.0).to_string();
+    let create = |name: &str, for_run: bool| Invocation {
+        for_run,
+        ..Invocation::new(cid("journal.create_branch@1"), json(&format!(r#"{{"from":"{from}","name":"{name}"}}"#)))
+    };
+    let start = Invocation { command: cid("program.run@1"), ..write("part", 1) };
+
+    // A plain command makes no such branch, and the start of a run makes no other.
+    assert!(on(&project, &mine, MAIN, &create(RUN_BRANCH, false)).is_err());
+    assert!(on(&project, &mine, MAIN, &create("side", true)).is_err());
+    assert!(on(&project, &mine, MAIN, &create("run/mine", true)).is_err());
+    assert!(hook.branches().unwrap().get(RUN_BRANCH).is_none());
+
+    entry(on(&project, &mine, MAIN, &create(RUN_BRANCH, true)).unwrap());
+    let refused = |r| assert_err(r, "policy", "agent_write_forbidden");
+    refused(on(&running, &mine, RUN_BRANCH, &write("bore", 1)));
+    let forked = StaticView(main_head);
+    let at_fork = Call { sessions: &sessions, channel: &mine, view: &forked, roots: &NoRoots };
+    let first = entry(running.execute(&at_fork, &start).unwrap());
+    let second = entry(on(&running, &mine, RUN_BRANCH, &write("bore", 1)).unwrap());
+    let header = load_header_by_hash(&journal, second);
+    assert_eq!((header.branch.as_str(), header.logical_parent), (RUN_BRANCH, Some(first)));
+    assert!(!header.agent_coedited);
+
+    // The outcome is written by a command that the agent does not see: the host sends it. No other hidden
+    // command goes that way.
+    let hidden = |command: &str, for_run| Invocation { command: cid(command), for_run, ..write("part", 1) };
+    let unknown = |r| assert_err(r, "not_found", "unknown_command");
+    unknown(on(&running, &mine, RUN_BRANCH, &hidden("project.finalise_run@1", false)));
+    unknown(on(&running, &mine, RUN_BRANCH, &hidden("test.hidden@1", true)));
+    refused(on(&running, &other, RUN_BRANCH, &hidden("project.finalise_run@1", true)));
+    let second = entry(on(&running, &mine, RUN_BRANCH, &hidden("project.finalise_run@1", true)).unwrap());
+
+    // Another agent writes nothing there, not by starting a run on it either.
+    refused(on(&running, &other, RUN_BRANCH, &write("bore", 2)));
+    refused(on(&running, &other, RUN_BRANCH, &start));
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), RUN_BRANCH).unwrap(), Some(second));
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap(), Some(main_head));
+    assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
+
+    // The branches are the same when the project is read again.
+    let again = BranchHook::from_journal(&journal).unwrap();
+    assert_eq!(again.branches().unwrap(), hook.branches().unwrap());
 }

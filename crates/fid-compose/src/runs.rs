@@ -173,7 +173,9 @@ impl RunBus for Session<'_> {
         let def = manifest.commands.get(&CommandRef { id: name.to_owned(), major: inv.command.major() });
         let writes = def.is_none_or(|d| !matches!(d.side_effect, SideEffect::R0 | SideEffect::R1));
         self.pins.on(inv.program_step.as_ref().map(|at| (at.step.clone(), writes)));
-        let reply = port.call(&call);
+        // The branch of the run: nobody else can make one.
+        let starts = branch == WORKING_BRANCH && name == "journal.create_branch";
+        let reply = if starts { port.call_for_run(&call) } else { port.call(&call) };
         self.pins.on(None);
         let done = match &reply {
             ApiReply::Committed { result, .. } => Some(result.as_ref()),

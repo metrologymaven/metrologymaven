@@ -318,7 +318,9 @@ impl StagedFold for BranchStage<'_> {
                     return Err(invariant("session_header entry cannot carry agent_coedited"));
                 }
             } else if hdr.principal.kind == PrincipalKind::Agent {
-                if bname.owner() != Owner::Agent && !is_promotion_entry(hdr, events) {
+                if bname.is_run() && !hdr.agent_coedited {
+                    // The bus has read from the first entry of the branch that this agent started the run.
+                } else if bname.owner() != Owner::Agent && !is_promotion_entry(hdr, events) {
                     let has_opt_in = self.copy.coediting(bname.as_str()).is_some_and(|set| !set.is_empty());
                     if !hdr.agent_coedited || !has_opt_in {
                         return Err(BusError::Policy(
@@ -584,6 +586,12 @@ impl SessionRouter {
             Some(bs) => Some(bs.branches()?),
             None => None,
         };
+
+        // 0. The bus of a program run works on the branch of the run alone (D-072). That the agent started it
+        // is checked by the bus itself.
+        if open.is_run() {
+            return Ok(RouteTarget { branch: open, coedited: false, create_agent_branch: None, promotion: false });
+        }
 
         // 1. Check recorded co-editing opt-in first (REQ-002, AC-2).
         // Never swallow errors from `branch_session_id`.

@@ -311,6 +311,7 @@ pub struct HandlerCtx {
     principal: Principal,
     review_branch: Option<fid_journal::branch::BranchName>,
     commit_branch: Option<String>,
+    for_run: bool,
     before_request: bool,
     seed: u64,
     cancel: CancelToken,
@@ -336,6 +337,7 @@ impl HandlerCtx {
             cancel,
             review_branch: None,
             commit_branch: None,
+            for_run: false,
             before_request: false,
             reservation: Arc::default(),
             session: channel.session().number(),
@@ -402,6 +404,16 @@ impl HandlerCtx {
     pub(crate) fn with_commit_branch(mut self, branch: Option<&str>) -> Self {
         self.commit_branch = branch.map(str::to_owned);
         self
+    }
+
+    pub(crate) fn with_for_run(mut self, for_run: bool) -> Self {
+        self.for_run = for_run;
+        self
+    }
+
+    /// Whether the host makes this call itself for a program run ([`crate::pipeline::Invocation::for_run`]).
+    pub fn for_run(&self) -> bool {
+        self.for_run
     }
 
     pub(crate) fn with_review_branch(mut self, branch: Option<fid_journal::branch::BranchName>) -> Self {
