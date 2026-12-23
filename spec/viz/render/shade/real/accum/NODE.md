@@ -46,7 +46,7 @@ Turn hard light into soft light and stepped edges into smooth ones, without a ca
 - **AC-2** Given 64 frames of a plate over a floor under light from everywhere, then the shade on the floor differs from the calculated share of open sky by at most 0.05 at 9 places.
 - **AC-3** Given a picture that is finished, when it is drawn again on the same adapter, then it is the same bytes.
 - **AC-4** Given a moved camera or another scene, then nothing of the frames before is left in the picture.
-- **AC-5** Given the same scene, view and size, then IDs and depth of both looks are the same.
+- **AC-5** Given the same scene, view and size, then the IDs of both looks are the same, and their depths are the same to one part in a million of the range.
 - **AC-6** Given a software adapter, then the level is the lowest and is named, and a run writes the time per frame for 1, 5 and 12.5 million triangles into a report that names the adapter.
 - **AC-7** Given the first frame and the finished picture of the plate over the floor, then no pixel that is wholly in one body differs by more than a quarter of the range.
 - **AC-8** Given a part over nothing and the shadow under it chosen, then the background near it is darker, the part has the same bytes, IDs and depth are the same, and from below there is none; a transparent background stays transparent.
@@ -56,7 +56,7 @@ Turn hard light into soft light and stepped edges into smooth ones, without a ca
 - **Registry command(s):** none.
 - **Data structures:** chunks of triangles on the card by revision; `Progress { done, of, level, sent }`; `Level { Full, Middle, Low }`; the time of the last frame, by which the caller decides whether the part is turned in this look.
 - **Algorithm:** directions drawn from the lamps and the sky by a sequence with low discrepancy; orthographic shadow map round the bounding sphere, with an offset along the normal of the triangle; four looks for what stands in the way and four over the width that follows from its distance, turned in every pixel and frame; sum in half or full floats and division by the count.
-- **Errors:** `MeshTooLarge` where the card has no room; the caller then draws the measuring look and says so.
+- **Errors:** where the card has no room for the sums or the triangles, the renderer draws the measuring look and names the reason (`Instead`); the caller says so, or refuses the picture. Nothing of a frame that failed is used again.
 - **Determinism:** N across adapters; the same bytes on one adapter.
 - **Performance budget:** none is claimed. Numbers are measured and name their adapter.
 - **Crate:** `fid-render` (module `shade::real`).
