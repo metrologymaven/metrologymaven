@@ -43,6 +43,7 @@ Finds the largest positive and largest negative deviations in a field or a regio
 - **REQ-SCAN.CMP.EXTR-001** When `compare.extreme_search@1` runs with count N and separation s in metres, the system shall report up to N positive extremes chosen greedily in descending value order, accepting a candidate only if it is at least s from every already accepted positive extreme, and likewise up to N negative extremes in ascending value order.
 - **REQ-SCAN.CMP.EXTR-002** Each reported extreme shall carry its position in metres, value in metres and point index in the field.
 - **REQ-SCAN.CMP.EXTR-003** Only `VALID` values inside the optional selection shall be candidates; if fewer than N separated candidates exist, the system shall report those found and the shortfall.
+- **REQ-SCAN.CMP.EXTR-006** Where points of the field, inside the optional selection, were not judged because the search for their nearest nominal point had no answer, the result shall give their number and say that the largest deviation can be among them.
 - **REQ-SCAN.CMP.EXTR-004** The search shall create an extremes element referencing the field digest and shall be recomputed by the dependency graph when the field changes.
 - **REQ-SCAN.CMP.EXTR-005** The search shall be determinism class D0, with equal values ordered by lowest point index.
 
@@ -52,6 +53,7 @@ Finds the largest positive and largest negative deviations in a field or a regio
 - **AC-2** Given the same field with separation 0, then the three positive extremes all come from the +0.3 mm bump.
 - **AC-3** Given a selection covering only one bump, only that bump's peak is reported as positive.
 - **AC-4** Given a field with ties, results are ordered by lowest index and repeat runs are byte-identical.
+- **AC-6** Given a field in which 2 of 40 points were not judged, the result says so with that number (`crates/fid-scan-cmd/tests/not_judged.rs`).
 - **AC-5** (replay) Exact replay of AC-1 yields `IDENTICAL`.
 
 ## Design
