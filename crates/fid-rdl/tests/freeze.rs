@@ -61,7 +61,6 @@ impl FreezeJournal for Journal {
 struct World {
     /// The digest of the directory that was reviewed.
     source: String,
-    human: bool,
     files: Dir,
     frozen: FrozenReleases,
     supplied: Vec<String>,
@@ -71,7 +70,6 @@ struct World {
 fn world() -> World {
     World {
         source: suite_digest(),
-        human: true,
         files: Dir::default(),
         frozen: FrozenReleases::default(),
         supplied: Vec::new(),
@@ -114,7 +112,7 @@ impl World {
 
     fn freeze_as(&mut self, name: &str, selection: &[u8], result: &str) -> Result<(String, u32), FreezeError> {
         let mut journal = std::mem::take(&mut self.journal);
-        let mut ctx = FreezeCtx { human: self.human, inputs: self.inputs(selection), journal: &mut journal };
+        let mut ctx = FreezeCtx { inputs: self.inputs(selection), journal: &mut journal };
         let params = params(name, &self.source, result);
         let done = freeze_release(&mut ctx, params);
         self.journal = journal;
@@ -285,14 +283,6 @@ fn a_release_that_is_too_large() {
     assert_eq!(w.refused("rdl-release-1.0.0", ids[..40_000].join("\n").as_bytes()).code(), "file_unreadable");
 }
 
-/// AC-4, the part of the command: whoever is no person gets nothing done.
-#[test]
-fn ac4_only_a_person_freezes() {
-    let mut w = world();
-    w.human = false;
-    assert_eq!(w.refused(NAME, &selection()), FreezeError::PrincipalNotHuman);
-}
-
 /// REQ-006: the name of a candidate says that nobody approved it.
 #[test]
 fn a_candidate_is_not_frozen_under_its_name() {
@@ -312,7 +302,7 @@ fn a_stopped_command_and_a_journal_that_is_down_store_nothing() {
     let mut journal = Journal::default();
     let inputs = FreezeInputs { cancelled: &stop, ..w.inputs(&selection()) };
     let params = params(NAME, &suite_digest(), &suite_digest());
-    let mut ctx = FreezeCtx { human: true, inputs, journal: &mut journal };
+    let mut ctx = FreezeCtx { inputs, journal: &mut journal };
     assert_eq!(freeze_release(&mut ctx, params), Err(FreezeError::Cancelled));
     assert!(journal.events.is_empty());
     let mut w = world();

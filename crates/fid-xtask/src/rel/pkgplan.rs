@@ -4,7 +4,7 @@
 //! Build results are one JSON object per file with os, arch, package and status.
 
 mod builds;
-mod matrix;
+pub(super) mod matrix;
 
 use crate::plat_matrix_tiers::Tier;
 use crate::rel::version::parse_version;
@@ -251,7 +251,7 @@ fn finish(result: Result<bool, String>) -> ExitCode {
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
-        Err(e) if e.starts_with("PLAN-") => {
+        Err(e) if e.starts_with("PLAN-") || e.starts_with("PKG-") => {
             eprintln!("{e}");
             ExitCode::FAILURE
         }

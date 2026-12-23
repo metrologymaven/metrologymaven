@@ -856,7 +856,8 @@ mod tests {
                 self.2
             }
         }
-        let base = std::env::temp_dir().join(format!("fid-store-drive-{}", new_uuid()));
+        // Without the link that it goes through on macOS.
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!("fid-store-drive-{}", new_uuid()));
         fs::create_dir(&base).unwrap();
         let target = |name: &str| Target(base.clone(), name.to_owned(), FolderId::of_path(&base).unwrap());
         let quiet = Store::create_into(&target("a"), |_| Ok(())).unwrap();

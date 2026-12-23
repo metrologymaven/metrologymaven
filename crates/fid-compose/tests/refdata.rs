@@ -157,6 +157,7 @@ fn a_selection_a_release_of_the_host_and_what_is_refused() {
     // The host names it 9.0.0, but its file has another name.
     assert_eq!(code(ask(&mut t, RUN, &[("release", "rdl-release-9.0.0")])), Some(ErrorCode::ValidationError));
     assert_eq!(code(ask(&mut t, RUN, &[("mpe_table", "loose@1")])), Some(ErrorCode::ValidationError));
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 

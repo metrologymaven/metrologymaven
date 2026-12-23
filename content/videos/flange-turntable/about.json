@@ -1,0 +1,86 @@
+{
+ "adapter": "software / llvmpipe (LLVM 20.1.2, 256 bits)",
+ "animation_sha256": "7f0d9f315b83451a5142dc7a7f87fce91e1ad2e36c256c3e7494a680fb63eed3",
+ "colormap_digest": "sha256:0fe7e4db2d668ac56fb14990aa2568212359d3ced5725b73207c81c70884f950",
+ "field_digest": "sha256:0511a69f884a554e488a230f18f805e8d7e2b9bf180966d87a35c850eb920147",
+ "fps": 15,
+ "frame_count": 180,
+ "height": 1080,
+ "legend": {
+  "colormap": "sha256:0fe7e4db2d668ac56fb14990aa2568212359d3ced5725b73207c81c70884f950",
+  "content": "sha256:abcb8dab989915ebcb8a8dcd2a09694c8fc9adad9d7fb51bf251dd897f6444e3",
+  "facts": {
+   "beyond_scale": "59",
+   "largest_m": 0.00018338490360586418,
+   "no_data": "0",
+   "outside_limits": null,
+   "total": "60274",
+   "triangles_show_worst_corner": true
+  },
+  "field": "sha256:0511a69f884a554e488a230f18f805e8d7e2b9bf180966d87a35c850eb920147",
+  "no_data": "0",
+  "no_data_colours": [
+   "#000000",
+   "#606060"
+  ],
+  "palette": "pal.step.cvd@1",
+  "rows": [
+   {
+    "colour": "#873d02",
+    "count": "59",
+    "lower": "+0.15",
+    "upper": null
+   },
+   {
+    "colour": "#c9690c",
+    "count": "290",
+    "lower": "+0.1",
+    "upper": "+0.15"
+   },
+   {
+    "colour": "#e19956",
+    "count": "1899",
+    "lower": "+0.05",
+    "upper": "+0.1"
+   },
+   {
+    "colour": "#edcaa3",
+    "count": "2649",
+    "lower": "+0.02",
+    "upper": "+0.05"
+   },
+   {
+    "colour": "#f5f5f5",
+    "count": "36249",
+    "lower": "-0.02",
+    "upper": "+0.02"
+   },
+   {
+    "colour": "#aecef1",
+    "count": "17624",
+    "lower": "-0.05",
+    "upper": "-0.02"
+   },
+   {
+    "colour": "#67a3e0",
+    "count": "1488",
+    "lower": "-0.1",
+    "upper": "-0.05"
+   },
+   {
+    "colour": "#2a76c3",
+    "count": "16",
+    "lower": "-0.15",
+    "upper": "-0.1"
+   },
+   {
+    "colour": "#01468c",
+    "count": "0",
+    "lower": null,
+    "upper": "-0.15"
+   }
+  ],
+  "unit": "mm"
+ },
+ "width": 1920
+}
