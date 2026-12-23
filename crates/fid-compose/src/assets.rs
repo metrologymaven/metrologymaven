@@ -92,9 +92,9 @@ impl Reference {
 fn incomplete(doc: &CadDoc) -> BusError {
     let faces = if doc.missing_faces == 1 { "1 face" } else { &format!("{} faces", doc.missing_faces) };
     let turned = format!(
-        "cad_body_faces_turned: the STEP file contradicts itself about the side the material is on, at {} of the \
-         faces of body #{}, so a deviation could have the wrong sign. The import report names the faces. Export the \
-         part again, or repair the file, and import that.",
+        "cad_body_faces_turned: the STEP file states the direction of {} of the faces of body #{} against that of the \
+         faces beside, as some programs write it, so a deviation could have the wrong sign. The import report names \
+         the faces. Import a STEP file of another program, or the part as a mesh (STL, 3MF).",
         doc.turned_faces, doc.entity
     );
     let missing = format!(

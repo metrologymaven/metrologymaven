@@ -253,9 +253,10 @@ impl Listed<'_> {
         if !b.turned.is_empty() {
             let faces: Vec<u64> = b.turned.iter().copied().collect();
             let text = format!(
-                "the file contradicts itself about the side the material is on, at {}. Nothing can be measured \
-                 against this body, because a deviation could have the wrong sign: export the part again, or repair \
-                 the file",
+                "the file states the direction of {} against that of the faces beside, as some programs write it, so \
+                 the side of the material is not certain. The body cannot be the nominal of a comparison yet: a \
+                 deviation could have the wrong sign. A STEP file of another program, or the part as a mesh (STL, \
+                 3MF), helps",
                 many(faces.len(), "of its faces")
             );
             self.group("faces_turned", b.entity, &faces, &text)?;
