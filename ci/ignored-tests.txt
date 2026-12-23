@@ -53,6 +53,7 @@ never | crates/fid-io-pmi/tests/dim.rs | ac13_the_files_of_nist | needs files of
 never | crates/fid-io-pmi/tests/tol.rs | ac11_the_files_of_nist | needs files of NIST that may not be in the repository
 never | crates/fid-journal/tests/append.rs | ac2_crash_child | started by another test as its child
 never | crates/fid-journal/tests/append.rs | bench_append | a time on reference hardware
+never | crates/fid-kunc/tests/samples.rs | perf_encode_one_million | a measurement
 never | crates/fid-outreach/tests/site_qa.rs | audit_intercepts_requests_before_the_proxy_and_has_stable_logs | needs the browser of site/qa-browser.toml
 never | crates/fid-outreach/tests/site_qa.rs | run_all_gates_and_exact_byte_budget | needs the browser of site/qa-browser.toml
 never | crates/fid-pick/tests/lasso.rs | lasso_1e8_through | a time on reference hardware
