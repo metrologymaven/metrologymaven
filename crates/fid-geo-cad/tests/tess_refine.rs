@@ -214,5 +214,5 @@ fn ac4_the_same_bits_everywhere() {
             m.tris().iter().flatten().for_each(|v| add(*v));
         }
     }
-    assert_eq!(hash, 0x05d8_b430_725a_f8bf, "{hash:#x}");
+    assert_eq!(hash, 0x075b_0153_ed05_7ec3, "{hash:#x}");
 }

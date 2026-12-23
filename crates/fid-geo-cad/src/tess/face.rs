@@ -703,7 +703,7 @@ impl Probes {
     }
 }
 
-fn smaller(a: f64, b: f64) -> f64 {
+pub(super) fn smaller(a: f64, b: f64) -> f64 {
     if b < a {
         b
     } else {

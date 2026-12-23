@@ -18,6 +18,9 @@
 //!    points how far the surface over the triangle's part of the chart can get from its plane, a sixteenth too
 //!    much at most. A detail that is as small as one knot span can lie between the eleven points of a large
 //!    triangle. These points are then only used to choose where to insert.
+//!    On a sphere and on a cylinder it is exact: the triangle lies in the round, and what is farthest from the
+//!    surface is its point nearest to the centre or the axis. It can be a tenth farther than the eleven points.
+//!    On a cone and on a torus the points between the eleven are not looked at.
 //! 2. **Order.** The error of a triangle over its tolerance, the larger of the two, decides: the largest
 //!    first, and of equal ones the triangle that was made first. A triangle counts as made anew when a
 //!    corner of it changes.
@@ -52,11 +55,14 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use super::cut::Chart;
 use super::edge::angle;
-use super::face::{abs, cross, dot3, norm3, sub3, unit_normal, Cdt, FaceMesh, VertexRef, DEFAULT_MAX_WORK, NONE};
+use super::face::{
+    abs, cross, dot3, norm3, smaller, sub3, unit_normal, Cdt, FaceMesh, VertexRef, DEFAULT_MAX_WORK, NONE,
+};
 use super::hull::Hull;
 use super::predicates::orient;
 use crate::topo::model::{Body, FaceIx, Sense, TopologyId};
 use crate::topo::pcurve::{larger, Surf};
+use fid_geo_nurbs::AnalyticSurface;
 
 /// Triangles of one face at most, by default: 2 million (REQ-004).
 pub const DEFAULT_MAX_TRIS_FACE: usize = 2_000_000;
@@ -154,6 +160,8 @@ impl core::error::Error for FaceTolerance {}
 /// The errors of one triangle and the points that could make it better.
 struct Measure {
     chordal_m: f64,
+    /// The chordal error to report: what is known exactly counts there also below the tolerance.
+    told_m: f64,
     angular_rad: f64,
     /// Places in the chart, the best first; none where no point may be inserted.
     points: [Option<[f64; 2]>; 2],
@@ -181,6 +189,58 @@ impl Ord for Task {
         // The heap gives the largest: the largest error, and then the triangle that was made first.
         self.error.total_cmp(&other.error).then(other.made.cmp(&self.made))
     }
+}
+
+/// How deep a triangle with its corners on a sphere or a cylinder goes under the surface, and where: the
+/// weights of its corners.
+fn round(s: Surf<'_>, space: [[f64; 3]; 3]) -> Option<(f64, [f64; 3])> {
+    let (o, axis, r) = match s {
+        Surf::A(AnalyticSurface::Sphere(s)) => (s.placement().origin(), None, s.radius()),
+        Surf::A(AnalyticSurface::Cylinder(c)) => (c.placement().origin(), Some(c.placement().axis()), c.radius()),
+        _ => return None,
+    };
+    // Seen along the axis.
+    let flat = space.map(|p| {
+        let d = sub3(p, o);
+        axis.map_or(d, |z| {
+            let up = dot3(d, z);
+            [d[0] - up * z[0], d[1] - up * z[1], d[2] - up * z[2]]
+        })
+    });
+    let w = nearest_to_origin(flat)?;
+    let foot: [f64; 3] = core::array::from_fn(|i| w[0] * flat[0][i] + w[1] * flat[1][i] + w[2] * flat[2][i]);
+    let depth = r - norm3(foot)?;
+    Some((if depth > 0.0 { depth } else { 0.0 }, w))
+}
+
+/// The weights of the corners for the point of a triangle that is nearest to the origin.
+fn nearest_to_origin([a, b, c]: [[f64; 3]; 3]) -> Option<[f64; 3]> {
+    let (ab, ac) = (sub3(b, a), sub3(c, a));
+    let n = cross(ab, ac);
+    let nn = dot3(n, n);
+    let foot = n.map(|x| x * (dot3(a, n) / nn));
+    let part = |p: [f64; 3], q: [f64; 3]| dot3(cross(sub3(q, p), sub3(foot, p)), n) / nn;
+    let w = [part(b, c), part(c, a), part(a, b)];
+    let sum = w[0] + w[1] + w[2];
+    // One that is seen as a line, up to 1e-8 of its length, has its sides only.
+    if nn > 1e-16 * (dot3(ab, ab) * dot3(ac, ac)) && w.iter().all(|&w| w >= 0.0) {
+        return Some(w.map(|w| w / sum));
+    }
+    let p = [a, b, c];
+    let mut best: Option<(f64, [f64; 3])> = None;
+    for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+        let d = sub3(p[j], p[i]);
+        let long = dot3(d, d);
+        let t = if long > 0.0 { -dot3(p[i], d) / long } else { 0.0 };
+        let t = if t > 0.0 { smaller(t, 1.0) } else { 0.0 };
+        let far = norm3(core::array::from_fn(|k| p[i][k] + t * d[k]))?;
+        if best.is_none_or(|(b, _)| far < b) {
+            let mut w = [0.0; 3];
+            (w[i], w[j]) = (1.0 - t, t);
+            best = Some((far, w));
+        }
+    }
+    best.map(|b| b.1)
 }
 
 struct Work<'a> {
@@ -269,7 +329,7 @@ impl Work<'_> {
         let n = cross(sub3(space[1], space[0]), sub3(space[2], space[0]));
         let area = norm3(n)?;
         if self.at_pole(*x, *nbr, flat, space) {
-            return Some(Measure { chordal_m: 0.0, angular_rad: 0.0, points: [None; 2] });
+            return Some(Measure { chordal_m: 0.0, told_m: 0.0, angular_rad: 0.0, points: [None; 2] });
         }
         // The longest edge that is no boundary, for a triangle that is flat enough and turned too much.
         let inner = (0..3).filter(|&k| nbr[k] != NONE);
@@ -286,7 +346,8 @@ impl Work<'_> {
         let short = !(area > least * longest && across > least * longest);
         if area.is_nan() || area <= 1e-12 * (longest * longest) {
             let points = [split.filter(|_| !short), None];
-            return Some(Measure { chordal_m: f64::INFINITY, angular_rad: f64::INFINITY, points });
+            let most = f64::INFINITY;
+            return Some(Measure { chordal_m: most, told_m: most, angular_rad: most, points });
         }
         let unit = n.map(|c| c / area);
         let mut chordal_m = 0.0;
@@ -342,6 +403,14 @@ impl Work<'_> {
                 (most, point) = (off, Some(place));
             }
         }
+        // Within the tolerance it is only told: the order of the points stays that of the samples.
+        let deepest = round(self.surf, space);
+        let depth = deepest.map_or(0.0, |(d, _)| larger(chordal_m, d));
+        let round = depth > self.params.chordal_m && chordal_m <= self.params.chordal_m;
+        if let Some((_, w)) = deepest.filter(|_| round) {
+            (most, point) = (depth, Some(Self::mix(flat, w)));
+            chordal_m = depth;
+        }
         let angular_rad = self.turned(*x)?;
         // The normals at the two ends of an edge are both met only up to half of the angle between them.
         let mut fixed_rad = 0.0;
@@ -352,7 +421,7 @@ impl Work<'_> {
             }
         }
         // The bound can be over the tolerance where no point that was met is.
-        let over = bound.is_some() && !near && most > 0.5 * self.params.chordal_m;
+        let over = (round || bound.is_some() && !near) && most > 0.5 * self.params.chordal_m;
         let far = (over || most > self.params.chordal_m) && (fixed_m <= self.params.chordal_m || most > 1.5 * fixed_m);
         // Beside an edge that is off itself a triangle is turned the more the narrower it is.
         let turned = angular_rad > self.params.angular_rad
@@ -363,7 +432,7 @@ impl Work<'_> {
             // Turned and off: where it is off the most. Turned only: the longest inner edge is halved.
             _ => [point, split],
         };
-        Some(Measure { chordal_m, angular_rad, points })
+        Some(Measure { chordal_m, told_m: larger(chordal_m, depth), angular_rad, points })
     }
 
     /// The error of a triangle over its tolerance.
@@ -624,7 +693,7 @@ fn refine(
     let mut poles = Vec::new();
     for (t, x) in (0_u32..).zip(&work.cdt.tri) {
         let m = work.measure(t)?;
-        report.achieved_chordal_m = larger(report.achieved_chordal_m, m.chordal_m);
+        report.achieved_chordal_m = larger(report.achieved_chordal_m, m.told_m);
         report.achieved_angular_rad = larger(report.achieved_angular_rad, m.angular_rad);
         let t = if reversed { [x[0], x[2], x[1]] } else { *x }.map(u64::from);
         let first = (0..3).fold(0, |best, k| if t[k] < t[best] { k } else { best });

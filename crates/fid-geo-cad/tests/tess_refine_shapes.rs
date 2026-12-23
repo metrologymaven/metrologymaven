@@ -98,24 +98,26 @@ fn a_detail_of_one_knot_span_is_found() {
 
 #[test]
 fn balls_of_every_size_are_within_the_tolerance() {
-    let mut turned = 0;
+    let mut turned = Vec::new();
     // Of the sizes from 1 to 60 mm, those with the most difficult triangles at the poles are among these.
     for r in [1, 4, 5, 9, 12, 16, 17, 20, 21, 22, 29, 41, 60] {
         let shape = Shape::Sphere(f64::from(r));
         let t = body_mesh(&shape.body(IDENTITY).unwrap().body, 1e-5, 0.2);
         assert!(t.failed_faces.is_empty(), "{r} mm: {:?}", t.failed_faces);
         assert!(t.mesh.facts().closed && t.mesh.facts().degenerate == 0, "{r} mm: {:?}", t.mesh.facts());
-        assert!(t.achieved_chordal_m <= 1e-5 && far(shape, &t) <= 1.05e-5, "{r} mm: {}", far(shape, &t));
+        assert!(t.achieved_chordal_m <= 1e-5 && far(shape, &t) <= 1e-5 * (1.0 + 1e-9), "{r} mm: {}", far(shape, &t));
         // Close to a pole the seam is a boundary that nothing can split, and a few triangles there are turned
         // a little more. That is reported.
         if t.achieved_angular_rad > 0.2 {
-            assert!(t.achieved_angular_rad < 0.24 && t.coarse_faces.len() == 1, "{r} mm: {:?}", t.coarse_faces);
-            turned += 1;
+            // On the smallest ball the points that bring its deepest triangles within the chord make it one more.
+            let most = if r == 1 { 0.243 } else { 0.233 };
+            assert!(t.achieved_angular_rad < most && t.coarse_faces.len() == 1, "{r} mm: {:?}", t.coarse_faces);
+            turned.push(r);
         } else {
             assert!(t.coarse_faces.is_empty(), "{r} mm: {:?}", t.coarse_faces);
         }
     }
-    assert!(turned <= 4, "{turned}");
+    assert_eq!(turned, [1, 4, 16, 20, 21]);
 }
 
 /// Each face of a body with its mesh before and after.
@@ -281,4 +283,33 @@ fn the_worst_triangle_comes_first() {
     assert!(z > 0.5 * 2e-4 * 4. / 9., "the first point is not on the detail: {z}");
     // In the opposite order the largest error is still there after 30 points.
     assert!(with(60).1.unwrap().inserted <= 25);
+}
+
+/// Large triangles of a ball or a pin are deepest between the points that every triangle is measured at.
+#[test]
+fn round_faces_are_never_farther_than_reported() {
+    let shapes = [Shape::Sphere(17.), Shape::Sphere(50.), Shape::Ball(17., 0.3, 0.4), Shape::Cylinder(20., 9.)];
+    for shape in shapes {
+        for (c, a) in [(1e-3, 1.0), (1e-4, 1.0), (1e-3, 0.5), (1e-5, 0.7)] {
+            let t = body_mesh(&shape.body(SKEW).unwrap().body, c, a);
+            assert!(t.failed_faces.is_empty(), "{shape:?} {c} {a}: {:?}", t.failed_faces);
+            let mut most = 0_f64;
+            for x in t.mesh.triangles() {
+                let p = x.map(|v| t.mesh.vertex(v).unwrap());
+                for i in 0..=30 {
+                    for j in 0..=(30 - i) {
+                        let w = [f64::from(i) / 30., f64::from(j) / 30., f64::from(30 - i - j) / 30.];
+                        let q = [0, 1, 2].map(|k| 1000. * (w[0] * p[0][k] + w[1] * p[1][k] + w[2] * p[2][k]));
+                        most = most.max(shape.sdf(SKEW.local(q)).abs() / 1000.);
+                    }
+                }
+            }
+            assert!(
+                most <= t.achieved_chordal_m * (1. + 1e-9) + 1e-15,
+                "{shape:?} {c} {a}: {most} {}",
+                t.achieved_chordal_m
+            );
+            assert!(t.achieved_chordal_m <= c, "{shape:?} {c} {a}: {:?}", t.coarse_faces);
+        }
+    }
 }
