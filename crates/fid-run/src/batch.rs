@@ -364,7 +364,8 @@ impl Batch {
         // Two rows of this batch with one file are told above.
         let here: BTreeSet<Uuid7> = entries.iter().flat_map(|e| e.attempts.iter().chain(&e.run_id)).copied().collect();
         // What is true of many rows is told once.
-        let mut noted: Vec<((String, String, Vec<String>), Vec<usize>)> = Vec::new();
+        type Told = (String, String, Vec<String>);
+        let mut noted: Vec<(Told, Vec<usize>)> = Vec::new();
         for e in &entries {
             let row = e.index.saturating_add(1);
             let run = e.run_id.and_then(|r| runs.get(&r));
