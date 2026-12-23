@@ -5,12 +5,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_bus_api::{
-    ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, InvalidApiError, PortKind, PrincipalKind,
+    ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo, InvalidApiError, PortKind, PrincipalKind,
     INVALID_API_ERROR,
 };
 use fid_canon::CValue;
 use fid_types::{CommandId, Digest};
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 const ERRORS: &str = include_str!("../../../fixtures/core/bus/api/errors.json");
 
@@ -190,7 +192,8 @@ impl BusPort for Double {
         Ok(())
     }
 
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        assert!(!cancel.is_cancelled());
         self.calls.push(call.clone());
         ApiReply::Computed { result: Some(CValue::U64(self.calls.len() as u64)) }
     }
@@ -205,6 +208,8 @@ fn ac5_the_trait_is_object_safe_and_takes_no_identity() {
     let _principal: fn(&Double) -> PrincipalKind = <Double as BusPort>::principal_kind;
     let _confirm: fn(&mut Double) -> Result<(), ApiError> = <Double as BusPort>::confirm_human;
     let _call: fn(&mut Double, &BusCall) -> ApiReply = <Double as BusPort>::call;
+    let _stop: fn(&mut Double, &BusCall, Arc<dyn CancelFlag>) -> ApiReply = <Double as BusPort>::call_cancellable;
+    let _flag: fn(&AtomicBool) -> bool = <AtomicBool as CancelFlag>::is_cancelled;
 
     let mut double = Double { calls: Vec::new(), confirmed: false };
     let port: &mut dyn BusPort = &mut double;

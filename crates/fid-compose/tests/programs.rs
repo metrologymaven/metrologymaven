@@ -453,8 +453,8 @@ fn stage_opened(dir: &Path, branch: &str) -> CValue {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut first = None;
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if e.header.branch == branch && first.is_none() {
-            first = Some(e.payload.values[&fid_journal::Field::Events].clone());
+        if e.header().branch == branch && first.is_none() {
+            first = Some(e.payload().values[&fid_journal::Field::Events].clone());
         }
         Ok::<(), fid_bus::error::BusError>(())
     })
@@ -471,8 +471,8 @@ fn made_on(dir: &Path, branch: &str) -> Vec<String> {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut out = Vec::new();
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if e.header.branch == branch {
-            if let Some(CValue::Arr(events)) = e.payload.values.get(&fid_journal::Field::Events) {
+        if e.header().branch == branch {
+            if let Some(CValue::Arr(events)) = e.payload().values.get(&fid_journal::Field::Events) {
                 let record = |v| field(&field(v, "body")?, "record").and_then(|r| field(&r, "entities"));
                 events.iter().filter_map(record).for_each(|ids| uuids(&ids, &mut out));
             }
@@ -837,9 +837,9 @@ fn entries_of(dir: &Path, command: &str) -> String {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut out = None;
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if let fid_journal::HeaderBody::Command(c) = &e.header.body {
-            if c.id == command && e.header.branch == "main" {
-                out.get_or_insert(e.header.hash.to_string());
+        if let fid_journal::HeaderBody::Command(c) = &e.header().body {
+            if c.id == command && e.header().branch == "main" {
+                out.get_or_insert(e.header().hash.to_string());
             }
         }
         Ok::<(), fid_bus::error::BusError>(())
@@ -1041,9 +1041,9 @@ fn entries(dir: &Path) -> Vec<(String, String, CValue)> {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut out = Vec::new();
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if let fid_journal::HeaderBody::Command(c) = &e.header.body {
-            let args = e.payload.values[&fid_journal::Field::Args].clone();
-            out.push((e.header.branch.clone(), c.id.clone(), args));
+        if let fid_journal::HeaderBody::Command(c) = &e.header().body {
+            let args = e.payload().values[&fid_journal::Field::Args].clone();
+            out.push((e.header().branch.clone(), c.id.clone(), args));
         }
         Ok::<(), fid_bus::error::BusError>(())
     })
@@ -2855,8 +2855,8 @@ fn started(dir: &Path, branch: &str) -> CValue {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut first = None;
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if e.header.branch == branch && first.is_none() {
-            first = Some(e.payload.values[&fid_journal::Field::Events].clone());
+        if e.header().branch == branch && first.is_none() {
+            first = Some(e.payload().values[&fid_journal::Field::Events].clone());
         }
         Ok::<(), fid_bus::error::BusError>(())
     })
@@ -3360,9 +3360,9 @@ fn the_outcome_of_a_run_lists_its_steps() {
     let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
     let mut groups = Vec::new();
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if let fid_journal::HeaderBody::Command(c) = &e.header.body {
-            if e.header.branch == text(&ran, "branch") && c.id == "project.create_group" {
-                groups.push(e.header.hash.to_string());
+        if let fid_journal::HeaderBody::Command(c) = &e.header().body {
+            if e.header().branch == text(&ran, "branch") && c.id == "project.create_group" {
+                groups.push(e.header().hash.to_string());
             }
         }
         Ok::<(), fid_bus::error::BusError>(())
@@ -3599,6 +3599,59 @@ fn a_row_that_was_cut_off_is_shown_alike_everywhere() {
     }
 }
 
+/// The requests about a program over sessions (D-072): an agent leaves the release to somebody else, everybody
+/// sees that, and whoever answers it does so once. To release needs no request.
+#[test]
+fn the_requests_of_a_project_are_listed_withdrawn_and_rejected() {
+    let base = temp_dir("programs-requests");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    done(life(&mut t, "register", &id, &digest));
+    drop(t);
+    let agent = |name: &str| {
+        let composition = Composition::workspace().unwrap();
+        let mut host = InProcessHost::with_agent(plain_host(), name, both_roots(&base), composition).unwrap();
+        host.open_project(ProjectRef::Handle("root:work/p".to_owned()), OpenMode::Write).unwrap();
+        tracker(host.into_transport())
+    };
+    let list = |t: &mut Track| -> Vec<String> {
+        let CValue::Obj(o) = done(send(t, "request.list_requests@1", obj(&[]))) else { panic!() };
+        assert_eq!(o.keys().collect::<Vec<_>>(), ["requests"], "nothing is said to be hidden");
+        let CValue::Arr(rows) = &o["requests"] else { panic!() };
+        rows.iter().map(|r| text(r, "state")).collect()
+    };
+    let release = obj(&[("expected_digest", s(&digest)), ("program", s(&id))]);
+    let mut t = agent("robot");
+    let mut filed = Vec::new();
+    for _ in 0..2 {
+        let e = send(&mut t, FILE_REQUEST, asked("program.release@1", release.clone()));
+        assert_eq!(e.outcome, Outcome::RequestFiled, "{e:?}");
+        filed.push(e.request_id.unwrap());
+    }
+    assert_eq!(list(&mut t), ["pending", "pending"]);
+    drop(t);
+    let withdraw = |t: &mut Track, id: &str| send(t, "request.withdraw_request@1", obj(&[("request", s(id))]));
+    let reject = |t: &mut Track, id: &str| {
+        send(t, "request.reject_request@1", obj(&[("reason", s("not yet")), ("request", s(id))]))
+    };
+    let mut t = open(&base, false);
+    assert_eq!(list(&mut t), ["pending", "pending"], "a script sees them as well");
+    done(reject(&mut t, &filed[0]));
+    assert_eq!(refused(withdraw(&mut t, &filed[0])).0, "invalid_transition");
+    drop(t);
+    let mut t = agent("another");
+    done(withdraw(&mut t, &filed[1]));
+    assert_eq!(refused(reject(&mut t, &filed[1])).0, "invalid_transition");
+    assert_eq!(list(&mut t), ["rejected", "withdrawn"]);
+    drop(t);
+    let mut t = open(&base, true);
+    assert_eq!(list(&mut t), ["rejected", "withdrawn"]);
+    done(life(&mut t, "release", &id, &digest));
+}
+
 /// A desk that keeps the summary of a cycle, as the kiosk does.
 struct Tally(Arc<Mutex<fid_kiosk::cycle::Summary>>);
 
@@ -3646,8 +3699,8 @@ fn the_summary_of_a_cycle_names_the_entry_of_an_export() {
     let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
     let mut export = None;
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        if matches!(&e.header.body, fid_journal::HeaderBody::Command(c) if c.id == "export.results_aqdef") {
-            export = Some(e.header.hash.to_string());
+        if matches!(&e.header().body, fid_journal::HeaderBody::Command(c) if c.id == "export.results_aqdef") {
+            export = Some(e.header().hash.to_string());
         }
         Ok::<(), fid_bus::error::BusError>(())
     })
@@ -4341,7 +4394,8 @@ fn what_was_read_once_is_what_a_full_read_finds() {
     drop(t);
     let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
     let count = fid_compose::compare_with_full_reads(store).unwrap();
-    assert_eq!(count, 25);
+    // The header of the session and 25 entries.
+    assert_eq!(count, 26);
 }
 
 /// A project that is open for reading notices that entries it has read are gone, and answers from what is

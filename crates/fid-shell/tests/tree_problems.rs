@@ -90,7 +90,7 @@ impl BusPort for RecordingBusPort {
         Ok(())
     }
 
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         self.call_count.fetch_add(1, Ordering::SeqCst);
         self.calls.lock().expect("lock calls").push((call.command.clone(), call.params.clone()));
         if let Some((ref _code, ref detail)) = self.fail_with {

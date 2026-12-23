@@ -63,6 +63,22 @@
    "target": "result"
   },
   {
+   "case": "list_result_hidden",
+   "command": "request.list_requests@1",
+   "document": {
+    "not_shown": 2,
+    "requests": []
+   },
+   "expect": {
+    "code": "validation",
+    "keyword": "additionalProperties",
+    "outcome": "error",
+    "pointer": "/not_shown",
+    "reason": "schema"
+   },
+   "target": "result"
+  },
+  {
    "case": "list_result_record",
    "command": "request.list_requests@1",
    "document": {

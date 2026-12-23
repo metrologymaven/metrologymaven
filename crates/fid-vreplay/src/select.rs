@@ -118,8 +118,8 @@ pub const NO_KERNEL_MANIFEST: Digest = Digest::from_bytes([
 ]);
 /// Schema versions of an entry that are read, and the members of its header, its manifests and its command, in byte
 /// order. A test compares them with `schema/entry.schema.json`: this crate does not link the journal.
-pub const ENTRY_VERSIONS: [f64; 2] = [1.0, 2.0];
-pub const HEADER_MEMBERS: [&str; 19] = [
+pub const ENTRY_VERSIONS: [f64; 5] = [1.0, 2.0, 3.0, 4.0, 5.0];
+pub const HEADER_MEMBERS: [&str; 21] = [
     "agent_coedited",
     "ai_assistance",
     "branch",
@@ -132,6 +132,8 @@ pub const HEADER_MEMBERS: [&str; 19] = [
     "manifests",
     "prev",
     "principal",
+    "promoted_entry",
+    "promoted_from",
     "reason_commit",
     "schema_version",
     "seq",
@@ -141,7 +143,7 @@ pub const HEADER_MEMBERS: [&str; 19] = [
     "upgrade",
 ];
 pub const MANIFESTS_MEMBERS: [&str; 2] = ["kernel", "registry"];
-pub const COMMAND_MEMBERS: [&str; 11] = [
+pub const COMMAND_MEMBERS: [&str; 12] = [
     "algorithms",
     "args_commit",
     "class",
@@ -152,6 +154,7 @@ pub const COMMAND_MEMBERS: [&str; 11] = [
     "inputs",
     "major",
     "outputs",
+    "replay_commit",
     "seed",
 ];
 /// Most ResultRecords in a package.
@@ -1330,6 +1333,30 @@ mod tests {
             assert_eq!(Reason::parse(r.as_str()), Some(r));
         }
         assert_eq!(MAX_PLAN_CALLS, 100_000);
+    }
+
+    /// Every schema version of an entry header is read; an unknown one is refused.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn header_versions() {
+        let line = |version: f64| {
+            let s = |t: &str| CValue::Str(t.to_string());
+            let kernel = CValue::Obj([("kernel".to_string(), s(sha256(b"k").as_ref()))].into());
+            let mut header = BTreeMap::from([
+                ("schema_version".to_string(), CValue::Num(version)),
+                ("kind".to_string(), s("session_header")),
+                ("manifests".to_string(), kernel),
+            ]);
+            let hash = sha256(&canonical("t", &CValue::Obj(header.clone())).unwrap());
+            header.insert("hash".to_string(), s(hash.as_ref()));
+            canonical("t", &CValue::Obj([("header".to_string(), CValue::Obj(header))].into())).unwrap()
+        };
+        for version in ENTRY_VERSIONS {
+            assert!(parse_entry(0, &line(version)).is_ok(), "{version}");
+        }
+        for version in [0.0, 1.5, 6.0] {
+            assert!(parse_entry(0, &line(version)).is_err(), "{version}");
+        }
     }
 
     #[test]

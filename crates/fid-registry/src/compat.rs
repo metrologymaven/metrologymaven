@@ -584,7 +584,7 @@ fn field_rule(k: &str) -> Option<Reason> {
         "mcp_projection" => Reason::McpProjectionChanged,
         "determinism" => Reason::DeterminismChanged,
         "idempotency" => Reason::IdempotencyChanged,
-        "fs_effect" => Reason::FsEffectChanged,
+        "fs_effect" | "does" => Reason::FsEffectChanged,
         "undo" => Reason::UndoChanged,
         "network" => Reason::NetworkChanged,
         "human_only" => Reason::HumanOnlyChanged,

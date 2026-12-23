@@ -23,7 +23,7 @@ use fid_bus::{
 };
 use fid_canon::{parse, to_canonical_bytes, Digest};
 use fid_geo_frame::{Rigid, Transform};
-use fid_project::{uuid_v7, ObservationSource, SystemSource, Uuid};
+use fid_project::{uuid_v7, ObservationSource, Uuid};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// The entity kind an alignment has in the project view, as `x-ref` names it.
@@ -151,7 +151,7 @@ impl Command {
             return Ok((Vec::new(), ws.compare(&params, &sources).map_err(refused)?));
         }
         let draw = || -> Result<Uuid, BusError> {
-            let (ms, bits) = SystemSource.draw_v7().map_err(invalid)?;
+            let (ms, bits) = crate::observe::ids().draw_v7().map_err(invalid)?;
             uuid_v7(ms, &bits).map_err(invalid)
         };
         let kind = creator(ctx);
@@ -177,7 +177,7 @@ impl Command {
             self.outdated(view, &mut now)?;
             ws.execute_by(command, None, &params, Some(&actor), &now.outdated()).map_err(refused)?
         } else if command == fid_align::ADOPT_ALIGNMENT {
-            let (ms, _) = SystemSource.draw_v7().map_err(invalid)?;
+            let (ms, _) = crate::observe::ids().draw_v7().map_err(invalid)?;
             let at = fid_journal::checkpoint::format_time(ms / 1000).ok_or_else(|| invalid("time"))?;
             ws.adopt(&params, &actor, &at).map_err(refused)?
         } else {

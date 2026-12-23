@@ -1,12 +1,14 @@
 //! The requests of the open project (`CORE.BUS.POL.PROJ`): a call that somebody left for somebody else.
 //!
-//! The bus files a request itself. What the project adds is the book of them, read from the journal
-//! at each call: requests are rare, and the entries of every branch count. Nothing needs a request
+//! The bus files a request itself. What the project adds is the book of them, folded from the entries of
+//! every branch ([`Seen::requests`]), since a program run files them on a branch of its own. Nothing needs a request
 //! (D-072), so nothing here is on the way of another command.
 
 use crate::reporting::obj;
+use crate::seen::Seen;
+use crate::sources::NO_PROJECT_OPEN;
 use crate::ProjectParts;
-use fid_bus::error::{BusError, Detail, InternalReason};
+use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::pipeline::{CommitHook, CommitRecord, StagedFold, Watch};
 use fid_bus::policy::projection::{
@@ -14,7 +16,6 @@ use fid_bus::policy::projection::{
     REJECT_REQUEST, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED, REQUEST_WITHDRAWN, WITHDRAW_REQUEST,
 };
 use fid_canon::CValue;
-use fid_inbox::EntrySource;
 use fid_journal::{Field, HeaderBody, VerifiedEntry};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -32,29 +33,32 @@ fn field<'a>(value: &'a CValue, key: &str) -> Option<&'a CValue> {
     }
 }
 
+/// The first event about a request in `entry`.
+pub(crate) fn about(entry: &VerifiedEntry) -> Option<&CValue> {
+    let Some(CValue::Arr(events)) = entry.payload().values.get(&Field::Events) else { return None };
+    events.iter().find(|e| matches!(field(e, "type"), Some(CValue::Str(kind)) if EVENTS.contains(&kind.as_str())))
+}
+
+/// The book of an open project.
+fn of(seen: Option<&Arc<Seen>>) -> Result<Arc<Requests>, BusError> {
+    let none = || BusError::Precondition(PreconditionReason::False, Detail::new(NO_PROJECT_OPEN));
+    seen.ok_or_else(none)?.requests()
+}
+
 /// Every request of the project, and what each asks to be called with.
-#[derive(Default)]
-struct Requests {
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Requests {
     book: RequestBook,
     params: BTreeMap<String, CValue>,
 }
 
 impl Requests {
-    fn read(entries: &dyn EntrySource) -> Result<Requests, BusError> {
-        let mut all = Requests::default();
-        entries.visit(&mut |entry| all.note(&entry))?;
-        Ok(all)
-    }
-
-    fn note(&mut self, entry: &VerifiedEntry) -> Result<(), BusError> {
-        let values = &entry.payload.values;
-        let Some(CValue::Arr(events)) = values.get(&Field::Events) else { return Ok(()) };
-        let request = events
-            .iter()
-            .find(|e| matches!(field(e, "type"), Some(CValue::Str(kind)) if EVENTS.contains(&kind.as_str())));
-        let Some(request) = request else { return Ok(()) };
+    /// Notes what `entry` says of requests. Any command can carry an approval, so the events are looked at.
+    pub(crate) fn note(&mut self, entry: &VerifiedEntry) -> Result<(), BusError> {
+        let values = &entry.payload().values;
+        let Some(request) = about(entry) else { return Ok(()) };
         self.book.apply_verified(entry)?;
-        if matches!(&entry.header.body, HeaderBody::Command(c) if c.id == FILE_REQUEST) {
+        if matches!(&entry.header().body, HeaderBody::Command(c) if c.id == FILE_REQUEST) {
             let id = field(request, "body").and_then(|b| field(b, "request"));
             let asked = values.get(&Field::Args).and_then(|a| field(a, "params"));
             if let (Some(CValue::Str(id)), Some(asked)) = (id, asked) {
@@ -87,7 +91,7 @@ impl Requests {
 }
 
 struct Host {
-    entries: Arc<dyn EntrySource>,
+    seen: Option<Arc<Seen>>,
     command: String,
 }
 
@@ -102,7 +106,7 @@ impl Handler for Host {
         params: &ValidParams,
         ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
-        let requests = Requests::read(self.entries.as_ref())?;
+        let requests = of(self.seen.as_ref())?;
         let book = requests.book.view(view.head());
         let done = |events| (events, Some(obj([])));
         match self.command.as_str() {
@@ -118,7 +122,7 @@ impl Handler for Host {
 /// `fid-bus`: the four request commands.
 pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     for def in command_defs().map_err(|e| invariant(&e.to_string()))? {
-        let host = Host { entries: Arc::clone(&parts.entries), command: def.id.clone() };
+        let host = Host { seen: parts.seen.clone(), command: def.id.clone() };
         set.register(def, Box::new(host))?;
     }
     Ok(())
@@ -126,7 +130,7 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
 
 /// Refuses a commit that would answer a request twice. Two sessions may have looked at the same
 /// moment, each on a branch of its own, and the second must not get into the journal.
-pub(crate) struct Answers(pub(crate) Arc<dyn EntrySource>);
+pub(crate) struct Answers(pub(crate) Arc<Seen>);
 
 struct Stage(RequestBook);
 
@@ -140,7 +144,7 @@ impl CommitHook for Answers {
     }
 
     fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
-        Ok(Box::new(Stage(Requests::read(self.0.as_ref())?.book)))
+        Ok(Box::new(Stage(self.0.requests()?.book.clone())))
     }
 }
 

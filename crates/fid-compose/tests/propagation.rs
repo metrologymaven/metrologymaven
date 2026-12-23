@@ -1001,10 +1001,10 @@ fn a_recorded_uncertainty_is_attached_to_the_next_part() {
     let store = fid_store::Store::open(&p.0.join("p"), OpenMode::Read).unwrap();
     let mut attached = Vec::new();
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        let command = matches!(&e.header.body, fid_journal::HeaderBody::Command(c) if c.id == "unc.propagate_commit");
+        let command = matches!(&e.header().body, fid_journal::HeaderBody::Command(c) if c.id == "unc.propagate_commit");
         if command {
-            let events = e.payload.values.get(&fid_journal::Field::Events);
-            attached.push((e.header.branch.clone(), format!("{events:?}")));
+            let events = e.payload().values.get(&fid_journal::Field::Events);
+            attached.push((e.header().branch.clone(), format!("{events:?}")));
         }
         Ok::<(), fid_bus::error::BusError>(())
     })

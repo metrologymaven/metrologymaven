@@ -359,7 +359,8 @@ impl ChannelKind {
             ChannelKind::Gui => PrincipalKind::Human,
             ChannelKind::Cli => PrincipalKind::Script,
             ChannelKind::Python => PrincipalKind::Script,
-            ChannelKind::Control => PrincipalKind::Script,
+            // A program or an agent may drive the app through it, and the bus cannot tell which.
+            ChannelKind::Control => PrincipalKind::Agent,
             ChannelKind::Mcp => PrincipalKind::Agent,
             ChannelKind::ServerMcp => PrincipalKind::Agent,
             ChannelKind::ServerSession => PrincipalKind::Script,
@@ -497,8 +498,8 @@ pub trait Channel {
     fn review_branch(&self) -> Option<&fid_journal::branch::BranchName> {
         None
     }
-    /// Whether the caller has asked to stop the call that runs now. Handlers of direct calls see
-    /// it; a channel without a way to ask never does.
+    /// Whether the caller has asked to stop the call that runs now (D-093). A channel without a way
+    /// to ask never does.
     fn cancel(&self) -> crate::handler::CancelToken {
         crate::handler::CancelToken::never()
     }
@@ -536,6 +537,18 @@ impl Principal {
     /// Kind and identity, for naming this principal in another's `on_behalf_of`.
     pub fn reference(&self) -> PrincipalRef {
         PrincipalRef { kind: self.kind, id: self.id.clone() }
+    }
+
+    /// The program on behalf of this principal, for a command inside one of its own (D-111).
+    pub(crate) fn system_on_behalf(&self) -> Principal {
+        Principal {
+            kind: PrincipalKind::System,
+            id: PrincipalId("fid".to_string()),
+            on_behalf_of: Some(self.reference()),
+            client_id: None,
+            self_asserted: None,
+            upgraded_session: None,
+        }
     }
 
     /// The principal this one acts for (server user, the trigger of an internal call, or the
@@ -730,7 +743,7 @@ impl PendingUpgrade {
         if !in_time {
             return Err(refused(UpgradeRefusedReason::Timeout, "confirmation arrived after the deadline"));
         }
-        Ok(ConfirmedUpgrade { pending: self, method, time })
+        Ok(ConfirmedUpgrade { pending: self, method, time, written: None })
     }
 }
 
@@ -740,10 +753,19 @@ impl PendingUpgrade {
 pub struct ConfirmedUpgrade {
     pending: PendingUpgrade,
     method: ConfirmMethod,
+    /// When the person answered.
     time: EntryTime,
+    /// When the entry is written, if later: other entries may have come in between.
+    written: Option<EntryTime>,
 }
 
 impl ConfirmedUpgrade {
+    /// The confirmation, for an entry of `time`.
+    pub(crate) fn written_at(mut self, time: EntryTime) -> Self {
+        self.written = Some(time);
+        self
+    }
+
     /// The number of the session this confirmation is for.
     pub fn session_number(&self) -> u64 {
         self.pending.number
@@ -798,6 +820,19 @@ impl Default for SessionTable {
 }
 
 impl SessionTable {
+    /// The table as it is now, for the calls that run. Not a public `Clone`: two tables that open
+    /// sessions would give out the same numbers. A key that is dropped and a grant that is revoked are
+    /// gone in the copy too, because their rows only point to them.
+    pub(crate) fn snapshot(&self) -> SessionTable {
+        SessionTable {
+            id: self.id,
+            table_uuid: self.table_uuid,
+            next: self.next,
+            rows: self.rows.clone(),
+            prune_at: self.prune_at,
+        }
+    }
+
     /// An empty table with a process-unique number and 128-bit random nonce.
     pub fn new() -> Self {
         // Compare-and-swap rather than `fetch_add`, so the counter never wraps and reuses a
@@ -990,7 +1025,7 @@ impl SessionTable {
         journal: &mut dyn JournalAppend,
         ctx: &UpgradeContext,
     ) -> Result<UpgradeGrant, BusError> {
-        let ConfirmedUpgrade { pending, method, time } = confirmed;
+        let ConfirmedUpgrade { pending, method, time, written } = confirmed;
         if self.id != Some(pending.table) {
             return Err(invariant("pending upgrade was prepared by another session table"));
         }
@@ -1017,13 +1052,14 @@ impl SessionTable {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::PrincipalUpgrade(UpgradeDraft {
                 session_id: pending.journal_id,
                 method,
                 identity: CValue::Str(pending.request.os_user.as_str().to_string()),
                 confirmed_at: time.utc.clone(),
             }),
-            time,
+            time: written.unwrap_or(time),
         };
         journal.append(&draft)?;
         let Some(row) = self.rows.get_mut(&pending.number) else {

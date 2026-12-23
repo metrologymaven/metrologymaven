@@ -202,18 +202,19 @@ fn a_first_project_with_only_the_program() {
     let (code, message) = pc.refused(project, &["journal", "undo", "--steps", "7"]);
     assert!(code == ErrorCode::PreconditionFailed && message.contains("project.create_project"), "{message}");
 
-    // The session header, the genesis, five containers and stages, the points, undo and redo.
+    // The genesis, five containers and stages, the points, undo and redo, each by a program of its own
+    // and so with a session header before it (D-077).
     let checked = || text_at(&pc.done(project, &["journal", "verify-chain"]).1, &["checked", "entries"]).unwrap();
-    assert_eq!(checked(), "10");
+    assert_eq!(checked(), "18");
 
-    // Open it again: the same project, with one more session on its journal.
+    // Open it again: the same project, and opening it leaves no entry.
     let (_, opened) = pc.done(None, &["project", "open-project", "--source", "root:work/housing"]);
     for (key, expected) in
         [("project", text(&made, "project").as_str()), ("handle", "root:work/housing"), ("label", "Housing")]
     {
         assert_eq!((text(&opened, key).as_str(), text(&made, key).as_str()), (expected, expected));
     }
-    assert_eq!((checked().as_str(), elements()), ("11", 1));
+    assert_eq!((checked().as_str(), elements()), ("18", 1));
 
     // A copy has an identity of its own, the source goes on, and both verify.
     let copy = ["project", "save-project-as", "--target", "root:work/copy", "--label", "Copy"];
@@ -224,7 +225,8 @@ fn a_first_project_with_only_the_program() {
     assert_eq!((text(&saved, "handle"), text(&saved, "label")), ("root:work/copy".into(), "Copy".into()));
     assert_eq!(pc.refused(project, &copy).0, ErrorCode::PolicyRefused);
     pc.done(project, &["project", "create-group", "--name", "Datums"]);
-    assert_eq!(checked(), "13");
+    // The entry of the copy and the group, with a header each.
+    assert_eq!(checked(), "22");
     let there = Some("root:work/copy");
     assert_eq!(items(&pc.done(there, &["project", "list-elements"]).1, "elements").len(), 1);
     pc.done(there, &["project", "create-group", "--name", "Datums"]);
@@ -237,7 +239,7 @@ fn a_first_project_with_only_the_program() {
 
     let (_, closed) = pc.done(project, &["project", "close-project"]);
     assert_eq!(closed, CValue::Obj([("checkpointed".to_string(), CValue::Bool(true))].into()));
-    assert_eq!(checked(), "13", "closing adds no entry");
+    assert_eq!(checked(), "22", "closing adds no entry");
     assert_eq!(lock_record(&work.join("housing")).trim(), "");
     let close = ["project", "close-project"];
     assert_eq!(pc.refused(None, &close).0, ErrorCode::UsageError, "nothing to close");

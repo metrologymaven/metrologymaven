@@ -2399,6 +2399,7 @@ dependencies = [
  "libc",
  "regex",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -3086,6 +3087,7 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-journal",
+ "fid-kci",
  "fid-registry",
  "fid-replay",
  "fid-store",

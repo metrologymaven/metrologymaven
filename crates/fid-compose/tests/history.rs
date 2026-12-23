@@ -81,20 +81,21 @@ fn ac15_the_chain_verifies_and_its_entries_are_listed() {
     let params = obj(&[("name", s("trial/a")), ("from", s(&head))]);
     assert_eq!(send(&mut t, "journal.create_branch@1", params).outcome, Outcome::Committed);
     drop(t);
-    let before = journal_headers(&dir);
+    let before = all_headers(&dir);
 
     for mode in [OpenMode::Write, OpenMode::Read] {
         let mut t = open(&base, mode);
         let report = read(&mut t, VERIFY, &[]);
         assert!(ok(&report), "{report:?}");
         let counted = ["entries", "without_payload"].map(|f| text_at(&report, &["checked", f]).unwrap());
-        assert_eq!(counted, ["4", "0"], "{mode:?}");
+        // The session header and four commands.
+        assert_eq!(counted, ["5", "0"], "{mode:?}");
         assert_eq!(text_at(&report, &["anchor", "kind"]).as_deref(), Some("genesis"));
 
         let CValue::Obj(all) = read(&mut t, LIST, &[]) else { panic!() };
         assert_eq!(all["headers"], CValue::Arr(before.clone()));
         let groups = [("command", s("project.create_group@1"))];
-        assert_eq!(seqs(&read(&mut t, LIST, &groups)), ["1", "3"]);
+        assert_eq!(seqs(&read(&mut t, LIST, &groups)), ["2", "4"]);
         assert_eq!(seqs(&read(&mut t, LIST, &[("from_seq", s("2")), ("to_seq", s("3"))])), ["2", "3"]);
         assert_eq!(seqs(&read(&mut t, LIST, &[("principal_kind", s("agent"))])), [] as [&str; 0]);
         // A branch on which nothing was written yet, and one that nobody made.
@@ -105,7 +106,7 @@ fn ac15_the_chain_verifies_and_its_entries_are_listed() {
         let refused = send(&mut t, VERIFY, obj(&[("from_seq", s("2"))]));
         assert_eq!(refused.error.unwrap().code, ErrorCode::ValidationError);
     }
-    assert_eq!(journal_headers(&dir), before);
+    assert_eq!(all_headers(&dir), before);
 }
 
 /// A session that only reads sees what another process has written since it was opened.
@@ -115,7 +116,8 @@ fn ac15_a_reader_sees_what_is_written_meanwhile() {
     new_project(&base);
     let mut writer = open(&base, OpenMode::Write);
     let mut reader = open(&base, OpenMode::Read);
-    for seen in ["0", "3", "6"] {
+    // The first three entries of the writer have its session header before them.
+    for seen in ["0", "4", "7"] {
         let report = read(&mut reader, VERIFY, &[]);
         assert!(ok(&report));
         assert_eq!(text_at(&report, &["checked", "entries"]).as_deref(), Some(seen));
@@ -138,7 +140,13 @@ fn ac15_an_agent_can_read_the_list() {
 
     let mut marked = std::collections::BTreeSet::new();
     differences("", &listed, &shown, &mut marked);
-    let names = ["/headers/*/branch", "/headers/*/command/outputs/*/entity", "/headers/*/time/sync"];
+    let names = [
+        "/headers/*/branch",
+        "/headers/*/command/outputs/*/entity",
+        "/headers/*/session/app_version",
+        "/headers/*/session/session_id",
+        "/headers/*/time/sync",
+    ];
     assert_eq!(marked.iter().map(String::as_str).collect::<Vec<_>>(), names);
 }
 
@@ -187,4 +195,84 @@ fn ac15_a_changed_payload_is_found() {
 
     let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
     assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).is_err());
+}
+
+/// AC-17 (D-077): a session header before the first entry of each session that writes, a `close`
+/// checkpoint after its last if none of the last 256 entries has one, and neither for a session that
+/// commits nothing.
+#[test]
+fn ac17_a_session_that_writes_has_a_header_and_a_checkpoint() {
+    let base = temp_dir("session");
+    let dir = new_project(&base);
+    let checkpoints = || {
+        let store = Store::open(&dir, OpenMode::Read).unwrap();
+        let bodies: Vec<Vec<u8>> = store
+            .read(|conn| {
+                let mut st = conn.prepare("SELECT body FROM checkpoints WHERE stream = 'record' ORDER BY id")?;
+                let rows = st.query_map([], |r| r.get(0))?;
+                rows.collect()
+            })
+            .unwrap();
+        bodies.iter().map(|b| fid_journal::Checkpoint::from_bytes(b).unwrap()).collect::<Vec<_>>()
+    };
+    let part = |t: &mut Track, label: &str| {
+        let made = send(t, "project.create_part@1", obj(&[("label", s(label))]));
+        assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    };
+    // What commits nothing leaves nothing: a read, a refusal and a dry run.
+    let mut t = open(&base, OpenMode::Write);
+    read(&mut t, LIST, &[]);
+    assert_eq!(send(&mut t, "project.create_revision@1", obj(&[("part", s("none"))])).outcome, Outcome::Failed);
+    assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Failed);
+    drop(t);
+    assert_eq!((all_headers(&dir), checkpoints()), (vec![], vec![]));
+
+    let mut t = open(&base, OpenMode::Write);
+    part(&mut t, "A");
+    part(&mut t, "B");
+    drop(t);
+    drop(open(&base, OpenMode::Write));
+    let mut t = open(&base, OpenMode::Write);
+    part(&mut t, "C");
+    drop(t);
+
+    let all = all_headers(&dir);
+    let kinds: Vec<_> = all.iter().map(|h| text_at(h, &["kind"]).unwrap()).collect();
+    assert_eq!(kinds, ["session_header", "command", "command", "session_header", "command"]);
+    for at in [0, 3] {
+        let (header, command) = (&all[at], &all[at + 1]);
+        assert_eq!(text_at(header, &["session", "app_version"]).as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        for digest in ["registry", "kernel"] {
+            let path = ["manifests", digest];
+            assert_eq!(text_at(header, &path), text_at(command, &path));
+        }
+        // The program writes it, whoever sent the command.
+        assert_eq!(text_at(header, &["principal", "kind"]).as_deref(), Some("system"));
+        assert_eq!(text_at(command, &["principal", "kind"]).as_deref(), Some("script"));
+        // It is no state of the project: the command follows the state before it.
+        assert_eq!(text_at(header, &["logical_parent"]), None);
+    }
+    let hash = |at: usize| text_at(&all[at], &["hash"]);
+    let parents: Vec<_> = [1, 2, 4].map(|at: usize| text_at(&all[at], &["logical_parent"])).to_vec();
+    assert_eq!(parents, [None, hash(1), hash(2)]);
+
+    let found = checkpoints();
+    let places: Vec<_> = found.iter().map(|c| (c.seq, c.reason.as_str(), Some(c.head.to_string()))).collect();
+    assert_eq!(places, [(3, "close", hash(2))], "the second session is too close to the first");
+    let store = Store::open(&dir, OpenMode::Read).unwrap();
+    let report = fid_journal::verify_store(&store, "record", &Default::default()).unwrap();
+    assert!(report.failure.is_none(), "{report:?}");
+    assert_eq!((report.checked.entries, report.checked.checkpoints), (5, 1));
+    assert_eq!((report.checked.last_checkpoint, report.checked.after_checkpoint), (Some(3), Some(2)));
+    drop(store);
+
+    // The next one is due when 256 entries have come after the checkpoint at 3, not before.
+    let mut t = open(&base, OpenMode::Write);
+    (0..252).for_each(|i| part(&mut t, &format!("P{i}")));
+    drop(t);
+    assert_eq!((all_headers(&dir).len(), checkpoints().len()), (258, 1));
+    let mut t = open(&base, OpenMode::Write);
+    part(&mut t, "last");
+    drop(t);
+    assert_eq!(checkpoints().iter().map(|c| c.seq).collect::<Vec<_>>(), [3, 260]);
 }

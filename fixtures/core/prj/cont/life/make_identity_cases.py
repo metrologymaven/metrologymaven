@@ -36,7 +36,8 @@ identity commitment and on-behalf-of commitment (principal_mismatch); 9 a create
 (create_position); 10 a copy genesis names the current identity and its session header's prev
 as source, keeps the namespace and has a project ID never seen in the journal, as an identity
 or as a copy named by a save-as (source_mismatch); 11 a source-side
-save-as names the current identity (wrong_project), has head == its own prev (stale_head) and
+save-as names the current identity (wrong_project), has head == its own prev or, directly
+after a session header on main, that header's prev (stale_head) and
 a new copy ID (duplicate_copy). Every refusal is fatal and names the entry's sequence.
 
 Run:  python fixtures/core/prj/cont/life/make_identity_cases.py [--check]
@@ -338,6 +339,19 @@ def build_cases():
     add("source_after_save_as", "the source keeps its identity; ProjectSavedAs names the copy", j,
         ok(P1, copies=[P2]))
 
+    j = created("save_as_begins_its_session")
+    h = j.hashes[3]
+    j.session("s-save-first-2")
+    j.saved_as(saved_as_record(P1, P2, h))
+    add("save_as_begins_its_session", "the session header goes between the source head and the save-as", j,
+        ok(P1, copies=[P2]))
+
+    j = created("save_as_decided_on_a_header")
+    j.session("s-save-on-2")
+    j.saved_as(saved_as_record(P1, P2, j.hashes[4]))
+    add("save_as_decided_on_a_header", "a head that is itself a session header, as after an older open", j,
+        ok(P1, copies=[P2]))
+
     j = created("copy_valid")
     h = j.hashes[3]
     j.session("s-copy-valid-2")
@@ -398,6 +412,36 @@ def build_cases():
     j.work(5)
     j.saved_as(rec)
     add("replayed_saved_as", "(d) a replayed ProjectSavedAs", j, refused("stale_head", 6))
+
+    j = created("save_as_head_before_its_session")
+    h = j.hashes[3]
+    j.work(4)
+    j.session("s-save-late-2")
+    j.saved_as(saved_as_record(P1, P2, h))
+    add("save_as_head_before_its_session", "(d) an entry between the head of a save-as and its session header", j,
+        refused("stale_head", 6))
+
+    j = created("save_as_after_other_work")
+    h = j.hashes[3]
+    j.work(4)
+    j.saved_as(saved_as_record(P1, P2, h))
+    add("save_as_after_other_work", "(d) what stands between the head and the save-as is no session header", j,
+        refused("stale_head", 5))
+
+    j = created("save_as_after_header_off_main")
+    h = j.hashes[3]
+    j.session("s-save-side-2", branch="side")
+    j.saved_as(saved_as_record(P1, P2, h))
+    add("save_as_after_header_off_main", "(d) the session header before the save-as is on another branch", j,
+        refused("stale_head", 5))
+
+    j = created("save_as_second_in_session")
+    h = j.hashes[3]
+    j.session("s-save-second-2")
+    j.work(5)
+    j.saved_as(saved_as_record(P1, P2, h))
+    add("save_as_second_in_session", "(d) a save-as that is not the first of its session and names an older head",
+        j, refused("stale_head", 6))
 
     j = Journal("genesis_other_principal")
     j.session("s-principal-1", who="human")
@@ -537,7 +581,7 @@ def build():
     names = [c["name"] for c in cases]
     assert len(names) == len(set(names))
     forged = [c for c in cases if "refused" in c["expect"]]
-    assert len(forged) == 28
+    assert len(forged) == 32
     doc = {
         "license": "CC-BY-4.0",
         "generator": "fixtures/core/prj/cont/life/make_identity_cases.py",

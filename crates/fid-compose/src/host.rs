@@ -50,7 +50,7 @@ use fid_bus::principal::{
     SessionTable, UpgradeGrant,
 };
 use fid_bus::route::{next_agent_branch_number, reduce_client_name};
-use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
 use fid_store::cas::SHA256_DIR;
 use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
@@ -400,6 +400,13 @@ impl InProcessHost {
             session.set_recent_projects(folder.join(crate::lifecycle::RECENT_FILE))?;
         }
         Ok(session)
+    }
+
+    /// Lets `journal.replay_verify@1` start `program` as its worker, which must be `fid` of the same
+    /// build. Without it the command is refused. Call it before a project is opened.
+    pub fn with_verifier(mut self, program: PathBuf) -> InProcessHost {
+        self.composition.set_verifier(program);
+        self
     }
 
     /// A host over a given session host, roots and composition, with one port of `kind` on the
@@ -787,7 +794,9 @@ impl BusPort for ScopedPort {
     fn confirm_human(&mut self) -> Result<(), ApiError> {
         self.port.confirm_human()
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        // Whoever announced the call may stop it, and so may whoever makes it.
+        let cancel = self.control.or(cancel);
         // The catalog belongs to the person and holds the results of every project they registered. An agent
         // works in the one project it was started for: its call stays there, where the bus does not know
         // the command (D-035).
@@ -820,14 +829,13 @@ impl BusPort for ScopedPort {
                 &self.ordinary,
                 &mut self.port,
                 self.desk.as_mut(),
-                call,
-                &self.control,
+                (call, &self.control, cancel),
             );
             return ran.unwrap_or_else(|e| {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
             });
         }
-        self.port.call(call)
+        self.port.call_cancellable(call, cancel)
     }
 }
 
@@ -855,7 +863,7 @@ impl BusPort for ClosedPort {
         Err(self.error.clone())
     }
 
-    fn call(&mut self, _call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, _: &BusCall, _: Arc<dyn CancelFlag>) -> ApiReply {
         ApiReply::Failed(self.error.clone())
     }
 }
@@ -875,6 +883,12 @@ impl HostPort {
     }
 }
 
+impl fmt::Debug for HostPort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostPort").finish_non_exhaustive()
+    }
+}
+
 impl BusPort for HostPort {
     fn channel(&self) -> ChannelInfo {
         self.port.channel()
@@ -885,8 +899,8 @@ impl BusPort for HostPort {
     fn confirm_human(&mut self) -> Result<(), ApiError> {
         self.port.confirm_human()
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
-        self.port.call(call)
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        self.port.call_cancellable(call, cancel)
     }
 }
 
@@ -930,6 +944,14 @@ impl HostTransport {
     /// Whether a project is open.
     pub fn has_project(&self) -> bool {
         self.project.is_some()
+    }
+
+    /// Ends the journal session of the open project with its `close` checkpoint (D-077). A drop does the
+    /// same, but hides a failure. The project is released with this transport and not before: its port
+    /// reads the database until then, and if a reader is the last to leave, the commits stay in SQLite's
+    /// log, as after a crash.
+    pub fn close(&mut self) -> Result<(), HostError> {
+        self.project.as_mut().map_or(Ok(()), |project| project.checkpoint().map(|_| ()))
     }
 
     /// What the user has to know and no answer says, each once: that the lock of a program that did not

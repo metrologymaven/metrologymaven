@@ -29,11 +29,15 @@ pub enum ExitCode {
     NoReply = 7,
     /// A request was filed for a human.
     RequestFiled = 8,
+    /// A replay found a difference.
+    ReplayDiffers = 9,
+    /// A replay could not check everything.
+    ReplayIncomplete = 10,
 }
 
 impl ExitCode {
     /// Every exit code, in numeric order.
-    pub const ALL: [ExitCode; 9] = [
+    pub const ALL: [ExitCode; 11] = [
         ExitCode::Success,
         ExitCode::Internal,
         ExitCode::Usage,
@@ -43,6 +47,8 @@ impl ExitCode {
         ExitCode::NotRun,
         ExitCode::NoReply,
         ExitCode::RequestFiled,
+        ExitCode::ReplayDiffers,
+        ExitCode::ReplayIncomplete,
     ];
 
     /// The numeric process exit status.
@@ -62,6 +68,8 @@ impl ExitCode {
             ExitCode::NotRun => "not_run",
             ExitCode::NoReply => "no_reply",
             ExitCode::RequestFiled => "request_filed",
+            ExitCode::ReplayDiffers => "replay_differs",
+            ExitCode::ReplayIncomplete => "replay_incomplete",
         }
     }
 
@@ -77,12 +85,17 @@ impl ExitCode {
             ExitCode::NotRun => "Timeout with outcome `not_run`: the command did not start.",
             ExitCode::NoReply => "Timeout with outcome `no_reply`: the command may or may not have run; check the journal.",
             ExitCode::RequestFiled => "A request was filed for somebody to decide (outcome `request_filed`); the command has not run yet.",
+            ExitCode::ReplayDiffers => "`journal.replay_exact` or `journal.replay_verify` found an entry that comes out different, or a journal that does not end with the trusted head.",
+            ExitCode::ReplayIncomplete => "`journal.replay_exact` or `journal.replay_verify` found no difference, but could not check every entry. This is not a success.",
         }
     }
 
     /// Maps a final envelope to its exit code (REQ-AUTO.CLI.OUT-002).
     pub fn from_envelope(env: &Envelope) -> ExitCode {
         match &env.outcome {
+            Outcome::Computed if REPLAYS.contains(&env.command_id.as_str()) => {
+                ExitCode::from_replay(env.result.as_ref())
+            }
             Outcome::Committed => ran(env),
             Outcome::Computed | Outcome::DryRun => ExitCode::Success,
             Outcome::RequestFiled => ExitCode::RequestFiled,
@@ -99,6 +112,30 @@ impl ExitCode {
                 Some(_) => ExitCode::Failed,
             },
             Outcome::Accepted | Outcome::Unknown(_) => ExitCode::Internal,
+        }
+    }
+}
+
+/// The commands whose answer is a replay report.
+const REPLAYS: [&str; 2] = ["journal.replay_exact@1", "journal.replay_verify@1"];
+
+impl ExitCode {
+    /// The code for a replay report. Success needs every word of it: a report that this program does
+    /// not understand is no success.
+    fn from_replay(report: Option<&CValue>) -> ExitCode {
+        let field = |key: &str| match report {
+            Some(CValue::Obj(o)) => o.get(key),
+            _ => None,
+        };
+        let is = |key: &str, value: &str| matches!(field(key), Some(CValue::Str(s)) if s == value);
+        if is("aggregate", "DIVERGENT") || is("trusted_head", "other") || is("signature", "invalid") {
+            ExitCode::ReplayDiffers
+        } else if field("cancelled") == Some(&CValue::Bool(true)) {
+            ExitCode::Cancelled
+        } else if is("aggregate", "IDENTICAL") {
+            ExitCode::Success
+        } else {
+            ExitCode::ReplayIncomplete
         }
     }
 }

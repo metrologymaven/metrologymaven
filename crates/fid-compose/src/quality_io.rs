@@ -90,8 +90,11 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     tmf::register(&mut reg).map_err(bad)?;
     if host.id == tmf::IMPORT {
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
+        let source = if let Obj(p) = &value { crate::interop::text(p, "source")? } else { "" };
+        let files = host.files(&roots, who(ctx), &[source], dry)?;
         let mut blobs = MemoryBlobs::default();
         let plan = tmf::prepare(&env, &value, Some(&mut blobs)).map_err(diagnostic)?;
+        files.keep(&roots)?;
         return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));

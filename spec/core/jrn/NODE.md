@@ -105,4 +105,5 @@ The parent's single `promote` command at "W2 or W3" became two commands in BR, b
 | CORE.JRN.CHAIN | Append, hash chain, checkpoints and verification | 001 006 007 015 017 | none |
 | CORE.JRN.BR | Branches, diff, protection and promotion | 010 011 012 | none |
 | CORE.JRN.UNDO | Undo, redo, undo tree and supersession | 008 009 013 | GOM.PRJ.06, PW.PRJ.04 |
+| CORE.JRN.ERASE | Erase a private source file and keep the journal verifiable (leaf) | 005 | none |
 | CORE.JRN.STREAM | Streams: Record Journal, Activity Log and Access Ledger format | 016 | none |

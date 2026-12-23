@@ -4,6 +4,8 @@ use crate::call::{ApiReply, BusCall};
 use crate::error::ApiError;
 use fid_types::PrincipalKind;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// The kind of channel a port sends on (REQ-CORE.BUS.API-010).
 ///
@@ -55,6 +57,19 @@ pub struct ChannelInfo {
     pub session: String,
 }
 
+/// Whether the caller of a call wants it to stop (D-093). The handler reads it from its own thread,
+/// often, and also while the bus holds its locks: an implementation takes no lock, waits for nothing and
+/// calls no bus. Once it is `true` it stays so. One that panics counts as `true`.
+pub trait CancelFlag: Send + Sync {
+    fn is_cancelled(&self) -> bool;
+}
+
+impl CancelFlag for AtomicBool {
+    fn is_cancelled(&self) -> bool {
+        self.load(Ordering::Acquire)
+    }
+}
+
 /// One authenticated connection to a bus, as a surface holds it (REQ-CORE.BUS.API-008).
 ///
 /// The operations take no presence provider, principal, identity, session or upgrade
@@ -74,5 +89,11 @@ pub trait BusPort {
     fn confirm_human(&mut self) -> Result<(), ApiError>;
 
     /// Runs one call on this port's channel.
-    fn call(&mut self, call: &BusCall) -> ApiReply;
+    fn call(&mut self, call: &BusCall) -> ApiReply {
+        self.call_cancellable(call, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Runs one call that `cancel` can stop (REQ-CORE.BUS.API-012). It then fails with the bus code
+    /// `cancelled` and has changed nothing. A call that was already committed gives its result.
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply;
 }

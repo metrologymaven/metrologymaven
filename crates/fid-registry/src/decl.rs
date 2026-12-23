@@ -166,8 +166,8 @@ impl CommandDecl {
 pub mod rt {
     use super::FidSchema;
     pub use crate::def::{
-        CommandDef, Determinism, FsEffect, Idempotency, Network, Precondition, Projection, SideEffect, Surface, Undo,
-        Web,
+        CommandDef, Determinism, Does, FsEffect, Idempotency, Network, Precondition, Projection, SideEffect, Surface,
+        Undo, Web,
     };
     pub use fid_canon::CValue;
     pub use fid_kci::AlgorithmId;

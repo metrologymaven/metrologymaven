@@ -39,7 +39,8 @@
 //! (`CORE.BUS.ROUTE`) adds them through the journal's crate-private route planner.
 
 use fid_bus::error::{
-    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason,
+    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
+    ValidationReason,
 };
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
@@ -75,7 +76,7 @@ pub use undo::{register_undo, run_undo, undo_bus_error, UndoHandler, UndoOp, Und
 /// Contract: [`BranchSource::branches`] is `Branches::replay` over the branch events of every
 /// committed entry, in append order, each with its entry's origin (`EntryOrigin`: the entry's
 /// principal kind, command, class, branch and adding stage, as the entry records them), and
-/// each branch's head is its last entry. It covers every committed entry whatever later head moves
+/// each branch's head is its last entry that is neither a session header nor an upgrade (D-077). It covers every committed entry whatever later head moves
 /// or undo did: a branch, once created or protected, stays.
 ///
 /// Every replayed event must be one of its entry's committed events: the bus wiring must check
@@ -300,6 +301,7 @@ pub fn diff_bus_error(e: &DiffError) -> BusError {
     let d = Detail::new(&e.detail());
     match e {
         DiffError::UnknownBranch(_) => BusError::NotFound(NotFoundReason::UnknownBranch, d),
+        DiffError::Corrupt(f) if f.newer().is_some() => BusError::Precondition(PreconditionReason::False, d),
         DiffError::Corrupt(_) | DiffError::Tampered(_) => BusError::Internal(InternalReason::InvariantViolated, d),
         DiffError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         DiffError::Cancelled => BusError::Cancelled(CancelledReason::Requested, d),

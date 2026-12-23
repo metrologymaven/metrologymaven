@@ -4,7 +4,9 @@
 //! answer (`ok: false`), not an error.
 
 use super::{invariant, schema};
-use fid_bus::error::{BusError, CancelledReason, Detail, InternalReason, NotFoundReason, ValidationReason};
+use fid_bus::error::{
+    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason,
+};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
 use fid_journal::verify::{
@@ -36,6 +38,7 @@ pub fn read_bus_error(e: &ReadError) -> BusError {
         ReadError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         ReadError::Cancelled => BusError::Cancelled(CancelledReason::Requested, d),
         ReadError::Storage(_) => BusError::Internal(InternalReason::Storage, d),
+        ReadError::Corrupt(fail) if fail.newer().is_some() => BusError::Precondition(PreconditionReason::False, d),
         ReadError::Corrupt(_) => BusError::Internal(InternalReason::InvariantViolated, d),
     }
 }

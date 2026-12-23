@@ -74,6 +74,10 @@ closed_enum!(
     Network, "network" { None => "none", Egress => "egress", Device => "device" }
 );
 closed_enum!(
+    /// What a call does beyond its own answer and the journal, for the hints of a tool and for the help.
+    Does, "does" { ReadFiles => "read_files", WriteFiles => "write_files", LeavesComputer => "leaves_computer" }
+);
+closed_enum!(
     /// Availability in the web build.
     Web, "web" { Available => "available", Partial => "partial", Unavailable => "unavailable" }
 );
@@ -109,6 +113,9 @@ pub struct CommandDef {
     pub lifecycle: BTreeMap<String, CValue>,
     pub human_only: bool,
     pub network: Network,
+    /// Declared only where `fs_effect` and `network` do not say all, as for a command that runs others;
+    /// see [`CommandDef::all_it_does`]. `fs_effect` is the access of its own `path_like` parameters.
+    pub does: BTreeSet<Does>,
     pub web: Web,
     pub web_note: Option<String>,
     pub cli_bare: bool,
@@ -222,7 +229,7 @@ impl fmt::Display for DefError {
 impl std::error::Error for DefError {}
 
 /// Every field name, in the order of REQ-001.
-pub const FIELDS: [&str; 22] = [
+pub const FIELDS: [&str; 23] = [
     "id",
     "major",
     "title",
@@ -242,6 +249,7 @@ pub const FIELDS: [&str; 22] = [
     "lifecycle",
     "human_only",
     "network",
+    "does",
     "web",
     "web_note",
     "cli_bare",
@@ -250,6 +258,15 @@ pub const FIELDS: [&str; 22] = [
 /// Reads a `fid-types` class, reporting a bad value as `bad_enum` on `field`.
 fn class<T>(field: &'static str, value: String, parse: fn(&str) -> Result<T, TypesError>) -> Result<T, DefError> {
     parse(&value).map_err(|_| DefError::BadEnum { field, value })
+}
+
+fn implied(fs_effect: FsEffect, network: Network) -> BTreeSet<Does> {
+    let files = match fs_effect {
+        FsEffect::None => None,
+        FsEffect::ReadRoot => Some(Does::ReadFiles),
+        FsEffect::WriteRoot => Some(Does::WriteFiles),
+    };
+    files.into_iter().chain((network != Network::None).then_some(Does::LeavesComputer)).collect()
 }
 
 struct Reader(BTreeMap<String, CValue>);
@@ -347,6 +364,21 @@ impl CommandDef {
             Some(CValue::Str(s)) => Network::parse(&s)?,
             Some(_) => return Err(DefError::BadType { field: "network".into(), expected: "a string" }),
         };
+        let does: BTreeSet<Does> = match r.take("does") {
+            None => BTreeSet::new(),
+            Some(CValue::Arr(items)) => items
+                .iter()
+                .map(|v| match v {
+                    CValue::Str(s) => Does::parse(s),
+                    _ => Err(DefError::BadType { field: "does".into(), expected: "an array of strings" }),
+                })
+                .collect::<Result<_, _>>()?,
+            Some(_) => return Err(DefError::BadType { field: "does".into(), expected: "an array of strings" }),
+        };
+        if !does.is_empty() && !does.is_superset(&implied(fs_effect, network)) {
+            // A declaration that says less than the other fields would hide an effect.
+            return Err(DefError::BadType { field: "does".into(), expected: "all that fs_effect and network say" });
+        }
         let web = match r.take("web") {
             None => return Err(DefError::WebMissing),
             Some(CValue::Str(s)) => Web::parse(&s)?,
@@ -382,10 +414,17 @@ impl CommandDef {
             lifecycle,
             human_only,
             network,
+            does,
             web,
             web_note,
             cli_bare,
         })
+    }
+
+    /// What a call does beyond its answer and the journal: what is declared, or what follows from
+    /// `fs_effect` and `network`.
+    pub fn all_it_does(&self) -> BTreeSet<Does> {
+        self.does.union(&implied(self.fs_effect, self.network)).copied().collect()
     }
 
     /// The JSON value of this definition; defaults are written out explicitly.
@@ -412,6 +451,9 @@ impl CommandDef {
         o.insert("lifecycle".into(), CValue::Obj(self.lifecycle.clone()));
         o.insert("human_only".into(), CValue::Bool(self.human_only));
         o.insert("network".into(), s(self.network.as_str()));
+        if !self.does.is_empty() {
+            o.insert("does".into(), CValue::Arr(self.does.iter().map(|x| s(x.as_str())).collect()));
+        }
         o.insert("web".into(), s(self.web.as_str()));
         if let Some(n) = &self.web_note {
             o.insert("web_note".into(), s(n));
@@ -464,7 +506,8 @@ pub fn command_def_schema() -> CValue {
     let net: Vec<&str> = Network::ALL.iter().map(|x| x.as_str()).collect();
     let web: Vec<&str> = Web::ALL.iter().map(|x| x.as_str()).collect();
     let surf: Vec<&str> = Surface::ALL.iter().map(|x| x.as_str()).collect();
-    let optional = ["human_only", "network", "web_note", "cli_bare"];
+    let does: Vec<&str> = Does::ALL.iter().map(|x| x.as_str()).collect();
+    let optional = ["human_only", "network", "does", "web_note", "cli_bare"];
     let required: Vec<&str> = FIELDS.iter().copied().filter(|f| !optional.contains(f)).collect();
     obj([
         ("$schema", s("https://json-schema.org/draft/2020-12/schema")),
@@ -541,6 +584,7 @@ pub fn command_def_schema() -> CValue {
                 ("lifecycle", obj([("type", s("object"))])),
                 ("human_only", obj([("type", s("boolean"))])),
                 ("network", enum_of(&net)),
+                ("does", obj([("type", s("array")), ("uniqueItems", CValue::Bool(true)), ("items", enum_of(&does))])),
                 ("web", enum_of(&web)),
                 ("web_note", obj([("type", s("string"))])),
                 ("cli_bare", obj([("type", s("boolean"))])),

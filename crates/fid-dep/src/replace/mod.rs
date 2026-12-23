@@ -526,6 +526,7 @@ pub mod bus {
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: REPLACE_INPUT_NAME.to_owned(),
                 major: 1,
@@ -542,6 +543,7 @@ pub mod bus {
                 }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         let mut req = AppendRequest::new(draft);

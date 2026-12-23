@@ -109,22 +109,23 @@ fn row(v: &V, project_id: Uuid, journal_seq: u64, journal_entry_hash: Digest) ->
         entry_status: EntryStatus::Ok,
     })
 }
-fn decode(id: Uuid, mut entry: VerifiedEntry) -> Result<JournalEntry, CatalogError> {
+fn decode(id: Uuid, entry: VerifiedEntry) -> Result<JournalEntry, CatalogError> {
     use fid_journal::entry::HeaderBody;
-    let hash = Digest::from_bytes(entry.header.hash.0);
-    let outputs = match &entry.header.body {
+    let (header, mut payload) = entry.into_parts();
+    let hash = Digest::from_bytes(header.hash.0);
+    let outputs = match &header.body {
         HeaderBody::Command(command) => command.outputs.as_slice(),
         _ => &[],
     };
     let mut changes = Vec::new();
     let mut records = Vec::new();
-    if let Some(V::Arr(events)) = entry.payload.values.remove(&Field::Events) {
+    if let Some(V::Arr(events)) = payload.values.remove(&Field::Events) {
         for event in events {
             let event = Event::from_value(event).map_err(|_| corrupt())?;
             let v = event.body();
             let next = match event.type_id().as_str() {
                 "ResultRecordCommitted" | "ResultCommitted" => {
-                    let result = row(v, id, entry.header.seq, hash).ok_or_else(corrupt)?;
+                    let result = row(v, id, header.seq, hash).ok_or_else(corrupt)?;
                     records.push(result.record_id.clone());
                     changes.push(Change::Commit(Box::new(result)));
                     if let Some(raw) = text(v, "record_digest").or_else(|| text(v, "digest")) {
@@ -256,6 +257,7 @@ mod tests {
             reason: Some(reason.into()),
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: SUPERSEDE_RECORD.into(),
                 major: 1,
@@ -273,14 +275,11 @@ mod tests {
                 outputs: vec![],
                 algorithms: vec![],
                 event_sources: vec![],
+                replay: None,
             }),
         };
         let entry = build(&draft, 2, parent, &mut OsSalts).unwrap();
-        let journal = decode(
-            Uuid::from_u128(74),
-            VerifiedEntry { header: entry.header, payload: entry.payload, decided_at: parent },
-        )
-        .unwrap();
+        let journal = decode(Uuid::from_u128(74), VerifiedEntry::check(entry.header, entry.payload).unwrap()).unwrap();
         assert!(
             matches!(journal.change,Change::Batch(ref changes) if matches!(changes.as_slice(),[Change::SupersedeDigest(old)] if *old==supersession.old))
         );

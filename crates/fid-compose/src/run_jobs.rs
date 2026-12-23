@@ -18,7 +18,7 @@ use crate::control::CallControl;
 use crate::runs::{is_run, RunDesk};
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::port::to_api_error;
-use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo};
+use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, ChannelInfo};
 use fid_canon::CValue;
 use fid_mcp::modes::worker::RunningCall;
 use fid_program::interp::{OperatorInputError, RunEvent};
@@ -247,9 +247,15 @@ impl AgentPort {
 
     /// Waits until there is something to say. A run says who it is before that; what starts one takes no
     /// longer than reading its files.
-    fn until(&mut self) -> Until {
+    /// `stop` is the wish of whoever waits for the start of the run; it counts only that long.
+    fn until(&mut self, stop: Option<&dyn CancelFlag>) -> Until {
         let end = Instant::now() + self.patience;
+        let mut stop = stop;
         loop {
+            if stop.is_some_and(CancelFlag::is_cancelled) {
+                stop = None;
+                self.runs.cancel();
+            }
             if let Some(reply) = self.ended() {
                 return Until::Ended(reply);
             }
@@ -264,7 +270,7 @@ impl AgentPort {
         }
     }
 
-    fn start(&mut self, call: &BusCall) -> ApiReply {
+    fn start(&mut self, call: &BusCall, cancel: &dyn CancelFlag) -> ApiReply {
         let Some(port) = self.port.take() else { return ApiReply::Failed(self.lost.clone()) };
         *self.shared.now() = Now::default();
         self.begin();
@@ -283,7 +289,7 @@ impl AgentPort {
             return self.refuse(&format!("no thread for the run: {e}"));
         }
         self.going = Some(Going { done, command: call.command.as_str().to_owned() });
-        match self.until() {
+        match self.until(Some(cancel)) {
             Until::Ended(reply) => reply,
             Until::Now => self.told(self.start_so_far(call.command.as_str())),
         }
@@ -320,7 +326,7 @@ impl AgentPort {
 
     /// `result` with how far the run is now, or with its end.
     fn carried(&mut self, result: CValue) -> ApiReply {
-        match self.until() {
+        match self.until(None) {
             Until::Now => {
                 let going = self.going();
                 self.told(with(result, "going", going))
@@ -345,7 +351,7 @@ impl AgentPort {
         let mine = !call.dry_run && member(&call.params, "run") == id;
         match command {
             GET_STATE if mine => {
-                if let Until::Ended(_) = self.until() {
+                if let Until::Ended(_) = self.until(None) {
                     return self.call(call);
                 }
                 let now = self.shared.now();
@@ -359,7 +365,7 @@ impl AgentPort {
                 if wanted != CValue::Null && wanted != member(&batch, "batch_id") {
                     return self.busy(&run);
                 }
-                if let Until::Ended(_) = self.until() {
+                if let Until::Ended(_) = self.until(None) {
                     return self.call(call);
                 }
                 let command = self.going.as_ref().map(|g| g.command.clone()).unwrap_or_default();
@@ -433,17 +439,20 @@ impl BusPort for AgentPort {
         self.port.as_mut().map_or_else(|| Err(self.lost.clone()), |p| p.confirm_human())
     }
 
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
         // What a run gave that ended meanwhile is in the journal.
         let _ = self.ended();
         if self.going.is_some() {
             return self.beside(call);
         }
         if is_run(call) {
-            return self.start(call);
+            return self.start(call, &*cancel);
         }
         self.begin();
-        let reply = self.port.as_mut().map_or_else(|| ApiReply::Failed(self.lost.clone()), |p| p.call(call));
+        let reply = self
+            .port
+            .as_mut()
+            .map_or_else(|| ApiReply::Failed(self.lost.clone()), |p| p.call_cancellable(call, cancel));
         self.runs.end();
         reply
     }

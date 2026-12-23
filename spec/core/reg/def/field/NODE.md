@@ -45,6 +45,7 @@ The Rust types and the JSON shape of one command definition: every field a domai
 - **REQ-CORE.REG.DEF.FIELD-008** `cli_bare` shall be a boolean defaulting to `false`; when `true` it marks the command that the CLI generator also emits as the bare `fid <domain>` form (CONSTITUTION §3.1).
 - **REQ-CORE.REG.DEF.FIELD-009** The definition type shall have no licence-tier, entitlement or edition field, and JSON input carrying any unknown top-level field shall be rejected with `unknown_field`.
 - **REQ-CORE.REG.DEF.FIELD-010** Serialising a `CommandDef` to JSON and parsing it back shall give an equal value, and the JSON shall validate against the published `command-def.schema.json`.
+- **REQ-CORE.REG.DEF.FIELD-011** A definition may declare `does`, a set of `read_files`, `write_files` and `leaves_computer`, for a command whose `fs_effect` and `network` do not say all, such as one that runs others; a `does` that lacks what those two fields say shall be rejected, and without it the same set shall follow from them.
 
 ## Acceptance criteria
 
@@ -53,6 +54,7 @@ The Rust types and the JSON shape of one command definition: every field a domai
 - **AC-3** Given a W2 definition with `human_only: true` and `mcp_projection: exposed` or `request_only`, when its effective projection is queried, then it is `exposed`; with `mcp_projection: never` it stays `never`.
 - **AC-4** Given a definition with no `network`, `human_only` or `cli_bare` field, when parsed, then they default to `none`, `false` and `false`.
 - **AC-5** Given the type definitions, when `command-def.schema.json` is regenerated in CI, then it is byte-identical to the committed file.
+- **AC-6** Given a definition with `fs_effect: read_root` and a network use, when `does` is absent, then it does `read_files` and `leaves_computer`; when `does` lacks one of them, then parsing fails (error path); and a definition without `does` is written without it.
 
 ## Design
 

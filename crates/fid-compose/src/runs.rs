@@ -31,11 +31,12 @@ use crate::programs::place as place_of;
 use fid_bus::error::{
     BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
 };
+use fid_bus::handler::CancelToken;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
 use fid_bus::{CommandResult, Invocation};
-use fid_bus_api::{ApiReply, BusCall, BusPort};
+use fid_bus_api::{ApiReply, BusCall, BusPort, CancelFlag};
 use fid_canon::{CValue, Digest as EntryHash};
 use fid_journal::branch::BranchName;
 use fid_journal::GENESIS_PREV;
@@ -83,6 +84,8 @@ struct Session<'a> {
     record: RunRecord,
     /// What the imports of the run warned of.
     imports: RefCell<Vec<Note>>,
+    /// Of the caller. It stops the step that runs, and the run at the next one.
+    cancel: Arc<dyn CancelFlag>,
 }
 
 impl Session<'_> {
@@ -201,7 +204,12 @@ impl RunBus for Session<'_> {
         self.pins.on(inv.program_step.as_ref().map(|at| (at.step.clone(), writes)));
         // What the host does for the run itself. No step can send these commands.
         let own = matches!(name, "journal.create_branch" | "project.finalise_run");
-        let reply = if own { port.call_for_run(&call) } else { port.call(&call) };
+        // Only a step is stopped: a run that is cancelled still has to write how it ended.
+        let reply = match inv.program_step {
+            Some(_) => port.call_cancellable(&call, Arc::clone(&self.cancel)),
+            None if own => port.call_for_run(&call),
+            None => port.call(&call),
+        };
         self.pins.on(None);
         let done = match &reply {
             ApiReply::Committed { result, .. } => Some(result.as_ref()),
@@ -426,10 +434,9 @@ pub(crate) fn run(
     working: &Arc<LocalBus>,
     port: &mut LocalPort,
     desk: &mut dyn RunDesk,
-    call: &BusCall,
-    asked: &CallControl,
+    (call, asked, cancel): (&BusCall, &CallControl, Arc<dyn CancelFlag>),
 ) -> Result<ApiReply, BusError> {
-    let place = Place { composition, open, working, control: desk.control() };
+    let place = Place { composition, open, working, control: desk.control(), cancel };
     // Whoever asked for the program may stop it, as a screen may.
     let control = place.control.clone();
     asked.on_cancel(move || control.cancel());
@@ -437,7 +444,7 @@ pub(crate) fn run(
     if call.command.as_str() != PROGRAM_RUN {
         return batch(&place, port, desk, call);
     }
-    let record = match prepare(port, call)? {
+    let record = match prepare(port, call, Arc::clone(&place.cancel))? {
         Ok(record) => record,
         Err(refusal) => return Ok(refusal),
     };
@@ -453,11 +460,21 @@ struct Place<'a> {
     open: &'a Arc<OpenProject>,
     working: &'a Arc<LocalBus>,
     control: RunControl,
+    cancel: Arc<dyn CancelFlag>,
+}
+
+/// For a call that is not to be stopped: a row that is only being looked at must not count as failed.
+fn never() -> Arc<dyn CancelFlag> {
+    Arc::new(std::sync::atomic::AtomicBool::new(false))
 }
 
 /// A dry run of `call`: the run it would start, or the answer that refuses it.
-fn prepare(port: &mut LocalPort, call: &BusCall) -> Result<Result<RunRecord, ApiReply>, BusError> {
-    match port.call(&BusCall { dry_run: true, ..call.clone() }) {
+fn prepare(
+    port: &mut LocalPort,
+    call: &BusCall,
+    cancel: Arc<dyn CancelFlag>,
+) -> Result<Result<RunRecord, ApiReply>, BusError> {
+    match port.call_cancellable(&BusCall { dry_run: true, ..call.clone() }, cancel) {
         ApiReply::DryRun { result } => planned(&result).map(Ok).ok_or_else(|| invariant("the dry run gave no run")),
         other => Ok(Err(other)),
     }
@@ -474,7 +491,7 @@ fn one(
     batch: Option<BatchPlace>,
 ) -> Result<Result<Ran, BusError>, BusError> {
     let principal = port.principal().map_err(|e| wire(&e))?;
-    let Place { composition, open, working, control } = place;
+    let Place { composition, open, working, control, cancel } = place;
     let roots = Arc::clone(&composition.free_parts().roots);
     let pins = Arc::new(Pins::new(&record, &open.scratch(), move |handle| place_of(&roots, handle)));
     let session = Session {
@@ -486,6 +503,7 @@ fn one(
         pins,
         record: record.clone(),
         imports: RefCell::default(),
+        cancel: Arc::clone(cancel),
     };
     let done = steps(&session, record, &principal, control, (desk, batch));
     let back = session.leave();
@@ -503,7 +521,7 @@ fn batch(
     desk: &mut dyn RunDesk,
     call: &BusCall,
 ) -> Result<ApiReply, BusError> {
-    let (entry, started) = match port.call(call) {
+    let (entry, started) = match port.call_cancellable(call, Arc::clone(&place.cancel)) {
         ApiReply::Committed { entry, result: Some(CValue::Obj(o)) } => (entry, o),
         other => return Ok(other),
     };
@@ -600,6 +618,10 @@ fn rows(
     let (id, count) = (batch.id, entries.len());
     let on = home(place.open, port)?;
     for e in entries.into_iter().filter(|e| !e.is_final()) {
+        // The rows that are left stay open, so that the batch can be resumed.
+        if place.cancel.is_cancelled() {
+            break;
+        }
         let row = e.index.saturating_add(1);
         let note = |port: &mut LocalPort, what: &str, value: CValue| {
             let note = BTreeMap::from([
@@ -619,7 +641,7 @@ fn rows(
         };
         free_names((place, &on), &e, &mut |files| note(port, "set_aside", files))?;
         let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
-        let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
+        let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true }, never())?;
         let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
         // The run of the row, or why there is none.
         let ran = match prepared {
@@ -726,7 +748,7 @@ fn steps(
         manifest_digest: host.manifest().export().digest,
         catalogue: Arc::new(host.manifest().catalogue().clone()),
         gates: vec![control.gate()],
-        cancel: control.token(),
+        cancel: CancelToken::either(control.token(), CancelToken::of(Arc::clone(&session.cancel))),
         stage: run_stage(host.namespace(), record_id),
         batch,
         host: desk,

@@ -12,11 +12,12 @@
 //!   with `length(header)`). Columns are read by type without trusting the declared types: a
 //!   text column that is not text reads as empty, which never matches a header. The
 //!   `entry_blobs` rows of an entry are read by its stored `hash` column (at most
-//!   [`super::MAX_ENTRY_REFS`] + 1). Checkpoint rows are read in id order (at most
-//!   [`super::MAX_CHECKPOINTS`] + 1), bodies cut after 4097 bytes.
+//!   [`super::MAX_ENTRY_REFS`] + 1). Checkpoint rows are read twice, one at
+//!   a time: in id order, bodies cut after 4097 bytes, and then in the order of their sequence
+//!   numbers next to the entries. Their number has no bound (D-077).
 //! - **Blobs.** A referenced blob is checked with the store's pre-commit check
-//!   ([`fid_store::Txn::check_blob`]: the file hashes to its address; for a chunked object the
-//!   manifest and every chunk), on a transaction that is never committed. A payload blob is
+//!   ([`fid_store::cas::BlobStore::check_object`]: the file hashes to its address; for a chunked
+//!   object the manifest and every chunk), which the cancel flag also stops. A payload blob is
 //!   read from its file (at most [`super::MAX_PAYLOAD_BYTES`] + 1 bytes; a link or other
 //!   non-regular file reads as corrupt) and hashed by the verifier.
 //! - **Stream.** One stream per database (`CORE.JRN.CHAIN.APPEND`): the journal's stream is
@@ -34,15 +35,15 @@
 //! - **Branch.** A `branch` filter naming no entry is `not_found/unknown_branch`.
 
 use super::{
-    check_heads, is_stream_name, list_rows, plan_list, resolve_start, verify_rows, BlobSource, BlobState,
-    CheckpointRow, ListPage, ListQuery, ReadError, StoredEntry, VerifyOptions, VerifyReport, MAX_HEADER_BYTES,
+    check_heads, is_stream_name, list_rows, plan_list, resolve_start, BlobSource, BlobState, CancelFlag, CheckpointRow,
+    CheckpointScan, ListPage, ListQuery, ReadError, StoredEntry, VerifyOptions, VerifyReport, Walked, MAX_HEADER_BYTES,
     MAX_PAYLOAD_BYTES, MAX_SCAN,
 };
 use crate::append::Journal;
 use crate::entry::{ObjectShape, COMMAND_ID_PATTERN, DIGEST_PATTERN, HEADER_SHAPE, IDENT_PATTERN, SHAPES, UTC_PATTERN};
 use fid_canon::{CValue, Digest};
 use fid_registry::{CommandDef, DefError};
-use fid_store::{Store, TxnError};
+use fid_store::{cas::CasError, Store};
 use fid_types::Digest as StoreDigest;
 use std::fs;
 use std::io::Read;
@@ -79,11 +80,19 @@ const REFS_SQL: &str = concat!(
     "SELECT substr(CAST(role AS BLOB), 1, 17), substr(CAST(digest AS BLOB), 1, 72) FROM entry_blobs ",
     "WHERE entry_hash = ?1 ORDER BY role, digest LIMIT 4098"
 );
-/// At most `MAX_CHECKPOINTS` + 1 rows; stream cut at 65 bytes, entry hash at 72, body after
+/// Every row; stream cut at 65 bytes, entry hash at 72, body after
 /// `MAX_CHECKPOINT_BYTES` + 1.
 const CHECKPOINTS_SQL: &str = concat!(
     "SELECT id, substr(CAST(stream AS BLOB), 1, 65), substr(CAST(entry_hash AS BLOB), 1, 72), ",
-    "substr(CAST(body AS BLOB), 1, 4097) FROM checkpoints ORDER BY id LIMIT 65537"
+    "substr(CAST(body AS BLOB), 1, 4097) FROM checkpoints ORDER BY id"
+);
+/// The same rows in the order of their sequence numbers, which are decimal strings without a
+/// leading zero. Only read once every body has passed the checks of a checkpoint. SQLite sorts
+/// them in a temporary file if they are many.
+const ORDERED_CHECKPOINTS_SQL: &str = concat!(
+    "SELECT id, substr(CAST(stream AS BLOB), 1, 65), substr(CAST(entry_hash AS BLOB), 1, 72), ",
+    "CAST(body AS BLOB), json_extract(CAST(body AS TEXT), '$.seq') AS s FROM checkpoints ",
+    "ORDER BY length(s), s, id"
 );
 /// The head cache in branch order, at most `MAX_HEADS` + 1 rows.
 const HEADS_SQL: &str = concat!(
@@ -115,6 +124,10 @@ pub(crate) fn stored(t: RowTuple) -> StoredEntry {
     }
 }
 
+fn checkpoint_row((id, stream, hash, body): (i64, Bytes, Bytes, Bytes)) -> CheckpointRow {
+    CheckpointRow { id, stream: text_of(stream), entry_hash: text_of(hash), body: body.unwrap_or_default() }
+}
+
 /// The tail sequence (0 for an empty journal).
 fn tail_seq(store: &Store) -> Result<u64, ReadError> {
     let max: i64 = store
@@ -136,17 +149,18 @@ pub(crate) fn check_stream(stream: &str, asked: Option<&String>) -> Result<(), R
 /// The store's blob files as a [`BlobSource`].
 struct StoreBlobs<'a> {
     store: &'a Store,
+    /// Asked inside a blob, which may have many parts.
+    cancel: Option<CancelFlag>,
 }
 
 impl BlobSource for StoreBlobs<'_> {
     fn check(&mut self, digest: &Digest) -> Result<BlobState, ReadError> {
-        let txn = self.store.transaction();
-        let r = txn.check_blob(&StoreDigest::from_bytes(digest.0));
-        txn.abort();
-        match r {
+        let stop = || self.cancel.as_ref().is_some_and(|c| c());
+        match self.store.blobs().check_object(&StoreDigest::from_bytes(digest.0), &stop) {
             Ok(()) => Ok(BlobState::Sound),
-            Err(TxnError::DanglingBlob(_)) => Ok(BlobState::Missing),
-            Err(TxnError::CorruptBlob(_)) => Ok(BlobState::Corrupt),
+            Err(CasError::NotFound(_)) => Ok(BlobState::Missing),
+            Err(CasError::Integrity(_)) => Ok(BlobState::Corrupt),
+            Err(CasError::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => Err(ReadError::Cancelled),
             Err(e) => Err(storage(&format!("check blob {digest}"), e)),
         }
     }
@@ -172,11 +186,22 @@ impl BlobSource for StoreBlobs<'_> {
 /// Holds the store's connection mutex for the whole walk, so appends through the same open
 /// store wait until it returns.
 pub fn verify_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
+    verify_store_with(store, stream, opts, &mut |_| {})
+}
+
+/// [`verify_store`] that also gives each entry that it found sound to `each`, in the order of the
+/// journal. `each` runs inside the read of the store and must not use it.
+pub fn verify_store_with(
+    store: &Store,
+    stream: &str,
+    opts: &VerifyOptions,
+    each: &mut dyn FnMut(Walked<'_>),
+) -> Result<VerifyReport, ReadError> {
     check_stream(stream, opts.stream.as_ref())?;
     let tail = tail_seq(store)?;
     let from = opts.from_seq.unwrap_or(1);
     let max_entries = to_i64(opts.max_entries.saturating_add(1));
-    let mut blobs = StoreBlobs { store };
+    let mut blobs = StoreBlobs { store, cancel: opts.cancel.clone() };
     store
         .read(|conn| {
             // The anchoring row of a partial verification (entry from_seq - 1).
@@ -195,15 +220,18 @@ pub fn verify_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result
                 Err(e) => return Ok(Err(e)),
             };
             let mut cps = conn.prepare(CHECKPOINTS_SQL)?;
-            let checkpoints = cps.query_map([], |r| {
-                Ok(CheckpointRow {
-                    id: r.get(0)?,
-                    stream: text_of(r.get(1)?),
-                    entry_hash: text_of(r.get(2)?),
-                    body: r.get::<_, Bytes>(3)?.unwrap_or_default(),
-                })
-            })?;
-            let checkpoints = checkpoints.map(|r| r.map_err(|e| storage("read checkpoints", e)));
+            let mut scan = CheckpointScan::new(stream, start, opts);
+            for row in cps.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
+                match scan.row(&checkpoint_row(row?)) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) => return Ok(Err(e)),
+                }
+            }
+            let failed = scan.failed();
+            let mut ordered = conn.prepare(if failed { CHECKPOINTS_SQL } else { ORDERED_CHECKPOINTS_SQL })?;
+            let checkpoints = ordered.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let checkpoints = checkpoints.map(|r| r.map(checkpoint_row).map_err(|e| storage("read checkpoints", e)));
             let mut refs_st = conn.prepare(REFS_SQL)?;
             let mut st = conn.prepare(ROWS_SQL)?;
             // A full verification reads every row, so a row stored below sequence 1 is seen (and
@@ -222,7 +250,7 @@ pub fn verify_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result
                 }
                 Ok(row)
             });
-            let mut report = match verify_rows(stream, start, opts, checkpoints, rows, &mut blobs) {
+            let mut report = match scan.walk(checkpoints, rows, &mut blobs, each) {
                 Ok(r) => r,
                 Err(e) => return Ok(Err(e)),
             };
@@ -245,6 +273,17 @@ pub fn verify_store(store: &Store, stream: &str, opts: &VerifyOptions) -> Result
             Ok(Ok(report))
         })
         .map_err(|e| storage("verify", e))?
+}
+
+/// What to say of the journal in `store`, which has an entry of a newer version of the program, if something is
+/// damaged as well or could not be checked: that entry must hide neither (REQ-012). `None` if everything up to
+/// it is sound.
+pub fn damage_beside_newer(store: &Store, stream: &str) -> Option<String> {
+    let damage = match verify_store(store, stream, &VerifyOptions::default()) {
+        Ok(report) => format!("the project is damaged: {}", report.failure.filter(|f| f.newer().is_none())?),
+        Err(why) => format!("the project could not be checked for damage: {why}"),
+    };
+    Some(format!("{damage}. Besides, an entry of it claims to be of a newer version of the program"))
 }
 
 /// One page of `journal.list_entries@1` over `stream` in `store` (module documentation;
@@ -393,6 +432,16 @@ fn verify_result() -> CValue {
                                 "checkpoint",
                                 string(ROW_ID, "Checkpoint row id of a checkpoint failure, as stored (untrusted)."),
                             ),
+                            (
+                                "note",
+                                obj([
+                                    ("type", text("string")),
+                                    (
+                                        "description",
+                                        text("That a newer version of the program wrote the entry, so it is not damaged."),
+                                    ),
+                                ]),
+                            ),
                         ]),
                     ),
                 ),
@@ -404,6 +453,17 @@ fn verify_result() -> CValue {
                             ("entries", count("Entries checked.")),
                             ("blobs", count("Distinct referenced blobs checked.")),
                             ("checkpoints", count("Checkpoints checked.")),
+                            (
+                                "last_checkpoint",
+                                string(SEQ, "Sequence of the last checkpoint; absent without one and after a failure."),
+                            ),
+                            (
+                                "after_checkpoint",
+                                count(
+                                    "Entries after the last checkpoint. Nothing in the project tells whether more \
+                                     followed and were removed.",
+                                ),
+                            ),
                             ("without_payload", count("Entries whose payload has been removed.")),
                         ]),
                     ),

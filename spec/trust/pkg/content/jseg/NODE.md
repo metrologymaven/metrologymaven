@@ -19,7 +19,7 @@ cli: []
 mcp: []
 journal: []
 built_in: [fid-pkg]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # TRUST.PKG.CONTENT.JSEG: Journal segment and checkpoint choice
@@ -48,7 +48,7 @@ Chooses the slice of the Record Journal that goes into a package: from the neare
 - **REQ-TRUST.PKG.CONTENT.JSEG-003** If a record's journal entry hash is not found in the journal, then segment choice shall fail with `pkg.entry_missing` naming the record and hash.
 - **REQ-TRUST.PKG.CONTENT.JSEG-004** For every entry whose detachable payload field is redacted in the source journal, the segment shall omit the field body and keep its salted commitment unchanged, so that the recomputed entry hash equals the stored one.
 - **REQ-TRUST.PKG.CONTENT.JSEG-005** The segment shall be written as `journal/segment.jsonl`, one RFC 8785 canonical entry per line, and each anchoring checkpoint as `journal/checkpoints/<index>.json` in CORE's checkpoint canonical form.
-- **REQ-TRUST.PKG.CONTENT.JSEG-006** If the referenced entries span more than one stream or branch, then segment choice shall fail with `pkg.segment_split` naming them [unverified: whether multi-branch packages are ever needed].
+- **REQ-TRUST.PKG.CONTENT.JSEG-006** If the referenced entries span more than one stream or branch, then segment choice shall fail with `pkg.segment_split` naming them, except that a package of values (TRUST.PKG.EXPORT REQ-008) may name entries on several branches of one stream.
 
 ## Acceptance criteria
 
@@ -80,7 +80,7 @@ CORE.JRN golden journals (`fixtures/journal/golden/*`), plus `fixtures/pkg/conte
 - Built notes: `choose` takes the records' journal entry hashes as `EntryRef { record, entry }`, because the crate's `ResultRecord` does not carry one. Sequences start at 1, so AC-2's "entry 0" is sequence 1, and `<index>` is the anchored sequence. Entries of other branches inside the range are included: `prev` links run across the whole stream, so REQ-001's "stream and branch" cannot be filtered by branch without breaking the chain. A redacted field loses its salt as well as its body. A body that is gone although its field is not marked as redacted counts as damage. A damaged journal, or one with nothing to anchor the segment, fails with `pkg.schema_invalid`.
 - Only tests implement `JournalRead` so far. The export command (`TRUST.PKG.CLI`) needs an adapter over a project's journal, and journals written through `fid` hold neither session headers nor checkpoints yet, so such a segment has no anchor.
 - The 5 s budget for 1,000,000 entries is not measured, and the segment is held in memory because the container takes member bodies as bytes.
-- If CORE later allows packages spanning branches (after promotion), REQ-006 can be relaxed by a minor format version.
+- **Values across branches (2026-12-23).** What an agent made stays on its branch when it is promoted, so a package of values takes entries of any branch (`choose_across_branches`). The segment held the entries of all branches before, so the form of the package is the same. For result records the refusal stays until `TRUST.PKG.CONTENT.SELECT` needs more.
 
 ## Children
 

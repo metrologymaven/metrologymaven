@@ -22,7 +22,9 @@ use fid_cli::gate::PreSend;
 use fid_cli::target::{self, PROJECT_VARIABLE};
 use fid_cli::tree::CliTree;
 use fid_cli::{ExitCode as Fx, Output, ResolveOutcome, CLI_COMMAND_ID};
-use fid_compose::{port_kind_for, workspace_params, workspace_tree, HostConnector, InProcessHost};
+use fid_compose::{
+    port_kind_for, replay_worker, workspace_params, workspace_tree, HostConnector, InProcessHost, REPLAY_WORKER,
+};
 use fid_surface::jobs::{InstantClock, SystemKeySource};
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{Envelope, ErrorCode};
@@ -43,6 +45,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("canon") {
         return canon(&args[1..]);
+    }
+    // The worker process of `journal.replay_verify@1`. No person or script calls it.
+    if args == [REPLAY_WORKER] {
+        return match replay_worker(std::io::stdin(), &mut std::io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => Fx::Failed.into(),
+        };
     }
     if fid_doctor::cmd::is_cli(&args) {
         return doctor(&args);
@@ -218,7 +227,13 @@ impl HandleReader for CliInputs {
 /// Runs a registry command (`fid_cli::target::run`) over the in-process host.
 fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     fid_compose::leftover::check();
-    let host = InProcessHost::for_process(port_kind_for(args)).and_then(HostConnector::new);
+    let host = InProcessHost::for_process(port_kind_for(args))
+        // Without the path of this program its verifier is refused; everything else works.
+        .map(|host| match std::env::current_exe() {
+            Ok(program) => host.with_verifier(program),
+            Err(_) => host,
+        })
+        .and_then(HostConnector::new);
     let connector = match host {
         Ok(connector) => Box::new(connector),
         Err(e) => {

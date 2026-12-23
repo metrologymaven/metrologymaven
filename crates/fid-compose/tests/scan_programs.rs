@@ -166,7 +166,7 @@ fn made_on(dir: &Path, branch: &str) -> Vec<(String, CValue)> {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut out = Vec::new();
     fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-        let events = e.payload.values.get(&fid_journal::Field::Events).filter(|_| e.header.branch == branch);
+        let events = e.payload().values.get(&fid_journal::Field::Events).filter(|_| e.header().branch == branch);
         if let Some(CValue::Arr(events)) = events {
             for event in events {
                 let CValue::Obj(event) = event else { panic!() };

@@ -128,7 +128,7 @@ fn request(e: &Obj) -> AppendRequest {
             .collect(),
     );
     let blobs = arr(e, "blobs").iter().map(|b| digest(st(obj(b), "digest"))).collect();
-    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts) }
+    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts), opening: None }
 }
 
 fn open_journal(root: &Path, now: u64) -> Journal {
@@ -269,7 +269,7 @@ fn expected_heads() -> BTreeMap<String, (u64, String)> {
 fn ac2_missing_cache_is_rebuilt() {
     let want = expected_heads();
     let (_t, root, j) = project("ac2", 50, 1_893_456_000);
-    // A fresh project has no cache rows: head(main) rebuilds them.
+    // Every append has written the row of its branch.
     let h = j.head("main").unwrap().unwrap();
     assert_eq!((h.seq, h.hash.to_string()), want["main"].clone());
     drop(j);
@@ -310,6 +310,48 @@ fn stale_cache_row_loses_to_the_journal() {
     assert_eq!(got, want);
     drop(j);
     assert_eq!(cache(&root)["feature/bore-check"], want["feature/bore-check"].1);
+}
+
+/// An append writes the row of its branch with the entry, so that asking for a head writes nothing.
+#[test]
+fn a_question_for_a_head_writes_nothing() {
+    let (_t, root, j) = project("quiet", 50, 1_893_456_000);
+    drop(j);
+    let want: BTreeMap<String, String> = expected_heads().into_iter().map(|(b, (_, h))| (b, h)).collect();
+    assert_eq!(cache(&root), want);
+    let before = std::fs::read(root.join("project.db")).unwrap();
+    let j = open_journal(&root, 1_893_456_000);
+    j.head("main").unwrap().unwrap();
+    j.heads().unwrap();
+    drop(j);
+    assert!(std::fs::read(root.join("project.db")).unwrap() == before);
+}
+
+/// Only a checkpoint for the same reason that names the newest entry, its sequence and the count seals it.
+#[test]
+fn a_seal_names_the_newest_entry_whole() {
+    let (_t, root, j) = project("sealed", 5, 1_893_456_000);
+    assert_eq!(j.sealed(Reason::Close).unwrap(), None);
+    let made = j.checkpoint(Reason::Close).unwrap();
+    j.checkpoint(Reason::Signature).unwrap();
+    assert_eq!(j.sealed(Reason::Close).unwrap(), Some(made.clone()));
+    assert_eq!(j.sealed(Reason::Export).unwrap(), None);
+    drop(j);
+    let good = String::from_utf8(made.canonical_bytes().unwrap()).unwrap();
+    for (what, body) in [
+        ("another count", good.replace("\"count\":\"5\"", "\"count\":\"99\"").replace("\"count\":5", "\"count\":99")),
+        ("another sequence", good.replace("\"seq\":\"5\"", "\"seq\":\"4\"").replace("\"seq\":5", "\"seq\":4")),
+        ("unreadable", "{}".to_string()),
+    ] {
+        assert_ne!(body, good, "{what}");
+        let (_t, root, j) = project("sealed-bad", 5, 1_893_456_000);
+        drop(j);
+        let row = format!("('record', '{}', CAST('{body}' AS BLOB))", made.head);
+        raw(&root, &format!("INSERT INTO checkpoints (stream, entry_hash, body) VALUES {row}"));
+        let j = open_journal(&root, 1_893_456_000);
+        assert_eq!(j.sealed(Reason::Close).unwrap(), None, "{what}");
+    }
+    let _ = root;
 }
 
 #[test]
@@ -693,7 +735,7 @@ fn a_cursor_that_names_another_entry_is_refused() {
     let hashes: Vec<_> = {
         let mut all = Vec::new();
         Journal::visit_verified_store(&store, STREAM, |e| {
-            all.push((e.header.seq, e.header.hash));
+            all.push((e.header().seq, e.header().hash));
             Ok::<(), ()>(())
         })
         .unwrap()

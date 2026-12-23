@@ -1,6 +1,7 @@
 //! Acceptance and comparison-study adapters at the active project head.
 //! The journal for timing records holds only a digest, count and flags.
 //! The acceptance store references private content in the project's blob store.
+use crate::observe;
 use crate::sources::FreeParts;
 use fid_accept::{
     commands::Approved,
@@ -21,7 +22,7 @@ use fid_bus::{
 };
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue as V};
 use fid_mig::study::proto;
-use fid_store::cas::{BlobStore, PutOpts};
+use fid_store::cas::BlobStore;
 use fid_types::{Digest, PrincipalKind};
 use std::{
     collections::BTreeMap,
@@ -198,9 +199,15 @@ impl Adapter {
                         .replay(&bytes(field(entry, "content")?)?, &bytes(field(entry, "dispatch")?)?)
                         .map_err(|e| bad(e.code()))?;
                 }
-                let result = store
-                    .declare(ctx.principal(), &self.roots, args)
-                    .map_err(|e| bad(&format!("{} {e:?}", e.code())))?;
+                let failed = |e: proto::DeclarationError| bad(&format!("{} {e:?}", e.code()));
+                let raw = match observe::replay_file()? {
+                    Some(raw) => raw.to_vec(),
+                    None => proto::StudyStore::read(ctx.principal(), &self.roots, args).map_err(failed)?,
+                };
+                let result = store.declare_bytes(&raw).map_err(failed)?;
+                let blobs =
+                    if publish { Some(observe::blobs(self.project.as_deref().map(|p| p.as_path()))?) } else { None };
+                observe::record_file(&raw, blobs.as_ref())?;
                 let id = text(&result, "study_id").ok_or_else(|| bad("missing study id"))?;
                 let declaration = store.get(id).ok_or_else(|| bad("missing study"))?;
                 let event = store.journal().last().ok_or_else(|| bad("missing study event"))?;
@@ -215,20 +222,14 @@ impl Adapter {
                 let mut store = timing(state, base)?;
                 let handle = text(args, "source").ok_or_else(|| bad("invalid_params"))?;
                 let source = Approved { actor: ctx.principal(), roots: &self.roots };
-                let raw = source.read(handle, MAX_FILE).map_err(study_error)?;
+                let raw = match observe::replay_file()? {
+                    Some(raw) => raw.to_vec(),
+                    None => source.read(handle, MAX_FILE).map_err(study_error)?,
+                };
                 let result = store.import_timing(PrincipalKind::Human, &Contents(&raw), handle).map_err(study_error)?;
                 let event = store.journal().last().ok_or_else(|| bad("missing study event"))?;
-                let hash = if publish {
-                    let blobs = BlobStore::open_existing(&base.join(fid_store::layout::BLOBS_DIR))
-                        .map_err(|_| bad("study.store_invalid"))?;
-                    blobs
-                        .put_bytes(&raw, PutOpts { durable: true })
-                        .map_err(|_| bad("study.store_invalid"))?
-                        .digest()
-                        .to_string()
-                } else {
-                    fid_canon::digest_bytes(&raw).to_string()
-                };
+                let blobs = if publish { Some(observe::blobs(Some(base))?) } else { None };
+                let hash = observe::record_file(&raw, blobs.as_ref())?.to_string();
                 events.push(operation(IMPORT, parse(event)?, V::Str(hash))?);
                 result
             }
@@ -240,8 +241,8 @@ impl Adapter {
                 real_dir(&base)?;
                 let packages = config(&base)?;
                 let release = env!("CARGO_PKG_VERSION");
-                let time = crate::host_time();
-                let today = time.utc.get(..10).ok_or_else(|| bad("GATE-PARAM"))?;
+                let now = observe::utc_now()?;
+                let today = now.get(..10).ok_or_else(|| bad("GATE-PARAM"))?;
                 let history = gate::nights(&AcceptanceStore::new(base.join("store"))).map_err(bad)?;
                 let aggregates = timing(state, root()?)?
                     .aggregates(None, Some(release))

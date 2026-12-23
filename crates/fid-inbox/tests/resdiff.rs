@@ -251,7 +251,7 @@ fn format_stored_results_and_recover_detached_rows() {
     c.hidden = Some(Digest::parse(str_of(get(get(&detail.results[2], "new"), "digest"))).unwrap());
     let missing = c.detail();
     assert_eq!(missing.results[2], obj([("id", string(&entity(17))), ("status", string("record_missing"))]));
-    c.journal.entries[2].payload.values.remove(&Field::Args);
+    c.journal.entries[2] = c.journal.entries[2].clone().without(Field::Args);
     let detached = c.detail();
     assert_eq!(str_of(get(get(&detached.commands[1], "args"), "status")), "payload_removed");
 }
@@ -337,7 +337,7 @@ mod visual {
         let hashes = c.loc.clone();
         let mut journal = MemJournalReader::new();
         for e in &before {
-            let h = &e.header;
+            let h = &e.header();
             let fid_journal::HeaderBody::Command(cmd) = &h.body else { panic!() };
             let to_digest = |d: fid_canon::Digest| Digest::from_bytes(d.0);
             journal.insert(DurableEntry {
@@ -345,7 +345,7 @@ mod visual {
                 header_bytes: Some(bytes(&h.to_value()).unwrap()),
                 logical_parent: h.logical_parent.map(to_digest),
                 events_commitment: Some(to_digest(cmd.events_commit)),
-                payload_bytes: Some(bytes(&e.payload.to_value()).unwrap()),
+                payload_bytes: Some(bytes(&e.payload().to_value()).unwrap()),
             });
         }
         let mut fold = JournalReconstructor {

@@ -678,7 +678,21 @@ struct ResultWriteHandler {
     return_result: bool,
 }
 
+/// Deeds that [`ResultWriteHandler`] has done ahead for the targets that begin with `asks`.
+static DEEDS: AtomicUsize = AtomicUsize::new(0);
+/// Whether `asks slowly` has begun, and whether it may end.
+static SLOW: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
 impl Handler for ResultWriteHandler {
+    fn ahead(&self, params: &ValidParams, ctx: &HandlerCtx) -> Result<(), HandlerError> {
+        let CValue::Obj(p) = params.value() else { panic!() };
+        if matches!(p.get("target"), Some(CValue::Str(s)) if s.starts_with("asks")) {
+            DEEDS.fetch_add(1, Ordering::SeqCst);
+            ctx.acted_outside();
+        }
+        Ok(())
+    }
+
     fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let CValue::Obj(p) = params.value() else { panic!("params not object") };
@@ -686,6 +700,12 @@ impl Handler for ResultWriteHandler {
             Some(CValue::Str(s)) => s.clone(),
             other => panic!("target {other:?}"),
         };
+        if target == "asks slowly" {
+            SLOW[0].store(true, Ordering::SeqCst);
+            while !SLOW[1].load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        }
         let mut body = Obj::new();
         body.insert("target".into(), CValue::Str(target));
         body.insert("count".into(), p.get("count").cloned().unwrap_or(CValue::Null));
@@ -3347,4 +3367,146 @@ fn a_run_branch_belongs_to_the_agent_that_started_the_run() {
     // The branches are the same when the project is read again.
     let again = BranchHook::from_journal(&journal).unwrap();
     assert_eq!(again.branches().unwrap(), hook.branches().unwrap());
+}
+
+/// AC-8: a caller that gives up leaves the queue at once, and the others keep their order.
+#[test]
+fn ac8_a_cancelled_writer_leaves_the_queue() {
+    let locks = BranchLocks::new();
+    let main = bname(MAIN);
+    let first = locks.acquire(&main).unwrap();
+    let source = Arc::new(fid_bus::CancelSource::new());
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let mut joins = Vec::new();
+    for i in 1..=3u64 {
+        let (mine, main, order, token) = (locks.clone(), main.clone(), Arc::clone(&order), source.token());
+        joins.push(std::thread::spawn(move || {
+            let token = if i == 2 { token } else { fid_bus::CancelToken::never() };
+            let ticket = mine.acquire_unless(&main, &token);
+            if ticket.is_ok() {
+                order.lock().unwrap().push(i);
+            }
+            ticket.map(drop).map_err(|e| e.code().as_str())
+        }));
+        while locks.queued(MAIN) < i + 1 {
+            std::thread::yield_now();
+        }
+    }
+    let asked = std::time::Instant::now();
+    source.cancel();
+    assert_eq!(joins.remove(1).join().unwrap(), Err("cancelled"));
+    assert!(asked.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(locks.queued(MAIN), 3);
+    assert!(order.lock().unwrap().is_empty(), "the branch is still held");
+    drop(first);
+    for j in joins {
+        assert_eq!(j.join().unwrap(), Ok(()));
+    }
+    assert_eq!(*order.lock().unwrap(), vec![1, 3]);
+    assert_eq!(locks.queued(MAIN), 0);
+    // The last in the queue gives up: nobody waits for its turn, and the next caller gets one.
+    let held = locks.acquire(&main).unwrap();
+    let source = fid_bus::CancelSource::new();
+    let (mine, name, token) = (locks.clone(), main.clone(), source.token());
+    let last = std::thread::spawn(move || mine.acquire_unless(&name, &token).is_err());
+    while locks.queued(MAIN) < 2 {
+        std::thread::yield_now();
+    }
+    source.cancel();
+    assert!(last.join().unwrap());
+    assert_eq!(locks.queued(MAIN), 1);
+    drop(held);
+    assert_eq!(locks.queued(MAIN), 0);
+    drop(locks.acquire(&main).unwrap());
+
+    // A flag of a caller that panics counts as set.
+    struct Panics;
+    impl fid_bus_api::CancelFlag for Panics {
+        fn is_cancelled(&self) -> bool {
+            panic!("the panic of this test")
+        }
+    }
+    let token = fid_bus::CancelToken::of(Arc::new(Panics));
+    assert_eq!(locks.acquire_unless(&main, &token).unwrap_err().code().as_str(), "cancelled");
+    assert_eq!(locks.queued(MAIN), 0);
+    drop(locks.acquire(&main).unwrap());
+}
+
+/// STAGE REQ-016, AC-15: nothing is done ahead for a call that is refused or was committed before, and
+/// what was done is recorded, also when the source of a new agent branch has moved meanwhile.
+#[test]
+fn ac15_a_deed_ahead_is_recorded_or_not_done() {
+    let key = |mut inv: Invocation, key: &str| {
+        inv.idempotency_key = Some(key.to_string());
+        inv
+    };
+    let at = |head| {
+        let mut inv = write("asks", 1);
+        inv.expected_head = Some(head);
+        inv
+    };
+    let head = fixture_expected_head();
+    // The call, whether an agent makes it, the deeds, and the code of the refusal.
+    let cases = [
+        (key(write("asks", 1), "used"), false, 0, Some("idempotency_mismatch")),
+        (key(write("asks", 1), ""), false, 0, Some("validation")),
+        (key(write("asks", 1), "new"), false, 1, None),
+        (at(GENESIS_PREV), false, 0, Some("conflict")),
+        (at(GENESIS_PREV), true, 0, Some("conflict")),
+        (at(head), true, 1, None),
+        (write("asks slowly", 1), true, 1, None),
+    ];
+    for (n, (inv, agent, deeds, refused)) in cases.into_iter().enumerate() {
+        let (dir, project_root) = fixture_route_project(&format!("deed-{n}"));
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+        let hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+        let router = SessionRouter::with_branches(bname(MAIN), Arc::clone(&hook) as Arc<dyn BranchState>);
+        let bus = build_bus_on(
+            dir.0.join("alog"),
+            Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            Arc::clone(&hook),
+            Arc::new(router),
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        let mut sessions = SessionTable::new();
+        let gui = channel(&mut sessions, ChannelKind::Gui, "gui-a", "alice");
+        let mcp = mcp_channel(&mut sessions, "mcp-1", "agent-1", "Claude Code");
+        let view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+        let run = |channel: &TestChannel, inv: &Invocation| {
+            bus.execute(&Call { sessions: &sessions, channel, view: &view, roots: &NoRoots }, inv)
+        };
+        let tail = || RecordJournal::tail(journal.as_ref()).unwrap().unwrap().0;
+        if refused == Some("idempotency_mismatch") {
+            run(&gui, &key(write("other", 1), "used")).unwrap();
+        }
+        let (before, done) = (tail(), DEEDS.load(Ordering::SeqCst));
+        let who = if agent { &mcp } else { &gui };
+        let mut others = 0;
+        let reply = std::thread::scope(|s| {
+            let call = s.spawn(|| run(who, &inv));
+            if inv.params == write("asks slowly", 1).params {
+                let begun = std::time::Instant::now();
+                while !SLOW[0].load(Ordering::SeqCst) && begun.elapsed() < std::time::Duration::from_secs(20) {
+                    std::thread::yield_now();
+                }
+                run(&gui, &write("b", 1)).unwrap();
+                others = 1;
+                SLOW[1].store(true, Ordering::SeqCst);
+            }
+            call.join().unwrap()
+        });
+        assert_eq!(reply.as_ref().err().map(|e| e.code().as_str()), refused, "{n}: {reply:?}");
+        assert_eq!(DEEDS.load(Ordering::SeqCst) - done, deeds, "{n}");
+        assert_eq!(tail() - before, others + deeds as u64, "{n}");
+        // The hooks can read what was written.
+        BranchHook::from_journal(&journal).unwrap();
+        if deeds == 1 && inv.idempotency_key.is_some() {
+            // A retry is answered from the journal and does nothing again.
+            run(who, &inv).unwrap();
+            assert_eq!(DEEDS.load(Ordering::SeqCst) - done, 1, "{n}");
+            assert_eq!(tail() - before, 1, "{n}");
+        }
+    }
 }

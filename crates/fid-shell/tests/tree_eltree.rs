@@ -32,7 +32,7 @@ impl BusPort for Script {
     fn confirm_human(&mut self) -> Result<(), ApiError> {
         panic!("the panel asks for no confirmation")
     }
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, _: Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         self.calls.lock().unwrap().push((call.command.as_str().into(), call.params.clone()));
         self.replies.pop_front().expect("an unexpected call")
     }

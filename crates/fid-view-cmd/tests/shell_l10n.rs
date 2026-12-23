@@ -400,7 +400,7 @@ fn run_scripted_session_for_locale(
     locale_str: &str,
 ) -> SessionRunArtifacts {
     let harness = BusHarness::new(&format!("ac1-{locale_str}"));
-    let mut gui = harness.open_shell_bus(PortKind::Control, &format!("gui-session-{locale_str}"));
+    let mut gui = harness.open_shell_bus(PortKind::Cli, &format!("gui-session-{locale_str}"));
     let mut cli = harness.open_shell_bus(PortKind::Cli, &format!("cli-session-{locale_str}"));
     let mut mcp = harness.open_shell_bus(PortKind::Mcp, &format!("mcp-session-{locale_str}"));
 
@@ -719,6 +719,8 @@ fn req004_and_ac5_live_language_setting_precedence_reset_principals_validation_a
             CValue::Str("fr".into()),
         ));
         let res = set_handler.run_with_result(&empty_state, &valid_params, &ctx);
+        // The settings file is written, so a late cancellation must not lose the entry (D-093, 3).
+        assert_eq!(ctx.has_acted_outside(), allow);
         if allow {
             assert!(res.is_ok(), "principal {ck:?} should be allowed: {res:?}");
         } else {

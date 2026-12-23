@@ -582,9 +582,9 @@ fn bus_execute_egress_end_to_end_https_put_agent_approval_get_response_and_3xx_f
     let mut found_bus_approval = false;
     journal
         .for_each_verified_entry::<()>(|ve| {
-            if ve.header.hash == h2 {
-                assert_eq!(ve.header.event_source(0).unwrap(), EventSource::Handler);
-                assert_eq!(ve.header.event_source(1).unwrap(), EventSource::BusApproval);
+            if ve.header().hash == h2 {
+                assert_eq!(ve.header().event_source(0).unwrap(), EventSource::Handler);
+                assert_eq!(ve.header().event_source(1).unwrap(), EventSource::BusApproval);
                 found_bus_approval = true;
             }
             Ok(())

@@ -23,8 +23,8 @@ pub use compat::{
 };
 pub use decl::{FidSchema, HandlerRef};
 pub use def::{
-    command_def_schema, CommandDef, DefError, Determinism, FsEffect, Idempotency, Network, Precondition, Projection,
-    SideEffect, Surface, Undo, Web, MAX_PRECONDITION_BOUND,
+    command_def_schema, CommandDef, DefError, Determinism, Does, FsEffect, Idempotency, Network, Precondition,
+    Projection, SideEffect, Surface, Undo, Web, MAX_PRECONDITION_BOUND,
 };
 /// The declaration macros (CORE.REG.DEF.MACRO); `FidSchema` is both the derive and the trait.
 pub use fid_registry_macros::{fid_command, fid_commands, FidSchema};

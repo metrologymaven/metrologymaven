@@ -161,7 +161,7 @@ fn verification_accepts_and_counts_unattested_entries() {
     // The command result keeps the shape CORE.JRN.CHAIN.VERIFY pins.
     let CValue::Obj(v) = report.to_value() else { panic!() };
     let keys: Vec<&str> = obj(&v, "checked").keys().map(String::as_str).collect();
-    assert_eq!(keys, ["blobs", "checkpoints", "entries", "without_payload"]);
+    assert_eq!(keys, ["after_checkpoint", "blobs", "checkpoints", "entries", "without_payload"]);
 }
 
 /// A relabelled kernel fails the hash; ordinary tampering of an unattested entry (a re-pointed

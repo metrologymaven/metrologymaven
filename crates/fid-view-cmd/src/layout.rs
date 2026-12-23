@@ -906,19 +906,19 @@ pub fn replay_layout_journal(
 
     let visit_res = journal
         .for_each_verified_entry(|entry| -> Result<(), BusError> {
-            let HeaderBody::Command(cmd) = &entry.header.body else {
+            let HeaderBody::Command(cmd) = &entry.header().body else {
                 return Ok(());
             };
-            let Some(args) = entry.payload.values.get(&Field::Args) else {
+            let Some(args) = entry.payload().values.get(&Field::Args) else {
                 return Err(BusError::Internal(
                     InternalReason::InvariantViolated,
-                    Detail::new(&format!("verified entry {} lacks args", entry.header.seq)),
+                    Detail::new(&format!("verified entry {} lacks args", entry.header().seq)),
                 ));
             };
-            let Some(CValue::Arr(raw_events)) = entry.payload.values.get(&Field::Events) else {
+            let Some(CValue::Arr(raw_events)) = entry.payload().values.get(&Field::Events) else {
                 return Err(BusError::Internal(
                     InternalReason::InvariantViolated,
-                    Detail::new(&format!("verified entry {} lacks events", entry.header.seq)),
+                    Detail::new(&format!("verified entry {} lacks events", entry.header().seq)),
                 ));
             };
             let events: Vec<Event> = raw_events
@@ -927,7 +927,7 @@ pub fn replay_layout_journal(
                     Event::from_value(v.clone()).map_err(|e| {
                         BusError::Internal(
                             InternalReason::InvariantViolated,
-                            Detail::new(&format!("verified entry {} malformed event: {e}", entry.header.seq)),
+                            Detail::new(&format!("verified entry {} malformed event: {e}", entry.header().seq)),
                         )
                     })
                 })
@@ -956,7 +956,7 @@ pub fn replay_layout_journal(
                     if rec_b != rep_b && divergence_detail.is_none() {
                         divergence_detail = Some(format!(
                             "entry {} ({SAVE_LAYOUT_ID}@1) diverged under replay screen configuration",
-                            entry.header.seq
+                            entry.header().seq
                         ));
                     }
                     catalog.install_user_layout(planned.record).map_err(|e| layout_error_to_bus(&e))?;
@@ -997,7 +997,7 @@ pub fn replay_layout_journal(
                     if rec_b != rep_b && divergence_detail.is_none() {
                         divergence_detail = Some(format!(
                             "entry {} ({APPLY_LAYOUT_ID}@1, layout={layout_id}) diverged under replay screen configuration",
-                            entry.header.seq
+                            entry.header().seq
                         ));
                     }
                     current_dock = planned.resulting_dock;

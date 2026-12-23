@@ -163,7 +163,8 @@ impl DiffError {
     pub fn bus_code(&self) -> (&'static str, &'static str) {
         match self {
             DiffError::UnknownBranch(_) => ("not_found", "unknown_branch"),
-            DiffError::Corrupt(_) | DiffError::Tampered(_) => ("internal", "invariant_violated"),
+            DiffError::Corrupt(f) => f.bus_code(),
+            DiffError::Tampered(_) => ("internal", "invariant_violated"),
             DiffError::InputLimit(_) => ("validation", "input_limit"),
             DiffError::Cancelled => ("cancelled", "requested"),
             DiffError::Read(e) => e.bus_code(),
@@ -292,6 +293,12 @@ pub struct BranchDiff {
     pub added: Vec<EntityDelta>,
     pub removed: Vec<EntityDelta>,
     pub changed: Vec<EntityDelta>,
+    /// Whether the target is at the ancestor: after it there are only undos and redos on the target, which led
+    /// back to it, and the source has nothing that was undone there. Then the source can be taken over as it is.
+    /// Not part of the result document.
+    pub target_at_ancestor: bool,
+    /// The same of the source, which then has nothing that the ancestor lacks. Not part of the document.
+    pub source_at_ancestor: bool,
 }
 
 impl BranchDiff {
@@ -445,6 +452,8 @@ struct Walk {
     nodes: Vec<Node>,
     index: BTreeMap<[u8; 32], usize>,
     last_state: BTreeMap<String, usize>,
+    /// The commands on the branch of the target.
+    on_target: BTreeSet<usize>,
 }
 
 impl Walk {
@@ -470,6 +479,26 @@ impl Walk {
             at = next;
         }
         Ok(out)
+    }
+
+    /// The command that left the state that `head` is, below the undos and redos that led back to it. `None`
+    /// for the empty state.
+    fn stands_for(&self, head: Option<usize>, budget: &mut Budget) -> Result<Option<usize>, DiffError> {
+        let mut at = head;
+        while let Some(i) = at {
+            budget.charge(PATH_COST, 0)?;
+            let node = self.node(i)?;
+            if node.command.is_some() {
+                break;
+            }
+            // A session header has the state before it, and a head move the one that it goes to.
+            let next = if node.state == Some(i) { node.parent } else { node.state };
+            if next.is_some_and(|p| p >= i) {
+                return Err(tampered("a logical parent is not below its child"));
+            }
+            at = next;
+        }
+        Ok(at)
     }
 
     /// Folds the path slice `nodes` (head first, so strictly decreasing; folded from its end,
@@ -522,11 +551,12 @@ fn cancelled(opts: &DiffOptions) -> bool {
 }
 
 /// Walks and verifies `rows` (stored order, from sequence 1) of `stream`, keeping the DAG.
-fn walk<R>(stream: &str, rows: R, opts: &DiffOptions, budget: &mut Budget) -> Result<Walk, DiffError>
+fn walk<R>(stream: &str, rows: R, target: &str, opts: &DiffOptions, budget: &mut Budget) -> Result<Walk, DiffError>
 where
     R: IntoIterator<Item = Result<StoredEntry, ReadError>>,
 {
-    let mut w = Walk { nodes: Vec::new(), index: BTreeMap::new(), last_state: BTreeMap::new() };
+    let mut w =
+        Walk { nodes: Vec::new(), index: BTreeMap::new(), last_state: BTreeMap::new(), on_target: BTreeSet::new() };
     let mut prev = GENESIS_PREV;
     let mut p: u64 = 1;
     let mut walked: u64 = 0;
@@ -556,7 +586,9 @@ where
                 let i = w.lookup(&Digest::from_bytes(d.0)).ok_or_else(|| {
                     tampered(format!("entry {p}: logical_parent {d} names no entry verified before it"))
                 })?;
-                Some(i)
+                // The next command names the newest entry of its branch. One that says who works on the
+                // project stands for the state before it (as `CORE.JRN.UNDO.MOVE` has it).
+                w.node(i)?.state
             }
             _ => return Err(tampered("verified logical_parent is not a digest or null")),
         };
@@ -587,9 +619,14 @@ where
             }
             Some(i)
         } else {
-            w.last_state.get(branch).copied()
+            // Before the first command of the branch it is the state that it names itself, if any.
+            w.last_state.get(branch).copied().or(parent)
         };
         let hash = Digest::from_bytes(hash.0);
+        if command.is_some() && branch == target {
+            budget.charge(PATH_COST, 0)?;
+            w.on_target.insert(i);
+        }
         w.nodes.push(Node { seq: p, hash, parent, state, command });
         w.index.insert(hash.to_bytes(), i);
         prev = fid_canon::Digest(hash.to_bytes());
@@ -623,7 +660,7 @@ where
     let src = branches.get(source).ok_or_else(|| DiffError::UnknownBranch(truncate(source)))?;
     let tgt = branches.get(target).ok_or_else(|| DiffError::UnknownBranch(truncate(target)))?;
     let mut budget = Budget { left: opts.max_bytes };
-    let w = walk(stream, rows, opts, &mut budget)?;
+    let w = walk(stream, rows, tgt.name.as_str(), opts, &mut budget)?;
 
     let head_of = |b: &crate::branch::Branch| -> Result<Option<usize>, DiffError> {
         if let Some(i) = w.last_state.get(b.name.as_str()) {
@@ -704,7 +741,11 @@ where
     }
     let hash_of =
         |i: Option<usize>| -> Result<Option<Digest>, DiffError> { i.map(|i| w.node(i).map(|n| n.hash)).transpose() };
+    let at = w.stands_for(ancestor, &mut budget)?;
     Ok(BranchDiff {
+        // A command of the target that is on the source's side only was undone on the target.
+        target_at_ancestor: w.stands_for(th, &mut budget)? == at && !spath.iter().any(|i| w.on_target.contains(i)),
+        source_at_ancestor: w.stands_for(sh, &mut budget)? == at,
         ancestor: hash_of(ancestor)?,
         source: BranchSide { branch: src.name.as_str().to_string(), head: hash_of(sh)?, owner: src.owner() },
         target: BranchSide { branch: tgt.name.as_str().to_string(), head: hash_of(th)?, owner: tgt.owner() },

@@ -18,6 +18,10 @@
 //! unreachable command major, detached payload and unavailable kernel with the steps that
 //! need it (REQ-005, REQ-006).
 //!
+//! An entry that says nothing about what its handler observed, or that names an input it could
+//! not record (D-076), carries [`RecordedObservation::unrecorded`]. Its step is
+//! `NOT_REPLAYABLE` with a missing item of kind `record`, and the handler does not run (REQ-007).
+//!
 //! Everything here is D0: no clocks, no randomness, no hash-ordered collections.
 
 use crate::bisect::Cause;
@@ -52,6 +56,8 @@ pub enum MissingKind {
     Command,
     Payload,
     Kernel,
+    /// The entry holds no replay record, or one with a gap (REQ-007).
+    Record,
 }
 
 impl MissingKind {
@@ -62,6 +68,7 @@ impl MissingKind {
             MissingKind::Command => "command",
             MissingKind::Payload => "payload",
             MissingKind::Kernel => "kernel",
+            MissingKind::Record => "record",
         }
     }
 }
@@ -75,7 +82,8 @@ impl fmt::Display for MissingKind {
 /// Something a replay needs and cannot have (REQ-006).
 ///
 /// `id` is the blob or kernel digest (`sha256:...`), the command ID with its major
-/// (`name@major`), or for a payload the hash of the entry whose payload is detached or damaged.
+/// (`name@major`), for a payload the hash of the entry whose payload is detached or damaged, or
+/// for a record the hash of its entry, followed by the names of the gaps if it has any.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MissingItem {
     pub kind: MissingKind,
@@ -264,6 +272,31 @@ pub struct RecordedObservation {
     pub kind: ObservationKind,
     pub digest: Digest,
     pub storage: Storage,
+}
+
+/// Kind of the marker that [`RecordedObservation::unrecorded`] puts in a step.
+pub const UNRECORDED_KIND: &str = "unrecorded";
+
+impl RecordedObservation {
+    /// The marker of a step whose observations are not all recorded, and its inline bytes.
+    /// `gaps` names the inputs; empty for an entry without a replay record.
+    pub fn unrecorded(gaps: &str) -> (RecordedObservation, Vec<u8>) {
+        let bytes = gaps.as_bytes().to_vec();
+        let digest = Digest::from_bytes(digest_bytes(&bytes).0);
+        let kind = ObservationKind::Other(UNRECORDED_KIND.to_string());
+        (RecordedObservation { kind, digest, storage: Storage::Inline }, bytes)
+    }
+}
+
+/// The missing item of a step with the marker of [`RecordedObservation::unrecorded`].
+fn unrecorded(step: &RecordedStep) -> Option<MissingItem> {
+    let marker = step.observations.iter().find(|o| o.kind.as_str() == UNRECORDED_KIND)?;
+    let gaps = step.payload.as_ref().and_then(|p| p.inline.get(&marker.digest)).filter(|b| !b.is_empty());
+    let id = match gaps {
+        Some(gaps) => format!("{} {}", step.entry, String::from_utf8_lossy(gaps)),
+        None => step.entry.to_string(),
+    };
+    Some(MissingItem { kind: MissingKind::Record, id, steps: vec![step.seq] })
 }
 
 /// The detachable part of a step: commitment salts and inline observation values.
@@ -551,6 +584,11 @@ impl<'a> ObservationSource<'a> {
                 return Err(SubstError::ObservationMismatch { seq, detail });
             }
             Entry::Vacant(v) => {
+                if let Some(missing) = unrecorded(step) {
+                    let e = SubstError::MissingItem(missing);
+                    v.insert(StepState::Finished(Err(e.clone())));
+                    return Err(e);
+                }
                 v.insert(StepState::Open);
             }
         }
@@ -786,7 +824,8 @@ impl CommandCatalog {
 /// supply. A step recorded under the reserved `fid_journal::NO_KERNEL_MANIFEST` attests no
 /// kernel: that digest is always listed as a missing kernel and `kernels` is never asked for
 /// it, so no source can make an unattested step look replayable under a real kernel.
-/// Items are ordered by kind (`blob`, `command`, `payload`, `kernel`) then ID; each
+/// A step without a complete replay record is listed too (`record`, REQ-007).
+/// Items are ordered by kind (`blob`, `command`, `payload`, `kernel`, `record`) then ID; each
 /// lists the steps that need it in ascending order. Each blob, command and kernel is looked
 /// up once.
 ///
@@ -808,6 +847,9 @@ pub fn preflight(
             missing.entry((kind, id)).or_default().insert(step.seq);
         };
         let mut payload_ok = step.payload.is_some();
+        if let Some(item) = unrecorded(step).filter(|_| payload_ok) {
+            need(item.kind, item.id);
+        }
         for o in &step.observations {
             match o.storage {
                 Storage::Blob => {

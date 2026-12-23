@@ -814,6 +814,7 @@ pub fn build_register_golden_entry(
         },
         ai_assistance: AiAssistance::None,
         agent_coedited: false,
+        promoted: None,
         manifests: Manifests {
             registry: registry_manifest,
             kernel: CanonDigest(golden.kernel_manifest_digest.to_bytes()),
@@ -836,6 +837,7 @@ pub fn build_register_golden_entry(
                 digest: CanonDigest(result_digest.to_bytes()),
             }],
             algorithms: Vec::new(),
+            replay: None,
         }),
     };
     build_entry(&draft, seq, prev_hash, salts).map_err(|e| internal(format!("failed to build journal entry: {e}")))

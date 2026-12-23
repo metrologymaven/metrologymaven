@@ -1,0 +1,3745 @@
+{
+ "vectors": [
+  {
+   "name": "empty",
+   "seq": "1",
+   "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+   "draft": {
+    "kind": "command",
+    "stream": "record",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "identity": {
+      "client": "claude-code",
+      "session": "a7"
+     }
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "command": {
+     "id": "feature.fit_circle",
+     "major": 2,
+     "class": "W1",
+     "determinism": "D1",
+     "seed": "42",
+     "args": {
+      "feature": "F-0001",
+      "points": [
+       1,
+       -2,
+       300
+      ],
+      "nested": {
+       "b": true,
+       "a": null
+      },
+      "note": "Ø6 µm"
+     },
+     "events": [
+      {
+       "type": "feature.fit_circle@1",
+       "n": 1
+      }
+     ],
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:16e990e6835b696fa8bacda79bc6e4575629450da90b1155f524fd552173d7e2"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:1d3831142120e3a53237a5edee285bad9c29437798d358504465187150190d75"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0001",
+       "digest": "sha256:2a1fcff7f40edb5e2cdd8e665c661cff1d1385d77d353112f0054deb72a49e75"
+      },
+      {
+       "digest": "sha256:201e33b22aa4f55a98fc6b5b14c6ab2b99bccc1b1ca0a18af0454a047f6b0672"
+      }
+     ],
+     "algorithms": [
+      "feature.fit.circle_ls@1.2.0",
+      "feature.fit.circle_mz@0.3.1"
+     ],
+     "replay": {
+      "schema": "fid.replay-record/1",
+      "context": {},
+      "observations": [],
+      "gaps": [],
+      "decisions": [],
+      "values": []
+     }
+    }
+   },
+   "salts": {
+    "identity": "83ab3f6e930c2473988ff82ab5ad1a99",
+    "args": "55d5879104fb315887a8be0acd912de9",
+    "events": "1e39d01a09a2abc5efb34508bec3b132",
+    "replay": "26eec7921dbc348d045819e724789ece"
+   },
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "1",
+    "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:a57e7790a9820f2af22c7f7402dbcbfd6312eb69028ea974a831ee24b99be477"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "command": {
+     "id": "feature.fit_circle",
+     "major": 2,
+     "class": "W1",
+     "determinism": "D1",
+     "seed": "42",
+     "args_commit": "sha256:6a3b1e20fccdbfe06c2445f5b386dc21577bd0d3d83a8924e6a7b148b7e96e22",
+     "events_commit": "sha256:cbc1e1e471d75f47215ae7667b65615da2e841187c0ec8f5c4bd291b58a0e824",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:16e990e6835b696fa8bacda79bc6e4575629450da90b1155f524fd552173d7e2"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:1d3831142120e3a53237a5edee285bad9c29437798d358504465187150190d75"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0001",
+       "digest": "sha256:2a1fcff7f40edb5e2cdd8e665c661cff1d1385d77d353112f0054deb72a49e75"
+      },
+      {
+       "digest": "sha256:201e33b22aa4f55a98fc6b5b14c6ab2b99bccc1b1ca0a18af0454a047f6b0672"
+      }
+     ],
+     "algorithms": [
+      "feature.fit.circle_ls@1.2.0",
+      "feature.fit.circle_mz@0.3.1"
+     ],
+     "replay_commit": "sha256:739fd376a6d1256e7ba7cee2029fb6919502478989fb1a84376ece9579687d84"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075"
+   },
+   "payload": {
+    "identity": {
+     "client": "claude-code",
+     "session": "a7"
+    },
+    "args": {
+     "feature": "F-0001",
+     "points": [
+      1,
+      -2,
+      300
+     ],
+     "nested": {
+      "b": true,
+      "a": null
+     },
+     "note": "Ø6 µm"
+    },
+    "events": [
+     {
+      "type": "feature.fit_circle@1",
+      "n": 1
+     }
+    ],
+    "salts": {
+     "identity": "83ab3f6e930c2473988ff82ab5ad1a99",
+     "args": "55d5879104fb315887a8be0acd912de9",
+     "events": "1e39d01a09a2abc5efb34508bec3b132",
+     "replay": "26eec7921dbc348d045819e724789ece"
+    },
+    "replay": {
+     "schema": "fid.replay-record/1",
+     "context": {},
+     "observations": [],
+     "gaps": [],
+     "decisions": [],
+     "values": []
+    }
+   },
+   "commitments": {
+    "identity": "sha256:a57e7790a9820f2af22c7f7402dbcbfd6312eb69028ea974a831ee24b99be477",
+    "args": "sha256:6a3b1e20fccdbfe06c2445f5b386dc21577bd0d3d83a8924e6a7b148b7e96e22",
+    "events": "sha256:cbc1e1e471d75f47215ae7667b65615da2e841187c0ec8f5c4bd291b58a0e824",
+    "replay": "sha256:739fd376a6d1256e7ba7cee2029fb6919502478989fb1a84376ece9579687d84"
+   },
+   "without": {
+    "schema_version": 1,
+    "kind": "command",
+    "stream": "record",
+    "seq": "1",
+    "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "branch": "agent/claude-code/3",
+    "logical_parent": "sha256:f36b45ae818809ee24ae2489edabfe3cf2a12627b6929c07fc7a3b885d414d44",
+    "time": {
+     "utc": "2026-11-17T08:01:07.123456789Z",
+     "mono_ns": "1000000017",
+     "sync": "unsynced"
+    },
+    "principal": {
+     "kind": "agent",
+     "commit": "sha256:a57e7790a9820f2af22c7f7402dbcbfd6312eb69028ea974a831ee24b99be477"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:e2967a1234aab6fa5ed116d1688e4d3d48f7e6861e61aac625dbfcf8d8cc8001",
+     "kernel": "sha256:278853ee3fe2d2f7d7c58e58a097a0532a69435938f4881b9520df9a1bf431ef"
+    },
+    "command": {
+     "id": "feature.fit_circle",
+     "major": 2,
+     "class": "W1",
+     "determinism": "D1",
+     "seed": "42",
+     "args_commit": "sha256:6a3b1e20fccdbfe06c2445f5b386dc21577bd0d3d83a8924e6a7b148b7e96e22",
+     "events_commit": "sha256:cbc1e1e471d75f47215ae7667b65615da2e841187c0ec8f5c4bd291b58a0e824",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:16e990e6835b696fa8bacda79bc6e4575629450da90b1155f524fd552173d7e2"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:1d3831142120e3a53237a5edee285bad9c29437798d358504465187150190d75"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0001",
+       "digest": "sha256:2a1fcff7f40edb5e2cdd8e665c661cff1d1385d77d353112f0054deb72a49e75"
+      },
+      {
+       "digest": "sha256:201e33b22aa4f55a98fc6b5b14c6ab2b99bccc1b1ca0a18af0454a047f6b0672"
+      }
+     ],
+     "algorithms": [
+      "feature.fit.circle_ls@1.2.0",
+      "feature.fit.circle_mz@0.3.1"
+     ]
+    },
+    "hash": "sha256:a72d713e8db2e92a464caf612f195fa6b36208fe02c21f5b5f698e91291b0a4c"
+   }
+  },
+  {
+   "name": "two_ids",
+   "seq": "2",
+   "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+   "draft": {
+    "kind": "command",
+    "stream": "record",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "identity": {
+      "user": "op-17",
+      "argv0": "fid",
+      "pid": 4412
+     },
+     "on_behalf_of": {
+      "user": "op-17"
+     }
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args": {
+      "feature": "F-0002",
+      "points": [
+       1,
+       -2,
+       300
+      ],
+      "nested": {
+       "b": true,
+       "a": null
+      },
+      "note": "Ø6 µm"
+     },
+     "events": [
+      {
+       "type": "report.release@1",
+       "n": 2
+      }
+     ],
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "deleted": true
+      }
+     ],
+     "algorithms": [],
+     "consumed_r1": [
+      "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328",
+      "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103",
+      "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+     ],
+     "replay": {
+      "schema": "fid.replay-record/1",
+      "context": {
+       "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+      },
+      "observations": [
+       {
+        "kind": "clock",
+        "value": {
+         "kind": "now_ms",
+         "value": "1797900000123"
+        }
+       },
+       {
+        "kind": "random_bits",
+        "value": {
+         "kind": "random_bits",
+         "value": "0x2af00000000000000ff",
+         "width": "74"
+        }
+       },
+       {
+        "kind": "clock",
+        "value": {
+         "kind": "now_ms",
+         "value": "1797900000124"
+        }
+       },
+       {
+        "kind": "random_bits",
+        "value": {
+         "kind": "random_bits",
+         "value": "0x0",
+         "width": "74"
+        }
+       }
+      ],
+      "gaps": [],
+      "decisions": [],
+      "values": []
+     }
+    }
+   },
+   "salts": {
+    "identity": "36ae57f8e14dcf8077296a2e960f24ba",
+    "on_behalf_of": "ba075386a1498821b60025a79063b7d9",
+    "args": "ce442e0084bcff26a54d14251156a77a",
+    "events": "4193365f4f8b393fcf19f09079fd374d",
+    "replay": "b2be7624303a5bdcfa0bf14c0c19965a"
+   },
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:b3632fb90bf4372ca3a4554ee252d4f87dc6d2477ef690ec5c9723eb6bf18ffc"
+   },
+   "payload": {
+    "identity": {
+     "user": "op-17",
+     "argv0": "fid",
+     "pid": 4412
+    },
+    "on_behalf_of": {
+     "user": "op-17"
+    },
+    "args": {
+     "feature": "F-0002",
+     "points": [
+      1,
+      -2,
+      300
+     ],
+     "nested": {
+      "b": true,
+      "a": null
+     },
+     "note": "Ø6 µm"
+    },
+    "events": [
+     {
+      "type": "report.release@1",
+      "n": 2
+     }
+    ],
+    "salts": {
+     "identity": "36ae57f8e14dcf8077296a2e960f24ba",
+     "on_behalf_of": "ba075386a1498821b60025a79063b7d9",
+     "args": "ce442e0084bcff26a54d14251156a77a",
+     "events": "4193365f4f8b393fcf19f09079fd374d",
+     "replay": "b2be7624303a5bdcfa0bf14c0c19965a"
+    },
+    "replay": {
+     "schema": "fid.replay-record/1",
+     "context": {
+      "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+     },
+     "observations": [
+      {
+       "kind": "clock",
+       "value": {
+        "kind": "now_ms",
+        "value": "1797900000123"
+       }
+      },
+      {
+       "kind": "random_bits",
+       "value": {
+        "kind": "random_bits",
+        "value": "0x2af00000000000000ff",
+        "width": "74"
+       }
+      },
+      {
+       "kind": "clock",
+       "value": {
+        "kind": "now_ms",
+        "value": "1797900000124"
+       }
+      },
+      {
+       "kind": "random_bits",
+       "value": {
+        "kind": "random_bits",
+        "value": "0x0",
+        "width": "74"
+       }
+      }
+     ],
+     "gaps": [],
+     "decisions": [],
+     "values": []
+    }
+   },
+   "commitments": {
+    "identity": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+    "on_behalf_of": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3",
+    "args": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+    "events": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+    "replay": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
+   },
+   "without": {
+    "schema_version": 1,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": []
+    },
+    "hash": "sha256:9dc022088599a93c52ee9dcc218a9cb6b6772ca412acbc17dd4745a8412aef49"
+   }
+  },
+  {
+   "name": "file_and_gap",
+   "seq": "3",
+   "prev": "sha256:b3632fb90bf4372ca3a4554ee252d4f87dc6d2477ef690ec5c9723eb6bf18ffc",
+   "draft": {
+    "kind": "command",
+    "stream": "record",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:01b526edf5416eaa377ee7aabbf1c6907378fa11bcd1c555ac6f713427e08109",
+    "time": {
+     "utc": "2026-11-17T08:08:56Z",
+     "mono_ns": "18446743081709551632",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "identity": {
+      "user": "op-17",
+      "argv0": "fid",
+      "pid": 4412
+     },
+     "on_behalf_of": {
+      "user": "op-17"
+     }
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "align.run_321",
+     "major": 3,
+     "class": "W2",
+     "determinism": "D0",
+     "seed": "0",
+     "args": {
+      "feature": "F-0008",
+      "points": [
+       1,
+       -2,
+       300
+      ],
+      "nested": {
+       "b": true,
+       "a": null
+      },
+      "note": "Ø6 µm"
+     },
+     "events": [
+      {
+       "type": "align.run_321@1",
+       "n": 8
+      }
+     ],
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:3b0fce8f7fc7bf5242aad9d8a65fcd6d037a3187353c5662476b51e9a6d7cfaf"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0008",
+       "digest": "sha256:d301295ebdc0b63f13b229f1e18fb61c752af7514684b02ebe496bcbed02c617"
+      },
+      {
+       "digest": "sha256:5038987646d0a7e6e4af216b94c6fd3bcb0e81c219e756984e5ba05199b6606f"
+      }
+     ],
+     "algorithms": [
+      "align.fit.rps_321@1.0.0"
+     ],
+     "consumed_r1": [
+      "sha256:60ddc183bd9191d670d95f8f040634ac2b59be6e5585ad1f38bea9a975871e39",
+      "sha256:06333fd2645ec0bb5507e247c28140d1497320a7f7310726afc1f18e5287a9e4",
+      "sha256:e25c5d0176c6eb4a9746e3b32fcbb17950a6f4e9d3fe67061b54437df0b4db21"
+     ],
+     "replay": {
+      "schema": "fid.replay-record/1",
+      "context": {
+       "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+      },
+      "observations": [
+       {
+        "kind": "external_file",
+        "blob": "sha256:3b9c358f36f0a31b6ad3e14f309c7cf198ac9246e8316f9ce543d5b19ac02b80"
+       },
+       {
+        "kind": "clock",
+        "value": {
+         "kind": "host_time",
+         "utc": "2026-12-22T01:02:03Z"
+        }
+       }
+      ],
+      "gaps": [
+       "host.geometry",
+       "host.inspection"
+      ],
+      "decisions": [],
+      "values": []
+     }
+    }
+   },
+   "salts": {
+    "identity": "2b6c32c4ecda8c508ce183db280be5c3",
+    "on_behalf_of": "471f69e4b17293c0ff9343cba02ddfbd",
+    "args": "e9e2373a5b078f6dbd2aa33ac02edec9",
+    "events": "acf71f2d55cb2a70aded8ef8ff408d5a",
+    "replay": "846c51638772a56f3673d843499710ad"
+   },
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "3",
+    "prev": "sha256:b3632fb90bf4372ca3a4554ee252d4f87dc6d2477ef690ec5c9723eb6bf18ffc",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:01b526edf5416eaa377ee7aabbf1c6907378fa11bcd1c555ac6f713427e08109",
+    "time": {
+     "utc": "2026-11-17T08:08:56Z",
+     "mono_ns": "18446743081709551632",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:de544ffae43df591bba624a50d75ed07c6afd4e304eacc09637c3ffbe305b71e",
+     "on_behalf_of_commit": "sha256:e00dc18e175f0d7e474d8dbf93a789c312c4e4ad3b8b1b9a3e04b3c67a1599e2"
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "align.run_321",
+     "major": 3,
+     "class": "W2",
+     "determinism": "D0",
+     "seed": "0",
+     "args_commit": "sha256:09616c3de979473115e4ed2728446feff7e502db8d8a9229147f1a43eb7f7e9b",
+     "events_commit": "sha256:8aa2b0f4f06892c30ad884ebfe4f65c71eb29d9fe61425676f267a354567f346",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:3b0fce8f7fc7bf5242aad9d8a65fcd6d037a3187353c5662476b51e9a6d7cfaf"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:60ddc183bd9191d670d95f8f040634ac2b59be6e5585ad1f38bea9a975871e39"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:06333fd2645ec0bb5507e247c28140d1497320a7f7310726afc1f18e5287a9e4"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e25c5d0176c6eb4a9746e3b32fcbb17950a6f4e9d3fe67061b54437df0b4db21"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0008",
+       "digest": "sha256:d301295ebdc0b63f13b229f1e18fb61c752af7514684b02ebe496bcbed02c617"
+      },
+      {
+       "digest": "sha256:5038987646d0a7e6e4af216b94c6fd3bcb0e81c219e756984e5ba05199b6606f"
+      }
+     ],
+     "algorithms": [
+      "align.fit.rps_321@1.0.0"
+     ],
+     "replay_commit": "sha256:ef5751267fea3d871ae92fba52b44d96429370859219e46dad2b6047c0e16b98"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:c8458a51599224994d350787c03a4c8827b1df851660d285b003acd3e07097cd"
+   },
+   "payload": {
+    "identity": {
+     "user": "op-17",
+     "argv0": "fid",
+     "pid": 4412
+    },
+    "on_behalf_of": {
+     "user": "op-17"
+    },
+    "args": {
+     "feature": "F-0008",
+     "points": [
+      1,
+      -2,
+      300
+     ],
+     "nested": {
+      "b": true,
+      "a": null
+     },
+     "note": "Ø6 µm"
+    },
+    "events": [
+     {
+      "type": "align.run_321@1",
+      "n": 8
+     }
+    ],
+    "salts": {
+     "identity": "2b6c32c4ecda8c508ce183db280be5c3",
+     "on_behalf_of": "471f69e4b17293c0ff9343cba02ddfbd",
+     "args": "e9e2373a5b078f6dbd2aa33ac02edec9",
+     "events": "acf71f2d55cb2a70aded8ef8ff408d5a",
+     "replay": "846c51638772a56f3673d843499710ad"
+    },
+    "replay": {
+     "schema": "fid.replay-record/1",
+     "context": {
+      "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+     },
+     "observations": [
+      {
+       "kind": "external_file",
+       "blob": "sha256:3b9c358f36f0a31b6ad3e14f309c7cf198ac9246e8316f9ce543d5b19ac02b80"
+      },
+      {
+       "kind": "clock",
+       "value": {
+        "kind": "host_time",
+        "utc": "2026-12-22T01:02:03Z"
+       }
+      }
+     ],
+     "gaps": [
+      "host.geometry",
+      "host.inspection"
+     ],
+     "decisions": [],
+     "values": []
+    }
+   },
+   "commitments": {
+    "identity": "sha256:de544ffae43df591bba624a50d75ed07c6afd4e304eacc09637c3ffbe305b71e",
+    "on_behalf_of": "sha256:e00dc18e175f0d7e474d8dbf93a789c312c4e4ad3b8b1b9a3e04b3c67a1599e2",
+    "args": "sha256:09616c3de979473115e4ed2728446feff7e502db8d8a9229147f1a43eb7f7e9b",
+    "events": "sha256:8aa2b0f4f06892c30ad884ebfe4f65c71eb29d9fe61425676f267a354567f346",
+    "replay": "sha256:ef5751267fea3d871ae92fba52b44d96429370859219e46dad2b6047c0e16b98"
+   },
+   "without": {
+    "schema_version": 1,
+    "kind": "command",
+    "stream": "record",
+    "seq": "3",
+    "prev": "sha256:b3632fb90bf4372ca3a4554ee252d4f87dc6d2477ef690ec5c9723eb6bf18ffc",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:01b526edf5416eaa377ee7aabbf1c6907378fa11bcd1c555ac6f713427e08109",
+    "time": {
+     "utc": "2026-11-17T08:08:56Z",
+     "mono_ns": "18446743081709551632",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:de544ffae43df591bba624a50d75ed07c6afd4e304eacc09637c3ffbe305b71e",
+     "on_behalf_of_commit": "sha256:e00dc18e175f0d7e474d8dbf93a789c312c4e4ad3b8b1b9a3e04b3c67a1599e2"
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "align.run_321",
+     "major": 3,
+     "class": "W2",
+     "determinism": "D0",
+     "seed": "0",
+     "args_commit": "sha256:09616c3de979473115e4ed2728446feff7e502db8d8a9229147f1a43eb7f7e9b",
+     "events_commit": "sha256:8aa2b0f4f06892c30ad884ebfe4f65c71eb29d9fe61425676f267a354567f346",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:3b0fce8f7fc7bf5242aad9d8a65fcd6d037a3187353c5662476b51e9a6d7cfaf"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:60ddc183bd9191d670d95f8f040634ac2b59be6e5585ad1f38bea9a975871e39"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:06333fd2645ec0bb5507e247c28140d1497320a7f7310726afc1f18e5287a9e4"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e25c5d0176c6eb4a9746e3b32fcbb17950a6f4e9d3fe67061b54437df0b4db21"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0008",
+       "digest": "sha256:d301295ebdc0b63f13b229f1e18fb61c752af7514684b02ebe496bcbed02c617"
+      },
+      {
+       "digest": "sha256:5038987646d0a7e6e4af216b94c6fd3bcb0e81c219e756984e5ba05199b6606f"
+      }
+     ],
+     "algorithms": [
+      "align.fit.rps_321@1.0.0"
+     ]
+    },
+    "hash": "sha256:137fd22c151e69c87ac6f4ad1d1ceb9cb2f15c5600bdc5ce1638036a2e177066"
+   }
+  },
+  {
+   "name": "decisions_and_values",
+   "seq": "4",
+   "prev": "sha256:c8458a51599224994d350787c03a4c8827b1df851660d285b003acd3e07097cd",
+   "draft": {
+    "kind": "command",
+    "stream": "record",
+    "branch": "main",
+    "logical_parent": "sha256:4cefe3f00029ec94bf7071c7ce0fbe939bebdd387c3ff4c80b3dcecee5bd0f0f",
+    "time": {
+     "utc": "2026-11-17T08:03:21.123456789Z",
+     "mono_ns": "3000000017",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "service",
+     "identity": {
+      "service": "nightly-report"
+     }
+    },
+    "ai_assistance": "executed",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "reason": "undo misprobe",
+    "command": {
+     "id": "probe.calibrate",
+     "major": 1,
+     "class": "M1",
+     "determinism": "D3",
+     "seed": "9007199254740993",
+     "args": {
+      "feature": "F-0003",
+      "points": [
+       1,
+       -2,
+       300
+      ],
+      "nested": {
+       "b": true,
+       "a": null
+      },
+      "note": "Ø6 µm"
+     },
+     "events": [],
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:0b6987305c49091a823bd8b412a5c249bd4539822255b479599427823ca3fc1b"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:31d4d6eb34a09806754378cd014b066f54e0d3b7556157a4f588f32bf568b08a"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0003",
+       "digest": "sha256:52b6a94699f6e2e167789a23d38b8f3aca41eca7a8e6ffea20484921caadc116"
+      },
+      {
+       "digest": "sha256:b3468faee2f8770e096ed3345ecb5e59eaf2bba6cde77da85055f645f515f073"
+      }
+     ],
+     "algorithms": [
+      "probe.cal.sphere_ls@2.0.0"
+     ],
+     "replay": {
+      "schema": "fid.replay-record/1",
+      "context": {},
+      "observations": [],
+      "gaps": [],
+      "decisions": [
+       "CONFORMS",
+       "NONCONFORMS",
+       "CONFORMS"
+      ],
+      "values": [
+       {
+        "entity": "F-0003",
+        "quantity": "length",
+        "value": "0x3f8999999999999a"
+       }
+      ]
+     }
+    }
+   },
+   "salts": {
+    "identity": "4a4d813374bcc9987492137c194883bc",
+    "reason": "4a294502a0e10d21e3f71ee76f2d6a4f",
+    "args": "14b7c9232d7b1a12bde0ed679173649a",
+    "events": "3dd5afa0c5e44f71440b9c614095cf38",
+    "replay": "0197440fc363c36c48ef22e6716ba415"
+   },
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "4",
+    "prev": "sha256:c8458a51599224994d350787c03a4c8827b1df851660d285b003acd3e07097cd",
+    "branch": "main",
+    "logical_parent": "sha256:4cefe3f00029ec94bf7071c7ce0fbe939bebdd387c3ff4c80b3dcecee5bd0f0f",
+    "time": {
+     "utc": "2026-11-17T08:03:21.123456789Z",
+     "mono_ns": "3000000017",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "service",
+     "commit": "sha256:d7cf639097bdcdca9cfd8037fc8c0b1d0c67daae3e3f8623d1f4fda18f544cca"
+    },
+    "ai_assistance": "executed",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "reason_commit": "sha256:685aff9c01496339381dcf25106b48c6b7c8cf104aa8645d63622c59a14a82e6",
+    "command": {
+     "id": "probe.calibrate",
+     "major": 1,
+     "class": "M1",
+     "determinism": "D3",
+     "seed": "9007199254740993",
+     "args_commit": "sha256:db890e909ca17fc7d849d9031bbb93b533a6ccd8028eeeabd7e300762381db5f",
+     "events_commit": "sha256:1f8c7b0a4ea3610a10ef207bddfe0d693a22ae8efef35bcbbf8dd202d097c1db",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:0b6987305c49091a823bd8b412a5c249bd4539822255b479599427823ca3fc1b"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:31d4d6eb34a09806754378cd014b066f54e0d3b7556157a4f588f32bf568b08a"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0003",
+       "digest": "sha256:52b6a94699f6e2e167789a23d38b8f3aca41eca7a8e6ffea20484921caadc116"
+      },
+      {
+       "digest": "sha256:b3468faee2f8770e096ed3345ecb5e59eaf2bba6cde77da85055f645f515f073"
+      }
+     ],
+     "algorithms": [
+      "probe.cal.sphere_ls@2.0.0"
+     ],
+     "replay_commit": "sha256:5dff0b32f78ae95494c26bf562f52151705e6b8966c7ca6e72292d79f2ed7a6b"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:959375da84eb887aa192dc5559c7edf221dfa0b5a6b1896b9a45d57dc6e15ea6"
+   },
+   "payload": {
+    "identity": {
+     "service": "nightly-report"
+    },
+    "reason": "undo misprobe",
+    "args": {
+     "feature": "F-0003",
+     "points": [
+      1,
+      -2,
+      300
+     ],
+     "nested": {
+      "b": true,
+      "a": null
+     },
+     "note": "Ø6 µm"
+    },
+    "events": [],
+    "salts": {
+     "identity": "4a4d813374bcc9987492137c194883bc",
+     "reason": "4a294502a0e10d21e3f71ee76f2d6a4f",
+     "args": "14b7c9232d7b1a12bde0ed679173649a",
+     "events": "3dd5afa0c5e44f71440b9c614095cf38",
+     "replay": "0197440fc363c36c48ef22e6716ba415"
+    },
+    "replay": {
+     "schema": "fid.replay-record/1",
+     "context": {},
+     "observations": [],
+     "gaps": [],
+     "decisions": [
+      "CONFORMS",
+      "NONCONFORMS",
+      "CONFORMS"
+     ],
+     "values": [
+      {
+       "entity": "F-0003",
+       "quantity": "length",
+       "value": "0x3f8999999999999a"
+      }
+     ]
+    }
+   },
+   "commitments": {
+    "identity": "sha256:d7cf639097bdcdca9cfd8037fc8c0b1d0c67daae3e3f8623d1f4fda18f544cca",
+    "reason": "sha256:685aff9c01496339381dcf25106b48c6b7c8cf104aa8645d63622c59a14a82e6",
+    "args": "sha256:db890e909ca17fc7d849d9031bbb93b533a6ccd8028eeeabd7e300762381db5f",
+    "events": "sha256:1f8c7b0a4ea3610a10ef207bddfe0d693a22ae8efef35bcbbf8dd202d097c1db",
+    "replay": "sha256:5dff0b32f78ae95494c26bf562f52151705e6b8966c7ca6e72292d79f2ed7a6b"
+   },
+   "without": {
+    "schema_version": 1,
+    "kind": "command",
+    "stream": "record",
+    "seq": "4",
+    "prev": "sha256:c8458a51599224994d350787c03a4c8827b1df851660d285b003acd3e07097cd",
+    "branch": "main",
+    "logical_parent": "sha256:4cefe3f00029ec94bf7071c7ce0fbe939bebdd387c3ff4c80b3dcecee5bd0f0f",
+    "time": {
+     "utc": "2026-11-17T08:03:21.123456789Z",
+     "mono_ns": "3000000017",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "service",
+     "commit": "sha256:d7cf639097bdcdca9cfd8037fc8c0b1d0c67daae3e3f8623d1f4fda18f544cca"
+    },
+    "ai_assistance": "executed",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "reason_commit": "sha256:685aff9c01496339381dcf25106b48c6b7c8cf104aa8645d63622c59a14a82e6",
+    "command": {
+     "id": "probe.calibrate",
+     "major": 1,
+     "class": "M1",
+     "determinism": "D3",
+     "seed": "9007199254740993",
+     "args_commit": "sha256:db890e909ca17fc7d849d9031bbb93b533a6ccd8028eeeabd7e300762381db5f",
+     "events_commit": "sha256:1f8c7b0a4ea3610a10ef207bddfe0d693a22ae8efef35bcbbf8dd202d097c1db",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:0b6987305c49091a823bd8b412a5c249bd4539822255b479599427823ca3fc1b"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:31d4d6eb34a09806754378cd014b066f54e0d3b7556157a4f588f32bf568b08a"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0003",
+       "digest": "sha256:52b6a94699f6e2e167789a23d38b8f3aca41eca7a8e6ffea20484921caadc116"
+      },
+      {
+       "digest": "sha256:b3468faee2f8770e096ed3345ecb5e59eaf2bba6cde77da85055f645f515f073"
+      }
+     ],
+     "algorithms": [
+      "probe.cal.sphere_ls@2.0.0"
+     ]
+    },
+    "hash": "sha256:16527b1c031c7fd897626d7aa821f877922e3d00e94534a090f5b20ba844bf59"
+   }
+  },
+  {
+   "name": "negative_zero_and_subnormal",
+   "seq": "5",
+   "prev": "sha256:959375da84eb887aa192dc5559c7edf221dfa0b5a6b1896b9a45d57dc6e15ea6",
+   "draft": {
+    "kind": "command",
+    "stream": "record",
+    "branch": "main",
+    "logical_parent": "sha256:fc4ea7daaf3355905f1567f55962d200fc65de04968f6808b3d8d7089761822d",
+    "time": {
+     "utc": "2026-11-17T08:12:24Z",
+     "mono_ns": "12000000017",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "human",
+     "identity": {
+      "user": "op-17",
+      "name": "Ana Müller"
+     }
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "command": {
+     "id": "data.import_points",
+     "major": 1,
+     "class": "D1",
+     "determinism": "N",
+     "seed": "0",
+     "args": {
+      "feature": "F-0012",
+      "points": [
+       1,
+       -2,
+       300
+      ],
+      "nested": {
+       "b": true,
+       "a": null
+      },
+      "note": "Ø6 µm"
+     },
+     "events": [],
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:dbe97c0099b59fb4ba20d05dda42dbd6c03940f8db1a8e4e53342e83c5413b1d"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0012",
+       "digest": "sha256:68d8d5aa19d1b46c8835ff7cdb7145563338629cb853a13cfa666dab6edadec6"
+      },
+      {
+       "digest": "sha256:906fb11b1dc22b9789d05a41dd1f2e1c1cc20277bb831883390c49a68bc3a0d1"
+      },
+      {
+       "entity": "F-0112",
+       "deleted": true
+      }
+     ],
+     "algorithms": [],
+     "replay": {
+      "schema": "fid.replay-record/1",
+      "context": {},
+      "observations": [],
+      "gaps": [],
+      "decisions": [],
+      "values": [
+       {
+        "entity": "F-0012",
+        "quantity": "angle",
+        "value": "0x8000000000000000"
+       },
+       {
+        "entity": "F-0112",
+        "quantity": "length",
+        "value": "0x0000000000000001"
+       }
+      ]
+     }
+    }
+   },
+   "salts": {
+    "identity": "6f6a16066abace3dc406ee734a3e40a6",
+    "args": "8364a63227409d7e6e7f26485d2e2323",
+    "events": "67b9c7fc8623ddf398440f5cf0571224",
+    "replay": "3e3ecfe0c78c0e2c48244fe1e853c326"
+   },
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "5",
+    "prev": "sha256:959375da84eb887aa192dc5559c7edf221dfa0b5a6b1896b9a45d57dc6e15ea6",
+    "branch": "main",
+    "logical_parent": "sha256:fc4ea7daaf3355905f1567f55962d200fc65de04968f6808b3d8d7089761822d",
+    "time": {
+     "utc": "2026-11-17T08:12:24Z",
+     "mono_ns": "12000000017",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "human",
+     "commit": "sha256:5ea818c68eaac0c8b148e204b194ef687aaef40e0921d9d03c2a2e24e6b2a1dd"
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "command": {
+     "id": "data.import_points",
+     "major": 1,
+     "class": "D1",
+     "determinism": "N",
+     "seed": "0",
+     "args_commit": "sha256:f5f78af33a997bcdae8f3700e85b0f12ef7d930282ea8e0fde0cacaa52739055",
+     "events_commit": "sha256:6da615b1305e982dc51b9a3c108fb2051677d15ebac56874e75372c488985a61",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:dbe97c0099b59fb4ba20d05dda42dbd6c03940f8db1a8e4e53342e83c5413b1d"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0012",
+       "digest": "sha256:68d8d5aa19d1b46c8835ff7cdb7145563338629cb853a13cfa666dab6edadec6"
+      },
+      {
+       "digest": "sha256:906fb11b1dc22b9789d05a41dd1f2e1c1cc20277bb831883390c49a68bc3a0d1"
+      },
+      {
+       "entity": "F-0112",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:b1f627fda776165b9162314859a66e43000b6589055c3704f07dfcb52f4105c6"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e"
+   },
+   "payload": {
+    "identity": {
+     "user": "op-17",
+     "name": "Ana Müller"
+    },
+    "args": {
+     "feature": "F-0012",
+     "points": [
+      1,
+      -2,
+      300
+     ],
+     "nested": {
+      "b": true,
+      "a": null
+     },
+     "note": "Ø6 µm"
+    },
+    "events": [],
+    "salts": {
+     "identity": "6f6a16066abace3dc406ee734a3e40a6",
+     "args": "8364a63227409d7e6e7f26485d2e2323",
+     "events": "67b9c7fc8623ddf398440f5cf0571224",
+     "replay": "3e3ecfe0c78c0e2c48244fe1e853c326"
+    },
+    "replay": {
+     "schema": "fid.replay-record/1",
+     "context": {},
+     "observations": [],
+     "gaps": [],
+     "decisions": [],
+     "values": [
+      {
+       "entity": "F-0012",
+       "quantity": "angle",
+       "value": "0x8000000000000000"
+      },
+      {
+       "entity": "F-0112",
+       "quantity": "length",
+       "value": "0x0000000000000001"
+      }
+     ]
+    }
+   },
+   "commitments": {
+    "identity": "sha256:5ea818c68eaac0c8b148e204b194ef687aaef40e0921d9d03c2a2e24e6b2a1dd",
+    "args": "sha256:f5f78af33a997bcdae8f3700e85b0f12ef7d930282ea8e0fde0cacaa52739055",
+    "events": "sha256:6da615b1305e982dc51b9a3c108fb2051677d15ebac56874e75372c488985a61",
+    "replay": "sha256:b1f627fda776165b9162314859a66e43000b6589055c3704f07dfcb52f4105c6"
+   },
+   "without": {
+    "schema_version": 1,
+    "kind": "command",
+    "stream": "record",
+    "seq": "5",
+    "prev": "sha256:959375da84eb887aa192dc5559c7edf221dfa0b5a6b1896b9a45d57dc6e15ea6",
+    "branch": "main",
+    "logical_parent": "sha256:fc4ea7daaf3355905f1567f55962d200fc65de04968f6808b3d8d7089761822d",
+    "time": {
+     "utc": "2026-11-17T08:12:24Z",
+     "mono_ns": "12000000017",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "human",
+     "commit": "sha256:5ea818c68eaac0c8b148e204b194ef687aaef40e0921d9d03c2a2e24e6b2a1dd"
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "command": {
+     "id": "data.import_points",
+     "major": 1,
+     "class": "D1",
+     "determinism": "N",
+     "seed": "0",
+     "args_commit": "sha256:f5f78af33a997bcdae8f3700e85b0f12ef7d930282ea8e0fde0cacaa52739055",
+     "events_commit": "sha256:6da615b1305e982dc51b9a3c108fb2051677d15ebac56874e75372c488985a61",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:dbe97c0099b59fb4ba20d05dda42dbd6c03940f8db1a8e4e53342e83c5413b1d"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0012",
+       "digest": "sha256:68d8d5aa19d1b46c8835ff7cdb7145563338629cb853a13cfa666dab6edadec6"
+      },
+      {
+       "digest": "sha256:906fb11b1dc22b9789d05a41dd1f2e1c1cc20277bb831883390c49a68bc3a0d1"
+      },
+      {
+       "entity": "F-0112",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": []
+    },
+    "hash": "sha256:d0d9a03fd6ee31a9586391174f801eb1315dcc4a5a035e4efe8e7ecfc486c88d"
+   }
+  },
+  {
+   "name": "bus_added_event",
+   "seq": "6",
+   "prev": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e",
+   "draft": {
+    "kind": "command",
+    "stream": "record",
+    "branch": "feature/bore-check",
+    "logical_parent": null,
+    "time": {
+     "utc": "2026-11-17T08:05:35.123456789Z",
+     "mono_ns": "5000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "system",
+     "identity": {
+      "component": "journal"
+     }
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "human_assertion": "ed25519:b4be4500809c882f87d309c2e2fdbb17a8db7c78d8b4c5e7fbbceeac6f1e43ed",
+    "command": {
+     "id": "results.view",
+     "major": 3,
+     "class": "R1",
+     "determinism": "D0",
+     "seed": "42",
+     "args": {
+      "feature": "F-0005",
+      "points": [
+       1,
+       -2,
+       300
+      ],
+      "nested": {
+       "b": true,
+       "a": null
+      },
+      "note": "Ø6 µm"
+     },
+     "events": [
+      {
+       "type": "a@1",
+       "n": 1
+      },
+      {
+       "type": "BranchCreated",
+       "n": 2
+      }
+     ],
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:987dd466b01aadf29254909f4799f9c1fcb24502235a979afb26bd80c2978486"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:6f080a9b7b832638bf76522adbd69672fbbd33c00ce202cff765d344f94678bb"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0005",
+       "digest": "sha256:8d2fa303b2e6289c69c9123b0e0755a2ebd0c43fb7b49a0d073c2ad6d9909acc"
+      },
+      {
+       "digest": "sha256:39d26a4fb3724f113825c302cebf5130007d0c188401afb369f81ea458d1207f"
+      }
+     ],
+     "algorithms": [],
+     "replay": {
+      "schema": "fid.replay-record/1",
+      "context": {},
+      "observations": [
+       {
+        "kind": "clock",
+        "value": {
+         "kind": "now_ms",
+         "value": "1797900000123"
+        }
+       },
+       {
+        "kind": "random_bits",
+        "value": {
+         "kind": "random_bits",
+         "value": "0x2af00000000000000ff",
+         "width": "74"
+        }
+       }
+      ],
+      "gaps": [],
+      "decisions": [],
+      "values": []
+     },
+     "event_sources": [
+      "handler",
+      "bus_route"
+     ]
+    }
+   },
+   "salts": {
+    "identity": "a7d7d935076463ca72f696bf663ac00e",
+    "args": "71d666d10a842ab96a0ce25517bf5532",
+    "events": "a62d76089e461c9d6aada20cb8899ff3",
+    "replay": "9d51b8a825759afa3b3567881a442e19"
+   },
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "6",
+    "prev": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e",
+    "branch": "feature/bore-check",
+    "logical_parent": null,
+    "time": {
+     "utc": "2026-11-17T08:05:35.123456789Z",
+     "mono_ns": "5000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "system",
+     "commit": "sha256:68320cc65b506715c3a400594c642d6467e165c60c98c3afb7d514340d7549f2"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "human_assertion": "ed25519:b4be4500809c882f87d309c2e2fdbb17a8db7c78d8b4c5e7fbbceeac6f1e43ed",
+    "agent_coedited": false,
+    "command": {
+     "id": "results.view",
+     "major": 3,
+     "class": "R1",
+     "determinism": "D0",
+     "seed": "42",
+     "args_commit": "sha256:0d19c5e9da687766f722c3eb21b7cd6b3da8db96f2a4cc5332960475ea3bfc59",
+     "events_commit": "sha256:1679992b21c7883a9a68670bedaee7e870ee30ce806b24d9198125de0b5c27cc",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:987dd466b01aadf29254909f4799f9c1fcb24502235a979afb26bd80c2978486"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:6f080a9b7b832638bf76522adbd69672fbbd33c00ce202cff765d344f94678bb"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0005",
+       "digest": "sha256:8d2fa303b2e6289c69c9123b0e0755a2ebd0c43fb7b49a0d073c2ad6d9909acc"
+      },
+      {
+       "digest": "sha256:39d26a4fb3724f113825c302cebf5130007d0c188401afb369f81ea458d1207f"
+      }
+     ],
+     "algorithms": [],
+     "event_sources": [
+      "handler",
+      "bus_route"
+     ],
+     "replay_commit": "sha256:63cdc698a14796682c24c70429d76ff51e734eb535f9c30fa05d93f5e978be58"
+    },
+    "hash": "sha256:b1c672e2021adecc7f6f0a9d6f2ab9e58267c6b0d46ac3bfec782f2b8e974b04"
+   },
+   "payload": {
+    "identity": {
+     "component": "journal"
+    },
+    "args": {
+     "feature": "F-0005",
+     "points": [
+      1,
+      -2,
+      300
+     ],
+     "nested": {
+      "b": true,
+      "a": null
+     },
+     "note": "Ø6 µm"
+    },
+    "events": [
+     {
+      "type": "a@1",
+      "n": 1
+     },
+     {
+      "type": "BranchCreated",
+      "n": 2
+     }
+    ],
+    "salts": {
+     "identity": "a7d7d935076463ca72f696bf663ac00e",
+     "args": "71d666d10a842ab96a0ce25517bf5532",
+     "events": "a62d76089e461c9d6aada20cb8899ff3",
+     "replay": "9d51b8a825759afa3b3567881a442e19"
+    },
+    "replay": {
+     "schema": "fid.replay-record/1",
+     "context": {},
+     "observations": [
+      {
+       "kind": "clock",
+       "value": {
+        "kind": "now_ms",
+        "value": "1797900000123"
+       }
+      },
+      {
+       "kind": "random_bits",
+       "value": {
+        "kind": "random_bits",
+        "value": "0x2af00000000000000ff",
+        "width": "74"
+       }
+      }
+     ],
+     "gaps": [],
+     "decisions": [],
+     "values": []
+    }
+   },
+   "commitments": {
+    "identity": "sha256:68320cc65b506715c3a400594c642d6467e165c60c98c3afb7d514340d7549f2",
+    "args": "sha256:0d19c5e9da687766f722c3eb21b7cd6b3da8db96f2a4cc5332960475ea3bfc59",
+    "events": "sha256:1679992b21c7883a9a68670bedaee7e870ee30ce806b24d9198125de0b5c27cc",
+    "replay": "sha256:63cdc698a14796682c24c70429d76ff51e734eb535f9c30fa05d93f5e978be58"
+   },
+   "without": {
+    "schema_version": 2,
+    "kind": "command",
+    "stream": "record",
+    "seq": "6",
+    "prev": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e",
+    "branch": "feature/bore-check",
+    "logical_parent": null,
+    "time": {
+     "utc": "2026-11-17T08:05:35.123456789Z",
+     "mono_ns": "5000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "system",
+     "commit": "sha256:68320cc65b506715c3a400594c642d6467e165c60c98c3afb7d514340d7549f2"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "human_assertion": "ed25519:b4be4500809c882f87d309c2e2fdbb17a8db7c78d8b4c5e7fbbceeac6f1e43ed",
+    "agent_coedited": false,
+    "command": {
+     "id": "results.view",
+     "major": 3,
+     "class": "R1",
+     "determinism": "D0",
+     "seed": "42",
+     "args_commit": "sha256:0d19c5e9da687766f722c3eb21b7cd6b3da8db96f2a4cc5332960475ea3bfc59",
+     "events_commit": "sha256:1679992b21c7883a9a68670bedaee7e870ee30ce806b24d9198125de0b5c27cc",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:987dd466b01aadf29254909f4799f9c1fcb24502235a979afb26bd80c2978486"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:6f080a9b7b832638bf76522adbd69672fbbd33c00ce202cff765d344f94678bb"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0005",
+       "digest": "sha256:8d2fa303b2e6289c69c9123b0e0755a2ebd0c43fb7b49a0d073c2ad6d9909acc"
+      },
+      {
+       "digest": "sha256:39d26a4fb3724f113825c302cebf5130007d0c188401afb369f81ea458d1207f"
+      }
+     ],
+     "algorithms": [],
+     "event_sources": [
+      "handler",
+      "bus_route"
+     ]
+    },
+    "hash": "sha256:b041c31d4c6f9a43f196a2fd86020c89470d4502608854443019e0b2c749776d"
+   }
+  },
+  {
+   "name": "coedited",
+   "seq": "7",
+   "prev": "sha256:b1c672e2021adecc7f6f0a9d6f2ab9e58267c6b0d46ac3bfec782f2b8e974b04",
+   "draft": {
+    "kind": "command",
+    "stream": "record",
+    "branch": "main",
+    "logical_parent": "sha256:2bac621255205680ee306ed9866d9f8244a53944062394eb846d74b90578b64c",
+    "time": {
+     "utc": "2026-11-17T08:09:03.123456789Z",
+     "mono_ns": "9000000017",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "service",
+     "identity": {
+      "service": "nightly-report"
+     }
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "command": {
+     "id": "feature.fit_circle",
+     "major": 1,
+     "class": "W1",
+     "determinism": "D1",
+     "seed": "42",
+     "args": {
+      "feature": "F-0009",
+      "points": [
+       1,
+       -2,
+       300
+      ],
+      "nested": {
+       "b": true,
+       "a": null
+      },
+      "note": "Ø6 µm"
+     },
+     "events": [],
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:93863e10d2462876ee7de89b5653b65803247eafe4e9b074f3416bd87f5031d6"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:ab1188ff5b10646eea9aded0ad85cd1eee62a4b13b27ab0c932a6712256ae055"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0009",
+       "digest": "sha256:f4f5d3f177353af7cbe3f02c3fbc67ce68e30657b63f5d1c29dbd53ca32a8d6a"
+      },
+      {
+       "digest": "sha256:2dba20179192bdf4eb1d9578f6a5f517aef590edc33df03a273e0cb91be0cf4f"
+      }
+     ],
+     "algorithms": [
+      "feature.fit.circle_ls@1.2.0",
+      "feature.fit.circle_mz@0.3.1"
+     ],
+     "replay": {
+      "schema": "fid.replay-record/1",
+      "context": {},
+      "observations": [],
+      "gaps": [],
+      "decisions": [],
+      "values": []
+     }
+    },
+    "agent_coedited": true
+   },
+   "salts": {
+    "identity": "62ace0ea32580e0461935672840b3de9",
+    "args": "99fbf6fd0ad1f5882e4e764ce0423323",
+    "events": "24f97d3d6e09966e87f1b0173de794b9",
+    "replay": "e92fc16843ee5e46e3968b23827cfa58"
+   },
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "7",
+    "prev": "sha256:b1c672e2021adecc7f6f0a9d6f2ab9e58267c6b0d46ac3bfec782f2b8e974b04",
+    "branch": "main",
+    "logical_parent": "sha256:2bac621255205680ee306ed9866d9f8244a53944062394eb846d74b90578b64c",
+    "time": {
+     "utc": "2026-11-17T08:09:03.123456789Z",
+     "mono_ns": "9000000017",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "service",
+     "commit": "sha256:eb4136076821115e9407e1d7077e7a2ea2961f841f8d97e921bbab579b10fcaa"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "agent_coedited": true,
+    "command": {
+     "id": "feature.fit_circle",
+     "major": 1,
+     "class": "W1",
+     "determinism": "D1",
+     "seed": "42",
+     "args_commit": "sha256:13207217c4140209bca76d5756cdb5bddcb65f4f098db971133c46ecaf2fad06",
+     "events_commit": "sha256:006f4006eec8c34be108dae45d3fe184a643bc35670b1287310d2e0faf6859f3",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:93863e10d2462876ee7de89b5653b65803247eafe4e9b074f3416bd87f5031d6"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:ab1188ff5b10646eea9aded0ad85cd1eee62a4b13b27ab0c932a6712256ae055"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0009",
+       "digest": "sha256:f4f5d3f177353af7cbe3f02c3fbc67ce68e30657b63f5d1c29dbd53ca32a8d6a"
+      },
+      {
+       "digest": "sha256:2dba20179192bdf4eb1d9578f6a5f517aef590edc33df03a273e0cb91be0cf4f"
+      }
+     ],
+     "algorithms": [
+      "feature.fit.circle_ls@1.2.0",
+      "feature.fit.circle_mz@0.3.1"
+     ],
+     "replay_commit": "sha256:1f36711438238845cc4cd6ee682aa916fab0c4e80f14080ec494fb6bf7d31eb3"
+    },
+    "hash": "sha256:80783f8f7dfda538cfdf4860a08c2110db844eb4c50a0bfb617bdbfebee270b3"
+   },
+   "payload": {
+    "identity": {
+     "service": "nightly-report"
+    },
+    "args": {
+     "feature": "F-0009",
+     "points": [
+      1,
+      -2,
+      300
+     ],
+     "nested": {
+      "b": true,
+      "a": null
+     },
+     "note": "Ø6 µm"
+    },
+    "events": [],
+    "salts": {
+     "identity": "62ace0ea32580e0461935672840b3de9",
+     "args": "99fbf6fd0ad1f5882e4e764ce0423323",
+     "events": "24f97d3d6e09966e87f1b0173de794b9",
+     "replay": "e92fc16843ee5e46e3968b23827cfa58"
+    },
+    "replay": {
+     "schema": "fid.replay-record/1",
+     "context": {},
+     "observations": [],
+     "gaps": [],
+     "decisions": [],
+     "values": []
+    }
+   },
+   "commitments": {
+    "identity": "sha256:eb4136076821115e9407e1d7077e7a2ea2961f841f8d97e921bbab579b10fcaa",
+    "args": "sha256:13207217c4140209bca76d5756cdb5bddcb65f4f098db971133c46ecaf2fad06",
+    "events": "sha256:006f4006eec8c34be108dae45d3fe184a643bc35670b1287310d2e0faf6859f3",
+    "replay": "sha256:1f36711438238845cc4cd6ee682aa916fab0c4e80f14080ec494fb6bf7d31eb3"
+   },
+   "without": {
+    "schema_version": 2,
+    "kind": "command",
+    "stream": "record",
+    "seq": "7",
+    "prev": "sha256:b1c672e2021adecc7f6f0a9d6f2ab9e58267c6b0d46ac3bfec782f2b8e974b04",
+    "branch": "main",
+    "logical_parent": "sha256:2bac621255205680ee306ed9866d9f8244a53944062394eb846d74b90578b64c",
+    "time": {
+     "utc": "2026-11-17T08:09:03.123456789Z",
+     "mono_ns": "9000000017",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "service",
+     "commit": "sha256:eb4136076821115e9407e1d7077e7a2ea2961f841f8d97e921bbab579b10fcaa"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "agent_coedited": true,
+    "command": {
+     "id": "feature.fit_circle",
+     "major": 1,
+     "class": "W1",
+     "determinism": "D1",
+     "seed": "42",
+     "args_commit": "sha256:13207217c4140209bca76d5756cdb5bddcb65f4f098db971133c46ecaf2fad06",
+     "events_commit": "sha256:006f4006eec8c34be108dae45d3fe184a643bc35670b1287310d2e0faf6859f3",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:93863e10d2462876ee7de89b5653b65803247eafe4e9b074f3416bd87f5031d6"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:ab1188ff5b10646eea9aded0ad85cd1eee62a4b13b27ab0c932a6712256ae055"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0009",
+       "digest": "sha256:f4f5d3f177353af7cbe3f02c3fbc67ce68e30657b63f5d1c29dbd53ca32a8d6a"
+      },
+      {
+       "digest": "sha256:2dba20179192bdf4eb1d9578f6a5f517aef590edc33df03a273e0cb91be0cf4f"
+      }
+     ],
+     "algorithms": [
+      "feature.fit.circle_ls@1.2.0",
+      "feature.fit.circle_mz@0.3.1"
+     ],
+     "event_sources": []
+    },
+    "hash": "sha256:597ef27da43a9ecad4ea09740f417f8fd406ad2add59678c16dc12e48a680004"
+   }
+  }
+ ],
+ "valid_record": {
+  "schema": "fid.replay-record/1",
+  "context": {
+   "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+  },
+  "observations": [
+   {
+    "kind": "clock",
+    "value": {
+     "kind": "now_ms",
+     "value": "1797900000123"
+    }
+   },
+   {
+    "kind": "random_bits",
+    "value": {
+     "kind": "random_bits",
+     "value": "0x2af00000000000000ff",
+     "width": "74"
+    }
+   },
+   {
+    "kind": "clock",
+    "value": {
+     "kind": "now_ms",
+     "value": "1797900000124"
+    }
+   },
+   {
+    "kind": "random_bits",
+    "value": {
+     "kind": "random_bits",
+     "value": "0x0",
+     "width": "74"
+    }
+   }
+  ],
+  "gaps": [
+   "a.b",
+   "c"
+  ],
+  "decisions": [
+   "CONFORMS"
+  ],
+  "values": [
+   {
+    "entity": "F-0002",
+    "quantity": "length",
+    "value": "0x3ff8000000000000"
+   }
+  ]
+ },
+ "invalid_headers": [
+  {
+   "name": "v1_with_replay_commit",
+   "header": {
+    "schema_version": 1,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
+    },
+    "hash": "sha256:0480f902ebab8abc8beb60a2969c0820d1d5983534e92733c6afbd68d0de3daf"
+   }
+  },
+  {
+   "name": "v2_with_replay_commit",
+   "header": {
+    "schema_version": 2,
+    "kind": "command",
+    "stream": "record",
+    "seq": "6",
+    "prev": "sha256:5616eb5705a927ede5ad7bdcae13a01e920ea1777e845266ac770644cd7b552e",
+    "branch": "feature/bore-check",
+    "logical_parent": null,
+    "time": {
+     "utc": "2026-11-17T08:05:35.123456789Z",
+     "mono_ns": "5000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "system",
+     "commit": "sha256:68320cc65b506715c3a400594c642d6467e165c60c98c3afb7d514340d7549f2"
+    },
+    "ai_assistance": "suggested",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "human_assertion": "ed25519:b4be4500809c882f87d309c2e2fdbb17a8db7c78d8b4c5e7fbbceeac6f1e43ed",
+    "agent_coedited": false,
+    "command": {
+     "id": "results.view",
+     "major": 3,
+     "class": "R1",
+     "determinism": "D0",
+     "seed": "42",
+     "args_commit": "sha256:0d19c5e9da687766f722c3eb21b7cd6b3da8db96f2a4cc5332960475ea3bfc59",
+     "events_commit": "sha256:1679992b21c7883a9a68670bedaee7e870ee30ce806b24d9198125de0b5c27cc",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:987dd466b01aadf29254909f4799f9c1fcb24502235a979afb26bd80c2978486"
+      },
+      {
+       "tag": "entity",
+       "digest": "sha256:6f080a9b7b832638bf76522adbd69672fbbd33c00ce202cff765d344f94678bb"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0005",
+       "digest": "sha256:8d2fa303b2e6289c69c9123b0e0755a2ebd0c43fb7b49a0d073c2ad6d9909acc"
+      },
+      {
+       "digest": "sha256:39d26a4fb3724f113825c302cebf5130007d0c188401afb369f81ea458d1207f"
+      }
+     ],
+     "algorithms": [],
+     "event_sources": [
+      "handler",
+      "bus_route"
+     ],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
+    },
+    "hash": "sha256:e1d01f036c3e1ee3fe6dd0a684fbaf4b1cf6e3d063343dc6232c6a07f459d2c4"
+   }
+  },
+  {
+   "name": "v3_without_replay_commit",
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": []
+    },
+    "agent_coedited": false,
+    "hash": "sha256:dc08ab7844e38ce3e363151562c84230b99a346954dd2b2feca0e5b4cb126c29"
+   }
+  },
+  {
+   "name": "v3_event_sources_all_handler",
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c",
+     "event_sources": [
+      "handler"
+     ]
+    },
+    "agent_coedited": false,
+    "hash": "sha256:49eb1e19a0eb958a6eb62f80913faa20b5f30eba0ce51a9ddb3fcae944a7d5c6"
+   }
+  },
+  {
+   "name": "v3_event_sources_empty",
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c",
+     "event_sources": []
+    },
+    "agent_coedited": false,
+    "hash": "sha256:5a0fff3af0f7034b5f30c9ea56f71fd71488b7645950c857079444db9e5cd329"
+   }
+  },
+  {
+   "name": "v3_without_agent_coedited",
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
+    },
+    "hash": "sha256:f3a14162ccc1d768ea3831627af99831ab18fe38b72c8dba3d67da46fef3895f"
+   }
+  },
+  {
+   "name": "v3_replay_commit_not_a_digest",
+   "header": {
+    "schema_version": 3,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "x"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:f2a66693ddadf40bdcabda2a2553f825e6ffe9541e763d30fcde7bce8a9f8193"
+   }
+  },
+  {
+   "name": "v3_session_header",
+   "header": {
+    "schema_version": 3,
+    "kind": "session_header",
+    "stream": "record",
+    "seq": "1",
+    "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "branch": "main",
+    "logical_parent": null,
+    "time": {
+     "utc": "2026-11-17T08:00:00Z",
+     "mono_ns": "17",
+     "sync": "synced"
+    },
+    "principal": {
+     "kind": "human",
+     "commit": "sha256:2d3166f6b172430c8f74c35803d2dd3fe2d3c083d22ce3e84d93f8222cdcd208"
+    },
+    "ai_assistance": "none",
+    "manifests": {
+     "registry": "sha256:fe849844c009efeb4e5bd4822981b7d6a41ab82c37dd46758934ca2f9c510f49",
+     "kernel": "sha256:1d69bd0b64e9292f775310b75b1a89d7de393be0f8f3c967bb8237a759b5485c"
+    },
+    "session": {
+     "session_id": "sess-000",
+     "app_version": "0.0.0"
+    },
+    "hash": "sha256:67edbd4c4b3e984990e3981eb5391c260be399b0e0d8edba981433739c482643",
+    "agent_coedited": false
+   }
+  },
+  {
+   "name": "v4_command",
+   "header": {
+    "schema_version": 4,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:b82275da0b464553a6bc06eae3a788395251e998095115b6e2f06f21adcd54d7"
+   }
+  },
+  {
+   "name": "version_6",
+   "header": {
+    "schema_version": 6,
+    "kind": "command",
+    "stream": "record",
+    "seq": "2",
+    "prev": "sha256:1c6b23899488a6ed5729f24f4edf12378bd1ab3744a530eabd61db942bcc6075",
+    "branch": "feature/bore-check",
+    "logical_parent": "sha256:046977fe25d893edf85927c4a038248b161c4b13431d0b5b9489e8bf179d89ae",
+    "time": {
+     "utc": "2026-11-17T08:02:14Z",
+     "mono_ns": "2000000017",
+     "sync": "unknown"
+    },
+    "principal": {
+     "kind": "script",
+     "commit": "sha256:6fa8135e6178aee687edf019a893576c7fc596d0b37e5dec301e2fd3cf7e11e5",
+     "on_behalf_of_commit": "sha256:3bda9889fdabbcea1ded8d3f2bbbb08935ebe9357b8267f82066375b0c19a3a3"
+    },
+    "ai_assistance": "authored",
+    "manifests": {
+     "registry": "sha256:1854269dd9a64865aff3665241c63e3fa0eb928cb41f6b8f002f3ee652a706b5",
+     "kernel": "sha256:f98a279a469ccd5460a5e40ba568bddf0d6c946eaaf5c782e830f4324f66802a"
+    },
+    "command": {
+     "id": "report.release",
+     "major": 3,
+     "class": "W3",
+     "determinism": "D0",
+     "seed": "18446744073709551615",
+     "args_commit": "sha256:43e3f47918849a11f7c1fc20c56105ca18b0444b1f338b7fb54dd6d1c5f14165",
+     "events_commit": "sha256:c64b4288478bb935c32e701ba95c670e3cf867ce1fb23de13cf723dc714b3d98",
+     "inputs": [
+      {
+       "tag": "param",
+       "digest": "sha256:e2dbb589ada0231e594253e593338b91a9f4740b95ea83e4142bfba5f19ce41c"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:62ae382b6bfb3b06dd969113252d763638f836b966459b08865d904a0bca6328"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:e0d4f42a00bb2e5b63aaef0e0abb833433e063e52504d4f4af330496286a8103"
+      },
+      {
+       "tag": "r1_result",
+       "digest": "sha256:5a2100455eee355ab3c8670e44e5af16af010e3fde4f60991e4851208329dc60"
+      }
+     ],
+     "outputs": [
+      {
+       "entity": "F-0002",
+       "digest": "sha256:46b771763e0130b4739e8aaec9ea389d137485c0121edf0657ee8e84eb549a16"
+      },
+      {
+       "digest": "sha256:90113fcf1fc0ef0a7211e08de474d6df04048d61f0a1dfc2c6d3869ffd9297f1"
+      },
+      {
+       "entity": "F-0102",
+       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+     ],
+     "algorithms": [],
+     "replay_commit": "sha256:d847f12ff1b49f823250b8fca48627b5072181c49c79718744727ce27781553c"
+    },
+    "agent_coedited": false,
+    "hash": "sha256:d789d7dd53962496c0d99ac8e5aef8687d0153dd8afdbeb9cbe0d6234addbd1f"
+   }
+  }
+ ],
+ "invalid_records": [
+  {
+   "name": "unknown_key",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ],
+    "note": "x"
+   }
+  },
+  {
+   "name": "missing_key",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "other_schema",
+   "record": {
+    "schema": "fid.replay-record/2",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "context_not_text",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": 1
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "context_name",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "Name": "x"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "observation_without_value",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock"
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "observation_with_both",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": 1,
+      "blob": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "observation_kind",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "Clock",
+      "value": 1
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "observation_blob_not_a_digest",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "external_file",
+      "blob": "sha256:00"
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "too_many_observations",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   },
+   "repeat": {
+    "observation": {
+     "kind": "clock",
+     "value": 0
+    },
+    "times": 4097
+   }
+  },
+  {
+   "name": "too_many_bytes",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   },
+   "repeat": {
+    "observation": {
+     "kind": "clock",
+     "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "times": 1024
+   }
+  },
+  {
+   "name": "gaps_unsorted",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "c",
+     "a.b"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "gap_twice",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "c",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "gap_name",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a..b"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "decision_empty",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     " "
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "value_not_bits",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": 1.5
+     }
+    ]
+   }
+  },
+  {
+   "name": "value_uppercase_bits",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3FF8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "value_infinite",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x7ff0000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "value_nan",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x7ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "value_extra_key",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000",
+      "unit": "mm"
+     }
+    ]
+   }
+  },
+  {
+   "name": "entity_twice",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     },
+     {
+      "entity": "F-0002",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  },
+  {
+   "name": "entity_is_no_output",
+   "record": {
+    "schema": "fid.replay-record/1",
+    "context": {
+     "namespace": "8d9f1a52-6d0c-4a7e-9a51-0d6a1f2b3c4d"
+    },
+    "observations": [
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000123"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x2af00000000000000ff",
+       "width": "74"
+      }
+     },
+     {
+      "kind": "clock",
+      "value": {
+       "kind": "now_ms",
+       "value": "1797900000124"
+      }
+     },
+     {
+      "kind": "random_bits",
+      "value": {
+       "kind": "random_bits",
+       "value": "0x0",
+       "width": "74"
+      }
+     }
+    ],
+    "gaps": [
+     "a.b",
+     "c"
+    ],
+    "decisions": [
+     "CONFORMS"
+    ],
+    "values": [
+     {
+      "entity": "F-9999",
+      "quantity": "length",
+      "value": "0x3ff8000000000000"
+     }
+    ]
+   }
+  }
+ ]
+}
