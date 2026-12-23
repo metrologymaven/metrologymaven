@@ -268,8 +268,9 @@ fn fit(primitive: Primitive, points: &PointsView<'_>) -> Result<FitResult, Box<F
     let lin = FitParams::new(Method::LeastSquares);
     let rnd = fid_fit::ls_rnd::default_params();
     let any = |e: FitError| match e {
-        // The points lie on other cylinders too. For the ranking it counts that they lie on one.
-        FitError::AxisAmbiguous { .. } => match fit_any_cylinder(points, &lin, None) {
+        // The points lie on other cylinders too, or one of a few can be a stray one. For the ranking it counts whether they
+        // lie on one.
+        FitError::AxisAmbiguous { .. } | FitError::FlaggedFit { .. } => match fit_any_cylinder(points, &lin, None) {
             Ok(CylinderFit { suspect_axis: false, local_optimum_only: false, result, .. }) => Ok(result),
             Ok(CylinderFit { suspect_axis, local_optimum_only, rms_ratio, .. }) => {
                 Err(FitError::FlaggedFit { local_optimum_only, suspect_axis, rms_ratio })
