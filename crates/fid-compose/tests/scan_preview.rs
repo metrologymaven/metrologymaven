@@ -151,6 +151,7 @@ fn viewport_bins_match_a_cancellable_project_command_and_are_cached() {
         color_maps: BTreeMap::from([(field, maps.get(&key).unwrap().clone())]),
         map_order: vec![field],
         unjudged: Default::default(),
+        reversed: Default::default(),
         chunks: Default::default(),
         unread: Default::default(),
     });
