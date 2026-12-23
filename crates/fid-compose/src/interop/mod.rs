@@ -6,7 +6,7 @@ pub(crate) mod imports;
 pub(crate) mod records;
 use crate::ProjectParts;
 use fid_bus::{
-    error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason},
+    error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, ValidationReason},
     handler::{
         EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
         PreparedFile, StateView, ValidParams,
@@ -104,7 +104,29 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
 pub(crate) fn file(roots: &Roots, ctx: &HandlerCtx, def: &CommandDef, k: &str, path: &str) -> Result<String, BusError> {
     let path = path.replacen("root://", "root:", 1);
     fs::resolve(ctx.principal(), def, k, &path, roots)?;
-    Ok(if path.starts_with("root:") { path.replacen("root:", "root://", 1) } else { path })
+    Ok(slashed(&path))
+}
+/// The same for the file that an export writes. The policy knows no `overwrite`, which the caller asks for by
+/// name; IO.REG then replaces an ordinary file and refuses a link, a folder and a file that is read-only.
+pub(crate) fn target(
+    roots: &Roots,
+    ctx: &HandlerCtx,
+    def: &CommandDef,
+    path: &str,
+    overwrite: bool,
+) -> Result<String, BusError> {
+    match file(roots, ctx, def, "target", path) {
+        Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) if overwrite => Ok(slashed(path)),
+        checked => checked,
+    }
+}
+/// A handle in the form of IO.REG.
+fn slashed(path: &str) -> String {
+    if path.starts_with("root:") && !path.starts_with("root://") {
+        path.replacen("root:", "root://", 1)
+    } else {
+        path.into()
+    }
 }
 pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> Result<&'a CValue, BusError> {
     view.entity(&EntityId::new(key.as_str())?)
@@ -239,7 +261,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     let env = ExportEnv::new(&reg, &roots, who(ctx));
     let plan = if host.id == cmd::EXPORT {
         let mut params = ExportParams::from_value(&Obj(values), false).map_err(bad)?;
-        params.target = file(&host.roots, ctx, &host.def, "target", &params.target)?;
+        params.target = target(&host.roots, ctx, &host.def, &params.target, params.overwrite)?;
         let SourceRef::One(id) = &params.source else { return Err(bad("one QIF document required")) };
         let id = Uuid::parse(id).map_err(|_| bad("bad document ID"))?;
         let element = tree
@@ -270,7 +292,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         } else {
             host.def.clone()
         };
-        file(&host.roots, ctx, &def, "target", &params.target)?;
+        target(&host.roots, ctx, &def, &params.target, params.overwrite)?;
         writer.prepare(&env, &params, &rows).map_err(bad)?
     };
     staged_export(plan)
