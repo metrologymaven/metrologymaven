@@ -795,15 +795,20 @@ fn bounds_turned(
     seen: &mut BTreeSet<u64>,
     backwards: &BTreeSet<u64>,
 ) -> Result<Option<Made>, BrepError> {
-    let sound = |b: &Built| {
+    let whole = |b: &Built| {
         let shells = b.made.body.shells();
-        let doubt = |a: &Adjustment| matches!(a.code, AdjustmentCode::SideUnknown | AdjustmentCode::ShellNotClosed);
         shells.len() == source.shells.len()
             && shells.iter().zip(source.shells).all(|(is, was)| is.closed() || !was.closed)
+            && !b.made.adjustments.iter().any(|a| a.code == AdjustmentCode::ShellNotClosed)
+    };
+    let sound = |b: &Built| {
+        let against = |d: &Defect| matches!(d, Defect::InconsistentOrientation { .. });
+        whole(b)
             && b.inside_out.is_empty()
             && b.made.turned.is_empty()
             && b.made.unsure.is_empty()
-            && !b.made.adjustments.iter().any(doubt)
+            && !b.made.adjustments.iter().any(|a| a.code == AdjustmentCode::SideUnknown)
+            && b.made.validation.as_ref().is_ok_and(|v| !v.defects.iter().any(against))
     };
     let bounds: BTreeSet<u64> = source.bounds.symmetric_difference(backwards).copied().collect();
     let Ok(one) = build_once(run, &Source { bounds: &bounds, ..*source }, omitted.to_vec(), seen)? else {
@@ -817,7 +822,9 @@ fn bounds_turned(
         f.1 = !f.1;
     }
     let other = build_once(run, &Source { shells: &shells, ..*source }, omitted.to_vec(), seen)?;
-    if other.is_ok_and(|b| sound(&b)) {
+    // That one shows its inside when the faces beside them are the wrong ones, and a doubt about it does not
+    // make it false.
+    if other.is_ok_and(|b| whole(&b) && b.made.turned.is_empty()) {
         return Ok(None);
     }
     let mut made = one.made;

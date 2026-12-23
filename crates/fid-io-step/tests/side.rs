@@ -6,6 +6,8 @@
 #[path = "common/measure.rs"]
 mod measure;
 
+use fid_geo_dist::{BodyTarget, Projection, ProjectionOptions, ProjectionTarget};
+use fid_geo_types::FrameRef;
 use fid_io_reg::{Budget, LimitRequest, Principal};
 use fid_io_step::brep::AdjustmentCode;
 use fid_io_step::{build_bodies, parse, resolve_header, BrepOptions, HeaderOptions, StepBody};
@@ -279,20 +281,28 @@ fn turn_face(records: &mut [String], at: usize, how: Wrong) {
     }
 }
 
+fn same_extent(a: &StepBody, b: &StepBody) -> bool {
+    let near = |x: [f64; 3], y: [f64; 3]| x.iter().zip(y).all(|(x, y)| (x - y).abs() < 1e-8);
+    match (a.extent_m, b.extent_m) {
+        (Some(a), Some(b)) => near(a.0, b.0) && near(a.1, b.1),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
 /// Turns the faces of a file, one after the other. Returns the number of faces, that of the refused files, and
 /// those that are neither refused, nor right, nor named as unknown.
 fn turned_one_by_one(path: &Path, how: Wrong) -> (usize, usize, Vec<String>) {
     let (mut wrong, mut flags, mut refusals) = (Vec::new(), 0, 0);
     let name = path.file_name().unwrap().to_str().unwrap().to_string();
-    let good = records(path.to_str().unwrap());
-    let want = read(&good);
+    let records = records(path.to_str().unwrap());
+    let want = read(&records);
     if want.iter().any(|b| refused(b) || !b.body.shells().iter().all(|s| s.closed())) {
         return (0, 0, wrong);
     }
     let sizes: Vec<f64> = want.iter().map(volume).collect();
-    let faces: Vec<usize> = (0..good.len()).filter(|&i| is_face(&good[i])).collect();
+    let faces: Vec<usize> = (0..records.len()).filter(|&i| is_face(&records[i])).collect();
     for &at in faces.iter().step_by(faces.len().div_ceil(MOST_FACES).max(1)) {
-        let mut bad = good.clone();
+        let mut bad = records.clone();
         turn_face(&mut bad, at, how);
         let got = read(&bad);
         assert_eq!(got.len(), want.len(), "{name}");
@@ -301,10 +311,13 @@ fn turned_one_by_one(path: &Path, how: Wrong) -> (usize, usize, Vec<String>) {
             refusals += 1;
             continue;
         }
-        for (g, w) in got.iter().zip(&sizes) {
+        for ((g, w), good) in got.iter().zip(&sizes).zip(&want) {
+            if !got.iter().any(told) && !same_extent(g, good) {
+                wrong.push(format!("{name} #{} {how:?}: extent {:?}", number(&records[at]), g.extent_m));
+            }
             let g = volume(g);
             if (g - w).abs() > 1e-6 * w.abs() && !got.iter().any(told) {
-                wrong.push(format!("{name} #{} {how:?}: {g} mm3, not {w}", number(&good[at])));
+                wrong.push(format!("{name} #{} {how:?}: {g} mm3, not {w}", number(&records[at])));
             }
         }
     }
@@ -336,4 +349,57 @@ fn one_wrong_flag_never_gives_a_wrong_body_in_silence() {
     let (flags, refusals): (usize, usize) = (all.iter().map(|a| a.0).sum(), all.iter().map(|a| a.1).sum());
     assert!(wrong.is_empty(), "{} of {flags}:\n{}", wrong.len(), wrong.join("\n"));
     assert!(refusals > 100, "{refusals} of {flags}");
+}
+
+/// The points of `cut/values.json` whose side the body tells otherwise than the program that made it.
+fn wrong_signs(b: &StepBody, points: &[Vec<f64>]) -> usize {
+    let target = BodyTarget::new(&b.body, FrameRef::from_bytes([3; 16])).unwrap();
+    let all = ProjectionOptions { max_distance: None, subset: None, direction: None };
+    let wrong = |p: &&Vec<f64>| {
+        let Projection::Hit(h) = target.project([p[0], p[1], p[2]].map(|x| x * 1e-3), &all).unwrap() else { panic!() };
+        let d: Option<f64> = h.signed_distance.into();
+        d.is_none_or(|d| (d - p[3] * 1e-3).abs() > 1e-8)
+    };
+    points.iter().filter(wrong).count()
+}
+
+/// AC-11 on parts of which the other half would be a sound solid too. A wrong flag must not give that one.
+#[test]
+fn a_ball_that_is_cut_never_becomes_the_other_part() {
+    let text = std::fs::read(dir().join("cut/values.json")).unwrap();
+    let fid_canon::CValue::Obj(all) = fid_canon::parse(&text).unwrap() else { panic!() };
+    assert_eq!(all.len(), 5);
+    let mut refusals = 0;
+    for (name, points) in &all {
+        let numbers = |v: &fid_canon::CValue| match v {
+            fid_canon::CValue::Num(x) => *x,
+            fid_canon::CValue::I64(x) => *x as f64,
+            other => panic!("{other:?}"),
+        };
+        let fid_canon::CValue::Arr(points) = points else { panic!() };
+        let list = |v: &fid_canon::CValue| match v {
+            fid_canon::CValue::Arr(p) => p.iter().map(numbers).collect(),
+            other => panic!("{other:?}"),
+        };
+        let points: Vec<Vec<f64>> = points.iter().map(list).collect();
+        let good = records(&format!("cut/{name}.stp"));
+        let [want] = &read(&good)[..] else { panic!("{name}") };
+        // Nothing says that a knob on a sharp neck is no hollow, and the edges of the bead are knives.
+        assert_eq!(refused(want), ["knob", "weld_bead"].contains(&name.as_str()), "{name}");
+        assert!(refused(want) || wrong_signs(want, &points) == 0, "{name}");
+        for at in (0..good.len()).filter(|&i| is_face(&good[i])) {
+            for how in [Wrong::Bounds, Wrong::Both] {
+                let mut bad = good.clone();
+                turn_face(&mut bad, at, how);
+                let [got] = &read(&bad)[..] else { panic!("{name}") };
+                if refused(got) {
+                    refusals += 1;
+                } else {
+                    assert!(same_extent(got, want), "{name} #{} {how:?}", number(&good[at]));
+                    assert_eq!(wrong_signs(got, &points), 0, "{name} #{} {how:?}", number(&good[at]));
+                }
+            }
+        }
+    }
+    assert!(refusals > 10);
 }
