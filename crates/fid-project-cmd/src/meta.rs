@@ -163,6 +163,13 @@ pub fn register_metadata(set: &mut HandlerSet) -> Result<(), BusError> {
 pub fn metadata_def() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = command_defs()?;
     defs.retain(|def| def.id == SET_METADATA);
+    let set = obj([("part_number", text("4711")), ("drawing_number", text("D-12")), ("measured_by", text("M. Weber"))]);
+    for def in &mut defs {
+        if let CValue::Obj(schema) = &mut def.params_schema {
+            let example = obj([("target", text("project")), ("set", set.clone())]);
+            schema.insert("examples".to_owned(), CValue::Arr(vec![example]));
+        }
+    }
     Ok(defs)
 }
 

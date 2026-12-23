@@ -1,6 +1,7 @@
 //! The commands that leave a result out of the reports of a project and put it back (`RPT.MODEL.BIND.OMIT`). The host
 //! of a project runs them, since only it knows the results by their names.
 
+use fid_canon::CValue;
 use fid_registry::{fid_command, fid_commands, CommandDef, DefError, FidSchema};
 
 /// `report.exclude_result@1`, also the type of its event.
@@ -89,5 +90,16 @@ fid_commands![exclude_result_decl, include_result_decl];
 
 /// Registry definitions of `report.exclude_result@1` and `report.include_result@1`.
 pub fn omit_command_defs() -> Result<Vec<CommandDef>, DefError> {
-    Ok(declarations().into_iter().map(|d| d.def).collect())
+    let mut defs: Vec<CommandDef> = declarations().into_iter().map(|d| d.def).collect();
+    for def in &mut defs {
+        let mut example = vec![("result", "deviations of scan from housing.3mf")];
+        if def.id == "report.exclude_result" {
+            example.push(("reason", "compared with the wrong file"));
+        }
+        let example = example.into_iter().map(|(key, is)| (key.to_owned(), CValue::Str(is.to_owned()))).collect();
+        if let CValue::Obj(schema) = &mut def.params_schema {
+            schema.insert("examples".to_owned(), CValue::Arr(vec![CValue::Obj(example)]));
+        }
+    }
+    Ok(defs)
 }
