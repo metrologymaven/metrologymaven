@@ -10,7 +10,7 @@ use fid_store::settings::{
     ListValuesParams, PrincipalKind, ProjectScope, ProjectTable, ProjectValues, ResetValueParams, Scope,
     SetValueParams, SettingValue, SettingWarning, SettingsCtx, SettingsJournal, SettingsRegistry, Source, Staged,
 };
-use fid_store::{OpenMode, ProjectLocation, Store, Value};
+use fid_store::{Store, Value};
 use sha2::{Digest as _, Sha256};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -98,9 +98,7 @@ fn registry() -> SettingsRegistry {
 fn project_values_round_trip_through_settings_current() {
     let t = TempDir::new("rt");
     let root = t.0.join("p");
-    let (_loc, lock) = ProjectLocation::create(&root).unwrap();
-    drop(lock);
-    let store = Store::open(&root, OpenMode::Write).unwrap();
+    let store = Store::create(&root).unwrap();
     let table = ProjectTable::new(&store, WORKING);
     assert_eq!(table.record(KEY).unwrap(), None);
 
@@ -155,9 +153,7 @@ fn project_values_round_trip_through_settings_current() {
 fn agent_branch_changes_stay_in_the_journal() {
     let t = TempDir::new("agent");
     let root = t.0.join("p");
-    let (_loc, lock) = ProjectLocation::create(&root).unwrap();
-    drop(lock);
-    let store = Store::open(&root, OpenMode::Write).unwrap();
+    let store = Store::create(&root).unwrap();
     let table = ProjectTable::new(&store, WORKING);
     let reg = registry();
     let user = FileStore::new(Scope::User, t.0.join("u").join("settings.json")).unwrap();
@@ -194,9 +190,7 @@ fn agent_branch_changes_stay_in_the_journal() {
 fn crafted_admin_row_in_project_db_is_ignored() {
     let t = TempDir::new("craft");
     let root = t.0.join("p");
-    let (_loc, lock) = ProjectLocation::create(&root).unwrap();
-    drop(lock);
-    let store = Store::open(&root, OpenMode::Write).unwrap();
+    let store = Store::create(&root).unwrap();
     let hash = format!("sha256:{}", "ab".repeat(32));
     let mut txn = store.transaction();
     txn.insert(

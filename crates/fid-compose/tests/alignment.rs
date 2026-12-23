@@ -1167,7 +1167,7 @@ fn a_length_with_a_unit_is_not_converted_twice() {
     let call = [("name", s("h")), ("mode", s("nested")), ("translate", lengths), ("rotation", turned)];
     assert_eq!(x(&done(&base, "align.create_frame@1", &call), "transform"), 0.01);
     let (exit, env) = typed_as("no", Some("in"));
-    assert!(exit != ExitCode::Success && format!("{env:?}").contains("every length states its own unit"), "{env:?}");
+    assert!(exit != ExitCode::Success && format!("{env:?}").contains("every length has its own unit"), "{env:?}");
     refused(
         &base,
         "align.create_frame@1",

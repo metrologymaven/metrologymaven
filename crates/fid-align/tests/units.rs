@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 use fid_align::{rps_run::*, workspace::Workspace, PrincipalKind, WITH_UNIT};
 use fid_canon::{parse, CValue as V};
+use fid_dep::{EdgesSet, ElementState};
 use fid_uuid::Uuid;
 
 fn json(s: &str) -> V {
@@ -26,6 +27,13 @@ fn sources() -> Sources {
         out.hits.insert(key(i), hit);
     }
     out
+}
+/// The project knows the elements of [`HITS`].
+fn known(w: &mut Workspace) {
+    for i in 0..HITS.len() {
+        w.edges.apply(&[EdgesSet::new(key(i), vec![]).unwrap()]).unwrap();
+        w.states.insert(key(i), ElementState::Current);
+    }
 }
 const HITS: [([f64; 3], [f64; 3]); 6] = [
     ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
@@ -78,6 +86,7 @@ fn a_length_with_a_unit_is_converted_once() {
         let run = |more: &[(&str, &str)]| {
             let actor = Actor { principal: "qa-1", kind: PrincipalKind::Human, session: None };
             let mut w = Workspace::default();
+            known(&mut w);
             let (before, call) = (w.clone(), with(&call, more));
             let id = key(200);
             let made = if command == "align.create_frame@1" {
@@ -169,13 +178,9 @@ fn nominal_points_in_another_unit_are_refused() {
         } else {
             format!(r#""points":[{}]"#, rows(0..6))
         };
-        Workspace::default().run_rps(
-            command,
-            Some(key(200)),
-            &json(&format!("{{{points}{more}}}")),
-            &sources(),
-            actor.clone(),
-        )
+        let mut w = Workspace::default();
+        known(&mut w);
+        w.run_rps(command, Some(key(200)), &json(&format!("{{{points}{more}}}")), &sources(), actor.clone())
     };
     for command in [ITERATIVE, VECTOR] {
         run(command, 1.0, "").unwrap();

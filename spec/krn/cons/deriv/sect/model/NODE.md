@@ -104,7 +104,9 @@ Defines the shared data model, oriented cutting-plane frame, validated section p
 
 ## Open questions
 
-- None.
+- As built: `orient2d` is the exact predicate of `fid_fit::vor`, because `fid_num::pred` (KRN.NUM.PRED.ORIENT) does not exist yet. At the smallest vertex of a curve the turn is straight only where the curve folds back, so no walk past collinear neighbours is needed; the exact sum decides there.
+- As built: the live contract already had eight reasons, so `PlaneMissesSurface` is the ninth.
+- As built: AC-5: the canonical bytes are pinned by SHA-256 digests that an independent script computes, so a target with other bits fails the same tests; only x86-64 was run. `fid-knp1-lint` was run without its typed pass and then reports every call through `fid_num::f` by name (it does so for `fid-num` itself, 3 507 findings over the kernel), so no zero-finding report exists; no finding in this module names a real violation.
 
 ## Children
 

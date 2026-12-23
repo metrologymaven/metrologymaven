@@ -42,12 +42,13 @@ Changes mesh density without changing its shape beyond a stated bound: thinning 
 ## Requirements
 
 - **REQ-SCAN.MESHOP.DECIM-001** When `mesh.thin@1` or `mesh.refine@1` runs, the system shall create a new mesh version through the `MeshOp` contract and shall leave the input mesh bit-identical.
-- **REQ-SCAN.MESHOP.DECIM-002** When thinning runs with a maximum chordal deviation d in metres, no output vertex shall lie further than d from the input mesh surface, and the result shall report the largest such distance.
+- **REQ-SCAN.MESHOP.DECIM-002** When thinning runs with a maximum chordal deviation d in metres, no output vertex shall lie further than d from the input mesh surface, no input vertex shall lie further than d from the output surface, and the result shall report both largest distances. Both hold at vertices: between them the surfaces can be further apart, which the names of the reported values say.
 - **REQ-SCAN.MESHOP.DECIM-003** When thinning runs with a target triangle count N, the output shall have at most N triangles unless the deviation bound, boundary preservation or manifoldness prevents further collapse, in which case the result shall report the reason and the achieved count.
 - **REQ-SCAN.MESHOP.DECIM-004** Thinning shall not create non-manifold edges or flip any triangle normal by more than 90° relative to its pre-collapse orientation.
 - **REQ-SCAN.MESHOP.DECIM-005** When refining runs with a target edge length L in metres, no output edge shall be longer than L, and every new vertex shall lie on the input surface (planar subdivision of input triangles).
 - **REQ-SCAN.MESHOP.DECIM-006** Thinning and refining shall be determinism class D0.
 - **REQ-SCAN.MESHOP.DECIM-007** Thinning a 10⁸-triangle mesh to 10⁷ triangles shall complete within a published time and memory budget on reference hardware, initially 300 s and 24 GiB [unverified].
+- **REQ-SCAN.MESHOP.DECIM-008** Thinning shall report the two distances of REQ-002 also when only a target count is given, and shall record the larger one with the new mesh version. When a comparison, section or thickness command reads a mesh that comes from a thinned one, its report shall name that mesh and the distance.
 
 ## Acceptance criteria
 
@@ -57,6 +58,7 @@ Changes mesh density without changing its shape beyond a stated bound: thinning 
 - **AC-4** Given `fixtures/scan/mesh_closed_cube`, when `fid mesh refine --max-edge 0.01` runs on a 100 mm cube, then every edge is ≤ 10 mm and every vertex lies on a cube face within 1e-12 m.
 - **AC-5** (error path) Given `--max-deviation -1` or `--target 0`, the command fails with `scan.mesh.invalid_parameter` and journals nothing.
 - **AC-6** (replay) Given the journal from AC-1, exact-mode replay on a different thread count yields `IDENTICAL`.
+- **AC-7** Given a plate with a 0.5 mm high bump that is thinned to a target of 1 triangle, the reported distance from the input to the output is at least 0.4 mm if the bump is gone, and a comparison with the thinned mesh names it.
 
 ## Design
 
@@ -85,6 +87,11 @@ Changes mesh density without changing its shape beyond a stated bound: thinning 
 ## Open questions
 
 - Curvature-following refinement (new vertices placed on an interpolating surface rather than the planar triangles) is a likely user request; not in v1 because it moves data off the measured triangles.
+- As built: the deviation bound holds in both directions: no output vertex is farther than the bound from the input surface, and no input vertex farther than it from the output. A triangle may turn by at most 78 degrees in a collapse and in all, tighter than REQ-004, because folded slivers appeared on fine meshes with 90.
+- As built: AC-1 at its 1.3 million triangles is an ignored test (about 50 s); a smaller sphere with the bound scaled to it runs always. The 10⁸-triangle benchmark of REQ-007 has not been run.
+- As built: collapses of equal cost, as on a flat face, go by the number of input vertices that the two ends stand for, so that no vertex gathers all others. Thinning a flat plate of 16 mm with 12 800 triangles took more than four minutes before and takes 0.3 s now, with 204 800 triangles 14 s; a wavy, noisy plate of 204 800 triangles takes 6 to 12 s (one thread, a cloud machine, full optimisation). Where the output is nearly flat, `max_surface_distance` is taken from the heights of its triangles there; elsewhere a piece is halved up to four times. It is a bound, not the distance itself: on noisy plates of 0.5 mm cells it was 1.4 to 3.4 times the largest distance found at places 0.1 mm apart.
+- As built: the leaf is not flagged built: the 1.3 million triangles of AC-1 run only in an ignored test and the benchmark of REQ-007 has not been run.
+- As built: the larger of the two distances is reported at the vertices; the displacement in the record of the new version is `max_surface_distance`, a bound for every place of the input surface (SCAN.MESHOP.PROV), and `compare.*` reports name inputs whose shape was changed in `changed_inputs`, through later steps too, as long as the project has the versions in between.
 
 ## Children
 

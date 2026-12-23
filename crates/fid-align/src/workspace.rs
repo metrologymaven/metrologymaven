@@ -131,7 +131,10 @@ pub(crate) fn unit_for<'a>(p: &'a Fields, values: impl IntoIterator<Item = &'a V
         plain |= !matches!(v, V::Obj(_));
     }
     if differs && !plain {
-        let why = format!("every length states its own unit, so `unit` ({unit}) is for none of them; leave `unit` out");
+        let why = format!(
+            "every length has its own unit, and it is not the {unit} that `unit` names; leave `unit` out, or give \
+             the lengths as plain numbers in {unit}"
+        );
         return Err(EditError::with("unit_conflict", text(&why)));
     }
     Ok(unit)

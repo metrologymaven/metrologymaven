@@ -1,0 +1,4 @@
+#!/bin/sh
+# Deletes what an administrator wrote.
+set -eu
+rm -f /etc/fiducial/policy.toml

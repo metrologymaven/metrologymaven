@@ -176,7 +176,14 @@ impl Elements {
                 Loaded::Mesh(mesh.mesh().clone())
             }
             Element::Cad { body, frame } => Loaded::Cad(body.clone(), *frame),
-            Element::Alignment { .. } | Element::Field { .. } => return Ok(None),
+            Element::Alignment { .. }
+            | Element::Field { .. }
+            | Element::Section(_)
+            | Element::SectionComparison { .. }
+            | Element::Slice(_)
+            | Element::Thickness { .. }
+            | Element::Record(_)
+            | Element::Region(_) => return Ok(None),
         };
         Ok(Some((element.digest(), loaded)))
     }

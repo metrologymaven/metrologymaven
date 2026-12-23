@@ -107,8 +107,11 @@ use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, FsEffect};
-use fid_store::layout::{CopyTarget, FolderId, VerifiedFolder, COPY_PREFIX, FORMAT_FILE, FORMAT_TAG};
+use fid_store::layout::{
+    CopyTarget, FolderId, VerifiedFolder, BLOBS_DIR, COPY_PREFIX, DB_FILE, FORMAT_FILE, FORMAT_TAG, PERHAPS_COPIED,
+};
 use fid_store::settings::{resolve as resolve_settings, Scope, SettingWarning, SettingsRegistry, Sources};
+use fid_store::StoreError;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -269,7 +272,7 @@ fn io_refusal(e: &io::Error) -> BusError {
     } else if e.kind() == io::ErrorKind::AlreadyExists {
         policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites")
     } else if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem) {
-        missing("the operating system does not permit this in that folder")
+        missing("not_permitted: the operating system does not permit this in that folder")
     } else {
         storage(e)
     }
@@ -760,6 +763,32 @@ impl Roots {
         }
         let asked = if agent { "the root".to_owned() } else { format!("the root `{id}`") };
         Err(policy(PolicyReason::BadRoot, &format!("{asked} is not configured; approved roots: {roots}")))
+    }
+
+    /// Refuses a use that the kind of `root` does not allow, and says what makes it possible: one folder does
+    /// not serve both. It names the approved folders that do; to a caller that may be an agent it does not
+    /// say what the other roots are for, as in [`Roots::approved`]. Without one it says who can approve it.
+    pub(crate) fn wrong_kind(&self, root: &Root, caller: Option<PrincipalKind>) -> BusError {
+        let (is, only, needs, other) = match root.kind {
+            RootKind::Export => ("export", "writes to it", "Files are read from", RootKind::Import),
+            RootKind::Import => ("import", "reads from it", "Files are written to", RootKind::Export),
+        };
+        let agent = caller.is_none_or(|kind| kind == PrincipalKind::Agent);
+        let of_kind = || self.iter().filter(|r| r.kind == other);
+        let named: Vec<String> = of_kind().take(MAX_NAMED_ROOTS).map(|r| format!("root:{}/...", r.id)).collect();
+        let more = if of_kind().count() > named.len() { ", ..." } else { "" };
+        let other = other.as_str();
+        let how = if agent {
+            format!("{needs} a root of the kind {other}")
+        } else if named.is_empty() {
+            format!(
+                "{needs} a second folder, approved with the kind {other}, and there is none yet. No command approves \
+                 one: an administrator adds it to the setting {ROOTS_KEY} (docs/cli/first-project.md, section 1)"
+            )
+        } else {
+            format!("{needs} an approved folder of the kind {other}: {}{more}", named.join(", "))
+        };
+        policy(PolicyReason::BadRoot, &format!("root {} is an {is} root, and fid only {only}. {how}", root.id))
     }
 
     /// Whether `value` is a handle that names an export root. Looks at nothing below the root, so a
@@ -1410,7 +1439,7 @@ fn resolve_handle(
 ) -> Result<ResolvedPath, BusError> {
     let root = roots.approved(&handle.root, Some(caller))?;
     if root.kind != access.root_kind() {
-        return Err(policy(PolicyReason::BadRoot, &format!("root {} is an {} root", root.id, root.kind.as_str())));
+        return Err(roots.wrong_kind(root, Some(caller)));
     }
     check_extension(handle.rel.file_name(), allowed, Some(root))?;
 
@@ -1884,6 +1913,8 @@ fn open_plain_folder(dir: &Dir, rel: &Path) -> Result<Dir, BusError> {
             || (cfg!(windows) && e.raw_os_error() == Some(267))
         {
             outside("the folder changed while it was opened")
+        } else if e.kind() == io::ErrorKind::PermissionDenied && !is_escape(&e) {
+            missing(&StoreError::NotPermitted { part: "the folder", write: false }.to_string())
         } else {
             io_refusal(&e)
         }
@@ -2032,12 +2063,8 @@ fn resolve_folder_for(
         }
         let root = roots.approved(&handle.root, Some(kind))?;
         match (folder_use, root.kind) {
-            (FolderUse::Write, RootKind::Import) => {
-                return Err(policy(PolicyReason::BadRoot, &format!("root {} is an import root", root.id)))
-            }
-            (FolderUse::Read, RootKind::Export) => {
-                return Err(policy(PolicyReason::BadRoot, &format!("root {} is an export root", root.id)))
-            }
+            (FolderUse::Write, RootKind::Import) => return Err(roots.wrong_kind(root, Some(kind))),
+            (FolderUse::Read, RootKind::Export) => return Err(roots.wrong_kind(root, Some(kind))),
             (FolderUse::Write, RootKind::Export) | (FolderUse::Read, RootKind::Import) | (FolderUse::Open, _) => {}
         }
         let (canon, root_key, dir) = open_root(root)?;
@@ -2135,13 +2162,41 @@ impl FolderTarget {
             return Err(invariant("open_project on a folder that was not resolved as a project"));
         }
         let opened = self.open_folder()?;
-        let mut format = open_checked(&opened, Path::new(FORMAT_FILE), false)
-            .map_err(|_| missing("the folder has no valid project format file"))?;
+        // The store names the same causes when it opens the folder, so they read the same here.
+        let refusal = |e: StoreError| missing(&e.to_string());
+        let part = "the file `format` of the project";
+        let may_not_read = |part| refusal(StoreError::NotPermitted { part, write: false });
+        let has_database = opened.symlink_metadata(DB_FILE).is_ok();
+        let invalid = |why: &str| match has_database {
+            true => refusal(StoreError::FormatInvalid(why.to_owned())),
+            false => refusal(StoreError::NotAProject(format!("the folder has no valid project format file ({why})"))),
+        };
+        match opened.symlink_metadata(FORMAT_FILE) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound && has_database => {
+                return Err(refusal(StoreError::PartMissing(part)))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let rest = opened.symlink_metadata(BLOBS_DIR).is_ok_and(|m| m.is_dir());
+                return Err(invalid(&format!("there is none{}", if rest { PERHAPS_COPIED } else { "" })));
+            }
+            // Looking at an entry needs a permission on the folder, not on the file.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !is_escape(&e) => {
+                return Err(may_not_read("the project folder"))
+            }
+            Err(e) => return Err(io_refusal(&e)),
+        }
+        let mut format = open_checked(&opened, Path::new(FORMAT_FILE), false).map_err(|e| match e {
+            // It is there, so what the system refuses now is to open it.
+            BusError::Precondition(..) => may_not_read(part),
+            BusError::Policy(..) => invalid("it is not a plain file"),
+            e => e,
+        })?;
         let mut head = Vec::new();
         Read::by_ref(&mut format).take(4096).read_to_end(&mut head).map_err(|e| storage(&e))?;
         let first = head.split(|b| *b == b'\n').next().unwrap_or_default();
         if !first.starts_with(FORMAT_TAG.as_bytes()) {
-            return Err(missing("the folder has no valid project format file"));
+            return Err(invalid("missing layout tag"));
         }
         let id = dir_id(&opened)?;
         let path = self.canonical()?;

@@ -12,7 +12,8 @@
 //! GEO.DIST.SIGN pseudo-normals, built once per mesh) or a set of CAD faces
 //! ([`CadReference`]: a GEO.DIST.FACE.BODY [`FaceSetTarget`] and the GEO.DIST.FACE.INCID
 //! incident normals of its body, built once). For a [`fid_geo_dist::BodyTarget`] or
-//! [`fid_geo_dist::FaceTarget`] pass its `set()`. The `ProjectionTarget` trait of GEO.DIST.BATCH
+//! [`fid_geo_dist::FaceTarget`] pass its `set()`. Geometry of a crate above this one, such as an
+//! oriented point cloud, comes in as an [`OrientedReference`] that answers the query itself. The `ProjectionTarget` trait of GEO.DIST.BATCH
 //! does not expose the foot's feature or normal, so the search calls the targets' own
 //! closest-point queries ([`fid_geo_dist::MeshTarget::closest`],
 //! [`FaceSetTarget::closest`]) directly; it never computes the sign, which ICP does not need.
@@ -169,6 +170,31 @@ impl<'s, 'b> CadReference<'s, 'b> {
     }
 }
 
+/// The closest point of an [`OrientedReference`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrientedFoot {
+    /// The foot on the reference.
+    pub foot: V3,
+    /// The outward normal there, of any positive length.
+    pub normal: V3,
+    /// The reference entity.
+    pub entity: u64,
+    /// The unsigned distance to the foot in metres.
+    pub distance: f64,
+}
+
+/// A reference that owns its closest-point rule, for geometry of crates above this one: an
+/// oriented point cloud (SCAN.CLOUD.REG.CTGT). It has no patches.
+pub trait OrientedReference: fmt::Debug + Sync {
+    /// The frame of its coordinates.
+    fn frame(&self) -> fid_geo_types::FrameRef;
+    /// The number of entities a query can return.
+    fn entity_count(&self) -> u64;
+    /// The closest foot to `p`, `None` when there is none within `max_distance`; the error is a
+    /// stable code. The same inputs give the same bytes on every thread.
+    fn closest(&self, p: V3, max_distance: Option<f64>) -> Result<Option<OrientedFoot>, &'static str>;
+}
+
 /// The reference geometry of a correspondence search.
 #[derive(Debug, Clone, Copy)]
 pub enum Reference<'r, 's, 'b> {
@@ -176,6 +202,8 @@ pub enum Reference<'r, 's, 'b> {
     Mesh(&'r SignTarget<'b>),
     /// A set of faces of a CAD body.
     Cad(&'r CadReference<'s, 'b>),
+    /// Geometry with its own closest-point rule.
+    Oriented(&'r dyn OrientedReference),
 }
 
 impl Reference<'_, '_, '_> {
@@ -183,6 +211,7 @@ impl Reference<'_, '_, '_> {
         match self {
             Reference::Mesh(t) => ProjectionTarget::frame(*t),
             Reference::Cad(c) => ProjectionTarget::frame(c.set),
+            Reference::Oriented(o) => o.frame(),
         }
     }
 
@@ -191,6 +220,8 @@ impl Reference<'_, '_, '_> {
         match self {
             Reference::Mesh(t) => t.target().mesh().triangle_count(),
             Reference::Cad(c) => c.set.body().faces().len() as u64,
+            // No patch ID is valid.
+            Reference::Oriented(_) => 0,
         }
     }
 
@@ -224,6 +255,7 @@ impl Reference<'_, '_, '_> {
                 let n = c.set.faces().iter().filter(|f| allowed(f.index() as u64)).count() as u64;
                 (n, n)
             }
+            Reference::Oriented(o) => (o.entity_count(), o.entity_count()),
         }
     }
 }
@@ -341,6 +373,8 @@ pub enum PointError {
     Body(BodyError),
     /// The CAD incident normal could not be computed (GEO.DIST.FACE.INCID).
     Incid(IncidError),
+    /// The query of an [`OrientedReference`] refused, with its code.
+    Oriented(&'static str),
     /// A hit names a triangle or vertex the mesh does not have (never expected).
     Inconsistent,
 }
@@ -352,6 +386,7 @@ impl PointError {
             PointError::Dist(e) => e.code(),
             PointError::Body(e) => e.code(),
             PointError::Incid(e) => e.code(),
+            PointError::Oriented(code) => code,
             PointError::Inconsistent => "inconsistent",
         }
     }
@@ -363,6 +398,7 @@ impl fmt::Display for PointError {
             PointError::Dist(e) => write!(f, "{e}"),
             PointError::Body(e) => write!(f, "{e}"),
             PointError::Incid(e) => write!(f, "{e}"),
+            PointError::Oriented(code) => write!(f, "{code}: the reference refused the query"),
             PointError::Inconsistent => f.write_str("hit does not belong to the reference"),
         }
     }
@@ -737,6 +773,17 @@ impl Query<'_, '_, '_, '_> {
                     Err(Undefined::Error(e)) if hit.feature == FaceFeature::Interior => Err(PointError::Incid(e)),
                     Err(Undefined::Error(_)) => Ok(self.beside_a_gap(cad, &hit, base)),
                 }
+            }
+            Reference::Oriented(o) => {
+                let Some(hit) = o.closest(p, self.max_distance).map_err(PointError::Oriented)? else {
+                    return Ok(Item::missing(self.max_distance));
+                };
+                let base = Item { foot: hit.foot, entity: hit.entity, dist: hit.distance, ..Item::EMPTY };
+                Ok(match unit(hit.normal) {
+                    _ if self.beyond(hit.distance) => Item::missing(self.max_distance),
+                    Some(normal) => Item { normal, reason: CorrReason::Hit, ..base },
+                    None => Item { reason: CorrReason::NormalUndefined(SignUndefined::Degenerate), ..base },
+                })
             }
         }
     }
