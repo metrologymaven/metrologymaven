@@ -1234,6 +1234,7 @@ impl<'a> CheckpointScan<'a> {
     }
 
     /// Whether a row has failed.
+    #[cfg(feature = "store")]
     pub(crate) fn failed(&self) -> bool {
         self.report.failure.is_some()
     }
