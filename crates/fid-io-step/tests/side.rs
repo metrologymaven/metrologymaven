@@ -256,3 +256,24 @@ fn one_wrong_flag_never_gives_a_wrong_body_in_silence() {
     assert!(wrong.is_empty(), "{} of {flags}:\n{}", wrong.len(), wrong.join("\n"));
     assert!(refusals > 100, "{refusals} of {flags}");
 }
+
+/// Plates with rounded bosses, holes and pockets of another program (`tools/real-parts/rounded`). In four of them
+/// the bound of a rounding runs against both its neighbours, and to the letter it is another face, of a wrong area:
+/// such a face is named, so that nobody measures against the body. The other three are read as they are.
+#[test]
+fn a_rounding_written_against_its_neighbours_is_named() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/real-parts/rounded");
+    for (name, against) in [
+        ("boss_foot", true),
+        ("boss_foot_and_top", true),
+        ("hole_rounded", true),
+        ("pocket_round", true),
+        ("boss_foot_slot", false),
+        ("boss_joined_foot", false),
+        ("pocket_square", false),
+    ] {
+        let got = read(&records(folder.join(format!("{name}.stp")).to_str().unwrap()));
+        assert_eq!(got.len(), 1, "{name}");
+        assert_eq!(!got[0].turned.is_empty(), against, "{name}: {:?}", got[0].turned);
+    }
+}
