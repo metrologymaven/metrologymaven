@@ -8,7 +8,7 @@ use fid_geo_dist::{
 use fid_geo_frame::{Rigid, Transform};
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::{FrameRef, Mesh, PointBuffer, PointSource};
-use fid_scan_cmp::dev::{deviation, DevParams, DevResult, NoMatchReason};
+use fid_scan_cmp::dev::{deviation, deviation_and_normal, DevParams, DevResult, NoMatchReason};
 use fid_scan_cmp::DevStatus;
 use fid_scan_cmp::{
     band,
@@ -200,6 +200,29 @@ impl Project {
     /// How many triangles of a mesh are left out when it is read, because they are joined wrongly.
     pub fn badly_joined(&self, id: Uuid) -> u64 {
         self.mesh(id).map_or(0, |m| badly_joined(m.mesh()).len() as u64)
+    }
+
+    /// Which way is out of the material at some points of `field`: the outward normal of what they were compared with.
+    /// `points` has the place of each in the field and its position in the coordinates of the reference. `None` where
+    /// the reference has no single normal or gives another deviation than the field has, as it does where only a part
+    /// of it was compared and another part is nearer. Empty if the reference is not in the project any more.
+    pub fn outward(&self, field: &DeviationField, points: &[(usize, [f64; 3])]) -> Vec<Option<[f64; 3]>> {
+        /// Only for rounding, in metres.
+        const SAME: f64 = 1e-9;
+        let nominal = field.provenance().nominal_digest;
+        let Some((id, element)) = self.elements.iter().find(|(_, e)| e.digest() == nominal) else { return vec![] };
+        let params = DevParams::of(field.provenance());
+        let scanned = !matches!(element, Element::Cad { .. });
+        let normals = run_target(self, *id, None, scanned, 0., |reference| {
+            let normal = |&(i, at): &(usize, [f64; 3])| {
+                let Ok((DevResult::Valid(v), normal)) = deviation_and_normal(at, reference, &params) else {
+                    return None;
+                };
+                normal.filter(|_| field.values().get(i).is_some_and(|value| (value - v).abs() <= SAME))
+            };
+            Ok(points.iter().map(normal).collect())
+        });
+        normals.unwrap_or_default()
     }
 }
 

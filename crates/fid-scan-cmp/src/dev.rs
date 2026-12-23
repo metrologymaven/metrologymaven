@@ -565,6 +565,24 @@ pub fn deviation(
     evaluate(&point, normal.as_ref(), &nominal, params).map(|r| r.0).map_err(|error| DevError::of_point(0, error))
 }
 
+/// [`deviation`] of a point without a normal, and the outward unit normal of the nominal at the closest place to it,
+/// where there is one: the direction that a positive deviation goes in.
+///
+/// # Errors
+///
+/// As [`deviation`].
+pub fn deviation_and_normal(
+    point: [f64; 3],
+    nominal: NominalRef<'_, '_>,
+    params: &DevParams,
+) -> Result<(DevResult, Option<[f64; 3]>), DevError> {
+    params.check()?;
+    check_point(point, None)?;
+    let (result, normal, _) =
+        evaluate_at(&point, None, &nominal, params).map_err(|error| DevError::of_point(0, error))?;
+    Ok((result, normal))
+}
+
 fn check_point(point: V3, normal: Option<V3>) -> Result<(), DevError> {
     if !point.iter().all(|x| x.is_finite()) {
         return Err(DevError::NonFinite { index: 0 });
