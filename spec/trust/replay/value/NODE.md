@@ -48,10 +48,11 @@ A project keeps a fitted feature as a value in the event that made it. This modu
 - **REQ-TRUST.REPLAY.VALUE-002** The module shall take the algorithm, the parameters, the seed and the points only from events that fulfil `events_commit` of their entry.
 - **REQ-TRUST.REPLAY.VALUE-003** A value shall count as the same only when the SHA-256 of the kernel's output is its `output_digest` and each number of its feature, residuals, statistics, diagnostics and certificate has the bits of the kernel's.
 - **REQ-TRUST.REPLAY.VALUE-004** If the row, the event, the point set and the value do not agree with each other, then the module shall say that the package contradicts itself, name what does not agree, and not call the kernel.
-- **REQ-TRUST.REPLAY.VALUE-005** If a later entry of the segment sets the element's slot in that stage to another digest, then the module shall say that the project has another value since, and name the entry.
+- **REQ-TRUST.REPLAY.VALUE-005** If a later event of the segment gives the element another digest in that stage, by setting its slot, by making it again or by opening the stage of a run with it, then the module shall say that the project has another value since, and name the entry.
 - **REQ-TRUST.REPLAY.VALUE-006** The module shall give with each answer the last entry up to which it looked for a later value.
 - **REQ-TRUST.REPLAY.VALUE-007** If a value has a member or a parameter that this module does not know, or that the kernel does not take in one call, then the module shall not call the kernel and shall say so.
 - **REQ-TRUST.REPLAY.VALUE-008** The module shall name each member of the value that the kernel's output does not have, and so was not calculated again.
+- **REQ-TRUST.REPLAY.VALUE-011** If the events of an entry after the value are not in the package or are not those of its commitment, then the module shall not call the value the same, and shall name that entry and which of the two it is.
 - **REQ-TRUST.REPLAY.VALUE-010** The module shall pass to the kernel the digest of the kernel that the entry names, and shall give with each answer the element's name as the project has it, marked as not checked.
 - **REQ-TRUST.REPLAY.VALUE-009** If the rows, an entry or an event have not the published form, then the module shall refuse the package as `pkg.malformed` and judge no value.
 
@@ -62,7 +63,8 @@ A project keeps a fitted feature as a value in the event that made it. This modu
 - **AC-3** (adversary) Given one changed number in the feature, in a residual or in a parameter, with every digest and commitment made anew, then the value is another one, and the first member that differs is named.
 - **AC-4** (adversary) Given a row that names another element, stage, entry or digest than the event, or a value that names another point set or a point set of a later entry, then the package contradicts itself, and no kernel is called.
 - **AC-5** (adversary) Given an event whose payload was changed without a new commitment, then it cannot be calculated again, and no kernel is called.
-- **AC-6** Given a later entry that sets the slot to another digest, then the project has another value since; given one that renames the element, then the value stays the same.
+- **AC-6** Given a later entry that sets the slot to another digest, then the project has another value since; given one that renames the element, then the value stays the same. The same for an event that makes the element again, for one that opens a stage with it, and for a second event in the entry of the value.
+- **AC-9** (adversary) Given a later value whose payload was taken out of its entry, or whose salt was changed, with the headers as they were, then the value cannot be calculated again, and the entry is named.
 - **AC-7** Given a value with an outlier policy, an axis bound, options of an outline or a trust region, then it cannot be calculated again because it comes from more than one call of the kernel. Given an unknown member, then because the value was written by a newer version.
 - **AC-8** Given a refusal or an error of the kernel for a value that the project has, then the value cannot be calculated again and the kernel's reason is named.
 
