@@ -4084,7 +4084,7 @@ const ARGUMENTS: [(&str, &str); 117] = [
         r#"{"correlation":0,"first":"$PL","name":"m","second":"$PM","tilt_first":0.00001,"tilt_second":0.00001}"#,
     ),
     ("unc.derive_circle_model", r#"{"element":"$C1","name":"m","u_point":0.000001}"#),
-    ("unc.derive_cmm_model", r#"{"e0":"1.5 + L/333","name":"m","task":"length","u_repeat":0.0000002}"#),
+    ("unc.derive_cmm_model", r#"{"e0":"1.5 + L/333 um","name":"m","task":"length","u_repeat":0.0000002}"#),
     (
         "unc.derive_distance_model",
         r#"{"correlation":0,"first":"$P1","name":"m","second":"$P2","u_first":0.000001,"u_second":0.000001}"#,

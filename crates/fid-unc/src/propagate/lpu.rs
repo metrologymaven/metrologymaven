@@ -250,7 +250,7 @@ pub(super) fn report(
         flags: flags.into_iter().filter(|(_, on)| *on).map(|(flag, _)| flag.to_owned()).collect(),
         marks: prepared.marks(out.y).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by,
-        advice: inputs.advice(),
+        advice: prepared.advice(out.y, out.u_expanded),
         in_force: prepared.shown.in_force.clone(),
         calculated_not_used: prepared.shown.calculated_not_used.clone(),
         uncertainty_in_file: prepared.reported,

@@ -172,7 +172,7 @@ fn cmm_params() -> CValue {
         &["e0", "name", "task", "u_repeat"],
         vec![
             ("at", uncertainty("A length to show the limit and the standard uncertainty for. It changes nothing in the model, which follows the measured value.")),
-            ("e0", matching("^[^\\x00-\\x1f]{1,64}$", "The length error E0,MPE as the datasheet has it, in um with L in mm: 1.5 or 1.5 + L/333 or 1.5 + 3L/1000.")),
+            ("e0", matching("^[^\\x00-\\x1f]{1,64}$", "The length error E0,MPE as the datasheet has it, with its unit and with L in mm: 1.5 um, 1.5 + L/333 um or 0.0015 + L/333000 mm. Without um or mm it is refused. It is the one for a stylus offset of 0.")),
             ("name", matching("^[a-z0-9][a-z0-9-]{0,63}$", "The name of the new model, for example cmm-2-lengths.")),
             ("p_size", uncertainty("The size error of the single-stylus test, P_Size.Sph.1x25:SS:Tact,MPE. For a diameter only, and needed there.")),
             ("semver", matching("^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$", "The version of the new model, 1.0.0 if left out. A changed model needs a new one.")),
@@ -187,7 +187,7 @@ fn cmm_result() -> CValue {
     let own = vec![
         ("at", saying(length(), "The length of the numbers beside it. Missing if none was given.")),
         ("limit", saying(length(), "The limit of the length error there.")),
-        ("terms", list("Each term of the datasheet with its clause and what is assumed about it.")),
+        ("terms", list("What the length error is at 100 mm, then each term of the datasheet with its clause and what is assumed about it.")),
         ("u", saying(length(), "The standard uncertainty there.")),
     ];
     pair_result(own, &["terms"])
@@ -199,7 +199,7 @@ fn stack_params() -> CValue {
         obj([("type", text("integer")), ("minimum", num(low)), ("maximum", num(high)), ("description", text(d))])
     };
     let limit = |d: &str| matching("^ *[+-]?[0-9.]{1,20} *$", d);
-    let mut chain = described("string", "The dimensions, separated by semicolons or line ends. Each is a sign, a name, the nominal value and the deviations: + housing 50 +0.2 -0; - ring 20 +-0.1. A word at the end, normal or rectangular, is the distribution of that one.");
+    let mut chain = described("string", "The dimensions, separated by semicolons or line ends. Each is a sign, a name, the nominal value and the deviations: + housing 50 +0.2 -0; - ring 20 +-0.1. There are only + and - and no factors: name a dimension twice as a1 and a2. A word at the end, normal or rectangular, is the distribution of that one.");
     if let CValue::Obj(o) = &mut chain {
         o.insert("minLength".to_owned(), num(1.0));
         o.insert("maxLength".to_owned(), num(8000.0));
@@ -429,7 +429,7 @@ fn example(id: &str) -> CValue {
             ("unit", text("mm")),
         ]),
         _ => obj([
-            ("e0", text("1.5 + L/333")),
+            ("e0", text("1.5 + L/333 um")),
             ("name", text("cmm-length")),
             ("task", text("length")),
             ("u_repeat", typed("0.2", "um")),

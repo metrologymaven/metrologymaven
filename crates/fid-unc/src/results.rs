@@ -166,12 +166,12 @@ pub struct ResultFacts {
 
 impl ResultFacts {
     /// Whether the value is a deviation from a nominal one and not the whole: it is less than half of a nominal value
-    /// that is known, or else its limits lie around zero.
+    /// that is known, or else its lower limit is below zero.
     pub fn is_deviation(&self) -> bool {
         let Ok(value) = &self.value else { return false };
         match &self.nominal {
             Some(nominal) if nominal.nearest != 0.0 => 2.0 * value.nearest.abs() < nominal.nearest.abs(),
-            _ => matches!(&self.limits, Ok((Some(l), Some(u))) if l.nearest < 0.0 && u.nearest >= 0.0),
+            _ => matches!(&self.limits, Ok((Some(lower), _)) if lower.nearest < 0.0),
         }
     }
 }

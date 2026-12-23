@@ -89,6 +89,12 @@ pub struct DeriveResult {
         description = "The derivation record (RFC 8785 JSON text): the mapping table, each term with its clause, contributor, distribution and MPE in SI, and the highest evidence class."
     )]
     pub record: String,
+    #[fid(
+        description = "Each length of the model in millimetres, and what the limit of a datasheet is at 100 mm: look whether the numbers were read in the right unit."
+    )]
+    pub lengths: Vec<String>,
+    #[fid(description = "What speaks against the numbers, such as a limit that no such machine keeps.")]
+    pub doubts: Vec<String>,
 }
 
 impl DeriveResult {
@@ -103,7 +109,9 @@ impl DeriveResult {
             ("outcome", text(self.outcome.as_str())),
             ("record", text(&self.record)),
         ];
-        CValue::Obj(members.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        let mut o = crate::command::in_words(&self.lengths, &self.doubts);
+        o.extend(members.into_iter().map(|(k, v)| (k.to_owned(), v)));
+        CValue::Obj(o)
     }
 }
 
@@ -177,8 +185,11 @@ fn run(ctx: &mut DeriveCtx<'_>, p: &DeriveParams) -> Result<DeriveResult, InstEr
         inst.files.read(&p.values, MAX_INPUT_BYTES).map_err(|d| InstError::FileUnreadable { detail: echo(&d) })?;
     let derived = derive(&table, &values)?;
     let model = &derived.model;
+    let (lengths, doubts) = crate::words::lengths(model);
     let result = |author_kind: AuthorKind, outcome: ImportOutcome| -> Result<DeriveResult, InstError> {
         Ok(DeriveResult {
+            lengths: lengths.clone(),
+            doubts: doubts.clone(),
             model: model.id(),
             digest: model.digest().as_str().to_owned(),
             author_kind,

@@ -214,6 +214,9 @@ pub const UNSIGNED_LENGTH: &str = "unsigned_length";
 /// The quantity kinds of the inputs for how a scan was placed.
 pub const POSE_KINDS: [&str; 2] = ["pose_shift", "pose_turn"];
 
+/// The quantity kind of an error as a part of its limit. The factor of one is the limit of an instrument.
+pub const IN_LIMIT: &str = "part_of_limit";
+
 /// Why there are no inputs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputsError {
@@ -348,10 +351,8 @@ pub fn inputs_for(
                 let value = facts.value.clone();
                 let value =
                     value.map_err(|error| InputsError::Result { characteristic: characteristic.clone(), error })?;
-                // Limits below zero are those of a deviation from the nominal length, or of a coordinate.
-                let below = || matches!(&facts.limits, Ok((Some(lower), _)) if lower.nearest < 0.0);
                 let deviation = facts.is_deviation();
-                if input.quantity_kind == UNSIGNED_LENGTH && (value.nearest < 0.0 || below() || deviation) {
+                if input.quantity_kind == UNSIGNED_LENGTH && (value.nearest < 0.0 || deviation) {
                     return Err(InputsError::ValueNegative { input: input.id.clone() });
                 }
                 let statement = declarations.statement_of(&facts).map_err(InputsError::Uncertainty)?;
@@ -392,8 +393,8 @@ pub fn inputs_for(
     // How a scan was placed has an advice of its own.
     let turned = |angle: bool| -> Vec<String> {
         let of = |op: &'_ OperatorNode| -> Vec<String> {
-            let ports = into_metres(op).filter(|p| (p.unit == UnitCode::Radian) == angle);
-            let ports = ports.filter(|p| !POSE_KINDS.contains(&p.quantity_kind.as_str()));
+            let own = |kind: &str| kind == IN_LIMIT || POSE_KINDS.contains(&kind);
+            let ports = into_metres(op).filter(|p| (p.unit == UnitCode::Radian) == angle && !own(&p.quantity_kind));
             ports.map(|p| format!("{}.{}", op.id, p.name)).collect()
         };
         model.operators().iter().flat_map(of).collect()

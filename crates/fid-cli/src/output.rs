@@ -224,6 +224,13 @@ fn notices(result: &CValue, s: &mut String) {
     }
     for (label, key) in [("warning", "warnings"), ("doubt", "doubts"), ("advice", "advice")] {
         let Some(CValue::Arr(all)) = o.get(key) else { continue };
+        // A printout that has it already says it once.
+        let printed = |t: &str| match o.get("printout") {
+            Some(CValue::Arr(lines)) => {
+                lines.iter().any(|l| matches!(l, CValue::Str(l) if sanitize(l).ends_with(t) && !t.is_empty()))
+            }
+            _ => false,
+        };
         for w in all.iter().take(MAX_WARNINGS) {
             let said = match w {
                 CValue::Obj(w) => {
@@ -237,7 +244,10 @@ fn notices(result: &CValue, s: &mut String) {
                 w => text(Some(w)),
             };
             let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();
-            s.push_str(&format!("{label}: {}\n", said.unwrap_or_else(raw)));
+            let said = said.unwrap_or_else(raw);
+            if !printed(&said) {
+                s.push_str(&format!("{label}: {said}\n"));
+            }
         }
         if let Some(more @ 1..) = all.len().checked_sub(MAX_WARNINGS) {
             s.push_str(&format!("{label}: and {more} more, in the result\n"));

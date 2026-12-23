@@ -285,6 +285,14 @@ impl Prepared {
         Mark::ALL.iter().copied().filter(on).collect()
     }
 
+    /// What to look at before relying on the number: what the inputs say, and that no instrument measures that well.
+    fn advice(&self, y: f64, expanded: f64) -> Vec<String> {
+        let unit = self.model.model().outputs().get(self.output).map(|o| o.unit);
+        let length = unit == Some(fid_kunc::dist::UnitCode::Metre);
+        let doubt = length.then(|| fid_kunc::plain::too_small(expanded, Some(y))).flatten();
+        self.inputs.advice().into_iter().chain(doubt).collect()
+    }
+
     /// What keeps a release from resting on the number, with a reason of the propagation itself.
     fn held_back_by(&self, y: f64, own: Option<&str>) -> Vec<String> {
         let marks = self.marks(y);

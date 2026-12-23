@@ -242,7 +242,10 @@ impl Budget {
             inputs: entries.iter().map(|e| e.row.clone()).collect(),
             correlated,
             marks: marks.iter().map(|m| m.wire().to_owned()).collect(),
-            advice: prepared.inputs.advice(),
+            advice: match used {
+                Some(o) => prepared.advice(o.y, o.u_expanded),
+                None => prepared.inputs.advice(),
+            },
             held_back_by: prepared.held_back_by(at, None),
             in_force: shown.in_force,
             replaced: shown.replaced,

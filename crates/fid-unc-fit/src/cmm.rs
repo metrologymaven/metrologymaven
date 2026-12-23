@@ -18,6 +18,7 @@ use fid_kunc::model::{
     Edge, Endpoint, InPort, InputNode, InputSourceKind, ModelParts, OperatorNode, OutPort, OutputNode, SourceRef,
     UncertaintyModel,
 };
+use fid_kunc::plain::{mm, SHOWN_AT};
 use fid_num::{f, red};
 
 /// The command.
@@ -33,15 +34,21 @@ const INDICATION: &str = "indication";
 /// The kind of the indication: a value below zero is refused for it (`fid_unc::inputs::UNSIGNED_LENGTH`), because the
 /// limit would shrink.
 pub const UNSIGNED: &str = "unsigned_length";
+/// The kind of an error as a part of its limit: its factor is the limit and no size of the part, so an evaluation gives no
+/// advice about it (`fid_unc::inputs::IN_LIMIT`).
+pub const IN_LIMIT: &str = "part_of_limit";
 const LENGTH_ERROR: &str = "length_error";
 const SIZE_ERROR: &str = "size_error";
 const GROWTH: &str = "growth";
 const TOTAL: &str = "total";
 /// Largest constant part, in micrometres, and largest growth, in metres for each metre. Beyond is another instrument, or
 /// a slip in the unit.
-const MOST: [f64; 2] = [1000.0, 1e-3];
+const MOST: [f64; 2] = [1000.0, 1e-4];
 /// Smallest constant part, in micrometres. Less is a datasheet written in millimetres.
-const LEAST: f64 = 0.01;
+const LEAST: f64 = 0.1;
+/// Smallest limit at [`SHOWN_AT`] and smallest size error, in metres, that raise no doubt [unverified].
+const BEST: f64 = 3e-7;
+const LEAST_SIZE: f64 = 2e-7;
 
 const CLAIM: &str = "The limits are those of the datasheet and the machine is taken to keep them. That is a claim of the maker and no measurement; a report of the last check of this machine says more.";
 const EVEN: &str =
@@ -69,36 +76,88 @@ fn decimal(s: &str) -> Option<f64> {
     s.parse().ok().filter(|x: &f64| plain && *x > 0.0 && x.is_finite())
 }
 
+/// A text without the unit behind it, and the micrometres of that unit.
+fn unit_behind(s: &str) -> (&str, Option<f64>) {
+    const UNITS: [(&str, f64); 4] = [("um", 1.0), ("\u{b5}m", 1.0), ("\u{3bc}m", 1.0), ("mm", 1e3)];
+    let found = UNITS.iter().find_map(|(unit, times)| Some((s.strip_suffix(unit)?, *times)));
+    found.map_or((s, None), |(s, times)| (s, Some(times)))
+}
+
 impl LengthError {
-    /// Reads `A`, `A + L/K` or `A + B L/K`, in um with L in mm, also in brackets, with a sign for both sides and with
-    /// the unit behind it.
-    pub fn parse(s: &str) -> Option<LengthError> {
+    /// Reads `A`, `A + L/K`, `A + B L/K` or `A + C L`, in either order, with um or mm behind the constant part or behind
+    /// all of it, and L in mm; also with a name in front, in brackets and with a sign for both sides. Without a unit it
+    /// is refused, because datasheets are written in both. What is wrong is said.
+    pub fn parse(written: &str) -> Result<LengthError, &'static str> {
+        const FORM: &str = "write it as the datasheet has it, with L in mm";
         // A blank inside a number could be a lost decimal point, or a separator of thousands.
         let numeric = |w: &str, end: bool| {
             let c = if end { w.chars().next_back() } else { w.chars().next() };
             c.is_some_and(|c| c.is_ascii_digit() || c == '.')
         };
-        let s = s.replace(['\u{b7}', '\u{d7}'], "*");
+        let s = written.replace(['\u{b7}', '\u{d7}'], "*");
         let words: Vec<&str> = s.split_whitespace().collect();
         if words.windows(2).any(|w| matches!(w, [a, b] if numeric(a, true) && numeric(b, false))) {
-            return None;
+            return Err("there is a blank inside a number");
         }
         let s = words.concat();
-        let s = ["um", "\u{b5}m", "\u{3bc}m"].iter().find_map(|unit| s.strip_suffix(unit)).unwrap_or(&s);
+        let s =
+            match s.split_once('=') {
+                // The same test with a stylus that reaches out has a limit of its own.
+                Some((name, _)) if name.contains("150") => return Err(
+                    "this is the error with a stylus offset of 150 mm; the model is for an offset of 0 (E0), and a \
+                            stylus that reaches out has a larger one that is not in it",
+                ),
+                Some((_, value)) => value,
+                None => &s,
+            };
+        if s.starts_with("max") || s.starts_with("MAX") {
+            return Err("of two limits give the one that is larger at your length");
+        }
+        if s.contains(',') && !s.contains("Linmm") {
+            return Err("write a decimal point and no comma");
+        }
+        let s = ["(Linmm)", ",Linmm"].iter().find_map(|remark| s.strip_suffix(remark)).unwrap_or(s);
+        let (s, behind) = unit_behind(s);
         let s = ["\u{b1}", "+-", "+/-"].iter().find_map(|sign| s.strip_prefix(sign)).unwrap_or(s);
         let s = s.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(s);
-        let (a, growth) = s.split_once('+').map_or((s, None), |(a, g)| (a, Some(g)));
+        let (a, growth) = match s.split_once('+') {
+            None => (s, None),
+            Some((growth, a)) if growth.contains('L') => (a, Some(growth)),
+            Some((a, growth)) => (a, Some(growth)),
+        };
+        let (a, at_constant) = unit_behind(a);
+        let times = match (behind, at_constant) {
+            (Some(one), Some(other)) if one != other => return Err("it has two units"),
+            (Some(times), _) | (None, Some(times)) => times,
+            (None, None) => {
+                return Err("the unit is missing, and datasheets are written in um or in mm: write the one of the \
+                            datasheet behind it")
+            }
+        };
         let slope = match growth {
             None => 0.0,
             Some(g) => {
-                let (b, k) = g.split_once("L/")?;
-                let b = if b.is_empty() { 1.0 } else { decimal(b.strip_suffix('*').unwrap_or(b))? };
+                let (b, k) = g.split_once('L').ok_or(FORM)?;
+                let b = if b.is_empty() { 1.0 } else { decimal(b.strip_suffix('*').unwrap_or(b)).ok_or(FORM)? };
+                let k = if k.is_empty() { 1.0 } else { k.strip_prefix('/').and_then(decimal).ok_or(FORM)? };
                 // um for each mm are thousandths.
-                b / (decimal(k)? * 1e3)
+                b / (k * 1e3) * times
             }
         };
-        let a = decimal(a)?;
-        ((LEAST..=MOST[0]).contains(&a) && slope <= MOST[1]).then_some(LengthError { a: a / 1e6, slope })
+        let a = decimal(a).ok_or(FORM)? * times;
+        if a < LEAST {
+            return Err(
+                "the constant part is below 0.1 um, which no such machine has; if the datasheet is in mm, write mm \
+                        behind it, such as 0.0015 + L/333000 mm",
+            );
+        }
+        if a > MOST[0] {
+            return Err("the constant part is above 1 mm, which is no coordinate measuring machine");
+        }
+        if slope > MOST[1] {
+            return Err("it grows by more than 100 um for each metre; L is in mm, so L/333 are 3 um for each metre");
+        }
+        Ok(LengthError { a: a / 1e6, slope })
     }
 
     /// The limit at a length.
@@ -135,8 +194,11 @@ impl Built<'_> {
     fn model(self) -> Result<UncertaintyModel, BusError> {
         let (m, one) = (UnitCode::Metre, UnitCode::One);
         let kind = |unit| if unit == m { "length" } else { "ratio" }.to_owned();
-        let named =
-            |id: &str, unit| if id == INDICATION && self.e0.slope > 0.0 { UNSIGNED.to_owned() } else { kind(unit) };
+        let named = |id: &str, unit| match id {
+            INDICATION if self.e0.slope > 0.0 => UNSIGNED.to_owned(),
+            LENGTH_ERROR | SIZE_ERROR => IN_LIMIT.to_owned(),
+            _ => kind(unit),
+        };
         let at = |node: &str, port: &str| Endpoint { node: node.into(), port: port.into() };
         let within = || {
             let end = |value| Quantity { value, unit: one };
@@ -207,11 +269,10 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     };
     let must = |key: &str| said(key)?.ok_or_else(|| schema(&format!("{key} must be given")));
     let written = must("e0")?;
-    let e0 = LengthError::parse(written).ok_or_else(|| {
-        schema(
-            "bad_e0: write the length error as the datasheet has it, in um with L in mm and a decimal point, for example \
-             1.5, 1.5 + L/333 or 1.5 + 3L/1000",
-        )
+    let e0 = LengthError::parse(written).map_err(|why| {
+        schema(&format!(
+            "bad_e0: {why}. For example 1.5 um, 1.5 + L/333 um or 0.0015 + L/333000 mm, always with L in mm"
+        ))
     })?;
     let u_repeat = needed(params, "u_repeat")?;
     let size = uncertainty(params, "p_size")?;
@@ -241,8 +302,12 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     let term = |[symbol, _, clause]: [&str; 3], limit: &str| {
         format!("{symbol} ({clause}) = {limit}: rectangular within the limit, provisional")
     };
-    let mut terms = vec![term(LENGTH_TERM, &e0.to_string())];
-    terms.extend(size.map(|p| term(SIZE_TERM, &format!("{p:e} m"))));
+    let at = e0.at(SHOWN_AT);
+    let mut terms = vec![
+        format!("at {} the length error is +-{}; compare that with the datasheet", mm(SHOWN_AT), mm(at)),
+        term(LENGTH_TERM, &e0.to_string()),
+    ];
+    terms.extend(size.map(|p| term(SIZE_TERM, &mm(p))));
 
     let semver = said("semver")?.unwrap_or(DEFAULT_SEMVER);
     let source = obj([
@@ -273,7 +338,16 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
         assumptions.push(WHOLE);
     }
     let assumptions = assumptions.into_iter().map(str::to_owned).collect();
-    Ok((Answer { model, map, assumptions, doubts: Vec::new(), numbers }, terms))
+    let mut doubts = Vec::new();
+    for (what, limit, least) in [("length error", Some(at), BEST), ("size error", size, LEAST_SIZE)] {
+        if let Some(limit) = limit.filter(|limit| *limit < least) {
+            doubts.push(format!(
+                "A {what} of {} is smaller than all but the best machines in a laboratory have. Check the unit of the datasheet, mm or um",
+                mm(limit)
+            ));
+        }
+    }
+    Ok((Answer { model, map, assumptions, doubts, numbers }, terms))
 }
 
 #[cfg(test)]
@@ -284,47 +358,80 @@ mod tests {
     #[test]
     fn a_length_error_is_read_as_datasheets_write_it() {
         for (s, a, k) in [
-            ("1.5 + L/333", 1.5, 1.0 / 333.0),
-            (" 1.5+3L/1000 ", 1.5, 0.003),
+            ("1.5 + L/333 um", 1.5, 1.0 / 333.0),
+            (" 1.5+3L/1000 um", 1.5, 0.003),
             ("2.5 + L / 300 um", 2.5, 1.0 / 300.0),
             ("2.5 + 4 * L/1000 \u{b5}m", 2.5, 0.004),
-            ("1.9", 1.9, 0.0),
-            ("1.5\t+ 3\u{b7}L/1000", 1.5, 0.003),
-            ("1.5 + 3 \u{d7} L/1000", 1.5, 0.003),
+            ("1.9 um", 1.9, 0.0),
+            ("0.0015 + L/333000 mm", 1.5, 1.0 / 333.0),
+            ("0.0019mm", 1.9, 0.0),
+            ("MPE_E0 = 1.5 + L/333 um", 1.5, 1.0 / 333.0),
+            ("E0,MPE = +-(1.5 + L/333) um", 1.5, 1.0 / 333.0),
+            ("1.5 + L/333 um (L in mm)", 1.5, 1.0 / 333.0),
+            ("1.5 + L/333 um, L in mm", 1.5, 1.0 / 333.0),
+            ("L/333 + 1.5 um", 1.5, 1.0 / 333.0),
+            ("1.5 um + L/333", 1.5, 1.0 / 333.0),
+            ("0.02 + L/50000 mm", 20.0, 0.02),
+            ("0.02 mm + L/50000", 20.0, 0.02),
+            ("0.02 mm + L/50000 mm", 20.0, 0.02),
+            ("1.5 + 0.003L um", 1.5, 0.003),
+            ("1.5\t+ 3\u{b7}L/1000 um", 1.5, 0.003),
+            ("1.5 + 3 \u{d7} L/1000 um", 1.5, 0.003),
             ("\u{b1}(1.5 + L/333) um", 1.5, 1.0 / 333.0),
-            ("+-1.5 + L / 333", 1.5, 1.0 / 333.0),
+            ("+-1.5 + L / 333 um", 1.5, 1.0 / 333.0),
         ] {
             let read = LengthError::parse(s).unwrap();
             assert!((read.a / (a * 1e-6) - 1.0).abs() < 1e-15 && (read.slope - k * 1e-3).abs() < 1e-18, "{s} {read:?}");
         }
         for s in [
             "",
-            "1,5 + L/333",
-            "1.5 + L",
-            "1.5 + L/0",
-            "0 + L/333",
-            "-1.5",
-            "1.5 + 333/L",
-            "1.5 - L/333",
-            "1e3",
-            "L/333",
+            "1,5 + L/333 um",
+            "1.5 + L um",
+            "1.5 + L/0 um",
+            "0 + L/333 um",
+            "-1.5 um",
+            "1.5 + 333/L um",
+            "1.5 - L/333 um",
+            "1e3 um",
+            "L/333 um",
             "1.5 + L/333 mm",
-            "1.5 + L/333 + 1",
-            "5000",
-            "1.5 + 100L/3",
-            "1.5.2",
-            "inf",
-            "1 5 + L/333",
-            "1.5 + L/3 33",
-            "1. 5",
-            "(1.5 + L/333",
-            "1.5 + L/1 000",
+            "1.5 + L/333 + 1 um",
+            "5000 um",
+            "1.5 + 100L/3 um",
+            "1.5.2 um",
+            "inf um",
+            "1 5 + L/333 um",
+            "1.5 + L/3 33 um",
+            "1. 5 um",
+            "(1.5 + L/333 um",
+            "1.5 + L/1 000 um",
             // Millimetres, and L in metres.
-            "0.0015 + L/333000",
-            "1.5 + L/0.333",
-            ".",
+            "0.0015 + L/333000 um",
+            "1.5 + L/0.333 um",
+            "1.500 + L/3.000 um",
+            "0.02 + L/50000 um",
+            "1.5 + L/1 um",
+            ". um",
+            // Two units.
+            "0.5 um + L/333 mm",
+            "0.002 mm + L/333 um",
         ] {
-            assert_eq!(LengthError::parse(s), None, "{s}");
+            assert!(LengthError::parse(s).is_err(), "{s}");
+        }
+        for (s, why) in [
+            ("1,5 + L/333 um", "decimal point"),
+            ("0.0015 + L/333000 um", "mm behind it"),
+            ("1.5 + L/3 um", "L is in mm"),
+            ("MPE_E150 = 2.5 + L/300", "150 mm"),
+            ("max(1.5; 1.0 + L/300)", "of two limits"),
+            ("5000 um", "above 1 mm"),
+            // A datasheet in mm was read as um: 0.2 um at 100 mm and not 22 um.
+            ("0.2 + L/50000", "the unit is missing"),
+            ("1.5 + L/333", "the unit is missing"),
+            ("1.5 + L/333 (L in mm)", "the unit is missing"),
+            ("0.5 um + L/333 mm", "two units"),
+        ] {
+            assert!(LengthError::parse(s).unwrap_err().contains(why), "{s}");
         }
     }
 }

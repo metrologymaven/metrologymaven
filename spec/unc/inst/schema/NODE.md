@@ -46,6 +46,7 @@ Defines `InstrumentModel` as versioned data (never code): named parameters with 
 - **REQ-UNC.INST.SCHEMA-003** If an imported model reuses an existing `id` with a different digest, then import shall fail with `version_conflict`.
 - **REQ-UNC.INST.SCHEMA-004** When `unc.bind_instrument_model@1` binds a model to a device instance, the binding shall record the model digest and the HAL device identity and descriptor digest.
 - **REQ-UNC.INST.SCHEMA-005** If an observation context lies outside any declared range axis of the bound model, then `check_range` shall return `out_of_model_range` naming the axis and the violated bound, and producers shall attach that flag to the result rather than evaluate the model by extrapolation.
+- **REQ-UNC.INST.SCHEMA-007** When a model is imported, derived or shown, the answer shall give each of its lengths in millimetres without an exponent and the limits of a datasheet at 100 mm, and shall raise a doubt if a limit, or every uncertainty of a length, is smaller than length measuring machines reach [unverified: 0.1 um].
 - **REQ-UNC.INST.SCHEMA-006** The source citation shall be stored as an untrusted string and never interpreted (CONSTITUTION C6).
 
 ## Acceptance criteria
