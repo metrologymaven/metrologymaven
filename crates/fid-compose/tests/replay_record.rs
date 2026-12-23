@@ -1158,31 +1158,15 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("journal.promote_branch@1", MOVES_BRANCHES),
     ("journal.promote_protected_branch@1", MOVES_BRANCHES),
     ("journal.request_promote_branch@1", MOVES_BRANCHES),
-    ("program.adopt_steps@1", PROGRAMS),
     ("program.answer_step@1", PROGRAMS),
-    ("program.deprecate@1", PROGRAMS),
-    ("program.edit_delete_steps@1", PROGRAMS),
-    ("program.edit_extract_subroutine@1", PROGRAMS),
-    ("program.edit_insert_steps@1", PROGRAMS),
-    ("program.edit_move_steps@1", PROGRAMS),
-    ("program.edit_rename_variable@1", PROGRAMS),
-    ("program.edit_update_step@1", PROGRAMS),
-    ("program.edit_wrap_steps@1", PROGRAMS),
+    ("program.deprecate@1", NEVER_AGAIN),
     ("program.from_journal@1", PROGRAMS),
     ("program.import_draft@1", PROGRAMS),
-    ("program.lift_parameters@1", PROGRAMS),
-    ("program.lift_value@1", PROGRAMS),
-    ("program.open_draft@1", PROGRAMS),
-    ("program.record_pause@1", PROGRAMS),
-    ("program.record_resume@1", PROGRAMS),
-    ("program.record_start@1", PROGRAMS),
     ("program.record_stop@1", PROGRAMS),
-    ("program.register@1", PROGRAMS),
-    ("program.release@1", PROGRAMS),
+    ("program.release@1", NEVER_AGAIN),
     ("program.resume_batch@1", PROGRAMS),
     ("program.run@1", PROGRAMS),
     ("program.run_batch@1", PROGRAMS),
-    ("program.unregister@1", PROGRAMS),
     ("project.finalise_run@1", PROGRAMS),
     ("project.record_batch_run@1", PROGRAMS),
     ("script.adopt_version@1", PROGRAMS),
@@ -1242,6 +1226,7 @@ const CHECKED: &str = "it appends its own entry: a replay checks that and runs n
 const NOT_AUDITED: &str =
     "it reads files or devices that its entry does not keep, so its entries say that they have a gap";
 const NOBODY_LOOKED: &str = "nobody has checked what it reads, so its entries have the gap `reads.unaudited`";
+const NEVER_AGAIN: &str = "it is of class W3, and no replay runs one";
 const PROGRAMS: &str =
     "it reads programs, runs and drafts from the journal or files, and nobody has checked that its entry has them";
 const MOVES_BRANCHES: &str = "it changes branches and not the project, and nobody has checked what it reads";
@@ -1266,7 +1251,9 @@ fn every_command_that_commits_is_replayed_or_named() {
             ["run(", "step(", "made(&mut lab,"].iter().any(|call| before.ends_with(call))
         });
         let fit = matches!(def.id.strip_prefix("fit.ls_"), Some("plane"));
-        let run = called || fit;
+        // `replay_programs.rs` replays every program command of the list, and fails if one is not run there.
+        let program = id.starts_with("program.") && AUDITED.contains(&id.as_str());
+        let run = called || fit || program;
         let named = NOT_RUN.iter().any(|(n, _)| *n == id);
         if wired.contains(&id) && !read {
             // The gap of the catalog commands is no lack of an audit, but they are not complete either.

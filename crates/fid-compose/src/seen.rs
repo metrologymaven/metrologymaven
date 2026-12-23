@@ -75,6 +75,12 @@ impl Seen {
         self.writable
     }
 
+    /// Notes for the running command that it read the journal here, as `History::observed` does for the commands
+    /// that read it themselves (D-076). Outside of a command nothing is noted.
+    pub(crate) fn note_read(&self) -> Result<(), BusError> {
+        crate::observe::journal_read(|| crate::compose::newest_state(&self.store))
+    }
+
     /// Reads what is new and answers from all of it.
     fn with<T>(&self, answer: impl FnOnce(&mut Read) -> T) -> Result<T, BusError> {
         self.with_limit(None, answer)

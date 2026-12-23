@@ -1379,6 +1379,18 @@ fn undo_tree(store: &Store) -> Result<UndoTree, BusError> {
     undo_store(store, RECORD_STREAM, |_, _| false).map_err(|e| undo_bus_error(&e))
 }
 
+/// The hash of the newest command or head move ([`History::newest_state`]).
+pub(crate) fn newest_state(store: &Store) -> Result<Option<String>, BusError> {
+    let found = store.read(|conn| {
+        let mut st = conn.prepare(
+            "SELECT hash FROM entries WHERE stream = ?1 AND kind IN ('command', 'head_move') ORDER BY seq DESC LIMIT 1",
+        )?;
+        let mut rows = st.query_map([RECORD_STREAM], |r| r.get(0))?;
+        rows.next().transpose()
+    });
+    found.map_err(storage)
+}
+
 /// The payload digests of the commands in `path`.
 fn payloads_of(store: &Store, path: &[fid_types::Digest]) -> Result<Vec<(String, String)>, BusError> {
     store
@@ -1645,14 +1657,7 @@ impl History {
     /// The hash of the newest command or head move. What comes after it, a session header or an
     /// upgrade, changes nothing that a command can read.
     fn newest_state(&self) -> Result<Option<String>, BusError> {
-        let found = self.store.read(|conn| {
-            let mut st = conn.prepare(
-                "SELECT hash FROM entries WHERE stream = ?1 AND kind IN ('command', 'head_move') ORDER BY seq DESC LIMIT 1",
-            )?;
-            let mut rows = st.query_map([RECORD_STREAM], |r| r.get(0))?;
-            rows.next().transpose()
-        });
-        found.map_err(storage)
+        newest_state(&self.store)
     }
 
     /// Reads the journal for a running command, whose record then names the newest entry (D-076).

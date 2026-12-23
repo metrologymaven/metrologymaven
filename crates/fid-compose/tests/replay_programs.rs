@@ -1,0 +1,182 @@
+//! The commands that write and release programs replay from their entries alone (D-076, 9). What they read
+//! besides the project is the journal, whose newest entry each one records.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_canon::{parse, CValue};
+use fid_compose::observe::AUDITED;
+use fid_compose::ProjectRef;
+use fid_store::OpenMode;
+use fid_surface::{Envelope, Outcome};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+const POINTS: &str = "[[0,0,0],[0.1,0,0],[0,0.1,0],[0.1,0.1,0.001]]";
+
+fn s(text: &str) -> CValue {
+    CValue::Str(text.to_string())
+}
+
+/// `work` (export, holds the project) and `in` (import).
+fn both_roots(base: &Path) -> Roots {
+    let input = base.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    let row = |id: &str, kind: &str, path: &Path| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
+    };
+    Roots::from_value(&CValue::Arr(vec![row("work", "export", base), row("in", "import", &input)])).unwrap()
+}
+
+/// A session on the project: a person's when `human`, else a script's.
+fn open(base: &Path, human: bool) -> Track {
+    let session = if human { confirming_host() } else { plain_host() };
+    let mut h = host(session, PortKind::Cli, both_roots(base));
+    if human {
+        h.confirm_human().unwrap();
+    }
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+
+fn done(e: Envelope) -> CValue {
+    assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{e:?}");
+    e.result.unwrap()
+}
+
+fn text(v: &CValue, key: &str) -> String {
+    text_at(v, &[key]).unwrap()
+}
+
+/// A point set and the plane through it: the hashes of the two entries.
+fn record(t: &mut Track) -> (String, String) {
+    let points = parse(POINTS.as_bytes()).unwrap();
+    let set = send(t, "geo.create_point_set@1", obj(&[("name", s("top")), ("points", points)]));
+    let first = set.journal_entry_hash.clone().unwrap();
+    let element = text(&done(set), "element");
+    let fit = send(t, "fit.ls_plane@1", obj(&[("element", s(&element)), ("name", s("A"))]));
+    let last = fit.journal_entry_hash.clone().unwrap();
+    done(fit);
+    (first, last)
+}
+
+fn life(t: &mut Track, verb: &str, id: &str, digest: &str) -> Envelope {
+    send(t, &format!("program.{verb}@1"), obj(&[("expected_digest", s(digest)), ("program", s(id))]))
+}
+
+fn show(t: &mut Track, id: &str, view: &str) -> CValue {
+    done(send(t, "program.show@1", obj(&[("program", s(id)), ("view", s(view))])))
+}
+
+fn items(shown: &CValue) -> Vec<CValue> {
+    let CValue::Obj(o) = shown else { panic!() };
+    let CValue::Arr(items) = &o["items"] else { panic!() };
+    items.clone()
+}
+
+fn edit(t: &mut Track, verb: &str, id: &str, digest: &str, more: &[(&str, CValue)]) -> Envelope {
+    let base = [("expected_digest", s(digest)), ("program", s(id))];
+    send(t, &format!("program.edit_{verb}@1"), obj(&[&base[..], more].concat()))
+}
+
+fn note(text: &str) -> CValue {
+    CValue::Arr(vec![obj(&[("kind", s("comment")), ("text", s(text))])])
+}
+
+/// The outcome of each command of the project, by its ID, from a replay of the whole branch.
+fn replayed(base: &Path) -> BTreeMap<String, BTreeSet<String>> {
+    let report = worker(&base.join("p"), &base.join("fid-replay-0"), &[]).unwrap();
+    let CValue::Obj(o) = &report else { panic!() };
+    let CValue::Arr(entries) = &o["entries"] else { panic!("{report:?}") };
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for e in entries {
+        let why = text_at(e, &["reason"]).map(|r| format!(" ({r})")).unwrap_or_default();
+        out.entry(text(e, "command")).or_default().insert(text(e, "outcome") + &why);
+    }
+    out
+}
+
+#[test]
+fn a_program_is_written_and_released_again_from_the_entries() {
+    let base = temp_dir("replay-programs");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, mut digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let of = |t: &mut Track, id: &str| -> Vec<String> {
+        items(&show(t, id, "command")).iter().map(|r| text(r, "step_id")).collect()
+    };
+    let steps = of(&mut t, &id);
+    let some = |ids: &[String]| ("steps", CValue::Arr(ids.iter().map(|i| s(i)).collect()));
+    let mut change = |t: &mut Track, verb: &str, more: &[(&str, CValue)]| -> CValue {
+        let out = done(edit(t, verb, &id, &digest, more));
+        digest = text(&out, "digest");
+        out
+    };
+    change(&mut t, "insert_steps", &[("at", s("main:0")), ("steps", note("## Datum"))]);
+    let comment = of(&mut t, &id)[0].clone();
+    change(&mut t, "move_steps", &[some(std::slice::from_ref(&comment)), ("to", s("main:end"))]);
+    change(&mut t, "delete_steps", &[some(&[comment])]);
+    let patch = obj(&[("args", obj(&[("name", obj(&[("literal", s("B"))]))]))]);
+    drop(t);
+    // Another session, and not a person.
+    let mut t = open(&base, false);
+    change(&mut t, "update_step", &[("patch", patch), ("step", s(&steps[1]))]);
+    drop(t);
+    let mut t = open(&base, true);
+    let out = change(&mut t, "extract_subroutine", &[("name", s("plane")), some(&steps)]);
+    let CValue::Obj(o) = &out else { panic!() };
+    let wrapper =
+        [("from", "1"), ("kind", "loop"), ("mode", "counted"), ("to", "2"), ("var", "i")].map(|(k, v)| (k, s(v)));
+    let wrapper = obj(&[&wrapper[..], &[("max_iterations", CValue::Num(2.0))]].concat());
+    let looped = change(&mut t, "wrap_steps", &[("steps", o["new_ids"].clone()), ("wrapper", wrapper)]);
+    let CValue::Obj(o) = &looped else { panic!() };
+    let CValue::Arr(new) = &o["new_ids"] else { panic!() };
+    change(&mut t, "rename_variable", &[("declaration_step", new[0].clone()), ("new", s("round")), ("old", s("i"))]);
+    let adopt = [("reviewed_digest", s(&digest)), ("program", s(&id)), some(&steps[1..])];
+    done(send(&mut t, "program.adopt_steps@1", obj(&adopt)));
+
+    // A second program, for what lifts a value and for its whole life.
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let step = of(&mut t, &id)[1].clone();
+    let lift = [
+        ("arg", s("name")),
+        ("expected_digest", s(&digest)),
+        ("name", s("title")),
+        ("program", s(&id)),
+        ("step", s(&step)),
+    ];
+    let digest = text(&done(send(&mut t, "program.lift_value@1", obj(&lift))), "draft_digest");
+    let all = [("expected_digest", s(&digest)), ("program", s(&id))];
+    let digest = text(&done(send(&mut t, "program.lift_parameters@1", obj(&all))), "draft_digest");
+    for verb in ["register", "unregister", "register", "release", "open_draft", "deprecate"] {
+        done(life(&mut t, verb, &id, &digest));
+    }
+
+    // A recording, whose stop reads files on the computer and is not on the list.
+    done(send(&mut t, "program.record_start@1", obj(&[("title", s("T"))])));
+    record(&mut t);
+    done(send(&mut t, "program.record_pause@1", obj(&[])));
+    done(send(&mut t, "program.record_resume@1", obj(&[])));
+    done(send(&mut t, "program.record_stop@1", obj(&[])));
+    drop(t);
+
+    let found = replayed(&base);
+    let run: BTreeSet<&str> = found.keys().map(String::as_str).filter(|c| c.starts_with("program.")).collect();
+    let mut wrong = Vec::new();
+    for (command, outcomes) in &found {
+        if AUDITED.contains(&command.as_str()) && outcomes.iter().ne(["IDENTICAL"]) {
+            wrong.push((command, outcomes));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let audited: BTreeSet<&str> = AUDITED.iter().copied().filter(|c| c.starts_with("program.")).collect();
+    let missing: Vec<_> = audited.difference(&run).collect();
+    assert!(missing.is_empty(), "audited and not run here: {missing:?}");
+    std::fs::remove_dir_all(&base).unwrap();
+}

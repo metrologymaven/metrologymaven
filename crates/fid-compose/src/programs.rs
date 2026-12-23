@@ -168,6 +168,7 @@ fn recorded(e: VerifiedEntry) -> Result<Option<RecordedCommand>, BusError> {
 impl ProgramHost for Host {
     fn metas(&self) -> Result<Arc<BTreeMap<Digest, EntryMeta>>, BusError> {
         if let Some(seen) = &self.seen {
+            seen.note_read()?;
             return seen.metas();
         }
         let mut out = BTreeMap::new();
