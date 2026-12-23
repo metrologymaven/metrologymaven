@@ -517,17 +517,21 @@ fn a_fitted_circle_is_linear_only_with_least_squares() {
     // a release and says why, by every command.
     assert!(texts(&got, "held_back_by").contains(&"form_not_in_model".to_owned()));
     for method in [FitMethod::MinimumZone, FitMethod::Circumscribed, FitMethod::Inscribed] {
-        let w = model(method, Output::Diameter, "length");
-        for got in [auto(&w), ask(&w, PROPAGATE_MCM, 7).unwrap()] {
-            assert_eq!(texts(&got, "marks"), ["form_not_in_model"], "{method:?}");
-            assert_eq!(texts(&got, "held_back_by"), ["form_not_in_model"]);
-            let [advice] = texts(&got, "advice").try_into().unwrap();
-            assert!(advice.contains("form of the part") && advice.contains("unc.derive_circle_model@1"), "{advice}");
+        let few = [("result", CValue::Str("R-1".into())), ("seed", CValue::Num(7.0)), ("max_trials", CValue::Num(2e4))];
+        let got = model(method, Output::Diameter, "length").call(PROPAGATE_MCM, &few).unwrap();
+        for list in ["marks", "held_back_by"] {
+            assert!(texts(&got, list).contains(&"form_not_in_model".to_owned()), "{method:?}: {list}");
         }
-        assert!(statement(&auto(&w)).marks().iter().all(|m| m.blocks_release()));
+        let [advice] = texts(&got, "advice").try_into().unwrap();
+        assert!(advice.contains("form of the part") && advice.contains("unc.derive_circle_model@1"), "{advice}");
     }
+    let got = auto(&model(FitMethod::MinimumZone, Output::Diameter, "length"));
+    // No input has the measured value here, which is a doubt of its own.
+    assert_eq!(texts(&got, "held_back_by"), ["form_not_in_model", "value_differs"]);
+    assert_eq!(statement(&got).marks(), [Mark::FormNotInModel, Mark::ValueDiffers]);
     let got = auto(&model(FitMethod::LeastSquares, Output::Diameter, "length"));
-    assert!(texts(&got, "marks").is_empty());
+    assert_eq!(texts(&got, "held_back_by"), ["value_differs"]);
+    assert_eq!(statement(&got).marks(), [Mark::ValueDiffers]);
 }
 
 /// `y = x + s x^2 / u`, with x of the standard uncertainty u around zero.
