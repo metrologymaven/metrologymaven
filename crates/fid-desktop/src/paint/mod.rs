@@ -45,6 +45,17 @@ pub struct Hit {
     pub rect: Rect,
 }
 
+/// Where the sentence about the last action stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stands {
+    /// At the control that was pressed.
+    AtControl,
+    /// The same, but below the buttons of the view, because the next step can be one of them.
+    ClearOfView,
+    /// At a place in the 3D view, in its pixels.
+    InView([f32; 2]),
+}
+
 /// Where a 3D view shows through the canvas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewportSlot {
@@ -152,7 +163,7 @@ pub struct Layers<'a> {
     /// A panel over the others. While it is open, nothing under it takes the pointer.
     pub dialog: Option<(&'a PanelId, &'a PanelContent)>,
     /// What is said about the last action, over everything else, and the control that was pressed.
-    pub notice: Option<(&'a PanelId, &'a PanelContent, Option<&'a str>, bool)>,
+    pub notice: Option<(&'a PanelId, &'a PanelContent, Option<&'a str>, Stands)>,
 }
 
 /// Sizes in physical pixels.
@@ -390,14 +401,22 @@ impl Painter<'_> {
         Placed { rect, body: rect, content: size }
     }
 
-    /// A box right below the control that was pressed, or above it where there is no room. Where it
+    /// A box right below the control or the place that was pressed, or above it where there is no room. Where it
     /// tells an outcome, it leaves the buttons at the top of the view free.
-    fn notice(&mut self, id: &PanelId, content: &PanelContent, near: Option<&str>, outcome: bool, window: Rect) {
+    fn notice(&mut self, id: &PanelId, content: &PanelContent, near: Option<&str>, stands: Stands, window: Rect) {
         let d = self.dims;
         let w = (420. * d.unit).min(window.w - 4. * d.pad).max(0.).round();
         // The keys act on what has the focus. A control that is gone or scrolled away has no place.
         let near = [near, self.look.focus].into_iter().flatten().find_map(|id| self.bounds.get(id).copied());
         let near = near.unwrap_or(Rect::new((window.w - w) / 2., d.row, w, d.row));
+        // Beside the ring that marks the place, which stays free.
+        let ring = 14. * d.unit;
+        let near = match (stands, self.viewports.first()) {
+            (Stands::InView([x, y]), Some(view)) => {
+                Rect::new(view.rect.x + x - ring, view.rect.y + y - ring, 2. * ring, 2. * ring)
+            }
+            _ => near,
+        };
         let x = near.x.min(window.right() - w - 2. * d.pad).max(2. * d.pad).round();
         let kept = (self.canvas.clone(), self.hits.clone(), self.bounds.clone());
         self.panel = Some(id.clone());
@@ -416,7 +435,7 @@ impl Painter<'_> {
             });
             buttons.map(|hit| hit.rect.bottom()).reduce(f32::min)
         };
-        while let Some(bottom) = covered(y).filter(|_| outcome && y >= below) {
+        while let Some(bottom) = covered(y).filter(|_| stands == Stands::ClearOfView && y >= below) {
             let next = bottom + 4. * d.unit;
             if next <= y || next > most || next + h > window.bottom() {
                 break;
@@ -426,7 +445,7 @@ impl Painter<'_> {
         // Beside the key, where there is room: its title says what the colours are.
         let key = self.bounds.get("viz.viewport/key").filter(|k| k.y < y + h && k.bottom() > y && k.right() > x);
         let beside = key.map(|k| k.right() + 4. * d.unit).filter(|right| right + w + 2. * d.pad <= window.right());
-        let x = beside.filter(|_| outcome).unwrap_or(x);
+        let x = beside.filter(|_| stands != Stands::AtControl).unwrap_or(x);
         let rect = Rect::new(x, y.min(window.bottom() - h).max(0.).round(), w, h);
         let (edge, under) = (self.colour(UiStyleToken::BorderStrong), self.colour(UiStyleToken::SurfaceRaised));
         self.canvas.fill(rect.inset(-2. * d.unit), edge, window);
@@ -559,8 +578,8 @@ pub fn paint_window(
         p.canvas.frame(rect.inset(2. * dims.unit), dims.unit.max(1.), apart, window);
     }
     p.tip(window);
-    if let Some((id, content, near, outcome)) = notice {
-        p.notice(id, content, near, outcome, window);
+    if let Some((id, content, near, stands)) = notice {
+        p.notice(id, content, near, stands, window);
     }
     Ok(Frame {
         canvas: p.canvas,

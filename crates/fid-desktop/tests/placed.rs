@@ -499,3 +499,90 @@ fn no_rough_move_is_advised_where_the_scan_lies_close() {
     eprintln!("{close}\n{rough}");
     assert_eq!(rough.contains("undo the rough move"), is_worse, "{rough}");
 }
+
+/// A click on a coloured part says the deviation of that place, with the coordinates in which the target is drawn
+/// (REQ-VIZ.SHELL.DOCK.WINDOW-034).
+#[test]
+fn a_click_reads_the_deviation_and_the_place() {
+    use fid_shell::SelectMode;
+    let (project, mut session, [block, scan, scan2]) = parts("placed-click");
+    session.activate(&format!("viz.tree/{scan2}/visibility"));
+    let made = fit(&mut session, &scan, &block);
+    compare(&mut session, COMPARE, &scan, &block, &made);
+    see(&mut session, "placed-click-before");
+    // The highest place, in the middle of the view: the bump of 0.2 mm at (42, 26) on the top at 20.
+    session.activate("viz.viewport/key_highest");
+    session.settle();
+    let mut view = View3d::cpu();
+    let shown = still(&mut session, &mut view, [1280, 800]);
+    let entries = project.entries();
+    let slot = shown.frame.viewports[0].rect;
+    let middle = [f64::from(slot.w) / 2., f64::from(slot.h) / 2.];
+    session.pick(&mut view, middle, SelectMode::Replace).unwrap();
+    let ax = see(&mut session, "placed-click");
+    let line = |ax: &AxTree, id: &str| ax.get_str(id).map(|n| n.name.clone());
+    let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
+    let highest = line(&ax, "viz.viewport/key_highest").unwrap();
+    let value = format!("+{}", highest.split([' ', ':']).nth(1).unwrap());
+    assert!(said.starts_with(&format!("scan.3mf: {value} mm ")) && said.ends_with("no decision"), "{said}");
+    assert_eq!(line(&ax, "viz.details/place_deviation").unwrap(), format!("Deviation there: {value} mm"));
+    let place = line(&ax, "viz.details/place").unwrap();
+    assert!(place.ends_with(" mm, in the coordinates of block.3mf"), "{place}");
+    let numbers: Vec<f64> = place.split([' ', ',']).filter_map(|w| w.parse().ok()).collect();
+    let off = numbers.iter().zip([42., 26., 20.2]).map(|(a, b): (&f64, f64)| (a - b).abs()).fold(0., f64::max);
+    assert!(numbers.len() == 3 && off < 0.15, "{place}");
+    assert_eq!(project.entries(), entries, "reading changes nothing");
+
+    // Another place, further off on the same flat top: hardly any deviation. The old one is gone.
+    session.pick(&mut view, [middle[0] + 60., middle[1]], SelectMode::Replace).unwrap();
+    let ax = see(&mut session, "placed-click-beside");
+    let beside = line(&ax, "viz.details/place_deviation").unwrap();
+    let beside: f64 = beside.split(' ').nth(2).unwrap().parse().unwrap();
+    assert!(beside < 0.15, "{beside}");
+    // The keys read the place in the middle of the view, which has a cross then, and give the same answer.
+    session.activate("viz.viewport/key_highest");
+    session.settle();
+    see(&mut session, "placed-click-again");
+    let by_key = |session: &mut Session, view: &mut View3d, name: &str| {
+        assert!(session.accessible_action("viz.viewport/canvas", accesskit::Action::Focus, None));
+        session.key(fid_desktop::input::Key::Enter, Default::default());
+        assert!(session.read_aimed(view).unwrap() && !session.read_aimed(view).unwrap());
+        let ax = see(session, name);
+        let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
+        said
+    };
+    assert_eq!(by_key(&mut session, &mut view, "placed-key"), said);
+    // A click beside everything forgets it, and so does a change of the project.
+    session.pick(&mut view, [2., 2.], SelectMode::Replace).unwrap();
+    session.activate(&format!("viz.tree/{scan}"));
+    assert!(line(&see(&mut session, "placed-click-none"), "viz.details/place").is_none());
+    session.pick(&mut view, middle, SelectMode::Replace).unwrap();
+    session.submit("journal.undo@1", obj(&[])).unwrap();
+    assert!(line(&see(&mut session, "placed-click-undone"), "viz.details/place").is_none());
+}
+
+/// The keys say something about every place, also where a click only selects: a part that was not compared has no
+/// value, and beside every part there is nothing.
+#[test]
+fn the_keys_are_told_why_a_place_has_no_value() {
+    let (_project, mut session, all) = parts("placed-no-value");
+    let mut view = View3d::cpu();
+    let mut read = |session: &mut Session, name: &str| {
+        session.settle();
+        see(session, name);
+        assert!(session.accessible_action("viz.viewport/canvas", accesskit::Action::Focus, None));
+        session.key(fid_desktop::input::Key::Enter, Default::default());
+        assert!(session.read_aimed(&mut view).unwrap());
+        let ax = see(session, name);
+        let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
+        said
+    };
+    let said = read(&mut session, "placed-no-value");
+    assert!(said.ends_with(": no value here, because it was not compared with anything"), "{said}");
+    session.activate("viz.viewport/fit");
+    for id in &all {
+        session.activate(&format!("viz.tree/{id}/visibility"));
+    }
+    assert!(session.scene().0.meshes.is_empty());
+    assert!(read(&mut session, "placed-nothing").starts_with("There is nothing in the middle of the view"));
+}

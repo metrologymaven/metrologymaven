@@ -108,6 +108,21 @@ pub(crate) fn ring(side: u32) -> Vec<u8> {
     out
 }
 
+/// A dark cross with light edges, `side` pixels wide, with straight alpha. Its middle stays free.
+pub(crate) fn middle(side: u32) -> Vec<u8> {
+    let half = f64::from(side) / 2.;
+    let mut out = Vec::with_capacity(side as usize * side as usize * 4);
+    for i in 0..side * side {
+        let [x, y] = [i % side, i / side].map(|v| (f64::from(v) + 0.5 - half).abs());
+        let (across, along) = (x.min(y), x.max(y));
+        let (free, thin) = (half * 0.3, half * 0.09);
+        let light = along > free && across < 2. * thin + 0.5;
+        let dark = across < thin.max(0.6) && along > free + 1. && along < half - 1.;
+        out.extend(if dark { [0, 0, 0, 255] } else { [255, 255, 255, if light { 255 } else { 0 }] });
+    }
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

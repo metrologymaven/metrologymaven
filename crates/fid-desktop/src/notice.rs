@@ -14,6 +14,8 @@ pub(crate) struct Notice {
     pub said: Option<String>,
     /// The widget that was pressed. Where it is now is known when the window is painted.
     pub near: Option<String>,
+    /// The place in the 3D view that it is about, in the pixels of the view.
+    pub place: Option<[f32; 2]>,
     /// It tells what came of something that was done. Then it leaves the buttons of the view free, because the next
     /// step can be one of them; a refusal stands right at its control.
     pub outcome: bool,

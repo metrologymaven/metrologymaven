@@ -461,6 +461,7 @@ impl App {
                     }
                     changed |= self.session.key(key, self.mods);
                 }
+                changed |= self.session.read_aimed(&mut self.view)?;
                 if changed {
                     self.touch();
                 }
@@ -561,6 +562,9 @@ impl ApplicationHandler<Wake> for App {
                         _ => None,
                     };
                     self.session.accessible_action(&widget, request.action, value);
+                    if let Err(e) = self.session.read_aimed(&mut self.view) {
+                        self.session.fail(e.code(), &e.to_string());
+                    }
                 }
             }
             AxWindowEvent::AccessibilityDeactivated => return,

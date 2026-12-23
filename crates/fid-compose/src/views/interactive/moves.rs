@@ -203,6 +203,15 @@ impl Moves {
         self.by.get(&self.body(id))
     }
 
+    /// A place of the picture in the frame of the file of an element; none where the movement has no way back.
+    pub fn in_file(&self, id: &Uuid, at: Point) -> Option<Point> {
+        self.pose(id).map_or(Some(at), |pose| pose.inverse().ok()?.apply_point(&at).ok())
+    }
+    /// The other way.
+    pub fn in_picture(&self, id: &Uuid, at: Point) -> Point {
+        self.pose(id).map_or(at, |pose| place(pose, at))
+    }
+
     /// Whether something was fitted, compared or taken back between the two.
     pub fn differs(&self, before: &Self) -> bool {
         (&self.of, &self.coloured, &self.used) != (&before.of, &before.coloured, &before.used)

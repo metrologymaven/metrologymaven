@@ -8,7 +8,8 @@ use crate::fits;
 use crate::guide::Offered;
 use crate::input::{Key, Mods};
 use crate::notice::NOTICE_PANEL_ID;
-use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Target};
+use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Stands, Target};
+use crate::place::{self, Read};
 use crate::remove::REMOVE_PANEL_ID;
 use crate::start::START_PANEL_ID;
 use crate::view3d::View3d;
@@ -35,7 +36,7 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
-use fid_view::draw::{dot, sub, unit, MeshDisplayMode, Point, Scene};
+use fid_view::draw::{dot, sub, unit, Id, MeshDisplayMode, Point, Scene};
 use fid_view::nav::{fit_camera, BoundingSphere, CameraController, StdView};
 use fid_view::state::{default_view_state, Camera, ViewState};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -58,6 +59,7 @@ fn key_id(at: usize) -> String {
 const HIGHLIGHT_CMD: &str = "view.highlight@1";
 const CREATE_REPORT_CMD: &str = "report.create_report@1";
 const EXPORT_PDF_CMD: &str = "report.export_pdf@1";
+const READOUT_CMD: &str = "view.get_readout@1";
 /// Physical pixels that a drag turns by one radian.
 const PIXELS_PER_RADIAN: f64 = 220.;
 
@@ -215,6 +217,8 @@ pub(crate) enum What {
     Look,
     /// The start screen makes a project.
     Create,
+    /// A place was clicked, and its deviation is read.
+    Place,
 }
 
 /// Other lines took the place of those that were pressed.
@@ -469,6 +473,10 @@ pub struct Session {
     pub(crate) wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The place in the 3D view that has a ring.
     mark: Option<Point>,
+    /// The place that was clicked last, as it was read.
+    clicked: Option<Read>,
+    /// The keys have asked for the place in the middle of the view.
+    aimed: bool,
     /// The mapped elements that were left out of the last highlight.
     unlit: BTreeSet<String>,
     /// The last answer of a command, whole.
@@ -731,6 +739,8 @@ impl Session {
             looked: Instant::now(),
             unseen: false,
             mark: None,
+            clicked: None,
+            aimed: false,
             search: None,
             wake: None,
             unlit: BTreeSet::new(),
@@ -755,6 +765,10 @@ impl Session {
         }
         if self.namespace.is_none() {
             return;
+        }
+        // What was read at a place may be another number now.
+        if self.clicked.is_some() {
+            self.unmark();
         }
         self.read_head();
         self.looked = Instant::now();
@@ -1374,7 +1388,9 @@ impl Session {
         keys.iter_mut().for_each(|k| k.other_scale = differ);
         // A ring stays only on a place that a key still names.
         let named = |at: &Point| keys.iter().flat_map(|k| &k.extremes).any(|(_, e)| e.at == *at);
-        self.mark = self.mark.filter(named);
+        if self.clicked.is_none() {
+            self.mark = self.mark.filter(named);
+        }
         self.content += u64::from(!same_colours(&chrome.keys, &keys));
         chrome.keys = keys;
         let plain = |id: &Uuid| !chrome.keys.iter().any(|k| k.element == id.to_string());
@@ -1476,6 +1492,7 @@ impl Session {
         let mut notice = lock(&self.notice);
         notice.said = Some(text.into());
         notice.outcome = false;
+        notice.place = None;
         notice.count += 1;
     }
     /// Who asks for it to be saved learns that it is.
@@ -1665,7 +1682,7 @@ impl Session {
             What::Command => true,
             What::View => w.since.elapsed().as_millis() > 400,
             // The start screen says it itself.
-            What::Look | What::Create => false,
+            What::Look | What::Create | What::Place => false,
         });
         let shown = shown.map(|w| {
             let name = if w.what == What::View {
@@ -1713,6 +1730,7 @@ impl Session {
                 What::View => self.published(&reply),
                 What::Look => any |= self.compare_head(&reply),
                 What::Create => self.created(&reply),
+                What::Place => self.placed(&reply),
                 What::Command => {
                     lock(&self.chrome).wait = false;
                     self.answered(&waited, &reply);
@@ -1887,7 +1905,7 @@ impl Session {
         }
     }
     fn unmark(&mut self) {
-        (self.mark, self.search) = (None, None);
+        (self.mark, self.search, self.clicked) = (None, None, None);
         let mut chrome = lock(&self.chrome);
         (chrome.hidden, chrome.searching) = (None, false);
     }
@@ -1976,14 +1994,19 @@ impl Session {
 
     /// The element shown at a point of the viewport, in its pixels, at the live camera.
     pub fn element_at(&self, view: &mut View3d, at: [f64; 2]) -> Result<Option<String>, DesktopError> {
+        Ok(self.hit_at(view, at)?.map(|(entity, _)| entity.to_string()))
+    }
+
+    /// The same with the triangle or the point of it.
+    fn hit_at(&self, view: &mut View3d, at: [f64; 2]) -> Result<Option<(Uuid, Id)>, DesktopError> {
         let size = self.viewport;
         let pixel = at.map(|v| v.max(0.) as u32);
         let id = view.pick(self.scene(), &self.view_state(size), size, self.backdrop()?, pixel)?;
-        let Some(([id, _], frame)) = id.zip(self.frame.as_ref()) else { return Ok(None) };
+        let Some((hit, frame)) = id.zip(self.frame.as_ref()) else { return Ok(None) };
         // A retired ID is a miss; a drawable made from an element, such as a glyph, stands for it.
-        let slot = frame.table.resolve(id).map_err(|e| DesktopError::Render(e.to_string()))?;
+        let slot = frame.table.resolve(hit[0]).map_err(|e| DesktopError::Render(e.to_string()))?;
         Ok(match slot {
-            Some(Slot::Live(identity)) => Some(identity.entity().to_string()),
+            Some(Slot::Live(identity)) => Some((identity.entity(), hit)),
             _ => None,
         })
     }
@@ -1992,7 +2015,13 @@ impl Session {
     /// the selection.
     pub fn pick(&mut self, view: &mut View3d, at: [f64; 2], mode: SelectMode) -> Result<(), DesktopError> {
         self.dock.focus(&panel(VIEWPORT_PANEL_ID)?)?;
-        match self.element_at(view, at)? {
+        let hit = self.hit_at(view, at)?;
+        // The place of the last click is not the one of this.
+        self.unmark();
+        if let Some((entity, id)) = hit.filter(|_| mode == SelectMode::Replace) {
+            self.read_place(entity, id, at);
+        }
+        match hit.map(|(entity, _)| entity.to_string()) {
             // A range of rows has no meaning between points of a picture: Shift adds.
             Some(entity) if mode == SelectMode::Extend => {
                 if !self.selection().contains(&entity) {
@@ -2007,6 +2036,139 @@ impl Session {
             None => {}
         }
         Ok(())
+    }
+
+    /// Reads the place in the middle of the view, if a key has asked for it. That needs the picture, which whoever
+    /// shows the window has. Returns whether it was so.
+    pub fn read_aimed(&mut self, view: &mut View3d) -> Result<bool, DesktopError> {
+        if !std::mem::take(&mut self.aimed) {
+            return Ok(false);
+        }
+        let middle = self.viewport.map(|v| f64::from(v) / 2.);
+        if self.hit_at(view, middle)?.is_some() {
+            self.pick(view, middle, SelectMode::Replace)?;
+        } else {
+            self.unmark();
+            self.say(&names::say(self.text.as_ref(), "desktop.place.nothing", &Args::new()));
+        }
+        Ok(true)
+    }
+
+    /// Asks what is at a place that was clicked.
+    fn read_place(&mut self, entity: Uuid, id: Id, at: [f64; 2]) {
+        let size = self.viewport.map(f64::from);
+        let Some(hit) = place::hit(&self.scene, &self.camera.live, id, at, size) else { return };
+        let mut args = BTreeMap::from([("entity".to_string(), CValue::Str(entity.to_string()))]);
+        let (name, value) = match hit {
+            place::Hit::Point(i) => ("index", CValue::Num(i.into())),
+            place::Hit::On(p) => {
+                let Some(p) = self.moves.as_ref().map_or(Some(p), |m| m.in_file(&entity, p)) else { return };
+                ("point_m", CValue::Arr(p.map(CValue::Num).to_vec()))
+            }
+        };
+        args.insert(name.into(), value);
+        // The coordinates are those of the picture: where the comparison or the fit has put the part.
+        let by = self.fit_that_placed(&entity).map(|f| f.id.to_string());
+        args.insert("frame".into(), CValue::Str(by.unwrap_or_else(|| "none".into())));
+        let shown = self.frame.iter().flat_map(|f| f.fields.iter()).find(|f| f.element == entity);
+        if let Some(field) = shown {
+            args.insert("field".into(), CValue::Str(field.field.to_string()));
+            args.insert("unit".into(), CValue::Str(field.unit().into()));
+        }
+        let Ok(command) = CommandId::parse(READOUT_CMD) else { return };
+        self.worker.later(self.background);
+        let reply = self.bus.submit(command.clone(), CValue::Obj(args));
+        self.worker.later(false);
+        match Worker::ticket(&reply) {
+            Some(ticket) => self.wait_for(ticket, command.as_str(), What::Place, false),
+            None => self.placed(&reply),
+        }
+    }
+
+    /// The alignment that put an element where it is drawn, if it still holds.
+    fn fit_that_placed(&self, id: &Uuid) -> Option<&fid_compose::Fit> {
+        let by = self.moves.as_ref()?.placed_by(id)?;
+        self.frame.as_ref()?.fits.iter().find(|f| f.id == *by && f.is_usable())
+    }
+
+    /// Takes what was read at a place: a ring marks it, a sentence says it, and the details keep it.
+    fn placed(&mut self, reply: &Envelope) {
+        // Another place was clicked since.
+        if self.waiting.iter().any(|w| w.what == What::Place) {
+            return;
+        }
+        if reply.outcome != Outcome::Computed {
+            return self.note(reply);
+        }
+        let Some(read) = reply.result.as_ref().and_then(Read::of) else { return };
+        let Ok(entity) = Uuid::parse(&read.entity) else { return };
+        let still = self.moves.as_ref().map_or(read.sample_m, |m| m.in_picture(&entity, read.sample_m));
+        self.mark = Some(still);
+        // Without a deviation the click has selected the part, and that is all there is to say; whoever does not see
+        // that has asked with a key.
+        let by_key = self.focused_widget() == Some("viz.viewport/canvas");
+        let plain = || {
+            let name = names::path(&lock(&self.tree), &read.entity).unwrap_or_default();
+            names::say(self.text.as_ref(), "desktop.place.not_compared", &Args::new().with_text("name", name))
+        };
+        if let Some(said) = self.place_words(&read).or_else(|| by_key.then(plain)) {
+            self.say(&said);
+            let size = self.viewport.map(f64::from);
+            let at = crate::worst::pixel(&self.camera.live, still, size);
+            lock(&self.notice).place = at.map(|at| at.map(|v| v as f32));
+        }
+        self.clicked = Some(read);
+        self.content += 1;
+    }
+
+    /// The deviation at a place in a sentence; none without one.
+    fn place_words(&self, read: &Read) -> Option<String> {
+        let deviation = read.deviation.as_ref()?;
+        let say = |id: &str, args: &Args| names::say(self.text.as_ref(), id, args);
+        let name = names::path(&lock(&self.tree), &read.entity).unwrap_or_default();
+        let args = Args::new().with_text("name", name).with_text("unit", read.unit.as_str());
+        let Some(value) = &deviation.value else {
+            let id = if deviation.excluded { "desktop.place.left_out" } else { "desktop.place.not_judged" };
+            return Some(say(id, &args));
+        };
+        let args = args.with_text("value", place::signed(value));
+        let id = if read.nearest { "desktop.place.nearest" } else { "desktop.place.here" };
+        let or = |side: &Option<String>| side.clone().unwrap_or_else(|| "...".into());
+        let [lower, upper] = &deviation.limits;
+        let limits = Args::new().with_text("lower", or(lower)).with_text("upper", or(upper));
+        let limits = match deviation.inside {
+            Some(true) => say("desktop.place.inside", &limits),
+            Some(false) => say("desktop.place.outside", &limits),
+            None => say("desktop.key.no_limits", &Args::new()),
+        };
+        Some([say(id, &args), limits].join(". "))
+    }
+
+    /// The place that was clicked, for the details of its element.
+    fn place_lines(&self, tree: &ElementTree, row: &TreeRowModel) -> Vec<(&'static str, String)> {
+        let Some(read) = self.clicked.as_ref().filter(|p| p.entity == row.entity_id) else { return Vec::new() };
+        let say = |id: &str, args: &Args| names::say(self.text.as_ref(), id, args);
+        let mut lines = Vec::new();
+        if let Some(d) = &read.deviation {
+            let value = d.value.as_ref().map(|v| format!("{} {}", place::signed(v), read.unit));
+            let value = value.unwrap_or_else(|| say("desktop.details.place_not_judged", &Args::new()));
+            lines.push(("place_deviation", value));
+        }
+        let [x, y, z] = &read.coords;
+        let args = Args::new().with_text("x", x.as_str()).with_text("y", y.as_str()).with_text("z", z.as_str());
+        let args = args.with_text("unit", read.unit.as_str());
+        let id = Uuid::parse(&read.entity).ok();
+        let onto = id.and_then(|id| self.fit_that_placed(&id)?.reference);
+        let onto = onto.and_then(|target| names::path(tree, &target.to_string()));
+        let said = match onto {
+            Some(onto) => say("desktop.details.place_on", &args.with_text("name", onto)),
+            None => say("desktop.details.place_own", &args),
+        };
+        lines.push(("place", said));
+        if read.nearest {
+            lines.push(("place_nearest", say("desktop.details.place_nearest_point", &Args::new())));
+        }
+        lines
     }
 
     /// Notes that the scene cannot be drawn, or that it can. Returns whether that is news.
@@ -2217,7 +2379,8 @@ impl Session {
             let known = made.is_none() || row.state != ElementState::Current;
             let state = (known && row.kind != "group").then_some(row.state);
             let label = tree.label(&row.entity_id).unwrap_or_default();
-            let caveats = self.caveats(&tree, row, made.as_ref());
+            let mut caveats = self.place_lines(&tree, row);
+            caveats.extend(self.caveats(&tree, row, made.as_ref()));
             let extent = self.measured.as_ref().filter(|(id, _, _)| *id == row.entity_id);
             let extent = extent.and_then(|(_, _, e)| e.clone());
             let id = Uuid::parse(&row.entity_id).ok();
@@ -2353,7 +2516,14 @@ impl Session {
             let inside = at.x >= slot.x && at.y >= slot.y && at.right() <= slot.right() && at.bottom() <= slot.bottom();
             inside.then(|| (at, worst::ring(side as u32)))
         });
-        ring.into_iter().chain(self.triad(slot, scale)).collect()
+        // Who reads with the keys turns the part until the place is in the middle.
+        let aims = self.focused_widget() == Some("viz.viewport/canvas") && self.dialog.is_none();
+        let cross = aims.then(|| {
+            let side = (24. * scale).round();
+            let at = |from: f32, wide: f32| (from + (wide - side) / 2.).round();
+            (Rect::new(at(slot.x, slot.w), at(slot.y, slot.h), side, side), worst::middle(side as u32))
+        });
+        ring.into_iter().chain(cross).chain(self.triad(slot, scale)).collect()
     }
 
     /// The directions of the project's axes, as an image in the corner of a 3D view.
@@ -2447,12 +2617,13 @@ impl Session {
         let look = Look { tokens, scale, focus, hover: self.hover.as_deref(), whole: self.whole, names: &self.names };
         let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
         let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
-        let (near, outcome) = {
+        let (near, stands) = {
             let notice = lock(&self.notice);
-            (notice.near.clone(), notice.outcome)
+            let stands = if notice.outcome { Stands::ClearOfView } else { Stands::AtControl };
+            (notice.near.clone(), notice.place.map_or(stands, Stands::InView))
         };
         let notice = panels.get_key_value(&panel(NOTICE_PANEL_ID)?);
-        let notice = notice.map(|(id, content)| (id, content, near.as_deref(), outcome));
+        let notice = notice.map(|(id, content)| (id, content, near.as_deref(), stands));
         let dock = self.dock.primary_tree();
         let layers = Layers { dock, panels: &panels, top: &top, status: Some(&status), dialog, notice };
         let mut frame = paint_window(fonts, look, size, layers)?;
@@ -2642,6 +2813,10 @@ impl Session {
             "commands" => return self.open_palette(),
             "remarks" => return self.show_remarks(),
             "cancel" => return self.cancel(),
+            "canvas" => {
+                self.aimed = true;
+                return;
+            }
             "fit" => return self.fit(),
             "iso" => return self.look_along(StdView::Isometric),
             "top" => return self.look_along(StdView::Top),

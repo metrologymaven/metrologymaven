@@ -30,6 +30,7 @@ const NAMES: &[&str] = &[
     "project.show_value",
     "view.highlight",
     "view.list_proposals",
+    "view.get_readout",
     "view.pick_point",
     "view.reject_proposal",
     "view.resolve_lasso",
