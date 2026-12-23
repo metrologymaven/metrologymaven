@@ -376,11 +376,9 @@ pub fn inputs_for(
         }
     }
     let fixed = fixed_lengths(model, &inputs);
-    // How a scan was placed has an advice of its own.
     let turned = |angle: bool| -> Vec<String> {
         let of = |op: &'_ OperatorNode| -> Vec<String> {
             let ports = into_metres(op).filter(|p| (p.unit == UnitCode::Radian) == angle);
-            let ports = ports.filter(|p| !POSE_KINDS.contains(&p.quantity_kind.as_str()));
             ports.map(|p| format!("{}.{}", op.id, p.name)).collect()
         };
         model.operators().iter().flat_map(of).collect()
