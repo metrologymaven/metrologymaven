@@ -67,6 +67,36 @@ fn ac1_released_program_by_binding_and_for_a_person() {
     }
 }
 
+/// The window of the app gets what a script gets, in every state and with every flag, and the record names a person.
+#[test]
+fn the_window_runs_what_a_script_runs() {
+    let (window, script) = (common::window("alice"), common::script("alice"));
+    let (mut ran, mut refused) = (0, 0);
+    for state in ["draft", "registered", "released", "deprecated"] {
+        for (trial, override_deprecated) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (w, p) = (World::at(state), bracket());
+            let flags = RunFlags { trial, override_deprecated };
+            let ask = |who| {
+                let program = if state == "draft" { ProgramRef::Draft(&p) } else { identified() };
+                prepare(&w, program, b120(), who, flags).map(|plan| plan.record)
+            };
+            match (ask(&window), ask(&script)) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!((a.principal().kind.as_str(), b.principal().kind.as_str()), ("human", "script"));
+                    ran += 1;
+                }
+                (Err(a), Err(b)) => {
+                    assert_eq!(a, b, "{state} {flags:?}");
+                    refused += 1;
+                }
+                (a, b) => panic!("{state} {flags:?}: {a:?} and {b:?}"),
+            }
+        }
+    }
+    // A draft and a registered program as a trial, a released one with and without, a deprecated one overridden.
+    assert!(ran >= 5 && refused >= 5, "{ran} {refused}");
+}
+
 // ------------------------------------------------------------------ AC-2
 
 #[test]

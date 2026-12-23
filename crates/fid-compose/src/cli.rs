@@ -172,7 +172,7 @@ impl TargetTransport for Session {
         let kind = match channel.kind {
             PortKind::Cli => ChannelKind::Cli,
             // None of these is a `cli` channel, so the command line sends nothing on them.
-            PortKind::Python | PortKind::Control | PortKind::Mcp => ChannelKind::Control,
+            PortKind::Python | PortKind::Control | PortKind::Mcp | PortKind::Gui => ChannelKind::Control,
         };
         Channel { kind, identity: channel.identity, session: channel.session }
     }

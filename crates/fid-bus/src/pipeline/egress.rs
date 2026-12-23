@@ -94,7 +94,7 @@ pub(crate) fn authorise_egress(
     let destinations = egress.map(current_destinations).unwrap_or_default();
     if ask != Ask::File
         && consent.is_none()
-        && derived.kind() == PrincipalKind::Human
+        && derived.rights() == PrincipalKind::Human
         && !is_mcp_channel(call.channel.kind())
     {
         if let Some(dialog) = egress.and_then(|c| c.approval_dialog.as_ref()) {

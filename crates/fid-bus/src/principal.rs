@@ -503,6 +503,11 @@ pub trait Channel {
     fn cancel(&self) -> crate::handler::CancelToken {
         crate::handler::CancelToken::never()
     }
+    /// Whether nothing but the program itself says that a person is on this channel: the window of the app (D-072).
+    /// A person of such a channel is named as one and may do what a script may ([`Principal::rights`]).
+    fn claims_person(&self) -> bool {
+        false
+    }
     /// The upgrade grant this connection holds, if any. Only CLI and Python channels ever
     /// hold one.
     fn upgrade_grant(&self) -> Option<&UpgradeGrant> {
@@ -521,12 +526,31 @@ pub struct Principal {
     client_id: Option<ClientId>,
     self_asserted: Option<Untrusted<SelfAsserted>>,
     upgraded_session: Option<u64>,
+    /// The channel that the call came on.
+    channel: ChannelKind,
+    /// A person by the word of the program alone.
+    claimed: bool,
 }
 
 impl Principal {
     /// The principal kind.
     pub fn kind(&self) -> PrincipalKind {
         self.kind
+    }
+
+    /// The kind whose rights this principal has. It is [`Principal::kind`], but for the person of a channel that only
+    /// claims one: they open nothing that a script does not, above all no signature.
+    pub fn rights(&self) -> PrincipalKind {
+        if self.claimed {
+            PrincipalKind::Script
+        } else {
+            self.kind
+        }
+    }
+
+    /// The channel that the call came on, which its entry keeps.
+    pub fn channel(&self) -> ChannelKind {
+        self.channel
     }
 
     /// The authenticated identity.
@@ -548,6 +572,8 @@ impl Principal {
             client_id: None,
             self_asserted: None,
             upgraded_session: None,
+            channel: ChannelKind::Internal,
+            claimed: false,
         }
     }
 
@@ -936,6 +962,8 @@ impl SessionTable {
             client_id: identity.client_id.clone(),
             self_asserted: identity.self_asserted.clone(),
             upgraded_session: None,
+            channel: kind,
+            claimed: kind.base_kind() == PrincipalKind::Human && channel.claims_person(),
         };
         match kind {
             ChannelKind::Cli | ChannelKind::Python => {

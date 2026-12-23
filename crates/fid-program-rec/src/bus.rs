@@ -450,7 +450,8 @@ impl Call<'_> {
         Ok((draft, digest))
     }
 
-    /// Whether the caller is a person.
+    /// Whether the entry of this call names a person. This decides what the entry says they wrote, not what they
+    /// may do, so somebody at the window of the app counts as the person they are recorded as.
     pub(crate) fn is_person(&self) -> bool {
         adopt::is_person(self.principal.kind())
     }

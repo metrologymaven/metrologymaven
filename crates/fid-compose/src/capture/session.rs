@@ -16,7 +16,7 @@ use fid_bus::{
     error::{BusError, Detail, PolicyReason},
     handler::{Event, EventType, Handler, HandlerCtx, HandlerError, StateView, ValidParams},
 };
-use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag};
+use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag, PortKind};
 use fid_canon::CValue as V;
 use fid_capture::rec::{
     policy::{RecordingPolicy, UtcInstant},
@@ -338,7 +338,7 @@ impl Handler for Session {
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
         // The bus asks nobody for a person any more (D-072). What is recorded here is the session of the one in
         // front of the computer, and only for them does the host begin and end it (`call`).
-        if self.id != GET_RECORDING_STATUS && ctx.principal().kind() != PrincipalKind::Human {
+        if self.id != GET_RECORDING_STATUS && ctx.principal().rights() != PrincipalKind::Human {
             let why = "only the person at this computer starts and stops a recording of their session";
             return Err(BusError::Policy(PolicyReason::HumanOnly, Detail::new(why)).into());
         }
@@ -368,7 +368,8 @@ pub(crate) fn call(
     (asked, cancel): (&BusCall, Arc<dyn CancelFlag>),
 ) -> ApiReply {
     // Segments are attached for the person whose session is recorded, never for an agent.
-    if port.principal_kind() != PrincipalKind::Human {
+    // The window of the app has the rights of a script (CORE.BUS.PORT REQ-018), so it cannot start one yet.
+    if port.principal_kind() != PrincipalKind::Human || port.channel().kind == PortKind::Gui {
         return port.call_cancellable(asked, cancel);
     }
     // Under a mandate nothing a person does in a host that shows a viewport goes unrecorded.

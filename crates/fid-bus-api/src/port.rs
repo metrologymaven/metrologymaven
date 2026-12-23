@@ -9,28 +9,32 @@ use std::sync::Arc;
 
 /// The kind of channel a port sends on (REQ-CORE.BUS.API-010).
 ///
-/// Exactly the four kinds a port can be opened as (REQ-CORE.BUS.PORT-001). There is no `gui`
-/// kind: a `gui` channel derives `human` with no upgrade (REQ-CORE.BUS.PRIN-005), so no port
-/// can start as `human`, and none of these four derives `human` without a confirmed upgrade.
+/// Exactly the five kinds a port can be opened as (REQ-CORE.BUS.PORT-001). Only `gui` derives `human` without a
+/// confirmed upgrade: the program says that a person is at its window, and nothing proves it. Such a person has the
+/// rights of a script (REQ-CORE.BUS.PORT-018).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PortKind {
     Cli,
     Python,
     Control,
     Mcp,
+    /// The window of the app. Only the app opens one.
+    Gui,
 }
 
 impl PortKind {
     /// Every kind, in declaration order.
-    pub const ALL: &'static [PortKind] = &[PortKind::Cli, PortKind::Python, PortKind::Control, PortKind::Mcp];
+    pub const ALL: &'static [PortKind] =
+        &[PortKind::Cli, PortKind::Python, PortKind::Control, PortKind::Mcp, PortKind::Gui];
 
-    /// The wire name: `cli`, `python`, `control` or `mcp`.
+    /// The wire name: `cli`, `python`, `control`, `mcp` or `gui`.
     pub const fn as_str(self) -> &'static str {
         match self {
             PortKind::Cli => "cli",
             PortKind::Python => "python",
             PortKind::Control => "control",
             PortKind::Mcp => "mcp",
+            PortKind::Gui => "gui",
         }
     }
 }

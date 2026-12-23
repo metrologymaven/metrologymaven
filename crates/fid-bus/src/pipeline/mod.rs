@@ -1458,9 +1458,17 @@ impl BusHandle {
         })
     }
 
-    /// The replay record of a call for its entry, `None` on a bus that records none.
-    pub(crate) fn replay_record(&self, record: &CallRecord) -> Result<Option<Box<ReplayRecord>>, BusError> {
-        self.replay.as_ref().map(|context| record.snapshot(context).map(Box::new)).transpose()
+    /// The replay record of a call for its entry, `None` on a bus that records none. Its context also says on which
+    /// channel the call came ([`CHANNEL_CONTEXT`]).
+    pub(crate) fn replay_record(
+        &self,
+        record: &CallRecord,
+        channel: ChannelKind,
+    ) -> Result<Option<Box<ReplayRecord>>, BusError> {
+        let Some(context) = &self.replay else { return Ok(None) };
+        let mut made = record.snapshot(context)?;
+        made.context.insert(CHANNEL_CONTEXT.to_string(), channel.as_str().to_string());
+        Ok(Some(Box::new(made)))
     }
 
     /// The record a hook sees of `built`, a command entry, a session header or a move of the head.
@@ -1809,6 +1817,11 @@ fn payload_fits(entry: &Entry) -> Result<bool, BusError> {
         .map_err(|e| invariant(&format!("the payload is not canonical: {e}")))?;
     Ok(bytes.len() <= MAX_PAYLOAD_BYTES)
 }
+
+/// The key in the context of a replay record that names the channel of the call, such as `gui` or `cli`. It is what a
+/// record says beyond "a person" and "a script" (D-072). A replay gives a person of the window the rights of the
+/// window, and otherwise takes no notice of it.
+pub const CHANNEL_CONTEXT: &str = "channel";
 
 /// Leaves only the context in the replay record of `draft`, and says so.
 fn limit_record(draft: &mut EntryDraft) {
@@ -2582,7 +2595,7 @@ impl Bus {
         )?;
         draft.agent_coedited = target.coedited;
         if let DraftBody::Command(c) = &mut draft.body {
-            c.replay = self.handle.replay_record(ctx.record())?;
+            c.replay = self.handle.replay_record(ctx.record(), principal.channel())?;
             ctx.record().add_algorithms(&mut c.algorithms)?;
         }
         let hash = self.commit(
@@ -3053,7 +3066,7 @@ impl JournalAppend for FilingSink<'_, '_, '_> {
         }
         let record = CallRecord::default();
         record.observe([(REQUEST_ID_KIND, CValue::Str(self.request_id.to_string()))])?;
-        c.replay = self.bus.handle.replay_record(&record)?;
+        c.replay = self.bus.handle.replay_record(&record, self.principal.channel())?;
         draft.agent_coedited = self.target.coedited;
         let filed_result =
             CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(self.request_id.to_string()))]));

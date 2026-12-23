@@ -31,7 +31,7 @@
 use crate::error::{BusError, Detail, InternalReason};
 use crate::handler::{CancelToken, HandlerSet, StateView};
 use crate::pipeline::{
-    AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, Invocation, OutputSource, RecordJournal,
+    AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, Invocation, OutputSource, RecordJournal, CHANNEL_CONTEXT,
 };
 use crate::policy::class::authorise_class;
 use crate::policy::projection::{params_commitment, RequestId, REQUEST_APPROVED};
@@ -190,9 +190,13 @@ impl BusEnv for Env {
 }
 
 /// The channel of a recorded call. A person is on the one whose calls are a person's without a
-/// confirmation, so nothing here claims to have one.
+/// confirmation, so nothing here claims to have one. If the entry says that it came through the window of the app, the
+/// call has the rights that it had there ([`Principal::rights`]).
+///
+/// [`Principal::rights`]: crate::principal::Principal::rights
 struct Recorded<'a> {
     kind: ChannelKind,
+    claimed: bool,
     identity: Identity,
     key: &'a SessionKey,
     cancel: &'a CancelToken,
@@ -201,6 +205,10 @@ struct Recorded<'a> {
 impl Channel for Recorded<'_> {
     fn kind(&self) -> ChannelKind {
         self.kind
+    }
+
+    fn claims_person(&self) -> bool {
+        self.claimed
     }
 
     fn authenticated_identity(&self) -> Option<Identity> {
@@ -320,7 +328,7 @@ impl RecordedRun {
     }
 
     fn channel<'a>(&'a self, caller: Caller, cancel: &'a CancelToken) -> Recorded<'a> {
-        let Caller { user, kind, agent, named } = caller;
+        let Caller { user, kind, agent, named, claimed } = caller;
         let account = PrincipalId::from(&user);
         let mut subject = Identity::new(account.clone());
         if let Some(name) = named {
@@ -329,7 +337,7 @@ impl RecordedRun {
         }
         subject.os_user = Some(user);
         subject.client_id = agent.map(|(client, _)| client);
-        Recorded { kind, identity: subject, key: &self.key, cancel }
+        Recorded { kind, claimed, identity: subject, key: &self.key, cancel }
     }
 
     /// Whether the kind of principal that `entry` names may run `command`, by the registry and the matrix of
@@ -406,6 +414,15 @@ struct Caller {
     agent: Option<(ClientId, BranchName)>,
     /// The agent as the principal, which works for `user` (D-072).
     named: Option<PrincipalId>,
+    /// The entry names the window of the app as its channel.
+    claimed: bool,
+}
+
+/// Whether `entry` says that its call came through the window of the app.
+fn from_window(entry: &VerifiedEntry) -> bool {
+    let Some(CValue::Obj(record)) = entry.payload().values.get(&Field::Replay) else { return false };
+    let Some(CValue::Obj(context)) = record.get("context") else { return false };
+    matches!(context.get(CHANNEL_CONTEXT), Some(CValue::Str(c)) if c == ChannelKind::Gui.as_str())
 }
 
 fn caller(entry: &VerifiedEntry) -> Result<Caller, NotRun> {
@@ -414,8 +431,10 @@ fn caller(entry: &VerifiedEntry) -> Result<Caller, NotRun> {
     };
     let user = OsUser::new(identity).map_err(|e| NotRun::Never(format!("the recorded identity: {e}")))?;
     match entry.header().principal.kind {
-        PrincipalKind::Human => Ok(Caller { user, kind: ChannelKind::Gui, agent: None, named: None }),
-        PrincipalKind::Script => Ok(Caller { user, kind: ChannelKind::Cli, agent: None, named: None }),
+        PrincipalKind::Human => {
+            Ok(Caller { user, kind: ChannelKind::Gui, agent: None, named: None, claimed: from_window(entry) })
+        }
+        PrincipalKind::Script => Ok(Caller { user, kind: ChannelKind::Cli, agent: None, named: None, claimed: false }),
         PrincipalKind::Agent => {
             let branch = &entry.header().branch;
             let bad = |why: &str| NotRun::Never(format!("an agent on the branch {branch}: {why}"));
@@ -439,7 +458,7 @@ fn caller(entry: &VerifiedEntry) -> Result<Caller, NotRun> {
                 },
                 Some(_) => return Err(bad("for whom it worked cannot be read")),
             };
-            Ok(Caller { user, kind: ChannelKind::Mcp, agent: Some((client, parsed)), named })
+            Ok(Caller { user, kind: ChannelKind::Mcp, agent: Some((client, parsed)), named, claimed: false })
         }
         other => Err(NotRun::Never(format!("a change of a {other} principal is not replayed yet"))),
     }

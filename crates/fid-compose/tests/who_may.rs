@@ -68,6 +68,8 @@ enum Who {
     Person,
     Script,
     Agent,
+    /// Somebody at the window of the app, who is a person by the word of the program.
+    Window,
 }
 
 fn open(base: &Path, who: Who) -> Track {
@@ -77,6 +79,7 @@ fn open(base: &Path, who: Who) -> Track {
             let program = Composition::workspace().unwrap();
             InProcessHost::with_agent(session, "Claude", roots("work", "export", base), program).unwrap()
         }
+        Who::Window => host(session, PortKind::Gui, roots("work", "export", base)),
         _ => host(session, PortKind::Cli, roots("work", "export", base)),
     };
     h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
@@ -135,7 +138,7 @@ const OWN_BRANCH: &[&str] = &[
     "journal.set_branch_coediting@1",
 ];
 
-const WHO: [Who; 3] = [Who::Person, Who::Script, Who::Agent];
+const WHO: [Who; 4] = [Who::Person, Who::Script, Who::Agent, Who::Window];
 
 #[test]
 fn every_command_answers_a_script_and_an_agent_as_it_answers_a_person() {
@@ -145,7 +148,7 @@ fn every_command_answers_a_script_and_an_agent_as_it_answers_a_person() {
         new_project(&base);
         base
     });
-    let mut sessions: [Track; 3] = std::array::from_fn(|i| open(&bases[i], WHO[i]));
+    let mut sessions: [Track; 4] = std::array::from_fn(|i| open(&bases[i], WHO[i]));
     let mut found = BTreeMap::new();
     for d in fid_compose::workspace_defs().unwrap() {
         let id = name(&d);
@@ -153,7 +156,11 @@ fn every_command_answers_a_script_and_an_agent_as_it_answers_a_person() {
             continue;
         }
         let params = smallest(&d.params_schema);
-        let [person, script, agent] = sessions.each_mut().map(|t| answer(t, &id, &params));
+        let [person, script, agent, window] = sessions.each_mut().map(|t| answer(t, &id, &params));
+        // It opens nothing that is closed to a script.
+        if window != script {
+            found.insert((id.clone(), Who::Window), (script.clone(), window));
+        }
         if script != person {
             found.insert((id.clone(), Who::Script), (person.clone(), script));
         }
@@ -326,6 +333,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-bus/src/policy/egress.rs", 2, EGRESS),
     ("fid-bus/src/policy/fs.rs", 3, "a path outside of the approved folders, and what an agent is told of a folder"),
     ("fid-bus/src/policy/projection.rs", 2, "an MCP client gets the commands that have a tool; motion, signing and the reserved ones have none"),
+    ("fid-bus/src/principal.rs", 1, "the person at the window of the app is one by the word of the program: the rights of a script"),
     ("fid-bus/src/recorded_run.rs", 1, "to replay an entry as the one who made it"),
     ("fid-bus/src/route.rs", 6, BRANCH),
     ("fid-bus/src/validate/mod.rs", 1, "what an agent is told of a parameter that is wrong"),
@@ -335,7 +343,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-compose/src/compose.rs", 1, NAMES),
     ("fid-compose/src/compose/proof.rs", 1, PATH),
     ("fid-compose/src/compose/replay.rs", 1, "older versions named a script as an agent; this one does not"),
-    ("fid-compose/src/host.rs", 3, PATH),
+    ("fid-compose/src/host.rs", 2, PATH),
     ("fid-compose/src/inspection/align.rs", 1, NAMES),
     ("fid-compose/src/inspection/mod.rs", 1, "the catalogue of all projects of the user: a session of an agent has one project; a script has it"),
     ("fid-compose/src/lifecycle.rs", 1, "an agent does not take the write lock of a project on `main`; a script does, and an agent writes over `fid mcp`"),

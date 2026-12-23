@@ -931,8 +931,11 @@ fn entries_have_a_replay_record_only_with_a_replay_context() {
     let (_, Some(filed)) = record(&h) else { panic!() };
     let id = ObservedInput::Inline { kind: "request_id".into(), value: CValue::Str(request_id.to_string()) };
     assert!(filed.is_complete());
-    assert_eq!(filed.observations, [id]);
+    assert_eq!((filed.observations, filed.context["channel"].as_str()), (vec![id], "mcp"));
     done(h.run("gui", &write("a", 1)).unwrap());
+    // It also says on which channel the call came.
+    let mut context = context;
+    context.insert("channel".to_string(), "gui".to_string());
     let empty = ReplayRecord { context: context.clone(), ..Default::default() };
     assert_eq!(record(&h), (3, Some(empty)));
 

@@ -1231,6 +1231,52 @@ fn rows(t: &mut Track, id: &str) -> Vec<(String, Option<String>)> {
     items(&show(t, id, "command")).iter().map(|r| (text(r, "kind"), tag(r))).collect()
 }
 
+/// A session on the project in the window of the app.
+fn window(base: &Path) -> Track {
+    let mut h = host(plain_host(), PortKind::Gui, both_roots(base));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+
+/// Whoever edits one step in the window of the app wrote that step and not what a script wrote around it. What they
+/// adopt, release and run is recorded as a person's, and the run is the same when it is done again.
+#[test]
+fn the_window_adopts_releases_and_runs_and_claims_only_its_own_step() {
+    let base = temp_dir("programs-window");
+    let dir = new_project(&base);
+    let mut t = open(&base, false);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, first) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let steps: Vec<String> = items(&show(&mut t, &id, "command")).iter().map(|r| text(r, "step_id")).collect();
+    drop(t);
+
+    let mut t = window(&base);
+    let before = journal_headers(&dir).len();
+    let patch = obj(&[("args", obj(&[("name", obj(&[("literal", s("edge"))]))]))]);
+    let changed = edit(&mut t, "update_step", &id, &first, &[("patch", patch), ("step", s(&steps[0]))]);
+    let digest = text(&done(changed), "digest");
+    let script = || Some("script".to_string());
+    assert_eq!(rows(&mut t, &id), [("invoke".into(), None), ("invoke".into(), script())]);
+    assert_eq!(text_at(&show(&mut t, &id, "command"), &["provenance", "kind"]), script());
+
+    let all = [("all_unadopted", CValue::Bool(true)), ("program", s(&id)), ("reviewed_digest", s(&digest))];
+    done(send(&mut t, "program.adopt_steps@1", obj(&all)));
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    let ran = done(send(&mut t, "program.run@1", obj(&[("program", s(&id))])));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    drop(t);
+
+    let headers = journal_headers(&dir);
+    let commands = headers[before..].iter().filter(|h| text_at(h, &["kind"]).as_deref() == Some("command"));
+    let kinds: Vec<_> = commands.filter_map(|h| text_at(h, &["principal", "kind"])).collect();
+    assert!(kinds.len() >= 8 && kinds.iter().all(|k| k == "human"), "{kinds:?}");
+    let mut t = open(&base, false);
+    let replayed = done(send(&mut t, "journal.replay_exact@1", obj(&[("branch", s(&text(&ran, "branch")))])));
+    assert_eq!(text(&replayed, "aggregate"), "IDENTICAL", "{replayed:?}");
+}
+
 /// AUTO.PROG.EDIT.OPS AC-1, AC-3, AC-4 (a script's edit), AC-7; AUTO.PROG.EDIT.VIEWS AC-3.
 #[test]
 fn a_draft_is_edited_shown_and_adopted_and_a_registered_program_is_not_edited() {

@@ -198,6 +198,7 @@ struct TestChannel {
     identity: Identity,
     session: SessionKey,
     grant: Option<UpgradeGrant>,
+    window: bool,
 }
 
 impl Channel for TestChannel {
@@ -213,13 +214,34 @@ impl Channel for TestChannel {
     fn upgrade_grant(&self) -> Option<&UpgradeGrant> {
         self.grant.as_ref()
     }
+    fn claims_person(&self) -> bool {
+        self.window
+    }
+}
+
+/// Somebody at the window of the app, whom only the program calls a person (CORE.BUS.PORT REQ-018).
+pub fn window(subject: &str) -> Principal {
+    let mut table = SessionTable::new();
+    let c = TestChannel { window: true, ..channel(&mut table, ChannelKind::Gui, subject) };
+    let p = table.derive_principal(&c).unwrap();
+    assert_eq!((p.kind(), p.rights()), (PrincipalKind::Human, PrincipalKind::Script));
+    p
+}
+
+/// A script of the account `subject`.
+pub fn script(subject: &str) -> Principal {
+    let mut table = SessionTable::new();
+    let c = channel(&mut table, ChannelKind::Cli, subject);
+    let p = table.derive_principal(&c).unwrap();
+    assert_eq!((p.kind(), p.rights()), (PrincipalKind::Script, PrincipalKind::Script));
+    p
 }
 
 fn channel(table: &mut SessionTable, kind: ChannelKind, subject: &str) -> TestChannel {
     let mut identity = Identity::new(PrincipalId::new(subject).unwrap());
     identity.os_user = Some(OsUser::new(subject).unwrap());
     let session = table.open_session(SessionId::new(&format!("{}-{subject}", kind.as_str())).unwrap()).unwrap();
-    TestChannel { kind, identity, session, grant: None }
+    TestChannel { kind, identity, session, grant: None, window: false }
 }
 
 pub fn mcp_agent(table: &mut SessionTable, subject: &str) -> Principal {

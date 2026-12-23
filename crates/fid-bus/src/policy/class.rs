@@ -151,9 +151,10 @@ pub const fn class_rule(kind: PrincipalKind, class: SideEffect, human_only: bool
 
 /// The class check for one call: `principal` is the bus-derived principal
 /// (`SessionTable::derive_principal`), `def` the registry definition of the invoked command.
+/// Of a person whom only the window of the app claims, the rights are those of a script (`Principal::rights`).
 /// Pure; commits nothing. Errors: `policy/class_forbidden`, `policy/human_only`.
 pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), BusError> {
-    let kind = principal.kind();
+    let kind = principal.rights();
     if is_reserved_command(&def.id, def.major) && kind != PrincipalKind::Human {
         return Err(BusError::Policy(
             PolicyReason::ClassForbidden,
