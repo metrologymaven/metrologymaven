@@ -201,6 +201,26 @@ impl Decided {
     }
 }
 
+/// The parameters as the commands of `fid-gdt` read them: a number under `mm` is in millimetres and one under
+/// `deg` in degrees. One that was entered with a unit of its own is in metres or radians in `value`, and
+/// `entered` is where that shows.
+fn in_own_units(value: &CValue, entered: &CValue, si: Option<f64>) -> CValue {
+    match (value, entered) {
+        (CValue::Num(n), CValue::Obj(_)) => CValue::Num(si.map_or(*n, |one| n * one)),
+        (CValue::Obj(a), CValue::Obj(b)) => {
+            let of = |k: &str| match k {
+                "mm" => Some(1e3),
+                "deg" => Some(180.0 / std::f64::consts::PI),
+                _ => si,
+            };
+            let member = |(k, v): (&String, &CValue)| (k.clone(), in_own_units(v, b.get(k).unwrap_or(v), of(k)));
+            CValue::Obj(a.iter().map(member).collect())
+        }
+        (CValue::Arr(a), CValue::Arr(b)) => CValue::Arr(a.iter().zip(b).map(|(v, e)| in_own_units(v, e, si)).collect()),
+        _ => value.clone(),
+    }
+}
+
 /// The handler of every command of `fid-gdt`.
 struct Adapter {
     command: String,
@@ -215,15 +235,16 @@ impl Adapter {
     fn reply(
         &self,
         view: &dyn StateView,
-        p: &CValue,
+        p: &ValidParams,
         c: &HandlerCtx,
         dry_run: bool,
     ) -> Result<HandlerOutcome, HandlerError> {
         if c.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let CValue::Obj(params) = p else { return Err(refuse("bad_params", "params is not an object").into()) };
-        let mut params = params.clone();
+        let CValue::Obj(mut params) = in_own_units(p.value(), p.entered(), None) else {
+            return Err(refuse("bad_params", "params is not an object").into());
+        };
         let principal = parse_principal(c.principal().kind().as_str())
             .ok_or_else(|| refuse("bad_principal", c.principal().kind().as_str()))?;
         if let Some(char) = without_plan(view, &params)? {
@@ -239,7 +260,7 @@ impl Adapter {
 
 impl Handler for Adapter {
     fn run(&self, view: &dyn StateView, p: &ValidParams, c: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        self.reply(view, p.value(), c, false).map(|o| o.events)
+        self.reply(view, p, c, false).map(|o| o.events)
     }
     fn run_with_result(
         &self,
@@ -247,7 +268,7 @@ impl Handler for Adapter {
         p: &ValidParams,
         c: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
-        self.reply(view, p.value(), c, false).map(|o| (o.events, o.result))
+        self.reply(view, p, c, false).map(|o| (o.events, o.result))
     }
     fn run_extended(
         &self,
@@ -256,7 +277,7 @@ impl Handler for Adapter {
         c: &HandlerCtx,
         caps: &ExecCaps<'_, '_>,
     ) -> Result<HandlerOutcome, HandlerError> {
-        self.reply(view, p.value(), c, caps.dry_run())
+        self.reply(view, p, c, caps.dry_run())
     }
 }
 

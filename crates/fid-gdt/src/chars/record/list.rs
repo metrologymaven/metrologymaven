@@ -439,8 +439,6 @@ pub fn list_command_def() -> Result<CommandDef, DefError> {
         ("maximum", CValue::Num(MAX_LIMIT as f64)),
         ("minimum", CValue::Num(1.0)),
         ("type", text("integer")),
-        ("x-quantity", text("dimensionless")),
-        ("x-unit", text("1")),
     ]);
     let bounded = |d: &str| {
         obj([

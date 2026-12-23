@@ -543,6 +543,74 @@ fn decision(t: &mut Track, char: &str, run: &str, unit: &str) -> CValue {
     d
 }
 
+/// A number under `mm` or `deg` can be given with a unit of its own, as everywhere else. The program gets it
+/// in metres and radians then, and must not read these as millimetres and degrees: an uncertainty would be a
+/// thousandth of what was stated.
+#[test]
+fn a_number_with_a_unit_of_its_own_means_what_it_says() {
+    let base = temp_dir("gdt-own-unit");
+    new_project(&base);
+    let mut t = open(&base, false);
+    let Part { plan, run, .. } = part(&mut t);
+    adopt(&mut t, &plan);
+    let own = |value: &str, unit: &str| obj(&[("unit", s(unit)), ("value", s(value))]);
+    let mm = |value: CValue| obj(&[("mm", value)]);
+    let top = given(&mut t, "top", &grid(|u, v| [20.0 * u, 20.0 * v, 0.0]));
+    let flat = characteristic(&mut t, &plan, "flat", FLATNESS);
+    let size = |length: CValue, width: CValue| {
+        let face = obj(&[("length", mm(length)), ("of", s("points")), ("width", mm(width))]);
+        [("char", s(&flat)), ("run", s(&run)), ("points", s(&top)), ("surfaces", CValue::Arr(vec![face]))]
+    };
+    let plain = ok(&mut t, "check.eval_flatness@1", &size(CValue::Num(20.0), CValue::Num(20.0)));
+    let with_units = ok(&mut t, "check.eval_flatness@1", &size(own("2", "cm"), own("20", "mm")));
+    assert_eq!(member(&plain, &["judged_on"]), member(&with_units, &["judged_on"]));
+
+    let mut decide = |u: CValue, e: CValue| {
+        let params = [
+            ("char", s(&flat)),
+            ("run", s(&run)),
+            ("rule", s("dr:simple-acceptance@1")),
+            ("expanded_uncertainty", mm(u)),
+            ("coverage_factor", CValue::Num(2.0)),
+            ("basis", s("certificate")),
+            ("uncertainty_of", s("this_value")),
+            ("point_error", mm(e)),
+        ];
+        let d = ok(&mut t, "check.decide_result@1", &params);
+        [number(&d, &["expanded_uncertainty", "mm"]), number(&d, &["point_error", "mm"])]
+    };
+    assert_eq!(decide(CValue::Num(0.004), CValue::Num(0.002)), [0.004, 0.002]);
+    let got = decide(own("4", "um"), own("0.002", "mm"));
+    assert!((got[0] - 0.004).abs() < 1e-12 && (got[1] - 0.002).abs() < 1e-12, "{got:?}");
+
+    // Turned by 30 degrees about the edge along x of the face A.
+    let (cos, sin) = (0.75_f64.sqrt(), 0.5);
+    let ramp = given(&mut t, "ramp", &grid(|u, v| [20.0 * u, 10.0 * v * cos, 10.0 * v * sin]));
+    let front = given(&mut t, "front", &grid(|u, v| [20.0 * u, 0.0, -10.0 * v]));
+    for (label, face, n) in [("A", &top, [0.0, 0.0, 1.0]), ("B", &front, [0.8, -0.6, 0.0])] {
+        let datum = [
+            ("label", s(label)),
+            ("feature", s(face)),
+            ("feature_type", s("plane")),
+            ("direction", CValue::Arr(n.map(CValue::Num).to_vec())),
+        ];
+        ok(&mut t, "gdt.define_datum@1", &datum);
+    }
+    let body = located("Angularity", "0.012", "planar", "AB", None);
+    let char = characteristic(&mut t, &plan, "ramp", &body);
+    for angle in [CValue::Num(30.0), own("30", "deg")] {
+        let params = [
+            ("char", s(&char)),
+            ("run", s(&run)),
+            ("points", s(&ramp)),
+            ("basic_angle", obj(&[("deg", angle)])),
+            ("direction", CValue::Arr([0.0, 0.5, 0.866].map(CValue::Num).to_vec())),
+        ];
+        let value = number(&ok(&mut t, "check.eval_angularity@1", &params), &["measured", "mm"]);
+        assert!(value < 1e-6, "{value}");
+    }
+}
+
 /// Orientation and position in the frame of the datums A, B and C, from points to a decision. The
 /// part stands turned and shifted in the world, so nothing here is right without the frame.
 ///

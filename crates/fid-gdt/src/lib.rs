@@ -178,6 +178,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             add_member(&mut def.result_schema, rules::ACCEPTED_BY, rules::accepted_by_schema(true), true);
             add_member(&mut def.result_schema, "notice", chars::list::notice_schema(), true);
         }
+        own_unit(&mut def.params_schema);
     }
     // Through the checks of a definition again.
     defs.into_iter().map(|d| CommandDef::from_value(d.to_value())).collect()
@@ -205,6 +206,31 @@ fn repeated_schemas() -> [(&'static str, CValue); 2] {
         ("type", nullable("string")),
     ]);
     [("existing", existing), ("supersedes", supersedes)]
+}
+
+/// Takes `x-unit` from the numbers under `mm` and `deg`: it names the unit of a plain number as a handler gets
+/// it, and one that was entered with its own unit comes in metres or radians. The key and the description say
+/// the unit of a plain one.
+fn own_unit(schema: &mut CValue) {
+    fn without(schema: &mut CValue) {
+        if let CValue::Obj(o) = schema {
+            o.remove("x-unit");
+            o.values_mut().for_each(without);
+        }
+    }
+    match schema {
+        CValue::Obj(o) => {
+            for (k, v) in o.iter_mut() {
+                if ["mm", "deg"].contains(&k.as_str()) {
+                    without(v);
+                } else {
+                    own_unit(v);
+                }
+            }
+        }
+        CValue::Arr(a) => a.iter_mut().for_each(own_unit),
+        _ => {}
+    }
 }
 
 /// Adds a property to the schema of an object.
