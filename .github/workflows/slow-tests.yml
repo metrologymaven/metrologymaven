@@ -27,8 +27,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
-      - name: A software graphics adapter
-        run: sudo apt-get update -q && sudo apt-get install -q -y --no-install-recommends mesa-vulkan-drivers libvulkan1
+      - name: A software graphics adapter, and what reads a PDF
+        # The browser is on the machine.
+        run: sudo apt-get update -q && sudo apt-get install -q -y --no-install-recommends mesa-vulkan-drivers libvulkan1 poppler-utils
       - name: Allow user namespaces without root, as on most Linux computers
         # As in rust.yml.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
