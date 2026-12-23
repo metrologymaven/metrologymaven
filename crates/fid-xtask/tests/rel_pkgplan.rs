@@ -182,11 +182,15 @@ fn ac3_tier_two_failure_or_missing_build_is_only_a_release_note() -> TestResult 
         r#"{"os":"ubuntu","arch":"aarch64","package":"fid","status":"failed","reason":"failed placeholder test"}"#,
     )?;
     let packages = work.packages()?;
-    let file = "metrologymaven-fid-0.0.1-ubuntu-aarch64.tar.gz";
+    let left = ["deb", "rpm", "tar.gz"].map(|end| format!("metrologymaven-fid-0.0.1-ubuntu-aarch64.{end}"));
+    let reasons = left.clone().map(|file| format!("unnamed file {file}"));
+    let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
     // What a failed build left would be released with the others.
     let run = gate_files(&work.0, &results, &packages)?;
-    verdict(&work.0, run, false, &[&format!("unnamed file {file}")], &["ubuntu/aarch64/fid"])?;
-    fs::remove_file(packages.join(file))?;
+    verdict(&work.0, run, false, &reasons, &["ubuntu/aarch64/fid"])?;
+    for file in left {
+        fs::remove_file(packages.join(file))?;
+    }
     let run = gate_files(&work.0, &results, &packages)?;
     verdict(&work.0, run, false, &[], &["ubuntu/aarch64/fid"])?;
     fs::remove_file(&cli)?;
@@ -401,6 +405,48 @@ fn a_success_is_that_of_the_file_that_is_released() -> TestResult {
     fs::remove_dir(packages.join("results"))?;
     let results = packages.join("results");
     fs::rename(work.0.join("builds"), &results)?;
+    verdict(&work.0, gate_files(&work.0, &results, &packages)?, false, &[], &[])
+}
+
+/// The builders write a `.zip` beside the `.msi`, and a `.deb` and an `.rpm` beside the `.tar.gz`; a record
+/// without one of them is no success. What lies among the records and is none is named.
+#[test]
+fn every_variant_is_there_and_nothing_hides_among_the_records() -> TestResult {
+    let work = Scratch::new()?;
+    let results = work.builds()?;
+    let packages = work.packages()?;
+    for (record, end) in
+        [("windows-x86_64-fid", "zip"), ("ubuntu-aarch64-report", "deb"), ("ubuntu-aarch64-fid", "rpm")]
+    {
+        let path = results.join(format!("{record}.json"));
+        let whole = fs::read_to_string(&path)?;
+        let CValue::Obj(mut fields) = parse(whole.as_bytes())? else { return Err("no object".into()) };
+        let Some(CValue::Obj(files)) = fields.get_mut("files") else { return Err("no files".into()) };
+        files.retain(|name, _| !name.ends_with(end));
+        fs::write(&path, fid_canon::to_canonical_bytes(&CValue::Obj(fields))?)?;
+        let run = gate_files(&work.0, &results, &packages)?;
+        diagnostic(&run, 2, "did not make");
+        diagnostic(&run, 2, end);
+        fs::write(&path, whole)?;
+    }
+    for name in ["other.msi", "folder"] {
+        let path = results.join(name);
+        if name == "folder" {
+            fs::create_dir(&path)?;
+        } else {
+            fs::write(&path, "x")?;
+        }
+        diagnostic(
+            &gate_files(&work.0, &results, &packages)?,
+            2,
+            &format!("no build record among the results: {name}"),
+        );
+        if name == "folder" {
+            fs::remove_dir(&path)?;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
     verdict(&work.0, gate_files(&work.0, &results, &packages)?, false, &[], &[])
 }
 

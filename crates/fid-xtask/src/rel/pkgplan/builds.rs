@@ -3,7 +3,7 @@
 //! Each result JSON object names `os`, `arch`, `package` and `status`. A
 //! `success` must also identify the planned release by `version` or the
 //! versioned `file_name`, and give the SHA-256 of every file it made in `files`,
-//! the planned one among them. The gate compares them with the files in
+//! the planned one and its variants (`.deb`, `.rpm`, `.zip`) among them. The gate compares them with the files in
 //! `--packages`, the ones to be released: a package that was made anew or
 //! changed after its build is refused (`PKG-CHANGED`). What else is in that
 //! folder, a link or a file that no successful build names, blocks the release.
@@ -14,6 +14,7 @@
 
 use super::{entry, flag, flags, json, linked, read, required, string, text, write, Fields, MAX_ENTRIES, MAX_PLAN};
 use crate::plat_matrix_tiers::Tier;
+use crate::rel::channel::with_variants;
 use crate::rel::sums::{hash_file, is_valid_name};
 use crate::rel::version::{parse_version, Channel};
 use fid_canon::CValue;
@@ -27,7 +28,14 @@ const MAX_FILES: usize = 4 * MAX_ENTRIES;
 pub(super) struct Plan<'a> {
     version: &'a str,
     internal: bool,
-    expected: BTreeMap<String, (Tier, &'a str)>,
+    expected: BTreeMap<String, Expected<'a>>,
+}
+
+struct Expected<'a> {
+    tier: Tier,
+    file: &'a str,
+    /// `file` and its variants.
+    files: Vec<String>,
 }
 
 // D-039 preserves fid identifiers. Detect explicit placeholders rather than
@@ -169,7 +177,9 @@ pub(super) fn validate(doc: &CValue) -> Result<Plan<'_>, String> {
             return Err("inconsistent tiers within one platform".into());
         }
         names.push(package);
-        expected.insert(format!("{os}/{arch}/{package}"), (tier, string(r, "file_name")?));
+        let file = string(r, "file_name")?;
+        let files = with_variants(os, string(r, "kind")?, file);
+        expected.insert(format!("{os}/{arch}/{package}"), Expected { tier, file, files });
     }
     if let Some((_, names)) = groups.values().next() {
         if !names.contains(&"fid") || !names.contains(&"fid-verify") || groups.values().any(|(_, n)| n != names) {
@@ -183,7 +193,7 @@ pub(super) fn validate(doc: &CValue) -> Result<Plan<'_>, String> {
 /// Their names go into `named`.
 fn unchanged(
     key: &str,
-    planned: &str,
+    planned: &[String],
     fields: &Fields,
     packages: &Path,
     named: &mut BTreeSet<String>,
@@ -191,8 +201,8 @@ fn unchanged(
     let Some(CValue::Obj(files)) = fields.get("files") else {
         return Err(format!("successful build for {key} requires files"));
     };
-    if !files.contains_key(planned) {
-        return Err(format!("successful build for {key} did not make {planned}"));
+    if let Some(missing) = planned.iter().find(|name| !files.contains_key(*name)) {
+        return Err(format!("successful build for {key} did not make {missing}"));
     }
     for name in files.keys() {
         if !is_valid_name(name) {
@@ -247,9 +257,13 @@ fn evidence(dir: &Path, packages: &Path, plan: &mut Plan<'_>) -> Result<Evidence
             return Err("too many result files".into());
         }
         let path = item.map_err(|e| e.to_string())?.path();
-        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
-            paths.push(path);
+        // A package in here would be seen by nobody.
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if !meta.is_file() || linked(&meta) || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            return Err(format!("no build record among the results: {name}"));
         }
+        paths.push(path);
     }
     paths.sort();
     let mut left = 64usize << 20;
@@ -265,9 +279,9 @@ fn evidence(dir: &Path, packages: &Path, plan: &mut Plan<'_>) -> Result<Evidence
             return Err("invalid build identification".into());
         }
         let key = format!("{os}/{arch}/{id}");
-        let (_, file) = plan.expected.get(&key).ok_or_else(|| format!("unplanned build {key}"))?;
+        let expected = plan.expected.get(&key).ok_or_else(|| format!("unplanned build {key}"))?;
         if (fields.contains_key("version") && string(fields, "version")? != plan.version)
-            || (fields.contains_key("file_name") && string(fields, "file_name")? != *file)
+            || (fields.contains_key("file_name") && string(fields, "file_name")? != expected.file)
         {
             return Err(format!("wrong package or version for {key}"));
         }
@@ -276,7 +290,7 @@ fn evidence(dir: &Path, packages: &Path, plan: &mut Plan<'_>) -> Result<Evidence
             return Err(format!("successful build for {key} requires version or file_name"));
         }
         if success {
-            unchanged(&key, file, fields, packages, &mut named)?;
+            unchanged(&key, &expected.files, fields, packages, &mut named)?;
         }
         if results.insert(key, success).is_some() {
             return Err("duplicate build result".into());
@@ -320,7 +334,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     if doc != super::generate(&opts)? {
         return Err("PLAN-MISMATCH the plan is not the one of the matrix, apps and phase".into());
     }
-    if !plan.expected.values().any(|(tier, _)| *tier == Tier::Tier1) {
+    if !plan.expected.values().any(|e| e.tier == Tier::Tier1) {
         return Err("cannot release a plan without a Tier 1 package".into());
     }
     let channel = Channel::parse(required(&opts, "--channel")?).ok_or("invalid release channel")?;
@@ -335,8 +349,8 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     let known: BTreeSet<&str> = plan
         .expected
         .iter()
-        .filter(|(key, (tier, _))| *tier == Tier::Tier1 && results.get(*key) != Some(&true))
-        .map(|(_, (_, file))| *file)
+        .filter(|(key, e)| e.tier == Tier::Tier1 && results.get(*key) != Some(&true))
+        .flat_map(|(_, e)| e.files.iter().map(String::as_str))
         .collect();
     let strange: Vec<String> = unnamed(files_dir, results_dir, &named)?
         .into_iter()
@@ -345,9 +359,9 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         .collect();
     let mut blocked = Vec::new();
     let mut notes = Vec::new();
-    for (key, (tier, _)) in &plan.expected {
+    for (key, e) in &plan.expected {
         if results.get(key) != Some(&true) {
-            if *tier == Tier::Tier1 {
+            if e.tier == Tier::Tier1 {
                 blocked.push(key.as_str());
             } else {
                 notes.push(key.as_str());

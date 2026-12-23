@@ -245,6 +245,18 @@ struct Planned {
     tier: String,
 }
 
+/// The names of a planned package and of the variants the package builders write beside it. The same in
+/// `rel pkg-gate`, so that no variant is missed there and asked for here.
+pub(super) fn with_variants(os: &str, kind: &str, name: &str) -> Vec<String> {
+    let variants: &[(&str, &str)] = match (os, kind) {
+        ("macos", _) | ("windows", "app") => &[],
+        ("windows", _) => &[(".msi", ".zip")],
+        _ => &[(".tar.gz", ".deb"), (".tar.gz", ".rpm")],
+    };
+    let beside = variants.iter().filter_map(|(from, to)| name.strip_suffix(from).map(|stem| format!("{stem}{to}")));
+    std::iter::once(name.to_string()).chain(beside).collect()
+}
+
 /// The planned files and the variants the package builders write beside them.
 fn planned(plan: &CValue, version: &str) -> Result<BTreeMap<String, Planned>, Fail> {
     let top = as_obj(plan, "plan")?;
@@ -256,17 +268,8 @@ fn planned(plan: &CValue, version: &str) -> Result<BTreeMap<String, Planned>, Fa
         let at = format!("plan: artefacts[{i}]");
         let o = as_obj(row, &at)?;
         let name = string(o, "file_name", &at)?;
-        let mut names = vec![name.clone()];
         let (os, kind) = (string(o, "os", &at)?, string(o, "kind", &at)?);
-        let variants: &[(&str, &str)] = match (os.as_str(), kind.as_str()) {
-            ("macos", _) | ("windows", "app") => &[],
-            ("windows", _) => &[(".msi", ".zip")],
-            _ => &[(".tar.gz", ".deb"), (".tar.gz", ".rpm")],
-        };
-        for (from, to) in variants {
-            names.extend(name.strip_suffix(from).map(|stem| format!("{stem}{to}")));
-        }
-        for n in names {
+        for n in with_variants(&os, &kind, &name) {
             let facts =
                 Planned { os: string(o, "os", &at)?, arch: string(o, "arch", &at)?, tier: string(o, "tier", &at)? };
             out.insert(n, facts);
