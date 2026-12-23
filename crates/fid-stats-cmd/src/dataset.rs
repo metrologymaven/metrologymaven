@@ -636,6 +636,9 @@ pub struct Source {
     /// The selected characteristic model, including columns with no readings.
     pub columns: BTreeMap<String, Column>,
     pub records: Vec<Candidate>,
+    /// Characteristics of which the import of a file left out every row, at the place of the file: the readings of
+    /// `rows_left_out.0` are missing before the one that follows.
+    pub missing: Vec<Candidate>,
 }
 
 #[derive(Debug, Clone)]
@@ -999,6 +1002,16 @@ impl Snapshot {
                 unit_given: c.unit_given,
             });
         }
+        let mut no_row: BTreeMap<&str, Vec<(OrderValue, u32)>> = BTreeMap::new();
+        for gone in selected.source.missing.iter().filter(|c| selected.matches(c)) {
+            let Some(column) = columns.get_mut(gone.characteristic.as_str()) else { continue };
+            let rows = gone.rows_left_out.0;
+            column.rows_left_out = column.rows_left_out.saturating_add(rows);
+            match gone.key(def.order).filter(|_| def.order != OrderKey::RunTime) {
+                Some(key) => no_row.entry(&gone.characteristic).or_default().push((key, rows)),
+                None => column.without_place = column.without_place.saturating_add(rows),
+            }
+        }
         for col in columns.values_mut() {
             // Canonical UUID strings have fixed separators and lowercase hex digits.
             // Their lexical order is the order of the 16 UUID bytes.
@@ -1026,6 +1039,14 @@ impl Snapshot {
                     return Err(DataError::TooLarge);
                 }
                 col.gaps.extend((0..before).map(|_| first).chain((0..after).map(|_| second)));
+            }
+            for (key, rows) in no_row.remove(col.characteristic.as_str()).unwrap_or_default() {
+                let place = col.entries.partition_point(|e| e.key < key);
+                let place = u32::try_from(place).map_err(|_| DataError::TooLarge)?;
+                if col.gaps.len().saturating_add(rows as usize) > MAX_GAPS {
+                    return Err(DataError::TooLarge);
+                }
+                col.gaps.extend((0..rows).map(|_| place));
             }
             col.gaps.sort_unstable();
         }

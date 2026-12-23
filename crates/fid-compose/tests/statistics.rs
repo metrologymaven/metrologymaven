@@ -213,6 +213,36 @@ fn a_row_left_out_at_the_import_moves_no_subgroup() {
     assert_eq!((count("without_place"), count("rows_left_out")), (1.0, 1.0), "{row:?}");
 }
 
+/// One file for each part: where the only row of a characteristic is left out, no result of the file can say so.
+#[test]
+fn a_file_without_a_row_of_a_characteristic_keeps_its_place() {
+    let lab = Lab::new("stats-one-file-each");
+    fs::write(lab.0.join("in/map.json"), MAP).unwrap();
+    let yes = CValue::Bool(true);
+    for i in 1..=15 {
+        let bore = if i == 3 { "x".to_owned() } else { format!("{i}") };
+        let name = format!("p{i}.csv");
+        // With a line about the operator, which is no reading.
+        let text =
+            table([format!("P{i};Pin;{i};mm;;;"), format!("P{i};Bore;{bore};mm;;;"), "Operator: X;;;;;;".into()]);
+        fs::write(lab.0.join("in").join(&name), text).unwrap();
+        let files = [("source", s(&format!("root:src/{name}"))), ("map", s("root:src/map.json"))];
+        let how = [("source_software", s("G")), ("create_missing", yes.clone()), ("skip_bad_rows", yes.clone())];
+        lab.ok("import.results_csv@1", &[&files[..], &how[..]].concat());
+    }
+    let means = |set: &str, name: &str| {
+        let how = [("dataset", s(set)), ("char", s(name)), ("chart", s("xbar-r")), ("subgroup", s("fixed:5"))];
+        let chart = lab.ok("stats.build_control_chart@1", &how);
+        // The bits of the number.
+        let y = |p: &CValue| u64::from_str_radix(text_at(p, &["y"]).unwrap().trim_start_matches("0x"), 16).unwrap();
+        let points = list(&chart, &["location", "points"]).iter().map(|p| f64::from_bits(y(p))).collect::<Vec<_>>();
+        (points, number(&chart, &["rows_left_out"]))
+    };
+    let set = lab.everything();
+    assert_eq!(means(&set, "Pin"), (vec![3.0, 8.0, 13.0], 0.0));
+    assert_eq!(means(&set, "Bore"), (vec![8.0, 13.0], 1.0));
+}
+
 /// Nobody knows how large a value in an unknown unit is, so it goes into no index and no mean.
 #[test]
 fn a_value_in_an_unknown_unit_is_not_used() {
@@ -850,6 +880,60 @@ fn parts_are_stepped_through_and_compared() {
     lab.import("again.csv", &table(["P1;Bore;25.010;mm;;;".to_owned()]));
     let again = lab.ok("stats.compare_parts@1", &[("dataset", s(&set)), ("a", s("P1")), ("b", s("P3"))]);
     assert_eq!(at(&again, &["rows", "0", "status"]), &s("MULTIPLE_RESULTS"));
+}
+
+/// Two pieces in one run, each in its own stage: the bad one never vanishes behind the good one.
+#[test]
+fn two_pieces_of_one_run_are_both_there() {
+    let lab = Lab::new("stats-two-pieces");
+    fs::write(
+        lab.0.join("in/map.json"),
+        MAP.replace(r#""header":"part","required":true"#, r#""header":"part","required":false"#),
+    )
+    .unwrap();
+    let make = |command: &str, args: &[(&str, CValue)], name: &str| text_at(&lab.ok(command, args), &[name]).unwrap();
+    let part = make("project.create_part@1", &[("label", s("Bracket"))], "part");
+    let rev = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+    let plan = make("project.create_plan@1", &[("revision", s(&rev))], "plan");
+    let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&rev))], "run");
+    let stages = ["Piece 1", "Piece 2"]
+        .map(|label| make("project.add_stage@1", &[("run", s(&run)), ("label", s(label))], "stage"));
+    // Without a part, with the same one in both files, and with exactly the same file.
+    let same = ";Same;5;mm;1;10;CONFORMS";
+    let files = [
+        [";Bore;12;mm;1;10;NONCONFORMS", "1;Slot;12;mm;1;10;NONCONFORMS"],
+        [";Bore;5;mm;1;10;CONFORMS", "1;Slot;5;mm;1;10;CONFORMS"],
+    ];
+    for (i, (stage, rows)) in stages.iter().zip(files).enumerate() {
+        for (name, rows) in [(format!("r{i}.csv"), &rows[..]), ("same.csv".to_owned(), &[same][..])] {
+            fs::write(lab.0.join("in").join(&name), table(rows.iter().map(|r| (*r).to_owned()))).unwrap();
+            let how = [
+                ("source", s(&format!("root:src/{name}"))),
+                ("map", s("root:src/map.json")),
+                ("source_software", s("G")),
+                ("create_missing", CValue::Bool(true)),
+                ("stage", s(stage)),
+            ];
+            lab.ok("import.results_csv@1", &how);
+        }
+    }
+    let set = lab.everything();
+    let data = lab.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
+    let of = |name: &str| {
+        let is = |c: &&CValue| text_at(c, &["char"]).unwrap().ends_with(&format!("/{name}"));
+        let column = list(&data, &["chars"]).iter().find(is).unwrap();
+        let entries = list(column, &["entries"]);
+        let outcomes: Vec<String> = entries.iter().map(|e| text_at(e, &["outcome"]).unwrap()).collect();
+        let mut pieces: Vec<String> = entries.iter().map(|e| text_at(e, &["piece"]).unwrap()).collect();
+        pieces.sort();
+        pieces.dedup();
+        (outcomes, pieces.len())
+    };
+    let both = vec!["NONCONFORMS".to_owned(), "CONFORMS".to_owned()];
+    assert_eq!(of("Bore"), (both.clone(), 2));
+    // One label in one run is one part that was measured twice (D-104), and both values stay.
+    assert_eq!(of("Slot"), (both, 1));
+    assert_eq!(of("Same"), (vec!["CONFORMS".to_owned(); 2], 2));
 }
 
 /// The same characteristic of two plans is two characteristics.

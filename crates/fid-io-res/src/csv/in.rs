@@ -10,7 +10,7 @@ use crate::{
         units, xlsx,
     },
     exchange::*,
-    trans::model::{SkippedRow, SourceText},
+    trans::model::{BesideResults, SkippedRow, SourceText},
 };
 use fid_io_reg::{Budget, Principal};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,9 +55,9 @@ pub struct Plan {
 const MAX_ANGLES: usize = 10;
 /// Rows that an answer shows first.
 const SHOWN: usize = 3;
-/// `strict`: a map was given. If it is of a user, it says which line end the file has.
+/// The map of a user says which line end the file has.
 fn delimited(bytes: &[u8], d: &map::Dialect, map: Option<Origin>) -> Result<Vec<Row>> {
-    let (strict, user) = (map.is_some(), map == Some(Origin::User));
+    let user = map == Some(Origin::User);
     let text = map::decode_utf8(bytes).map_err(|_| Error::malformed(1, "utf8"))?;
     if let Some(i) = text.split('\n').position(|s| s.len() > LINE) {
         return Err(Error::malformed(i + 1, "line_limit"));
@@ -104,12 +104,11 @@ fn delimited(bytes: &[u8], d: &map::Dialect, map: Option<Origin>) -> Result<Vec<
             if s.len() > LINE {
                 return Err(Error::malformed(line, "line_limit"));
             }
-            // Without a map an empty line is no row.
-            let cells = if s.trim().is_empty() && !strict {
+            // Without a map an empty line is no row, and with one the import says what it is.
+            let cells = if s.trim().is_empty() {
                 Vec::new()
             } else {
-                d.decode_record(s)
-                    .map_err(|_| Error::malformed(line, if s.trim().is_empty() { "empty_line" } else { "record" }))?
+                d.decode_record(s).map_err(|_| Error::malformed(line, "record"))?
             };
             let width = cells.len();
             // Only in the first row an empty cell says something: that its column has no heading.
@@ -593,8 +592,10 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let shown = |i: usize| header(i).map_or_else(|| format!("column {}", i + 1), |h| h.chars().take(100).collect());
     let of_numbers = slots.iter().filter(|(c, _)| c.field.field_type() == FieldType::Decimal);
     let units_named = units::Named::new(of_numbers.filter_map(|(c, i)| Some((c.field, header(*i)?))));
-    if let Some(column) = units_named.contradiction(input.unit.filter(|_| !guessed)) {
-        return Err(Error { code: "headings_unclear", at: heading_row.line.to_string(), column });
+    warnings.extend(units_named.unknown().map(|text| ("unit_of_heading_unknown", text)));
+    let given = input.unit.filter(|_| !guessed).and_then(|given| units_named.against_given(given));
+    if let Some(column) = units_named.contradiction().or(given) {
+        return Err(Error { code: "units_contradict", at: heading_row.line.to_string(), column });
     }
     // Which column is what the map says, and the heading of the values their unit, as it does without a map.
     let unit_of_headings = unit_of_headings.or_else(|| units_named.of_values().filter(|_| !guessed));
@@ -731,6 +732,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let mut dropped = vec![];
     let mut skipped = vec![];
     let mut left_out = vec![];
+    let mut doubt = None;
     let mut values = vec![];
     let mut normalized = 0;
     let mut software = None;
@@ -755,6 +757,9 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             format!("{cell} stands under \"{}\"", shown(i))
         };
         let mut parse = || -> Result<_> {
+            if row.cells.is_empty() {
+                return Err(Error::malformed(row.line, "empty_line"));
+            }
             let wide = row.cells.iter().rfind(|(_, c)| !c.trim().is_empty()).map(|(i, _)| *i);
             // Between commas an empty cell too can come from a number that was split at its comma.
             let split = commas && map.dialect().header() && row.width > heading_row.width;
@@ -956,6 +961,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             if let Some(column) = unit.and_then(|unit| units_named.against(unit, |f| fields.contains_key(&f))) {
                 return Err(Error { code: "unit_not_of_heading", at: row.line.to_string(), column });
             }
+            doubt = doubt.take().or_else(|| unit.and_then(|unit| units_named.doubt(unit, |f| fields.contains_key(&f))));
             Ok((result, of_table))
         };
         match parse() {
@@ -985,13 +991,18 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                     let (_, i) = slots.iter().find(|(c, _)| c.field == field)?;
                     row.cells.get(i).filter(|s| !s.trim().is_empty()).map(|s| SourceText::new(s))
                 };
-                // An empty line is no reading.
-                if row.cells.values().any(|cell| !cell.trim().is_empty()) {
-                    left_out.push((values.len(), characteristic_of(&row, &said, feature, input)));
+                // An empty line or a remark is no reading: it has no value and names no characteristic.
+                let name = characteristic_of(&row, &said, feature, input);
+                if name.is_some() || said(Field::Actual).is_some() {
+                    left_out.push((values.len(), name));
                 }
                 skipped.push(SkippedRow {
                     at: e.at.clone(),
-                    column: e.column.lines().next().unwrap_or_default().to_owned(),
+                    // A field, and not the sentence about it.
+                    column: match e.code {
+                        "unit_not_of_heading" => "unit".to_owned(),
+                        _ => e.column.lines().next().unwrap_or_default().to_owned(),
+                    },
                     reason: e.code,
                     characteristic: said(Field::CharacteristicId).or_else(|| said(Field::CharacteristicName)),
                     value: said(Field::Actual),
@@ -1046,8 +1057,10 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             format!("{}{more}: not known as passed or failed, so these results decide nothing", words.join(", "));
         warnings.push(("status_not_known", text));
     }
-    crate::trans::model::place_left_out(&mut values, &left_out);
-    let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, (vec![], skipped), &unit_place)?;
+    warnings.extend(doubt.map(|text| ("unit_of_heading_unclear", text)));
+    let gone = crate::trans::model::place_left_out(&mut values, &left_out);
+    let beside = BesideResults { skipped, gone, ..Default::default() };
+    let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, beside, &unit_place)?;
     warnings.splice(..0, said);
     if !guessed {
         batch.map = Some(map.identity().to_cvalue());

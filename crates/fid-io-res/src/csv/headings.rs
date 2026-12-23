@@ -8,6 +8,7 @@ use super::limits;
 use super::map::{self, ColumnMap, Field};
 use super::r#in::{is_unit, Kind, Row};
 use super::reading::{headings_mark, Reading, FIRST_ROWS};
+use super::units::is_known_unit;
 use crate::exchange::{Error, Result};
 use fid_canon::CValue::{self, Arr, Bool, Num, Obj, Str};
 use std::collections::{BTreeMap, BTreeSet};
@@ -72,16 +73,6 @@ fn words(heading: &str) -> (String, Option<String>) {
         }
     }
     (plain, unit)
-}
-
-/// The unit that a heading names: one that [`words`] sees, or any known one in brackets behind it. In square brackets
-/// every other word is one too, though nobody knows which.
-pub(super) fn heading_unit(heading: &str) -> Option<String> {
-    let text = heading.trim();
-    let inside = |open, close| Some(text.strip_suffix(close)?.rsplit_once(open)?.1.trim());
-    let bracket = inside('[', ']').filter(|unit| !matches!(unit_word(unit), UnitWord::None));
-    let bracket = bracket.or_else(|| inside('(', ')').filter(|unit| unit_as_read(unit).is_some_and(|u| u != "1")));
-    words(&heading.replace('_', " ")).1.or_else(|| bracket.map(str::to_owned))
 }
 
 /// What each heading can say, in English, German, French, Spanish and Italian.
@@ -346,11 +337,6 @@ pub(super) enum UnitWord {
 }
 
 pub(super) fn unit_word(text: &str) -> UnitWord {
-    const OTHERS: &str = "nm|dm|km|mrad|rad|grad|gon|arcmin|arcsec|sec|min|s|ms|h|g|kg|mg|t|n|kn|mn|nmm|ncm|knm|mnm|\u{b5}nm|\u{3bc}nm|mn\u{b7}m|\u{b5}m\u{b2}|um2|in\u{b2}|in2|inch\u{b2}|in\u{b3}|in3|mm\u{2074}|mm4|m/m|n\u{b7}m|n*m|n.m|\
-        kn\u{b7}m|kgf|pa|kpa|mpa|gpa|bar|mbar|psi|n/mm\u{b2}|n/mm2|mm\u{b2}|mm2|mm^2|cm\u{b2}|cm2|m\u{b2}|m2|mm\u{b3}|mm3|\
-        cm\u{b3}|cm3|l|ml|%|\u{2030}|ppm|\u{b0}c|\u{b0}f|k|c|deg c|deg f|hrc|hrb|hra|hrbw|hb|hbw|hv|hv1|hv10|hv30|shore a|\
-        shore d|sha|shd|db|db(a)|v|mv|a|ma|w|kw|ohm|\u{3c9}|\u{2126}|hz|khz|rpm|1/min|j|pcs|pc|st|stk|ea|count|1|m/s|mm/s|\
-        m/s\u{b2}|mm/m|\u{b5}m/m|\u{3bc}m/m|um/m|lb|lbs|lbf|oz|in-lb|ft-lb|in-lbs|ft-lbs|\u{b5}in|\u{3bc}in|uin";
     let text = text.trim();
     // `[mm]` and `(mm)`.
     let inside = [('[', ']'), ('(', ')')].iter().find_map(|(a, b)| text.strip_prefix(*a)?.strip_suffix(*b));
@@ -366,7 +352,7 @@ pub(super) fn unit_word(text: &str) -> UnitWord {
     if is_one_of(&lower, "\u{b0}|deg|degs|degree|degrees") {
         return UnitWord::Known("deg".to_owned());
     }
-    if is_one_of(&lower, OTHERS) {
+    if is_known_unit(text) {
         return UnitWord::Known(text.to_owned());
     }
     const SPELLED: [&str; 12] = [
@@ -411,12 +397,6 @@ fn nearly(a: &str, b: &str) -> bool {
     }
 }
 
-/// Whether a text is a unit that this program knows, or says that there is none. Of a value in any other one nobody
-/// can say how large it is, so it is held against no limit and goes into no statistics.
-pub fn is_known_unit(text: &str) -> bool {
-    matches!(unit_word(text), UnitWord::Known(_) | UnitWord::None)
-}
-
 /// [`unit_word`], if it is known.
 pub(super) fn unit_as_read(text: &str) -> Option<String> {
     match unit_word(text) {
@@ -452,6 +432,15 @@ pub(super) fn same_unit(a: &str, b: &str) -> bool {
 /// A unit that stands above the headings beside a word for it, as in `Units; inch`, `Units: inch` or
 /// `Dimensions in inch`.
 fn unit_above(rows: &[Row]) -> Option<String> {
+    unit_beside_its_word(rows, is_unit)
+}
+
+/// The same with every unit that is known, such as `Unit: N`.
+pub(super) fn any_unit_in(row: &Row) -> Option<String> {
+    unit_beside_its_word(std::slice::from_ref(row), |cell| unit_as_read(cell).is_some_and(|unit| unit != "1"))
+}
+
+fn unit_beside_its_word(rows: &[Row], is_unit: impl Fn(&str) -> bool) -> Option<String> {
     let is_word = |text: &str| {
         let text = words(text).0;
         name(&text) == Some(Name::Is(Field::Unit))

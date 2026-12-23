@@ -258,6 +258,48 @@ fn a_changed_callout_does_not_keep_its_old_requirement() {
     assert!(notes[1].contains("revision A, where the callout is 18.50"), "{notes:?}");
 }
 
+/// What happens to the balloons of the earlier drawing later says nothing about the characteristic.
+#[test]
+fn a_change_on_the_old_drawing_does_not_lift_the_refusal() {
+    let p = Part::new("balloons-old-drawing");
+    let lab = &p.lab;
+    let (a, _) = p.import("auto/vector_bracket.pdf", "A");
+    let how = [("drawing_rev", s(&a)), ("dialect", s("ISO")), ("default_unit", s("mm"))];
+    let all = lab.ok("report.propose_balloons@1", &how);
+    let is = |x: &&CValue| text_at(x, &["callout", "raw_text", "text"]).unwrap() == "60.00 \u{b1}0.05";
+    let proposal = list(&all, &["proposals"]).iter().find(is).unwrap();
+    let at = |key: &str| at(proposal, &[key]).clone();
+    let given = [
+        ("plan", s(&p.plan)),
+        ("dialect", s("ISO")),
+        ("characteristic", at("characteristic")),
+        ("drawing_rev", s(&a)),
+        ("sheet", at("sheet")),
+        ("anchor", at("anchor")),
+        ("label", at("label")),
+    ];
+    let first = text_at(&lab.ok("report.add_char_balloon@1", &given), &["balloon", "id"]).unwrap();
+    let carry = |from: &str, to: &str| lab.ok("report.carry_drawing_balloon@1", &[("from", s(from)), ("to", s(to))]);
+    let refused = |rev: &str| {
+        let out = [("drawing_rev", s(rev)), ("out_dir", s("root:work"))];
+        let why = lab.refused("report.export_balloon_pack@1", &out);
+        assert!(
+            why.contains("report.callout_changed") && why.contains("revision A, where the callout is 60.00"),
+            "{why}"
+        );
+    };
+    let b = p.import("auto/vector_bracket_b.pdf", "B").0;
+    let second = text_at(&carry(&a, &b), &["carried", "0", "to"]).unwrap();
+    refused(&b);
+    lab.ok("report.move_balloon@1", &[("balloon", s(&first)), ("anchor", point(1000, 1000))]);
+    refused(&b);
+    let c = p.import("auto/vector_bracket_b.pdf", "C").0;
+    carry(&b, &c);
+    lab.ok("report.remove_balloon@1", &[("balloon", s(&second))]);
+    lab.ok("report.remove_balloon@1", &[("balloon", s(&first))]);
+    refused(&c);
+}
+
 /// The preview of a carry writes nothing, and the carry can follow.
 #[test]
 fn the_preview_of_a_carry_leaves_no_entry() {

@@ -72,7 +72,8 @@ impl fmt::Display for PackError {
                 }
                 f.write_str(
                     ". Make the characteristic that this drawing asks for and link the balloon to it, or remove the \
-                     balloon and add one from the proposals for this drawing",
+                     balloon and add one from the proposals for this drawing. If the callout has only moved, move the \
+                     balloon to it",
                 )
             }
             PackError::NoBalloons | PackError::NotPdf => f.write_str(self.code()),

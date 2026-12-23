@@ -244,6 +244,12 @@ pub struct Said {
     pub limits: Option<Limits>,
 }
 
+/// The characteristic of a label, as its result has it. `None` if there is none.
+fn characteristic(label: &str, input: &Input<'_>) -> Option<String> {
+    let label = Some(label.trim()).filter(|l| !l.is_empty())?;
+    Some(input.link(Some(label), Some(label)).unwrap_or_else(|_| label.to_owned()))
+}
+
 pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     if bytes.len() > exchange::MAX_INPUT {
         return Err("limit_exceeded".into());
@@ -282,8 +288,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
             [] => "it has no number",
             _ => "it has more than one number",
         };
-        let label = Some(row.label.as_str()).filter(|l| !l.trim().is_empty());
-        left_out.push((read.len(), label.map(|l| input.link(Some(l), Some(l)).unwrap_or_else(|_| l.to_owned()))));
+        left_out.push((row.line, characteristic(&row.label, input)));
         // A report names what the file has and this import does not.
         skipped.push(SkippedRow {
             at: row.line.to_string(),
@@ -423,8 +428,23 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     }
     header(&output, &mut warnings);
     unread(&output.unread, &mut warnings);
-    crate::trans::model::place_left_out(&mut rows, &left_out);
-    let mut batch = input.batch(bytes, "results_dmis", None, &rows, (vec![], skipped), &UnitPlace::Read)?;
+    // A result in a form that nobody knows is one too. Its label stands in the line.
+    let lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+    for unread in output.unread.iter().filter(|u| u.form_unknown) {
+        let line = lines.get((unread.line as usize).saturating_sub(1)).copied().unwrap_or_default();
+        let line = String::from_utf8_lossy(line);
+        if !line.trim_start().get(..3).is_some_and(|start| start.eq_ignore_ascii_case("TA(")) {
+            continue;
+        }
+        let label = line.split_once('(').and_then(|(_, rest)| rest.split_once(')')).map_or("", |(label, _)| label);
+        left_out.push((unread.line, characteristic(label, input)));
+    }
+    left_out.sort_by_key(|(line, _)| *line);
+    let before = |line: u32| rows.partition_point(|r| r.source_line.is_some_and(|l| l < line));
+    let left_out: Vec<_> = left_out.into_iter().map(|(line, name)| (before(line), name)).collect();
+    let gone = crate::trans::model::place_left_out(&mut rows, &left_out);
+    let beside = crate::trans::model::BesideResults { skipped, gone, ..Default::default() };
+    let mut batch = input.batch(bytes, "results_dmis", None, &rows, beside, &UnitPlace::Read)?;
     batch.dropped = dropped;
     batch.normalized = normalized;
     batch.warnings.splice(..0, warnings);

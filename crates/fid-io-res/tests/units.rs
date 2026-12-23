@@ -208,7 +208,8 @@ fn tables_in_every_unit_at_every_place() {
                 // A map knows the column whatever its heading says.
                 let by_place = place.starts_with("heading") && unit == "Hundertstel";
                 if by_place {
-                    assert_eq!(mapped, "no unit CONFORMS INSIDE", "{place} {kind}");
+                    let want = if place.ends_with("mm") { "refused" } else { "no unit CONFORMS INSIDE" };
+                    assert_eq!(mapped, want, "{place} {kind}");
                 } else {
                     // A map keeps the word of a cell as it stands.
                     got.push(("map", mapped.replace("inch ", "in ")));
@@ -252,6 +253,42 @@ fn a_line_above_the_table_holds_for_every_reading() {
             assert_eq!(got, want, "{unit}");
         }
     }
+}
+
+/// A unit that is no length above the table contradicts a reading in mm too, if no other line agrees with it.
+#[test]
+fn a_line_with_another_kind_of_unit_is_not_passed_over() {
+    let input = input();
+    let table = |above: &str| format!("{above}Characteristic;Actual\nBore;5\n").into_bytes();
+    let mm = csv::import(&table("Units: mm\n"), None, None, false, &input).unwrap().shown.unwrap().reading;
+    let any = Reading { file: None, ..mm };
+    let read = |above: &str| said(csv::read(&table(above), csv::How::Reading(&any), None, false, &input));
+    for above in ["Units: deg\n", "Unit: N\n", "Units;kN\n", "Units: mm\nUnits: inch\n"] {
+        assert_eq!(read(above), "refused", "{above}");
+    }
+    for above in ["", "Units: mm\n", "Units: deg\nUnits: mm\n", "Unit: mm\nUnit: N\n", "Operator: N\n"] {
+        assert_eq!(read(above), "mm NOT_DECIDABLE UNDECIDABLE", "{above}");
+    }
+}
+
+/// A result in a form that nobody knows is no result, but it was a reading of its characteristic.
+#[test]
+fn a_dmis_line_that_is_not_read_keeps_its_place() {
+    let line =
+        |i: u32| if i == 3 { "TA(A)=TOL/FLAT,INTOL\n".to_owned() } else { format!("TA(A)=TOL/FLAT,{i}.0,INTOL\n") };
+    let lines: String = (1..=5).map(line).collect();
+    let text = format!("DMISMN/'x',05.3\nFILNAM/'x',05.3\nUNITS/MM,ANGDEC\nT(A)=TOL/FLAT,9.0\n{lines}ENDFIL\n");
+    let how = dmis::Said { sizes: None, limits: None };
+    let batch = dmis::import(text.as_bytes(), how, &input()).unwrap();
+    let results = batch.transcription.results();
+    let noted =
+        |i: usize| String::from_utf8(results[i].to_canonical_json().unwrap()).unwrap().contains("rows_left_out");
+    assert_eq!(
+        (results.len(), (0..4).map(noted).collect::<Vec<_>>()),
+        (4, vec![false, false, true, false]),
+        "{:?}",
+        batch.warnings
+    );
 }
 
 #[test]

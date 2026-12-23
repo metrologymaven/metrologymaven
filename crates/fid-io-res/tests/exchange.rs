@@ -1577,7 +1577,7 @@ fn a_map_does_not_overrule_the_unit_of_a_heading() {
         let input = Input { unit, ..shop() };
         csv::import(text.as_bytes(), Some(&map(column)), None, false, &input).map(|_| ()).map_err(|e| e.code)
     };
-    let refused = Err("headings_unclear");
+    let refused = Err("units_contradict");
     assert_eq!(of("Name;Actual [in];LSL\nBore;0.5;0.4\n", Some("mm"), false), refused);
     assert_eq!(of("Name;Actual;LSL [in]\nBore;0.5;0.4\n", Some("mm"), false), refused);
     assert_eq!(of("Name;Actual [in];LSL [mm]\nBore;0.5;0.4\n", None, false), refused);
@@ -1617,4 +1617,138 @@ fn a_row_left_out_is_noted_beside_its_own_results() {
     };
     let slot = format!("{head}A;1;1;mm\nB;1;1;mm\nSlot;2;1;mm\nA;3;1;mm\n");
     assert_eq!(of(&slot, &known), ["-", "-", "-"]);
+}
+
+/// Nothing is converted, so a value is held against limits in its own unit or against none.
+#[test]
+fn a_map_holds_every_heading_against_the_unit_of_the_row() {
+    let map = {
+        let fields = ["characteristic_name", "actual", "unit", "lower_limit", "upper_limit", "status"];
+        let column = |(i, f): (usize, &&str)| format!(r#"{{"field":"{f}","index":{i},"required":{}}}"#, i < 2);
+        let columns: Vec<String> = fields.iter().enumerate().map(column).collect();
+        let text = format!(
+            r#"{{"schema":"colmap@1","id":"m","version":"1.0.0","layout":"long","dialect":{{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"}},"columns":[{}]}}"#,
+            columns.join(",")
+        );
+        load_user_map_bytes(text.as_bytes()).unwrap()
+    };
+    let req = Input { software: Some("S"), ..input() };
+    let read = |head: &str, unit: &str, skip| {
+        let unit = if unit.contains('"') { "\"\"\"\"" } else { unit };
+        let text = format!("{head}\nBore;5.1;{unit};1;10;CONFORMS\n");
+        csv::import(text.as_bytes(), Some(&map), None, skip, &req)
+    };
+    let said = |head: &str, unit: &str| match read(head, unit, false) {
+        Err(e) => format!("{} {}", e.code, e.column),
+        Ok(batch) => {
+            let one = &batch.transcription.results()[0];
+            format!("{} {}", one.outcome().as_str(), one.side().as_str())
+        }
+    };
+    const LIMITS: &str = "Name;Actual;Unit;Lower limit [mm];Upper limit [mm];Status";
+    const VALUE: &str = "Name;Actual [mm];Unit;Lower limit;Upper limit;Status";
+    const BARE: &str = "Name;Actual;Unit;Lower limit;Upper limit;Status";
+    for head in [LIMITS, VALUE, "Name;Actual;Unit;LSL (mm);USL mm;Status"] {
+        for unit in ["dm", "nm", "um", "\u{b5}m", "in", "inch", "cm", "m", "uin", "km", "Hundertstel", "mmm"] {
+            let said = said(head, unit);
+            assert!(said.starts_with("unit_not_of_heading") && said.contains("names the unit mm"), "{unit}: {said}");
+            assert!(
+                said.contains(&format!("the unit of the row is {unit}.")) && said.contains("in the file"),
+                "{said}"
+            );
+            // With bad rows left out it is named, and nothing of it is stored.
+            let batch = read(head, unit, true).unwrap();
+            assert_eq!((batch.transcription.results().len(), batch.dropped.len()), (0, 1));
+        }
+        for unit in [
+            "mm",
+            "MM",
+            "[mm]",
+            "Millimeter",
+            "deg",
+            "\u{b0}",
+            "N",
+            "Nm",
+            "N\u{b7}m",
+            "%",
+            "HRC",
+            "-",
+            "n.a.",
+            "HV0.5",
+            "",
+        ] {
+            assert_eq!(said(head, unit), "CONFORMS INSIDE", "{unit}");
+        }
+    }
+    for unit in ["mm", "in", "dm", "deg", "N/mm2", "\u{b5}m\u{b2}", ""] {
+        assert_eq!(said(BARE, unit), "CONFORMS INSIDE", "{unit}");
+    }
+    for unit in ["Hundertstel", "widgets", "m\u{200b}m"] {
+        assert_eq!(said(BARE, unit), "NOT_DECIDABLE UNDECIDABLE", "{unit}");
+    }
+    let batch = read(BARE, "widgets", false).unwrap();
+    assert_eq!(batch.transcription.results()[0].reason().unwrap().as_str(), "unit_unknown");
+    let cell =
+        |text: &str| if text.contains('"') { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_owned() };
+    let limits = |low: &str, high: &str| format!("Name;Actual;Unit;{};{};Status", cell(low), cell(high));
+    let mut wrong = Vec::new();
+    // Not every bracket is a unit, and the same unit has many spellings.
+    for (high, unit) in [
+        ("USL (max)|USL [3s]|USL [spec]|USL [T1]|USL (C)|USL [H]|USL [C]|Limit [DIN 7168]|Limit (min)|USL [CAD]|USL [1]", "mm"),
+        ("Nominal (N)|USL [S]|USL (L)|USL [A]|Wert (Mittel)|Soll|USL PA|USL HB|USL|Maximum|Limit at 20|Abstand um 5", "mm"),
+        ("USL [mm]|[mm] USL|USL mm abs|USL in mm|USL [in mm]|USL_mm|USL-mm|USL.mm|USLmm|USL{mm}|USL [\u{339c}]", "mm"),
+        ("USL [mm]|USL mm", "deg|N|Nm|HRC|%|N/mm\u{b2}|\u{b0}C|bar|St\u{fc}ck"),
+        ("USL [Nm]|USL Nm", "N\u{b7}m|N m|Nm"),
+        ("USL [mm2]|USL [mm\u{b2}]", "mm\u{b2}|mm^2|mm2"),
+        ("USL [\u{b0}]|USL [deg]|USL deg", "\u{b0}|deg|Grad"),
+        ("USL [N/mm]|USL N/mm", "N/mm"),
+        ("USL [in]|USL_in|USL (inch)|USL [\"]", "in|inch|\""),
+        ("USL [HV10]", "HV 10"),
+        ("USL (g)", "g|mm"),
+    ] {
+        for (high, unit) in high.split('|').flat_map(|h| unit.split('|').map(move |u| (h, u))) {
+            let said = said(&limits("LSL", high), unit);
+            wrong.extend((said != "CONFORMS INSIDE").then(|| format!("{high} with {unit}: {said}")));
+        }
+    }
+    for (high, unit) in [
+        ("USL [\u{b5}m] ISO|USL \u{b5}m abs|[\u{b5}m] USL|\u{3bc}m USL|USL in \u{b5}m|USL [in inch]|USL [Hundertstel]|USL [tenth]", "mm"),
+        ("USL [1/100mm]|USL [1/100 mm]|USL [0.001mm]|USL [x0.01mm]|USL (Hundertstel mm)|USL [\u{b5}]|USL_in|USL \u{b0}C", "mm"),
+        ("USL bar|USL MPa|USL N/mm\u{b2}|USL um abs|um USL|nm USL|USL nm abs|USL mil abs|USL deg abs|USL [cNm]|USL [N/mm]", "mm"),
+        ("USL [N/mm]|USL [cN]|USL [kN]|USL [Nm]", "N"),
+        ("USL [mm/\u{b0}]", "mm"),
+        ("USL [1/1000 inch]|USL (1/1000\")|USL [thousandth]|USL [mil]", "inch"),
+        ("USL [10\u{b5}m]|USL [mm]", "\u{b5}m"),
+        ("USL [cNm]|USL [kN]", "Nm"),
+        ("USL (g)", "kg"),
+        ("USL (mA)", "A"),
+        ("USL [A]", "mA"),
+        ("USL [min]", "s"),
+        ("USL [kV]", "V"),
+        ("USL [\u{b0}]|USL [%]", "mm"),
+        ("USL [deg]", "arcmin|\u{2032}|N"),
+        ("USL-mm|USL.mm|USLmm|USL{mm}|USL [\u{339c}]|USL \u{ff08}\u{ff4d}\u{ff4d}\u{ff09}|USL mm", "dm"),
+    ] {
+        for (high, unit) in high.split('|').flat_map(|h| unit.split('|').map(move |u| (h, u))) {
+            let said = said(&limits("LSL", high), unit);
+            wrong.extend((!said.starts_with("unit_not_of_heading")).then(|| format!("{high} with {unit}: {said}")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(said(&limits("LSL", "USL [mm|\u{b0}]"), "dm").starts_with("unit"));
+    // What is not understood is said, and what can be read in two ways too.
+    let batch = read(&limits("LSL", "USL [N]"), "Nm", false).unwrap();
+    assert!(
+        batch.warnings.iter().any(|w| w.0 == "unit_of_heading_unclear" && w.1.contains("N in")),
+        "{:?}",
+        batch.warnings
+    );
+    let batch = read(&limits("LSL", "USL [spec]"), "mm", false).unwrap();
+    assert!(
+        batch.warnings.iter().any(|w| w.0 == "unit_of_heading_unknown" && w.1.contains("spec in")),
+        "{:?}",
+        batch.warnings
+    );
+    let two = said("Name;Actual [in];Unit;Lower limit [mm];Upper limit [mm];Status", "");
+    assert!(two.starts_with("units_contradict") && two.contains("in and mm"), "{two}");
 }

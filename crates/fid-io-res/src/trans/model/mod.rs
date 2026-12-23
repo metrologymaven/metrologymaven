@@ -427,12 +427,14 @@ pub struct LeftOut {
 }
 
 /// Notes at the results where rows were left out: `out` has for each of them how many of `rows` stand before it,
-/// ascending, and its characteristic. One that names none can be of any characteristic, so each of them gets it. A
-/// characteristic of which no row is left has no result that could say so; the record of the import does.
-pub(crate) fn place_left_out(rows: &mut [SourceRow], out: &[(usize, Option<String>)]) {
+/// ascending, and its characteristic. One that names none can be of any characteristic, so each of them gets it.
+/// Returned are the characteristics of which no row is left, for the record of the import: no result can say it.
+pub(crate) fn place_left_out(rows: &mut [SourceRow], out: &[(usize, Option<String>)]) -> Vec<(SourceText, u32)> {
     if out.is_empty() {
-        return;
+        return Vec::new();
     }
+    let written: BTreeMap<String, &str> =
+        out.iter().filter_map(|(_, name)| name.as_deref()).map(|name| (key_form(name), name.trim())).collect();
     let mut waiting: BTreeMap<String, u32> = BTreeMap::new();
     let mut nameless = 0_u32;
     // The last result of each characteristic, and how many nameless ones it has seen.
@@ -460,6 +462,16 @@ pub(crate) fn place_left_out(rows: &mut [SourceRow], out: &[(usize, Option<Strin
             row.left_out.after = waiting.remove(&name).unwrap_or(0).saturating_add(nameless.saturating_sub(seen));
         }
     }
+    waiting.iter().filter_map(|(key, n)| Some((SourceText::new(written.get(key)?), *n))).collect()
+}
+
+/// What stands in the file and in no result.
+#[derive(Debug, Clone, Default)]
+pub struct BesideResults {
+    pub raw: Vec<SourceText>,
+    pub skipped: Vec<SkippedRow>,
+    /// The characteristics of which every row was left out, with the number of their rows.
+    pub gone: Vec<(SourceText, u32)>,
 }
 
 /// One transcription record per source file.
@@ -468,6 +480,7 @@ pub struct TranscriptionRecord {
     raw_fields: Vec<SourceText>,
     skipped: Vec<SkippedRow>,
     skipped_count: usize,
+    gone: Vec<(SourceText, u32)>,
     id: Uuid,
     source_software: SourceText,
     source_version: SourceText,
@@ -801,6 +814,7 @@ fn build_record(source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcriptio
         raw_fields: vec![],
         skipped: vec![],
         skipped_count: 0,
+        gone: vec![],
         id,
         source_software: SourceText::new(&source.software),
         source_version: SourceText::new(version),
@@ -817,7 +831,7 @@ fn build_record(source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcriptio
 /// `version`, `imported_at`, `format`. Rows are never an error: each unusable row becomes
 /// a [`Dropped`] entry.
 pub fn transcribe(rows: &[SourceRow], source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcription, TransError> {
-    transcribe_with_fields(rows, source, ids, Vec::new(), Vec::new())
+    transcribe_with_fields(rows, source, ids, BesideResults::default())
 }
 
 fn shortened(text: &SourceText) -> SourceText {
@@ -834,15 +848,16 @@ pub fn transcribe_with_fields(
     rows: &[SourceRow],
     source: &SourceInfo,
     ids: &IdService<'_>,
-    raw: Vec<SourceText>,
-    mut skipped: Vec<SkippedRow>,
+    beside: BesideResults,
 ) -> Result<Transcription, TransError> {
+    let BesideResults { raw, mut skipped, gone } = beside;
     if rows.len() > MAX_ROWS || raw.len() > MAX_ROWS || skipped.len() > MAX_ROWS {
         return Err(TransError::TooManyRows);
     }
     let mut record = build_record(source, ids)?;
     record.raw_fields = raw;
     record.skipped_count = skipped.len();
+    record.gone = gone;
     skipped.truncate(MAX_SKIPPED);
     for row in &mut skipped {
         for text in [&mut row.characteristic, &mut row.value, &mut row.status].into_iter().flatten() {
@@ -880,7 +895,7 @@ pub fn transcribe_with_fields(
             dropped.push(drop(DropReason::DuplicateRowKey));
             continue;
         }
-        let known = row.unit.as_deref().is_none_or(crate::csv::headings::is_known_unit);
+        let known = row.unit.as_deref().is_none_or(crate::csv::units::is_known_unit);
         let side = if known { side_of(&value, &row.lower_limit, &row.upper_limit) } else { Side::Undecidable };
         let worded = !blank(&row.status_text);
         let not_decidable = |r| (Outcome::NotDecidable, Some(r));

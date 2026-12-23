@@ -87,6 +87,12 @@ pub(in crate::trans) fn record_value(r: &TranscriptionRecord) -> CValue {
             fields.insert("skipped_rows".into(), CValue::Arr(r.skipped.iter().map(row).collect()));
             fields.insert("skipped_row_count".into(), CValue::U64(r.skipped_count as u64));
         }
+        if !r.gone.is_empty() {
+            let one = |(name, rows): &(SourceText, u32)| {
+                obj([("characteristic", t(name)), ("rows", CValue::U64((*rows).into()))])
+            };
+            fields.insert("characteristics_left_out".into(), CValue::Arr(r.gone.iter().map(one).collect()));
+        }
     }
     value
 }

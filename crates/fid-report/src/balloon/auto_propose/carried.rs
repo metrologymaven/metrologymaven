@@ -7,13 +7,12 @@
 use super::command::{is_near, is_on};
 use crate::balloon::auto_parse::{parse_sheet, Drawn, NoteTag};
 use crate::balloon::auto_text::{extract_drawing_page, ExtractDrawingTextParams, SheetRect};
-use crate::balloon::register::{Balloon, BalloonEvent, BalloonRegister};
-use crate::balloon::sheet::{
-    BalloonId, DrawingBlobBackend, DrawingEvent, DrawingRevId, DrawingStore, SheetId, SheetPoint,
-};
+use crate::balloon::register::{BalloonEvent, BalloonRegister};
+use crate::balloon::sheet::{BalloonId, DrawingBlobBackend, DrawingRevId, DrawingStore, SheetId, SheetPoint};
 use crate::doc::model::obj;
 use fid_canon::CValue;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// Most characters of a callout in a message.
 const SHOWN: usize = 80;
@@ -21,8 +20,9 @@ const SHOWN: usize = 80;
 /// What the drawing says at a carried balloon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AtBalloon {
-    /// The same text as on the revision that the characteristic is from.
-    Same,
+    /// The same text as on the revision that the characteristic is from. Another text of the drawing may differ, such
+    /// as the date in the title block or a general tolerance in words that nobody knows here.
+    Same { others_differ: bool },
     /// Another one. The characteristic is not what this drawing asks for.
     Other { was: String, is: String },
     /// Nobody can tell without looking at both.
@@ -44,7 +44,10 @@ impl Carried {
     pub fn note(&self) -> String {
         let from = shown(&self.from);
         match &self.at {
-            AtBalloon::Same => format!("taken from drawing revision {from}, where the callout reads the same"),
+            AtBalloon::Same { others_differ } => {
+                let but = if *others_differ { "; other texts of the drawing differ and were not compared" } else { "" };
+                format!("taken from drawing revision {from}, where the callout reads the same{but}")
+            }
             AtBalloon::Other { was, is } => {
                 format!("taken from drawing revision {from}, where the callout is {was}; here it is {is}")
             }
@@ -78,19 +81,39 @@ fn shown(text: &str) -> String {
 /// The texts of a sheet: each line once, with its place.
 struct Lines {
     all: Vec<(SheetRect, String)>,
-    /// What the notes say about units and general tolerances. Both are part of a callout that states none.
-    general: BTreeSet<String>,
+    /// What the notes say about units and general tolerances, which are part of a callout that states none, and every
+    /// other note.
+    notes: Notes,
 }
 
 fn plain(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Blanks say nothing: another export of the same drawing can have others.
+fn same_text(a: &str, b: &str) -> bool {
+    let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    bare(a) == bare(b)
+}
+
+/// The texts at a point, and those right beside them.
+struct At {
+    on: String,
+    beside: String,
+}
+
+/// The notes of all sheets of a drawing, without blanks.
+#[derive(Clone, Default)]
+struct Notes {
+    general: BTreeSet<String>,
+    others: BTreeSet<String>,
+}
+
 struct Reader<'a> {
     drawings: &'a DrawingStore,
     blobs: &'a dyn DrawingBlobBackend,
     sheets: BTreeMap<SheetId, Option<Lines>>,
-    general: BTreeMap<DrawingRevId, Option<BTreeSet<String>>>,
+    whole: BTreeMap<DrawingRevId, Option<Rc<Notes>>>,
 }
 
 impl Reader<'_> {
@@ -104,40 +127,42 @@ impl Reader<'_> {
             let parsed = parse_sheet(&page.map, drawn, None).ok()?;
             // Two requirements of one line have the same text and the same place.
             let mut all: BTreeMap<Vec<u32>, (SheetRect, String)> = BTreeMap::new();
-            let mut general = BTreeSet::new();
+            let mut notes = Notes::default();
             for c in &parsed.callouts {
                 let text = plain(c.raw_text.untrusted_value().as_str());
                 all.insert(c.run_ids.clone(), (c.bbox, text));
             }
             for n in &parsed.notes {
                 let text = plain(n.raw_text.untrusted_value().as_str());
-                if n.tag != NoteTag::NoteOnly {
-                    general.insert(text.clone());
-                }
+                let bare: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+                let list = if n.tag == NoteTag::NoteOnly { &mut notes.others } else { &mut notes.general };
+                list.insert(bare);
                 all.insert(n.run_ids.clone(), (n.bbox, text));
             }
-            Some(Lines { all: all.into_values().collect(), general })
+            Some(Lines { all: all.into_values().collect(), notes })
         };
         self.sheets.entry(sheet).or_insert_with(read).as_ref()
     }
 
-    /// The notes on units and general tolerances of all sheets.
-    fn general(&mut self, rev: DrawingRevId) -> Option<BTreeSet<String>> {
-        if let Some(known) = self.general.get(&rev) {
+    /// The notes of all sheets. `None` if one of them cannot be read.
+    fn whole(&mut self, rev: DrawingRevId) -> Option<Rc<Notes>> {
+        if let Some(known) = self.whole.get(&rev) {
             return known.clone();
         }
         let sheets = self.drawings.get_revision(rev).map(|r| r.sheets.clone()).unwrap_or_default();
-        let mut all = Some(BTreeSet::new());
+        let mut all = Some(Notes::default());
         for sheet in sheets {
             all = match (all, self.lines(sheet)) {
                 (Some(mut all), Some(lines)) => {
-                    all.extend(lines.general.iter().cloned());
+                    all.general.extend(lines.notes.general.iter().cloned());
+                    all.others.extend(lines.notes.others.iter().cloned());
                     Some(all)
                 }
                 _ => None,
             };
         }
-        self.general.insert(rev, all.clone());
+        let all = all.map(Rc::new);
+        self.whole.insert(rev, all.clone());
         all
     }
 
@@ -146,7 +171,7 @@ impl Reader<'_> {
     }
 
     /// The text at a point, and those right beside it.
-    fn at(&mut self, sheet: SheetId, point: SheetPoint) -> Option<(String, Vec<String>)> {
+    fn at(&mut self, sheet: SheetId, point: SheetPoint) -> Option<At> {
         let lines = self.lines(sheet)?;
         let on: Vec<&(SheetRect, String)> = lines.all.iter().filter(|(area, _)| is_on(*area, point)).collect();
         if on.is_empty() {
@@ -159,58 +184,54 @@ impl Reader<'_> {
         let mut on: Vec<&str> = on.iter().map(|(_, text)| text.as_str()).collect();
         on.sort_unstable();
         beside.sort_unstable();
-        Some((on.join(" / "), beside))
+        Some(At { on: on.join(" / "), beside: beside.join(" / ") })
     }
 }
 
-/// Each carried balloon with the one that it was copied from and the revision of that one, and the balloons that a
-/// person linked to another characteristic since.
-struct Origins {
-    from: BTreeMap<BalloonId, (BalloonId, DrawingRevId)>,
-    linked: BTreeSet<BalloonId>,
+/// A balloon as it was at one place of the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Place {
+    sheet: SheetId,
+    anchor: SheetPoint,
 }
 
-impl Origins {
-    fn new(drawings: &DrawingStore, register: &BalloonRegister) -> Origins {
-        let mut from = BTreeMap::new();
-        for event in drawings.journal() {
-            if let DrawingEvent::CarryDrawingBalloon(event) = event {
-                from.extend(event.carried.iter().map(|(old, new)| (*new, (*old, event.from))));
+/// Where the characteristic of each balloon was read: the revision, and the place of the balloon there when it was
+/// carried away. What happened to the old balloon since says nothing about the characteristic. A balloon that was
+/// made on its revision, or linked to a characteristic by hand since, has none.
+fn origins(register: &BalloonRegister) -> BTreeMap<BalloonId, (DrawingRevId, Place)> {
+    let mut places: BTreeMap<BalloonId, Place> = BTreeMap::new();
+    let mut origins: BTreeMap<BalloonId, (DrawingRevId, Place)> = BTreeMap::new();
+    for event in register.journal() {
+        match event {
+            BalloonEvent::Add(e) => {
+                places.insert(e.id, Place { sheet: e.sheet, anchor: e.anchor });
             }
+            BalloonEvent::AddChar(e) => {
+                places.insert(e.balloon.id, Place { sheet: e.balloon.sheet, anchor: e.balloon.anchor });
+            }
+            BalloonEvent::Move { balloon, sheet, anchor, .. } => {
+                if let Some(place) = places.get_mut(balloon) {
+                    place.sheet = sheet.unwrap_or(place.sheet);
+                    place.anchor = anchor.unwrap_or(place.anchor);
+                }
+            }
+            BalloonEvent::Relink { balloon, .. } => {
+                origins.remove(balloon);
+            }
+            BalloonEvent::Carry(e) => {
+                let sheets: BTreeMap<SheetId, SheetId> = e.sheet_map.iter().copied().collect();
+                for (old, new) in &e.carried {
+                    let Some(place) = places.get(old).copied() else { continue };
+                    let origin = origins.get(old).copied().unwrap_or((e.from, place));
+                    origins.insert(*new, origin);
+                    let sheet = sheets.get(&place.sheet).copied().unwrap_or(place.sheet);
+                    places.insert(*new, Place { sheet, anchor: place.anchor });
+                }
+            }
+            BalloonEvent::Renumber { .. } | BalloonEvent::Remove { .. } => {}
         }
-        let linked = register.journal().iter().filter_map(|event| match event {
-            BalloonEvent::Relink { balloon, .. } => Some(*balloon),
-            _ => None,
-        });
-        Origins { from, linked: linked.collect() }
     }
-
-    /// Where the characteristic of a balloon was read: the revision, and the balloon there or why it says nothing.
-    /// `None` if that is the revision that the balloon is on.
-    fn of(
-        &self,
-        register: &BalloonRegister,
-        balloon: &Balloon,
-    ) -> Option<(DrawingRevId, Result<Balloon, &'static str>)> {
-        let mut found = None;
-        let mut id = balloon.id;
-        // Each step goes to an earlier carry. The count ends it in any case.
-        for _ in 0..self.from.len() {
-            if self.linked.contains(&id) {
-                break;
-            }
-            let Some((before, rev)) = self.from.get(&id).copied() else { break };
-            let Some(old) = register.get(before) else {
-                return Some((rev, Err("the balloon there was removed")));
-            };
-            if old.characteristic != balloon.characteristic {
-                return Some((rev, Err("the balloon there has another characteristic now")));
-            }
-            found = Some((rev, Ok(old.clone())));
-            id = before;
-        }
-        found
-    }
+    origins
 }
 
 /// The balloons of a drawing revision whose characteristics are from an earlier one, by number.
@@ -220,37 +241,33 @@ pub fn carried(
     register: &BalloonRegister,
     rev: DrawingRevId,
 ) -> Vec<Carried> {
-    let mut read = Reader { drawings, blobs, sheets: BTreeMap::new(), general: BTreeMap::new() };
-    let origins = Origins::new(drawings, register);
+    let mut read = Reader { drawings, blobs, sheets: BTreeMap::new(), whole: BTreeMap::new() };
+    let origins = origins(register);
     let mut out = Vec::new();
     for balloon in register.list(rev) {
-        let Some((from, old)) = origins.of(register, &balloon) else { continue };
+        let Some((from, old)) = origins.get(&balloon.id).copied() else { continue };
         let label = drawings.get_revision(from).map(|r| r.revision_label.untrusted_value().as_str().to_string());
-        let at = match old {
-            Err(why) => AtBalloon::NotCompared(why),
-            Ok(old) => {
-                let was = read.at(old.sheet, old.anchor);
-                let is = read.at(balloon.sheet, balloon.anchor);
-                match (was, is) {
-                    (Some((was, _)), Some((is, _))) if was != is => {
-                        AtBalloon::Other { was: shown(&was), is: shown(&is) }
-                    }
-                    (Some((_, was)), Some((_, is))) if was != is => {
-                        AtBalloon::NotCompared("the callout reads the same, and another text beside it differs")
-                    }
-                    (Some(_), Some(_)) => match (read.general(from), read.general(rev)) {
-                        (Some(was), Some(is)) if was == is => AtBalloon::Same,
-                        _ => AtBalloon::NotCompared(
-                            "the callout reads the same, and the notes on units or general tolerances differ",
-                        ),
-                    },
-                    (Some(_), None) if !read.has_text(balloon.sheet) => {
-                        AtBalloon::NotCompared("no text of this sheet can be read")
-                    }
-                    (Some((was, _)), None) => AtBalloon::Other { was: shown(&was), is: "no text at all".to_owned() },
-                    (None, _) => AtBalloon::NotCompared("no text can be read at the balloon there"),
-                }
+        let was = read.at(old.sheet, old.anchor);
+        let is = read.at(balloon.sheet, balloon.anchor);
+        let at = match (was, is) {
+            (Some(was), Some(is)) if !same_text(&was.on, &is.on) => {
+                AtBalloon::Other { was: shown(&was.on), is: shown(&is.on) }
             }
+            (Some(was), Some(is)) if !same_text(&was.beside, &is.beside) => {
+                AtBalloon::NotCompared("the callout reads the same, and another text beside it differs")
+            }
+            (Some(_), Some(_)) => match (read.whole(from), read.whole(rev)) {
+                (Some(was), Some(is)) if was.general != is.general => AtBalloon::NotCompared(
+                    "the callout reads the same, and the notes on units or general tolerances differ",
+                ),
+                (Some(was), Some(is)) => AtBalloon::Same { others_differ: was.others != is.others },
+                _ => AtBalloon::NotCompared("the callout reads the same, and another sheet cannot be read"),
+            },
+            (Some(_), None) if !read.has_text(balloon.sheet) => {
+                AtBalloon::NotCompared("no text of this sheet can be read")
+            }
+            (Some(was), None) => AtBalloon::Other { was: shown(&was.on), is: "no text at all".to_owned() },
+            (None, _) => AtBalloon::NotCompared("no text can be read at the balloon there"),
         };
         out.push(Carried { balloon: balloon.id, number: balloon.number, from: label.unwrap_or_default(), at });
     }

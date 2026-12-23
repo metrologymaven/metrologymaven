@@ -72,7 +72,7 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
         "limits_are_deviations" => {
             "take lower= and upper= out of the reading, or write the limits themselves into the table"
         }
-        "unit_not_of_heading" => {
+        "unit_not_of_heading" | "units_contradict" => {
             "nothing is converted: write the values, the nominals and the limits in one unit, or take the wrong one away"
         }
         "unit_in_cell" => "write one unit for the row, in the heading or in a column Unit",
@@ -330,7 +330,7 @@ impl Input<'_> {
         format: &str,
         software: Option<&str>,
         rows: &[SourceRow],
-        (raw, skipped): (Vec<SourceText>, Vec<SkippedRow>),
+        beside: BesideResults,
         place: &UnitPlace,
     ) -> Result<Batch> {
         let software = software.or(self.software).filter(|s| !s.trim().is_empty()).ok_or("source_software_required")?;
@@ -345,7 +345,7 @@ impl Input<'_> {
         let existing = Vec::new();
         let ids = IdService::new(self.project, &mut replay, &existing);
         let (rows, units_filled, warnings) = self.units(rows, place)?;
-        let transcription = transcribe_with_fields(&rows, &source, &ids, raw, skipped).map_err(|e| e.code())?;
+        let transcription = transcribe_with_fields(&rows, &source, &ids, beside).map_err(|e| e.code())?;
         if let Some(drop) = transcription.dropped().first() {
             let line = rows.get(drop.row).and_then(|row| row.source_line).map_or(drop.row + 1, |line| line as usize);
             return Err(Error::malformed(line, drop.reason.as_str()));

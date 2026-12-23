@@ -22,7 +22,7 @@ use fid_canon::CValue;
 use fid_catalog::{EntryStatus, RecordStatus};
 use fid_chart_series::Unit;
 use fid_io_reg::env::import::ImportEvent;
-use fid_io_res::csv::headings::is_known_unit;
+use fid_io_res::csv::units::is_known_unit;
 use fid_io_res::trans::model::MeasuredAt;
 use fid_project::{Tree, Uuid};
 use fid_stats_cmd::dataset::{
@@ -135,12 +135,7 @@ fn left_out(body: &CValue) -> (u32, u32) {
         _ => None,
     };
     let count = |key: &str| match counts {
-        Some(CValue::Obj(o)) => match o.get(key) {
-            // As it is made, and as it is read back.
-            Some(CValue::U64(n)) => u32::try_from(*n).unwrap_or(u32::MAX),
-            Some(CValue::Str(n)) => n.parse().unwrap_or(0),
-            _ => 0,
-        },
+        Some(CValue::Obj(o)) => o.get(key).and_then(count).unwrap_or(0),
         _ => 0,
     };
     (count("before"), count("after"))
@@ -269,6 +264,59 @@ fn import_order(view: &dyn StateView) -> Result<BTreeMap<Uuid, (usize, usize)>, 
     Ok(order)
 }
 
+/// The type of the record of an import of results.
+const RECORD: &str = "results.transcription_record";
+
+/// A characteristic of which an import left out every row.
+struct Gone {
+    import: usize,
+    position: i64,
+    stage: Uuid,
+    characteristic: String,
+    rows: u32,
+}
+
+/// Those of the live stages, in the order of the imports.
+fn rows_gone(
+    tree: &Tree,
+    view: &dyn StateView,
+    order: &BTreeMap<Uuid, (usize, usize)>,
+    positions: &BTreeMap<Uuid, i64>,
+) -> Result<Vec<Gone>, BusError> {
+    let mut out = Vec::new();
+    for id in tree.tree_order() {
+        let Some(element) = tree.element(id).filter(|e| e.type_id() == RECORD) else { continue };
+        for (stage, slot) in element.slots() {
+            let (Some(digest), Some(position)) = (slot.digest, positions.get(stage)) else { continue };
+            let CValue::Obj(record) = payload(view, &digest)? else { return Err(failed("a stored record is not one")) };
+            let Some(CValue::Arr(gone)) = record.get("characteristics_left_out") else { continue };
+            let (import, _) = *order.get(id).ok_or_else(|| failed("a record without its import"))?;
+            for one in gone {
+                let characteristic =
+                    text(one, &["characteristic"]).ok_or_else(|| failed("a stored record is not one"))?;
+                let rows = match one {
+                    CValue::Obj(o) => o.get("rows").and_then(count),
+                    _ => None,
+                };
+                let rows = rows.ok_or_else(|| failed("a stored record is not one"))?;
+                let characteristic = characteristic.to_owned();
+                out.push(Gone { import, position: *position, stage: *stage, characteristic, rows });
+            }
+        }
+    }
+    out.sort_by(|a, b| (a.import, a.position, &a.characteristic).cmp(&(b.import, b.position, &b.characteristic)));
+    Ok(out)
+}
+
+/// A count as it is made, and as it is read back.
+fn count(value: &CValue) -> Option<u32> {
+    match value {
+        CValue::U64(n) => Some(u32::try_from(*n).unwrap_or(u32::MAX)),
+        CValue::Str(n) => n.parse().ok(),
+        _ => None,
+    }
+}
+
 fn one_of(names: &Names, id: &str, what: &str) -> Result<String, BusError> {
     let Some(found) = names.get(id) else { return Ok(id.to_owned()) };
     match (found.first(), found.len()) {
@@ -315,8 +363,29 @@ impl Project {
             }
         }
         elements.sort_unstable();
+        let mut gone = rows_gone(tree, view, &order, &positions)?.into_iter().peekable();
+        let mut missing = Vec::new();
+        let mut note = |records: &[Candidate], until: usize| -> Result<(), BusError> {
+            while let Some(one) = gone.next_if(|g| g.import < until) {
+                let plan = plans.get(&one.stage).ok_or_else(|| failed("a stage without its plan"))?;
+                let run = tree.stage(&one.stage).map_or(one.stage, fid_project::Stage::run).to_string();
+                let nothing = Reading::new("", project, &run, 0.0, "none", "");
+                let mut c = Candidate::new(&format!("{plan}/{}", name(&one.characteristic)), nothing);
+                c.value = None;
+                c.stated = true;
+                c.run = run;
+                c.stage = Some(one.stage.to_string());
+                c.stage_position = Some(one.position);
+                // Before whatever comes next.
+                c.part_sequence = Some(i64::try_from(records.len()).map_err(failed)? + 1);
+                c.rows_left_out = (one.rows, 0);
+                missing.push(c);
+            }
+            Ok(())
+        };
         let mut counted = Vec::new();
-        for (_, position, id, stage, digest) in elements {
+        for (place, position, id, stage, digest) in elements {
+            note(&out.snapshot.project.records, place.0)?;
             if stopped() {
                 return Err(failed("cancelled"));
             }
@@ -332,7 +401,9 @@ impl Project {
             let part = text(body, &["part"])
                 .or_else(|| record.and_then(|s| s.serial()).map(|s| s.as_untrusted_str()))
                 .map(part_name);
-            let piece = part.as_ref().map_or_else(|| format!("{run}:@{file}"), |part| format!("{run}:{part}"));
+            // The same file in two stages is about two pieces: a stage holds one.
+            let alone = || format!("{run}:@{file}@{stage}");
+            let piece = part.as_ref().map_or_else(alone, |part| format!("{run}:{part}"));
             let own = text(body, &["source_occurrence"])
                 .map(|n| format!("{run}:{}#{n}@{file}", part.as_deref().unwrap_or_default()));
             if let Some(part) = text(body, &["part"]) {
@@ -351,6 +422,8 @@ impl Project {
             out.characteristics.entry(local).or_default().insert(characteristic);
             out.snapshot.project.records.push(c);
         }
+        note(&out.snapshot.project.records, usize::MAX)?;
+        out.snapshot.project.missing = missing;
         series(&mut out.snapshot.project.records, counted);
         out.snapshot.project.columns = columns(&out.snapshot.project.records);
         Ok(out)
