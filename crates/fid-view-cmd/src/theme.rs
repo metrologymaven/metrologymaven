@@ -705,12 +705,17 @@ fn validate_change_prechecks(
 
     // 3. Surface and principal (`commands.rs:564-571`).
     // `FileSettingsBackend` always runs with `project: None`, so an agent has no active
-    // `agent/<client>/<n>` project branch even for `Scope::Project`.
-    if caller.is_agent() {
-        if scope != Scope::Project {
-            return Err(SettingsError::Policy(format!("agents cannot change {scope}-scope values")));
+    // `agent/<client>/<n>` project branch even for `Scope::Project`. The values of the user are for
+    // everybody whom the user lets work here (D-072).
+    match scope {
+        Scope::Machine if caller.is_agent() => {
+            let why = "the settings of the machine are the administrator's; an agent cannot change them";
+            return Err(SettingsError::Policy(why.into()));
         }
-        return Err(SettingsError::Policy("agents change project values only on their agent branch".into()));
+        Scope::Project if caller.is_agent() => {
+            return Err(SettingsError::Policy("agents change project values only on their agent branch".into()));
+        }
+        _ => {}
     }
 
     // 4. Allowed scope (`commands.rs:573-575`).
@@ -1252,13 +1257,13 @@ mod tests {
             Err(SettingsError::AdminSetting(_))
         ));
 
-        // 3. Agent policy (non-project AND project without active agent branch) precedes ScopeNotAllowed.
+        // 3. Agent policy (machine AND project without active agent branch) precedes ScopeNotAllowed.
         assert!(matches!(
             backend.dry_run_set_value(
                 agent,
                 &SetValueParams {
                     key: THEME_SETTING_KEY.into(),
-                    scope: Scope::User,
+                    scope: Scope::Machine,
                     value: theme_setting_cvalue("dark"),
                 },
             ),
@@ -1501,12 +1506,23 @@ mod tests {
                 agent,
                 &SetValueParams {
                     key: LANGUAGE_SETTING_KEY.into(),
-                    scope: Scope::User,
+                    scope: Scope::Machine,
                     value: language_setting_cvalue("de"),
                 },
             ),
             Err(SettingsError::Policy(_))
         ));
+        // The values of the user are for an agent as well (D-072).
+        assert!(backend
+            .dry_run_set_value(
+                agent,
+                &SetValueParams {
+                    key: LANGUAGE_SETTING_KEY.into(),
+                    scope: Scope::User,
+                    value: language_setting_cvalue("de"),
+                },
+            )
+            .is_ok());
         assert!(!user_path.exists());
         Ok(())
     }
@@ -1628,7 +1644,8 @@ mod tests {
                 reduced_motion_setting_cvalue("on")
             };
             assert!(matches!(
-                backend.dry_run_set_value(agent, &SetValueParams { key: key.into(), scope: Scope::User, value: val }),
+                backend
+                    .dry_run_set_value(agent, &SetValueParams { key: key.into(), scope: Scope::Machine, value: val }),
                 Err(SettingsError::Policy(_))
             ));
         }

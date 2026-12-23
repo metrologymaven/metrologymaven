@@ -398,7 +398,7 @@ fn ac1_switches_all_four_themes_via_real_bus_settings_set_value_and_matches_gold
 }
 
 #[test]
-fn agent_principal_over_mcp_is_refused_by_policy_and_leaves_active_theme_unchanged() {
+fn agent_principal_over_mcp_changes_the_theme_of_the_user_and_not_that_of_the_machine() {
     let harness = BusHarness::new("policy-mcp");
     let mut mcp_bus = harness.open_shell_bus(PortKind::Mcp, "mcp-agent");
     let fx = theme_fixtures_dir();
@@ -406,21 +406,19 @@ fn agent_principal_over_mcp_is_refused_by_policy_and_leaves_active_theme_unchang
     let mut rt = ThemeRuntime::load_or_fallback(Some(&fx.join("pkg-ok")), ThemeSetting::Light, ThemeId::Light);
     let epoch_before = rt.theme_epoch();
 
-    for scope in ["user", "machine"] {
-        let env = rt.set_theme_via_bus(&mut mcp_bus, scope, ThemeSetting::Dark).expect("mcp call");
-        assert_eq!(env.outcome, Outcome::Failed, "MCP agent must be refused on {scope} scope: {env:?}");
-        assert_eq!(
-            env.error.as_ref().map(|e| &e.code),
-            Some(&ErrorCode::PolicyRefused),
-            "expected PolicyRefused for MCP agent on {scope} scope, got {:?}",
-            env.error
-        );
-        assert_eq!(rt.setting(), ThemeSetting::Light);
-        assert_eq!(rt.active_theme(), ThemeId::Light);
-        assert_eq!(rt.theme_epoch(), epoch_before);
-    }
-
+    let env = rt.set_theme_via_bus(&mut mcp_bus, "machine", ThemeSetting::Dark).expect("mcp call");
+    assert_eq!(env.outcome, Outcome::Failed, "MCP agent must be refused on machine scope: {env:?}");
+    assert_eq!(env.error.as_ref().map(|e| &e.code), Some(&ErrorCode::PolicyRefused), "{:?}", env.error);
+    assert_eq!(rt.setting(), ThemeSetting::Light);
+    assert_eq!(rt.active_theme(), ThemeId::Light);
+    assert_eq!(rt.theme_epoch(), epoch_before);
     assert!(harness.settings_commits.lock().unwrap().is_empty(), "refused MCP calls must never commit");
+
+    // The settings of a user are for everybody whom the user lets work here (D-072).
+    let env = rt.set_theme_via_bus(&mut mcp_bus, "user", ThemeSetting::Dark).expect("mcp call");
+    assert_eq!(env.outcome, Outcome::Committed, "{env:?}");
+    assert_eq!((rt.setting(), rt.active_theme()), (ThemeSetting::Dark, ThemeId::Dark));
+    assert_eq!(harness.settings_commits.lock().unwrap().len(), 1);
 }
 
 #[test]

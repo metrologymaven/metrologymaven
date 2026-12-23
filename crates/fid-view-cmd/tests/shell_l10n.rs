@@ -355,15 +355,27 @@ fn canonical_envelope_payload(env: &Envelope) -> Vec<u8> {
 }
 
 /// Canonicalizes recorded `fid_journal::Entry` payloads for AC-1 comparison, excluding ONLY
-/// timestamps, session IDs, and random per-entry CSPRNG privacy salts while preserving seq,
+/// timestamps, session IDs, random per-entry CSPRNG privacy salts and the digest that follows from
+/// them (the entry an agent's new branch starts from) while preserving seq,
 /// branch, command, principal kind, and every canonical payload value (`Args`, `Events`, `Identity`)!
 fn canonical_journal_entries(entries: &[Entry]) -> Vec<u8> {
+    fn without_start(event: &mut CValue) {
+        let CValue::Obj(event) = event else { return };
+        if event.get("type") == Some(&CValue::Str("BranchCreated".to_string())) {
+            let Some(CValue::Obj(body)) = event.get_mut("body") else { panic!("BranchCreated has a body") };
+            assert!(body.remove("from").is_some());
+        }
+    }
     let arr: Vec<CValue> = entries
         .iter()
         .map(|e| {
             let mut vals = BTreeMap::new();
             for (field, val) in &e.payload.values {
-                vals.insert(format!("{field:?}"), val.clone());
+                let mut val = val.clone();
+                if let CValue::Arr(events) = &mut val {
+                    events.iter_mut().for_each(without_start);
+                }
+                vals.insert(format!("{field:?}"), val);
             }
             let mut m = BTreeMap::new();
             m.insert("branch".to_string(), CValue::Str(e.header.branch.clone()));
@@ -658,20 +670,20 @@ fn req004_and_ac5_live_language_setting_precedence_reset_principals_validation_a
     assert_eq!(dry_ok.outcome, Outcome::DryRun);
     assert_eq!(harness.settings_commits.lock().unwrap().len(), commits_before);
 
-    // 5. `Scope::Project` refused with ValidationError; MCP Agent refused with PolicyRefused.
+    // 5. `Scope::Project` refused with ValidationError; an MCP agent is refused the settings of the machine.
     let proj_env = cli.submit(set_cmd.clone(), set_params(LANGUAGE_SETTING_KEY, "project", CValue::Str("de".into())));
     assert_eq!(proj_env.outcome, Outcome::Failed);
     assert_eq!(proj_env.error.as_ref().unwrap().code, ErrorCode::ValidationError);
 
-    let mcp_set = mcp.submit(set_cmd.clone(), set_params(LANGUAGE_SETTING_KEY, "user", CValue::Str("de".into())));
+    let mcp_set = mcp.submit(set_cmd.clone(), set_params(LANGUAGE_SETTING_KEY, "machine", CValue::Str("de".into())));
     assert_eq!(mcp_set.outcome, Outcome::Failed);
     assert_eq!(mcp_set.error.as_ref().unwrap().code, ErrorCode::PolicyRefused);
 
-    let mcp_reset = mcp.submit(reset_cmd, reset_params(LANGUAGE_SETTING_KEY, "user"));
+    let mcp_reset = mcp.submit(reset_cmd, reset_params(LANGUAGE_SETTING_KEY, "machine"));
     assert_eq!(mcp_reset.outcome, Outcome::Failed);
     assert_eq!(mcp_reset.error.as_ref().unwrap().code, ErrorCode::PolicyRefused);
 
-    // 6. All 6 PrincipalKinds verified live through HandlerSet (Human & Script allow; Agent/Device/Service/System refuse).
+    // 6. All 6 PrincipalKinds verified live through HandlerSet (Human, Script and Agent allow, D-072; Device/Service/System refuse).
     struct DirectChannel {
         kind: ChannelKind,
         session: SessionKey,
@@ -704,7 +716,7 @@ fn req004_and_ac5_live_language_setting_precedence_reset_principals_validation_a
     for (ck, sid, allow) in [
         (ChannelKind::Gui, "gui-h", true),
         (ChannelKind::Cli, "cli-s", true),
-        (ChannelKind::Mcp, "mcp-a", false),
+        (ChannelKind::Mcp, "mcp-a", true),
         (ChannelKind::Device, "dev-d", false),
         (ChannelKind::Service, "svc-v", false),
         (ChannelKind::Internal, "sys-i", false),

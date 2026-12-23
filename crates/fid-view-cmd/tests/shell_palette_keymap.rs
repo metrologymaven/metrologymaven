@@ -655,7 +655,7 @@ fn corrupt_on_disk_keymap_setting_falls_back_user_to_machine_to_default_with_sin
 }
 
 #[test]
-fn security_refuses_project_scope_and_non_human_principals() {
+fn security_refuses_project_scope_machine_scope_to_agents_and_other_principals() {
     let tmp = TempDirGuard::new("security");
     let index = load_manifest_200_index();
     let gui_actions = GuiActionRegistry::built_in_shell();
@@ -677,14 +677,13 @@ fn security_refuses_project_scope_and_non_human_principals() {
     assert_eq!(proj_env.outcome, Outcome::Failed);
     assert_eq!(proj_env.error.as_ref().map(|e| &e.code), Some(&ErrorCode::ValidationError));
 
-    // 2. MCP Agent refused on User & Machine scopes (PolicyRefused / agent_write_forbidden).
+    // 2. MCP Agent refused on Machine scope (PolicyRefused / agent_write_forbidden); that it may change
+    //    the user's own keys (D-072) is step 4.
     let mut mcp_bus = harness.open_shell_bus(PortKind::Mcp, "mcp-sec");
-    for scope in ["user", "machine"] {
-        let env =
-            mcp_bus.submit(set_cmd.clone(), set_params(KEYMAP_SETTING_KEY, scope, keymap_setting_cvalue(&valid_ov).0));
-        assert_eq!(env.outcome, Outcome::Failed, "MCP agent must be refused on {scope}");
-        assert_eq!(env.error.as_ref().map(|e| &e.code), Some(&ErrorCode::PolicyRefused));
-    }
+    let env =
+        mcp_bus.submit(set_cmd.clone(), set_params(KEYMAP_SETTING_KEY, "machine", keymap_setting_cvalue(&valid_ov).0));
+    assert_eq!(env.outcome, Outcome::Failed, "MCP agent must be refused on machine");
+    assert_eq!(env.error.as_ref().map(|e| &e.code), Some(&ErrorCode::PolicyRefused));
 
     // 3. MCP Agent CAN read R0 settings.list_values@1 cleanly.
     let mut list_params = BTreeMap::new();
@@ -694,7 +693,7 @@ fn security_refuses_project_scope_and_non_human_principals() {
         .expect("R0 query succeeds");
     assert_eq!(list_env.outcome, Outcome::Computed);
 
-    // 4. All 6 PrincipalKinds verified live through HandlerSet (Human & Script allow; Agent/Device/Service/System refuse).
+    // 4. All 6 PrincipalKinds verified live through HandlerSet (Human, Script and Agent allow, D-072; Device/Service/System refuse).
     struct DirectChannel {
         kind: ChannelKind,
         session: SessionKey,
@@ -725,10 +724,10 @@ fn security_refuses_project_scope_and_non_human_principals() {
     let empty_state = TestStateView { head: GENESIS_PREV };
 
     for (ck, sid, allow) in [
-        (ChannelKind::Mcp, "mcp-a", false),
         (ChannelKind::Device, "dev-d", false),
         (ChannelKind::Service, "svc-v", false),
         (ChannelKind::Internal, "sys-i", false),
+        (ChannelKind::Mcp, "mcp-a", true),
         (ChannelKind::Gui, "gui-h", true),
         (ChannelKind::Cli, "cli-s", true),
     ] {
@@ -753,14 +752,14 @@ fn security_refuses_project_scope_and_non_human_principals() {
         }
     }
 
-    // Also verify dry_run_set_value refuses Agent directly.
+    // Also verify dry_run_set_value refuses an Agent the settings of the machine directly.
     let err = harness
         .backend
         .dry_run_set_value(
             Caller { kind: SettingsPrincipalKind::Agent, surface: Surface::Mcp },
             &SetValueParams {
                 key: KEYMAP_SETTING_KEY.to_string(),
-                scope: Scope::User,
+                scope: Scope::Machine,
                 value: keymap_setting_cvalue(&valid_ov),
             },
         )

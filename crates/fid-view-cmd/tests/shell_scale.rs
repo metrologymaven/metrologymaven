@@ -679,21 +679,21 @@ fn req004_scope_precedence_reset_project_refusal_corrupt_fallback_and_all_six_pr
         assert_eq!(env.error.as_ref().unwrap().code, ErrorCode::ValidationError);
     }
 
-    // 3. MCP Agent principal refused with PolicyRefused on set_value@1 and reset_value@1.
+    // 3. MCP Agent principal refused the settings of the machine on set_value@1 and reset_value@1.
     for (key, val) in
         [(UI_SCALE_SETTING_KEY, CValue::Num(200.0)), (REDUCED_MOTION_SETTING_KEY, CValue::Str("off".into()))]
     {
-        let set_env = mcp.submit(set_cmd.clone(), set_params(key, "user", val));
+        let set_env = mcp.submit(set_cmd.clone(), set_params(key, "machine", val));
         assert_eq!(set_env.outcome, Outcome::Failed);
         assert_eq!(set_env.error.as_ref().unwrap().code, ErrorCode::PolicyRefused);
 
-        let reset_env = mcp.submit(reset_cmd.clone(), reset_params(key, "user"));
+        let reset_env = mcp.submit(reset_cmd.clone(), reset_params(key, "machine"));
         assert_eq!(reset_env.outcome, Outcome::Failed);
         assert_eq!(reset_env.error.as_ref().unwrap().code, ErrorCode::PolicyRefused);
     }
 
-    // 4. All 6 PrincipalKinds verified live through fid-bus HandlerSet (Human & Script allow;
-    //    Agent, Device, Service, System refused with Policy).
+    // 4. All 6 PrincipalKinds verified live through fid-bus HandlerSet (Human, Script and
+    //    Agent allow, D-072; Device, Service, System refused with Policy).
     struct DirectChannel {
         kind: ChannelKind,
         session: SessionKey,
@@ -726,7 +726,7 @@ fn req004_scope_precedence_reset_project_refusal_corrupt_fallback_and_all_six_pr
     let principal_cases = [
         (ChannelKind::Gui, "gui-human", true),
         (ChannelKind::Cli, "cli-script", true),
-        (ChannelKind::Mcp, "mcp-agent", false),
+        (ChannelKind::Mcp, "mcp-agent", true),
         (ChannelKind::Device, "dev-cmm", false),
         (ChannelKind::Service, "svc-worker", false),
         (ChannelKind::Internal, "sys-internal", false),
