@@ -756,8 +756,8 @@ fn a_scan_comparison_is_in_the_report() {
             "Reference points calculated in this project (",
             "Points compared 3",
             "Points without a match 0",
-            "Smallest deviation (B in the picture) -0.0100 mm",
-            "Largest deviation (A in the picture) 0.0150 mm",
+            "Lowest deviation (B in the picture) -0.0100 mm",
+            "Highest deviation (A in the picture) 0.0150 mm",
             "Mean deviation 0.0030 mm",
             "Uncertainty not evaluated",
             "Alignment None. The scan was compared in the coordinates that it came in.",
@@ -773,7 +773,7 @@ fn a_scan_comparison_is_in_the_report() {
         let order = [
             "Scan: scan",
             "Reference: points calculated in this project (",
-            "Largest deviation 0.0150 mm at x 1.2000 mm, y 1.3000 mm, z 0.0150 mm (A in the picture), smallest -0.0100 mm",
+            "Highest deviation 0.0150 mm at x 1.2000 mm, y 1.3000 mm, z 0.0150 mm (A in the picture), lowest -0.0100 mm",
             "Scan comparison 1 of 1",
             "Isometric view, seen from",
             "Points compared 3",
@@ -813,7 +813,7 @@ fn a_computer_that_cannot_draw_still_gets_its_report() {
     assert_eq!(code, 0, "{:?}", envelope.error);
     let shown = html_texts(&std::fs::read_to_string(pc.base.join("out/a.html")).unwrap()).join(" ");
     let why = "No picture of this comparison: this computer has nothing that can draw it, not even in software.";
-    assert!(shown.contains(why) && shown.contains("Largest deviation"), "{shown}");
+    assert!(shown.contains(why) && shown.contains("Highest deviation"), "{shown}");
 }
 
 /// A typed length in millimetres, as a picked point has three of them.
@@ -868,7 +868,7 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     let told =
         format!("Alignment by picked point pairs ({on}). An agent or a script made or changed it. It is a proposal");
     let now = shown("now");
-    for fact in [&told, "It was made from numbers only", "Largest deviation (A in the picture) 0.0150 mm"] {
+    for fact in [&told, "It was made from numbers only", "Highest deviation (A in the picture) 0.0150 mm"] {
         assert!(now.contains(fact), "{fact}: {now}");
     }
     assert!(!now.contains("utdated") && !now.contains("OUTDATED"), "{now}");
@@ -1507,7 +1507,7 @@ fn a_comparison_belongs_to_the_stage_of_its_scan() {
     for (at, stage) in [(0, &stages[0]), (1, &stages[1])] {
         pc.done(&["project", "set-active-stage", "--stage", stage]);
         for (format, shown) in all_formats(&pc, &report, &format!("stage{at}")) {
-            assert!(shown.contains("Largest deviation"), "{format}: {shown}");
+            assert!(shown.contains("Highest deviation"), "{format}: {shown}");
             assert!(!shown.contains("utdated") && !shown.contains("OUTDATED"), "{format}: {shown}");
         }
     }
@@ -1516,7 +1516,7 @@ fn a_comparison_belongs_to_the_stage_of_its_scan() {
     let missing = left_out(&pc.done(&["report", "generate-report", "--report", &report]));
     assert!(missing.contains(&gone.to_owned()), "{missing:?}");
     for (format, shown) in all_formats(&pc, &report, "gone") {
-        assert!(shown.contains(gone) && !shown.contains("Largest deviation"), "{format}: {shown}");
+        assert!(shown.contains(gone) && !shown.contains("Highest deviation"), "{format}: {shown}");
     }
 }
 

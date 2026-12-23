@@ -186,7 +186,7 @@ struct About {
     reference: String,
     /// When the scan was imported.
     imported: Option<String>,
-    /// The largest and the smallest deviation with their places.
+    /// The highest and the lowest deviation with their places.
     largest: Option<String>,
     /// How many points are outside the limits, such as `28 of 31,204 points outside +0.15/-0.15 mm.` Nothing is said
     /// without limits, and no command gives a comparison any yet.
@@ -563,8 +563,8 @@ fn facts(
         Some(pictures) => format!("{what} ({})", letter(pictures)),
         None => what.to_owned(),
     };
-    let (smallest, largest) =
-        (lettered("Smallest deviation", |p| &p.smallest), lettered("Largest deviation", |p| &p.largest));
+    let (lowest, highest) =
+        (lettered("Lowest deviation", |p| &p.lowest), lettered("Highest deviation", |p| &p.highest));
     let values: Vec<f64> = field.valid_indexes().filter_map(|i| field.values().get(i).copied()).collect();
     let rms = match values.len() {
         0 => None,
@@ -578,8 +578,8 @@ fn facts(
         ("Points compared", stats.valid.to_string()),
         ("Points without a match", stats.no_match.to_string()),
         ("Points left out", stats.excluded.to_string()),
-        (&smallest, millimetres(stats.min)?),
-        (&largest, millimetres(stats.max)?),
+        (&lowest, millimetres(stats.min)?),
+        (&highest, millimetres(stats.max)?),
         ("Mean deviation", millimetres(stats.mean)?),
         ("RMS deviation", millimetres(rms)?),
         ("Uncertainty", "not evaluated".to_owned()),
@@ -591,8 +591,8 @@ fn facts(
     let below = what.iter().position(|(what, _)| *what == "Points left out").unwrap_or(what.len());
     what.splice(below..below, unsure(field)?);
     // In the coordinates of the reference, right below each of the two.
-    for (at, name) in places.into_iter().flatten().zip(["Largest deviation at", "Smallest deviation at"]) {
-        let after = if name.starts_with("Largest") { &largest } else { &smallest };
+    for (at, name) in places.into_iter().flatten().zip(["Highest deviation at", "Lowest deviation at"]) {
+        let after = if name.starts_with("Highest") { &highest } else { &lowest };
         let row = what.iter().position(|(what, _)| *what == after.as_str()).map_or(what.len(), |row| row + 1);
         what.insert(row, (name, place(at)?));
     }
@@ -603,7 +603,7 @@ fn facts(
     Ok(facts)
 }
 
-/// The sentence on the largest and the smallest deviation of a comparison, `None` without a compared point.
+/// The sentence on the highest and the lowest deviation of a comparison, `None` without a compared point.
 fn largest(
     field: &DeviationField,
     pictures: Option<&Pictures>,
@@ -617,9 +617,13 @@ fn largest(
         let letter = letter.map_or_else(String::new, |letter| format!(" ({letter})"));
         Ok::<_, BusError>(format!("{}{at}{letter}", length(value)?))
     };
-    let high = said(max, high, pictures.map(|p| &p.largest))?;
-    let low = said(min, low, pictures.map(|p| &p.smallest))?;
-    Ok(Some(format!("Largest deviation {high}, smallest {low}.")))
+    let high = said(max, high, pictures.map(|p| &p.highest))?;
+    let low = said(min, low, pictures.map(|p| &p.lowest))?;
+    // The one that is farther from zero first.
+    Ok(Some(match max.abs() < min.abs() {
+        true => format!("Lowest deviation {low}, highest {high}."),
+        false => format!("Highest deviation {high}, lowest {low}."),
+    }))
 }
 
 /// In the coordinates of the reference.

@@ -1341,16 +1341,17 @@ fn a_report_has_pictures_of_its_comparison() {
         assert_eq!(image[16..24], [1400_u32.to_be_bytes(), 1000_u32.to_be_bytes()].concat());
     }
     for said in [
-        "Isometric view, seen from +x, +y and +z. A is the largest deviation, B the smallest one.",
+        "Isometric view, seen from +x, +y and +z. A is the highest deviation, B the lowest one.",
         "This report chose the scale of the colours from the deviations. It is no tolerance: no colour says whether the part is good.",
+        "Printed in black and white, the colours above and below zero can look alike.",
         "A lies on a side that is hidden here; the next picture shows it from another side.",
         "The same seen from -x, -y and -z, to show A.",
-        "Largest deviation (A in the picture)",
-        "Smallest deviation (B in the picture)",
+        "Highest deviation (A in the picture)",
+        "Lowest deviation (B in the picture)",
     ] {
         assert!(html.contains(said), "{said}: {html}");
     }
-    let places = [html.find("<figure"), html.find("Largest deviation (A")];
+    let places = [html.find("<figure"), html.find("Highest deviation (A")];
     assert!(places[0] < places[1], "{places:?}");
 
     // The other formats have the bytes of the first export.
@@ -1374,8 +1375,8 @@ fn a_report_has_pictures_of_its_comparison() {
     export(&report, "html", "labels.html");
     let labelled = String::from_utf8(read("labels.html")).unwrap();
     for said in [
-        "Largest deviation (A in the picture, where the project has a label)",
-        "Smallest deviation (B in the picture, where the project has a label)",
+        "Highest deviation (A in the picture, where the project has a label)",
+        "Lowest deviation (B in the picture, where the project has a label)",
         "The labels that the project has on this comparison are in the picture too, as far as there is room.",
     ] {
         assert!(labelled.contains(said), "{said}: {labelled}");
@@ -1433,8 +1434,8 @@ fn a_report_without_a_picture_says_why() {
         told.contains("No picture of this comparison: the settings of this computer do not allow pictures."),
         "{told}"
     );
-    assert!(images_of(&told).is_empty() && told.contains("Largest deviation"), "{told}");
+    assert!(images_of(&told).is_empty() && told.contains("Highest deviation"), "{told}");
     let without = html("b.html", &[("pictures", V::Bool(false))]);
-    assert!(!without.contains("picture") && without.contains("Largest deviation"), "{without}");
+    assert!(!without.contains("picture") && without.contains("Highest deviation"), "{without}");
     std::fs::remove_dir_all(base).unwrap();
 }

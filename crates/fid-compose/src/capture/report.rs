@@ -59,9 +59,9 @@ pub(crate) struct Picture {
 #[derive(Default)]
 pub(crate) struct Pictures {
     pub all: Vec<Picture>,
-    /// What the picture calls the places of the largest and of the smallest deviation.
-    pub largest: String,
-    pub smallest: String,
+    /// What the picture calls the places of the highest and of the lowest deviation.
+    pub highest: String,
+    pub lowest: String,
     /// The labels of the project that can be read in one of them.
     pub labels: BTreeSet<Uuid>,
 }
@@ -155,7 +155,7 @@ fn valid(field: &DeviationField) -> impl Iterator<Item = (usize, f64)> + '_ {
     all.filter(|(_, (_, status))| **status == DevStatus::Valid).map(|(i, (value, _))| (i, *value))
 }
 
-/// The places of the largest and of the smallest deviation.
+/// The places of the highest and of the lowest deviation.
 fn extremes(field: &DeviationField) -> Option<[(usize, f64); 2]> {
     let first = valid(field).next()?;
     Some(valid(field).fold([first; 2], |[high, low], one| {
@@ -174,7 +174,7 @@ fn placed_in(
         .ok_or_else(|| because("the alignment that the scan was compared in is not in the project any more"))
 }
 
-/// Where the largest and the smallest deviation of the comparison `id` are, in metres, in the coordinates of the
+/// Where the highest and the lowest deviation of the comparison `id` are, in metres, in the coordinates of the
 /// reference. `None` if none of its points was compared.
 pub(crate) fn places(
     id: Uuid,
@@ -302,6 +302,9 @@ impl Drawer<'_> {
                 );
             }
             lines.push(what.colours().to_owned());
+            if what.has_both_signs() {
+                lines.push("Printed in black and white, the colours above and below zero can look alike.".to_owned());
+            }
             if !hidden.is_empty() {
                 let more = match wanted.as_ref().is_some_and(|(side, _)| side.is_some()) {
                     true => "the next picture shows it from another side",
@@ -336,7 +339,7 @@ impl Drawer<'_> {
                 _ => format!("{letter} in the picture"),
             }
         };
-        Ok(Some(Pictures { all, largest: named(0), smallest: named(1), labels }))
+        Ok(Some(Pictures { all, highest: named(0), lowest: named(1), labels }))
     }
 
     fn subject(&self, what: &Comparison<'_>, placed: placed::Placed, ctx: &HandlerCtx) -> Result<Subject, Unpictured> {
@@ -431,7 +434,7 @@ fn look_for(hidden: &[&Mark], subject: &Subject) -> Option<Side> {
         if seen.iter().all(|s| *s) {
             return Some(side);
         }
-        // With two hidden places on different sides, the largest deviation goes first.
+        // With two hidden places on different sides, the highest deviation goes first.
         let place = seen.iter().position(|s| *s);
         if let Some(place) = place.filter(|p| one.as_ref().is_none_or(|(best, _)| p < best)) {
             one = Some((place, side));
@@ -444,9 +447,22 @@ impl Comparison<'_> {
     /// What the letters stand for.
     fn letters(&self) -> &'static str {
         match self.marks.len() {
-            1 => "A is the only place with a largest and a smallest deviation.",
-            _ => "A is the largest deviation, B the smallest one.",
+            1 => "A is the highest and also the lowest deviation.",
+            _ => "A is the highest deviation, B the lowest one.",
         }
+    }
+
+    /// Whether there are colours for deviations on both sides of the band around zero. A scale with two sides is as dark
+    /// on the one as on the other.
+    fn has_both_signs(&self) -> bool {
+        let input = self.map.input();
+        let edges: Vec<f64> = input.edges_m.iter().filter_map(|edge| edge.parse().ok()).collect();
+        let above = edges.iter().copied().filter(|edge| *edge >= 0.).min_by(f64::total_cmp);
+        let below = edges.iter().copied().filter(|edge| *edge <= 0.).max_by(f64::total_cmp);
+        let any = |outside: &dyn Fn(f64) -> bool| self.marks.iter().any(|mark| outside(mark.deviation));
+        input.palette.id.starts_with("pal.step.")
+            && above.is_some_and(|edge| any(&|v| v > edge))
+            && below.is_some_and(|edge| any(&|v| v < edge))
     }
 
     fn colours(&self) -> &'static str {
