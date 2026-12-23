@@ -35,7 +35,7 @@ The kernel function that turns (value, uncertainty statement, tolerance, rule) i
 - Simple acceptance: CONFORMS if the value is within the limits (exact comparison), else NONCONFORMS
 - Guard band: binary guarded acceptance, CONFORMS inside [LSL + w, USL − w] with w = r·U, else NONCONFORMS; empty acceptance zone flagged
 - One- and two-sided tolerances
-- NOT_DECIDABLE reasons: `sampled_only` (the uncertainty is of a place of a scan, D-130), `u_missing` (rule needs U and class is UEC-0), `pdf_unavailable` (no samples and normal approximation not permitted), `label_only`
+- NOT_DECIDABLE reasons: `sampled_only` (the uncertainty is of a place of a scan, or the project knows from the bound model that the result is, D-130), `u_missing` (rule needs U and class is UEC-0), `pdf_unavailable` (no samples and normal approximation not permitted), `label_only`
 - Capability warning when U/T exceeds a threshold (default 0.25 [unverified])
 - Declaring the outcome field's replay equivalence class as exact (consumed by `UNC.RDL.REP`)
 
