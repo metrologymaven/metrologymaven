@@ -198,7 +198,8 @@ impl Shop {
         let _ = std::fs::remove_file(&page);
         let to = ["--root", "root:work", "--name", "look.html"];
         self.pc.done(look, &[&["report", "export-html", "--resolved", &report], &to[..]].concat());
-        let page = std::fs::read_to_string(page).unwrap();
+        // A number and its unit stay on one line, in a tag of their own.
+        let page = std::fs::read_to_string(page).unwrap().replace("<span class=\"w\">", "").replace("</span>", "");
         let cells: Vec<&str> =
             page.split('<').filter_map(|t| t.split_once('>')).map(|t| t.1.trim()).filter(|t| !t.is_empty()).collect();
         let now = self.past.last().unwrap();
