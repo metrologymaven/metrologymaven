@@ -159,49 +159,65 @@ fn register(part: Part, overlap: f64, noise: f64, away: bool, seed: u64) -> Seen
     }
 }
 
-/// Part of the points are outside the fixed scan and are paired with its border: the result says so. Nothing is said
-/// of two scans of the same area.
+/// The points outside the fixed scan do not pull: the pose is as good as the noise allows, from the truth and from
+/// 1 mm and a degree beside it. The stated figure is a lower bound, and the truth is within four times of it.
 #[test]
-fn pairs_with_the_border_are_a_doubt() {
-    for part in [Part::Flat, Part::Curved] {
-        let seen = register(part, 0.4, 5e-6, true, 5);
-        assert!(seen.warnings.iter().any(|w| w == "border_pairs"), "{part:?} {:?}", seen.warnings);
-        assert!(string(field(&seen.report, "weakness")).contains("just outside the fixed one"));
-        let seen = register(part, 1., 5e-6, true, 5);
-        assert!(!seen.warnings.iter().any(|w| w == "border_pairs"), "{part:?} {:?}", seen.warnings);
+fn points_beyond_the_border_do_not_pull() {
+    for (part, overlap, most) in [(Part::Flat, 0.4, 1e-5), (Part::Curved, 0.4, 1e-5), (Part::Thin, 0.6, 2e-5)] {
+        for away in [false, true] {
+            let seen = register(part, overlap, 5e-6, away, 100);
+            let (off, stated) = (seen.off, seen.stated);
+            assert!(off < most && off < 4. * stated, "{part:?} {away}: {off} of {stated}");
+            assert!(!seen.warnings.iter().any(|w| w == "weak_pose"), "{:?}", seen.warnings);
+            // The report says how many points took part and how many had only the border nearby.
+            let said = format!("{:?}", seen.report);
+            assert!(said.contains("rejected"), "{said}");
+        }
     }
 }
 
-/// Every part, overlap, noise and start. `OVERLAP_SEEDS` seeds, 3 if it is not given.
+/// Every part, overlap, noise and start. `OVERLAP_SEEDS` seeds, 3 if it is not given; `OVERLAP_PART` for one part.
 #[test]
 #[ignore = "minutes: a table of all cases"]
 fn the_table_of_all_cases() {
-    let seeds = std::env::var("OVERLAP_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
-    println!("part overlap noise away | off um: median worst | stated um | warnings");
-    let only = std::env::var("OVERLAP_PART").unwrap_or_default();
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let (seeds, only) = (var("OVERLAP_SEEDS").parse().unwrap_or(3), var("OVERLAP_PART"));
+    let mut cases = Vec::new();
     for part in PARTS.into_iter().filter(|p| format!("{p:?}").contains(&only)) {
         for overlap in [0.2, 0.4, 0.6, 0.8] {
             for noise in [5e-6, 2e-5, 5e-5] {
-                for away in [false, true] {
-                    let mut seen: Vec<Seen> =
-                        (0..seeds).map(|s| register(part, overlap, noise, away, 100 + s)).collect();
-                    seen.sort_by(|a, b| a.off.total_cmp(&b.off));
-                    let worst = seen.last().unwrap();
-                    println!(
-                        "{part:?} {overlap} {:.0} {away} | {:.2} {:.2} | {:.2} | {:?} {}",
-                        noise * 1e6,
-                        seen[seen.len() / 2].off * 1e6,
-                        worst.off * 1e6,
-                        worst.stated * 1e6,
-                        worst.warnings,
-                        if std::env::var_os("OVERLAP_REPORT").is_some() {
-                            format!("{:?}", worst.report)
-                        } else {
-                            String::new()
-                        }
-                    );
-                }
+                cases.extend([false, true].map(|away| (part, overlap, noise, away)));
             }
         }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let lines = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let work = || {
+        while let Some((k, &(part, overlap, noise, away))) = {
+            let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            cases.get(k).map(|c| (k, c))
+        } {
+            let mut seen: Vec<Seen> = (0..seeds).map(|s| register(part, overlap, noise, away, 100 + s)).collect();
+            seen.sort_by(|a, b| a.off.total_cmp(&b.off));
+            let (middle, worst) = (seen[seen.len() / 2].off, seen.last().unwrap());
+            let line = format!(
+                "{part:?} {overlap} {:.0} {away} | {:.2} {:.2} | {:.2} | {:?}",
+                noise * 1e6,
+                middle * 1e6,
+                worst.off * 1e6,
+                worst.stated * 1e6,
+                worst.warnings,
+            );
+            lines.lock().unwrap().insert(k, line);
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(work);
+        }
+    });
+    println!("part overlap noise away | off um: median worst | stated um | warnings");
+    for line in lines.into_inner().unwrap().values() {
+        println!("{line}");
     }
 }

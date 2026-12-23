@@ -21,11 +21,11 @@
 //! its nearest neighbour, over a stride sample of [`SPACING_SAMPLES`] points. The maximum correspondence
 //! distance is [`COARSE_LIMIT_M`], but not below the overlap distance.
 use super::report::{write_registered, NewCloudVersion, PairResiduals, PairStat, RegistrationReport, SolverSummary};
-use super::target::{overlap_fraction, stride_sample, CloudProjection, OrientedCloudTarget, RegError};
+use super::target::{dot3, overlap_fraction, stride_sample, CloudProjection, OrientedCloudTarget, RegError};
 use super::{graph::pair_graph, graph::ScanInput};
 use fid_align_solve::{
-    bestfit, validate, BestfitError, BestfitOutput, BestfitParams, FrameContext, LockFrameRef, OrientedFoot,
-    OrientedReference, Reference, Scope, StopCriteria, Threshold, WeightSpec,
+    bestfit, validate, BestfitError, BestfitOutput, BestfitParams, FrameContext, LockFrameRef, LoopWarning,
+    OrientedFoot, OrientedReference, Reference, Scope, StopCriteria, Threshold, WeightSpec,
 };
 pub use fid_align_solve::{Dof, DofLocks, Metric};
 use fid_geo_dist::{ProjectionOptions, ProjectionTarget};
@@ -34,7 +34,7 @@ use fid_geo_index::PointIndex;
 use fid_geo_types::{FrameRef, GeometryElement, PointCloud, PointSet};
 use fid_kci::AlgorithmId;
 use fid_types::CommandId;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 pub const SPACING_FACTOR: f64 = 3.;
 pub const SPACING_SAMPLES: u64 = 10_000;
@@ -65,18 +65,77 @@ impl OrientedReference for OrientedCloudTarget {
 /// The question whether to stop, asked now and then.
 pub type Cancelled<'a> = &'a (dyn Fn() -> bool + Sync + 'a);
 
-/// A target that refuses to answer once the caller wants to stop.
-struct Asking<'a> {
+const CANCELLED: &str = "scan.cloud.cancelled";
+
+/// How far beside the point it is paired with a point may be, along the face, in distances between points there.
+/// Inside a scan some point is always nearer.
+const BESIDE: f64 = 1.2;
+
+/// The fixed scan as far as it goes: a point beyond its border has no counterpart in it. It refuses to answer once
+/// the caller wants to stop.
+struct Covered<'a> {
     target: &'a OrientedCloudTarget,
     cancelled: Cancelled<'a>,
+    /// By point of the fixed scan the distance between points there, below zero on its border; the bits of a
+    /// single, 0 as long as it is not known.
+    known: Vec<AtomicU32>,
 }
-impl std::fmt::Debug for Asking<'_> {
+impl std::fmt::Debug for Covered<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.target.fmt(f)
     }
 }
-const CANCELLED: &str = "scan.cloud.cancelled";
-impl OrientedReference for Asking<'_> {
+/// The counterpart of a point.
+enum Counterpart {
+    Pair(OrientedFoot),
+    /// There is only the border of the scan nearby.
+    Border,
+    /// Nothing is within the limit.
+    None,
+}
+impl<'a> Covered<'a> {
+    fn new(target: &'a OrientedCloudTarget, cancelled: Cancelled<'a>) -> Self {
+        let known = (0..target.source_len()).map(|_| AtomicU32::new(0)).collect();
+        Self { target, cancelled, known }
+    }
+    /// The distance between points at a point of the fixed scan, and whether it is on the border.
+    fn at(&self, entity: u64) -> Result<(f64, bool), &'static str> {
+        let slot = self.known.get(entity as usize).ok_or("scan.cloud.inconsistent")?;
+        let known = f32::from_bits(slot.load(Ordering::Relaxed));
+        if known != 0. {
+            return Ok((f64::from(known.abs()), known < 0.));
+        }
+        let at = self.target.at(entity).map_err(|e| RegError::Index(e).code())?;
+        let spacing = (at.spacing as f32).max(f32::MIN_POSITIVE);
+        slot.store((if at.border { -spacing } else { spacing }).to_bits(), Ordering::Relaxed);
+        Ok((f64::from(spacing), at.border))
+    }
+    fn counterpart(&self, p: [f64; 3], max_distance: Option<f64>) -> Result<Counterpart, &'static str> {
+        if (self.cancelled)() {
+            return Err(CANCELLED);
+        }
+        let Some(hit) = OrientedReference::closest(self.target, p, max_distance)? else { return Ok(Counterpart::None) };
+        let paired = self.target.placed(hit.entity).ok_or("scan.cloud.inconsistent")?;
+        let away: [f64; 3] = std::array::from_fn(|k| p[k] - paired[k]);
+        let up = dot3(&away, &hit.normal);
+        let along = away.iter().zip(&hit.normal).map(|(a, n)| (a - up * n) * (a - up * n)).sum::<f64>();
+        let (spacing, border) = self.at(hit.entity)?;
+        let limit = BESIDE * spacing;
+        Ok(if border || along > limit * limit { Counterpart::Border } else { Counterpart::Pair(hit) })
+    }
+}
+impl Covered<'_> {
+    fn near(&self, q: [f64; 3], limit: f64) -> Result<Counterpart, PairError> {
+        self.counterpart(q, Some(limit)).map_err(|code| {
+            if code == CANCELLED {
+                PairError::Cancelled
+            } else {
+                RegError::Inconsistent.into()
+            }
+        })
+    }
+}
+impl OrientedReference for Covered<'_> {
     fn frame(&self) -> FrameRef {
         OrientedReference::frame(self.target)
     }
@@ -84,10 +143,10 @@ impl OrientedReference for Asking<'_> {
         self.target.entity_count()
     }
     fn closest(&self, p: [f64; 3], max_distance: Option<f64>) -> Result<Option<OrientedFoot>, &'static str> {
-        if (self.cancelled)() {
-            return Err(CANCELLED);
-        }
-        OrientedReference::closest(self.target, p, max_distance)
+        Ok(match self.counterpart(p, max_distance)? {
+            Counterpart::Pair(hit) => Some(hit),
+            _ => None,
+        })
     }
 }
 
@@ -196,11 +255,6 @@ pub const WEAK_POSE: &str = "weak_pose";
 /// The `leverage` from which it is given [unverified: a choice of this program].
 pub const MAX_LEVERAGE: f64 = 1.0;
 
-/// The warning that the pose is pulled by points of the moving scan outside the fixed one.
-pub const BORDER_PAIRS: &str = "border_pairs";
-/// The share of all pairs from which it is given [unverified: a choice of this program].
-pub const MAX_BORDER_SHARE: f64 = 0.002;
-
 /// [`SPACING_FACTOR`] times the median nearest-neighbour distance of `c`; coincident points count.
 fn default_distance(c: &PointCloud) -> Result<f64, RegError> {
     let index = PointIndex::build(c.buffer(), 1).map_err(RegError::Index)?;
@@ -255,6 +309,7 @@ pub fn register_pair(
         return Err(RegError::invalid("moving", "the moving cloud has no points".into()).into());
     }
     let target = OrientedCloudTarget::new(fixed.cloud, fixed.valid)?;
+    let covered = Covered::new(&target, cancelled);
     let d = match params.overlap_distance {
         Some(d) => d,
         None => default_distance(fixed.cloud)?,
@@ -263,9 +318,9 @@ pub fn register_pair(
 
     let sample = stride_sample(cloud.len(), params.max_samples)?;
     let rows: Vec<[f64; 3]> = sample.map(|i| cloud.point(i).ok_or(RegError::Inconsistent)).collect::<Result<_, _>>()?;
-    let points = PointSet::from_points(frame, &rows).map_err(|_| RegError::Inconsistent)?;
     let tree = FrameTree::new();
     let context = FrameContext { tree: &tree, parent: FrameId::WORLD };
+    let points = PointSet::from_points(frame, &rows).map_err(|_| RegError::Inconsistent)?;
     let run = |start: &Rigid, limit: f64| -> Result<(BestfitOutput, Rigid), PairError> {
         let constraints =
             validate(params.locks, LockFrameRef::Parent, &context, start, &WeightSpec::default(), rows.len())
@@ -281,8 +336,7 @@ pub fn register_pair(
             threads: 1,
             cond_threshold: Threshold::DEFAULT,
         };
-        let asking = Asking { target: &target, cancelled };
-        let out = bestfit(&points, Reference::Oriented(&asking), &fit, &AtomicBool::new(false));
+        let out = bestfit(&points, Reference::Oriented(&covered), &fit, &AtomicBool::new(false));
         if cancelled() {
             return Err(PairError::Cancelled);
         }
@@ -291,7 +345,10 @@ pub fn register_pair(
         Ok((out, pose))
     };
     let mut limit = coarse;
-    let (mut out, mut pose) = run(&params.start.unwrap_or(Rigid::IDENTITY), limit)?;
+    let start = params.start.unwrap_or(Rigid::IDENTITY);
+    // The first run can lead away from a start that was good. So the second is made from the start as well.
+    let direct = if limit > d { settled(run(&start, d))? } else { None };
+    let (mut out, mut pose) = run(&start, limit)?;
     // What the first run warned about stays: the second one only refines the pose it found.
     // What it says of its own iterations is kept apart, since the second run iterates again.
     let mut warnings = said(&out);
@@ -300,16 +357,26 @@ pub fn register_pair(
         limit = d;
         first_run_warnings = out.warnings().iter().map(|w| w.code()).collect();
         (out, pose) = run(&pose, limit)?;
+        if let Some((other, at)) = direct {
+            // By more than rounding.
+            if misfit(&rows, &at, &covered, limit)? < 0.999 * misfit(&rows, &pose, &covered, limit)? {
+                (out, pose) = (other, at);
+                first_run_warnings.clear();
+            }
+        }
         for w in said(&out) {
             if !warnings.contains(&w) {
                 warnings.push(w);
             }
         }
     }
-    warnings.extend(out.warnings().iter().map(|w| w.code()));
 
     let overlap = overlap_fraction(cloud, &pose, &target, d, params.max_samples)?;
-    let residuals = residuals(&rows, &pose, &target, limit)?;
+    let residuals = residuals(&rows, &pose, &covered, limit)?;
+    // Below a nanometre the objective goes up and down by rounding.
+    let exact = residuals.rms_m < 1e-9;
+    let of_loop = out.warnings().iter().filter(|w| !(exact && matches!(w, LoopWarning::ConvergedAboveBest { .. })));
+    warnings.extend(of_loop.map(LoopWarning::code));
     let clouds = [ScanInput { cloud: fixed.cloud, valid: fixed.valid }, ScanInput { cloud, valid: moving.valid }];
     // Any overlap links the pair; without one there is no registration to report.
     let graph = pair_graph(&clouds, &[Rigid::IDENTITY, pose], d, f64::MIN_POSITIVE, params.max_samples)?;
@@ -339,24 +406,14 @@ pub fn register_pair(
         Err(e) => return Err(e.into()),
     };
     let seen = out.diagnostics();
-    let (leverage, weakest) = leverage(&rows, &pose, &target, limit, params)?;
+    let (leverage, weakest) = leverage(&rows, &pose, &covered, limit, params)?;
     let weak = leverage.is_none_or(|l| l > MAX_LEVERAGE);
     if weak {
         warnings.push(WEAK_POSE);
     }
-    let few = if cloud.len() > params.max_samples { few_hold(&rows, &pose, &target, limit, params)? } else { None };
+    let few = if cloud.len() > params.max_samples { few_hold(&rows, &pose, &covered, limit, params)? } else { None };
     if few.is_some() {
         warnings.push(FEW_POINTS);
-    }
-    let (outside, pairs) = beyond_border(&rows, &pose, &target, limit)?;
-    let pulled = (outside as f64 > MAX_BORDER_SHARE * pairs as f64).then(|| {
-        format!(
-            "{outside} of the {pairs} pairs are of points of the moving scan just outside the fixed one, each with a \
-             point on its border: they pull on the pose, which can be off by many times what the residuals show"
-        )
-    });
-    if pulled.is_some() {
-        warnings.push(BORDER_PAIRS);
     }
     Ok(PairRegistered {
         report,
@@ -368,33 +425,16 @@ pub fn register_pair(
         condition_number: seen.condition_number(),
         leverage,
         pose_uncertainty_at_least: leverage.map(|l| l * residuals.rms_m),
-        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage)).or(few).or(pulled),
+        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage)).or(few),
     })
 }
 
-/// How many points of `rows` lie outside the area of the fixed scan and are paired with a point on its border all
-/// the same, and how many pairs there are.
-fn beyond_border(
-    rows: &[[f64; 3]],
-    pose: &Rigid,
-    target: &OrientedCloudTarget,
-    limit: f64,
-) -> Result<(u64, u64), PairError> {
-    let place = Transform::Rigid(*pose);
-    let opts = ProjectionOptions { max_distance: Some(limit), ..Default::default() };
-    let (mut outside, mut pairs) = (0, 0);
-    for p in rows {
-        let q = place.apply_point(p).map_err(|_| RegError::Inconsistent)?;
-        let hit = OrientedCloudTarget::closest(target, q, &opts).map_err(|_| RegError::Inconsistent)?;
-        let CloudProjection::Hit(h) = hit else { continue };
-        pairs += 1;
-        let Some(border) = target.border(h.entity_id).map_err(RegError::Index)? else { continue };
-        // The foot is on the plane through the paired point, straight below `q`.
-        let paired = target.placed(h.entity_id).ok_or(RegError::Inconsistent)?;
-        let away: [f64; 3] = std::array::from_fn(|k| q[k] - paired[k]);
-        outside += u64::from(super::target::dot3(&away, &border.out) > 0.5 * border.spacing);
+/// A run that found no pose, for want of points or of what they hold, is none.
+fn settled(run: Result<(BestfitOutput, Rigid), PairError>) -> Result<Option<(BestfitOutput, Rigid)>, PairError> {
+    match run {
+        Err(PairError::Cancelled) => Err(PairError::Cancelled),
+        run => Ok(run.ok()),
     }
-    Ok((outside, pairs))
 }
 
 /// The codes of what a run of the solver warned about: motions that its data hardly fix.
@@ -429,7 +469,7 @@ impl Weakest {
 fn few_hold(
     rows: &[[f64; 3]],
     pose: &Rigid,
-    target: &OrientedCloudTarget,
+    fixed: &Covered<'_>,
     limit: f64,
     params: &Params,
 ) -> Result<Option<String>, PairError> {
@@ -437,13 +477,10 @@ fn few_hold(
         return Ok(None);
     }
     let place = Transform::Rigid(*pose);
-    let opts = ProjectionOptions { max_distance: Some(limit), ..Default::default() };
     let (mut sum, mut used) = ([[0.; 3]; 3], 0u64);
     for p in rows {
         let q = place.apply_point(p).map_err(|_| RegError::Inconsistent)?;
-        let hit = OrientedCloudTarget::closest(target, q, &opts).map_err(|_| RegError::Inconsistent)?;
-        let CloudProjection::Hit(h) = hit else { continue };
-        let n = target.normal_at(h.entity_id).ok_or(RegError::Inconsistent)?;
+        let Counterpart::Pair(OrientedFoot { normal: n, .. }) = fixed.near(q, limit)? else { continue };
         used += 1;
         for i in 0..3 {
             for j in 0..3 {
@@ -475,12 +512,11 @@ fn few_hold(
 fn leverage(
     rows: &[[f64; 3]],
     pose: &Rigid,
-    target: &OrientedCloudTarget,
+    fixed: &Covered<'_>,
     limit: f64,
     params: &Params,
 ) -> Result<(Option<f64>, Option<Weakest>), PairError> {
     let place = Transform::Rigid(*pose);
-    let opts = ProjectionOptions { max_distance: Some(limit), ..Default::default() };
     let mut placed = Vec::with_capacity(rows.len());
     for p in rows {
         placed.push(place.apply_point(p).map_err(|_| RegError::Inconsistent)?);
@@ -513,9 +549,7 @@ fn leverage(
     let dot = |a: &[f64; 3], b: &[f64; 3]| (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
     let mut sums = vec![vec![0.; n]; n];
     for q in &placed {
-        let hit = OrientedCloudTarget::closest(target, *q, &opts).map_err(|_| RegError::Inconsistent)?;
-        let CloudProjection::Hit(h) = hit else { continue };
-        let normal = target.normal_at(h.entity_id).ok_or(RegError::Inconsistent)?;
+        let Counterpart::Pair(OrientedFoot { normal, .. }) = fixed.near(*q, limit)? else { continue };
         let axes: &[[f64; 3]] = match params.metric {
             Metric::PointToPoint => &[[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
             _ => &[normal],
@@ -616,29 +650,42 @@ fn inverse(mut m: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
 }
 
 /// Point-to-plane statistics of `rows` at `pose`.
-fn residuals(
-    rows: &[[f64; 3]],
-    pose: &Rigid,
-    target: &OrientedCloudTarget,
-    limit: f64,
-) -> Result<PairResiduals, PairError> {
+fn residuals(rows: &[[f64; 3]], pose: &Rigid, fixed: &Covered<'_>, limit: f64) -> Result<PairResiduals, PairError> {
     let pose = Transform::Rigid(*pose);
-    let opts = ProjectionOptions { max_distance: Some(limit), ..Default::default() };
-    let (mut sum, mut max, mut n) = (0., 0., 0u64);
+    let (mut sum, mut max, mut n, mut outside) = (0., 0., 0u64, 0u64);
     for p in rows {
         let q = pose.apply_point(p).map_err(|_| RegError::Inconsistent)?;
-        let hit = OrientedCloudTarget::closest(target, q, &opts).map_err(|_| RegError::Inconsistent)?;
-        if let CloudProjection::Hit(h) = hit {
-            sum += h.distance * h.distance;
-            if h.distance > max {
-                max = h.distance;
+        match fixed.near(q, limit)? {
+            Counterpart::Pair(h) => {
+                sum += h.distance * h.distance;
+                if h.distance > max {
+                    max = h.distance;
+                }
+                n += 1;
             }
-            n += 1;
+            Counterpart::Border => outside += 1,
+            Counterpart::None => {}
         }
     }
     if n == 0 {
         return Err(BestfitError::InsufficientCorrespondences { iteration: 0, rows: 0 }.into());
     }
     let rms_m = fid_num::f::sqrt(sum / n as f64).map_err(|_| RegError::Inconsistent)?;
-    Ok(PairResiduals { rms_m, max_m: max, n, no_hit: rows.len() as u64 - n, no_normal: 0, rejected: 0 })
+    let no_hit = rows.len() as u64 - n - outside;
+    Ok(PairResiduals { rms_m, max_m: max, n, no_hit, no_normal: 0, rejected: outside })
+}
+
+/// How badly a pose fits, over all points: the squared distance of each to its counterpart, or the squared limit
+/// for one that has none. A pose at which points lose their counterparts is no better for that.
+fn misfit(rows: &[[f64; 3]], pose: &Rigid, fixed: &Covered<'_>, limit: f64) -> Result<f64, PairError> {
+    let place = Transform::Rigid(*pose);
+    let mut sum = 0.;
+    for p in rows {
+        let q = place.apply_point(p).map_err(|_| RegError::Inconsistent)?;
+        sum += match fixed.near(q, limit)? {
+            Counterpart::Pair(h) => h.distance * h.distance,
+            _ => limit * limit,
+        };
+    }
+    Ok(sum)
 }

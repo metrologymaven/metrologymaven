@@ -11,13 +11,13 @@ const NEAR: usize = 13;
 /// border it is 1.2, on a sharp edge between two scanned faces 0.6, and inside a face 0 but for chance.
 const ASIDE: f64 = 0.9;
 
-/// A place where a scan ends.
+/// What is around a point of a scan.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Border {
-    /// Unit direction out of the scan.
-    pub(crate) out: V3,
+pub(crate) struct Place {
     /// The distance between points there, in metres.
     pub(crate) spacing: f64,
+    /// Whether the scan ends there: its neighbours all lie to one side.
+    pub(crate) border: bool,
 }
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -37,23 +37,20 @@ impl OrientedCloudTarget {
         Ok((hits.iter().skip(1).map(of).collect::<Option<_>>().ok_or(PointIndexError::Inconsistent)?, reach))
     }
 
-    /// Whether the scan ends at the point with this original index: its neighbours all lie to one side.
-    pub(crate) fn border(&self, entity_id: u64) -> Result<Option<Border>, PointIndexError> {
+    /// What is around the point with this original index.
+    pub(crate) fn at(&self, entity_id: u64) -> Result<Place, PointIndexError> {
         let p = self.placed(entity_id).ok_or(PointIndexError::Inconsistent)?;
-        let (near, _) = self.around(p)?;
+        let (near, reach) = self.around(p)?;
         if near.len() < NEAR {
-            return Ok(None);
+            return Ok(Place { spacing: reach, border: false });
         }
         let mean: V3 = std::array::from_fn(|k| near.iter().map(|q| q[k]).sum::<f64>() / NEAR as f64);
         let aside = root(dot3(&mean, &mean))?;
-        if aside <= 0. {
-            return Ok(None);
-        }
         // How close the points are is seen at the neighbour furthest inside: around that the disc is full.
         let inside = near.iter().max_by(|a, b| dot3(a, &mean).total_cmp(&dot3(b, &mean))).copied().unwrap_or(mean);
         let (_, reach) = self.around(std::array::from_fn(|k| p[k] + inside[k]))?;
         let spacing = reach * root(std::f64::consts::PI / NEAR as f64)?;
-        Ok((aside > ASIDE * spacing).then(|| Border { out: mean.map(|x| 0. - x / aside), spacing }))
+        Ok(Place { spacing, border: aside > ASIDE * spacing })
     }
 }
 
@@ -97,16 +94,16 @@ mod tests {
             let (mut rim, mut found, mut edge, mut wrong, mut inner) = (0, 0, 0, 0, 0);
             for k in 0..2 * N * N {
                 let (i, j) = (k / N % N, k % N);
-                let border = target.border(u64::from(k)).unwrap();
+                let border = target.at(u64::from(k)).unwrap().border;
                 // Away from the corners, where two of them meet.
                 if i == N - 1 && (3..N - 3).contains(&j) {
                     rim += 1;
-                    found += u32::from(border.is_some());
+                    found += u32::from(border);
                 } else if (2..N - 3).contains(&i) && (3..N - 3).contains(&j) {
-                    inner += u32::from(border.is_some());
+                    inner += u32::from(border);
                 } else if i == 0 && (3..N - 3).contains(&j) {
                     edge += 1;
-                    wrong += u32::from(border.is_some());
+                    wrong += u32::from(border);
                 }
             }
             // Of points that do not lie in rows the border is ragged, and some of the last row are not at its end.
