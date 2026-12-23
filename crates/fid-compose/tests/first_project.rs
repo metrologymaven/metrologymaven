@@ -449,6 +449,8 @@ fn a_misspelled_limit_is_told() {
     std::fs::write(pc.settings(), text.replace("bus.folder_limits", "bus.folder_limit")).unwrap();
     let told = "bus.folder_limit names /not-there, and no folder in it is used: it is not there";
     assert!(notes(&pc).contains(told) && doctor(&["doctor", "--json"]).contains(told), "{}", notes(&pc));
+    let list = session.call("settings_list_folders", "{}");
+    assert!(list.contains("limit is not used") && !list.contains("/not-there"), "{list}");
 }
 
 /// A settings file of the user that is damaged: `list-folders` says so and does not show an empty list, and
@@ -621,6 +623,8 @@ fn a_running_session_sees_a_new_folder() {
     assert!(templates(&mut session, "mine").contains("bad_root"));
     let list = session.call("settings_list_folders", "{}");
     assert!(list.contains("theirs") && list.contains("script ") && !list.contains("root:mine/"), "{list}");
+    // It works with the handles, and is told no path (D-101).
+    assert!(!list.contains(&pc.base.display().to_string()) && list.contains("not shown to an agent"), "{list}");
 }
 
 /// A second session can only read the project that the first one has open. The user's folders are none of the
@@ -1208,6 +1212,7 @@ fn a_read_of_the_project_commands_writes_nothing() {
             "project.list_projects" | "project.list_elements" | "project.list_stages" | "project.list_templates" => &[],
             "project.describe_element" => &["--id", &points],
             "project.show_value" => &["--id", &points],
+            "project.show_uses" => &["--ids", &points],
             other => panic!("{other} calls itself a read: add its parameters here"),
         };
         let (domain, verb) = def.id.split_once('.').unwrap();
@@ -1219,7 +1224,7 @@ fn a_read_of_the_project_commands_writes_nothing() {
         assert!(before == after, "{} changed {:?}", def.id, changed.chain(gone).collect::<Vec<_>>());
         reads += 1;
     }
-    assert_eq!(reads, 6);
+    assert_eq!(reads, 7);
 
     // These two write, and say so. The project that the first one names can be the one in use.
     let of = |id: &str| fid_project_cmd::command_defs().unwrap().into_iter().find(|d| d.id == id).unwrap();

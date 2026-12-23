@@ -298,7 +298,7 @@ impl ProjectValues for ViewValues<'_> {
 
 /// An agent, or whoever acts for one, is not told where the folders of the user are: a path often
 /// holds the name of a person. It works with `root:` handles.
-fn sees_no_paths(who: &Principal) -> bool {
+pub(crate) fn sees_no_paths(who: &Principal) -> bool {
     who.kind() == PrincipalKind::Agent || who.on_behalf_of().is_some_and(|p| p.kind == PrincipalKind::Agent)
 }
 

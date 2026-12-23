@@ -22,12 +22,12 @@ use fid_bus::handler::{
 use fid_bus::policy::fs::{
     command_defs, Folders, NewFolder, Places, RootKind, Roots, ADD_FOLDER, LIST_FOLDERS, OWN_FOLDERS_KEY, REMOVE_FOLDER,
 };
-use fid_bus::PrincipalKind;
 use fid_canon::CValue;
 use fid_store::settings::{documents_dir, machine_config_dir, user_config_dir, FileStore, Scope, Sources};
 
 use crate::lifecycle::text;
 use crate::managed::{Administrator, FOR_AN_AGENT};
+use crate::settings::sees_no_paths;
 use crate::sources::{FreeParts, ProjectParts};
 
 /// In the entry of a change that found the settings file damaged: whether all of it was, or only the list.
@@ -238,16 +238,52 @@ impl fmt::Debug for FolderCommand {
 }
 
 impl FolderCommand {
+    /// The folders. An agent works with their handles and is told no path (D-101): it often holds the name of a
+    /// person, and so can the reason why a folder is not used.
+    fn list(&self, agent: bool) -> Result<CValue, BusError> {
+        const SHOWN: &str = "a person can see it with `fid settings list-folders`";
+        let hidden = |what: &str| CValue::Str(format!("{what}: {SHOWN}"));
+        if !agent {
+            return self.roots.list();
+        }
+        if self.roots.refusal().is_none() && self.roots.broken().is_some() {
+            let why = format!("the settings file of the user is damaged. Why and what to do, {SHOWN}");
+            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&why)));
+        }
+        let mut list = self.roots.list()?;
+        if let CValue::Obj(list) = &mut list {
+            if let Some(CValue::Arr(folders)) = list.get_mut("folders") {
+                for folder in folders {
+                    let CValue::Obj(folder) = folder else { continue };
+                    folder.insert("path".to_owned(), hidden("not shown to an agent"));
+                    if let Some(why) = folder.get_mut("why_not") {
+                        *why = hidden("the reason is not shown to an agent");
+                    }
+                }
+            }
+            if let Some(CValue::Arr(notes)) = list.get_mut("notes") {
+                // A name that is no setting is no path. What else is noted names folders.
+                let of_a_name = ["there is no setting ", "a name in it cannot be that of a setting"];
+                for note in notes {
+                    if !matches!(note, CValue::Str(s) if of_a_name.iter().any(|part| s.contains(part))) {
+                        *note = hidden("a folder of the administrator's limit is not used");
+                    }
+                }
+            }
+        }
+        Ok(list)
+    }
+
     fn answer(&self, params: &CValue, ctx: &HandlerCtx, dry_run: bool) -> Result<HandlerOutcome, BusError> {
         if self.id == LIST_FOLDERS {
-            return Ok(HandlerOutcome::with_result(Vec::new(), Some(self.roots.list()?)));
+            return Ok(HandlerOutcome::with_result(Vec::new(), Some(self.list(sees_no_paths(ctx.principal()))?)));
         }
         let Some(files) = self.settings.files.as_deref().filter(|_| self.settings.user_journal) else {
             let why = "this session has no journal for the folders of the user";
             return Err(BusError::Precondition(PreconditionReason::CapabilityMissing, Detail::new(why)));
         };
         let principal = ctx.principal();
-        let folders = files.folders(principal.kind() == PrincipalKind::Agent)?;
+        let folders = files.folders(sees_no_paths(principal))?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let at = fid_project_cmd::lifecycle::format_utc_rfc3339(now);
         let by = match principal.client_id() {
