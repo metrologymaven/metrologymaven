@@ -48,6 +48,9 @@ fn open(base: &Path, port: PortKind, policy: Option<Policy>) -> InProcessHost {
 }
 /// A host whose project gets the cube when it is opened, with `main` as `fixtures/viz/golden-cube/view.json` has it.
 fn unopened(base: &Path, port: PortKind, policy: Option<Policy>) -> InProcessHost {
+    host_of(base, port, policy, None)
+}
+fn host_of(base: &Path, port: PortKind, policy: Option<Policy>, agent: Option<&str>) -> InProcessHost {
     let id = Uuid::from_u128(1);
     let mut viewports = fid_view::named::Store::default();
     let main = include_bytes!("../../../fixtures/viz/golden-cube/view.json");
@@ -72,7 +75,10 @@ fn unopened(base: &Path, port: PortKind, policy: Option<Policy>) -> InProcessHos
         roots.push(root("exports", &base.join("out")));
     }
     let roots = fid_bus::policy::fs::Roots::from_value(&V::Arr(roots)).unwrap();
-    InProcessHost::with_host(plain_host(), port, roots, composition).unwrap()
+    match agent {
+        Some(name) => InProcessHost::with_agent(plain_host(), name, roots, composition).unwrap(),
+        None => InProcessHost::with_host(plain_host(), port, roots, composition).unwrap(),
+    }
 }
 fn turntable(frames: f64, more: &[(&str, V)]) -> V {
     let mut all = vec![
@@ -271,9 +277,10 @@ fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
             (&result["recording_id"], text(&text_at(s, &["segment"]).unwrap()))
         );
     }
-    // No surface offers the internal command, and it attaches nothing that is not there.
+    // The command line does not offer the internal command. The bus asks for its projection also when the program
+    // calls it for an assistant. It attaches nothing that is not there.
     let def = fid_view_defs::capture::command_defs().unwrap().remove(1);
-    assert!(def.exposure.is_empty());
+    assert_eq!(format!("{:?}", def.exposure), "{Mcp}");
     let fake = obj(&[
         ("recording_id", result["recording_id"].clone()),
         ("seq", n(0.)),
@@ -283,6 +290,15 @@ fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
     ]);
     assert_eq!(send(&mut session(&base, None), "capture.attach_segment@1", fake).outcome, Outcome::Failed);
     assert_eq!(journal_headers(&dir).len(), 3);
+    // The film of an assistant has all its segments too.
+    let mut h = host_of(&base, PortKind::Mcp, None, Some("claude"));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let theirs = send(&mut tracker(h.into_transport()), RENDER, turntable(12., &small));
+    assert_eq!(theirs.outcome, Outcome::Committed, "{theirs:?}");
+    let V::Obj(film) = theirs.result.unwrap() else { panic!() };
+    assert_eq!(film.get("unattached"), None);
+    let ids: Vec<_> = journal_headers(&dir).iter().filter_map(command_of).collect();
+    assert_eq!(ids.iter().filter(|c| *c == "capture.attach_segment").count(), 4, "{ids:?}");
 
     // `VIZ.CAPTURE.VIDEO.VERIFY` through the command: all as stored, then one byte changed.
     let verify = |id: V| send(&mut session(&base, None), "capture.verify_media@1", obj(&[("recording", id)]));
@@ -302,7 +318,7 @@ fn a_video_is_attached_by_internal_entries_that_name_what_is_stored() {
     std::fs::write(&file, bytes).unwrap();
     assert_eq!(states(verify(result["recording_id"].clone())), ["okok", "tamperedok"]);
     assert_eq!(verify(text(&Uuid::from_u128(5).to_string())).outcome, Outcome::Failed);
-    assert_eq!(journal_headers(&dir).len(), 3, "a check is not journaled");
+    assert_eq!(journal_headers(&dir).len(), 6, "a check is not journaled");
     std::fs::remove_dir_all(base).unwrap();
 }
 

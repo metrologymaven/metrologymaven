@@ -795,18 +795,27 @@ impl BusPort for ScopedPort {
             }
             self.on_settings = user;
         }
-        if let Some(open) = self.open.as_ref().filter(|_| crate::runs::is_run(call)) {
+        // The journal of the settings has nothing of a recording, which belongs to the project.
+        if self.on_settings {
+            return self.port.call(call);
+        }
+        let (live, policy) = self.composition.recording();
+        let is_run = self.open.is_some() && crate::runs::is_run(call);
+        if let Some(refused) = is_run.then(|| crate::capture::session::mandate(&mut self.port, live, policy)).flatten()
+        {
+            return refused;
+        }
+        if let Some(open) = self.open.as_ref().filter(|_| is_run) {
             let ran =
                 crate::runs::run(&self.composition, open, &self.ordinary, &mut self.port, self.desk.as_mut(), call);
             return ran.unwrap_or_else(|e| {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
             });
         }
-        let (live, policy) = self.composition.recording();
         let reply = crate::capture::session::call(&mut self.port, live, policy, call);
         let mut failed = Vec::new();
         for next in crate::capture::attachments(call, &reply) {
-            if let ApiReply::Failed(error) = self.port.call(&next) {
+            if let ApiReply::Failed(error) = live.attach_with(&mut self.port, &next) {
                 failed.push(format!("{}: {}", error.reason(), error.detail()));
             }
         }

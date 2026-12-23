@@ -4,7 +4,7 @@
 //! A recording belongs to the process that started it: its observers, its clock and its policy are
 //! that process's. When the process ends without a stop, the recording is over, and the journal has
 //! a start entry without a stop entry. Another process never goes on with it. It reports it as
-//! interrupted, and a person may still stop it, which lists what had been attached.
+//! interrupted, and it may still be stopped, which lists what had been attached.
 //!
 //! What must happen around the commands (observers, the Activity Log flag, storing segments) is done
 //! by [`call`], on the port that made the call and only after the entry is committed, so a refused or
@@ -15,20 +15,22 @@ use fid_bus::port::to_api_error;
 use fid_bus::{
     error::{BusError, Detail, PolicyReason},
     handler::{Event, EventType, Handler, HandlerCtx, HandlerError, StateView, ValidParams},
+    principal::Principal,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort};
 use fid_canon::CValue as V;
 use fid_capture::rec::{
     policy::{RecordingPolicy, UtcInstant},
     session::{
-        note_lost, LostList, RecordingSession, Segment, SegmentReceiver, SegmentSender, SessionObserver, SourceKind,
-        FLUSH,
+        note_lost, LostList, RecordingSession, RecordingSign, Segment, SegmentReceiver, SegmentSender, SessionObserver,
+        Sight, SourceKind, StartedBy, FLUSH,
     },
 };
 use fid_capture::track::sample;
 use fid_capture_video::encode::MAX_SEGMENT_BYTES;
 use fid_geo_cmd::scan_def::{obj, text};
-use fid_journal::stream::RecordingFlag;
+use fid_inbox::EntrySource;
+use fid_journal::{stream::RecordingFlag, Field};
 use fid_project::uuid_v7;
 use fid_project_cmd::SharedSource;
 use fid_store::{cas::PutOpts, Store};
@@ -37,12 +39,13 @@ use fid_view_defs::capture::{
     ATTACH_SEGMENT, ATTACH_TRACK, EXPORT_MEDIA, GET_RECORDING_STATUS, RENDER_ANIMATION, START_RECORDING,
     STOP_RECORDING, TAKE_SCREENSHOT,
 };
-/// Commands of a person whose result may say `unattached`.
+/// Commands whose result may say `unattached`.
 const SAYS_MISSING: [&str; 6] =
     [START_RECORDING, STOP_RECORDING, GET_RECORDING_STATUS, TAKE_SCREENSHOT, RENDER_ANIMATION, EXPORT_MEDIA];
 use std::{
     collections::BTreeMap,
     fmt,
+    sync::atomic::{AtomicBool, Ordering},
     sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
     time::{Duration, Instant},
 };
@@ -73,6 +76,7 @@ pub struct Live {
     /// Read by the router: while it is set, R0 and R1 calls go to the Activity Log.
     pub(crate) flag: Arc<RecordingFlag>,
     observers: Vec<Arc<dyn SessionObserver>>,
+    sign: Option<Arc<dyn RecordingSign>>,
     store: Arc<OnceLock<Weak<Store>>>,
     /// Of the running recording, and of those before it whose observers were not done in time.
     feeds: Arc<Mutex<Vec<Feed>>>,
@@ -83,6 +87,28 @@ pub struct Live {
     /// is not written it is neither active nor over.
     stopping: Arc<Mutex<Option<String>>>,
     lost: LostList,
+    /// What is attached to the running recording. Its entries may be on another branch than the call that
+    /// stops it.
+    attached: Arc<Mutex<Vec<V>>>,
+    /// The segment that the program is attaching. Nothing else is taken, whoever calls.
+    attaching: Arc<Mutex<Option<V>>>,
+    /// Whether its sign was seen.
+    sight: Arc<Mutex<Sight>>,
+    /// Set while the policy starts one by itself.
+    mandating: Arc<AtomicBool>,
+    /// What a process before this one left without a stop. Read once, because nobody else writes while this one can.
+    /// One that only reads takes a recording that runs in another process for one that was left.
+    past: Arc<Mutex<Past>>,
+}
+/// Entries of recordings from the whole journal, whatever branch they are on.
+pub(super) type Entries = Vec<(String, BTreeMap<String, V>)>;
+#[derive(Default)]
+enum Past {
+    #[default]
+    NotRead,
+    /// The recording and its entries.
+    Interrupted(RecordingSession, Entries),
+    Nothing,
 }
 impl fmt::Debug for Live {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -93,6 +119,33 @@ impl Live {
     pub(crate) fn observe(&mut self, observer: Arc<dyn SessionObserver>) {
         self.observers.push(observer);
     }
+    pub(crate) fn show_with(&mut self, sign: Arc<dyn RecordingSign>) {
+        self.sign = Some(sign);
+    }
+    /// Why no pictures may be recorded now, whoever asks for them.
+    fn unseen(&self) -> Option<String> {
+        match &self.sign {
+            None => Some("this program cannot show that it records".to_owned()),
+            Some(sign) => sign.seen().hidden,
+        }
+    }
+    fn show(&self, session: Option<&RecordingSession>) {
+        if let Some(sign) = &self.sign {
+            sign.show(session);
+        }
+    }
+    /// Makes the program's own call that attaches a segment, for whoever records or renders.
+    pub(crate) fn attach_with(&self, port: &mut dyn BusPort, call: &BusCall) -> ApiReply {
+        let segment = if let V::Obj(b) = &call.params { b.get("segment").cloned() } else { None };
+        *locked(&self.attaching) = segment;
+        let reply = port.call(call);
+        *locked(&self.attaching) = None;
+        reply
+    }
+    /// Whether the program itself stored this segment just now.
+    pub(super) fn made(&self, segment: Option<&V>) -> bool {
+        segment.is_some() && locked(&self.attaching).as_ref() == segment
+    }
     fn offers(&self, kind: SourceKind) -> bool {
         self.observers.iter().any(|o| o.source() == kind)
     }
@@ -102,8 +155,13 @@ impl Live {
     fn begin(&self, session: &RecordingSession) {
         self.flag.set_recording(true, Some(&session.id));
         *locked(&self.session) = Some(session.clone());
+        locked(&self.attached).clear();
+        *locked(&self.sight) = Sight::of(self.sign.as_ref());
+        // Only the last recording is reported as interrupted.
+        *locked(&self.past) = Past::Nothing;
+        self.show(Some(session));
         for o in self.observers.iter().filter(|o| session.sources.contains(&o.source())) {
-            let (out, segments) = SegmentSender::new(&session.id, &self.lost);
+            let (out, segments) = SegmentSender::new(&session.id, &self.lost, &locked(&self.sight));
             locked(&self.feeds).push(Feed { recording: session.id.clone(), source: o.source(), segments });
             o.started(session, out);
         }
@@ -118,22 +176,38 @@ impl Live {
     }
 }
 
-fn body(event: &Event) -> Option<(&str, &BTreeMap<String, V>)> {
-    let V::Obj(body) = event.body() else { return None };
-    let args = Args(body);
-    if event.type_id().as_str() != OPERATION || args.text("domain").ok()? != Some(DOMAIN) {
-        return None;
-    }
-    Some((args.need("command").ok()?, body))
+/// The bodies of the entries that belong to recordings, from the entries of all branches.
+pub(super) fn recorded(entries: &dyn EntrySource) -> Result<Entries, BusError> {
+    let mut out = Vec::new();
+    entries.visit(&mut |entry| {
+        let Some(V::Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(()) };
+        for event in events {
+            let V::Obj(event) = event else { continue };
+            let Some(V::Obj(body)) = event.get("body") else { continue };
+            let args = Args(body);
+            let get = |key: &str| args.text(key).ok().flatten();
+            if get("domain") != Some(DOMAIN) {
+                continue;
+            }
+            if let Some(command @ (START_RECORDING | STOP_RECORDING | ATTACH_SEGMENT | ATTACH_TRACK)) = get("command") {
+                out.push((command.to_owned(), body.clone()));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(out)
 }
 
-/// The last recording whose start entry has no stop entry, whether it still runs or not.
-fn unfinished(events: &[(fid_canon::Digest, Arc<Event>)]) -> Option<RecordingSession> {
-    let mut found = None;
-    for (_, event) in events {
-        match body(event) {
-            Some((START_RECORDING, b)) => found = session_of(b),
-            Some((STOP_RECORDING, _)) => found = None,
+/// The last recording whose start entry has no stop entry on any branch.
+fn unfinished(entries: &Entries) -> Option<RecordingSession> {
+    let mut found: Option<RecordingSession> = None;
+    for (command, body) in entries {
+        match command.as_str() {
+            START_RECORDING => found = session_of(body),
+            STOP_RECORDING => {
+                let id = Args(body).text("recording_id").ok().flatten();
+                found = found.filter(|s| Some(s.id.as_str()) != id);
+            }
             _ => {}
         }
     }
@@ -144,6 +218,8 @@ fn session_of(b: &BTreeMap<String, V>) -> Option<RecordingSession> {
     let V::Arr(sources) = b.get("sources")? else { return None };
     Some(RecordingSession {
         id: args.need("recording_id").ok()?.to_owned(),
+        // Entries from before this was written are of persons, the only ones who could start one.
+        started_by: StartedBy::parse(args.text("started_by").ok()?.unwrap_or("person"), args.text("assistant").ok()?)?,
         sources: sources
             .iter()
             .map(|s| if let V::Str(s) = s { SourceKind::parse(s) } else { None })
@@ -154,26 +230,23 @@ fn session_of(b: &BTreeMap<String, V>) -> Option<RecordingSession> {
     })
 }
 /// The segments attached to a recording, in the order of their entries.
-fn attached(events: &[(fid_canon::Digest, Arc<Event>)], recording: &str) -> Vec<V> {
+fn attached(entries: &Entries, recording: &str) -> Vec<V> {
     let of = |b: &BTreeMap<String, V>| Args(b).text("recording_id").ok().flatten() == Some(recording);
-    let segment = |event: &Arc<Event>| match body(event) {
-        Some((ATTACH_SEGMENT | ATTACH_TRACK, b)) if of(b) => b.get("segment").cloned(),
-        _ => None,
-    };
-    events.iter().filter_map(|(_, e)| segment(e)).collect()
+    let all = entries.iter().filter(|(c, b)| matches!(c.as_str(), ATTACH_SEGMENT | ATTACH_TRACK) && of(b));
+    all.filter_map(|(_, b)| b.get("segment").cloned()).collect()
 }
 
 /// What a recording without a stop entry does not have. How much was recorded after the last segment
 /// is nowhere written, so this says where the record of each viewport ends and not how much is gone.
-fn missing_of(events: &[(fid_canon::Digest, Arc<Event>)], session: &RecordingSession) -> String {
+fn missing_of(entries: &Entries, session: &RecordingSession) -> String {
     let mut last: BTreeMap<(SourceKind, &str), u32> = BTreeMap::new();
-    for (command, b) in events.iter().filter_map(|(_, e)| body(e)) {
+    for (command, b) in entries {
         let args = Args(b);
         let get = |k: &str| args.text(k).ok().flatten();
         if get("recording_id") != Some(&session.id) {
             continue;
         }
-        let key = match (command, get("source")) {
+        let key = match (command.as_str(), get("source")) {
             (ATTACH_TRACK, _) => (SourceKind::ViewTrack, get("viewport").unwrap_or_default()),
             (ATTACH_SEGMENT, Some("viewport")) => (SourceKind::ViewportVideo, ""),
             (ATTACH_SEGMENT, Some("window")) => (SourceKind::WindowVideo, ""),
@@ -203,6 +276,7 @@ pub(super) struct Session {
     policy: RecordingPolicy,
     live: Live,
     ids: SharedSource,
+    entries: Arc<dyn EntrySource>,
 }
 impl Session {
     pub(super) fn new(parts: &ProjectParts, id: String) -> Self {
@@ -211,10 +285,37 @@ impl Session {
             // The first project of a host is the one its user opened.
             let _ = live.store.set(Arc::downgrade(scan.store()));
         }
-        Self { id, policy: parts.free.capture_policy, live, ids: Arc::clone(&parts.ids) }
+        Self {
+            id,
+            policy: parts.free.capture_policy,
+            live,
+            ids: Arc::clone(&parts.ids),
+            entries: Arc::clone(&parts.entries),
+        }
     }
 
-    fn start(&self, args: &Args) -> Result<V, BusError> {
+    /// The recording that runs here with its segments, on whatever branch it was started.
+    fn running(&self) -> Option<(RecordingSession, Vec<V>)> {
+        let session = locked(&self.live.session).clone().filter(|s| self.live.runs(s))?;
+        Some((session, locked(&self.live.attached).clone()))
+    }
+    /// The last recording of a process before this one, if it was never stopped, and its entries.
+    fn interrupted(&self) -> Result<Option<(RecordingSession, Entries)>, BusError> {
+        let mut past = locked(&self.live.past);
+        if matches!(*past, Past::NotRead) {
+            let entries = recorded(self.entries.as_ref())?;
+            *past = match unfinished(&entries) {
+                Some(session) => Past::Interrupted(session, entries),
+                None => Past::Nothing,
+            };
+        }
+        Ok(match &*past {
+            Past::Interrupted(session, entries) => Some((session.clone(), entries.clone())),
+            _ => None,
+        })
+    }
+
+    fn start(&self, args: &Args, by: StartedBy) -> Result<V, BusError> {
         let Some(V::Arr(asked)) = args.0.get("sources") else { return Err(bad("InvalidParams")) };
         let mut sources = Vec::new();
         for s in asked {
@@ -238,6 +339,12 @@ impl Session {
         if let Some(kind) = sources.iter().find(|k| !self.live.offers(**k)) {
             return Err(missing(&format!("SourceUnavailable: {}", kind.as_str())));
         }
+        // Whoever starts it, whoever sits at the computer has to see that pictures are taken.
+        if let Some(kind) = sources.iter().find(|k| k.is_picture()) {
+            if let Some(why) = self.live.unseen() {
+                return Err(missing(&format!("NoRecordingSign: {} is not recorded: {why}", kind.as_str())));
+            }
+        }
         let time = crate::host_time();
         let (ms, bits) = self
             .ids
@@ -254,7 +361,11 @@ impl Session {
             ("recording_id".to_owned(), text(&id.to_string())),
             ("sources".to_owned(), V::Arr(sources.iter().map(|k| text(k.as_str())).collect())),
             ("started_mono_ns".to_owned(), text(&time.mono_ns.to_string())),
+            ("started_by".to_owned(), text(by.kind())),
         ]);
+        if let Some(name) = by.name() {
+            out.insert("assistant".into(), text(name));
+        }
         if let Some(viewport) = args.text("viewport")? {
             out.insert("viewport".into(), text(viewport));
         }
@@ -264,14 +375,22 @@ impl Session {
         Ok(V::Obj(out))
     }
 
-    fn stop(&self, view: &dyn StateView) -> Result<V, BusError> {
-        let session = unfinished(view.project_events()).ok_or_else(|| missing("NotRecording"))?;
-        if self.live.runs(&session) && self.policy.current().mandated() {
-            return Err(mandated());
-        }
+    fn stop(&self) -> Result<V, BusError> {
+        let (session, segments) = match self.running() {
+            // What the policy started. What a person started beside it can be stopped.
+            Some((s, _)) if s.started_by == StartedBy::Policy && self.policy.current().mandated() => {
+                return Err(mandated());
+            }
+            Some(running) => running,
+            None => {
+                let (session, entries) = self.interrupted()?.ok_or_else(|| missing("NotRecording"))?;
+                let segments = attached(&entries, &session.id);
+                (session, segments)
+            }
+        };
         let mut out = BTreeMap::from([
             ("recording_id".to_owned(), text(&session.id)),
-            ("segments".to_owned(), V::Arr(attached(view.project_events(), &session.id))),
+            ("segments".to_owned(), V::Arr(segments)),
             ("stopped_mono_ns".to_owned(), text(&crate::host_time().mono_ns.to_string())),
         ]);
         // What the entry does not list as missing, nobody can find out later.
@@ -298,32 +417,61 @@ impl Session {
         Ok(V::Obj(out))
     }
 
-    fn status(&self, view: &dyn StateView) -> V {
-        let session = unfinished(view.project_events());
-        let runs = session.as_ref().is_some_and(|s| self.live.runs(s));
+    /// Why what the policy mandates is not recorded in a host that could record it.
+    fn not_mandated(&self) -> Option<String> {
+        let could = self.policy.current().mandated() && SourceKind::MANDATED.iter().all(|k| self.live.offers(*k));
+        could.then(|| self.live.unseen()).flatten()
+    }
+    fn status(&self) -> Result<V, BusError> {
+        let running = self.running();
+        let stops = running.as_ref().is_some_and(|(s, _)| self.live.stops(&s.id));
         let mut out = BTreeMap::from([
-            ("active".to_owned(), V::Bool(runs && !session.as_ref().is_some_and(|s| self.live.stops(&s.id)))),
+            ("active".to_owned(), V::Bool(running.is_some() && !stops)),
             ("mandated".to_owned(), V::Bool(self.policy.current().mandated())),
             ("sources".to_owned(), V::Arr(vec![])),
             ("segment_count".to_owned(), V::Num(0.)),
         ]);
-        if let Some(s) = session {
-            if !runs {
-                out.insert("interrupted".into(), text(&s.id));
-                out.insert("segment_count".into(), V::Num(attached(view.project_events(), &s.id).len() as f64));
-                out.insert("unattached".into(), text(&missing_of(view.project_events(), &s)));
-                return V::Obj(out);
+        let by = |out: &mut BTreeMap<String, V>, s: &RecordingSession| {
+            out.insert("started_by".into(), text(s.started_by.kind()));
+            if let Some(name) = s.started_by.name() {
+                out.insert("assistant".into(), text(name));
             }
-            if self.live.stops(&s.id) {
+        };
+        if let Some((s, segments)) = running {
+            if stops {
                 out.insert("stopping".into(), V::Bool(true));
             }
-            let count = attached(view.project_events(), &s.id).len();
             out.insert("sources".into(), V::Arr(s.sources.iter().map(|k| text(k.as_str())).collect()));
-            out.insert("segment_count".into(), V::Num(count as f64));
+            out.insert("segment_count".into(), V::Num(segments.len() as f64));
             out.insert("started_mono_ns".into(), text(&s.started_mono_ns.to_string()));
             out.insert("recording_id".into(), text(&s.id));
+            by(&mut out, &s);
+        } else if let Some(why) = self.not_mandated() {
+            out.insert("not_recorded".into(), text(&why));
         }
-        V::Obj(out)
+        if out.contains_key("recording_id") || out.contains_key("not_recorded") {
+            return Ok(V::Obj(out));
+        }
+        if let Some((s, entries)) = self.interrupted()? {
+            out.insert("interrupted".into(), text(&s.id));
+            out.insert("segment_count".into(), V::Num(attached(&entries, &s.id).len() as f64));
+            out.insert("unattached".into(), text(&missing_of(&entries, &s)));
+            by(&mut out, &s);
+        }
+        Ok(V::Obj(out))
+    }
+}
+impl Session {
+    /// The bus makes a request of what an assistant or a script asks for. This does not rely on that.
+    fn starter(&self, principal: &Principal) -> Result<StartedBy, BusError> {
+        match principal.kind() {
+            PrincipalKind::Human if self.live.mandating.load(Ordering::SeqCst) => Ok(StartedBy::Policy),
+            PrincipalKind::Human => Ok(StartedBy::Person),
+            _ => Err(BusError::Policy(
+                PolicyReason::ClassForbidden,
+                Detail::new("only a person starts and stops a recording"),
+            )),
+        }
     }
 }
 impl Handler for Session {
@@ -332,15 +480,18 @@ impl Handler for Session {
     }
     fn run_with_result(
         &self,
-        view: &dyn StateView,
+        _: &dyn StateView,
         p: &ValidParams,
-        _: &HandlerCtx,
+        ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
         let args = Args::of(p.value())?;
         let result = match self.id.as_str() {
-            START_RECORDING => self.start(&args)?,
-            STOP_RECORDING => self.stop(view)?,
-            _ => return Ok((vec![], Some(self.status(view)))),
+            START_RECORDING => self.start(&args, self.starter(ctx.principal())?)?,
+            STOP_RECORDING => {
+                self.starter(ctx.principal())?;
+                self.stop()?
+            }
+            _ => return Ok((vec![], Some(self.status()?))),
         };
         let V::Obj(mut body) = result.clone() else { return Err(bad("InvalidParams").into()) };
         body.insert("domain".into(), text(DOMAIN));
@@ -353,30 +504,42 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Makes the call and does what a recording needs around it.
-pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy, asked: &BusCall) -> ApiReply {
-    // Segments are attached for the person whose session is recorded, never for an agent.
-    if port.principal_kind() != PrincipalKind::Human {
-        return port.call(asked);
-    }
-    // Under a mandate nothing a person does in a host that shows a viewport goes unrecorded.
-    if policy.current().mandated()
+/// Starts what the policy mandates, or says why it cannot be recorded.
+pub(crate) fn mandate(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy) -> Option<ApiReply> {
+    // Under a mandate nothing that a person does to a project in a host that shows a viewport goes unrecorded.
+    if port.principal_kind() == PrincipalKind::Human
+        && policy.current().mandated()
         && !live.flag.is_recording()
         && live.store.get().is_some()
         && SourceKind::MANDATED.iter().all(|k| live.offers(*k))
     {
         let sources = V::Arr(SourceKind::MANDATED.iter().map(|k| text(k.as_str())).collect());
+        live.mandating.store(true, Ordering::SeqCst);
         let reply = internal(port, START_RECORDING, obj([("sources", sources)]));
+        live.mandating.store(false, Ordering::SeqCst);
         match &reply {
             ApiReply::Committed { result: Some(V::Obj(b)), .. } => {
                 if let Some(session) = session_of(b) {
                     live.begin(&session);
                 }
             }
-            _ => return reply,
+            _ => return Some(reply),
         }
     }
+    None
+}
+
+/// Makes the call and does what a recording needs around it.
+pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy, asked: &BusCall) -> ApiReply {
+    // Only a person starts and stops a recording, and its segments are attached for that person.
+    if port.principal_kind() != PrincipalKind::Human {
+        return port.call(asked);
+    }
     let command = asked.command.as_str();
+    // Whoever meets the refusal can still ask what the matter is: the status says why nothing is recorded.
+    if let Some(refused) = mandate(port, live, policy).filter(|_| command != GET_RECORDING_STATUS) {
+        return refused;
+    }
     // With every call, so that a crash costs no more than what was finished since the last one.
     if !asked.dry_run {
         live.take(Instant::now());
@@ -393,6 +556,7 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
         if let Some(recording) = live.flag.recording_id() {
             let told = locked(&live.stopping).replace(recording.clone());
             if told.as_ref() != Some(&recording) {
+                locked(&live.sight).end();
                 live.taking_part().for_each(|o| o.stopping(&recording));
             }
             live.take(Instant::now() + FLUSH);
@@ -418,8 +582,10 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
             }
             STOP_RECORDING => {
                 live.flag.set_recording(false, None);
+                live.show(None);
                 *locked(&live.session) = None;
                 *locked(&live.stopping) = None;
+                *locked(&live.past) = Past::Nothing;
             }
             _ => {}
         }
@@ -576,6 +742,7 @@ fn attach(port: &mut dyn BusPort, live: &Live, recording: &str, segment: &Segmen
         return Err(Refused::Segment("it is too large".into()));
     }
     let recording = text(recording);
+    let recorded = recording.clone();
     let (command, params) = match segment {
         Segment::Video { source, seq, webm, manifest } => (
             ATTACH_SEGMENT,
@@ -597,12 +764,77 @@ fn attach(port: &mut dyn BusPort, live: &Live, recording: &str, segment: &Segmen
             ]),
         ),
     };
-    match internal(port, command, params) {
+    let reply = match CommandId::parse(command) {
+        Ok(command) => live.attach_with(port, &BusCall { command, params, dry_run: false }),
+        // The IDs are constants of this workspace.
+        Err(_) => ApiReply::Computed { result: None },
+    };
+    match reply {
         // It is stored, so a handler that refuses it refuses what it is.
         ApiReply::Failed(e) if e.stage() == ApiStage::Handler && matches!(e.code(), "validation" | "precondition") => {
             Err(Refused::Segment(e.detail().to_owned()))
         }
         ApiReply::Failed(e) => Err(Refused::Now(format!("{}: {}", e.reason(), e.detail()))),
-        _ => Ok(()),
+        reply => {
+            let digest = match &reply {
+                ApiReply::Committed { result: Some(V::Obj(b)), .. } => b.get("segment").cloned(),
+                _ => None,
+            };
+            let runs = live.flag.recording_id();
+            if runs.is_some_and(|id| text(&id) == recorded) {
+                locked(&live.attached).extend(digest);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+    use super::*;
+    use fid_journal::VerifiedEntry;
+
+    /// A journal without entries of recordings.
+    struct Empty;
+    impl EntrySource for Empty {
+        fn visit(&self, _: &mut dyn FnMut(VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
+            Ok(())
+        }
+    }
+    fn handler(live: &Live, id: &str) -> Session {
+        Session {
+            id: id.into(),
+            policy: crate::capture::default_policy(),
+            live: live.clone(),
+            ids: Arc::new(Mutex::new(fid_project::id::SystemSource)),
+            entries: Arc::new(Empty),
+        }
+    }
+    /// An assistant has a branch of its own, so it finds no entry of a recording that a person started on `main`. It
+    /// still sees it, a person stops it from any branch, and every kind of starter is named.
+    #[test]
+    fn a_recording_is_stopped_from_another_branch() {
+        for by in [StartedBy::assistant(Some("Bot")), StartedBy::Person] {
+            let live = Live::default();
+            let handler = handler(&live, STOP_RECORDING);
+            assert!(handler.stop().is_err(), "nothing runs");
+            live.begin(&RecordingSession {
+                id: "r".into(),
+                started_by: by.clone(),
+                sources: vec![SourceKind::ViewTrack],
+                viewport: None,
+                started_mono_ns: 1,
+                retain_until: None,
+            });
+            locked(&live.attached).push(text("sha256:1"));
+            let V::Obj(status) = handler.status().unwrap() else { panic!() };
+            assert_eq!((&status["active"], &status["started_by"]), (&V::Bool(true), &text(by.kind())));
+            assert_eq!(status.get("assistant"), by.name().map(text).as_ref());
+            assert_eq!(status["segment_count"], V::Num(1.));
+            let V::Obj(stopped) = handler.stop().unwrap() else { panic!() };
+            let one = V::Arr(vec![text("sha256:1")]);
+            assert_eq!((&stopped["recording_id"], &stopped["segments"]), (&text("r"), &one));
+        }
     }
 }

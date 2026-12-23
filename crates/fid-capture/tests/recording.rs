@@ -4,6 +4,7 @@ use fid_canon::{parse, CValue as V};
 use fid_capture::rec::{
     indic::{IndicatorState, SessionObserver},
     redact::*,
+    session::StartedBy,
 };
 use fid_shell::{
     dock::{DockHost, WindowId, WindowRect},
@@ -20,6 +21,11 @@ struct Screen {
     pixels: BTreeMap<u32, Vec<u8>>,
     lost: bool,
     fallback: Vec<&'static str>,
+    whole: (u32, Vec<u8>),
+    /// Width of the window, where it matters.
+    room: Option<u32>,
+    /// Any scale, and no comparison with the golden.
+    free: bool,
 }
 impl WindowTarget for Screen {
     fn scale_percent(&self, _: WindowId) -> u32 {
@@ -30,9 +36,19 @@ impl WindowTarget for Screen {
             return false;
         }
         assert_eq!((x, y), (0, 0));
-        assert_eq!(h, if self.scale == 200 { 48 } else { 24 });
+        if self.room.is_some_and(|room| w > room) {
+            return false;
+        }
+        assert_eq!(h, (24 * self.scale.max(100)).div_ceil(100));
         assert_eq!(rgba.len(), (w * h * 4) as usize);
-        self.pixels.insert(id.0, rgba.to_vec());
+        self.whole = (w, rgba.to_vec());
+        if self.free {
+            return true;
+        }
+        // The golden has the part with the word and the time; what follows depends on who started it.
+        let part = if self.scale == 200 { 488 } else { 244 };
+        let rows = rgba.chunks_exact((w * 4) as usize).flat_map(|row| &row[..part * 4]);
+        self.pixels.insert(id.0, rows.copied().collect());
         true
     }
     fn fallback(&mut self, _: WindowId, label: &'static str) {
@@ -68,8 +84,8 @@ fn indicator_ac1_ac2_ac4_ac5() {
         for id in [0, other.0] {
             out.pixels.insert(id, vec![background; expected.len()]);
         }
-        state.started(1, 20, &mut host, &mut out);
-        state.started(1, 20, &mut host, &mut out);
+        state.started(1, &StartedBy::Person, 20, &mut host, &mut out);
+        state.started(1, &StartedBy::Person, 20, &mut host, &mut out);
         for id in [0, other.0] {
             assert_eq!(out.pixels[&id], expected, "{row}")
         }
@@ -86,11 +102,86 @@ fn indicator_ac1_ac2_ac4_ac5() {
         state.stopped(1, &mut host);
         host.finish_windows(&state, 4_000_000_020, &mut out);
         assert_eq!(out.fallback.len(), 2);
-        for name in [Some("Recording started"), Some("Recording stopped"), None] {
+        for name in [Some("Recording started by a person"), Some("Recording stopped"), None] {
             let tree = host.build_ax_tree(PanelScaleContext::default(), None).unwrap();
             assert_eq!(tree.get_str("shell.reserved.status").map(|node| node.name.as_str()), name)
         }
     }
+}
+/// The sign names who started the recording, and has a place that stops it, whoever that was. A click counts on
+/// every pixel of the drawn button and on none beside it, in every window by what is drawn there.
+#[test]
+fn the_sign_names_who_started_it_and_can_be_clicked() {
+    const RED: [u8; 4] = [176, 32, 28, 255];
+    let main = WindowId(0);
+    let mut host = DockHost::new(1);
+    host.register_demo_panels().unwrap();
+    let mut widths = vec![];
+    for (n, by) in [
+        StartedBy::Person,
+        StartedBy::Script,
+        StartedBy::Policy,
+        StartedBy::assistant(Some("Claude 3")),
+        StartedBy::assistant(Some("\u{6a5f}\u{68b0}")),
+        StartedBy::assistant(Some(&"W".repeat(500))),
+    ]
+    .iter()
+    .enumerate()
+    {
+        // Nobody can stop what the policy mandates.
+        let can_stop = *by != StartedBy::Policy;
+        for scale in [100, 125, 150, 200] {
+            let mut out = Screen { scale, free: true, ..Screen::default() };
+            let mut state = IndicatorState::default();
+            assert!(!state.stops_at(main, [260, 10]), "nothing to stop");
+            state.started(n as u64, by, 0, &mut host, &mut out);
+            // Also after 100 hours, when the time is longer.
+            for hours in [0, 100] {
+                host.finish_windows(&state, hours * 3_600_000_000_000, &mut out);
+                let mut room = u32::MAX;
+                let mut drawn = vec![];
+                loop {
+                    let (w, rgba) = &out.whole;
+                    let mut box_of = [u32::MAX, 0, u32::MAX, 0];
+                    for (i, _) in rgba.chunks_exact(4).enumerate().filter(|(_, p)| *p == RED) {
+                        let [x, y] = [i as u32 % w, i as u32 / w];
+                        let [a, b, c, d] = box_of;
+                        box_of = [a.min(x), b.max(x), c.min(y), d.max(y)];
+                    }
+                    let [a, b, c, d] = box_of;
+                    assert_eq!(a < b, can_stop);
+                    for (i, _) in rgba.chunks_exact(4).enumerate() {
+                        let [x, y] = [i as u32 % w, i as u32 / w];
+                        let inside = (a..=b).contains(&x) && (c..=d).contains(&y);
+                        assert_eq!(state.stops_at(main, [x, y]), inside, "{x} {y} of {w}");
+                    }
+                    if scale == 100 && hours == 0 {
+                        drawn.push(*w);
+                    }
+                    room = room.min(*w) - 1;
+                    out = Screen { scale, room: Some(room), free: true, ..Screen::default() };
+                    host.finish_windows(&state, hours * 3_600_000_000_000, &mut out);
+                    if !out.fallback.is_empty() {
+                        break;
+                    }
+                }
+                // Where only the label of the toolkit is left, there is no button that nobody sees.
+                assert!((0..600).all(|x| !state.stops_at(main, [x, 10])));
+                assert!(room < 300 * scale / 100, "there is a sign in every window of a usual size: {room}");
+                if !drawn.is_empty() {
+                    widths.push(drawn);
+                }
+                out = Screen { scale, free: true, ..Screen::default() };
+            }
+            host.finish_windows(&state, 0, &mut out);
+            assert_eq!(state.stops_at(main, [260 * scale / 100, 10 * scale / 100]), can_stop);
+            state.stopped(n as u64, &mut host);
+            assert!(!state.stops_at(main, [260 * scale / 100, 10 * scale / 100]));
+        }
+    }
+    // A name of any length takes a place of limited length, and "Stop" is the last that goes.
+    assert!(widths.iter().all(|w| w[0] < 1000), "{widths:?}");
+    assert!(widths[3].len() == 4 && widths[3][3] < 150 && widths[3][0] > widths[0][0], "{widths:?}");
 }
 #[test]
 fn indicator_ac3() {
