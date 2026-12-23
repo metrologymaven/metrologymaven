@@ -578,6 +578,60 @@
    "target": "result"
   },
   {
+   "case": "approve_ok",
+   "command": "request.approve_request@1",
+   "document": {
+    "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b"
+   },
+   "expect": {
+    "outcome": "ok"
+   },
+   "target": "params"
+  },
+  {
+   "case": "approve_with_params",
+   "command": "request.approve_request@1",
+   "document": {
+    "params": {},
+    "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b"
+   },
+   "expect": {
+    "code": "validation",
+    "keyword": "additionalProperties",
+    "outcome": "error",
+    "pointer": "/params",
+    "reason": "schema"
+   },
+   "target": "params"
+  },
+  {
+   "case": "approve_result",
+   "command": "request.approve_request@1",
+   "document": {
+    "command": "a.b@1",
+    "result": null
+   },
+   "expect": {
+    "outcome": "ok"
+   },
+   "target": "result"
+  },
+  {
+   "case": "approve_result_bare",
+   "command": "request.approve_request@1",
+   "document": {
+    "command": "a.b@1"
+   },
+   "expect": {
+    "code": "validation",
+    "keyword": "required",
+    "outcome": "error",
+    "pointer": "",
+    "reason": "schema"
+   },
+   "target": "result"
+  },
+  {
    "case": "file_result_extra",
    "command": "request.file_request@1",
    "document": {
@@ -751,6 +805,45 @@
     },
     "required": [
      "digest"
+    ],
+    "type": "object"
+   }
+  },
+  "request.approve_request@1": {
+   "params_schema": {
+    "additionalProperties": false,
+    "examples": [
+     {
+      "request": "0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
+     }
+    ],
+    "properties": {
+     "request": {
+      "description": "Request ID, a lowercase UUIDv7.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "request"
+    ],
+    "type": "object"
+   },
+   "result_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "command": {
+      "description": "The command that ran, as name@major.",
+      "pattern": "^[a-z0-9]([a-z0-9_.]*[a-z0-9])?@[0-9]{1,5}$",
+      "type": "string"
+     },
+     "result": {
+      "description": "What that command gives; null for nothing."
+     }
+    },
+    "required": [
+     "command",
+     "result"
     ],
     "type": "object"
    }

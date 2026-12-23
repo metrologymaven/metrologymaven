@@ -1,23 +1,21 @@
 //! The call that a port runs, as other threads see it: they may ask it to stop, and hear how far it is
 //! (`AUTO.MCP.SESS`, `AUTO.RUN.PLAY.STATE`).
 //!
-//! A call is often one command of the bus, but a program is many. So the wish to stop is kept here for the
-//! whole call and handed to the command of the bus that runs just now, if one does.
+//! A call is often one command of the bus, but a program is many, and between its steps it writes down how
+//! they ended. So nobody cancels "the command that runs just now": that could be the one that writes that
+//! down, and the record would be wrong. There is one flag for the whole call ([`CallControl::or`]), and whoever
+//! carries the call out decides what may be stopped by it.
 
-use fid_bus::port::CallCanceller;
 use fid_bus_api::CancelFlag;
 use fid_mcp::modes::worker::{Report, RunningCall};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-type Hook = Arc<dyn Fn() + Send + Sync>;
-
 #[derive(Default)]
 struct State {
     /// A call is under way.
     runs: bool,
-    hooks: Vec<Hook>,
     report: Option<Arc<Report>>,
 }
 
@@ -27,22 +25,16 @@ pub struct CallControl {
     state: Arc<Mutex<State>>,
     /// Somebody asked the call that runs to stop.
     asked: Arc<AtomicBool>,
-    bus: CallCanceller,
 }
 
 impl fmt::Debug for CallControl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.lock();
-        f.debug_struct("CallControl").field("runs", &state.runs).field("cancelled", &self.is_cancelled()).finish()
+        let runs = self.lock().runs;
+        f.debug_struct("CallControl").field("runs", &runs).field("cancelled", &self.is_cancelled()).finish()
     }
 }
 
 impl CallControl {
-    /// The control of the port whose commands `bus` cancels.
-    pub fn new(bus: CallCanceller) -> CallControl {
-        CallControl { bus, ..CallControl::default() }
-    }
-
     /// The state holds whole values only, so that of a thread that panicked is still good.
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -53,21 +45,33 @@ impl CallControl {
         self.asked.load(Ordering::Acquire)
     }
 
+    /// Asks the call that runs to stop. Returns whether there is one.
+    pub fn cancel(&self) -> bool {
+        let state = self.lock();
+        if state.runs {
+            self.asked.store(true, Ordering::Release);
+        }
+        state.runs
+    }
+
     /// A flag that is set when this call is asked to stop or `other` is set. It takes no lock.
     pub(crate) fn or(&self, other: Arc<dyn CancelFlag>) -> Arc<dyn CancelFlag> {
         Arc::new(Either(Arc::clone(&self.asked), other))
     }
 
-    /// Has `hook` called when the call is asked to stop, on the thread that asks; at once if it was already.
-    /// Nobody can ask a call that no [`RunningCall::begin`] announced, as on the command line.
-    pub fn on_cancel(&self, hook: impl Fn() + Send + Sync + 'static) {
-        let mut state = self.lock();
-        if self.is_cancelled() {
-            drop(state);
-            hook();
-        } else if state.runs {
-            state.hooks.push(Arc::new(hook));
+    /// Says that a call begins, until the answer is dropped, unless whoever sent it has said so before.
+    pub(crate) fn enter(&self) -> Option<Entered> {
+        if self.lock().runs {
+            return None;
         }
+        self.set(true);
+        Some(Entered(self.clone()))
+    }
+
+    fn set(&self, runs: bool) {
+        let mut state = self.lock();
+        state.runs = runs;
+        self.asked.store(false, Ordering::Release);
     }
 
     /// Says how far the call is: `fraction` from 0 to 1, and what it does.
@@ -76,6 +80,15 @@ impl CallControl {
         if let Some(report) = report.filter(|_| fraction.is_finite()) {
             report(fraction.clamp(0.0, 1.0), stage);
         }
+    }
+}
+
+/// See [`CallControl::enter`].
+pub(crate) struct Entered(CallControl);
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        self.0.set(false);
     }
 }
 
@@ -89,33 +102,15 @@ impl CancelFlag for Either {
 
 impl RunningCall for CallControl {
     fn begin(&self) {
-        let mut state = self.lock();
-        state.runs = true;
-        self.asked.store(false, Ordering::Release);
-        state.hooks.clear();
-        self.bus.arm();
+        self.set(true);
     }
 
     fn end(&self) {
-        let mut state = self.lock();
-        state.runs = false;
-        self.asked.store(false, Ordering::Release);
-        state.hooks.clear();
-        self.bus.disarm();
+        self.set(false);
     }
 
     fn cancel(&self) -> bool {
-        let hooks = {
-            let mut state = self.lock();
-            if !state.runs {
-                return false;
-            }
-            self.asked.store(true, Ordering::Release);
-            std::mem::take(&mut state.hooks)
-        };
-        self.bus.cancel();
-        hooks.iter().for_each(|hook| hook());
-        true
+        CallControl::cancel(self)
     }
 
     fn set_report(&self, report: Box<Report>) {
@@ -127,28 +122,24 @@ impl RunningCall for CallControl {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
 
     #[test]
     fn a_wish_to_stop_belongs_to_one_call() {
         let control = CallControl::default();
-        assert!(!control.cancel(), "nothing runs");
+        assert!(!control.cancel() && !control.is_cancelled(), "nothing runs");
         control.begin();
-        let told = Arc::new(AtomicUsize::new(0));
-        let hook = |told: &Arc<AtomicUsize>| {
-            let told = Arc::clone(told);
-            move || {
-                told.fetch_add(1, Ordering::SeqCst);
-            }
-        };
-        control.on_cancel(hook(&told));
-        assert!(control.cancel() && control.cancel() && control.is_cancelled());
-        assert_eq!(told.load(Ordering::SeqCst), 1, "each hook once");
-        control.on_cancel(hook(&told));
-        assert_eq!(told.load(Ordering::SeqCst), 2, "at once when it comes late");
+        let flag = control.or(Arc::new(AtomicBool::new(false)));
+        assert!(control.enter().is_none(), "whoever sent it has said so");
+        assert!(!flag.is_cancelled());
+        assert!(control.cancel() && control.cancel() && control.is_cancelled() && flag.is_cancelled());
         control.end();
-        control.begin();
+        // A call that nobody announced says so itself.
+        let entered = control.enter().unwrap();
         assert!(!control.is_cancelled(), "the next call is another one");
+        assert!(control.cancel() && control.is_cancelled());
+        drop(entered);
+        assert!(!control.cancel() && !control.is_cancelled());
+        assert!(control.or(Arc::new(AtomicBool::new(true))).is_cancelled(), "or the caller's own");
     }
 
     #[test]

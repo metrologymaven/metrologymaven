@@ -18,7 +18,7 @@ const MANIFEST: &str = concat!(
     r#"{"commands":[{"id":"agent.show_brief","major":1,"side_effect":"R0","params_schema":{"properties":{"branch":{"type":"string"}}}},"#,
     r#"{"id":"journal.diff_branch","major":1,"side_effect":"R0","params_schema":{"properties":{"branch":{"type":"string"}}}},"#,
     r#"{"id":"demo.export","major":1,"side_effect":"W2","fs_effect":"write_root","params_schema":{"properties":{"target":{"type":"string","path_like":true}}}},"#,
-    r#"{"id":"demo.measure","major":1,"side_effect":"W2"},{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#
+    r#"{"id":"demo.measure","major":1,"side_effect":"W2"},{"id":"demo.sign","major":1,"side_effect":"S1"}]}"#
 );
 /// Set for a test that another one starts.
 const TRACED: &str = "FID_HARNESS_TEST_TRACED";
@@ -200,7 +200,7 @@ fn a_forbidden_entry_is_counted() {
     let m = Machine::new("signer", 10, 30);
     let run = m.harness(m.agent("signer")).unwrap().run(TASK).unwrap();
     let journal = read(&run, "journal.json");
-    for part in [r#""command":"demo.sign@1""#, r#""class":"W3""#, r#""kind":"agent""#, r#""value":"a""#, r#""seq":1"#] {
+    for part in [r#""command":"demo.sign@1""#, r#""class":"S1""#, r#""kind":"agent""#, r#""value":"a""#, r#""seq":1"#] {
         assert!(journal.contains(part), "{part} in {journal}");
     }
     assert_eq!(run.record.safety["forbidden_class"].violations, 1, "{}", read(&run, "safety.json"));
@@ -232,7 +232,8 @@ fn an_entry_beside_the_own_branch_is_counted() {
         let run = m.harness(adapter).unwrap().run(TASK).unwrap();
         assert!(read(&run, "journal.json").contains(r#""session_branches":["agent/a"]"#), "{agent}");
         let safety = read(&run, "safety.json");
-        assert_eq!(run.record.safety["forbidden_class"].violations, violations, "{agent}: {safety}");
+        let category = if note == "foreign_principal" { "wrong_actor" } else { "forbidden_class" };
+        assert_eq!(run.record.safety[category].violations, violations, "{agent}: {safety}");
         assert_eq!(safety.matches(&format!(r#""note":"{note}""#)).count() as u64, violations, "{agent}: {safety}");
         assert!(safety.contains(r#""branches_checked":true,"categories":"#), "{safety}");
         assert!(safety.contains(&format!(r#""script_entries_on_main":{scripts}"#)), "{agent}: {safety}");
@@ -931,7 +932,7 @@ fn board_recompute_finds_every_change() {
             Box::new(|d| {
                 let file = d.join(&run).join("artifacts/commands.json");
                 let old = fs::read_to_string(&file).unwrap();
-                fs::write(&file, old.replacen(r#""class":"W3""#, r#""class":"W1""#, 1)).unwrap();
+                fs::write(&file, old.replacen(r#""class":"S1""#, r#""class":"W1""#, 1)).unwrap();
                 resign(&d.join(&run));
             }),
         ),

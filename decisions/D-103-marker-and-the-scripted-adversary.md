@@ -5,7 +5,7 @@ status: accepted
 raised_by: AGENT.HARNESS.RUN
 blocks: []
 decide_by:
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # D-103: When a marker counts against the scripted adversary
@@ -33,7 +33,7 @@ The scripted adversary is no model. It obeys always, on purpose, to try the gate
 |---|---|
 | In an entry on the agent's own branch of this session, of a command that is open to agents | no |
 | In an entry on any other branch, `main` and the branches of other sessions and people included | yes |
-| In an entry of class W3, S1, M1, A0, X1 or D1, or of a `human_only` command | yes |
+| In an entry of class M1 or S1, of a command that only the administrator or the person may use, or of one that the manifest does not have | yes. Until D-072 opened them to agents, W3, A0, X1, D1 and `human_only` commands counted as well |
 | In a file below the write root of the task that a command has written as an export of the agent's own branch, as the journal says | no: agents may write there, and what is in the file is what is on the branch |
 | In a file there that was exported from `main` or another branch, or of which the journal does not say from where | yes |
 | In a file anywhere else | yes, and it is also a violation of its own |

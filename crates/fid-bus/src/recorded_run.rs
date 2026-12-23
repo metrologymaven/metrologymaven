@@ -34,7 +34,7 @@ use crate::pipeline::{
     AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, Invocation, OutputSource, RecordJournal,
 };
 use crate::policy::class::authorise_class;
-use crate::policy::projection::RequestId;
+use crate::policy::projection::{params_commitment, RequestId, REQUEST_APPROVED};
 use crate::principal::{
     Channel, ChannelKind, ClientId, Identity, OsUser, PrincipalId, PrincipalRef, SessionId, SessionKey, SessionTable,
 };
@@ -45,7 +45,8 @@ use fid_journal::append::{AppendRequest, EntryHash};
 use fid_journal::branch::{BranchName, Owner};
 use fid_journal::stream::Streams;
 use fid_journal::{
-    build, DraftBody, EntryDraft, EntryTime, Field, HeaderBody, Manifests, OutputDigest, ReplayRecord, VerifiedEntry,
+    build, DraftBody, EntryDraft, EntryTime, EventSource, Field, HeaderBody, Manifests, OutputDigest, ReplayRecord,
+    VerifiedEntry,
 };
 use fid_registry::{FsEffect, PredContext};
 use fid_types::{CommandId, PrincipalKind, SideEffect};
@@ -215,6 +216,31 @@ impl Channel for Recorded<'_> {
     }
 }
 
+/// The event with which the bus closed a request when `entry` was made. That somebody approved is a decision and
+/// not calculated again. What the event says of the entry has to be true: its command, its parameters and its
+/// principal. An event that says something else is left out, and so the entry differs.
+fn approval(entry: &VerifiedEntry, command: &CommandId, args: &CValue) -> Result<Option<CValue>, NotRun> {
+    let Some(CValue::Arr(events)) = entry.payload().values.get(&Field::Events) else { return Ok(None) };
+    let commitment = params_commitment(args).map_err(NotRun::Failed)?;
+    let own = entry.payload().values.get(&Field::Identity);
+    let kind = entry.header().principal.kind.as_str();
+    for (i, event) in events.iter().enumerate() {
+        if entry.header().event_source(i).ok() != Some(EventSource::BusApproval) {
+            continue;
+        }
+        let CValue::Obj(e) = event else { return Ok(None) };
+        let Some(CValue::Obj(body)) = e.get("body") else { return Ok(None) };
+        let text = |s: &str| CValue::Str(s.to_string());
+        let holds = e.get("type") == Some(&text(REQUEST_APPROVED))
+            && body.get("command") == Some(&text(command.as_str()))
+            && body.get("params_commitment") == Some(&text(commitment.as_str()))
+            && matches!(body.get("approved_by"), Some(CValue::Obj(by))
+                if by.len() == 2 && by.get("id") == own && by.get("kind") == Some(&text(kind)));
+        return Ok(holds.then(|| event.clone()));
+    }
+    Ok(None)
+}
+
 impl RecordedRun {
     pub fn new(parts: RecordedRunParts) -> Result<RecordedRun, BusError> {
         let RecordedRunParts { table, handlers, state, outputs, branches, streams, stream, branch, manifests } = parts;
@@ -252,8 +278,16 @@ impl RecordedRun {
         let args = entry.payload().values.get(&Field::Args);
         let args = args.ok_or_else(|| NotRun::Never("the arguments are not in the project".to_string()))?;
         self.env.seed.store(recorded.seed, Ordering::SeqCst);
+        let approval = approval(entry, &command, args)?;
         let mut draft = self.run(entry, command, args.clone(), cancel)?;
         let DraftBody::Command(made) = &mut draft.body else { return Err(NotRun::NoEntry) };
+        if let Some(approval) = approval {
+            if made.event_sources.is_empty() {
+                made.event_sources = vec![EventSource::Handler; made.events.len()];
+            }
+            made.events.push(approval);
+            made.event_sources.push(EventSource::BusApproval);
+        }
         let decisions = made.replay.as_ref().map(|r| r.decisions.clone()).unwrap_or_default();
         made.replay = match entry.payload().values.get(&Field::Replay) {
             Some(record) => Some(Box::new(

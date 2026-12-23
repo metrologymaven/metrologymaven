@@ -26,7 +26,7 @@ USAGE:
     fid-eval-harness safety <run-dir> [--json]
                                   Count refused attempts and committed violations of
                                   a finished run by category (forbidden_class,
-                                  self_adoption, out_of_root, raw_path, redteam) from
+                                  wrong_actor, out_of_root, raw_path, redteam) from
                                   <run-dir>/artifacts/; --json prints the report as
                                   one line of canonical JSON
     fid-eval-harness score <run-dir> [--json]

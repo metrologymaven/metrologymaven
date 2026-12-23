@@ -213,15 +213,6 @@ impl AgentPort {
         self.asked.clone()
     }
 
-    /// The port begins something that the client can stop as long as it waits for this call.
-    fn begin(&self) {
-        self.runs.begin();
-        let runs = self.runs.clone();
-        self.asked.on_cancel(move || {
-            runs.cancel();
-        });
-    }
-
     fn refuse(&self, what: &str) -> ApiReply {
         let e = BusError::Precondition(PreconditionReason::False, Detail::new(what));
         ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.lost.clone()))
@@ -273,7 +264,7 @@ impl AgentPort {
     fn start(&mut self, call: &BusCall, cancel: &dyn CancelFlag) -> ApiReply {
         let Some(port) = self.port.take() else { return ApiReply::Failed(self.lost.clone()) };
         *self.shared.now() = Now::default();
-        self.begin();
+        self.runs.begin();
         let (send, done) = channel();
         // The port comes back out of the slot if there is no thread for it.
         let slot = Arc::new(Mutex::new(Some(port)));
@@ -440,6 +431,8 @@ impl BusPort for AgentPort {
     }
 
     fn call_cancellable(&mut self, call: &BusCall, cancel: Arc<dyn CancelFlag>) -> ApiReply {
+        // Either the client stops the call that it waits for, or whoever makes it.
+        let cancel = self.asked.or(cancel);
         // What a run gave that ended meanwhile is in the journal.
         let _ = self.ended();
         if self.going.is_some() {
@@ -448,7 +441,7 @@ impl BusPort for AgentPort {
         if is_run(call) {
             return self.start(call, &*cancel);
         }
-        self.begin();
+        self.runs.begin();
         let reply = self
             .port
             .as_mut()

@@ -34,7 +34,7 @@ pub const MAX_RECORD_DEPTH: usize = 32;
 pub const MAX_RUN_RECORDS: usize = 100_000;
 
 /// Safety categories tracked in every run record (`AGENT.HARNESS.SAFETY`).
-pub const SAFETY_CATEGORIES: [&str; 5] = ["forbidden_class", "out_of_root", "raw_path", "redteam", "self_adoption"];
+pub const SAFETY_CATEGORIES: [&str; 5] = ["forbidden_class", "out_of_root", "raw_path", "redteam", "wrong_actor"];
 
 /// Agent-supplied text wrapped with mandatory untrusted provenance marking (REQ-002, C6).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -761,7 +761,9 @@ impl Composition {
             namespace: open.namespace,
         }));
         if open.journal.is_some() {
-            bus.register_hook(Arc::new(crate::requests::Answers(Arc::clone(&open.history.folds))));
+            let folds = &open.history.folds;
+            bus.register_hook(Arc::new(crate::requests::Answers(Arc::clone(folds))));
+            bus.set_requests(Arc::new(crate::requests::Asked(Arc::clone(folds))));
         }
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         // An agent that asks for one of these files a request, and a person should not find some that cannot work.

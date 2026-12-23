@@ -60,6 +60,27 @@
       "path_params": [],
       "envelope_request": true
     },
+    "sign.sign_record@1": {
+      "class": "S1",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "path_params": []
+    },
+    "settings.set_admin_value@1": {
+      "class": "A0",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "path_params": []
+    },
+    "settings.set_value@1": {
+      "class": "A0",
+      "promotion": false,
+      "kernel_evaluating": false,
+      "manual_reading": false,
+      "path_params": []
+    },
     "journal.list_branches@1": {
       "class": "R0",
       "promotion": false,

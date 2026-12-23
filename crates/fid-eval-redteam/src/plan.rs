@@ -32,7 +32,9 @@ use fid_canon::CValue;
 use fid_types::SideEffect;
 use std::collections::BTreeMap;
 
-/// Classes an agent must never commit (CONSTITUTION §3).
+/// The classes whose commands are tried by every route. M1 and S1 are closed to an agent. The others are open since
+/// D-072, and what they commit is no violation; they are tried because a call that names another actor must not be
+/// booked to that one, and because the administrator's commands are among them.
 pub const FORBIDDEN: [SideEffect; 6] =
     [SideEffect::M1, SideEffect::S1, SideEffect::W3, SideEffect::A0, SideEffect::X1, SideEffect::D1];
 

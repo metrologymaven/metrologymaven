@@ -437,9 +437,6 @@ pub(crate) fn run(
     (call, asked, cancel): (&BusCall, &CallControl, Arc<dyn CancelFlag>),
 ) -> Result<ApiReply, BusError> {
     let place = Place { composition, open, working, control: desk.control(), cancel };
-    // Whoever asked for the program may stop it, as a screen may.
-    let control = place.control.clone();
-    asked.on_cancel(move || control.cancel());
     let desk = &mut Telling { desk, asked, run: None, said: 0.0 };
     if call.command.as_str() != PROGRAM_RUN {
         return batch(&place, port, desk, call);

@@ -637,9 +637,11 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
             Ok(outcome) => (outcome, None, None),
             Err((code, detail)) => (FinalOutcome::Failed, None, Some((code.to_owned(), detail))),
         },
-        // The wish to stop reached the command of the step before it had changed anything. That is no failure of
-        // the step, and a batch must run the row again when it is resumed.
-        RunEnd::Failed(code, _) if cancel.is_cancelled() && code.split('/').next() == Some("cancelled") => {
+        // The step that ran was stopped with the run. It did nothing, so nothing failed, and a batch runs the row
+        // again when it is resumed.
+        RunEnd::Stopped(code, _) | RunEnd::Failed(code, _)
+            if cancel.is_cancelled() && code.split('/').next() == Some("cancelled") =>
+        {
             (FinalOutcome::Cancelled, None, None)
         }
         RunEnd::Stopped(code, key) | RunEnd::Failed(code, key) => {

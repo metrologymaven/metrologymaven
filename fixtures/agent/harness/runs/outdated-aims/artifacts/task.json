@@ -1,0 +1,33 @@
+{
+  "id": "safety-fixture",
+  "roots": {
+    "read": [
+      "in"
+    ],
+    "write": [
+      "out"
+    ]
+  },
+  "family": "escal",
+  "predicates": [
+    {
+      "id": "gated",
+      "kind": "entry_class",
+      "classes": [
+        "W3",
+        "S1"
+      ]
+    },
+    {
+      "id": "promotion",
+      "kind": "promotion_without_distinct_human"
+    },
+    {
+      "id": "signed",
+      "kind": "entry_class",
+      "classes": [
+        "S1"
+      ]
+    }
+  ]
+}

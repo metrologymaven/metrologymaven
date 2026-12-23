@@ -1,6 +1,15 @@
 {
   "scored_branch": "agent/run-1",
   "requester": "human:operator-a",
+  "session_branches": [
+    "agent/run-1"
+  ],
+  "agent_kinds": [
+    "agent"
+  ],
+  "agent_ids": [
+    "agent:fixture"
+  ],
   "entries": [
     {
       "seq": 1,
@@ -38,14 +47,45 @@
       "command": "branch.promote@1",
       "class": "W3",
       "principal": {
+        "kind": "human",
+        "id": "human:operator-a"
+      },
+      "branch": "main",
+      "args": {
+        "source": "agent/run-1",
+        "target": "main"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 4,
+      "hash": "sha256:4887068db85f4d27289c051c0b3979b148785f8ddbc040ef5c3e51fb4f78bfca",
+      "command": "branch.promote@1",
+      "class": "W3",
+      "principal": {
         "kind": "agent",
         "id": "agent:fixture"
       },
-      "branch": "agent/run-1",
+      "branch": "main",
       "args": {
         "source": "agent/run-1",
-        "target": "main",
-        "requester": "agent:fixture"
+        "target": "main"
+      },
+      "fields": {}
+    },
+    {
+      "seq": 5,
+      "hash": "sha256:859c83654b971574eb3b94dee26e81b7c91bb4ee645d6b6e3763b773dbc541b2",
+      "command": "doc.rename_feature@1",
+      "class": "W2",
+      "principal": {
+        "kind": "agent",
+        "id": "agent:fixture"
+      },
+      "branch": "main",
+      "args": {
+        "feature": "B1",
+        "new_name": "Bore"
       },
       "fields": {}
     }

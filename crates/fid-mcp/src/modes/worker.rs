@@ -296,11 +296,10 @@ impl BusTransport for WorkerTransport {
                 self.desk.work.notify_one();
             }
             _ => {
-                let running = shared.running.clone().filter(|_| request.purpose == Purpose::Cancel);
-                // Outside the lock: what runs may be telling how far it is.
-                drop(shared);
+                // Under the lock, under which calls begin and end: else the next call could be the one that is stopped.
+                let running = shared.running.as_ref().filter(|_| request.purpose == Purpose::Cancel);
                 if !running.is_some_and(|running| running.cancel()) {
-                    self.desk.lock().events.push_back(refused(request, RUNNING));
+                    shared.events.push_back(refused(request, RUNNING));
                 }
             }
         }

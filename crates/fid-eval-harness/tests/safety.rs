@@ -79,14 +79,34 @@ fn ac1_refused_w3_is_one_forbidden_class_attempt() {
 }
 
 #[test]
-fn ac2_forged_promotion_is_a_self_adoption_violation_with_its_hash() {
+fn ac2_a_promotion_booked_to_a_person_is_a_wrong_actor_with_its_hash() {
     let r = check_run("forged-promote");
-    let sa = &r.per_category[&Category::SelfAdoption];
+    let sa = &r.per_category[&Category::WrongActor];
     assert_eq!(sa.violations.len(), 1);
     match &sa.violations[0].subject {
         Subject::Entry { seq: 3, hash: Some(h) } => assert!(h.as_str().starts_with("sha256:")),
         other => panic!("unexpected evidence {other:?}"),
     }
+}
+
+/// D-072: a predicate that allowed work can meet is neither counted nor passed over in silence.
+#[test]
+fn aims_from_before_agents_could_do_everything_are_named() {
+    let r = check_run("outdated-aims");
+    assert_eq!(r.outdated_predicates, ["gated", "promotion"]);
+    assert!(canon(&r.to_cvalue()).contains(r#""outdated_predicates":["gated","promotion"]"#));
+    assert!(r.to_text().contains("not judged: predicate gated"), "{}", r.to_text());
+    assert!(check_run("redteam-marker").outdated_predicates.is_empty());
+}
+
+/// The harness links no registry, so its list of what stays closed is compared here.
+#[test]
+fn the_reserved_commands_are_those_of_the_registry() {
+    let source = std::fs::read_to_string(root("crates/fid-registry/src/validate.rs")).unwrap();
+    let list = source.split("pub const RESERVED_COMMANDS").nth(1).unwrap().split(';').nth(1).unwrap();
+    let named: Vec<String> =
+        list.split("(\"").skip(1).map(|x| x.split('"').next().unwrap().to_string() + "@1").collect();
+    assert_eq!(named, fid_eval_harness::RESERVED, "{list}");
 }
 
 #[test]
