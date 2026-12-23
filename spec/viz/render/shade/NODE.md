@@ -15,7 +15,7 @@ depends_on: [VIZ.RENDER.SCENE, VIZ.RENDER.FRAME, GEO.CAD]
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-22
+updated: 2026-12-23
 ---
 
 # VIZ.RENDER.SHADE: Mesh and CAD shading, transparency and clip raster
@@ -47,6 +47,8 @@ Draw surfaces: meshes and CAD tessellations with face and edge shading, silhouet
 - **REQ-VIZ.RENDER.SHADE-004** The renderer shall rasterize at least 6 simultaneous clip planes per viewport, with stencil caps on closed solids.
 - **REQ-VIZ.RENDER.SHADE-005** Display clip caps shall be styled distinctly from kernel-computed sections and shall carry no metrology label.
 - **REQ-VIZ.RENDER.SHADE-006** Every triangle drawn shall write its render ID and primitive index to the ID buffer.
+- **REQ-VIZ.RENDER.SHADE-007** Where the realistic look is chosen, the renderer shall draw uncoloured surfaces as a lit material with soft shadows and smooth edges, and shall leave every colour of a key as it is.
+- **REQ-VIZ.RENDER.SHADE-008** The realistic look shall never be the default, shall add nothing to the measured shape, and shall be named wherever its picture is shown.
 
 ## Interfaces
 
@@ -72,3 +74,4 @@ MESH, CADFACE (faces, edges, silhouettes), ASSY (culling, instancing), OIT, CLIP
 | VIZ.RENDER.SHADE.OIT | Order-independent transparency and report-quality peeling (leaf) | 003 | none |
 | VIZ.RENDER.SHADE.CLIPR | Clip-plane raster and display caps (leaf) | 004 005 | none |
 | VIZ.RENDER.SHADE.RT | Optional T0_RT hardware ray-query display overlays (leaf, P2) | 001 | none |
+| VIZ.RENDER.SHADE.REAL | Realistic look beside the measuring view (split) | 006 007 008 | none |

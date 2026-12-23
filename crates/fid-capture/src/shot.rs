@@ -3,9 +3,15 @@
 //! are at most averaged down from a larger render of the same view.
 use fid_render::{
     headless::{HeadlessError, ImageManifest, Options, Renderer},
-    shade::oit::Quality,
+    shade::{
+        oit::Quality,
+        real::{Hollows, Instead, Look, Progress},
+    },
 };
-use fid_view_state::{draw::Scene, state::ViewState};
+use fid_view_state::{
+    draw::{opacity, Scene},
+    state::ViewState,
+};
 use std::sync::OnceLock;
 
 /// Smallest and largest side of an image, in pixels.
@@ -48,13 +54,17 @@ impl Background {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Format {
     pub width: u32,
     pub height: u32,
     pub background: Background,
     /// The render is this many times larger on each side and averaged down in linear light: 1 to 4.
     pub supersample: u32,
+    pub look: Look,
+    /// Of the realistic look: colours that are darker in hollows, and a shadow under the part.
+    pub hollows: Hollows,
+    pub contact_shadow: bool,
 }
 
 #[derive(Debug)]
@@ -65,6 +75,10 @@ pub struct Still {
     pub rgba: Vec<u8>,
     /// What the renderer says of the render the still was made from.
     pub render: ImageManifest,
+    /// Of a picture in the realistic look: how much light it has.
+    pub light: Option<Progress>,
+    /// Whether any pixel shows the scene itself, not only the writing over it.
+    pub shows_parts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +87,9 @@ pub enum ShotError {
     SizeExceedsAdapterLimit,
     BadFormat,
     Render(HeadlessError),
+    /// The realistic look was asked for and cannot be drawn. The picture would have the words and the key of a
+    /// look that it does not have.
+    NotRealistic(Instead),
     Encode(String),
 }
 impl std::fmt::Display for ShotError {
@@ -81,6 +98,10 @@ impl std::fmt::Display for ShotError {
             Self::SizeExceedsAdapterLimit => f.write_str("SizeExceedsAdapterLimit"),
             Self::BadFormat => f.write_str("BadFormat"),
             Self::Render(e) => write!(f, "Render: {e:?}"),
+            Self::NotRealistic(why) => {
+                let why = why.as_str().trim_start_matches("Measuring view: ");
+                write!(f, "the realistic look cannot draw this: {why}; use the measuring look")
+            }
             Self::Encode(e) => write!(f, "Encode: {e}"),
         }
     }
@@ -143,8 +164,14 @@ fn reduce(src: &[[u8; 4]], width: usize, height: usize, n: usize) -> Vec<u8> {
     out
 }
 
-/// Renders `scene` as `view` shows it.
-pub fn still(renderer: &mut Renderer, scene: &Scene, view: &ViewState, format: Format) -> Result<Still, ShotError> {
+/// Renders `scene` as `view` shows it. Its meshes from `over` on are writing over the picture.
+pub fn still(
+    renderer: &mut Renderer,
+    scene: &Scene,
+    over: usize,
+    view: &ViewState,
+    format: Format,
+) -> Result<Still, ShotError> {
     if !SIDE_PX.contains(&format.width) || !SIDE_PX.contains(&format.height) {
         return Err(ShotError::SizeExceedsAdapterLimit);
     }
@@ -154,20 +181,42 @@ pub fn still(renderer: &mut Renderer, scene: &Scene, view: &ViewState, format: F
     let size = [format.width, format.height].map(|v| v * format.supersample);
     let options = Options {
         quality: Quality::REPORT,
-        read_ids: false,
+        read_ids: true,
         background: format.background.clear(),
+        look: format.look,
+        hollows: format.hollows,
+        contact_shadow: format.contact_shadow,
+        over,
         ..Default::default()
     };
     let image = renderer.render(scene, view, size, options).map_err(|e| match e {
         HeadlessError::SizeExceedsAdapterLimit => ShotError::SizeExceedsAdapterLimit,
         e => ShotError::Render(e),
     })?;
+    if let Some(why) = renderer.instead() {
+        return Err(ShotError::NotRealistic(why));
+    }
+    let parts = scene.meshes.get(..over).unwrap_or(&scene.meshes);
+    let mut of_parts: Vec<u32> = parts.iter().filter_map(|m| m.triangles.first().map(|t| t.id[0])).collect();
+    of_parts.extend(parts.iter().filter_map(|m| m.cap_id));
+    of_parts.extend(scene.points.iter().filter_map(|(_, all)| all.first().map(|p| p.id[0])));
+    // A click goes through a part that is almost transparent, so it has no ID though it is drawn.
+    let faint = |id| (1. / 255.0..0.1).contains(&opacity(view, id));
+    let mut all = parts.iter().map(|m| m.entity).chain(scene.points.iter().map(|p| p.0));
+    let shows_parts = all.any(faint) || image.ids.iter().any(|id| of_parts.contains(&id[0]));
     let rgba = if format.supersample == 1 {
         image.rgba.concat()
     } else {
         reduce(&image.rgba, format.width as usize, format.height as usize, format.supersample as usize)
     };
-    Ok(Still { width: format.width, height: format.height, rgba, render: image.manifest })
+    Ok(Still {
+        width: format.width,
+        height: format.height,
+        rgba,
+        light: renderer.progress(),
+        render: image.manifest,
+        shows_parts,
+    })
 }
 
 /// PNG with fixed settings and no text or time in it: the same pixels give the same bytes.

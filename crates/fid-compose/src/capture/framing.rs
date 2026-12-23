@@ -175,6 +175,13 @@ pub(super) fn meets([x, y, w, h]: [f64; 4], shape: &[[f64; 2]]) -> bool {
     ![[1., 0.], [0., 1.]].into_iter().chain(sides).any(apart)
 }
 
+/// The corners of what a convex shape and a rectangle have in common.
+pub(super) fn within([x, y, w, h]: [f64; 4], shape: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let flat: Vec<Point> = shape.iter().map(|p| [p[0], p[1], 0.]).collect();
+    let sides = [([1., 0., 0.], x), ([-1., 0., 0.], -(x + w)), ([0., 1., 0.], y), ([0., -1., 0.], -(y + h))];
+    cut(&flat, &sides).iter().map(|p| [p[0], p[1]]).collect()
+}
+
 /// Points all over a sphere: from every side it takes the same room, so a camera that keeps its distance
 /// keeps it in the picture.
 pub(super) fn around(centre: Point, radius: f64) -> impl Iterator<Item = Point> {
