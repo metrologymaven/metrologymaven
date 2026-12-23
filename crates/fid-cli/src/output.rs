@@ -215,7 +215,8 @@ const MAX_WARNINGS: usize = 20;
 
 /// The parts of a result that say something is wrong although the command itself went well:
 /// `outcome: <word>`, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
-/// `warning: <text>` for each of its `warnings`.
+/// `warning: <text>` for each of its `warnings`, for an answer that may not be the best one and for points
+/// that were left out ([`quiet`]).
 pub(crate) fn notices(result: &CValue, s: &mut String) {
     let CValue::Obj(o) = result else { return };
     let text = |v: Option<&CValue>| match v {
@@ -234,6 +235,11 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
             }
         }
     }
+    let mut found = Vec::new();
+    quiet(result, 0, &mut found);
+    for said in &found {
+        s.push_str(&format!("warning: {}\n", sanitize(said)));
+    }
     let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };
     for w in warnings.iter().take(MAX_WARNINGS) {
         let said = match w {
@@ -245,6 +251,57 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
     }
     if let Some(more @ 1..) = warnings.len().checked_sub(MAX_WARNINGS) {
         s.push_str(&format!("warning: and {more} more, in the result\n"));
+    }
+}
+
+/// Point numbers in a line about points that were left out.
+const MAX_POINTS: usize = 10;
+
+/// What a member somewhere in a result says and a reader would miss: `optimum` of a search that does not
+/// rule out a better answer, and the points that a `rejection` left out. It goes by the members and not by
+/// the command, so a stored value and a step of a program say it too.
+fn quiet(v: &CValue, depth: usize, out: &mut Vec<String>) {
+    let CValue::Obj(o) = v else {
+        if let CValue::Arr(all) = v {
+            all.iter().filter(|_| depth < 16).for_each(|v| quiet(v, depth + 1, out));
+        }
+        return;
+    };
+    let mut say = |line: String| {
+        if out.len() < MAX_WARNINGS && !out.contains(&line) {
+            out.push(line);
+        }
+    };
+    if let Some(CValue::Str(words)) = o.get("optimum") {
+        if words.starts_with("not proven") || words.contains("within the searched region") {
+            say(format!("the answer is {words}"));
+        }
+    }
+    if let Some(CValue::Obj(r)) = o.get("rejection") {
+        let count = match r.get("excluded_count") {
+            Some(CValue::Num(n)) if *n >= 1.0 => fid_canon::format_number(*n).unwrap_or_default(),
+            _ => String::new(),
+        };
+        if !count.is_empty() {
+            let numbers: Vec<String> = match r.get("excluded") {
+                Some(CValue::Arr(all)) => {
+                    let number =
+                        |v: &CValue| if let CValue::Num(n) = v { fid_canon::format_number(*n).ok() } else { None };
+                    all.iter().filter_map(number).take(MAX_POINTS).collect()
+                }
+                _ => Vec::new(),
+            };
+            let more = if count.parse() == Ok(numbers.len()) { "" } else { ", ..." };
+            let points = if count == "1" { "point was" } else { "points were" };
+            let which = if numbers.is_empty() { String::new() } else { format!(": {}{more}", numbers.join(", ")) };
+            say(format!("{count} {points} left out{which}"));
+        }
+        if let Some(CValue::Str(warning)) = r.get("warning") {
+            say(warning.clone());
+        }
+    }
+    if depth < 16 {
+        o.values().for_each(|v| quiet(v, depth + 1, out));
     }
 }
 
