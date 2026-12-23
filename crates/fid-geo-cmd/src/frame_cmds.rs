@@ -1811,6 +1811,9 @@ fn parse_mcp_rotation(v: Option<&CValue>) -> Result<RotationParam, GeoCmdError> 
             y: req_num(o, "y")?,
             z: req_num(o, "z")?,
         }),
+        "axis_angle" if !matches!(o.get("angle_rad"), Some(CValue::Num(_))) => {
+            Err(GeoCmdError::BadParams("axis_angle takes axis and angle_rad, a plain number in radians"))
+        }
         "axis_angle" => Ok(RotationParam::AxisAngle {
             axis: parse_num_vec3(o.get("axis").ok_or(GeoCmdError::BadParams("missing axis"))?)?,
             angle_rad: req_num(o, "angle_rad")?,

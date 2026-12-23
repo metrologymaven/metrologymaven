@@ -16,6 +16,7 @@
 
 pub mod app;
 pub mod args;
+mod bindings;
 pub mod completion;
 pub mod ctrl;
 pub mod dispatch;

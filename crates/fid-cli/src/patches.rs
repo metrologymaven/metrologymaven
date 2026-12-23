@@ -17,7 +17,7 @@ pub(crate) fn is_one(cmd: &str, name: &str) -> bool {
     (cmd, name) == (UPDATE.0, UPDATE.1)
 }
 
-fn member<'v>(v: &'v CValue, key: &str) -> Option<&'v CValue> {
+pub(crate) fn member<'v>(v: &'v CValue, key: &str) -> Option<&'v CValue> {
     if let CValue::Obj(o) = v {
         o.get(key)
     } else {
@@ -25,7 +25,7 @@ fn member<'v>(v: &'v CValue, key: &str) -> Option<&'v CValue> {
     }
 }
 
-fn text(v: Option<&CValue>) -> Option<&str> {
+pub(crate) fn text(v: Option<&CValue>) -> Option<&str> {
     if let Some(CValue::Str(s)) = v {
         Some(s)
     } else {
@@ -42,9 +42,17 @@ pub(crate) fn asks<'p>(cmd: &str, typed: &BTreeSet<String>, params: &'p CValue) 
     Some((text(member(params, "program"))?, text(member(params, UPDATE.2))?))
 }
 
-/// What one page of [`SHOW`] says of `step`: its command, which is none for a step that runs no command.
-pub(crate) fn command_of(result: &CValue, step: &str) -> Option<Option<String>> {
-    let Some(CValue::Arr(rows)) = member(result, "items") else { return None };
+/// The steps on one page of [`SHOW`].
+pub(crate) fn rows(result: &CValue) -> Option<&[CValue]> {
+    if let Some(CValue::Arr(rows)) = member(result, "items") {
+        Some(rows)
+    } else {
+        None
+    }
+}
+
+/// What the `rows` say of `step`: its command, which is none for a step that runs no command.
+pub(crate) fn command_of(rows: &[CValue], step: &str) -> Option<Option<String>> {
     let row = rows.iter().find(|row| text(member(row, "step_id")) == Some(step))?;
     Some(text(member(row, "command")).map(str::to_string))
 }

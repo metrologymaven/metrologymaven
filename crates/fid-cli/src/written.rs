@@ -48,6 +48,10 @@ pub const WRITTEN: [(&str, &str, &str); 35] = [
     ("view.set_clip@1", "point", "metres"),
 ];
 
+/// Those of them that are objects or lists in JSON, for which the schema has the rule.
+const LISTED: [(&str, &str); 3] =
+    [("geo.create_frame@1", "translation"), ("geo.grow_selection@1", "radius"), ("geo.set_transform@1", "translation")];
+
 /// The commands whose answer does not say with what length they worked.
 const SILENT: [(&str, &[&str]); 3] = [
     ("geo.grow_selection@1", &["radius"]),
@@ -107,6 +111,11 @@ pub(crate) fn check(cmd: &str, typed: &BTreeSet<String>, values: &mut BTreeMap<S
                 let x = fid_canon::format_number(*x).unwrap_or_default();
                 let why = without_unit(&x, kind).err().unwrap_or_default();
                 return Err(format!("parameter `{name}`: `{x}` has no unit{why}"));
+            }
+            // Not the text that the command takes; the bus would keep it in a program, where it fails when it runs.
+            Some(v @ (CValue::Arr(_) | CValue::Obj(_))) if bare(v) && !LISTED.contains(&(cmd, *name)) => {
+                let such = such_as(if ["area", "angle"].contains(kind) { kind } else { "length" });
+                return Err(format!("parameter `{name}`: this is one text with its unit in it, such as {such}"));
             }
             _ => continue,
         };
@@ -308,12 +317,29 @@ pub(crate) fn steps(
         }
         constants(own.as_deref(), args, schemas);
         match own.as_deref() {
-            Some(own) if schemas.contains_key(own) => step(own, args, schemas)?,
-            Some(own) => unknown(own, args)?,
+            Some(own) => step_of(own, args, schemas)?,
             None => unnamed(args, schemas)?,
         }
     }
     Ok(())
+}
+
+/// The arguments of a step of the command `cmd`.
+pub(crate) fn step_of(
+    cmd: &str,
+    args: &mut BTreeMap<String, CValue>,
+    schemas: &BTreeMap<String, CValue>,
+) -> Result<(), String> {
+    if schemas.contains_key(cmd) {
+        step(cmd, args, schemas)
+    } else {
+        unknown(cmd, args)
+    }
+}
+
+/// Whether the parameter `name` of `cmd` is on the list.
+pub(crate) fn is_written(cmd: &str, name: &str) -> bool {
+    WRITTEN.iter().any(|(c, n, _)| *c == cmd && *n == name)
 }
 
 /// An expression that is one text, `{"expr": "\"2mm2\""}`, is a literal by another name. Where such a text can be
@@ -440,14 +466,31 @@ fn step(cmd: &str, args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<Strin
     Ok(())
 }
 
-/// Whether there is a number without a unit in `v`, plain or as a text, alone or in a list with commas.
-fn bare(v: &CValue) -> bool {
+/// Whether there is a number without a unit in `v`, plain or as a text, alone or in a list with commas. A member
+/// `unit` is that of the others.
+pub(crate) fn bare(v: &CValue) -> bool {
     match v {
         CValue::Num(x) => *x != 0.0,
         CValue::Str(s) => s.split(',').any(|x| x.trim().parse::<f64>().is_ok_and(|x| x != 0.0)),
         CValue::Arr(all) => all.iter().any(bare),
-        CValue::Obj(o) => o.values().any(bare),
+        CValue::Obj(o) => match o.get("unit") {
+            Some(CValue::Str(unit)) if !unit.trim().is_empty() => false,
+            _ => o.values().any(bare),
+        },
         _ => false,
+    }
+}
+
+/// [`bare`] for a command that nobody knows, whose texts nobody can read: any number that stands alone in one.
+fn bare_somewhere(v: &CValue) -> bool {
+    match v {
+        CValue::Str(s) => {
+            let apart = |c: char| c.is_whitespace() || ",;:=/()[]{}\"".contains(c);
+            s.split(apart).any(|x| x.parse::<f64>().is_ok_and(|x| x != 0.0))
+        }
+        CValue::Arr(all) => all.iter().any(bare_somewhere),
+        CValue::Obj(o) => bare(v) && o.values().any(bare_somewhere),
+        v => bare(v),
     }
 }
 
@@ -455,7 +498,9 @@ fn bare(v: &CValue) -> bool {
 /// number is a length nobody can say, so none is kept.
 fn unknown(cmd: &str, args: &mut BTreeMap<String, CValue>) -> Result<(), String> {
     for (name, given) in args.iter_mut() {
-        if literal(given).is_some_and(|v| bare(v)) {
+        let source = if let CValue::Obj(o) = &*given { o.get("expr").cloned() } else { None };
+        let constant = |v: &CValue| matches!(v, CValue::Str(s) if s.trim().parse::<f64>().is_ok_and(|x| x != 0.0));
+        if source.as_ref().is_some_and(constant) || literal(given).is_some_and(|v| bare_somewhere(v)) {
             return Err(format!(
                 "this version of the program does not know {}, so it cannot say whether the number in `{}` is a \
                  length, an area or an angle. Give it in a file, as --params -, where such numbers are in metres, \

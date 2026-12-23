@@ -216,3 +216,47 @@ fn a_step_on_the_second_page_is_found() {
     d.digest = text_at(&d.pc.run(&["program", "show", "--program", &d.program]), &["program_digest"]).unwrap();
     assert!(d.no(&last, &args("min_area", "\"2\"")).contains("in the step of mesh.remove_noise@1"));
 }
+
+/// A program that gives its parameters to steps: `off` as it is, `area` through a variable. The step with the area
+/// is in a branch that never runs, so that the run needs no mesh.
+fn with_parameters(pc: &Computer) {
+    let step = |n: u8, fields: &str| format!(r#"{{"step_id":"01890a5d-ac96-7b3a-8c5d-1f2e3d4c5b{n:02x}",{fields}}}"#);
+    let noise = r#""args":{"mesh":{"expr":"area"},"min_area":{"expr":"v"}},"command":"mesh.remove_noise","kind":"invoke","major":1"#;
+    let point = r#""args":{"name":{"literal":"C"},"x":{"expr":"off"},"y":{"literal":{"unit":"mm","value":"0"}},"z":{"literal":{"unit":"mm","value":"0"}}},"command":"construct.build_point","kind":"invoke","major":1"#;
+    let main = [
+        step(1, r#""expr":"area","kind":"assign","var":"v""#),
+        step(
+            2,
+            &format!(r#""branches":[{{"body":[{}],"cond":"off < off"}}],"else_body":[],"kind":"if""#, step(3, noise)),
+        ),
+        step(4, point),
+    ];
+    let text = format!(
+        r#"{{"format":"fid-program","format_version":1,"main":[{}],"meta":{{"title":"P"}},"params":[
+            {{"name":"area","type":"string"}},{{"name":"off","quantity_kind":"length","type":"quantity"}}],
+            "program_id":"{E}","subroutines":[],"variables":[{{"name":"v","type":"string"}}]}}"#,
+        main.join(",")
+    );
+    std::fs::write(pc.base.join("in/p.json"), text).unwrap();
+    pc.run(&["program", "import-draft", "--source", "root:in/p.json"]);
+}
+
+/// REQ-014, AC-13.
+#[test]
+fn a_binding_means_what_the_steps_do_with_it() {
+    let pc = Computer::with_project("binding");
+    with_parameters(&pc);
+    let run = |binding: &'static str| ["program", "run", "--program", E, "--trial=true", "--binding", binding];
+    for (binding, says) in [
+        (r#"{"area":"2","off":"5mm"}"#, ["`area`", "2mm2 or 2m2"]),
+        (r#"{"area":"2mm2","off":5}"#, ["`off`", "5mm"]),
+        (r#"{"area":"2mm2","off":"5"}"#, ["`off`", "5mm"]),
+    ] {
+        let (code, why) = pc.no(&run(binding));
+        assert_eq!(code, ErrorCode::UsageError, "{why}");
+        assert!(says.iter().all(|s| why.contains(s)) && why.contains("nothing was run"), "{binding}: {why}");
+    }
+    // The right one gets to the bus, where only a person may run a draft.
+    let (code, why) = pc.no(&run(r#"{"area":"2mm2","off":"5mm"}"#));
+    assert!(code == ErrorCode::PolicyRefused && why.contains("not_released"), "{why}");
+}

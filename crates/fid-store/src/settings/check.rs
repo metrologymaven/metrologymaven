@@ -228,7 +228,13 @@ fn validate_at(schema: &CValue, value: &CValue, ptr: &str, depth: usize) -> Resu
             "enum" => {
                 let CValue::Arr(options) = kv else { return fail(ptr, "enum is not an array") };
                 if !options.iter().any(|x| x == value) {
-                    return fail(ptr, "not one of the enumerated values");
+                    // The options come from the definition of the setting, so they are safe to show.
+                    let text = |v: &CValue| match v {
+                        CValue::Str(s) => Some(s.clone()),
+                        v => fid_canon::to_canonical_bytes(v).ok().and_then(|b| String::from_utf8(b).ok()),
+                    };
+                    let all: Vec<String> = options.iter().take(20).filter_map(text).collect();
+                    return fail(ptr, format!("not one of the values it can have: {}", all.join(", ")));
                 }
             }
             "const" if kv != value => return fail(ptr, "not the constant value"),

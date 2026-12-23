@@ -625,6 +625,12 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let uuid = |d: &str| {
         obj([("type", text("string")), ("pattern", text(fid_project::container::ID_PATTERN)), ("description", text(d))])
     };
+    // Of any kind, so that a person can give its name.
+    let entity = |d: &str| {
+        let CValue::Obj(mut o) = uuid(d) else { return CValue::Null };
+        o.insert("x-ref".to_string(), text("entity"));
+        CValue::Obj(o)
+    };
     let sha =
         |d: &str| obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(d))]);
     let domain = || obj([("type", text("string")), ("enum", strs(&["points", "triangles", "faces", "edges"]))]);
@@ -653,7 +659,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 whole("How many members the answer must have. Without it an answer with any number but 0 is taken."),
             ),
             ("query", query),
-            ("target", uuid("The element to select on.")),
+            ("target", entity("The element to select on.")),
         ]),
     );
     let CValue::Obj(mut made) = made else { return Ok(Vec::new()) };
@@ -666,7 +672,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 whole("How many members the answer must have; if omitted, as many as the selection has."),
             ),
             ("selection", uuid("A selection that a query made.")),
-            ("target", uuid("Another element of the same kind, such as the next part; the same one if omitted.")),
+            ("target", entity("Another element of the same kind, such as the next part; the same one if omitted.")),
         ]),
     );
     let result = || {
