@@ -226,6 +226,12 @@ impl ModelBindings {
         self.by_characteristic.get(characteristic).map_or(&[], Vec::as_slice)
     }
 
+    /// A characteristic other than `own` that this model was ever bound to.
+    pub fn other_of(&self, model: &Digest, own: &str) -> Option<&str> {
+        let mut all = self.by_characteristic.iter().filter(|(id, _)| *id != own);
+        all.find(|(_, bound)| bound.iter().any(|b| b.model.digest == *model)).map(|(id, _)| id.as_str())
+    }
+
     /// Who adopted the model with this digest.
     pub fn adopted_by(&self, digest: &Digest) -> Option<&str> {
         self.adopted.get(digest).map(String::as_str)

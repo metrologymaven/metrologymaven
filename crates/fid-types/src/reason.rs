@@ -21,6 +21,7 @@ pub const REASONS: &[(&str, &str)] = &[
     ("points_outside_tolerance", "the value is within the tolerance but measured points in line with it are not"),
     ("points_swapped", "a measured point is missing on this face and another face has one too many"),
     ("rule_missing", "no decision rule was set"),
+    ("sampled_only", "a scan samples a surface so the place is described and not decided"),
     (
         "shape_changed",
         "an earlier step such as smoothing or meshing changed the shape of the scan too much for this tolerance",

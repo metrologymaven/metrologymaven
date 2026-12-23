@@ -143,6 +143,7 @@ impl Inputs {
             Mark::OperatorSizeFixed => self.operators.iter().any(|o| o.holds_size),
             Mark::PartUnclear => self.part_unclear,
             Mark::ReachesBelowZero => any(|m| m.reaches_below_zero),
+            Mark::SampledOnly => self.has_pose,
             // Known only once the model is evaluated (`propagate`).
             Mark::ValueDiffers | Mark::KernelUnreleased => false,
             Mark::ValueUncertaintyUnknown => any(|m| m.uncertainty_unknown),
@@ -176,7 +177,7 @@ impl Inputs {
         }));
         if self.has_pose {
             out.push(format!(
-                "The model {} has the uncertainty of one alignment of one scan in it. The project does not know whether this result is of that scan and that alignment: after a new one make a new model (unc.derive_place_model@1)",
+                "The model {} has the uncertainty of one alignment of one scan at one place in it. The project does not know whether this result is of that place, that scan and that alignment: for another one make a new model (unc.derive_place_model@1)",
                 self.model_id
             ));
         }

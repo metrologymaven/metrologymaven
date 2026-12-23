@@ -14,6 +14,7 @@ use fid_canon::CValue;
 use fid_fit_cmd::{num, nums, obj, text};
 use fid_kunc::contrib::pair::{reach, turns_are_small, Reach};
 use fid_kunc::dist::UnitCode;
+use fid_kunc::plain::mm;
 use fid_num::red;
 
 /// The command.
@@ -32,9 +33,13 @@ const REGISTRATION: [[&str; 3]; 2] = [
 const NO_PART: f64 = 1e-12;
 /// Largest standard uncertainty that is a length, in metres. Beyond is a slip in the unit.
 const MOST_METRES: f64 = 0.01;
+/// Largest standard uncertainty that is a turn, in radians, about 2 degrees. Beyond is a slip in the unit.
+const MOST_RADIANS: f64 = 0.035;
 
 /// Said always.
 pub const POSE: &str = "All centres, shifts and turns are along the axes of the frame of the nominal geometry, also those of a registration: a centre in the frame of the scanner gives a wrong lever. The shift and the turn and their parts are taken as independent at the given centre, and a registration as independent of the alignment. For a best fit of points to points that is about the centre of the points. A best fit to surfaces and datums link shift and turn, and then the part of the alignment can be a quarter larger or more.";
+/// Said always.
+pub const REPEATED: &str = "Shift and turn are taken as well known. If they are standard deviations from fewer than ten repetitions, the uncertainty is too small.";
 /// Said always.
 pub const LOCAL: &str = "The deviation is along the normal at this one place. Errors that neighbouring points of the scan share, the temperature and the curvature of the surface are not in this model.";
 /// The part of the alignment below which a doubt says that it is hardly there, in metres.
@@ -50,7 +55,7 @@ pub const NO_SURFACE: &str =
 /// What a person can do about a missing noise.
 const HOW_NOISE: &str = "noise_not_stated: give u_noise, the standard uncertainty of the deviation at the place from the scan alone, for example --u-noise 0.01mm. The scatter of the points about a flat piece of the scan is one. A datasheet has it as noise or as probing form error; an error limit there is not a standard uncertainty: divide it by 1.73";
 /// What a person can do about a missing alignment.
-const HOW_ALIGNMENT: &str = "alignment_not_stated: the uncertainty of the alignment is part of every deviation of a scan, and nobody stated it. It is not zero. Give shift and turn, the standard uncertainties about the three axes at centre, for example --shift 0.005mm --shift 0.005mm --shift 0.005mm --turn 0.003deg --turn 0.003deg --turn 0.003deg. No datasheet has them: scan and align the same part again some times from the start and take the standard deviations. Aligning the same scan again shows nothing, and the residual of a fit is not an uncertainty";
+const HOW_ALIGNMENT: &str = "alignment_not_stated: the uncertainty of the alignment is part of every deviation of a scan, and nobody stated it. It is not zero. Give shift and turn, the standard uncertainties about the three axes at centre, for example --shift 0.005mm --shift 0.005mm --shift 0.005mm --turn 0.003deg --turn 0.003deg --turn 0.003deg. No datasheet has them: scan and align the same part again some times from the start and take the standard deviations. Ten times or more: the interval is said to hold 95 %, and with standard deviations from five times it holds 88 %, from three 82 %. Aligning the same scan again shows nothing, and the residual of a fit is not an uncertainty";
 /// What a person can do about a registration that is not stated.
 const HOW_REGISTRATION: &str = "registration_not_stated: say registration none if the scan is one view, or stated, for example --registration stated --registration-centre 0mm --registration-centre 0mm --registration-centre 0mm --registration-shift 0.01mm --registration-shift 0.01mm --registration-shift 0.01mm --registration-turn 0.002deg --registration-turn 0.002deg --registration-turn 0.002deg, along the axes of the nominal geometry. With several registrations one after the other add their squares first, at one centre. It is not zero, and the residual of a fit is not an uncertainty";
 
@@ -110,6 +115,9 @@ impl Step {
             )));
         }
         s.iter().try_for_each(|u| at_most(shift, *u).map(|_| ()))?;
+        if t.iter().any(|u| *u > MOST_RADIANS) {
+            return Err(schema(&format!("bad_uncertainty: a part of {turn} is more than 2 degrees; check its unit")));
+        }
         Ok(Step { what, ids, centre, shift: s, turn: t })
     }
 
@@ -242,19 +250,26 @@ pub fn derive_place_model(params: &CValue, author: &str) -> Result<Answer, BusEr
     } else {
         vec![format!("{}: stated to be known exactly, which no measured alignment is.", exact.join(", "))]
     };
-    let least = of(ALIGNMENT)?;
-    if least < LEAST_ALIGNMENT {
-        doubts.push(format!(
-            "The alignment adds only {least:.1e} m at this place. That is what comes out when the same scan is aligned \
-             again and again; scan the part anew each time."
-        ));
+    for step in &steps {
+        let least = of(step.ids)?;
+        if least < LEAST_ALIGNMENT {
+            let what = step.what.strip_prefix("the ").unwrap_or(step.what);
+            doubts.push(format!(
+                "The {what} adds only {} at this place. That is what comes out when the same scans are placed again and \
+                 again; scan the part anew each time.",
+                mm(least)
+            ));
+        }
     }
+    let [x, y, z] = place.map(|c| c * 1e3 + 0.0);
+    let [i, j, k] = unit_normal.map(|c| c + 0.0);
     let made_for = format!(
-        "The model is for the scan {scan} and the alignment {alignment} only{}. After a new scan or a new alignment it \
-         is out of date: make a new one, and give each a name that says which it is for.",
+        "The model is for the place {x:.3}, {y:.3}, {z:.3} mm with the normal {i:.4}, {j:.4}, {k:.4}, on the scan \
+         {scan} and the alignment {alignment} only, whose names stand as typed and were not looked up{}. After a new scan or a new alignment it \
+         is out of date: make a new one, and give each a name that says which place and scan it is for.",
         steps.iter().zip(&levers).map(|(s, lever)| s.place(*lever)).collect::<String>()
     );
-    let mut assumptions = vec![made_for, POSE.to_owned(), LOCAL.to_owned()];
+    let mut assumptions = vec![made_for, POSE.to_owned(), REPEATED.to_owned(), LOCAL.to_owned()];
     assumptions.extend(steps.get(1).is_none().then(|| NO_REGISTRATION.to_owned()));
     assumptions.extend(scanner.is_none().then(|| NO_SCANNER.to_owned()));
     assumptions.extend(surface.is_none().then(|| NO_SURFACE.to_owned()));

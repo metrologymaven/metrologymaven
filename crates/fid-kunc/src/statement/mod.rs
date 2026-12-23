@@ -238,6 +238,9 @@ wire_enum! {
         PartUnclear => "part_unclear",
         /// A moved distribution has values below zero, which its quantity cannot have (rule 5).
         ReachesBelowZero => "reaches_below_zero",
+        /// It is of one place of a scan. A scan samples a surface, so the place is described and gets no verdict
+        /// (D-130). It belongs to that scan and its alignment.
+        SampledOnly => "sampled_only",
         /// Correlated inputs are not normal, so there are no trials that could check the normal distribution that the
         /// limits rest on.
         ShapeNotChecked => "shape_not_checked",

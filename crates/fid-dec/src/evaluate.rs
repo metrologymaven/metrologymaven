@@ -446,7 +446,10 @@ pub fn evaluate(
     let risk = match (&record, &tolerance, &rule) {
         // A risk is a verdict in numbers, so there is none either without a decision (D-108 rule 5).
         (Some(record), Some(tolerance), Some(rule))
-            if with_risk && !statement.marks().contains(&fid_kunc::Mark::KernelUnreleased) =>
+            if with_risk
+                && ![fid_kunc::Mark::KernelUnreleased, fid_kunc::Mark::SampledOnly]
+                    .iter()
+                    .any(|m| statement.marks().contains(m)) =>
         {
             // Without a declared prior only the specific risk is computed, which does not read u.
             let figures = compute_risk(record, tolerance, rule, statement.u_std().unwrap_or(0.0), None)

@@ -886,6 +886,7 @@ fn bind_error(e: &BindError) -> BusError {
         | BindError::ValueUsedTwice { .. }
         | BindError::OneSidedMapped { .. }
         | BindError::QuantityMismatch { .. }
+        | BindError::OnePlaceOnly { .. }
         | BindError::OutputUnclear { .. } => invalid(e),
         BindError::BindingUnchanged | BindError::NotAProposal => not_now(e),
         BindError::Journal(_) | BindError::BadEvent(_) | BindError::Internal(_) => failed(e),

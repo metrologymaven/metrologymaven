@@ -741,6 +741,9 @@ fn run(
     }
     // Before the rule looks at a number: a rule that needs no uncertainty would give an outcome that looks as
     // if it rested on one (D-108 rule 4).
+    if basis.is_sampled() {
+        return undecided(rule, NotDecidableReason::SampledOnly, flags, basis);
+    }
     if stmt.marks().contains(&fid_kunc::Mark::KernelUnreleased) {
         return undecided(rule, NotDecidableReason::KernelUnreleased, flags, basis);
     }

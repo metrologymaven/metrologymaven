@@ -302,15 +302,18 @@ impl InForce {
         standard(&self.statement).is_some_and(|u| others.any(|other| 2.0 * u < other))
     }
 
-    /// The sentence for [`Self::much_smaller`], and one for a length that no machine measures that well.
+    /// That it belongs to one place of one scan, the sentence for [`Self::much_smaller`], and one for a length that no machine measures that well.
     pub fn warnings(&self) -> Vec<String> {
         let smaller = self.much_smaller().then(|| MUCH_SMALLER_TEXT.to_owned());
         let expanded = self.statement.expanded().map(|e| e.value).or_else(|| self.statement.u_std().map(|u| 2.0 * u));
         let length = expanded.filter(|_| self.statement.unit() == Some(UnitCode::Metre.as_str()));
-        smaller.into_iter().chain(length.and_then(|u| fid_kunc::plain::too_small(u, None))).collect()
+        let place = self.statement.marks().contains(&Mark::SampledOnly).then(|| ONE_PLACE.to_owned());
+        place.into_iter().chain(smaller).chain(length.and_then(|u| fid_kunc::plain::too_small(u, None))).collect()
     }
 }
 
+/// What [`InForce::warnings`] says of a place of a scan.
+const ONE_PLACE: &str = "This uncertainty is of one place of one scan with one alignment. After a new scan or a new alignment it is out of date: make a new model and evaluate it again.";
 /// What [`InForce::warnings`] says.
 const MUCH_SMALLER_TEXT: &str = "This uncertainty is less than half of another one of the same result, which is shown with who stated it. Look at why before you rely on it.";
 
@@ -376,10 +379,12 @@ impl Declarations {
     /// one place that says so: who takes the statement alone leaves out what it replaced.
     pub fn in_force(&self, result: &ResultFacts) -> Result<InForce, UecError> {
         // What a program that is not released calculated decides nothing, so it is no reason to pass over what somebody
-        // states (D-108 rule 4).
-        let evaluated = |s: &UncertaintyStatement| {
-            s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !s.marks().contains(&Mark::KernelUnreleased)
+        // states (D-108 rule 4). That it is of a place of a scan stays true whatever is stated beside it (D-130).
+        let decides_nothing_yet = |s: &UncertaintyStatement| {
+            s.marks().contains(&Mark::KernelUnreleased) && !s.marks().contains(&Mark::SampledOnly)
         };
+        let evaluated =
+            |s: &UncertaintyStatement| s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !decides_nothing_yet(s);
         let declared = self.get(&result.characteristic.id);
         let own = result.statement.as_ref();
         let mut out = InForce {

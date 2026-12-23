@@ -1076,6 +1076,73 @@ fn what_a_script_connected_can_be_released() {
     assert!(!text(&d, "uncertainty_by").is_empty() && !text(&d, "rule_by").is_empty());
 }
 
+/// D-130: a place of a scan gets its uncertainty and no verdict, under any rule, with a released program, and also when
+/// somebody declares another uncertainty beside it. Whoever reads the attached number hears what it belongs to.
+#[test]
+fn a_place_of_a_scan_is_described_and_not_decided() {
+    let p = Project::empty("select-place");
+    p.import("one", &[("C01", "10.004")]);
+    let three = |x: [f64; 3]| CValue::Arr(x.map(CValue::Num).to_vec());
+    let ask = [
+        ("name", s("p17")),
+        ("scan", s("scan-3")),
+        ("alignment", s("fit-1")),
+        ("registration", s("none")),
+        ("place", three([0.2, 0.0, 0.0])),
+        ("normal", three([0.0, 0.0, 1.0])),
+        ("centre", three([0.0; 3])),
+        ("shift", three([5e-7; 3])),
+        ("turn", three([5e-6; 3])),
+        ("u_noise", CValue::Num(1e-6)),
+    ];
+    let made = p.done(false, "unc.derive_place_model@1", &ask);
+    p.done(false, "unc.create_model@1", &[("inline", get(&made, "model").clone())]);
+    let chars = CValue::Arr(vec![s("C01")]);
+    let bind =
+        [("model", get(&made, "reference").clone()), ("chars", chars.clone()), ("map", get(&made, "map").clone())];
+    p.done(false, "unc.bind_model@1", &bind);
+    let got = p.done(false, AUTO, &seeded("C01"));
+    assert_eq!(texts(&got, "held_back_by"), ["sampled_only"]);
+    let done = p.done(false, COMMIT, &attach("C01", &text(&got, "statement_digest")));
+    let explain = || p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
+    let told = |v: &CValue| texts(v, "warnings").iter().any(|w| w.contains("one place of one scan with one alignment"));
+    assert!(told(&done) && told(&explain()), "{done:?}");
+    for declared in [false, true] {
+        if declared {
+            let cert = [("char", s("C01")), ("U", s("0.02")), ("unit", s("mm")), ("source", s("cert"))];
+            p.done(false, "unc.declare_uncertainty@1", &cert);
+        }
+        for rule in ["dr:simple-acceptance@1", "dr:iso14253-1:2017/default@1", "dr:guard-band(r=1)@1"] {
+            let set = [("chars", chars.clone()), ("rule", s(rule)), ("reason", s("drawing"))];
+            p.done(false, "decide.change_rule@1", &set);
+            let ask = [("result", s("C01")), ("risk", CValue::Bool(true))];
+            let d = p.done(false, "decide.evaluate_rule@1", &ask);
+            assert_eq!(
+                (text(&d, "outcome"), text(&d, "reason")),
+                ("NOT_DECIDABLE".into(), "sampled_only".into()),
+                "{rule}"
+            );
+            assert_eq!(get(&d, "releasable"), &CValue::Bool(false));
+            let CValue::Obj(all) = &d else { panic!() };
+            assert!(!all.contains_key("p") && !all.contains_key("risk") && told(&d), "{d:?}");
+            assert!(number(&d, "U") < 1e-5, "that of the place and not the declared one: {d:?}");
+        }
+    }
+    let why = p.done(false, "decide.explain_decision@1", &[("result", s("C01"))]);
+    assert!(format!("{why:?}").contains("one place of one scan"), "{why:?}");
+    // The program as it is shipped: a declared uncertainty goes before what it calculates, but not for such a place.
+    let shipped = |command: &str, params: &[(&str, CValue)]| {
+        let e = p.call_with(uncertainty::Inputs::default(), false, command, params);
+        assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{command} {e:?}");
+        e.result.unwrap()
+    };
+    let digest = text(&shipped(AUTO, &seeded("C01")), "statement_digest");
+    let done = shipped(COMMIT, &attach("C01", &digest));
+    assert_eq!(texts(get(&done, "attached"), "marks"), ["kernel_unreleased", "sampled_only"]);
+    let d = shipped("decide.evaluate_rule@1", &[("result", s("C01"))]);
+    assert_eq!((text(&d, "outcome"), text(&d, "reason")), ("NOT_DECIDABLE".into(), "sampled_only".into()), "{d:?}");
+}
+
 /// `UNC.UEC.BUDGET` AC-6 with the command itself: the characteristic of a file may be called anything, and a reader of
 /// CSV gets the name back in its field.
 #[test]

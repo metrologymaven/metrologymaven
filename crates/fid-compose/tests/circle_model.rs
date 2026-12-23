@@ -1054,7 +1054,10 @@ fn a_turn_counts_with_its_distance() {
     assert!(texts(&made, "doubts").is_empty());
     let said = texts(&made, "assumptions").join(" ");
     for words in [
+        "for the place 700.000, -200.000, 100.000 mm with the normal 0.0000, 0.0000, 1.0000",
         "scan scan-3 and the alignment fit-1 only",
+        "at this one place",
+        "fewer than ten repetitions",
         "500.000, -200.000, 100.000 mm, 200.000 mm from the place",
         "frame of the nominal geometry",
         "one view",
@@ -1065,7 +1068,11 @@ fn a_turn_counts_with_its_distance() {
     }
 
     std::fs::write(p.0.join("map.json"), MAP).unwrap();
-    std::fs::write(p.0.join("one.csv"), "characteristic_id;actual;unit;lsl;usl\nP17;0.12;mm;-0.5;0.5\n").unwrap();
+    std::fs::write(
+        p.0.join("one.csv"),
+        "characteristic_id;actual;unit;lsl;usl\nP17;0.12;mm;-0.5;0.5\nP18;0.12;mm;-0.5;0.5\n",
+    )
+    .unwrap();
     let import = [
         ("source", s("root:in/one.csv")),
         ("map", s("root:in/map.json")),
@@ -1076,15 +1083,37 @@ fn a_turn_counts_with_its_distance() {
     p.done(false, "import.results_csv@1", &import);
     let member = |k: &str| if let CValue::Obj(o) = &made { o[k].clone() } else { panic!() };
     p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
-    let bind = [("model", member("reference")), ("chars", CValue::Arr(vec![s("P17")])), ("map", member("map"))];
-    p.done(true, "unc.bind_model@1", &bind);
+    let bind = |chars: &[&str]| {
+        let chars = CValue::Arr(chars.iter().map(|c| s(c)).collect());
+        [("model", member("reference")), ("chars", chars), ("map", member("map"))]
+    };
+    // REQ-008: the place farther out would get the uncertainty of this one.
+    let why = p.refused_by("unc.bind_model@1", &bind(&["P17", "P18"]));
+    assert!(why.contains("one_place_only") && why.contains("P18"), "{why}");
+    p.done(true, "unc.bind_model@1", &bind(&["P17"]));
+    let why = p.refused_by("unc.bind_model@1", &bind(&["P18"]));
+    assert!(why.contains("one_place_only") && why.contains("P18"), "{why}");
     let got = p.done(false, "unc.propagate_auto@1", &[("result", s("P17")), ("seed", n(7.0))]);
     near(number(&got, &["uncertainty", "U"]), 3e-5, 1e-9);
     assert_eq!(number(&got, &["y"]), 1.2e-4);
+    assert!(texts(&got, "held_back_by").contains(&"sampled_only".to_owned()), "{got:?}");
+    // At the centre no turn reaches the place, and the evaluation says the same.
+    let entries = || journal_headers(&p.0.join("p")).len();
+    let before = entries();
+    let centre =
+        p.done(false, PLACE, &with(place(CENTRE, [0.0, 0.0, 1.0], [5e-6; 3], [5e-5; 3]), &[("name", s("mid"))]));
+    assert_eq!(entries(), before, "nothing is stored");
+    assert_eq!(texts(&centre, "map"), ["noise:value", "shift_z:model"]);
+    let own = |k: &str| if let CValue::Obj(o) = &centre { o[k].clone() } else { panic!() };
+    p.done(false, "unc.create_model@1", &[("inline", own("model"))]);
+    let of_p18 = [("model", own("reference")), ("chars", CValue::Arr(vec![s("P18")])), ("map", own("map"))];
+    p.done(true, "unc.bind_model@1", &of_p18);
+    let at_centre = p.done(false, "unc.propagate_auto@1", &[("result", s("P18")), ("seed", n(7.0))]);
+    assert!(texts(&at_centre, "advice").join(" ").contains("one scan at one place"), "{at_centre:?}");
     // Every evaluation says that the model is of one scan and one alignment.
     assert_eq!(fid_unc_fit::place::POSE_KINDS, fid_unc::inputs::POSE_KINDS);
     let advice = texts(&got, "advice").join(" ");
-    assert!(advice.contains("um:door@1.0.0 has the uncertainty of one alignment of one scan"), "{advice}");
+    assert!(advice.contains("um:door@1.0.0 has the uncertainty of one alignment of one scan at one place"), "{advice}");
     assert!(!advice.contains("unc.op.product") && !advice.contains("an arm"), "{advice}");
     let defs = fid_unc_fit::command_defs().unwrap();
     let def = defs.iter().find(|d| d.id == "unc.derive_place_model").unwrap();
@@ -1102,6 +1131,12 @@ fn a_turn_counts_with_its_distance() {
     assert!(conforms(&def.result_schema, &whole), "{whole:?}");
     let said = texts(&whole, "assumptions").join(" ");
     assert!(!said.contains("one view") && !said.contains("Not stated"), "{said}");
+    assert!(
+        said.contains("the registration turns about 700.000, -200.000, 0.000 mm, 100.000 mm from the place"),
+        "{said}"
+    );
+    let [doubt] = texts(&whole, "doubts").try_into().unwrap();
+    assert!(doubt.starts_with("registration_shift_x, registration_shift_y: stated to be known exactly"), "{doubt}");
     assert!(texts(
         &p.done(false, "unc.validate_model@1", &[("inline", s(&text_at(&whole, &["model"]).unwrap()))]),
         "findings"
@@ -1182,13 +1217,18 @@ fn what_nobody_stated_about_a_scan_is_not_zero() {
     }
     let mut unclear = registered(CENTRE, [1e-6; 3], [1e-6; 3]);
     unclear[0].1 = s("none");
+    for one in 1..4 {
+        let why = p.refused_by(PLACE, &with(full(), &[unclear[0].clone(), unclear[one].clone()]));
+        assert!(why.contains("registration_unclear"), "{why}");
+    }
     for (ask, code) in [
         (place(at, up, [0.0; 3], [0.0; 3]), "bad_uncertainty"),
         (place(at, up, [5e-6, -5e-6, 0.0], [5e-5; 3]), "bad_uncertainty"),
         (place(at, up, [5e-6, 0.05, 0.0], [5e-5; 3]), "more than 10 mm"),
         (place(at, [0.0; 3], [5e-6; 3], [5e-5; 3]), "bad_normal"),
         (place([0.5, -0.2, 0.3], up, [5e-6; 3], [0.0, 0.02, 0.0]), "not_linear"),
-        (with(full(), &registered([0.7, -0.2, 0.0], [5e-6; 3], [0.0, 0.05, 0.0])), "turns of the registration"),
+        (with(full(), &registered([0.7, -0.2, 0.0], [5e-6; 3], [0.0, 0.03, 0.0])), "turns of the registration"),
+        (place(CENTRE, up, [5e-6; 3], [0.0, 0.0, 0.04]), "more than 2 degrees"),
         (with(full(), &unclear), "registration_unclear"),
         (with(full(), &[("u_noise", n(0.0))]), "bad_uncertainty"),
         (with(full(), &[("u_scanner", n(20.0))]), "more than 10 mm"),
@@ -1208,7 +1248,10 @@ fn what_nobody_stated_about_a_scan_is_not_zero() {
     assert!(texts(&p.done(false, PLACE, &limit(0.72)), "doubts").len() < 2);
     let hardly = p.done(false, PLACE, &place(at, up, [1e-9; 3], [2e-9; 3]));
     let [doubt] = texts(&hardly, "doubts").try_into().unwrap();
-    assert!(doubt.contains("scan the part anew each time"), "{doubt}");
+    assert!(doubt.contains("The alignment adds only") && doubt.contains("scan the part anew each time"), "{doubt}");
+    let again = registered([0.7, -0.2, 0.0], [1e-9; 3], [1e-9; 3]);
+    let [doubt] = texts(&p.done(false, PLACE, &with(full(), &again)), "doubts").try_into().unwrap();
+    assert!(doubt.contains("The registration adds only 0.000001 mm"), "{doubt}");
     let made = p.done(false, PLACE, &place(at, up, [5e-6, 5e-6, 0.0], [5e-5; 3]));
     let [doubt] = texts(&made, "doubts").try_into().unwrap();
     assert!(doubt.starts_with("shift_z: stated to be known exactly"), "{doubt}");
@@ -1217,4 +1260,10 @@ fn what_nobody_stated_about_a_scan_is_not_zero() {
         |more: &[(&'static str, CValue)]| text_at(&p.done(false, PLACE, &with(full(), more)), &["model_digest"]);
     let own = digest(&[]);
     assert!(own != digest(&[("scan", s("scan-4"))]) && own != digest(&[("alignment", s("fit-2"))]));
+    // So is a place farther along the normal, and so are other steps, although the numbers in the model are the same.
+    assert!(own != digest(&[("place", nums(&[0.7, -0.2, 0.15]))]));
+    assert!(
+        own != digest(&[("shift", nums(&[6e-6, 5e-6, 5e-6]))]) && own != digest(&[("turn", nums(&[5e-5, 5e-5, 6e-5]))])
+    );
+    assert_eq!(own, text_at(&p.done(false, PLACE, &full()), &["model_digest"]));
 }

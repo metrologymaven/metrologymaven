@@ -71,6 +71,8 @@ pub enum BindError {
     QuantityMismatch { node: String },
     /// The model has several outputs and none, or more than one, is for the characteristic.
     OutputUnclear { characteristic: String },
+    /// The model is made for one place of a scan, and this would be another one.
+    OnePlaceOnly { characteristic: String },
     /// The characteristics have exactly this binding already.
     BindingUnchanged,
     /// The model needs no adoption: a person made it, or somebody adopted it.
@@ -98,6 +100,7 @@ impl BindError {
             BindError::OneSidedMapped { .. } => ONE_SIDED,
             BindError::QuantityMismatch { .. } => "quantity_mismatch",
             BindError::OutputUnclear { .. } => "output_unclear",
+            BindError::OnePlaceOnly { .. } => "one_place_only",
             BindError::BindingUnchanged => "binding_unchanged",
             BindError::NotAProposal => "not_a_proposal",
             BindError::Journal(_) => "journal_failed",
@@ -122,6 +125,12 @@ impl fmt::Display for BindError {
                 f,
                 "{code}: {input} describes an effect in one direction only, and a value would take its mean away; \
                  map it to model and the value to another input"
+            ),
+            BindError::OnePlaceOnly { characteristic } => write!(
+                f,
+                "{code}: this model is for one place of a scan, because a turn of the alignment counts more the \
+                 farther the place is from its centre, and {characteristic} is another one; make a model for each \
+                 place with unc.derive_place_model@1"
             ),
             BindError::ModelNotValid(x)
             | BindError::Journal(x)

@@ -124,6 +124,8 @@ wire_enum! {
         LabelOnly => "label_only",
         /// A program that has not been released calculated the uncertainty (D-108 rule 4).
         KernelUnreleased => "kernel_unreleased",
+        /// The uncertainty is that of one place of a scan, which is described and not decided (D-130).
+        SampledOnly => "sampled_only",
     }
 }
 
