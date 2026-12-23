@@ -357,6 +357,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-compose/src/capture/session.rs", 3, RECORDING),
     ("fid-compose/src/compose.rs", 1, NAMES),
     ("fid-compose/src/compose/proof.rs", 1, PATH),
+    ("fid-compose/src/compose/replay.rs", 1, "older versions named a script as an agent; this one does not"),
     ("fid-compose/src/host.rs", 3, PATH),
     ("fid-compose/src/inspection/align.rs", 1, NAMES),
     ("fid-compose/src/inspection/mod.rs", 1, "the catalogue of all projects of the user: a session of an agent has one project; a script has it"),
