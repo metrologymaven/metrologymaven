@@ -139,7 +139,9 @@ fn saved(run: &Run) -> Workspace {
     w
 }
 fn save(w: &mut Workspace, run: &Run, of: u8, name: &str) -> Result<V, EditError> {
-    w.save_alignment(&json(&format!(r#"{{"alignment":"{}","name":"{name}"}}"#, key(of))), &|id| run.describe(id))
+    w.save_alignment(&json(&format!(r#"{{"alignment":"{}","name":"{name}"}}"#, key(of))), &ACTOR, &|id| {
+        run.describe(id)
+    })
 }
 fn recall(w: &mut Workspace, run: &Run, as_: u8, params: &str) -> Result<V, EditError> {
     let plan = w.plan_recall(&json(params), &|s| run.resolve(s))?;
@@ -225,8 +227,15 @@ fn refusals_store_nothing() {
     two.names = vec!["top", "side", "side"];
     let e = recall(&mut w, &two, 2, r#"{"name":"block321"}"#).unwrap_err();
     assert_eq!(e.code, "selector_unresolved");
-    let roles: Vec<_> = arr(&e.detail).iter().map(|x| (at(x, "selector").clone(), at(x, "found").clone())).collect();
-    assert_eq!(roles, [(V::Str("side".into()), V::Num(2.0)), (V::Str("end".into()), V::Num(0.0))]);
+    let V::Str(why) = &e.detail else { panic!("{e:?}") };
+    for said in [
+        "`secondary`, saved as side, is there more than once",
+        "`tertiary`, saved as end, is not in the project",
+        r#"`--bindings '{"role":"secondary","element":"ID or name"}'`"#,
+    ] {
+        assert!(why.contains(said), "{said}: {why}");
+    }
+    assert!(e.said && !why.contains("primary`"), "{why}");
     // AC-4.
     assert_eq!(save(&mut w, &one, 1, "block321").unwrap_err().code, "name_exists");
     for (name, code) in [("", "invalid_name"), ("a b", "invalid_name"), ("root", "invalid_name")] {
@@ -254,7 +263,7 @@ fn refusals_store_nothing() {
     // With `replace` the name takes the new definition.
     let p = json(&format!(r#"{{"alignment":"{}","name":"block321","replace":true}}"#, key(2)));
     let before = w.definitions()["block321"].digest;
-    w.save_alignment(&p, &|id| two.describe(id)).unwrap();
+    w.save_alignment(&p, &ACTOR, &|id| two.describe(id)).unwrap();
     assert_ne!(w.definitions()["block321"].digest, before);
 }
 
@@ -314,7 +323,7 @@ fn a_definition_holds_no_measured_data() {
     let top = one.key("top");
     let p = json(&format!(r#"{{"alignment":"{}","name":"unnamed"}}"#, key(1)));
     let describe = |id: &Uuid| if *id == top { Some(Selector::Id(top)) } else { one.describe(id) };
-    w.save_alignment(&p, &describe).unwrap();
+    w.save_alignment(&p, &ACTOR, &describe).unwrap();
     let all = |s: &Selector| if let Selector::Id(id) = s { vec![*id] } else { one.resolve(s) };
     let plan = |more: &str| w.plan_recall(&json(&format!(r#"{{"name":"unnamed"{more}}}"#)), &all).map(|_| ());
     assert_eq!(plan("").unwrap_err().code, "selector_unresolved");
@@ -322,7 +331,7 @@ fn a_definition_holds_no_measured_data() {
 
     // REQ-005: a definition of a version that this build does not have is not run with another one.
     let saved = w.journal().iter().find(|e| String::from_utf8_lossy(e).contains(SAVE_ALIGNMENT)).unwrap().clone();
-    assert!(String::from_utf8(saved).unwrap().contains("align.rps.classic@1.1.0"));
+    assert!(String::from_utf8(saved).unwrap().contains("align.rps.classic@1.2.0"));
 }
 
 /// A definition below another one: the parent is recalled first, and is found by its definition.
@@ -347,4 +356,35 @@ fn the_parent_is_found_by_its_definition() {
     assert!(e.code == "selector_unresolved" && format!("{:?}", e.detail).contains("machine"), "{e:?}");
     recall(&mut w, &two, 3, &format!(r#"{{"name":"child","parent":"{}"}}"#, key(6))).unwrap();
     assert_eq!(w.model.get(&key(3)).unwrap().parent().unwrap().id, key(6));
+}
+
+/// A recalled alignment is called after the saved method, or as the call says.
+#[test]
+fn a_recalled_alignment_is_called_after_the_method() {
+    let run = &Run::new(1);
+    let mut w = saved(run);
+    let name = |v: V| at(&v, "name").clone();
+    assert_eq!(name(recall(&mut w, run, 2, r#"{"name":"block321"}"#).unwrap()), V::Str("block321 1".into()));
+    let asked = r#"{"name":"block321","new_name":"Part 7"}"#;
+    assert_eq!(name(recall(&mut w, run, 3, asked).unwrap()), V::Str("Part 7".into()));
+    assert_eq!(recall(&mut w, run, 4, asked).unwrap_err().code, "name_exists");
+    let again = replay_all(&w, &run.sources);
+    assert_eq!([1, 2, 3].map(|n| again.alignment_name(key(n)).unwrap()), ["3-2-1 alignment 1", "block321 1", "Part 7"]);
+    // An earlier version wrote no names. What it recalled is called after the method as well.
+    let mut old = Workspace::default();
+    for event in w.journal() {
+        let V::Obj(mut o) = parse(event).unwrap() else { panic!() };
+        let V::Str(command) = o["command"].clone() else { panic!() };
+        o.remove("name");
+        let bytes = to_canonical_bytes(&V::Obj(o)).unwrap();
+        if runs::is_run(&command) {
+            old.restore_run(&bytes).unwrap();
+        } else {
+            old.replay(&bytes).unwrap();
+        }
+    }
+    assert_eq!(
+        [1, 2, 3].map(|n| old.alignment_name(key(n)).unwrap()),
+        ["3-2-1 alignment 1", "block321 1", "block321 2"]
+    );
 }

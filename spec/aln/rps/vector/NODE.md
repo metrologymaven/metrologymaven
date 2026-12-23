@@ -42,7 +42,7 @@ The sheet-metal iterative alignment on vector points: each point has a nominal p
 
 - **REQ-ALN.RPS.VECTOR-001** On each iteration, the system shall re-evaluate every vector point's deviation along its nominal vector under the current pose before re-solving.
 - **REQ-ALN.RPS.VECTOR-002** For a measured-surface source, the deviation shall be the signed distance along the nominal vector line to its first intersection with the measured surface within a search length (default 5 mm [unverified]), and a point with no intersection shall be excluded and reported `no_intersection`.
-- **REQ-ALN.RPS.VECTOR-003** The loop shall stop when the largest change in locked-direction deviation is below the threshold (default 1e-6 m [unverified]) or at the iteration limit (default 50), recording count, reason and per-iteration change; a stop by limit shall give status `not_converged`.
+- **REQ-ALN.RPS.VECTOR-003** The loop shall stop as converged when the largest change in locked-direction deviation is below the threshold and what is left of the deviations is at most the threshold too, or at the iteration limit (default 50), recording count, reason and per-iteration change; a stop by limit shall give status `not_converged`, with the points that did not settle and what would help. The threshold is 1e-9 m by default where a point has a surface source, and 1e-6 m otherwise ([D-091](../../../../decisions/D-091-vector-rps-threshold-on-surfaces.md)).
 - **REQ-ALN.RPS.VECTOR-004** If, after exclusions, the remaining locks do not total six independent DoF, then the command shall fail with `rps_dof_mismatch` and journal nothing.
 - **REQ-ALN.RPS.VECTOR-005** Given noise-free synthetic vector points on a known panel and a known transform, the converged locked-direction deviations shall be at most 1e-9 m [unverified].
 - **REQ-ALN.RPS.VECTOR-006** The iteration shall run in the CPU kernel under KNP-1 and declare class D0 (fixed schedule) or D3.
@@ -60,7 +60,7 @@ HITS (discrete-hit deviation along vectors), SURF (scan-surface intersection alo
 
 - Hints HITS and LOOP are merged into LOOP (the hit provider is a few lines); SURF is its own P1b leaf because it needs GEO.DIST.BATCH's directional projection (P1b). LOOP calls the kernel NLLS driver directly because ALN.RPS.LOCK only locks shared frame axes, so `ALN.RPS.LOCK` is removed from depends_on. `ALN.RPS.ITER` reuses LOOP.
 - Whether unlocked vector points should contribute to the fit with low weight (some incumbents' "best-fit with RPS" variants) [unverified]; currently they are reported only.
-- Conflict found building ALN.RPS.VECTOR.SURF (PR 701): REQ-003's default change threshold (1e-6 m) does not deliver REQ-005's 1e-9 m for surface providers. On a tessellated curved panel the counterparts slide along the facets and settle geometrically, so the default run stops `converged` after three solves with a locked deviation of about 2.1e-9 m (the build is partial on SURF AC-1). Proposed spec change: either a tighter default threshold for surface sources (for example 1e-12 m, above the loop's resolution floor), or SURF AC-1 and REQ-005 naming the threshold they assume.
+- The conflict between the default threshold of REQ-003 and the 1e-9 m of REQ-005 is settled by [D-091](../../../../decisions/D-091-vector-rps-threshold-on-surfaces.md).
 
 ## Children
 

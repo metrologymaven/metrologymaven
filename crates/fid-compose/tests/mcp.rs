@@ -199,6 +199,37 @@ fn ac1_a_write_goes_to_the_agent_branch_and_the_lock_is_released() {
     assert_eq!(text_at(entry, &["principal", "kind"]).unwrap(), "agent");
 }
 
+/// The first alignment of a project is one by reference points, whose points nothing has used yet.
+#[test]
+fn an_agent_aligns_by_reference_points_first() {
+    let base = temp_dir("mcp-rps");
+    min_project(&base);
+    let mut c = Client::start(
+        &base,
+        &["--headless", "--project", "root:projects/min.fid", "--agent-name", "Claude X", "--server", "inspect"],
+    );
+    let rows = [
+        ([0.0, 0.0, 0.0], [0, 0, 1]),
+        ([0.1, 0.0, 0.0], [0, 0, 1]),
+        ([0.0, 0.08, 0.0], [0, 0, 1]),
+        ([0.0, 0.0, -0.02], [0, 1, 0]),
+        ([0.1, 0.0, -0.02], [0, 1, 0]),
+        ([0.0, 0.04, -0.02], [1, 0, 0]),
+    ];
+    let mut points = Vec::new();
+    for (i, (at, up)) in rows.iter().enumerate() {
+        let made = c.run("geo.create_point_set@1", &format!(r#"{{"name":"p{i}","points":[{at:?}]}}"#));
+        assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+        let id = text_at(made.result.as_ref().unwrap(), &["element"]).unwrap();
+        let source = format!(r#"{{"Hit":{{"element":"{id}"}}}}"#);
+        points.push(format!(r#"{{"name":"n{i}","nominal":{at:?},"vector":{up:?},"locked":true,"source":{source}}}"#));
+    }
+    let made = c.run("align.run_rps_vector@1", &format!(r#"{{"points":[{}]}}"#, points.join(",")));
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    c.end().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// AC-3: a raw path is refused before the handshake, with exit 3 and nothing on standard output.
 #[test]
 fn ac3_a_raw_path_is_refused_before_the_handshake() {

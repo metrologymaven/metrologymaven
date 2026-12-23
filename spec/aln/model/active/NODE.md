@@ -36,13 +36,13 @@ Holds which alignment is active in a document and provides the stamp that every 
 
 **Out** (and which node owns it instead):
 - The alignment element (`ALN.MODEL.ELEM`); composition to root (`ALN.MODEL.HIER`)
-- Release blocking for unadopted or non-converged alignments (`ALN.MODEL.ADOPT`, status from solvers)
+- Release blocking for alignments that are not finished (`ALN.MODEL.ADOPT`, status from solvers)
 - The ResultRecord type itself (`CORE`, `GDT.CHAR`); this leaf supplies the stamp fields
 
 ## Requirements
 
 - **REQ-ALN.MODEL.ACTIVE-001** When `align.set_active` runs with an alignment ID, the system shall make that alignment the document's active alignment and journal one event; with `none`, it shall clear the pointer.
-- **REQ-ALN.MODEL.ACTIVE-002** If the named alignment has status `failed` or does not exist, then `align.set_active` shall reject with `alignment_failed` or `not_found` and journal nothing.
+- **REQ-ALN.MODEL.ACTIVE-002** If the named alignment has status `failed` or does not exist, then `align.set_active` shall reject with `alignment_failed` or `not_found` and journal nothing. A project also refuses one that is `not_converged`, `ambiguous` or `outdated` at that time (`alignment_not_usable`, with what to do about it), because no comparison can be made in it.
 - **REQ-ALN.MODEL.ACTIVE-003** When an evaluator requests a stamp, the system shall return the active alignment's ID, content digest, status and composed-to-root transform digest, and the evaluator shall store them on the result.
 - **REQ-ALN.MODEL.ACTIVE-004** If no alignment is active and the evaluation declares `needs_alignment`, then the stamp request shall fail with `no_active_alignment` and the evaluation shall produce no result.
 - **REQ-ALN.MODEL.ACTIVE-005** When the active alignment changes, the system shall not modify, mark or recompute results already stamped with another alignment; their dependency is on the stamped alignment, not on the pointer.

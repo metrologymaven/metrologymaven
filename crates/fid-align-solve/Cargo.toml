@@ -30,9 +30,12 @@ repository.workspace = true
 # radius queries its build prompt names; zero third-party dependencies, already in the test
 # closure) from dev-dependencies to dependencies, and uses fid-num's Jacobi eigensolver and
 # Philox stream.
+# ALN.BFIT.ICP.CORR asks fid-geo-cad (kernel layer, already in the closure through fid-geo-dist) which faces meet at
+# an edge, to tell an edge of the body from the border of the chosen faces.
 [dependencies]
 fid-filter = { path = "../fid-filter" }
 fid-fit = { path = "../fid-fit" }
+fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-dist = { path = "../fid-geo-dist" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-index = { path = "../fid-geo-index" }
@@ -45,9 +48,6 @@ fid-types = { path = "../fid-types" }
 [dev-dependencies]
 # Test-support only (never in the kernel graph): the workspace root for fixture paths.
 fid-testkit = { path = "../fid-testkit" }
-# ALN.BFIT.ICP.CORR tests: the B-rep builder for the CAD cube (the mesh hierarchy, fid-geo-index,
-# is a normal dependency since ALN.PRE.GLOBAL.SAMPLE).
-fid-geo-cad = { path = "../fid-geo-cad" }
 
 [lints]
 workspace = true

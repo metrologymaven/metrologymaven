@@ -22,7 +22,7 @@ updated: 2026-11-16
 
 ## Purpose
 
-Defines the `Alignment` element that every alignment method produces: what it stores, how it sits in the dependency graph, how alignments chain into a hierarchy (alignment groups, nested frames), which alignment is active, how alignments are saved to and recalled from a library, and how agent-proposed alignments are tagged and adopted. Solvers live in sibling nodes; this node owns the container they all write into, so that every method is re-runnable and traceable in the same way.
+Defines the `Alignment` element that every alignment method produces: what it stores, how it sits in the dependency graph, how alignments chain into a hierarchy (alignment groups, nested frames), which alignment is active, how alignments are saved to and recalled from a library, and who made, changed and accepted them. Solvers live in sibling nodes; this node owns the container they all write into, so that every method is re-runnable and traceable in the same way.
 
 ## Scope
 
@@ -33,7 +33,7 @@ Defines the `Alignment` element that every alignment method produces: what it st
 - Named frames: create, nest, build from an existing alignment (SA-style frames)
 - Active-alignment selection and the rule that every result records the alignment it was evaluated in
 - Save and recall of alignments to a project-local library, and re-targeted recall on new data
-- Agent provenance tags, the "proposed" state, and the human adoption command (CONSTITUTION C5)
+- Who made, changed and accepted an alignment, a person or an agent, as information (D-072)
 - Deletion and invalidation rules when a parent alignment changes or is removed
 
 **Out** (and which node owns it instead):
@@ -53,12 +53,12 @@ Defines the `Alignment` element that every alignment method produces: what it st
 - **REQ-ALN.MODEL-005** Every result element shall record the ID and content digest of the alignment it was evaluated in, and the system shall refuse to evaluate a result when no alignment is active and the result needs one.
 - **REQ-ALN.MODEL-006** The system shall support alignment groups in which one transform is applied to several data elements together.
 - **REQ-ALN.MODEL-007** When the user saves an alignment, the system shall store its method, parameters and input selectors (not its data) so that recall on new data re-runs the method and produces a new alignment element linked to the saved definition.
-- **REQ-ALN.MODEL-008** When an agent principal creates or modifies an alignment, the system shall tag it `proposed` with agent provenance, and results that depend on it shall not be releasable until a human principal runs the adopt command.
-- **REQ-ALN.MODEL-009** If the principal issuing an adopt command is the agent that authored the proposal, then the system shall reject the command (CONSTITUTION C5).
+- **REQ-ALN.MODEL-008** When any principal creates, changes or accepts an alignment, the system shall record that principal by name and kind, and shall show it with the alignment.
+- **REQ-ALN.MODEL-009** The system shall treat the alignments of an agent like those of a person, and shall hold back the release of a result only for an alignment behind it that is not finished (D-072).
 
 ## Interfaces
 
-- **Offers:** the `Alignment` and `Frame` element types; `align.list_alignments`, `align.get_alignment`, `align.set_active@1`, `align.save_alignment@1`, `align.recall_alignment@1`, `align.adopt_alignment@1` (human principal only; not projected to agent tools), `align.delete_alignment@1`. A solver-facing contract: each solver child returns a transform plus residual report and this node wraps it into an element.
+- **Offers:** the `Alignment` and `Frame` element types; `align.list_alignments`, `align.get_alignment`, `align.set_active@1`, `align.save_alignment@1`, `align.recall_alignment@1`, `align.adopt_alignment@1`, `align.delete_alignment@1`. A solver-facing contract: each solver child returns a transform plus residual report and this node wraps it into an element.
 - **Consumes:** CORE dependency graph, journal and principals; GEO `Transform` and frame types; `ALN.QA` residual report type.
 
 ## Decomposition hints
@@ -71,7 +71,7 @@ The split follows the **lifecycle of one alignment element**: what it is and how
 
 Alternatives considered:
 - **Merge ACTIVE into HIER.** Rejected: stamping is called by every evaluating domain and has a different consumer set than hierarchy editing.
-- **Put adoption in CORE as a generic mechanism.** Rejected for now: C5 is generic, but the release-block closure and the agent-edit-reverts-to-proposed rule are alignment-specific; CORE can later absorb the state machine if other domains repeat it.
+- **Put adoption in CORE as a generic mechanism.** Rejected: since D-072 it is a note on the record and holds nothing back, and the release-block closure is alignment-specific.
 - **Split HIER further now** (chain, groups, frames, delete). Deferred to its own expansion; it is the one child that still needs GEO.FRAME's leaf shape.
 
 ## Open questions
@@ -79,7 +79,7 @@ Alternatives considered:
 - Does recall-on-new-data belong here or in AUTO's re-targeted replay? Current split: the alignment definition is here; AUTO replays commands that call it.
 
 - Frontmatter `cli`/`mcp`/`journal` now also list the HIER commands (`set-parent`, `create-frame`, `create-group`, `edit-group`), which the level-2 interface omitted.
-- `align.adopt_alignment` is classed W3 in `ALN.MODEL.ADOPT` (human-only request on MCP); reviewers should confirm this reading of CONSTITUTION §3.
+- 2026-12-22: REQ-008 and REQ-009 were changed for D-072 (decided by the owner): they had held an agent's alignments back until a person adopted them.
 
 ## Children
 
@@ -89,4 +89,4 @@ Alternatives considered:
 | ALN.MODEL.HIER | Alignment hierarchy, groups, frames and deletion | 003 004 006 | GOM.ALN.08, PW.ALN.08, SA.XFM.02 |
 | ALN.MODEL.ACTIVE | Active alignment and result stamping (leaf) | 005 | none |
 | ALN.MODEL.LIB | Alignment save and recall library (leaf) | 007 | PCD.ALN.04 |
-| ALN.MODEL.ADOPT | Agent provenance and human adoption of alignments (leaf) | 008 009 | none |
+| ALN.MODEL.ADOPT | Who made, changed and accepted an alignment (leaf) | 008 009 | none |

@@ -82,12 +82,27 @@ pub(super) fn length(metres: f64) -> Result<String, BusError> {
 pub(super) enum Open {
     Deleted,
     Outdated,
+    /// The scan does not lie on the reference as one of the part would, or another place fits better.
+    WrongPlace,
+    /// Another place fits better, and the start was chosen or locked: either that is wrong or the part.
+    OtherPlace,
+    /// The fit went to a better place than its first one, and a fault of the part can be the reason.
+    Moved,
+    /// Its 3-2-1 is of a version that could put the origin elsewhere.
+    OldOrigin,
     Unfollowed,
-    Proposed,
 }
 
 impl Open {
-    const ALL: [Self; 4] = [Self::Deleted, Self::Outdated, Self::Unfollowed, Self::Proposed];
+    const ALL: [Self; 7] = [
+        Self::Deleted,
+        Self::Outdated,
+        Self::WrongPlace,
+        Self::OtherPlace,
+        Self::Moved,
+        Self::OldOrigin,
+        Self::Unfollowed,
+    ];
 
     /// All that is open about a comparison in the alignment `id`. "identity" stands for none.
     fn of(id: &str, behind: Option<&Behind>) -> Vec<Self> {
@@ -97,7 +112,7 @@ impl Open {
         let found = [
             (behind.deleted, Self::Deleted),
             (!behind.current && !behind.deleted, Self::Outdated),
-            (behind.proposed, Self::Proposed),
+            (behind.old_origin, Self::OldOrigin),
         ];
         found.into_iter().filter(|(is, _)| *is).map(|(_, open)| open).collect()
     }
@@ -120,6 +135,29 @@ impl Open {
                 "Scan comparisons {of} are outdated: their alignments, or what went into them, have changed since. \
                  Do not use the deviations; compare again."
             ),
+            (Self::WrongPlace, one) => format!(
+                "Scan comparison{} {of} {} most likely made in a wrong place of the part: the alignment fits badly. \
+                 Do not use the deviations; align and compare again.",
+                if one { "" } else { "s" },
+                if one { "was" } else { "were" },
+            ),
+            (Self::OtherPlace, one) => format!(
+                "In scan comparison{} {of} the scan would fit better turned or moved. Either it lies or is locked in the wrong \
+                 place, or the part is made differently: look at the largest deviations before you decide.",
+                if one { "" } else { "s" },
+            ),
+            (Self::Moved, one) => format!(
+                "For scan comparison{} {of} the program chose the place itself: the fit left the one where it settled \
+                 first, because another fits better. If the part is made differently, on the wrong side for example, that \
+                 hides it. Check that the scan lies the right way round.",
+                if one { "" } else { "s" },
+            ),
+            (Self::OldOrigin, one) => format!(
+                "The origin of {} of scan comparison{} {of} can be wrong by centimetres: an earlier version of the \
+                 program calculated the 3-2-1. Run the 3-2-1 again and compare again.",
+                if one { "the alignment" } else { "the alignments" },
+                if one { "" } else { "s" },
+            ),
             (Self::Unfollowed, true) => format!(
                 "This project does not follow what became of the alignment of scan comparison {of}: it can have \
                  changed since."
@@ -127,14 +165,6 @@ impl Open {
             (Self::Unfollowed, false) => format!(
                 "This project does not follow what became of the alignments of scan comparisons {of}: they can have \
                  changed since."
-            ),
-            (Self::Proposed, true) => format!(
-                "An agent or a script made or changed the alignment of scan comparison {of}. It is a proposal and has \
-                 not been adopted."
-            ),
-            (Self::Proposed, false) => format!(
-                "An agent or a script made or changed the alignments of scan comparisons {of}. They are proposals and \
-                 have not been adopted."
             ),
         }
     }
@@ -320,6 +350,71 @@ fn doubt(code: &str) -> String {
     match code {
         "coarse_alignment" => "It is only a rough one.".to_owned(),
         "poor_fit" => "The parts fit badly in it.".to_owned(),
+        fid_align::doubts::BETTER_PLACE => "Turned or moved the scan would fit better.".to_owned(),
+        fid_align::doubts::MOVED => "The fit left the place where it settled first.".to_owned(),
+        fid_align::doubts::OTHER_UNIT => "The scan and the reference differ in size as two units do.".to_owned(),
+        fid_align::doubts::NO_ANSWER => {
+            "The reference has no answer for some of the points, which could change the position.".to_owned()
+        }
+        fid_align::doubts::LOCK_BESIDE => {
+            "The points lie beside the place where a lock holds them: check the value that is locked.".to_owned()
+        }
+        fid_align::doubts::LOCK_UNSEEN => {
+            "No point shows whether the value of its lock is right, because what would show it was not scanned."
+                .to_owned()
+        }
+        fid_align::doubts::FACES_NOT_SCANNED => {
+            "Some of the faces that were chosen for it have no points of the scan.".to_owned()
+        }
+        fid_align::doubts::FAR_POINTS => {
+            "A group of points is far off: a defect, something that lies on the part, or a wrong place.".to_owned()
+        }
+        fid_align::doubts::NOT_JUDGED => format!("{}.", fid_align::doubts::NOT_JUDGED_WORDS),
+        fid_align::doubts::NOT_CHECKED => {
+            "The scan has too few points to tell whether it lies on the right faces of the part.".to_owned()
+        }
+        fid_align::doubts::CAN_SLIDE => {
+            "The scan can move along the part and fit about as well, so its position that way is not determined."
+                .to_owned()
+        }
+        fid_align::doubts::WEAKLY_HELD => {
+            "The points hardly hold the part in one direction, so its position in that direction says little."
+                .to_owned()
+        }
+        fid_align::doubts::UNSURE_ORIGIN => {
+            "Its origin hangs on elements that hardly fix it, so it can be far from where it should be.".to_owned()
+        }
+        fid_align::doubts::UNSURE_DIRECTION => {
+            "One of its elements could as well look the other way, which would turn the part round.".to_owned()
+        }
+        fid_align::doubts::PLACE_IGNORED => {
+            "Its origin is beside one of its elements, which gives a direction only.".to_owned()
+        }
+        fid_align::doubts::COVERS_PART => {
+            "The scan covers a small part of the reference, which can fit in several places.".to_owned()
+        }
+        fid_align::doubts::PART_NOT_SCANNED => {
+            "Some of the reference has no points of the scan: it was not scanned, or is missing on the part.".to_owned()
+        }
+        fid_align::doubts::NOT_TRIED => {
+            "Nobody tried whether the part also lies elsewhere, so a wrong place that fits well does not show."
+                .to_owned()
+        }
+        fid_align::doubts::SYMMETRIC => {
+            "The part looks the same in another place, so the scan cannot tell which way round it lies.".to_owned()
+        }
+        fid_align::doubts::FEW_POINTS => "Its position in one direction rests on few of the points.".to_owned(),
+        fid_align::doubts::HELD_BY_LOCK => {
+            "Only a lock holds the part in one direction, and no point of the scan does.".to_owned()
+        }
+        fid_align::doubts::FEW_DIRECTIONS => {
+            "Too few of the points show which way the faces look, so only their distances speak for the place."
+                .to_owned()
+        }
+        "fits_another_way" => {
+            "The part fits in another way about as well, so good distances do not show that this one is right."
+                .to_owned()
+        }
         fid_align::OLD_321_ORIGIN => format!("{}.", fid_align::OLD_321_ORIGIN_WORDS),
         "actual_not_an_input" => "It was made from another scan.".to_owned(),
         IN_DOUBT => {
@@ -374,14 +469,20 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
         said.push_str(&format!(", by the saved method \"{name}\""));
     }
     said.push_str(&format!(" ({id})."));
-    if behind.proposed {
-        said.push_str(" An agent or a script made or changed it. It is a proposal and has not been adopted.");
-    }
+    let by = |(name, person): &(String, bool)| {
+        format!("by \"{}\"{}", name, if *person { "" } else { ", an agent or a script" })
+    };
+    said.extend(behind.made_by.as_ref().map(|who| format!(" Made {}.", by(who))));
+    said.extend(behind.changed_by.as_ref().map(|who| format!(" Last changed {}.", by(who))));
     // An older comparison did not record it.
     let more = (behind.in_doubt && !doubts.iter().any(|d| d == IN_DOUBT)).then_some(IN_DOUBT);
     for code in doubts.iter().map(String::as_str).chain(more) {
         said.push(' ');
-        said.push_str(&doubt(code));
+        // With its figures, where the project has them still.
+        said.push_str(&behind.said.get(code.as_str()).map_or_else(|| doubt(code), |text| format!("{text}.")));
+    }
+    if !behind.notes.is_empty() {
+        said.push_str(&format!(" Good to know: {}.", behind.notes.join(". ")));
     }
     said.push_str(" This report did not check how good this alignment is.");
     said
@@ -813,7 +914,11 @@ pub(super) fn read(
             _ => None,
         };
         let doubts = doubts.into_iter().flatten().filter_map(|w| if let Str(w) = w { Some(w.clone()) } else { None });
-        let applied = Applied { behind: behind.remove(id), doubts: doubts.collect() };
+        let mut applied = Applied { behind: behind.remove(id), doubts: doubts.collect() };
+        let old = fid_align::OLD_321_ORIGIN;
+        if applied.behind.as_ref().is_some_and(|b| b.old_origin) && !applied.doubts.iter().any(|d| d == old) {
+            applied.doubts.push(old.to_owned());
+        }
         let drawn = drawer.as_mut().map(|drawer| drawer.of(*id, &names.of(actual), &state, view, ctx));
         let drawn = match drawn.transpose() {
             Ok(drawn) => drawn.flatten(),
@@ -857,7 +962,14 @@ pub(super) fn read(
         }
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
-        out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
+        let has = |codes: &[&str]| applied.doubts.iter().any(|d| codes.contains(&d.as_str()));
+        let found = [
+            (has(&[fid_align::runs::POOR_FIT]), Open::WrongPlace),
+            (has(&[fid_align::doubts::BETTER_PLACE, fid_align::doubts::LOCK_BESIDE]), Open::OtherPlace),
+            (has(&[fid_align::doubts::MOVED]), Open::Moved),
+        ];
+        let found = found.into_iter().filter(|(is, _)| *is).map(|(_, open)| open);
+        out.open.extend(open.into_iter().chain(found).map(|open| (open, out.all.len())));
         if let Some(points) = state.unjudged.get(id) {
             out.far.extend(Far::of(out.all.len(), points)?);
         }
@@ -935,35 +1047,37 @@ mod tests {
         assert!(shown.ends_with("this report did not check how good it is."), "{shown}");
         assert!(alignment("identity", None, &[], &[]).starts_with("None. "));
 
-        let behind = |current, proposed| Behind {
+        let behind = |current, agent: bool| Behind {
             kind: "Best fit".to_owned(),
             recalled: Some("fixture 7".to_owned()),
             from: vec![],
-            proposed,
+            made_by: Some((if agent { "bot 1" } else { "qa-1" }.to_owned(), !agent)),
+            changed_by: agent.then(|| ("qa-1".to_owned(), true)),
             current,
             deleted: false,
             in_doubt: false,
+            old_origin: false,
+            notes: vec![],
+            said: BTreeMap::new(),
         };
         let from = ["scan", "a", "b", "c", "d"].map(str::to_owned);
         assert_eq!(
             alignment(ID, Some(&behind(true, false)), &from, &[]),
             format!(
-                "Best fit, made from scan, a, b, 2 more, by the saved method \"fixture 7\" ({ID}). This report did \
-                 not check how good this alignment is."
+                "Best fit, made from scan, a, b, 2 more, by the saved method \"fixture 7\" ({ID}). Made by \"qa-1\". \
+                 This report did not check how good this alignment is."
             )
         );
+        // Notes come last, and the place that a fit has left is named with its figures.
+        let notes = ["Moved by 4.0 mm", "The part looks the same"].map(str::to_owned).to_vec();
+        let shown = alignment(ID, Some(&Behind { notes, ..behind(true, false) }), &[], &["poor_fit".to_owned()]);
+        let end = "fit badly in it. Good to know: Moved by 4.0 mm. The part looks the same. This report did not check how good this alignment is.";
+        assert!(shown.ends_with(end), "{shown}");
         let codes = ["coarse_alignment", "poor_fit", "actual_not_an_input", "alignment_without_inputs", "new_doubt"];
         let shown = alignment(ID, Some(&behind(false, true)), &from[..1], &codes.map(str::to_owned));
         assert!(shown.starts_with("OUTDATED: "), "{shown}");
-        for said in [
-            "An agent or a script made or changed it",
-            "has not been adopted",
-            "a rough one",
-            "fit badly",
-            "another scan",
-            "numbers only",
-            "know: new_doubt",
-        ] {
+        let who = "Made by \"bot 1\", an agent or a script. Last changed by \"qa-1\". ";
+        for said in [who, "a rough one", "fit badly", "another scan", "numbers only", "know: new_doubt"] {
             assert!(shown.contains(said), "{said}: {shown}");
         }
     }
@@ -1105,19 +1219,11 @@ mod tests {
         let one = "Scan comparison 2 is outdated: its alignment, or what went into it, has changed since. Do not use \
                    the deviations; compare again.";
         assert_eq!(of(&[(Open::Outdated, 2)]), [one]);
-        let all = of(&[
-            (Open::Proposed, 1),
-            (Open::Unfollowed, 2),
-            (Open::Outdated, 1),
-            (Open::Deleted, 3),
-            (Open::Proposed, 3),
-            (Open::Outdated, 3),
-        ]);
+        let all = of(&[(Open::Unfollowed, 2), (Open::Outdated, 1), (Open::Deleted, 3), (Open::Outdated, 3)]);
         let starts = [
             "The alignment of scan comparison 3 was deleted.",
             "Scan comparisons 1, 3 are outdated: their",
             "This project does not follow what became of the alignment of scan comparison 2: it can",
-            "An agent or a script made or changed the alignments of scan comparisons 1, 3. They",
         ];
         assert_eq!(all.len(), starts.len());
         assert!(all.iter().zip(starts).all(|(said, start)| said.starts_with(start)), "{all:?}");
@@ -1173,23 +1279,36 @@ mod tests {
     }
 
     #[test]
+    fn every_doubt_about_an_alignment_has_words() {
+        for code in fid_align::doubts::every().chain(["actual_not_an_input", "alignment_without_inputs"]) {
+            let said = doubt(code);
+            assert!(!said.contains(code) && !said.contains("does not know") && said.ends_with('.'), "{code}: {said}");
+        }
+        assert!(doubt("new").contains("does not know: new"));
+    }
+
+    #[test]
     fn everything_that_is_open_about_an_alignment_is_found() {
-        let behind = |proposed, current, deleted| Behind {
+        // Who made it is no doubt about it.
+        let behind = |current, deleted| Behind {
             kind: "Best fit".to_owned(),
             recalled: None,
             from: vec![],
-            proposed,
+            made_by: Some(("bot 1".to_owned(), false)),
+            changed_by: None,
             current,
             deleted,
             in_doubt: false,
+            old_origin: false,
+            notes: vec![],
+            said: BTreeMap::new(),
         };
         assert_eq!(Open::of("identity", None), []);
         assert_eq!(Open::of(ID, None), [Open::Unfollowed]);
-        assert_eq!(Open::of(ID, Some(&behind(false, true, false))), []);
-        assert_eq!(Open::of(ID, Some(&behind(true, true, false))), [Open::Proposed]);
-        assert_eq!(Open::of(ID, Some(&behind(true, false, false))), [Open::Outdated, Open::Proposed]);
-        assert_eq!(Open::of(ID, Some(&behind(true, false, true))), [Open::Deleted, Open::Proposed]);
-        let shown = alignment(ID, Some(&behind(false, false, true)), &[], &[]);
+        assert_eq!(Open::of(ID, Some(&behind(true, false))), []);
+        assert_eq!(Open::of(ID, Some(&behind(false, false))), [Open::Outdated]);
+        assert_eq!(Open::of(ID, Some(&behind(false, true))), [Open::Deleted]);
+        let shown = alignment(ID, Some(&behind(false, true)), &[], &[]);
         assert!(shown.starts_with("DELETED: ") && !shown.contains("OUTDATED"), "{shown}");
     }
 }

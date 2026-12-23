@@ -72,9 +72,9 @@ use super::{CorrReason, Correspondences};
 use crate::constr::{reduced_jacobian, ConstrError, ConstraintSet, Jacobian, MAX_JACOBIAN_ROWS};
 
 /// The algorithm ID of the point-to-point metric (REQ-ALN.BFIT.ICP.METRIC-005).
-pub const POINT_TO_POINT_ALGORITHM_ID: &str = "align.bestfit.point_to_point@1.0.0";
+pub const POINT_TO_POINT_ALGORITHM_ID: &str = "align.bestfit.point_to_point@1.1.0";
 /// The algorithm ID of the point-to-plane metric (REQ-ALN.BFIT.ICP.METRIC-005).
-pub const POINT_TO_PLANE_ALGORITHM_ID: &str = "align.bestfit.point_to_plane@1.0.0";
+pub const POINT_TO_PLANE_ALGORITHM_ID: &str = "align.bestfit.point_to_plane@1.1.0";
 
 /// Largest accepted `|n·n - 1|` of a point-to-plane normal, `n·n = (n0 n0 + n1 n1) + n2 n2`.
 pub const NORMAL_TOL: f64 = 1e-12;

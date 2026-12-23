@@ -94,6 +94,7 @@ pub mod feat_solve;
 pub mod hist;
 pub mod icp;
 pub mod matrix;
+mod newton;
 pub mod pairs;
 mod pairs_locked;
 pub mod pre_ambig;
@@ -161,9 +162,9 @@ pub use report::{
     MAX_REASON_BYTES,
 };
 pub use rps321::{
-    solve_321_elements, solve_321_three_points, DirectionSource, Locus, Rps321Error, Rps321Solution, Rps321Tolerances,
-    RpsElement, SignedAxis, DEFAULT_COLLINEAR_TOL_M, DEFAULT_PARALLEL_TOL_RAD, DEFAULT_TERTIARY_TOL_M,
-    RPS321_ALGORITHM_ID, RPS321_ALGORITHM_ID_1_0,
+    solve_321_elements, solve_321_three_points, DirectionSource, Hold321, Locus, Rps321Error, Rps321Solution,
+    Rps321Tolerances, RpsElement, SignedAxis, DEFAULT_COLLINEAR_TOL_M, DEFAULT_PARALLEL_TOL_RAD,
+    DEFAULT_TERTIARY_TOL_M, RPS321_ALGORITHM_ID, RPS321_ALGORITHM_ID_1_0,
 };
 pub use rps_surface::{
     MeasuredSource, SurfError, SurfaceEvaluation, SurfaceHit, SurfaceOutcome, SurfaceParams, SurfaceProvider,
@@ -174,11 +175,13 @@ pub use rps_vector::{
     solve_vector_points, Counterpart, DeviationProvider, HitProvider, InnerSolve, PointResult, PointStatus,
     ProviderError, SourceRef, VectorError, VectorIteration, VectorMode, VectorOutput, VectorParams, VectorPoint,
     VectorProvisional, VectorStatus, DEFAULT_VECTOR_MAX_ITERATIONS, DEFAULT_VECTOR_THRESHOLD_M, INNER_NLLS,
-    MAX_POINT_NAME_BYTES, MAX_VECTOR_ITERATIONS, MAX_VECTOR_POINTS, RPS_RANK_REL, THRESHOLD_FLOOR_M, THRESHOLD_REL,
-    UNIT_VECTOR_TOL, VECTOR_ALGORITHM_ID, VECTOR_DETERMINISM, VECTOR_SIDE_EFFECT,
+    MAX_POINT_NAME_BYTES, MAX_VECTOR_ITERATIONS, MAX_VECTOR_POINTS, RPS_RANK_REL, SURFACE_THRESHOLD_M,
+    THRESHOLD_FLOOR_M, THRESHOLD_REL, UNIT_VECTOR_TOL, VECTOR_ALGORITHM_1_0, VECTOR_ALGORITHM_ID, VECTOR_DETERMINISM,
+    VECTOR_SIDE_EFFECT,
 };
 pub use stop::{
-    Converged, CriterionDecl, FitStatus, StopCriteria, StopError, StopMonitor, StopOutcome, Stopped, Verdict,
-    DEFAULT_DIVERGENCE_WINDOW, DEFAULT_MAX_ITERATIONS, DEFAULT_OBJECTIVE_REL_TOL, DEFAULT_ROTATION_TOL,
-    DEFAULT_TRANSLATION_TOL, MAX_STOP_ITERATIONS, OBJECTIVE_DENOM_FLOOR, OBJECTIVE_RUN, STOP_CRITERIA_DECL,
+    Converged, CriterionDecl, FitStatus, Next, Rest, StopCriteria, StopError, StopMonitor, StopOutcome, Stopped,
+    Verdict, DEFAULT_DIVERGENCE_WINDOW, DEFAULT_MAX_ITERATIONS, DEFAULT_OBJECTIVE_REL_TOL, DEFAULT_ROTATION_TOL,
+    DEFAULT_TRANSLATION_TOL, MAX_STOP_ITERATIONS, OBJECTIVE_DENOM_FLOOR, OBJECTIVE_RUN, REST_SAFETY, STEP_ROUNDING,
+    STOP_CRITERIA_DECL,
 };

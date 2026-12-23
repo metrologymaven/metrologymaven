@@ -2,6 +2,7 @@
 //! `fixtures/aln/datum/elem`, whose pose is planted by `make_elements.py`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
 use fid_align::{
     rps_run::{Actor, Feature, Sources},
     runs::ELEMENTS_CMD,
@@ -255,6 +256,9 @@ fn the_command_records_the_degrees_of_freedom() {
     let made = run(&mut w, Some(1), &good).unwrap();
     assert_eq!((w.journal().len(), w.model.len()), (1, 1));
     assert_eq!(at(&tried, "transform"), at(&made, "transform"));
+    let rest = at(&made, "estimated_rest");
+    assert!(num(at(rest, "translation")) <= 1e-9 && num(at(rest, "rotation")) <= 1e-9, "{rest:?}");
+    assert_eq!(at(&made, "advice"), &V::Null);
     let effective: Vec<f64> = arr(at(&made, "per_pair_dof")).iter().map(|d| num(at(d, "effective_dof"))).collect();
     assert_eq!((effective, arr(at(&made, "free_dof")).len()), (vec![3.0, 2.0, 1.0], 0));
     let a = w.model.get(&key(1)).unwrap();
@@ -266,8 +270,8 @@ fn the_command_records_the_degrees_of_freedom() {
     again.replay_run(&w.journal()[0], &sources).unwrap();
     assert_eq!(again.journal(), w.journal());
     assert_eq!(
-        digest_bytes(&w.journal()[0]).to_string(),
-        "sha256:c3e02b6932515cb4de99a5c2da2eaef094f2f51d762eceeb585f707b4c408edb"
+        digest_bytes(&common::unnamed(&w.journal()[0])).to_string(),
+        "sha256:46929d3844b2e811be983d002a22702d858ea02eee2320f4f8e0a9ad9adf9a0d"
     );
 
     // AC-2 and the refusals of the command.

@@ -215,7 +215,7 @@ fn measured_literal(v: &V) -> bool {
 }
 
 /// Whether this build has `algorithm` behind `command`.
-fn available(command: &str, algorithm: &str) -> bool {
+pub(crate) fn available(command: &str, algorithm: &str) -> bool {
     match command {
         ITERATIVE => algorithm == rps_run::ITER_ALGORITHM,
         VECTOR => algorithm == fid_align_solve::rps_vector::VECTOR_ALGORITHM_ID,
@@ -240,11 +240,22 @@ impl Workspace {
 
     /// `align.save_alignment@1` with `{alignment, name, replace?}`. `describe` says how an element is
     /// found again. An error stores nothing.
-    pub fn save_alignment(&mut self, params: &V, describe: &dyn Fn(&Uuid) -> Option<Selector>) -> R<V> {
-        self.save(params, false, &mut |_, key| describe(key))
+    pub fn save_alignment(
+        &mut self,
+        params: &V,
+        actor: &Actor<'_>,
+        describe: &dyn Fn(&Uuid) -> Option<Selector>,
+    ) -> R<V> {
+        self.save(params, Some(actor), false, &mut |_, key| describe(key))
     }
 
-    fn save(&mut self, params: &V, replayed: bool, describe: &mut dyn FnMut(&str, &Uuid) -> Option<Selector>) -> R<V> {
+    fn save(
+        &mut self,
+        params: &V,
+        actor: Option<&Actor<'_>>,
+        replayed: bool,
+        describe: &mut dyn FnMut(&str, &Uuid) -> Option<Selector>,
+    ) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
         let (source, name) = (id(field(p, "alignment")?)?, string(field(p, "name")?)?);
         let replace = match p.get("replace") {
@@ -253,10 +264,16 @@ impl Workspace {
             _ => return Err(invalid()),
         };
         if !valid_name(name) {
-            return Err(EditError::with("invalid_name", text("1 to 128 of A-Z, a-z, 0-9, _, . and -, not root")));
+            return Err(EditError::said(
+                "invalid_name",
+                "the name of a saved method has 1 to 128 of the characters A-Z, a-z, 0-9, _, . and -, and is not root",
+            ));
         }
         if self.definitions.contains_key(name) && !replace {
-            return Err(EditError::with("name_exists", text(name)));
+            let why = format!(
+                "{name}: a saved method has this name. Choose another one, or replace it with `--replace true`"
+            );
+            return Err(EditError::said("name_exists", &why));
         }
         let a = self.model.get(&source).ok_or_else(missing)?;
         let (command, used, _) = self.runs.get(&source).ok_or_else(missing)?;
@@ -267,7 +284,7 @@ impl Workspace {
         // What was accepted once stays: a rule that came later must not close an old project.
         if let Some(k) = index_param(&used).filter(|_| !replayed) {
             let why = "counts the points of one element, which another part does not share; use features or point sets";
-            return Err(EditError::with("index_selection", text(&format!("{k} {why}"))));
+            return Err(EditError::said("index_selection", &format!("{k} {why}")));
         }
         if !replayed && measured_literal(&used) {
             let why = "measured coordinates belong to one part; make points or features of them and align to those";
@@ -301,14 +318,15 @@ impl Workspace {
             ("digest", text(made.digest.as_str())),
             ("inputs", V::Num(made.inputs.len() as f64)),
         ]);
-        let event = obj([
-            ("command", text(SAVE_ALIGNMENT)),
-            ("entity", V::Null),
-            ("params", params.clone()),
-            ("result", result.clone()),
-            ("definition", made.to_value()),
+        let mut event = Fields::from([
+            ("command".to_string(), text(SAVE_ALIGNMENT)),
+            ("entity".into(), V::Null),
+            ("params".into(), params.clone()),
+            ("result".into(), result.clone()),
+            ("definition".into(), made.to_value()),
         ]);
-        self.journal.push(to_canonical_bytes(&event).map_err(graph)?);
+        event.extend(actor.map(|a| ("actor".to_string(), V::Obj(a.members().into_iter().collect()))));
+        self.journal.push(to_canonical_bytes(&V::Obj(event)).map_err(graph)?);
         self.definitions.insert(name.into(), made);
         Ok(result)
     }
@@ -340,10 +358,12 @@ impl Workspace {
         let name = string(field(p, "name")?)?;
         let d = self.definitions.get(name).ok_or_else(|| {
             let known = self.definitions.keys().take(20).cloned().collect::<Vec<_>>().join(", ");
-            EditError::with("not_found", text(&format!("no definition {name}; saved: {known}")))
+            let known = if known.is_empty() { "none".to_string() } else { known };
+            EditError::said("not_found", &format!("no method is saved as {name}. The saved ones are: {known}"))
         })?;
         if !available(&d.command, &d.algorithm) {
-            return Err(EditError::with("method_unavailable", text(&d.algorithm)));
+            let why = format!("{} of an earlier version; run the method again and save that as {name}", d.algorithm);
+            return Err(EditError::with("method_unavailable", text(&why)));
         }
         let mut bound = BTreeMap::new();
         for row in p.get("bindings").map(arr).transpose()?.unwrap_or_default() {
@@ -359,7 +379,20 @@ impl Workspace {
             if let [key] = found[..] {
                 return Some(key);
             }
-            failed.push(obj([("role", text(role)), ("selector", text(&label)), ("found", V::Num(found.len() as f64))]));
+            let why = match found.len() {
+                0 if role != PARENT && !is_reference(role) && id(&text(&label)).is_ok() => {
+                    "belongs to one part: name the one of this part"
+                }
+                0 => "is not in the project",
+                _ => "is there more than once",
+            };
+            failed.push(if role == PARENT {
+                format!(
+                    "the alignment below it, saved as \"{label}\", {why}: recall that method first, or give `--parent`"
+                )
+            } else {
+                format!("`{role}`, saved as {label}, {why}")
+            });
             None
         };
         let mut elements = BTreeMap::new();
@@ -379,7 +412,19 @@ impl Workspace {
             (None, None) => None,
         };
         if !failed.is_empty() {
-            return Err(EditError::with("selector_unresolved", V::Arr(failed)));
+            let example = d
+                .inputs
+                .iter()
+                .map(|(r, _)| r.as_str())
+                .find(|r| failed.iter().any(|f| f.starts_with(&format!("`{r}`"))));
+            let next = example.map_or_else(String::new, |role| {
+                format!(
+                    ". Import what is missing, and name each element that is to take the place, for example \
+                     `--bindings '{{\"role\":\"{role}\",\"element\":\"ID or name\"}}'`. `fid project list-elements` shows them"
+                )
+            });
+            let why = format!("the saved method \"{name}\" does not find what it needs: {}{next}", failed.join("; "));
+            return Err(EditError::said("selector_unresolved", &why));
         }
         let mut used = d.params.clone();
         each_element(&mut used, "", &mut |role, v| {
@@ -403,11 +448,17 @@ impl Workspace {
     /// Runs what [`Workspace::plan_recall`] planned as the alignment `key`; without one nothing is stored.
     pub fn recall(&mut self, plan: &Recall, key: Option<Uuid>, sources: &Sources, actor: Actor<'_>) -> R<V> {
         let mut stage = self.clone();
-        let (command, params) = (plan.command.as_str(), &plan.params);
+        let command = plan.command.as_str();
+        let params = &plan.params;
+        let V::Obj(asked) = &plan.asked else { return Err(invalid()) };
+        let name = asked.get("new_name").map(string).transpose()?;
+        let name = &stage.new_name(name, command, Some(string(field(asked, "name")?)?))?;
         let run = if runs::is_run(command) {
-            stage.run_solver(command, key, params, sources, actor)?
+            let mut named = runs::Recorded::new(name);
+            named.looks_around = runs::looks_around(&plan.algorithm);
+            stage.run_named(command, key, params, sources, actor, named)?
         } else {
-            stage.run_rps(command, key, params, sources, actor)?
+            stage.run_rps_named(command, key, params, sources, actor, name)?
         };
         let Some(key) = key else { return Ok(obj([("recalled_from", plan.link.clone()), ("run", run)])) };
         let a = stage.model.get(&key).ok_or_else(missing)?;
@@ -430,6 +481,7 @@ impl Workspace {
         *self = stage;
         let V::Obj(mut result) = result else { return Err(invalid()) };
         result.insert("run".into(), run);
+        result.insert("name".into(), self.name_value(key));
         Ok(V::Obj(result))
     }
 
@@ -441,7 +493,9 @@ impl Workspace {
             let made = AlignmentDefinition::from_value(field(o, "definition")?)?;
             let mut stage = self.clone();
             let mut inputs = made.inputs.iter();
-            let result = stage.save(params, true, &mut |role, _| {
+            // An earlier build did not say who saved it. Then nobody stands behind it.
+            let actor = crate::adopt::actor_of(o)?;
+            let result = stage.save(params, actor.as_ref(), true, &mut |role, _| {
                 inputs.next().filter(|(r, _)| r == role).map(|(_, selector)| selector.clone())
             })?;
             if stage.journal.last().map(Vec::as_slice) != Some(event) {
@@ -460,8 +514,18 @@ impl Workspace {
         if !ran || *result != expected || parse_id(&key.to_string()).is_none() {
             return Err(EditError::new("replay_mismatch"));
         }
-        self.recalled.insert(key, d.link());
-        self.journal.push(event.to_vec());
+        let link = d.link();
+        let mut stage = self.clone();
+        stage.recalled.insert(key, link);
+        // The run is the event before this one. In an earlier version it has no name, and it is called after the method.
+        if let Some(V::Obj(run)) = self.journal.last().and_then(|e| fid_canon::parse(e).ok()) {
+            if !run.contains_key("name") {
+                stage.names.remove(&key);
+                stage.takes_name(key, &run, &d.command)?;
+            }
+        }
+        stage.journal.push(event.to_vec());
+        *self = stage;
         Ok(expected)
     }
 }
@@ -485,7 +549,7 @@ mod tests {
         let definition = AlignmentDefinition {
             name: "old".into(),
             command: crate::RUN_321.into(),
-            algorithm: fid_align_solve::RPS321_ALGORITHM_ID.replace("@1.1.0", "@0.9.0"),
+            algorithm: fid_align_solve::RPS321_ALGORITHM_ID.replace("@1.2.0", "@0.9.0"),
             params: V::Null,
             inputs: vec![],
             parent: None,

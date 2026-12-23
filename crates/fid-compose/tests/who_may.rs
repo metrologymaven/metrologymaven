@@ -317,7 +317,6 @@ fn every_place_that_asks_for_a_person_is_listed_with_its_reason() {
     );
 }
 
-const STATE: &str = "what an agent or a script made is a proposal until somebody answers for it, they themselves too";
 const EGRESS: &str = "sending data out of the computer: open under D-072, to be opened with that work";
 const PATH: &str = "a path outside of the approved folders; anybody names a file by its folder";
 const SERVICE: &str = "refuses a service, a device and the system, and nobody else";
@@ -333,9 +332,7 @@ const NOT_REACHED: &str = "no command of `fid` gets there yet: whoever wires it 
 #[rustfmt::skip]
 const PLACES: &[(&str, usize, &str)] = &[
     ("fid-accept/src/journey.rs", 1, "checks a map of steps that people wrote"),
-    ("fid-align/src/adopt.rs", 3, STATE),
-    ("fid-align/src/element.rs", 1, STATE),
-    ("fid-align/src/lineage.rs", 1, STATE),
+    ("fid-align/src/element.rs", 1, "a state that is written as before, because recorded events hold it; no read shows it and nothing depends on it"),
     ("fid-bus/src/pipeline/egress.rs", 1, EGRESS),
     ("fid-bus/src/pipeline/jobs.rs", 1, "which jobs run first"),
     ("fid-bus/src/pipeline/mod.rs", 7, BRANCH),
@@ -352,20 +349,22 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-compose/src/capture/session.rs", 3, RECORDING),
     ("fid-compose/src/compose.rs", 1, NAMES),
     ("fid-compose/src/compose/proof.rs", 1, PATH),
-    ("fid-compose/src/compose/replay.rs", 1, "older versions named a script as an agent; this one does not"),
+    ("fid-compose/src/compose/replay.rs", 3, "to replay an entry on the branch and under the name that it was made with"),
+    ("fid-compose/src/compose/replay/rebase.rs", 1, "to do an entry again on the branch that it was made on"),
+    ("fid-compose/src/gdt/history.rs", 3, "a change of a tolerance is shown until a person gave the same; nothing waits for that"),
+    ("fid-compose/src/gdt/mod.rs", 2, NAMES),
     ("fid-compose/src/host.rs", 2, PATH),
-    ("fid-compose/src/inspection/align.rs", 1, NAMES),
+    ("fid-compose/src/inspection/align.rs", 2, NAMES),
     ("fid-compose/src/inspection/mod.rs", 1, "the catalogue of all projects of the user: a session of an agent has one project; a script has it"),
-    ("fid-compose/src/lifecycle.rs", 1, "an agent does not take the write lock of a project on `main`; a script does, and an agent writes over `fid mcp`"),
+    ("fid-compose/src/lifecycle.rs", 2, "an agent is told how to go on in the project that it made or opened"),
     ("fid-compose/src/reads.rs", 1, "which commands a list is for: an agent sees those with a tool"),
+    ("fid-compose/src/reporting/omit.rs", 3, NAMES),
     ("fid-compose/src/settings.rs", 3, "the two reserved commands; an agent changes the settings of its project only, and is not told where folders are"),
     ("fid-compose/src/uncertainty.rs", 2, "to pass on a refusal of the bus, and the branch of an agent"),
     ("fid-ctrl/src/exec.rs", 1, "the port of the control channel has to be that of an agent"),
     ("fid-dec/src/command.rs", 1, BRANCH),
     ("fid-dec/src/store.rs", 4, NAMED),
-    ("fid-gdt/src/chars/dprof/store.rs", 1, NOT_REACHED),
     ("fid-gdt/src/chars/interp.rs", 1, NOT_REACHED),
-    ("fid-gdt/src/chars/spec/state.rs", 2, NOT_REACHED),
     ("fid-gdt/src/dmt_flow/state.rs", 5, NOT_REACHED),
     ("fid-gdt/src/dmt_flow/status/register.rs", 1, NOT_REACHED),
     ("fid-geo-cmd/src/geometry.rs", 1, PATH),

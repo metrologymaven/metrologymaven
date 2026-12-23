@@ -33,7 +33,10 @@
 //! 6. the moved points, feet and normals are taken into the lock frame
 //!    (`L⁻¹`, `apply_point` and `apply_dir`) and [`build_rows`] gives the weighted rows and
 //!    their twist Jacobian with all six columns (built against an internal unlocked
-//!    constraint set over the in-scope points, so that no column is dropped yet);
+//!    constraint set over the in-scope points, so that no column is dropped yet). With
+//!    `point_to_plane` a point whose foot is on an edge or a corner takes the direction to its foot
+//!    in place of the normal (REQ-012): the distance along a normal jumps when the foot comes there
+//!    from a face, and the run then goes back and forth;
 //! 7. the objective `f_k = red::sum_sq(r)` (KRN.NUM.RED, fixed order), the weighted sum of
 //!    squared rows;
 //! 8. the twist columns are mapped onto the `ALN.BFIT.CONSTR` parameters (below) and the
@@ -82,6 +85,35 @@
 //! With `R` the leading `n x n` triangle of `T` and `c` the first `n` entries of its last
 //! column (`Qᵀ r`), the step is `δ = solve_upper(R, -c, 0)`; an exactly zero pivot is
 //! `singular_step`.
+//!
+//! # The faster step of point to point (REQ-009, D-092)
+//!
+//! The ordinary step of `point_to_point` pulls every point towards its present foot, which slides along the
+//! surface as the part moves. On smooth faces it only gains a constant factor per iteration, 0.79 to 0.999 on
+//! the benchmark. Once a step leaves more than a quarter of the objective, another one is taken. **The objective is
+//! the same,** `sum w |y - q|^2`, and so is its gradient, `2 w (y - q) dy`, because a foot that is
+//! nearest does not change the distance to first order. Only the model of the curvature differs. With `u` the unit vector from the foot to the point, the three rows of a
+//! point become
+//!
+//! - one along `u` with the distance as its value;
+//! - where an edge or a corner holds the foot, which shows in `u` not being along the normal: one across `u` and
+//!   the edge, value 0. The foot does not slide in that direction;
+//! - the others, value 0, times the root of the *pull*. With pull 1 this is the ordinary step again, which never
+//!   raises the objective. With pull 0 it is the full step of Gauss and Newton.
+//!
+//! It starts with pull 0. A step that raises the objective by more than rounding, whose rows leave a free
+//! direction open, or that fails in any other way is not taken: the ordinary one is, and the next try has more
+//! pull (from 1/64, by a factor of 8). After a step that is taken it has less.
+//!
+//! # The end (REQ-010 of `ALN.BFIT.STOP`, D-092)
+//!
+//! When a step is within the tolerances, or the steps shrink by less than half, the step of Newton is calculated from
+//! the pose just reached. Its gradient is that of the iteration, `J^T r`. The derivative of that is put together from
+//! all points: for each, how its foot follows when the point is moved a little along the face. That takes two more
+//! searches for the feet. The step is then taken as the next one, unless it raises the objective. The run ends `ok`
+//! when the step of Newton after that has shrunk so far that what is left is within the tolerances: a curvature that
+//! is wrong would show there. Where the step is rounding already it is not taken. If there is none, nothing holds the
+//! part where it is, and the run goes on without an `ok`.
 //!
 //! # Observability
 //!
@@ -207,7 +239,10 @@ use fid_num::la::{qr, solve_upper, Mat, MAX_DIM};
 use fid_num::{f, red, NumError};
 use fid_types::{Determinism, SideEffect};
 
-use super::corr::{correspond, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, Reference};
+use super::corr::{
+    correspond_within, Border, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, Hold, Reference,
+};
+use super::curve;
 use super::metric::{build_rows, Metric, MetricError};
 use super::{Correspondences, MAX_DISTANCE_FLOOR_M};
 use crate::cond::{
@@ -218,10 +253,13 @@ use crate::constr::{
     Linearisation, LockFrameRef, WeightSpec,
 };
 use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
+use crate::newton;
 use crate::report::{
     Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ReportError, ResidualReport,
 };
-use crate::stop::{FitStatus, StopCriteria, StopError, StopMonitor, Verdict};
+use crate::stop::{
+    extent, FitStatus, Next, Rest, StopCriteria, StopError, StopMonitor, Stopped, Verdict, ADVICE_OPEN, STEP_ROUNDING,
+};
 
 type V3 = [f64; 3];
 
@@ -571,7 +609,11 @@ impl LoopWarning {
 pub struct BestfitOutput {
     status: FitStatus,
     verdict: Verdict,
+    rest: Option<Rest>,
+    advice: Option<&'static str>,
+    open: bool,
     pose: CertifiedPose,
+    held: [f64; 6],
     pose_iteration: u64,
     last_iteration: u64,
     metric: Metric,
@@ -594,6 +636,33 @@ impl BestfitOutput {
     /// The terminal verdict, naming the rule that fired (the stop reason).
     pub fn verdict(&self) -> Verdict {
         self.verdict
+    }
+
+    /// What is estimated to be left between the pose of the last iteration and the one the run is heading for
+    /// (D-092). An estimate from the steps of the run, not a proven bound; `None` when the steps give none.
+    pub fn rest(&self) -> Option<Rest> {
+        self.rest
+    }
+
+    /// What would help when the run did not converge.
+    pub fn advice(&self) -> Option<&'static str> {
+        self.advice
+    }
+
+    /// The steps of a run that did not converge came to rest within the tolerances, and only a direction that nothing holds
+    /// kept it from ending `ok`; not a place where the part can tip to either side. [`BestfitOutput::not_converged_pose`] is
+    /// the best place of the run, and `false` is returned where that has another number of points than the last one.
+    pub fn rests_where_open(&self) -> bool {
+        let eligible = |k: u64| self.iterations.iter().find(|s| s.iteration == k).map(|s| s.eligible);
+        let same = eligible(self.pose_iteration).is_some_and(|n| eligible(self.last_iteration) == Some(n));
+        self.open && same && self.verdict == Verdict::Stopped(Stopped::Stalled)
+    }
+
+    /// The parameters `tx, ty, tz, a, b, c` of the returned pose in the lock frame, relative to the start, as
+    /// the solver held them: a locked one is exactly 0. [`CertifiedPose::relative`] has them computed back
+    /// from the pose, with its rounding.
+    pub fn held_params(&self) -> [f64; 6] {
+        self.held
     }
 
     /// The converged pose; `None` when the run did not converge.
@@ -686,15 +755,15 @@ fn reserve<T>(n: usize) -> Result<Vec<T>, BestfitError> {
     Ok(v)
 }
 
-fn dot3(a: &V3, b: &V3) -> f64 {
+pub(super) fn dot3(a: &V3, b: &V3) -> f64 {
     (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
 }
 
-fn cross(a: &V3, b: &V3) -> V3 {
+pub(super) fn cross(a: &V3, b: &V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn sub(a: &V3, b: &V3) -> V3 {
+pub(super) fn sub(a: &V3, b: &V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -813,35 +882,39 @@ impl Policy {
 
 // ------------------------------------------------------------------ one state
 
-struct Ctx<'a, 'r, 's, 'b> {
-    params: &'a BestfitParams<'a>,
-    reference: Reference<'r, 's, 'b>,
+pub(super) struct Ctx<'a, 'r, 's, 'b> {
+    pub(super) params: &'a BestfitParams<'a>,
+    pub(super) reference: Reference<'r, 's, 'b>,
     n_measured: usize,
     /// In-scope measured indices, ascending.
     scope: Vec<usize>,
     /// In-scope measured coordinates.
     xs: Vec<V3>,
     /// In-scope combined weights.
-    weights: Vec<f64>,
+    pub(super) weights: Vec<f64>,
     /// Unlocked constraint set over the in-scope points, for six-column rows.
     free_cs: ConstraintSet,
     /// Parent frame to lock frame.
     lock_inv: Transform,
     policy: Option<Policy>,
+    /// The border of the chosen patches.
+    pub(super) border: Border,
 }
 
-struct State {
+pub(super) struct State {
     iteration: u64,
-    lin: Linearisation,
+    pub(super) lin: Linearisation,
     /// Moved in-scope points, parent frame.
-    moved: Vec<V3>,
-    corr: CorrOutput,
+    pub(super) moved: Vec<V3>,
+    pub(super) corr: CorrOutput,
     /// In-scope positions the policy excluded, ascending.
     excluded: Vec<usize>,
     exclusion: Option<LoopExclusion>,
     r: Vec<f64>,
     jp: Jacobian,
     used_l: Vec<V3>,
+    /// The normals at the feet of the used points, lock frame, and their weights.
+    used_n: Vec<(V3, f64)>,
     objective: f64,
     eligible: u64,
     n_used: u64,
@@ -909,7 +982,7 @@ fn evaluate(
     // 3. Correspondences.
     let ps = PointSet::from_points(p.frame, &moved).map_err(non_finite(iteration, "moved"))?;
     let opts = CorrOptions { max_distance: p.max_corr_distance, patches: p.scope.patches, threads: p.threads };
-    let corr = correspond(&ps, ctx.reference, &opts, cancel).map_err(|e| match e {
+    let corr = correspond_within(&ps, ctx.reference, &opts, Some(&ctx.border), cancel).map_err(|e| match e {
         CorrError::Cancelled => BestfitError::Cancelled { iteration },
         error => BestfitError::Corr { iteration, error },
     })?;
@@ -999,6 +1072,21 @@ fn evaluate(
     for nv in &c.normal {
         normal_l.push(li.apply_dir(nv).map_err(non_finite(iteration, "lock_frame"))?);
     }
+    // At an edge or a corner the distance is that to the edge or the corner, and not one along a normal: that would
+    // jump when the foot comes there from a face.
+    if p.metric == Metric::PointToPlane {
+        let blur = blur_of(ctx, &moved, iteration)?;
+        for (s, ((n, (y, q)), hold)) in
+            normal_l.iter_mut().zip(moved_l.iter().zip(&foot_l)).zip(corr.holds()).enumerate()
+        {
+            let v = sub(y, q);
+            let d = red::norm2(&v).map_err(|error| BestfitError::Numeric { iteration, error })?;
+            if *hold == Hold::Free || d <= blur || c.valid.get(s) != Some(&true) {
+                continue;
+            }
+            *n = v.map(|x| x / d);
+        }
+    }
     let corr_l = Correspondences {
         foot: foot_l,
         normal: normal_l,
@@ -1007,6 +1095,12 @@ fn evaluate(
         valid: c.valid.clone(),
         reason: c.reason.clone(),
     };
+    let mut used_n = reserve(n_used as usize)?;
+    for (s, (nv, w)) in corr_l.normal.iter().zip(&w_eff).enumerate() {
+        if *w > 0.0 && c.valid.get(s) == Some(&true) {
+            used_n.push((*nv, *w));
+        }
+    }
     let rows = build_rows(p.metric, &moved_l, &corr_l, &w_eff, &ctx.free_cs)
         .map_err(|error| BestfitError::Metric { iteration, error })?;
     drop(corr_l);
@@ -1036,11 +1130,21 @@ fn evaluate(
         r,
         jp,
         used_l,
+        used_n,
         objective,
         eligible: eligible.len() as u64,
         n_used,
         n_rows,
     })
+}
+
+/// How far rounding moves a point: a vector to a foot that is shorter points anywhere.
+fn blur_of(ctx: &Ctx<'_, '_, '_, '_>, moved: &[V3], iteration: u64) -> Result<f64, BestfitError> {
+    let numeric = |error| BestfitError::Numeric { iteration, error };
+    let (reach, _, _) = extent(moved, &[0.0; 3]);
+    let (far, _, _) = extent(&ctx.xs, &[0.0; 3]);
+    let far = f::total_max(1.0, reach).and_then(|x| f::total_max(x, far)).map_err(numeric)?;
+    Ok(STEP_ROUNDING * far)
 }
 
 /// The twist rows mapped onto the six `ALN.BFIT.CONSTR` parameters (module docs).
@@ -1074,6 +1178,11 @@ impl TwistMap {
         let t = [p[0], p[1], p[2]];
         let w = [[cc * cb, sc * cb, -sb], [-sc, cc, 0.0], [0.0, 0.0, 1.0]];
         TwistMap { w, u: [cross(&t, &w[0]), cross(&t, &w[1]), cross(&t, &w[2])] }
+    }
+
+    /// The axes of the turns by the three angles, in the lock frame.
+    pub(crate) fn axes(&self) -> &[V3; 3] {
+        &self.w
     }
 
     /// `[g_v | g_w]` as a row over `(tx, ty, tz, a, b, c)`; `None` when it is not finite.
@@ -1148,6 +1257,94 @@ pub(crate) fn solve_step(jp: &Jacobian, r: &[f64], iteration: u64) -> Result<Vec
     }
 }
 
+/// The rows of a step of point to point on the squared distances (module docs), with one kind of gradient for every
+/// `pull`: of the three rows of a point the one along the vector to its foot, whose value is the distance, and up
+/// to two across it, whose value is 0. The part across is there in full where the foot is held by an edge, and
+/// `pull` times elsewhere. `None` when these rows do not determine every free direction.
+fn distance_rows(
+    st: &State,
+    cs: &ConstraintSet,
+    blur: f64,
+    pull: f64,
+    iteration: u64,
+) -> Result<Option<(Jacobian, Vec<f64>)>, BestfitError> {
+    let numeric = |error| BestfitError::Numeric { iteration, error };
+    let cols = st.jp.cols();
+    let mut data = reserve(st.used_n.len().saturating_mul(3 * cols))?;
+    let mut r = reserve(st.used_n.len().saturating_mul(3))?;
+    let root = f::sqrt(pull).map_err(numeric)?;
+    for (k, (normal, w)) in st.used_n.iter().enumerate() {
+        let Some(&v) = st.r.get(3 * k..3 * k + 3).and_then(|x| <&V3>::try_from(x).ok()) else {
+            return Err(BestfitError::Internal("distance rows"));
+        };
+        let mut row = |u: &V3, scale: f64, value: f64| {
+            for j in 0..cols {
+                let at = |i: usize| st.jp.row(3 * k + i).and_then(|row| row.get(j)).copied().unwrap_or(0.0);
+                data.push(scale * dot3(u, &[at(0), at(1), at(2)]));
+            }
+            r.push(value);
+        };
+        let d = red::norm2(&v).map_err(numeric)?;
+        // A vector as short as the rounding of the coordinates points anywhere.
+        let short = f::sqrt(*w).map_err(numeric)? * blur;
+        if d <= short {
+            row(normal, 1.0, dot3(&v, normal));
+            continue;
+        }
+        let u = v.map(|x| x / d);
+        row(&u, 1.0, d);
+        // Inside a smooth face the vector is along the normal. If not, an edge or a corner holds the foot: the edge
+        // is across both, and the point cannot slide in the third direction.
+        let edge = cross(&u, normal);
+        let tilt = red::norm2(&edge).map_err(numeric)?;
+        let held = tilt * d > EDGE_TILT * d + short;
+        if held {
+            let edge = edge.map(|x| x / tilt);
+            row(&cross(&u, &edge), 1.0, 0.0);
+            if pull > 0.0 {
+                row(&edge, root, 0.0);
+            }
+        } else if pull > 0.0 {
+            let axis = if u[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let across = cross(&u, &axis);
+            let size = red::norm2(&across).map_err(numeric)?;
+            let across = across.map(|x| x / size);
+            row(&across, root, 0.0);
+            row(&cross(&u, &across), root, 0.0);
+        }
+    }
+    let jp = Jacobian::from_rows(cols, data).ok_or(BestfitError::Internal("distance rows"))?;
+    let d = match diagnose_reduced(&jp, cs.locks(), &st.used_l, Threshold::DEFAULT) {
+        Ok(d) => d,
+        Err(_) => return Ok(None),
+    };
+    let open = d.warnings().iter().any(|w| matches!(w, CondWarning::UnobservableDof { .. }));
+    Ok((!open).then_some((jp, r)))
+}
+
+/// The rows of a step of `point_to_plane` that pulls every point towards its foot, three for each: the same gradient
+/// as the rows of the metric, and as much resistance to every motion.
+fn pulled_rows(st: &State, cs: &ConstraintSet, iteration: u64) -> Result<(Jacobian, Vec<f64>), BestfitError> {
+    let numeric = |error| BestfitError::Numeric { iteration, error };
+    let map = TwistMap::new(&st.lin);
+    let free: Vec<usize> = cs.locks().free().map(|d| d as usize).collect();
+    let mut data = reserve(st.used_n.len().saturating_mul(3 * free.len()))?;
+    let mut r = reserve(st.used_n.len().saturating_mul(3))?;
+    for (((n, w), y), value) in st.used_n.iter().zip(&st.used_l).zip(&st.r) {
+        let root = f::sqrt(*w).map_err(numeric)?;
+        for (k, along) in n.iter().enumerate() {
+            let e: V3 = core::array::from_fn(|i| if i == k { root } else { 0.0 });
+            let [a, b, c] = cross(y, &e);
+            let row = map.row([e[0], e[1], e[2], a, b, c]);
+            let row = row.ok_or(BestfitError::NonFinite { iteration, op: "parameter_jacobian" })?;
+            data.extend(free.iter().filter_map(|d| row.get(*d).copied()));
+            r.push(value * along);
+        }
+    }
+    let rows = Jacobian::from_rows(free.len(), data).ok_or(BestfitError::Internal("pulled rows"))?;
+    Ok((rows, r))
+}
+
 /// Refuses an unobservable step; returns the diagnostics' other warning (`ill_conditioned`).
 fn check_observable(
     st: &State,
@@ -1165,6 +1362,89 @@ fn check_observable(
         other = Some(*w);
     }
     Ok(other)
+}
+
+/// What to do about a run of point to point that did not converge.
+const ADVICE_PLANE: &str =
+    "use the metric point_to_plane, which has the same solution on smooth faces, or start nearer to it";
+/// An ordinary step of point to point that leaves more than this part of the objective is slow.
+const SLOW: f64 = 0.25;
+/// The part of [`STEP_ROUNDING`] that a distance is off by the rounding of the coordinates, 4 units of roundoff.
+const DISTANCE_ROUNDING: f64 = 0.062_5;
+/// The sine of the angle to the normal from which on an edge or a corner holds a foot.
+const EDGE_TILT: f64 = 1e-6;
+/// How much of the pull comes in at least after a step that failed, and what counts as none.
+const PULL_LEAST: f64 = 0.015_625;
+/// By which factor the pull changes.
+const PULL_FACTOR: f64 = 8.0;
+
+/// The step of Newton from the state `st` ([`crate::newton`]), with the curvature that every point adds there. The
+/// points that take part now do, whatever a limit or a policy would say of them a little to the side. An
+/// error says why there is none.
+fn whole_step(
+    ctx: &Ctx<'_, '_, '_, '_>,
+    st: &State,
+    finer: i32,
+    cancel: &AtomicBool,
+) -> Result<Vec<f64>, newton::Lack> {
+    let known = || {
+        let locks = ctx.params.constraints.locks();
+        let valid = &st.corr.correspondences().valid;
+        let out = |s: &usize| st.excluded.binary_search(s).is_ok();
+        let used: Vec<usize> = (0..ctx.xs.len())
+            .filter(|s| valid.get(*s) == Some(&true) && ctx.weights.get(*s).is_some_and(|w| *w > 0.0) && !out(s))
+            .collect();
+        let (reach, _, _) = extent(&st.moved, &[0.0; 3]);
+        let least = if reach > 0.0 { reach } else { 1.0 };
+        let (corners, size) = newton::corners(used.iter().filter_map(|s| ctx.xs.get(*s).copied()), least)?;
+        let free: Vec<usize> = locks.free().map(|d| d as usize).collect();
+        let mut motion = Vec::with_capacity(24 * free.len());
+        for c in &corners {
+            for row in st.lin.jacobian_rows(c).ok()? {
+                motion.extend(free.iter().filter_map(|d| row.get(*d).copied()));
+            }
+        }
+        let directions = newton::directions(motion, free.len())?;
+        let blur = STEP_ROUNDING * DISTANCE_ROUNDING * reach;
+        let (g, noise) =
+            curve::curvature(ctx, st, &used, &free, &directions, (curve::nudge(size, blur, finer), blur), cancel)?;
+        Some((g, noise, directions))
+    };
+    let (g, noise, directions) = known().ok_or(newton::Lack::Unknown)?;
+    newton::solve(&g, &(st.jp.clone(), st.r.clone()), &directions, noise)
+}
+
+/// Where `step` leads from `at`: the free parameters, the pose and the increments.
+fn go(
+    cs: &ConstraintSet,
+    at: &Linearisation,
+    free: &[f64],
+    step: &[f64],
+    k: u64,
+) -> Result<(Vec<f64>, Linearisation, f64, f64), BestfitError> {
+    let mut next = reserve(free.len())?;
+    for (a, d) in free.iter().zip(step) {
+        next.push(a + d);
+    }
+    let lin = linearise(cs, &next).map_err(|error| BestfitError::Constraint { iteration: k, error })?;
+    let (dt, dr) = increments(at, &lin, k)?;
+    Ok((next, lin, dt, dr))
+}
+
+type Advanced = (Vec<f64>, f64, f64, State);
+
+/// The state after `step`, with the free parameters and the increments.
+fn advance(
+    ctx: &Ctx<'_, '_, '_, '_>,
+    cur: &State,
+    free: &[f64],
+    step: &[f64],
+    k: u64,
+    cancel: &AtomicBool,
+) -> Result<Advanced, BestfitError> {
+    let (next, lin, dt, dr) = go(ctx.params.constraints, &cur.lin, free, step, k)?;
+    let st = evaluate(ctx, lin, k, cancel)?;
+    Ok((next, dt, dr, st))
 }
 
 /// `(dt, dr)` of the step from `a` to `b` (module docs).
@@ -1222,7 +1502,12 @@ fn build_report(ctx: &Ctx<'_, '_, '_, '_>, st: &State) -> Result<ResidualReport,
                         return Err(BestfitError::Internal("report index"));
                     };
                     let d = sub(y, q);
-                    let sd = dot3(nv, &d);
+                    // At an edge or a corner the distance is that to it, as in the objective.
+                    let held = st.corr.holds().get(s) == Some(&Hold::Held);
+                    let sd = match c.dist.get(s) {
+                        Some(dist) if held => signed_distance(y, q, nv, *dist),
+                        _ => dot3(nv, &d),
+                    };
                     let disp = if wi == 0.0 {
                         reason("zero_weight")?
                     } else if is_excluded {
@@ -1294,7 +1579,9 @@ pub fn bestfit(
     let lock_inv = Transform::Rigid(cs.lock_frame())
         .inverse()
         .map_err(|_| BestfitError::NonFinite { iteration: 0, op: "lock_frame" })?;
-    let ctx = Ctx { params, reference, n_measured, scope, xs, weights, free_cs, lock_inv, policy };
+    let border =
+        Border::of(reference, params.scope.patches).map_err(|error| BestfitError::Corr { iteration: 0, error })?;
+    let ctx = Ctx { params, reference, n_measured, scope, xs, weights, free_cs, lock_inv, policy, border };
 
     let constr = |iteration| move |error| BestfitError::Constraint { iteration, error };
     let mut free = reserve(cs.n_free())?;
@@ -1303,25 +1590,87 @@ pub fn bestfit(
     let mut cur = evaluate(&ctx, lin0, 0, cancel)?;
     let mut statuses = reserve(1)?;
     statuses.push(cur.status(None, None, false, None));
+    // The shifts are those of the origin of the lock frame. The image of the origin of the data counts as a
+    // point, because that is the translation of the pose.
+    let mut places = cur.moved.clone();
+    places.push(cur.lin.pose().t());
+    let (_, _, lever) = extent(&places, &cs.lock_frame().t());
+    let (reach, size, _) = extent(&cur.moved, &[0.0; 3]);
     let mut monitor = StopMonitor::new(params.stop, cur.objective)
-        .map_err(|error| BestfitError::Stop { iteration: Some(0), error })?;
+        .map_err(|error| BestfitError::Stop { iteration: Some(0), error })?
+        .with_extent(reach, size, lever);
+    let numeric = |error| BestfitError::Numeric { iteration: 0, error };
+    let far = f::total_max(1.0, reach).and_then(|x| f::total_max(x, lever)).map_err(numeric)?;
+    let blur = STEP_ROUNDING * far;
+    let weight = red::sum(&ctx.weights).map_err(numeric)?;
+    // How much rounding can change an objective when every distance is off by `e`: `2 e sum(w d) + e^2 sum(w)`, the
+    // first sum by the inequality of Cauchy and Schwarz.
+    let noise = |objective: f64| {
+        let e = blur * DISTANCE_ROUNDING;
+        2.0 * e * f::sqrt(objective * weight).unwrap_or(0.0) + weight * e * e
+    };
     let mut recorder = HistoryRecorder::new();
     // The best state when it is not `cur`.
     let mut best: Option<State> = None;
     let mut verdict = Verdict::Continue;
+    // The part of the pull in the steps of point to point: 1 is the ordinary step.
+    let (mut slow, mut pull) = (false, 1.0f64);
+    // How often a step of Newton did not hold what it promised.
+    let mut finer = 0i32;
+    // Why the last iteration had no step of Newton.
+    let mut lack = None;
+    let (mut whole, mut again, mut pause): (Option<Vec<f64>>, u64, u64) = (None, 0, 2);
     for k in 1..=params.stop.max_iterations {
         if cancel.load(Ordering::Acquire) {
             return Err(BestfitError::Cancelled { iteration: k });
         }
         let conditioning = check_observable(&cur, cs, params.cond_threshold, k)?;
-        let step = solve_step(&cur.jp, &cur.r, k)?;
-        let mut next = reserve(free.len())?;
-        for (a, d) in free.iter().zip(&step) {
-            next.push(a + d);
+        let (mut taken, mut failed) = (None, false);
+        let better = |a: &Advanced| a.3.objective <= cur.objective + noise(cur.objective);
+        if let Some(step) = whole.take() {
+            taken = match advance(&ctx, &cur, &free, &step, k, cancel) {
+                Err(e @ (BestfitError::Cancelled { .. } | BestfitError::AllocationFailed)) => return Err(e),
+                Err(_) => None,
+                Ok(a) => Some(a).filter(better),
+            };
+            failed = taken.is_none();
+            finer += i32::from(failed);
         }
-        let lin = linearise(cs, &next).map_err(constr(k))?;
-        let (dt, dr) = increments(&cur.lin, &lin, k)?;
-        let st = evaluate(&ctx, lin, k, cancel)?;
+        // Only the steps of Newton that were taken say whether the curvature is right.
+        let tried = taken.is_some();
+        if taken.is_none() && slow && pull < 1.0 {
+            // Whatever goes wrong on the way to try is a reason to take the ordinary step, not to end the run.
+            let attempt = || -> Result<Option<Advanced>, BestfitError> {
+                let Some((jd, rd)) = distance_rows(&cur, cs, blur, pull, k)? else { return Ok(None) };
+                advance(&ctx, &cur, &free, &solve_step(&jd, &rd, k)?, k, cancel).map(Some)
+            };
+            taken = match attempt() {
+                Err(e @ (BestfitError::Cancelled { .. } | BestfitError::AllocationFailed)) => return Err(e),
+                Err(_) => None,
+                Ok(found) => found.filter(better),
+            };
+            pull = match taken {
+                Some(_) if pull <= PULL_LEAST => 0.0,
+                Some(_) => pull / PULL_FACTOR,
+                None => f::total_max(PULL_LEAST, pull * PULL_FACTOR).unwrap_or(1.0),
+            };
+        }
+        let was_whole = tried;
+        let (next, dt, dr, st) = match taken {
+            Some(taken) => taken,
+            None => {
+                let ordinary = advance(&ctx, &cur, &free, &solve_step(&cur.jp, &cur.r, k)?, k, cancel)?;
+                // Next to edges a step along the distances can go too far. The one that pulls every point towards its
+                // foot never raises the objective.
+                let kinks = params.metric == Metric::PointToPlane && cur.corr.holds().contains(&Hold::Held);
+                if kinks && !better(&ordinary) {
+                    let (rows, r) = pulled_rows(&cur, cs, k)?;
+                    advance(&ctx, &cur, &free, &solve_step(&rows, &r, k)?, k, cancel)?
+                } else {
+                    ordinary
+                }
+            }
+        };
         recorder
             .record(IterationRow {
                 iteration: k,
@@ -1332,9 +1681,46 @@ pub fn bestfit(
             })
             .map_err(BestfitError::History)?;
         let (prev_best, _) = monitor.best();
+        let mut onward: Option<Vec<f64>> = None;
+        let newton = was_whole.then_some((dt, dr));
+        lack = None;
         verdict = monitor
-            .update(k, dt, dr, st.objective)
+            .update_with(k, dt, dr, st.objective, || {
+                let ends = dt <= params.stop.translation_tol && dr <= params.stop.rotation_tol;
+                if !ends && k < again {
+                    return None;
+                }
+                let step = match whole_step(&ctx, &st, finer, cancel) {
+                    Ok(step) => step,
+                    Err(why) => {
+                        (failed, lack) = (true, Some(why));
+                        return None;
+                    }
+                };
+                let (to, _, dt, dr) = go(cs, &st.lin, &next, &step, k).ok()?;
+                let slow = |(t, r): (f64, f64)| dt > 0.5 * t && dr > 0.5 * r;
+                finer += i32::from(newton.is_some_and(slow));
+                onward = Some(to.iter().zip(&next).map(|(a, b)| a - b).collect());
+                Some(Next::Checked { now: (dt, dr), before: newton })
+            })
             .map_err(|error| BestfitError::Stop { iteration: Some(k), error })?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(BestfitError::Cancelled { iteration: k });
+        }
+        // Where it failed it is tried again, but not at once: it costs more than an ordinary step.
+        if failed {
+            (again, pause) = (k.saturating_add(pause), pause.saturating_mul(2));
+        }
+        // The step of Newton is taken when it is known and the run does not end with it.
+        whole = onward.filter(|_| !verdict.is_terminal());
+        // The faster step is taken once the ordinary one is slow. What the steps before tell about their shrinking
+        // does not hold for it.
+        if !slow && params.metric == Metric::PointToPoint && st.objective > cur.objective * SLOW {
+            (slow, pull) = (true, 0.0);
+            if !verdict.is_terminal() {
+                monitor.restart();
+            }
+        }
         let (best_k, best_f) = monitor.best();
         let tie = best_k != k && st.objective == best_f;
         let prev = core::mem::replace(&mut cur, st);
@@ -1360,6 +1746,13 @@ pub fn bestfit(
     } else {
         best.filter(|b| b.iteration == pose_iteration).ok_or(BestfitError::Internal("best state"))?
     };
+    // Its own rows hold every direction, so that only these show that the part can slide.
+    let open = outcome.unsteady()
+        && params.metric == Metric::PointToPoint
+        && distance_rows(&fin, cs, blur, 0.0, pose_iteration)?.is_none_or(|(rows, _)| {
+            diagnose_reduced(&rows, cs.locks(), &fin.used_l, params.cond_threshold)
+                .is_ok_and(|d| !d.warnings().is_empty())
+        });
     let stopped_by = outcome.stopped_by().map_err(BestfitError::History)?;
     let history = recorder.finish(stopped_by, cs, fin.lin.certified()).map_err(BestfitError::History)?;
     let diagnostics = diagnose_reduced(&fin.jp, cs.locks(), &fin.used_l, params.cond_threshold)
@@ -1399,6 +1792,14 @@ pub fn bestfit(
     Ok(BestfitOutput {
         status: outcome.status(),
         verdict: outcome.verdict(),
+        rest: outcome.rest(),
+        advice: match (params.metric, outcome.advice()) {
+            (Metric::PointToPoint, Some(_)) if open => Some(ADVICE_OPEN),
+            (Metric::PointToPoint, Some(_)) if outcome.unsteady() => Some(ADVICE_PLANE),
+            (_, advice) => advice,
+        },
+        open: outcome.open() && lack == Some(newton::Lack::Open),
+        held: fin.lin.params(),
         pose: fin.lin.certified().clone(),
         pose_iteration,
         last_iteration: outcome.last_iteration(),

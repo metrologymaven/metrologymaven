@@ -930,8 +930,8 @@ fn picked(p: [f64; 3]) -> String {
     format!("[{x},{y},{z}]")
 }
 
-/// The report says in words which alignment a comparison was made in, that nobody has adopted it, and first of
-/// all when it has changed since.
+/// The report says in words which alignment a comparison was made in and who made it, and first of all when it has
+/// changed since. That an agent made it counts at once and is no doubt (D-072).
 #[test]
 fn a_comparison_in_an_outdated_alignment_is_named_first() {
     let pc = Computer::new("aligned-report");
@@ -973,19 +973,18 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
         pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", &name]);
         html_texts(&std::fs::read_to_string(pc.base.join("out").join(name)).unwrap()).join(" ")
     };
-    let told =
-        format!("Alignment by picked point pairs ({on}). An agent or a script made or changed it. It is a proposal");
+    let told = format!("Alignment by picked point pairs ({on}). Made by \"");
     let now = shown("now");
-    for fact in [&told, "It was made from numbers only", "Highest deviation (A in the picture) +0.0150 mm"] {
+    for fact in [
+        &told,
+        "\", an agent or a script.",
+        "It was made from numbers only",
+        "Highest deviation (A in the picture) +0.0150 mm",
+    ] {
         assert!(now.contains(fact), "{fact}: {now}");
     }
     assert!(!now.contains("utdated") && !now.contains("OUTDATED"), "{now}");
-    // Nothing has changed, but an agent made the alignment: that stands at the start too.
-    let proposed = "An agent or a script made or changed the alignment of scan comparison 1. It is a proposal and has \
-                    not been adopted.";
-    let at = now.find(proposed);
-    assert!(at.is_some() && at < now.find("Uncertainty was not evaluated"), "{now}");
-    assert!(at < now.find("Scan comparison 1 of 1"), "{now}");
+    assert!(!now.contains("proposed") && !now.contains("adopted"), "{now}");
 
     pc.done(&["align", "set-parent", "--alignment", &on, "--parent", "root"]);
     let later = shown("later");
@@ -995,7 +994,6 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     assert!(outdated < later.find("Uncertainty was not evaluated"), "{later}");
     let told = format!("Alignment OUTDATED: it, or what went into it, has changed since this comparison. {told}");
     assert!(later.contains(&told), "{later}");
-    assert!(outdated < later.find(proposed) && later.find(proposed) < table, "{later}");
 
     pc.done(&["align", "delete-alignment", "--alignment", &on, "--mode", "re_parent"]);
     let last = shown("last");
@@ -1929,6 +1927,74 @@ fn the_guide_to_the_first_program_works_as_written() {
         }
     }
     assert!(pc.base.join("work/bracket.pdf").exists() && pc.base.join("work/part1.dfq").exists());
+}
+
+/// A comparison of a project that an earlier version made (commit 98f8ef799): its 3-2-1 has the origin where the faces
+/// were probed, 24 and 20 mm from the corner, and nothing in the record of that time says so. Read today, it does.
+#[test]
+fn a_comparison_in_an_old_321_says_that_its_origin_can_be_wrong() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            let to = to.join(entry.file_name());
+            match entry.file_type().unwrap().is_dir() {
+                true => copy(&entry.path(), &to),
+                false => drop(std::fs::copy(entry.path(), to).unwrap()),
+            }
+        }
+    }
+    let pc = Computer::new("old-321");
+    let recorded = "../../fixtures/aln/model/recorded/project-98f8ef799";
+    std::fs::remove_dir_all(pc.base.join("work/p")).unwrap();
+    copy(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(recorded), &pc.base.join("work/p"));
+    let old = "01a2a126-58c0-72e3-bf87-86220631be6d";
+    let field = "88efeedf-f31b-5920-8ceb-af2d81d0b0b6";
+    // The project opens, and its one comparison can be read: made again, it is the same as the recorded one.
+    let results = || {
+        let made = pc.done(&["project", "list-elements", "--check-scan-results"]);
+        let CValue::Obj(all) = &made else { panic!("an object") };
+        let CValue::Obj(all) = &all["scan_results"] else { panic!("{made:?}") };
+        let CValue::Arr(rows) = &all["results"] else { panic!("{made:?}") };
+        let unread = rows.iter().filter(|r| text(r, &["readable"]) != "yes").map(|r| text(r, &["id"]));
+        (all["cannot_be_read"].clone(), unread.collect::<Vec<_>>())
+    };
+    assert_eq!(results(), (CValue::Num(0.0), vec![]));
+    // Its alignment is there, and the comparison can be made again.
+    let CValue::Arr(alignments) = pc.done(&["align", "list-alignments"]) else { panic!("a list") };
+    assert!(alignments.len() == 1 && format!("{alignments:?}").contains(old), "{alignments:?}");
+    let compare = ["--method", "normal", "--max-distance", "0.5m", "--alignment", old];
+    let pair =
+        ["--actual", "01a2a125-ec3f-725b-9ff9-8e65c6f7a7ad", "--reference", "ad240f6f-befb-5e71-a212-e98b242d4e6d"];
+    let made = pc.done(&[&["compare", "surface-actual"], &pair[..], &compare].concat());
+    // The same one as the program of that time gave, under the same ID.
+    let digest = "sha256:32234c5ac924cf3d61f00d11e36978a4d1536c3d933a44467f98235ef9fdb40a";
+    assert!(format!("{made:?}").contains(field) && format!("{made:?}").contains(digest), "{made:?}");
+    assert_eq!(results(), (CValue::Num(0.0), vec![]));
+    let bins = || {
+        let bins = ["compare", "surface-bin", "--field", field, "--bands", "0,1m"];
+        let CValue::Obj(made) = pc.done(&bins) else { panic!("an object") };
+        made.get("alignment_warnings").cloned()
+    };
+    let said = Some(CValue::Arr(vec![CValue::Str("old_321_origin".into())]));
+    assert_eq!(bins(), said);
+    let shown = |name: &str| {
+        let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Old"]);
+        let name = format!("{name}.html");
+        let report = text(&made, &["report_id"]);
+        pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", &name]);
+        html_texts(&std::fs::read_to_string(pc.base.join("out").join(name)).unwrap()).join(" ")
+    };
+    let first = "The origin of the alignment of scan comparison 1 can be wrong by centimetres";
+    let now = shown("now");
+    let at = now.find(first);
+    assert!(at.is_some() && at < now.find("Scan comparison 1 of 1"), "{now}");
+    assert!(now.contains("3-2-1 alignment of version 1.0.0"), "{now}");
+    // Also when the alignment itself is gone.
+    let gone = ["--alignment", old, "--mode", "re_parent"];
+    pc.done(&[&["align", "delete-alignment"], &gone[..]].concat());
+    assert_eq!(bins(), said);
+    let gone = shown("gone");
+    assert!(gone.contains("was deleted") && gone.contains(first), "{gone}");
 }
 
 /// The worst place of a part can be too far away for a comparison to judge it. The first page says so.

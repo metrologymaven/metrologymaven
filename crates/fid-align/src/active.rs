@@ -6,8 +6,12 @@
 //! pointer.
 
 use crate::{
+    adopt::Change,
+    doubts,
     element::{id_value, obj, transform_value},
+    rps_run::Actor,
     runs::{COARSE_WARNING, POOR_FIT},
+    statement::FITS_ANOTHER_WAY,
     workspace::{graph, id, invalid, missing, string, EditError, Fields, Workspace, R},
     AlignmentStatus,
 };
@@ -31,8 +35,12 @@ pub struct AlignmentStamp {
     pub coarse: bool,
     /// The automatic search left the scan far from its reference: the result carries [`POOR_FIT`].
     pub poor_fit: bool,
+    /// The part is known to fit in another way about as well: the result carries [`FITS_ANOTHER_WAY`].
+    pub fits_another_way: bool,
     /// The place comes from a 3-2-1 of version 1.0.0: the result carries [`crate::OLD_321_ORIGIN`].
     pub old_origin: bool,
+    /// Which of [`doubts::CARRIED`] it has: bit `k` for the one at `k`.
+    pub doubts: u32,
 }
 
 impl AlignmentStamp {
@@ -45,10 +53,21 @@ impl AlignmentStamp {
         if self.poor_fit {
             out.push(POOR_FIT);
         }
+        if self.fits_another_way {
+            out.push(FITS_ANOTHER_WAY);
+        }
         if self.old_origin {
             out.push(crate::OLD_321_ORIGIN);
         }
+        out.extend(self.carried().filter(|c| doubts::goes_first(c)));
         out
+    }
+    /// What is good to know, and no reason to act.
+    pub fn notes(&self) -> Vec<&'static str> {
+        self.carried().filter(|c| !doubts::goes_first(c)).collect()
+    }
+    fn carried(&self) -> impl Iterator<Item = &'static str> + '_ {
+        doubts::CARRIED.iter().enumerate().filter(|(k, _)| self.doubts >> k & 1 == 1).map(|(_, c)| *c)
     }
     pub fn to_value(&self) -> V {
         obj([
@@ -66,7 +85,7 @@ impl Workspace {
         self.active
     }
 
-    pub(crate) fn set_active(&mut self, p: &Fields) -> R<V> {
+    pub(crate) fn set_active(&mut self, p: &Fields, actor: Option<&Actor<'_>>) -> R<V> {
         let (Some(v), 1) = (p.get("alignment"), p.len()) else { return Err(invalid()) };
         let next = if string(v)? == "none" { None } else { Some(id(v)?) };
         if let Some(key) = next {
@@ -75,6 +94,7 @@ impl Workspace {
             }
         }
         let previous = std::mem::replace(&mut self.active, next);
+        self.active_by = actor.map(|a| Change { by: a.principal.into(), kind: a.kind });
         let shown = |id: Option<Uuid>| id.as_ref().map_or(V::Null, id_value);
         Ok(obj([("previous", shown(previous)), ("active", shown(next))]))
     }
@@ -101,7 +121,9 @@ impl Workspace {
             root_transform_digest: Digest::from_bytes(digest.0),
             coarse: self.is_coarse(key),
             poor_fit: self.is_poor_fit(key),
+            fits_another_way: self.fits_another_way(key),
             old_origin: self.has_old_origin(key),
+            doubts: (0u32..).zip(doubts::CARRIED).fold(0, |all, (k, c)| all | u32::from(self.has_doubt(key, c)) << k),
         })
     }
 }

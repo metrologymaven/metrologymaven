@@ -1858,6 +1858,9 @@ impl Command {
                 o.insert("alignment".into(), member(e.body(), "alignment").cloned().unwrap_or(V::Null));
                 let state = self.poses.state_of(view, ctx, field)?;
                 o.insert("alignment_state".into(), state.map_or(V::Null, text));
+                if self.poses.behind(view, ctx)?.get(&field).is_some_and(|b| b.old_origin) {
+                    o.insert("alignment_warnings".into(), V::Arr(vec![text(fid_align::OLD_321_ORIGIN)]));
+                }
             }
         }
         Ok((events, Some(result)))

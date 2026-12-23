@@ -10,6 +10,7 @@ use crate::{
     AlignmentStatus, ElementRef,
 };
 use fid_canon::CValue as V;
+use fid_dep::ElementState;
 use fid_geo_frame::FrameTree;
 use fid_uuid::Uuid;
 
@@ -27,13 +28,18 @@ pub const OLD_321_ORIGIN_WORDS: &str =
      centimetres off. Run `fid align run-321` again with the same elements, and use the new alignment";
 
 /// The schema of the marks that a read of the project adds to an alignment's figures.
-pub(crate) fn schema() -> [(&'static str, V); 4] {
+pub(crate) fn schema() -> [(&'static str, V); 5] {
     let flag = |why: &str| obj([("type", text("boolean")), ("description", text(why))]);
     let status = "The status of the alignment. Unless it is ok, the figures are not those of a finished fit.";
     [
         ("status", obj([("type", text("string")), ("description", text(status))])),
         ("coarse", flag("The place is a rough start only.")),
-        ("poor_fit", flag("The search left the scan far from its reference.")),
+        ("poor_fit", flag("The scan does not lie on its reference as a scan of the part would.")),
+        ("doubts", obj([
+            ("type", text("array")),
+            ("items", obj([("type", text("string"))])),
+            ("description", text("What else is doubtful or good to know, by code, the warnings first. get-alignment says what each means, under warnings and notes.")),
+        ])),
         (OLD_321_ORIGIN, obj([("type", text("string")), ("description", text("Only there when it applies: the origin of a 3-2-1 of version 1.0.0 can be wrong, and what to do."))])),
     ]
 }
@@ -55,6 +61,7 @@ impl Workspace {
             ("status".to_string(), text(doubt.status.unwrap_or(AlignmentStatus::Ok).as_str())),
             ("coarse".into(), V::Bool(doubt.coarse)),
             ("poor_fit".into(), V::Bool(doubt.poor_fit)),
+            ("doubts".into(), V::Arr(self.carried(key).map(text).collect())),
         ];
         marks.into_iter().chain(old).collect()
     }
@@ -66,11 +73,34 @@ impl Workspace {
             (doubt.status.is_some(), NOT_USABLE),
             (doubt.coarse, COARSE_WARNING),
             (doubt.poor_fit, POOR_FIT),
+            (self.fits_another_way(key), crate::FITS_ANOTHER_WAY),
             (doubt.old_origin, OLD_321_ORIGIN),
-        ];
+        ]
+        .into_iter()
+        .chain(
+            crate::doubts::CARRIED
+                .into_iter()
+                .filter(|c| crate::doubts::goes_first(c))
+                .map(|c| (self.has_doubt(key, c), c)),
+        );
         let mut out = self.marks(key);
-        out.insert("warnings".into(), V::Arr(warnings.into_iter().filter(|w| w.0).map(|w| text(w.1)).collect()));
+        out.insert("digest".into(), self.frame_digest(key).map_or(V::Null, |d| text(d.as_str())));
+        out.insert("custody".into(), self.shown_custody(key));
+        out.insert("warnings".into(), V::Arr(warnings.filter(|w| w.0).map(|w| text(w.1)).collect()));
         out
+    }
+
+    /// What has become of the place that `result` was evaluated in: `current` or `outdated`. This is the one
+    /// answer for every read. A frame that was taken from an alignment does not depend on it in the project, so
+    /// the state of the result alone does not tell when that alignment stops to hold.
+    pub fn place_state(&self, result: Uuid) -> Option<&'static str> {
+        let state = self.states.get(&result)?;
+        let holds = |on: &Uuid| match self.model.get(on) {
+            Some(a) => a.status() == AlignmentStatus::Ok,
+            None => self.frame(*on).is_none() || self.frame_doubt(*on).status.is_none(),
+        };
+        let all = self.edges.inputs_of(&result).into_iter().flatten().all(holds);
+        Some(if all && state == ElementState::Current { "current" } else { "outdated" })
     }
 
     /// The named frames by ID, `align.list_frames@1`.

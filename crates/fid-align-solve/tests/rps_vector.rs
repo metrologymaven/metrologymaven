@@ -313,7 +313,7 @@ fn ac1_exact_six_locks_on_the_panel() {
     check_pose(&out, &c, EXACT_TOL);
     check_deviations(&out, &c, EXACT_TOL);
     assert_eq!(out.algorithm_id(), VECTOR_ALGORITHM_ID);
-    assert_eq!(VECTOR_ALGORITHM_ID, "align.rps.vector_points@1.0.0");
+    assert_eq!(VECTOR_ALGORITHM_ID, "align.rps.vector_points@1.1.0");
 
     // REQ-007: every point with its deviation and status; unlocked ones reported, not fitted.
     for (p, r) in c.points.iter().zip(out.points()) {

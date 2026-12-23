@@ -17,10 +17,13 @@ mod bestfit;
 mod closed;
 mod elements;
 mod features;
+pub mod fitted;
 mod locks;
 mod pick;
+pub mod places;
 mod prealign;
 
+pub(crate) use bestfit::{looks_around, unit_words};
 pub use bestfit::{BESTFIT_CMD, POLICY_FRACTION};
 pub use elements::ELEMENTS_CMD;
 pub use features::FEATURES_CMD;
@@ -41,7 +44,7 @@ use crate::{
 };
 use fid_align_solve::{
     constr::{Dof, DofLocks, LockFrameRef},
-    StopCriteria, STOP_CRITERIA_DECL,
+    Rest, StopCriteria, STOP_CRITERIA_DECL,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_dep::{EdgesSet, ElementState};
@@ -80,6 +83,12 @@ pub(crate) struct Call<'a> {
     pub p: &'a Fields,
     pub sources: &'a Sources,
     pub place: Place,
+    /// Whether to look at how the scan lies, too. An event of an earlier version did not.
+    pub judged: bool,
+    /// Whether a best-fit does what is new in version 1.2.0, see [`bestfit::looks_around`].
+    pub looks_around: bool,
+    /// Whether somebody chose the place that a best-fit starts from, see [`Workspace::start_is_chosen`].
+    pub chosen: bool,
 }
 
 /// Where a run stands in the frames of the project. It is recorded with the run: a frame that moves
@@ -150,6 +159,24 @@ pub(crate) struct Solved {
     /// The members of the command's result that only this solver knows.
     pub result: Fields,
 }
+
+/// What an event has besides the parameters.
+#[derive(Clone, Copy)]
+pub(crate) struct Recorded<'a> {
+    /// The name of the alignment. An event of an earlier version has none.
+    pub name: Option<&'a str>,
+    pub lock_frame_adopted: Option<&'a V>,
+    /// Whether the event is of a version that judges a fit. All new ones are.
+    pub judged: bool,
+    /// As in [`Call`].
+    pub looks_around: bool,
+}
+impl<'a> Recorded<'a> {
+    pub fn new(name: &'a str) -> Self {
+        Recorded { name: Some(name), lock_frame_adopted: None, judged: true, looks_around: true }
+    }
+}
+const LOCK_FRAME_ADOPTED: &str = "lock_frame_adopted";
 
 fn solve(command: &str, call: &Call<'_>) -> R<Solved> {
     let mut solved = match command {
@@ -260,6 +287,20 @@ fn shown(t: &Transform) -> V {
     ])
 }
 
+/// What an iterative run says about how near it is (ALN.BFIT.STOP REQ-009, D-092).
+pub(crate) fn nearness(rest: Option<Rest>, advice: Option<&'static str>) -> [(String, V); 3] {
+    let shown = |r: Rest| obj([("translation", V::Num(r.translation)), ("rotation", V::Num(r.rotation))]);
+    let note = match rest {
+        Some(_) => "estimated from how the steps of the run shrink; not a proven bound",
+        None => "no estimate: too few steps, steps that do not shrink steadily, or an open direction",
+    };
+    [
+        ("estimated_rest".into(), rest.map_or(V::Null, shown)),
+        ("estimated_rest_note".into(), text(note)),
+        ("advice".into(), advice.map_or(V::Null, text)),
+    ]
+}
+
 /// RMS, largest residual and counts of a report.
 fn quality(report: &ResidualReport) -> Vec<(&'static str, V)> {
     let stats = report.stats();
@@ -302,9 +343,42 @@ pub(crate) struct Recipe {
     pub command: String,
     pub params: Fields,
     pub place: Place,
+    /// See [`Call::chosen`].
+    pub chosen: bool,
+}
+
+/// What the result of a best-fit says of its start.
+fn said_chosen(result: &V) -> bool {
+    matches!(result, V::Obj(o) if o.get("start") == Some(&text("chosen")))
 }
 
 impl Workspace {
+    /// Whether somebody, a person or an agent, chose where `parent` puts the scan: by picked points, known elements,
+    /// numbers, or by taking one of the positions that a search found. A search that found one position alone, and a fit
+    /// from there or from where the scan lay, did not.
+    fn start_is_chosen(&self, parent: Option<Uuid>) -> bool {
+        let Some(key) = parent else { return false };
+        let Some((command, params, result)) = self.runs.get(&key) else { return true };
+        match command.as_str() {
+            BESTFIT_CMD => match self.recipes.get(&key) {
+                // Whoever told a fit to stay has chosen its place.
+                Some(r) if bestfit::looks_around(&self.algorithm_of(key)) => match r.params.get("stay") {
+                    Some(V::Bool(stay)) => *stay,
+                    _ => r.chosen,
+                },
+                _ => self.start_is_chosen(self.model.get(&key).and_then(|a| a.parent().map(|p| p.id))),
+            },
+            // Or a search which way is up.
+            PREALIGN_CMD => {
+                let said = ["up", "allowed_axes"].iter().any(|k| params.contains_key(*k));
+                said || matches!(result, V::Obj(o) if o.get("outcome") == Some(&text("chosen_by_user")))
+            }
+            _ => true,
+        }
+    }
+    fn algorithm_of(&self, key: Uuid) -> String {
+        self.model.get(&key).map(|a| a.algorithm().to_string()).unwrap_or_default()
+    }
     fn composed(&self, key: Option<Uuid>) -> R<Option<Transform>> {
         key.map(|k| crate::compose_to_root(&self.model, k)).transpose().map_err(|e| EditError::new(e.code()))
     }
@@ -344,16 +418,40 @@ impl Workspace {
         sources: &Sources,
         actor: Actor<'_>,
     ) -> R<V> {
+        let (asked, params) = crate::names::split(params)?;
+        let name = self.new_name(asked.as_deref(), command, None)?;
+        self.run_named(command, key, &params, sources, actor, Recorded::new(&name))
+    }
+
+    /// The same with `name` apart from the parameters. An event of an earlier version has none.
+    pub(crate) fn run_named(
+        &mut self,
+        command: &str,
+        key: Option<Uuid>,
+        params: &V,
+        sources: &Sources,
+        actor: Actor<'_>,
+        recorded: Recorded<'_>,
+    ) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
         let above = optional(p.get("parent"))?;
-        let parent = above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(aligned)?;
+        let parent =
+            above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(|e| self.no_parent(e))?;
         let lock = self.lock_frame_of(p)?;
         let place = Place { parent: self.composed(above)?, lock: lock.map(|l| l.1) };
         let lock = lock.map(|l| l.0);
         let doubt = self.lock_frame_doubt(lock)?;
-        let solved = solve(command, &Call { p, sources, place })?;
+        let (judged, looks_around) = (recorded.judged, recorded.looks_around);
+        let chosen = command == BESTFIT_CMD && looks_around && self.start_is_chosen(above);
+        let solved = solve(command, &Call { p, sources, place, judged, looks_around, chosen })?;
         let report = report_reference(&solved.report, solved.diagnostics.as_ref());
         let mut result = solved.result;
+        // Beside the result in the event, as the name is.
+        let origin_from = result.remove("origin_from").map(|t| ("origin_from".to_string(), t));
+        let doubts = match result.remove("doubts") {
+            Some(V::Arr(d)) => Some(d),
+            _ => None,
+        };
         for (k, v) in quality(&solved.report) {
             result.entry(k.to_string()).or_insert(v);
         }
@@ -361,6 +459,9 @@ impl Workspace {
         if doubt.coarse {
             result.insert("coarse".into(), V::Bool(true));
         }
+        // Runs before D-072 said when nobody had accepted the frame of the locks. That has no meaning any more, but
+        // their events keep the bytes they had.
+        result.extend(recorded.lock_frame_adopted.map(|v| (LOCK_FRAME_ADOPTED.to_string(), v.clone())));
         result.insert("algorithm".into(), text(solved.algorithm));
         result.insert("status".into(), text(solved.status.as_str()));
         result.insert("transform".into(), shown(&solved.local));
@@ -371,7 +472,11 @@ impl Workspace {
         };
         result.insert("root_transform".into(), shown(&root));
         result.insert("report_digest".into(), text(report.digest.as_str()));
-        let Some(key) = key else { return Ok(V::Obj(result)) };
+        let Some(key) = key else {
+            result.extend(origin_from);
+            result.extend(doubts.map(|d| ("doubts".to_string(), crate::doubts::shown(&d))));
+            return Ok(V::Obj(result));
+        };
 
         if parse_id(&key.to_string()).is_none() || self.edges.contains(&key) || self.model.get(&key).is_some() {
             return Err(EditError::new("id_collision"));
@@ -406,8 +511,10 @@ impl Workspace {
             ("result".into(), result.clone()),
             ("alignment".into(), alignment.to_value()),
         ]);
+        event.extend(recorded.name.map(|n| ("name".to_string(), text(n))));
+        event.extend(doubts.clone().map(|d| ("doubts".to_string(), V::Arr(d))));
         event.extend(actor.members());
-        let bytes = to_canonical_bytes(&V::Obj(event)).map_err(graph)?;
+        let bytes = to_canonical_bytes(&V::Obj(event.clone())).map_err(graph)?;
         let mut stage = self.clone();
         let edges = stage.edges_of(&alignment)?;
         store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &alignment, &edges, &solved.report)
@@ -416,12 +523,23 @@ impl Workspace {
             stage.reports.insert_diagnostics(report.id, d).map_err(aligned)?;
         }
         stage.states.insert(key, ElementState::Current);
-        stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
-        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
+        stage.custody.insert(key, crate::Custody { session: actor.session, ..Default::default() });
+        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place, chosen });
         stage.runs.insert(key, (command.into(), p.clone(), result.clone()));
+        stage.takes_name(key, &event, command)?;
+        stage.judged.extend(doubts.clone().map(|d| (key, d)));
         stage.made(key, lock);
         stage.journal.push(bytes);
         *self = stage;
+        let mut result = result;
+        self.answer_name(key, &mut result);
+        if command == BESTFIT_CMD {
+            self.answer_other_poses(key, &mut result);
+        }
+        if let V::Obj(o) = &mut result {
+            o.extend(origin_from);
+            o.extend(doubts.map(|d| ("doubts".to_string(), crate::doubts::shown(&d))));
+        }
         Ok(result)
     }
 
@@ -455,9 +573,16 @@ impl Workspace {
         stage.model.insert_stored(a).map_err(aligned)?;
         stage.edges.apply(&[edges]).map_err(graph)?;
         stage.states.insert(key, ElementState::Current);
-        stage.custody.insert(key, crate::Custody { session: crate::adopt::recorded(&o)?.session, adopted: None });
-        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
+        stage
+            .custody
+            .insert(key, crate::Custody { session: crate::adopt::recorded(&o)?.session, ..Default::default() });
+        let chosen = said_chosen(field(&o, "result")?);
+        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place, chosen });
         stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
+        stage.takes_name(key, &o, command)?;
+        if let Some(d) = o.get("doubts") {
+            stage.judged.insert(key, arr(d)?.to_vec());
+        }
         // The frame has its name still: this is where the run was in the journal.
         let lock = self.lock_frame_of(p)?.map(|l| l.0);
         stage.made(key, lock);
@@ -494,12 +619,29 @@ impl Workspace {
             o.insert("run".into(), obj(run));
         }
         o.extend(self.marks(key));
+        // The element keeps a word of the time when a person had to take over what an agent made (D-072).
+        if let Some(V::Obj(from)) = o.get_mut("provenance") {
+            from.remove("state");
+        }
         let root = self.composed(Some(key))?;
         o.insert("root_transform".into(), root.map_or(V::Null, |t| shown(&t)));
         o.insert("custody".into(), self.shown_custody(key));
+        o.insert("statement".into(), self.statement(key));
         o.insert("active".into(), V::Bool(self.active == Some(key)));
+        // Whoever it was: the choice of an agent counts like that of a person.
+        if let Some(by) = self.active_by.as_ref().filter(|_| self.active == Some(key)) {
+            let by = obj([("principal", text(&by.by)), ("kind", text(by.kind.as_str()))]);
+            o.insert("active_set_by".into(), by);
+        }
+        o.insert("name".into(), self.name_value(key));
         o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
         Ok(out)
+    }
+
+    /// The doubts of [`crate::doubts::CARRIED`] that `key` has.
+    pub(crate) fn carried(&self, key: Uuid) -> impl Iterator<Item = &'static str> + '_ {
+        let another = self.fits_another_way(key).then_some(crate::FITS_ANOTHER_WAY);
+        another.into_iter().chain(crate::doubts::CARRIED.into_iter().filter(move |c| self.has_doubt(key, c)))
     }
 
     /// What a list shows of `key` besides the element itself.
@@ -511,9 +653,12 @@ impl Workspace {
         };
         let mut out = vec![
             ("active".to_string(), V::Bool(self.active == Some(key))),
+            ("name".into(), self.name_value(key)),
             ("custody".into(), self.shown_custody(key)),
             ("coarse".into(), V::Bool(self.is_coarse(key))),
             ("poor_fit".into(), V::Bool(self.is_poor_fit(key))),
+            ("fits_another_way".into(), V::Bool(self.fits_another_way(key))),
+            ("doubts".into(), V::Arr(self.carried(key).map(text).collect())),
             ("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null)),
             ("rms_m".into(), figure(&["rms_m"])),
             ("max_abs_m".into(), figure(&["max_abs_m"])),
@@ -533,6 +678,77 @@ impl Workspace {
         Some(format!("fid {}", name.replace('.', " ").replace('_', "-")))
     }
 
+    /// Why nothing can be placed in or below the alignment `key`, and what a person can do about it, in words. `None`
+    /// when it is `ok`, or not there.
+    pub fn why_unusable(&self, key: Uuid) -> Option<String> {
+        let status = self.model.get(&key)?.status();
+        let (command, params, result) =
+            self.runs.get(&key).map_or((None, None, None), |(c, p, r)| (Some(c), Some(p), Some(r)));
+        let typed = self.typed_command(key).unwrap_or_default();
+        let advice = match result {
+            Some(V::Obj(r)) => r.get("advice").and_then(|a| string(a).ok()),
+            _ => None,
+        };
+        let said = advice.map_or_else(String::new, |a| format!(": {a}"));
+        // A lock helps where the points do not hold a motion; more steps or larger tolerances do not.
+        let weak =
+            self.judged.get(&key).into_iter().flatten().find(|d| crate::doubts::code(d) == crate::doubts::WEAKLY_HELD);
+        if let (AlignmentStatus::NotConverged, Some(V::Obj(d))) = (status, weak) {
+            let why = crate::doubts::words(d).unwrap_or_default();
+            return Some(format!("it is not_converged: the fit did not settle. {why}. Then run `{typed}` again"));
+        }
+        // What the solver says comes first. Larger tolerances help where it has nothing better, or says so itself.
+        let fit = command.is_some_and(|c| c == BESTFIT_CMD || c == FEATURES_CMD)
+            && advice.is_none_or(|a| a.contains("tolerance") || a.contains("max_iterations"));
+        Some(match status {
+            AlignmentStatus::Ok => return None,
+            AlignmentStatus::Ambiguous => format!(
+                "it is ambiguous: the search found several positions that fit equally well. Run `{typed}` again with \
+                 `--candidate-index 0` for the best one, or with the number of another one in `candidates`, or tell \
+                 it which way is up with `--up` and `--up-tolerance`"
+            ),
+            AlignmentStatus::NotConverged if fit => {
+                // Above what the run had, and never below what a scan can tell.
+                let wider = |k: &str, least: f64| {
+                    let had = params.and_then(|p| number(p, k).ok().flatten()).unwrap_or(0.0);
+                    (10.0 * had).max(least)
+                };
+                let (t, r) = (wider("translation_tol", 1e-7) * 1e3, wider("rotation_tol", 2e-6).to_degrees());
+                let steps = if advice.is_some_and(|a| a.contains("max_iterations")) {
+                    " and a larger `--max-iterations`, for example 200"
+                } else {
+                    ""
+                };
+                // Without the last digits, which say nothing.
+                let plain = |x: f64| format!("{x:.6}").trim_end_matches('0').trim_end_matches('.').to_string();
+                format!(
+                    "it is not_converged: the fit did not settle{said}. Run `{typed}` with larger tolerances, for \
+                     example `--translation-tol {}mm --rotation-tol {}deg`{steps}",
+                    plain(t),
+                    plain(r)
+                )
+            }
+            AlignmentStatus::NotConverged => {
+                format!("it is not_converged: the fit did not settle{said}. Then run `{typed}` again")
+            }
+            AlignmentStatus::Outdated => {
+                format!("it is outdated; run `{typed}` again, because something it was made from has changed")
+            }
+            other => format!("it is {}; run `{typed}` again", other.as_str()),
+        })
+    }
+
+    /// The refusal of a parent, in words where the parent is there and not usable.
+    pub(crate) fn no_parent(&self, e: AlignError) -> EditError {
+        match e {
+            AlignError::ParentUnusable(id) => {
+                let why = self.why_unusable(id).unwrap_or_default();
+                EditError::with(e.code(), text(&format!("the parent {} cannot be used: {why}", self.called(id))))
+            }
+            e => aligned(e),
+        }
+    }
+
     /// Whether the place of `key` is a rough start only, which every result evaluated in it has to say.
     ///
     /// A fit below a rough parent is not rough when it finds its whole place itself. It is when it keeps
@@ -547,12 +763,10 @@ impl Workspace {
     }
 
     /// Whether `key` stands on a search whose best pose left the scan far from its reference.
+    ///
+    /// A best-fit is judged itself. Any other alignment has the doubt of what it was made from, until a fit clears it.
     pub fn is_poor_fit(&self, key: Uuid) -> bool {
-        self.what_places(key).into_iter().any(|k| {
-            let warned = |o: &Fields| matches!(o.get("warnings"), Some(V::Arr(w)) if w.contains(&text(POOR_FIT)));
-            self.rough.get(&k).is_some_and(|d| d.poor_fit)
-                || matches!(self.runs.get(&k), Some((_, _, V::Obj(result))) if warned(result))
-        })
+        self.has_doubt(key, POOR_FIT) || self.rough.get(&key).is_some_and(|d| d.poor_fit)
     }
 
     /// Whether the place of `key` comes from a 3-2-1 whose version put the origin where the elements were probed. Which
@@ -580,14 +794,23 @@ impl Workspace {
         for _ in 0..=self.model.len() {
             let Some(key) = next else { break };
             out.push(key);
-            let Some((command, params, result)) = self.runs.get(&key) else { break };
-            let some = |v: Option<&V>| matches!(v, Some(V::Arr(a)) if !a.is_empty());
-            let open = matches!(result, V::Obj(o) if some(o.get("free_dof")));
-            let held = some(params.get("dof_locks")) || params.get("mode") == Some(&text("2d")) || open;
+            if !self.runs.contains_key(&key) {
+                break;
+            }
             let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
-            next = parent.filter(|_| held || command == crate::SET_MATRIX || self.was_moved(key));
+            next = parent.filter(|_| self.keeps_its_parent(key) || self.was_moved(key));
         }
         out
+    }
+
+    /// Whether the run of `key` left some of its place to the parent: by locks, in 2D, where nothing held a direction,
+    /// or because it was stated on top of it.
+    pub(crate) fn keeps_its_parent(&self, key: Uuid) -> bool {
+        let Some((command, params, result)) = self.runs.get(&key) else { return false };
+        let some = |v: Option<&V>| matches!(v, Some(V::Arr(a)) if !a.is_empty());
+        let open = matches!(result, V::Obj(o) if some(o.get("free_dof")));
+        let held = some(params.get("dof_locks")) || params.get("mode") == Some(&text("2d")) || open;
+        held || command == crate::SET_MATRIX
     }
 
     /// Exact replay: solves again and refuses an event that is not the same in every byte.
@@ -595,12 +818,24 @@ impl Workspace {
         let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
         let actor = crate::adopt::recorded(&o)?;
         let mut stage = self.clone();
-        let result = stage.run_solver(
+        let result = stage.run_named(
             string(field(&o, "command")?)?,
             Some(id(field(&o, "entity")?)?),
             field(&o, "params")?,
             sources,
             actor,
+            Recorded {
+                name: o.get("name").map(string).transpose()?,
+                lock_frame_adopted: match field(&o, "result")? {
+                    V::Obj(r) => r.get(LOCK_FRAME_ADOPTED),
+                    _ => None,
+                },
+                judged: o.contains_key("doubts"),
+                looks_around: match field(&o, "result")? {
+                    V::Obj(r) => r.get("algorithm").is_none_or(|a| string(a).is_ok_and(bestfit::looks_around)),
+                    _ => true,
+                },
+            },
         )?;
         if stage.journal.last().map(Vec::as_slice) != Some(event) {
             return Err(EditError::new("replay_mismatch"));
@@ -610,16 +845,45 @@ impl Workspace {
     }
 
     /// Brings back the residual report and the diagnostics of a restored run by solving it again. A
-    /// report that is not the recorded one is refused (`report_changed`).
+    /// report that is not the recorded one is refused (`report_changed`), and so is a run of an earlier version
+    /// of its algorithm (`algorithm_changed`): the alignment stays as it is, but its report cannot be made again.
     pub fn rehydrate(&mut self, key: Uuid, sources: &Sources) -> R<()> {
         let a = self.model.get(&key).ok_or_else(missing)?;
         let report = *a.report();
         let Some(recipe) = self.recipes.get(&key).filter(|_| self.reports.get(&report.id).is_none()) else {
             return Ok(());
         };
-        let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place })?;
+        let made = a.algorithm().to_string();
+        if !crate::library::available(&recipe.command, &made) {
+            let now = command_def(recipe.command.trim_end_matches("@1")).map_err(|_| invalid())?;
+            let now: Vec<_> = now.algorithms.iter().map(ToString::to_string).collect();
+            let typed =
+                command_def(recipe.command.trim_end_matches("@1")).map(|d| d.id.replace('.', " ").replace('_', "-"));
+            let why = format!(
+                "it was made by {made}, and now there is {}. Its place stays as it was, but only the version that made it \
+                 can show its residuals. Run `fid {}` again with the same elements to get an alignment that has them",
+                now.join(" and "),
+                typed.unwrap_or_default()
+            );
+            return Err(EditError::with("algorithm_changed", text(&why)));
+        }
+        let solved = solve(
+            &recipe.command,
+            &Call {
+                p: &recipe.params,
+                sources,
+                place: recipe.place,
+                judged: false,
+                looks_around: bestfit::looks_around(&made),
+                chosen: recipe.chosen,
+            },
+        )?;
         if report_reference(&solved.report, solved.diagnostics.as_ref()) != report {
-            return Err(EditError::new("report_changed"));
+            return Err(EditError::said(
+                "report_changed",
+                "the report that belongs to this alignment cannot be made again from the elements. Run the method \
+                 again to get one",
+            ));
         }
         self.reports.insert(report.id, solved.report).map_err(aligned)?;
         if let Some(d) = solved.diagnostics {
@@ -680,8 +944,18 @@ impl Workspace {
             stage.states.insert(item.id, state);
             // The figures of the first run are not those of this one. What it was stays.
             if let Some((_, _, V::Obj(result))) = stage.runs.get_mut(&item.id) {
-                result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings"));
+                result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings" | "start" | "outcome"));
             }
+            // Nobody has looked at the new place.
+            if stage.runs.get(&item.id).is_some_and(|r| r.0 == BESTFIT_CMD || r.0 == PREALIGN_CMD) {
+                let judged = stage.judged.entry(item.id).or_default();
+                judged.retain(|d| {
+                    [crate::doubts::COVERS_PART, crate::FITS_ANOTHER_WAY].contains(&crate::doubts::code(d))
+                });
+                judged.push(crate::doubts::solved_again());
+            }
+            // Neither are the other poses of a search.
+            stage.remember(item.id);
             let parent = stage.composed(stage.model.get(&item.id).and_then(|a| a.parent().map(|p| p.id)))?;
             if let Some(recipe) = stage.recipes.get_mut(&item.id) {
                 recipe.place = Place { parent, lock: lock_frame(&recipe.params, &tree)? };
@@ -736,6 +1010,10 @@ impl AlignmentSolver for Recipes {
             .recipe()
             .and_then(|d| self.recipes.get(&d))
             .ok_or_else(|| SolverError::from_run("recipe_missing"))?;
+        // Another version could give another pose under the name of this one.
+        if !crate::library::available(&recipe.command, &self.algorithm.to_string()) {
+            return Err(SolverError::from_run("algorithm_changed"));
+        }
         let call = Call {
             p: &recipe.params,
             sources: &self.sources,
@@ -743,9 +1021,12 @@ impl AlignmentSolver for Recipes {
                 parent: parent.copied(),
                 lock: lock_frame(&recipe.params, &self.tree).map_err(|e| SolverError::from_run(&e.code))?,
             },
+            judged: false,
+            looks_around: bestfit::looks_around(&self.algorithm.to_string()),
+            chosen: recipe.chosen,
         };
         let solved = solve(&recipe.command, &call).map_err(|e| SolverError::from_run(&e.code))?;
-        if solved.inputs != inputs || solved.params != *params || solved.algorithm != self.algorithm.to_string() {
+        if solved.inputs != inputs || solved.params != *params {
             return Err(SolverError::from_run("stale_input"));
         }
         Ok(SolverOutput {
@@ -767,14 +1048,15 @@ impl AlignmentSolver for Recipes {
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let bad = || DefError::Json("align");
     let V::Obj(mut o) = fid_canon::parse(include_bytes!("defs.json")).map_err(|_| bad())? else { return Err(bad()) };
-    let (Some(V::Obj(common)), Some(V::Arr(runs)), Some(V::Arr(plain))) =
-        (o.remove("common"), o.remove("commands"), o.remove("plain"))
+    let (Some(V::Obj(common)), Some(V::Obj(asked)), Some(V::Arr(runs)), Some(V::Arr(plain))) =
+        (o.remove("common"), o.remove("common_params"), o.remove("commands"), o.remove("plain"))
     else {
         return Err(bad());
     };
     let none = Fields::new();
-    let all = runs.into_iter().map(|c| (c, &common)).chain(plain.into_iter().map(|c| (c, &none)));
-    all.map(|(c, common)| definition(c, common).ok_or_else(bad).and_then(CommandDef::from_value)).collect()
+    let all = runs.into_iter().map(|c| (c, &common, &asked)).chain(plain.into_iter().map(|c| (c, &none, &none)));
+    all.map(|(c, common, asked)| definition(c, common, asked).ok_or_else(bad).and_then(CommandDef::from_value))
+        .collect()
 }
 
 /// The definition of the command named `id`.
@@ -783,17 +1065,22 @@ pub(crate) fn command_def(id: &str) -> Result<CommandDef, DefError> {
 }
 
 /// A command as it stands in `defs.json`, with what every command here has in common.
-fn definition(command: V, common: &Fields) -> Option<V> {
+fn definition(command: V, common: &Fields, asked: &Fields) -> Option<V> {
     let V::Obj(mut c) = command else { return None };
     let (Some(V::Obj(mut params)), Some(V::Obj(mut result)), Some(required)) =
         (c.remove("params"), c.remove("result"), c.remove("required"))
     else {
         return None;
     };
-    let gives = c.remove("gives").unwrap_or_else(|| V::Arr(vec![text("report_digest"), text("transform")]));
+    let gives = c.remove("gives").unwrap_or_else(|| {
+        // A program names the new alignment in its later steps, so it has to be promised.
+        let always = ["alignment", "digest", "report_digest", "status", "transform"];
+        V::Arr(always.iter().map(|k| text(k)).collect())
+    });
     for (k, v) in common {
         result.entry(k.clone()).or_insert_with(|| v.clone());
     }
+    params.extend(asked.clone());
     // The stopping criteria describe themselves, with the default the solver uses.
     for c in STOP_CRITERIA_DECL {
         if let Some(V::Obj(p)) = params.get_mut(c.name) {

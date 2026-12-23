@@ -142,7 +142,7 @@ fn the_fixture_scan_returns_to_its_place() {
     let (distance, angle) = errors(&p, made[0], &truth, off);
     assert!(distance < 1e-9 && angle < 1e-9, "{distance} {angle}");
     let registration = field(&report, "registration");
-    assert_eq!(string(field(registration, "algorithm_id")), "align.bestfit.point_to_plane@1.0.0");
+    assert_eq!(string(field(registration, "algorithm_id")), "align.bestfit.point_to_plane@1.1.0");
     assert_eq!(string(field(registration, "status")), "converged");
     let pair = &list(field(registration, "pairs"))[0];
     // The scans share 121 of the 187 lattice points of scan 1.
@@ -165,6 +165,7 @@ fn the_fixture_scan_returns_to_its_place() {
     // In words with the direction: the scans lie nearly in the plane z = 0, so a shift in it is weak.
     let words = string(field(&report, "weakness")).to_string();
     assert!(words.starts_with("the scans hardly fix the pose: along ("), "{words}");
+    assert!(words.contains("Nothing in the scans stops it that way, or says how far it can move"), "{words}");
     let along: Vec<f64> = words.split(['(', ')']).nth(1).unwrap().split(", ").map(|v| v.parse().unwrap()).collect();
     assert!(along[2].abs() < 0.3, "{words}");
     let said = fid_canon::CValue::Arr(vec![fid_canon::CValue::Str("weak_pose".into()), fid_canon::CValue::Str(words)]);
@@ -221,7 +222,7 @@ fn one_command_registers_two_noisy_scans() {
     assert_eq!(field(&report, "weakness"), &fid_canon::CValue::Null);
     assert!(num(field(&report, "condition_number")) < 100.);
     let registration = field(&report, "registration");
-    assert_eq!(string(field(registration, "algorithm_id")), "align.bestfit.point_to_plane@1.0.0");
+    assert_eq!(string(field(registration, "algorithm_id")), "align.bestfit.point_to_plane@1.1.0");
     let pair = &list(field(registration, "pairs"))[0];
     assert!((0.3..0.4).contains(&metres(field(pair, "overlap"))));
     // Both scans are noisy, so a residual has 1.4 times the noise of one.

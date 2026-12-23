@@ -4,6 +4,11 @@
 mod common;
 use common::*;
 use fid_bus::policy::fs::Roots;
+use fid_bus::{
+    error::{BusError, Detail, ValidationReason},
+    unit::Normalised,
+    validate::{Compiled, Hooks, RefLookup},
+};
 use fid_bus_api::PortKind;
 use fid_canon::CValue as V;
 use fid_cli::{
@@ -52,16 +57,38 @@ fn call(base: &Path, command: &str, params: &[(&str, V)]) -> Envelope {
         send(&mut open.as_mut().unwrap().1, command, obj(params))
     })
 }
+struct NoHooks;
+
+impl Hooks for NoHooks {
+    fn literal(&self, _: &str, _: &V) -> Result<Normalised, BusError> {
+        Err(BusError::Validation(ValidationReason::UnitMismatch, Detail::new("no quantity literals")))
+    }
+
+    fn entity(&self, _: &str) -> RefLookup {
+        RefLookup::Missing
+    }
+}
+/// `result`, when it is what the registry says about the results of `command`. The next step of a program and an AI
+/// client know only that, so what every call gives has to be promised there.
+fn as_promised(command: &str, result: V) -> V {
+    let defs = fid_align::command_defs().unwrap().into_iter().chain(fid_align::workspace::command_defs().unwrap());
+    let Some(def) = defs.into_iter().find(|d| format!("{}@{}", d.id, d.major) == command) else { return result };
+    let schema = Compiled::compile(&def.result_schema).unwrap();
+    schema.evaluate(&result, &NoHooks).unwrap_or_else(|e| panic!("{command}: {e:?} in {result:?}"));
+    result
+}
 fn done(base: &Path, command: &str, params: &[(&str, V)]) -> V {
     let env = call(base, command, params);
     assert!(matches!(env.outcome, Outcome::Committed | Outcome::Computed), "{command}: {env:?}");
-    env.result.unwrap()
+    as_promised(command, env.result.unwrap())
 }
 /// A refusal that shows `code` and adds nothing to the journal.
 fn refused(base: &Path, command: &str, params: &[(&str, V)], code: &str) {
     let before = journal_headers(&base.join("p")).len();
     let env = call(base, command, params);
     assert!(env.error.is_some() && format!("{env:?}").contains(code), "{code}: {env:?}");
+    // In words, and not only a code or an ID.
+    assert!(env.error.as_ref().unwrap().message.split_whitespace().count() > 7, "{env:?}");
     assert_eq!(journal_headers(&base.join("p")).len(), before);
 }
 /// The project in the root `work`, files to import in the root `src`.
@@ -85,11 +112,14 @@ fn typed_by_person(base: &Path, argv: &[&str]) -> (ExitCode, Envelope) {
     typed_in(host(confirming_host(), PortKind::Cli, both(base)), &[argv, &["--confirm-human"]].concat())
 }
 fn typed_in(host: fid_compose::InProcessHost, argv: &[&str]) -> (ExitCode, Envelope) {
+    typed_with(host, argv, "")
+}
+fn typed_with(host: fid_compose::InProcessHost, argv: &[&str], input: &str) -> (ExitCode, Envelope) {
     close();
     let argv: Vec<String> =
         argv.iter().chain(&["--project", "root:work/p", "--json"]).map(|a| (*a).to_string()).collect();
     let tree = workspace_tree().unwrap();
-    let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+    let mut args = Args { stdin: &mut input.as_bytes(), handles: &mut NoFiles };
     let timeout = Duration::from_secs(60);
     let d = Dispatch { tree: &tree, version: "0.0.1", args: &mut args, gate: &PreSend, timeout };
     let (mut out, mut err) = (vec![], vec![]);
@@ -103,7 +133,11 @@ fn typed_in(host: fid_compose::InProcessHost, argv: &[&str]) -> (ExitCode, Envel
 fn ran(base: &Path, argv: &[&str]) -> V {
     let (exit, env) = typed(base, argv);
     assert_eq!(exit, ExitCode::Success, "{:?} {:?}", env.error, argv);
-    env.result.unwrap()
+    let result = env.result.unwrap();
+    if argv.contains(&"--dry-run") {
+        return result;
+    }
+    as_promised(&format!("{}@1", argv[..2].join(".").replace('-', "_")), result)
 }
 
 fn at<'a>(v: &'a V, path: &[&str]) -> &'a V {
@@ -145,7 +179,9 @@ impl Pose {
         )
     }
     fn of(result: &V) -> Pose {
-        let row = |v: &V| -> P3 { arr(v).iter().map(num).collect::<Vec<_>>().try_into().unwrap() };
+        // Some commands write the bits of a number.
+        let either = |v: &V| if matches!(v, V::Str(_)) { f64_of(v) } else { num(v) };
+        let row = |v: &V| -> P3 { arr(v).iter().map(either).collect::<Vec<_>>().try_into().unwrap() };
         let r: Vec<P3> = arr(at(result, &["transform", "r"])).iter().map(row).collect();
         Pose(r.try_into().unwrap(), row(at(result, &["transform", "t"])))
     }
@@ -276,7 +312,8 @@ fn a_displaced_scan_is_recovered_from_the_command_line() {
     assert_eq!(arr(&listed).len(), 2);
     let stored = ran(&base, &["align", "get-alignment", "--id", &id]);
     assert_eq!(text_at(&stored, &["parent", "id"]).as_ref(), Some(&rough_id));
-    assert_eq!(text_at(&stored, &["provenance", "state"]).as_deref(), Some("proposed"));
+    assert_eq!(text_at(&stored, &["provenance", "kind"]).as_deref(), Some("script"));
+    assert_eq!(text_at(&stored, &["provenance", "state"]), None, "nothing waits for a person");
     let read = ran(&base, &["align", "get-residuals", "--alignment", &id, "--summary-only", "true"]);
     assert_eq!(num(at(&read, &["summary", "n_used"])), truth.len() as f64);
     assert!(num(at(&read, &["summary", "max_abs", "value"])) < 1e-9);
@@ -369,7 +406,7 @@ fn a_321_on_three_planes_has_its_origin_in_the_corner() {
         let made = ran(&base, &["align", "run-321", "--primary", "top", "--secondary", front, "--tertiary", "end"]);
         let at_corner = Pose::of(&made).apply(corner);
         assert!(at_corner.iter().all(|x| x.abs() < 1e-12), "{front}: {at_corner:?}");
-        assert!(text_at(&made, &["algorithm"]).unwrap().ends_with("@1.1.0"));
+        assert!(text_at(&made, &["algorithm"]).unwrap().ends_with("@1.2.0"));
     }
     refused(&base, "align.run_321@1", &features(["top", "front", "part of the front"]), "tertiary_fixes_nothing");
     close();
@@ -461,12 +498,36 @@ fn the_options_of_a_surface_best_fit() {
     let locks = V::Arr(["tx", "ty", "rz"].map(s).to_vec());
     let locked = Pose::of(&done(&base, run, &with(&[("dof_locks", locks), ("outlier_gate", V::Num(0.009))])));
     assert_eq!((locked.1[0], locked.1[1], locked.0[1][0]), (0.0, 0.0, 0.0));
+    // The metric is point to plane when none is named; point to point ends at the same place (D-092). Both say
+    // how near they are, and what the solver held.
+    let without: Vec<_> =
+        with(&[("outlier_gate", V::Num(0.009))]).into_iter().filter(|(k, _)| *k != "metric").collect();
+    let default = done(&base, run, &without);
+    assert_eq!(at(&default, &["transform"]), at(&gated, &["transform"]));
+    assert_eq!(text_at(&default, &["algorithm"]).as_deref(), Some("align.bestfit.point_to_plane@1.2.0"));
+    let locks = V::Arr(vec![s("tz")]);
+    let gate = V::Num(0.009);
+    let pointed = with(&[("metric", s("point_to_point")), ("outlier_gate", gate), ("dof_locks", locks)]);
+    let pointed = done(&base, run, &pointed);
+    assert_eq!((text_at(&pointed, &["status"]).as_deref(), at(&pointed, &["advice"])), (Some("ok"), &V::Null));
+    assert_eq!(num(at(&pointed, &["lock_frame_params", "tz"])).to_bits(), 0);
+    for made in [&default, &pointed] {
+        let rest = |k: &str| num(at(made, &["estimated_rest", k]));
+        assert!(rest("translation") > 0.0 && rest("translation") <= 1e-9 && rest("rotation") <= 1e-9, "{made:?}");
+        assert!(text_at(made, &["estimated_rest_note"]).unwrap().contains("not a proven bound"));
+    }
 
     let short = done(&base, run, &with(&[("max_iterations", V::Num(1.))]));
     assert_eq!(text_at(&short, &["status"]).as_deref(), Some("not_converged"));
     assert_eq!(text_at(&short, &["stop_reason"]).as_deref(), Some("stopped(max_iterations)"));
+    assert_eq!(at(&short, &["estimated_rest"]), &V::Null, "one step says nothing about the next");
+    assert!(text_at(&short, &["advice"]).unwrap().contains("raise max_iterations"));
     let id = text_at(&short, &["alignment"]).unwrap();
-    refused(&base, run, &with(&[("parent", s(&id))]), "parent_unusable");
+    // Whoever goes on from it hears what to do, and hears it at once.
+    for (command, call) in [(run, with(&[("parent", s(&id))])), ("align.set_active@1", vec![("alignment", s(&id))])] {
+        refused(&base, command, &call, "the fit did not settle");
+        refused(&base, command, &call, "--translation-tol 0.0001mm");
+    }
     let history = done(&base, "align.get_diagnostics@1", &[("alignment", s(&id))]);
     assert!(format!("{history:?}").contains("max_iterations"));
 
@@ -524,6 +585,47 @@ fn the_active_alignment_and_a_comparison() {
     assert!((num(at(&apart, &["translation_length"])) - 2f64.sqrt()).abs() < 1e-15);
     assert!((num(at(&apart, &["rotation_angle"])) - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
     assert_eq!(journal_headers(&base.join("p")).len(), before + 3, "a comparison journals nothing");
+
+    // Names as typed and as the list shows them.
+    let given = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+    let more = ["--direction", "data_to_reference", "--matrix", "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1"];
+    let named = [&given[..], &more, &["--name", "Part 7"]].concat();
+    assert_eq!(text_at(&ran(&base, &named), &["name"]).as_deref(), Some("Part 7"));
+    let (exit, again) = typed(&base, &named);
+    let message = again.error.unwrap().message;
+    assert!(exit != ExitCode::Success && message.contains("name_exists: Part 7: this name is taken"), "{message}");
+    let list = ran(&base, &["align", "list-alignments"]);
+    let list = if let V::Arr(rows) = &list { rows.clone() } else { arr(at(&list, &["alignments"])).to_vec() };
+    let names: Vec<_> = list.iter().map(|r| text_at(r, &["name"]).unwrap()).collect();
+    assert_eq!(names, ["Matrix 1", "Matrix 2", "Matrix 3", "Matrix 4", "Part 7"]);
+    // What a refusal says is true, and following it helps.
+    let says = |argv: &[&str], words: &[&str], not: &[&str]| {
+        let (exit, env) = typed(&base, argv);
+        let message = env.error.map_or_else(String::new, |e| e.message);
+        assert!(exit != ExitCode::Success && words.iter().all(|w| message.contains(w)), "{words:?}: {message}");
+        assert!(not.iter().all(|w| !message.contains(w)), "{message}");
+    };
+    ran(&base, &["align", "create-frame", "--name", "table", "--mode", "nested"]);
+    let pair = |p: &str| format!(r#"{{"measured":[{p}],"reference":[{p}]}}"#);
+    let pairs = ["0,0,0", r#""1m",0,0"#, r#"0,"1m",0"#, r#"0,0,"1m""#].map(pair);
+    let mut locked = vec!["align", "run-point-pairs", "--dof-locks", "rz"];
+    locked.extend(pairs.iter().flat_map(|p| ["--pairs", p.as_str()]));
+    says(
+        &[&locked[..], &["--lock-frame", "nope"]].concat(),
+        &["frame_not_found", "by its name and not by its ID"],
+        &[],
+    );
+    ran(&base, &[&locked[..], &["--lock-frame", "table"]].concat());
+    says(&["align", "create-frame", "--name", "", "--mode", "nested"], &["invalid_name", "1 to 255"], &["rotation"]);
+    let save = ["align", "save-alignment", "--alignment", &first, "--name"];
+    says(&[&save[..], &["my jig"]].concat(), &["invalid_name", "1 to 128"], &["256"]);
+    ran(&base, &[&save[..], &["jig"]].concat());
+    says(&[&save[..], &["jig"]].concat(), &["name_exists", "--replace"], &[]);
+    let jog = ["align", "recall-alignment", "--name", "jog"];
+    says(&jog, &["not_found", "The saved ones are: jig"], &["list-frames"]);
+
+    let taken = [("mode", s("nested")), ("name", s("Part 7"))];
+    refused(&base, "align.create_frame@1", &taken, "frame_name_exists");
 
     // The pointer goes with the alignment it names.
     done(&base, "align.delete_alignment@1", &[("alignment", s(&second))]);
@@ -857,6 +959,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
             let more = ["--max-distance", "5 mm", "--max-angle", "180 deg", "--alignment", alignment];
             at(&ran(&base, &[&argv[..], &more].concat()), &["report", "alignment", "warnings"]).clone()
         };
+        // It has some hundred points only, which is a note and no warning.
         assert_eq!(warned(&scan, &fine), V::Arr(vec![]));
         let second = self::given(&base, "second part", &points[..20]);
         assert_eq!(warned(&second, &fine), V::Arr(vec![s("actual_not_an_input")]));
@@ -880,7 +983,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let argv = ["align", "create-frame", "--name", "taken", "--mode", "from_alignment", "--source", &cut];
         let made_frame = ran(&base, &argv);
         assert_eq!(at(&made_frame, &["status"]), &s("not_converged"));
-        assert_eq!(at(&made_frame, &["warnings"]), &V::Arr(vec![s("alignment_not_usable")]));
+        assert_eq!(at(&made_frame, &["warnings"]), &V::Arr(vec![s("alignment_not_usable"), s("fit_not_checked")]));
         let taken = text_at(&made_frame, &["id"]).unwrap();
         // The figures of the run say themselves that they are not those of a finished fit.
         for read in ["get-residuals", "get-diagnostics"] {
@@ -911,6 +1014,19 @@ fn a_comparison_is_made_in_the_active_alignment() {
         done(&base, "align.delete_alignment@1", &[("alignment", s(&quick)), ("mode", s("cascade"))]);
         says(&["compare", "surface-bin", "--field", &field(&rough), "--bands", "0,10um"], "field_not_found");
 
+        // A comparison in a frame that was taken from the alignment, and in one below that frame.
+        let frame =
+            |argv: &[&str]| text_at(&ran(&base, &[&["align", "create-frame"][..], argv].concat()), &["id"]).unwrap();
+        let snap = frame(&["--name", "snap", "--mode", "from_alignment", "--source", &id]);
+        let below = frame(&["--name", "below", "--mode", "nested", "--parent-frame", &snap]);
+        let in_frames = [&snap, &below].map(|f| field(&ran(&base, &[&compare[..], &["--alignment", f]].concat())));
+        for f in &in_frames {
+            let warnings = arr(at(&bins(f), &["alignment", "warnings"])).to_vec();
+            assert_eq!(warnings, [s("alignment_without_inputs")], "that a script made the frames is no doubt");
+        }
+        let states = || in_frames.each_ref().map(|f| text_at(&bins(f), &["alignment_state"]).unwrap());
+        assert_eq!(states(), ["current", "current"]);
+
         // The alignment moves below another one. It is outdated, and an earlier comparison in it does not
         // make it usable; the earlier result itself stays.
         let matrix = "1,0,0,5,0,1,0,0,0,0,1,0,0,0,0,1";
@@ -930,6 +1046,8 @@ fn a_comparison_is_made_in_the_active_alignment() {
         says(&[&compare[..], &["--alignment", &id]].concat(), "alignment_not_usable");
         assert_eq!(hits(&aligned), points.len() as f64);
         assert_eq!(at(&bins(&field(&aligned)), &["alignment_state"]), &s("outdated"));
+        // The frames say the same of what was compared in them, as they refuse any new comparison.
+        assert_eq!(states(), ["outdated", "outdated"]);
         // A frame that hangs on it is no way round, neither below it nor taken from it.
         for how in [["--mode", "nested", "--parent-alignment"], ["--mode", "from_alignment", "--source"]] {
             let frame = ran(&base, &[&["align", "create-frame", "--name", how[1]][..], &how, &[&id]].concat());
@@ -948,56 +1066,73 @@ fn a_comparison_is_made_in_the_active_alignment() {
         // Deleted, it is not found, though the journal still has comparisons in it.
         done(&base, "align.delete_alignment@1", &[("alignment", s(&id)), ("mode", s("cascade"))]);
         says(&[&compare[..], &["--alignment", &id]].concat(), "not_found");
+        assert_eq!(states(), ["outdated", "outdated"], "also when the alignment is gone");
         close();
         std::fs::remove_dir_all(base).unwrap();
     }
 }
 
-/// ALN.MODEL.ADOPT as typed: what a script made is a proposal of the script, and a script, an agent or a person adopts
-/// it. The record says which of them it was, both times (D-072).
+/// ALN.MODEL.ADOPT as typed (D-072): what a script made counts, a script accepts it like a person, and the record says
+/// who it was.
 #[test]
-fn whoever_adopts_what_a_script_proposed_is_named() {
+fn a_script_accepts_and_the_record_says_so() {
     let base = temp_dir("align-adopt");
-    new_project(&base);
+    let dir = new_project(&base);
     let argv = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
     let more = ["--direction", "data_to_reference", "--matrix", "1,0,0,5,0,1,0,0,0,0,1,0,0,0,0,1"];
-    let made = || text_at(&ran(&base, &[&argv[..], &more].concat()), &["alignment"]).unwrap();
-    let shown = |id: &str| {
-        let read = done(&base, "align.get_alignment@1", &[("id", s(id))]);
-        let row = |r: &&V| text_at(r, &["id"]).as_deref() == Some(id);
+    let made = ran(&base, &[&argv[..], &more].concat());
+    let id = text_at(&made, &["alignment"]).unwrap();
+    let custody = || {
         let listed = ran(&base, &["align", "list-alignments"]);
-        assert_eq!(at(arr(&listed).iter().find(row).unwrap(), &["custody"]), at(&read, &["custody"]));
-        (at(&read, &["custody"]).clone(), text_at(&read, &["digest"]).unwrap())
+        let row = &arr(&listed)[0];
+        let read = done(&base, "align.get_alignment@1", &[("id", s(&id))]);
+        assert_eq!(at(row, &["custody"]), at(&read, &["custody"]));
+        assert!(!format!("{read:?}").contains("proposed"), "{read:?}");
+        (at(row, &["custody"]).clone(), text_at(row, &["digest"]).unwrap())
     };
-    let is = |custody: &V, key: &str| text_at(custody, &[key]).unwrap_or_default();
-    let id = made();
-    let (before, digest) = shown(&id);
-    assert_eq!((is(&before, "state"), is(&before, "kind")), ("proposed".into(), "script".into()), "{before:?}");
-    assert_eq!(text_at(&before, &["session"]), None, "a script has no session as an agent has one");
+    let (before, digest) = custody();
+    assert_eq!(text_at(&before, &["kind"]).as_deref(), Some("script"));
+    assert!(text_at(&before, &["session"]).is_none() && text_at(&before, &["principal"]).is_some());
 
+    let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
     let stale =
         ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &format!("sha256:{}", "0".repeat(64))];
-    let (exit, answer) = typed(&base, &stale);
-    assert!(exit != ExitCode::Success && format!("{answer:?}").contains("digest_mismatch"), "{answer:?}");
-    // The script itself, without anybody to confirm anything.
-    let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
-    let (exit, answer) = typed(&base, &adopt);
-    assert_eq!(exit, ExitCode::Success, "{answer:?}");
-    let (after, same) = shown(&id);
-    assert_eq!((is(&after, "state"), is(&after, "adopted_by_kind"), same), ("adopted".into(), "script".into(), digest));
-    assert!(is(&after, "adopted_at").ends_with('Z'));
-
-    // A person. The first command of class W3 protects the main branch, and a script goes on working there.
-    let id = made();
-    let digest = shown(&id).1;
+    let headers = journal_headers(&dir).len();
+    let (exit, shown) = typed(&base, &stale);
+    assert!(exit != ExitCode::Success && format!("{shown:?}").contains("digest_mismatch"), "{shown:?}");
+    assert_eq!(journal_headers(&dir).len(), headers);
+    ran(&base, &adopt);
+    let (after, same) = custody();
+    assert_eq!(same, digest);
+    assert_eq!(text_at(&after, &["adopted_by"]), text_at(&before, &["principal"]));
+    assert_eq!(text_at(&after, &["adopted_by_kind"]).as_deref(), Some("script"), "it never says that it was a person");
+    assert!(text_at(&after, &["adopted_at"]).unwrap().ends_with('Z'));
+    // It is a change of the project like others, so that it can be taken back.
+    ran(&base, &["journal", "undo"]);
+    assert_eq!(custody().0, before);
     close();
-    let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
-    let (exit, answer) = typed_by_person(&base, &adopt);
-    assert_eq!(exit, ExitCode::Success, "{answer:?}");
-    assert_eq!(is(&shown(&id).0, "adopted_by_kind"), "human");
+    let (exit, shown) = typed_by_person(&base, &adopt);
+    assert_eq!(exit, ExitCode::Success, "{shown:?}");
+    assert_eq!(text_at(&custody().0, &["adopted_by_kind"]).as_deref(), Some("human"));
 
+    // The same with a frame, and nothing that is made with it is marked.
+    let made = ran(&base, &["align", "create-frame", "--name", "jig", "--mode", "nested"]);
+    let frame = || at(&arr(at(&ran(&base, &["align", "list-frames"]), &["frames"]))[0], &[]).clone();
+    let (jig, id) = (frame(), text_at(&made, &["id"]).unwrap());
+    assert_eq!(text_at(&jig, &["custody", "kind"]).as_deref(), Some("script"));
+    assert_eq!((at(&jig, &["warnings"]), at(&made, &["warnings"])), (&V::Arr(vec![]), &V::Arr(vec![])));
+    let pair = |p: [f64; 3]| {
+        obj(&[("measured", V::Arr(p.map(V::Num).to_vec())), ("reference", V::Arr(p.map(V::Num).to_vec()))])
+    };
+    let pairs = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(pair).to_vec();
+    let locks = V::Arr(vec![s("rz")]);
+    let run = [("pairs", V::Arr(pairs)), ("dof_locks", locks), ("lock_frame", s("jig"))];
+    assert!(!format!("{:?}", done(&base, "align.run_point_pairs@1", &run)).contains("adopted"));
+    let digest = text_at(&jig, &["digest"]).unwrap();
+    ran(&base, &["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest]);
+    assert_eq!(text_at(&frame(), &["custody", "adopted_by_kind"]).as_deref(), Some("script"));
+    close();
     // An agent, on its own branch: also what it made itself.
-    close();
     let program = Composition::workspace().unwrap();
     let mut agent = InProcessHost::with_agent(plain_host(), "Claude", both(&base), program).unwrap();
     agent.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
@@ -1076,6 +1211,12 @@ fn a_length_with_a_unit_is_not_converted_twice() {
     assert_eq!(x(&done(&base, "align.create_frame@1", &call), "transform"), 0.01);
     let (exit, env) = typed_as("no", Some("in"));
     assert!(exit != ExitCode::Success && format!("{env:?}").contains("every length has its own unit"), "{env:?}");
+    refused(
+        &base,
+        "align.create_frame@1",
+        &[("name", s("no")), ("mode", s("nested")), ("unit", s("furlong"))],
+        "furlong",
+    );
     // Read again from the journal, the frames are where they were made.
     let listed = ran(&base, &["align", "list-frames"]);
     assert_eq!(arr(at(&listed, &["frames"])).len(), 8);
@@ -1086,6 +1227,134 @@ fn a_length_with_a_unit_is_not_converted_twice() {
     let zero = ["--mode", "nested", "--translate", "10mm", "--translate", "0", "--translate", "0", "--unit", "mm"];
     let (_, env) = typed(&base, &[&["align", "create-frame", "--name", "z"][..], &zero].concat());
     assert_eq!(x(&env.result.unwrap_or_else(|| panic!("{:?}", env.error)), "transform"), 0.01);
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Six points on three faces of a block, each a set of its own, and the block turned and moved.
+fn six_points(base: &Path) -> (Vec<(String, P3, P3)>, Pose) {
+    let moved = Pose::new([0.2, 1.0, -0.3], 0.01, [4e-4, -3e-4, 2e-4]);
+    let rows: [(P3, P3); 6] = [
+        ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.1, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.08, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, -0.02], [0.0, 1.0, 0.0]),
+        ([0.1, 0.0, -0.02], [0.0, 1.0, 0.0]),
+        ([0.0, 0.04, -0.02], [1.0, 0.0, 0.0]),
+    ];
+    let one = |(i, (p, n)): (usize, (P3, P3))| (given(base, &format!("p{i}"), &[moved.apply(p)]), p, n);
+    (rows.into_iter().enumerate().map(one).collect(), moved)
+}
+/// The parameters of `align.run_321_iterative@1` and `align.run_rps_vector@1` for these points.
+fn rps_calls(points: &[(String, P3, P3)]) -> [(&'static str, Vec<(&'static str, V)>); 2] {
+    let group = |r: std::ops::Range<usize>| {
+        let row =
+            |(id, p, n): &(String, P3, P3)| obj(&[("point", s(id)), ("nominal", point(*p)), ("direction", point(*n))]);
+        V::Arr(points[r].iter().map(row).collect())
+    };
+    let row = |(i, (id, p, n)): (usize, &(String, P3, P3))| {
+        let source = obj(&[("Hit", obj(&[("element", s(id))]))]);
+        let name = s(&format!("n{i}"));
+        let (nominal, vector) = (point(*p), point(*n));
+        obj(&[("name", name), ("nominal", nominal), ("vector", vector), ("locked", V::Bool(true)), ("source", source)])
+    };
+    let all = V::Arr(points.iter().enumerate().map(row).collect());
+    [
+        (
+            "align.run_321_iterative@1",
+            vec![("primary", group(0..3)), ("secondary", group(3..5)), ("tertiary", group(5..6))],
+        ),
+        ("align.run_rps_vector@1", vec![("points", all)]),
+    ]
+}
+
+/// Both RPS commands in a project: a dry run keeps nothing, a run is there when the project is opened again, and what
+/// is saved from it runs on the points of the next part.
+#[test]
+fn rps_runs_in_a_project() {
+    let base = project("align-rps");
+    let (points, moved) = six_points(&base);
+    let truth: Vec<P3> = points.iter().map(|p| p.1).collect();
+    let listed = |base: &Path| arr(&done(base, "align.list_alignments@1", &[])).len();
+    for (k, (command, call)) in rps_calls(&points).into_iter().enumerate() {
+        let entries = || journal_headers(&base.join("p")).len();
+        let before = entries();
+        close();
+        let argv = ["align", &command[6..command.len() - 2].replace('_', "-")].map(str::to_string);
+        let json = String::from_utf8(fid_canon::to_canonical_bytes(&obj(&call)).unwrap()).unwrap();
+        let (exit, dry) = typed_with(
+            host(plain_host(), PortKind::Cli, both(&base)),
+            &[&argv[0], &argv[1], "--dry-run", "--params", "-"],
+            &json,
+        );
+        assert_eq!((exit, dry.outcome), (ExitCode::Success, Outcome::DryRun), "{:?}", dry.error);
+        assert_eq!(entries(), before);
+        // The same as a parameter would say `committed` with nothing kept.
+        refused(&base, command, &[&call[..], &[("dry_run", V::Bool(true))]].concat(), "--dry-run");
+
+        let made = done(&base, command, &call);
+        assert!(miss(&Pose::of(&made), &moved, &truth) < 1e-9, "{command}");
+        close();
+        assert_eq!(listed(&base), 2 * k + 1, "{command}: read again from the journal");
+        let id = text_at(&made, &["id"]).unwrap();
+        done(&base, "align.save_alignment@1", &[("alignment", s(&id)), ("name", s(&format!("jig{k}")))]);
+        close();
+        let recalled = done(&base, "align.recall_alignment@1", &[("name", s(&format!("jig{k}")))]);
+        assert_eq!(text_at(&recalled, &["status"]).as_deref(), Some("ok"), "{recalled:?}");
+        close();
+        assert_eq!(listed(&base), 2 * k + 2);
+    }
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// The first alignment of a new project, whose points no alignment has used yet, as typed.
+#[test]
+fn an_rps_can_be_the_first_alignment_of_a_project() {
+    for which in 0..2 {
+        let base = project(&format!("first-rps-{which}"));
+        let (points, moved) = six_points(&base);
+        let truth: Vec<P3> = points.iter().map(|p| p.1).collect();
+        let (command, call) = rps_calls(&points)[which].clone();
+        let json = String::from_utf8(fid_canon::to_canonical_bytes(&obj(&call)).unwrap()).unwrap();
+        let name = command[6..command.len() - 2].replace('_', "-");
+        let cli = host(plain_host(), PortKind::Cli, both(&base));
+        let (exit, env) = typed_with(cli, &["align", &name, "--params", "-"], &json);
+        assert_eq!(exit, ExitCode::Success, "{command}: {:?}", env.error);
+        assert!(miss(&Pose::of(&env.result.unwrap()), &moved, &truth) < 1e-9, "{command}");
+        close();
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}
+
+/// JSON knows -0, and the journal writes it as 0. What a command makes has to be the same from both.
+#[test]
+fn a_negative_zero_does_not_close_the_project() {
+    let base = project("minus-zero");
+    let (points, _) = six_points(&base);
+    let zero = |x: f64| V::Num(if x == 0.0 { -0.0 } else { x });
+    let row = |p: P3| V::Arr(p.map(zero).to_vec());
+    let turn = V::Arr([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(row).to_vec());
+    let frame = [("name", s("z")), ("mode", s("nested")), ("rotation", turn), ("translate", row([0.0, 0.0, 0.0]))];
+    done(&base, "align.create_frame@1", &frame);
+    for (command, call) in rps_calls(&points) {
+        fn minus(v: &V) -> V {
+            match v {
+                V::Num(x) if *x == 0.0 => V::Num(-0.0),
+                V::Arr(a) => V::Arr(a.iter().map(minus).collect()),
+                V::Obj(o) => V::Obj(o.iter().map(|(k, v)| (k.clone(), minus(v))).collect()),
+                v => v.clone(),
+            }
+        }
+        let call: Vec<_> = call.iter().map(|(k, v)| (*k, minus(v))).collect();
+        done(&base, command, &call);
+    }
+    let pair = |p: P3| obj(&[("measured", row(p)), ("reference", row(p))]);
+    let pairs = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(pair).to_vec();
+    done(&base, "align.run_point_pairs@1", &[("pairs", V::Arr(pairs))]);
+    close();
+    assert_eq!(arr(at(&done(&base, "align.list_frames@1", &[]), &["frames"])).len(), 1);
+    assert_eq!(arr(&done(&base, "align.list_alignments@1", &[])).len(), 3);
     close();
     std::fs::remove_dir_all(base).unwrap();
 }

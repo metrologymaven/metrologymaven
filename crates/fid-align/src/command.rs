@@ -283,14 +283,26 @@ fn summary_schema() -> CValue {
                 ("parent", obj([("type", strs(&["string", "null"]))])),
                 ("status", status_schema("Alignment status.")),
                 ("active", obj([("type", text("boolean"))])),
+                ("name", obj([("type", strs(&["string", "null"])), ("description", text("The name in the project."))])),
                 ("coarse", obj([("type", text("boolean"))])),
                 ("poor_fit", obj([("type", text("boolean"))])),
+                ("doubts", obj([("type", text("array")), ("items", obj([("type", text("string"))]))])),
                 (crate::OLD_321_ORIGIN, obj([("type", text("string"))])),
+                (
+                    "fits_another_way",
+                    obj([
+                        ("type", text("boolean")),
+                        (
+                            "description",
+                            text("A search found another position that fits about as well; get-alignment shows it."),
+                        ),
+                    ]),
+                ),
                 (
                     "custody",
                     obj([
                         ("type", text("object")),
-                        ("description", text("Who stands behind it. state is human (a person made it), proposed (an agent or a script made or changed it and nobody has adopted it) or adopted. kind and adopted_by_kind say who that was: human, agent or script.")),
+                        ("description", text("Who made it, and if so who changed and who accepted it: principal and kind, human, agent or script.")),
                     ]),
                 ),
                 ("command", obj([("type", text("string"))])),
@@ -412,7 +424,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         def(
             "align.get_alignment",
             "Get alignment",
-            "Returns one alignment element with every stored field and its content digest.",
+            "Returns one alignment element with every stored field and its content digest, how it was made, where it puts \
+             the data, and in `statement` what to know before relying on it: its state, whether the part fits in \
+             other ways about as well (other_poses, with the residual of each and who chose this one, or that nobody \
+             searched), its uncertainty, and the warnings of all runs behind it in words.",
             get_params,
             get_result,
         )?,

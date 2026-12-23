@@ -83,3 +83,4 @@ Phase: GLOBAL, AMBIG and CORPUS are tagged P1b (scan-to-CAD, CONSTITUTION §7); 
 | ALN.PRE.AMBIG | Prealignment hints and ambiguity reporting (leaf) | 003 | none |
 | ALN.PRE.PAIRS | Picked point-pair initial alignment and quick alignment (leaf) | 005 006 | GOM.ALN.11, PW.ALN.01, SA.XFM.06 |
 | ALN.PRE.CORPUS | Prealignment test corpus, success metric and benchmark (leaf) | 002 007 | none |
+| ALN.PRE.FIT | Align a scan in one step: search then fit (open) | 001 003 | none |

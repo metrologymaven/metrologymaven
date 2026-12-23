@@ -1,6 +1,7 @@
 //! ALN.XFM.SCALE AC-1 to AC-5 on `fixtures/aln/xfm/pairs-similarity.json`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
 use fid_align::{
     rps_run::{Actor, Sources},
     workspace::Workspace,
@@ -82,7 +83,7 @@ fn every_scale_is_recovered_and_recorded() {
     let mut all = Vec::new();
     for event in w.journal() {
         again.replay_run(event, &Sources::default()).unwrap();
-        all.extend(event);
+        all.extend(common::unnamed(event));
     }
     assert_eq!(again.journal(), w.journal());
     assert_eq!(

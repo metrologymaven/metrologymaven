@@ -11,7 +11,8 @@
    "type": "string"
   },
   "alignment": {
-   "type": "string"
+   "type": "string",
+   "description": "The new alignment, by ID."
   },
   "alignment_digest": {
    "type": "string"
@@ -62,15 +63,30 @@
   "root_transform": {
    "type": "object",
    "description": "Where the data go in the root frame: the transforms of all parents and this one."
+  },
+  "name": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "The name of the new alignment in the project."
+  }
+ },
+ "common_params": {
+  "name": {
+   "type": "string",
+   "minLength": 1,
+   "maxLength": 256,
+   "description": "The name of the new alignment, which no other alignment or named frame of the project has: 1 to 256 bytes. Without it the alignment is called after its method, with the next number, such as Best fit 2."
   }
  },
  "commands": [
   {
    "id": "align.run_321",
    "title": "Compute classic 3-2-1 or three-point alignment",
-   "description": "Aligns to a primary, a secondary and a tertiary feature in closed form, or to three points. In mode elements the primary gives the direction of one axis, the secondary turns the frame about it and the tertiary fixes the rest of the origin. The direction of a fitted feature is taken in the sense in which its largest component is positive; the axis assignment turns it round.",
+   "description": "Aligns to a primary, a secondary and a tertiary feature in closed form, or to three points. In mode elements the primary gives the direction of one axis, the secondary turns the frame about it and the tertiary fixes the rest of the origin. The direction of a fitted feature is taken in the sense in which its largest component is positive; the axis assignment turns it round. With a plane, a line, a cylinder or a point as each of the three, the origin takes from every element what its shape fixes, so that it does not depend on where the element was probed. Below a primary axis the secondary feature gives its direction only, and a primary circle gives its direction and its height.",
    "algorithms": [
-    "align.rps.classic@1.1.0"
+    "align.rps.classic@1.2.0"
    ],
    "params": {
     "mode": {
@@ -139,6 +155,34 @@
     "parent": {
      "type": "string",
      "description": "The alignment this one is placed in, by ID."
+    },
+    "primary_direction": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "dimensionless",
+      "x-unit": "1"
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "Roughly which way the primary feature looks, in the coordinates of the data, for example 0,1,1. Needed only where its direction lies near 45 degrees between two axes, so that a small tilt could turn it round (default: its largest component is positive).",
+     "x-ui": {
+      "cli_array": "csv"
+     }
+    },
+    "secondary_direction": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "dimensionless",
+      "x-unit": "1"
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "Roughly which way the secondary feature looks, in the coordinates of the data, for example 0,1,1. Needed only where its direction lies near 45 degrees between two axes, so that a small tilt could turn it round (default: its largest component is positive).",
+     "x-ui": {
+      "cli_array": "csv"
+     }
     }
    },
    "required": [],
@@ -167,6 +211,17 @@
       "+Z",
       "-Z"
      ]
+    },
+    "origin_from": {
+     "type": "string",
+     "description": "Which element gives which part of the origin, in words."
+    },
+    "doubts": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "What is doubtful although the frame could be built, each with code, figures and text: unsure_origin (nearly parallel elements, an origin far away, a line that misses the others), unsure_direction (an element that could as well look the other way), place_ignored (an element whose place is not used). Empty when nothing was found."
     }
    }
   },
@@ -175,8 +230,10 @@
    "title": "Fit a scan to its reference surface",
    "description": "Surface best-fit of measured points to a mesh or a CAD body, over all points or over a selection. Iterates from the parent alignment, so bring a scan near its reference first. A run that does not converge is kept with status not_converged.",
    "algorithms": [
-    "align.bestfit.point_to_plane@1.0.0",
-    "align.bestfit.point_to_point@1.0.0"
+    "align.bestfit.point_to_plane@1.1.0",
+    "align.bestfit.point_to_plane@1.2.0",
+    "align.bestfit.point_to_point@1.1.0",
+    "align.bestfit.point_to_point@1.2.0"
    ],
    "params": {
     "measured": {
@@ -189,7 +246,7 @@
     },
     "metric": {
      "type": "string",
-     "description": "point_to_plane or point_to_point."
+     "description": "What the fit makes smallest: point_to_plane (the default) the distance of each point along the normal of the surface, point_to_point its distance to the nearest place on the surface. On closed parts both end at the same place, and point_to_plane is faster. They differ where the scan reaches beyond the border of the reference: point_to_point pulls those points in."
     },
     "scope": {
      "type": "string",
@@ -213,7 +270,7 @@
       "type": "integer",
       "minimum": 0
      },
-     "description": "Indexes of the reference triangles or faces to use."
+     "description": "Indexes of the reference triangles or faces to use. The points of the scan that lie nearer to other faces are left out by themselves."
     },
     "dof_locks": {
      "type": "array",
@@ -303,14 +360,82 @@
     "parent": {
      "type": "string",
      "description": "The alignment to start from and to be placed in, by ID."
+    },
+    "stay": {
+     "type": "boolean",
+     "description": "Stay in the place where the fit settles, also when the part fits clearly better turned or moved. Without it the fit stays when its start was chosen (a parent from picked points, known elements, numbers, or a position taken from a search with candidate_index) and says what else would fit better, and goes to the better place when nobody chose the start. true: always stay. false: always go."
     }
    },
    "required": [
     "measured",
-    "metric",
     "reference"
    ],
    "result": {
+    "lock_frame_params": {
+     "type": "object",
+     "description": "The motion from the start in the lock frame as the solver held it. A locked direction is exactly 0.",
+     "properties": {
+      "tx": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "ty": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "tz": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "rx": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      },
+      "ry": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      },
+      "rz": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      }
+     }
+    },
+    "estimated_rest": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound. For a run that did not converge it is about the last step, not about this place.",
+     "properties": {
+      "translation": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "rotation": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      }
+     }
+    },
+    "estimated_rest_note": {
+     "type": "string"
+    },
+    "advice": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "What would help when the status is not_converged."
+    },
     "stop_reason": {
      "type": "string"
     },
@@ -337,6 +462,52 @@
      "items": {
       "type": "string"
      }
+    },
+    "other_poses": {
+     "type": "object",
+     "description": "Only when nobody looked whether the part also fits in another way: state not_searched, and in text what does. get-alignment shows what a search found.",
+     "properties": {
+      "state": {
+       "type": "string",
+       "enum": [
+        "not_searched"
+       ]
+      },
+      "text": {
+       "type": "string"
+      }
+     }
+    },
+    "doubts": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "What is doubtful or good to know although the status can be ok, each with code, level, figures and text, the warnings first. level warning: the part probably lies wrong or nobody can tell, and the text says what to do. poor_fit (the scan does not lie on its reference as a scan of the part would), better_place (turned or moved the scan would fit clearly better, and the chosen start, stay or a lock kept it here: either that is wrong or the part is made differently), lock_holds_beside (the points lie beside the value of a lock), other_unit (the sizes differ as two units do), points_without_answer (a CAD body has no nearest place for points that could change the fit), lock_not_shown (what would show whether a lock is right was not scanned), far_points (a group of points is far off), fits_another_way (the part fits elsewhere too), weakly_held (a motion that the points hardly hold, with the lock for it), can_slide (the scan can slide a little without lying worse, how far is not known), faces_not_scanned (a chosen side has few points), fit_not_checked (too few points to tell). level note: true, and by itself no reason to act. moved_to_better_place (the fit left the place where it settled first, see replaced), part_not_scanned (some of the reference was not scanned, or is missing on the part), symmetric_part (the whole reference looks the same in another position), few_points_hold (a motion that rests on few points), held_by_lock (no point shows whether the value of a lock is right), few_directions (too few points to compare directions, nothing else against it), other_places_not_tried (a CAD body, chosen faces or chosen points). Empty when nothing was found."
+    },
+    "rounds": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "With reference_selection: how often the points that belong to these faces were looked up and fitted."
+    },
+    "start": {
+     "type": "string",
+     "enum": [
+      "chosen",
+      "open"
+     ],
+     "description": "Whether somebody chose the place that the fit started from. Then it stays there unless stay is false."
+    },
+    "n_without_answer": {
+     "type": "integer",
+     "description": "With a CAD body: the points for which it has no nearest place or no direction there. They were left out."
+    },
+    "replaced": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "The places that the fit left for one that fits clearly better, each with its root_transform and rms_m."
     }
    }
   },
@@ -345,7 +516,7 @@
    "title": "Fit measured features to nominal features",
    "description": "The pose that brings measured features closest to their nominal features in weighted least squares, in 3D or in a working plane. A set of features that leaves a direction open is refused and the direction named. A run that does not converge is kept with status not_converged.",
    "algorithms": [
-    "align.bestfit.features@1.0.0"
+    "align.bestfit.features@1.1.0"
    ],
    "params": {
     "pairs": {
@@ -448,6 +619,35 @@
     "pairs"
    ],
    "result": {
+    "estimated_rest": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound. For a run that did not converge it is about the last step, not about this place.",
+     "properties": {
+      "translation": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "rotation": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      }
+     }
+    },
+    "estimated_rest_note": {
+     "type": "string"
+    },
+    "advice": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "What would help when the status is not_converged."
+    },
     "stop_reason": {
      "type": "string"
     },
@@ -473,7 +673,7 @@
    "title": "Align elements by priority",
    "description": "Moves measured features onto their nominals, priority 1 first. A lower priority moves the part only in the directions that the higher ones leave free, so what they reached stays, but for turned residual errors of a part that does not fit exactly (D-085). Reports what each pair fixes and what stays free.",
    "algorithms": [
-    "align.elements.priority_lsq@1.0.0"
+    "align.elements.priority_lsq@1.1.0"
    ],
    "params": {
     "pairs": {
@@ -552,6 +752,35 @@
     "pairs"
    ],
    "result": {
+    "estimated_rest": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound. For a run that did not converge it is about the last step, not about this place. With several priorities it is the largest of all levels.",
+     "properties": {
+      "translation": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "rotation": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      }
+     }
+    },
+    "estimated_rest_note": {
+     "type": "string"
+    },
+    "advice": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "What would help when the status is not_converged."
+    },
     "per_pair_dof": {
      "type": "array",
      "items": {
@@ -911,10 +1140,10 @@
    "id": "align.run_prealign",
    "title": "Bring a scan near its reference automatically",
    "determinism": "D2",
-   "description": "Finds the pose of a scan on its reference mesh without a start and without picked points, as the start of a best-fit. When several poses fit alike, as on a symmetric part, the best one is stored with status ambiguous and all are listed; candidate_index or a hint settles it.",
+   "description": "Finds the pose of a scan on its reference mesh without a start and without picked points, as the start of a best-fit. When several poses fit alike, as on a symmetric part, the best one is stored with status ambiguous and all are listed; candidate_index or a hint settles it. Known limit: it takes the place that fits best. On a part that nearly looks the same turned round, a real fault, such as a groove on the wrong side, can make the turned place fit better, and nothing says so yet: check which way round it lies.",
    "algorithms": [
     "align.prealign.consensus@1.0.0",
-    "align.prealign.global@1.0.0",
+    "align.prealign.global@1.1.0",
     "align.prealign.principal_axes@1.0.0"
    ],
    "params": {
@@ -1078,6 +1307,13 @@
     },
     "coarse": {
      "type": "boolean"
+    },
+    "doubts": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "What is doubtful or good to know although the status can be ok, each with code, level, figures and text, the warnings first. level warning: the part probably lies wrong or nobody can tell, and the text says what to do. poor_fit (the scan does not lie on its reference as a scan of the part would), covers_part (a scan of a small part of the reference), fit_not_checked (too few points to tell). level note: true, and by itself no reason to act. symmetric_part (the whole reference looks the same in the other positions that fit). Empty when nothing was found."
     }
    }
   },
@@ -1381,24 +1617,26 @@
   },
   {
    "id": "align.adopt_alignment",
-   "title": "Adopt a proposed alignment",
-   "description": "Takes over an alignment that an agent or a script made or changed, so that results behind it can be released. A person, an agent or a script may do it, and the record says which. The digest is that of the content that was looked at, as list-alignments shows it. A later change ends the adoption.",
+   "title": "Accept an alignment",
+   "description": "Records that whoever calls it accepts an alignment or a named frame as it is now, with name, kind and time. The digest is that of the content that was looked at, as list-alignments or list-frames shows it; after a change the acceptance is not shown any more. Nothing depends on it: an alignment can be used and released without.",
    "algorithms": [],
-   "side_effect": "W3",
+   "side_effect": "W2",
+   "mcp_projection": "exposed",
+   "human_only": false,
    "params": {
     "alignment": {
      "type": "string",
-     "description": "The alignment, by ID."
+     "description": "The alignment or the named frame, by ID."
     },
     "expected_digest": {
      "type": "string",
      "pattern": "^sha256:[0-9a-f]{64}$",
-     "description": "The content digest the adoption is for."
+     "description": "The content digest that was looked at."
     },
     "note": {
      "type": "string",
      "maxLength": 1024,
-     "description": "Why it is adopted: at most 1024 bytes, kept in the journal with the adoption."
+     "description": "Why, in own words: at most 1024 bytes, kept in the journal."
     }
    },
    "required": [
@@ -1599,6 +1837,12 @@
     "parent": {
      "type": "string",
      "description": "The alignment this one is placed in, by ID (default: the one that stands for the saved parent)."
+    },
+    "new_name": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 256,
+     "description": "The name of the new alignment, which no other alignment or named frame of the project has: 1 to 256 bytes. Without it the alignment is called after the saved method, with the next number, such as bracket 2."
     }
    },
    "required": [
@@ -1630,6 +1874,13 @@
     "run": {
      "type": "object",
      "description": "What the command of the method gives."
+    },
+    "name": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "The name of the new alignment in the project."
     }
    },
    "gives": [

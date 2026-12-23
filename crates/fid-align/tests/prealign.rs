@@ -4,7 +4,7 @@
 
 use fid_align::{
     rps_run::{Actor, Cloud, Sources, Surface},
-    runs::{prealign, PrealignParams, PREALIGN_CMD},
+    runs::{prealign, PrealignParams, BESTFIT_CMD, PREALIGN_CMD},
     workspace::Workspace,
     AlignmentStatus, PrincipalKind,
 };
@@ -179,7 +179,7 @@ fn a_hypothesis_is_near_and_the_best_candidate_is_the_pose() {
     // Pinned from x86-64 Linux, so that a run on any other platform is compared with it.
     assert_eq!(
         digest_bytes(&bytes).to_string(),
-        "sha256:8d6c858b8df4ed10d25881be94d681ed173ca053ff69f020e2514c4f7e8279c7"
+        "sha256:b4116fb4ddaddd27df7d1794eb76b45b5ce830116236814204df186790fe4609"
     );
 }
 
@@ -290,6 +290,9 @@ fn call(more: &str) -> V {
     let (a, b) = (key(1), key(2));
     parse(format!(r#"{{"measured":"{a}","reference":"{b}","voxel_size":0.004{more}}}"#).as_bytes()).unwrap()
 }
+fn s(t: &str) -> V {
+    V::Str(t.into())
+}
 fn sources(points: &[P3], part: Surface) -> Sources {
     let points = set(points);
     let mut s = Sources { surfaces: Some([(key(2), Arc::new(part))].into()), ..Default::default() };
@@ -342,6 +345,153 @@ fn the_command_records_the_search() {
     assert_eq!(fails(&block, r#","k_candidates":65"#), "invalid_k");
     // Nothing keeps this scan upright: the hint leaves no candidate.
     assert_eq!(fails(&one, r#","up":[0,0,1],"up_tolerance":0.01"#), "no_candidate_matches_hints");
+}
+
+/// A part that fits in several ways says so in everything that is made from the search: with where else it fits, how
+/// well, and who chose this one. It does so also after the search is deleted, in a frame, and when the project was
+/// opened from its journal. Where nobody searched, that is what it says.
+#[test]
+fn an_alignment_says_where_else_the_part_fits() {
+    let twin = |w: &Workspace, n: u8| w.has_doubt(key(n), "symmetric_part") && !w.fits_another_way(key(n));
+    let there = pose(POSES[1].0, POSES[1].1);
+    let points: Vec<P3> = scan(&block(), 6000, 9, 0.0).iter().map(|p| apply(&there, *p)).collect();
+    let block = sources(&points, block());
+    let mut w = Workspace::default();
+    let found = w.run_solver(PREALIGN_CMD, Some(key(0x11)), &call(""), &block, ACTOR).unwrap();
+    w.run_solver(PREALIGN_CMD, Some(key(0x12)), &call(r#","candidate_index":1"#), &block, ACTOR).unwrap();
+    let fit = |w: &mut Workspace, n: u8, parent: &str| {
+        let p = format!(r#"{{"measured":"{}","reference":"{}"{parent}}}"#, key(1), key(2));
+        let made = w.run_solver(BESTFIT_CMD, Some(key(n)), &parse(p.as_bytes()).unwrap(), &block, ACTOR).unwrap();
+        // The answer says it at once when nobody looked, and the event does not.
+        let V::Obj(o) = &made else { panic!() };
+        let hint = o.get("other_poses").map(|v| format!("{v:?}"));
+        assert!(!hint.is_some_and(|h| h.contains("fid align run-prealign")));
+        assert!(!String::from_utf8_lossy(w.journal().last().unwrap()).contains("not_searched"));
+        assert_eq!(w.model.get(&key(n)).unwrap().status(), AlignmentStatus::Ok);
+    };
+    fit(&mut w, 0x13, &format!(r#","parent":"{}""#, key(0x12)));
+    let frame = format!(r#"{{"name":"part","mode":"from_alignment","source":"{}"}}"#, key(0x13));
+    w.execute("align.create_frame@1", Some(key(0x20)), &parse(frame.as_bytes()).unwrap()).unwrap();
+
+    let V::Arr(list) = at(&found, "candidates") else { panic!() };
+    let checked = |w: &Workspace| {
+        let read = parse(format!(r#"{{"id":"{}"}}"#, key(0x13)).as_bytes()).unwrap();
+        let said = at(&w.read(fid_align::GET_ALIGNMENT, &read).unwrap(), "statement").clone();
+        assert_eq!((at(&said, "state"), at(at(&said, "uncertainty"), "state")), (&s("ok"), &s("not_stated")));
+        let poses = at(&said, "other_poses");
+        assert_eq!((at(poses, "state"), at(poses, "outcome")), (&s("searched"), &s("chosen_by_user")));
+        assert_eq!(at(at(poses, "chosen_by"), "principal"), &s(ACTOR.principal));
+        assert_eq!(at(at(poses, "taken"), "rank"), &V::Num(1.0));
+        let V::Arr(others) = at(poses, "others") else { panic!() };
+        let alike: Vec<_> = others.iter().filter(|o| at(o, "fits_as_well") == &V::Bool(true)).collect();
+        // Half a turn about each of three axes: the three others, each with its place and its residual.
+        assert_eq!(alike.iter().map(|o| at(o, "rank").clone()).collect::<Vec<_>>(), [0., 2., 3.].map(V::Num));
+        for (o, c) in alike.iter().zip([0, 2, 3]) {
+            assert_eq!(at(o, "root_transform"), at(&list[c], "transform"));
+            assert_eq!(at(o, "trimmed_rms_m"), at(&list[c], "trimmed_rms_m"));
+        }
+        let V::Arr(warnings) = at(&said, "warnings") else { panic!() };
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // The whole block looks the same in them, so that is a note.
+        let V::Arr(notes) = at(&said, "notes") else { panic!() };
+        assert_eq!(at(&notes[0], "code"), &s("symmetric_part"));
+        assert!(notes.iter().all(|w| matches!(at(w, "text"), V::Str(t) if t.len() > 40)), "{notes:?}");
+        assert!(w.stamp(key(0x13)).unwrap().notes().contains(&"symmetric_part"));
+        assert!(twin(w, 0x20));
+    };
+    checked(&w);
+    let mut opened = Workspace::default();
+    for e in w.journal() {
+        match opened.restore_run(e) {
+            Ok(()) => (),
+            Err(_) => drop(opened.replay(e).unwrap()),
+        }
+    }
+    checked(&opened);
+    let gone = format!(r#"{{"alignment":"{}","mode":"re_parent"}}"#, key(0x12));
+    w.execute_by("align.delete_alignment@1", None, &parse(gone.as_bytes()).unwrap(), Some(&ACTOR), &Default::default())
+        .unwrap();
+    assert!(twin(&w, 0x13) && twin(&w, 0x20));
+
+    // Started from numbers that somebody gave, near the place.
+    let back = undo(&there);
+    let row = |i: usize| back.r()[i].iter().chain([&back.t()[i]]).map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+    let given = format!(
+        r#"{{"form":"matrix4","order":"row_major","length_unit":"m","direction":"data_to_reference",
+            "matrix":[{},{},{},0,0,0,1]}}"#,
+        row(0),
+        row(1),
+        row(2)
+    );
+    let given = parse(given.as_bytes()).unwrap();
+    w.run_solver(fid_align::SET_MATRIX, Some(key(0x14)), &given, &Sources::default(), ACTOR).unwrap();
+    fit(&mut w, 0x15, &format!(r#","parent":"{}""#, key(0x14)));
+    assert_eq!(at(at(&w.statement(key(0x15)), "other_poses"), "state"), &s("tried"));
+    // Nobody searched, and a try of half a turn shows it all the same (D-131).
+    assert!(twin(&w, 0x15));
+    // One of which only the search of a part with one place is behind.
+    let one = sources(&scan(&bracket(), 6000, 9, 0.0), bracket());
+    w.run_solver(PREALIGN_CMD, Some(key(0x16)), &call(""), &one, ACTOR).unwrap();
+    let said = w.statement(key(0x16));
+    assert_eq!(at(at(&said, "other_poses"), "outcome"), &s("unique"));
+    assert!(!w.fits_another_way(key(0x16)));
+    assert_eq!(at(at(&w.statement(key(0x77)), "other_poses"), "state"), &s("not_stated"));
+}
+
+/// The mark goes with everything whose place comes from the search, and with nothing else.
+#[test]
+fn the_mark_follows_the_place() {
+    let there = pose(POSES[1].0, POSES[1].1);
+    let points: Vec<P3> = scan(&block(), 6000, 9, 0.0).iter().map(|p| apply(&there, *p)).collect();
+    let block = sources(&points, block());
+    let mut w = Workspace::default();
+    let json = |s: &str| parse(s.as_bytes()).unwrap();
+    let edit = |w: &mut Workspace, c: &str, n: Option<u8>, p: String| {
+        w.execute_by(c, n.map(key), &json(&p), Some(&ACTOR), &Default::default()).unwrap()
+    };
+    let matrix = r#"{"form":"matrix4","order":"row_major","length_unit":"m","direction":"data_to_reference",
+        "matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}"#;
+    w.run_solver(PREALIGN_CMD, Some(key(0x12)), &call(r#","candidate_index":1"#), &block, ACTOR).unwrap();
+    // A run that finds its whole place itself, and one that keeps a turn of the search.
+    let pair = |a: [i32; 3]| format!(r#"{{"measured":{a:?},"reference":{a:?}}}"#);
+    let pairs = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]].map(pair).join(",");
+    for (n, lock) in [(0x13, ""), (0x14, r#","dof_locks":["rz"]"#)] {
+        let p = json(&format!(r#"{{"pairs":[{pairs}],"parent":"{}"{lock}}}"#, key(0x12)));
+        w.run_solver(fid_align::RUN_POINT_PAIRS, Some(key(n)), &p, &block, ACTOR).unwrap();
+    }
+    assert_eq!((w.has_doubt(key(0x13), "symmetric_part"), w.has_doubt(key(0x14), "symmetric_part")), (false, true));
+    // One that is moved below the search later.
+    w.run_solver(fid_align::SET_MATRIX, Some(key(0x15)), &json(matrix), &block, ACTOR).unwrap();
+    assert!(!w.has_doubt(key(0x15), "symmetric_part"));
+    let below = format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(0x15), key(0x12));
+    edit(&mut w, fid_align::SET_PARENT, None, below);
+    assert!(w.has_doubt(key(0x15), "symmetric_part"));
+    assert_eq!(at(at(&w.statement(key(0x15)), "other_poses"), "state"), &s("searched"));
+    // A frame that hangs on it, and one in that frame.
+    let nested = |more: String| format!(r#"{{"mode":"nested",{more}}}"#);
+    edit(
+        &mut w,
+        "align.create_frame@1",
+        Some(0x20),
+        nested(format!(r#""name":"a","parent_alignment":"{}""#, key(0x12))),
+    );
+    edit(&mut w, "align.create_frame@1", Some(0x21), nested(format!(r#""name":"b","parent_frame":"{}""#, key(0x20))));
+    edit(&mut w, "align.create_frame@1", Some(0x22), nested(r#""name":"c""#.into()));
+    let marked = |w: &Workspace| [0x20, 0x21, 0x22].map(|n| w.has_doubt(key(n), "symmetric_part"));
+    assert_eq!(marked(&w), [true, true, false]);
+    let gone = format!(r#"{{"alignment":"{}","mode":"re_parent"}}"#, key(0x12));
+    edit(&mut w, "align.delete_alignment@1", None, gone);
+    assert_eq!(marked(&w), [true, true, false]);
+    assert!(w.has_doubt(key(0x14), "symmetric_part") && !w.has_doubt(key(0x13), "symmetric_part"));
+
+    // Nobody chose where there was one pose only, and what an older scan gave is not said of a newer one.
+    let mut w = Workspace::default();
+    let one = sources(&scan(&bracket(), 6000, 9, 0.0), bracket());
+    w.run_solver(PREALIGN_CMD, Some(key(0x16)), &call(""), &one, ACTOR).unwrap();
+    assert_eq!(at(at(&w.statement(key(0x16)), "other_poses"), "chosen_by"), &V::Null);
+    let moved: Vec<P3> = scan(&bracket(), 6000, 9, 0.0).iter().map(|p| [p[0] + 0.01, p[1], p[2]]).collect();
+    w.recompute(&[key(1)], Arc::new(sources(&moved, bracket()))).unwrap();
+    assert_eq!(at(at(&w.statement(key(0x16)), "other_poses"), "state"), &s("not_stated"));
 }
 
 /// The scan of another part has a best pose too, and the result says that it is a poor one. A run that is

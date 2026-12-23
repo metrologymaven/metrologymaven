@@ -82,6 +82,8 @@ fn geo_frame_alone_still_refuses_the_domain_kinds() {
     let mut expected = vec![
         unknown("align.compare_alignments", "/result_schema/properties/scale_ratio/x-quantity"),
         unknown("align.create_frame", "/params_schema/properties/rotation/items/items/x-quantity"),
+        unknown("align.run_321", "/params_schema/properties/primary_direction/items/x-quantity"),
+        unknown("align.run_321", "/params_schema/properties/secondary_direction/items/x-quantity"),
         unknown("align.run_bestfit", "/params_schema/properties/max_excluded_fraction/x-quantity"),
         unknown("align.run_bestfit", "/params_schema/properties/objective_rel_tol/x-quantity"),
         unknown("align.run_bestfit", "/params_schema/properties/outlier_robust/x-quantity"),

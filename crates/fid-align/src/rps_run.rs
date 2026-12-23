@@ -31,7 +31,9 @@ use std::{
 };
 pub const ITERATIVE: &str = "align.run_321_iterative@1";
 pub const VECTOR: &str = "align.run_rps_vector@1";
-pub const ITER_ALGORITHM: &str = "align.rps.iterative_321@1.0.0";
+pub const ITER_ALGORITHM: &str = "align.rps.iterative_321@1.1.0";
+/// The version that looked at the last change alone (D-091). Runs that are recorded with it are opened with it.
+const ITER_ALGORITHM_1_0: &str = "align.rps.iterative_321@1.0.0";
 const GROUPS: [(&str, usize); 3] = [("primary", 3), ("secondary", 2), ("tertiary", 1)];
 type Point = [f64; 3];
 #[derive(Clone)]
@@ -150,6 +152,8 @@ impl Sources {
 /// A fit has no sense to give. It makes the first component that is not zero positive
 /// (REQ-KRN.LSQ.TRAIT-007), and for a face that lies along the axes that component is noise: the next scan
 /// of the same face would turn the part upside down.
+///
+/// See [`sense_is_unsure`] for where even that is noise.
 fn sense(d: Point) -> Point {
     let largest = d.iter().fold(0.0f64, |m, x| if x.abs() > m.abs() { *x } else { m });
     if largest < 0.0 {
@@ -157,6 +161,14 @@ fn sense(d: Point) -> Point {
     } else {
         d
     }
+}
+/// Whether [`sense`] hangs on the last digits: a component that is nearly as large as the largest one has the other sign,
+/// so that the next scan of the same face could look the other way.
+pub(crate) fn sense_is_unsure(d: Point) -> bool {
+    /// Some 0.6 degrees of tilt at 45 degrees.
+    const NEARLY: f64 = 0.98;
+    let largest = sense(d).iter().fold(0.0f64, |m, x| m.max(*x));
+    sense(d).iter().any(|x| -*x >= NEARLY * largest)
 }
 enum Slot<'a, 'b> {
     Hit(Point),
@@ -171,10 +183,12 @@ impl DeviationProvider for Mixed<'_, '_> {
         }
     }
 }
-fn algorithm(cmd: &str) -> R<AlgorithmId> {
-    AlgorithmId::parse(match cmd {
-        ITERATIVE => ITER_ALGORITHM,
-        VECTOR => VECTOR_ALGORITHM_ID,
+fn algorithm(cmd: &str, earlier: bool) -> R<AlgorithmId> {
+    AlgorithmId::parse(match (cmd, earlier) {
+        (ITERATIVE, false) => ITER_ALGORITHM,
+        (ITERATIVE, true) => ITER_ALGORITHM_1_0,
+        (VECTOR, false) => VECTOR_ALGORITHM_ID,
+        (VECTOR, true) => VECTOR_ALGORITHM_1_0,
         _ => return Err(invalid()),
     })
     .map_err(|_| invalid())
@@ -204,6 +218,7 @@ struct Prepared {
     resolved: Vec<V>,
     conversions: Vec<V>,
     rms: Fields,
+    earlier: bool,
 }
 fn flattened<'a>(cmd: &str, p: &'a Fields) -> R<Vec<(&'static str, &'a Fields)>> {
     let mut out = Vec::new();
@@ -230,7 +245,52 @@ fn flattened<'a>(cmd: &str, p: &'a Fields) -> R<Vec<(&'static str, &'a Fields)>>
     }
     Ok(out)
 }
-fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Prepared> {
+/// Refuses nominal points that lie much further from each other, or much nearer, than the measured ones do: then one of
+/// the two is in another unit, and the fit would settle all the same, 80 m off. Not for what is recorded already.
+fn units_fit(cmd: &str, p: &Fields, sources: &Sources) -> R<()> {
+    /// No part is that far from its drawing, and the units in use differ by 10 at least.
+    const FACTOR: f64 = 5.0;
+    let rows = flattened(cmd, p)?;
+    let nominals = rows.iter().filter_map(|(_, row)| row.get("nominal")).filter_map(|v| arr(v).ok()).flatten();
+    let unit = w::unit_for(p, nominals.chain(p.get("threshold")).chain(p.get("search_length")))?;
+    let (mut given, mut measured) = (Vec::new(), Vec::new());
+    for (_, row) in &rows {
+        let source = match row.get("source") {
+            Some(V::Obj(s)) => match s.get("Hit") {
+                Some(V::Obj(hit)) => hit.get("element"),
+                _ => None,
+            },
+            _ => row.get("point"),
+        };
+        let hit = source.and_then(|v| id(v).ok()).and_then(|k| sources.touch(&k));
+        if let (Some(v), Some((_, hit, _))) = (row.get("nominal"), hit) {
+            given.push(lengths(v, unit, &mut Vec::new())?);
+            measured.push(hit);
+        }
+    }
+    let (given, measured) = (across(&given), across(&measured));
+    if given > 0.0 && measured > 0.0 && (given > FACTOR * measured || measured > FACTOR * given) {
+        let why = format!(
+            "the nominal points lie up to {:.6} mm from each other and the measured ones {:.6} mm, so one of the two is in \
+             another unit. The plain numbers of this call were read in {unit}; name the unit they are in, for example \
+             `--unit {}`",
+            1e3 * given,
+            1e3 * measured,
+            if unit == "mm" { "m" } else { "mm" }
+        );
+        return Err(EditError::said("unit_mismatch", &why));
+    }
+    Ok(())
+}
+/// The longest side of the box around the points.
+fn across(points: &[Point]) -> f64 {
+    let side = |k: usize| {
+        let of = points.iter().map(|p| p[k]);
+        of.clone().fold(f64::NEG_INFINITY, f64::max) - of.fold(f64::INFINITY, f64::min)
+    };
+    (0..3).map(side).fold(0.0, f64::max)
+}
+fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform, earlier: bool) -> R<Prepared> {
     let iterative = cmd == ITERATIVE;
     let Transform::Rigid(start) = parent else { return Err(EditError::new("non_rigid_parent")) };
     let rows = flattened(cmd, p)?;
@@ -247,7 +307,10 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
         conversions.push(crate::matrix::ConversionRecord::of(&q));
         Ok(q.si())
     };
-    let threshold = quantity("threshold", "0.000001")?;
+    let on_surface =
+        |(_, row): &(&str, &Fields)| matches!(row.get("source"), Some(V::Obj(s)) if s.contains_key("Surface"));
+    let slides = !earlier && flattened(cmd, p)?.iter().any(on_surface);
+    let threshold = quantity("threshold", if slides { "0.000000001" } else { "0.000001" })?;
     let search = quantity("search_length", "0.005")?;
     let limit = match p.get("max_iterations") {
         None => DEFAULT_VECTOR_MAX_ITERATIONS,
@@ -255,6 +318,7 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
         _ => return Err(invalid()),
     };
     let opts = VectorParams::new(threshold, limit).map_err(|e| EditError::new(e.code()))?;
+    let opts = if earlier { opts.of_version_1_0() } else { opts };
     let surf = SurfaceParams::new(search, 1).map_err(|e| EditError::new(e.code()))?;
     let mut inputs = vec![];
     let mut seen = BTreeSet::new();
@@ -361,14 +425,14 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
         }
     }
     params.bind(digest(&V::Obj(p.clone()))?);
-    Ok(Prepared { inputs, params, output, local, resolved, conversions, rms })
+    Ok(Prepared { inputs, params, output, local, resolved, conversions, rms, earlier })
 }
 
 impl Prepared {
     fn summary(&self, cmd: &str) -> R<Fields> {
         let o = &self.output;
-        let V::Obj(fields) = obj([
-            ("algorithm", text(&algorithm(cmd)?.to_string())),
+        let V::Obj(mut fields) = obj([
+            ("algorithm", text(&algorithm(cmd, self.earlier)?.to_string())),
             ("status", text(o.status().code())),
             ("mode", text(o.mode().code())),
             ("iterations", V::Num(o.last_iteration() as f64)),
@@ -403,6 +467,14 @@ impl Prepared {
         ]) else {
             return Err(invalid());
         };
+        if !self.earlier {
+            let points = self.output.unsettled().iter().map(|&i| V::Num(i as f64)).collect();
+            fields.extend([
+                ("estimated_rest_m".to_string(), o.rest().map_or(V::Null, V::Num)),
+                ("unsettled".into(), V::Arr(points)),
+                ("advice".into(), o.advice().map_or(V::Null, text)),
+            ]);
+        }
         Ok(fields)
     }
 }
@@ -417,11 +489,28 @@ impl Workspace {
     /// For live execution, supply the UUID assigned by the project's observation
     /// source. A preview needs no ID. The stored transform is parent-relative.
     pub fn run_rps(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
+        let (asked, params) = crate::names::split(v)?;
+        let name = self.new_name(asked.as_deref(), cmd, None)?;
+        self.run_rps_named(cmd, key, &params, sources, actor, &name)
+    }
+    /// The same with `name` apart from the parameters.
+    pub(crate) fn run_rps_named(
+        &mut self,
+        cmd: &str,
+        key: Option<Uuid>,
+        v: &V,
+        sources: &Sources,
+        actor: Actor<'_>,
+        name: &str,
+    ) -> R<V> {
         if let V::Obj(p) = v {
             let parent = optional(p.get("parent"))?.map(|k| usable_parent(&self.model, &self.edges, k));
-            parent.transpose().map_err(|e| EditError::new(e.code()))?;
+            parent.transpose().map_err(|e| self.no_parent(e))?;
         }
-        let mut result = self.run_recorded(cmd, key, v, sources, actor)?;
+        if let V::Obj(p) = v {
+            units_fit(cmd, p, sources)?;
+        }
+        let mut result = self.run_recorded(cmd, key, v, sources, actor, (false, Some(name)))?;
         // Not in the event, which older projects have without it.
         if let (V::Obj(p), V::Obj(o)) = (v, &mut result) {
             // The numbers are texts in the written form only, which is what a transform is read from.
@@ -437,11 +526,23 @@ impl Workspace {
             };
             o.insert("root_transform".into(), transform_value(&root));
         }
+        if let Some(key) = key {
+            self.answer_name(key, &mut result);
+        }
         Ok(result)
     }
-    fn run_recorded(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
+    fn run_recorded(
+        &mut self,
+        cmd: &str,
+        key: Option<Uuid>,
+        v: &V,
+        sources: &Sources,
+        actor: Actor<'_>,
+        // Whether by the earlier algorithm, and the name when the event has one.
+        (earlier, name): (bool, Option<&str>),
+    ) -> R<V> {
         let V::Obj(p) = v else { return Err(invalid()) };
-        let alg = algorithm(cmd)?;
+        let alg = algorithm(cmd, earlier)?;
         let parent_id = optional(p.get("parent"))?;
         let parent = parent_id
             .map(|k| recorded_parent(&self.model, &self.edges, k))
@@ -452,7 +553,7 @@ impl Workspace {
             .transpose()
             .map_err(|e| EditError::new(e.code()))?
             .unwrap_or(Transform::IDENTITY);
-        let prep = prepare(cmd, p, sources, pose)?;
+        let prep = prepare(cmd, p, sources, pose, earlier)?;
         let mut result = prep.summary(cmd)?;
         match p.get("dry_run") {
             Some(V::Bool(true)) => return Ok(V::Obj(result)),
@@ -493,8 +594,9 @@ impl Workspace {
             ("params".into(), v.clone()),
             ("result".into(), result.clone()),
         ]);
+        event.extend(name.map(|n| ("name".to_string(), text(n))));
         event.extend(actor.members());
-        let bytes = to_canonical_bytes(&V::Obj(event)).map_err(w::graph)?;
+        let bytes = to_canonical_bytes(&V::Obj(event.clone())).map_err(w::graph)?;
         let mut stage = self.clone();
         let edges = stage.edges_of(&a)?;
         store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &a, &edges, prep.output.report())
@@ -504,8 +606,9 @@ impl Workspace {
             .insert_diagnostics(report.id, prep.output.diagnostics().clone())
             .map_err(|e| EditError::new(e.code()))?;
         stage.states.insert(key, ElementState::Current);
-        stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
+        stage.custody.insert(key, crate::Custody { session: actor.session, ..Default::default() });
         stage.runs.insert(key, (cmd.into(), p.clone(), result.clone()));
+        stage.takes_name(key, &event, cmd)?;
         stage.made(key, None);
         stage.journal.push(bytes);
         *self = stage;
@@ -518,12 +621,16 @@ impl Workspace {
         let V::Obj(event) = fid_canon::parse(bytes).map_err(w::graph)? else { return Err(invalid()) };
         let actor = crate::adopt::recorded(&event)?;
         let mut stage = self.clone();
+        let command = string(field(&event, "command")?)?;
+        let V::Obj(result) = field(&event, "result")? else { return Err(invalid()) };
+        let earlier = string(field(result, "algorithm")?)? == algorithm(command, true)?.to_string();
         let result = stage.run_recorded(
-            string(field(&event, "command")?)?,
+            command,
             Some(id(field(&event, "entity")?)?),
             field(&event, "params")?,
             sources,
             actor,
+            (earlier, event.get("name").map(string).transpose()?),
         )?;
         if !stage.journal.last().is_some_and(|own| w::same_entry(own, bytes)) {
             return Err(EditError::new("replay_mismatch"));
@@ -534,14 +641,14 @@ impl Workspace {
     /// Register both methods for a recompute pass against the latest resolved
     /// geometry. Recipes are bound to ParamSet by digest and checked on lookup.
     pub fn register_rps(&self, registry: &mut SolverRegistry, sources: Arc<Sources>) -> Result<(), AlignError> {
-        for cmd in [ITERATIVE, VECTOR] {
-            let alg = algorithm(cmd).map_err(|_| AlignError::Internal("rps algorithm"))?;
+        for (cmd, earlier) in [(ITERATIVE, false), (ITERATIVE, true), (VECTOR, false), (VECTOR, true)] {
+            let alg = algorithm(cmd, earlier).map_err(|_| AlignError::Internal("rps algorithm"))?;
             let mut recipes = BTreeMap::new();
             for (command, p, _) in self.runs.values().filter(|(command, _, _)| command == cmd) {
                 let d = digest(&V::Obj(p.clone())).map_err(|_| AlignError::Internal("rps parameters"))?;
                 recipes.insert(d, (command.clone(), p.clone()));
             }
-            registry.register(Box::new(Registered { alg, sources: sources.clone(), recipes }))?;
+            registry.register(Box::new(Registered { alg, sources: sources.clone(), recipes, earlier }))?;
         }
         Ok(())
     }
@@ -550,6 +657,7 @@ struct Registered {
     alg: AlgorithmId,
     sources: Arc<Sources>,
     recipes: BTreeMap<Digest, (String, Fields)>,
+    earlier: bool,
 }
 impl AlignmentSolver for Registered {
     fn composed_parent(&self) -> bool {
@@ -568,7 +676,7 @@ impl AlignmentSolver for Registered {
             .recipe()
             .and_then(|d| self.recipes.get(&d))
             .ok_or_else(|| SolverError::from_run("recipe_missing"))?;
-        let prep = prepare(cmd, p, &self.sources, parent.copied().unwrap_or(Transform::IDENTITY))
+        let prep = prepare(cmd, p, &self.sources, parent.copied().unwrap_or(Transform::IDENTITY), self.earlier)
             .map_err(|e| SolverError::from_run(&e.code))?;
         if prep.inputs != inputs || &prep.params != params {
             return Err(SolverError::from_run("stale_input"));

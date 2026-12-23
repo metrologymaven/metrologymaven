@@ -571,9 +571,9 @@ const MAX_WARNINGS: usize = 20;
 
 /// The parts of a result that say something is wrong although the command itself went well:
 /// `outcome: <word>` where a result has one, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
-/// `warning: <text>` for each of its `warnings`, for an answer that may not be the best one and for points
-/// that were left out ([`quiet`]), `doubt: <text>` for each of its `doubts` and `advice: <text>` for each entry of
-/// a list `advice`. None of these lines stands twice.
+/// `warning: <text>` for each of its `warnings`, after the one that says in words what the `weakness` of a registration
+/// is, for an answer that may not be the best one and for points that were left out ([`quiet`]), `doubt: <text>` for
+/// each of its `doubts` and `advice: <text>` for each entry of a list `advice`. None of these lines stands twice.
 /// A decision on a part has its reason and each sentence about what is not proven, what it rests on and what else to
 /// know on a line of its own.
 pub(crate) fn notices(result: &CValue, s: &mut String) {
@@ -634,6 +634,11 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
         if let Some(advice) = text(o.get("advice")) {
             s.push_str(&format!("advice: {advice}\n"));
         }
+    }
+    // The scan commands have it in their `report`.
+    let report = if let Some(CValue::Obj(r)) = o.get("report") { r } else { o };
+    if let Some(weakness) = text(report.get("weakness")) {
+        s.push_str(&format!("warning: {weakness}\n"));
     }
     for (label, key) in [("warning", "warnings"), ("doubt", "doubts"), ("advice", "advice")] {
         // Those of an import or export are with the rest of its report.

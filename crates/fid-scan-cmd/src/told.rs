@@ -177,9 +177,9 @@ fn words(around: Option<&Around>, radius: f64, pose: Option<&[String]>) -> Strin
     said.join(" ")
 }
 
-/// The sentences about the alignment.
-fn placed(doubts: &[String]) -> String {
-    let one = |code: &String| match code.as_str() {
+/// A doubt about the alignment, in words. A project of a later version can have others.
+fn doubt(code: &str) -> String {
+    match code {
         "coarse_alignment" => "The alignment is only a rough one.".to_owned(),
         "poor_fit" => "The parts fit badly in the alignment.".to_owned(),
         "actual_not_an_input" => "The alignment was made from another scan.".to_owned(),
@@ -194,8 +194,35 @@ fn placed(doubts: &[String]) -> String {
         // The first sentence says it.
         "made_from_this_scan" => String::new(),
         "not_aligned" => "The scan was read in the coordinates that it came in, without an alignment.".to_owned(),
+        "better_place" => "Turned or moved, the scan would fit better than in this alignment.".to_owned(),
+        "moved_to_better_place" => "The alignment left the place where it settled first, because another one fits better.".to_owned(),
+        "lock_holds_beside" => "The points lie beside the place where a lock holds the alignment: check the value that is locked.".to_owned(),
+        "lock_not_shown" => "No point shows whether the value that is locked in the alignment is right.".to_owned(),
+        "held_by_lock" => "Only a lock holds the alignment in one direction, and no point of the scan does.".to_owned(),
+        "other_unit" => "The scan and its reference differ in size as two units do.".to_owned(),
+        "points_without_answer" => "The reference has no answer for some of the points, which could change the alignment.".to_owned(),
+        "far_points" => "A group of points is far off in the alignment: a defect, something that lies on the part, or a wrong place.".to_owned(),
+        "faces_not_scanned" => "Some of the faces that were chosen for the alignment have no points of the scan.".to_owned(),
+        "covers_part" => "The scan covers a small part of the reference, which can fit in several places.".to_owned(),
+        "part_not_scanned" => "Some of the reference has no points of the scan: it was not scanned, or is missing on the part.".to_owned(),
+        "weakly_held" => "The points hardly hold the alignment in one direction, so the position in that direction says little.".to_owned(),
+        "can_slide" => "The scan can move along the part and fit about as well, so the position that way is not determined.".to_owned(),
+        "few_points_hold" => "The position in one direction rests on few of the points.".to_owned(),
+        "fit_not_checked" => "The scan has too few points to tell whether it lies on the right faces of the part.".to_owned(),
+        "few_directions" => "Too few points show which way the faces look, so only their distances speak for the alignment.".to_owned(),
+        "not_judged" => "An earlier version of the program made the alignment and did not look whether it is in the right place.".to_owned(),
+        "other_places_not_tried" => "Nobody tried whether the part also lies elsewhere, so a wrong place that fits well does not show.".to_owned(),
+        "symmetric_part" => "The part looks the same in another place, so the scan cannot tell which way round it lies.".to_owned(),
+        "unsure_origin" => "The origin of the alignment hangs on elements that hardly fix it.".to_owned(),
+        "unsure_direction" => "An element of the alignment could as well look the other way, which would turn the part round.".to_owned(),
+        "place_ignored" => "The origin of the alignment is beside one of its elements, which gives a direction only.".to_owned(),
+        "old_321_origin" => "An earlier version of the program calculated this 3-2-1, and its origin can be wrong. Run it again.".to_owned(),
         other => format!("The project recorded a doubt about the alignment that this version does not know: {other}."),
-    };
+    }
+}
+
+/// The sentences about the alignment.
+fn placed(doubts: &[String]) -> String {
     let has = |code: &str| doubts.iter().any(|d| d == code);
     // What nobody stated is said to be unknown, never taken for good.
     let open = match (has("not_aligned"), has("fits_another_way")) {
@@ -203,7 +230,8 @@ fn placed(doubts: &[String]) -> String {
         (_, true) => Some("The alignment states no uncertainty."),
         _ => Some("The alignment states neither an uncertainty nor whether the part also fits another way."),
     };
-    let all: Vec<String> = doubts.iter().map(one).filter(|s| !s.is_empty()).chain(open.map(str::to_owned)).collect();
+    let all: Vec<String> =
+        doubts.iter().map(|code| doubt(code)).filter(|s| !s.is_empty()).chain(open.map(str::to_owned)).collect();
     all.join(" ")
 }
 
@@ -367,6 +395,17 @@ impl Told {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// Whatever an alignment can have against it has a sentence, and not the one for a doubt of a later version.
+    #[test]
+    fn every_doubt_about_an_alignment_has_words() {
+        for code in fid_align::doubts::every().chain(["actual_not_an_input", "alignment_without_inputs"]) {
+            let said = placed(&[code.to_owned()]);
+            assert!(!said.contains(code) && !said.contains("does not know"), "{code}: {said}");
+            assert!(doubt(code).ends_with('.'), "{code}");
+        }
+        assert!(placed(&["new".to_owned()]).contains("does not know: new"));
+    }
 
     /// What a project keeps comes back whole, and the words name what nobody stated.
     #[test]

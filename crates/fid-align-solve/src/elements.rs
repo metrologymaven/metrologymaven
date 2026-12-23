@@ -39,7 +39,9 @@ use fid_num::la::{svd, Mat};
 use fid_num::{f, red};
 
 use crate::cond::{diagnose, AlignmentDiagnostics, CondError, Threshold};
-use crate::constr::{validate, verify_locks, ConstrError, Dof, DofLocks, FrameContext, LockFrameRef, WeightSpec};
+use crate::constr::{
+    validate, verify_locks, ConstrError, Dof, DofLocks, FrameContext, Jacobian, LockFrameRef, WeightSpec,
+};
 use crate::dof::{
     accumulate, DofAccount, DofError, DofWarning, FeatureType as DofType, NominalFeature as DofFeature, Twist,
     UnconstrainedPolicy,
@@ -49,14 +51,15 @@ use crate::feat_dev::{
 };
 use crate::feat_solve::{position, triangle, FeatError};
 use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
+use crate::newton;
 use crate::report::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ReportError, ResidualReport};
-use crate::stop::{FitStatus, StopCriteria, StopError, StopMonitor, Verdict};
+use crate::stop::{extent, FitStatus, Next, Rest, StopCriteria, StopError, StopMonitor, Verdict, STEP_ROUNDING};
 
 type V3 = [f64; 3];
 type M3 = [V3; 3];
 
 /// Algorithm ID of the element alignment.
-pub const ELEMENTS_ALGORITHM_ID: &str = "align.elements.priority_lsq@1.0.0";
+pub const ELEMENTS_ALGORITHM_ID: &str = "align.elements.priority_lsq@1.1.0";
 /// A singular value below this fraction of the largest one of its level is no direction, whatever the
 /// accounting says `[unverified]`.
 const RANK_FLOOR: f64 = 1e-12;
@@ -190,6 +193,11 @@ pub struct ElemOutput {
     pub status: FitStatus,
     /// In the order of priority.
     pub levels: Vec<Level>,
+    /// What is estimated to be left after the last iteration of the first level that did not converge, else of
+    /// the last level.
+    pub rest: Option<Rest>,
+    /// What would help when a level did not converge.
+    pub advice: Option<&'static str>,
     /// In the order of the pairs.
     pub per_pair: Vec<PairDof>,
     /// The names of the directions that stay as the start has them.
@@ -407,6 +415,21 @@ fn evaluate(pairs: &[Pair<'_>], pose: &Rigid) -> Result<State, ElemError> {
     Ok(State { r, rows, objective })
 }
 
+/// The step of Newton from `pose` in the free directions ([`crate::newton`]), each of which moves the features by
+/// about as much as the others.
+fn whole_step(level: &[Pair<'_>], pose: &Rigid, free: &Free, reach: f64) -> Option<Vec<f64>> {
+    let q = free.twists.len();
+    let rows_at = |y: &[f64]| {
+        let there = evaluate(level, &compose(&exp(&free.combine(y).ok()?).ok()?, pose).ok()?).ok()?;
+        let along = |row: &[f64; 6]| free.twists.iter().map(|t| red::dot(row, t).ok()).collect::<Option<Vec<_>>>();
+        let rows = there.rows.iter().map(along).collect::<Option<Vec<_>>>()?;
+        Some((Jacobian::from_rows(q, rows.concat())?, there.r))
+    };
+    let unit = |k: usize| (0..q).map(|i| if i == k { 1.0 } else { 0.0 }).collect::<Vec<_>>();
+    let directions: Vec<_> = (0..q).map(unit).collect();
+    newton::step(&rows_at(&vec![0.0; q])?, &directions, (free.radius, STEP_ROUNDING * reach), rows_at)
+}
+
 /// The shortest `y` that makes `|J S y + r|` least in the `rank` strongest directions.
 fn step(st: &State, free: &Free, rank: usize) -> Result<Vec<f64>, ElemError> {
     let q = free.twists.len();
@@ -506,6 +529,10 @@ pub fn solve_elements(
     let mut pose = *start;
     let mut recorder = HistoryRecorder::new();
     let (mut levels, mut total, mut last) = (Vec::new(), 0u64, None);
+    let (mut rest, mut advice) = (None, None);
+    let measured: Vec<_> = pairs.iter().map(|p| position(&p.pair.measured)).collect();
+    // The shifts are those of the origin of the data.
+    let (reach, size, lever) = extent(&measured, &[0.0; 3]);
     let mut from = 0;
     while let Some(first) = ordered.get(from) {
         let priority = first.given.priority;
@@ -524,7 +551,8 @@ pub fn solve_elements(
             continue;
         }
         let mut cur = evaluate(level, &pose)?;
-        let mut monitor = StopMonitor::new(*stop, cur.objective).map_err(ElemError::Stop)?;
+        let mut monitor =
+            StopMonitor::new(*stop, cur.objective).map_err(ElemError::Stop)?.with_extent(reach, size, lever);
         let mut best = (cur.objective, pose);
         for k in 1..=stop.max_iterations {
             let twist = free.combine(&step(&cur, &free, rank)?)?;
@@ -543,7 +571,24 @@ pub fn solve_elements(
                 n_used,
             };
             recorder.record(row).map_err(ElemError::History)?;
-            let verdict = monitor.update(k, moved, turned, cur.objective).map_err(ElemError::Stop)?;
+            let verdict = monitor
+                .update_with(k, moved, turned, cur.objective, || {
+                    let to = |way: Vec<f64>| {
+                        let twist = free.combine(&way).ok()?;
+                        let next = compose(&exp(&twist).ok()?, &pose).ok()?;
+                        let moved = norm(core::array::from_fn(|i| next.t()[i] - pose.t()[i])).ok()?;
+                        Some((moved, norm(split(&twist).0).ok()?))
+                    };
+                    // With fewer directions held than free the shortest step is taken, and there is no step of
+                    // Newton. A direction can also be held by so little that it does not show in the curvature
+                    // (`near_rank_threshold`). Whether that is a saddle is looked at after the last step.
+                    let whole = whole_step(level, &pose, &free, reach).filter(|_| rank >= free.twists.len());
+                    match whole.and_then(to) {
+                        Some((moved, turned)) => Some(Next::Whole(moved, turned)),
+                        None => to(step(&cur, &free, rank).ok()?).map(|(moved, turned)| Next::Part(moved, turned)),
+                    }
+                })
+                .map_err(ElemError::Stop)?;
             if cur.objective < best.0 {
                 best = (cur.objective, pose);
             }
@@ -559,6 +604,13 @@ pub fn solve_elements(
         }
         levels.push(Level { priority, verdict: Some(outcome.verdict()), iterations: outcome.last_iteration() });
         if last.as_ref().is_none_or(|(ok, _)| *ok) {
+            // The error of a level that is done stays in all that is fitted after it.
+            rest = match (rest, outcome.rest()) {
+                (Some(a), Some(b)) => Some(crate::stop::larger_rest(a, b)),
+                (None, b) if levels.iter().filter(|l| l.verdict.is_some()).count() == 1 => b,
+                _ => None,
+            };
+            advice = outcome.advice();
             last = Some((outcome.status() == FitStatus::Ok, outcome.stopped_by().map_err(ElemError::History)?));
         }
     }
@@ -623,6 +675,8 @@ pub fn solve_elements(
         pose,
         status: if converged { FitStatus::Ok } else { FitStatus::NotConverged },
         levels,
+        rest,
+        advice,
         per_pair,
         free_dof: account.free_names().into_iter().map(str::to_string).collect(),
         warnings: if account.warnings().iter().any(|w| matches!(w, DofWarning::NearRankThreshold { .. })) {

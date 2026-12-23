@@ -1,6 +1,6 @@
 ---
 id: ALN.MODEL.ADOPT
-title: Provenance and adoption of alignments
+title: Who made, changed and accepted an alignment
 level: 3
 parent: ALN.MODEL
 kind: feature
@@ -12,7 +12,7 @@ claimed_by:
 satisfies: [REQ-ALN.MODEL-008, REQ-ALN.MODEL-009]
 covers: []
 depends_on: [ALN.MODEL.ELEM, CORE.BUS, CORE.DEP]
-side_effect: W3
+side_effect: W2
 determinism: D0
 cli: [fid align adopt-alignment]
 mcp: [align_adopt_alignment]
@@ -20,53 +20,58 @@ journal: [align.adopt_alignment@1]
 updated: 2026-12-23
 ---
 
-# ALN.MODEL.ADOPT: Provenance and adoption of alignments
+# ALN.MODEL.ADOPT: Who made, changed and accepted an alignment
 
 ## Purpose
 
-Implements CONSTITUTION C5 for alignments: an alignment created or changed by an agent principal is `proposed`, results depending on it cannot be released, until somebody adopts it. A person, an agent and a script may adopt, also their own work, and the record names who did and what they are (D-072). Adoption is classed W3, because it gates the release of controlled records.
+Says who made, changed and accepted an alignment or a named frame, by name and kind, and what keeps a result from being released. Under [D-072](../../../../decisions/D-072-who-counts-as-a-person.md) (decided by the owner on 2026-12-22) nothing waits for a person: what an agent makes counts like what a person makes, an agent may accept its own work, and the record names the true actor and never blocks. This replaces the earlier rule of this node, by which an agent's work was a proposal that only a person could adopt.
 
 ## Scope
 
 **In:**
-- Provenance state machine: `human`, `proposed`, `adopted`
-- Tagging on every `align.*` W2 command by principal kind
+- The maker, the last change and the acceptance of an alignment and of a named frame, shown as `custody`
 - `align.adopt_alignment@1` and its checks
-- The `release_block` query that release commands (TRUST, RPT) call for a result
+- The `release_block` query that release commands (TRUST, RPT) call for a result: fits that are not finished
 
 **Out** (and which node owns it instead):
-- Principals, authentication and the MCP request queue for W3 (`CORE.BUS`, `AUTO.MCP`)
+- Principals and their authentication (`CORE.BUS`)
 - The release command itself (`TRUST`, `RPT`)
-- Other release blockers such as `not_converged` (set by solvers; reported through the same query)
 
 ## Requirements
 
-- **REQ-ALN.MODEL.ADOPT-001** When a command of an agent or a script creates or modifies an alignment, the system shall set its provenance state to `proposed` with the kind and the ID of that principal, and with the session ID of an agent.
-- **REQ-ALN.MODEL.ADOPT-002** When a human principal's command creates an alignment, the state shall be `human`; when a human modifies a `proposed` alignment, the state shall stay `proposed`.
-- **REQ-ALN.MODEL.ADOPT-003** When `release_block(result)` is queried, the system shall return every alignment in the result's dependency closure whose state is `proposed` or whose status is `not_converged`, `ambiguous` or `failed`, and an empty list only when none exists.
-- **REQ-ALN.MODEL.ADOPT-004** When a person, an agent or a script runs `align.adopt_alignment` with the alignment ID and the expected content digest, the system shall set state `adopted` and record the ID and the kind of the adopter, the time and the adopted digest.
-- **REQ-ALN.MODEL.ADOPT-005** The system shall not present an adoption by an agent or a script as one by a person (D-072).
-- **REQ-ALN.MODEL.ADOPT-006** If the expected digest differs from the alignment's current digest, then adoption shall fail with `digest_mismatch` and journal nothing.
-- **REQ-ALN.MODEL.ADOPT-007** When an agent modifies an `adopted` alignment, the state shall return to `proposed`.
+- **REQ-ALN.MODEL.ADOPT-001** When a command creates an alignment or a named frame, the system shall record the principal ID and the kind of the caller, and for an agent the session.
+- **REQ-ALN.MODEL.ADOPT-002** When a command changes the content of an alignment, the system shall record the caller as the one who changed it last, and shall keep who made it.
+- **REQ-ALN.MODEL.ADOPT-003** When `release_block(result)` is queried, the system shall return every alignment in the result's dependency closure whose status is `not_converged`, `ambiguous` or `failed`, whoever made it, also one that is changed or deleted since, and an empty list only when none exists.
+- **REQ-ALN.MODEL.ADOPT-004** When a principal of any kind runs `align.adopt_alignment` with the ID of an alignment or a named frame and the expected content digest, the system shall record the principal ID, the kind, the time and the digest.
+- **REQ-ALN.MODEL.ADOPT-005** The system shall show an acceptance with the kind of who gave it, and shall show none that was given for another content than the present one.
+- **REQ-ALN.MODEL.ADOPT-006** If the expected digest differs from the current digest, then the command shall fail with `digest_mismatch` and journal nothing.
+- **REQ-ALN.MODEL.ADOPT-007** The system shall not refuse, mark or hold back anything because of who made, changed, saved, chose or accepted an alignment, a frame or a saved method.
+- **REQ-ALN.MODEL.ADOPT-008** When an alignment is made active, the system shall record who chose it and show that with the alignment.
+- **REQ-ALN.MODEL.ADOPT-009** If a journaled acceptance meets an alignment with another content, or none, the system shall count it as not given, show it with the alignment, and keep the project readable.
+- **REQ-ALN.MODEL.ADOPT-010** When a journal of the time before D-072 is opened or replayed, the system shall give every event the bytes that it had.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/aln/model/chain3` and an agent principal `agent-1`, when `agent-1` runs a stub solver command creating A3, then A3's state is `proposed` and `release_block` of a result evaluated in A3 lists A3.
-- **AC-2** Given AC-1, when human principal `qa-1` runs `fid align adopt-alignment A3 --expected-digest <d>`, then A3 is `adopted`, `release_block` is empty, and one `align.adopt_alignment@1` event records `qa-1`.
-- **AC-3** Given AC-1, when `agent-1` itself or a script issues the adopt command, then A3 is `adopted`, and the event and `align.get_alignment@1` name it with the kind `agent` or `script` (D-072).
-- **AC-4** (error path) Given AC-1, when `qa-1` adopts with a stale digest, then it fails with `digest_mismatch`.
-- **AC-5** Given AC-2, when `agent-1` edits A3's parameters, then A3 is `proposed` again.
-- **AC-6** Given the MCP projection, then `align_adopt_alignment` is a call like any other (D-072).
+- **AC-1** Given alignments A0 to A2 of `qa-1` and A3 of `agent-1`, then `custody` names each with its kind, no read contains the word `proposed`, and `release_block` of each and of a result evaluated in each is empty.
+- **AC-2** Given AC-1, when `agent-1` accepts A3 with its digest, then `custody` says `adopted_by: agent-1` and `adopted_by_kind: agent`, one event is journaled, and it can be undone.
+- **AC-3** (error path) Given AC-1, when a person or an agent gives a stale digest, an unknown ID or no digest, then it fails with `digest_mismatch`, `not_found` or `invalid_params` and journals nothing.
+- **AC-4** Given AC-2, when anybody moves A3 below another parent, then `custody` names them as `changed_by` and shows no acceptance.
+- **AC-5** Given an alignment that did not converge, with a frame taken from it and a result evaluated in it, then `release_block` names it for all three, also after it was accepted, changed and deleted.
+- **AC-6** Given the MCP projection, then every `align.*` command runs when an agent calls it.
+- **AC-7** Given an acceptance whose digest is not the content of the alignment at that place of the journal, when the journal is opened, then it is shown as not given, and the alignment can be accepted again.
+- **AC-8** Given a run of the time before D-072 whose result says `lock_frame_adopted: false`, then it opens, and its exact replay has the same bytes.
 
 ## Design
 
-- **Registry command:** `align.adopt_alignment@1` (W3; params `alignment: AlignmentId`, `expected_digest: Sha256`, optional `note`); result `{ state, adopted_digest }`. MCP projection is the W3 human-only request form (CONSTITUTION §3).
-- **Data structures:** `Provenance { principal, kind, session, state: Human | Proposed | Adopted { by, at, digest } }` (stored on the element defined in `ALN.MODEL.ELEM`).
-- **Algorithm:** a command-bus post-hook on all `align.*` W2 commands sets the state from the principal kind; `release_block` walks the CORE.DEP closure of the result in stable-ID order.
-- **Errors:** `digest_mismatch`, `not_found`.
+- **Registry command:** `align.adopt_alignment@1` (W2; params `alignment`: the ID of an alignment or a named frame, `expected_digest: Sha256`, optional `note`). It was W3, for persons only, and a request on MCP.
+- **Custody:** `{principal, kind, session?, changed_by?, changed_by_kind?, adopted_by?, adopted_by_kind?, adopted_at?, adoption_not_given?}`, in the lists of alignments and frames and in `align.get_alignment@1`, which also has `active_set_by`. The kind is `human`, `agent` or `script`. Up to 2026-12-23 a script was recorded as `agent`; such records stay as they are. A frame of a project from before frames had makers has no principal.
+- **Element form:** unchanged. Its `provenance.state` is still written as before (`human`, or `proposed` for an agent or a script), because the bytes of recorded events depend on it. No read shows it and nothing depends on it.
+- **Lineage:** for every content that an alignment or a frame ever had, the project keeps whether its fit was finished and what went into it, so that neither a deletion nor a later change clears a block. A block says whether it is about the content that the alignment has now (`current`).
+- **Frames:** accepted by their ID and the `digest` that `align.list_frames@1` shows. It covers the place that the frame was given, its source with the content that this had, and every deletion that moved the frame since.
+- **Errors:** `digest_mismatch`, `not_found`, `invalid_params`.
 - **Determinism:** D0.
 - **Performance budget:** `release_block` over a 10,000-element closure in under 20 ms [unverified until measured].
-- **Crate:** `fid-align` (provisional name).
+- **Crate:** `fid-align`.
 
 ## Test fixtures
 
@@ -74,29 +79,18 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
 
 ## Build prompt
 
-> In crate `fid-align`, implement alignment provenance and adoption: a command-bus post-hook on every `align.*` W2 command that sets provenance state (agent principal gives `proposed`; human gives `human`; a human edit of a proposed alignment keeps `proposed`; an agent edit of an adopted alignment gives `proposed`), the query `release_block(result) -> Vec<Blocker>` over the result's dependency closure (proposed state, or status not_converged, ambiguous or failed), and the command `align.adopt_alignment@1` (class W3; CLI `fid align adopt-alignment <id> --expected-digest <sha256> [--json]`; MCP `align_adopt_alignment`, for a person, an agent and a script (D-072); journal `align.adopt_alignment@1`).
-> Requirements: anybody may adopt, and the record names the adopter and their kind (D-072); the expected digest must equal the current digest (`digest_mismatch`); adoption records adopter, time and digest.
-> Acceptance: fixture `fixtures/aln/model/chain3` with principals `agent-1` and `qa-1`; tests for proposed tagging, adoption clearing the release block, agent adoption refused, stale digest refused, agent edit re-proposing, MCP call producing only a pending request.
-> Constraints: CONSTITUTION C5 (humans adopt agent work; agents never adopt their own proposals) and §3 (agents never perform W3). No panic, no unwrap/expect, no unsafe; no std HashMap/HashSet.
+> In crate `fid-align`, record who made, last changed and accepted every alignment and named frame, by principal ID and kind, show it as `custody` in every read, and implement `align.adopt_alignment@1` (W2, open to every principal; CLI `fid align adopt-alignment --alignment <id> --expected-digest <sha256>`; MCP `align_adopt_alignment`) and the query `release_block(result) -> Vec<Blocker>` over the closure of a result, which lists fits that are not finished.
+> Requirements: nothing is refused, marked or held back because of who did it (D-072); an acceptance is for one content and names the kind of who gave it; journals of the time before keep their bytes.
+> Acceptance: AC-1 to AC-8.
+> Constraints: no panic, no unwrap/expect, no unsafe; no std HashMap/HashSet.
 
 ## Open questions
 
-- **Build status (`built_in` not set):** built in `fid-align` (`adopt.rs`). AC-1 to AC-4 are met on a chain of the test's own, and through the CLI with a person that the test host confirms. AC-5 is met with `align.set_parent@1`, because no command edits the parameters of an alignment. AC-6 is open: the projection rule makes the call a request, but the composed host has no agent identity to write with, so filing one is not tested end to end. The shipped `fid` has no way yet to confirm a person, so there the command is refused.
-- **Build notes:**
-  - A session and an adoption are kept beside the element (`Custody`), whose stored form does not change. Reads show them as `custody`. The session is the number the host gave it, which is unique within one run of the program only.
-  - `release_block` stands on a record of contents (`lineage.rs`): for each content an alignment ever had, whether a person stands behind it, whether its fit was finished, and what went into it (the parent of a solved alignment, the frame that locks are named in, an alignment it was moved out of). A frame and a result keep the contents they were made from. So neither a deletion nor a later change or adoption of another content clears a block.
-  - An adoption takes over what went into the content, so an alignment below a deleted proposal can be released again. It clears no bad status, and nothing of a parent that is still there. A frame made from a proposal that is deleted has to be made again.
-  - A change by a person also ends an adoption: it was for another digest. What a person made returns to `human` then, and what an agent made to `proposed`. REQ-002 and REQ-007 do not say this.
-  - `not_converged`, `ambiguous` and `failed` keep blocking when the alignment becomes `outdated`. `outdated` alone does not block, as REQ-003 lists the states.
-  - A block names the alignment and whether it is about the content it has now (`current`). One about an earlier content goes when what was made from that is made again or adopted itself.
-  - **Frames have no provenance.** The Scope says "every `align.*` W2 command", but the requirements speak of alignments only. A nested frame that an agent creates below an alignment of a person blocks nothing, and neither does what is locked in it. This needs a decision before a release command relies on the query.
-  - An unknown element is `not_found`, not an empty list. So is a result that was evaluated in no alignment: the release command has to know that case.
-  - Re-parentings and deletions of older projects name no caller. What an agent changed there still shows as `human`.
-  - `recompute` is not journaled yet. An adoption of a recomputed content needs that first.
-  - No release command calls `release_block` yet (`TRUST`, `RPT`), and the 20 ms budget is not measured.
-- **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; D-072 opened it to agents and scripts.
-- Classing adoption as W3 is this leaf's reading of CONSTITUTION §3 (adoption gates release of controlled records). The parent listed adopt without an MCP pattern; since D-072 the class keeps it from nobody.
-- This leaf takes the principal kind (human or agent) as CORE.BUS supplies it. How a human at the CLI or a Python script is classed is open in D-012; this leaf does not depend on the outcome, but its test principals must follow whatever D-012 decides.
+- **Build status (`built_in` not set):** built in `fid-align` (`adopt.rs`, `lineage.rs`) with tests in `tests/adopt.rs` and, as typed, in `fid-compose/tests/alignment.rs`. AC-6 is shown on the rule of the projection. The composed host has no agent identity to write with, so a call from an agent is not tested end to end.
+- An unknown element is `not_found`, not an empty list. So is a result that was evaluated in no alignment: the release command has to know that case.
+- No release command calls `release_block` yet (`TRUST`, `RPT`), and the 20 ms budget is not measured.
+- `recompute` is not journaled yet.
+- CONSTITUTION C5 still says that a person adopts an agent's work. D-072 goes before it until the constitution is changed.
 
 ## Children
 

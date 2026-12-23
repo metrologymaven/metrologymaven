@@ -7,11 +7,11 @@ use crate::{
     hier::{check_parent_link as check_parent, compose_to_root, mirror_frame_id, AlignmentHierarchy},
     lineage::Lineage,
     rps_run::Actor,
-    Alignment, AlignmentModel, AlignmentStatus, ElementRef, ResidualStore, Transform,
+    Alignment, AlignmentModel, AlignmentStatus, ElementRef, PrincipalKind, ResidualStore, Transform,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_dep::{EdgeIndex, EdgesSet, ElementState, ElementStates};
-use fid_geo_frame::{AuthoredQuantity, Frame, FrameId, FrameKind, FrameTree, Rigid, Unit};
+use fid_geo_frame::{tree::MAX_NAME_BYTES, AuthoredQuantity, Frame, FrameId, FrameKind, FrameTree, Rigid, Unit};
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,13 +23,19 @@ pub(crate) type R<T> = Result<T, EditError>;
 pub struct EditError {
     pub code: String,
     pub detail: V,
+    /// The detail says in words what is wrong and what helps, so that nothing has to be added to it.
+    pub said: bool,
 }
 impl EditError {
+    /// A refusal that `why` explains to a person.
+    pub(crate) fn said(code: &str, why: &str) -> Self {
+        Self { code: code.into(), detail: text(why), said: true }
+    }
     pub(crate) fn new(code: &str) -> Self {
-        Self { code: code.into(), detail: V::Null }
+        Self { code: code.into(), detail: V::Null, said: false }
     }
     pub(crate) fn with(code: &str, detail: V) -> Self {
-        Self { code: code.into(), detail }
+        Self { code: code.into(), detail, said: false }
     }
 }
 pub(crate) fn invalid() -> EditError {
@@ -93,7 +99,20 @@ pub(crate) fn length(v: &V, u: &str) -> R<AuthoredQuantity> {
         },
         _ => return Err(invalid()),
     };
-    AuthoredQuantity::parse(&s, unit).map_err(|_| invalid())
+    AuthoredQuantity::parse(&s, unit).map_err(|_| {
+        let why = "is no number. A length is a plain number, or states its unit as in {\"value\":\"70\",\"unit\":\"mm\"}. For \
+                   plain numbers in millimetres give `--unit mm`";
+        EditError::said("invalid_params", &format!("\"{}\" {why}", s.chars().take(40).collect::<String>()))
+    })
+}
+/// Refuses a `unit` that is no unit of length, also when the call has no length for it.
+pub fn known_unit(params: &V) -> R<()> {
+    let V::Obj(p) = params else { return Err(invalid()) };
+    let Some(unit) = p.get("unit").map(string).transpose()? else { return Ok(()) };
+    if matches!(Unit::from_symbol(unit), Some(Unit::Length(_))) {
+        return Ok(());
+    }
+    Err(EditError::with("unit_unknown", text(&format!("{unit} is no unit of length; use for example mm, m or in"))))
 }
 /// The commands that take a `unit` for their plain numbers. A host gives them the parameters as entered, because in
 /// the normalised ones a length that stated its unit is a plain number in metres.
@@ -176,6 +195,16 @@ fn same_but_for_zeros(a: &V, b: &V) -> bool {
     }
 }
 
+/// Refuses a name that no frame can have.
+pub(crate) fn fits_a_frame(name: &str) -> R<()> {
+    if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
+        let why =
+            format!("the name of a frame has 1 to {MAX_NAME_BYTES} bytes and no control character, such as a tab");
+        return Err(EditError::said("invalid_name", &why));
+    }
+    Ok(())
+}
+
 pub(crate) fn vector(v: &V) -> R<[f64; 3]> {
     let number = |v: &V| match v {
         V::Num(x) => Ok(*x),
@@ -195,6 +224,8 @@ pub struct NamedFrame {
     pub source: Option<ElementRef>,
     /// What was doubtful about the alignments behind it when the last of them was deleted.
     pub doubt: Doubt,
+    /// Who made it, as the journal says. `None` in projects of earlier versions, which did not record it.
+    pub creator: Option<(String, PrincipalKind)>,
 }
 /// Why the place of a frame must not be used, or only as a rough one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -241,9 +272,16 @@ pub struct Workspace {
     frames: BTreeMap<Uuid, NamedFrame>,
     groups: BTreeMap<Uuid, AlignmentGroup>,
     pub(crate) active: Option<Uuid>,
+    /// Who chose it.
+    pub(crate) active_by: Option<crate::adopt::Change>,
     pub(crate) journal: Vec<Vec<u8>>,
     pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
     pub(crate) recipes: BTreeMap<Uuid, crate::runs::Recipe>,
+    pub(crate) names: BTreeMap<Uuid, String>,
+    /// The doubts of the runs that were judged; a run of an earlier version is not there.
+    pub(crate) judged: BTreeMap<Uuid, Vec<V>>,
+    /// Every run there was, also of alignments that are deleted.
+    pub(crate) past: BTreeMap<Uuid, crate::statement::Past>,
     pub(crate) definitions: BTreeMap<String, crate::library::AlignmentDefinition>,
     /// The definition an alignment was recalled from, `{name, digest}`.
     pub(crate) recalled: BTreeMap<Uuid, V>,
@@ -276,7 +314,7 @@ impl Workspace {
         self.groups.get(&key)
     }
     /// A frame with all frames and alignments above it and the alignments they were taken from.
-    fn behind(&self, key: Uuid) -> BTreeSet<Uuid> {
+    pub(crate) fn behind(&self, key: Uuid) -> BTreeSet<Uuid> {
         let (mut next, mut seen) = (vec![key], BTreeSet::new());
         while let Some(k) = next.pop() {
             if !seen.insert(k) || self.model.get(&k).is_some() {
@@ -286,6 +324,10 @@ impl Workspace {
             next.extend(self.frame(k).and_then(|f| f.source.as_ref()).map(|s| s.id));
         }
         seen
+    }
+    /// The alignments and frames that the frame `key` stands on now, by ID.
+    pub fn behind_frame(&self, key: Uuid) -> BTreeSet<Uuid> {
+        self.behind(key)
     }
     /// What is doubtful about the place of a frame: of every alignment it stands on now, and of those that
     /// are deleted since.
@@ -399,7 +441,7 @@ impl Workspace {
     pub fn outdated(&self) -> BTreeSet<Uuid> {
         self.model.iter().filter(|a| a.status() == AlignmentStatus::Outdated).map(Alignment::id).collect()
     }
-    /// [`Workspace::execute`] for a caller, who is recorded with a command that changes alignments. The
+    /// [`Workspace::execute`] for a caller, who is recorded with it. The
     /// alignments in `outdated` do not stand any more because an input changed. No event says that, so a
     /// deletion names those it deletes: what was made from them has to know.
     pub fn execute_by(
@@ -422,14 +464,13 @@ impl Workspace {
             }
         }
         let result = match command {
-            "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p)?,
+            "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p, actor)?,
             "align.create_group@1" | "align.edit_group@1" => stage.modify_group(entity, p)?,
             DELETE => stage.delete(p, actor, outdated)?,
             crate::SET_PARENT => stage.set_parent(params, actor)?,
-            crate::active::SET_ACTIVE => stage.set_active(p)?,
+            crate::active::SET_ACTIVE => stage.set_active(p, actor)?,
             _ => return Err(invalid()),
         };
-        let actor = actor.filter(|_| matches!(command, DELETE | crate::SET_PARENT));
         stage.record(command, entity, params, &result, actor)?;
         *self = stage;
         Ok(result)
@@ -480,16 +521,12 @@ impl Workspace {
             V::Obj(r) => r.get("outdated").map(ids).transpose()?.unwrap_or_default(),
             _ => BTreeSet::new(),
         };
-        let actor = match o.get("actor") {
-            Some(V::Obj(a)) => Some(crate::adopt::recorded(a)?),
-            Some(_) => return Err(invalid()),
-            None => None,
-        };
+        let actor = crate::adopt::actor_of(&o)?;
         let mut stage = self.clone();
         let (command, params) = (string(field(&o, "command")?)?, field(&o, "params")?);
         let result = if command == crate::ADOPT_ALIGNMENT {
             let V::Obj(result) = field(&o, "result")? else { return Err(invalid()) };
-            stage.adopt(params, &actor.ok_or_else(invalid)?, string(field(result, "adopted_at")?)?)?
+            stage.replay_adoption(params, &actor.ok_or_else(invalid)?, string(field(result, "adopted_at")?)?, event)?
         } else {
             stage.execute_by(command, optional(o.get("entity"))?, params, actor.as_ref(), &outdated)?
         };
@@ -515,8 +552,9 @@ impl Workspace {
         inputs.extend(add);
         self.set_edges(key, inputs)
     }
-    fn create_frame(&mut self, key: Uuid, p: &Fields) -> R<V> {
+    fn create_frame(&mut self, key: Uuid, p: &Fields, actor: Option<&Actor<'_>>) -> R<V> {
         let name = string(field(p, "name")?)?;
+        fits_a_frame(name)?;
         let mut tree = self.tree()?;
         if tree.find_by_name(name).is_some() {
             return Err(EditError::new("frame_name_exists"));
@@ -555,7 +593,7 @@ impl Workspace {
                         [vector(a)?, vector(b)?, vector(c)?]
                     }
                 };
-                (Transform::Rigid(Rigid::new(rotation, t).map_err(|_| invalid())?), None)
+                (Transform::Rigid(Rigid::new(rotation, t).map_err(|_| EditError::new("invalid_frame"))?), None)
             }
             "from_alignment" => {
                 if p.contains_key("translate") || p.contains_key("rotation") {
@@ -579,19 +617,28 @@ impl Workspace {
         tree.insert(f.clone()).map_err(|_| EditError::new("invalid_frame"))?;
         // A snapshot has what the source was then, whatever becomes of that. Its transform is relative to the
         // owner, so that it has what that was then as well.
+        let mut behind = BTreeSet::new();
         for k in source.iter().map(|s| s.id).chain(owner.filter(|_| source.is_some())) {
-            let from = self.contents_of(k);
-            self.lineage.take(key, from);
+            behind.extend(self.contents_of(k));
         }
+        self.lineage.take(key, behind.iter().copied());
         self.set_edges(key, owner)?;
-        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default() });
-        Ok(obj([
+        self.remember_frame(key, source.iter().map(|s| s.id).chain(owner));
+        let creator = actor.map(|a| (a.principal.to_string(), a.kind));
+        if let Some(a) = actor {
+            self.custody.insert(key, Custody { session: a.session, ..Default::default() });
+        }
+        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default(), creator });
+        let made = obj([
             ("id", id_value(&key)),
             ("transform", transform_value(&local)),
             ("conversions", V::Arr(conversions)),
             ("source", source.as_ref().map_or(V::Null, ElementRef::to_value)),
             ("source_changed", V::Bool(false)),
-        ]))
+        ]);
+        let content = obj([("made", made.clone()), ("owner", owner.as_ref().map_or(V::Null, id_value))]);
+        self.frame_made(key, crate::runs::value_digest(&content)?, behind);
+        Ok(made)
     }
 
     pub(crate) fn invalidate(&mut self, key: Uuid) -> R<()> {
@@ -709,6 +756,7 @@ impl Workspace {
         let commit = crate::set_parent(&mut self.model, &mut hier, &mut self.edges, &mut self.states, &params);
         let commit = commit.map_err(failed)?;
         self.changed(params.alignment, actor, before.ok_or_else(missing)?, None)?;
+        self.remember_move(params.alignment);
         Ok(commit.result.to_value())
     }
     fn delete(&mut self, p: &Fields, actor: Option<&Actor<'_>>, outdated: &BTreeSet<Uuid>) -> R<V> {
@@ -757,7 +805,8 @@ impl Workspace {
                     }
                     if self.frames.get(&d).is_some_and(|v| v.source.is_some()) {
                         let from = self.contents_of(d);
-                        self.lineage.take(d, from);
+                        self.lineage.take(d, from.iter().copied());
+                        self.frame_moved(d, from)?;
                         let tree = self.tree()?;
                         let world = tree.resolve(mirror_frame_id(d), tree.world()).map_err(graph)?;
                         let frame = &mut self.frames.get_mut(&d).ok_or_else(missing)?.frame;
@@ -792,12 +841,14 @@ impl Workspace {
                     if !self.was_moved(d) {
                         self.lifted.insert(d, parent.map(|p| p.id));
                     }
+                    self.remember_lift(d);
                     self.model.replace_alignment(child).map_err(graph)?;
                     moved.insert(d);
                 } else if let Some(f) = self.frames.get_mut(&d) {
                     f.frame.to_parent = a.transform().compose(&f.frame.to_parent).map_err(graph)?;
                     f.frame.parent = Some(parent.map_or(FrameId::WORLD, |v| mirror_frame_id(v.id)));
                     self.lineage.take(d, [(key, a.digest())]);
+                    self.frame_moved(d, BTreeSet::from([(key, a.digest())]))?;
                     moved.insert(d);
                 } else {
                     self.states.insert(d, ElementState::Outdated);
@@ -833,11 +884,15 @@ impl Workspace {
         self.states = kept;
         for &d in deleted.iter().filter(|&&x| x != key).chain(std::iter::once(&key)) {
             self.edges.remove_leaf(&d).map_err(graph)?;
-            self.frames.remove(&d);
+            if self.frames.remove(&d).is_some() {
+                self.frame_gone(d);
+                self.custody.remove(&d);
+            }
             if let Some(x) = self.model.get(&d) {
                 let report = x.report().id;
                 self.model.remove(&d);
                 self.runs.remove(&d);
+                self.names.remove(&d);
                 self.recipes.remove(&d);
                 self.recalled.remove(&d);
                 self.custody.remove(&d);

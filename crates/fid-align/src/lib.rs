@@ -38,6 +38,7 @@ pub mod command;
 pub mod compare;
 pub mod datum_gate;
 pub mod diagnostics;
+pub mod doubts;
 pub mod element;
 mod error;
 pub mod hier;
@@ -46,6 +47,7 @@ mod lineage;
 pub mod marks;
 pub mod matrix;
 pub mod model;
+pub mod names;
 pub mod pairs;
 pub mod residuals;
 pub mod rps321;
@@ -53,11 +55,13 @@ pub mod rps_run;
 pub mod runs;
 pub mod scope;
 pub mod solver;
+pub mod statement;
 mod store;
+pub mod words;
 pub mod workspace;
 
 pub use active::{AlignmentStamp, SET_ACTIVE};
-pub use adopt::{Adoption, Blocker, Custody, ADOPT_ALIGNMENT};
+pub use adopt::{Adoption, Blocker, Change, Custody, ADOPT_ALIGNMENT};
 pub use command::{
     command_defs, get_alignment, invoke_cli, invoke_cli_with, invoke_mcp, invoke_mcp_with, list_alignments,
     ActivityEntry, GetParams, ListParams, Surface, CLI_GET, CLI_LIST, GET_ALIGNMENT, LIST_ALIGNMENTS, MAX_PARAMS_BYTES,
@@ -109,6 +113,7 @@ pub use scope::{
     MAX_INLINE_RANGES_TOTAL, MAX_QUERY_NODES, MAX_SELECTORS, MIN_POINTS, SCOPE_SCHEMA,
 };
 pub use solver::{AlignmentSolver, SolveStatus, SolverError, SolverOutput, SolverRegistry, MAX_SOLVERS};
+pub use statement::FITS_ANOTHER_WAY;
 
 /// The conditioning diagnostics (kernel crate `fid-align-solve`, ALN.QA.COND).
 pub use fid_align_solve::{diagnose, AlignmentDiagnostics, CondError, CondWarning, Threshold, ThresholdBasis};

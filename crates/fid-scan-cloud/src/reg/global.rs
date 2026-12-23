@@ -304,7 +304,7 @@ fn solve(
     let inputs = origins.iter().map(|s| GeometryElement::PointCloud(s.cloud.clone())).collect::<Vec<_>>();
     let frame = scans[0].cloud.frame();
     let summary = SolverSummary {
-        algorithm: AlgorithmId::parse("scan.reg.global_p2plane@1.0.0").map_err(numeric)?,
+        algorithm: AlgorithmId::parse("scan.reg.global_p2plane@1.1.0").map_err(numeric)?,
         verdict,
         pairs: last.pairs,
         global_rms_m: f::sqrt(last.objective).map_err(numeric)?,

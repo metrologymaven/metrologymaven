@@ -67,7 +67,14 @@ pub(super) fn refusal(e: &EditError) -> BusError {
         V::Str(s) => format!(": {s}"),
         v => to_canonical_bytes(v).map_or_else(|_| String::new(), |b| format!(": {}", String::from_utf8_lossy(&b))),
     };
-    let detail = Detail::new(&format!("{}{why}", e.code));
+    let next = match fid_align::words::words(&e.code) {
+        _ if e.said => String::new(),
+        Some(words) => format!(": {words}"),
+        // A detail in words says it already.
+        None if why.split_whitespace().count() > 5 => String::new(),
+        None => ": the command cannot go on with this. Called with `--help` it says what each parameter takes".into(),
+    };
+    let detail = Detail::new(&format!("{}{why}{next}", e.code));
     match e.code.as_str() {
         "not_found" | "element_not_found" | "element_missing" => {
             BusError::NotFound(NotFoundReason::UnknownEntity, detail)
@@ -85,8 +92,8 @@ struct Command {
     elements: Elements,
 }
 
-/// The kind of the caller as an alignment stores it (REQ-ALN.MODEL.ELEM-001). What an agent or a script creates
-/// stays `proposed` until somebody adopts it.
+/// The kind of the caller as an alignment stores it (REQ-ALN.MODEL.ELEM-001). A script is no person and no agent, and
+/// the record must not say that one of them did what a script did.
 fn creator(ctx: &HandlerCtx) -> PrincipalKind {
     match ctx.principal().kind() {
         fid_types::PrincipalKind::Human => PrincipalKind::Human,
@@ -151,9 +158,18 @@ impl Command {
     }
 
     fn execute(&self, view: &dyn StateView, params: &V, ctx: &HandlerCtx) -> Result<(Vec<Event>, V), HandlerError> {
-        let mut ws = self.fold(view, ctx)?;
         let command = self.id.as_str();
+        if matches!(params, V::Obj(o) if o.get("dry_run") == Some(&V::Bool(true))) {
+            // As a parameter it would keep nothing and still be reported as committed.
+            let why = "dry_run_not_a_parameter: to try it without keeping anything, make the call itself a dry run \
+                       (`--dry-run` on the command line) and leave `dry_run` out of the parameters";
+            return Err(BusError::Validation(ValidationReason::Schema, Detail::new(why)).into());
+        }
         let refused = |e: EditError| refusal(&e);
+        if fid_align::WITH_UNIT.contains(&command) {
+            fid_align::workspace::known_unit(params).map_err(refused)?;
+        }
+        let mut ws = self.fold(view, ctx)?;
         if command == fid_align::LIST_FRAMES {
             self.outdated(view, &mut ws)?;
             return Ok((Vec::new(), ws.list_frames(params).map_err(refused)?));
@@ -191,7 +207,7 @@ impl Command {
             self.outdated(view, &mut ws)?;
             ws.run_rps(command, Some(draw()?), &params, &sources, actor).map_err(refused)?
         } else if command == SAVE_ALIGNMENT {
-            ws.save_alignment(&params, &|id| self.elements.describe(view, id)).map_err(refused)?
+            ws.save_alignment(&params, &actor, &|id| self.elements.describe(view, id)).map_err(refused)?
         } else if command == RECALL_ALIGNMENT {
             self.outdated(view, &mut ws)?;
             let host = &self.inputs.measurements;
@@ -209,6 +225,17 @@ impl Command {
         } else {
             if command == fid_align::SET_ACTIVE {
                 self.outdated(view, &mut ws)?;
+                // Nothing could be compared in it. A person has to hear that now and not at the comparison.
+                let named = text(&params, "alignment").and_then(|s| Uuid::parse(s).ok());
+                let open = |s| matches!(s, AlignmentStatus::Ambiguous | AlignmentStatus::NotConverged);
+                if let Some(id) = named.filter(|id| ws.model.get(id).is_some_and(|a| open(a.status()))) {
+                    let why = ws.why_unusable(id).unwrap_or_default();
+                    let why = format!("alignment_not_usable: {} cannot be the active alignment: {why}", ws.called(id));
+                    return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&why)).into());
+                }
+            }
+            if let Some(name) = text(&params, "name").filter(|_| command == "align.create_frame@1") {
+                ws.free_for_a_frame(name).map_err(refused)?;
             }
             self.elements.clouds(view, ctx, &params, &mut ws)?;
             if let Some(name) = text(&params, "name").filter(|_| command == CREATE_FRAME) {
@@ -339,14 +366,23 @@ pub(crate) struct Behind {
     pub recalled: Option<String>,
     /// The elements that it was made from.
     pub from: Vec<Uuid>,
-    /// Something that an agent or a script made went into the result, and nobody has adopted that.
-    pub proposed: bool,
+    /// Who made it and who changed it last, by name: a person, or an agent or a script.
+    pub made_by: Option<(String, bool)>,
+    pub changed_by: Option<(String, bool)>,
     /// Nothing behind the result has changed since.
     pub current: bool,
     /// The alignment or frame itself is not in the project any more.
     pub deleted: bool,
     /// A feature that it was made from is in doubt ([`IN_DOUBT`]), whether or not the result recorded that.
     pub in_doubt: bool,
+    /// Its place comes from a 3-2-1 of a version that could put the origin elsewhere
+    /// ([`fid_align::OLD_321_ORIGIN`]). What was recorded with a result of that version does not say so.
+    pub old_origin: bool,
+    /// What is good to know about it and no reason to act, in words with figures: that a fit left the place where it had
+    /// settled first, how far and why, for example.
+    pub notes: Vec<String>,
+    /// What was found about its place, by code, with the figures and what to do.
+    pub said: BTreeMap<&'static str, String>,
 }
 
 /// How a person says what `command` makes.
@@ -390,14 +426,17 @@ type Stands = (Transform, Option<fid_align::AlignmentStamp>, Vec<&'static str>);
 /// is no such thing. One that does not hold is refused.
 fn stands(ws: &Workspace, id: Uuid) -> Result<Option<Stands>, BusError> {
     let usable = |status: AlignmentStatus, of: Option<Uuid>| {
-        let again = match (status, of.and_then(|id| ws.typed_command(id))) {
-            (AlignmentStatus::Ok, _) => return Ok(()),
-            (AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
-            (_, Some(command)) => format!("; run `{command}` again"),
-            _ => String::new(),
+        if status == AlignmentStatus::Ok {
+            return Ok(());
+        }
+        // A frame can stand on several, and the first that is not usable says what to do.
+        let behind = of.is_none().then(|| ws.behind_frame(id).into_iter().find_map(|k| ws.why_unusable(k)));
+        let why = match behind {
+            None => ws.why_unusable(id),
+            Some(why) => why.map(|w| format!("of an alignment behind it: {w}")),
         };
-        let what = if of.is_some() { "it" } else { "an alignment behind it" };
-        Err(unusable(&format!("alignment_not_usable: {id}: {what} is {}{again}", status.as_str())))
+        let why = why.unwrap_or_else(|| format!("an alignment behind it is {}", status.as_str()));
+        Err(unusable(&format!("alignment_not_usable: {id}: {why}")))
     };
     if let Some(alignment) = ws.model.get(&id) {
         usable(alignment.status(), Some(id))?;
@@ -413,9 +452,12 @@ fn stands(ws: &Workspace, id: Uuid) -> Result<Option<Stands>, BusError> {
     let doubts = [
         (doubt.coarse, runs::COARSE_WARNING),
         (doubt.poor_fit, runs::POOR_FIT),
+        (ws.fits_another_way(id), fid_align::FITS_ANOTHER_WAY),
         (doubt.old_origin, fid_align::OLD_321_ORIGIN),
     ];
-    Ok(Some((pose, None, doubts.into_iter().filter(|(is, _)| *is).map(|(_, code)| code).collect())))
+    let carried = fid_align::doubts::CARRIED;
+    let more = carried.into_iter().filter(|c| fid_align::doubts::goes_first(c) && ws.has_doubt(id, c));
+    Ok(Some((pose, None, doubts.into_iter().filter(|(is, _)| *is).map(|(_, code)| code).chain(more).collect())))
 }
 
 impl Poses {
@@ -534,13 +576,28 @@ impl Poses {
             };
             let recalled = ws.recalled_from(on).and_then(|from| text(from, "name")).map(str::to_owned);
             let from = ws.model.get(&on).map(|a| a.inputs().iter().map(|r| r.id).collect()).unwrap_or_default();
-            let proposed = match state {
-                Some(_) => ws.release_block(result).map_err(|e| refusal(&e))?.iter().any(|b| b.proposed),
-                None => false,
-            };
-            let current = !deleted && state.is_some_and(|state| state == fid_project::ElementState::Current);
+            let named = |c: &fid_align::Change| (c.by.clone(), c.kind == PrincipalKind::Human);
+            let (made_by, changed_by) = (ws.made_by(on).as_ref().map(named), ws.changed_by(on).map(named));
+            let current = !deleted && ws.place_state(result) == Some("current");
+            let old_origin = ws.had_old_origin(on);
+            let notes = ws.notes(on);
+            let codes = fid_align::doubts::CARRIED.into_iter().filter(|c| fid_align::doubts::goes_first(c));
+            let said = codes.filter_map(|c| Some((c, ws.said(on, c)?))).collect();
             let in_doubt = ws.data_behind(on).iter().any(|r| in_doubt(view, r));
-            out.insert(result, Behind { kind, recalled, from, proposed, current, deleted, in_doubt });
+            let behind = Behind {
+                kind,
+                recalled,
+                from,
+                made_by,
+                changed_by,
+                current,
+                deleted,
+                in_doubt,
+                old_origin,
+                notes,
+                said,
+            };
+            out.insert(result, behind);
         }
         Ok(out)
     }
@@ -553,7 +610,7 @@ impl Poses {
     ) -> Result<BTreeMap<Uuid, &'static str>, HandlerError> {
         let mut ws = self.0.fold(view, ctx)?;
         self.0.outdated_results(view, &mut ws)?;
-        Ok(ws.states.iter().map(|(id, s)| (*id, s.as_str())).collect())
+        Ok(ws.states.iter().filter_map(|(id, _)| Some((*id, ws.place_state(*id)?))).collect())
     }
 }
 

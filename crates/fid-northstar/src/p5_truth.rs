@@ -192,8 +192,8 @@ fn run_p5_align_icp_oracle() -> Result<RawMetric, NorthStarError> {
     .map_err(|e| NorthStarError::new("NS-ORACLE", format!("P5 ICP constraints failed: {e}")))?;
     let stop = StopCriteria {
         max_iterations: 50,
-        translation_tol: 1e-14,
-        rotation_tol: 1e-14,
+        translation_tol: 1e-12,
+        rotation_tol: 1e-12,
         objective_rel_tol: 1e-12,
         divergence_window: 5,
     };

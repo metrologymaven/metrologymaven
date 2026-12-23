@@ -5,7 +5,7 @@
 //! no `HashMap`/`HashSet`, no FMA, `fid_num::f::{sqrt, atan2}`, fixed-order reductions, NaN is
 //! an error.
 //!
-//! # The origin (algorithm 1.1.0)
+//! # The origin
 //!
 //! With `u1` the primary axis, `u2` the secondary one and `u3` across both, every element fixes the coordinates of the
 //! origin that its shape determines, and only those. The point that a fit gives for a plane, or along the axis of a
@@ -18,7 +18,8 @@
 //! | tertiary | the one that is left, where the plane meets what the others fix | the one that is left, where the line meets it | the one that is left, at the centre |
 //!
 //! Below a primary axis the secondary element gives its direction only. A tertiary element that runs along what is left
-//! fixes nothing and is refused (`tertiary_fixes_nothing`). Version 1.0.0 took the coordinate along `u2` always from a
+//! fixes nothing and is refused (`tertiary_fixes_nothing`). A tertiary line that passes the open direction without
+//! meeting it counts where the two are nearest; version 1.1.0 took one of two crossings, which jumped. Version 1.0.0 took the coordinate along `u2` always from a
 //! point of the tertiary element, that along `u3` from one of the secondary and that along `u1` from one of the primary.
 //! That is the same for a plane, a line and a point, and wrong by the place of the probed points for others.
 
@@ -29,7 +30,7 @@ use fid_geo_frame::{Matrix3, Rigid};
 use fid_num::f as numf;
 
 /// Algorithm ID recorded on alignments created by `align.run_321@1`.
-pub const RPS321_ALGORITHM_ID: &str = "align.rps.classic@1.1.0";
+pub const RPS321_ALGORITHM_ID: &str = "align.rps.classic@1.2.0";
 /// The version whose origin depends on where the elements were probed, for others than a plane, a line and a point.
 pub const RPS321_ALGORITHM_ID_1_0: &str = "align.rps.classic@1.0.0";
 /// Default minimum angle (radians) between secondary direction and primary axis (`0.1 deg`, `REQ-004`).
@@ -192,6 +193,20 @@ pub struct Rps321Solution {
     pub origin_world: [f64; 3],
     /// Residual report with the 3 locus-condition distances (0 by construction).
     pub report: ResidualReport,
+    /// How well the elements fix the frame.
+    pub hold: Hold321,
+}
+
+/// How well the elements of a 3-2-1 fix its frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hold321 {
+    /// The sine of the angle between the directions of the primary and the secondary element.
+    pub secondary_sine: f64,
+    /// That of the angle between the tertiary element and the direction that it fixes, 1 for a point. An error of the
+    /// element goes into the origin divided by it.
+    pub tertiary_sine: f64,
+    /// By how much a tertiary line misses the line that the others leave open. The origin is where they are nearest.
+    pub gap_m: f64,
 }
 
 /// Errors returned by [`solve_321_elements`] and [`solve_321_three_points`].
@@ -324,24 +339,29 @@ pub fn solve_321_elements(
         1 => (0, 2),
         _ => (0, 1),
     };
+    let mut hold = Hold321 { secondary_sine: norm3(cross(u1, d2))?.min(1.0), tertiary_sine: 1.0, gap_m: 0.0 };
     let across = |sine: f64| {
-        let angle = numf::asin(sine.abs().min(1.0)).map_err(|_| Rps321Error::NanInput)?;
+        let sine = sine.abs().min(1.0);
+        let angle = numf::asin(sine).map_err(|_| Rps321Error::NanInput)?;
         match angle.total_cmp(&tol.parallel_tol_rad) {
             Ordering::Less => Err(Rps321Error::TertiaryFixesNothing { angle_rad: angle }),
-            _ => Ok(()),
+            _ => Ok(sine),
         }
     };
     o[left] = match s3.locus {
         Locus::Point(p3) => on(p3, left),
         Locus::Plane { point, normal } => {
-            across(on(normal, left))?;
+            hold.tertiary_sine = across(on(normal, left))?;
             ((dot(normal, point) - on(normal, a) * o[a]) - on(normal, b) * o[b]) / on(normal, left)
         }
         Locus::Line { point, direction } => {
-            // Where it gets to the known coordinate that it runs to more steeply.
-            let k = if on(direction, a).abs().total_cmp(&on(direction, b).abs()) == Ordering::Less { b } else { a };
-            across(norm3([on(direction, a), on(direction, b), 0.0])?)?;
-            on(point, left) + ((o[k] - on(point, k)) / on(direction, k)) * on(direction, left)
+            // Where it is nearest to the line that the others leave open. Measured lines hardly ever meet it.
+            let (da, db) = (on(direction, a), on(direction, b));
+            hold.tertiary_sine = across(norm3([da, db, 0.0])?)?;
+            let (wa, wb) = (o[a] - on(point, a), o[b] - on(point, b));
+            let along = (wa * da + wb * db) / (da * da + db * db);
+            hold.gap_m = norm3([wa - along * da, wb - along * db, 0.0])?;
+            on(point, left) + along * on(direction, left)
         }
     };
     let origin = add(add(scale(u1, o[0]), scale(u2, o[1])), scale(u3, o[2]));
@@ -355,7 +375,7 @@ pub fn solve_321_elements(
     // Locus residual distances (0 by construction).
     let off = |k: usize| canonical_zero((dot(origin, axes[k]) - o[k]).abs());
     let report = build_report([off(a), off(b), off(left)])?;
-    Ok(Rps321Solution { transform, origin_world: origin, report })
+    Ok(Rps321Solution { transform, origin_world: origin, report, hold })
 }
 
 /// Solves classic 3-2-1 alignment in `three_points` mode (`REQ-006`, `AC-5`).
@@ -400,7 +420,8 @@ pub fn solve_321_three_points(
     let t = [canonical_zero(-ro[0]), canonical_zero(-ro[1]), canonical_zero(-ro[2])];
     let transform = Rigid::new(r, t).map_err(|_| Rps321Error::SolveFailed("non_rigid_3pts"))?;
     let report = build_report([0.0, 0.0, 0.0])?;
-    Ok(Rps321Solution { transform, origin_world: origin, report })
+    let hold = Hold321 { secondary_sine: 1.0, tertiary_sine: 1.0, gap_m: 0.0 };
+    Ok(Rps321Solution { transform, origin_world: origin, report, hold })
 }
 
 fn build_frame_rotation(

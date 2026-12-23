@@ -5,7 +5,7 @@
 # when the branch with this rule met commands that other branches had made without it.
 accept 5 4
 agent 1 3
-align 24 26
+align 0 26
 cloud 0 8
 compare 8 4
 construct 9 20

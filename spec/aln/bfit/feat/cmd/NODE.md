@@ -33,7 +33,7 @@ The registry command `align.run_bestfit_features@1`: resolves measured and nomin
 
 ## Requirements
 
-- **REQ-ALN.BFIT.FEAT.CMD-001** When `align.run_bestfit_features` commits, the system shall create one alignment whose parameters record mode, working plane, locks and lock frame, the weights' digest, per-pair `use_size` and length scale used, the stop criteria and stop reason, and algorithm ID `align.bestfit.features@1.0.0`, and journal one event.
+- **REQ-ALN.BFIT.FEAT.CMD-001** When `align.run_bestfit_features` commits, the system shall create one alignment whose parameters record mode, working plane, locks and lock frame, the weights' digest, per-pair `use_size` and length scale used, the stop criteria and stop reason, and algorithm ID `align.bestfit.features@1.1.0`, and journal one event.
 - **REQ-ALN.BFIT.FEAT.CMD-002** If any pair references a missing element, then the command shall fail with `element_not_found` naming it; if the solver fails (including `underdetermined_feature_set` and `pair_type_mismatch`), then the command shall pass the typed error through; in both cases it shall create nothing and journal nothing.
 - **REQ-ALN.BFIT.FEAT.CMD-003** When the solver returns `not_converged`, the command shall still create the alignment with that status and reason.
 - **REQ-ALN.BFIT.FEAT.CMD-004** The command shall register the solver under its algorithm ID with `ALN.MODEL.ELEM` so that a change to any input feature, parameter or parent recomputes the alignment.
@@ -48,7 +48,7 @@ The registry command `align.run_bestfit_features@1`: resolves measured and nomin
 - **AC-3** Given `--dry-run`, then the result contains the transform and no element or journal event is created.
 - **AC-4** Given the AC-1 alignment, when one measured circle is edited, then the alignment is marked `outdated` and recomputed to the new solver output.
 - **AC-5** (replay) Exact replay of the AC-1 journal gives `IDENTICAL`.
-- **AC-6** The MCP tool `align_run_bestfit_features` called by an agent principal commits to the agent branch with provenance `proposed`.
+- **AC-6** The MCP tool `align_run_bestfit_features` called by an agent principal commits to the agent branch, and `custody` names the agent.
 
 ## Design
 
@@ -66,7 +66,7 @@ The registry command `align.run_bestfit_features@1`: resolves measured and nomin
 
 ## Build prompt
 
-> In crate `fid-align` (command layer), register `align.run_bestfit_features@1` (W2, dry-run R1; CLI `fid align run-bestfit-features`; MCP `align_run_bestfit_features`; journal `align.run_bestfit_features@1`). Params: pairs (measured and nominal element IDs, weight, use_size, optional length_scale), mode `3d|2d`, working_plane (required for 2d, else `working_plane_required`), dof_locks, lock_frame, stop_criteria, parent. Convert authored lengths once to metres and journal the conversion. Resolve elements (`element_not_found`), call `bestfit_features` from `fid-align-solve` with the parent's composed pose as start, and wrap the output with the alignment element API (ALN.MODEL.ELEM), registering the solver under `align.bestfit.features@1.0.0` for recompute. Record mode, plane, locks, weights digest, per-pair length scales and use_size, stop criteria and reason. On `not_converged` still create the alignment. Any error: create nothing, journal nothing. Declare stop criteria in the manifest. Tests: AC-1..AC-6. Constraints: CONSTITUTION §3 naming, §8 (no `unwrap`/`expect`/`panic`/`unsafe`), units per §4.
+> In crate `fid-align` (command layer), register `align.run_bestfit_features@1` (W2, dry-run R1; CLI `fid align run-bestfit-features`; MCP `align_run_bestfit_features`; journal `align.run_bestfit_features@1`). Params: pairs (measured and nominal element IDs, weight, use_size, optional length_scale), mode `3d|2d`, working_plane (required for 2d, else `working_plane_required`), dof_locks, lock_frame, stop_criteria, parent. Convert authored lengths once to metres and journal the conversion. Resolve elements (`element_not_found`), call `bestfit_features` from `fid-align-solve` with the parent's composed pose as start, and wrap the output with the alignment element API (ALN.MODEL.ELEM), registering the solver under `align.bestfit.features@1.1.0` for recompute. Record mode, plane, locks, weights digest, per-pair length scales and use_size, stop criteria and reason. On `not_converged` still create the alignment. Any error: create nothing, journal nothing. Declare stop criteria in the manifest. Tests: AC-1..AC-6. Constraints: CONSTITUTION §3 naming, §8 (no `unwrap`/`expect`/`panic`/`unsafe`), units per §4.
 
 ## Open questions
 

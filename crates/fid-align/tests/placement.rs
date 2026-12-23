@@ -436,6 +436,33 @@ fn a_deletion_records_that_an_alignment_was_outdated() {
     }
 }
 
+/// A result in a frame is as good as what the frame was taken from, as long as that is there and after.
+#[test]
+fn a_result_in_a_frame_says_whether_its_place_holds() {
+    let s = sources();
+    let fit = calls().into_iter().find(|(command, _)| *command == BESTFIT_CMD).unwrap().1;
+    let mut w = Workspace::default();
+    w.run_solver(BESTFIT_CMD, Some(key(1)), &json(&format!("{{{fit}}}")), &s, ACTOR).unwrap();
+    frame(&mut w, 0x60, &format!(r#""mode":"from_alignment","source":"{}""#, key(1)));
+    frame(&mut w, 0x61, &format!(r#""mode":"nested","parent_frame":"{}""#, key(0x60)));
+    for (n, on) in [(0x70, 1), (0x71, 0x60), (0x72, 0x61)] {
+        w.add_result(key(n), key(on)).unwrap();
+    }
+    let states = |w: &Workspace| [0x70, 0x71, 0x72].map(|n| w.place_state(key(n)));
+    assert_eq!(states(&w), [Some("current"); 3]);
+    // The scan has changed.
+    let mut now = w.clone();
+    now.mark_outdated(|_| None).unwrap();
+    assert_eq!(states(&now), [Some("outdated"); 3]);
+    let mut gone = w.clone();
+    gone.execute_by("align.delete_alignment@1", None, &delete(1, "re_parent"), None, &now.outdated()).unwrap();
+    assert_eq!(states(&gone), [Some("outdated"); 3]);
+    // A sound alignment that is deleted leaves its snapshots as they are (ALN.MODEL.HIER.DEL-005).
+    w.execute("align.delete_alignment@1", None, &delete(1, "re_parent")).unwrap();
+    assert_eq!(states(&w), [Some("outdated"), Some("current"), Some("current")]);
+    assert_eq!(w.place_state(key(0x7f)), None);
+}
+
 /// Moving up keeps what is known about a pose: a poor fit stays one, and a fit that found its place itself
 /// does not become rough.
 #[test]
@@ -455,12 +482,13 @@ fn moving_up_changes_no_mark() {
     let below = json(&format!(r#"{{{},"parent":"{}"}}"#, find(BESTFIT_CMD), key(2)));
     w.run_solver(BESTFIT_CMD, Some(key(3)), &below, &s, ACTOR).unwrap();
     matrix(&mut w, 4, "\"5\"", Some(2));
+    // The fit has too few points to tell whether they lie on the right faces, so that it clears nothing (D-131).
     let marks = |w: &Workspace| [3, 4].map(|n| (w.is_coarse(key(n)), w.is_poor_fit(key(n))));
-    assert_eq!(marks(&w), [(false, false), (true, true)]);
+    assert_eq!(marks(&w), [(false, true), (true, true)]);
     w.execute("align.delete_alignment@1", None, &delete(2, "re_parent")).unwrap();
-    assert_eq!(marks(&w), [(false, false), (true, true)], "below the search itself");
+    assert_eq!(marks(&w), [(false, true), (true, true)], "below the search itself");
     w.execute("align.delete_alignment@1", None, &delete(1, "re_parent")).unwrap();
-    assert_eq!(marks(&w), [(false, false), (true, true)], "below nothing");
+    assert_eq!(marks(&w), [(false, true), (true, true)], "below nothing");
 }
 
 /// The data behind a pose are those that had a part in it. A full fit takes nothing from its parent.

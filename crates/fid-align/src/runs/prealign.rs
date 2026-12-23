@@ -11,7 +11,13 @@
 //! The result rests on starting values that are not tuned yet (interpretation: provisional
 //! `[unverified]`), which the member `provisional` says.
 
-use super::{count, number, relative, value_digest, Call, Solved};
+use super::{
+    count,
+    fitted::{look, Fitted, Held},
+    number,
+    places::{looks_the_same, Motion},
+    relative, value_digest, Call, Solved,
+};
 use crate::{
     element::{id_value, obj},
     rps_run::Surface,
@@ -30,13 +36,14 @@ use fid_align_solve::{
 use fid_canon::CValue as V;
 use fid_geo_dist::{MeshTarget, SignTarget};
 use fid_geo_frame::{Rigid, Transform};
-use fid_geo_types::PointSet;
+use fid_geo_index::PointIndex;
+use fid_geo_types::{PointBuffer, PointSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Registry command ID of the automatic prealignment.
 pub const PREALIGN_CMD: &str = "align.run_prealign@1";
 /// The algorithm ID of the whole search. The method that proposed the pose is in the record.
-pub const PREALIGN_ALGORITHM_ID: &str = "align.prealign.global@1.0.0";
+pub const PREALIGN_ALGORITHM_ID: &str = "align.prealign.global@1.1.0";
 const MAX_WORKERS: usize = 16;
 /// The best candidates are refined again with this limit. Within the ten steps of the first pass some stop on
 /// the way to a pose that others reach, are not merged with it, and a part without a symmetry looks
@@ -109,6 +116,11 @@ pub struct CandidateSet {
     pub refused_late: usize,
     /// The distances of the measured samples to the reference at the pose that was taken.
     pub report: ResidualReport,
+    /// How the scan lies at that pose, and the part of the reference that it covers.
+    pub fitted: Fitted,
+    pub covered: f64,
+    /// In how many other poses that fit as well the whole reference looks the same; 0 when it does not in one of them.
+    pub alike: usize,
 }
 
 impl CandidateSet {
@@ -165,6 +177,29 @@ fn distances(
         report.push(entry, disposition).map_err(rejected)?;
     }
     report.finish().map_err(rejected)
+}
+
+/// The part of the samples of the reference that have one of the scan within two voxels.
+fn covered(scan: &SampledCloud, reference: &SampledCloud, pose: &Rigid) -> R<f64> {
+    let failed = |_| EditError::new("nan_input");
+    let mut moved = Vec::with_capacity(scan.samples().len());
+    for s in scan.samples() {
+        moved.push(Transform::Rigid(*pose).apply_point(&s.position()).map_err(failed)?);
+    }
+    let points = PointBuffer::from_points(&moved);
+    let index = PointIndex::build(&points, 1).map_err(|e| refused("not_judged", &e.to_string()))?;
+    let near = 2.0 * scan.voxel_size();
+    let mut found = 0usize;
+    for s in reference.samples() {
+        let nearest = index.knn(s.position(), 1).map_err(|e| refused("not_judged", &e.to_string()))?;
+        let p = nearest.first().and_then(|n| points.point(n.index));
+        let q = s.position();
+        found += usize::from(p.is_some_and(|p| {
+            let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= near * near
+        }));
+    }
+    Ok(found as f64 / reference.samples().len().max(1) as f64)
 }
 
 /// Finds the pose that brings `measured` onto `reference` without a start (module docs). Class D2: the seed
@@ -245,7 +280,17 @@ pub fn prealign(
     if rms > POOR_RMS * a.voxel_size() {
         warnings.push(POOR_FIT);
     }
+    let fitted = look((points, None), (target, reference.frame, None), (&taken.candidate.pose, &Held::free()), cancel)?;
+    let covered = covered(&a, &b, &taken.candidate.pose)?;
     let samples = (a.samples().len(), b.samples().len());
+    // The best one and those that fit as well, seen from the one that was taken.
+    let motion = |p: &Rigid| Motion { r: p.r(), t: p.t() };
+    let back = motion(&taken.candidate.pose).back();
+    let ranks = [0].into_iter().chain(outcome.contenders().iter().copied());
+    let others = ranks.filter_map(|r| outcome.ranked().get(r)).filter(|r| r.index != taken.index);
+    let others: Vec<Motion> = others.map(|r| motion(&r.candidate.pose).after(&back)).collect();
+    let alike = looks_the_same((target, reference.frame), &others, (threads, cancel))?;
+    let alike = if alike { others.len() } else { 0 };
     let (voxel_size_m, inlier_radius_m) = (a.voxel_size(), inlier_factor * a.voxel_size());
     Ok(CandidateSet {
         scored,
@@ -257,6 +302,9 @@ pub fn prealign(
         warnings,
         refused_late,
         report,
+        fitted,
+        covered,
+        alike,
     })
 }
 
@@ -338,7 +386,12 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     let known = crate::ElementLookup::digest_of(call.sources, &reference).ok_or_else(|| missing(&reference))?;
     let surface = call.sources.surfaces.as_ref().and_then(|s| s.get(&reference));
     // A CAD body needs the tessellation of whole bodies (GEO.CAD.TESS.BODY), which does not exist yet.
-    let surface = surface.ok_or_else(|| EditError::with("unsupported_reference", id_value(&reference)))?;
+    let surface = surface.ok_or_else(|| {
+        let why =
+            "the search needs a mesh as the reference, and this element is none. Import the nominal shape as a mesh, \
+                   for example from an STL file, or start from picked points with `fid align run-pick-pairs`";
+        EditError::said("unsupported_reference", why)
+    })?;
     let params = PrealignParams {
         seed: integer(p, "seed")?.unwrap_or(0),
         k: count(p, "k_candidates", 1 << 20)?.unwrap_or(8) as usize,
@@ -347,7 +400,11 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         voxel_size: number(p, "voxel_size")?,
         threads: std::thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS),
     };
-    let set = prealign(&cloud.points, surface, &params, call.sources.stop_flag())?;
+    let unit = super::bestfit::other_unit(&cloud.points, &surface.mesh).filter(|_| call.judged);
+    let set = prealign(&cloud.points, surface, &params, call.sources.stop_flag()).map_err(|e| match unit {
+        Some((times, smaller)) if e.code != "cancelled" => EditError::said(&e.code, &super::unit_words(times, smaller)),
+        _ => e,
+    })?;
     let taken = *set.taken().ok_or_else(|| EditError::new("no_candidate"))?;
     let outcome = &set.outcome;
     let listed = outcome.ranked().iter().enumerate();
@@ -389,6 +446,16 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("coarse".into(), V::Bool(true)),
         ("provisional".into(), V::Bool(true)),
     ]);
+    let mut result = result;
+    if call.judged {
+        let doubts = [
+            crate::doubts::of_fit(&set.fitted, "search", None),
+            crate::doubts::of_cover(set.covered),
+            unit.map(|(times, smaller)| crate::doubts::of_unit(times, smaller)),
+            crate::doubts::of_symmetry(set.alike),
+        ];
+        result.insert("doubts".into(), V::Arr(doubts.into_iter().flatten().collect()));
+    }
     let status = match outcome.kind() {
         AmbigKind::Ambiguous => AlignmentStatus::Ambiguous,
         AmbigKind::Unique | AmbigKind::ChosenByUser => AlignmentStatus::Ok,
