@@ -31,6 +31,8 @@ pub struct AlignmentStamp {
     pub coarse: bool,
     /// The automatic search left the scan far from its reference: the result carries [`POOR_FIT`].
     pub poor_fit: bool,
+    /// The place comes from a 3-2-1 of version 1.0.0: the result carries [`crate::OLD_321_ORIGIN`].
+    pub old_origin: bool,
 }
 
 impl AlignmentStamp {
@@ -42,6 +44,9 @@ impl AlignmentStamp {
         }
         if self.poor_fit {
             out.push(POOR_FIT);
+        }
+        if self.old_origin {
+            out.push(crate::OLD_321_ORIGIN);
         }
         out
     }
@@ -96,6 +101,7 @@ impl Workspace {
             root_transform_digest: Digest::from_bytes(digest.0),
             coarse: self.is_coarse(key),
             poor_fit: self.is_poor_fit(key),
+            old_origin: self.has_old_origin(key),
         })
     }
 }
