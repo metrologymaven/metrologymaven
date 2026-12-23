@@ -618,6 +618,14 @@ fn what_the_pdf_cannot_show_is_said_on_the_page() {
     }
 }
 
+/// The payload of an image that the project does not have, which no PDF can show.
+fn unknown_image() -> String {
+    format!(
+        r#"{{"caption":null,"digest":"sha256:{}","height_px":"10","mime":"image/png","schema":"image_block@1","width_px":"10"}}"#,
+        "0".repeat(64)
+    )
+}
+
 /// What a person wrote above or below a page is not left out because nothing else is on it. A refusal calls a page by the
 /// number that `show-report` gives it, also when a page before it is left out.
 #[test]
@@ -651,15 +659,44 @@ fn a_page_with_only_a_header_or_a_footer_stays() {
     assert_eq!(pages.len(), 4, "{pages:?}");
 
     let id = new_report(&pc);
-    let image = format!(
-        r#"{{"caption":null,"digest":"sha256:{}","height_px":"10","mime":"image/png","schema":"image_block@1","width_px":"10"}}"#,
-        "0".repeat(64)
-    );
+    let image = unknown_image();
     add(&id, &[]);
     add(&id, &[]);
     add(&id, &[("image", &image)]);
     let refusal = pc.refused(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "i.pdf"]);
     assert!(refusal.contains("on page 4 of the report cannot be written"), "{refusal}");
+}
+
+/// Reports from one saved template have the same page IDs. A refusal counts the pages of the report that is exported. A
+/// digest does not say which report that is, so there it names no page if the reports count differently.
+#[test]
+fn a_refusal_counts_the_pages_of_its_own_report() {
+    let pc = Computer::new("twins");
+    let source = text(&pc.done(&["report", "create-report", "--title", "Source"]), &["report_id"]);
+    let [second, third] = [(); 2].map(|()| text(&pc.done(&["report", "add-page", "--report", &source]), &["page_id"]));
+    let template = "01900000-0000-7000-8000-000000000001";
+    pc.done(&["report", "save-template", "--template", template, "--from-report", &source]);
+    let [one, other] = ["One", "Other"].map(|title| {
+        text(&pc.done(&["report", "apply-template", "--template", template, "--title", title]), &["report_id"])
+    });
+    let image = unknown_image();
+    let add = ["report", "add-block", "--report", &one, "--page", &third, "--kind", "image", "--payload", &image];
+    pc.done(&add);
+    let export = |of: &str, name: &str| {
+        pc.refused(&["report", "export-pdf", "--resolved", of, "--root", "root:out", "--name", name])
+    };
+    // A workbook has the tables only.
+    let book = ["report", "export-spreadsheet", "--resolved", &one, "--root", "root:out", "--name", "one.xlsx"];
+    let digest = text(&pc.done(&book), &["report"]);
+    for of in [&one, &digest] {
+        let refusal = export(of, "before.pdf");
+        assert!(refusal.contains("on page 3 of the report cannot be written"), "{refusal}");
+    }
+    pc.done(&["report", "remove-page", "--report", &other, "--page", &second]);
+    let refusal = export(&one, "after.pdf");
+    assert!(refusal.contains("on page 3 of the report cannot be written"), "{refusal}");
+    let refusal = export(&digest, "digest.pdf");
+    assert!(refusal.contains("image") && !refusal.contains("on page"), "{refusal}");
 }
 
 /// A report of a project without anything to show says what to do.
@@ -1285,7 +1322,11 @@ fn a_place_outside_its_limits_is_on_the_first_page() {
         pdf_pages(&std::fs::read(pc.base.join("out").join(file)).unwrap())
     };
     let pages = shown("there");
-    assert!(pages[0].contains("1 of 1 place on a scan is outside its limits: Foot."), "{}", pages[0]);
+    assert!(
+        pages[0].contains("1 of 1 place on a scan is outside its limits: Foot at 60.000, 35.000, 0.000 mm."),
+        "{}",
+        pages[0]
+    );
     let all = pages.join(" ");
     assert!(all.contains("Foot at 60.000, 35.000, 0.000 mm") && all.contains("below the lower limit"), "{all}");
     // The points of the wedge were used for nothing.
@@ -1463,7 +1504,8 @@ fn a_place_on_a_wall_goes_with_the_stage_of_its_scan() {
     let shown = html_texts(&std::fs::read_to_string(pc.base.join("out/second.html")).unwrap()).join(" ");
     assert!(shown.contains("place 2 at ") && !shown.contains("place 1"), "{shown}");
     pc.done(&["compare", "point-evaluate", "--points", first]);
-    let places = "2 of 2 places on a scan are outside their limits: place 1, place 2.";
+    let places = "2 of 2 places on a scan are outside their limits: place 1 at 60.000, 35.000, 0.000 mm; place 2 at \
+                  90.000, 35.000, 0.000 mm.";
     for (format, shown) in all_formats(&pc, &report, "there") {
         assert!(shown.contains("place 1 at ") && shown.contains("place 2 at "), "{format}: {shown}");
         assert!(shown.contains("below the lower limit") && shown.contains("Op 10"), "{format}: {shown}");

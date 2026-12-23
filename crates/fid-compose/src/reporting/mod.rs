@@ -54,7 +54,7 @@ use fid_report_pdf::picture::Pictures;
 use fid_store::Store;
 use fid_types::Digest;
 use omit::{Omissions, Shown};
-use refusals::{refused, PageNumbers};
+use refusals::{refused, PageNumber};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -103,8 +103,8 @@ fn si() -> CValue {
 #[derive(Clone, Copy)]
 struct Request<'a> {
     report: &'a ResolvedReport,
-    /// What a refusal calls its pages.
-    pages: &'a PageNumbers,
+    /// For a refusal.
+    page_number: PageNumber<'a>,
     root: &'a str,
     name: &'a str,
     overwrite: bool,
@@ -176,10 +176,10 @@ fn there_already(name: &str) -> BusError {
 }
 
 /// What a person reads when a table export is refused.
-fn no_tables(report: &ResolvedReport, pages: &PageNumbers, error: SheetExportError) -> BusError {
+fn no_tables(report: &ResolvedReport, page_number: PageNumber<'_>, error: SheetExportError) -> BusError {
     match error {
         SheetExportError::Export(ExportError::Exists { name }) => there_already(name.as_str()),
-        other => refused(report, pages, other),
+        other => refused(report, page_number, other),
     }
 }
 
@@ -519,21 +519,28 @@ impl Host {
         Ok(None)
     }
 
-    /// The number of every page in the report that it is in, as `report.show_report` lists them.
-    fn page_numbers(&self, view: &dyn StateView) -> PageNumbers {
-        // Without them a refusal names no page. An earlier export must not fail for that.
-        let Ok(book) = crate::inspection::book(self.project, view) else { return PageNumbers::new() };
-        let mut numbers = PageNumbers::new();
-        for report in book.backend.reports().filter_map(|(id, stored)| stored.open(id, &book.kinds).ok()) {
-            numbers.extend(report.pages().iter().zip(1..).map(|(page, n)| (page.id().uuid(), n)));
-        }
-        numbers
+    /// The number of `page` in the report `resolved`, as `report.show_report` lists it. A digest names no report. Then it
+    /// is the number that all reports with this page give it: reports from one saved template have the same page IDs.
+    fn page_number(&self, view: &dyn StateView, resolved: &str, page: &Uuid) -> Option<usize> {
+        let book = crate::inspection::book(self.project, view).ok()?;
+        let of = Uuid::parse(resolved).ok();
+        let reports = book.backend.reports().filter(|(id, _)| of.is_none_or(|of| id.uuid() == of));
+        let numbers: Option<BTreeSet<usize>> = reports
+            .map(|(id, stored)| stored.open(id, &book.kinds).ok())
+            .filter_map(|report| {
+                let Some(report) = report else { return Some(None) };
+                report.pages().iter().position(|p| p.id().uuid() == *page).map(|at| Some(at + 1))
+            })
+            .collect();
+        let numbers = numbers?;
+        numbers.first().copied().filter(|_| numbers.len() == 1)
     }
 
     fn export(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
         let Made { report, content, drawn } = self.resolve(view, ctx, text(args, "resolved")?, wants_pictures(args))?;
         let pictures = self.pictures(&report, &drawn);
-        let pages = self.page_numbers(view);
+        let resolved = text(args, "resolved")?;
+        let page_number = |page: &Uuid| self.page_number(view, resolved, page);
         let given = text(args, "root")?;
         let id = given.trim_start_matches("root:").trim_start_matches('/');
         let (root, overwrite) = (format!("root://{id}"), flag(args, "overwrite"));
@@ -544,7 +551,7 @@ impl Host {
             "report.export_spreadsheet" => ExportName::ending(name, ".xlsx"),
             _ => ExportName::parse(name),
         };
-        let name = name.map_err(|e| refused(&report, &pages, e))?;
+        let name = name.map_err(|e| refused(&report, &page_number, e))?;
         let name = name.as_str();
         if let Some(why) = not_for_every_computer(name) {
             return Err(bad(format!("report.export_name_invalid: {why}")));
@@ -562,8 +569,16 @@ impl Host {
         let sink = ExportSink::new(&roots, &local);
         let si = args.get("units") == Some(&si());
         let mark = text(args, "decimal_mark").ok().and_then(csv::DecimalMark::parse).unwrap_or_default();
-        let request =
-            Request { report: &report, pages: &pages, root: &root, name, overwrite, si, mark, pictures: &pictures };
+        let request = Request {
+            report: &report,
+            page_number: &page_number,
+            root: &root,
+            name,
+            overwrite,
+            si,
+            mark,
+            pictures: &pictures,
+        };
         // The answer to `--dry-run` has the events only, and that to `preview` the result only.
         let tried = dry;
         let dry = dry || flag(args, "preview");
@@ -615,16 +630,16 @@ impl Host {
         dry: bool,
         earlier: Vec<ExportedFile>,
     ) -> Result<Written, BusError> {
-        let Request { report, pages, root, name, overwrite, si, mark, pictures } = *to;
+        let Request { report, page_number, root, name, overwrite, si, mark, pictures } = *to;
         let setup = Setup::default();
         let plan = |(receipt, warnings)| Written { files: vec![receipt], warnings, ..Default::default() };
         let id = self.def.id.as_str();
         if id == trimmed(pdf::EXPORT_PDF) {
             let request = pdf::PdfRequest { report, pictures, setup: &setup, root, name, overwrite };
             if dry {
-                return pdf::check(&request, sink, who).map(plan).map_err(|e| refused(report, pages, e));
+                return pdf::check(&request, sink, who).map(plan).map_err(|e| refused(report, page_number, e));
             }
-            let file = pdf::prepare(&request, sink, who).map_err(|e| refused(report, pages, e))?;
+            let file = pdf::prepare(&request, sink, who).map_err(|e| refused(report, page_number, e))?;
             let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
             let event = file.event();
             let prepared = Some((event, placed(file, |f| f.place().map(drop))));
@@ -633,9 +648,9 @@ impl Host {
         if id == trimmed(html::EXPORT_HTML) {
             let request = html::HtmlRequest { report, pictures, root, name, overwrite };
             if dry {
-                return html::check(&request, sink, who).map(plan).map_err(|e| refused(report, pages, e));
+                return html::check(&request, sink, who).map(plan).map_err(|e| refused(report, page_number, e));
             }
-            let file = html::prepare(&request, sink, who).map_err(|e| refused(report, pages, e))?;
+            let file = html::prepare(&request, sink, who).map_err(|e| refused(report, page_number, e))?;
             let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
             let event = file.event();
             let prepared = Some((event, placed(file, |f| f.place().map(drop))));
@@ -643,23 +658,24 @@ impl Host {
         }
         if id == trimmed(csv::EXPORT_CSV) {
             let request = csv::CsvRequest { report, root, base: name, overwrite, si, decimal_mark: mark };
-            let files = csv::check(&request, sink, who).map_err(|e| no_tables(report, pages, e))?;
-            let leftovers = csv::leftovers(&request, sink, &files, earlier).map_err(|e| no_tables(report, pages, e))?;
+            let files = csv::check(&request, sink, who).map_err(|e| no_tables(report, page_number, e))?;
+            let leftovers =
+                csv::leftovers(&request, sink, &files, earlier).map_err(|e| no_tables(report, page_number, e))?;
             if dry {
                 let planned = Some(csv::planned_event(&request, &files, &leftovers));
                 return Ok(Written { files, leftovers: Some(leftovers), planned, ..Default::default() });
             }
-            let staged = csv::prepare(&request, sink, who).map_err(|e| no_tables(report, pages, e))?;
+            let staged = csv::prepare(&request, sink, who).map_err(|e| no_tables(report, page_number, e))?;
             let event = staged.event();
             let prepared = Some((event, placed(staged, |f| f.place().map(drop))));
             return Ok(Written { files, leftovers: Some(leftovers), prepared, ..Default::default() });
         }
         let request = xlsx::XlsxRequest { report, pictures, root, name, overwrite, si };
-        let files = vec![xlsx::check(&request, sink, who).map_err(|e| refused(report, pages, e))?];
+        let files = vec![xlsx::check(&request, sink, who).map_err(|e| refused(report, page_number, e))?];
         if dry {
             return Ok(Written { files, ..Default::default() });
         }
-        let staged = xlsx::prepare(&request, sink, who).map_err(|e| refused(report, pages, e))?;
+        let staged = xlsx::prepare(&request, sink, who).map_err(|e| refused(report, page_number, e))?;
         let event = staged.event();
         Ok(Written { files, prepared: Some((event, placed(staged, |f| f.place().map(drop)))), ..Default::default() })
     }
