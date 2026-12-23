@@ -118,6 +118,14 @@ pub(in crate::trans) fn result_value(r: &TranscribedResult) -> Result<CValue, Tr
         if let Some(nominal) = &a.nominal {
             fields.insert("nominal".into(), t(nominal));
         }
+        let of = &a.deviations;
+        for (key, text) in
+            [("lower_deviation", &of.lower), ("upper_deviation", &of.upper), ("value_deviation", &of.value)]
+        {
+            if let Some(text) = text {
+                fields.insert(key.into(), t(&SourceText::new(text)));
+            }
+        }
         if a.time_unplaced {
             fields.insert("time_unplaced".into(), CValue::Bool(true));
         }

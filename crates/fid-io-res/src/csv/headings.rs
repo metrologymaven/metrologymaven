@@ -119,7 +119,8 @@ const NAMES: [(Name, &str); 21] = [
         Name::Tolerance,
         "tolerance|tol|+tol|-tol|+ tol|- tol|tol +|tol -|tol+|tol-|upper tol|lower tol|upper tolerance|lower tolerance|\
          plus tol|minus tol|utol|ltol|toleranz|obere toleranz|untere toleranz|oberes abma\u{df}|unteres abma\u{df}|\
-         tol\u{e9}rance|tolerancia|tolleranza",
+         tol\u{e9}rance|tolerancia|tolleranza|lower deviation|upper deviation|lower dev|upper dev|lsl dev|usl dev|\
+         lsl deviation|usl deviation|unteres grenzabma\u{df}|oberes grenzabma\u{df}",
     ),
     (Name::Is(Field::Unit), "unit|units|uom|einheit|einheiten|unit\u{e9}|unidad|unit\u{e0}"),
     (Name::Result, "result|results|ergebnis|r\u{e9}sultat|resultado|risultato|esito"),
@@ -312,6 +313,18 @@ fn not_recognised(rows: &[Row]) -> Error {
     Error { code: "headings_not_recognised", at: found.0.to_string(), column: text }
 }
 
+/// Which of the two deviations a heading such as `-Tol` or `oberes Abmaß` has.
+fn side_of_tolerance(words: &str) -> Option<Field> {
+    let has = |parts: &[&str]| parts.iter().any(|part| words.contains(part));
+    if has(&["-tol", "- tol", "tol -", "tol-", "lower", "minus", "ltol", "lsl", "unter"]) {
+        Some(Field::LowerDeviation)
+    } else if has(&["+", "upper", "plus", "utol", "usl", "ober"]) {
+        Some(Field::UpperDeviation)
+    } else {
+        None
+    }
+}
+
 fn field_text(field: Field) -> &'static str {
     match field {
         Field::CharacteristicId => "number of the characteristic",
@@ -321,6 +334,8 @@ fn field_text(field: Field) -> &'static str {
         Field::Deviation => "deviation",
         Field::LowerLimit => "lower limit",
         Field::UpperLimit => "upper limit",
+        Field::LowerDeviation => "lower deviation",
+        Field::UpperDeviation => "upper deviation",
         Field::Unit => "unit",
         Field::Status => "status",
         Field::PartId => "part",
@@ -608,6 +623,8 @@ pub(super) fn recognise(
     let mut columns: BTreeMap<Field, &Heading> = BTreeMap::new();
     let (mut twice, mut not_read) = (BTreeSet::new(), BTreeSet::new());
     let (mut extremes, mut tolerances) = (Vec::new(), Vec::new());
+    // Where the deviations stand that somebody can ask for.
+    let mut offered: BTreeMap<Field, usize> = BTreeMap::new();
     let mut result: Option<&Heading> = None;
     let mut parts: Vec<(u8, &Heading)> = Vec::new();
     let mut labels: Vec<&Heading> = Vec::new();
@@ -649,6 +666,9 @@ pub(super) fn recognise(
             }
             Some(Name::Tolerance) => {
                 tolerances.push(heading.text.clone());
+                if let Some(field) = side_of_tolerance(&heading.words) {
+                    offered.insert(field, heading.column);
+                }
                 continue;
             }
             Some(Name::Summary) | None => continue,
@@ -757,6 +777,11 @@ pub(super) fn recognise(
         match judged {
             limits::Judged::Unclear(line) => unclear = Some((line, names.collect::<Vec<_>>())),
             _ => tolerances.extend(names),
+        }
+        for (limit, deviation) in
+            [(Field::LowerLimit, Field::LowerDeviation), (Field::UpperLimit, Field::UpperDeviation)]
+        {
+            offered.extend(columns.get(&limit).map(|h| (deviation, h.column)));
         }
         columns.remove(&Field::LowerLimit);
         columns.remove(&Field::UpperLimit);
@@ -898,12 +923,17 @@ pub(super) fn recognise(
             said.push((code, format!("{}: {why}", quoted(some.iter().map(|n| n.chars().take(25).collect())))));
         }
     };
-    say(
-        "tolerances_not_read",
-        tolerances,
-        "allowed deviations, not limits. For results with limits write Lower limit and Upper limit with the limits \
-         themselves",
+    let offer: Vec<String> = offered.iter().map(|(field, i)| format!("{}={}", field.as_str(), i + 1)).collect();
+    let offer = if offer.is_empty() || !columns.contains_key(&Field::Nominal) {
+        String::new()
+    } else {
+        format!(", or import with the reading below and `,{}` at its end", offer.join(","))
+    };
+    let why = format!(
+        "allowed deviations, not limits, so not read. For results with limits write Lower limit and Upper limit with \
+         the limits themselves{offer}"
     );
+    say("tolerances_not_read", tolerances, &why);
     if let Some((line, names)) = unclear {
         let why = format!(
             "limits or allowed deviations, which the numbers do not show, for example in line {line}, so not read. \

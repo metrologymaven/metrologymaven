@@ -602,14 +602,19 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         }
     }
     let mut rows: Vec<Row> = rows.collect();
+    let mut calculated = super::deviations::Calculated::default();
     let read = |i: usize| feature == Some(i) || slots.iter().any(|(_, pos)| *pos == i);
     let header = |i: usize| hdr.get(i).copied().filter(|h| !h.trim().is_empty());
     let shown = |i: usize| header(i).map_or_else(|| format!("column {}", i + 1), |h| h.chars().take(100).collect());
     let of_numbers = slots.iter().filter(|(c, _)| c.field.field_type() == FieldType::Decimal);
-    let of_numbers = of_numbers.map(|(c, i)| (c.field, header(*i).unwrap_or_default(), shown(*i)));
+    // Without a measured value a deviation is what is judged.
+    let measured = slots.iter().any(|(c, _)| c.field == Field::Actual);
+    let judged = |field| if field == Field::Deviation && !measured { Field::Actual } else { field };
+    let of_numbers = of_numbers.map(|(c, i)| (judged(c.field), header(*i).unwrap_or_default(), shown(*i)));
     // Lines without a value: remarks, units below the headings, other headings.
     let column = |f: Field| slots.iter().find(|(c, _)| c.field == f).map(|(_, i)| *i);
-    let (value_at, unit_at) = (column(Field::Actual).unwrap_or(0), column(Field::Unit));
+    let value_column = column(Field::Actual).or(column(Field::Deviation));
+    let (value_at, unit_at) = (value_column.unwrap_or(0), column(Field::Unit));
     let is_value = |cell: &str| {
         cell.trim().trim_start_matches(['+', '-', '\'', '.', ',']).starts_with(|c: char| c.is_ascii_digit())
     };
@@ -672,7 +677,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     if guessed {
         let column = |f: Field| slots.iter().find(|(c, _)| c.field == f).map(|(_, i)| *i);
         let names = [column(Field::CharacteristicId), column(Field::CharacteristicName)];
-        let actual = column(Field::Actual).unwrap_or(0);
+        let actual = value_column.unwrap_or(0);
         let (mut summaries, mut other_order, mut other_unit) = (Vec::new(), None, None);
         rows.retain(|row| {
             let cell = |i: usize| row.cells.get(&i).map_or("", |c| c.trim());
@@ -1028,6 +1033,14 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 }
                 formats.entry(shown).or_insert_with(|| (0, format!("{number} in {at}"))).0 += 1;
             }
+            // The units of the headings are those of the numbers in the file, before anything is added.
+            let in_file: Vec<Field> = fields.keys().copied().collect();
+            let deviations = calculated.apply(&mut fields, measured, row.line)?;
+            if deviations.value.is_some() {
+                if let Some(unit) = own.remove(&Field::Deviation) {
+                    own.insert(Field::Actual, unit);
+                }
+            }
             let limit = |f| fields.get(&f).and_then(|v: &String| v.trim().parse::<f64>().ok());
             if let (Some(low), Some(high)) = (limit(Field::LowerLimit), limit(Field::UpperLimit)) {
                 if low > high {
@@ -1045,7 +1058,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 software = Some(name.clone())
             }
             let source_line = u32::try_from(row.line).ok();
-            let result = SourceRow { source_line, angle: turned, ..source_row(&fields, char_id) };
+            let result = SourceRow { source_line, angle: turned, deviations, ..source_row(&fields, char_id) };
             // An angle by its name gets no length of the table, and its numbers stand in the same columns all the same.
             let stated = result.unit.as_deref().or(own.get(&Field::Actual).map(String::as_str));
             let of_table_too = unit_of_headings.as_deref().filter(|_| !no_unit);
@@ -1076,7 +1089,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                     units_seen.insert(name);
                 }
             }
-            match units_named.judge(&row_says, |f| fields.contains_key(&f)) {
+            match units_named.judge(&row_says, |f| in_file.contains(&f)) {
                 Judging::Well => {}
                 Judging::Not(column) => {
                     return Err(Error { code: ANOTHER, at: row.line.to_string(), column });
@@ -1197,6 +1210,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             format!("{}{more}: not known as passed or failed, so these results decide nothing", words.join(", "));
         warnings.push(("status_not_known", text));
     }
+    warnings.extend(calculated.say());
     if let Some(i) = unit_slot.filter(|_| by_column && units_named.by_rows()) {
         let text = format!("limits and nominals are read in the unit of their row, from the column {:?}", shown(i));
         warnings.push((LIMITS_BY_ROW, text));

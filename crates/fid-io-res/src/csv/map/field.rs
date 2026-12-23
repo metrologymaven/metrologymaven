@@ -20,6 +20,10 @@ pub enum Field {
     LowerLimit,
     /// Upper limit.
     UpperLimit,
+    /// The lower limit as a deviation from nominal.
+    LowerDeviation,
+    /// The upper limit as a deviation from nominal.
+    UpperDeviation,
     /// Unit of the values.
     Unit,
     /// Decision outcome.
@@ -83,6 +87,8 @@ impl Field {
         Field::Deviation,
         Field::LowerLimit,
         Field::UpperLimit,
+        Field::LowerDeviation,
+        Field::UpperDeviation,
         Field::Unit,
         Field::Status,
         Field::EvaluationBasis,
@@ -111,6 +117,8 @@ impl Field {
             Field::Deviation => "deviation",
             Field::LowerLimit => "lower_limit",
             Field::UpperLimit => "upper_limit",
+            Field::LowerDeviation => "lower_deviation",
+            Field::UpperDeviation => "upper_deviation",
             Field::Unit => "unit",
             Field::Status => "status",
             Field::EvaluationBasis => "evaluation_basis",
@@ -134,9 +142,13 @@ impl Field {
     /// The value type.
     pub fn field_type(self) -> FieldType {
         match self {
-            Field::Nominal | Field::Actual | Field::Deviation | Field::LowerLimit | Field::UpperLimit => {
-                FieldType::Decimal
-            }
+            Field::Nominal
+            | Field::Actual
+            | Field::Deviation
+            | Field::LowerLimit
+            | Field::UpperLimit
+            | Field::LowerDeviation
+            | Field::UpperDeviation => FieldType::Decimal,
             Field::Interpretation => FieldType::Enum(&["provisional", "signed_off"]),
             Field::Status => FieldType::Enum(STATUS_VALUES),
             Field::EvaluationBasis => FieldType::Enum(EVALUATION_BASIS_VALUES),

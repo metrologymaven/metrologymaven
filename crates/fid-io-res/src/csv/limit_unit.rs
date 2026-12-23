@@ -276,7 +276,10 @@ fn cut(text: &str) -> String {
 }
 
 fn is_limit(field: Field) -> bool {
-    matches!(field, Field::LowerLimit | Field::UpperLimit | Field::Nominal)
+    matches!(
+        field,
+        Field::LowerLimit | Field::UpperLimit | Field::LowerDeviation | Field::UpperDeviation | Field::Nominal
+    )
 }
 
 /// A unit that stands somewhere in the file beside the headings and the column of units. It matters only for a row

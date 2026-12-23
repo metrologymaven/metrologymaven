@@ -562,6 +562,9 @@ fn parse_columns(v: &CValue, dialect: &Dialect, layout: Layout) -> Result<Column
     {
         return Err(invalid("no_characteristic_key"));
     }
+    if let Some(reason) = super::deviations::contradiction(&|field| out.iter().any(|c| c.field == field)) {
+        return Err(invalid(reason));
+    }
     Ok((out, headers))
 }
 

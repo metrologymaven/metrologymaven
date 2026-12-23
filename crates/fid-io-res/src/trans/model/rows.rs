@@ -117,6 +117,7 @@ fn row_of(item: &CValue, n: usize) -> Result<SourceRow, TransError> {
         outcome: text(o, "outcome", at)?,
         lower_limit: text(o, "lower_limit", at)?,
         upper_limit: text(o, "upper_limit", at)?,
+        deviations: Default::default(),
         nominal: text(o, "nominal", at)?,
         measured_at: text(o, "measured_at", at)?,
         time_unplaced: false,

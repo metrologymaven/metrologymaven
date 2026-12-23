@@ -87,6 +87,30 @@ pub fn decimal_places(text: &str) -> Option<usize> {
     usize::try_from(places.max(0)).ok()
 }
 
+/// `a` + `b` with every digit of both; `None` for numbers that no instrument writes.
+pub(crate) fn sum(a: &str, b: &str) -> Option<String> {
+    /// `text` in units of its last decimal place, and how many places it has.
+    fn whole(text: &str) -> Option<(i128, u32)> {
+        let Parts { negative, int, frac, exp } = Parts::parse(text)?;
+        let digits =
+            int.iter().chain(frac).try_fold(0_i128, |all, c| all.checked_mul(10)?.checked_add(i128::from(c - b'0')))?;
+        let places = i64::try_from(frac.len()).ok()?.checked_sub(exp)?;
+        // 3e2 has no decimal place, and two zeros more.
+        let zeros = u32::try_from(places.min(0).checked_neg()?).ok()?;
+        let digits = digits.checked_mul(10_i128.checked_pow(zeros)?)?;
+        Some((if negative { -digits } else { digits }, u32::try_from(places.max(0)).ok()?))
+    }
+    let ((a, of_a), (b, of_b)) = (whole(a)?, whole(b)?);
+    let places = of_a.max(of_b);
+    let scaled = |n: i128, of: u32| n.checked_mul(10_i128.checked_pow(places - of)?);
+    let sum = scaled(a, of_a)?.checked_add(scaled(b, of_b)?)?;
+    let places = usize::try_from(places).ok()?;
+    let digits = format!("{:0>width$}", sum.unsigned_abs(), width = places + 1);
+    let (before, after) = digits.split_at_checked(digits.len().checked_sub(places)?)?;
+    let sign = if sum < 0 { "-" } else { "" };
+    Some(if places == 0 { format!("{sign}{before}") } else { format!("{sign}{before}.{after}") })
+}
+
 impl Decimal {
     pub(crate) fn parse(text: &str) -> Option<Decimal> {
         let Parts { negative, int, frac, exp } = Parts::parse(text)?;

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 /// Name and version of this form, which the journal keeps with the text.
-pub const FORM: (&str, &str) = ("fid.reading", "1.1.0");
+pub const FORM: (&str, &str) = ("fid.reading", "1.2.0");
 /// Hexadecimal digits of a digest in the text.
 const DIGITS: usize = 16;
 /// Most characters of the text.
@@ -24,14 +24,17 @@ const MAX_COLUMN: usize = 16_384;
 /// Rows in which the headings are looked for.
 pub(super) const FIRST_ROWS: usize = 30;
 
-const KEYS: [(&str, Field); 11] = [
+const KEYS: [(&str, Field); 14] = [
     ("id", Field::CharacteristicId),
     ("characteristic", Field::CharacteristicName),
     ("part", Field::PartId),
     ("nominal", Field::Nominal),
     ("lower", Field::LowerLimit),
     ("upper", Field::UpperLimit),
+    ("lower_deviation", Field::LowerDeviation),
+    ("upper_deviation", Field::UpperDeviation),
     ("actual", Field::Actual),
+    ("deviation", Field::Deviation),
     ("unit", Field::Unit),
     ("status", Field::Status),
     ("time", Field::TimestampText),
@@ -196,8 +199,13 @@ impl Reading {
 
     fn check(&self) -> Result<()> {
         let has = |f: Field| self.columns.contains_key(&f);
-        if !has(Field::Actual) || !has(Field::CharacteristicId) && !has(Field::CharacteristicName) {
+        if !(has(Field::Actual) || has(Field::Deviation))
+            || !has(Field::CharacteristicId) && !has(Field::CharacteristicName)
+        {
             return Err(invalid("it needs actual, and characteristic or id"));
+        }
+        if let Some(why) = super::deviations::contradiction(&has) {
+            return Err(invalid(why));
         }
         if self.feature.is_some() && !has(Field::CharacteristicName) {
             return Err(invalid("feature needs characteristic beside it"));

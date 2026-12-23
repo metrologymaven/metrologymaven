@@ -718,6 +718,7 @@ impl Table {
                 outcome: own("as_reported.outcome"),
                 lower_limit: own("as_reported.lower_limit"),
                 upper_limit: own("as_reported.upper_limit"),
+                deviations: Default::default(),
                 nominal: own("as_reported.nominal"),
                 measured_at: own("as_reported.measured_at"),
                 time_unplaced: flag("as_reported.time_unplaced"),

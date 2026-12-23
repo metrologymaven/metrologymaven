@@ -57,6 +57,7 @@
 
 mod decimal;
 pub(in crate::trans) mod json;
+pub mod kind;
 mod rows;
 mod time;
 
@@ -69,7 +70,7 @@ use fid_project::{IdService, Uuid};
 use fid_types::Digest;
 
 pub use decimal::decimal_places;
-pub(crate) use decimal::Decimal;
+pub(crate) use decimal::{sum, Decimal};
 
 pub use rows::{load_rows, MAX_ROWS_FILE_BYTES, ROWS_SCHEMA};
 pub use time::{MeasuredAt, TIME_NOT_READ, ZONE_NOT_STATED};
@@ -293,6 +294,9 @@ pub struct SourceRow {
     pub lower_limit: Option<String>,
     /// Upper limit as the source states it (decimal text, the row's unit).
     pub upper_limit: Option<String>,
+    /// The lower limit, the upper one and the value as deviations from the nominal, where the source states them so.
+    /// `lower_limit`, `upper_limit` and `value` are what follows from them.
+    pub deviations: Deviations,
     /// Nominal as the source states it (decimal text, the row's unit).
     pub nominal: Option<String>,
     /// Time of measurement as the source states it.
@@ -309,6 +313,14 @@ pub struct SourceRow {
     pub has_points: bool,
     /// The source also holds this value's fitted features.
     pub has_features: bool,
+}
+
+/// Numbers of a source that are deviations from the nominal, as it states them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Deviations {
+    pub lower: Option<String>,
+    pub upper: Option<String>,
+    pub value: Option<String>,
 }
 
 /// What the importer knows about the source file.
@@ -545,6 +557,7 @@ pub struct AsReported {
     pub outcome: Option<SourceText>,
     pub lower_limit: Option<SourceText>,
     pub upper_limit: Option<SourceText>,
+    pub deviations: Deviations,
     pub nominal: Option<SourceText>,
     pub measured_at: Option<SourceText>,
     pub time_unplaced: bool,
@@ -951,6 +964,7 @@ pub fn transcribe_with_fields(
                 nominal: text(&row.nominal),
                 measured_at: text(&row.measured_at),
                 time_unplaced: row.time_unplaced,
+                deviations: row.deviations.clone(),
                 lower_limit: text(&row.lower_limit),
                 upper_limit: text(&row.upper_limit),
             },
