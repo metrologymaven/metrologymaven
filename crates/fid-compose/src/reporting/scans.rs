@@ -9,6 +9,7 @@ use fid_bus::error::BusError;
 use fid_bus::handler::{HandlerCtx, HandlerError, StateView};
 use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
+use fid_overlay::legend::Unjudged;
 use fid_project::{Tree, Uuid};
 use fid_scan_cmd::{Element, Record, POINT_RESULT};
 use fid_scan_cmp::DeviationField;
@@ -98,12 +99,49 @@ impl Open {
     }
 }
 
+/// Measured points of a comparison that have no reference within the search distance. The worst place of the part can be
+/// among them, and no deviation of the report shows it.
+struct Far {
+    /// The number of the comparison, counted from 1.
+    of: usize,
+    points: u64,
+    /// The distance of the farthest and the search distance. `None` if it is not known how far they are.
+    farthest: Option<String>,
+    searched: String,
+}
+
+impl Far {
+    fn of(of: usize, points: &Unjudged) -> Result<Option<Self>, BusError> {
+        if points.far == 0 {
+            return Ok(None);
+        }
+        let farthest = Some(points.farthest_m).filter(|m| *m > points.radius_m).map(length).transpose()?;
+        Ok(Some(Self { of, points: points.far, farthest, searched: length(points.radius_m)? }))
+    }
+
+    /// The sentence for the first page.
+    fn said(&self) -> String {
+        let Self { of, points, farthest, searched } = self;
+        let [points_are, were, the_farthest] = match points {
+            1 => ["point of scan comparison", "was", "it"],
+            _ => ["points of scan comparison", "were", "the farthest"],
+        };
+        let away = farthest.as_ref().map_or_else(String::new, |far| format!(": {the_farthest} is {far} away"));
+        format!(
+            "{points} measured {points_are} {of} {were} not judged, because the reference is more than {searched} \
+             away{away}. No deviation in this report shows this. Compare again with a larger search distance."
+        )
+    }
+}
+
 /// The comparisons of a project.
 #[derive(Default)]
 pub(super) struct Comparisons {
     pub all: Vec<Facts>,
     /// What is open about them, each with the number of the comparison, counted from 1.
     pub open: Vec<(Open, usize)>,
+    /// Those with points that are too far away to be judged.
+    far: Vec<Far>,
     /// All scans and models, and what was made from them.
     pub elements: BTreeSet<Uuid>,
     /// What the project has of scans and the report does not show.
@@ -135,7 +173,10 @@ impl Comparisons {
             |open: Open| self.open.iter().filter(|(o, _)| *o == open).map(|(_, n)| *n).collect::<Vec<usize>>();
         let found = Open::ALL.into_iter().map(|open| (open, numbers(open)));
         let open = found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers));
-        missing.into_iter().chain(open).collect()
+        let far = self.far.iter().take(NAMES).map(Far::said);
+        let more = self.far.len().checked_sub(NAMES).filter(|n| *n > 0);
+        let more = more.map(|n| format!("The same is true of points of {n} more scan comparisons."));
+        missing.into_iter().chain(open).chain(far).chain(more).collect()
     }
 }
 
@@ -599,6 +640,9 @@ pub(super) fn read(
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
         out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
+        if let Some(points) = state.unjudged.get(id) {
+            out.far.extend(Far::of(out.all.len(), points)?);
+        }
     }
     let places = points.ids();
     // A run has one stage.
@@ -832,6 +876,31 @@ mod tests {
         ];
         assert_eq!(all.len(), starts.len());
         assert!(all.iter().zip(starts).all(|(said, start)| said.starts_with(start)), "{all:?}");
+    }
+
+    /// The first page says so of each, with the distance if it is known.
+    #[test]
+    fn points_too_far_away_to_be_judged_are_on_the_first_page() {
+        let far = |of, far, farthest_m| Far::of(of, &Unjudged { far, farthest_m, radius_m: 0.0002, unmatched: 7 });
+        assert!(far(1, 0, 0.).unwrap().is_none());
+        let first = |far: Vec<Far>| Comparisons { far, ..Default::default() }.first();
+        let known = far(1, 105, 0.0004).unwrap().unwrap();
+        assert_eq!(
+            first(vec![known]),
+            ["105 measured points of scan comparison 1 were not judged, because the reference is more than 0.2000 mm \
+              away: the farthest is 0.4000 mm away. No deviation in this report shows this. Compare again with a \
+              larger search distance."]
+        );
+        let unknown = far(2, 1, 0.).unwrap().unwrap();
+        assert_eq!(
+            first(vec![unknown]),
+            ["1 measured point of scan comparison 2 was not judged, because the reference is more than 0.2000 mm away. \
+              No deviation in this report shows this. Compare again with a larger search distance."]
+        );
+        let many = (1..=7).map(|of| far(of, 3, 0.0004).unwrap().unwrap()).collect();
+        let said = first(many);
+        assert_eq!(said.len(), 6);
+        assert_eq!(said[5], "The same is true of points of 2 more scan comparisons.");
     }
 
     #[test]
