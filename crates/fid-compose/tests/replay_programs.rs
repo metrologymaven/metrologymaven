@@ -176,7 +176,9 @@ fn a_program_is_written_and_released_again_from_the_entries() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    let here = |c: &&str| c.starts_with("program.") && *c != "program.import_draft@1";
+    // The others are run below, and the batches in `programs.rs`.
+    let there = ["program.import_draft@1", "program.resume_batch@1", "program.run_batch@1"];
+    let here = |c: &&str| c.starts_with("program.") && !there.contains(c);
     let audited: BTreeSet<&str> = AUDITED.iter().copied().filter(here).collect();
     let missing: Vec<_> = audited.difference(&run).collect();
     assert!(missing.is_empty(), "audited and not run here: {missing:?}");

@@ -4934,3 +4934,42 @@ fn a_result_of_the_recorded_part_is_not_found_in_a_run() {
     let ran = done(try_out(&mut t, &digest, &[RECORDED, bound]));
     assert!(text(&ran, "outcome") == "failed" && format!("{ran:?}").contains("result_not_found"), "{ran:?}");
 }
+
+/// D-076, 9: the entries of a batch on the working branch replay without its table and its parts, and also after
+/// it was cut off and resumed. Its runs are on branches of their own. `replay_record.rs` relies on this.
+#[test]
+fn a_batch_replays_from_its_entries() {
+    let base = two_parts("programs-batch-replay");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    drop(t);
+    let table = "input_1,{serial}\nroot:in/part2.csv,A\nroot:in/part1.csv,B\nroot:in/part2.csv,C\n";
+    std::fs::write(base.join("in/batch.csv"), table).unwrap();
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(1), ..Script::default() });
+    let batch = obj(&[("program", s(WRITTEN)), ("table", s("root:in/batch.csv"))]);
+    let cut = done(send(&mut t, "program.run_batch@1", batch));
+    assert_eq!(states(&cut), ["cancelled", "pending", "pending"]);
+    drop(t);
+    let mut t = open(&base, false);
+    assert_eq!(states(&done(send(&mut t, "program.resume_batch@1", obj(&[])))), ["succeeded"; 3]);
+    drop(t);
+    std::fs::remove_dir_all(base.join("in")).unwrap();
+    for serial in ["A", "B", "C"] {
+        std::fs::write(base.join(format!("{serial}.dfq")), "of somebody else").unwrap();
+    }
+    let report = worker(&base.join("p"), &base.join("fid-replay-0"), &[]).unwrap();
+    let mut found = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+    for (command, outcome) in
+        text_in(&report, "entries", "command").into_iter().zip(text_in(&report, "entries", "outcome"))
+    {
+        found.entry(command).or_default().insert(outcome);
+    }
+    for command in ["program.run_batch@1", "project.record_batch_run@1", "program.resume_batch@1"] {
+        assert_eq!(found[command], ["IDENTICAL".to_owned()].into(), "{report:?}");
+    }
+}

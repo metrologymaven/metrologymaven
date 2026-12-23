@@ -4,9 +4,10 @@
 //! file is kept once the command has accepted it: one that refuses its file leaves no copy.
 
 use crate::observe::{self, FILE_DIGEST, FILE_PLACE, FILE_SIZE};
-use fid_bus::error::{BusError, Detail, InternalReason};
-use fid_canon::{digest_bytes, CValue, Digest};
+use fid_bus::error::BusError;
+use fid_canon::{digest_bytes, CValue};
 use fid_store::cas::{BlobStore, CHUNK_SIZE};
+use fid_types::Digest;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ struct Desk {
     keeps: bool,
     /// The number of each part of a path that came up, with all parts before it.
     parts: BTreeMap<PathBuf, usize>,
-    copies: Vec<(Arc<[u8]>, Digest, BlobStore)>,
+    copies: Vec<(Arc<[u8]>, fid_canon::Digest, BlobStore)>,
 }
 
 thread_local! {
@@ -95,19 +96,19 @@ pub(crate) fn place(find: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     }
 }
 
-/// The digest of a file: `take`, or in a replay the recorded one.
-pub(crate) fn digest(take: impl FnOnce() -> Result<Digest, BusError>) -> Result<Digest, BusError> {
+/// The digest of a file: `take`, or in a replay the recorded one; `unread` where that says that the file could not
+/// be read, or where the reading does not fit, which gives the replay its verdict.
+pub(crate) fn digest<E>(take: impl FnOnce() -> Result<Digest, E>, unread: impl FnOnce() -> E) -> Result<Digest, E> {
     let parse = |v: &CValue| match v {
         CValue::Null => Some(None),
-        CValue::Str(text) => fid_journal::parse_digest(text).map(Some),
+        CValue::Str(text) => Digest::parse(text).ok().map(Some),
         _ => None,
     };
     if let Some(recorded) = observe::recorded_value(FILE_DIGEST, parse) {
-        let unread = || BusError::Internal(InternalReason::Storage, Detail::new("the file could not be read"));
-        return recorded?.ok_or_else(unread);
+        return recorded.ok().flatten().ok_or_else(unread);
     }
     let found = take();
-    let text = found.as_ref().map_or(CValue::Null, |d| CValue::Str(d.to_string()));
+    let text = found.as_ref().map_or(CValue::Null, |d| CValue::Str(d.as_str().to_owned()));
     observe::note_value(FILE_DIGEST, text);
     found
 }

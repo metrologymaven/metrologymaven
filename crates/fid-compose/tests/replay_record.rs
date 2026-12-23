@@ -1249,11 +1249,8 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("program.answer_step@1", PROGRAMS),
     ("program.deprecate@1", NEVER_AGAIN),
     ("program.release@1", NEVER_AGAIN),
-    ("program.resume_batch@1", PROGRAMS),
     ("program.run@1", PROGRAMS),
-    ("program.run_batch@1", PROGRAMS),
     ("project.finalise_run@1", PROGRAMS),
-    ("project.record_batch_run@1", PROGRAMS),
     ("script.adopt_version@1", NO_SCRIPTS),
     ("script.deprecate@1", NEVER_AGAIN),
     ("script.open_draft@1", NO_SCRIPTS),
@@ -1277,7 +1274,7 @@ const NOBODY_LOOKED: &str = "nobody has checked what it reads, so its entries ha
 const NEVER_AGAIN: &str = "it is of class W3, and no replay runs one";
 const NO_SCRIPTS: &str = "it needs a draft of a script, and no command makes one yet";
 const PROGRAMS: &str =
-    "it reads programs, runs and drafts from the journal or files, and nobody has checked that its entry has them";
+    "it is of the branch of a program run, and a replay runs none: two runs are compared instead (D-109)";
 const NO_ALIGNMENTS: &str =
     "no test here makes the groups or points that it needs, so nobody has shown that it replays";
 const NO_KERNEL_INPUTS: &str = "it needs geometry that a host supplies; `fid` supplies none";
@@ -1298,9 +1295,14 @@ fn every_command_that_commits_is_replayed_or_named() {
             ["run(", "step(", "made(&mut lab,"].iter().any(|call| before.ends_with(call))
         });
         let fit = matches!(def.id.strip_prefix("fit.ls_"), Some("plane"));
-        // `replay_programs.rs`, `replay_branches.rs`, `propagation.rs` and `package.rs` replay these commands of the list, and fail if one is not
+        // `replay_programs.rs`, `replay_branches.rs`, `propagation.rs`, `package.rs` and `programs.rs` replay these commands of the list, and fail if one is not
         // run there.
-        let branches = ["journal.promote_branch@1", "journal.request_promote_branch@1", "view.reject_proposal@1"];
+        let branches = [
+            "journal.promote_branch@1",
+            "journal.request_promote_branch@1",
+            "view.reject_proposal@1",
+            "project.record_batch_run@1",
+        ];
         let elsewhere = ["program.", "request.", "agent.", "unc.", "sign."].iter().any(|noun| id.starts_with(noun))
             || branches.contains(&id.as_str());
         let run = called || fit || (elsewhere && AUDITED.contains(&id.as_str()));

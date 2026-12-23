@@ -39,6 +39,9 @@ fn invariant(what: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(what))
 }
 
+/// What a replay says of a file that could not be read when the command was recorded.
+const UNREAD: &str = "the file could not be read";
+
 /// What reads one journal: its entries, the undo tree and the branch table.
 pub(crate) type JournalSources = (Arc<dyn EntrySource>, Arc<dyn UndoSource>, Arc<dyn BranchSource>);
 
@@ -215,11 +218,12 @@ impl ProgramHost for Host {
     }
 
     fn digest(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<Digest, BusError> {
-        let taken = program_files::digest(|| {
+        let take = || {
             let bytes = self.open(principal, def, param, handle, MAX_SHARED_FILE_BYTES)?;
-            Ok(fid_canon::digest_bytes(&bytes))
-        })?;
-        Ok(Digest::from_bytes(taken.0))
+            Ok(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0))
+        };
+        let unread = || BusError::Internal(InternalReason::Storage, Detail::new(UNREAD));
+        program_files::digest(take, unread)
     }
 
     fn wired(&self, command: &str) -> bool {
@@ -285,8 +289,16 @@ impl RunProject for Host {
         param: &str,
         handle: &str,
     ) -> Result<Digest, String> {
-        let file = fs::resolve(principal, def, param, handle, &self.roots).and_then(|f| f.open_read());
-        fid_run::sha256_stream(file.map_err(|e| e.detail().as_untrusted_str().to_owned())?)
+        let take = || {
+            let file = fs::resolve(principal, def, param, handle, &self.roots).and_then(|f| f.open_read());
+            fid_run::sha256_stream(file.map_err(|e| e.detail().as_untrusted_str().to_owned())?)
+        };
+        program_files::digest(take, || UNREAD.to_owned())
+    }
+
+    fn input_digest(&self, principal: &Principal, param: &str, handle: &str) -> Result<Digest, String> {
+        let take = || fid_run::sha256_stream(self.open_input(principal, param, handle)?);
+        program_files::digest(take, || UNREAD.to_owned())
     }
 
     /// Opens an input of a run by the rules of a command that reads such files: the first of the
@@ -311,6 +323,10 @@ impl RunProject for Host {
     }
 
     fn check_output(&self, principal: &Principal, def: &CommandDef, param: &str, handle: &str) -> Result<(), String> {
+        // The recorded call has passed it, and a replay reaches no root of this computer.
+        if crate::observe::replay_roots().is_some() {
+            return Ok(());
+        }
         fs::resolve(principal, def, param, handle, &self.roots)
             .map(|_| ())
             .map_err(|e| e.detail().as_untrusted_str().to_owned())
@@ -348,7 +364,9 @@ impl RunProject for Host {
     }
 
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError> {
-        self.seen.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?.runs()
+        let seen = self.seen.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?;
+        seen.note_read()?;
+        seen.runs()
     }
 }
 

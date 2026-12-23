@@ -90,6 +90,11 @@ pub struct RunFlags {
 pub trait InputSource {
     /// Opens the dataset `handle` bound to parameter `param`, for `principal`.
     fn open(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read + '_>, String>;
+
+    /// The digest of that dataset, which is all that a preparation needs of it.
+    fn digest(&self, principal: &Principal, param: &str, handle: &str) -> Result<Digest, String> {
+        sha256_stream(self.open(principal, param, handle)?)
+    }
 }
 
 /// Mints run IDs (UUIDv7; the host wires the project's ID service, `CORE.PRJ.CONT.ID`).
@@ -329,12 +334,10 @@ pub fn prepare_run(
             Some(_) => return Err(internal("data handle is not text after the binding check")),
             None => continue,
         };
-        let reader = ctx
+        let sha256 = ctx
             .inputs
-            .open(principal, &d.name, &handle)
+            .digest(principal, &d.name, &handle)
             .map_err(|reason| RunError::InputUnreadable { param: d.name.clone(), reason })?;
-        let sha256 =
-            sha256_stream(reader).map_err(|reason| RunError::InputUnreadable { param: d.name.clone(), reason })?;
         inputs.insert(d.name.clone(), InputDigest { handle, sha256 });
     }
 
