@@ -23,6 +23,23 @@ jobs:
         run: cargo build --release --locked -p fid-compose --bin fid
         env:
           RUSTFLAGS: -C target-feature=+crt-static
+      - name: Who makes AppData in an empty home folder
+        shell: pwsh
+        run: |
+          function Look($What, $Do) {
+              $own = $env:USERPROFILE; $empty = "C:\home$([Guid]::NewGuid())"; mkdir $empty | Out-Null
+              $env:USERPROFILE = $empty; try { & $Do | Out-Null } finally { $env:USERPROFILE = $own }
+              "home after ${What}: $((Get-ChildItem -Recurse -Force $empty).FullName -join ', ')"
+          }
+          Look 'nothing' { }
+          Look 'powershell' { powershell -NoProfile -NonInteractive -Command '1' }
+          Look 'cmd' { cmd /C ver }
+          Look 'fid --version' { ./target/release/fid.exe --version }
+          Look 'fid doctor' { ./target/release/fid.exe doctor }
+      - name: The virus scanner on, as on a computer of a person (this machine is thrown away)
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $false; Remove-MpPreference -ExclusionPath 'C:\', 'D:\'; Start-Sleep 20
       - name: Start of fid mcp and of fid --version, new file and known file
         shell: pwsh
         run: |
@@ -49,7 +66,4 @@ jobs:
         run: |
           $bad = 0
           cargo test --locked -p fid-compose --test doctor -- --nocapture; if ($LASTEXITCODE) { $bad = 1 }
-          cargo test --locked -p fid-compose --test bridge; if ($LASTEXITCODE) { $bad = 1 }
-          cargo test --locked -p fid-compose --test programs a_file_replaced; if ($LASTEXITCODE) { $bad = 1 }
-          cargo test --locked -p fid-xtask --lib notices; if ($LASTEXITCODE) { $bad = 1 }
           exit $bad
