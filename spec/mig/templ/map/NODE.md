@@ -49,7 +49,7 @@ updated: 2026-11-17
 - **REQ-MIG.TEMPL.MAP-003** All text read from the workbook (labels, sheet names, formulas, comments) shall be stored as untrusted text, and no formula, macro, external link or embedded object shall be evaluated or followed.
 - **REQ-MIG.TEMPL.MAP-004** If the workbook contains macros, formulas or external links, then the import report shall state each kind with its count.
 - **REQ-MIG.TEMPL.MAP-005** If the detected format is not an OOXML spreadsheet workbook, then the command shall call the `MIG.SRC` gate and fail with `source_not_admitted` unless the format's entry is `ADMITTED` or `OPEN_EXPORT_ONLY`.
-- **REQ-MIG.TEMPL.MAP-006** When the principal is an agent, the template version shall be created on the agent's branch with provenance `proposed`; when the principal is human, the provenance shall be `human`.
+- **REQ-MIG.TEMPL.MAP-006** When the principal is no person, the template version shall be created with provenance `proposed` and the kind and name of the principal; when the principal is human, the provenance shall be `human`.
 
 ## Acceptance criteria
 

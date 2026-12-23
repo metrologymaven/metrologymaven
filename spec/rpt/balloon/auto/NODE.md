@@ -35,16 +35,16 @@ Delivers the high-velocity Day-1 shop-floor wedge for 2D engineering drawings (`
 
 **Out** (and which node owns it instead):
 - Balloon register rules and renumbering (`RPT.BALLOON.REG`)
-- Atomic working-document creation of characteristics and balloons (`RPT.BALLOON.CHAR`, invoked upon human adoption)
+- Atomic working-document creation of characteristics and balloons (`RPT.BALLOON.CHAR`, invoked upon adoption)
 - Final W3 AS9102 form sign-off (`RPT.FORMS.FINAL`)
-- Running LLMs inside the deterministic kernel (forbidden by C1; vision OCR is an optional external/MCP candidate source whose output is validated and adopted by a human)
+- Running LLMs inside the deterministic kernel (forbidden by C1; vision OCR is an optional external/MCP candidate source whose output is validated and marked)
 
 ## Requirements
 
 - **REQ-RPT.BALLOON.AUTO-001** The extractor shall read PDF vector text runs and their sheet bounding boxes in integer 0.01 mm units without executing PDF actions or JavaScript, typing every extracted string as untrusted text (CONSTITUTION C6), and shall render bounded display raster tiles for on-screen sheet viewing.
 - **REQ-RPT.BALLOON.AUTO-002** The callout parser shall deterministically parse linear, diameter, radius, angle, tolerance (±, bilateral, limit) and GD&T feature control frame callouts into exact authored decimal strings and typed characteristic candidates without binary floating-point rounding.
-- **REQ-RPT.BALLOON.AUTO-003** `report.propose_balloons@1` shall write proposed balloons and characteristics only to a draft or agent branch (W1), attaching sheet bounding-box provenance, raw untrusted source text and a confidence word to every item, and shall never commit directly to the working document without human H2 adoption.
-- **REQ-RPT.BALLOON.AUTO-004** Scanned raster sheets without embedded vector text shall accept externally supplied OCR candidate boxes (e.g., from a local or MCP vision model) through the same untrusted validation and human-adoption path.
+- **REQ-RPT.BALLOON.AUTO-003** `report.propose_balloons@1` shall write proposed balloons and characteristics only to a draft or agent branch (W1), attaching sheet bounding-box provenance, raw untrusted source text and a confidence word to every item, and shall never change the working document itself; only an adoption does, which names the principal that made it (D-072).
+- **REQ-RPT.BALLOON.AUTO-004** Scanned raster sheets without embedded vector text shall accept externally supplied OCR candidate boxes (e.g., from a local or MCP vision model) through the same untrusted validation and adoption path.
 - **REQ-RPT.BALLOON.AUTO-005** `report.export_balloon_pack@1` shall write a vector-overlaid ballooned PDF and an AS9102 Form 3 starter CSV into an approved local export root in ascending balloon-number order, failing closed on hostile paths or unapproved roots.
 
 ## Interfaces

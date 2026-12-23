@@ -49,7 +49,7 @@ Ladder stage 2. Shops have customer report forms (typically spreadsheet workbook
 - **REQ-MIG.TEMPL-002** Text read from a customer form shall be typed as untrusted and shall never be evaluated as a formula, macro or instruction; workbooks with macros shall be read with macros ignored and the import report shall say so.
 - **REQ-MIG.TEMPL-003** If an import source is an incumbent template file rather than a customer form, then the import shall go through the `MIG.SRC` gate and be refused unless the format is admitted.
 - **REQ-MIG.TEMPL-004** When `migrate.check_form_map@1` runs against a project, the system shall report every unbound required cell, every repetition rule that overflows the form's rows, and every binding whose value type does not fit the cell, with counts.
-- **REQ-MIG.TEMPL-005** A form map drafted by an agent shall stay on an agent branch and shall not be usable for a released report until it is adopted; the record shall name the principal that adopted it and its kind (D-072).
+- **REQ-MIG.TEMPL-005** A form map drafted by an agent or a script shall be `proposed` and shall not be usable for a released report until it is adopted; the record shall name the principal that adopted it and its kind (D-072).
 - **REQ-MIG.TEMPL-006** Filling the same form map from the same journal head shall produce a byte-identical workbook.
 
 ## Interfaces

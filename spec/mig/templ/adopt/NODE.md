@@ -44,7 +44,7 @@ A form map drafted or changed by an agent or a script is `proposed`; it cannot f
 - **REQ-MIG.TEMPL.ADOPT-001** When `migrate.adopt_form_map@1` runs with a template version and its expected form-map digest, the system shall set the form map's provenance to `adopted` with the adopter, their principal kind, the time and the digest, and store it as a version of the working state of the branch of the call.
 - **REQ-MIG.TEMPL.ADOPT-002** The provenance shall name the principal kind of whoever proposed and whoever adopted as the bus knows it, and shall never call a caller that is no person `human`.
 - **REQ-MIG.TEMPL.ADOPT-003** If the expected digest differs from the form map's current digest, then the command shall fail with `digest_mismatch` and journal nothing.
-- **REQ-MIG.TEMPL.ADOPT-004** When an agent modifies an `adopted` or `human` form map, the new version's provenance shall be `proposed`.
+- **REQ-MIG.TEMPL.ADOPT-004** When a principal that is no person modifies an `adopted` or `human` form map, the new version's provenance shall be `proposed`.
 - **REQ-MIG.TEMPL.ADOPT-005** When `form_map_release_block` is queried, it shall return the template version and reason `proposed` for a `proposed` form map, and nothing otherwise.
 
 ## Acceptance criteria

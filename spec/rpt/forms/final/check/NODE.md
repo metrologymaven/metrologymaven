@@ -40,8 +40,8 @@ Says, before anyone tries to finalise, everything that stands between an FAI or 
 - **REQ-RPT.FORMS.FINAL.CHECK-004** If a journal entry that created or changed the form record, its form 1 or form 2 entries, a balloon in scope, a characteristic in scope or a ResultRecord used by a row was committed by a principal that is no person, then the report shall contain a non-blocking `written_by` note with the entry hash, the kind and name of the principal, and the balloon number or field it affects.
 - **REQ-RPT.FORMS.FINAL.CHECK-005** Rows whose decision is `NONCONFORMS` or `NOT_DECIDABLE` shall be listed as non-blocking notes and shall not make the form incomplete.
 - **REQ-RPT.FORMS.FINAL.CHECK-006** The check commands shall be side-effect class R0, shall write nothing to the Record Journal, and shall return byte-identical canonical reports for the same form record and journal head.
-- **REQ-RPT.FORMS.FINAL.CHECK-007** The check commands shall be open to every principal and give each the same report.
-- **REQ-RPT.FORMS.FINAL.CHECK-008** If a row has a value from a ResultRecord whose `interpretation` is `provisional` and its rendering lacks the label `ProvisionalInterpretation`, then the report shall contain a blocking `provisional_label_missing` entry with the balloon number; with the label it shall contain a `provisional_interpretation` note.
+- **REQ-RPT.FORMS.FINAL.CHECK-012** The check commands shall be open to every principal and give each the same report.
+- **REQ-RPT.FORMS.FINAL.CHECK-011** If a row has a value from a ResultRecord whose `interpretation` is `provisional` and its rendering lacks the label `ProvisionalInterpretation`, then the report shall contain a blocking `provisional_label_missing` entry with the balloon number; with the label it shall contain a `provisional_interpretation` note.
 - **REQ-RPT.FORMS.FINAL.CHECK-010** A check of a form with 500 balloons and 6 sample parts shall complete in under 200 ms on reference hardware [unverified].
 
 ## Acceptance criteria
@@ -90,7 +90,7 @@ Says, before anyone tries to finalise, everything that stands between an FAI or 
 
 ## Open questions
 
-- **D-045 (accepted 2026-11-19):** REQ-RPT.FORMS.FINAL.CHECK-008 (for parent REQ-RPT.FORMS.FINAL-006) and AC-8, AC-9 have the provisional-label blocker; `RPT.FORMS.FINAL.FREEZE` REQ-008 refuses the freeze on it; fixtures `fai_provisional` and `fai_provisional_unlabelled` are new.
+- **D-045 (accepted 2026-11-19):** REQ-RPT.FORMS.FINAL.CHECK-011 (for parent REQ-RPT.FORMS.FINAL-006) and AC-8, AC-9 have the provisional-label blocker; `RPT.FORMS.FINAL.FREEZE` REQ-008 refuses the freeze on it; fixtures `fai_provisional` and `fai_provisional_unlabelled` are new.
 - **D-072 (decided 2026-12-22):** the adoption commands `report.adopt_fai@1` and `report.adopt_ppap@1` and the blocker `unadopted` are gone; the authors are named instead.
 - Disposition of `NONCONFORMS` and `NOT_DECIDABLE` rows (material review) is not owned by any RPT node. This leaf treats both as notes, following the parent's assumption that an FAI may document a failure. The parent's Scope line about "`NOT_DECIDABLE` outcomes without disposition" is therefore not a blocker here; confirm with a quality-domain maintainer.
 

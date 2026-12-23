@@ -48,7 +48,7 @@ Fixed, non-editable report templates for the regulated deliverables customers as
 - **REQ-RPT.FORMS-004** Each form 3 row shall show the characteristic's requirement, the result, its evaluation basis and the tool or software that produced it.
 - **REQ-RPT.FORMS-005** If any ballooned characteristic has no journaled ResultRecord, then the system shall refuse to mark the form final and shall list the missing balloon numbers.
 - **REQ-RPT.FORMS-006** When the user generates a partial FAI, the system shall record the reason and the list of characteristics in scope in the form header.
-- **REQ-RPT.FORMS-007** Marking a form final shall be a W3 controlled-record command that agents cannot perform (CONSTITUTION §3).
+- **REQ-RPT.FORMS-007** Marking a form final shall be a W3 controlled-record command that every principal may call; the record shall name who did it with the principal kind (D-072).
 - **REQ-RPT.FORMS-008** The form templates shall not reproduce text, layout artwork or trade dress copied from the published standards (CONSTITUTION §8 clean room).
 
 ## Interfaces
@@ -62,7 +62,7 @@ FAI1, FAI2, FAI3 (one per form), PPAP (dimensional report), FINAL (completeness 
 
 ## Split rationale
 
-The split separates **form data from form appearance**, because only the appearance is exposed to the copyright question. HDR (FAI header, forms 1 and 2), ROWS (form 3 rows and the draft FAI) and PPAP (dimensional rows) are pure data built from the project, the balloon register and journaled results; FINAL owns the completeness check and the human-only W3 transition; LAYOUT owns the fixed visual templates and is blocked on decision D-015 (how closely layouts may follow the published forms).
+The split separates **form data from form appearance**, because only the appearance is exposed to the copyright question. HDR (FAI header, forms 1 and 2), ROWS (form 3 rows and the draft FAI) and PPAP (dimensional rows) are pure data built from the project, the balloon register and journaled results; FINAL owns the completeness check and the W3 transition; LAYOUT owns the fixed visual templates and is blocked on decision D-015 (how closely layouts may follow the published forms).
 
 - The hint's FAI1/FAI2/FAI3 per-form split was merged into HDR (forms 1 and 2 share the header and are small) and ROWS (form 3 is the large one).
 - Finalisation of FAI and PPAP is one child so that the W3 rules are written once.

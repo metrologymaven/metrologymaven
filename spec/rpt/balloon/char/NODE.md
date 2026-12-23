@@ -94,7 +94,7 @@ The calls, results, events and errors are steps of `fixtures/rpt/balloon/char/st
 >
 > **Acceptance tests:** AC-1 to AC-5 with `fixtures/rpt/balloon/char/steps.json`, including exact replay giving `IDENTICAL`.
 >
-> **Constraints:** CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`); C6 (names and datum labels are untrusted text); agents run this W2 command only on an agent branch, and a human adopts the result (C5). Do not reimplement characteristic validation. Spec: `spec/rpt/balloon/char/NODE.md`.
+> **Constraints:** CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`); C6 (names and datum labels are untrusted text); agents run this W2 command on their own branch by default, and the entry names them (D-072). Do not reimplement characteristic validation. Spec: `spec/rpt/balloon/char/NODE.md`.
 
 ## Open questions
 

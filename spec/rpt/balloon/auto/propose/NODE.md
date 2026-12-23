@@ -91,7 +91,7 @@ Turns a 2D drawing into a numbered list of proposed balloons and characteristics
 
 ## Build prompt
 
-> In crate `fid-report`, add module `balloon::auto_propose` implementing `report.propose_balloons@1` (W1) as designed above: `auto_text`, validated untrusted `ocr_candidates`, `auto_parse`, zones from a stated grid, free places, numbers, and a ready `CharacteristicInput` only for what was read completely and the model can hold. Add `adopt` for a person, atomic over both states, which runs `report.add_char_balloon@1` per accepted proposal. Tests AC-1..AC-7. Rules: CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`), C5 (a person adopts proposals), C6 (untrusted text).
+> In crate `fid-report`, add module `balloon::auto_propose` implementing `report.propose_balloons@1` (W1) as designed above: `auto_text`, validated untrusted `ocr_candidates`, `auto_parse`, zones from a stated grid, free places, numbers, and a ready `CharacteristicInput` only for what was read completely and the model can hold. Add `adopt`, atomic over both states, which runs `report.add_char_balloon@1` per accepted proposal. Tests AC-1..AC-7. Rules: CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`), D-072 (every principal may adopt), C6 (untrusted text).
 
 ## Open questions
 

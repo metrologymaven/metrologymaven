@@ -35,8 +35,8 @@ Turns a complete FAI or PPAP draft into a controlled record. Whoever may write f
 ## Requirements
 
 - **REQ-RPT.FORMS.FINAL.FREEZE-001** When a finalise command runs, the system shall run `check_form` at the given journal head first, and if any `missing_result` or `header_incomplete` blocker exists it shall fail with error `report.form_incomplete` listing the balloon numbers and field IDs, and journal nothing.
-- **REQ-RPT.FORMS.FINAL.FREEZE-002** The stored revision shall contain the `written_by` notes of the check, so that a reader of the form sees which content an agent or a script wrote.
-- **REQ-RPT.FORMS.FINAL.FREEZE-003** `report.finalize_fai@1` and `report.finalize_ppap@1` shall be side-effect class W3 and open to every principal (D-072); the revision shall name who finalised it with the principal kind, and shall say `finalised by the agent NAME`, never `by a person`, when it was none.
+- **REQ-RPT.FORMS.FINAL.FREEZE-009** The stored revision shall contain the `written_by` notes of the check, so that a reader of the form sees which content an agent or a script wrote.
+- **REQ-RPT.FORMS.FINAL.FREEZE-003** `report.finalize_fai@1` and `report.finalize_ppap@1` shall be side-effect class W3 and open to every principal (D-072); the revision shall hold the kind and the name of the principal that finalised it.
 - **REQ-RPT.FORMS.FINAL.FREEZE-004** When finalisation succeeds, the system shall store the canonical bytes of the resolved form in the content-addressed store and journal one W3 event holding the form ID, revision number, journal head, resolved-form digest, check-report digest and finalising principal with its kind.
 - **REQ-RPT.FORMS.FINAL.FREEZE-005** No command shall modify or delete a finalised revision; finalising the same form again shall create revision n+1 that references revision n, and revision n shall stay readable.
 - **REQ-RPT.FORMS.FINAL.FREEZE-006** If the resolved-form digest equals the digest of the form's latest revision, then finalisation shall fail with error `report.form_unchanged` and journal nothing.
@@ -77,7 +77,7 @@ Fixtures from `RPT.FORMS.FINAL.CHECK` plus `fixtures/rpt/forms/ppap_6parts_compl
 >
 > **Commands:** `report.finalize_fai@1` and `report.finalize_ppap@1` (side-effect class W3) and `report.list_final_fai@1` (R0). CLI `fid report finalize-fai | finalize-ppap | list-final-fai`, all with `--json`.
 >
-> **Rules:** run `check_form` (from the CHECK leaf) at the explicit `head`; `missing_result` or `header_incomplete` -> `report.form_incomplete` (list balloons and fields); Otherwise generate the resolved form with `generate_fai`/`generate_ppap` at that head, canonicalise (RFC 8785) and hash (SHA-256); equal to the latest revision digest -> `report.form_unchanged`; else store the bytes in the content-addressed store and journal one W3 event with form ID, revision, previous digest, head, resolved digest, check digest and principal. Revisions are immutable; a new finalisation creates revision n+1. A refused command journals nothing.
+> **Rules:** run `check_form` (from the CHECK leaf) at the explicit `head`; `missing_result` or `header_incomplete` -> `report.form_incomplete` (list balloons and fields). Otherwise generate the resolved form with `generate_fai`/`generate_ppap` at that head, canonicalise (RFC 8785) with the `written_by` notes of the check, and hash (SHA-256); equal to the latest revision digest -> `report.form_unchanged`; else store the bytes in the content-addressed store and journal one W3 event with form ID, revision, previous digest, head, resolved digest, check digest and the finalising principal with its kind. Revisions are immutable; a new finalisation creates revision n+1. A refused command journals nothing.
 >
 > **D-045:** refuse finalisation on any check blocker with that blocker's code, including `report.provisional_label_missing`; store and journal nothing.
 >

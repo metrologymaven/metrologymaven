@@ -106,7 +106,8 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
 - No list of runs exists yet: any well-formed run ID is accepted. Whether the operator may measure in that run is not checked.
 - A reading with the wrong sign for its kind, such as a negative diameter, is not refused, nor one far from the nominal value, such as `12.009 m` typed for `12.009 mm`. A warning for both is proposed for the entry form.
 - Before D-072 the bus refused everybody but a person here, with `report.human_required` behind it. Both are gone.
-- The handler has to check that the operator in a replayed event is the principal of its journal entry.
+- Whose view of the project counts follows from the kind of the operator, so nobody can enter under another kind, and a journal of several actors replays.
+- The result store of `GDT` lets each principal void only on its own branch there. An agent that voids the reading of a person is refused, also in a trial. This waits for `GDT` to follow D-072.
 - Replay reads the gauges, the characteristics and the status register as they were at the time of the events; a journal that changes them in between needs them in step.
 - A voided record is no longer the result of its characteristic, so a report that is generated afterwards does not find it. A value binding names a record by its digest, though. Nothing looks records up in that way yet; whoever builds it (`RPT.MODEL.BIND`) has to leave out the voided ones.
 - **No plan has a governing specification in a project yet:** `require_governing_spec` needs one, and no command of the program sets it. Until the GD&T commands are wired, `fid-compose` says so to everybody and stores nothing.

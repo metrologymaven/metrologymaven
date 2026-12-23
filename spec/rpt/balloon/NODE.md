@@ -54,13 +54,13 @@ Lets a user load a 2D drawing (PDF or raster), place numbered balloons on its ca
 - **REQ-RPT.BALLOON-008** A manual reading shall carry uncertainty status UEC-0 unless the gauge register provides an uncertainty model accepted by UNC.
 - **REQ-RPT.BALLOON-009** Balloon positions shall be stored in sheet coordinates so that they stay attached to the callout when the sheet is zoomed, panned or exported.
 - **REQ-RPT.BALLOON-010** Typed reading values and drawing text shall be treated as untrusted content (CONSTITUTION C6).
-- **REQ-RPT.BALLOON-011** The system shall support automated extraction of callout text and bounding boxes from 2D PDF drawings and batched balloon/characteristic proposals on a draft or agent branch for human H2 adoption, plus one-command export of a ballooned PDF and AS9102 Form 3 starter pack.
+- **REQ-RPT.BALLOON-011** The system shall support automated extraction of callout text and bounding boxes from 2D PDF drawings and batched balloon/characteristic proposals on a draft or agent branch, plus one-command export of a ballooned PDF and AS9102 Form 3 starter pack.
 
 ## Interfaces
 
 - **Offers:** `report.add_balloon@1`, `report.move_balloon@1`, `report.renumber_balloon@1`, `report.enter_reading@1`, `report.void_reading@1`, `report.extract_drawing_text@1`, `report.propose_balloons@1`, `report.export_balloon_pack@1`, gauge register commands; types `DrawingSheet`, `Balloon`, `Gauge`, `ManualReading`, `BalloonProposal`; a ballooned-drawing block for `RPT.MODEL`.
 - **Consumes:** PDF and image import (IO), characteristics and tolerance evaluation (GDT), decision rules (UNC), sheet viewer (VIZ), journal (CORE).
-- **Side effects:** W2 (working document), W1 (auto-proposals on draft/agent branch and local export root). Agents may propose balloons on an agent branch; a human adopts them (CONSTITUTION C5). Agents shall not enter readings on behalf of an operator.
+- **Side effects:** W2 (working document), W1 (auto-proposals on draft/agent branch and local export root). Every principal may propose and place balloons and enter readings, and the record names it with its kind (D-072).
 
 ## Decomposition hints
 
@@ -81,7 +81,7 @@ Alternatives considered:
 ## Open questions
 
 - Resolved: automatic 2D PDF callout extraction, balloon proposals (with optional local/MCP vision-OCR candidates for scanned drawings) and quick ballooned-PDF + Form 3 export are now owned by `RPT.BALLOON.AUTO` (P1a, `research/pdf-ballooning/DESIGN.md`).
-- The constraint "agents shall not enter readings" is a proposed reading of C5 and REQ-FID-021; confirm with maintainers (carried into `RPT.BALLOON.ENTRY`).
+- D-072 (decided 2026-12-22) settled who may enter readings: everybody, under their own name.
 - No IO node names a PDF or raster page reader for drawings (resolved as `IO.REG.PLUGIN.DRAW`; PDF text and display tiles are owned by `RPT.BALLOON.AUTO.TEXT`).
 - Gauge register overlap with `HAL.DRV` (raised in `RPT.BALLOON.GAUGE`).
 
