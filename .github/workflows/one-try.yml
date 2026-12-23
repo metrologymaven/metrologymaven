@@ -1,0 +1,43 @@
+# TEMPORARY, to be deleted: the start of fid mcp on Windows before and after a commit of claude/mm-agentio.
+name: one-try
+on:
+  push:
+    branches: [claude/mm-release]
+    paths: [".github/workflows/one-try.yml"]
+permissions:
+  contents: read
+jobs:
+  start:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 76c6f7ff78bcbc70a1cfc762115bf6e0d8dc3b78
+          fetch-depth: 2
+          path: theirs
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: The program before and after, as shipped
+        shell: pwsh
+        working-directory: theirs
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
+          mkdir C:\before, C:\after | Out-Null
+          cargo build --release --locked -p fid-compose --bin fid; Copy-Item target/release/fid.exe C:\after
+          git checkout -q HEAD~1; git log --oneline -1
+          cargo build --release --locked -p fid-compose --bin fid; Copy-Item target/release/fid.exe C:\before
+      - name: The start
+        shell: pwsh
+        run: |
+          mkdir C:\work, 'C:\Program Files\Fiducial' | Out-Null
+          Copy-Item -Recurse theirs/fixtures/projects/min.fid C:\work
+          Set-Content 'C:\Program Files\Fiducial\settings.json' '{ "format": "fid-settings/1", "values": { "bus.fs_roots": [ { "id": "work", "kind": "export", "path": "C:/work" } ] } }'
+          (Get-CimInstance Win32_Processor).Name
+          ./.github/try/start.ps1 11 before=C:\before\fid.exe after=C:\after\fid.exe
+          exit 0
