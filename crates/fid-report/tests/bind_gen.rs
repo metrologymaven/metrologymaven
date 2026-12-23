@@ -250,6 +250,7 @@ fn ac1_ac2_ac3_ac5_ac7_bracket_3stage_generate_locale_save_golden_and_replay() {
     let (r1, json1) = {
         let mut env = GenerateCmdEnv {
             backend: &backend,
+            templates: &BTreeMap::new(),
             builtins: &builtins,
             kinds: &kinds,
             resolvers: &resolvers,
@@ -270,6 +271,7 @@ fn ac1_ac2_ac3_ac5_ac7_bracket_3stage_generate_locale_save_golden_and_replay() {
     let (r2, json2) = {
         let mut env = GenerateCmdEnv {
             backend: &backend,
+            templates: &BTreeMap::new(),
             builtins: &builtins,
             kinds: &kinds,
             resolvers: &resolvers,
@@ -326,6 +328,7 @@ fn ac1_ac2_ac3_ac5_ac7_bracket_3stage_generate_locale_save_golden_and_replay() {
     let (r_de, _) = {
         let mut env = GenerateCmdEnv {
             backend: &backend,
+            templates: &BTreeMap::new(),
             builtins: &builtins,
             kinds: &kinds,
             resolvers: &resolvers,
@@ -367,6 +370,7 @@ fn ac1_ac2_ac3_ac5_ac7_bracket_3stage_generate_locale_save_golden_and_replay() {
     let (r_si, _) = {
         let mut env = GenerateCmdEnv {
             backend: &backend,
+            templates: &BTreeMap::new(),
             builtins: &builtins,
             kinds: &kinds,
             resolvers: &resolvers,
@@ -611,6 +615,7 @@ fn ac6_perf_500x3_under_two_seconds() {
     let resolved = {
         let mut env = GenerateCmdEnv {
             backend: &backend,
+            templates: &BTreeMap::new(),
             builtins: &builtins,
             kinds: &kinds,
             resolvers: &resolvers,
@@ -683,6 +688,7 @@ fn bracket_changed(
     let head = model.head.digest().as_str().to_string();
     let mut env = GenerateCmdEnv {
         backend: &MemoryBackend::new(project),
+        templates: &BTreeMap::new(),
         builtins: &BuiltinRegistry::with_starters().unwrap(),
         kinds: &full_kinds(),
         resolvers: &full_resolvers(),
@@ -717,6 +723,7 @@ fn a_report_from_a_starter_is_the_template_and_every_edit() {
     let generate = |backend: &MemoryTemplateBackend, report: Option<ReportId>, template: Option<&str>| {
         let mut env = GenerateCmdEnv {
             backend,
+            templates: backend,
             builtins: &builtins,
             kinds: &kinds,
             resolvers: &full_resolvers(),

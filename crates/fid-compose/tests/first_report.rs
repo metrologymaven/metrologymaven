@@ -897,6 +897,30 @@ fn a_name_of_the_project_and_the_report_is_said_once() {
     assert!(page.contains(&format!("{label} · Page 1 of")), "{page}");
 }
 
+/// A project keeps a report as a template of its own. A report made from that template has the same tables.
+#[test]
+fn a_report_from_a_template_of_the_project_has_its_tables() {
+    let pc = Computer::new("own-template");
+    write_file(&pc, "results", &ROWS.map(|r| format!("{},{},{},{},{},mm,{}", r[0], r[1], r[2], r[3], r[4], r[5])));
+    import(&pc, "results", &[]);
+    let source = new_report(&pc);
+    let own = "01900000-0000-7000-8000-000000000001";
+    pc.done(&["report", "save-template", "--template", own, "--from-report", &source]);
+    let made = pc.done(&["report", "apply-template", "--template", own, "--title", "Housing"]);
+    let [before, after] = [(source, "before"), (text(&made, &["report_id"]), "after")].map(|(id, name)| {
+        let rows = |shown: &str| {
+            let is_row = |line: &&str| ROWS.iter().any(|row| line.contains(row[2]));
+            shown.lines().filter(is_row).map(str::to_owned).collect::<Vec<_>>()
+        };
+        all_formats(&pc, &id, name).map(|(format, shown)| {
+            assert!(ROWS.iter().all(|row| shown.contains(row[0]) && shown.contains(row[2])), "{format}: {shown}");
+            rows(&shown)
+        })
+    });
+    // The CSV and the workbook have each row in a line of its own.
+    assert_eq!(before[2..], after[2..]);
+}
+
 /// Without anything that can draw, the report says so in the place of the picture and is written all the same.
 #[test]
 fn a_computer_that_cannot_draw_still_gets_its_report() {

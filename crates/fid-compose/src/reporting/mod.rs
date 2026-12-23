@@ -402,6 +402,7 @@ impl Host {
         let mut env = GenerateCmdEnv {
             backend: &book.backend,
             builtins: &book.builtins,
+            templates: &book.backend,
             kinds: &book.kinds,
             resolvers: &resolvers,
             model: &data.model,

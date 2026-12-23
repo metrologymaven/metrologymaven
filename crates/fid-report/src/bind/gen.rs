@@ -47,7 +47,7 @@ use crate::tmpl::format::{
     parse_template, serialise as serialise_template, Template, TemplateBlock, TemplateId, TemplateJson, TemplatePage,
 };
 use crate::tmpl::starter::{lookup_label as starter_lookup_label, resolve_starter_name};
-use crate::tmpl::ver::{BuiltinRegistry, ObjectRead};
+use crate::tmpl::ver::{source_template, BuiltinRegistry, ObjectRead};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_io_res::trans::model::TranscriptionRecord;
 use fid_kdec::{Catalog as RuleCatalog, Decision, EvidenceBasis, NotDecidableReason, Outcome as DecOutcome, RuleRef};
@@ -2647,6 +2647,8 @@ pub fn gen_command_defs() -> Result<Vec<CommandDef>, DefError> {
 pub struct GenerateCmdEnv<'a> {
     pub backend: &'a dyn ReportBackend,
     pub builtins: &'a BuiltinRegistry,
+    /// The store that has the templates which the project saved itself.
+    pub templates: &'a dyn ObjectRead,
     pub kinds: &'a KindRegistry,
     pub resolvers: &'a ResolverRegistry,
     pub model: &'a dyn ProjectModel,
@@ -2712,14 +2714,17 @@ pub fn generate_report(
                 .ok_or(GenError::BadParams("invalid_report_id"))?;
             let stored = env.backend.load(&rid)?.ok_or_else(|| GenError::NotFound(rep_str.clone()))?;
             let report = stored.open(&rid, env.kinds)?;
-            let parsed_tmpl = report
-                .template_ref()
-                .and_then(|tref| {
-                    let tid = TemplateId::new(tref.id)?;
-                    env.builtins.get(&tid, Some(tref.version))
-                })
-                .map(|b| parse_template(&b.bytes).map_err(|_| GenError::StoreInvalid("builtin template invalid")))
-                .transpose()?;
+            let builtin = |r: &TemplateRef| TemplateId::new(r.id).and_then(|id| env.builtins.get(&id, Some(r.version)));
+            let parsed_tmpl = match report.template_ref() {
+                None => None,
+                Some(r) => match builtin(&r) {
+                    Some(b) => {
+                        Some(parse_template(&b.bytes).map_err(|_| GenError::StoreInvalid("builtin template invalid"))?)
+                    }
+                    // Without it the tables of the report have no slots, and nothing can fill them in.
+                    None => source_template(&report, env.templates)?,
+                },
+            };
             generate(
                 GenSource::Report { report: &report, template: parsed_tmpl.as_ref() },
                 &gctx,

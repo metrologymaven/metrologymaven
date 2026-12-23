@@ -51,6 +51,7 @@ pub use command::{
     show_template, shown_value, ApplyTemplate, Env, SaveTemplate, Saved, Selector, ShowTemplate, Source, TemplateInfo,
     MAX_FILE_PARAM_BYTES,
 };
+pub(crate) use convert::source_template;
 pub use convert::{is_label_control_key, normalise_key, LABEL_CONTROL_WORDS};
 pub use defs::command_defs;
 pub use error::VerError;
