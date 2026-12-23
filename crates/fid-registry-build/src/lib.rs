@@ -132,11 +132,12 @@ fn doctor_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.into_iter().map(CommandDef::from_value).collect()
 }
 
-/// `report.generate_report@1` of RPT.MODEL.BIND.GEN. `report.save_report@1` is left out: it saves a digest
+/// `report.generate_report@1` of RPT.MODEL.BIND.GEN and the two commands of RPT.MODEL.BIND.OMIT. `report.save_report@1` is left out: it saves a digest
 /// that only the same process knows, and every call of a project session is a process of its own.
 pub fn report_generation_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_report::bind::gen_command_defs()?;
     defs.retain(|def| def.id == "report.generate_report");
+    defs.extend(fid_report::bind::omit_command_defs()?);
     Ok(defs)
 }
 

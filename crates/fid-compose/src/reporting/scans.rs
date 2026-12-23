@@ -1,6 +1,7 @@
 //! The scan comparisons of a project, as the facts that a report shows of each.
 
 use super::left_out::{LeftOut, Why};
+use super::omit::{Omissions, Shown};
 use crate::capture::report::{Drawer, Picture, Pictures, Unpictured};
 use crate::inspection::align::{Behind, Poses};
 use crate::interop::bad;
@@ -110,6 +111,8 @@ pub(super) struct Comparisons {
     /// The pictures of the comparisons in `all` by their place there, or why there are none. A comparison that has no
     /// compared point, or whose picture nobody wants, is not here.
     pub pictures: BTreeMap<usize, Result<Vec<Picture>, String>>,
+    /// The comparisons and the places on scans that the report has, and those that somebody left out.
+    pub results: [Vec<Shown>; 2],
     /// Results that cannot be read; each has a section of its own among `all`.
     pub unread: Vec<Uuid>,
 }
@@ -508,6 +511,7 @@ pub(super) struct Wanted<'a> {
     pub only: Option<&'a BTreeSet<Uuid>>,
     pub remark: Remark<'a>,
     pub of_reference: Remark<'a>,
+    pub omitted: &'a Omissions,
     /// Draws a picture of each comparison. One that cannot be drawn never stops the report.
     pub drawer: Option<Drawer<'a>>,
 }
@@ -519,7 +523,7 @@ pub(super) fn read(
     view: &dyn StateView,
     ctx: &HandlerCtx,
     tree: &Tree,
-    Wanted { only, remark, of_reference, mut drawer }: Wanted<'_>,
+    Wanted { only, remark, of_reference, omitted, mut drawer }: Wanted<'_>,
     points: &mut super::places::Points,
 ) -> Result<Comparisons, BusError> {
     let told = |e: HandlerError| match e {
@@ -554,6 +558,16 @@ pub(super) fn read(
             out.left_out.push(LeftOut { stage, ..LeftOut::new(Why::RemovedComparison, scan) });
             continue;
         }
+        let nominal = field.provenance().nominal_digest;
+        let reference = elements.iter().find(|(_, element)| element.digest() == nominal).map(|(id, _)| id);
+        let scan = names.of(actual);
+        let from = reference.map_or_else(|| "a reference that is gone".to_owned(), |id| names.of(id));
+        let result = Shown { id: *id, name: format!("deviations of {scan} from {from}"), also: Some(scan), bad: None };
+        let out_of_it = omitted.has(id);
+        out.results[usize::from(out_of_it)].push(result);
+        if out_of_it {
+            continue;
+        }
         let doubts = match records.get(id) {
             Some(Obj(record)) => record.get("warnings").and_then(|w| if let Arr(w) = w { Some(w) } else { None }),
             _ => None,
@@ -583,8 +597,6 @@ pub(super) fn read(
         if let Some(what) = remark(actual) {
             said.insert(said.len().min(1), ("Remark on the scan".to_owned(), what));
         }
-        let nominal = field.provenance().nominal_digest;
-        let reference = elements.iter().find(|(_, element)| element.digest() == nominal).map(|(id, _)| id);
         if let Some(what) = reference.and_then(of_reference) {
             let at = said.iter().position(|(what, _)| what == "Reference").map_or(said.len(), |at| at + 1);
             said.insert(at, ("Remark on the reference".to_owned(), what));
@@ -600,6 +612,9 @@ pub(super) fn read(
             out.left_out.extend(points.leave_out(id, stage));
         }
     }
+    let [shown, omitted_now] = &mut out.results;
+    omitted_now.extend(points.omit(omitted));
+    shown.extend(points.shown());
     let references: BTreeSet<_> = fields().map(|(.., field)| field.provenance().nominal_digest).collect();
     let used = elements.iter().filter(|(_, element)| references.contains(&element.digest())).map(|(id, _)| *id);
     // What a scan was made from is behind the comparison too.

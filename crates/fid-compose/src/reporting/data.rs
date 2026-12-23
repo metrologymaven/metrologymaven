@@ -17,6 +17,7 @@
 
 use super::left_out::{LeftOut, Why};
 use super::measured::Relation;
+use super::omit::{Omissions, Shown};
 use super::run::OfRun;
 use crate::interop::{bad, fields, get, payload, text, Fields};
 use fid_bus::error::BusError;
@@ -135,6 +136,8 @@ pub(super) struct Data {
     pub values: Vec<Value>,
     pub files: Vec<SourceFile>,
     pub left_out: Vec<LeftOut>,
+    /// The results among `values`, and those that somebody left out.
+    pub results: [Vec<Shown>; 2],
     /// What the report is of: `this project`, or `this run` on the branch of a program run.
     pub here: &'static str,
     /// The records of the values that the project has an uncertainty for ([`Value::evaluated`]).
@@ -574,6 +577,7 @@ impl Data {
         project: Uuid,
         scans: &BTreeSet<Uuid>,
         only: Option<&OfRun>,
+        omitted: &Omissions,
     ) -> Result<Data, BusError> {
         let mut runs: Vec<Uuid> = Vec::new();
         let mut stages = Vec::new();
@@ -608,6 +612,7 @@ impl Data {
             values: vec![],
             files: vec![],
             left_out: vec![],
+            results: Default::default(),
             here: if only.is_some() { "this run" } else { "this project" },
             evaluated: BTreeSet::new(),
             order: BTreeMap::new(),
@@ -616,7 +621,7 @@ impl Data {
             entities: BTreeMap::new(),
             statements: BTreeMap::new(),
         };
-        data.results(view, tree, head, only)?;
+        data.results(view, tree, head, only, omitted)?;
         data.left_out.extend(super::left_out::elements(tree, scans, only));
         Ok(data)
     }
@@ -627,6 +632,7 @@ impl Data {
         tree: &Tree,
         head: &Digest,
         only: Option<&OfRun>,
+        omitted: &Omissions,
     ) -> Result<(), BusError> {
         let live: BTreeSet<Uuid> = self.stages.iter().map(|(id, _)| *id).collect();
         let uncertain = crate::decisions::Uncertain::read(tree, view)?;
@@ -664,6 +670,12 @@ impl Data {
                     continue;
                 }
                 let of_record = fields(get(result, "record")?)?;
+                if omitted.has(id) {
+                    let name = name(result)?;
+                    let bad = super::about::reason(&imported(result, 0, &name, *stage)?);
+                    self.results[1].push(Shown { id: *id, name, also: None, bad });
+                    continue;
+                }
                 let digest = Digest::parse(text(of_record, "digest")?).map_err(bad)?;
                 let record = fields(payload(view, &digest)?)?;
                 let file = match files.get(&digest) {
@@ -680,10 +692,11 @@ impl Data {
                 }
                 let mut value = imported(result, file, &name, *stage)?;
                 value.evaluated = uncertain.has(stage, text(result, "characteristic")?, text(result, "id")?);
+                self.results[0].push(Shown { id: *id, name: name.clone(), also: None, bad: None });
                 self.values.push(value);
             }
         }
-        found.extend(self.relations(view, tree, &live, only)?);
+        found.extend(self.relations(view, tree, &live, only, omitted)?);
         let mut taken: BTreeSet<(Uuid, Requirement)> = BTreeSet::new();
         for (one, _) in &mut found {
             while !taken.insert((one.stage, one.requirement.clone())) {
@@ -741,6 +754,7 @@ impl Data {
         tree: &Tree,
         live: &BTreeSet<Uuid>,
         only: Option<&OfRun>,
+        omitted: &Omissions,
     ) -> Result<Vec<(Found, usize)>, BusError> {
         let mut found = Vec::new();
         for id in tree.tree_order() {
@@ -787,6 +801,12 @@ impl Data {
                     self.left_out.push(left_out(Why::Unreadable));
                     continue;
                 };
+                let out = omitted.has(id);
+                let bad = if out { was_outside(view, slot.digest)? } else { None };
+                self.results[usize::from(out)].push(Shown { id: *id, name: shown.clone(), also: None, bad });
+                if out {
+                    continue;
+                }
                 let between: Vec<String> = relation.between.iter().map(|id| super::measured::name(tree, id)).collect();
                 let how = format!("{}: {}", relation.what, between.join(" and "));
                 if relation.asked.is_none() {

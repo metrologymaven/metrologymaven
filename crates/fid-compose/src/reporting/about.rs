@@ -660,7 +660,7 @@ pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
-    (comparisons, points): (&Comparisons, &Points),
+    (comparisons, points, omitted): (&Comparisons, &Points, &[String]),
     run: Option<&RunPart>,
     view: &dyn StateView,
     state: &State,
@@ -710,6 +710,7 @@ pub(super) fn add(
     let mut first = run.map(RunPart::first).unwrap_or_default();
     first.extend(comparisons.first());
     first.extend(points.first());
+    first.extend(omitted.iter().cloned());
     first.extend(left_out::lines(&data.left_out, true));
     first.extend(first_facts(&data.values, &data.files));
     let undecided = |what| match uncertain(&data.values) {
@@ -719,7 +720,7 @@ pub(super) fn add(
     first.push(match (known, comparisons.all.is_empty() && points.is_empty()) {
         (false, true) if run.is_some_and(|part| !part.features.is_empty()) => undecided("part"),
         (false, true) if run.is_some() => "This run has no results so far.".to_owned(),
-        (false, true) if data.left_out.is_empty() => {
+        (false, true) if data.left_out.is_empty() && omitted.is_empty() => {
             "Nothing has been measured in this project yet. Import a file with measured values or measure something, \
              and export this report again."
                 .to_owned()
@@ -824,7 +825,8 @@ pub(super) fn add(
         blocks.add_table("places", &places::HEADER, points.rows()?)?;
         blocks.add_text("places.note", places::NOTE)?;
     }
-    let left_out = left_out::lines(&data.left_out, false);
+    let mut left_out = omitted.to_vec();
+    left_out.extend(left_out::lines(&data.left_out, false));
     if !left_out.is_empty() {
         blocks.add_text("left_out.heading", "Not in this report")?;
         let name = ResolvedReport::LEFT_OUT_KEY.trim_start_matches("rpt.about.");

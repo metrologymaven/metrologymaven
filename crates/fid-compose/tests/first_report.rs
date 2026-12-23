@@ -873,7 +873,7 @@ fn scans_are_named_by_their_files() {
     let second = import("second wedge.3mf");
     let missing = |pc: &Computer| left_out(&pc.done(&["report", "generate-report", "--report", &id])).join(" ");
     assert!(missing(&pc).contains("used it: second wedge.3mf."), "{}", missing(&pc));
-    let third = import("tuesday/second wedge.3mf");
+    import("tuesday/second wedge.3mf");
     let said = missing(&pc);
     assert!(said.contains("second wedge.3mf (folder root:in)"), "{said}");
     assert!(said.contains("second wedge.3mf (folder root:in/tuesday)"), "{said}");
@@ -881,7 +881,6 @@ fn scans_are_named_by_their_files() {
     pc.done(&["project", "rename-element", "--id", &second, "--name", "Left half"]);
     let said = missing(&pc);
     assert!(said.contains("Left half") && said.contains("second wedge.3mf") && !said.contains("folder"), "{said}");
-    drop(third);
 }
 
 const FIT: [&str; 8] =
@@ -1180,6 +1179,101 @@ fn a_place_outside_its_limits_is_on_the_first_page() {
     assert!(pages[0].contains(gone), "{}", pages[0]);
     let all = pages.join(" ");
     assert!(!all.contains("Places on scans") && !all.contains("comparison point"), "{all}");
+}
+
+/// Whoever compared with the wrong file leaves the result out of the report. It is in none of its tables, the first page
+/// says who left out what and why, and it can come back.
+#[test]
+fn a_result_that_was_left_out_is_named_and_can_come_back() {
+    let pc = Computer::new("omitted");
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    let compare = |more: &[&str]| {
+        let args = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
+        let CValue::Obj(made) = pc.done(&[&args[..], more].concat()) else { panic!() };
+        let CValue::Arr(outputs) = &made["outputs"] else { panic!() };
+        text(&outputs[0], &["element"])
+    };
+    let [first, second] = [&["--max-distance", "0.7"][..], &["--max-distance", "0.3"]].map(compare);
+    let foot = low_place(&pc, "Foot", [&mesh, &mesh]);
+    let planes = block(&pc);
+    let limits = ["--nominal", "19 mm", "--lower-deviation", "-0.05 mm", "--upper-deviation", "0.05 mm"];
+    distance(&pc, "Height", &planes, &limits);
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let report = new_report(&pc);
+    let whole = all_formats(&pc, &report, "whole");
+    for (format, shown) in &whole {
+        for what in ["0.7", "0.3", "Foot", "20.010", "25.012"] {
+            assert!(shown.contains(what), "{format}: {what}: {shown}");
+        }
+    }
+
+    // Nothing is guessed, and what is refused leaves no trace.
+    let entries = pc.entries();
+    let refused = |command: &str, name: &str| pc.refused(&["report", command, "--result", name]);
+    let said = refused("exclude-result", "scan");
+    assert!(said.contains("report.result_ambiguous") && said.contains(&first) && said.contains(&second), "{said}");
+    let said = refused("exclude-result", "No such thing");
+    assert!(said.contains("report.result_not_found"), "{said}");
+    let said = refused("include-result", "Foot");
+    assert!(said.contains("report.result_state") && said.contains("is not left out"), "{said}");
+    assert_eq!(pc.entries(), entries);
+
+    let done = pc.done(&["report", "exclude-result", "--result", &second, "--reason", "wrong file"]);
+    assert_eq!(text(&done, &["name"]), "deviations of scan from wedge.3mf");
+    assert!(refused("exclude-result", &second).contains("is left out already"));
+    for name in ["Foot", "Height", "C1"] {
+        pc.done(&["report", "exclude-result", "--result", name]);
+    }
+    let sentences = [
+        "4 results were left out of this report by a script (",
+        "C1 (no reason given)",
+        "Foot (outside its limits; no reason given)",
+        "Height (outside its limits; no reason given)",
+        "deviations of scan from wedge.3mf (wrong file).",
+    ];
+    for (format, shown) in all_formats(&pc, &report, "part") {
+        for what in ["Foot at", "20.010", "25.012", "Scan comparison 2", "0.3000"] {
+            assert!(!shown.contains(what), "{format}: {what}: {shown}");
+        }
+        assert!(shown.contains("0.7"), "{format}: {shown}");
+        for said in sentences {
+            assert!(shown.contains(said), "{format}: {said}: {shown}");
+        }
+        assert!(!shown.contains("a person ("), "{format}: {shown}");
+    }
+    let pages = pdf_pages(&std::fs::read(pc.base.join("out/part.pdf")).unwrap());
+    assert!(sentences.iter().all(|said| pages[0].contains(said)), "{}", pages[0]);
+    // The scan and its nominal are still those of a result.
+    let missing = left_out(&pc.done(&["report", "generate-report", "--report", &report]));
+    assert!(!missing.iter().any(|line| line.contains("no scan comparison used it")), "{missing:?}");
+
+    // Undo and redo work on it like on any other change.
+    let height = |name: &str| {
+        let file = format!("{name}.html");
+        pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", &file]);
+        std::fs::read_to_string(pc.base.join("out").join(file)).unwrap().contains("25.012")
+    };
+    pc.done(&["journal", "undo"]);
+    assert!(height("undone"));
+    pc.done(&["journal", "redo"]);
+    assert!(!height("redone"));
+
+    for name in [&second, "Height", "C1"] {
+        pc.done(&["report", "include-result", "--result", name]);
+    }
+    let done = pc.done(&["report", "include-result", "--result", &foot]);
+    assert_eq!(text(&done, &["name"]), "Foot");
+    let CValue::Obj(done) = done else { panic!() };
+    assert_eq!(done["excluded"], CValue::Arr(vec![]));
+    let tables = |name: &str| {
+        let files = (1..).map_while(|n| std::fs::read_to_string(pc.base.join(format!("out/{name}-{n:02}.csv"))).ok());
+        files.filter(|table| !table.contains("Journal head")).collect::<Vec<_>>()
+    };
+    all_formats(&pc, &report, "back");
+    assert_eq!(tables("back"), tables("whole"));
+    assert!(tables("whole").len() > 2);
 }
 
 /// Another stage in use changes no result, and what was measured in a removed stage is named and not shown.

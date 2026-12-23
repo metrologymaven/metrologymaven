@@ -12,6 +12,7 @@ mod about;
 mod data;
 mod left_out;
 mod measured;
+mod omit;
 mod places;
 mod refusals;
 mod run;
@@ -39,6 +40,7 @@ use fid_project::Uuid;
 use fid_registry::{CommandDef, DefError};
 use fid_report::bind::{
     generate_report, GenerateCmdEnv, GenerateReportParams, MemoryScratch, ResolvedReport, ResolverRegistry,
+    EXCLUDE_RESULT, INCLUDE_RESULT,
 };
 use fid_report::doc::{show_report, ShowReport};
 use fid_report::fmt::{Catalog, DefaultDecimals};
@@ -49,6 +51,7 @@ use fid_report_pdf::layout::{LayoutWarning, Setup};
 use fid_report_pdf::picture::Pictures;
 use fid_store::Store;
 use fid_types::Digest;
+use omit::{Omissions, Shown};
 use refusals::refused;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -280,6 +283,89 @@ impl Host {
         Ok(State { head, time, label, project: self.project })
     }
 
+    /// What a report shows, before a template arranges it. What is `omitted` is in no part of it.
+    #[allow(clippy::too_many_arguments)]
+    fn gather(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        state: &TreeState,
+        at: &State,
+        own: Option<&run::RunPart>,
+        omitted: &Omissions,
+        pictures: bool,
+    ) -> Result<(scans::Comparisons, places::Points, Data), BusError> {
+        let mut points = places::Points::default();
+        let comparisons = match &self.scan {
+            Some(host) => {
+                let known = earlier_pictures(view);
+                let blobs = host.store().blobs();
+                let stored = |key: &Digest| {
+                    let digest = *known.get(key)?;
+                    // The store checks the bytes against the digest. A lost one is drawn anew.
+                    Some((digest, blobs.read_object(&digest, MAX_PICTURE_BYTES).ok()?.into()))
+                };
+                let drawer = Drawer { policy: self.policy, poses: &self.poses, stored: &stored, renderer: None };
+                let drawer = pictures.then_some(drawer);
+                let only = own.map(|own| own.compared(view));
+                let remark = |scan: &Uuid| own?.remark(scan).map(str::to_owned);
+                let of_reference = |scan: &Uuid| own?.of_reference(scan).map(str::to_owned);
+                let wanted = scans::Wanted {
+                    only: only.as_ref(),
+                    remark: &remark,
+                    of_reference: &of_reference,
+                    omitted,
+                    drawer,
+                };
+                scans::read(host, &self.poses, view, ctx, state.tree(), wanted, &mut points)?
+            }
+            None => scans::Comparisons::default(),
+        };
+        if !points.is_empty() {
+            points.states = self.poses.states(view, ctx).map_err(|e| match e {
+                HandlerError::Refused(e) => e,
+                _ => bad("the alignments of the project cannot be read"),
+            })?;
+        }
+        let only = own.map(|own| &own.of_run);
+        let mut data = Data::read(
+            view,
+            state.tree(),
+            &at.head,
+            self.namespace,
+            self.project,
+            &comparisons.elements,
+            only,
+            omitted,
+        )?;
+        data.left_out.extend(comparisons.left_out.iter().cloned());
+        // A person knows the part by its serial. The label of the stage is the ID of the run.
+        if let Some(own) = own {
+            let part = own.run.record.serial().unwrap_or("This run");
+            data.stages.iter_mut().for_each(|(_, label)| part.clone_into(label));
+        }
+        Ok((comparisons, points, data))
+    }
+
+    /// Leaves a result out of the reports, or puts it back.
+    fn omit(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields) -> Reply {
+        let at = self.state(view)?;
+        let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
+        let omitted = Omissions::read(view)?;
+        let own = crate::run_stage::own_run(view, self.namespace)?;
+        let own = own.map(|run| run::RunPart::read(run, state.tree(), view, &omitted)).transpose()?;
+        let (comparisons, _, data) = self.gather(view, ctx, &state, &at, own.as_ref(), &omitted, false)?;
+        let own = own.map_or_else(Default::default, |own| own.results);
+        let [shown, out]: [Vec<Shown>; 2] = [0, 1].map(|n| {
+            let all = [&comparisons.results, &data.results, &own];
+            all.into_iter().filter_map(|results| results.get(n)).flatten().cloned().collect()
+        });
+        let command = format!("{}@{}", self.def.id, self.def.major);
+        let (event, result) = omitted.change(&command, args, [&shown, &out], ctx.principal())?;
+        let body = obj([("inspection", Str(omit::DOMAIN.to_owned())), ("data", event)]);
+        Ok(HandlerOutcome::with_result(vec![Event::new(EventType::new(&command)?, body)], Some(result)))
+    }
+
     fn generate(
         &self,
         view: &dyn StateView,
@@ -296,43 +382,10 @@ impl Host {
         }
         let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
         let own = crate::run_stage::own_run(view, self.namespace)?;
-        let own = own.map(|run| run::RunPart::read(run, state.tree(), view)).transpose()?;
-        let mut points = places::Points::default();
-        let mut comparisons = match &self.scan {
-            Some(host) => {
-                let known = earlier_pictures(view);
-                let blobs = host.store().blobs();
-                let stored = |key: &Digest| {
-                    let digest = *known.get(key)?;
-                    // The store checks the bytes against the digest. A lost one is drawn anew.
-                    Some((digest, blobs.read_object(&digest, MAX_PICTURE_BYTES).ok()?.into()))
-                };
-                let drawer = Drawer { policy: self.policy, poses: &self.poses, stored: &stored, renderer: None };
-                let drawer = (params.pictures != Some(false)).then_some(drawer);
-                let only = own.as_ref().map(|own| own.compared(view));
-                let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
-                let of_reference = |scan: &Uuid| own.as_ref()?.of_reference(scan).map(str::to_owned);
-                let wanted =
-                    scans::Wanted { only: only.as_ref(), remark: &remark, of_reference: &of_reference, drawer };
-                scans::read(host, &self.poses, view, ctx, state.tree(), wanted, &mut points)?
-            }
-            None => scans::Comparisons::default(),
-        };
-        if !points.is_empty() {
-            points.states = self.poses.states(view, ctx).map_err(|e| match e {
-                HandlerError::Refused(e) => e,
-                _ => bad("the alignments of the project cannot be read"),
-            })?;
-        }
-        let only = own.as_ref().map(|own| &own.of_run);
-        let mut data =
-            Data::read(view, state.tree(), &at.head, self.namespace, self.project, &comparisons.elements, only)?;
-        data.left_out.extend(comparisons.left_out.iter().cloned());
-        // A person knows the part by its serial. The label of the stage is the ID of the run.
-        if let Some(own) = &own {
-            let part = own.run.record.serial().unwrap_or("This run");
-            data.stages.iter_mut().for_each(|(_, label)| part.clone_into(label));
-        }
+        let omitted = Omissions::read(view)?;
+        let own = own.map(|run| run::RunPart::read(run, state.tree(), view, &omitted)).transpose()?;
+        let (mut comparisons, points, data) =
+            self.gather(view, ctx, &state, &at, own.as_ref(), &omitted, params.pictures != Some(false))?;
         let book = crate::inspection::book(self.project, view)?;
         let (resolvers, catalog, mut scratch) = (ResolverRegistry::new(), Catalog::english(), MemoryScratch::new());
         let mut env = GenerateCmdEnv {
@@ -360,7 +413,12 @@ impl Host {
             }
             _ => None,
         };
-        let report = about::add(report, of, &data, (&comparisons, &points), own.as_ref(), view, &at, self.namespace)?;
+        let run_results = own.as_ref().map(|own| &own.results);
+        let left = [Some(&comparisons.results), Some(&data.results), run_results].into_iter().flatten();
+        let left: Vec<Shown> = left.flat_map(|[_, out]| out).cloned().collect();
+        let left = omitted.lines(&left);
+        let report =
+            about::add(report, of, &data, (&comparisons, &points, &left), own.as_ref(), view, &at, self.namespace)?;
         let drawn = std::mem::take(&mut comparisons.pictures).into_values().filter_map(Result::ok).flatten();
         Ok((report, drawn.collect()))
     }
@@ -603,6 +661,9 @@ impl Host {
     }
 
     fn run(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
+        if [EXCLUDE_RESULT, INCLUDE_RESULT].map(trimmed).contains(&self.def.id.as_str()) {
+            return self.omit(view, ctx, args);
+        }
         if self.def.id != "report.generate_report" {
             return self.export(view, ctx, args, dry);
         }

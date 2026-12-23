@@ -3,6 +3,7 @@
 use super::about::{cell, number, strong};
 use super::data::Place;
 use super::left_out::{LeftOut, Why};
+use super::omit::{Omissions, Shown};
 use super::scans::millimetres;
 use fid_bus::error::BusError;
 use fid_canon::CValue;
@@ -63,6 +64,21 @@ impl Points {
     /// The places that the report has.
     pub fn ids(&self) -> BTreeSet<Uuid> {
         self.results.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// The places as results of the report.
+    pub fn shown(&self) -> Vec<Shown> {
+        let outside = |of| matches!(compared(of), Some(Place::Above | Place::Below));
+        let bad = |of| outside(of).then(|| "outside its limits".to_owned());
+        self.results.iter().map(|(id, of)| Shown { id: *id, name: name(id, of), also: None, bad: bad(of) }).collect()
+    }
+
+    /// Takes out the places that somebody left out.
+    pub fn omit(&mut self, omitted: &Omissions) -> Vec<Shown> {
+        let mut out = self.shown();
+        out.retain(|one| omitted.has(&one.id));
+        self.results.retain(|(id, _)| !omitted.has(id));
+        out
     }
 
     /// Takes out a place whose scan was measured in the removed `stage`.

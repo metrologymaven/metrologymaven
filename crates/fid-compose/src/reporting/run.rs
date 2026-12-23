@@ -3,6 +3,7 @@
 
 use super::bad;
 use super::data::was_outside;
+use super::omit::{Omissions, Shown};
 use super::scans::{length, Facts};
 use crate::run_stage::OwnRun;
 use fid_bus::error::BusError;
@@ -45,10 +46,17 @@ pub(super) struct RunPart {
     /// The distances and angles of `features` that have a value and are not among the values of the report, since it is
     /// not known that they were measured on this part. Each with a note if it is outside its limits, those first.
     not_values: Vec<(String, Option<String>)>,
+    /// Those distances and angles, and the ones that somebody left out.
+    pub results: [Vec<Shown>; 2],
 }
 
 impl RunPart {
-    pub(super) fn read(run: OwnRun, tree: &Tree, view: &dyn StateView) -> Result<RunPart, BusError> {
+    pub(super) fn read(
+        run: OwnRun,
+        tree: &Tree,
+        view: &dyn StateView,
+        omitted: &Omissions,
+    ) -> Result<RunPart, BusError> {
         let features = crate::run_results::elements(tree, view, &run)?;
         // Clouds are in no stage: what a scan command made before the run is another part's or shared.
         let earlier = view.project_events().get(..run.before).unwrap_or_default();
@@ -66,7 +74,15 @@ impl RunPart {
         }
         let missing = missing(tree, view, &run.stage)?;
         let (of_run, features) = shared_out(run.stage, features);
-        let features = listed(features);
+        let mut features = listed(features);
+        let mut results = [vec![], vec![]];
+        for e in features.iter().filter(|e| e.kind.starts_with("relation.")) {
+            let Ok(id) = Uuid::parse(&e.element) else { continue };
+            let slot = tree.element(&id).and_then(|element| element.slots().get(&run.stage));
+            let bad = was_outside(view, slot.and_then(|slot| slot.digest))?;
+            results[usize::from(omitted.has(&id))].push(Shown { id, name: e.name.clone(), also: None, bad });
+        }
+        features.retain(|e| !Uuid::parse(&e.element).is_ok_and(|id| omitted.has(&id)));
         let mut not_values = Vec::new();
         for e in features.iter().filter(|e| e.kind.starts_with("relation.") && e.current && e.value.is_some()) {
             let element = Uuid::parse(&e.element).ok().and_then(|id| tree.element(&id));
@@ -75,7 +91,7 @@ impl RunPart {
             not_values.push((e.name.clone(), outside));
         }
         not_values.sort_by_key(|(_, outside)| outside.is_none());
-        Ok(RunPart { run, features, remarks, of_run, missing, given, not_values })
+        Ok(RunPart { run, features, remarks, of_run, missing, given, not_values, results })
     }
 
     /// One feature in the words of [`HEADER`].
@@ -452,6 +468,7 @@ mod tests {
             missing: vec![],
             given: false,
             not_values: vec![],
+            results: Default::default(),
         };
         let rows: Vec<_> = part.features.iter().map(|e| part.row(e).unwrap()).collect();
         let lost = "No valid value: a step failed, or something it depends on changed.";
