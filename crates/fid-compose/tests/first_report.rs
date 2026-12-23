@@ -997,8 +997,8 @@ fn what_was_made_from_a_scan_is_named_by_its_kind() {
         assert!(shown.contains(details), "{format}: {shown}");
     }
 
-    let section = ["compare", "section-create", "--actual", &mesh, "--nominal", &mesh, "--definition", "single:y=10mm"];
-    let section = made(&pc, &section);
+    let section = ["compare", "section-create", "--actual", &mesh, "--nominal", &mesh, "--alignment", "none"];
+    let section = made(&pc, &[&section[..], &["--definition", "single:y=10mm"]].concat());
     pc.done(&["compare", "section-compare", "--section", &section, "--spacing", "1mm", "--max-distance", "2mm"]);
     let slice = ["--cloud", &scan, "--definition", "single:y=20mm", "--thickness", "30mm"];
     pc.done(&[&["compare", "section-slice-cloud"], &slice[..]].concat());
@@ -1107,7 +1107,7 @@ fn a_place_outside_its_limits_is_on_the_first_page() {
     let all = pages.join(" ");
     assert!(all.contains("Foot at 60.000, 35.000, 0.000 mm") && all.contains("below the lower limit"), "{all}");
     // The points of the wedge were used for nothing.
-    assert!(all.contains("1 scan or model is not in this report because no scan comparison used it: scan."), "{all}");
+    assert!(all.contains("1 point set is not in this report: scan."), "{all}");
     assert!(!all.contains("comparison point"), "{all}");
 
     pc.done(&["project", "remove-stage", "--stage", &stages[0]]);
