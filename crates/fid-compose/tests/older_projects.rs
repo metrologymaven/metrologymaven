@@ -131,6 +131,21 @@ fn scans(entry: &VerifiedEntry) -> Vec<V> {
     events.iter().filter_map(body).filter(of_scans).collect()
 }
 
+/// Runs a recorded scan command exactly so once more.
+fn run(pc: &Computer, body: &V) {
+    let V::Obj(b) = body else { panic!() };
+    let params = fid_canon::to_canonical_bytes(&b["params"]).unwrap();
+    std::fs::write(pc.base.join("in/params.json"), params).unwrap();
+    let command = text(body, "command").replace("@1", "").replace('_', "-");
+    let (group, verb) = command.split_once('.').unwrap();
+    pc.done(PROJECT, &[group, verb, "--params", "root:in/params.json"]);
+}
+
+/// The first recorded scan command of this name.
+fn of(all: &[VerifiedEntry], command: &str) -> V {
+    all.iter().flat_map(scans).find(|b| text(b, "command") == command).unwrap()
+}
+
 /// Every scan command that an older project recorded gives the same elements, with the digests that other results name
 /// them by, when it is run exactly so once more, and once more again. Nothing becomes unreadable by it, nor by undoing
 /// and redoing it.
@@ -147,12 +162,8 @@ fn the_recorded_commands_are_repeated_exactly() {
         for round in ["once more", "a third time"] {
             for body in &recorded {
                 let V::Obj(b) = body else { panic!() };
-                let command = text(body, "command");
-                let params = fid_canon::to_canonical_bytes(&b["params"]).unwrap();
-                std::fs::write(pc.base.join("in/params.json"), params).unwrap();
-                let (group, verb) = command.trim_end_matches("@1").split_once('.').unwrap();
-                pc.done(PROJECT, &[group, &verb.replace('_', "-"), "--params", "root:in/params.json"]);
-                let what = format!("{name}, {command} {round}");
+                run(&pc, body);
+                let what = format!("{name}, {} {round}", text(body, "command"));
                 let made = entries(&folder).last().map(scans).unwrap();
                 let V::Obj(made) = &made[0] else { panic!() };
                 assert_eq!(made["project_outputs"], b["project_outputs"], "{what}");
@@ -191,14 +202,6 @@ fn a_project_with_every_result_twice_is_read() {
 #[test]
 fn a_result_in_its_older_and_its_newer_form_is_read() {
     for (name, version) in versions() {
-        let run = |pc: &Computer, body: &V| {
-            let V::Obj(b) = body else { panic!() };
-            std::fs::write(pc.base.join("in/params.json"), fid_canon::to_canonical_bytes(&b["params"]).unwrap())
-                .unwrap();
-            let command = text(body, "command").replace("@1", "").replace('_', "-");
-            let (group, verb) = command.split_once('.').unwrap();
-            pc.done(PROJECT, &[group, verb, "--params", "root:in/params.json"]);
-        };
         // The comparison and the label where the older ones were undone.
         let (new, folder) = opened(&format!("older-new-{name}"), &version);
         let all = entries(&folder);
@@ -207,10 +210,9 @@ fn a_result_in_its_older_and_its_newer_form_is_read() {
         while all_readable(&new, &name).iter().any(|r| text(r, "made_by") == "compare.surface_cad@1") {
             new.done(PROJECT, &["journal", "undo"]);
         }
-        let of = |command: &str| all.iter().flat_map(scans).find(|b| text(b, "command") == command).unwrap();
         let mut newer = Vec::new();
         for command in ["compare.surface_cad@1", "compare.point_add_label@1"] {
-            run(&new, &of(command));
+            run(&new, &of(&all, command));
             newer.push(entries(&folder).pop().unwrap());
         }
         all_readable(&new, &name);
@@ -226,7 +228,7 @@ fn a_result_in_its_older_and_its_newer_form_is_read() {
         }
         all_readable(&pc, &name);
         reported(&pc, &name);
-        run(&pc, &of("compare.surface_cad@1"));
+        run(&pc, &of(&all, "compare.surface_cad@1"));
         assert_eq!(made(&entries(&folder).pop().unwrap()), made(&newer[0]), "{name}: not the form it has now");
         all_readable(&pc, &name);
     }
@@ -267,4 +269,60 @@ fn projects_of_earlier_versions_are_read_and_worked_on() {
         pc.done(PROJECT, &[&["compare", "surface-cad"], &on[..], &how].concat());
         all_readable(&pc, &name);
     }
+}
+
+/// A comparison of which this version computes something else, with what was made from it: every sentence says what to
+/// do, and it comes out so.
+#[test]
+fn what_is_computed_differently_now_has_a_way_forward() {
+    let (_, version) = versions().pop().unwrap();
+    let (pc, folder) = opened("older-differs", &version);
+    let all = entries(&folder);
+    let first =
+        all.iter().position(|e| scans(e).iter().any(|b| text(b, "command") == "compare.surface_cad@1")).unwrap();
+    while all_readable(&pc, "undone").iter().any(|r| text(r, "made_by") == "compare.surface_cad@1") {
+        pc.done(PROJECT, &["journal", "undo"]);
+    }
+    for (k, entry) in all[first..].iter().enumerate().filter(|(_, e)| !scans(e).is_empty()) {
+        let Some(V::Arr(mut events)) = entry.payload.values.get(&Field::Events).cloned() else { panic!() };
+        if k == 0 {
+            let V::Obj(e) = &mut events[0] else { panic!() };
+            let Some(V::Obj(body)) = e.get_mut("body") else { panic!() };
+            let Some(V::Arr(rows)) = body.get_mut("project_outputs") else { panic!() };
+            let V::Obj(row) = &mut rows[0] else { panic!() };
+            row.insert("digest".into(), V::Str(format!("sha256:{}", "7".repeat(64))));
+        }
+        let mut entry = entry.clone();
+        entry.header.logical_parent = Some(entries(&folder).pop().unwrap().header.hash);
+        record(&folder, &entry, events);
+    }
+    // Each result that cannot be read, with its sentence.
+    let lost = || -> Vec<[String; 3]> {
+        let list = pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;
+        let V::Obj(list) = &list else { panic!() };
+        let lost = items(&list["scan_results"], "results").iter().filter(|r| text(r, "readable") != "yes");
+        lost.map(|r| ["made_by", "id", "why"].map(|k| text(r, k))).collect()
+    };
+    let before = lost();
+    let field = &before.iter().find(|r| r[0] == "compare.surface_cad@1").unwrap()[1];
+    for [command, id, why] in &before {
+        assert!(why.starts_with("the results ") && why.contains(id.as_str()) && !why.contains("damaged"), "{why}");
+        if command == "compare.surface_cad@1" {
+            assert!(why.contains("Run that command again to replace them, and then make again what was"), "{why}");
+        } else {
+            assert!(why.contains("gives new results, and the old ones stay in the list"), "{why}");
+        }
+        let label = command == "compare.point_add_label@1";
+        assert!(!label || why.contains(&format!("they were made from {field} as it was recorded")), "{why}");
+    }
+    // It is as the sentences say: the comparison takes its old place, and the label is a new one beside the old.
+    run(&pc, &of(&all, "compare.surface_cad@1"));
+    run(&pc, &of(&all, "compare.point_add_label@1"));
+    let after = lost();
+    assert_eq!(after.len() + 1, before.len(), "{after:?}");
+    assert!(after.iter().all(|r| r[0] != "compare.surface_cad@1"), "{after:?}");
+    let list = pc.done(PROJECT, &["project", "list-elements"]).1;
+    let V::Obj(list) = &list else { panic!() };
+    let made = items(&list["scan_results"], "results").iter().map(|r| text(r, "made_by"));
+    assert_eq!(made.filter(|by| by == "compare.point_add_label@1").count(), 2);
 }
