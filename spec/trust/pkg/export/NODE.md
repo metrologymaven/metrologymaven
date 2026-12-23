@@ -52,7 +52,7 @@ The registry command `sign.export_package@1`: takes an export selection and evid
 - **REQ-TRUST.PKG.EXPORT-006** When run with `--dry-run`, the command shall return the manifest it would write and shall write no file and append no journal entry.
 - **REQ-TRUST.PKG.EXPORT-007** When the command succeeds, it shall append one `sign.export_package@1` journal event whose result digest is the SHA-256 of the package's `statement.json`.
 - **REQ-TRUST.PKG.EXPORT-008** When `elements` names elements of the project instead of a selection, the command shall write a package of tier `points` with their values in the active stage in `results/values.json` (TRUST.REPLAY.VALUE) and no ResultRecord.
-- **REQ-TRUST.PKG.EXPORT-009** The journal segment of such a package shall hold every entry from the start that TRUST.PKG.CONTENT.JSEG chooses to the last entry of the stream, so that a later value cannot be left out.
+- **REQ-TRUST.PKG.EXPORT-009** The journal segment of such a package shall hold every entry from the start that TRUST.PKG.CONTENT.JSEG chooses to the last entry of the stream that changes the project, which is a command or a move of a head, so that a later value cannot be left out. (A session header after it holds no value, and a replay of the export has it already.)
 - **REQ-TRUST.PKG.EXPORT-010** The segment shall hold the events of its entries, and shall not hold who made them, why, or with which arguments.
 - **REQ-TRUST.PKG.EXPORT-011** If an element has no value in the active stage that a fit command made from points in the journal, then the command shall refuse, name the element and write nothing.
 
