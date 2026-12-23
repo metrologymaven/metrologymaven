@@ -483,9 +483,11 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         // A mesh across a gap is no measurement, unless its value shows that something is wrong. And a point of a
         // scan that may lie elsewhere shows neither.
         let within = |v: &f64| (q.point.lower..=q.point.upper).contains(v);
-        let nothing = around.as_ref().is_some_and(|o| o.nothing_here && o.left_out == 0);
-        let doubted = around.as_ref().is_some_and(|o| o.unplaced > 0);
-        let value = value.filter(|v| !(nothing && (doubted || within(v))));
+        let withheld = |o: &Around, v: &f64| {
+            // Whatever a user left out, it does not make a point of a doubtful scan a sure one.
+            o.nothing_here && (o.unplaced > 0 || (o.left_out == 0 && within(v)))
+        };
+        let value = value.filter(|v| !around.as_ref().is_some_and(|o| withheld(o, v)));
         let statement = match env.statements.get(&q.id) {
             Some(s) => s.clone(),
             None => {
@@ -505,7 +507,8 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let displaced = displaced.unwrap_or(Displacement { metres: whole, whole_mesh: whole > 0. });
         let small = SMALL * (q.point.upper - q.point.lower);
         let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
-        let doubtful = (followed && env.pose_doubts.is_some_and(|d| d.iter().any(|d| d != "not_aligned")))
+        let doubtful = (followed
+            && env.pose_doubts.is_some_and(|d| d.iter().any(|d| d != "not_aligned" && d != "made_from_this_scan")))
             || fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty_at_least.is_none_or(|u| u > small));
         let no_uncertainty = statement.class() == EvidenceClass::Uec0;
         let mut item = Item {

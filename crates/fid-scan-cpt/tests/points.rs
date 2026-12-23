@@ -207,7 +207,7 @@ fn a_point_on_a_cad_face_reads_the_same() {
         let (judged, record) = (drawn.judged.unwrap(), w.record(&report, &point));
         assert_eq!(judged.characteristic, point);
         assert_eq!((judged.decision.as_str(), judged.reason.as_deref()), ("NOT_DECIDABLE", Some("sampled_only")));
-        assert!(judged.told.words().contains("measured points of this face"), "{judged:?}");
+        assert!(judged.told.words().contains("in the file that"), "{judged:?}");
         assert_eq!(judged.record, Some(record.digest()));
         assert_eq!(judged.uncertainty.as_deref(), Some(record.uncertainty().class().wire()));
         assert!((judged.lower + 1e-4).abs() < 1e-15 && (judged.upper - 1e-4).abs() < 1e-15);
@@ -657,6 +657,18 @@ fn a_doubtful_pose_decides_nothing() {
         let r = row(&report, &point);
         assert_eq!(verdict(&report, &point), said("NONE", "no_match"), "{r:?}");
         assert!(num(field(field(field(r, "statement"), "not_judged"), "scan_in_doubt")) > 0., "{r:?}");
+        // Whatever else is left out by name.
+        let far = w.state.project.cloud(id(2)).unwrap().data.clone();
+        let far = (0..far.len()).find(|i| {
+            let q = far.point(*i).unwrap();
+            (2.5e-3..3.5e-3).contains(&(q[0] - 0.0011).hypot(q[1] - 0.0023))
+        });
+        let roots = w.state.project.measured(actual).unwrap();
+        if let (Some(i), true) = (far, roots.iter().any(|r| r.0 == id(2))) {
+            let line = format!("{EVALUATE} {point} --actual {actual} --excluded {}:{i} --exclusion-reason dust", id(2));
+            let report = w.run(&line).unwrap();
+            assert_eq!(verdict(&report, &point), said("NONE", "no_match"), "{:?}", row(&report, &point));
+        }
     }
 }
 

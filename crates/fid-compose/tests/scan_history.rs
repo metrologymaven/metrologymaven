@@ -141,7 +141,7 @@ impl Random {
         let (meshes, fields, files) = (self.meshes.clone(), self.fields.clone(), self.files.clone());
         let read = self.read.clone();
         let [a, b] = [(); 2].map(|()| if self.throw(3) > 0 { self.one(&read) } else { self.one(&meshes) });
-        let (command, params): (&str, Vec<(&str, V)>) = match self.throw(9) {
+        let (command, params): (&str, Vec<(&str, V)>) = match self.throw(10) {
             0 => {
                 let most = 1e-5 * (1 + self.throw(5)) as f64;
                 ("mesh.smooth@1", vec![("mesh", a), ("max_displacement", V::Num(most)), ("iterations", V::Num(2.))])
@@ -163,6 +163,12 @@ impl Random {
                 let on = [("meshes", V::Arr(vec![self.one(&read)])), ("unit", text("mm")), ("target", target)];
                 self.files.push(name);
                 ("export.mesh_3mf@1", on.into())
+            }
+            6 => {
+                // What an undo takes away stays among the names: a command on it is refused.
+                let command = if self.throw(3) > 0 { "journal.undo@1" } else { "journal.redo@1" };
+                let done = made(&self.base, &self.watch, command, &[]).is_ok();
+                return format!("{command} {done}");
             }
             _ if !files.is_empty() => {
                 let k = self.throw(files.len());
@@ -206,7 +212,7 @@ fn what_a_command_answers_does_not_depend_on_what_is_loaded() {
         r.import("b.3mf");
         assert_eq!(r.meshes.len(), 2);
         let mut history = Vec::new();
-        for _ in 0..16 {
+        for _ in 0..18 {
             history.push(r.step());
             r.whole(&history);
         }
@@ -300,5 +306,88 @@ fn a_result_that_differs_closes_only_itself() {
     // Made again, it is there again.
     let again = compare(3e-4, bad);
     assert!(bins(3e-4, &again).is_ok());
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// The second evaluation of a point cannot be read any more. The first one, on another scan, must not come back as
+/// the latest: it says "inside" where the last thing that was measured was outside.
+#[test]
+fn an_older_value_does_not_stand_in_for_one_that_cannot_be_read() {
+    let base = start("scan-older");
+    let frame = FrameRef::from_bytes([1; 16]);
+    let [nominal, good, bad] = [1, 2, 3].map(Uuid::from_u128);
+    let watch = Arc::new(Unread::default());
+    let run = |high: f64, command: &str, params: &[(&str, V)]| {
+        let watch = Arc::clone(&watch);
+        let composition = Composition::workspace().unwrap().with_scan_loader(move |_, inputs| {
+            inputs.chunk_observer = Some(watch.clone());
+            let pts = [[0., 0., 0.], [0.2, 0., 0.], [0.2, 0.1, 0.], [0., 0.1, 0.]];
+            let mesh = Mesh::from_points(frame, &pts, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+            inputs.project.elements.insert(nominal, Element::Mesh(Box::new(mesh)));
+            for (id, z) in [(good, 0.), (bad, high)] {
+                let points: Vec<[f64; 3]> =
+                    (0..400).map(|i| [0.05 + 5e-4 * f64::from(i % 20), 0.05 + 5e-4 * f64::from(i / 20), z]).collect();
+                let normal = std::array::from_fn(|k| vec![if k == 2 { 1. } else { 0. }; points.len()]);
+                let attributes = fid_geo_types::AttributeSet { normal: Some(normal), ..Default::default() };
+                let points = fid_geo_types::PointBuffer::from_points(&points);
+                let cloud = PointCloud::new(frame, points, attributes).unwrap();
+                inputs.project.elements.insert(id, Element::Cloud(Box::new(Cloud::new(cloud))));
+            }
+            Ok(())
+        });
+        let answer = send(&mut session(&base, composition), command, obj(params));
+        match answer.outcome {
+            Outcome::Committed | Outcome::Computed => Ok(answer.result.unwrap()),
+            _ => Err(format!("{answer:?}")),
+        }
+    };
+    let id = |id: Uuid| text(&id.to_string());
+    let metres = |v: &[f64]| V::Arr(v.iter().map(|x| V::Num(*x)).collect());
+    let point = [
+        ("nominal", id(nominal)),
+        ("position", metres(&[0.055, 0.055, 0.])),
+        ("direction", metres(&[0., 0., 1.])),
+        ("search_radius", V::Num(2e-3)),
+        ("lower", V::Num(-1e-4)),
+        ("upper", V::Num(1e-4)),
+    ];
+    let V::Obj(o) = run(2e-4, "compare.point_create@1", &point).unwrap() else { panic!() };
+    let V::Arr(outputs) = &o["outputs"] else { panic!() };
+    let V::Str(point) = &outputs[0] else { panic!() };
+    let evaluate = |high: f64, actual: Uuid| {
+        let on = [("points", V::Arr(vec![text(point)])), ("actual", id(actual)), ("alignment", text("none"))];
+        run(high, "compare.point_evaluate@1", &on).unwrap();
+    };
+    evaluate(2e-4, good);
+    evaluate(2e-4, bad);
+    let listed = |high: f64| {
+        let V::Obj(o) = run(high, "project.list_elements@1", &[("check_scan_results", V::Bool(true))]).unwrap() else {
+            panic!()
+        };
+        let V::Obj(scans) = &o["scan_results"] else { panic!() };
+        let V::Arr(rows) = &scans["results"] else { panic!() };
+        let row = rows.iter().find(|r| text_at(r, &["id"]).as_deref() == Some(point)).unwrap();
+        (scans["cannot_be_read"].clone(), text_at(row, &["readable"]).unwrap())
+    };
+    assert_eq!(listed(2e-4), (V::Num(0.), "yes".into()));
+    // The host now supplies another second scan.
+    std::mem::take(&mut *watch.0.lock().unwrap());
+    assert_eq!(listed(3e-4), (V::Num(1.), "no".into()));
+    let unread = std::mem::take(&mut *watch.0.lock().unwrap());
+    assert!(unread.len() == 1 && unread[0].starts_with(point.as_str()), "{unread:?}");
+    let why = run(3e-4, "compare.point_add_label@1", &[("source", text(point))]).unwrap_err();
+    assert!(why.contains("compare.point_evaluate") && why.contains(point.as_str()), "{why}");
+    // The report says it in its first lines and shows no value.
+    let made = [("template", text("tmpl:deviation-summary")), ("title", text("Older"))];
+    let report = run(3e-4, "report.apply_template@1", &made).unwrap();
+    let report = text_at(&report, &["report_id"]).unwrap();
+    let export = [("resolved", text(&report)), ("root", text("root:work")), ("name", text("older.html"))];
+    run(3e-4, "report.export_html@1", &export).unwrap();
+    let shown = std::fs::read_to_string(base.join("older.html")).unwrap();
+    assert!(shown.contains("1 result of a scan command cannot be read and is not in this report"), "{shown}");
+    assert!(!shown.contains("Places on scans") && shown.contains("Not shown"), "{shown}");
+    // The point itself is there and can be evaluated again.
+    evaluate(3e-4, bad);
+    assert_eq!(listed(3e-4), (V::Num(0.), "yes".into()));
     std::fs::remove_dir_all(&base).unwrap();
 }

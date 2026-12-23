@@ -53,7 +53,9 @@ pub fn table() -> DmtTable {
 
 impl World {
     /// `plan-1` hands a governing spec to its characteristics, `plan-2` has none.
-    pub fn new(project: Project) -> World {
+    /// With the size of a defect that could be missed, which is switched off for users.
+    pub fn new(mut project: Project) -> World {
+        project.sizes = true;
         let v = fid_canon::parse(&read("dprof/vocabulary.json")).unwrap();
         let vocabulary = KeyVocabulary::new(list(field(&v, "keys")).iter().map(string)).unwrap();
         let (specs, dprof) = load_project(&read("spec/plan_asme.fidproj"), &vocabulary).unwrap();

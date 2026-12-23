@@ -100,15 +100,29 @@ pub(super) struct Comparisons {
     pub all: Vec<Facts>,
     /// What is open about them, each with the number of the comparison, counted from 1.
     pub open: Vec<(Open, usize)>,
+    /// Results that cannot be read; each has a section of its own among `all`.
+    pub unread: Vec<Uuid>,
 }
 
 impl Comparisons {
     /// What a person must know before looking at the numbers, the worst first.
     pub fn first(&self) -> Vec<String> {
+        /// More names say nothing more.
+        const NAMES: usize = 5;
+        let named: Vec<String> = self.unread.iter().take(NAMES).map(Uuid::to_string).collect();
+        let more = self.unread.len().saturating_sub(NAMES);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        let missing = match self.unread.len() {
+            0 => None,
+            1 => Some("1 result of a scan command cannot be read and is not in this report".to_owned()),
+            n => Some(format!("{n} results of scan commands cannot be read and are not in this report")),
+        };
+        let missing = missing.map(|what| format!("{what}: {}{more}.", named.join(", ")));
         let numbers =
             |open: Open| self.open.iter().filter(|(o, _)| *o == open).map(|(_, n)| *n).collect::<Vec<usize>>();
         let found = Open::ALL.into_iter().map(|open| (open, numbers(open)));
-        found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers)).collect()
+        let open = found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers));
+        missing.into_iter().chain(open).collect()
     }
 }
 
@@ -299,6 +313,7 @@ pub(super) fn read(
     }
     // What could not be read is named, so that nobody takes the report for complete.
     for (id, why) in state.unread.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id))) {
+        out.unread.push(*id);
         out.all.push(vec![("Result".to_owned(), id.to_string()), ("Not shown".to_owned(), format!("{why}."))]);
     }
     Ok(out)
@@ -344,7 +359,8 @@ mod tests {
 
     #[test]
     fn what_is_open_is_said_the_worst_first() {
-        let of = |open: &[(Open, usize)]| Comparisons { all: vec![vec![]; 3], open: open.to_vec() }.first();
+        let of =
+            |open: &[(Open, usize)]| Comparisons { all: vec![vec![]; 3], open: open.to_vec(), unread: vec![] }.first();
         assert!(of(&[]).is_empty());
         let one = "Scan comparison 2 is outdated: its alignment, or what went into it, has changed since. Do not use \
                    the deviations; compare again.";

@@ -299,6 +299,9 @@ pub struct Project {
     /// fills it in.
     pub copies: BTreeMap<Uuid, Vec<Uuid>>,
     pub indexes: Indexes,
+    /// Whether a statement about a place says how large a defect could be missed. Off: two readers found cases in
+    /// which the size was too small (D-130).
+    pub sizes: bool,
 }
 
 /// What meshing a cloud, or taking points out of it, did to the shape.
@@ -487,6 +490,7 @@ impl Default for Project {
             origins: BTreeMap::new(),
             copies: BTreeMap::new(),
             indexes: Indexes::default(),
+            sizes: false,
         }
     }
 }

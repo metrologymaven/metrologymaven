@@ -75,6 +75,8 @@ pub struct Around {
     /// a spot of the face without a point within the limits, as a diameter in metres. `None` when there is no such
     /// point.
     pub could_miss: Option<f64>,
+    /// Whether [`Around::could_miss`] was worked out at all ([`Project::sizes`]).
+    pub sized: bool,
     /// No point of the face that can be judged was measured right at the place, or one that cannot be judged was: a
     /// value there may come from it.
     pub nothing_here: bool,
@@ -395,7 +397,7 @@ impl<'a> Site<'a> {
         if facing != Facing::Other && off <= self.probe.search_radius {
             if let Some(out) = n.normal {
                 if self.is_face(n.foot, out)? {
-                    return Ok((n.foot, Of::Face(d)));
+                    return Ok((n.foot, Of::Face(d, out)));
                 }
             }
         }
@@ -505,8 +507,8 @@ fn cmp(e: fid_scan_cmp::DevError) -> Error {
 }
 /// What a point belongs to.
 enum Of {
-    /// The face of the place, with its deviation.
-    Face(f64),
+    /// The face of the place, with its deviation and its normal there.
+    Face(f64, V3),
     Another,
     /// Something beside or behind the part, so far from it.
     Behind(f64),
@@ -703,11 +705,12 @@ impl Project {
                     let mut face = Vec::new();
                     for (i, (foot, of)) in found {
                         let of = match of {
-                            Of::Face(d) if site.may_be_behind(foot, d, noise)? => Of::Nothing(d.abs()),
+                            Of::Face(d, _) if site.may_be_behind(foot, d, noise)? => Of::Nothing(d.abs()),
                             of => of,
                         };
                         let id = (*root, i);
-                        let judge = Judge { share: site.share(allowed), allowed, slack, inside: site.holds(foot) };
+                        let share = if let Of::Face(_, n) = of { site.share(allowed, n) } else { 1. };
+                        let judge = Judge { share, allowed, slack, inside: site.holds(foot) };
                         if seen.take(&judge, foot, of, id, left_out(i)) {
                             face.push(i);
                         }
@@ -724,7 +727,7 @@ impl Project {
                 if self.cancel.is_cancelled() {
                     return Err(Error::new("scan.cloud.cancelled"));
                 }
-                seen.done(&Site::new(surface, probe)?, allowed)
+                seen.done(&Site::new(surface, probe)?, allowed, self.sizes)
             };
             probes.iter().zip(all).map(done).collect()
         })
@@ -762,9 +765,14 @@ impl Site<'_> {
         let ([u, v], _) = self.seen(at);
         u * u + v * v <= self.probe.search_radius * self.probe.search_radius
     }
-    /// The part of a deviation along the direction of the place that the value has.
-    fn share(&self, allowed: &Allowed) -> f64 {
-        dot(self.probe.direction, allowed.along)
+    /// The part of the deviation of a point that the limits are for, where the face has the normal `n`: all of it
+    /// along the normal, else its component along the axis that is measured.
+    fn share(&self, allowed: &Allowed, n: V3) -> f64 {
+        if dot(self.probe.direction, allowed.along) >= 1. - 1e-9 {
+            1.
+        } else {
+            dot(n, allowed.along)
+        }
     }
 }
 
@@ -819,7 +827,7 @@ impl Seen {
         let t = &mut self.told;
         let farther = |a: f64, b: f64| if b > a { b } else { a };
         match of {
-            Of::Face(d) => {
+            Of::Face(d, _) => {
                 let d = d * by.share + 0.;
                 let good = (lower..=upper).contains(&d);
                 if left_out {
@@ -872,7 +880,7 @@ impl Seen {
         false
     }
 
-    fn done(self, site: &Site<'_>, allowed: &Allowed) -> Result<Around> {
+    fn done(self, site: &Site<'_>, allowed: &Allowed, sized: bool) -> Result<Around> {
         let mut told = self.told;
         let mut d = self.deviations;
         d.sort_by(f64::total_cmp);
@@ -888,7 +896,8 @@ impl Seen {
         told.nothing_here = self.doubtful || near(&self.unsure) || !near(&self.face);
         let reach = 0. - allowed.lower - TOGETHER;
         told.thin = if reach > 0. { site.thickness(site.probe.position, reach)? } else { None };
-        told.could_miss = site.could_miss(&self.within)?;
+        told.sized = sized;
+        told.could_miss = if sized { site.could_miss(&self.within)? } else { None };
         Ok(told)
     }
 }
