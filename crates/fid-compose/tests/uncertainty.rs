@@ -378,6 +378,10 @@ fn a_stored_model_is_bound_to_a_characteristic_and_adopted() {
     let stored = done(ask(&mut t, "unc.create_model@1", &[("file", "root:in/model.json")]), &Outcome::Committed);
     drop(t);
 
+    let bound_as_proposal = |v: &CValue| match v {
+        CValue::Obj(o) => o.get("proposal").map(|p| *p == CValue::Bool(true)),
+        _ => None,
+    };
     // Binding needs no released kernel: the model was validated when it was stored.
     let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| CValue::Str((*i).into())).collect());
     let inputs = ["probe_r:7.value", "pts_noise:model", "form:model", "thermal_strain:model", "scale_err:model"];
@@ -396,20 +400,28 @@ fn a_stored_model_is_bound_to_a_characteristic_and_adopted() {
     assert_eq!(text(&bound, "model_digest"), text(&stored, "digest"));
     assert!(matches!(&bound, CValue::Obj(o) if o["model_releasable"] == CValue::Bool(false)), "{bound:?}");
     let exact = format!("um:bore-ls@1.0.0#{}", text(&stored, "digest"));
-    let (code, why) = refused(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]));
-    assert_eq!(code, ErrorCode::PolicyRefused, "{why}");
+    let (_, why) = refused(bind(&mut t, &whole));
+    assert!(why.contains("binding_unchanged"), "{why}");
     drop(t);
 
-    // A person, in a session of their own. The binding came back from the journal.
+    // A person, in a session of their own. The binding came back from the journal. It was a proposal, so the same from a
+    // person says something new, once: that somebody answers for it.
     let mut h =
         InProcessHost::with_host(confirming_host(), PortKind::Cli, folders(&base), Composition::workspace().unwrap())
             .unwrap();
     h.confirm_human().unwrap();
     h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
     let mut t = tracker(h.into_transport());
+    assert_eq!(bound_as_proposal(&bound), Some(true));
+    assert_eq!(bound_as_proposal(&done(bind(&mut t, &whole), &Outcome::Committed)), Some(false));
     let (_, why) = refused(bind(&mut t, &whole));
     assert!(why.contains("binding_unchanged"), "{why}");
-    done(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]), &Outcome::Committed);
+    drop(t);
+
+    // Whoever adopts it, the record says what they are (D-072): a script is not named a person.
+    let mut t = script(&base);
+    let adopted = done(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]), &Outcome::Committed);
+    assert_eq!(text(&adopted, "adopted_by_kind"), "script");
     let (_, why) = refused(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]));
     assert!(why.contains("not_a_proposal"), "{why}");
     std::fs::remove_dir_all(base).unwrap();
