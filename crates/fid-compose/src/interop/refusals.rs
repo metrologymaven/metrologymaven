@@ -1,7 +1,8 @@
 //! What a person reads when a file cannot be read: one sentence on what is wrong with it and what to do.
 //! The reason of the reader and the place in the file follow in brackets.
+use fid_io_reg::env::import::size_text;
 use fid_io_reg::env::import::ImportError;
-use fid_io_reg::IoError;
+use fid_io_reg::{IoError, LimitKind};
 
 const AGAIN: &str = "Export the file again, or export it in another format";
 
@@ -41,8 +42,11 @@ fn meaning(reason: &str) -> Option<&'static str> {
         "vertex_missing_xyz" | "missing_vertex_element" => {
             "the points have no x, y and z. Export the file again with its points"
         }
-        "expected_solid" | "expected_ply_magic" | "signature" => {
+        "expected_solid" | "expected_ply_magic" | "signature" | "not_part21" => {
             "it does not begin as a file of this format does. It may be damaged, or be of another format"
+        }
+        "file_length" => {
+            "the file is not as long as it says. It was cut off when it was saved or copied. Copy or export it again"
         }
         "laz_chunk_table" | "laz_record" | "checksum" => "a part of the compressed data is damaged. Export it again",
         _ => return None,
@@ -72,10 +76,37 @@ fn cut_off(at: Option<String>) -> String {
     )
 }
 
+/// A file that is too large, with its size when that is known, the limit, and what to do.
+fn too_large(limit: LimitKind, value: u64, file: Option<u64>) -> String {
+    let of = file.map(|n| format!(" of {}", size_text(n))).unwrap_or_default();
+    let less = "Export it with fewer points or triangles, or in several parts";
+    let what = match limit {
+        LimitKind::Bytes => format!("a file{of} is too large: an import reads at most {}. {less}", size_text(value)),
+        LimitKind::Alloc => {
+            format!("the file{of} takes too much memory: an import uses at most {}. {less}", size_text(value))
+        }
+        LimitKind::Elements => {
+            format!("the file{of} holds too much: an import reads at most {value} points, triangles or parts. {less}")
+        }
+        LimitKind::Wall => format!(
+            "the file{of} takes too long: an import ends after {} s. Try it when the computer has less to do, or \
+             export the file with fewer points or triangles",
+            value / 1000
+        ),
+        LimitKind::Depth => format!(
+            "the file{of} has parts within parts, more than the {value} levels that an import reads. It may be \
+             damaged. {AGAIN}"
+        ),
+    };
+    format!("limit_exceeded: {what}")
+}
+
 /// The text of a refused import. It begins with the code.
-pub(crate) fn text(e: &ImportError) -> String {
+pub(crate) fn text(e: &ImportError, file: Option<u64>) -> String {
     let (code, plain) = (e.code(), e.to_string());
     match e {
+        ImportError::Io(IoError::LimitExceeded { limit, value, .. })
+        | ImportError::Reader(IoError::LimitExceeded { limit, value, .. }) => too_large(*limit, *value, file),
         ImportError::Io(IoError::TruncatedFile { at }) | ImportError::Reader(IoError::TruncatedFile { at }) => {
             cut_off(Some(at.to_string()))
         }
@@ -94,11 +125,14 @@ pub(crate) fn text(e: &ImportError) -> String {
         ),
         ImportError::Diagnostic { code: "malformed", at, details } => {
             let details: Vec<String> = details.iter().map(|d| d.text().as_display().to_string()).collect();
-            let reason = details.iter().find_map(|d| d.strip_prefix("reason: ")).or_else(|| match details.as_slice() {
-                [one] if !one.contains(' ') => Some(one.as_str()),
-                _ => None,
+            // `reason: x`, `header field x` or `#12: x` names it, and so does a word that stands alone.
+            let reason = details.iter().find_map(|d| d.strip_prefix("reason: ")).or_else(|| {
+                let one = details.first()?;
+                let one = one.rsplit(": ").next().unwrap_or(one);
+                Some(one.trim_start_matches("header ").trim_start_matches("field ")).filter(|r| !r.contains(' '))
             });
             let mut given = details.join("; ");
+            given = given.strip_prefix("malformed: ").unwrap_or(&given).to_string();
             if let Some(at) = at {
                 given = format!("{given} at {at}");
             }
@@ -131,11 +165,26 @@ mod tests {
             (bad("columns: names such as x,y,z"), "malformed: columns", "names such as"),
             (said(&["scan: 2", "reason: no_points"]), "malformed: there is no point", "scan: 2"),
             (said(&["object 3 holds itself. Repair it"]), "malformed: object 3", "Repair it"),
+            (said(&["malformed: field signature"]), "malformed: it does not begin", "(field signature)"),
+            (said(&["header field file_length"]), "malformed: the file is not as long", "file_length"),
+            (said(&["not_part21"]), "malformed: it does not begin", "(not_part21)"),
+            (said(&["#12: odd_thing"]), "malformed: the file breaks", "(#12: odd_thing)"),
             (said(&[]), "malformed: ", "Export the file again"),
         ] {
-            let text = text(&e);
+            let text = text(&e, None);
             assert!(text.starts_with(begins) && text.contains(holds), "{text}");
             assert_eq!(text.matches(e.code()).count(), 1, "{text}");
+        }
+        for (limit, value, says) in [
+            (LimitKind::Bytes, 64 << 30, "at most 68.7 GB"),
+            (LimitKind::Alloc, 8 << 30, "at most 8.5 GB"),
+            (LimitKind::Elements, 100_000, "at most 100000 points"),
+            (LimitKind::Wall, 600_000, "ends after 600 s"),
+            (LimitKind::Depth, 64, "the 64 levels"),
+        ] {
+            let e = ImportError::Reader(IoError::LimitExceeded { limit, value, at });
+            let text = super::text(&e, Some(71_200_000_000));
+            assert!(text.contains("of 71.2 GB ") && text.contains(says) && text.contains("xport"), "{text}");
         }
     }
 }

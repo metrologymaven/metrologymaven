@@ -84,9 +84,14 @@ pub(crate) fn assets(host: &Host) -> Result<&Assets, BusError> {
 }
 
 /// The refusal of an import, under the bus code of its kind.
-pub(crate) fn import_refused(e: fid_io_reg::env::import::ImportError) -> BusError {
+pub(crate) fn import_refused(e: ImportError) -> BusError {
+    refused(e, None)
+}
+
+/// The same for a file of `size` bytes.
+fn refused(e: ImportError, size: Option<u64>) -> BusError {
     let (family, reason) = e.bus_code();
-    BusError::from_wire(family, reason, &super::refusals::text(&e)).unwrap_or_else(|| bad(&e))
+    BusError::from_wire(family, reason, &super::refusals::text(&e, size)).unwrap_or_else(|| bad(&e))
 }
 
 pub(super) fn import(
@@ -133,7 +138,10 @@ pub(super) fn import(
             let named = ImportParams { format: Some(format.clone()), dry_run: true, ..params.clone() };
             command.prepare(&env, &named, None).err()
         }),
-        _ => import_refused(e),
+        _ => {
+            let file = roots.resolve_import(env.principal, &params.source).ok();
+            refused(e, file.and_then(|f| f.file.metadata().ok()).map(|m| m.len()))
+        }
     })?;
     staged(view, &plan, &blobs)
 }
@@ -156,8 +164,10 @@ fn unknown_format(
     if let ([only], [], Some(ending)) = (own.as_slice(), other.as_slice(), &extension) {
         if let Some(e) = FormatId::new(only).ok().and_then(|f| read(&f)) {
             if matches!(e.code(), "malformed" | "truncated_file" | "checksum_mismatch") {
-                let detail =
-                    format!("{} The file ends in .{ending} and was read as {only}", dot(super::refusals::text(&e)));
+                let detail = format!(
+                    "{} The file ends in .{ending} and was read as {only}",
+                    dot(super::refusals::text(&e, None))
+                );
                 let (family, reason) = e.bus_code();
                 return BusError::from_wire(family, reason, &detail).unwrap_or_else(|| bad(&e));
             }

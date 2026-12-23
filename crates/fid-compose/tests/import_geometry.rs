@@ -261,6 +261,34 @@ fn every_mesh_format_goes_out_and_comes_back() {
     fs::remove_dir_all(base).unwrap();
 }
 
+/// A mesh with more points than one journal entry could hold, out and in again in every format.
+#[test]
+fn every_mesh_format_takes_more_than_120_000_points() {
+    let base = start("import-120000");
+    let (points, triangles) = block(SIZE, 145);
+    assert!(points.len() > 120_000);
+    fs::write(base.join("in/first.ply"), ply(&points, &triangles)).unwrap();
+    let mm = ("unit", s("mm"));
+    let first = imported(&commit(&base, "import.mesh_ply@1", &[("source", s("root:src/first.ply")), mm.clone()]));
+    for ext in ["stl", "obj", "3mf"] {
+        let source = (if ext == "3mf" { "meshes" } else { "source" }, s(&first));
+        commit(&base, &format!("export.mesh_{ext}@1"), &[source, ("target", s(&format!("root:work/copy.{ext}")))]);
+        fs::rename(base.join(format!("copy.{ext}")), base.join(format!("in/copy.{ext}"))).unwrap();
+        let from = ("source", s(&format!("root:src/copy.{ext}")));
+        let params = if ext == "3mf" { vec![from] } else { vec![from, mm.clone()] };
+        let made = commit(&base, &format!("import.mesh_{ext}@1"), &params);
+        for (kind, n) in [("mesh.vertex", points.len()), ("mesh.face", triangles.len())] {
+            assert_eq!(text_at(&made, &["entity_counts", kind]), Some(n.to_string()), "{ext}: {kind}");
+        }
+        // Read back from the project as it was in the file.
+        let again = [("source", s(&imported(&made))), ("target", s(&format!("root:work/{ext}.ply")))];
+        commit(&base, "export.mesh_ply@1", &again);
+        assert!(fs::metadata(base.join(format!("{ext}.ply"))).unwrap().len() as usize > 24 * points.len(), "{ext}");
+    }
+    assert!(fs::metadata(base.join("p/project.db")).unwrap().len() < 1 << 20);
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn a_mesh_larger_than_one_blob_is_kept_whole_through_undo_and_reopening() {
     let base = start("import-large");
@@ -484,7 +512,6 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
     fs::copy(from, base.join("in/cube.3mf")).unwrap();
     for (file, wanted) in [
-        ("part.obj", "give the format: mesh-obj"),
         ("points.txt", "give the format: cloud-ascii"),
         ("table.csv", "give the format: cloud-ascii, or use import.results_csv@1"),
     ] {
@@ -492,6 +519,10 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
         let said = refusal(answer);
         assert!(said.contains("format_unknown") && said.contains(wanted), "{file}: {said}");
     }
+    // Its only reader says what is wrong with the file.
+    let answer = call(&base, "import.file@1", &[("source", s("root:src/part.obj")), ("unit", s("mm"))]);
+    let said = refusal(answer);
+    assert!(said.contains("there is no point in the file") && said.contains("read as mesh-obj"), "{said}");
     // Text whose lines look like a format is read as that, and the answer says so.
     for (file, text, format) in [
         ("sheet.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", "read as mesh-obj, because its lines begin with"),
@@ -683,6 +714,9 @@ fn a_step_file_is_imported_whole_or_not_at_all() {
     assert_eq!(events(&base), before + 1);
     let said = |key: &str| text_at(&made, &["metadata", key, "text"]).unwrap();
     assert_eq!([said("sandbox"), said("isolation")], ["none", "in_process"], "{made:?}");
+    // The file of a STEP import always goes into the project, and the answer says so.
+    let kept = said("file_kept");
+    assert!(kept.starts_with("the file ") && kept.contains(".stp itself goes into the project too ("), "{kept}");
     // A plate that holds one bolt twice.
     let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "asm/two_bolts.stp"))]);
     let count = |kind: &str| text_at(&made, &["entity_counts", kind]).unwrap();
@@ -1128,11 +1162,22 @@ fn a_doubtful_file_or_unit_is_answered_in_words() {
     fs::write(base.join("in/none.stl"), [vec![b' '; 80], vec![0; 4]].concat()).unwrap();
     fs::write(base.join("in/far.obj"), "v 0 0 0\nv 1e30 0 0\nv 0 1e30 0\nf 1 2 3\n").unwrap();
     fs::write(base.join("in/table.csv"), "x,y,z\n0,0,0\n1,0,0\n").unwrap();
+    fs::write(base.join("in/empty.obj"), "").unwrap();
+    fs::write(base.join("in/letter.obj"), "Dear reader,\nthis is no part.\n").unwrap();
+    fs::write(base.join("in/cloud.obj"), "# points\nv 0 0 0\nv 1 0 0\nv 0 2 0\nv 0 0 3\n").unwrap();
     fs::copy("../../fixtures/io/mesh/tmf/cube_mm.3mf", base.join("in/cube.3mf")).unwrap();
     fs::copy("../../fixtures/io/mesh/tmf/zip64.3mf", base.join("in/zip64.3mf")).unwrap();
     let of = |file: &str, unit: &str| [("source", s(&format!("root:src/{file}"))), ("unit", s(unit))];
     let said = format!("{:?}", commit(&base, "import.mesh_stl@1", &of("none.stl", "mm")));
     assert!(said.contains("element_empty") && said.contains("has nothing in it"), "{said}");
+    // An OBJ file has no beginning by which it is known. One with nothing in it is refused, and one with
+    // points only has them as points.
+    let said = refusal(call(&base, "import.mesh_obj@1", &of("empty.obj", "mm")));
+    assert!(said.contains("the file is empty"), "{said}");
+    let said = refusal(call(&base, "import.mesh_obj@1", &of("letter.obj", "mm")));
+    assert!(said.contains("there is no point in the file"), "{said}");
+    let said = format!("{:?}", commit(&base, "import.mesh_obj@1", &of("cloud.obj", "mm")));
+    assert!(said.contains("geo.point_set") && said.contains("1 x 2 x 3 mm"), "{said}");
     let said = format!("{:?}", commit(&base, "import.mesh_obj@1", &of("far.obj", "mm")));
     assert!(said.contains("size_unlikely") && said.contains("1.0e27 m long"), "{said}");
     let said = refusal(call(&base, "import.mesh_obj@1", &of("far.obj", "inch")));

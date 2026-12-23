@@ -221,7 +221,9 @@ impl Reader for AsciiReader {
         let map = match (&given.map, &headings) {
             (Some(map), _) => ColumnMap::resolve(map, headings.as_deref()),
             (None, Some(headings)) => ColumnMap::propose(headings),
-            (None, None) => Err("the table has no headings: give the columns, such as x=0,y=1,z=2".into()),
+            (None, None) => Err("the table has no headings. Say in `options` which column is which, counted from 0, \
+                                 for example {\"map\":\"x=0,y=1,z=2\"}"
+                .into()),
         };
         let map = match map {
             Ok(map) => map,
