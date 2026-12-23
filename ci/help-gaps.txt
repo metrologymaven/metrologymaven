@@ -5,7 +5,7 @@
 # when the branch with this rule met commands that other branches had made without it.
 accept 5 4
 agent 1 3
-align 33 26
+align 24 26
 cloud 0 8
 compare 8 4
 construct 9 20
@@ -16,7 +16,7 @@ doctor 0 2
 export 9 5
 expr 2 1
 fit 0 28
-geo 88 37
+geo 81 37
 import 12 5
 job 5 4
 journal 0 15
@@ -34,4 +34,4 @@ sign 0 3
 stats 78 23
 unc 0 14
 validate 0 1
-view 13 16
+view 12 16
