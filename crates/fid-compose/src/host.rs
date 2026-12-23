@@ -641,6 +641,16 @@ impl InProcessHost {
         if raw && port.principal_kind() != PrincipalKind::Human && !port.has_pending_upgrade() {
             return Err(raw_path_refused());
         }
+        if self.accepts_loss && port.has_pending_upgrade() {
+            // The confirmation would be an entry, and that would take the place of the first lost one.
+            return Err(HostError::bus(&BusError::Precondition(
+                PreconditionReason::False,
+                Detail::new(
+                    "a loss is accepted without a confirmation, which would be an entry itself and cover the loss; \
+                     leave out --confirm-human and name the project by its handle, such as root:work/housing",
+                ),
+            )));
+        }
         let opened = match &project {
             ProjectRef::Handle(handle) => self.open_handle(handle, mode)?,
             ProjectRef::RawPath(path) => {

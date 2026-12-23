@@ -27,9 +27,14 @@ use fid_journal::{parse_digest, EntryHeader, GENESIS_PREV};
 use fid_journal_cmd::{register_history, HistorySource};
 use fid_project::lifecycle::{IdentityReader, JournalEntry, PROJECT_COPIED_FROM, PROJECT_IDENTIFIED};
 use fid_project::Uuid;
+use fid_registry::{CommandDef, SideEffect};
 use fid_store::Store;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+/// What a list of the history of a damaged project says of itself, for a caller that sees no warning.
+const INCOMPLETE: &str =
+    "The project is damaged, and entries may be missing here. journal.verify_chain@1 names the damage.";
 
 /// The history of a project of which nothing else can be read.
 struct OnlyHistory {
@@ -53,7 +58,8 @@ impl HistorySource for OnlyHistory {
         if let Some(said) = self.said.lock().unwrap_or_else(PoisonError::into_inner).take() {
             self.warnings.damaged(said);
         }
-        list_store(&self.store, RECORD_STREAM, query)
+        let page = list_store(&self.store, RECORD_STREAM, query)?;
+        Ok(ListPage { incomplete: Some(INCOMPLETE), ..page })
     }
 }
 
@@ -592,4 +598,27 @@ pub(super) fn on_the_rest(set: &mut HandlerSet, left: &Arc<Left>) {
         let refused = OF_THE_WHOLE.iter().any(|of| id.starts_with(of));
         Arc::new(OnTheRest { handler, left: Arc::clone(left), refused })
     });
+}
+
+/// Refuses every command of `set` that writes, but the one that accepts a loss: any other entry takes the place of
+/// the first lost one, and then nothing shows any more that there was one.
+pub(super) fn only_accepts_the_loss(set: &mut HandlerSet, defs: &BTreeMap<String, CommandDef>) {
+    let accepts = format!("{}@1", fid_journal::verify::loss::ACCEPT_LOSS);
+    set.wrap(&|id, handler| {
+        let reads = defs.get(id).is_some_and(|d| matches!(d.side_effect, SideEffect::R0 | SideEffect::R1));
+        if reads || id == accepts {
+            return handler;
+        }
+        Arc::new(CoversTheLoss)
+    });
+}
+
+struct CoversTheLoss;
+
+impl Handler for CoversTheLoss {
+    fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        let text = "this session is there to accept that the last entries are lost, and any other entry would cover \
+                    the loss; run `fid journal accept-loss` first, and then this command in a session of its own";
+        Err(HandlerError::Refused(BusError::Precondition(PreconditionReason::False, Detail::new(text))))
+    }
 }

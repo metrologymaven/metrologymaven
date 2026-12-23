@@ -244,7 +244,7 @@ fn list_pages_and_parameters_validate_against_the_published_schemas() {
     let last = list_rows(&plan2, rows.iter().filter(|r| r.seq as u64 >= plan2.start).cloned().map(Ok)).unwrap();
     assert_eq!((last.headers.len(), last.next.is_none()), (100, true));
     assert_valid(&result, &last.to_value(), "page without next");
-    assert_valid(&result, &ListPage { headers: Vec::new(), next: None }.to_value(), "empty page");
+    assert_valid(&result, &ListPage { headers: Vec::new(), next: None, incomplete: None }.to_value(), "empty page");
 
     let vp = compiled(&def_of(VERIFY_CHAIN).params_schema);
     for ok in [r#"{}"#, r#"{"from_seq":"251"}"#, r#"{"stream":"record","from_seq":"1"}"#] {

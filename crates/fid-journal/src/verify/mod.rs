@@ -1544,15 +1544,20 @@ pub struct ListedEntry {
 pub struct ListPage {
     pub headers: Vec<ListedEntry>,
     pub next: Option<String>,
+    /// Why the list may not be all of the history, if the project is damaged. A text of the program.
+    pub incomplete: Option<&'static str>,
 }
 
 impl ListPage {
-    /// The command result `{headers: [EntryHeader], next?}`.
+    /// The command result `{headers: [EntryHeader], incomplete?, next?}`.
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();
         o.insert("headers".to_string(), CValue::Arr(self.headers.iter().map(|h| h.header.clone()).collect()));
         if let Some(n) = &self.next {
             o.insert("next".to_string(), CValue::Str(n.clone()));
+        }
+        if let Some(why) = self.incomplete {
+            o.insert("incomplete".to_string(), CValue::Str(why.to_string()));
         }
         CValue::Obj(o)
     }
@@ -1739,7 +1744,7 @@ where
             break;
         }
         if headers.len() >= MAX_PAGE || scanned >= MAX_SCAN {
-            return Ok(ListPage { headers, next: Some(plan.token(seq)) });
+            return Ok(ListPage { headers, next: Some(plan.token(seq)), incomplete: None });
         }
         let corrupt = |seq: u64, f: Found| ReadError::Corrupt(located(&plan.stream, Some(seq), f));
         // A list that passes over a lost entry would look whole.
@@ -1753,7 +1758,7 @@ where
             headers.push(ListedEntry { seq, hash, header: CValue::Obj(o) });
         }
     }
-    Ok(ListPage { headers, next: None })
+    Ok(ListPage { headers, next: None, incomplete: None })
 }
 
 /// Checks that `s` names a stream identifier.

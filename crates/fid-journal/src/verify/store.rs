@@ -972,6 +972,13 @@ fn list_result() -> CValue {
                     ("description", text("Entry headers in sequence order, at most 1000.")),
                 ]),
             ),
+            (
+                "incomplete",
+                obj([
+                    ("type", text("string")),
+                    ("description", text("Present if the project is damaged: entries may be missing from the list.")),
+                ]),
+            ),
             ("next", string("^jl1\\.[0-9a-f]{16}\\.[1-9][0-9]{0,19}$", "Token of the next page, when there is one.")),
         ]),
     )
