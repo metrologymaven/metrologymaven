@@ -346,3 +346,58 @@ fn one_wall_of_a_knife_alone() {
     }
     assert!(beside > 1_000, "{beside}");
 }
+
+/// The same where the walls lie off their edge: they cross, or leave a gap between them, but one wall alone does not
+/// know of the other.
+#[test]
+fn one_wall_of_a_knife_off_its_edge_alone() {
+    let mut counted = [0; 2];
+    for k in all() {
+        let [end, up, _] = k.end();
+        for (n, g) in [1e-6, 6.7e-6].into_iter().enumerate() {
+            // A gap of more than 1e-4 of the diagonal of the vertices is refused.
+            if g > 1e-4 * if k.turned.is_some() { end.hypot(up) } else { end.hypot(HEIGHT) } {
+                continue;
+            }
+            for off in [[g, 0.0], [-g, 0.0], [0.0, g], [0.0, -g], [g, g], [-g, -g], [g, -g], [-g, g]] {
+                // The circles of a turned flat face would need trimming curves that do not exist off the face.
+                if k.turned.is_some() && k.low.is_none() && off[0] != 0.0 {
+                    continue;
+                }
+                let body = k.body(off);
+                let every: Vec<FaceIx> = body.shells().iter().flat_map(|s| s.faces().to_vec()).collect();
+                let only = |f: FaceIx| FaceSetTarget::new(&body, FrameRef::from_bytes([7; 16]), &[f]).unwrap();
+                let free = ProjectionOptions::default();
+                for (upper, off) in [(false, off[0]), (true, off[1])] {
+                    // The wall itself: `off` out of the material from the place before.
+                    let on = k.place(k.over(upper, 0.5 * end, k.sign() * off), 0.23);
+                    let near = |f: &&FaceIx| only(**f).closest(on, &free).unwrap().unwrap().1.distance < 1e-9;
+                    let t = only(*every.iter().find(near).unwrap());
+                    for x in [1e-6, 1e-5, 5e-5, 1e-4, 2e-4, 6e-4, 1e-3, 2e-3, 3e-3] {
+                        for d in [2e-5_f64, 5e-5, 5e-4, 1e-3, 2e-3].into_iter().flat_map(|d| [d, -d]) {
+                            // Nearer to the edge than about half of this the foot is on it: a border without a side.
+                            // The other end of the wall is left out too.
+                            if x < 2.0 * f64::sqrt(2.0 * d.abs() * g) || x > 0.9 * end {
+                                continue;
+                            }
+                            let p = k.place(k.over(upper, x, d), 0.23);
+                            let want = k.sign() * d - off;
+                            let what = format!("{k:?} {off:e} of {g:e} upper {upper} x {x:e} d {d:e}");
+                            for m in BOTH {
+                                let DevResult::Valid(v) = ask(&t, p, None, m, 180.0) else {
+                                    panic!("{what} {m:?}: {:?}", ask(&t, p, None, m, 180.0))
+                                };
+                                assert!((v - want).abs() < 1e-9, "{what} {m:?}: {v:e} for {want:e}");
+                            }
+                            let Projection::Hit(hit) = t.project_brute(p, &free).unwrap() else { panic!("{what}") };
+                            let v = hit.signed_distance;
+                            assert!((v - want).abs() < 1e-9, "{what}: {v:e} for {want:e}");
+                            counted[n] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(counted[0] > 5_000 && counted[1] > 1_000, "{counted:?}");
+}
