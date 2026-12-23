@@ -184,7 +184,9 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         ("trim", stats(&dev.trim)),
     ]);
     let outputs = vec![Record::element("edge_comparison", handle, value.clone())?];
-    Ok(Pending { inputs, outputs, report: value, effect: None })
+    let without = dev.no_match as u64;
+    let report = sect::told_of(value, (hits.len() as u64).saturating_sub(without), without);
+    Ok(Pending { inputs, outputs, report, effect: None })
 }
 
 fn frame_of(g: &GeometryElement) -> Result<fid_geo_types::FrameRef> {

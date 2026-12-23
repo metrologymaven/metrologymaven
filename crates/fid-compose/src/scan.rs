@@ -315,7 +315,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.30";
+const REPORTS: &str = "2026-12-23.33";
 
 /// Whether an event is one of the scan commands.
 fn of_scans(e: &&Event) -> bool {

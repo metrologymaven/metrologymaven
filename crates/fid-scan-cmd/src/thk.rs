@@ -91,6 +91,7 @@ fn publish(source: Uuid, inputs: Vec<Uuid>, out: ThicknessFieldBuilder) -> Resul
         ("max", sect::optional(all.max)),
         ("mean", sect::optional(all.mean)),
     ]);
+    let report = sect::told_of(report, all.within, all.no_match);
     Ok(Pending { inputs, outputs: vec![Element::Thickness { source, field: Box::new(field) }], report, effect: None })
 }
 
@@ -235,13 +236,18 @@ fn statistics(p: &Project, a: &Args) -> Result<Pending> {
     let limits = Limits::new(a.num("min")?, a.num("max")?)?;
     let mut inputs = vec![id];
     // The first row is always the whole field.
-    let mut rows = vec![region(CValue::Null, &stats(field, &limits, None)?)];
+    let all = stats(field, &limits, None)?;
+    let mut rows = vec![region(CValue::Null, &all)];
+    let judged = |s: &RegionStats| (s.below + s.within + s.above, s.no_match);
+    let mut counts = vec![judged(&all)];
     for key in if a.has("regions") { a.ids("regions")? } else { Vec::new() } {
         let (target, digest, mask) = p.chosen(key, Rows::Points).ok_or_else(|| Error::new(STALE))?;
         if target != *source || p.elements.get(source).is_none_or(|e| e.digest() != digest) {
             return Err(Error::new(STALE));
         }
-        rows.push(region(text(&key.to_string()), &stats(field, &limits, Some(mask))?));
+        let found = stats(field, &limits, Some(mask))?;
+        rows.push(region(text(&key.to_string()), &found));
+        counts.push(judged(&found));
         if !inputs.contains(&key) {
             inputs.push(key);
         }
@@ -249,12 +255,12 @@ fn statistics(p: &Project, a: &Args) -> Result<Pending> {
     let value = obj([
         ("field_digest", text(field.digest().as_str())),
         ("limits", sect::numbers(&[limits.min(), limits.max()])),
-        ("regions", CValue::Arr(rows)),
+        ("regions", CValue::Arr(rows.clone())),
     ]);
-    Ok(Pending {
-        inputs,
-        outputs: vec![Record::element("thickness_stats", id, value.clone())?],
-        report: value,
-        effect: None,
-    })
+    let mut report = value.clone();
+    if let CValue::Obj(all) = &mut report {
+        let told = rows.into_iter().zip(counts).map(|(row, (valid, without))| sect::told_of(row, valid, without));
+        all.insert("regions".into(), CValue::Arr(told.collect()));
+    }
+    Ok(Pending { inputs, outputs: vec![Record::element("thickness_stats", id, value)?], report, effect: None })
 }

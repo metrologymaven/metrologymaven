@@ -484,15 +484,30 @@ fn plane_report(p: &PlaneSection) -> Result<CValue> {
 pub(crate) fn optional(v: Option<f64>) -> CValue {
     v.map_or(CValue::Null, |x| CValue::Num(x + 0.))
 }
+/// Adds to a report how many places its smallest, largest and mean value stand for, where some have none. The element
+/// itself has the numbers and stays as it was.
+pub(crate) fn told_of(report: CValue, valid: u64, without: u64) -> CValue {
+    let CValue::Obj(mut all) = report else { return report };
+    if without > 0 {
+        let of = valid + without;
+        let said = format!(
+            "the smallest, largest and mean value are of {valid} of {of}; {without} have none, and a smaller or larger \
+             one can be among them"
+        );
+        all.insert("statistics_of".into(), text(&said));
+    }
+    CValue::Obj(all)
+}
 fn stats_row(s: &SectionStats) -> CValue {
-    obj([
+    let row = obj([
         ("min", optional(s.min)),
         ("max", optional(s.max)),
         ("mean", optional(s.mean)),
         ("rms", optional(s.rms)),
         ("valid", CValue::Num(s.valid as f64)),
         ("no_match", CValue::Num(s.no_match as f64)),
-    ])
+    ]);
+    told_of(row, s.valid, s.no_match)
 }
 
 fn compare(p: &Project, a: &Args) -> Result<Pending> {

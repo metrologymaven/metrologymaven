@@ -231,15 +231,25 @@ fn facts(
         .map_or_else(|| "not in the project any more".to_owned(), |(id, element)| name(tree, id, Some(element)));
     let made_from = applied.behind.iter().flat_map(|b| &b.from);
     let made_from: Vec<String> = made_from.map(|id| name(tree, id, elements.get(id))).collect();
+    // A smallest, largest or mean value of a part of the points says so itself, also where only that line is read.
+    let of = |value: Option<f64>| -> Result<String, BusError> {
+        let shown = millimetres(value)?;
+        let all = stats.valid + stats.no_match;
+        Ok(if value.is_some() && stats.no_match > 0 {
+            format!("{shown}, of {} of {all} points; the others have no deviation", stats.valid)
+        } else {
+            shown
+        })
+    };
     let mut what = vec![
         ("Scan", name(tree, actual, elements.get(actual))),
         ("Reference", reference),
         ("Points compared", stats.valid.to_string()),
         ("Points without a match", stats.no_match.to_string()),
         ("Points left out", stats.excluded.to_string()),
-        ("Smallest deviation", millimetres(stats.min)?),
-        ("Largest deviation", millimetres(stats.max)?),
-        ("Mean deviation", millimetres(stats.mean)?),
+        ("Smallest deviation", of(stats.min)?),
+        ("Largest deviation", of(stats.max)?),
+        ("Mean deviation", of(stats.mean)?),
         ("Uncertainty", "not evaluated".to_owned()),
         ("Alignment", alignment(&from.alignment_id, applied.behind.as_ref(), &made_from, &applied.doubts)),
         ("Method", from.algorithm_id.to_string()),
