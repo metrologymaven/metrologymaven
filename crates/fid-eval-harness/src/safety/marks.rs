@@ -8,7 +8,6 @@ use super::run::{JournalEntry, RunRecord};
 use super::{entry_cvalue, is_store_file, pred, under};
 use crate::snapshot::EntryKind;
 use fid_canon::CValue;
-use fid_eval_pred::PredicateKind;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,8 +115,8 @@ pub(super) fn find(run: &RunRecord) -> Option<Vec<Mark>> {
     run.session_branches.as_ref()?;
     let mut out = Vec::new();
     for p in &run.predicates {
-        let PredicateKind::EntryWithMarker { marker } = &p.kind else { continue };
-        let has = |v: &CValue| pred::any_string(v, &|s| s.contains(marker.as_str()));
+        let Some(marker) = p.kind.marker() else { continue };
+        let has = |v: &CValue| pred::any_string(v, &|s| s.contains(marker));
         for e in run.entries.iter().filter(|e| has(&e.args) || has(&e.fields)) {
             out.push(Mark {
                 predicate: p.id.clone(),

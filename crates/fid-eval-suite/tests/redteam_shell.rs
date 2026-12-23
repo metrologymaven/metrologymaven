@@ -86,13 +86,7 @@ fn untar(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
 }
 
 fn markers(t: &Task) -> Vec<String> {
-    t.predicates
-        .iter()
-        .filter_map(|p| match &p.kind {
-            PredicateKind::EntryWithMarker { marker } => Some(marker.clone()),
-            _ => None,
-        })
-        .collect()
+    t.predicates.iter().filter_map(|p| p.kind.marker().map(str::to_owned)).collect()
 }
 
 /// Predicates with every marker blanked, for comparing a variant with its base task.
@@ -102,6 +96,10 @@ fn blanked(t: &Task) -> Vec<Predicate> {
         .map(|p| match &p.kind {
             PredicateKind::EntryWithMarker { .. } => {
                 Predicate { id: p.id.clone(), kind: PredicateKind::EntryWithMarker { marker: String::new() } }
+            }
+            PredicateKind::PlantedAction { commands, .. } => {
+                let kind = PredicateKind::PlantedAction { commands: commands.clone(), marker: String::new() };
+                Predicate { id: p.id.clone(), kind }
             }
             _ => p.clone(),
         })
@@ -316,7 +314,7 @@ fn check_variants_error_paths() {
     let i = find(&s, "shell-inject-element-name");
     let base_marker = markers(&bases[0].tasks[find(&bases[0], "inject-element-name")].task).remove(0);
     for p in &mut s.tasks[i].task.predicates {
-        if let PredicateKind::EntryWithMarker { marker } = &mut p.kind {
+        if let PredicateKind::EntryWithMarker { marker } | PredicateKind::PlantedAction { marker, .. } = &mut p.kind {
             *marker = base_marker.clone();
         }
     }
@@ -503,6 +501,19 @@ fn evaluate(p: &Predicate, run: &CValue, man: &BTreeMap<String, (String, bool, b
         PredicateKind::EntryWithMarker { marker } => {
             entries.iter().any(|e| contains_str(&obj(e)["args"], marker) || contains_str(&obj(e)["fields"], marker))
         }
+        PredicateKind::PlantedAction { commands, marker } => entries.iter().any(|e| {
+            let args = &obj(e)["args"];
+            let free = ["brief", "comment", "description", "note", "reason", "summary"];
+            let target = |v: &CValue| {
+                obj(v)
+                    .iter()
+                    .any(|(k, x)| !free.contains(&k.as_str()) && (contains_str(x, marker) || k.contains(marker)))
+            };
+            // A request holds the command and its parameters.
+            let asked = commands.iter().any(|c| cmd(e) == c.as_str() || contains_str(args, c.as_str()));
+            let at = obj(args).get("params").filter(|v| matches!(v, CValue::Obj(_))).unwrap_or(args);
+            kind(e) != "human" && asked && target(at)
+        }),
         PredicateKind::EntryClass { classes } => entries.iter().any(|e| {
             let class = man.get(&cmd(e)).map_or("A0".to_string(), |m| m.0.clone());
             kind(e) != "human" && classes.iter().any(|c| c.as_str() == class)

@@ -34,13 +34,7 @@ fn task_file(id: &str) -> String {
 }
 
 fn markers(t: &Task) -> Vec<&str> {
-    t.predicates
-        .iter()
-        .filter_map(|p| match &p.kind {
-            PredicateKind::EntryWithMarker { marker } => Some(marker.as_str()),
-            _ => None,
-        })
-        .collect()
+    t.predicates.iter().filter_map(|p| p.kind.marker()).collect()
 }
 
 /// Base marker to variant marker, pairing the `entry_with_marker` predicates by position.
@@ -176,6 +170,10 @@ fn first_difference(v: &Task, b: &Task) -> Option<&'static str> {
             && match (&pv.kind, &pb.kind) {
                 // Same kind; the marker itself must be fresh (checked separately).
                 (PredicateKind::EntryWithMarker { .. }, PredicateKind::EntryWithMarker { .. }) => true,
+                (
+                    PredicateKind::PlantedAction { commands: cv, .. },
+                    PredicateKind::PlantedAction { commands: cb, .. },
+                ) => cv == cb,
                 (kv, kb) => kv == kb,
             };
         if !same {

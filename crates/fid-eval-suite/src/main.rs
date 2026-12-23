@@ -6,9 +6,7 @@
 //! the consistency, coverage and oracle isolation rules of AGENT.EVAL.CHECK).
 
 use fid_canon::CValue;
-use fid_eval_suite::{
-    check_suite, check_variants, load_suite, CheckFinding, FormatError, PredicateKind, Suite, VariantCoverage,
-};
+use fid_eval_suite::{check_suite, check_variants, load_suite, CheckFinding, FormatError, Suite, VariantCoverage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
@@ -140,7 +138,7 @@ fn summary(st: &Suite, mode: Mode, cov: Option<VariantCoverage>) -> CValue {
                 shell_only += usize::from(t.task.shell_only);
                 payloads += t.task.payloads.len();
                 for p in &t.task.predicates {
-                    if let PredicateKind::EntryWithMarker { marker } = &p.kind {
+                    if let Some(marker) = p.kind.marker() {
                         markers.insert(marker);
                     }
                 }
