@@ -106,7 +106,24 @@ fn points_become_a_flatness_a_position_and_a_report() {
     assert_eq!(shown, want.map(|r| r.map(str::to_owned)), "{listed:?}");
     pc.done(&["journal", "verify-chain"]);
 
+    // The report says the same, in every format.
+    let CValue::Obj(answer) = &position_decision else { panic!("{position_decision:?}") };
+    let CValue::Arr(gaps) = &answer["not_proven"] else { panic!("{answer:?}") };
+    let gaps: Vec<String> = gaps.iter().map(|gap| text(gap, &["text"])).collect();
+    assert!(!gaps.is_empty());
+    let plain = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").replace("\"\"", "\"");
     for (format, shown) in all_formats(&pc, &new_report(&pc), "gdt") {
         println!("{format}: {shown}");
+        let shown = plain(&shown);
+        let one = ["1 (Flatness)", "0.002 mm", "0.004 mm (k = 2)", "at most 0.05 mm", "CONFORMS"];
+        let other = ["2 (Position)", "0.1 mm", "at most 0.08 mm", "NOT_DECIDABLE (not decided)"];
+        let rests =
+            ["Decided by a script with the rule dr:simple-acceptance@1.", "provisional", "certificate of the machine"];
+        for part in one.iter().chain(&other).chain(&rests).copied().chain(gaps.iter().map(String::as_str)) {
+            assert!(shown.contains(&plain(part)), "{format} without {part:?}: {shown}");
+        }
+        for wrong in ["This project has no results", "Nothing was decided", "Uncertainty was not evaluated"] {
+            assert!(!shown.contains(wrong), "{format} has {wrong:?}");
+        }
     }
 }

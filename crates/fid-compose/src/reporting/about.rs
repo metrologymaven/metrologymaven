@@ -1,6 +1,7 @@
 //! The part of a report that says where its numbers come from. The program adds it to every report, so
 //! nobody can leave it out of a template.
 
+use super::checks::{words, Checks};
 use super::data::{natural, Data, Imported, Place, SourceFile};
 use super::scans::Comparisons;
 use super::{bad, obj, State, VERSION};
@@ -431,6 +432,8 @@ fn fact_rows(facts: &[(String, String)]) -> Vec<Vec<CValue>> {
     facts.iter().map(|(what, is)| vec![cell(what), number(is)]).collect()
 }
 
+const NO_ALIGNMENT: &str = "None was used.";
+
 fn alignment(view: &dyn StateView, imported: bool, compared: bool) -> Result<String, BusError> {
     let used = match (imported, compared) {
         (true, _) => {
@@ -438,7 +441,7 @@ fn alignment(view: &dyn StateView, imported: bool, compared: bool) -> Result<Str
              which alignment they have."
         }
         (false, true) => "See the scan comparisons.",
-        (false, false) => "None was used.",
+        (false, false) => NO_ALIGNMENT,
     };
     Ok(match (crate::inspection::alignments(view), imported) {
         (0, _) | (_, false) => used.to_owned(),
@@ -499,13 +502,32 @@ fn without_decisions(blocks: Vec<GeneratedBlock>, sentence: &GeneratedBlock) -> 
     blocks.into_iter().enumerate().filter_map(kept).collect()
 }
 
+/// The columns and rows of the checks, with the part and the run only where they differ.
+fn check_table(checks: &Checks) -> (Vec<&'static str>, Vec<Vec<CValue>>) {
+    let several = |of: fn(&super::checks::Check) -> &str| checks.all.iter().map(of).collect::<BTreeSet<_>>().len() > 1;
+    let (part, run) = (several(|c| &c.part), several(|c| &c.run));
+    let mut header = vec!["Characteristic"];
+    header.extend(part.then_some("Part"));
+    header.extend(run.then_some("Run"));
+    header.extend(["Value", "Uncertainty U", "Limits", "Decision", "Why"]);
+    let row = |c: &super::checks::Check| {
+        let mut row = vec![strong(cell(&c.name))];
+        row.extend(part.then(|| cell(&c.part)));
+        row.extend(run.then(|| cell(&c.run)));
+        row.extend([number(&c.value), cell(&c.uncertainty), cell(&c.limits), strong(cell(&words(&c.outcome)))]);
+        row.push(cell(&c.why.join(" ")));
+        row
+    };
+    (header, checks.all.iter().map(row).collect())
+}
+
 /// `report` with what it is about and what stands out above the results, with its sources below them and with
 /// a footer on every page. The title that a person gave it is above all, if it was made from the report `of`.
 pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
-    comparisons: &Comparisons,
+    (comparisons, checks): (&Comparisons, &Checks),
     view: &dyn StateView,
     state: &State,
     project: Uuid,
@@ -520,8 +542,11 @@ pub(super) fn add(
         label_stages(&mut block.payload, &labels);
     }
 
-    let undecided = "Nothing was decided in this project, so this report cannot say which characteristics conform \
-                     and which do not.";
+    let undecided = if checks.all.is_empty() {
+        "Nothing was decided in this project, so this report cannot say which characteristics conform and which do not."
+    } else {
+        "The decisions of this project are under \"Checks of tolerances\"."
+    };
     for page in &mut pages {
         let sentence = blocks.text(&format!("undecided.{}", page.id), undecided)?;
         page.blocks = without_decisions(std::mem::take(&mut page.blocks), &sentence);
@@ -533,12 +558,26 @@ pub(super) fn add(
     first.extend(first_facts(&data.imported, &data.files));
     let undecided =
         |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");
-    first.push(match (known, comparisons.all.is_empty()) {
-        (false, true) => "This project has no results.".to_owned(),
-        (false, false) => undecided("part"),
-        (true, _) => undecided("value"),
+    if !checks.all.is_empty() {
+        first.splice(0..0, checks.first());
+    }
+    first.extend(match (known, comparisons.all.is_empty()) {
+        (false, true) if !checks.all.is_empty() => None,
+        (true, _) if !checks.all.is_empty() => Some(
+            "The uncertainty of the values from files was not evaluated, so this report does not decide whether they \
+             conform."
+                .to_owned(),
+        ),
+        (false, true) => Some("This project has no results.".to_owned()),
+        (false, false) => Some(undecided("part")),
+        (true, _) => Some(undecided("value")),
     });
     blocks.add_text("uncertainty", &first.join("\n"))?;
+    if !checks.all.is_empty() {
+        blocks.add_text("checks.heading", "Checks of tolerances")?;
+        let (header, rows) = check_table(checks);
+        blocks.add_table("checks", &header, rows)?;
+    }
     let mut out: Vec<&Imported> = data.imported.iter().filter(|i| stands_out(i)).collect();
     // What is outside of its limits comes first, so that no number of other words can push it off the page.
     out.sort_by_key(|i| !misplaced(i));
@@ -561,6 +600,15 @@ pub(super) fn add(
         }
     }
     let above = std::mem::take(&mut blocks.made);
+
+    if !checks.all.is_empty() {
+        blocks.add_text("checks.rests.heading", "What the checks rest on")?;
+        let rows = checks.all.iter().flat_map(|c| c.rests.iter().map(|s| vec![cell(&c.name), cell(s)]));
+        blocks.add_table("checks.rests", &["Characteristic", "It rests on"], rows.collect())?;
+    }
+    if !checks.notes.is_empty() {
+        blocks.add_text("checks.notes", &checks.notes.join("\n"))?;
+    }
 
     if !data.imported.is_empty() {
         blocks.add_text("source.heading", "As the source files state it")?;
@@ -596,9 +644,14 @@ pub(super) fn add(
         blocks.add_text(&format!("scan.{i}.heading"), &title)?;
         blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
     }
+    let mut aligned = alignment(view, !data.imported.is_empty(), !comparisons.all.is_empty())?;
+    if !checks.all.is_empty() {
+        let datums = "Checks of tolerances: each in the datums that its characteristic names.";
+        aligned = if aligned == NO_ALIGNMENT { datums.to_owned() } else { format!("{datums} {aligned}") };
+    }
     blocks.add_text("about.heading", "About this report")?;
     let mut facts = vec![
-        ("Alignment".to_owned(), alignment(view, !data.imported.is_empty(), !comparisons.all.is_empty())?),
+        ("Alignment".to_owned(), aligned),
         ("Signed".to_owned(), signed(view)),
         ("Software".to_owned(), format!("Metrology Maven (fid) {VERSION}")),
         ("Journal head".to_owned(), state.head.as_str().to_owned()),

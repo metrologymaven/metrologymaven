@@ -6,6 +6,7 @@
 //! later, and its file is moved to its name only after that entry is in the journal.
 
 mod about;
+mod checks;
 mod data;
 mod refusals;
 mod scans;
@@ -104,6 +105,7 @@ struct Host {
     namespace: Uuid,
     project: Uuid,
     undo: Arc<dyn UndoSource>,
+    entries: Arc<dyn fid_inbox::EntrySource>,
 }
 
 struct Placed<T, E>(T, fn(T) -> Result<(), E>);
@@ -231,7 +233,8 @@ impl Host {
             }
             _ => None,
         };
-        about::add(report, of, &data, &comparisons, view, &at, self.namespace)
+        let checks = checks::read(view, self.entries.as_ref())?;
+        about::add(report, of, &data, (&comparisons, &checks), view, &at, self.namespace)
     }
 
     /// The report that `resolved` names, and its content if the journal does not have it yet.
@@ -435,6 +438,7 @@ fn register(
             namespace: parts.namespace,
             project: parts.project,
             undo: Arc::clone(&parts.undo),
+            entries: Arc::clone(&parts.entries),
         };
         set.register(def, Box::new(host))?;
     }
