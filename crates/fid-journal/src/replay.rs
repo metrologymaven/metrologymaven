@@ -453,8 +453,15 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                   calculation, not who made the entries nor that anybody approved them.";
     Ok(vec![
         definition(REPLAY_EXACT, "Replay journal exactly", exact, params(false))?,
-        definition(REPLAY_VERIFY, "Verify journal by replay", verify, params(true))?,
+        definition(REPLAY_VERIFY, "Verify journal by replay", verify, with_example(params(true)))?,
     ])
+}
+
+/// `examples` of a parameter schema, which `--help` shows.
+fn with_example(schema: CValue) -> CValue {
+    let CValue::Obj(mut o) = schema else { return schema };
+    o.insert("examples".to_string(), CValue::Arr(vec![obj([("branch", text("main"))])]));
+    CValue::Obj(o)
 }
 
 fn definition(id: &str, title: &str, description: &str, params: CValue) -> Result<CommandDef, DefError> {
