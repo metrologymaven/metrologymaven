@@ -3,6 +3,7 @@
 //! A label holds the value of the field point it reads, copied bit for bit, with the field and its
 //! digest. A label on a comparison point holds its latest result (`fid-scan-cpt` keeps it).
 use super::*;
+use fid_geo_dist::Unanswered;
 use fid_geo_index::PointTree;
 use fid_geo_types::PointBuffer;
 use fid_scan_cmp::extreme::{extremes, Extreme, ExtremeError, Rows as Columns};
@@ -95,13 +96,23 @@ fn search(p: &Project, a: &Args) -> Result<Pending> {
         )
     };
     let short = |v: &[Extreme]| CValue::Num((count - v.len()) as f64);
-    let value = obj([
+    let chosen = |i: u64| mask.is_none_or(|s| s.get(i as usize) == Some(&true));
+    let lost = field.not_judged.iter().filter(|x| chosen(x.0)).count();
+    let mut value = obj([
         ("field_digest", text(field.digest.as_str())),
         ("positive", list(&found.positive)),
         ("negative", list(&found.negative)),
         ("edge_limited", CValue::Num(left_out as f64)),
         ("shortfall", obj([("positive", short(&found.positive)), ("negative", short(&found.negative))])),
     ]);
+    if let (CValue::Obj(entries), true) = (&mut value, lost > 0) {
+        let sentence = format!(
+            "{lost} of the points were not judged: the search for the nearest point of the nominal had no answer \
+             there. The largest deviation can be among them."
+        );
+        entries.insert("attention".into(), CValue::Arr(vec![text(&sentence)]));
+        entries.insert("not_judged".into(), CValue::Num(lost as f64));
+    }
     // The positions come from the measured element, so it is an input too.
     let mut inputs = a.inputs(id)?;
     inputs.push(field.source);
@@ -233,7 +244,7 @@ impl Project {
             source: r.source,
             source_digest,
             edge_limited: r.get("edge_limited") == Some(&CValue::Bool(true)),
-            note: string("points_left_out").map(str::to_owned),
+            note: string("points_left_out").or_else(|| string("not_judged")).map(str::to_owned),
             stale,
             judged: point.filter(|_| !stale).and_then(Judged::of),
         })
@@ -266,8 +277,10 @@ fn label_value(
     field: Digest,
     hit: Option<(u64, f64)>,
     limited: bool,
+    lost: Option<Unanswered>,
 ) -> CValue {
-    obj([
+    let why = |w| text(&format!("not judged: {}", compare::in_words(w)));
+    let mut value = obj([
         ("edge_limited", CValue::Bool(limited)),
         ("anchor", sect::numbers(anchor)),
         ("asked_at_m", asked.map_or(CValue::Null, |(at, _)| sect::numbers(&at))),
@@ -279,7 +292,12 @@ fn label_value(
         ("source_digest", text(field.as_str())),
         ("status", text(if hit.is_some() { DevStatus::Valid } else { DevStatus::NoMatch }.as_str())),
         ("value", hit.map_or(CValue::Null, |(_, v)| CValue::Num(v))),
-    ])
+    ]);
+    // Only where it is so: a label that an earlier version recorded stays the same.
+    if let (CValue::Obj(entries), Some(w)) = (&mut value, lost) {
+        entries.insert("not_judged".into(), why(w));
+    }
+    value
 }
 
 fn label(p: &Project, a: &Args) -> Result<Pending> {
@@ -321,7 +339,7 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
         return Err(Error::with("scan.cmp.invalid_parameter", "--snap is below 0".into()));
     }
     let points = points(p, field.source, field.values.len())?;
-    let mut hit = None;
+    let (mut hit, mut lost) = (None, None);
     // A value stands where it was measured. Without one the label stays where it was asked for.
     let (mut anchor, mut distance) = (at, None);
     if !points.is_empty() {
@@ -330,6 +348,7 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
         let near = tree.knn(points, at, 1).map_err(|_| invalid())?;
         hit = near.first().filter(|n| n.dist2 <= snap * snap).and_then(|n| {
             let i = n.index as usize;
+            lost = field.not_judged.iter().find(|x| x.0 == n.index).map(|x| x.1);
             let valid = field.status.get(i) == Some(&DevStatus::Valid);
             field.values.get(i).filter(|_| valid).map(|v| (n.index, *v))
         });
@@ -339,7 +358,7 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
         distance = Some(at.iter().zip(anchor).map(|(a, b)| (a - b) * (a - b)).sum::<f64>().sqrt());
     }
     let limited = hit.is_some_and(|(i, _)| field.marked.is_some_and(|m| m.get(i as usize) == Some(&true)));
-    let value = label_value(p.field_kind(id)?, &anchor, Some((at, distance)), field.digest, hit, limited);
+    let value = label_value(p.field_kind(id)?, &anchor, Some((at, distance)), field.digest, hit, limited, lost);
     let inputs = vec![id, field.source];
     Ok(Pending { inputs, outputs: vec![Record::element("label", id, value.clone())?], report: value, effect: None })
 }
@@ -361,7 +380,8 @@ fn labels(p: &Project, a: &Args) -> Result<Pending> {
             };
             let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
             let v = field.values.get(*i as usize).ok_or_else(invalid)?;
-            let value = label_value(p.field_kind(found.source)?, &at, None, field.digest, Some((*i as u64, *v)), false);
+            let value =
+                label_value(p.field_kind(found.source)?, &at, None, field.digest, Some((*i as u64, *v)), false, None);
             placed.push(obj([("anchor", sect::numbers(&at)), ("value", CValue::Num(*v))]));
             outputs.push(Record::element("label", found.source, value)?);
         }

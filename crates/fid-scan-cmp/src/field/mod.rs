@@ -457,8 +457,10 @@ impl FieldBuilder {
     /// Fails `scan.cmp.not_judged` when too many of `compared` points are so far ([`crate::NOT_JUDGED_LIMIT`]).
     pub(crate) fn enough_judged(&self, compared: u64) -> Result<(), FieldError> {
         let count = self.not_judged.len() as u64;
-        match self.not_judged.iter().map(|x| x.0).min() {
-            Some(first) if count > most_not_judged(compared) => Err(FieldError::NotJudged { count, compared, first }),
+        match self.not_judged.iter().copied().min_by_key(|x| x.0) {
+            Some((first, why)) if count > most_not_judged(compared) => {
+                Err(FieldError::NotJudged { count, compared, first, why })
+            }
             _ => Ok(()),
         }
     }

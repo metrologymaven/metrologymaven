@@ -226,6 +226,7 @@ impl Host {
             map_ids: BTreeMap::new(),
             points: GdtState::default(),
             unread: BTreeMap::new(),
+            bound: Vec::new(),
         };
         state.restore(view, call)?;
         Ok(state)
@@ -345,7 +346,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.28";
+const REPORTS: &str = "2026-12-23.34";
 
 /// Whether an event is one of the scan commands.
 fn of_scans(e: &&Event) -> bool {
@@ -398,6 +399,54 @@ fn unread(command: &str, made: &[Uuid], from: Option<&Uuid>, e: HandlerError) ->
     )
 }
 
+/// The state before an event was computed again, to which one that is refused goes back.
+struct Before {
+    journal: Vec<fid_scan_cmd::JournalEntry>,
+    elements: BTreeSet<Uuid>,
+    selections: BTreeSet<Uuid>,
+    versions: BTreeSet<Uuid>,
+    origins: BTreeMap<Uuid, String>,
+    copies: BTreeMap<Uuid, Vec<Uuid>>,
+    poses: BTreeMap<Uuid, Rigid>,
+}
+impl Before {
+    fn of(state: &mut Projection<'_>) -> Before {
+        state.bound.clear();
+        Before {
+            journal: state.project.journal.clone(),
+            elements: state.project.elements.keys().copied().collect(),
+            selections: state.project.selections.keys().copied().collect(),
+            versions: state.chunks.versions.keys().copied().collect(),
+            origins: state.project.origins.clone(),
+            copies: state.project.copies.clone(),
+            poses: state.poses.clone(),
+        }
+    }
+
+    /// Goes back, and gives the elements that the event had made. What stood under the ID of one of them is the
+    /// caller's to remove.
+    fn restore(self, state: &mut Projection<'_>) -> Vec<Uuid> {
+        for (handle, before) in std::mem::take(&mut state.bound).into_iter().rev() {
+            match before {
+                Some(element) => state.project.elements.insert(handle, element),
+                None => state.project.elements.remove(&handle),
+            };
+        }
+        // An import is what it was, whoever asked for it.
+        let imported = &state.host.geometry.tree;
+        let project = &state.project;
+        let new = project.elements.keys().filter(|i| !self.elements.contains(i) && imported.get(i).is_none());
+        let made: Vec<Uuid> =
+            new.chain(project.selections.keys().filter(|i| !self.selections.contains(i))).copied().collect();
+        state.chunks.versions.retain(|i, _| self.versions.contains(i));
+        state.project.journal = self.journal;
+        state.project.origins = self.origins;
+        state.project.copies = self.copies;
+        state.poses = self.poses;
+        made
+    }
+}
+
 /// What a call depends on.
 struct Call {
     /// Its parameters and bindings.
@@ -433,6 +482,8 @@ struct Projection<'a> {
     points: GdtState,
     /// Results that could not be computed again as they were recorded, each with a sentence.
     unread: BTreeMap<Uuid, String>,
+    /// What stood under the handles that the event being computed again has bound, in this order.
+    bound: Vec<(Uuid, Option<Element>)>,
 }
 
 // Hash staged writes in a dry run without touching project storage. Replay
@@ -510,6 +561,12 @@ impl Projection<'_> {
         Ok(V::Obj(bindings))
     }
 
+    /// Puts an element under a handle that a call or an event binds.
+    fn put(&mut self, handle: Uuid, element: Element) {
+        let before = self.project.elements.insert(handle, element);
+        self.bound.push((handle, before));
+    }
+
     fn bind(&mut self, view: &dyn StateView, bindings: &V) -> Result<(), HandlerError> {
         let V::Obj(bindings) = bindings else { return Err(mismatch()) };
         let mut copies = Vec::new();
@@ -523,7 +580,7 @@ impl Projection<'_> {
             let key = if written_from.is_some() { member(key, "digest").ok_or_else(mismatch)? } else { key };
             let V::Str(key) = key else { return Err(mismatch()) };
             if view.entity(&EntityId::new(key)?).is_some_and(|e| e.kind == scan_mesh::VALUE_KIND) {
-                self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
+                self.put(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
                 let decided = |i: ImportEvent| member(&i.options, "flip").is_some();
                 if Self::import_of(view, &handle).is_some_and(decided) {
                     self.facing_decided.insert(handle);
@@ -545,7 +602,7 @@ impl Projection<'_> {
             let frame = FrameRef::from_bytes(*id(entity.body, "frame")?.as_bytes());
             let rows = points_of(entity.body).map_err(|_| mismatch())?;
             let cloud = PointCloud::from_points(frame, &rows).map_err(|_| mismatch())?;
-            self.project.elements.insert(handle, Element::Cloud(Box::new(Cloud::new(cloud))));
+            self.put(handle, Element::Cloud(Box::new(Cloud::new(cloud))));
             self.project.origins.entry(handle).or_insert_with(|| "entered as points in this project".into());
             self.chunks.versions.remove(&handle);
         }
@@ -640,7 +697,7 @@ impl Projection<'_> {
         let to = self.frame_of_points(params).map_or_else(|| frame(nominal()?), Ok)?;
         let actual = id(params, "actual").or_else(|_| id(params, "source")).or_else(|_| id(params, "moving"))?;
         let alignment = Element::Alignment { from: frame(actual)?, to, pose };
-        self.project.elements.insert(handle, alignment);
+        self.put(handle, alignment);
         Ok(())
     }
 
@@ -801,8 +858,9 @@ impl Projection<'_> {
             if needed.as_ref().is_some_and(|(events, _)| events.get(k) != Some(&true)) {
                 continue;
             }
-            // Before `again` changes it: an event of a copied store has the namespace of its own command.
-            let (namespace, journal) = (self.project.namespace, self.project.journal.clone());
+            // An event of a copied store has the namespace of its own command.
+            let namespace = self.project.namespace;
+            let before = Before::of(self);
             let made: Vec<Uuid> = match member(body, "project_outputs") {
                 Some(V::Arr(rows)) => rows.iter().filter_map(|row| id(row, "element").ok()).collect(),
                 _ => Vec::new(),
@@ -832,10 +890,12 @@ impl Projection<'_> {
                 }
                 Err(HandlerError::Cancelled) => return Err(HandlerError::Cancelled),
                 Err(e) => {
-                    self.project.journal = journal;
+                    // Also what it made and does not name. Only where it names nothing the reader is told of that.
+                    let computed = before.restore(self);
+                    let made = if made.is_empty() { computed.clone() } else { made };
                     // An earlier result of the same element goes too: shown in place of this one it would look
                     // like the latest.
-                    for i in &made {
+                    for i in computed.iter().chain(&made) {
                         self.project.elements.remove(i);
                         self.project.selections.remove(i);
                         self.project.effects.remove(i);
@@ -851,7 +911,17 @@ impl Projection<'_> {
                     let mut names = BTreeSet::new();
                     member(body, "params").into_iter().for_each(|p| needed::ids(p, &mut names));
                     let from = names.iter().find(|i| self.unread.contains_key(i) && !made.contains(i));
-                    let why = unread(command, &made, from, e);
+                    let why = if points::evaluates(command) && !made.is_empty() {
+                        let detail = e.into_bus_error();
+                        format!(
+                            "the results of compare.point_evaluate for the places {} cannot be read. Run it for them again: \
+                             the new results take the place of these; the rest of the project is not affected. {}",
+                            self.called(&made),
+                            detail.detail().as_untrusted_str()
+                        )
+                    } else {
+                        unread(command, &made, from, e)
+                    };
                     self.unread.extend(made.into_iter().map(|i| (i, why.clone())));
                 }
             }
@@ -1200,6 +1270,14 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
         let gone = if deleted { Gone::of(body)?.scans.into_iter().collect() } else { deleted_with(body) };
         order.retain(|i| !gone.contains(i));
     }
+    // What an event made that does not name it is told as well.
+    for (made, why) in unread.iter().flatten().filter(|(i, _)| !rows.contains_key(i)).collect::<Vec<_>>() {
+        let by = "a command that does not name its results";
+        let row =
+            [("id", text(&made.to_string())), ("made_by", text(by)), ("readable", text("no")), ("why", text(why))];
+        order.push(*made);
+        rows.insert(*made, obj(row));
+    }
     let count = |n: usize| V::Num(n as f64);
     let left_out = unread.as_ref().map_or(V::Null, |u| count(order.iter().filter(|i| u.contains_key(i)).count()));
     let shown: Vec<V> = order.iter().take(fid_project::MAX_PAGE_SIZE).filter_map(|i| rows.remove(i)).collect();
@@ -1472,6 +1550,7 @@ impl Command {
                 map_ids: BTreeMap::new(),
                 points: GdtState::default(),
                 unread: BTreeMap::new(),
+                bound: Vec::new(),
             }
         } else {
             let bindings = Projection::bindings(host.inputs.project.namespace, view, params)?;
@@ -1758,6 +1837,55 @@ mod tests {
         let used = with_sources(&journal, BTreeSet::from([on_wall, on_edge]));
         assert!([wall, fine, edge, first].iter().all(|one| used.contains(one)), "{used:?}");
         assert_eq!(points::nominals(&journal, &used), BTreeSet::from([nominal]));
+    }
+
+    /// An event that is refused leaves nothing behind, also not what it does not name (a rewritten journal).
+    #[test]
+    fn a_refused_event_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("fid-scan-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Store::create(&dir).unwrap());
+        let [namespace, nominal, scan] = [1, 2, 3].map(Uuid::from_u128);
+        let frame = FrameRef::from_bytes([1; 16]);
+        let mut project = Project { namespace, ..Default::default() };
+        let corners = [[0., 0., 0.], [0.2, 0., 0.], [0.2, 0.1, 0.], [0., 0.1, 0.]];
+        for (id, up) in [(nominal, 0.), (scan, 1e-4)] {
+            let mesh = Mesh::from_points(frame, &corners.map(|[x, y, _]| [x, y, up]), &[[0, 1, 2], [0, 2, 3]]).unwrap();
+            project.elements.insert(id, Element::Mesh(Box::new(mesh)));
+        }
+        let geometry = Arc::new(GeometryState::new(namespace));
+        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store).unwrap();
+        let id = |id: Uuid| text(&id.to_string());
+        let params = obj([
+            ("actual", id(scan)),
+            ("nominal", id(nominal)),
+            ("alignment", text(NONE)),
+            ("method", text("normal")),
+            ("max_distance", V::Num(0.01)),
+            ("max_angle", V::Num(1.)),
+        ]);
+        for outputs in [None, Some(V::Arr(Vec::new()))] {
+            let mut body = obj([
+                ("bindings", obj([])),
+                ("command", text("compare.surface_cad@1")),
+                ("domain", text(DOMAIN)),
+                ("params", params.clone()),
+                ("reports", text("of another version")),
+            ]);
+            if let (V::Obj(body), Some(outputs)) = (&mut body, outputs) {
+                body.insert("project_outputs".into(), outputs);
+            }
+            let event = (fid_canon::Digest([0; 32]), Arc::new(Event::new(EventType::new(OPERATION).unwrap(), body)));
+            let (journal, stop) = (Journal(vec![event]), CancelToken::never());
+            let listed = list(&host, &journal, true, &stop).unwrap();
+            assert_eq!([member(&listed, "count"), member(&listed, "cannot_be_read")], [Some(&V::Num(1.)); 2]);
+            let read = host.snapshot(&journal, &stop).unwrap();
+            assert_eq!(read.project.elements.keys().copied().collect::<Vec<_>>(), [nominal, scan]);
+            assert!(read.project.journal.is_empty() && read.unjudged.is_empty());
+            // What it made is named as left out, although the event does not name it.
+            assert_eq!(read.unread.len(), 1, "{:?}", read.unread);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A comparison that is left out takes along what it said of the points that it did not judge, also what an

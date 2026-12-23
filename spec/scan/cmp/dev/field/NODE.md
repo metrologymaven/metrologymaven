@@ -48,6 +48,7 @@ The `DeviationField` element that stores a comparison: one value and status per 
 - **REQ-SCAN.CMP.DEV.FIELD-003** If `finish()` is called while any index is unset or was set twice, then it shall fail with `scan.cmp.field_incomplete` naming the first offending index.
 - **REQ-SCAN.CMP.DEV.FIELD-004** A point with status other than `VALID` shall store value 0.0 and shall be excluded from every statistic the field exposes.
 - **REQ-SCAN.CMP.DEV.FIELD-005** The field digest shall be SHA-256 over magic `FIDDEV`, layout version, canonical JSON of the provenance, the point count, then per point in original index order the status byte and the value as little-endian f64, so that it is independent of fill order and thread count.
+- **REQ-SCAN.CMP.DEV.FIELD-006** Where compared points have no deviation, a report that gives the smallest, largest or mean deviation shall say of how many of the compared points it is; the same shall hold for sections, edges and thickness.
 
 ## Acceptance criteria
 
@@ -55,6 +56,7 @@ The `DeviationField` element that stores a comparison: one value and status per 
 - **AC-2** (error path) Given a builder with index 3 unset, `finish()` fails with `scan.cmp.field_incomplete { index: 3 }`.
 - **AC-3** Given a compile-fail test constructing `DeviationField` or `FieldBuilder` from outside the crate, compilation fails.
 - **AC-4** Given a field with values and a `NO_MATCH` point, the canonical JSON of provenance and the digest match the golden file `fixtures/scan/cmp/field_golden.json`.
+- **AC-5** Given 60 compared points of which three are further away than is looked for, the report of `compare.surface_cad` says that its values are of 57 of 60 (`crates/fid-scan-cmd/tests/largest_distance.rs`).
 
 ## Design
 

@@ -69,6 +69,8 @@ pub struct Around {
     pub elsewhere: u64,
     /// Points of a scan whose registration to the others did not settle or is too uncertain for the limits.
     pub unplaced: u64,
+    /// Points for which the search for the nearest point of the nominal had no answer.
+    pub no_answer: u64,
     /// Points of this face that were left out by name, those of them outside the limits, and the worst.
     pub left_out: u64,
     pub left_out_outside: u64,
@@ -272,7 +274,11 @@ impl Source<'_> {
             let near = self.index.knn(self.points, at, 2).map_err(|e| Error::new(e.code()))?;
             let Some(other) = near.iter().find(|h| h.index != i) else { continue };
             let (at, other) = (self.place(i)?, self.place(other.index)?);
-            if let Some(n) = nearest(at, surface, ANYWHERE).map_err(cmp)?.and_then(|n| n.normal) {
+            let near = match nearest(at, surface, ANYWHERE) {
+                Err(e) if e.of_the_point().is_some() => continue,
+                near => near.map_err(cmp)?,
+            };
+            if let Some(n) = near.and_then(|n| n.normal) {
                 apart.push(dot([0, 1, 2].map(|k| at[k] - other[k]), n).abs());
             }
         }
@@ -356,7 +362,7 @@ impl<'a> Site<'a> {
             .map_err(cmp)
     }
     /// Whether a point of the nominal is one of that face and not one behind it.
-    /// `None` where the search did not come to an end.
+    /// `None` where the search has no answer.
     fn is_face(&self, foot: V3, normal: V3) -> Result<Option<bool>> {
         let (beside, up) = self.seen(foot);
         if dot(normal, self.probe.direction) < self.least || up.abs() > self.probe.search_radius {
@@ -368,12 +374,15 @@ impl<'a> Site<'a> {
             Crossing::Unknown => None,
         })
     }
-    /// How thick the part is behind a point of the face, where it is thinner than `reach`.
-    fn thickness(&self, at: V3, reach: f64) -> Result<Option<f64>> {
+    /// The next face behind a point of the face, no further than `reach`.
+    fn behind(&self, at: V3, reach: f64) -> Result<Crossing> {
         let back = self.probe.direction.map(|x| 0. - x);
         let from = 2. * TOGETHER;
-        let found = crossing(at, back, self.surface, [from, reach], -1.).map_err(cmp)?;
-        Ok(if let Crossing::At(t) = found { Some(t) } else { None })
+        crossing(at, back, self.surface, [from, reach], -1.).map_err(cmp)
+    }
+    /// How thick the part is behind a point of the face, where it is thinner than `reach`.
+    fn thickness(&self, at: V3, reach: f64) -> Result<Option<f64>> {
+        Ok(if let Crossing::At(t) = self.behind(at, reach)? { Some(t) } else { None })
     }
     fn facing(&self, normal: Option<(V3, bool)>) -> Facing {
         match normal.map(|(n, guessed)| (dot(n, self.probe.direction), guessed)) {
@@ -387,13 +396,17 @@ impl<'a> Site<'a> {
     /// says.
     fn may_be_behind(&self, foot: V3, d: f64, noise: f64) -> Result<bool> {
         let most = CLEAR * noise + 2. * if d < 0. { 0. - d } else { 0. };
-        Ok(self.thickness(foot, most)?.is_some())
+        // Where the search has no answer, it may be one.
+        Ok(!matches!(self.behind(foot, most)?, Crossing::Nothing))
     }
     /// What a measured point belongs to: the face of the place only when its nearest nominal point is one of that
     /// face. With the place that it counts for. `near` is the most that a point of another face may be off it.
     fn of(&self, at: V3, normal: Option<(V3, bool)>, near: f64) -> Result<(V3, Of)> {
-        let Some(n) = nearest(at, self.surface, ANYWHERE).map_err(cmp)? else {
-            return Ok((at, Of::Nothing(f64::INFINITY)));
+        let n = match nearest(at, self.surface, ANYWHERE) {
+            Ok(Some(n)) => n,
+            Ok(None) => return Ok((at, Of::Nothing(f64::INFINITY))),
+            Err(e) if e.of_the_point().is_some() => return Ok((at, Of::NoAnswer)),
+            Err(e) => return Err(cmp(e)),
         };
         let facing = self.facing(normal);
         let (d, off) = (n.distance, n.distance.abs());
@@ -403,7 +416,7 @@ impl<'a> Site<'a> {
                     Some(true) => return Ok((n.foot, Of::Face(d, out))),
                     Some(false) => {}
                     // It may be one of the face, and outside the limits: never one of another face.
-                    None => return Ok((at, Of::Nothing(off))),
+                    None => return Ok((at, Of::NoAnswer)),
                 }
             }
         }
@@ -414,7 +427,7 @@ impl<'a> Site<'a> {
                 && match self.face(beside, self.probe.search_radius)? {
                     Crossing::At(t) => (height - t).abs() > near && off > BESIDE * (height - t).abs(),
                     Crossing::Nothing => false,
-                    Crossing::Unknown => true,
+                    Crossing::Unknown => return Ok((at, Of::NoAnswer)),
                 };
             return Ok((at, if astray { Of::Nothing(off) } else { Of::Another }));
         }
@@ -424,7 +437,7 @@ impl<'a> Site<'a> {
         let below = match self.face(beside, self.probe.search_radius)? {
             Crossing::At(t) => height < t,
             Crossing::Nothing => true,
-            Crossing::Unknown => false,
+            Crossing::Unknown => return Ok((at, Of::NoAnswer)),
         };
         Ok((at, if d > 0. && below { Of::Behind(d) } else { Of::Nothing(off) }))
     }
@@ -522,6 +535,8 @@ enum Of {
     Behind(f64),
     /// Nobody can say, with its distance from the nominal.
     Nothing(f64),
+    /// The search for the nearest point of the nominal had no answer.
+    NoAnswer,
 }
 
 /// Two unit vectors across `d` and across each other.
@@ -716,6 +731,9 @@ impl Project {
                             Of::Face(d, _) if site.may_be_behind(foot, d, noise)? => Of::Nothing(d.abs()),
                             of => of,
                         };
+                        if matches!(of, Of::NoAnswer) && !left_out(i) {
+                            seen.lost(&site, foot, usual);
+                        }
                         let id = (*root, i);
                         let share = if let Of::Face(_, n) = of { Site::share(allowed, n) } else { 1. };
                         let judge = Judge { share, allowed, slack, inside: site.holds(foot) };
@@ -801,6 +819,8 @@ struct Seen {
     unsure: Vec<V3>,
     /// A point of a scan that is not judged at all lies right at the place.
     doubtful: bool,
+    /// How far, squared, points without an answer near the place are beside its line, with the spacing of their scan.
+    lost: Vec<(f64, f64)>,
     /// The smallest distance between the points of the face in one scan.
     spacing: f64,
 }
@@ -813,6 +833,7 @@ impl Default for Seen {
             face: Vec::new(),
             unsure: Vec::new(),
             doubtful: false,
+            lost: Vec::new(),
             spacing: f64::INFINITY,
         }
     }
@@ -823,6 +844,26 @@ impl Seen {
         let ([u, v], up) = site.seen(at);
         let here = HERE * spacing;
         self.doubtful |= u * u + v * v <= here * here && up.abs() <= site.probe.search_radius;
+    }
+    /// Notes a point without an answer, at any height, as on the bottom of a deep hole ([`Seen::hidden`]).
+    fn lost(&mut self, site: &Site<'_>, at: V3, spacing: f64) {
+        let ([u, v], _) = site.seen(at);
+        self.lost.push((u * u + v * v, spacing));
+    }
+    /// Whether a point without an answer takes the value away, because the value would be read from the points
+    /// beside it: it is within one spacing of the line through the place, or no point of the face is nearer. A scan can
+    /// be denser elsewhere, so the spacing is that of the face around the place where that is larger.
+    fn hidden(&self, site: &Site<'_>) -> bool {
+        let beside = |q: &V3| {
+            let ([u, v], _) = site.seen(*q);
+            u * u + v * v
+        };
+        let nearest = self.face.iter().map(beside).fold(f64::INFINITY, |a, b| if b < a { b } else { a });
+        let around = if self.spacing.is_finite() { self.spacing } else { 0. };
+        self.lost.iter().any(|(b, spacing)| {
+            let here = HERE * if around > *spacing { around } else { *spacing };
+            *b < spacing * spacing || (*b <= nearest && *b <= here * here)
+        })
     }
     /// Counts a point; whether it is one of the face that was not left out.
     fn take(&mut self, by: &Judge<'_>, foot: V3, of: Of, (root, index): (Uuid, u64), left_out: bool) -> bool {
@@ -879,12 +920,14 @@ impl Seen {
                 t.unclear_farthest = farther(t.unclear_farthest, d);
                 name(&mut t.unclear_points, (root, index, d));
             }
-            Of::Nothing(_) => t.left_out += 1,
+            Of::NoAnswer if !left_out => t.no_answer += 1,
+            Of::Nothing(_) | Of::NoAnswer => t.left_out += 1,
         }
         false
     }
 
     fn done(self, site: &Site<'_>, allowed: &Allowed, sized: bool) -> Result<Around> {
+        let hidden = self.hidden(site);
         let mut told = self.told;
         let mut d = self.deviations;
         d.sort_by(f64::total_cmp);
@@ -897,7 +940,7 @@ impl Seen {
             dot(v, v)
         };
         let near = |all: &[V3]| all.iter().any(|q| off(q) <= here * here);
-        told.nothing_here = self.doubtful || near(&self.unsure) || !near(&self.face);
+        told.nothing_here = self.doubtful || hidden || near(&self.unsure) || !near(&self.face);
         let reach = 0. - allowed.lower - TOGETHER;
         told.thin = if reach > 0. { site.thickness(site.probe.position, reach)? } else { None };
         told.sized = sized;

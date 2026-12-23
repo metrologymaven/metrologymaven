@@ -2,6 +2,8 @@
 //! counts, in what nobody can attribute, or in the size of a defect that could have been missed, and never does
 //! the program say that a place is good.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "../../fid-geo-cad/tests/common/solids.rs"]
+mod solids;
 #[path = "../../fid-scan-cmd/tests/synth/mod.rs"]
 mod synth;
 mod world;
@@ -86,6 +88,11 @@ fn all_show(w: &mut World, point: &str, actual: &[Uuid], wide: f64) -> Vec<V> {
 }
 fn count(row: &V, of: &str, k: &str) -> f64 {
     num(field(field(field(row, "statement"), of), k))
+}
+/// The points around a place that have no answer; the member is there only where there are some.
+fn no_answer(row: &V) -> f64 {
+    let V::Obj(other) = field(field(row, "statement"), "not_judged") else { panic!("{row:?}") };
+    other.get("no_answer").map_or(0., num)
 }
 fn words(row: &V) -> &str {
     string(field(field(row, "statement"), "text"))
@@ -663,5 +670,128 @@ fn what_lies_under_a_sheet_is_not_the_sheet() {
         let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
         // The strip without the upper sheet is 3 mm wide; beyond it the lower sheet is rightly seen.
         assert!(could_miss(row(&report, &point)) >= 3., "{:?}", row(&report, &point));
+    }
+}
+
+/// Below the middle of the dome of a CAD body a whole circle of it is equally near, and the search has no answer. A
+/// point there, as on the bottom of a deep hole, is told as not judged, and no missed defect gets smaller by it.
+#[test]
+fn a_point_without_an_answer_is_told_as_not_judged() {
+    let top = |x: f64, y: f64| 0.018 - 100. * (x * x + y * y);
+    let run = |deep: Option<f64>| {
+        let (mut points, mut normals) = (Vec::new(), Vec::new());
+        for i in 0..169 {
+            let (x, y) = ((f64::from(i % 13) - 6.) * 5e-4, (f64::from(i / 13) - 6.) * 5e-4);
+            points.push(match deep {
+                Some(z) if i == 84 => [0., 0., z],
+                _ => [x, y, top(x, y)],
+            });
+            let slope = (200. * x, 200. * y);
+            let long = 1f64.hypot(slope.0).hypot(slope.1);
+            normals.push([slope.0 / long, slope.1 / long, 1. / long]);
+        }
+        let mut p = Project::default();
+        let body = solids::Shape::Dome(8., 18., 0.1, 12.).body(solids::IDENTITY).unwrap().body;
+        p.elements.insert(id(1), Element::Cad { body: Box::new(body), frame: FRAME });
+        p.elements.insert(id(2), oriented(&points, &normals));
+        let (mut w, point) = world(p, |q| if q[2] == 0. { [0., 0., 0.018] } else { q }, TOLERANCE);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        row(&report, &point).clone()
+    };
+    let whole = run(None);
+    assert_eq!(no_answer(&whole), 0., "{whole:?}");
+    assert!(!words(&whole).contains("no answer"), "{}", words(&whole));
+    let lost = run(Some(0.012));
+    assert_eq!(no_answer(&lost), 1., "{lost:?}");
+    let sentence = "1 point was not judged: the search for the nearest point of the nominal had no answer there.";
+    assert!(words(&lost).contains(sentence), "{}", words(&lost));
+    assert!(against(&lost).contains(&"points_not_judged".to_owned()), "{lost:?}");
+    // It does not count with its height, and the values beside it do not stand in for it.
+    assert_eq!((field(&lost, "value"), string(field(&lost, "reason"))), (&V::Null, "points_not_judged"), "{lost:?}");
+    assert!(!matches!(field(&whole, "value"), V::Null), "{whole:?}");
+    let face = field(field(&lost, "statement"), "this_face");
+    assert_eq!(count(&lost, "this_face", "outside_limits"), 0., "{lost:?}");
+    assert!(num(field(face, "smallest")).abs() < 1e-6 && num(field(face, "largest")).abs() < 1e-6, "{lost:?}");
+    // The hole it leaves is 1 mm wide.
+    assert!(could_miss(&lost) >= 0.99 && could_miss(&lost) > could_miss(&whole), "{lost:?} {whole:?}");
+}
+
+/// The same dome, scanned 1 mm apart around the place and ten times as dense in a patch elsewhere. The point without an
+/// answer is 0.3 mm beside the place and every other one at least 0.7 mm, so nobody has judged the place.
+#[test]
+fn a_dense_patch_elsewhere_does_not_hide_a_point_without_an_answer() {
+    let top = |x: f64, y: f64| 0.018 - 100. * (x * x + y * y);
+    let run = |patch: bool, lost: bool| {
+        let mut flat: Vec<[f64; 2]> = (0..121).map(|i| [f64::from(i % 11) - 5., f64::from(i / 11) - 5.]).collect();
+        flat.retain(|q| *q != [0., 0.]);
+        if patch {
+            flat.extend((0..441).map(|i| [4.05 + 0.1 * f64::from(i % 21), 0.1 * f64::from(i / 21) - 1.]));
+        }
+        let mut points: Vec<V3> = flat.iter().map(|q| q.map(|x| x * 1e-3)).map(|[x, y]| [x, y, top(x, y)]).collect();
+        let mut normals: Vec<V3> = Vec::new();
+        for [x, y, _] in &points {
+            let long = 1f64.hypot(200. * x).hypot(200. * y);
+            normals.push([200. * x / long, 200. * y / long, 1. / long]);
+        }
+        if lost {
+            points.push([0., 0., 0.012]);
+            normals.push([0., 0., 1.]);
+        }
+        let mut p = Project::default();
+        let body = solids::Shape::Dome(8., 18., 0.1, 12.).body(solids::IDENTITY).unwrap().body;
+        p.elements.insert(id(1), Element::Cad { body: Box::new(body), frame: FRAME });
+        p.elements.insert(id(2), oriented(&points, &normals));
+        let mut w = World::new(p);
+        let at = place([0.0003, 0., top(0.0003, 0.)], [0., 0., 1.]);
+        let point = w.create(&format!("{at} --upper 0.1mm --lower -0.1mm --search-radius 3mm")).remove(0);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        row(&report, &point).clone()
+    };
+    for patch in [false, true] {
+        assert_ne!(field(&run(patch, false), "value"), &V::Null, "{patch}");
+        let r = run(patch, true);
+        assert_eq!(
+            (field(&r, "value"), string(field(&r, "reason"))),
+            (&V::Null, "points_not_judged"),
+            "{patch}: {r:?}"
+        );
+    }
+}
+
+/// A step of 3 mm in a CAD part, scanned from above without any deviation. One row of points lies right beside the
+/// riser on the lower face. The search along the riser takes no steps on it, so these points are judged as all others
+/// are, and the place on the upper face keeps its right value.
+#[test]
+fn points_right_beside_a_riser_take_no_value_away() {
+    let profile = [[-10., -5.], [10., -5.], [10., 3.], [0., 3.], [0., 0.], [-10., 0.]];
+    let mut faces: Vec<Vec<usize>> = vec![(0..6).collect(), (6..12).rev().collect()];
+    faces.extend((0..6).map(|k| vec![k, k + 6, (k + 1) % 6 + 6, (k + 1) % 6]));
+    for put in [same, turned] {
+        let mut corners = Vec::new();
+        for y in [-10., 10.] {
+            corners.extend(profile.map(|[x, z]: [f64; 2]| put([x * 1e-3, y * 1e-3, z * 1e-3])));
+        }
+        for beside in [0.1, 0.005, 0.001] {
+            let mut p = Project::default();
+            p.elements.insert(id(1), Element::Cad { body: Box::new(planar_body(&corners, &faces)), frame: FRAME });
+            let mut points = Vec::new();
+            for i in -14..14 {
+                for j in -14..14 {
+                    let (x, y) = (0.25 * f64::from(i + 1) - beside, 0.25 * f64::from(j) + 0.03);
+                    points.push(put([x * 1e-3, y * 1e-3, if x > 0. { 0.003 } else { 0. }]));
+                }
+            }
+            p.elements.insert(id(2), oriented(&points, &vec![put([0., 0., 1.]); points.len()]));
+            let mut w = World::new(p);
+            for from_edge in [0.0003, 0.0006] {
+                let at = place(put([from_edge, 0., 0.003]), put([0., 0., 1.]));
+                let point = w.create(&format!("{at} --upper 0.1mm --lower -0.1mm --search-radius 3.2mm")).remove(0);
+                let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+                let r = row(&report, &point);
+                assert!(num(field(r, "value")).abs() < 1e-8, "{beside}: {r:?}");
+                assert_eq!(count(r, "unclear", "count") + no_answer(r), 0., "{beside}: {r:?}");
+                assert_eq!(against(r), Vec::<String>::new(), "{beside}");
+            }
+        }
     }
 }

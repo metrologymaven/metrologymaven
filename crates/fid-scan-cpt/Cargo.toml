@@ -26,6 +26,8 @@ fid-uuid = { path = "../fid-uuid" }
 [dev-dependencies]
 fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-frame = { path = "../fid-geo-frame" }
+# The project-authored solids of fid-geo-cad's tests.
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 
 [lints]
 workspace = true

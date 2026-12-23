@@ -90,7 +90,7 @@ const PLAIN: &str = "above added_points added_triangles against actual_points b 
     components components_removed condition_number count created degenerate_triangles degenerates_removed \
     discarded duplicates_removed edge_limited edge_limited_count excluded fins_removed flipped fraction ids index \
     indices input_points invalid inverted_triangles inward kept labels layers left_out left_out_outside_limits leverage loop_id n negated_normals \
-    negative no_data_count no_match nonmanifold_edges normal of other_faces output_points outside_limits overlap persistence point points \
+    negative no_answer no_data_count no_match nonmanifold_edges normal of other_faces output_points outside_limits overlap persistence point points \
     points_far_from_mesh positive relocated removed removed_points removed_triangles rings scan scan_id scan_in_doubt share \
     shared_scan_ids skipped_triangles t triangles triangles_after triangles_before triangles_removed u \
     unscored_cells v valid vertices vertices_split welded_vertices within within_limits";

@@ -332,12 +332,27 @@ fn vector(p: [f64; 3]) -> CValue {
 }
 
 /// Why a point has no answer.
-fn in_words(why: Unanswered) -> &'static str {
+pub(super) fn in_words(why: Unanswered) -> &'static str {
     match why {
         Unanswered::Search => "the search for the nearest point of a face did not come to an end",
         Unanswered::Narrow => "a face is too narrow there",
         Unanswered::EdgeOffFace => "an edge of the nominal lies too far off its faces",
     }
+}
+
+/// Why a comparison with too many points without an answer is refused, and what to do. `at` is the place of the
+/// first of them on the nominal.
+fn too_many(count: u64, compared: u64, (first, why): (u64, Unanswered), at: Option<[f64; 3]>) -> String {
+    let place = at.map_or(String::new(), |p| {
+        let [x, y, z] = p.map(|c| c * 1e3);
+        format!(" at ({x:.3}, {y:.3}, {z:.3}) mm in the coordinates of the nominal")
+    });
+    format!(
+        "no deviation is known for at least {count} of {compared} points, too many for a comparison. The first is point \
+         {first}{place}: {}. Look at the nominal there, or compare without that part of the scan or with other faces \
+         (--actual-selection, --nominal-selection)",
+        in_words(why)
+    )
 }
 
 /// The sentence and the numbers for the points where the search for the nearest point had no answer.
@@ -552,7 +567,13 @@ pub(super) fn surface_field(
                 &BatchConfig::default(),
                 &stop,
             )
-            .map_err(|e| Error::with(e.code(), e.to_string()))?;
+            .map_err(|e| match e {
+                fid_scan_cmp::DevError::Field(fid_scan_cmp::FieldError::NotJudged { count, compared, first, why }) => {
+                    let at = positions.point(first).and_then(|q| aligned.apply_point(&q).ok());
+                    Error::with(e.code(), too_many(count, compared, (first, why), at))
+                }
+                e => Error::with(e.code(), e.to_string()),
+            })?;
             let far = beyond(p, &field, positions, &aligned, target, a.num("max_distance")?)?;
             let told = !field.at_loose_edges().is_empty();
             let off = edges.filter(|_| told).and_then(|c| c.largest_gap()).map(|g| g.0);
@@ -625,7 +646,7 @@ pub(super) fn surface_field(
     if !attention.is_empty() {
         entries.push(("attention", CValue::Arr(attention.iter().map(|t| text(t)).collect())));
     }
-    let report = object(entries);
+    let report = sect::told_of(object(entries), stats.valid, stats.no_match);
     Ok(Pending { inputs, outputs: vec![Element::Field { actual, field: Box::new(field) }], report, effect: None })
 }
 /// Of the points without a match those that are further from the nominal than `limit`, and the largest
