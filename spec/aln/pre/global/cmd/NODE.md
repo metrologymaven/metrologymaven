@@ -71,6 +71,7 @@ The registry command `align.run_prealign@1` (GOM automatic prealignment) and the
 ## Open questions
 
 - **2026-12-23, a fault that breaks a near symmetry:** the search takes the place that fits best. On a part that nearly looks the same turned round, a real fault can make that the turned one, and neither the search nor the fit after it says so ([ALN.BFIT.ICP.CMD](../../../bfit/icp/cmd/NODE.md), Open questions). Next: always name the other place and where on the part the two differ, also when it fits worse.
+- **2026-12-23, computed twice:** `--candidate-index` runs the whole search again. Measured in release by another session: 21.5 s for 880,002 points, and 19.7 s more to apply the chosen candidate. Next: keep the result of the first run and check it by its digest, with the same bytes and a replay from the journal alone; and see whether a sample of the points is enough for the search, with the full scan for the judgement only.
 
 ## Children
 

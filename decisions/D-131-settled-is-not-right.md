@@ -92,25 +92,44 @@ A second version went to every place that fits clearly better, also from picked 
 
 With `crates/fid-align/tests/doubt_rates.rs` on the twenty parts of `fixtures/aln/parts`, 720 scans of each set, made up: whole, from above, a third, a corner, in lines, with a dent, bent, with a hole, with something foreign on them; 800 to 15,000 points, 5 to 50 µm of noise; every fourth with point to point. "Wrong" is a point further from its true place than 1.2 % of the size of the scan and 6 times the noise. **The limits were chosen with set a. Set b was made before and looked at only after they stood.** Nothing was changed after that but the time it takes.
 
+Measured again on 2026-12-23 at 00a9ed830, with warnings and notes told apart. Points of line scans that hung in the air over holes are no longer among the data, so "in lines" cannot be compared with earlier figures.
+
 | | Set a | Set b |
 |---|---|---|
-| Right | 584 | 608 |
-| of these `poor_fit`, a false alarm | 17, all with something foreign on the part | 13, of these 11 with something foreign, 2 in lines |
-| of these with any doubt | 265 | 269 |
-| Wrong | 87 | 65 |
-| **of these without a doubt** | **0** | **0** |
-| Not settled, refused, or nothing scanned | 49 | 47 |
+| Right | 586 | 613 |
+| of these `poor_fit`, a false alarm | 17 | 11 |
+| of these with a warning | 160 | 162 |
+| Wrong | 66 | 44 |
+| **of these without a warning** | **0** | **0** |
+| Turned to where the part looks the same | 21 | 22 |
+| Not settled, refused, or nothing scanned | 47 | 41 |
+
+All false `poor_fit` have something foreign on the part. Right fits with a warning, by what was scanned:
+
+| Scan | Set a | Set b |
+|---|---|---|
+| whole | 1 of 74 | 0 of 74 |
+| in lines | 1 of 73 | 2 of 73 |
+| with a dent | 3 of 74 | 3 of 74 |
+| bent | 1 of 73 | 7 of 73 |
+| without a hole | 1 of 72 | 4 of 70 |
+| a piece of a corner | 27 of 53 | 11 of 60 |
+| a third | 17 of 58 | 11 of 65 |
+| something foreign on it | 51 of 51 | 58 of 58 |
+| from above only | 58 of 58 | 66 of 66 |
+
+The dented and bent ones of set b are all one bent shell, which was 0.22 to 0.30 mm off, so the warning is right. From above no steep wall is seen, and points were up to 6.7 times the noise off instead of 1.9. Of a piece of a corner nearly all warnings are `fits_another_way`: such a piece fits other corners of the part as well.
 
 By the start, for both sets together:
 
 | Start | Right | Wrong |
 |---|---|---|
-| near: up to 1.5 degrees and 0.4 % of the size | 344 | 9 |
-| rough: up to 8 degrees and 4 % | 332 | 14 |
-| turned by 45 to 180 degrees about a direction of the part | 245 | 72 |
-| any turn | 271 | 57 |
+| near: up to 1.5 degrees and 0.4 % of the size | 345 | 9 |
+| rough: up to 8 degrees and 4 % | 334 | 14 |
+| turned by 45 to 180 degrees about a direction of the part | 247 | 72 |
+| any turn | 273 | 58 |
 
-The wrong ones that started near all have something foreign on them. **Nearly half of the right fits have a doubt,** most often that the part fits another way or that few points hold a motion. That is true of these parts and scans, but it is a lot to read. A shaft, a sheet from above or a piece of a box is meant to have one.
+The last two count the places where the part looks the same as wrong.
 
 **Fits to chosen faces,** 240 made-up cases: noise of 5 to 50 µm, an error of 0.1 to 0.5 mm on a face that is not chosen, sheets of 1 to 3 mm, a chosen face that was not scanned or only to a fifth, starts of up to 10 mm and 5 degrees. 234 are right and 6 were refused because nothing holds the part. None is wrong. All 21 fits with a face that was not scanned say so, and 7 of 24 with a fifth of it. Another 240 with random faces: 226 right, 14 refused.
 
