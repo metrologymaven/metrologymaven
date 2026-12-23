@@ -129,10 +129,17 @@ struct Solid {
     half: f64,
     cut: Vec<Body>,
     added: Vec<Body>,
+    collar: Option<Collar>,
 }
+/// A wider part of a shaft: its profile, from this y to the end.
+#[derive(Clone)]
+struct Collar(Profile, f64);
 impl Solid {
     fn distance(&self, q: V3) -> f64 {
         let mut d = flat(&self.profile, [q[0], q[2]]).max(q[1].abs() - self.half);
+        if let Some(Collar(wide, from)) = &self.collar {
+            d = d.min(flat(wide, [q[0], q[2]]).max(from - q[1]).max(q[1] - self.half));
+        }
         self.cut.iter().for_each(|b| d = d.max(-b.distance(q)));
         self.added.iter().for_each(|b| d = d.min(b.distance(q)));
         d
@@ -181,6 +188,24 @@ fn ears(profile: &Profile) -> (Vec<V2>, Vec<[usize; 3]>) {
     }
     out.push([outer[0], outer[1], outer[2]]);
     (points, out)
+}
+
+/// The closed nominal mesh of a round profile with a collar of as many corners.
+fn drawn_with(profile: &Profile, half: f64, Collar(wide, from): &Collar, put: &dyn Fn(V3) -> V3) -> Element {
+    let (_, caps) = ears(profile);
+    let n = profile[0].len() as u64;
+    let rings = [(&profile[0], -half), (&profile[0], *from), (&wide[0], *from), (&wide[0], half)];
+    let points = rings.iter().flat_map(|(ring, y)| ring.iter().map(|q| put([q[0], *y, q[1]]).map(|x| x * MM)));
+    let points: Vec<V3> = points.collect();
+    let mut faces: Vec<[u64; 3]> = Vec::new();
+    for [a, b, c] in caps.iter().map(|t| t.map(|k| k as u64)) {
+        faces.extend([[a, b, c], [a + 3 * n, c + 3 * n, b + 3 * n]]);
+    }
+    for (k, i) in (0..3).flat_map(|k| (0..n).map(move |i| (k * n, i))) {
+        let (a, b) = (k + i, k + (i + 1) % n);
+        faces.extend([[a, b + n, b], [a, a + n, b + n]]);
+    }
+    mesh(Mesh::from_points(FRAME, &points, &faces).unwrap())
 }
 
 /// The closed nominal mesh of a profile.
@@ -355,7 +380,7 @@ fn above(profile: &Profile, x: f64, up: bool) -> Option<V3> {
     best.map(|z| [x, 0., z])
 }
 
-const KINDS: [&str; 29] = [
+const KINDS: [&str; 35] = [
     "pinhole over table",
     "perforated sheet over table",
     "crack over table",
@@ -386,7 +411,15 @@ const KINDS: [&str; 29] = [
     "a part that fits two ways",
     "second scan registered here",
     "corners and ribs from two scanners",
+    "sheet lying on a table",
+    "shaft with a shoulder",
+    "crown between shoulders",
+    "ridge and valley",
+    "fillets",
+    "curved face near its edge",
 ];
+/// From here on only the map of the spots says what a defect is.
+const MAPPED: usize = 29;
 const WITHIN: usize = 24;
 const BEYOND: usize = 25;
 const TWO_WAYS: usize = 26;
@@ -422,6 +455,7 @@ fn case(kind: usize, good: bool, step: f64, limit: f64, dice: &mut Dice) -> Case
     let mut views = all_round;
     let mut sigma: Option<Sigma> = None;
     let mut max_angle = None;
+    let mut collar = None;
     // The places of the faults: x, y and how wide they are.
     let mut spots: Vec<V3> = Vec::new();
     let mut spread = |n: usize, dice: &mut Dice| {
@@ -637,6 +671,106 @@ fn case(kind: usize, good: bool, step: f64, limit: f64, dice: &mut Dice) -> Case
             }
             (rect(4.5, t), Some(vec![vec![[-4.5, -t], [4.5, -t], [4.5, -off], [-4.5, -off]]]))
         }
+        "sheet lying on a table" => {
+            // As thick as the limit is wide, or a little less: the table is within the limits of the sheet.
+            let t = limit * dice.between(0.6, 0.98);
+            table = Some(-t - dice.of(&[0.001, 0.01]));
+            for _ in 0..3 {
+                let r = dice.between(0.3, 2.5);
+                let (x, y) = (dice.between(-3., 3.), dice.between(-3., 3.));
+                spots.push([x, y, 1.5]);
+                cut.push(Body::Rod([x, y, 0.], up, r, 9.));
+            }
+            (rect(4.5, t), None)
+        }
+        "shaft with a shoulder" => {
+            let (r, high, from) = (dice.between(3., 6.), dice.between(0.05, 2.), dice.between(-1., 2.));
+            max_angle = dice.of(&[None, Some(1.04)]);
+            collar = Some(Collar(vec![circle(r + high, 96, 1.)], from));
+            for _ in 0..4 {
+                let w = dice.between(0.2, 1.2);
+                let (x, y) = (dice.between(-0.6, 0.6) * r, from - dice.between(0.02, 3.));
+                spots.push([x, (y - 0.5).max(-4.5), 1.]);
+                let a = (x / r).acos();
+                let axis = [a.cos(), 0., a.sin()];
+                cut.push(Body::Rod([r * axis[0], y, r * axis[2]], axis, w, dice.between(1.5, 12.) * limit));
+            }
+            (vec![circle(r, 96, 1.)], None)
+        }
+        "crown between shoulders" | "curved face near its edge" => {
+            let (r, w) = (dice.between(1.5, 6.), dice.between(0.6, 0.9));
+            max_angle = dice.of(&[None, Some(1.04)]);
+            let high = if kind == 31 { dice.between(0.05, 2.) } else { 0. };
+            let end = r * w;
+            let arc = (0..=40).map(|i| end - 2. * end * f64::from(i) / 40.);
+            let arc: Vec<V2> = arc.map(|x| [x, (r * r - x * x).sqrt() - r]).collect();
+            let low = arc[0][1];
+            let mut ring = if kind == 31 {
+                let out = end + 1.5;
+                let top = low + high;
+                vec![[-out, low - 2.], [out, low - 2.], [out, top], [end, top]]
+            } else {
+                vec![[-end, low - 2.], [end, low - 2.]]
+            };
+            ring.extend(&arc);
+            if kind == 31 {
+                ring.extend([[-end, low + high], [-end - 1.5, low + high]]);
+            }
+            for _ in 0..4 {
+                // Most of them near the end of the arc.
+                let x = dice.of(&[-1., 1.]) * end * (1. - 0.6 * dice.unit() * dice.unit());
+                let (y, size) = (dice.between(-3.5, 3.5), dice.between(0.2, 1.2));
+                spots.push([0.9 * x, y, 1.]);
+                let axis = unit([x, 0., (r * r - x * x).sqrt()]);
+                let at = [x, y, (r * r - x * x).sqrt() - r];
+                cut.push(Body::Rod(at, axis, size, dice.between(1.5, 10.) * limit));
+            }
+            (vec![ring], None)
+        }
+        "ridge and valley" => {
+            max_angle = dice.of(&[None, Some(1.04)]);
+            let mut slope = || dice.of(&[-1., 1.]) * dice.between(5f64, 58.).to_radians().tan();
+            let (a, b) = (slope(), slope());
+            let z = |x: f64| if x < 0. { a * x } else { b * x };
+            let low = z(-3.5).min(z(3.5)).min(0.) - 1.5;
+            for _ in 0..4 {
+                let (x, y, size) = (dice.between(-1.2, 1.2), dice.between(-3.8, 3.8), dice.between(0.2, 1.2));
+                spots.push([0.5 * x, y, 0.8]);
+                let axis = unit([-if x < 0. { a } else { b }, 0., 1.]);
+                cut.push(Body::Rod([x, y, z(x)], axis, size, dice.between(1.5, 10.) * limit));
+            }
+            (vec![vec![[-3.5, low], [3.5, low], [3.5, z(3.5)], [0., 0.], [-3.5, z(-3.5)]]], None)
+        }
+        "fillets" => {
+            // A flank that runs into a floor, and a rounded edge above it.
+            let (r, q) = (dice.between(0.5, 3.), dice.between(0.5, 3.));
+            max_angle = dice.of(&[None, Some(1.04)]);
+            let quarter = |k: i32| (std::f64::consts::FRAC_PI_2 * f64::from(k) / 24.).sin_cos();
+            // The floor ends at x = r, the flank stands at x = 0, the top begins at x = -q.
+            let mut ring = vec![[-4.5, -r - q - 1.5], [4.5, -r - q - 1.5], [4.5, -r - q]];
+            ring.extend((0..=24).map(|k| {
+                let (s, c) = quarter(k);
+                [r - r * s, -q - r * c]
+            }));
+            ring.extend(
+                (0..=24)
+                    .map(|k| {
+                        let (s, c) = quarter(k);
+                        [-q + q * c, -q + q * s]
+                    })
+                    .skip(1),
+            );
+            ring.push([-4.5, 0.]);
+            for _ in 0..4 {
+                let x = if dice.chance(0.5) { dice.between(0.2, 1.3) * r } else { -q * dice.between(0.1, 1.3) };
+                let (y, size) = (dice.between(-3.8, 3.8), dice.between(0.2, 1.));
+                let Some(at) = above(&vec![ring.clone()], x, true) else { continue };
+                spots.push([x, y, 0.8]);
+                let n = edge_normal(&vec![ring.clone()], [at[0], at[2]], 0.).unwrap_or([0., 1.]);
+                cut.push(Body::Rod([x, y, at[2]], [n[0], 0., n[1]], size, dice.between(1.5, 10.) * limit));
+            }
+            (vec![ring], None)
+        }
         "corners and ribs from two scanners" => {
             let (w, h) = (dice.between(0.2, 0.8), dice.between(1., 4.));
             for k in 0..6 {
@@ -684,9 +818,16 @@ fn case(kind: usize, good: bool, step: f64, limit: f64, dice: &mut Dice) -> Case
             spots.iter_mut().for_each(|s| *s = [0.1 * s[0] * limit, s[1], 0.1 * limit]);
         }
     }
+    if spots.is_empty() {
+        spots.push([1., 0., 0.5]);
+    }
     let count = 48 / spots.len();
-    let places = spots.iter().flat_map(|[x, y, r]| around(&nominal, half, *x, *y, *r, count, dice)).collect();
-    let solid = Solid { profile: actual.unwrap_or_else(|| nominal.clone()), half, cut, added };
+    let mut places: Vec<(V3, V3)> =
+        spots.iter().flat_map(|[x, y, r]| around(&nominal, half, *x, *y, *r, count, dice)).collect();
+    if let Some(Collar(_, from)) = &collar {
+        places.retain(|(q, _)| q[1] < from - 0.02);
+    }
+    let solid = Solid { profile: actual.unwrap_or_else(|| nominal.clone()), half, cut, added, collar };
     Case { nominal, half, solid, places, table, views, sigma, max_angle }
 }
 
@@ -829,7 +970,11 @@ fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<
     let metres = |q: V3| put(q).map(|x| x * MM);
 
     let mut p = Project::default();
-    p.elements.insert(id(1), drawn(&c.nominal, c.half, &put));
+    let nominal = match &c.solid.collar {
+        Some(collar) => drawn_with(&c.nominal, c.half, collar, &put),
+        None => drawn(&c.nominal, c.half, &put),
+    };
+    p.elements.insert(id(1), nominal);
     // The normals of a file are off by a few degrees.
     let mut tilt = |n: V3, dice: &mut Dice| put(unit(add(n, [dice.normal(), dice.normal(), dice.normal()], 0.05)));
     let mut key = 10u128;
@@ -1029,7 +1174,19 @@ fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<
             // The points of a registered scan and of a moved one are a little off beside the line as well.
             let beside = 2. * (pose + if set.kind == REGISTERED { 0.02 } else { 0. });
             let angle = c.max_angle.unwrap_or(std::f64::consts::FRAC_PI_4);
-            let found = largest(&c.nominal, c.half, (*at, *normal), radius, angle, step, &out) - beside;
+            let map = |in_space: bool| {
+                largest(
+                    &c.nominal,
+                    (c.half, c.solid.collar.as_ref()),
+                    (*at, *normal),
+                    radius,
+                    angle,
+                    step,
+                    in_space,
+                    &out,
+                ) - beside
+            };
+            let found = map(true);
             if found > 0. {
                 t.mapped += 1;
                 t.closest = t.closest.max(told.could_miss.map_or(0., |size| found / size));
@@ -1058,10 +1215,11 @@ fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<
                         println!(
                             "MAP {} | {} | {:?} seed {seed} silent {silent}: at {at:.3?} normal {normal:.2?}, limits \
                              {lower:.3} to {upper:.3}, radius {radius:.2}, spacing {step:.3}, noise {noise}, defect \
-                             {found:.3}, could miss {:.3?}: {}",
+                             {found:.3}, across {:.3}, could miss {:.3?}: {}",
                             KINDS[set.kind],
                             FORMS[set.form],
                             set.lay,
+                            map(false),
                             told.could_miss,
                             string(field(field(row, "statement"), "text"))
                         );
@@ -1104,6 +1262,9 @@ fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<
             continue;
         };
         t.bad += 1;
+        if set.kind >= MAPPED {
+            continue;
+        }
         // A pose or a pass that is wrong by more than anybody said is not in the claim.
         if matches!(KINDS[set.kind], "two passes that do not fit" | "a part that fits two ways") || set.kind == BEYOND {
             continue;
@@ -1183,50 +1344,72 @@ fn met(nominal: &Profile, half: f64, q: V3, d: V3, reach: f64, least: f64) -> Op
 
 /// The largest circle in which every spot of the face is `out`, its middle anywhere on the face within the search
 /// radius: its diameter, a little too small, or zero. Every spot is judged against the level of the nominal that
-/// lies there, so a step beside the place is no exception, and a circle may reach over the edge of the face.
+/// lies there, so a step beside the place is no exception, and a circle may reach over the edge of the face. Its
+/// size is taken `in_space`, or across the direction of the place, where a slope is shorter.
+#[allow(clippy::too_many_arguments)]
 fn largest(
     nominal: &Profile,
-    half: f64,
+    (half, collar): (f64, Option<&Collar>),
     (at, d): (V3, V3),
     radius: f64,
     max_angle: f64,
     step: f64,
+    in_space: bool,
     out: &dyn Fn(V3) -> bool,
 ) -> f64 {
-    let cell = (0.1 * step).max(radius / 40.);
+    let cell = (step / 6.).max(radius / 24.);
     let side = [d[2], 0., 0. - d[0]];
+    let least = max_angle.cos();
     // Nothing is known beyond the map, so no circle is larger than what lies between.
-    let reach = radius + 4. * step;
+    let reach = radius + 6. * step;
     let n = (reach / cell) as i64;
-    let (mut bad, mut sound) = (Vec::new(), std::collections::HashSet::new());
+    let spot = |u: f64, v: f64| {
+        let q = add(add(at, side, u), [0., 1., 0.], v);
+        let on = match collar {
+            Some(Collar(wide, from)) if q[1] > *from => met(wide, half, q, d, radius, least),
+            _ => met(nominal, half, q, d, radius, least),
+        };
+        on.map(|q| (q, out(q)))
+    };
+    let mut spots: BTreeMap<(i64, i64), (V3, bool)> = BTreeMap::new();
     for (i, j) in (-n..=n).flat_map(|i| (-n..=n).map(move |j| (i, j))) {
         let (u, v) = (i as f64 * cell, j as f64 * cell);
         if u.hypot(v) > reach {
             continue;
         }
-        let q = add(add(at, side, u), [0., 1., 0.], v);
-        let Some(q) = met(nominal, half, q, d, radius, max_angle.cos()) else { continue };
-        if out(q) {
-            if u.hypot(v) <= radius {
-                bad.push([u, v]);
-            }
-        } else {
-            sound.insert((i, j));
+        if let Some(found) = spot(u, v) {
+            spots.insert((i, j), found);
         }
     }
-    if bad.is_empty() {
-        return 0.;
-    }
+    let within = |(i, j): (i64, i64)| (i as f64 * cell).hypot(j as f64 * cell);
+    let sound = |k: (i64, i64)| matches!(spots.get(&k), Some((_, false)));
     // The nearest sound spot is one at the rim of them.
-    let inner = |(i, j): (i64, i64)| (-1..=1).all(|a| (-1..=1).all(|b| sound.contains(&(i + a, j + b))));
-    let rim = sound.iter().filter(|s| !inner(**s)).map(|(i, j)| [*i as f64 * cell, *j as f64 * cell]);
-    let rim: Vec<[f64; 2]> = rim.collect();
-    let free = |[u, v]: [f64; 2]| {
-        let near = rim.iter().map(|s| (s[0] - u).hypot(s[1] - v)).fold(4. * step, f64::min);
-        near.min(reach - u.hypot(v))
+    let inner = |(i, j): (i64, i64)| (-1..=1).all(|a| (-1..=1).all(|b| sound((i + a, j + b))));
+    let rim: Vec<V3> = spots.iter().filter(|(k, _)| sound(**k) && !inner(**k)).map(|(_, s)| s.0).collect();
+    let far = |a: V3, b: V3| {
+        let v = add(a, b, -1.);
+        let along = if in_space { 0. } else { dot(v, d) };
+        (dot(v, v) - along * along).max(0.).sqrt()
     };
-    // A sound spot can lie up to a cell nearer than those of the map.
-    2. * (bad.into_iter().map(free).fold(0., f64::max) - cell * std::f64::consts::SQRT_2)
+    let free = |k: (i64, i64), q: V3| rim.iter().map(|s| far(*s, q)).fold(reach - within(k), f64::min);
+    let bad = spots.iter().filter(|(k, s)| s.1 && within(**k) <= radius).map(|(k, s)| (free(*k, s.0), *k, s.0));
+    let Some((coarse, (i, j), middle)) = bad.max_by(|a, b| a.0.total_cmp(&b.0)) else { return 0. };
+    // Fine rays from the middle of the largest circle find a sound spot between those of the map.
+    let fine = 0.1 * cell;
+    let mut nearest = coarse;
+    for k in 0..90 {
+        let (s, c) = (std::f64::consts::TAU * f64::from(k) / 90.).sin_cos();
+        let mut l = fine;
+        while l < nearest {
+            if let Some((q, false)) = spot(i as f64 * cell + l * c, j as f64 * cell + l * s) {
+                nearest = nearest.min(far(q, middle));
+                break;
+            }
+            l += fine;
+        }
+    }
+    // Two rays are up to a thirtieth of the circle apart, and the ends of the steps lie a step apart.
+    2. * (0.99 * nearest - 2. * fine)
 }
 
 /// What a result tells of a place, in millimetres.
