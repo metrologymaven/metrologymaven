@@ -24,6 +24,7 @@
 //! a `fid` process has none.
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
+use crate::leftovers::set_aside;
 use crate::pins::Pins;
 use crate::programs::place as place_of;
 use fid_bus::error::{
@@ -50,8 +51,8 @@ use fid_run::play::live::{noted, BatchNow, RowNow};
 use fid_run::play::said::{refusal, said};
 use fid_run::play::state::{warnings, INTERRUPTED};
 use fid_run::{
-    execute_run, open_run_target, run_params, run_stage, BatchPlace, FinalOutcome, Live, Progress, RunBus, RunCtx,
-    RunHost, RunOutcome, RunPlan, RunRecord, UnrecordedFile,
+    execute_run, open_run_target, run_branch, run_params, run_stage, BatchPlace, FinalOutcome, Live, Note, Outcome,
+    Progress, RunBus, RunCtx, RunHost, RunOutcome, RunPlan, RunRecord, UnrecordedFile,
 };
 use fid_types::{CommandId, SideEffect};
 use std::cell::RefCell;
@@ -72,6 +73,9 @@ struct Session<'a> {
     run: RefCell<Option<(String, ForkedBus)>>,
     /// The files the run recorded, before its steps read them.
     pins: Arc<Pins>,
+    record: RunRecord,
+    /// What the imports of the run warned of.
+    imports: RefCell<Vec<Note>>,
 }
 
 impl Session<'_> {
@@ -90,6 +94,20 @@ impl Session<'_> {
             }
         };
         self.port.borrow_mut().attach(bus).map_err(|e| wire(&e))
+    }
+}
+
+impl Session<'_> {
+    /// The parts that the results of the run name.
+    fn parts(&self) -> Result<BTreeSet<String>, BusError> {
+        let run = self.run.borrow();
+        let (branch, forked) = run.as_ref().ok_or_else(|| invariant("the run has no branch"))?;
+        let head = self.open.record.branch_head(branch)?.ok_or_else(|| invariant("the run has no entry"))?;
+        let at = forked.revision(fid_types::Digest::from_bytes(head.0))?;
+        let stage = run_stage(self.open.namespace(), self.record.run_id());
+        let stage = fid_project::Uuid::parse(&stage).map_err(|_| invariant("the stage of a run"))?;
+        let found = crate::interop::records::measured(at.tree.tree(), at.view.as_ref(), &stage)?;
+        Ok(found.into_iter().filter_map(|r| r.part).collect())
     }
 }
 
@@ -116,6 +134,13 @@ impl RunBus for Session<'_> {
 
     fn unrecorded_files(&self) -> Vec<UnrecordedFile> {
         self.pins.unrecorded()
+    }
+
+    fn notes(&self) -> Vec<Note> {
+        let imports = self.imports.borrow().clone();
+        // An outcome is written in any case. What cannot be read here fails where somebody asks for it.
+        let parts = self.record.serial().and_then(|_| self.parts().ok()).unwrap_or_default();
+        other_part(self.record.serial(), &parts).into_iter().chain(imports).collect()
     }
 
     fn refused_file(&self) -> Option<(&'static str, String)> {
@@ -172,6 +197,9 @@ impl RunBus for Session<'_> {
                 self.pins.wrote(&file, digest);
             }
         }
+        if let Some(warned) = done.flatten().filter(|_| name.starts_with("import.")).and_then(imported) {
+            self.imports.borrow_mut().push(warned);
+        }
         match reply {
             ApiReply::Committed { entry, result } => {
                 let hash = EntryHash(entry.to_bytes());
@@ -226,6 +254,48 @@ impl RunDesk for Quiet {
     fn control(&mut self) -> RunControl {
         RunControl::new()
     }
+}
+
+/// What the file of a part says against the serial that the run was given.
+fn other_part(serial: Option<&str>, parts: &BTreeSet<String>) -> Option<Note> {
+    let serial = serial?;
+    let others: Vec<&str> = parts.iter().map(String::as_str).filter(|p| *p != serial).collect();
+    let first = others.first()?;
+    let more = others.len().saturating_sub(1);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    let text = format!("The file names the part {first}{more}, and the run was started for serial {serial}.");
+    Some(Note { code: "other_part", text })
+}
+
+/// What an import warned of: its codes, each with the first of what it is about.
+fn imported(result: &CValue) -> Option<Note> {
+    let CValue::Obj(o) = result else { return None };
+    let text = |k: &str| if let Some(CValue::Str(t)) = o.get(k) { Some(t.as_str()) } else { None };
+    let mut found: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+    for (list, code) in [("warnings", "code"), ("dropped", "reason")] {
+        let Some(CValue::Arr(all)) = o.get(list) else { continue };
+        for v in all {
+            let CValue::Obj(v) = v else { continue };
+            let Some(CValue::Str(code)) = v.get(code) else { continue };
+            let detail = match v.get("detail") {
+                Some(CValue::Obj(d)) => d.get("text"),
+                other => other,
+            };
+            let detail = if let Some(CValue::Str(t)) = detail { t.as_str() } else { "" };
+            found.entry(code).or_insert((0, detail)).0 += 1;
+        }
+    }
+    if found.is_empty() {
+        return None;
+    }
+    let one = |(code, (n, detail)): (&&str, &(usize, &str))| {
+        let detail: String = detail.chars().take(60).collect();
+        let more = n.saturating_sub(1);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        format!("{code} ({detail}{more})")
+    };
+    let all = found.iter().map(one).collect::<Vec<_>>().join(", ");
+    Some(Note { code: "import_warning", text: format!("The import of {} says: {all}.", text("source")?) })
 }
 
 /// The files that the answer of a report export lists: `file` or `files`, each with root, name and digest.
@@ -318,7 +388,16 @@ fn one(
     let Place { composition, open, working, control } = place;
     let roots = Arc::clone(&composition.free_parts().roots);
     let pins = Arc::new(Pins::new(&record, &open.scratch(), move |handle| place_of(&roots, handle)));
-    let session = Session { composition, open, working, port: RefCell::new(port), run: RefCell::new(None), pins };
+    let session = Session {
+        composition,
+        open,
+        working,
+        port: RefCell::new(port),
+        run: RefCell::new(None),
+        pins,
+        record: record.clone(),
+        imports: RefCell::default(),
+    };
     let done = steps(&session, record, &principal, control, (desk, batch));
     let back = session.attach(WORKING_BRANCH);
     let ran = done?;
@@ -354,7 +433,8 @@ fn batch(
     let mut now = BatchNow::new(&batch, &entries, &runs);
     now.resumed();
     desk.show(Live::Batch(now.clone()));
-    if let Err(e) = rows(place, port, desk, (&batch, entries), &mut now) {
+    let mut moved = Vec::new();
+    if let Err(e) = rows(place, port, desk, (&batch, entries), &mut now, &mut moved) {
         // What the journal says of the row that ran, if it can still be read: its run may have ended.
         let ran = now.current;
         if let Ok((batch, runs)) = read() {
@@ -370,7 +450,48 @@ fn batch(
         return Err(e);
     }
     let (batch, runs) = read()?;
-    Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs, true)) })
+    let mut result = batch.to_value(&runs, true);
+    if let CValue::Obj(o) = &mut result {
+        if let Some(CValue::Arr(warnings)) = o.get_mut("warnings") {
+            warnings.append(&mut moved);
+        }
+    }
+    Ok(ApiReply::Committed { entry, result: Some(result) })
+}
+
+/// Moves away what the runs of row `e` that were cut off or cancelled have written, so that the part can be run again under the
+/// same names, and says so ([`crate::leftovers`]).
+fn free_names(place: &Place<'_>, e: &Entry) -> Result<Option<CValue>, BusError> {
+    let host = place.open.programs(place.composition.free_parts(), WORKING_BRANCH);
+    let runs = host.runs()?;
+    let cut = e
+        .attempts
+        .iter()
+        .chain(&e.run_id)
+        .filter_map(|r| runs.get(r))
+        .filter(|r| matches!(r.outcome(), Outcome::Pending | Outcome::Cancelled));
+    let (manifest, roots) = (host.parsed_manifest()?, &place.composition.free_parts().roots);
+    let mut moved = BTreeMap::new();
+    for run in cut {
+        moved.extend(set_aside(run, &host.history(&run_branch(run.run_id()))?, &manifest, roots));
+    }
+    if moved.is_empty() {
+        return Ok(None);
+    }
+    let row = e.index.saturating_add(1);
+    let names: Vec<String> = moved.iter().map(|(from, to)| format!("{from} is now {to}")).collect();
+    let message = format!(
+        "row {row}: files of an interrupted run got another name, since no finished run stands behind them: {}",
+        names.join(", ")
+    );
+    let text = |t: &str| CValue::Str(t.to_owned());
+    let of = [
+        ("code", text("set_aside")),
+        ("files", CValue::Arr(moved.keys().map(|f| text(f)).collect())),
+        ("message", text(&message)),
+        ("rows", CValue::Arr(vec![CValue::Num(row as f64)])),
+    ];
+    Ok(Some(CValue::Obj(of.map(|(k, v)| (k.to_owned(), v)).into())))
 }
 
 /// Runs the open `entries` of `batch` in order, and keeps `now` and the screen up to date.
@@ -380,11 +501,13 @@ fn rows(
     desk: &mut dyn RunDesk,
     (batch, entries): (&Batch, Vec<Entry>),
     now: &mut BatchNow,
+    moved: &mut Vec<CValue>,
 ) -> Result<(), BusError> {
     let command = |name: &str| CommandId::parse(name).map_err(|_| invariant("command id"));
     let (id, count) = (batch.id, entries.len());
     for e in entries.into_iter().filter(|e| !e.is_final()) {
         let row = e.index.saturating_add(1);
+        moved.extend(free_names(place, &e)?);
         let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
         let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
         let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
@@ -538,6 +661,6 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
         ("steps_missing", o.steps_missing.as_deref().map_or(CValue::Null, text)),
         ("steps_run", CValue::Num(o.steps_run as f64)),
         ("unrecorded_files", CValue::Arr(o.unrecorded_files.iter().map(UnrecordedFile::to_value).collect())),
-        ("warnings", warnings(o.steps_missing.as_deref(), o.unrecorded_files.len())),
+        ("warnings", warnings(o)),
     ])
 }

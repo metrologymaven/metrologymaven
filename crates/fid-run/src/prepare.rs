@@ -353,6 +353,8 @@ pub fn prepare_run(
         serial: None,
         shared_files: BTreeMap::new(),
         step_files: BTreeMap::new(),
+        same_files: Vec::new(),
+        notes: Vec::new(),
         unrecorded: BTreeSet::new(),
         last_row: None,
         failure: None,

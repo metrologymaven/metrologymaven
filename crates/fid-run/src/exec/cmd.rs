@@ -43,8 +43,7 @@ use crate::play::answer::OperatorStep;
 use crate::play::live::{BatchPlace, Live, Route, RunClosed, RunInfo, StepDone, StepNow};
 use crate::play::said::{refusal, said, Said};
 use crate::prepare::RunPlan;
-use crate::record::Outcome;
-use crate::record::RunRecord;
+use crate::record::{Note, Outcome, RunRecord, SameFile};
 use crate::steps::{listable, SentStep};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{CancelToken, Event};
@@ -146,6 +145,10 @@ pub struct RunOutcome {
     pub steps_run: usize,
     /// What its steps read and its record does not name.
     pub unrecorded_files: Vec<UnrecordedFile>,
+    /// The files of the run that were in the project before.
+    pub same_files: Vec<SameFile>,
+    /// What the steps left to say.
+    pub notes: Vec<Note>,
     /// Why the outcome has no list of the steps, if it has none (decision D-109).
     pub steps_missing: Option<String>,
 }
@@ -551,6 +554,8 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
             error: Some(error),
             steps_run: 0,
             unrecorded_files: Vec::new(),
+            same_files: plan.record.same_files().to_vec(),
+            notes: Vec::new(),
             steps_missing: None,
         };
         desk.ended(&out, Some(why));
@@ -668,6 +673,8 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         error,
         steps_run,
         unrecorded_files: bus.unrecorded_files(),
+        same_files: plan.record.same_files().to_vec(),
+        notes: bus.notes(),
         steps_missing,
     };
     desk.ended(&out, why);
@@ -722,6 +729,7 @@ impl Desk<'_> {
             why: Some(why),
             steps_missing: None,
             unrecorded_files: 0,
+            remarks: Vec::new(),
         }));
         e
     }
@@ -735,6 +743,7 @@ impl Desk<'_> {
             why,
             steps_missing: out.steps_missing.clone(),
             unrecorded_files: out.unrecorded_files.len(),
+            remarks: crate::play::state::ended(out).into_iter().map(|(_, text)| text).collect(),
         }));
     }
 }

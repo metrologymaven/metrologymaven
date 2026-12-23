@@ -49,7 +49,7 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 17] = [
+pub const RECORD_KEYS: [&str; 18] = [
     "binding",
     "branch",
     "inputs",
@@ -61,6 +61,7 @@ pub const RECORD_KEYS: [&str; 17] = [
     "program_id",
     "program_version",
     "run_id",
+    "same_files",
     "serial",
     "shared_files",
     "step_files",
@@ -69,9 +70,10 @@ pub const RECORD_KEYS: [&str; 17] = [
     "variant",
 ];
 
-/// The members that records of older builds do not have: they gave no serial, shared no files that
+/// The members that records of older builds do not have, and `same_files` that a record has only if there are
+/// any: they gave no serial, shared no files that
 /// they knew of, and nobody said that recorded files may be read.
-const LATER_KEYS: [&str; 4] = ["serial", "shared_files", "step_files", "use_recorded_inputs"];
+const LATER_KEYS: [&str; 5] = ["same_files", "serial", "shared_files", "step_files", "use_recorded_inputs"];
 
 /// Most bound inputs one record may name (the family's parameter limit).
 pub const MAX_INPUTS: usize = fid_program::family::MAX_PARAMS;
@@ -117,6 +119,68 @@ pub struct InputDigest {
     pub sha256: Digest,
 }
 
+/// A file of the run that was in the project before under another serial, or that somebody imported without a
+/// run: by mistake one part is then in the results twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SameFile {
+    /// The data handle of this run.
+    pub file: String,
+    /// The run that read the same bytes; `None` for an import that no run made, such as that of the recorded part.
+    pub run: Option<Uuid7>,
+    pub serial: Option<String>,
+}
+
+impl SameFile {
+    fn to_value(&self) -> CValue {
+        let run = self.run.map_or(CValue::Null, |r| s(&r.to_string()));
+        let of = [("file", s(&self.file)), ("run", run), ("serial", opt_str(&self.serial))];
+        CValue::Obj(of.map(|(k, v)| (k.to_owned(), v)).into())
+    }
+
+    fn read(v: &CValue) -> Option<SameFile> {
+        let CValue::Obj(o) = v else { return None };
+        let CValue::Str(file) = o.get("file")? else { return None };
+        let text = |k: &str| match o.get(k)? {
+            CValue::Null => Some(None),
+            CValue::Str(t) => Some(Some(t.clone())),
+            _ => None,
+        };
+        let run = match text("run")? {
+            Some(run) => Some(Uuid7::parse(&run)?),
+            None => None,
+        };
+        (o.len() == 3).then_some(SameFile { file: file.clone(), run, serial: text("serial")? })
+    }
+}
+
+/// Something to know of a run that ended all the same, from its outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// One of [`NOTES`].
+    pub code: &'static str,
+    /// Untrusted text.
+    pub text: String,
+}
+
+/// The codes of a [`Note`]: a warning of an import, and a file that names another part than the serial.
+pub const NOTES: [&str; 2] = ["import_warning", "other_part"];
+/// Most notes of one outcome, and the most characters of one.
+pub const MAX_NOTES: usize = 50;
+pub const MAX_NOTE: usize = 500;
+
+impl Note {
+    pub(crate) fn to_value(&self) -> CValue {
+        let text: String = self.text.chars().take(MAX_NOTE).collect();
+        CValue::Obj([("code", s(self.code)), ("text", s(&text))].map(|(k, v)| (k.to_owned(), v)).into())
+    }
+
+    pub(crate) fn read(v: &CValue) -> Option<Note> {
+        let CValue::Obj(o) = v else { return None };
+        let (CValue::Str(code), CValue::Str(text)) = (o.get("code")?, o.get("text")?) else { return None };
+        Some(Note { code: NOTES.into_iter().find(|n| n == code)?, text: text.clone() })
+    }
+}
+
 /// Why a run failed, as its outcome says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -150,6 +214,9 @@ pub struct RunRecord {
     pub(crate) serial: Option<String>,
     pub(crate) shared_files: BTreeMap<String, Digest>,
     pub(crate) step_files: BTreeMap<String, Digest>,
+    pub(crate) same_files: Vec<SameFile>,
+    /// The notes of its outcome; no member of the record.
+    pub(crate) notes: Vec<Note>,
     /// The handles that the outcome of the run lists as `unrecorded_files`. They come from there and are no
     /// member of the record.
     pub(crate) unrecorded: BTreeSet<String>,
@@ -227,6 +294,16 @@ impl RunRecord {
     /// The files that steps name with a placeholder, under the names of this run.
     pub fn step_files(&self) -> &BTreeMap<String, Digest> {
         &self.step_files
+    }
+
+    /// The files of the run that were in the project before, for another part or without a run.
+    pub fn same_files(&self) -> &[SameFile] {
+        &self.same_files
+    }
+
+    /// The notes of the outcome, once the run has ended.
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
     }
 
     /// The row of the last step that wrote an entry, once the run has ended.
@@ -322,7 +399,9 @@ impl RunRecord {
             ("use_recorded_inputs", CValue::Bool(self.use_recorded_inputs)),
             ("variant", opt_str(&self.variant)),
         ];
-        CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        let same = self.same_files.iter().map(SameFile::to_value).collect();
+        let same = (!self.same_files.is_empty()).then_some(("same_files", CValue::Arr(same)));
+        CValue::Obj(pairs.into_iter().chain(same).map(|(k, v)| (k.to_owned(), v)).collect())
     }
 
     /// The canonical bytes (RFC 8785).
@@ -415,6 +494,14 @@ impl RunRecord {
             },
             shared_files: read_files(o, "shared_files")?,
             step_files: read_files(o, "step_files")?,
+            same_files: match o.get("same_files") {
+                None => Vec::new(),
+                Some(CValue::Arr(all)) => {
+                    all.iter().map(SameFile::read).collect::<Option<_>>().ok_or(RecordError("same_files"))?
+                }
+                Some(_) => return Err(RecordError("same_files")),
+            },
+            notes: Vec::new(),
             unrecorded: BTreeSet::new(),
             last_row: None,
             failure: None,
@@ -451,6 +538,7 @@ pub(crate) fn older_params(record: &RunRecord) -> Option<CValue> {
     let plain = record.serial.is_none()
         && !record.use_recorded_inputs
         && record.shared_files.is_empty()
+        && record.same_files.is_empty()
         && record.step_files.is_empty();
     let CValue::Obj(mut params) = run_params(record) else { return None };
     params.retain(|k, _| !LATER_KEYS.contains(&k.as_str()));

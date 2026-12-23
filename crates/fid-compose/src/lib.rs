@@ -33,6 +33,7 @@ mod host;
 pub mod inspection;
 mod interop;
 pub mod leftover;
+mod leftovers;
 mod lifecycle;
 pub mod mcp;
 mod pins;

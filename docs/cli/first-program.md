@@ -28,7 +28,7 @@ fid program lift-parameters --program <program_id> --expected-digest <draft_dige
 fid program check --program-id <program_id>
 ```
 
-`lift-parameters` turns the files of the recorded part into parameters, such as `input_1`, and puts `{run}` into the names of the files that the program writes, so that a second run does not find them there. To have the serial in a name, write `{serial}` into the step.
+`lift-parameters` turns the files of the recorded part into parameters, such as `input_1`, and puts `{run}` into the names of the files that the program writes, so that a second run does not find them there. To have the serial in a name, write `{serial}` into the step with `fid program edit-update-step`: `fid program show --program <program_id> --view command` lists the steps with their `step_id`, and `--patch` takes the arguments of the step with the new name. It gives a new digest.
 
 ## 3. Release
 
@@ -49,7 +49,7 @@ fid program run --program <program_id> --serial SN-2 --inputs '{"input_1":"root:
 fid program show-results --run <run_id>
 ```
 
-Anybody can run a released program, unless one of its steps asks a person: then a person has to start it. The last lines of the answer say how the run ended, and why if it failed.
+Anybody can run a released program, unless one of its steps asks a person: then a person has to start it. The last lines of the answer say how the run ended, and why if it failed. Read `warnings` too: they say if the same file was measured before for another serial, if the file names another part than the serial, and what the import warned of. `list-runs` and the report say the first two again.
 
 The report that a step of the program exports, here `bracket-<run_id>.pdf`, shows the part of the run and nothing of the recorded one. Its export comes last in a program, so that a run that fails before it leaves no report. If one of several exports failed, the others are there: ask `fid program get-run-state --run <run_id>` whether the run succeeded.
 
@@ -62,4 +62,4 @@ fid program run-batch --program <program_id> --table root:parts/batch.csv
 fid program show-batch
 ```
 
-The table has one row for each part. Its header names the parameters, and a column `{serial}` holds the serials. If the batch was interrupted, `fid program resume-batch` measures the parts that are left.
+The table has one row for each part. Its header names the parameters, and a column `{serial}` holds the serials. If the batch was interrupted, `fid program resume-batch` measures the parts that are left. A part whose run was cut off is measured again from its first step. The files that the run had written get a new name, such as `SN-2-interrupted-<end of the run_id>.pdf`: no finished run stands behind them, so they count for nothing. A file with a name that the program needs and that no run of the batch has written stays as it is, and the part fails with its name: move it to another folder and resume again.

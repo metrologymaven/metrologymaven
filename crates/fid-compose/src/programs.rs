@@ -318,6 +318,10 @@ impl RunProject for Host {
         self.seen.as_ref().is_some_and(|s| s.is_writable())
     }
 
+    fn imported(&self) -> Result<Arc<BTreeSet<Digest>>, BusError> {
+        self.seen.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?.imported()
+    }
+
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError> {
         self.seen.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?.runs()
     }

@@ -62,8 +62,21 @@ impl RunPart {
     }
 
     /// What a person should know first of the run, before any number.
-    pub(super) fn first(&self) -> Vec<String> {
+    /// `parts` are those that the files of the run name.
+    pub(super) fn first(&self, parts: &BTreeSet<&str>) -> Vec<String> {
         let mut lines = Vec::new();
+        let serial = self.run.record.serial();
+        let others: Vec<&str> = parts.iter().copied().filter(|p| serial.is_some_and(|serial| serial != *p)).collect();
+        if let (Some(serial), Some(first)) = (serial, others.first()) {
+            let more = others.len().saturating_sub(1);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            lines.push(format!(
+                "The source file names another part, {}{more}, than the serial of the run, {serial}. Find out whose \
+                 values these are before you use them.",
+                super::about::claim(first)
+            ));
+        }
+        lines.extend(fid_run::play::state::twice(self.run.record.same_files()));
         if self.run.record.trial() {
             lines.push(
                 "This is a trial: the program of the run was not released, so nobody answers for its steps.".to_owned(),
@@ -103,9 +116,14 @@ impl RunPart {
         (serial != part).then_some(" (as the source file says; the run was started for the serial above)")
     }
 
-    /// The remark on what a scan was compared with, if it is a scan too. A nominal is one of the program.
+    /// The remark on what a scan was compared with. Nobody can tell the nominal of a program from the scan of a
+    /// part that somebody shared in its place.
     pub(super) fn of_reference(&self, reference: &Uuid) -> Option<&str> {
-        self.remark(reference).filter(|remark| remark.contains(BEFORE) || remark.starts_with(FROM))
+        let remark = self.remark(reference)?;
+        if remark.contains(BEFORE) || remark.starts_with(FROM) {
+            return Some(remark);
+        }
+        (remark == OF_PROGRAM).then_some(SAME_FOR_ALL)
     }
 
     /// What the part was called when the run started.
@@ -163,6 +181,11 @@ fn listed(mut all: Vec<Made>) -> Vec<Made> {
 const NOT_MEASURED: &str = "Not measured on this part.";
 /// How the remark on what was calculated from a scan begins.
 const FROM: &str = "Calculated from a scan of which this holds: ";
+/// Of what every run shares.
+const OF_PROGRAM: &str = "Part of the program, such as a nominal. Not measured on this part.";
+/// Of a reference that every run shares.
+const SAME_FOR_ALL: &str =
+    "The same for every run of the program. If it is a scan and no nominal, the deviations are those from its part.";
 /// Of what the caller chose.
 const NAMED: &str = "Named for this run.";
 /// Of a scan that is older than the run.
@@ -200,7 +223,7 @@ fn calculated(remark: &str) -> String {
 /// What the reader has to know of where an element comes from.
 fn origin(e: &Made) -> Option<&'static str> {
     match e.origin {
-        Origin::Program => Some("Part of the program, such as a nominal. Not measured on this part."),
+        Origin::Program => Some(OF_PROGRAM),
         Origin::Caller => Some(NAMED),
         Origin::Run if e.same_outside => {
             Some("Follows from values written into the program. Not measured on this part.")
@@ -340,6 +363,9 @@ mod tests {
         assert_eq!(rows[1], ["z", "sphere", "", "", lost]);
         assert_eq!((rows[2][0].as_str(), rows[2][2].as_str(), rows[2][4].as_str()), ("a", "Diameter 10.0000 mm", ""));
         assert_eq!(rows.len(), 3);
-        assert_eq!(part.first(), ["2 elements have no valid value: see \"Features, distances and angles\"."]);
+        assert_eq!(
+            part.first(&BTreeSet::new()),
+            ["2 elements have no valid value: see \"Features, distances and angles\"."]
+        );
     }
 }

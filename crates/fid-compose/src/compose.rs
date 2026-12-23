@@ -794,6 +794,11 @@ impl ForkedBus {
     pub(crate) fn view(&self) -> Result<Box<dyn StateView>, BusError> {
         self.state.view()
     }
+
+    /// The state and the element tree after `entry` of the branch.
+    pub(crate) fn revision(&self, entry: fid_types::Digest) -> Result<crate::Revision, BusError> {
+        crate::RevisionSource::revision(self.state.as_ref(), entry)
+    }
 }
 
 /// What every bus of one open project is made from.

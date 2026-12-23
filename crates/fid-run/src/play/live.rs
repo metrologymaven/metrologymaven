@@ -23,7 +23,7 @@
 //! Nothing here says how long a step usually takes: the journal keeps no times that a run could read.
 
 use super::said::Said;
-use super::state::{remarks, standing, INTERRUPTED};
+use super::state::{ended, remarks_of, standing, INTERRUPTED};
 use crate::batch::{Batch, Entry, Runs, State};
 use crate::record::RunRecord;
 use fid_canon::CValue;
@@ -70,14 +70,12 @@ pub struct RowNow {
     pub run_id: Option<Uuid7>,
     /// Why it failed or was cancelled.
     pub why: Option<Said>,
-    /// What a person has to know of it all the same, also if it succeeded: that the run cannot be compared,
-    /// or read files that the program does not name.
+    /// What a person has to know of it all the same, also if it succeeded ([`super::state::remarks`]).
     pub remarks: Vec<String>,
 }
 
-/// The sentences of [`remarks`].
-fn told(steps_missing: Option<&str>, unrecorded_files: usize) -> Vec<String> {
-    remarks(steps_missing, unrecorded_files).into_iter().map(|(_, text)| text).collect()
+fn told(remarks: Vec<(&'static str, String)>) -> Vec<String> {
+    remarks.into_iter().map(|(_, text)| text).collect()
 }
 
 impl BatchNow {
@@ -98,7 +96,7 @@ impl BatchNow {
                 state,
                 run_id: e.run_id,
                 why,
-                remarks: run.map(|r| told(r.steps_missing(), r.unrecorded().len())).unwrap_or_default(),
+                remarks: run.map(|r| told(remarks_of(r))).unwrap_or_default(),
             }
         };
         BatchNow { batch_id: batch.id, current: None, broken: None, rows: entries.iter().map(row).collect() }
@@ -121,7 +119,7 @@ impl BatchNow {
     /// Adds what a person has to know of the run of row `row` besides its state.
     pub fn remark(&mut self, row: usize, out: &crate::RunOutcome) {
         if let Some(r) = self.rows.iter_mut().find(|r| r.row == row) {
-            r.remarks = told(out.steps_missing.as_deref(), out.unrecorded_files.len());
+            r.remarks = told(ended(out));
         }
     }
 
@@ -562,6 +560,8 @@ pub struct RunClosed {
     pub steps_missing: Option<String>,
     /// How many files its steps read that the program does not name.
     pub unrecorded_files: usize,
+    /// What a person has to know of it all the same, these two included ([`super::state::remarks`]).
+    pub remarks: Vec<String>,
 }
 
 #[cfg(test)]
