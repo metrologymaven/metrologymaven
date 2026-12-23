@@ -16,10 +16,5 @@ fid-types = { path = "../fid-types" }
 fid-canon = { path = "../fid-canon" }
 fid-uuid = { path = "../fid-uuid" }
 
-[dev-dependencies]
-# Colour differences, for the limits of a darkened key colour (VIZ.RENDER.SHADE.REAL).
-fid-design = { path = "../fid-design" }
-fid-overlay = { path = "../fid-overlay" }
-
 [lints]
 workspace = true

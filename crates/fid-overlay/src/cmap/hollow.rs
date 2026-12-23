@@ -1,5 +1,5 @@
 //! How dark a colour of a key may become in the realistic look where the sky is hidden, as in a hole (D-135).
-//! Without it a coloured hole looks closed. The shares were found by `fid-golden/tests/hollows.rs`, which also
+//! Without it a coloured hole looks closed. The shares were found by `fid-design/tests/hollows.rs`, which also
 //! checks them: a darkened colour is never further from its own than half the step to any other colour of its
 //! palette, with full colour vision and without one kind of it.
 
