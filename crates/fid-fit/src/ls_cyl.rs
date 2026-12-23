@@ -2393,6 +2393,17 @@ fn search(
 /// The cosine of 30 degrees: an axis so far from another one belongs to another cylinder.
 const AWAY_COS: f64 = 0.866_025_403_784_438_6;
 
+/// Whether the line along `d` is within 30 degrees of `near`; false for no directions.
+pub(crate) fn near_axis(d: V3, near: V3) -> bool {
+    let far = |d, near| apart(unit_direction(d)?, unit_direction(near)?);
+    matches!(far(d, near), Ok(false))
+}
+
+/// [`near_axis`] for the axis of a fit.
+pub(crate) fn is_near(fit: &CylinderFit, near: V3) -> bool {
+    matches!(fit.result.feature, FittedFeature::Cylinder { d, .. } if near_axis(d, near))
+}
+
 /// Whether the lines along two unit directions are more than 30 degrees apart.
 fn apart(a: V3, b: V3) -> Result<bool, FitError> {
     Ok(f::total_cmp(red::dot(&a, &b)?.abs(), AWAY_COS)? == Ordering::Less)

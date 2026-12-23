@@ -431,9 +431,13 @@ fn free(
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
     lp.nlls = params.nlls;
+    let any = ls_cyl::fit_any_cylinder(pts, &lp, Some(seed));
     let ls = match near.or(params.near_axis_direction()) {
-        Some(d) => ls_cyl::fit_cylinder_near(pts, &lp, d, Some(seed))?,
-        None => ls_cyl::fit_any_cylinder(pts, &lp, Some(seed))?,
+        // The best of all is taken as it is where it is the one that is meant.
+        Some(d) if !any.as_ref().is_ok_and(|ls| ls_cyl::is_near(ls, d)) => {
+            ls_cyl::fit_cylinder_near(pts, &lp, d, Some(seed))?
+        }
+        _ => any?,
     };
     let ls_flagged = ls.local_optimum_only || ls.suspect_axis;
     let FittedFeature::Cylinder { p, d, r } = ls.result.feature else { return Err(num("start_feature")) };

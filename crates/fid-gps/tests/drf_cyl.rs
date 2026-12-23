@@ -18,8 +18,8 @@ use fid_gps::dmt::{AlgId, DmtKey};
 use fid_gps::drf::build::build_drf;
 use fid_gps::drf::build::{DatumKind, Dof, DofSet, DrfError, SimGeometry};
 use fid_gps::drf::cyl_sim::{
-    accept_cylinder, build_measured_drf, cylinder_params, mcc_algorithm_id, simulate_cylinder, CylinderSide,
-    MeasuredFeature, MeasuredKind, Simulators, MCC_SEED,
+    accept_cylinder, build_measured_drf, build_until, cylinder_params, mcc_algorithm_id, simulate_cylinder,
+    CylinderSide, MeasuredFeature, MeasuredKind, Simulators, MCC_SEED,
 };
 use fid_gps::drf::plane_sim::{MeasuredDrf, SimError};
 use std::collections::BTreeMap;
@@ -499,4 +499,32 @@ fn a_cylinder_across_the_feature_is_no_datum() {
     }
     println!("{across:?} {good:?} {refused:#?}");
     assert!(good.iter().all(|n| *n >= 30), "{across:?} {good:?} {refused:?}");
+}
+
+/// The caller can stop the build, before a datum and inside of its search.
+#[test]
+fn a_build_can_be_stopped() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // A short pilot, whose search takes a second or more.
+    let mut xyz = Vec::new();
+    for k in 0..3 {
+        for i in 0..120 {
+            let t = core::f64::consts::TAU * f64::from(i) / 120.0;
+            let r = 0.05 + 1e-5 * (2.0 * t).cos();
+            xyz.extend([r * t.cos(), r * t.sin(), 0.0025 * f64::from(k)]);
+        }
+    }
+    let sims = Simulators::from_association(&[&AlgId::parse("fit.cylinder.mc@1.0.0").unwrap()]).unwrap();
+    let (kind, nominal) = (MeasuredKind::Cylinder(CylinderSide::External), [0.0, 0.0, 1.0]);
+    let feature = MeasuredFeature { label: "A", xyz: &xyz, nominal, kind };
+    let asked = AtomicU32::new(0);
+    for after in [0, 1, 5, 20, 60] {
+        asked.store(0, Ordering::Relaxed);
+        let stop = || asked.fetch_add(1, Ordering::Relaxed) >= after;
+        let e = build_until(&[feature], &sims, &case("ab").row, &stop).unwrap_err();
+        assert_eq!(e.to_string(), "simulation_failed{A:cancelled}", "{after}");
+        // Each of the eight starts can ask once more.
+        let more = asked.load(Ordering::Relaxed) - after;
+        assert!(more <= 20, "it asked {more} times after the stop at {after}");
+    }
 }

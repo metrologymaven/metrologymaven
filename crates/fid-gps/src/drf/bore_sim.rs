@@ -132,10 +132,9 @@ pub fn accept_bore(label: &str, m: &MicCylinder, fixed: bool) -> Result<(FitResu
     Ok((accepted, ev))
 }
 
-fn fit(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<MicCylinder, SimError> {
-    let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
+fn fit(label: &str, pts: &PointsView<'_>, fixed: Option<V3>) -> Result<MicCylinder, SimError> {
     let region = MicParams::new(BORE_REGION, BORE_BOUNDARY);
-    fit_mic_cylinder(&pts, &bore_params(fixed), &region, Some(MIC_SEED)).map_err(|e| fit_error(label, e))
+    fit_mic_cylinder(pts, &bore_params(fixed), &region, Some(MIC_SEED)).map_err(|e| fit_error(label, e))
 }
 
 /// The largest empty cylinder in the trust region about the least-squares axis near `nominal`.
@@ -147,7 +146,17 @@ pub(super) fn fit_bore_near(pts: &PointsView<'_>, nominal: V3) -> Result<MicCyli
 /// The simulator of one bore, free (`fixed` `None`) or along a fixed direction: `fit_mic_cylinder` with
 /// [`bore_params`] and [`MIC_SEED`], then [`accept_bore`].
 pub fn simulate_bore(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<(FitResult, DatumEvidence), SimError> {
-    accept_bore(label, &fit(label, xyz, fixed)?, fixed.is_some())
+    let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
+    bore(label, &pts, fixed)
+}
+
+/// [`simulate_bore`] on a view.
+pub(super) fn bore(
+    label: &str,
+    pts: &PointsView<'_>,
+    fixed: Option<V3>,
+) -> Result<(FitResult, DatumEvidence), SimError> {
+    accept_bore(label, &fit(label, pts, fixed)?, fixed.is_some())
 }
 
 /// [`simulate_bore`] with the bounds on its axis, over the length of the points and, between the feet of two
@@ -158,9 +167,9 @@ pub fn simulate_bore_axis(
     fixed: Option<V3>,
     projected: Option<[V3; 2]>,
 ) -> Result<(FitResult, DatumEvidence, AxisSpan), SimError> {
-    let m = fit(label, xyz, fixed)?;
-    let (r, ev) = accept_bore(label, &m, fixed.is_some())?;
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
+    let m = fit(label, &pts, fixed)?;
+    let (r, ev) = accept_bore(label, &m, fixed.is_some())?;
     let span = mic_axis_span(&pts, &bore_params(fixed), &m, projected).map_err(|e| fit_error(label, e))?;
     Ok((r, ev, span))
 }
@@ -380,14 +389,13 @@ fn held(label: &str, side: CylinderSide, pts: &PointsView<'_>, hold: &Hold) -> R
 pub(super) fn across_z(
     label: &str,
     side: CylinderSide,
-    xyz: &[f64],
+    pts: &PointsView<'_>,
     z: V3,
     nominal: V3,
 ) -> Result<(V3, V3, DatumEvidence, AlgId), SimError> {
-    let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
-    let m = held(label, side, &pts, &Hold::Across { normal: z, near: nominal, height: None })?;
+    let m = held(label, side, pts, &Hold::Across { normal: z, near: nominal, height: None })?;
     let (_, mut ev) = accept_held(label, &m, Orientation::AboutZ)?;
-    ev.lean = accept_turn(label, &m, &pts)?;
+    ev.lean = accept_turn(label, &m, pts)?;
     let id = m.algorithm.to_string();
     let alg = AlgId::parse(&id).map_err(|_| SimError::UnsupportedSimulator { alg: id })?;
     Ok((m.point, m.direction, ev, alg))

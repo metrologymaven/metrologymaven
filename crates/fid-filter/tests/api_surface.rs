@@ -134,6 +134,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder", "MCC cylinder fit"),
     ("fid-fit/src/mic_cyl/mod.rs::fit_mic_cylinder_near", "MIC cylinder fit from a direction"),
     ("fid-fit/src/mic_cyl/mod.rs::fit_mic_cylinder_flagged", "MIC cylinder fit, given with its flag"),
+    ("fid-fit/src/mcc_cyl/mod.rs::fit_datum_cylinder", "MCC cylinder fit round a feature of known direction, for a datum"),
     ("fid-fit/src/mcc_cyl/mod.rs::fit_round_the_feature", "MCC cylinder fit among the axes that go through the feature"),
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder_from", "MCC cylinder fit from a given axis"),
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_circle2d", "MIC circle fit: every point is a row or checked"),
