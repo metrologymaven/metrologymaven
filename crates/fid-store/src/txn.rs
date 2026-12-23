@@ -130,7 +130,15 @@ pub enum RowOp {
     Insert { table: String, values: Vec<(String, Value)> },
     /// Insert, or update the non-key columns if a row with this key exists. Mutable tables only.
     Upsert { table: String, key: Vec<(String, Value)>, values: Vec<(String, Value)> },
+    /// Deletes the rows of the head cache that [`STRAY_HEADS`] finds. No other rows are ever deleted (D-134, 15).
+    DropStrayHeads,
 }
+
+/// The rows of `heads` that there is nothing to put right from: their branch has no entry. One that names an entry
+/// which is not there is not among them, for it can be all that tells of a lost one.
+pub const STRAY_HEADS: &str = "FROM heads WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.branch = heads.branch) \
+     AND (EXISTS (SELECT 1 FROM entries e WHERE e.hash = heads.entry_hash) OR typeof(entry_hash) <> 'text' \
+     OR length(entry_hash) <> 71 OR substr(entry_hash, 1, 7) <> 'sha256:' OR substr(entry_hash, 8) GLOB '*[^0-9a-f]*')";
 
 /// A blob waiting for the commit.
 #[derive(Debug, Clone)]
@@ -301,6 +309,8 @@ pub struct Store {
     /// Opened read-only from an import root with SQLite `immutable=1` (`open_at`): the
     /// project's `lock` must stay free of writers while it is read.
     immutable: bool,
+    /// What was found when the project was opened for reading.
+    found: Vec<StoreWarning>,
     /// State of the journal append claim ([`Store::claim_append`]): [`CLAIM_FREE`],
     /// [`CLAIM_HELD`] or [`CLAIM_POISONED`].
     append_claim: AtomicU8,
@@ -332,9 +342,9 @@ impl Store {
         Store::finish_open(location, lock, mode)
     }
 
-    /// What was found when the write lock was taken; nothing if the project is open for reading.
+    /// What was found when the project was opened, the write lock included if there is one.
     pub fn lock_warnings(&self) -> &[StoreWarning] {
-        self.lock.as_ref().map(Locked::warnings).unwrap_or_default()
+        self.lock.as_ref().map_or(&self.found, Locked::warnings)
     }
 
     /// Opens the project database for writing with a write lock the caller already holds
@@ -382,6 +392,7 @@ impl Store {
                 blobs,
                 mode: OpenMode::Read,
                 immutable: true,
+                found: Vec::new(),
                 append_claim: AtomicU8::new(CLAIM_FREE),
                 db: Mutex::new(db),
                 #[cfg(any(test, feature = "test-probe"))]
@@ -395,6 +406,9 @@ impl Store {
     }
 
     fn finish_open(location: ProjectLocation, mut lock: Option<Locked>, mode: OpenMode) -> Result<Store, TxnError> {
+        // Before SQLite looks at the files, for it leaves no trace of this.
+        let lost = !location.created() && crate::lost_log::is_lost(&location.root().join(crate::layout::DB_FILE));
+        let found = if lost { vec![StoreWarning::LogLost] } else { Vec::new() };
         let db = match (mode, lock.as_ref()) {
             (OpenMode::Write, Some(l)) => schema::open_write(&location, l)?,
             (OpenMode::Write, None) => return Err(StoreError::LockLost.into()),
@@ -409,6 +423,7 @@ impl Store {
         };
         if let Some(lock) = &mut lock {
             location.make_absent(lock)?;
+            ProjectLocation::warn(lock, &found);
         }
         Ok(Store {
             location,
@@ -416,6 +431,7 @@ impl Store {
             blobs,
             mode,
             immutable: false,
+            found,
             append_claim: AtomicU8::new(CLAIM_FREE),
             db: Mutex::new(db),
             #[cfg(any(test, feature = "test-probe"))]
@@ -429,13 +445,19 @@ impl Store {
     }
 
     /// Whether the store was opened `immutable` from a read-only folder ([`Store::open_at`]).
-    pub(crate) fn is_immutable(&self) -> bool {
+    pub fn is_immutable(&self) -> bool {
         self.immutable
     }
 
     /// The project folder.
     pub fn location(&self) -> &ProjectLocation {
         &self.location
+    }
+
+    /// Gives a project of an older layout the one of this build ([`crate::LAYOUT_VERSION`]). Whoever writes
+    /// what an older program cannot read calls it first (`CORE.STO.LAYOUT` REQ-015).
+    pub fn raise_layout(&self) -> Result<(), StoreError> {
+        self.location.raise_layout(self.lock.as_ref().ok_or(StoreError::LockLost)?)
     }
 
     /// The project's blob store (reads; writes belong in a transaction).
@@ -485,8 +507,21 @@ impl Store {
         let conn = guard.connection();
         conn.execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED")?;
         let out = f(conn);
+        if let Err(e) = &out {
+            self.note(e);
+        }
         reset(conn, self.mode)?;
         Ok(out?)
+    }
+
+    /// Notes a failure of the disk under the database for [`BlobStore::disk_error`].
+    fn note(&self, e: &rusqlite::Error) {
+        use rusqlite::ErrorCode::{CannotOpen, DiskFull, OutOfMemory, SystemIoFailure};
+        if let rusqlite::Error::SqliteFailure(e, _) = e {
+            if matches!(e.code, CannotOpen | DiskFull | OutOfMemory | SystemIoFailure) {
+                self.blobs.note(e.to_string());
+            }
+        }
     }
 
     /// Installs or removes a `CommitProbe` (tests only).
@@ -642,6 +677,12 @@ impl Txn<'_> {
         self
     }
 
+    /// Adds the deletion of the rows that [`STRAY_HEADS`] finds.
+    pub fn drop_stray_heads(&mut self) -> &mut Self {
+        self.rows.push(RowOp::DropStrayHeads);
+        self
+    }
+
     /// The pending blobs, in put order.
     pub fn pending_blobs(&self) -> &[PendingBlob] {
         &self.blobs
@@ -675,6 +716,15 @@ impl Txn<'_> {
     /// Commits: blobs durable first, then all rows in one SQLite transaction (module docs).
     /// On any error nothing of the rows is visible; blobs already put stay, unreferenced.
     pub fn commit(self) -> Result<Committed, TxnError> {
+        let store = self.store;
+        let done = self.try_commit();
+        if let Err(TxnError::Sqlite(e)) = &done {
+            store.note(e);
+        }
+        done
+    }
+
+    fn try_commit(self) -> Result<Committed, TxnError> {
         let store = self.store;
         if store.mode != OpenMode::Write {
             return Err(TxnError::ReadOnly);
@@ -774,6 +824,7 @@ fn statement(op: &RowOp) -> Result<(String, Vec<&Value>), TxnError> {
     let quote = |c: &str| format!("\"{c}\"");
     let placeholders = |n: usize| (1..=n).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
     match op {
+        RowOp::DropStrayHeads => Ok((format!("DELETE {STRAY_HEADS}"), Vec::new())),
         RowOp::Insert { table, values } => {
             check_table(table)?;
             let cols = check_columns(table, values.iter().map(|(c, _)| c.as_str()))?;
@@ -819,6 +870,7 @@ fn referenced_blobs(rows: &[RowOp]) -> Result<BTreeSet<Digest>, TxnError> {
     let mut out = BTreeSet::new();
     for op in rows {
         let (table, cols): (&str, Vec<&(String, Value)>) = match op {
+            RowOp::DropStrayHeads => continue,
             RowOp::Insert { table, values } => (table.as_str(), values.iter().collect()),
             RowOp::Upsert { table, key, values } => (table.as_str(), key.iter().chain(values.iter()).collect()),
         };

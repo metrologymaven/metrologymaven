@@ -298,6 +298,13 @@ impl StudyStore {
     /// The host has already authenticated the principal. Refuse raw paths
     /// even for humans before applying the bus's approved-root policy.
     pub fn declare(&mut self, principal: &Principal, roots: &Roots, params: &V) -> R<V> {
+        let bytes = Self::read(principal, roots, params)?;
+        self.accept(&bytes, None)
+    }
+
+    /// The bytes of the declaration that `params` names, for a caller that records what it reads and
+    /// then [declares](StudyStore::declare_bytes) the same bytes.
+    pub fn read(principal: &Principal, roots: &Roots, params: &V) -> R<Vec<u8>> {
         let V::Obj(p) = params else { return Err(Error::Import) };
         if p.len() != 1 {
             return Err(Error::Import);
@@ -309,7 +316,12 @@ impl StudyStore {
         let file = path.open_read().map_err(|_| Error::Import)?;
         let mut bytes = Vec::new();
         file.take((LIMIT + 1) as u64).read_to_end(&mut bytes).map_err(|_| Error::Import)?;
-        self.accept(&bytes, None)
+        Ok(bytes)
+    }
+
+    /// Declares the study in `bytes`, which are those of [`StudyStore::read`].
+    pub fn declare_bytes(&mut self, bytes: &[u8]) -> R<V> {
+        self.accept(bytes, None)
     }
     pub fn replay(&mut self, canonical: &[u8], event: &[u8]) -> R<V> {
         self.accept(canonical, Some(event))

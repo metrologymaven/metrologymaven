@@ -93,7 +93,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     }
     tmf::register(&mut reg).map_err(bad)?;
     if host.id == tmf::IMPORT {
-        return formats::import_3mf(host, view, tree, ctx, &value);
+        return formats::import_3mf(host, view, tree, ctx, &value, dry);
     }
     let p = tmf::export_params(&value).map_err(diagnostic)?;
     let mut env = ExportEnv::new(&reg, &roots, who(ctx));

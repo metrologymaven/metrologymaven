@@ -155,12 +155,12 @@ pub(crate) fn cmp_command_id(a: &CommandId, b: &CommandId) -> Ordering {
 /// Returns `true` iff `entry` is visible to progressive disclosure under `profile`.
 ///
 /// Defence-in-depth gate enforcing every concealment rule (`REQ-AUTO.MCP.DISC-003`, `-004`,
-/// `AUTO.SURF.ROOTS` REQ-006, D-035): excludes `M1`/`S1`/`A0`, `mcp_projection == none`,
+/// `AUTO.SURF.ROOTS` REQ-006, D-035): excludes `M1`/`S1`, `mcp_projection == none`,
 /// non-`mcp` exposure, `decide(...) == None`, `is_root_config`, and commands outside
 /// `profile.served`.
 pub fn is_visible_entry(entry: &CatalogEntry, profile: &ResolvedProfile) -> bool {
     let sp = &entry.projection;
-    if matches!(sp.side_effect, SideEffect::M1 | SideEffect::S1 | SideEffect::A0) {
+    if matches!(sp.side_effect, SideEffect::M1 | SideEffect::S1) {
         return false;
     }
     if sp.mcp_projection == McpProjection::None {
@@ -181,7 +181,7 @@ pub fn is_visible_entry(entry: &CatalogEntry, profile: &ResolvedProfile) -> bool
 
 /// Resolves `raw_command` through the single shared D-035 visibility gate.
 ///
-/// Returns `None` for invalid `CommandId` syntax, unknown commands, `M1`/`S1`/`A0`, `Never`,
+/// Returns `None` for invalid `CommandId` syntax, unknown commands, `M1`/`S1`, `Never`,
 /// non-`mcp`, root-configuring commands, and commands served only by another profile.
 pub fn resolve_visible_command<'a>(
     catalog: &'a SessionCatalog,
@@ -934,11 +934,12 @@ fn describe_tool_def() -> CValue {
             "properties",
             obj([
                 ("destructive_hint", obj([("type", s("boolean"))])),
+                ("open_world_hint", obj([("type", s("boolean"))])),
                 ("read_only_hint", obj([("type", s("boolean"))])),
                 ("request_only", obj([("type", s("boolean"))])),
             ]),
         ),
-        ("required", strs(&["destructive_hint", "read_only_hint", "request_only"])),
+        ("required", strs(&["destructive_hint", "open_world_hint", "read_only_hint", "request_only"])),
         ("type", s("object")),
     ]);
     let command_schema = obj([

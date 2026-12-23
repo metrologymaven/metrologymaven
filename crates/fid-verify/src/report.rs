@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// Version of the report format (`schema/verify-report-1.json`).
-pub const REPORT_VERSION: &str = "1.1.0";
+pub const REPORT_VERSION: &str = "1.2.0";
 /// `$id` of the published schema.
 pub const SCHEMA_ID: &str = "https://metrologymaven.io/schema/verify-report-1.json";
 /// Name of the tool in the report.

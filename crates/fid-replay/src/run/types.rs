@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use fid_canon::CValue;
-use fid_journal::{EntryHeader, EntryPayload, Field, HeaderBody, Salt, FIRST_SEQ};
+use fid_journal::{EntryHeader, EntryPayload, Field, HeaderBody, ReplayRecord, Salt, FIRST_SEQ};
 use fid_registry::decl::rt::AlgorithmId;
 use fid_registry::MigratorRecord;
 use fid_types::text::is_forbidden_char;
@@ -18,8 +18,8 @@ use crate::classify::{
 };
 use crate::snapshot::EventBody;
 use crate::subst::{
-    ObservationSource, RecordedObservation, RecordedSpan, RecordedStep, StepPayload, MAX_OBSERVATIONS_PER_STEP,
-    MAX_STEPS,
+    ObservationKind, ObservationSource, RecordedObservation, RecordedSpan, RecordedStep, StepPayload, Storage,
+    MAX_OBSERVATIONS_PER_STEP, MAX_STEPS,
 };
 
 /// Principal subject identifier reserved for the replay engine (`CORE.BUS.PIPE.VALID`,
@@ -57,7 +57,7 @@ pub const DEFAULT_MAX_EVENTS_PER_STEP: usize = 4096;
 /// Default maximum outputs produced or compared in a single step.
 pub const DEFAULT_MAX_OUTPUTS_PER_STEP: usize = 4096;
 /// Default maximum decisions recorded or compared in a single step.
-pub const DEFAULT_MAX_DECISIONS_PER_STEP: usize = 4096;
+pub const DEFAULT_MAX_DECISIONS_PER_STEP: usize = MAX_PER_STEP_CAP;
 /// Default maximum decision limits checked in a single step.
 pub const DEFAULT_MAX_LIMITS_PER_STEP: usize = 4096;
 /// Default maximum byte length of error strings captured per step.
@@ -658,7 +658,15 @@ impl ReplayEntry {
 
 /// Converts one [`ReplayEntry`] into a [`RecordedStep`] for `CORE.RPL.EXEC.SUBST`
 /// (`ObservationSource` / `preflight`), fulfilling the mapping deferred by `CORE.RPL.EXEC.SUBST`.
+///
+/// Whichever source the entry comes from, a command whose payload is present and holds no replay
+/// record, or one with a gap, becomes a step that cannot be replayed (REQ-CORE.RPL.EXEC.SUBST-009,
+/// D-076, 12).
 pub fn entry_to_recorded_step(entry: &ReplayEntry) -> Result<RecordedStep, RunError> {
+    convert(entry, true)
+}
+
+fn convert(entry: &ReplayEntry, ask_for_record: bool) -> Result<RecordedStep, RunError> {
     if entry.header.seq < FIRST_SEQ {
         return Err(RunError::SpanInvalid(format!("entry seq {} is below FIRST_SEQ ({FIRST_SEQ})", entry.header.seq)));
     }
@@ -681,27 +689,86 @@ pub fn entry_to_recorded_step(entry: &ReplayEntry) -> Result<RecordedStep, RunEr
                     entry.header.seq, cmd.id, cmd.major, e
                 ))
             })?;
-            (Some(id), Some(Digest::from_bytes(entry.header.manifests.kernel.0)))
+            (Some(id), Some(Digest::from_bytes(entry.header.manifests.attested_or_none().0)))
         }
         HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_) | HeaderBody::HeadMove(_) => (None, None),
     };
-    let payload = entry
+    let mut payload = entry
         .payload
         .as_ref()
         .map(|p| StepPayload { salts: p.salts.clone(), inline: entry.inline_observations.clone() });
-    Ok(RecordedStep {
-        seq: entry.header.seq,
-        entry: entry_hash,
-        command,
-        kernel,
-        observations: entry.observations.clone(),
-        payload,
-    })
+    let mut observations = entry.observations.clone();
+    if let (Some(p), Some(step), true) = (&entry.payload, &mut payload, ask_for_record && command.is_some()) {
+        match recorded(p, entry.header.seq)? {
+            Err(gaps) => {
+                let (marker, bytes) = RecordedObservation::unrecorded(&gaps);
+                step.inline.insert(marker.digest, bytes);
+                observations = vec![marker];
+            }
+            // The header commits to the record and not to what a span source says beside it.
+            Ok(record) => {
+                let (found, inline) = observations_of(&record, entry.header.seq)?;
+                if entry.recorded_decisions != record.decisions || (!observations.is_empty() && observations != found) {
+                    let why = format!("entry {}: the span source and the replay record differ", entry.header.seq);
+                    return Err(RunError::SpanInvalid(why));
+                }
+                step.inline.extend(inline);
+                observations = found;
+            }
+        }
+    }
+    Ok(RecordedStep { seq: entry.header.seq, entry: entry_hash, command, kernel, observations, payload })
+}
+
+/// The complete replay record in `payload`, or the gaps of one that is not, `""` if there is none.
+pub(super) fn recorded(payload: &EntryPayload, seq: u64) -> Result<Result<ReplayRecord, String>, RunError> {
+    let Some(value) = payload.values.get(&Field::Replay) else { return Ok(Err(String::new())) };
+    let record = ReplayRecord::from_value(value)
+        .map_err(|e| RunError::SpanInvalid(format!("entry {seq}: replay record: {e}")))?;
+    if record.is_complete() {
+        return Ok(Ok(record));
+    }
+    let gaps: Vec<&str> = record.gaps.iter().map(String::as_str).collect();
+    Ok(Err(gaps.join(",")))
+}
+
+type Observed = (Vec<RecordedObservation>, BTreeMap<Digest, Vec<u8>>);
+
+/// The observations of `record` and the bytes of those that are in it.
+pub(super) fn observations_of(record: &ReplayRecord, seq: u64) -> Result<Observed, RunError> {
+    let bad = |e: &dyn fmt::Display| RunError::SpanInvalid(format!("entry {seq}: replay record: {e}"));
+    let mut inline = BTreeMap::new();
+    let mut out = Vec::with_capacity(record.observations.len());
+    for o in &record.observations {
+        let kind = ObservationKind::parse(o.kind()).map_err(|e| bad(&e))?;
+        let digest = Digest::from_bytes(o.digest().map_err(|e| bad(&e))?.0);
+        let storage = match o.inline_bytes().map_err(|e| bad(&e))? {
+            Some(bytes) => {
+                inline.insert(digest, bytes);
+                Storage::Inline
+            }
+            None => Storage::Blob,
+        };
+        out.push(RecordedObservation { kind, digest, storage });
+    }
+    Ok((out, inline))
 }
 
 /// Converts a slice of [`ReplayEntry`] values into a validated [`RecordedSpan`] for
 /// [`ObservationSource`] and [`crate::subst::preflight`].
 pub fn span_to_recorded_span(entries: &[ReplayEntry]) -> Result<RecordedSpan, RunError> {
+    convert_span(entries, true)
+}
+
+/// [`span_to_recorded_span`] that takes an entry without a replay record as one that observed
+/// nothing. Only a test that wrote its entries itself can know that; any other replay would report
+/// entries of older programs as identical although nobody recorded what they read.
+#[cfg(feature = "test-support")]
+pub fn span_to_recorded_span_trusting(entries: &[ReplayEntry]) -> Result<RecordedSpan, RunError> {
+    convert_span(entries, false)
+}
+
+fn convert_span(entries: &[ReplayEntry], ask_for_record: bool) -> Result<RecordedSpan, RunError> {
     if entries.len() > MAX_STEPS {
         return Err(RunError::LimitExceeded(format!(
             "span has {} entries, exceeds MAX_STEPS ({MAX_STEPS})",
@@ -710,7 +777,7 @@ pub fn span_to_recorded_span(entries: &[ReplayEntry]) -> Result<RecordedSpan, Ru
     }
     let mut steps = Vec::with_capacity(entries.len());
     for entry in entries {
-        steps.push(entry_to_recorded_step(entry)?);
+        steps.push(convert(entry, ask_for_record)?);
     }
     RecordedSpan::new(steps).map_err(|e| RunError::SpanInvalid(e.to_string()))
 }

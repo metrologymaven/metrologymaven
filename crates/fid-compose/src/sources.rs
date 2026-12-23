@@ -98,6 +98,8 @@ impl fmt::Debug for ProjectParts {
 pub struct FreeParts {
     pub displays: crate::views::interactive::Displays,
     pub inspection: Arc<crate::inspection::Inputs>,
+    /// Whether the host supplied `inspection`; no entry holds it (D-076).
+    pub(crate) host_inspection: bool,
     pub(crate) catalog_path: Option<std::path::PathBuf>,
     /// Set only by project composition, never from command parameters.
     pub project_root: Option<Arc<std::path::PathBuf>>,
@@ -112,6 +114,9 @@ pub struct FreeParts {
     /// The recording of the open project.
     pub live: crate::capture::session::Live,
     pub(crate) life: crate::lifecycle::LifeParts,
+    /// The version of the program, for session headers and for the texts that name it. A handler asks
+    /// [`crate::observe::program_version`], because a replay has the recorded one.
+    pub(crate) version: Arc<str>,
 }
 
 /// Registers a crate's handlers for an open project.
@@ -210,7 +215,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 48] = [
+pub const HANDLER_SOURCES: [HandlerSource; 49] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -246,6 +251,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 48] = [
     reads!("fid-ors", crate::uncertainty::suites),
     src("fid-overlay", crate::scan::overlay),
     src("fid-pick", crate::views::interactive::picks),
+    src("fid-pkg", crate::package::register),
     src("fid-profile-cmd", none),
     src("fid-program", crate::programs::check),
     src("fid-program-rec", crate::programs::records),
@@ -326,8 +332,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.set_view_block@1", "no project capture index and report backend adapter yet"),
     ("report.show_page_layout@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
-    // The bus writes this entry itself, and nobody calls it.
-    ("request.file_request@1", "no handler in fid-bus"),
     ("settings.list_values@1", "no handler in fid-store"),
     ("settings.reset_value@1", "no handler in fid-store"),
     ("settings.set_admin_value@1", "no handler in fid-store"),

@@ -412,7 +412,7 @@ fn ac2_raw_paths_by_principal() {
     let ctx = UpgradeContext {
         stream: "record".into(),
         branch: "main".into(),
-        manifests: Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]) },
+        manifests: Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]), kernel_state: None },
     };
     cli.grant = Some(table.commit_upgrade(confirmed, &mut NoJournal, &ctx).unwrap());
     let human = table.derive_principal(&cli).unwrap();

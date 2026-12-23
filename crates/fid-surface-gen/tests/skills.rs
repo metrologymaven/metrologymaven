@@ -15,7 +15,7 @@ fn read(path: &str) -> Vec<u8> {
 fn ac1_the_generated_skill_equals_the_golden() {
     let manifest = read("fixtures/manifest/guides.json");
     let profile = "format = \"fid.mcp-profile\"\nversion = 1\nname = \"core\"\ntitle = \"Fixture\"\n\
-                   domains = [\"demo\"]\ncommands = []\nfront_door = []\n";
+                   domains = [\"demo\", \"request\"]\ncommands = []\nfront_door = []\n";
     let profiles = Some(vec![parse_profile_bytes("core.toml", profile.as_bytes()).unwrap()]);
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("surface-gen-skills");
     let _ = fs::remove_dir_all(&out);

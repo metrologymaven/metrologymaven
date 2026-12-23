@@ -75,7 +75,7 @@ fn conversion_and_copy(side: usize, count: u32, limit: u32) {
     let access = roots("work", "export", &base);
     let mut recent = RecentProjects::new();
     let d = fid_canon::digest_bytes(b"scan");
-    let manifests = fid_journal::entry::Manifests { kernel: d, registry: d };
+    let manifests = fid_journal::entry::Manifests { kernel: d, registry: d, kernel_state: None };
     let clock = Arc::new(fid_journal::append::SystemClock);
     let (origin, created) = create_project(
         &actor,

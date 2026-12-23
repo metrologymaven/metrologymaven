@@ -334,7 +334,7 @@ fn version_and_help() {
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(
         (out.code, text(&out.stdout)),
-        (0, &*format!("fid-verify {version}, report 1.1.0, package format 1.0.0\n"))
+        (0, &*format!("fid-verify {version}, report 1.2.0, package format 1.0.0\n"))
     );
     let v = parse(&program(&["--version", "--json"]).stdout).unwrap();
     assert_eq!(canon(at(&v, "package_format_versions")), "[\"1.0.0\"]");

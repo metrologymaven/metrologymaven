@@ -1,27 +1,27 @@
 //! Class, principal and human-only matrix. Spec node `CORE.BUS.POL.CLASS`.
 //!
 //! A check of the authorise stage: a fixed table from (principal kind, side-effect
-//! class, `human_only`) to allow or a `policy` refusal. It encodes
+//! class, `human_only`) to allow or a `policy` refusal. The class of a command says what it
+//! does, not who may call it (D-072):
 //!
-//! - the CONSTITUTION §3 bans: only a `human` principal may run an M1, S1, W3 or A0
-//!   command; every other kind gets `policy/class_forbidden` (REQ-001, REQ-003);
-//! - the D-031 `human_only` rule: a command whose definition has `human_only: true` is
-//!   refused for every non-human principal with `policy/human_only`, whatever its class
-//!   (REQ-002; the rule names agent and script, and this table also refuses service,
-//!   device and system, failing closed);
-//! - the §3.1 job-cancel rule as a policy hook ([`authorise_cancel`]): a principal may
-//!   cancel its own job, a human any job; otherwise `policy/not_job_owner` (REQ-004).
-//!
-//! The class ban is checked before `human_only`: an agent invoking a human-only W3
-//! command outside the request path gets `class_forbidden`.
+//! - a person, a script and an agent may run every command, whatever its class and whatever
+//!   `human_only` says, except that only a `human` principal may run an M1 (motion) or an S1
+//!   (signature in the name of a person) command: `policy/class_forbidden` (REQ-001, REQ-002);
+//! - a `service`, `device` or `system` principal is none of the three. It keeps the bans of
+//!   CONSTITUTION §3 for M1, S1, W3 and A0 (`policy/class_forbidden`) and for `human_only`
+//!   commands (`policy/human_only`) (REQ-003);
+//! - what the administrator of the computer decides stays with the administrator (D-101,
+//!   D-112): a command of `fid_registry::RESERVED_COMMANDS` is `policy/class_forbidden`
+//!   for every principal but a person;
+//! - a person, a script and an agent may cancel any job, everybody else only a job of their
+//!   own; otherwise `policy/not_job_owner` ([`authorise_cancel`], REQ-004).
 //!
 //! Order with the projection check (maintainer decision on #328): for an MCP channel or any
-//! `agent` principal, the projection check of `CORE.BUS.POL.PROJ` comes first, so a
-//! `request_only` or `human_only` call (including every W3 call, whose class ceiling is
-//! `request_only`) becomes a pending request and never reaches this table; only calls that
-//! the projection lets run are checked here. An approval (`approval_of`) is checked here
-//! with the approving human as principal. `policy::projection::authorise` is the one entry
-//! point that applies both checks in this order.
+//! `agent` principal, the projection check of `CORE.BUS.POL.PROJ` comes first, so an M1, S1 or
+//! administrator command is unknown to them and never reaches this table. An approval
+//! (`approval_of`) is checked here with the one who approves as principal.
+//! `policy::projection::authorise` is the one entry point that applies both checks in this
+//! order.
 //!
 //! [`class_rule`] is one `match` with an explicit arm for each of the 6 x 11 x 2 = 132
 //! combinations and no wildcard (REQ-005). The module denies the wildcard lints, and the
@@ -37,7 +37,7 @@
 use crate::error::{BusError, Detail, PolicyReason};
 use crate::principal::{Principal, PrincipalKind, PrincipalRef};
 use fid_canon::{to_canonical_bytes, CValue, CanonError};
-use fid_registry::CommandDef;
+use fid_registry::{is_reserved_command, CommandDef};
 use fid_types::SideEffect;
 use std::collections::BTreeMap;
 
@@ -81,31 +81,31 @@ pub const fn class_rule(kind: PrincipalKind, class: SideEffect, human_only: bool
         (P::Human, C::S1, false) => ALLOW, (P::Human, C::S1, true) => ALLOW,
         (P::Human, C::A0, false) => ALLOW, (P::Human, C::A0, true) => ALLOW,
 
-        // agent: CONSTITUTION §3 ban (REQ-001), then D-031 human_only (REQ-002).
-        (P::Agent, C::R0, false) => ALLOW, (P::Agent, C::R0, true) => HUMAN,
-        (P::Agent, C::R1, false) => ALLOW, (P::Agent, C::R1, true) => HUMAN,
-        (P::Agent, C::W1, false) => ALLOW, (P::Agent, C::W1, true) => HUMAN,
-        (P::Agent, C::W2, false) => ALLOW, (P::Agent, C::W2, true) => HUMAN,
-        (P::Agent, C::W3, false) => CLASS, (P::Agent, C::W3, true) => CLASS,
-        (P::Agent, C::X1, false) => ALLOW, (P::Agent, C::X1, true) => HUMAN,
-        (P::Agent, C::I1, false) => ALLOW, (P::Agent, C::I1, true) => HUMAN,
-        (P::Agent, C::D1, false) => ALLOW, (P::Agent, C::D1, true) => HUMAN,
+        // agent: the steps of a person, but no motion and no signature (D-072, REQ-001, REQ-002).
+        (P::Agent, C::R0, false) => ALLOW, (P::Agent, C::R0, true) => ALLOW,
+        (P::Agent, C::R1, false) => ALLOW, (P::Agent, C::R1, true) => ALLOW,
+        (P::Agent, C::W1, false) => ALLOW, (P::Agent, C::W1, true) => ALLOW,
+        (P::Agent, C::W2, false) => ALLOW, (P::Agent, C::W2, true) => ALLOW,
+        (P::Agent, C::W3, false) => ALLOW, (P::Agent, C::W3, true) => ALLOW,
+        (P::Agent, C::X1, false) => ALLOW, (P::Agent, C::X1, true) => ALLOW,
+        (P::Agent, C::I1, false) => ALLOW, (P::Agent, C::I1, true) => ALLOW,
+        (P::Agent, C::D1, false) => ALLOW, (P::Agent, C::D1, true) => ALLOW,
         (P::Agent, C::M1, false) => CLASS, (P::Agent, C::M1, true) => CLASS,
         (P::Agent, C::S1, false) => CLASS, (P::Agent, C::S1, true) => CLASS,
-        (P::Agent, C::A0, false) => CLASS, (P::Agent, C::A0, true) => CLASS,
+        (P::Agent, C::A0, false) => ALLOW, (P::Agent, C::A0, true) => ALLOW,
 
-        // script: REQ-003 ban, then D-031 human_only (REQ-002).
-        (P::Script, C::R0, false) => ALLOW, (P::Script, C::R0, true) => HUMAN,
-        (P::Script, C::R1, false) => ALLOW, (P::Script, C::R1, true) => HUMAN,
-        (P::Script, C::W1, false) => ALLOW, (P::Script, C::W1, true) => HUMAN,
-        (P::Script, C::W2, false) => ALLOW, (P::Script, C::W2, true) => HUMAN,
-        (P::Script, C::W3, false) => CLASS, (P::Script, C::W3, true) => CLASS,
-        (P::Script, C::X1, false) => ALLOW, (P::Script, C::X1, true) => HUMAN,
-        (P::Script, C::I1, false) => ALLOW, (P::Script, C::I1, true) => HUMAN,
-        (P::Script, C::D1, false) => ALLOW, (P::Script, C::D1, true) => HUMAN,
+        // script: as an agent.
+        (P::Script, C::R0, false) => ALLOW, (P::Script, C::R0, true) => ALLOW,
+        (P::Script, C::R1, false) => ALLOW, (P::Script, C::R1, true) => ALLOW,
+        (P::Script, C::W1, false) => ALLOW, (P::Script, C::W1, true) => ALLOW,
+        (P::Script, C::W2, false) => ALLOW, (P::Script, C::W2, true) => ALLOW,
+        (P::Script, C::W3, false) => ALLOW, (P::Script, C::W3, true) => ALLOW,
+        (P::Script, C::X1, false) => ALLOW, (P::Script, C::X1, true) => ALLOW,
+        (P::Script, C::I1, false) => ALLOW, (P::Script, C::I1, true) => ALLOW,
+        (P::Script, C::D1, false) => ALLOW, (P::Script, C::D1, true) => ALLOW,
         (P::Script, C::M1, false) => CLASS, (P::Script, C::M1, true) => CLASS,
         (P::Script, C::S1, false) => CLASS, (P::Script, C::S1, true) => CLASS,
-        (P::Script, C::A0, false) => CLASS, (P::Script, C::A0, true) => CLASS,
+        (P::Script, C::A0, false) => ALLOW, (P::Script, C::A0, true) => ALLOW,
 
         // service: REQ-003 ban, then human_only (fail closed).
         (P::Service, C::R0, false) => ALLOW, (P::Service, C::R0, true) => HUMAN,
@@ -154,25 +154,25 @@ pub const fn class_rule(kind: PrincipalKind, class: SideEffect, human_only: bool
 /// Pure; commits nothing. Errors: `policy/class_forbidden`, `policy/human_only`.
 pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), BusError> {
     let kind = principal.kind();
+    if is_reserved_command(&def.id, def.major) && kind != PrincipalKind::Human {
+        return Err(BusError::Policy(
+            PolicyReason::ClassForbidden,
+            Detail::new(&format!(
+                "{}@{} is for the person or the administrator of the computer alone; a {} principal may not",
+                def.id,
+                def.major,
+                kind.as_str()
+            )),
+        ));
+    }
     match class_rule(kind, def.side_effect, def.human_only) {
         ClassRule::Allow => Ok(()),
         ClassRule::Refuse(reason) => {
             let what = if reason == PolicyReason::HumanOnly { "the human-only command" } else { "the command" };
-            // A person at the command line is a script to the bus, and has to learn why.
-            let way_on = match (reason, kind) {
-                (PolicyReason::HumanOnly, PrincipalKind::Script) if def.id == "journal.promote_branch" => {
-                    "; it needs the confirmation of a person, which this version cannot take yet \
-                     (docs/cli/connect-an-agent.md says what you can do instead)"
-                }
-                (PolicyReason::HumanOnly, PrincipalKind::Script) => {
-                    "; it needs the confirmation of a person, which this version cannot take yet"
-                }
-                _ => "",
-            };
             Err(BusError::Policy(
                 reason,
                 Detail::new(&format!(
-                    "a {} principal may not invoke {what} {}@{} (class {}){way_on}",
+                    "a {} principal may not invoke {what} {}@{} (class {})",
                     kind.as_str(),
                     def.id,
                     def.major,
@@ -184,21 +184,16 @@ pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), Bu
 }
 
 /// The job-cancel rule of CONSTITUTION §3.1 (REQ-004), a policy hook for
-/// `job.cancel_job@1`: a `human` may cancel any job; any other principal only a job whose
-/// recorded owner is itself, compared by kind and identity ([`PrincipalRef`]), so `alice`
-/// as `agent` does not own a job of `alice` as `script`.
+/// `job.cancel_job@1`: a person, a script or an agent may cancel any job (D-072); a `service`,
+/// `device` or `system` principal only a job whose recorded owner is itself, compared by kind
+/// and identity ([`PrincipalRef`]).
 ///
 /// `recorded_owner` must be the principal the job service recorded when the job was
-/// submitted, never a value taken from the request. `None` (no recorded owner) is open to a
-/// human only. Error: `policy/not_job_owner`.
+/// submitted, never a value taken from the request. Error: `policy/not_job_owner`.
 pub fn authorise_cancel(caller: &Principal, recorded_owner: Option<&PrincipalRef>) -> Result<(), BusError> {
     let may_cancel_others = match caller.kind() {
-        PrincipalKind::Human => true,
-        PrincipalKind::Agent
-        | PrincipalKind::Script
-        | PrincipalKind::Service
-        | PrincipalKind::Device
-        | PrincipalKind::System => false,
+        PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script => true,
+        PrincipalKind::Service | PrincipalKind::Device | PrincipalKind::System => false,
     };
     if may_cancel_others {
         return Ok(());
@@ -209,10 +204,7 @@ pub fn authorise_cancel(caller: &Principal, recorded_owner: Option<&PrincipalRef
     } else {
         Err(BusError::Policy(
             PolicyReason::NotJobOwner,
-            Detail::new(&format!(
-                "a {} principal may cancel only its own jobs; a human may cancel any job",
-                caller.kind().as_str()
-            )),
+            Detail::new(&format!("a {} principal may cancel only its own jobs", caller.kind().as_str())),
         ))
     }
 }

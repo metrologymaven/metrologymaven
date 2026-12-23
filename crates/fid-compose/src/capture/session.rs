@@ -16,7 +16,7 @@ use fid_bus::{
     error::{BusError, Detail, PolicyReason},
     handler::{Event, EventType, Handler, HandlerCtx, HandlerError, StateView, ValidParams},
 };
-use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort};
+use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, CancelFlag};
 use fid_canon::CValue as V;
 use fid_capture::rec::{
     policy::{RecordingPolicy, UtcInstant},
@@ -334,8 +334,15 @@ impl Handler for Session {
         &self,
         view: &dyn StateView,
         p: &ValidParams,
-        _: &HandlerCtx,
+        ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
+        // Their definitions say `human_only`, which the bus alone does not hold everybody to. It does count here:
+        // whether a recording runs is a person's decision, and only a person's session feeds one.
+        let decides = matches!(self.id.as_str(), START_RECORDING | STOP_RECORDING);
+        if decides && ctx.principal().kind() != fid_bus::principal::PrincipalKind::Human {
+            let why = format!("{}: only a person starts and stops a recording", self.id);
+            return Err(BusError::Policy(PolicyReason::HumanOnly, Detail::new(&why)).into());
+        }
         let args = Args::of(p.value())?;
         let result = match self.id.as_str() {
             START_RECORDING => self.start(&args)?,
@@ -354,10 +361,16 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Makes the call and does what a recording needs around it.
-pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy, asked: &BusCall) -> ApiReply {
+pub(crate) fn call(
+    port: &mut dyn BusPort,
+    live: &Live,
+    policy: &RecordingPolicy,
+    asked: &BusCall,
+    cancel: &Arc<dyn CancelFlag>,
+) -> ApiReply {
     // Segments are attached for the person whose session is recorded, never for an agent.
     if port.principal_kind() != PrincipalKind::Human {
-        return port.call(asked);
+        return port.call_cancellable(asked, Arc::clone(cancel));
     }
     // Under a mandate nothing a person does in a host that shows a viewport goes unrecorded.
     if policy.current().mandated()
@@ -403,12 +416,12 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
                 let wait = missing("StopWaits: segments of the recording cannot be stored yet; stop again after that");
                 return match to_api_error(&wait, ApiStage::Handler) {
                     Ok(e) => live.report(ApiReply::Failed(e)),
-                    Err(_) => port.call(asked),
+                    Err(_) => port.call_cancellable(asked, Arc::clone(cancel)),
                 };
             }
         }
     }
-    let reply = port.call(asked);
+    let reply = port.call_cancellable(asked, Arc::clone(cancel));
     if let ApiReply::Committed { result: Some(V::Obj(b)), .. } = &reply {
         match command {
             START_RECORDING => {

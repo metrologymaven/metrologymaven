@@ -1,4 +1,4 @@
-fid-verify 0.0.0-test, report 1.1.0
+fid-verify 0.0.0-test, report 1.2.0
 FAIL (exit code 1)
 package     format 1.0.0, tier results, 1 file, intact
 signatures  none

@@ -207,7 +207,7 @@ fn report_forms_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-run` declares `program.run@1` and `project.finalise_run@1` of AUTO.RUN.EXEC and the three
 /// batch commands of AUTO.RUN.BATCH.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 48] = [
+pub const SOURCES: [Source; 49] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -256,6 +256,7 @@ pub const SOURCES: [Source; 48] = [
     },
     Source { krate: "fid-overlay", defs: fid_view_defs::scan::colormap },
     Source { krate: "fid-pick", defs: fid_view_defs::pick::command_defs },
+    Source { krate: "fid-pkg", defs: fid_pkg::content::export::command_defs },
     Source { krate: "fid-profile-cmd", defs: fid_profile_cmd::command_defs },
     Source { krate: "fid-program", defs: fid_program::command_defs },
     Source { krate: "fid-program-rec", defs: program_rec_defs },
@@ -547,6 +548,11 @@ pub fn build(sources: &[Source], catalogue: &Catalogue) -> Result<Export, BuildE
 }
 
 /// [`build`] over [`SOURCES`].
+///
+/// It is built when the program starts, once per process, and not by a build script. A script would need every
+/// crate that declares a command as a build dependency: 86 of the 120 crates of the program would be compiled
+/// twice, to save less than a tenth of a second at the start (measured in December 2026). What a call needs of
+/// the manifest is kept small instead: `fid_compose::workspace_tree_for` makes the command tree of one noun.
 pub fn build_workspace(catalogue: &Catalogue) -> Result<Export, BuildError> {
     build(&SOURCES, catalogue)
 }

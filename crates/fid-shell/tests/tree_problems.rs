@@ -90,7 +90,7 @@ impl BusPort for RecordingBusPort {
         Ok(())
     }
 
-    fn call(&mut self, call: &BusCall) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
         self.call_count.fetch_add(1, Ordering::SeqCst);
         self.calls.lock().expect("lock calls").push((call.command.clone(), call.params.clone()));
         if let Some((ref _code, ref detail)) = self.fail_with {
@@ -208,6 +208,7 @@ fn make_surface_projection(
         mcp_projection,
         side_effect,
         determinism: Determinism::D0,
+        hints: fid_surface::hints::hints(cmd, side_effect, &[], false, false),
         human_only,
         params: required_params
             .iter()
@@ -1248,7 +1249,7 @@ fn finding1_sync_scene_graph_with_diagnostics_deduplicates_projector_failed_and_
 }
 
 #[test]
-fn finding2_command_requires_human_enforces_x1_and_d1_for_agents_without_manifest() {
+fn finding2_only_signing_and_motion_require_a_human_without_manifest() {
     let custom_cat = br#"{
       "version": "fix-catalogue@1",
       "entries": [{
@@ -1300,58 +1301,42 @@ fn finding2_command_requires_human_enforces_x1_and_d1_for_agents_without_manifes
     )
     .expect("palette index");
 
-    // manifest: None + Some(&palette_index) under PrincipalKind::Agent MUST mark X1 & D1 requires_human = true.
-    let agent_res = service.resolve_fixes_for_principal(
-        "decide.rule_missing",
-        &FixContext::new(),
-        Some(&palette_index),
-        None,
-        PrincipalKind::Agent,
-    );
-    assert_eq!(agent_res.actions.len(), 3);
-    assert!(agent_res.actions[0].requires_human, "X1 must require human for Agent even when manifest is None");
-    assert!(agent_res.actions[1].requires_human, "D1 must require human for Agent even when manifest is None");
-    assert!(!agent_res.actions[2].requires_human, "W1 without human_only remains agent-callable");
+    // An agent may send data and probe as a person may (D-072), also when no manifest is there.
+    let ui_text = CatalogUiText::bundled_english();
+    let resolve = |index: &PaletteIndex, principal| {
+        service.resolve_fixes_for_principal("decide.rule_missing", &FixContext::new(), Some(index), None, principal)
+    };
+    for principal in [PrincipalKind::Agent, PrincipalKind::Human] {
+        let res = resolve(&palette_index, principal);
+        assert_eq!(res.actions.len(), 3);
+        assert!(res.actions.iter().all(|a| !a.requires_human), "{principal:?}");
+        let (port, _, calls) = RecordingBusPort::new(principal);
+        let mut bus = ShellBus::new(Box::new(port));
+        for action in &res.actions[..2] {
+            let act = FixService::execute_fix(action, Some(&palette_index), None, &ui_text, &mut bus);
+            assert!(matches!(act, FixActivation::Submitted(_)), "{principal:?}: {act:?}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
 
-    // Agent ShellBus WITHOUT .with_projection(...) MUST return FixActivation::RequiresHuman with 0 bus calls!
+    // Signing and motion stay with a person: marked, and never sent to the bus of an agent.
+    let gated = PaletteIndex::from_commands(
+        Digest::from_bytes([0x58; 32]),
+        vec![mk_def("decide.egress_sync@1", SideEffect::S1), mk_def("decide.probe_move@1", SideEffect::M1)],
+        &scope,
+    )
+    .expect("palette index");
     let (agent_port, _, agent_calls) = RecordingBusPort::new(PrincipalKind::Agent);
     let mut agent_bus = ShellBus::new(Box::new(agent_port));
-    let ui_text = CatalogUiText::bundled_english();
-
-    for idx in [0usize, 1usize] {
-        let act =
-            FixService::execute_fix(&agent_res.actions[idx], Some(&palette_index), None, &ui_text, &mut agent_bus);
-        assert!(
-            matches!(act, FixActivation::RequiresHuman { .. }),
-            "expected RequiresHuman for action {idx} without manifest, got {act:?}"
-        );
+    // Resolved where nobody had to be asked, then run against the index that has the gate, is refused as well.
+    for res in [resolve(&gated, PrincipalKind::Agent), resolve(&palette_index, PrincipalKind::Human)] {
+        for action in &res.actions[..2] {
+            let act = FixService::execute_fix(action, Some(&gated), None, &ui_text, &mut agent_bus);
+            assert!(matches!(act, FixActivation::RequiresHuman { .. }), "{act:?}");
+        }
     }
-    assert_eq!(agent_calls.load(Ordering::SeqCst), 0, "X1/D1 must not reach ShellBus under Agent principal");
-
-    // Even if resolved under Human principal first, executing on an Agent ShellBus without manifest MUST still gate!
-    let human_res = service.resolve_fixes_for_principal(
-        "decide.rule_missing",
-        &FixContext::new(),
-        Some(&palette_index),
-        None,
-        PrincipalKind::Human,
-    );
-    assert!(!human_res.actions[0].requires_human, "Human principal can invoke X1 directly");
-    assert!(!human_res.actions[1].requires_human, "Human principal can invoke D1 directly");
-    let act_x1 = FixService::execute_fix(&human_res.actions[0], Some(&palette_index), None, &ui_text, &mut agent_bus);
-    let act_d1 = FixService::execute_fix(&human_res.actions[1], Some(&palette_index), None, &ui_text, &mut agent_bus);
-    assert!(matches!(act_x1, FixActivation::RequiresHuman { .. }));
-    assert!(matches!(act_d1, FixActivation::RequiresHuman { .. }));
-    assert_eq!(agent_calls.load(Ordering::SeqCst), 0);
-
-    // Human principal CAN execute X1 and D1 cleanly.
-    let (human_port, _, human_calls) = RecordingBusPort::new(PrincipalKind::Human);
-    let mut human_bus = ShellBus::new(Box::new(human_port));
-    let h_x1 = FixService::execute_fix(&human_res.actions[0], Some(&palette_index), None, &ui_text, &mut human_bus);
-    let h_d1 = FixService::execute_fix(&human_res.actions[1], Some(&palette_index), None, &ui_text, &mut human_bus);
-    assert!(matches!(h_x1, FixActivation::Submitted(_)));
-    assert!(matches!(h_d1, FixActivation::Submitted(_)));
-    assert_eq!(human_calls.load(Ordering::SeqCst), 2);
+    assert!(resolve(&gated, PrincipalKind::Agent).actions[..2].iter().all(|a| a.requires_human));
+    assert_eq!(agent_calls.load(Ordering::SeqCst), 0, "S1 and M1 must not reach the bus of an agent");
 
     // Manifest ceiling .max(...) combines strictly: W1 tightened to RequestOnly in manifest still blocks Agent.
     let stricter_manifest = Projection {

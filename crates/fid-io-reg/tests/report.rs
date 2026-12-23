@@ -284,7 +284,7 @@ fn display_escapes_untrusted_text_and_keeps_items_on_one_line() {
     assert!(shown.contains("  polyline at byte 512 (line 20, column 3): unsupported_entity: \"POLYLINE 7 vertices\""));
 
     let human = Location::human_path("C:\\in\\\u{202e}gpj.exe").unwrap();
-    assert_eq!(human.to_string(), "C:\\\\in\\\\\\u{202e}gpj.exe");
+    assert_eq!(human.to_string(), "file:\\u{202e}gpj.exe");
 
     let e = basic_export().to_string();
     assert!(e.starts_with("export fid-test-points to root://out/a.ftp (dry run)\n"));
@@ -361,5 +361,5 @@ fn location_accessors() {
     assert!(h.as_human_path().is_none());
     let p = Location::human_path("C:\\data\\a.ftp").unwrap();
     assert!(p.as_handle().is_none());
-    assert_eq!(p.as_human_path().unwrap(), &UntrustedText::new("C:\\data\\a.ftp"));
+    assert_eq!(p.as_human_path().unwrap(), &UntrustedText::new("file:a.ftp"));
 }

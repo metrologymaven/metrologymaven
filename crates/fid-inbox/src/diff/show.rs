@@ -55,7 +55,7 @@ pub fn show(
     let mut brief = None;
     let mut named = BTreeMap::new();
     entries.visit(&mut |entry| {
-        let h = &entry.header;
+        let h = &entry.header();
         name_entities(&entry, &mut named);
         let bytes = to_canonical_bytes(&h.to_value()).map_err(|_| journal_error())?;
         rows.push(StoredEntry {
@@ -79,7 +79,7 @@ pub fn show(
         if h.seq < p.first_seq {
             return Ok(());
         }
-        let args = entry.payload.values.get(&Field::Args);
+        let args = entry.payload().values.get(&Field::Args);
         if c.id == "agent.attach_brief" && c.major == 1 {
             brief = args.and_then(|a| crate::field(a, "brief")).cloned().map(|v| (h.seq, v));
         }

@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod cas;
 pub mod layout;
+mod lost_log;
 pub mod privacy;
 pub mod schema;
 pub mod settings;
@@ -15,4 +16,4 @@ pub use layout::{
     VerifiedFolder,
 };
 pub use schema::{Database, Migration, MigrationHooks, MigrationPlan, SchemaError, SchemaVersion};
-pub use txn::{AppendClaim, Committed, RowOp, Store, Txn, TxnError, Value};
+pub use txn::{AppendClaim, Committed, RowOp, Store, Txn, TxnError, Value, STRAY_HEADS};

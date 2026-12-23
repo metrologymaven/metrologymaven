@@ -79,7 +79,7 @@ Synthetic journals under `fixtures/core/rpl/exec/loop/` produced by a fixture ge
 
 - `CORE.BUS.PIPE` must offer a commit-sink option for replay; without it, AC-1 cannot pass (cross-node follow-up).
 - A migrated step with equal outputs is `IDENTICAL` although its events are not compared, because the new major may emit other events.
-- The store source marks the recorded decisions as unavailable (REQ-008). If the outputs of a step differ within their tolerance, a decision that has disappeared is still not noticed; `TRUST.REPLAY.RUN` has to supply the decisions.
+- The store source reads decisions from the replay record of the entry (D-076), and an entry without a complete one is `NOT_REPLAYABLE`. REQ-008 holds for sources that have none.
 - A tolerated output difference also hides an unrelated change of events: the step is `EQUIVALENT` and the mismatch is dropped. `StepRecord` now has `events_compared` and `events_differ`, and `journal.replay_exact@1` shows both; a migrated step is not compared.
 - A bus error with the code `not_replayable` makes the step `NOT_REPLAYABLE` with the message as the missing item. Every other bus error stays `DIVERGENT`.
 

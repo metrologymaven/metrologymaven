@@ -136,24 +136,22 @@ impl TreeState {
     }
 
     fn commit(&mut self, events: &[Event], map: fn(&TreeError) -> BusError) -> Result<(), BusError> {
-        let saved = (self.tree.clone(), self.ids.clone());
-        let r = self.commit_unguarded(events, map);
-        if r.is_err() {
-            (self.tree, self.ids) = saved;
-        }
-        r
-    }
-
-    fn commit_unguarded(&mut self, events: &[Event], map: fn(&TreeError) -> BusError) -> Result<(), BusError> {
         let evs: Vec<TreeEvent> = events.iter().map(tree_event).collect();
+        let saved = self.tree.clone();
+        // A refusal of the tree changes nothing in it.
         let created = self.tree.apply_commit(&evs).map_err(|e| map(&e))?;
-        for id in created {
-            // Canonical UUID text (36 ASCII bytes) is always a valid entity ID; should that
-            // ever fail, the caller restores the state from before the commit.
-            let key = entity_id(&id).map_err(|e| {
-                BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("entity id {id}: {e}")))
-            })?;
-            self.ids.insert(id, key);
+        // Canonical UUID text (36 ASCII bytes) is always a valid entity ID; should that ever fail, the tree is
+        // as it was before the commit.
+        let keys: Result<Vec<_>, _> = created.iter().map(|id| Ok((*id, entity_id(id)?))).collect();
+        match keys {
+            Ok(keys) => self.ids.extend(keys),
+            Err::<_, BusError>(e) => {
+                self.tree = saved;
+                return Err(BusError::Internal(
+                    InternalReason::InvariantViolated,
+                    Detail::new(&format!("entity id: {e}")),
+                ));
+            }
         }
         Ok(())
     }

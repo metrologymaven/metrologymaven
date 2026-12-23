@@ -22,12 +22,6 @@ fn script(base: &Path, mode: OpenMode) -> Track {
     on(host(plain_host(), PortKind::Cli, roots("work", "export", base)), mode)
 }
 
-fn person(base: &Path) -> Track {
-    let mut person = host(confirming_host(), PortKind::Cli, roots("work", "export", base));
-    person.confirm_human().unwrap();
-    on(person, OpenMode::Write)
-}
-
 fn ask(t: &mut Track, command: &str, params: &[(&str, &str)]) -> Envelope {
     send(t, command, obj(&params.iter().map(|(k, v)| (*k, CValue::Str((*v).to_string()))).collect::<Vec<_>>()))
 }
@@ -109,26 +103,22 @@ fn ac11_a_branch_is_created_listed_and_kept() {
     assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
 }
 
-/// Protecting a branch is for a person, and stays.
+/// Whoever protects a branch is named, and it stays protected.
 #[test]
-fn ac11_only_a_person_protects_a_branch() {
+fn ac11_a_branch_is_protected_and_stays_so() {
     let base = temp_dir("protect");
     let dir = new_project(&base);
     let mut t = script(&base, OpenMode::Write);
     part(&mut t, "A");
     let protect = [("branch", "main")];
-    assert_eq!(refused(ask(&mut t, "journal.protect_branch@1", &protect)), ErrorCode::PolicyRefused);
     assert!(!listed(&mut t)[0].3);
-    drop(t);
-
-    let mut t = person(&base);
     let envelope = ask(&mut t, "journal.protect_branch@1", &protect);
     assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
     assert!(listed(&mut t)[0].3);
     drop(t);
     let entries = journal_headers(&dir);
     let last = entries.last().unwrap();
-    assert_eq!(text_at(last, &["principal", "kind"]).as_deref(), Some("human"));
+    assert_eq!(text_at(last, &["principal", "kind"]).as_deref(), Some("script"));
     assert!(listed(&mut script(&base, OpenMode::Read))[0].3);
 }
 
@@ -137,13 +127,32 @@ fn damage(dir: &std::path::Path) {
     let file = dir.join("project.db");
     let mut bytes = std::fs::read(&file).unwrap();
     let (old, new) = (br#""seq":"1""#, br#""seq":"7""#);
-    let at = bytes.windows(old.len()).position(|w| w == old).expect("the header of the first entry");
-    bytes[at..at + new.len()].copy_from_slice(new);
+    let found: Vec<usize> = (0..=bytes.len() - old.len()).filter(|&i| bytes[i..].starts_with(old)).collect();
+    assert!(!found.is_empty(), "the header of the first entry");
+    // SQLite can leave an old copy of a row in the free part of a page, so all of them change.
+    for at in found {
+        bytes[at..at + new.len()].copy_from_slice(new);
+    }
     std::fs::write(&file, bytes).unwrap();
 }
 
+/// A session that reads a damaged project as the command line and the agent's server do.
+fn looking(base: &Path) -> Track {
+    on(host(plain_host(), PortKind::Cli, roots("work", "export", base)).reading_damaged(), OpenMode::Read)
+}
+
+/// Without having asked for what is left, nobody sees a list that looks whole (D-134, 11).
+fn is_refused_as_damaged(t: &mut Track) {
+    for command in ["project.list_elements@1", "journal.list_branches@1"] {
+        let envelope = ask(t, command, &[]);
+        assert_eq!(refused(envelope.clone()), ErrorCode::InternalError, "{command}");
+        let said = envelope.error.unwrap().message;
+        assert!(said.contains("the project is damaged") && said.contains("--damaged"), "{command}: {said}");
+    }
+}
+
 /// A journal whose older entries do not verify is not opened for writing. It opens for reading, so
-/// that the damage can be looked for, but has no branch table to show.
+/// that the damage can be looked for, and shows nothing else.
 #[test]
 fn ac11_a_damaged_journal_is_for_reading_only() {
     let base = temp_dir("damaged");
@@ -157,13 +166,13 @@ fn ac11_a_damaged_journal_is_for_reading_only() {
     assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).is_err());
     assert_eq!(lock_record(&dir).trim(), "");
 
-    let mut reader = script(&base, OpenMode::Read);
-    assert_eq!(ask(&mut reader, "project.list_elements@1", &[]).outcome, Outcome::Computed);
-    assert_eq!(refused(ask(&mut reader, "journal.list_branches@1", &[])), ErrorCode::InternalError);
+    let mut reader = looking(&base);
+    is_refused_as_damaged(&mut reader);
+    let listed = ask(&mut reader, "journal.list_entries@1", &[("from_seq", "2")]);
+    assert_eq!(listed.outcome, Outcome::Computed, "{listed:?}");
 }
 
-/// The same with an undo in the journal: the state at the moved head is shown, and the check names
-/// the damage.
+/// The same with an undo in the journal, and the check names the damage.
 #[test]
 fn ac11_a_damaged_journal_with_an_undo_is_for_reading_only() {
     let base = temp_dir("damaged-undo");
@@ -176,9 +185,8 @@ fn ac11_a_damaged_journal_with_an_undo_is_for_reading_only() {
     damage(&dir);
     let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
     assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).is_err());
-    let mut reader = script(&base, OpenMode::Read);
-    let parts = ask(&mut reader, "project.list_elements@1", &[]);
-    assert_eq!(parts.outcome, Outcome::Computed, "{parts:?}");
+    let mut reader = looking(&base);
+    is_refused_as_damaged(&mut reader);
     let report = ask(&mut reader, "journal.verify_chain@1", &[]).result.unwrap();
     assert!(format!("{report:?}").contains("\"ok\": Bool(false)"), "{report:?}");
 }

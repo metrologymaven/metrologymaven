@@ -282,6 +282,7 @@
    {
     "coediting": [
      "S",
+     "S2",
      "S3"
     ],
     "created_from": null,
@@ -297,6 +298,14 @@
     "name": "trial/a",
     "owner": "human",
     "protected": false
+   },
+   {
+    "coediting": [],
+    "created_from": "sha256:dac98d5ba0a75f79a843db1cdb038dccda25dae50a0d130d2b13e21002cb28c0",
+    "head": "sha256:dac98d5ba0a75f79a843db1cdb038dccda25dae50a0d130d2b13e21002cb28c0",
+    "name": "trial/b",
+    "owner": "human",
+    "protected": true
    },
    {
     "coediting": [],
@@ -397,9 +406,20 @@
      "op": "create"
     },
     "expect": {
-     "error": {
-      "code": "validation",
-      "reason": "bad_branch_name"
+     "event": {
+      "body": {
+       "from": "sha256:dac98d5ba0a75f79a843db1cdb038dccda25dae50a0d130d2b13e21002cb28c0",
+       "name": "trial/b"
+      },
+      "type": "BranchCreated"
+     },
+     "origin": {
+      "branch": "main",
+      "class": "W2",
+      "command": "journal.create_branch",
+      "kind": "agent",
+      "major": 1,
+      "source": "handler"
      }
     }
    },
@@ -571,7 +591,7 @@
    },
    {
     "call": {
-     "actor": "agent",
+     "actor": "service",
      "branch": "main",
      "op": "protect"
     },
@@ -584,14 +604,49 @@
    },
    {
     "call": {
+     "actor": "agent",
+     "branch": "trial/b",
+     "op": "protect"
+    },
+    "expect": {
+     "event": {
+      "body": {
+       "cause": "manual",
+       "name": "trial/b"
+      },
+      "type": "BranchProtected"
+     },
+     "origin": {
+      "branch": "main",
+      "class": "W3",
+      "command": "journal.protect_branch",
+      "kind": "agent",
+      "major": 1,
+      "source": "handler"
+     }
+    }
+   },
+   {
+    "call": {
      "actor": "script",
      "branch": "main",
      "op": "protect"
     },
     "expect": {
-     "error": {
-      "code": "policy",
-      "reason": "class_forbidden"
+     "event": {
+      "body": {
+       "cause": "manual",
+       "name": "main"
+      },
+      "type": "BranchProtected"
+     },
+     "origin": {
+      "branch": "main",
+      "class": "W3",
+      "command": "journal.protect_branch",
+      "kind": "script",
+      "major": 1,
+      "source": "handler"
      }
     }
    },
@@ -615,21 +670,7 @@
      "op": "protect"
     },
     "expect": {
-     "event": {
-      "body": {
-       "cause": "manual",
-       "name": "main"
-      },
-      "type": "BranchProtected"
-     },
-     "origin": {
-      "branch": "main",
-      "class": "W3",
-      "command": "journal.protect_branch",
-      "kind": "human",
-      "major": 1,
-      "source": "handler"
-     }
+     "noop": true
     }
    },
    {
@@ -683,7 +724,7 @@
    },
    {
     "call": {
-     "actor": "script",
+     "actor": "service",
      "agent_session": "S",
      "allow": true,
      "branch": "main",
@@ -698,6 +739,18 @@
    },
    {
     "call": {
+     "actor": "script",
+     "agent_session": "S",
+     "allow": true,
+     "branch": "main",
+     "op": "coediting"
+    },
+    "expect": {
+     "noop": true
+    }
+   },
+   {
+    "call": {
      "actor": "agent",
      "agent_session": "S2",
      "allow": true,
@@ -705,9 +758,21 @@
      "op": "coediting"
     },
     "expect": {
-     "error": {
-      "code": "policy",
-      "reason": "human_only"
+     "event": {
+      "body": {
+       "agent_session": "S2",
+       "allow": true,
+       "name": "main"
+      },
+      "type": "CoeditingSet"
+     },
+     "origin": {
+      "branch": "main",
+      "class": "W2",
+      "command": "journal.set_branch_coediting",
+      "kind": "agent",
+      "major": 1,
+      "source": "handler"
      }
     }
    },
@@ -853,6 +918,21 @@
    },
    {
     "body": {
+     "from": "sha256:dac98d5ba0a75f79a843db1cdb038dccda25dae50a0d130d2b13e21002cb28c0",
+     "name": "trial/b"
+    },
+    "origin": {
+     "branch": "main",
+     "class": "W2",
+     "command": "journal.create_branch",
+     "kind": "agent",
+     "major": 1,
+     "source": "handler"
+    },
+    "type": "BranchCreated"
+   },
+   {
+    "body": {
      "from": "sha256:20892338b32bab360dd400add9c05a717ac833706d4391de6a505f3d474468bc",
      "name": "trial/c"
     },
@@ -884,13 +964,28 @@
    {
     "body": {
      "cause": "manual",
+     "name": "trial/b"
+    },
+    "origin": {
+     "branch": "main",
+     "class": "W3",
+     "command": "journal.protect_branch",
+     "kind": "agent",
+     "major": 1,
+     "source": "handler"
+    },
+    "type": "BranchProtected"
+   },
+   {
+    "body": {
+     "cause": "manual",
      "name": "main"
     },
     "origin": {
      "branch": "main",
      "class": "W3",
      "command": "journal.protect_branch",
-     "kind": "human",
+     "kind": "script",
      "major": 1,
      "source": "handler"
     },
@@ -907,6 +1002,22 @@
      "class": "W2",
      "command": "journal.set_branch_coediting",
      "kind": "human",
+     "major": 1,
+     "source": "handler"
+    },
+    "type": "CoeditingSet"
+   },
+   {
+    "body": {
+     "agent_session": "S2",
+     "allow": true,
+     "name": "main"
+    },
+    "origin": {
+     "branch": "main",
+     "class": "W2",
+     "command": "journal.set_branch_coediting",
+     "kind": "agent",
      "major": 1,
      "source": "handler"
     },
@@ -1478,7 +1589,7 @@
    "why": "agents/ name"
   },
   {
-   "at": 0,
+   "at": null,
    "log": [
     {
      "body": {
@@ -1615,6 +1726,27 @@
       "branch": "main",
       "class": "W3",
       "command": "journal.protect_branch",
+      "kind": "service",
+      "major": 1,
+      "source": "handler"
+     },
+     "type": "BranchProtected"
+    }
+   ],
+   "why": "manual protect by a service"
+  },
+  {
+   "at": null,
+   "log": [
+    {
+     "body": {
+      "cause": "manual",
+      "name": "main"
+     },
+     "origin": {
+      "branch": "main",
+      "class": "W3",
+      "command": "journal.protect_branch",
       "kind": "script",
       "major": 1,
       "source": "handler"
@@ -1625,7 +1757,7 @@
    "why": "manual protect by a script"
   },
   {
-   "at": 0,
+   "at": null,
    "log": [
     {
      "body": {
@@ -1784,6 +1916,28 @@
       "branch": "main",
       "class": "W2",
       "command": "journal.set_branch_coediting",
+      "kind": "service",
+      "major": 1,
+      "source": "handler"
+     },
+     "type": "CoeditingSet"
+    }
+   ],
+   "why": "coediting by a service"
+  },
+  {
+   "at": null,
+   "log": [
+    {
+     "body": {
+      "agent_session": "S",
+      "allow": true,
+      "name": "main"
+     },
+     "origin": {
+      "branch": "main",
+      "class": "W2",
+      "command": "journal.set_branch_coediting",
       "kind": "script",
       "major": 1,
       "source": "handler"
@@ -1794,7 +1948,7 @@
    "why": "coediting by a script"
   },
   {
-   "at": 0,
+   "at": null,
    "log": [
     {
      "body": {

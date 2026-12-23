@@ -34,6 +34,8 @@ pub const PROJECT_VARIABLE: &str = "FID_PROJECT";
 
 /// The flag that names the running app.
 const APP: &str = "--app";
+/// Goes on with a project whose last entries are lost (D-134).
+const ACCEPT_LOSS: &str = "journal.accept_loss@1";
 /// The flag that asks for the confirmation by a person.
 const CONFIRM: &str = "--confirm-human";
 /// The read that writes a checkpoint (`CORE.PRJ.CONT.LIFE` REQ-003).
@@ -178,6 +180,12 @@ pub trait Connector {
     fn principal_kind(&self) -> PrincipalKind;
     /// Asks the system to confirm that a person is present. Who is asked is the bus's choice.
     fn confirm_human(&mut self) -> Result<(), ApiError>;
+    /// The next project may be read although it is damaged, without what is lost (D-134). What is missing is
+    /// told as a warning.
+    fn read_damaged(&mut self) {}
+    /// The next project may be opened for writing although its last entries are lost, for the one command that
+    /// records that ([`ACCEPT_LOSS`]).
+    fn accept_loss(&mut self) {}
     /// Whether the command can run without a project.
     fn runs_without_project(&self, command: &CommandId) -> bool;
     /// Opens the project and moves the session to it. Dropping the transport closes the session and
@@ -285,6 +293,12 @@ fn connect(
             return Err(Box::new(RootError::RawPathRefused { kind, param }.to_envelope(id)));
         }
     };
+    if id == ACCEPT_LOSS {
+        connector.accept_loss();
+    }
+    if flags.damaged {
+        connector.read_damaged();
+    }
     if flags.confirm_human {
         connector
             .confirm_human()

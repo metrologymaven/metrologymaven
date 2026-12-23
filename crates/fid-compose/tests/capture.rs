@@ -1395,8 +1395,8 @@ fn a_recorded_sequence_is_made_again_without_an_encoder() {
         let mut args = vec![];
         let store = Store::open(&dir, OpenMode::Read).unwrap();
         fid_journal::Journal::visit_verified_store(&store, "record", |e| {
-            if matches!(&e.header.body, fid_journal::HeaderBody::Command(c) if c.id == "capture.render_animation") {
-                args.push(e.payload.values[&fid_journal::Field::Args].clone());
+            if matches!(&e.header().body, fid_journal::HeaderBody::Command(c) if c.id == "capture.render_animation") {
+                args.push(e.payload().values[&fid_journal::Field::Args].clone());
             }
             Ok::<(), ()>(())
         })

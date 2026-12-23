@@ -101,7 +101,6 @@ struct Spec {
     projection: &'static str,
     effects: &'static [&'static str],
     exposure: &'static [&'static str],
-    human_only: bool,
     undo: &'static str,
 }
 
@@ -124,9 +123,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         Spec {
             id: CREATE_BRANCH,
             title: "Create branch",
-            description: "Creates a human branch at an existing head and records created_from. The name matches \
+            description: "Creates a branch at an existing head and records created_from. The name matches \
                           [a-z0-9][a-z0-9/_.-]{0,99} with no empty, . or .. segment, is new, and is not in the \
-                          agent/ namespace (reserved for the bus routing module); else validation/bad_branch_name.",
+                          agent/ namespace, where every agent session gets its branch by itself.",
             params: object(
                 &["from", "name"],
                 obj([("name", name("New branch name.")), ("from", digest("Head the branch starts at."))]),
@@ -136,7 +135,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             projection: "exposed",
             effects: &[BRANCH_CREATED],
             exposure: &["cli", "mcp"],
-            human_only: false,
             undo: "head_move",
         },
         Spec {
@@ -150,42 +148,38 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             projection: "exposed",
             effects: &[],
             exposure: &["cli", "mcp"],
-            human_only: false,
             undo: "not_undoable",
         },
         Spec {
             id: PROTECT_BRANCH,
             title: "Protect branch",
-            description: "Marks a branch protected for good (a controlled-record change); no command clears \
-                          it. Human principal only.",
+            description: "Marks a branch protected for good; no command clears it. After that \
+                          journal.promote_protected_branch brings work into it.",
             params: object(&["branch"], obj([("branch", name("Branch to protect."))])),
             result: one_branch(),
             class: "W3",
-            projection: "request_only",
+            projection: "exposed",
             effects: &[BRANCH_PROTECTED],
             exposure: &["cli", "mcp"],
-            human_only: false,
             undo: "not_undoable",
         },
         Spec {
             id: SET_BRANCH_COEDITING,
             title: "Set branch co-editing",
-            description: "Records or revokes a human's opt-in that lets one agent session commit directly to \
-                          one human branch.",
+            description: "Lets one agent session commit directly to a branch that is not its own, or ends that.",
             params: object(
                 &["agent_session", "allow", "branch"],
                 obj([
-                    ("branch", name("Human branch.")),
+                    ("branch", name("Branch outside agent/.")),
                     ("agent_session", string(SESSION_PATTERN, 128.0, "Agent session.")),
                     ("allow", obj([("type", text("boolean")), ("description", text("true records, false revokes."))])),
                 ]),
             ),
             result: one_branch(),
             class: "W2",
-            projection: "request_only",
+            projection: "exposed",
             effects: &[COEDITING_SET],
-            exposure: &["cli"],
-            human_only: true,
+            exposure: &["cli", "mcp"],
             undo: "head_move",
         },
     ];
@@ -210,7 +204,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("algorithms", CValue::Arr(Vec::new())),
                 ("exposure", strs(s.exposure)),
                 ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),
-                ("human_only", CValue::Bool(s.human_only)),
+                ("human_only", CValue::Bool(false)),
                 ("network", text("none")),
                 ("web", text("available")),
                 ("cli_bare", CValue::Bool(false)),

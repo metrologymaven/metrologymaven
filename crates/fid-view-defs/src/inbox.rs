@@ -137,7 +137,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ),
     ]
     .into_iter()
-    .map(|(name, title, desc, params, result, human)| {
+    .map(|(name, title, desc, params, result, writes)| {
         CommandDef::from_value(obj([
             ("id", s(name)),
             ("major", CValue::Num(1.0)),
@@ -145,18 +145,18 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             ("description", s(desc)),
             ("params_schema", params),
             ("result_schema", result),
-            ("side_effect", s(if human { "W2" } else { "R0" })),
-            ("mcp_projection", s(if human { "request_only" } else { "exposed" })),
+            ("side_effect", s(if writes { "W2" } else { "R0" })),
+            ("mcp_projection", s("exposed")),
             ("determinism", s("D0")),
             ("idempotency", s("none")),
             ("fs_effect", s("none")),
             ("undo", s("not_undoable")),
             ("preconditions", strings([])),
-            ("effects", if human { strings(["ProposalRejected"]) } else { strings([]) }),
+            ("effects", if writes { strings(["ProposalRejected"]) } else { strings([]) }),
             ("algorithms", strings([])),
             ("exposure", strings(["cli", "mcp"])),
             ("lifecycle", obj([("state", s("active")), ("since", s("2026-12-19"))])),
-            ("human_only", CValue::Bool(human)),
+            ("human_only", CValue::Bool(false)),
             ("network", s("none")),
             ("web", s("available")),
             ("cli_bare", CValue::Bool(false)),

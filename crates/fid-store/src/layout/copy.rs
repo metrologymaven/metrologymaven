@@ -793,7 +793,7 @@ impl Store {
         let loc = ProjectLocation {
             root: temp_path.clone(),
             uuid,
-            layout_version: LAYOUT_VERSION,
+            layout_version: LAYOUT_VERSION.into(),
             dir,
             created: false,
             absent: Vec::new(),

@@ -278,7 +278,7 @@ fn ac5_full_returns_the_bytes_and_mcp_matches_an_agent_on_the_cli() {
     let agent_cli = invoke_cli(&m, &mut log, Agent, &["show-manifest", "--full", "--json"], &no_files).unwrap();
     assert_eq!(mcp, agent_cli);
     let CValue::Obj(a) = parse(&mcp).unwrap() else { panic!() };
-    let view = m.agent_view();
+    let view = m.agent_view().unwrap();
     assert_eq!(a.get("bytes"), Some(&CValue::Str(String::from_utf8(view.bytes.clone()).unwrap())));
     assert_eq!(a.get("digest"), Some(&CValue::Str(view.digest.to_string())));
     assert_eq!(a.get("view"), Some(&CValue::Str(AGENT_VIEW.to_string())));
@@ -332,8 +332,8 @@ fn agent_view_matches_the_independent_oracle() {
     let m = visibility();
     assert_eq!(m.bytes(), &read("manifest/visibility.manifest.json")[..]);
     assert_eq!(m.digest().to_string(), golden_digest("manifest/visibility.digest"));
-    assert_eq!(m.agent_view().bytes, read("manifest/visibility.agent.manifest.json"));
-    assert_eq!(m.agent_view().digest.to_string(), golden_digest("manifest/visibility.agent.digest"));
+    assert_eq!(m.agent_view().unwrap().bytes, read("manifest/visibility.agent.manifest.json"));
+    assert_eq!(m.agent_view().unwrap().digest.to_string(), golden_digest("manifest/visibility.agent.digest"));
     let CValue::Obj(o) = parse(&read("manifest/visibility.agent.json")).unwrap() else { panic!() };
     let Some(CValue::Arr(pairs)) = o.get("visible") else { panic!() };
     let want: Vec<(String, u32)> = pairs
@@ -346,9 +346,9 @@ fn agent_view_matches_the_independent_oracle() {
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(ids_in(&m.agent_view().bytes).0, want);
+    assert_eq!(ids_in(&m.agent_view().unwrap().bytes).0, want);
     // The agent view is itself a valid manifest under the catalogue in force.
-    assert_eq!(check_manifest(&m.agent_view().bytes, &geo()).unwrap(), m.agent_view().digest);
+    assert_eq!(check_manifest(&m.agent_view().unwrap().bytes, &geo()).unwrap(), m.agent_view().unwrap().digest);
 }
 
 #[test]
@@ -376,17 +376,17 @@ fn an_agents_full_manifest_never_contains_a_hidden_command() {
         assert!(!replaced.iter().any(|r| r.starts_with(&format!("{}@", d.id))));
     }
     // The digest an agent gets is the agent view's, labelled; not the full manifest's.
-    assert_eq!(text_of(&out, "digest"), m.agent_view().digest.to_string());
-    assert_ne!(m.agent_view().digest, m.digest());
+    assert_eq!(text_of(&out, "digest"), m.agent_view().unwrap().digest.to_string());
+    assert_ne!(m.agent_view().unwrap().digest, m.digest());
     assert_eq!(text_of(&out, "view"), AGENT_VIEW);
     let short = invoke_mcp(&m, &mut log, MCP_SHOW, b"{}").unwrap();
     assert_eq!(
         String::from_utf8(short).unwrap(),
-        format!("{{\"digest\":\"{}\",\"view\":\"agent\"}}", m.agent_view().digest)
+        format!("{{\"digest\":\"{}\",\"view\":\"agent\"}}", m.agent_view().unwrap().digest)
     );
     // The per-definition digests of the view cover exactly the visible commands.
-    assert!(m.agent_view().definitions.keys().all(|k| ids.contains(k)));
-    assert_eq!(m.agent_view().definitions.len(), ids.len());
+    assert!(m.agent_view().unwrap().definitions.keys().all(|k| ids.contains(k)));
+    assert_eq!(m.agent_view().unwrap().definitions.len(), ids.len());
 }
 
 #[test]
@@ -422,12 +422,12 @@ fn a_persons_full_manifest_contains_every_command() {
 #[test]
 fn replaced_by_a_hidden_command_is_dropped_for_agents() {
     let m = visibility();
-    let (_, agent) = ids_in(&m.agent_view().bytes);
+    let (_, agent) = ids_in(&m.agent_view().unwrap().bytes);
     // A visible replacement stays; a hidden one (class never, declared never) and an absent
     // one are removed.
     assert_eq!(agent, vec!["project.list_features@2".to_string()]);
     let mut seen = 0;
-    for def in defs_in(&m.agent_view().bytes) {
+    for def in defs_in(&m.agent_view().unwrap().bytes) {
         if ["sim.read_probe", "gdt.evaluate_old", "report.set_title"].contains(&def.id.as_str()) {
             seen += 1;
             assert_eq!(def.lifecycle.get("state"), Some(&CValue::Str("deprecated".into())), "{}", def.id);
@@ -552,10 +552,17 @@ fn an_unknown_quantity_kind_is_a_typed_error_until_a_catalogue_holds_it() {
     // With a catalogue that holds `time`, the same declaration exports, and the manifest
     // names that catalogue.
     let cat = with_time();
-    let e = export_with(&[job], &cat).unwrap();
+    let e = export_with(std::slice::from_ref(&job), &cat).unwrap();
     let CValue::Obj(top) = parse(&e.bytes).unwrap() else { panic!() };
     assert_eq!(top.get("quantity_catalogue_digest"), Some(&CValue::Str(cat.digest().to_string())));
     assert_ne!(cat.digest(), geo().digest());
+    // The last export is kept for the same declarations and catalogue only.
+    assert_eq!(export_with(std::slice::from_ref(&job), &cat).unwrap(), e);
+    assert_eq!(export(&[job]).unwrap_err().code(), "declarations_invalid");
+    let (one, all) = (export_with(&d[..1], &cat).unwrap(), export_with(&d, &cat).unwrap());
+    assert_ne!(one.digest, all.digest);
+    assert_eq!(export_with(&d[..1], &cat).unwrap(), one);
+    assert_ne!(export_with(&d[..1], &geo()).unwrap().digest, one.digest);
 }
 
 #[test]

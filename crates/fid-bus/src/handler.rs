@@ -33,12 +33,15 @@ use crate::error::{
     BusError, CancelledReason, Code, Detail, InternalReason, NotFoundReason, PolicyReason, UndeclaredEffectReason,
     ValidationReason,
 };
+use crate::observe::CallRecord;
 use crate::policy::egress::{HandshakePermit, NetPermit};
 use crate::principal::{Channel, Principal, SessionTable};
+use crate::sub_runs::SubRuns;
+use fid_bus_api::CancelFlag;
 use fid_canon::{parse_with_limits, CValue, CanonError, Digest, MAX_DEPTH, MAX_INPUT_BYTES};
 use fid_journal::{Field as JournalField, OsSalts, SaltSource};
 use fid_registry::CommandDef;
-use fid_types::{CommandId, CommandName};
+use fid_types::{CommandId, CommandName, SideEffect};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -164,6 +167,15 @@ pub struct EntityRef<'a> {
     pub body: &'a CValue,
 }
 
+/// Who wrote an entry, so that a rebuilt state can tell an agent's from a person's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventOrigin {
+    /// The kind of the entry's principal.
+    pub principal: fid_types::PrincipalKind,
+    /// The branch the entry is on.
+    pub branch: String,
+}
+
 /// The read interface a handler sees (REQ-002). The project model implements it, so the bus
 /// never depends on the project crate. Read methods only: every method takes `&self` and
 /// returns owned values or shared references.
@@ -174,6 +186,11 @@ pub trait StateView {
     /// from another branch are visible here.
     fn project_events(&self) -> &[(Digest, Arc<Event>)] {
         &[]
+    }
+    /// Who wrote the entry `entry` of [`StateView::project_events`] and on which branch, from its
+    /// verified header (D-076). `None` for any other entry and in a host that does not say.
+    fn event_origin(&self, _entry: &Digest) -> Option<&EventOrigin> {
+        None
     }
     /// The entity with this ID, if it exists.
     fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>>;
@@ -242,7 +259,7 @@ impl CancelSource {
 
     /// A read-only token for the handler.
     pub fn token(&self) -> CancelToken {
-        CancelToken { flag: Some(Arc::clone(&self.flag)) }
+        CancelToken { flag: Some(Flag::Source(Arc::clone(&self.flag))) }
     }
 
     /// Requests cancellation.
@@ -262,10 +279,23 @@ impl CancelSource {
     }
 }
 
+impl CancelFlag for CancelSource {
+    fn is_cancelled(&self) -> bool {
+        CancelSource::is_cancelled(self)
+    }
+}
+
 /// What a handler can learn about cancellation: one flag, read only.
 #[derive(Clone)]
 pub struct CancelToken {
-    flag: Option<Arc<AtomicBool>>,
+    flag: Option<Flag>,
+}
+
+#[derive(Clone)]
+enum Flag {
+    Source(Arc<AtomicBool>),
+    /// Of the caller of a port (D-093), and whether it was seen set. It stays set then.
+    Caller(Arc<dyn CancelFlag>, Arc<AtomicBool>),
 }
 
 impl CancelToken {
@@ -274,14 +304,71 @@ impl CancelToken {
         CancelToken { flag: None }
     }
 
-    /// The flag itself, for a kernel loop that polls one; `None` for a token that is never cancelled.
+    /// A token that shows the flag of a caller.
+    pub fn of(flag: Arc<dyn CancelFlag>) -> Self {
+        CancelToken { flag: Some(Flag::Caller(flag, Arc::default())) }
+    }
+
+    /// A token that is cancelled as soon as one of the two is.
+    pub fn either(a: CancelToken, b: CancelToken) -> Self {
+        struct Either(CancelToken, CancelToken);
+        impl CancelFlag for Either {
+            fn is_cancelled(&self) -> bool {
+                self.0.is_cancelled() || self.1.is_cancelled()
+            }
+        }
+        CancelToken::of(Arc::new(Either(a, b)))
+    }
+
+    /// A flag for a kernel loop that polls one; `None` for a token that is never cancelled. The flag of a
+    /// caller is no such flag, so a thread looks at it as long as the returned one is held.
     pub fn flag(&self) -> Option<Arc<AtomicBool>> {
-        self.flag.clone()
+        match self.flag.as_ref()? {
+            Flag::Source(flag) => Some(Arc::clone(flag)),
+            Flag::Caller(..) => {
+                let (token, out) = (self.clone(), Arc::new(AtomicBool::new(self.is_cancelled())));
+                let seen = Arc::clone(&out);
+                // If no thread can be started, the loop runs to its end, and the look after it still counts.
+                let _ = std::thread::Builder::new().name("cancel".to_string()).spawn(move || {
+                    while Arc::strong_count(&seen) > 1 && !seen.load(Ordering::Acquire) {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        seen.store(token.is_cancelled(), Ordering::Release);
+                    }
+                });
+                Some(out)
+            }
+        }
     }
 
     /// True once cancellation was requested.
     pub fn is_cancelled(&self) -> bool {
-        self.flag.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
+        match &self.flag {
+            None => false,
+            Some(Flag::Source(f)) => f.load(Ordering::Acquire),
+            // The bus may hold its locks here. A flag that panics must not leave the project unusable, and
+            // whoever has it does not get an answer any more: the call stops.
+            Some(Flag::Caller(f, seen)) => {
+                let set = seen.load(Ordering::Acquire)
+                    || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.is_cancelled())).unwrap_or(true);
+                if set {
+                    seen.store(true, Ordering::Release);
+                }
+                set
+            }
+        }
+    }
+
+    /// Whether anybody can cancel.
+    pub(crate) fn can_be_set(&self) -> bool {
+        self.flag.is_some()
+    }
+
+    /// `cancelled/requested` once cancellation was requested, saying `when` that was seen.
+    pub(crate) fn check(&self, when: &str) -> Result<(), BusError> {
+        if self.is_cancelled() {
+            return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new(when)));
+        }
+        Ok(())
     }
 }
 
@@ -316,6 +403,10 @@ pub struct HandlerCtx {
     cancel: CancelToken,
     reservation: Arc<EntryReservation>,
     session: u64,
+    record: CallRecord,
+    acted: Arc<AtomicBool>,
+    /// The call is inside another and has no entry of its own.
+    inner: bool,
 }
 
 impl HandlerCtx {
@@ -339,7 +430,33 @@ impl HandlerCtx {
             before_request: false,
             reservation: Arc::default(),
             session: channel.session().number(),
+            record: CallRecord::default(),
+            acted: Arc::default(),
+            inner: false,
         })
+    }
+
+    /// The context of a command that this call runs inside its own (D-111): `system` on behalf of the
+    /// caller, with a record of its own and the cancel token and session of this one.
+    pub(crate) fn for_sub_run(&self, seed: u64) -> HandlerCtx {
+        HandlerCtx {
+            principal: self.principal.system_on_behalf(),
+            review_branch: self.review_branch.clone(),
+            commit_branch: self.commit_branch.clone(),
+            seed,
+            cancel: self.cancel.clone(),
+            reservation: Arc::default(),
+            session: self.session,
+            record: CallRecord::default(),
+            acted: Arc::default(),
+            inner: true,
+            before_request: self.before_request,
+        }
+    }
+
+    /// What this call observes and decides, for its replay ([`crate::observe`]).
+    pub fn record(&self) -> &CallRecord {
+        &self.record
     }
 
     /// A host-issued session number, for provenance on proposals.
@@ -351,13 +468,39 @@ impl HandlerCtx {
     /// committed. A handler can embed the commitment in evidence but cannot
     /// supply or retrieve the salts. Unused reservations die with the call.
     pub fn entry_principal(&self) -> Result<fid_journal::PrincipalCommit, BusError> {
+        if self.inner {
+            return Err(invariant("a command inside another has no entry of its own"));
+        }
+        self.reserve(fid_journal::RecordedSalts::default())
+    }
+
+    /// Gives an exact replay the salts of the recorded entry, so that
+    /// [`HandlerCtx::entry_principal`] is the recorded commitment. Refused with
+    /// `internal/invariant_violated` when the call has its salts already. Only a replay, which
+    /// commits to a scratch journal, may call it: a commitment hides its value no better than
+    /// its salt is unknown.
+    pub fn replay_entry_salts(&self, recorded: &fid_journal::RecordedSalts) -> Result<(), BusError> {
+        if self.inner {
+            return Ok(());
+        }
+        if self.reservation.0.get().is_some() {
+            return Err(invariant("the salts of the entry are drawn already"));
+        }
+        self.reserve(recorded.clone()).map(|_| ())
+    }
+
+    /// The commitment under `salts`, with a fresh salt for each field that has none there. The
+    /// first call decides.
+    fn reserve(&self, salts: fid_journal::RecordedSalts) -> Result<fid_journal::PrincipalCommit, BusError> {
         let reservation = self.reservation.0.get_or_init(|| {
-            use fid_journal::{commitment, Field, PrincipalCommit, RecordedSalts};
+            use fid_journal::{commitment, Field, PrincipalCommit};
             let failed =
                 |_| BusError::Internal(InternalReason::JournalUnavailable, Detail::new("entry commitment unavailable"));
-            let mut salts = RecordedSalts::default();
+            let mut salts = salts;
             for &field in Field::ALL {
-                salts.0.insert(field, OsSalts.salt(field).map_err(failed)?);
+                if let std::collections::btree_map::Entry::Vacant(slot) = salts.0.entry(field) {
+                    slot.insert(OsSalts.salt(field).map_err(failed)?);
+                }
             }
             let draft = self.principal.to_draft();
             let commit = commitment(&salts.salt(Field::Identity).map_err(failed)?, &draft.identity).map_err(failed)?;
@@ -424,6 +567,38 @@ impl HandlerCtx {
     /// The call's seed (CONSTITUTION §4); recorded so replay gives the same events.
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// Says that the call has done something outside the project which its entry reports, such as a
+    /// changed settings file. From now on a cancellation does not keep the bus from committing it
+    /// (D-093, 3). Call it directly after the deed, and do not return [`HandlerError::Cancelled`] later.
+    pub fn acted_outside(&self) {
+        self.acted.store(true, Ordering::Release);
+    }
+
+    /// Whether [`HandlerCtx::acted_outside`] was called.
+    pub fn has_acted_outside(&self) -> bool {
+        self.acted.load(Ordering::Acquire)
+    }
+
+    /// The token to look at before the handler has run: one that is never set after a deed.
+    pub(crate) fn stops_call(&self) -> CancelToken {
+        if self.has_acted_outside() {
+            return CancelToken::never();
+        }
+        self.cancel.clone()
+    }
+
+    /// The token to look at once the handler of a command of `class` has succeeded, or none if its entry
+    /// has to be written whatever the token says.
+    pub(crate) fn stops_commit(&self, class: SideEffect) -> Option<&CancelToken> {
+        let inside = match class {
+            SideEffect::R0 | SideEffect::R1 | SideEffect::W1 | SideEffect::W2 | SideEffect::W3 => true,
+            SideEffect::X1 | SideEffect::I1 | SideEffect::D1 | SideEffect::M1 | SideEffect::S1 | SideEffect::A0 => {
+                false
+            }
+        };
+        (inside && !self.has_acted_outside()).then_some(&self.cancel)
     }
 
     /// The cancel flag.
@@ -621,6 +796,7 @@ pub struct ExecCaps<'a, 's> {
     handshake_permit: Option<&'a HandshakePermit<'s>>,
     committed: Cell<Option<Digest>>,
     unknown: Cell<bool>,
+    sub_runs: Option<&'a dyn SubRuns>,
 }
 
 impl<'a, 's> ExecCaps<'a, 's> {
@@ -629,7 +805,24 @@ impl<'a, 's> ExecCaps<'a, 's> {
         net_permit: Option<&'a NetPermit<'s>>,
         handshake_permit: Option<&'a HandshakePermit<'s>>,
     ) -> Self {
-        ExecCaps { dry_run, net_permit, handshake_permit, committed: Cell::new(None), unknown: Cell::new(false) }
+        ExecCaps {
+            dry_run,
+            net_permit,
+            handshake_permit,
+            committed: Cell::new(None),
+            unknown: Cell::new(false),
+            sub_runs: None,
+        }
+    }
+
+    pub(crate) fn with_sub_runs(self, sub_runs: Option<&'a dyn SubRuns>) -> Self {
+        ExecCaps { sub_runs, ..self }
+    }
+
+    /// Runs commands inside this one ([`crate::sub_runs`]), also in a dry run. `None` for every command that
+    /// is not on the list of those that may.
+    pub fn sub_runs(&self) -> Option<&'a dyn SubRuns> {
+        self.sub_runs
     }
 
     /// True when the invocation is a dry run (`REQ-008`, `REQ-011`, `REQ-012`). Then a handler
@@ -901,6 +1094,29 @@ pub trait Handler: Send + Sync {
         false
     }
 
+    /// What a journal entry keeps of `params` in place of them, for a command whose arguments hold what no
+    /// journal may, where only their values tell it: a setting whose value is a path of the computer
+    /// (D-110). `None` keeps them as they are, but for the paths that the registry marks. The bus then takes
+    /// no idempotency key and files no request, looks for the paths that are left out in the events, and
+    /// notes in the entry that its arguments are not whole, so no replay runs it. It cannot know an earlier
+    /// value, such as the one that is replaced: the handler keeps that out of its events and its record.
+    fn kept_params(&self, _params: &ValidParams) -> Option<CValue> {
+        None
+    }
+
+    /// Does what must not wait until the command has its turn to write on the branch, such as asking a
+    /// job to stop whose own command holds the branch (D-093, 8). The bus calls it once per call of a
+    /// commit class, after the preconditions, and never for a dry run, a filed
+    /// or approved request, or a job.
+    ///
+    /// A handler that does something here calls [`HandlerCtx::acted_outside`]. Its [`Handler::run`]
+    /// then has to report it, may see a `view` that others have changed since, and is no reason to
+    /// refuse any more. If [`HandlerCtx::has_acted_outside`] is false there, `ahead` was not called, and
+    /// `run` does the deed itself. A repeated call must do no harm: a retry with an idempotency key comes here too.
+    fn ahead(&self, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<(), HandlerError> {
+        Ok(())
+    }
+
     /// Runs the command against `view` and returns its events in order.
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError>;
 
@@ -1160,7 +1376,7 @@ pub(crate) fn run_stage_extended<'s>(
     let entry = set.entry(id)?;
     let outcome = entry.handler.run_extended(view, params, ctx, caps).map_err(HandlerError::into_bus_error)?;
     // What the handler has appended itself cannot be cancelled any more.
-    if ctx.cancel.is_cancelled() && caps.committed().is_none() {
+    if caps.committed().is_none() && ctx.stops_commit(entry.def.side_effect).is_some_and(CancelToken::is_cancelled) {
         for file in outcome.prepared {
             file.discard();
         }
@@ -1210,6 +1426,9 @@ struct Entry {
     def: CommandDef,
     handler: Arc<dyn Handler>,
 }
+
+/// What [`HandlerSet::wrap`] calls with the `name@major` of a command and its handler.
+pub type WrapHandler<'a> = dyn Fn(&str, Arc<dyn Handler>) -> Arc<dyn Handler> + 'a;
 
 /// Handlers, each stored with its command definition, by command `name@major`. Keys are
 /// compared as (name, major); only the canonical spelling of a major (no leading zero) is
@@ -1268,6 +1487,19 @@ impl HandlerSet {
         Ok(())
     }
 
+    /// Replaces every handler by what `wrap` makes of it and its `name@major`, for a composition
+    /// that has to do something around each call.
+    pub fn wrap(&mut self, wrap: &WrapHandler<'_>) {
+        for ((name, major), entry) in &mut self.map {
+            entry.handler = wrap(&format!("{name}@{major}"), Arc::clone(&entry.handler));
+        }
+    }
+
+    /// [`Handler::kept_params`] of the command `id`.
+    pub(crate) fn kept_params(&self, id: &str, params: &ValidParams) -> Option<CValue> {
+        self.entry(id).ok()?.handler.kept_params(params)
+    }
+
     fn entry(&self, id: &str) -> Result<&Entry, BusError> {
         let Some((_, name, major)) = split_id(id) else {
             return Err(schema("command id must be a canonical name@major"));
@@ -1306,5 +1538,37 @@ impl HandlerSet {
     /// The definition stored with the handler of `id`; same errors as [`HandlerSet::get`].
     pub fn def(&self, id: &str) -> Result<&CommandDef, BusError> {
         self.entry(id).map(|e| &e.def)
+    }
+}
+
+#[cfg(test)]
+mod flag_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::sync::Weak;
+    use std::time::{Duration, Instant};
+
+    /// The flag of a caller, as far as a loop sees it that polls an atomic one.
+    #[test]
+    fn a_loop_sees_the_flag_of_a_caller_and_leaves_no_thread() {
+        assert!(CancelToken::never().flag().is_none());
+        let caller = Arc::new(CancelSource::new());
+        let token = CancelToken::of(Arc::clone(&caller) as Arc<dyn CancelFlag>);
+        let within = |what: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !what() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            what()
+        };
+        let (kept, dropped) = (token.flag().unwrap(), token.flag().unwrap());
+        assert!(!kept.load(Ordering::Acquire));
+        // The thread holds the flag only as long as somebody else does.
+        let gone: Weak<AtomicBool> = Arc::downgrade(&dropped);
+        drop(dropped);
+        assert!(within(&|| gone.upgrade().is_none()));
+        caller.cancel();
+        assert!(within(&|| kept.load(Ordering::Acquire)));
+        assert!(token.flag().unwrap().load(Ordering::Acquire));
     }
 }

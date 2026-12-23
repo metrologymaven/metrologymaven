@@ -490,7 +490,7 @@ pub(super) fn read(
         HandlerError::Refused(e) => e,
         _ => bad("the scans of the project cannot be read"),
     };
-    let state = host.snapshot(view, ctx.cancel()).map_err(told)?;
+    let state = host.snapshot_for_some(view, ctx.cancel()).map_err(told)?;
     points.fill(&state.project, &crate::scan::points::created(view), *only);
     let elements = &state.project.elements;
     let fields = || {
@@ -581,6 +581,7 @@ pub(super) fn read(
     out.left_out.extend(not_shown);
     // What could not be read is named, so that nobody takes the report for complete.
     for (id, why) in state.unread.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id))) {
+        crate::observe::cannot_read(why);
         out.unread.push(*id);
         out.elements.insert(*id);
         out.all.push(vec![("Result".to_owned(), id.to_string()), ("Not shown".to_owned(), format!("{why}."))]);

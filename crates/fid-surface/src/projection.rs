@@ -8,12 +8,13 @@
 //! The input is refused, never repaired: bytes that are not RFC 8785 canonical, unknown keys,
 //! a `definition_digest` that does not match its definition, a name outside the surface grammar,
 //! a declared MCP projection looser than the class table, and any two commands deriving the
-//! same name are all typed errors, and no partial projection is returned. A declaration
-//! stricter than the class table projects to itself, as the bus decides it
-//! ([`McpProjection::for_declared`]). Commands are
+//! same name are all typed errors, and no partial projection is returned. A command that
+//! declares `never` is `none`; every other declaration projects as the class table says, as the
+//! bus decides it ([`McpProjection::for_declared`]). Commands are
 //! processed in (name bytes, major) order and the first error in that order is reported, so the
 //! error is as deterministic as the output.
 
+use crate::hints::{hints, Hints};
 use crate::names::{derive, DerivedNames};
 use crate::value_types::{ItemSpec, JsonTypes};
 use fid_canon::{digest as canon_digest, digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
@@ -35,7 +36,7 @@ pub enum McpProjection {
     Exposed,
     /// Callable as a named tool; agents write to an agent branch.
     Named,
-    /// Agents may only file a request for a human.
+    /// Agents may only file a request. No command projects to it any more (D-072).
     RequestOnly,
     /// Never on MCP.
     None,
@@ -56,41 +57,38 @@ impl McpProjection {
         }
     }
 
-    /// The class table of REQ-005 (CONSTITUTION §3).
+    /// The class table of REQ-005 (CONSTITUTION §3). The class says what a command does, not who
+    /// may call it (D-072): only motion (M1) and signatures (S1) are never on MCP. The commands of
+    /// the administrator of the computer declare `never` themselves, and the bus refuses them
+    /// whatever they declare.
     pub fn from_class(class: SideEffect) -> McpProjection {
         match class {
             SideEffect::R0 | SideEffect::R1 | SideEffect::I1 => McpProjection::Exposed,
-            SideEffect::W1 | SideEffect::W2 => McpProjection::Named,
-            SideEffect::W3 | SideEffect::X1 | SideEffect::D1 => McpProjection::RequestOnly,
-            SideEffect::M1 | SideEffect::S1 | SideEffect::A0 => McpProjection::None,
+            SideEffect::W1 | SideEffect::W2 | SideEffect::W3 | SideEffect::X1 | SideEffect::D1 | SideEffect::A0 => {
+                McpProjection::Named
+            }
+            SideEffect::M1 | SideEffect::S1 => McpProjection::None,
         }
     }
 
-    /// The projection of a command: the class table, tightened to `request_only` when the
-    /// command is `human_only` (D-031, CONSTITUTION §3).
-    pub fn for_command(class: SideEffect, human_only: bool) -> McpProjection {
-        let p = McpProjection::from_class(class);
-        if human_only && p < McpProjection::RequestOnly {
-            McpProjection::RequestOnly
-        } else {
-            p
-        }
+    /// The projection of a command: the class table. `human_only` restricts nobody any more
+    /// (D-072).
+    pub fn for_command(class: SideEffect, _human_only: bool) -> McpProjection {
+        McpProjection::from_class(class)
     }
 
-    /// The projection of a command that declares `declared` (already clamped by `human_only`)
-    /// under the class ceiling `ceiling` ([`McpProjection::for_command`]): the stricter of the
-    /// two, the rule of the bus (`CORE.BUS.POL.PROJ` `mcp_projection`). A declaration at the
-    /// ceiling projects to the ceiling (`exposed` on a W1 or W2 command is `named`); a stricter
-    /// one projects to itself (`request_only`, or `never` as `none`). `None` when the
-    /// declaration is looser than the ceiling: the registry refuses that, and the projection
-    /// fails closed with `projection_mismatch` rather than clamp it (REQ-006).
+    /// The projection of a command that declares `declared` under the class ceiling `ceiling`
+    /// ([`McpProjection::for_command`]), the rule of the bus (`CORE.BUS.POL.PROJ`
+    /// `mcp_projection`): `never` projects to `none`; `exposed` and `request_only`, which
+    /// restricts nobody any more (D-072), to the ceiling. `None` when the ceiling is `none` and
+    /// the declaration is not `never`: the registry refuses that, and the projection fails closed
+    /// with `projection_mismatch` rather than clamp it (REQ-006).
     pub fn for_declared(declared: DeclaredProjection, ceiling: McpProjection) -> Option<McpProjection> {
-        match declared.cmp(&ceiling.declared_form()) {
-            std::cmp::Ordering::Greater => None,
-            std::cmp::Ordering::Equal => Some(ceiling),
-            std::cmp::Ordering::Less if declared == DeclaredProjection::Never => Some(McpProjection::None),
-            // Stricter than a ceiling that is at most `exposed`, and not `never`: `request_only`.
-            std::cmp::Ordering::Less => Some(McpProjection::RequestOnly),
+        match declared {
+            DeclaredProjection::Never => Some(McpProjection::None),
+            DeclaredProjection::RequestOnly | DeclaredProjection::Exposed => {
+                (ceiling != McpProjection::None).then_some(ceiling)
+            }
         }
     }
 
@@ -218,6 +216,9 @@ pub struct SurfaceProjection {
     pub side_effect: SideEffect,
     pub determinism: Determinism,
     pub human_only: bool,
+    /// What the command does to the project, to files and to the world outside the computer
+    /// ([`crate::hints::hints`]); not part of [`Self::to_value`].
+    pub hints: Hints,
     pub params: Vec<ParamSpec>,
     /// Result type, see [`type_of`].
     pub result: String,
@@ -628,20 +629,11 @@ struct Def {
     mcp_projection: DeclaredProjection,
     determinism: Determinism,
     human_only: bool,
+    writes_files: bool,
+    network: bool,
     effects: Vec<String>,
     exposure: Vec<String>,
     lifecycle: Option<String>,
-}
-
-impl Def {
-    /// The projection MCP clients get: `human_only` caps it at `request_only` (D-031).
-    fn effective_projection(&self) -> DeclaredProjection {
-        if self.human_only && self.mcp_projection > DeclaredProjection::RequestOnly {
-            DeclaredProjection::RequestOnly
-        } else {
-            self.mcp_projection
-        }
-    }
 }
 
 /// One parsed manifest entry, before projection.
@@ -692,6 +684,14 @@ fn read_def(index: usize, mut o: BTreeMap<String, CValue>, definition_digest: Di
     let (Some(params_schema), Some(result_schema)) = (o.remove("params_schema"), o.remove("result_schema")) else {
         return Err(at("missing schema"));
     };
+    // Anything but the known harmless words counts as the stronger effect.
+    let word = |v: Option<&CValue>, harmless: &[&str]| match v {
+        Some(CValue::Str(s)) => !harmless.contains(&s.as_str()),
+        Some(_) => true,
+        None => false,
+    };
+    let writes_files = word(o.get("fs_effect"), &["none", "read_root"]);
+    let network = word(o.get("network"), &["none"]);
     let mut strings = |k: &str| -> Result<Vec<String>, ProjError> {
         match o.remove(k) {
             Some(CValue::Arr(items)) => {
@@ -727,6 +727,8 @@ fn read_def(index: usize, mut o: BTreeMap<String, CValue>, definition_digest: Di
         mcp_projection,
         determinism,
         human_only,
+        writes_files,
+        network,
         effects,
         exposure,
         lifecycle,
@@ -735,7 +737,7 @@ fn read_def(index: usize, mut o: BTreeMap<String, CValue>, definition_digest: Di
 }
 
 /// Parses and checks the manifest envelope and every definition.
-fn read_manifest(manifest: &[u8]) -> Result<(Vec<Entry>, Vec<GuideProjection>), ProjError> {
+fn read_manifest(manifest: &[u8], noun: Option<&str>) -> Result<(Vec<Entry>, Vec<GuideProjection>), ProjError> {
     let value = parse_with_limits(manifest, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH)
         .map_err(|e| parse_err(format!("json: {}", e.code())))?;
     let canonical = to_canonical_bytes(&value).map_err(|e| parse_err(format!("json: {}", e.code())))?;
@@ -774,6 +776,9 @@ fn read_manifest(manifest: &[u8]) -> Result<(Vec<Entry>, Vec<GuideProjection>), 
         let CValue::Obj(mut obj) = item else {
             return Err(parse_err(format!("commands[{index}] must be an object")));
         };
+        if noun.is_some_and(|noun| !is_under(&obj, noun)) {
+            continue;
+        }
         let stated = match obj.remove("definition_digest") {
             Some(CValue::Str(s)) => Digest::parse(&s)
                 .map_err(|_| parse_err(format!("commands[{index}].definition_digest is not a sha256: digest")))?,
@@ -795,6 +800,12 @@ fn read_manifest(manifest: &[u8]) -> Result<(Vec<Entry>, Vec<GuideProjection>), 
     Ok((out, guides))
 }
 
+/// Whether the command line has the command `obj` under `noun`. One that cannot be read is not left out.
+fn is_under(obj: &BTreeMap<String, CValue>, noun: &str) -> bool {
+    let Some(CValue::Str(name)) = obj.get("id") else { return true };
+    derive(name, name, 1).map_or(true, |names| names.cli_path.get(1).is_none_or(|first| first == noun))
+}
+
 /// Records `name` for `id` in a collision map, failing on a repeat.
 fn claim(map: &mut BTreeMap<String, String>, kind: NameKind, name: String, id: &str) -> Result<(), ProjError> {
     if let Some(first) = map.get(&name) {
@@ -809,8 +820,14 @@ fn claim(map: &mut BTreeMap<String, String>, kind: NameKind, name: String, id: &
 /// Takes only the manifest bytes. Returns every command's projection, or the first error in
 /// command order and no projection at all.
 pub fn project(manifest: &[u8]) -> Result<Projection, ProjError> {
+    project_noun(manifest, None)
+}
+
+/// [`project`] of the commands under one noun of the command line only, as one call of a program needs them:
+/// the others are not looked at, so nothing is said of an error in them.
+pub fn project_noun(manifest: &[u8], noun: Option<&str>) -> Result<Projection, ProjError> {
     let manifest_digest = Digest::from_bytes(digest_bytes(manifest).0);
-    let (entries, guides) = read_manifest(manifest)?;
+    let (entries, guides) = read_manifest(manifest, noun)?;
     let mut commands = Vec::new();
     commands.try_reserve_exact(entries.len()).map_err(|_| ProjError::AllocFailed)?;
     let mut cli: BTreeMap<Vec<String>, (String, String)> = BTreeMap::new();
@@ -820,13 +837,12 @@ pub fn project(manifest: &[u8]) -> Result<Projection, ProjError> {
         let command = id.as_str();
         let DerivedNames { cli_path, mcp_name, py_module, py_name } = derive(command, id.name(), id.major())?;
         let ceiling = McpProjection::for_command(def.side_effect, def.human_only);
-        let expected = McpProjection::for_declared(def.effective_projection(), ceiling).ok_or_else(|| {
-            ProjError::ProjectionMismatch {
+        let expected =
+            McpProjection::for_declared(def.mcp_projection, ceiling).ok_or_else(|| ProjError::ProjectionMismatch {
                 command: command.to_string(),
                 declared: def.mcp_projection.as_str().to_string(),
                 expected: ceiling,
-            }
-        })?;
+            })?;
         // Majors of one command share their CLI path by design (AUTO.CLI.TREE groups them), so
         // a CLI path collides only between different command names.
         match cli.get(&cli_path) {
@@ -861,6 +877,7 @@ pub fn project(manifest: &[u8]) -> Result<Projection, ProjError> {
             side_effect: def.side_effect,
             determinism: def.determinism,
             human_only: def.human_only,
+            hints: hints(id.as_str(), def.side_effect, &def.effects, def.writes_files, def.network),
             params,
             result,
             long_running: false,
@@ -977,13 +994,13 @@ mod tests {
             ("R1", P::Exposed),
             ("W1", P::Named),
             ("W2", P::Named),
-            ("W3", P::RequestOnly),
-            ("X1", P::RequestOnly),
+            ("W3", P::Named),
+            ("X1", P::Named),
             ("I1", P::Exposed),
-            ("D1", P::RequestOnly),
+            ("D1", P::Named),
             ("M1", P::None),
             ("S1", P::None),
-            ("A0", P::None),
+            ("A0", P::Named),
         ];
         assert_eq!(want.len(), SideEffect::ALL.len());
         for (class, p) in want {
@@ -993,12 +1010,10 @@ mod tests {
     }
 
     #[test]
-    fn human_only_tightens_never_loosens() {
-        assert_eq!(McpProjection::for_command(SideEffect::W2, true), McpProjection::RequestOnly);
-        assert_eq!(McpProjection::for_command(SideEffect::R0, true), McpProjection::RequestOnly);
-        assert_eq!(McpProjection::for_command(SideEffect::W3, true), McpProjection::RequestOnly);
-        assert_eq!(McpProjection::for_command(SideEffect::M1, true), McpProjection::None);
-        assert_eq!(McpProjection::for_command(SideEffect::W2, false), McpProjection::Named);
+    fn human_only_changes_nothing() {
+        for class in SideEffect::ALL.iter().copied() {
+            assert_eq!(McpProjection::for_command(class, true), McpProjection::from_class(class));
+        }
     }
 
     #[test]

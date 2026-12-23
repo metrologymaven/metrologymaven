@@ -34,9 +34,19 @@ pub const HEADER_SHAPE: ObjectShape = ObjectShape {
         "manifests",
         "hash",
     ],
-    optional: &["reason_commit", "human_assertion", "agent_coedited", "command", "session", "upgrade", "head_move"],
+    optional: &[
+        "reason_commit",
+        "human_assertion",
+        "agent_coedited",
+        "promoted_from",
+        "promoted_entry",
+        "command",
+        "session",
+        "upgrade",
+        "head_move",
+    ],
     props: &[
-        ("schema_version", r##"{"enum":[1,2]}"##),
+        ("schema_version", r##"{"enum":[1,2,3,4,5,6]}"##),
         ("kind", r##"{"enum":["command","session_header","principal_upgrade","head_move"]}"##),
         ("stream", r##"{"$ref":"#/$defs/ident"}"##),
         ("seq", r##"{"$ref":"#/$defs/seq"}"##),
@@ -53,6 +63,14 @@ pub const HEADER_SHAPE: ObjectShape = ObjectShape {
         ("reason_commit", r##"{"$ref":"#/$defs/digest"}"##),
         ("human_assertion", r##"{"$ref":"#/$defs/text"}"##),
         ("agent_coedited", r##"{"type":"boolean"}"##),
+        (
+            "promoted_from",
+            r##"{"$ref":"#/$defs/digest","not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}"##,
+        ),
+        (
+            "promoted_entry",
+            r##"{"$ref":"#/$defs/digest","not":{"const":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}"##,
+        ),
         ("command", r##"object"##),
         ("session", r##"object"##),
         ("upgrade", r##"object"##),
@@ -92,8 +110,12 @@ pub const PRINCIPAL_SHAPE: ObjectShape = ObjectShape {
 pub const MANIFESTS_SHAPE: ObjectShape = ObjectShape {
     pointer: "/properties/manifests",
     required: &["registry", "kernel"],
-    optional: &[],
-    props: &[("registry", r##"{"$ref":"#/$defs/digest"}"##), ("kernel", r##"{"$ref":"#/$defs/digest"}"##)],
+    optional: &["kernel_state"],
+    props: &[
+        ("registry", r##"{"$ref":"#/$defs/digest"}"##),
+        ("kernel", r##"{"$ref":"#/$defs/digest"}"##),
+        ("kernel_state", r##"{"const":"development"}"##),
+    ],
     extra: r##"{}"##,
 };
 
@@ -112,7 +134,7 @@ pub const COMMAND_SHAPE: ObjectShape = ObjectShape {
         "outputs",
         "algorithms",
     ],
-    optional: &["event_sources"],
+    optional: &["event_sources", "replay_commit"],
     props: &[
         ("id", r##"{"$ref":"#/$defs/command_id"}"##),
         ("major", r##"{"maximum":4294967295,"minimum":0,"type":"integer"}"##),
@@ -128,6 +150,7 @@ pub const COMMAND_SHAPE: ObjectShape = ObjectShape {
             "event_sources",
             r##"{"items":{"enum":["handler","bus_route","bus_release","bus_approval"]},"type":"array"}"##,
         ),
+        ("replay_commit", r##"{"$ref":"#/$defs/digest"}"##),
     ],
     extra: r##"{}"##,
 };
@@ -154,8 +177,12 @@ pub const OUTPUT_SHAPE: ObjectShape = ObjectShape {
 pub const SESSION_SHAPE: ObjectShape = ObjectShape {
     pointer: "/properties/session",
     required: &["session_id", "app_version"],
-    optional: &[],
-    props: &[("session_id", r##"{"$ref":"#/$defs/text"}"##), ("app_version", r##"{"$ref":"#/$defs/text"}"##)],
+    optional: &["profile_digest"],
+    props: &[
+        ("session_id", r##"{"$ref":"#/$defs/text"}"##),
+        ("app_version", r##"{"$ref":"#/$defs/text"}"##),
+        ("profile_digest", r##"{"$ref":"#/$defs/digest"}"##),
+    ],
     extra: r##"{}"##,
 };
 

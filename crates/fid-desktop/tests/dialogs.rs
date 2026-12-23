@@ -62,7 +62,8 @@ fn a_command_is_found_filled_in_and_run_with_the_keys() {
     see(&mut session, "form");
     session.key(Key::Enter, Mods::default());
     assert_eq!(session.dialog(), None, "{:?}", session.form().map(|f| f.form_errors().to_vec()));
-    assert_eq!(project.entries(), before + 1);
+    // The first change of a session writes the header of the session as well (D-077).
+    assert_eq!(project.entries(), before + 2);
     let names: Vec<String> = {
         let tree = session.tree();
         tree.shown().map(|id| tree.row(id).unwrap().name.clone()).collect()

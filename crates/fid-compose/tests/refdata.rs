@@ -157,7 +157,6 @@ fn a_selection_a_release_of_the_host_and_what_is_refused() {
     // The host names it 9.0.0, but its file has another name.
     assert_eq!(code(ask(&mut t, RUN, &[("release", "rdl-release-9.0.0")])), Some(ErrorCode::ValidationError));
     assert_eq!(code(ask(&mut t, RUN, &[("mpe_table", "loose@1")])), Some(ErrorCode::ValidationError));
-    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -203,17 +202,18 @@ fn freezing(name: &str) -> PathBuf {
     base
 }
 
-fn as_who(base: &Path, kind: PortKind, person: bool, open: bool) -> Track {
+fn as_roots(base: &Path) -> Roots {
     let s = |t: &str| CValue::Str(t.into());
     let root = |id: &str, kind: &str, dir: PathBuf| {
         obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
     };
-    let roots = Roots::from_value(&CValue::Arr(vec![
-        root("work", "export", base.to_path_buf()),
-        root("in", "import", base.join("in")),
-    ]));
+    let roots = vec![root("work", "export", base.to_path_buf()), root("in", "import", base.join("in"))];
+    Roots::from_value(&CValue::Arr(roots)).unwrap()
+}
+
+fn as_who(base: &Path, kind: PortKind, person: bool, open: bool) -> Track {
     let session = if person { confirming_host() } else { plain_host() };
-    let mut h = host(session, kind, roots.unwrap());
+    let mut h = host(session, kind, as_roots(base));
     if person {
         h.confirm_human().unwrap();
     }
@@ -260,7 +260,8 @@ fn an_agent_asks_only_for_what_can_be_frozen() {
             ("result_digest", digest),
             ("select", "root:in/sel.txt"),
         ];
-        ask(&mut t, FREEZE, &params)
+        let params = obj(&params.map(|(k, v)| (k, CValue::Str(v.into()))));
+        send(&mut t, FILE_REQUEST, asked(FREEZE, params))
     };
     let before = journal_headers(&base.join("p")).len();
     for (from, digest) in [("root:in/reviewed", made_up.as_str()), ("root:in/nothing", good.as_str())] {
@@ -274,7 +275,8 @@ fn an_agent_asks_only_for_what_can_be_frozen() {
     // The same for a script and a program that nobody registered.
     for (command, key) in [("script.release@1", "script"), ("program.release@1", "program")] {
         let id = if key == "script" { "none" } else { "01900000-0000-7000-8000-000000000001" };
-        let refused = ask(&mut t, command, &[(key, id), ("expected_digest", &made_up)]);
+        let params = obj(&[(key, CValue::Str(id.into())), ("expected_digest", CValue::Str(made_up.clone()))]);
+        let refused = send(&mut t, FILE_REQUEST, asked(command, params));
         let code = refused.error.as_ref().map(|e| e.code.clone());
         assert_eq!((refused.outcome.clone(), code), (Outcome::Failed, Some(ErrorCode::NotFound)), "{refused:?}");
     }
@@ -387,12 +389,10 @@ fn the_shipped_program_cannot_freeze_yet() {
     assert!(host(plain_host(), PortKind::Cli, Roots::default()).confirm_human().is_err());
 }
 
-/// The part of AC-4 that the program meets: neither a script nor an agent freezes, and without a
-/// project, where no journal could say who did it, nobody does. An agent is refused before a request
-/// is filed, because the host has no agent branches yet.
+/// AC-4: a script and an agent freeze, and the entry says who it was (D-072). Without a project nobody does, because
+/// no journal could say it.
 #[test]
-fn nobody_but_a_person_freezes() {
-    let base = freezing("freeze-who");
+fn whoever_freezes_is_named() {
     let digest = reviewed();
     let params = [
         ("name", FIXTURE),
@@ -401,13 +401,28 @@ fn nobody_but_a_person_freezes() {
         ("result_digest", &digest),
         ("select", "root:in/sel.txt"),
     ];
-    for (kind, person, open) in
-        [(PortKind::Cli, false, true), (PortKind::Mcp, false, true), (PortKind::Cli, true, false)]
-    {
-        let e = ask(&mut as_who(&base, kind, person, open), FREEZE, &params);
-        assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
-        assert_eq!(e.error.unwrap().code, ErrorCode::PolicyRefused);
+    for kind in ["script", "agent"] {
+        let base = freezing("freeze-who");
+        let mut t = if kind == "agent" { as_agent(&base) } else { as_who(&base, PortKind::Cli, false, true) };
+        let e = ask(&mut t, FREEZE, &params);
+        assert_eq!(e.outcome, Outcome::Committed, "{kind}: {e:?}");
+        drop(t);
+        let entries = freezes(&base);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(text_at(&entries[0], &["principal", "kind"]).as_deref(), Some(kind), "{:?}", entries[0]);
+        std::fs::remove_dir_all(base).unwrap();
     }
+    let base = freezing("freeze-nowhere");
+    let e = ask(&mut as_who(&base, PortKind::Cli, true, false), FREEZE, &params);
+    assert_eq!((e.outcome, e.error.unwrap().code), (Outcome::Failed, ErrorCode::PreconditionFailed));
     assert!(freezes(&base).is_empty());
     std::fs::remove_dir_all(base).unwrap();
+}
+
+/// An agent with a name, on a branch of its own.
+fn as_agent(base: &Path) -> Track {
+    let program = fid_compose::Composition::workspace().unwrap();
+    let mut h = fid_compose::InProcessHost::with_agent(plain_host(), "Claude", as_roots(base), program).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
 }

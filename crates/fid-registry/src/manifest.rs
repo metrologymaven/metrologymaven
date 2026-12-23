@@ -41,6 +41,7 @@ use fid_canon::{digest_bytes, parse, parse_with_limits, to_canonical_bytes, CVal
 use fid_types::{CommandId, Digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// The manifest format version written in `format`.
 pub const MANIFEST_FORMAT: u32 = 1;
@@ -157,16 +158,27 @@ pub fn export(decls: &[CommandDecl]) -> Result<(Vec<u8>, Digest), ManifestError>
     export_with(decls, &catalogue).map(|e| (e.bytes, e.digest))
 }
 
+/// The last export of this process with what it was made from. A program needs the manifest of its commands more
+/// than once, as for the command line and for the bus, and it is the same each time.
+static LAST: Mutex<Option<(Vec<CommandDecl>, Digest, Export)>> = Mutex::new(None);
+
 /// Validates `decls` against `catalogue` and exports the manifest (see the module docs).
 pub fn export_with(decls: &[CommandDecl], catalogue: &Catalogue) -> Result<Export, ManifestError> {
     if decls.len() > MAX_COMMANDS {
         return Err(ManifestError::TooManyCommands(decls.len()));
     }
+    let last = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let same = |(of, with, _): &&(Vec<CommandDecl>, Digest, Export)| *with == catalogue.digest() && of == decls;
+    if let Some((_, _, export)) = last().as_ref().filter(same) {
+        return Ok(export.clone());
+    }
     let errors = validate_with(decls, &Limits::default(), catalogue);
     if !errors.is_empty() {
         return Err(ManifestError::DeclarationsInvalid(errors));
     }
-    export_validated(decls, catalogue)
+    let export = export_validated(decls, catalogue)?;
+    *last() = Some((decls.to_vec(), catalogue.digest(), export.clone()));
+    Ok(export)
 }
 
 /// Steps 3 to 5 of the export. Private: callers reach it only through [`export_with`] or
@@ -354,24 +366,26 @@ pub fn manifest_schema() -> CValue {
 #[derive(Debug, Clone)]
 pub struct ManifestInForce {
     export: Export,
-    agent: Export,
+    decls: Vec<CommandDecl>,
+    /// The agent view, made when it is asked for.
+    agent: OnceLock<Result<Export, ManifestError>>,
     catalogue: Catalogue,
 }
 
 impl ManifestInForce {
-    /// Exports `decls` against `catalogue` ([`export_with`]), and the agent view of them.
+    /// Exports `decls` against `catalogue` ([`export_with`]).
     pub fn new(decls: &[CommandDecl], catalogue: Catalogue) -> Result<ManifestInForce, ManifestError> {
         let export = export_with(decls, &catalogue)?;
-        // VAL has just passed on `decls`; the agent view only drops declarations and
-        // `replaced_by` fields, which no VAL rule needs, so it is not validated again.
-        let agent = export_validated(&agent_decls(decls)?, &catalogue)?;
-        Ok(ManifestInForce { export, agent, catalogue })
+        Ok(ManifestInForce { export, decls: decls.to_vec(), agent: OnceLock::new(), catalogue })
     }
 
     /// The agent view: the manifest of the commands an [`Audience::Agent`] can see (see the
     /// module docs). Its digest is the digest of these bytes, not of the full manifest.
-    pub fn agent_view(&self) -> &Export {
-        &self.agent
+    pub fn agent_view(&self) -> Result<&Export, ManifestError> {
+        // VAL has passed on these declarations; the agent view only drops declarations and `replaced_by`
+        // fields, which no VAL rule needs, so it is not validated again.
+        let view = self.agent.get_or_init(|| export_validated(&agent_decls(&self.decls)?, &self.catalogue));
+        view.as_ref().map_err(Clone::clone)
     }
 
     /// The exported bytes.
@@ -483,7 +497,7 @@ pub fn show_manifest(m: &ManifestInForce, audience: Audience, p: &ShowParams) ->
                 Audience::Person => &m.export,
                 Audience::Agent => {
                     view = Some(AGENT_VIEW);
-                    &m.agent
+                    m.agent_view()?
                 }
             };
             let s = std::str::from_utf8(&e.bytes).map_err(|_| ManifestError::Canonical("invalid_utf8"))?;

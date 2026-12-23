@@ -3,6 +3,8 @@
 pub mod bisect;
 pub mod classify;
 pub mod fold;
+#[cfg(feature = "store")]
+pub mod rebase;
 pub mod run;
 pub mod snapshot;
 pub mod subst;
@@ -22,6 +24,13 @@ pub use fold::{
     IncidentSink, JournalReader, JournalReconstructor, LiveState, MemJournalReader, Reconstructed, Reconstructor,
     VecIncidentSink, ACTIVITY_INCIDENT_COMMAND, CLOSE_CHECK_INTERVAL,
 };
+#[cfg(feature = "store")]
+pub use rebase::{
+    rebase, Conflict, Entries, History, Kept, LeftOut, Limits, RebaseError, RebaseResult, RebaseStep, Side, Stop,
+    Taken, Target,
+};
+#[cfg(feature = "test-support")]
+pub use run::span_to_recorded_span_trusting;
 #[cfg(feature = "store")]
 pub use run::store_adapter::{StoreBlobSource, StoreSpanSource};
 pub use run::{
@@ -48,5 +57,5 @@ pub use snapshot::{
 pub use subst::{
     preflight, BlobSource, CommandCatalog, KernelSource, MissingItem, MissingKind, Observation, ObservationKind,
     ObservationSource, RecordedObservation, RecordedSpan, RecordedStep, StepObservations, StepPayload, Storage,
-    SubstError, MAX_INLINE_BYTES, MAX_KIND_LEN, MAX_OBSERVATIONS_PER_STEP, MAX_STEPS,
+    SubstError, MAX_INLINE_BYTES, MAX_KIND_LEN, MAX_OBSERVATIONS_PER_STEP, MAX_STEPS, UNRECORDED_KIND,
 };

@@ -1,0 +1,1 @@
+{"args":{"label":"P"},"events":[{"body":{"created_by":{"id":"uid:0","kind":"script"},"id":"01a29cfe-eceb-7f62-9ea9-d1a5bc2504bf","kind":"project.part","label":"P","parent":null},"type":"ContainerCreated"}],"identity":"uid:0","salts":{"args":"7d913f0b7b3dc3af2bf4b53e8c3fdad9","events":"3d414e2ee19985683674c90cd06bb83d","identity":"a14508dfa1aa0f385a932e2a0a40f1b1"}}

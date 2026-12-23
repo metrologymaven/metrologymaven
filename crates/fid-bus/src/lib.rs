@@ -3,11 +3,14 @@
 
 pub mod error;
 pub mod handler;
+pub mod observe;
 pub mod pipeline;
 pub mod policy;
 pub mod port;
 pub mod principal;
+pub mod recorded_run;
 pub mod route;
+pub mod sub_runs;
 mod unicode16;
 pub mod unit;
 pub mod validate;
@@ -25,6 +28,7 @@ pub use handler::{
     EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, PreparedFile, SettingKey,
     StagedTempFile, StateView, ValidParams, MAX_EVENTS, MAX_EVENT_BODY_BYTES,
 };
+pub use observe::CallRecord;
 pub use pipeline::{
     append_outcome, journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusJobClass, BusJobOpts, BusParts, Call,
     CommandResult, CommitHook, CommitRecord, EgressConfig, ExecuteExtras, HandshakeHostsSource, Invocation, JobCommit,
@@ -43,7 +47,7 @@ pub use policy::egress::{
     MAX_HANDSHAKE_WRITE_BYTES, MAX_RESPONSE_B64_CHARS, MAX_RESPONSE_BYTES,
 };
 pub use policy::projection::{
-    authorise, authorise_projection, list_requests, Approval, Authorised, Decision, Filing, Projected, RejectHandler,
+    authorise, authorise_projection, list_requests, Approval, Ask, Authorised, Decision, Filing, RejectHandler,
     RequestBook, RequestId, RequestRecord, RequestState, WithdrawHandler,
 };
 pub use port::{

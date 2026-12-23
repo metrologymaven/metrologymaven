@@ -83,9 +83,9 @@ fn binding() -> Vec<(&'static str, CValue)> {
     vec![
         ("source", name("Branch whose work is promoted.")),
         ("source_head", digest("Source head the diff was approved at.")),
-        ("target", name("Human branch promoted into.")),
+        ("target", name("Branch promoted into, such as main.")),
         ("target_head", digest_or_null("Target head the diff was approved at; null for the empty state.")),
-        ("diff", digest("SHA-256 of the canonical journal.diff_branch@1 result the promotion was approved against.")),
+        ("diff", digest("SHA-256 of the canonical journal.diff_branch@1 result. The heads determine it, so a call may leave it out.")),
     ]
 }
 
@@ -140,9 +140,12 @@ fn promotion(protected: bool) -> CValue {
     let mut required: Vec<&str> = BINDING.to_vec();
     required.extend(["entries", "mode"]);
     if protected {
-        props.push(("pre_image", digest("Digest the human assertion confirms.")));
-        props.push(("assertion", assertion("The entry's human assertion reference, confirmed over pre_image.")));
-        required.extend(["assertion", "pre_image"]);
+        props.push(("pre_image", digest("Digest of what was promoted: both branches, their heads and the diff.")));
+        props.push((
+            "assertion",
+            assertion("Present if somebody confirmed it: the entry's assertion reference, over pre_image."),
+        ));
+        required.push("pre_image");
     }
     required.sort_unstable();
     object(&required, props)
@@ -157,15 +160,13 @@ fn request() -> CValue {
 /// The params schema of a command.
 pub fn params_schema(command: &str) -> CValue {
     let mut props = binding();
-    let mut required: Vec<&str> = BINDING.to_vec();
     if command == PROMOTE_PROTECTED_BRANCH {
-        props.push(("assertion", assertion("Reference to the human assertion over the promotion's pre-image.")));
-        required.push("assertion");
-        required.sort_unstable();
+        props.push(("assertion", assertion("Reference to a confirmation over the promotion's pre-image. Not needed.")));
     }
     if command == REQUEST_PROMOTE_BRANCH {
         props.push(("note", note()));
     }
+    let required: Vec<&str> = BINDING.into_iter().filter(|key| *key != "diff").collect();
     object(&required, props)
 }
 
@@ -186,7 +187,6 @@ struct Spec {
     projection: &'static str,
     effect: &'static str,
     exposure: &'static [&'static str],
-    human_only: bool,
     undo: &'static str,
 }
 
@@ -197,38 +197,34 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         Spec {
             id: PROMOTE_BRANCH,
             title: "Promote branch",
-            description: "Adopts a branch's work onto an unprotected human branch, bound to the approved diff by \
-                          digest and to both heads (compare-and-swap): fast-forward, or the Rebaser's re-executed \
-                          steps, all or nothing. Human only; an agent files a request.",
+            description: "Adopts the work of a branch into main or another branch that is not protected. Read \
+                          journal.diff_branch first: the call names both heads as that gives them, and is refused if \
+                          anything has changed since. Works while the target has not moved since the branch began.",
             class: "W2",
-            projection: "request_only",
+            projection: "exposed",
             effect: BRANCH_PROMOTED,
             exposure: &["cli", "mcp"],
-            human_only: true,
             undo: "head_move",
         },
         Spec {
             id: PROMOTE_PROTECTED_BRANCH,
             title: "Promote into protected branch",
-            description: "As journal.promote_branch@1, into a protected branch: a controlled-record change that \
-                          needs a confirmed human assertion over the promotion's pre-image.",
+            description: "As journal.promote_branch, into a protected branch such as main after a release.",
             class: "W3",
-            projection: "request_only",
+            projection: "exposed",
             effect: PROTECTED_BRANCH_PROMOTED,
-            exposure: &["cli"],
-            human_only: false,
+            exposure: &["cli", "mcp"],
             undo: "not_undoable",
         },
         Spec {
             id: REQUEST_PROMOTE_BRANCH,
             title: "Request branch promotion",
-            description: "Records a request that a human promote a branch, bound to the diff and both heads; \
-                          moves no head. The requester is the caller.",
+            description: "Leaves the promotion of a branch to somebody else, bound to the diff and both heads. \
+                          Nothing is promoted by it, and no promotion needs it. The requester is the caller.",
             class: "W1",
             projection: "exposed",
             effect: PROMOTION_REQUESTED,
             exposure: &["cli", "mcp"],
-            human_only: false,
             undo: "not_undoable",
         },
     ];
@@ -253,7 +249,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("algorithms", CValue::Arr(Vec::new())),
                 ("exposure", strs(s.exposure)),
                 ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),
-                ("human_only", CValue::Bool(s.human_only)),
+                ("human_only", CValue::Bool(false)),
                 ("network", text("none")),
                 ("web", text("available")),
                 ("cli_bare", CValue::Bool(false)),

@@ -292,7 +292,7 @@ impl FolderTarget {
         if self.folder_use != FolderUse::Read {
             return Err(invariant("open_read on a folder that was not resolved for reading"));
         }
-        let dir = open_plain_folder(&self.dir, &self.rel)?;
+        let dir = open_plain_folder(&self.dir, &self.rel, "the folder")?;
         // The second, independent containment check of every resolved folder. The path is
         // dropped at once; nothing keeps or returns it (REQ-028).
         drop(self.canonical()?);
@@ -432,7 +432,7 @@ impl RootFolders {
     /// `precondition/false` if there is no such entry; `internal/storage`.
     pub fn open(&self, name: &str) -> Result<ReadFolder, BusError> {
         member_name(name)?;
-        let dir = open_plain_folder(&self.dir, Path::new(name))?;
+        let dir = open_plain_folder(&self.dir, Path::new(name), "the folder")?;
         drop(canonical_below(&self.canon, Path::new(name), &self.root_key)?);
         Ok(ReadFolder {
             dir,

@@ -19,6 +19,9 @@ use fid_scan_cmd::Element;
 /// Warnings that an export begins with: code and text.
 type Notes = &'static [(&'static str, &'static str)];
 
+/// The largest file whose bytes an entry keeps, so that a replay can read them again.
+const RECORDED: u64 = fid_store::cas::CHUNK_SIZE;
+
 pub(crate) fn generic(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     listings(set, &parts.free.roots)?;
     let defs = fid_io_formats::command_defs().map_err(failure)?;
@@ -119,6 +122,9 @@ pub(super) fn import(
     env.cancel = stop.as_deref();
     let project = assets(host)?;
     let mut blobs = imports::Stored::new(project.store());
+    env.keeps_up_to = RECORDED;
+    // Before a reader opens it: the entry has the bytes, for a replay.
+    let files = host.files(&roots, env.principal, &[&params.source], dry)?;
     let command: Box<dyn ImportRun> = match host.id.as_str() {
         IMPORT_FILE => Box::new(fid_io_formats::import_file().map_err(import_refused)?),
         "import.mesh_stl@1" => Box::new(stl::import_mesh_stl_command().map_err(import_refused)?),
@@ -144,6 +150,7 @@ pub(super) fn import(
         }
     })?;
     super::blind::refuse(&plan)?;
+    files.keep(&roots)?;
     staged(view, &plan, &blobs)
 }
 
@@ -368,7 +375,14 @@ fn export(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
 }
 
 /// `import.mesh_3mf@1` with the same storage as the other meshes.
-pub(crate) fn import_3mf(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, params: &CValue) -> Reply {
+pub(crate) fn import_3mf(
+    host: &Host,
+    view: &dyn StateView,
+    tree: &Tree,
+    ctx: &HandlerCtx,
+    params: &CValue,
+    dry: bool,
+) -> Reply {
     let mut reg = fid_io_reg::Registry::new();
     tmf::register(&mut reg).map_err(bad)?;
     let roots = root_set(&host.roots)?;
@@ -377,6 +391,9 @@ pub(crate) fn import_3mf(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &H
     env.cancel = stop.as_deref();
     let project = assets(host)?;
     let mut blobs = imports::Stored::new(project.store());
+    env.keeps_up_to = RECORDED;
+    let files = host.files(&roots, env.principal, &[text(fields(params)?, "source")?], dry)?;
     let plan = tmf::prepare(&env, params, Some(&mut blobs)).map_err(crate::quality_io::diagnostic)?;
+    files.keep(&roots)?;
     staged(view, &plan, &blobs)
 }

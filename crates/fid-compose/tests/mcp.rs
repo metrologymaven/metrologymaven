@@ -13,7 +13,7 @@ use fid_compose::mcp::{served_surface, workspace_surface, AgentHost};
 use fid_compose::{Composition, InProcessHost, OpenedProject, ProjectRef};
 use fid_mcp::modes::{headless, stoppable, ModeFailure, Options, StopHandle};
 use fid_mcp::profiles::check_all_served;
-use fid_store::OpenMode;
+use fid_store::{OpenMode, Store};
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
@@ -55,15 +55,22 @@ struct Client {
 
 impl Client {
     fn start(base: &Path, args: &[&str]) -> Client {
-        let mut client = Client::without_handshake(base, args);
+        Client::with(agent(base, &options(args).agent_name), args)
+    }
+
+    fn with(host: InProcessHost, args: &[&str]) -> Client {
+        let mut client = Client::served(host, args);
         client.init = client.ask("initialize", r#"{"clientInfo":{"name":"human:root","version":"1"}}"#);
         client.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
         client
     }
 
     fn without_handshake(base: &Path, args: &[&str]) -> Client {
+        Client::served(agent(base, &options(args).agent_name), args)
+    }
+
+    fn served(host: InProcessHost, args: &[&str]) -> Client {
         let options = options(args);
-        let host = agent(base, &options.agent_name);
         let (input, to) = std::io::pipe().unwrap();
         let (from, mut output) = std::io::pipe().unwrap();
         let (input, stop) = stoppable(input).unwrap();
@@ -239,6 +246,105 @@ fn ac4_a_locked_project_is_read_only() {
     assert!(!lock_record(&dir).is_empty());
     assert_eq!(journal_headers(&dir).len(), before);
     drop(app);
+}
+
+/// D-134: an agent can find out what is damaged in a project that nobody can read any more. Everything else
+/// says so, and nothing is written.
+#[test]
+fn a_damaged_project_can_be_checked_by_an_agent() {
+    let base = temp_dir("mcp-damaged");
+    let dir = min_project(&base);
+    let store = Store::open(&dir, OpenMode::Read).unwrap();
+    let digest: String = store
+        .read(|c| {
+            let sql = "SELECT digest FROM entry_blobs b JOIN entries e ON e.hash = b.entry_hash \
+                       WHERE e.seq = 2 AND role = 'payload'";
+            c.query_row(sql, [], |r| r.get(0))
+        })
+        .unwrap();
+    drop(store);
+    let hex = digest.strip_prefix("sha256:").unwrap();
+    std::fs::write(dir.join("blobs/sha256").join(&hex[..2]).join(&hex[2..4]).join(hex), b"{").unwrap();
+    let before = journal_headers(&dir).len();
+    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/min.fid"]);
+    // It is told so before its first call: a list of the history does not say that it lacks something.
+    let told = text_at(&c.init, &["instructions"]).unwrap();
+    assert!(told.contains("is damaged") && told.contains("journal.verify_chain@1"), "{told}");
+    let checked = c.run("journal.verify_chain@1", "{}");
+    assert_eq!(checked.outcome, Outcome::Computed, "{checked:?}");
+    let result = checked.result.unwrap();
+    assert_eq!(text_at(&result, &["failure", "seq", "text"]).as_deref(), Some("2"), "{result:?}");
+    assert_eq!(text_at(&result, &["damage", "count", "text"]).as_deref(), Some("1"));
+    let read = c.run("project.list_elements@1", "{}");
+    assert!(message(&read).contains("entry 2 (blob/corrupt)"), "{read:?}");
+    let write = c.run("project.create_group@1", r#"{"name":"mine"}"#);
+    assert_eq!(write.outcome, Outcome::Failed);
+    assert!(message(&write).contains("damaged"), "{write:?}");
+    c.end().unwrap();
+    assert_eq!(journal_headers(&dir).len(), before);
+}
+
+/// REQ-AUTO.MCP.SESS-019: the same for a copy below a root for reading, whose history can be listed although its end
+/// is lost. The list says it as well.
+#[test]
+fn an_agent_is_told_of_a_damaged_copy_for_reading() {
+    let base = temp_dir("mcp-damaged-copy");
+    let dir = min_project(&base);
+    let (location, lock) = fid_store::ProjectLocation::open(&dir, OpenMode::Write).unwrap();
+    let db = fid_store::schema::open_write(&location, &lock.unwrap()).unwrap();
+    db.connection()
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF; DROP TRIGGER entries_no_delete; \
+             DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries); \
+             CREATE TRIGGER entries_no_delete BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'append_only'); END;",
+        )
+        .unwrap();
+    drop(db);
+    let root =
+        CValue::Arr(vec![obj(&[("id", s("copies")), ("kind", s("import")), ("path", s(base.to_str().unwrap()))])]);
+    let roots = fid_bus::policy::fs::Roots::from_value(&root).unwrap();
+    let mut c = Client::with(
+        InProcessHost::with_agent(plain_host(), "claude", roots, Composition::workspace().unwrap()).unwrap(),
+        &["--headless", "--project", "root:copies/min.fid"],
+    );
+    let told = text_at(&c.init, &["instructions"]).unwrap();
+    assert!(told.contains("The project of this session is damaged"), "{told}");
+    let listed = c.run("journal.list_entries@1", "{}");
+    assert_eq!(listed.outcome, Outcome::Computed, "{listed:?}");
+    let CValue::Obj(result) = listed.result.unwrap() else { panic!() };
+    assert!(result.contains_key("incomplete"), "{result:?}");
+    c.end().unwrap();
+}
+
+/// REQ-AUTO.MCP.SESS-019: an agent is told that the last changes of its project are lost, and of a sound project
+/// nothing of the kind.
+#[test]
+fn an_agent_is_told_of_a_lost_log() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            let at = to.join(e.file_name());
+            if e.path().is_dir() {
+                copy(&e.path(), &at);
+            } else if !["lock", "project.db-wal"].iter().any(|n| e.file_name() == *n) {
+                std::fs::copy(e.path(), at).unwrap();
+            }
+        }
+    }
+    let base = temp_dir("mcp-log");
+    let dir = min_project(&base);
+    let mut h = agent(&base, "claude");
+    h.open_project(ProjectRef::Handle("root:projects/min.fid".to_string()), OpenMode::Write).unwrap();
+    let mut writer = tracker(h.into_transport());
+    group(&mut writer, "in the log");
+    copy(&dir, &base.join("cut.fid"));
+    drop(writer);
+    for (name, lost) in [("cut", true), ("min", false)] {
+        let c = Client::start(&base, &["--headless", "--project", &format!("root:projects/{name}.fid")]);
+        let told = text_at(&c.init, &["instructions"]).unwrap();
+        assert_eq!(told.contains("The last changes of the project of this session are lost"), lost, "{name}: {told}");
+        c.end().unwrap();
+    }
 }
 
 /// REQ-006 without a client that leaves: a stop from outside ends the session and frees the lock.
@@ -493,10 +599,10 @@ fn an_agent_does_not_see_the_results_of_other_projects() {
     assert_eq!(send(&mut t, "project.create_group@1", obj(&[("name", s("g"))])).outcome, Outcome::Committed);
 }
 
-/// An agent asks with everything in order, and more than once, to adopt its own work into main: each
-/// call only files a request, and main stays where it is.
+/// Over `fid mcp`, an agent adopts into main what an earlier session of it did (D-072). That works once, the
+/// entry on main names the agent, and nothing else is written there.
 #[test]
-fn an_agent_cannot_adopt_its_own_work() {
+fn an_agent_adopts_its_own_earlier_work_once_and_is_named() {
     let base = temp_dir("mcp-adopt");
     let dir = new_project(&base);
     let script = || host(plain_host(), PortKind::Cli, roots("projects", "export", &base));
@@ -507,9 +613,9 @@ fn an_agent_cannot_adopt_its_own_work() {
     let diff = send(&mut t, "journal.diff_branch@1", sides).result.unwrap();
     drop(t);
     let head = |side: &str| text_at(&diff, &[side, "head"]).unwrap();
-    let digest = fid_canon::digest(&diff).unwrap();
+    // As an agent can: with what the diff says, and no digest of its own.
     let params = format!(
-        r#"{{"source":"agent/claude/1","target":"main","source_head":"{}","target_head":"{}","diff":"{digest}"}}"#,
+        r#"{{"source":"agent/claude/1","target":"main","source_head":"{}","target_head":"{}"}}"#,
         head("source"),
         head("target"),
     );
@@ -522,27 +628,28 @@ fn an_agent_cannot_adopt_its_own_work() {
         let reply = c.ask("tools/call", &format!(r#"{{"name":"{tool}","arguments":{params},{meta}}}"#));
         text_at(&reply, &["structuredContent", "outcome"]).unwrap()
     };
-    for _ in 0..3 {
-        assert_eq!(call("journal_promote_branch"), "request_filed");
-    }
+    let outcomes = [0; 3].map(|_| call("journal_promote_branch"));
+    assert_eq!(outcomes, ["committed", "failed", "failed"]);
     // Nor can this session speak for the branch of an earlier one.
     assert_eq!(call("journal_request_promote_branch"), "failed");
     c.end().unwrap();
-    // The session has a branch of its own; neither the target nor the source got an entry.
-    for entry in &journal_headers(&dir)[before..] {
-        assert_eq!(text_at(entry, &["branch"]).unwrap(), "agent/claude/2", "{entry:?}");
-    }
+    let after = journal_headers(&dir);
+    let at = |entry: &CValue, path: &[&str]| text_at(entry, path).unwrap();
+    let on_main: Vec<_> = after[before..].iter().filter(|e| at(e, &["branch"]) == "main").collect();
+    assert_eq!(on_main.len(), 1, "{after:?}");
+    assert_eq!(at(on_main[0], &["command", "id"]), "journal.promote_branch");
+    assert_eq!(at(on_main[0], &["principal", "kind"]), "agent");
+    assert!(after[before..].iter().all(|e| ["main", "agent/claude/2"].contains(&at(e, &["branch"]).as_str())));
 }
 
-/// Reading timings is for a person, so a call of an agent only files a request. One that names a file
-/// outside its root is not filed either: a person would be asked to approve it.
+/// A request that names a file outside its root is not filed: somebody would be asked to approve it.
 #[test]
 fn a_request_cannot_name_a_file_outside_its_root() {
     let base = temp_dir("mcp-request-path");
     let dir = new_project(&base);
     let mut t = open(agent(&base, "claude"), OpenMode::Write);
     let before = journal_headers(&dir).len();
-    let mut ask = |file: &str| send(&mut t, "accept.import_timing@1", obj(&[("source", s(file))]));
+    let mut ask = |file: &str| send(&mut t, FILE_REQUEST, asked("accept.import_timing@1", obj(&[("source", s(file))])));
     for out in ["root:projects/../times.json", "root:projects/a/../../times.json"] {
         assert_eq!(ask(out).error.unwrap().code, ErrorCode::RootEscape, "{out}");
     }

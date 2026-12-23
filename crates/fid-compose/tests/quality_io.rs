@@ -54,7 +54,7 @@ fn operations(base: &Path, command: &str) -> Vec<CValue> {
     Journal::on_store(&store, "record")
         .unwrap()
         .for_each_verified_entry::<()>(|entry| {
-            let Some(Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(()) };
+            let Some(Arr(events)) = entry.payload().values.get(&Field::Events) else { return Ok(()) };
             for item in events {
                 let event = Event::from_value(item.clone()).unwrap();
                 if event.type_id().as_str() == command {

@@ -21,11 +21,13 @@ Most clients have a settings file with a list of MCP servers. The name of the fi
   "mcpServers": {
     "metrology-maven": {
       "command": "fid",
-      "args": ["mcp", "--project", "root:work/housing"]
+      "args": ["mcp", "--project", "root:work/housing", "--agent-name", "my-assistant"]
     }
   }
 }
 ```
+
+Replace `my-assistant` by the name of your assistant, in small letters. The project records under that name what the assistant did, and its branches carry it.
 
 The client then offers the commands for projects, the journal, alignments and views, and those with which an agent attaches a summary to what it proposes. For a whole inspection, from import to report, with geometry, fits and results, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
 
@@ -43,13 +45,14 @@ If nothing is missing, it prints `fid mcp: headless mode (flag)` and waits for a
 
 ## What the agent may do
 
-- It reads the project and changes it on a branch of its own, `agent/<name>/<n>`. Your branch `main` stays as it is.
-- Releases, sending data out and commands to devices are never run for it. It can only file a request that you decide.
+- It reads the project and changes it on a branch of its own, `agent/<name>/<n>`. It can also adopt that work into `main` itself, with `journal_promote_branch`; the entry in `main` then names it. To be asked first, set that in the client.
+- No step waits for you. Every command tells the client whether it only reads, whether it can change or take away something, and whether data leaves the computer; set in the client what it asks you first. The project records what the assistant did under its name.
+- Some commands of this version still refuse an assistant, such as freezing reference data, and say so. No command moves a machine or signs in your name.
 - While the client has the project open, no other program can write to it. If you have it open for writing already, the agent can only read.
 
 ## What you can do with its work
 
-To adopt a change into `main`, a person has to confirm it. **This version cannot take that confirmation yet**, so `fid journal promote-branch` refuses. Until then you can look at the work and repeat what you want to keep. Close the client first if a command says that the project is in use.
+Look at it, and adopt it into `main` as a whole, or repeat the parts that you want to keep. Close the client first if a command says that the project is in use.
 
 ```sh
 export FID_PROJECT=root:work/housing
@@ -57,7 +60,7 @@ fid view list-proposals
 fid view show-proposal --id <id>
 ```
 
-`show-proposal` lists the commands of the agent with their parameters. Run those that you want in `main` yourself; what you do on the command line goes to `main`.
+`show-proposal` lists the commands of the agent with their parameters. To adopt all of them, run `fid journal diff-branch --source <branch> --target main` and then `fid journal promote-branch --source <branch> --source-head <head> --target main --target-head <head>` with the two heads that the first command gives. That works as long as nothing was added to `main` since the agent began. To adopt some, run those that you want in `main` yourself; what you do on the command line goes to `main`.
 
 - **The names and texts in it are the agent's words.** Read them, and type them yourself instead of copying them into a terminal: a name can hold a quote and a command after it, or characters that you do not see.
 - **New elements get other IDs.** If a later command of the agent names an element that an earlier one made, put in the ID that you got.

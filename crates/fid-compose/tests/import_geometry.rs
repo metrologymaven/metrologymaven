@@ -550,7 +550,7 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
 fn last_refs(base: &Path) -> Vec<V> {
     use fid_journal::Field;
     use fid_replay::run::{Span, SpanSource, StoreSpanSource};
-    let count = journal_headers(&base.join("p")).len() as u64;
+    let count = all_headers(&base.join("p")).len() as u64;
     let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
     let entries = StoreSpanSource::from_store(&store).entries(&Span::new("main", count, count).unwrap()).unwrap();
     let Some(V::Arr(events)) = entries[0].payload.as_ref().unwrap().values.get(&Field::Events) else { panic!() };
@@ -558,7 +558,8 @@ fn last_refs(base: &Path) -> Vec<V> {
     list(&event["body"], "blob_refs").to_vec()
 }
 
-/// The file of an import is in the project only when that was asked for, whatever its size.
+/// The entry of an import keeps a copy of a small file, so that a replay can read it again, and the answer
+/// says so. A larger file is in the project only when that was asked for.
 #[test]
 fn keep_source_stores_the_file_byte_for_byte() {
     use fid_io_reg::env::import::content_address;
@@ -578,8 +579,9 @@ fn keep_source_stores_the_file_byte_for_byte() {
         assert_eq!(bytes.len() > 8 << 20, large, "{file}");
         let address = content_address(&bytes).unwrap();
         let mut params = vec![("source", s(&format!("root:src/{file}"))), ("unit", s("mm"))];
-        commit(&base, command, &params);
-        assert!(!store.has_blob(&address).unwrap(), "{file}");
+        let made = commit(&base, command, &params);
+        assert_eq!(store.has_blob(&address).unwrap(), !large, "{file}");
+        assert_eq!(format!("{made:?}").contains("itself goes into the project too ("), !large, "{made:?}");
         // The same settings are refused, so this one is in another unit.
         params[1].1 = s("m");
         params.push(("keep_source", V::Bool(true)));

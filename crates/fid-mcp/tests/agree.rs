@@ -10,7 +10,7 @@ use common::{json, manifest_of, projection_of, read};
 use fid_bus::error::{BusError, Code};
 use fid_bus::handler::ValidParams;
 use fid_bus::policy::projection::{
-    authorise, authorise_projection, forbidden_in_reason, is_mcp_channel, Decision, Projected, RequestBook,
+    authorise, authorise_projection, forbidden_in_reason, is_mcp_channel, Ask, Decision, RequestBook,
     REASON_FORBIDDEN_RANGES,
 };
 use fid_bus::principal::{Channel, ChannelKind, Identity, OsUser, PrincipalId, SessionId, SessionKey, SessionTable};
@@ -25,10 +25,9 @@ use fid_surface::DeclaredProjection;
 use fid_types::SideEffect;
 
 /// The bus's decision for an MCP call of `def`, as one word.
-fn bus_word(r: Result<Projected, BusError>) -> &'static str {
+fn bus_word(r: Result<(), BusError>) -> &'static str {
     match r {
-        Ok(Projected::Run) => "direct",
-        Ok(Projected::PendingRequest) => "request_only",
+        Ok(()) => "direct",
         Err(e) => {
             assert_eq!((e.code(), e.reason()), (Code::NotFound, "unknown_command"), "{e}");
             "none"
@@ -90,7 +89,7 @@ fn authorise_word(table: &SessionTable, ch: &TestChannel, def: &CommandDef) -> &
     let book = RequestBook::new();
     let view = book.view(Digest([0x77; 32]));
     let params = ValidParams::for_tests(json("{}"));
-    match authorise(table, ch, def, &params, None, &view) {
+    match authorise(table, ch, def, &params, Ask::Run, &view) {
         Ok(a) => {
             assert_eq!(a.principal().kind().as_str(), PRINCIPAL_KIND);
             match a.decision() {
@@ -173,7 +172,11 @@ fn whole_registry_agrees_with_the_bus() {
             Ok(p) => {
                 let sp = p.commands.first().unwrap();
                 let tool = tool_for(sp).unwrap_or_else(|e| panic!("{id}: {e}"));
-                assert_eq!(mcp_word(tool.as_ref().map(|t| t.kind)), bus, "{id}: emitter");
+                // The one tool that only files a request; to the bus that is a call like any other.
+                let kind = tool.as_ref().map(|t| t.kind);
+                let files = id == fid_mcp::tools::FILE_REQUEST;
+                assert_eq!(kind == Some(ToolKind::RequestOnly), files, "{id}");
+                assert_eq!(if files { "direct" } else { mcp_word(kind) }, bus, "{id}: emitter");
                 if let Some(t) = tool {
                     assert_eq!(t.name, sp.mcp_name, "{id}");
                     // The bus's own validator compiles both generated schemas.
@@ -206,7 +209,8 @@ fn whole_registry_agrees_with_the_bus() {
         let out = emit(&p).unwrap();
         for def in &defs {
             let listed = out.tools.iter().find(|t| t.command.name() == def.id && t.command.major() == def.major);
-            assert_eq!(mcp_word(listed.map(|t| t.kind)), mcp_decision(def), "{}@{}", def.id, def.major);
+            let kind = listed.map(|t| t.kind).map(|_| ToolKind::Direct);
+            assert_eq!(mcp_word(kind), mcp_decision(def), "{}@{}", def.id, def.major);
         }
     } else {
         assert!(!refused_by_surface.is_empty());

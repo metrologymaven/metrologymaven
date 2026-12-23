@@ -111,13 +111,16 @@ fn add(project: &Path, identity: &str, body: DraftBody) {
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: digest, kernel: digest },
+        manifests: Manifests { registry: digest, kernel: digest, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body,
     };
-    journal.append(AppendRequest { draft, blobs: Vec::new(), expected_prev: None, salts: None }).unwrap();
+    journal
+        .append(AppendRequest { draft, blobs: Vec::new(), expected_prev: None, salts: None, opening: None })
+        .unwrap();
 }
 
 fn command(id: &str, class: SideEffect, args: &str, event: &str) -> DraftBody {
@@ -134,6 +137,7 @@ fn command(id: &str, class: SideEffect, args: &str, event: &str) -> DraftBody {
         outputs: Vec::new(),
         algorithms: Vec::new(),
         event_sources: Vec::new(),
+        replay: None,
     })
 }
 

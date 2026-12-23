@@ -104,4 +104,5 @@ Alternatives considered:
 | TRUST.REPLAY.COMPARE | Replay outcome classification and aggregation | 002 003 004 006 | none |
 | TRUST.REPLAY.KART | Kernel artifact sourcing for verifier replay (decision D-020) | 001 | none |
 | TRUST.REPLAY.RUN | Verifier replay command | 001 | none |
+| TRUST.REPLAY.VALUE | The kernel call behind a value of a project | 001 005 | none |
 | TRUST.REPLAY.CORPUS | Replay conformance corpus and cross-platform gate | 008 | none |

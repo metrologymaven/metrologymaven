@@ -1494,6 +1494,9 @@ pub struct ImportEnv<'a> {
     /// entity and after the reader. Stands in for the `CORE.JOB` cancel token until the bus
     /// adapter passes the job's flag.
     pub cancel: Option<&'a AtomicBool>,
+    /// The caller keeps the file itself in the project when it has at most this many bytes, and the report
+    /// says so. 0: it keeps none.
+    pub keeps_up_to: u64,
     hooks: Hooks,
 }
 
@@ -1522,6 +1525,7 @@ impl<'a> ImportEnv<'a> {
             tree,
             namespace,
             cancel: None,
+            keeps_up_to: 0,
             hooks: Hooks::default(),
         }
     }
@@ -2206,7 +2210,7 @@ fn prepare_with<R: Reader + ?Sized>(
         );
         report.warn(&code, None, &UntrustedText::new(&said));
     }
-    if params.keep_source || reader.stores_file() {
+    if params.keep_source || reader.stores_file() || (1..=env.keeps_up_to).contains(&digest.bytes()) {
         let code = Code::new("file_kept").map_err(|_| ImportError::Internal("metadata code"))?;
         let name = name.as_deref().unwrap_or_default();
         let said = format!("the file {name} itself goes into the project too ({})", size_text(digest.bytes()));

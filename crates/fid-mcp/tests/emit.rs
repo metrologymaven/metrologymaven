@@ -79,18 +79,18 @@ fn ac2_motion_request_is_forbidden() {
     assert!(matches!(e, McpError::MotionToolForbidden { ref effect, .. } if effect == "run_ticket.create"));
 }
 
-/// AC-5 and REQ-004: every request-only tool ends with the fixed sentence; no direct tool has it.
+/// AC-5 and REQ-004: the request-only tool ends with the fixed sentence; no direct tool has it.
 #[test]
 fn ac5_request_only_sentence() {
-    let p = projection("fixtures/manifest/min-classes.json");
+    let mut p = projection("fixtures/manifest/min-classes.json");
+    p.commands.extend(projection("fixtures/mcp/calls.json").commands);
     let ts = tools(&p).unwrap();
-    let mut request_only = 0;
     for t in &ts {
         let c = p.commands.iter().find(|c| c.command_id == t.command).unwrap();
         match t.kind {
             ToolKind::RequestOnly => {
-                request_only += 1;
-                assert!(t.annotations.request_only);
+                assert_eq!(t.command.as_str(), fid_mcp::tools::FILE_REQUEST);
+                assert!(t.annotations.request_only && !t.annotations.destructive_hint);
                 assert_eq!(t.description, format!("{} {REQUEST_ONLY_SENTENCE}", c.help.description));
             }
             ToolKind::Direct => {
@@ -102,8 +102,8 @@ fn ac5_request_only_sentence() {
         // REQ-006: title and description come from the registry help text only.
         assert_eq!(t.title, c.help.title);
     }
-    // W3, X1, D1 and the human_only W2 adoption command.
-    assert_eq!(request_only, 4);
+    // Only the command that files requests is one; W3, X1, D1 and human_only commands are not (D-072).
+    assert_eq!(ts.iter().filter(|t| t.kind == ToolKind::RequestOnly).count(), 1);
 }
 
 /// Every generation case of the reference: the tool list (name and kind), or the error code

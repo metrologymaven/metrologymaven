@@ -204,7 +204,7 @@ impl UpgradeClock for TestClock {
 }
 
 fn test_manifests() -> Manifests {
-    Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]) }
+    Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]), kernel_state: None }
 }
 
 /// Disk-persisted per-user settings journal storing canonical `ChangeEntry` records + hash digest
@@ -418,7 +418,7 @@ fn ac4_valid_override_via_settings_set_value_persists_across_cold_restart_and_re
     // Session 1: Set machine override first, then user override via CLI (`fid settings set-value viz.shell.keymap ...`).
     {
         let harness = PersistentBusHarness::open_at(tmp.path(), default_km.clone());
-        let mut gui_bus = harness.open_shell_bus(PortKind::Control, "gui-session-1");
+        let mut gui_bus = harness.open_shell_bus(PortKind::Cli, "gui-session-1");
         let mut cli_bus = harness.open_shell_bus(PortKind::Cli, "cli-session-1");
         let mut runtime = KeymapRuntime::new(Platform::Linux, Some(index.clone()), gui_actions.clone()).unwrap();
         assert_eq!(runtime.keymap_epoch(), 1);
@@ -460,7 +460,7 @@ fn ac4_valid_override_via_settings_set_value_persists_across_cold_restart_and_re
     // Session 2 (Cold Restart): Fresh harness + fresh KeymapRuntime reading strictly from disk via settings.list_values@1.
     {
         let harness = PersistentBusHarness::open_at(tmp.path(), default_km.clone());
-        let mut gui_bus = harness.open_shell_bus(PortKind::Control, "gui-session-2");
+        let mut gui_bus = harness.open_shell_bus(PortKind::Cli, "gui-session-2");
         let mut runtime = KeymapRuntime::new(Platform::Linux, Some(index.clone()), gui_actions.clone()).unwrap();
 
         let changed = runtime.sync_from_bus(&mut gui_bus).expect("cold-restart sync_from_bus");
@@ -530,7 +530,7 @@ fn ac3_conflict_and_os_reserved_rejected_pre_bus_and_on_direct_cli_with_zero_jou
     let default_km = Keymap::build(Platform::Linux, Some(&index), &gui_actions).unwrap();
 
     let harness = PersistentBusHarness::open_at(tmp.path(), default_km);
-    let mut gui_bus = harness.open_shell_bus(PortKind::Control, "gui-ac3");
+    let mut gui_bus = harness.open_shell_bus(PortKind::Cli, "gui-ac3");
     let mut cli_bus = harness.open_shell_bus(PortKind::Cli, "cli-ac3");
     let mut runtime = KeymapRuntime::new(Platform::Linux, Some(index), gui_actions).unwrap();
 
@@ -602,7 +602,7 @@ fn corrupt_on_disk_keymap_setting_falls_back_user_to_machine_to_default_with_sin
     let default_km = Keymap::build(Platform::Linux, Some(&index), &gui_actions).unwrap();
 
     let harness = PersistentBusHarness::open_at(tmp.path(), default_km);
-    let mut gui_bus = harness.open_shell_bus(PortKind::Control, "gui-corrupt");
+    let mut gui_bus = harness.open_shell_bus(PortKind::Cli, "gui-corrupt");
     let mut runtime = KeymapRuntime::new(Platform::Linux, Some(index), gui_actions).unwrap();
 
     // Seed valid machine override first (`Ctrl+Shift+F`).

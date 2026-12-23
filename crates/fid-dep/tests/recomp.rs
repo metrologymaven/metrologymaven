@@ -64,7 +64,7 @@ fn num(n: i64) -> CValue {
 
 fn test_manifests() -> Manifests {
     let d = digest_bytes(b"fid-dep-recomp-test");
-    Manifests { kernel: d, registry: d }
+    Manifests { kernel: d, registry: d, kernel_state: None }
 }
 
 fn test_time(sec: u64) -> EntryTime {

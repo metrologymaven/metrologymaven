@@ -358,6 +358,8 @@ impl CheckResult {
 pub enum CheckError {
     /// The manifest view in force does not read back as a manifest (`manifest_invalid`).
     Manifest(ManifestError),
+    /// The view of an agent could not be made.
+    View(fid_registry::manifest::ManifestError),
 }
 
 impl CheckError {
@@ -365,6 +367,7 @@ impl CheckError {
     pub fn code(&self) -> &'static str {
         match self {
             CheckError::Manifest(e) => e.code(),
+            CheckError::View(e) => e.code(),
         }
     }
 }
@@ -373,6 +376,7 @@ impl fmt::Display for CheckError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CheckError::Manifest(e) => write!(f, "{e}"),
+            CheckError::View(e) => write!(f, "{e}"),
         }
     }
 }
@@ -509,7 +513,7 @@ pub fn check_in_force(
 ) -> Result<CheckResult, CheckError> {
     let view = match audience {
         Audience::Person => manifest.export(),
-        Audience::Agent => manifest.agent_view(),
+        Audience::Agent => manifest.agent_view().map_err(CheckError::View)?,
     };
     let m = Manifest::from_json(&view.bytes).map_err(CheckError::Manifest)?;
     Ok(check_program(program, &m, view.digest, manifest.catalogue()))

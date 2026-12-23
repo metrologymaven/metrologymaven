@@ -38,7 +38,7 @@ Rejects malformed command declarations before any manifest is exported, so that 
 - **REQ-CORE.REG.VAL-001** If a declaration lacks an ID, major, parameter schema, result schema, side-effect class, MCP projection or determinism class, then the validator shall report an error naming the command and each missing field.
 - **REQ-CORE.REG.VAL-002** If a command ID does not match `^[a-z][a-z0-9]*\.[a-z][a-z0-9_]*$` with a major that is a positive integer, then the validator shall report an ID-syntax error.
 - **REQ-CORE.REG.VAL-003** The validator shall derive each MCP tool name by dropping `@major` and replacing dots with underscores, and if the result contains a character outside `[a-z0-9_]` or exceeds 64 characters, then it shall report a tool-name error.
-- **REQ-CORE.REG.VAL-004** If a declaration's MCP projection is looser than the maximum allowed for its side-effect class (`exposed` for R0, R1, I1, W1 and W2; `request_only` for W3, X1 and D1; `never` for M1, S1 and A0), then the validator shall report a projection error.
+- **REQ-CORE.REG.VAL-004** If a declaration of the class M1 or S1, or of a command that changes what only the administrator of the computer decides, has another MCP projection than `never`, then the validator shall report a projection error.
 - **REQ-CORE.REG.VAL-005** If a parameter or result schema contains a field of JSON type `number` without an `x-quantity` keyword naming a catalogue kind, then the validator shall report a missing-quantity error.
 - **REQ-CORE.REG.VAL-006** If two declarations share the same ID and major, then the validator shall report a duplicate error.
 - **REQ-CORE.REG.VAL-007** If two different command IDs derive the same MCP tool name, then the validator shall report a tool-name collision error.
@@ -47,7 +47,7 @@ Rejects malformed command declarations before any manifest is exported, so that 
 ## Acceptance criteria
 
 - **AC-1** Given fixture `fixtures/core/reg/decls/valid.json` (at least one declaration per side-effect class), when the validator runs, then it reports zero errors.
-- **AC-2** Given each file in `fixtures/core/reg/decls/invalid/` (one file per rule: `missing_field`, `bad_id`, `long_tool_name`, `m1_exposed`, `a0_request_only`, `w3_exposed`, `number_without_quantity`, `duplicate_major`, `tool_name_collision`), when the validator runs, then it reports exactly the rule code named in the file's `expect` field and no other.
+- **AC-2** Given each file in `fixtures/core/reg/decls/invalid/` (one file per rule: `missing_field`, `bad_id`, `long_tool_name`, `m1_exposed`, `a0_request_only`, `s1_exposed`, `number_without_quantity`, `duplicate_major`, `tool_name_collision`), when the validator runs, then it reports exactly the rule code named in the file's `expect` field and no other.
 - **AC-3** Given fixture `fixtures/core/reg/decls/many_errors.json` with 12 errors in shuffled order, when the validator runs twice, then both outputs are byte-identical and sorted per REQ-008.
 - **AC-4** Given a command ID whose derived tool name is exactly 64 characters, when the validator runs, then it accepts it; with 65 characters it reports `tool_name_too_long`.
 - **AC-5** Given a hostile input (a 100 MB declaration file, deeply nested schema of depth 10,000), when the validator runs, then it fails closed with `input_too_large` or `schema_too_deep` within 2 s and does not panic.

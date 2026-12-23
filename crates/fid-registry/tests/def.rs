@@ -50,13 +50,15 @@ fn base() -> CommandDef {
     defs.into_iter().map(|v| CommandDef::from_value(v).unwrap()).find(|d| d.side_effect == SideEffect::W2).unwrap()
 }
 
-/// AC-3: human_only caps the MCP projection at request_only.
+/// AC-3: human_only and request_only restrict nobody (D-072); only never hides the command.
 #[test]
 fn ac3_effective_projection() {
     let mut d = base();
     d.human_only = true;
     d.mcp_projection = Projection::Exposed;
-    assert_eq!(d.effective_projection(), Projection::RequestOnly);
+    assert_eq!(d.effective_projection(), Projection::Exposed);
+    d.mcp_projection = Projection::RequestOnly;
+    assert_eq!(d.effective_projection(), Projection::Exposed);
     d.mcp_projection = Projection::Never;
     assert_eq!(d.effective_projection(), Projection::Never);
     d.human_only = false;

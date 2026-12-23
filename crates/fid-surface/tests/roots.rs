@@ -135,7 +135,7 @@ fn upgraded(table: &mut SessionTable, kind: ChannelKind) -> Principal {
     let ctx = UpgradeContext {
         stream: "record".into(),
         branch: "main".into(),
-        manifests: Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]) },
+        manifests: Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]), kernel_state: None },
     };
     c.grant = Some(table.commit_upgrade(confirmed, &mut NoJournal, &ctx).unwrap());
     let p = table.derive_principal(&c).unwrap();

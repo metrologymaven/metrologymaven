@@ -56,6 +56,10 @@ EXIT CODES (run-check):
     2  below the minimum profile          5  installed files are missing or changed
     64 usage error                        70 internal error
 
+This looks at the computer and at no project. Opening a project checks how its entries are linked, and
+the contents only of the entries that its present state needs. `fid journal verify-chain --project <handle>`
+checks everything: run it before a report goes to a customer, and after a disk or a copy has failed.
+
 Nothing is written and nothing is sent anywhere.
 ";
 

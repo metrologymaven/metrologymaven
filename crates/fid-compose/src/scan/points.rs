@@ -14,7 +14,7 @@ use fid_replay::ReplayOutcome;
 use fid_scan_cpt::{Env, Point, Source, State, DEFAULT_PLAN, EVALUATE};
 
 /// The member of an operation that holds the event of the crate.
-pub(super) const EVENT: &str = "points_event";
+pub(crate) const EVENT: &str = "points_event";
 
 /// Whether `command` is one of a comparison point.
 pub(super) fn is(command: &str) -> bool {

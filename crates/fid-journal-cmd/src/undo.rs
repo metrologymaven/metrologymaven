@@ -33,6 +33,7 @@ pub fn undo_bus_error(e: &UndoError) -> BusError {
         UndoError::Schema(_) => BusError::Validation(ValidationReason::Schema, d),
         UndoError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         UndoError::Storage(_) => BusError::Internal(InternalReason::Storage, d),
+        UndoError::Corrupt(f) if f.newer().is_some() => BusError::Precondition(PreconditionReason::False, d),
         UndoError::Tampered(_) | UndoError::Corrupt(_) => BusError::Internal(InternalReason::InvariantViolated, d),
     }
 }
@@ -115,6 +116,17 @@ pub fn run_undo(
         Some(b) => b.to_string(),
         None => source.default_branch(ctx).map_err(|e| invariant(&format!("default branch: {e}")))?,
     };
+
+    // A move of a head is an entry of its own on the branch that the session writes to.
+    if let Some(own) = ctx.commit_branch().filter(|_| op != UndoOp::ShowUndoTree) {
+        let refused = |why: String| BusError::Precondition(PreconditionReason::False, Detail::new(&why));
+        if own != branch && tree.head(&branch).is_some() {
+            return Err(refused(format!("this session writes to {own} and cannot move the head of {branch}")));
+        }
+        if own == branch && own.starts_with("agent/") && tree.head(own).is_none() {
+            return Err(refused(format!("this session has changed nothing yet on its branch {own}")));
+        }
+    }
 
     match op {
         UndoOp::Undo => {

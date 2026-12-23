@@ -51,7 +51,7 @@
 //! - **Atomicity and durability (REQ-003, REQ-004).** Each request checks its referenced
 //!   blobs with [`fid_store::Txn::check_blob`] (`missing_blob`, naming the missing blob or
 //!   chunk; a stored blob that does not hash to its address is `missing_blob` too) and stages
-//!   its payload blob and its `entries` and `entry_blobs` rows into the batch's
+//!   its payload blob, its `entries` and `entry_blobs` rows and the `heads` row of its branch into the batch's
 //!   [`fid_store::Txn`]. [`fid_store::Txn::commit`] then checks every referenced blob again,
 //!   puts the payload blobs with `durable: true`, flushes the already-stored referenced blobs
 //!   (file, fan-out directories and `sha256/`), and runs `BEGIN IMMEDIATE`, the inserts and
@@ -110,21 +110,80 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod borrowed;
+mod recorded_call;
 pub use borrowed::JournalRef;
+pub use recorded_call::RecordedCall;
 
 /// The hash of an appended entry.
 pub type EntryHash = Digest;
 
 /// One cryptographically verified journal entry streamed by
 /// [`Journal::for_each_verified_entry`] (used by `Bus::rebuild_hooks` on reopen).
+///
+/// Its fields are private: outside this crate one comes from a journal that was read, or from
+/// [`VerifiedEntry::check`]. It says that the parts belong together and not that anybody did what it
+/// says: whoever can write a journal can write such an entry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VerifiedEntry {
+    header: EntryHeader,
+    payload: EntryPayload,
+    decided_at: Digest,
+}
+
+impl VerifiedEntry {
+    /// Makes the checks of a journal that is read: `header` fits the schema and has its canonical hash,
+    /// `payload` opens every commitment in it and nothing else, and events and replay record have their
+    /// form. Where the entry is in a journal is not checked.
+    pub fn check(header: EntryHeader, payload: EntryPayload) -> Result<VerifiedEntry, JournalError> {
+        let bad = |why: &dyn fmt::Display| JournalError::ChainInvalid(format!("entry {}: {why}", header.seq));
+        crate::validate_header_value(&header.to_value()).map_err(|e| bad(&e))?;
+        header.verify_hash().map_err(|e| bad(&e))?;
+        for &field in Field::ALL {
+            let (salt, value) = (payload.salts.get(&field), payload.values.get(&field));
+            if header.commitment(field).is_some() || salt.is_some() || value.is_some() {
+                verify_commitment(&header, field, salt, value).map_err(|e| bad(&format!("{field:?}: {e:?}")))?;
+            }
+        }
+        check_values(&header, &payload.values)?;
+        let decided_at = header.logical_parent.unwrap_or(GENESIS_PREV);
+        Ok(VerifiedEntry { header, payload, decided_at })
+    }
+
     /// The verified entry header (monotonic `seq`, linked `prev`, columns, and canonical hash).
-    pub header: EntryHeader,
-    /// The verified payload openings reproducing every commitment in `header`.
-    pub payload: EntryPayload,
-    /// The branch head this entry was decided against (`header.logical_parent.unwrap_or(GENESIS_PREV)`).
-    pub decided_at: Digest,
+    pub fn header(&self) -> &EntryHeader {
+        &self.header
+    }
+
+    /// The verified payload openings reproducing every commitment in the header.
+    pub fn payload(&self) -> &EntryPayload {
+        &self.payload
+    }
+
+    /// The payload, for a caller that keeps parts of it.
+    pub fn into_payload(self) -> EntryPayload {
+        self.payload
+    }
+
+    /// The branch head this entry was decided against: its `logical_parent`, or [`GENESIS_PREV`].
+    pub fn decided_at(&self) -> Digest {
+        self.decided_at
+    }
+
+    /// The entry without its opening of `field`, as after a removal of the payload. What is left opens
+    /// its commitments as before.
+    ///
+    /// For tests: this is an entry that [`VerifiedEntry::check`] refuses.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn without(mut self, field: Field) -> VerifiedEntry {
+        self.payload.salts.remove(&field);
+        self.payload.values.remove(&field);
+        self
+    }
+
+    /// The header and the payload.
+    pub fn into_parts(self) -> (EntryHeader, EntryPayload) {
+        (self.header, self.payload)
+    }
 }
 
 /// Most requests waiting for a commit; a caller beyond it waits for room.
@@ -146,6 +205,8 @@ pub const MAX_IDEMPOTENCY_RESULT_BYTES: usize = 1024 * 1024;
 pub const ROLE_PAYLOAD: &str = "payload";
 /// `entry_blobs.role` of a blob the entry references.
 pub const ROLE_REF: &str = "ref";
+/// `entry_blobs` role of a file that a command read and that only a replay needs (D-076, 11).
+pub const ROLE_SOURCE: &str = "source";
 /// `PRAGMA synchronous` value for FULL.
 pub const SYNCHRONOUS_FULL: i64 = 2;
 /// Most seconds an entry's `time.utc` may lie after the host clock.
@@ -166,8 +227,11 @@ pub fn idempotency_no_result_digest() -> Digest {
 /// Typed errors with stable codes ([`JournalError::code`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JournalError {
-    /// A storage step failed (or a fault was injected); nothing of the entry is visible.
+    /// A storage step failed (or a fault was injected). Whether the entry is there is not said.
     AppendFailed(String),
+    /// The same, and it is known that nothing of the entry is there: it was refused before the COMMIT. The journal
+    /// goes on. Its code is that of [`JournalError::AppendFailed`].
+    NotSaved(String),
     /// A referenced blob (or a chunk of it) is not in the blob store.
     MissingBlob(Digest),
     /// The draft or the request is invalid (entry schema, wrong stream, duplicate blob).
@@ -187,6 +251,8 @@ pub enum JournalError {
     /// [`Journal::on_store`]: the lent store is not opened for writing, or no longer holds
     /// its project write lock.
     ReadOnly(String),
+    /// An entry was written by a newer version of the program, which the text says.
+    Newer(String),
     /// The store of the project does not open; `code` is the store's.
     NotOpened { code: &'static str, detail: String },
 }
@@ -195,7 +261,7 @@ impl JournalError {
     /// Stable machine-readable error code.
     pub fn code(&self) -> &'static str {
         match self {
-            JournalError::AppendFailed(_) => "append_failed",
+            JournalError::AppendFailed(_) | JournalError::NotSaved(_) => "append_failed",
             JournalError::MissingBlob(_) => "missing_blob",
             JournalError::Schema(_) => "schema",
             JournalError::HeadMoved { .. } => "head_moved",
@@ -205,6 +271,7 @@ impl JournalError {
             JournalError::InputLimit(_) => "input_limit",
             JournalError::EmptyStream(_) => "empty_stream",
             JournalError::ReadOnly(_) => "read_only",
+            JournalError::Newer(_) => "newer_version",
             JournalError::NotOpened { code, .. } => code,
         }
     }
@@ -213,7 +280,7 @@ impl JournalError {
 impl fmt::Display for JournalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            JournalError::AppendFailed(m) => write!(f, "append_failed: {m}"),
+            JournalError::AppendFailed(m) | JournalError::NotSaved(m) => write!(f, "append_failed: {m}"),
             JournalError::MissingBlob(d) => write!(f, "missing_blob: {d}"),
             JournalError::Schema(m) => write!(f, "schema: {m}"),
             JournalError::HeadMoved { expected, found } => {
@@ -230,6 +297,7 @@ impl fmt::Display for JournalError {
             JournalError::InputLimit(m) => write!(f, "input_limit: {m}"),
             JournalError::EmptyStream(s) => write!(f, "empty_stream: stream {s:?} has no entries"),
             JournalError::ReadOnly(m) => write!(f, "read_only: {m}"),
+            JournalError::Newer(m) => f.write_str(m),
             JournalError::NotOpened { detail, .. } => f.write_str(detail),
         }
     }
@@ -259,25 +327,49 @@ pub(crate) fn failed(what: &str, e: impl fmt::Display) -> JournalError {
     JournalError::AppendFailed(format!("{what}: {e}"))
 }
 
+/// What to do after the disk refused a write. The caller's text says before it what became of the step.
+pub(crate) const MAKE_ROOM: &str = "If the disk is full, make room on it";
+
+/// A write that failed with nothing of the step in the journal. The words of the storage come last, as
+/// detail: nobody reads out of them what became of the step.
+pub(crate) fn not_saved(what: &str, e: impl fmt::Display) -> JournalError {
+    JournalError::NotSaved(format!(
+        "this step was not saved; every step saved before it is still there. {MAKE_ROOM}, and the step can be made again ({what}: {e})"
+    ))
+}
+
+/// A COMMIT that reported an error and may still have written the step.
+fn not_certain(e: impl fmt::Display) -> JournalError {
+    JournalError::AppendFailed(format!(
+        "outcome unknown until the project is reopened: it is not certain whether this step was saved. {MAKE_ROOM}, \
+         open the project again and look at its last entries before you repeat the step (commit: {e})"
+    ))
+}
+
 // ------------------------------------------------------------------ requests and the trait
 
 /// One append: the draft, the blobs it references and the optional concurrency guard.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppendRequest {
     pub draft: EntryDraft,
-    /// Digests of blobs the entry references; each must already be in the blob store.
+    /// Digests of blobs that the state is read from; each must already be in the blob store. The
+    /// files that a replay record names are referenced as well, without being listed here.
     pub blobs: Vec<Digest>,
     /// If set, append only if the chain tail hash is this ([`GENESIS_PREV`] for an empty
     /// chain); otherwise `head_moved`.
     pub expected_prev: Option<Digest>,
     /// Recorded salts (replay); `None` draws fresh ones from the OS.
     pub salts: Option<RecordedSalts>,
+    /// An entry to append directly before this one, in the same transaction: both are in the
+    /// journal or neither is (D-077). With it, [`AppendRequest::expected_prev`] is compared to
+    /// the hash of that entry. It cannot have such an entry itself.
+    pub opening: Option<Box<AppendRequest>>,
 }
 
 impl AppendRequest {
     /// A request with no referenced blob, no guard and fresh salts.
     pub fn new(draft: EntryDraft) -> Self {
-        AppendRequest { draft, blobs: Vec::new(), expected_prev: None, salts: None }
+        AppendRequest { draft, blobs: Vec::new(), expected_prev: None, salts: None, opening: None }
     }
 }
 
@@ -532,8 +624,22 @@ pub struct Durability {
 }
 
 pub(crate) enum PendingBody {
-    Record { req: AppendRequest, idem: Option<IdempotencyWrite> },
+    Record { req: AppendRequest, idem: Option<IdempotencyWrite>, opening: Option<Box<PendingBody>> },
     Ledger(LedgerAppendRequest),
+}
+
+impl PendingBody {
+    pub(crate) fn record(mut req: AppendRequest, idem: Option<IdempotencyWrite>) -> PendingBody {
+        let opening = req.opening.take().map(|first| Box::new(PendingBody::record(*first, None)));
+        PendingBody::Record { req, idem, opening }
+    }
+
+    fn opening(&self) -> Option<&PendingBody> {
+        match self {
+            PendingBody::Record { opening, .. } => opening.as_deref(),
+            PendingBody::Ledger(_) => None,
+        }
+    }
 }
 
 struct Pending {
@@ -737,13 +843,13 @@ impl Journal {
 
     /// Appends one entry (see the module documentation for the pinned rules).
     pub fn append(&self, req: AppendRequest) -> Result<EntryHash, JournalError> {
-        self.append_inner(PendingBody::Record { req, idem: None })
+        self.append_inner(PendingBody::record(req, None))
     }
 
     /// Appends one entry and inserts its idempotency row into `idempotency` in the exact same
     /// SQLite transaction (`CORE.BUS.ROUTE` REQ-006..008).
     pub fn append_idempotent(&self, req: AppendRequest, idem: IdempotencyWrite) -> Result<EntryHash, JournalError> {
-        self.append_inner(PendingBody::Record { req, idem: Some(idem) })
+        self.append_inner(PendingBody::record(req, Some(idem)))
     }
 
     /// Appends one Access Ledger entry through the shared chained append engine
@@ -1003,9 +1109,10 @@ impl Core<'_> {
     /// `append_failed` while poisoned (a COMMIT's outcome is unknown).
     pub(crate) fn check_poison(&self) -> Result<(), JournalError> {
         if self.poisoned.load(AtomicOrdering::SeqCst) {
-            return Err(JournalError::AppendFailed(
-                "journal poisoned: an earlier COMMIT failed with an unknown outcome; reopen the project".into(),
-            ));
+            return Err(JournalError::AppendFailed(format!(
+                "journal poisoned: it is not certain whether an earlier step was saved, and nothing more is read or saved \
+                 until the project is opened again. {MAKE_ROOM}, open the project again and look at its last entries"
+            )));
         }
         Ok(())
     }
@@ -1393,7 +1500,7 @@ impl Core<'_> {
                         }
                     }
                     if let Ok(bname) = BranchName::parse(&header.branch) {
-                        if branches.get(bname.as_str()).is_some() {
+                        if !header.body.says_who_works() && branches.get(bname.as_str()).is_some() {
                             if let Err(e) = branches.set_head(&bname, to_store(&header.hash)) {
                                 return Ok(Err(JournalError::ChainInvalid(format!("entry {}: {e}", header.seq))));
                             }
@@ -1442,8 +1549,14 @@ impl Core<'_> {
 
     /// Checks done before queueing: stream, blob list, and optional idempotency record.
     pub(crate) fn precheck(&self, body: &PendingBody) -> Result<(), JournalError> {
+        if let Some(first) = body.opening() {
+            if first.opening().is_some() {
+                return Err(JournalError::Schema("an opening entry cannot have an opening entry".into()));
+            }
+            self.precheck(first)?;
+        }
         let (blobs, idem) = match body {
-            PendingBody::Record { req, idem } => {
+            PendingBody::Record { req, idem, .. } => {
                 if self.stream == ACCESS_LEDGER_STREAM {
                     return Err(JournalError::Schema(
                         "stream \"access_ledger\" accepts Access Ledger entries only; use append_ledger".into(),
@@ -1477,8 +1590,9 @@ impl Core<'_> {
             }
         };
         let _ = idem;
-        if blobs.len() > MAX_BLOBS {
-            return Err(JournalError::InputLimit(format!("{} referenced blobs, at most {MAX_BLOBS}", blobs.len())));
+        let count = blobs.len().saturating_add(sources_of(body).len());
+        if count > MAX_BLOBS {
+            return Err(JournalError::InputLimit(format!("{count} referenced blobs, at most {MAX_BLOBS}")));
         }
         let mut seen = BTreeSet::new();
         for d in blobs {
@@ -1497,6 +1611,8 @@ impl Core<'_> {
         self.at(CrashPoint::BatchTaken)?;
         // The write lock is verified by `Txn::commit`, under the store's commit mutex.
         self.at(CrashPoint::LockVerified)?;
+        // An older program must not take the new entry for damage.
+        self.store.raise_layout().map_err(|e| not_saved("raise the layout version", e))?;
         let mut txn = self.store.transaction();
         self.at(CrashPoint::Begun)?;
         let mut tail = read_tail(self.store, self.stream)?;
@@ -1506,6 +1622,19 @@ impl Core<'_> {
         let mut batch_idem: BTreeSet<(String, String)> = BTreeSet::new();
         for p in rest {
             if staged_bytes >= MAX_BATCH_BYTES {
+                break;
+            }
+            if let Some(first) = p.body.opening() {
+                // Two entries that stand or fall together have a transaction of their own: what
+                // the first one staged can only be taken back with the whole of it.
+                if !outcomes.is_empty() {
+                    break;
+                }
+                let done = match self.one(&mut txn, tail.as_ref(), first, &mut batch_idem)? {
+                    Ok((opened, _)) => self.one(&mut txn, Some(&opened), &p.body, &mut batch_idem)?,
+                    Err(e) => Err(e),
+                };
+                outcomes.push((p.ticket, done.map(|(next, _)| next.hash)));
                 break;
             }
             match self.one(&mut txn, tail.as_ref(), &p.body, &mut batch_idem)? {
@@ -1536,7 +1665,7 @@ impl Core<'_> {
         };
         // Outcome unknown: the batch may be durable. Poison until a reopen.
         self.poisoned.store(true, AtomicOrdering::SeqCst);
-        Err(JournalError::AppendFailed(format!("commit failed, outcome unknown until the project is reopened: {why}")))
+        Err(not_certain(why))
     }
 
     /// One request: checks, builds and stages it into `txn`. Outer `Err`: abort the
@@ -1550,7 +1679,7 @@ impl Core<'_> {
         batch_idem: &mut BTreeSet<(String, String)>,
     ) -> Result<Result<(Tail, usize), JournalError>, JournalError> {
         let (expected_prev, entry_utc, blobs, idem) = match body {
-            PendingBody::Record { req, idem } => {
+            PendingBody::Record { req, idem, .. } => {
                 (req.expected_prev, req.draft.time.utc.as_str(), req.blobs.as_slice(), idem.as_ref())
             }
             PendingBody::Ledger(req) => (req.expected_prev, req.draft.time.utc.as_str(), req.blobs.as_slice(), None),
@@ -1644,7 +1773,8 @@ impl Core<'_> {
             return Ok(Err(e));
         }
         // Present and sound now; `Txn::commit` checks again and flushes them.
-        for d in blobs {
+        let sources = sources_of(body);
+        for d in blobs.iter().chain(&sources) {
             match txn.check_blob(&to_store(d)) {
                 Ok(()) => {}
                 Err(TxnError::DanglingBlob(m) | TxnError::CorruptBlob(m)) => {
@@ -1722,6 +1852,7 @@ impl Core<'_> {
             refs.push((ROLE_PAYLOAD, payload_digest.as_str().to_string()));
             self.at(CrashPoint::PayloadRefInserted)?;
             refs.extend(blobs.iter().map(|d| (ROLE_REF, d.to_string())));
+            refs.extend(sources.iter().map(|d| (ROLE_SOURCE, d.to_string())));
             self.at(CrashPoint::BlobRefsInserted)?;
             Ok(Staged { entry: entry_row, refs, hash: hash.to_string() })
         };
@@ -1732,7 +1863,7 @@ impl Core<'_> {
         let idem_bytes = idem.and_then(|i| i.result_json.as_ref()).map_or(0, Vec::len);
         let bytes = payload.len().saturating_add(header.len()).saturating_add(idem_bytes);
         // Into the transaction: from here on the rows belong to the batch, and a fault aborts it.
-        let put = txn.put_blob(payload).map_err(|e| failed("stage payload", e))?;
+        let put = txn.put_blob(payload).map_err(|e| not_saved("stage payload", e))?;
         if put.digest() != payload_digest {
             return Err(JournalError::AppendFailed("payload address changed while staging".into()));
         }
@@ -1747,6 +1878,13 @@ impl Core<'_> {
                 ],
             );
         }
+        // The head cache follows in the same transaction, so that no later question has to repair it: whoever
+        // only reads a project leaves it as it is.
+        txn.upsert(
+            "heads",
+            &[("branch", Value::Text(branch_name.clone()))],
+            &[("entry_hash", Value::Text(staged.hash.clone()))],
+        );
         if let Some(idem) = idem {
             let result_val = match &idem.result_json {
                 Some(b) => Value::Blob(b.clone()),
@@ -1767,6 +1905,20 @@ impl Core<'_> {
         }
         self.at(CrashPoint::SavepointReleased)?;
         Ok(Ok((Tail { seq, hash, utc: entry_utc.to_string() }, bytes)))
+    }
+}
+
+/// The files that the replay record of an entry names. Each gets a row of the role
+/// [`ROLE_SOURCE`], without which a replay would not find it.
+fn sources_of(body: &PendingBody) -> Vec<Digest> {
+    match body {
+        PendingBody::Record { req, .. } => match &req.draft.body {
+            DraftBody::Command(crate::CommandDraft { replay: Some(record), .. }) => {
+                record.blobs().into_iter().map(Digest).collect()
+            }
+            _ => Vec::new(),
+        },
+        PendingBody::Ledger(_) => Vec::new(),
     }
 }
 
@@ -1836,7 +1988,10 @@ fn verify_stored_header(row: &TailRow, stream: &str) -> Result<EntryHeader, Jour
     if to_canonical_bytes(&value).ok().as_deref() != Some(header.as_slice()) {
         return Err(bad("header bytes are not canonical RFC 8785".into()));
     }
-    let parsed = EntryHeader::from_value(&value).map_err(|e| bad(format!("header: {e}")))?;
+    let parsed = EntryHeader::from_value(&value).map_err(|e| match e {
+        EntryError::Newer(_) => JournalError::Newer(e.to_string()),
+        e => bad(format!("header: {e}")),
+    })?;
     let column_hash = parse_digest(hash).ok_or_else(|| bad("hash column is not a digest".into()))?;
     if parsed.hash != column_hash {
         return Err(bad("hash column differs from header.hash".into()));
@@ -1917,8 +2072,6 @@ fn load_verified_payload(
     header: &EntryHeader,
     payload_refs: &[String],
 ) -> Result<EntryPayload, JournalError> {
-    const ALL_FIELDS: [Field; 6] =
-        [Field::Identity, Field::OnBehalfOf, Field::Reason, Field::Args, Field::Events, Field::UpgradeIdentity];
     let bad = |why: &str| JournalError::ChainInvalid(format!("entry {} payload: {why}", header.seq));
     let [ref digest_s] = payload_refs else {
         return Err(bad("expected exactly one payload blob reference"));
@@ -1941,7 +2094,7 @@ fn load_verified_payload(
     let Some(CValue::Obj(mut salts_obj)) = obj.remove("salts") else {
         return Err(bad("payload.salts is not an object"));
     };
-    let expected: Vec<Field> = ALL_FIELDS.into_iter().filter(|&f| header.commitment(f).is_some()).collect();
+    let expected: Vec<Field> = Field::ALL.iter().copied().filter(|&f| header.commitment(f).is_some()).collect();
     if obj.len() != expected.len() || salts_obj.len() != expected.len() {
         return Err(bad("payload fields differ from the header's committed fields"));
     }
@@ -1963,6 +2116,13 @@ fn load_verified_payload(
     if !obj.is_empty() || !salts_obj.is_empty() {
         return Err(bad("payload contains unexpected fields"));
     }
+    check_values(header, &values)?;
+    Ok(EntryPayload { salts, values })
+}
+
+/// The form of the committed values of an entry.
+fn check_values(header: &EntryHeader, values: &BTreeMap<Field, CValue>) -> Result<(), JournalError> {
+    let bad = |why: &str| JournalError::ChainInvalid(format!("entry {} payload: {why}", header.seq));
     if matches!(header.body, HeaderBody::Command(_)) {
         match values.get(&Field::Events) {
             Some(CValue::Arr(events)) => {
@@ -1973,7 +2133,10 @@ fn load_verified_payload(
             _ => return Err(bad("command payload.events is not an array")),
         }
     }
-    Ok(EntryPayload { salts, values })
+    if let Some(record) = values.get(&Field::Replay) {
+        crate::ReplayRecord::from_value(record).map_err(|_| bad("payload.replay is not a replay record"))?;
+    }
+    Ok(())
 }
 
 /// Refuses a stream name that is not a lowercase identifier (`schema`).
@@ -2020,7 +2183,7 @@ fn commit_error(e: TxnError) -> JournalError {
         // A referenced blob vanished or went bad between the request's check and the commit.
         TxnError::DanglingBlob(d) | TxnError::CorruptBlob(d) => JournalError::MissingBlob(from_store(&d)),
         TxnError::AppendOnly => JournalError::AppendFailed("commit: refused as append_only (row exists)".into()),
-        other => failed("commit", other),
+        other => not_saved("commit", other),
     }
 }
 
@@ -2115,7 +2278,10 @@ pub(crate) fn read_tail(store: &Store, stream: &str) -> Result<Option<Tail>, Jou
     let recomputed = if stream == ACCESS_LEDGER_STREAM {
         verify_ledger_entry_value(&value).map_err(|e| bad(format!("header: {e}")))?
     } else {
-        verify_header_value(&value).map_err(|e| bad(format!("header: {e}")))?
+        verify_header_value(&value).map_err(|e| match e {
+            EntryError::Newer(_) => JournalError::Newer(e.to_string()),
+            e => bad(format!("header: {e}")),
+        })?
     };
     let column_hash = parse_digest(&hash).ok_or_else(|| bad("hash column is not a digest".into()))?;
     if recomputed != column_hash {

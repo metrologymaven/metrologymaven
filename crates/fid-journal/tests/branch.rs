@@ -63,6 +63,7 @@ fn actor(v: &CValue) -> Actor {
     match s(v) {
         "human" => Actor::Human,
         "agent" => Actor::Agent,
+        "script" => Actor::Script,
         _ => Actor::Other,
     }
 }
@@ -174,11 +175,12 @@ fn run_call(
     let kind = match a {
         Actor::Human => PrincipalKind::Human,
         Actor::Agent => PrincipalKind::Agent,
-        Actor::Other => PrincipalKind::Script,
+        Actor::Script => PrincipalKind::Script,
+        Actor::Other => PrincipalKind::Service,
     };
     let with = |cmd: &str, cls, e: Option<BranchEvent>| e.map(|e| (handler_origin(kind, cmd, cls), e));
     match s(get(call, "op")) {
-        "create" => plan_create(b, a, s(get(call, "name")), s(get(call, "from")), &is_head)
+        "create" => plan_create(b, s(get(call, "name")), s(get(call, "from")), &is_head)
             .map(|e| with(CREATE_BRANCH, SideEffect::W2, Some(e))),
         "protect" => plan_protect(b, a, s(get(call, "branch"))).map(|e| with(PROTECT_BRANCH, SideEffect::W3, e)),
         "coediting" => plan_coediting(
@@ -272,7 +274,11 @@ fn tampered_and_forged_logs_are_refused() {
     );
     for t in tamper {
         let why = s(get(t, "why"));
-        let at = num(get(t, "at")) as usize;
+        // `null`: the whole log is genuine.
+        let at = match get(t, "at") {
+            CValue::Null => None,
+            n => Some(num(n) as usize),
+        };
         let mut b = Branches::genesis(p.head);
         let mut failed_at = None;
         for (i, v) in arr(get(t, "log")).iter().enumerate() {
@@ -286,7 +292,7 @@ fn tampered_and_forged_logs_are_refused() {
                 }
             }
         }
-        assert_eq!(failed_at, Some(at), "{why}");
+        assert_eq!(failed_at, at, "{why}");
     }
 }
 
@@ -301,7 +307,7 @@ fn release_protects_main_once() {
         let mut b = Branches::genesis(p.head);
         let branch = s(get(r, "branch"));
         if branch != MAIN {
-            let e = plan_create(&b, Actor::Human, branch, p.head.as_str(), &|_: &Digest| true).unwrap();
+            let e = plan_create(&b, branch, p.head.as_str(), &|_: &Digest| true).unwrap();
             b.apply(&human(CREATE_BRANCH, SideEffect::W2), &e).unwrap();
         }
         if get(r, "protected_before") == &CValue::Bool(true) {
@@ -365,7 +371,7 @@ fn protection_is_permanent() {
 }
 
 /// The four definitions parse, carry the spec's classes, and keep human-only and W3 commands
-/// off the plain MCP surface (request only).
+/// open to agents (D-072).
 #[test]
 fn command_definitions() {
     let defs = fid_journal::branch::command_defs().unwrap();
@@ -373,8 +379,7 @@ fn command_definitions() {
     assert_eq!(ids, [CREATE_BRANCH, LIST_BRANCHES, PROTECT_BRANCH, SET_BRANCH_COEDITING]);
     let class: Vec<SideEffect> = defs.iter().map(|d| d.side_effect).collect();
     assert_eq!(class, [SideEffect::W2, SideEffect::R0, SideEffect::W3, SideEffect::W2]);
-    assert!(defs[3].human_only);
-    assert!(!defs[0].human_only && !defs[2].human_only);
+    assert!(defs.iter().all(|d| !d.human_only && d.exposure.contains(&fid_registry::Surface::Mcp)));
     // The registry's checks accept them (reserved effects included: each command declares
     // exactly the event its entry may carry).
     let decls: Vec<fid_registry::CommandDecl> = defs.iter().map(|d| fid_registry::CommandDecl(d.to_value())).collect();
@@ -389,7 +394,7 @@ fn list_ten_thousand_branches() {
     let mut b = Branches::genesis(p.head);
     let o = human(CREATE_BRANCH, SideEffect::W2);
     for i in (0..10_000).rev() {
-        let e = plan_create(&b, Actor::Human, &format!("load/{i:05}"), p.head.as_str(), &|_: &Digest| true).unwrap();
+        let e = plan_create(&b, &format!("load/{i:05}"), p.head.as_str(), &|_: &Digest| true).unwrap();
         b.apply(&o, &e).unwrap();
     }
     let start = std::time::Instant::now();

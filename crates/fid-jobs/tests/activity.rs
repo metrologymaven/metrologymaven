@@ -52,7 +52,7 @@ impl WallClock for FixedWall {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: Digest([1; 32]), kernel: Digest([2; 32]) }
+    Manifests { registry: Digest([1; 32]), kernel: Digest([2; 32]), kernel_state: None }
 }
 
 type Obj = BTreeMap<String, CValue>;

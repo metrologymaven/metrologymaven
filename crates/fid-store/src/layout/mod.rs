@@ -37,6 +37,7 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(unix)]
 mod sys_unix;
@@ -52,8 +53,9 @@ pub use folder::{CopyTarget, FolderId, VerifiedFolder};
 mod copy;
 pub use copy::{set_copy_fault, set_copy_hook, CopyStep, Published, COPY_PREFIX};
 
-/// Layout version this build writes and the newest it can open.
-pub const LAYOUT_VERSION: u32 = 1;
+/// Layout version this build writes and the newest it can open. It rises with whatever this build may write
+/// and the build before it cannot read, as a new version of the entry header (D-134).
+pub const LAYOUT_VERSION: u32 = 2;
 /// Prefix of the first line of the `format` file.
 pub const FORMAT_TAG: &str = "fid-project-layout@";
 /// Layout marker file.
@@ -159,6 +161,12 @@ pub enum StoreWarning {
     /// A folder beside a new project has the name of a leftover copy, and holds something that the store did
     /// not put there. It was left as it is. Carries its name.
     ForeignFolder(String),
+    /// The write-ahead log of the database was lost, and with it the last commits. It can be put back until
+    /// something is committed; then it fits no more.
+    LogLost,
+    /// The lock file held a record that was not written to its end, as after a power cut, and it is of this
+    /// computer or no byte of it reached the disk. The lock was taken over.
+    CutLockTaken,
 }
 
 impl StoreWarning {
@@ -168,6 +176,8 @@ impl StoreWarning {
             StoreWarning::UnknownDrive(_) => "unknown_drive",
             StoreWarning::ForeignFolder(_) => "foreign_folder",
             StoreWarning::KernelsMade => "kernels_made",
+            StoreWarning::LogLost => "log_lost",
+            StoreWarning::CutLockTaken => "cut_lock_taken",
         }
     }
 }
@@ -311,6 +321,13 @@ impl fmt::Display for StoreError {
                      Nothing was changed. Open it with a newer fid, or use a copy from before a newer fid opened it"
                 )
             }
+            // Only the database has a lower limit.
+            StoreError::PathTooLong { chars } if *chars <= MAX_PATH_CHARS => write!(
+                f,
+                "path_too_long: the path of project.db has {chars} characters, and this system takes {} bytes. Put \
+                 the project into a folder with a shorter path",
+                crate::schema::UNIX_MAX_DB_PATH_BYTES
+            ),
             StoreError::PathTooLong { chars } => {
                 write!(f, "path_too_long: {chars} characters, limit {MAX_PATH_CHARS}")
             }
@@ -482,7 +499,8 @@ fn read_format(dir: &sys::Dir) -> Result<(u32, String), StoreError> {
 pub struct ProjectLocation {
     root: PathBuf,
     uuid: String,
-    layout_version: u32,
+    /// [`ProjectLocation::raise_layout`] changes it.
+    layout_version: AtomicU32,
     dir: sys::Dir,
     /// Made by this process, which has still to put the schema into the empty database. A project that is
     /// opened with an empty one is an incomplete copy.
@@ -553,7 +571,8 @@ impl ProjectLocation {
             Ok(Some(0)) => return Err(StoreError::PartEmpty(DB_PART)),
             _ => {}
         }
-        let loc = ProjectLocation { root, uuid, layout_version, dir, created: false, absent };
+        let loc =
+            ProjectLocation { root, uuid, layout_version: AtomicU32::new(layout_version), dir, created: false, absent };
         let locked = match mode {
             OpenMode::Read => None,
             OpenMode::Write => Some(acquire_on_local_disk(&loc.dir)?),
@@ -575,6 +594,11 @@ impl ProjectLocation {
             }
         }
         Ok(())
+    }
+
+    /// Adds `found` to what was found when the lock was taken.
+    pub(crate) fn warn(locked: &mut Locked, found: &[StoreWarning]) {
+        locked.warnings.extend_from_slice(found);
     }
 
     /// Fails with `not_permitted` if the operating system does not let the user read the file `name` of the
@@ -639,7 +663,23 @@ impl ProjectLocation {
 
     /// Layout version from `format`.
     pub fn layout_version(&self) -> u32 {
-        self.layout_version
+        self.layout_version.load(Ordering::Acquire)
+    }
+
+    /// Gives a project of an older layout the one of this build, before something is written into it that an
+    /// older program cannot read (REQ-015). `lock` is the write lock of the project.
+    pub(crate) fn raise_layout(&self, lock: &Locked) -> Result<(), StoreError> {
+        if self.layout_version() >= LAYOUT_VERSION {
+            return Ok(());
+        }
+        lock.verify()?;
+        let tmp = self.dir.sub(TMP_DIR, true)?;
+        let text = format_text(LAYOUT_VERSION, &self.uuid);
+        tmp.write_file(FORMAT_FILE, text.as_bytes())
+            .map_err(|e| part_error(e, "the folder `tmp` of the project", true))?;
+        tmp.move_over(FORMAT_FILE, &self.dir).map_err(|e| part_error(e, FORMAT_PART, true))?;
+        self.layout_version.store(LAYOUT_VERSION, Ordering::Release);
+        Ok(())
     }
 
     /// `<per-user cache dir>/fiducial/cache/<project uuid>/` (not created). `None` if the
@@ -751,7 +791,8 @@ fn lay_out(root: PathBuf, dir: sys::Dir) -> Result<ProjectLocation, StoreError> 
     let uuid = new_uuid();
     // Written last: a folder without `format` is not a project.
     dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes())?;
-    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir, created: true, absent: Vec::new() })
+    let layout_version = AtomicU32::new(LAYOUT_VERSION);
+    Ok(ProjectLocation { root, uuid, layout_version, dir, created: true, absent: Vec::new() })
 }
 
 #[cfg(test)]
@@ -797,15 +838,18 @@ fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
     if !previous.iter().all(u8::is_ascii_whitespace) {
         // The OS lock is free, so the recorded holder is gone (it would still hold the OS lock
         // otherwise). Take it over only if it was on this host (REQ-005).
-        let Ok(prev) = parse_lock_info(&previous) else {
-            handle.release();
-            return Err(StoreError::LockFileInvalid);
-        };
-        if !same_host(&prev.host, &me.host) {
-            handle.release();
-            return Err(StoreError::LockedElsewhere(prev));
+        match parse_lock_info(&previous) {
+            Ok(prev) if same_host(&prev.host, &me.host) => warnings.push(StoreWarning::StaleLockTaken(prev)),
+            Ok(prev) => {
+                handle.release();
+                return Err(StoreError::LockedElsewhere(prev));
+            }
+            Err(_) if is_cut_here(&previous, &me.host) => warnings.push(StoreWarning::CutLockTaken),
+            Err(_) => {
+                handle.release();
+                return Err(StoreError::LockFileInvalid);
+            }
         }
-        warnings.push(StoreWarning::StaleLockTaken(prev));
     }
     handle.replace(lock_text(&me).as_bytes())?;
     Ok(Locked { handle: Some(handle), dir: dir.try_clone()?, info: me, warnings })
@@ -842,9 +886,30 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// The text written into `lock`.
+/// The text written into `lock`. The host comes first, so that a record that was cut after it still says whose it
+/// is ([`is_cut_here`]).
 pub fn lock_text(info: &LockInfo) -> String {
-    format!("{LOCK_TAG}\npid={}\nhost={}\nstarted={}\n", info.pid, info.host, info.started)
+    format!("{LOCK_TAG}\nhost={}\npid={}\nstarted={}\n", info.host, info.pid, info.started)
+}
+
+/// Whether `bytes` are a record of the computer `here` that was not written to its end. After a power cut a file can
+/// have its new length and zeros in place of what did not reach the disk; one with zeros only never held a
+/// record. A cut record that does not name its computer can be of another one, and is not taken over (REQ-005).
+fn is_cut_here(bytes: &[u8], here: &str) -> bool {
+    let end = bytes.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+    let Some(written) = bytes.get(..end).filter(|w| !w.is_empty()) else { return !bytes.is_empty() };
+    let Some(rest) = std::str::from_utf8(written).ok().and_then(|t| t.strip_prefix(LOCK_TAG)) else { return false };
+    let Some((host, rest)) = rest.strip_prefix("\nhost=").and_then(|t| t.split_once('\n')) else { return false };
+    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    // What is there of `name` and its number, up to the end of the text.
+    let begun = |t: &str, name: &str| name.starts_with(t) || t.strip_prefix(name).is_some_and(digits);
+    let fits = match rest.split_once('\n') {
+        None => begun(rest, "pid="),
+        Some((pid, rest)) => {
+            pid.strip_prefix("pid=").is_some_and(|n| !n.is_empty() && digits(n)) && begun(rest, "started=")
+        }
+    };
+    fits && same_host(host, here)
 }
 
 /// Parses a lock file (bounded, fails closed on anything unexpected).

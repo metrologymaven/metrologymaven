@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_store::layout::{
-    format_text, fuse_drive, host_name, is_network_folder, is_network_fs_magic, is_network_fs_name,
+    format_text, fuse_drive, host_name, is_nameless, is_network_folder, is_network_fs_magic, is_network_fs_name,
     is_network_windows_path, is_store_name, is_uuid, lock_text, parse_format, parse_lock_info, parse_storage_writers,
     path_chars, user_cache_dir, windows_verbatim, Drive, CREATED_ENTRIES, MAX_PATH_CHARS,
 };
@@ -131,9 +131,9 @@ fn ac1_create_makes_exactly_the_layout() {
     on_disk.sort();
     assert_eq!(on_disk, CREATED_ENTRIES.to_vec());
     let format = std::fs::read_to_string(root.join("format")).unwrap();
-    assert_eq!(format.lines().next(), Some("fid-project-layout@1"));
+    assert_eq!(format.lines().next(), Some("fid-project-layout@2"));
     assert!(is_uuid(loc.uuid()));
-    assert_eq!(loc.layout_version(), 1);
+    assert_eq!(loc.layout_version(), 2);
     for d in ["blobs", "kernels", "tmp"] {
         assert!(root.join(d).is_dir());
     }
@@ -340,12 +340,18 @@ fn what_a_user_may_not_open_is_no_damage() {
         mode(&root, 0o777);
         mode(&root.join(part), *bits);
     }
-    let mut child = Command::new(std::env::current_exe().unwrap());
+    // The build folder may be one that another user cannot reach.
+    let own = TempDir::new("ordinary-program");
+    let program = own.0.join("test");
+    std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    mode(&own.0, 0o755);
+    mode(&program, 0o755);
+    let mut child = Command::new(&program);
     child.args(["--exact", "child_ordinary_user", "--ignored", "--nocapture"]).env("FID_ORDINARY_USER", &t.0);
     if std::fs::metadata("/proc/self").map_or(1, |m| m.uid()) == 0 {
         child.uid(65534).gid(65534);
     }
-    let out = child.output().unwrap();
+    let out = child.output().expect("every user has to reach the temporary folder");
     for (name, ..) in &cases {
         mode(&t.0.join(name), 0o777);
     }
@@ -469,6 +475,49 @@ fn ac3_garbled_lock_record_fails_closed() {
     assert_eq!(err.code(), "lock_file_invalid");
 }
 
+/// REQ-005: a record that a power cut left unfinished does not close the project, if it is of this computer. One that
+/// does not say so stays closed, as [`ac3_garbled_lock_record_fails_closed`] has it.
+#[test]
+fn ac3_a_record_that_was_cut_is_taken_over_only_on_its_own_computer() {
+    let (_t, root) = new_project("ac3cut");
+    let of = |host: &str| lock_text(&LockInfo { pid: 42, host: host.into(), started: 1_700_000_123 });
+    let open = |bytes: &[u8]| {
+        std::fs::write(root.join("lock"), bytes).unwrap();
+        ProjectLocation::open(&root, OpenMode::Write)
+            .map(|(_, lock)| lock.unwrap().warnings().to_vec())
+            .map_err(|e| e.code())
+    };
+    let named = !is_nameless(&host_name());
+    let here = of(&host_name());
+    let host_ends = here.match_indices('\n').nth(1).unwrap().0 + 1;
+    for cut in 1..here.len() {
+        let bytes = &here.as_bytes()[..cut];
+        let mut zeros = bytes.to_vec();
+        zeros.resize(here.len(), 0);
+        // Without the last line end the record is whole.
+        let whole = cut == here.len() - 1;
+        let want = if whole { None } else { Some(cut >= host_ends && named) };
+        for bytes in [bytes, &zeros] {
+            let found = open(bytes);
+            match want {
+                // Cut within the time, the record reads as a whole one with an earlier time.
+                Some(true) => {
+                    let found = found.unwrap();
+                    let taken = matches!(&found[..], [StoreWarning::CutLockTaken | StoreWarning::StaleLockTaken(_)]);
+                    assert!(taken, "{cut}: {found:?}");
+                }
+                Some(false) => assert_eq!(found.unwrap_err(), "lock_file_invalid", "{cut}"),
+                None => {}
+            }
+        }
+        let other = of("other-host.invalid");
+        let other = open(&other.as_bytes()[..cut.min(other.len())]);
+        assert!(["lock_file_invalid", "locked"].contains(&other.unwrap_err()), "{cut}");
+    }
+    assert_eq!(open(&[0; 60]).unwrap(), [StoreWarning::CutLockTaken]);
+    assert!(open(b"").unwrap().is_empty());
+}
+
 #[test]
 fn ac3_killed_holder_lock_is_taken_over() {
     let (_t, root) = new_project("ac3d");
@@ -579,6 +628,21 @@ fn ac4_project_at_a_1024_character_path() {
     assert_eq!(ro.read_file(Area::Tmp, &[], &hex("0123"), 16).unwrap(), b"tmp");
 }
 
+/// How long the path of a project with its database may be on Linux and macOS, which is less than the layout
+/// takes: SQLite opens `project.db` by its whole path.
+#[cfg(unix)]
+#[test]
+fn a_whole_project_has_a_path_of_at_most_493_bytes() {
+    let t = TempDir::new("ac4c");
+    let longest = path_of_len(&t.0, fid_store::schema::UNIX_MAX_DB_PATH_BYTES - "/project.db".len());
+    assert_eq!(longest.as_os_str().len(), 493);
+    drop(Store::create(&longest).unwrap());
+    drop(Store::open(&longest, OpenMode::Write).unwrap());
+    drop(Store::open(&longest, OpenMode::Read).unwrap());
+    let refused = Store::create(&path_of_len(&t.0, 494)).unwrap_err();
+    assert!(refused.to_string().contains("has 505 characters, and this system takes 504 bytes"), "{refused}");
+}
+
 #[test]
 fn ac4_paths_over_1024_characters_are_refused() {
     let t = TempDir::new("ac4b");
@@ -682,7 +746,7 @@ fn ac6_newer_layout_refuses_write_open() {
     let (_t, root) = new_project("ac6");
     std::fs::write(root.join("format"), b"fid-project-layout@99\n").unwrap();
     let err = ProjectLocation::open(&root, OpenMode::Write).unwrap_err();
-    assert!(matches!(err, StoreError::LayoutTooNew { found: 99, supported: 1 }), "{err:?}");
+    assert!(matches!(err, StoreError::LayoutTooNew { found: 99, supported: 2 }), "{err:?}");
     assert_eq!(err.code(), "layout_too_new");
     // The lock was not touched.
     assert_eq!(std::fs::read(root.join("lock")).unwrap(), b"");
@@ -706,7 +770,7 @@ fn format_parser_is_strict() {
         assert_eq!(parse_format(bad.as_bytes()).unwrap_err().code(), "not_a_project", "{bad:?}");
     }
     assert_eq!(parse_format(b"fid-project-layout@4294967296\n").unwrap_err().code(), "not_a_project");
-    assert_eq!(parse_format(b"fid-project-layout@2\nanything").unwrap_err().code(), "layout_too_new");
+    assert_eq!(parse_format(b"fid-project-layout@3\nanything").unwrap_err().code(), "layout_too_new");
 }
 
 #[test]

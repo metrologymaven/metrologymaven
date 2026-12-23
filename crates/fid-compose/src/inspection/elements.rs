@@ -187,8 +187,9 @@ impl Elements {
         }
         let Some(scan) = &self.scan else { return Ok(None) };
         let idle = fid_bus::handler::CancelToken::never();
-        let snapshot = scan.snapshot(view, ctx.map_or(&idle, HandlerCtx::cancel))?;
+        let snapshot = scan.snapshot_for_some(view, ctx.map_or(&idle, HandlerCtx::cancel))?;
         if let Some(why) = snapshot.unread.get(id) {
+            crate::observe::cannot_read(why);
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new(why)).into());
         }
         let Some(element) = snapshot.project.elements.get(id) else { return Ok(None) };

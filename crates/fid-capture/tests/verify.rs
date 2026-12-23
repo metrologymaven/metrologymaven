@@ -25,10 +25,15 @@ fn entry(seq: u64, prev: fid_canon::Digest, id: &str, args: V, events: Vec<V>) -
         time: EntryTime { utc: format!("2026-12-22T00:00:{seq:02}Z"), mono_ns: seq, sync: "unknown".into() },
         principal: PrincipalDraft { kind: PrincipalKind::Human, identity: text("tester"), on_behalf_of: None },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: fid_canon::Digest([1; 32]), kernel: fid_canon::Digest([2; 32]) },
+        manifests: Manifests {
+            registry: fid_canon::Digest([1; 32]),
+            kernel: fid_canon::Digest([2; 32]),
+            kernel_state: None,
+        },
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: id.into(),
             major: 1,
@@ -42,6 +47,7 @@ fn entry(seq: u64, prev: fid_canon::Digest, id: &str, args: V, events: Vec<V>) -
             outputs: vec![],
             algorithms: vec![],
             event_sources: vec![],
+            replay: None,
         }),
     };
     let salts = [Field::Args, Field::Events, Field::Identity].into_iter().map(|f| (f, Salt([seq as u8; 16])));

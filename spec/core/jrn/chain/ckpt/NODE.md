@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-19
+updated: 2026-12-23
 ---
 
 # CORE.JRN.CHAIN.CKPT: Branch heads and checkpoints
@@ -40,6 +40,7 @@ Keeps the derived cache of branch heads and produces checkpoints: small canonica
 - **REQ-CORE.JRN.CHAIN.CKPT-003** The checkpoint's canonical bytes shall be its RFC 8785 form, and its digest the SHA-256 of those bytes.
 - **REQ-CORE.JRN.CHAIN.CKPT-004** When the head cache is missing or its stored digest does not match, the journal shall rebuild it from the entries before answering `head(branch)`.
 - **REQ-CORE.JRN.CHAIN.CKPT-005** If `checkpoint` is called for a stream with no entries, then it shall return a typed `empty_stream` error.
+- **REQ-CORE.JRN.CHAIN.CKPT-006** (D-134) If a row of the head cache names an entry that the journal does not have, then answering a question for a head shall leave that row as it is, because it can be the only trace of a lost entry.
 
 ## Acceptance criteria
 
@@ -47,6 +48,7 @@ Keeps the derived cache of branch heads and produces checkpoints: small canonica
 - **AC-2** Given the head cache file deleted, when `head(main)` is called, then the cache is rebuilt and the head equals the last `main` entry's state.
 - **AC-3** (error path) Given an empty stream, then `empty_stream`.
 - **AC-4** Given a test Access Ledger head, when a checkpoint is made, then both heads are present.
+- **AC-5** (REQ-006) Given a cache row naming an entry that is not there, when the heads are asked for, then the answers come from the entries and the row is unchanged; when the next entry of that branch is appended or the cache is rebuilt on request, then the row names the last entry.
 
 ## Design
 
@@ -59,8 +61,8 @@ Keeps the derived cache of branch heads and produces checkpoints: small canonica
 - **Canonical bytes and digest:** the RFC 8785 form through `fid-canon` (`CORE.JRN.CANON`); digest = SHA-256 of those bytes. These bytes are what TRUST signs, with no prefix added here (domain separation belongs to TRUST's signature envelope). This module never signs.
 - **Decoding:** at most 4096 bytes (`input_limit`); invalid UTF-8, invalid JSON or duplicate keys are `schema`; the bytes must equal the canonical form of the value they decode to (`schema` otherwise), so one checkpoint has exactly one byte string.
 - **Branch head:** the entry with the highest sequence whose `branch` is that branch, whatever its kind (`head_move` included; what a head move means for the logical state belongs to `CORE.JRN.UNDO`). A branch with no entry has no head.
-- **Head cache (REQ-004):** the `heads` table of `CORE.STO.SQL.SCHEMA` v1, one `(branch, entry_hash)` row per branch. Schema v1 has no `digest` column, so the stored-digest check is: `head(branch)` reads the journal's answer (one lookup on index `entries_by_branch`) and the cache row in one read transaction; a missing row or a row naming another entry rebuilds the whole cache before the journal's answer is returned. The journal always wins. `heads()` does the same for every branch. `fid-store` has no delete, so a stale row for a branch with no entry cannot be removed; it is never answered. At most 65,536 branches (`input_limit`).
-- **Rebuild:** one read of the last entry of every branch, then one transaction of upserts, both under the journal's store lock so no append interleaves. Appends do not write the cache; the first `head` after an append to a branch refreshes it.
+- **Head cache (REQ-004):** the `heads` table of `CORE.STO.SQL.SCHEMA` v1, one `(branch, entry_hash)` row per branch. Schema v1 has no `digest` column, so the stored-digest check is: `head(branch)` reads the journal's answer (one lookup on index `entries_by_branch`) and the cache row in one read transaction; a missing row or a row naming another entry rebuilds the whole cache before the journal's answer is returned. The journal always wins. An append writes the row of its branch in its own transaction, so a question for a head changes nothing in a project whose cache is whole (2026-12-22). `heads()` does the same for every branch. `fid-store` has no delete, so a stale row for a branch with no entry cannot be removed; it is never answered. At most 65,536 branches (`input_limit`).
+- **Rebuild:** one read of the last entry of every branch, then one transaction of upserts, both under the journal's store lock so no append interleaves. An append writes the row of its branch itself, so a rebuild is needed only for a cache that is missing, damaged or left behind by an earlier program.
 - **Checkpoint algorithm:** under the store lock: the verified chain tail (the same checks as `Journal::tail`); `empty_stream` if none; `count(*)` of the stream, which must equal the tail's sequence (`chain_invalid`); the time; canonicalise; one transaction inserting `(stream, entry_hash, body = canonical bytes)` into `checkpoints`. The ledger head is supplied by the caller (`CORE.JRN.STREAM.LEDGER`) and checked for form only. A failed COMMIT is `append_failed` and does not poison the journal (a checkpoint row is not part of the chain). While the journal is poisoned, `head`, `heads`, `checkpoint` and `verify_checkpoint` refuse.
 - **Verification (library primitive for `CORE.JRN.CHAIN.VERIFY` and TRUST):** `verify(checkpoint, stream, links, coverage)` over the journal's `(seq, prev, hash)` links in stored order. Stream differs: `stream_mismatch`. Walking positions 1, 2, ...: a link whose `seq` is not its position is `reordered` (covers gaps and duplicates); a `prev` that is not the previous link's hash (zero digest at position 1) is `broken_link`; at the checkpoint's sequence a hash other than its head is `forked_head`. Fewer links than the sequence: `truncated`. `Coverage::Exact` (an export or a closed project): any link after the sequence is `extended`; those links are counted, not checked. `Coverage::Prefix` (a live journal): links after the sequence are not read. Entry hashes are not recomputed here (that is VERIFY's work). `Journal::verify_checkpoint` streams the stored chain into it; it trusts the stored `hash` columns and does not recompute hashes from entry headers (full verification is VERIFY's job). Constant memory.
 - **Errors:** `JournalError::EmptyStream` (`empty_stream`); `CheckpointError` codes `unknown_format`, `schema`, `input_limit`, `stream_mismatch`, `truncated`, `extended`, `reordered`, `broken_link`, `forked_head`, `storage`.

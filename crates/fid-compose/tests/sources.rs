@@ -140,6 +140,10 @@ impl fid_journal_cmd::HistorySource for NoHistory {
     fn list(&self, _: &ListQuery) -> Result<ListPage, ReadError> {
         Err(ReadError::Cancelled)
     }
+
+    fn lost_end(&self) -> Result<Option<fid_journal::verify::loss::LostEnd>, ReadError> {
+        Err(ReadError::Cancelled)
+    }
 }
 
 impl fid_journal_cmd::DiffSource for NoHistory {

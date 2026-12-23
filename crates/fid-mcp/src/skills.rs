@@ -165,7 +165,7 @@ fn render(
             ToolKind::Direct => steps.push_str(&format!("{number}. Call `{}`: {purpose}\n", tool.name)),
             ToolKind::RequestOnly => {
                 requests = true;
-                steps.push_str(&format!("{number}. File a request for a human with `{}`: {purpose}\n", tool.name));
+                steps.push_str(&format!("{number}. Leave a request with `{}`: {purpose}\n", tool.name));
             }
         }
     }
@@ -179,7 +179,7 @@ fn render(
     );
     if requests {
         text.push_str(
-            "\nA request does nothing by itself: a person decides on it. Do not repeat it, and do not act as if it \
+            "\nA request does nothing by itself: somebody decides on it. Do not repeat it, and do not act as if it \
              had been approved.\n",
         );
     }

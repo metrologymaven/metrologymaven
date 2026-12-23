@@ -120,10 +120,9 @@
   {
    "channel": "cli",
    "code": "policy",
-   "command": "test.release@1",
+   "command": "test.sign@1",
    "params": {
     "count": 1,
-    "reason": "r",
     "target": "a"
    },
    "ran": [

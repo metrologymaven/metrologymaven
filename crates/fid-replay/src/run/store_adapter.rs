@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use fid_canon::{parse_with_limits, to_canonical_bytes, MAX_DEPTH};
 use fid_journal::verify::MAX_PAYLOAD_BYTES;
 use fid_journal::{
-    parse_digest, validate_header_value, EntryHeader, FIRST_SEQ, GENESIS_PREV, MAX_HEADER_BYTES, ROLE_PAYLOAD,
+    parse_digest, validate_header_value, EntryError, EntryHeader, HeaderBody, FIRST_SEQ, GENESIS_PREV,
+    MAX_HEADER_BYTES, ROLE_PAYLOAD,
 };
 use fid_store::cas::{BlobStore, CasError, CHUNK_SIZE};
 use fid_store::Store;
@@ -18,7 +19,7 @@ use fid_types::Digest;
 use crate::subst::{BlobSource, MAX_STEPS};
 
 use super::bus::SpanSource;
-use super::types::{payload_from_value, ReplayEntry, RunError, Span};
+use super::types::{observations_of, payload_from_value, recorded, RecordedOutput, ReplayEntry, RunError, Span};
 
 type Bytes = Option<Vec<u8>>;
 type StoredEntryRow = (i64, Bytes, Bytes, Bytes, Bytes, Bytes, Bytes);
@@ -86,8 +87,11 @@ fn decode_and_verify_row(row: StoredEntryRow) -> Result<(u64, EntryHeader), RunE
     if to_canonical_bytes(&hdr_val).ok().as_deref() != Some(header_bytes.as_slice()) {
         return Err(RunError::SpanInvalid(format!("entry {seq}: header bytes are not canonical RFC 8785")));
     }
-    validate_header_value(&hdr_val)
-        .map_err(|e| RunError::SpanInvalid(format!("entry {seq}: header schema invalid: {e}")))?;
+    match validate_header_value(&hdr_val) {
+        // It is one only with its own hash, which is looked at next.
+        Ok(()) | Err(EntryError::Newer(_)) => {}
+        Err(e) => return Err(RunError::SpanInvalid(format!("entry {seq}: header schema invalid: {e}"))),
+    }
     let header = EntryHeader::from_value(&hdr_val)
         .map_err(|e| RunError::SpanInvalid(format!("entry {seq}: header invalid: {e}")))?;
     header.verify_hash().map_err(|e| RunError::SpanInvalid(format!("entry {seq}: header hash check failed: {e}")))?;
@@ -392,7 +396,7 @@ impl SpanSource for StoreSpanSource<'_> {
                 }
             };
 
-            out.push(ReplayEntry {
+            let mut entry = ReplayEntry {
                 header,
                 payload,
                 recorded_outputs: Vec::new(),
@@ -401,11 +405,38 @@ impl SpanSource for StoreSpanSource<'_> {
                 recorded_limits: Vec::new(),
                 observations: Vec::new(),
                 inline_observations: BTreeMap::new(),
-            });
+            };
+            apply_record(&mut entry)?;
+            out.push(entry);
         }
 
         Ok(out)
     }
+}
+
+/// Fills `entry` from its replay record (D-076). The payload is checked against the header's
+/// commitments by the loop, before anything of it is used. An entry without a record, or with a
+/// gap, stays as it is and is marked when it becomes a step of a replay.
+fn apply_record(entry: &mut ReplayEntry) -> Result<(), RunError> {
+    let HeaderBody::Command(command) = &entry.header.body else { return Ok(()) };
+    let Some(payload) = &entry.payload else { return Ok(()) };
+    let Ok(record) = recorded(payload, entry.header.seq)? else { return Ok(()) };
+    (entry.observations, entry.inline_observations) = observations_of(&record, entry.header.seq)?;
+    if !record.values.is_empty() {
+        let value_of: BTreeMap<&str, f64> = record.values.iter().map(|v| (v.entity.as_str(), v.value)).collect();
+        entry.recorded_outputs = command
+            .outputs
+            .iter()
+            .map(|o| {
+                let entity = o.entity.as_deref();
+                let value = entity.and_then(|e| value_of.get(e)).copied();
+                RecordedOutput::new(entity.unwrap_or("output"), value, Digest::from_bytes(o.digest.0))
+            })
+            .collect();
+    }
+    entry.recorded_decisions = record.decisions;
+    entry.decisions_unavailable = false;
+    Ok(())
 }
 
 /// Read-only [`BlobSource`] adapter backed by a [`fid_store::BlobStore`].

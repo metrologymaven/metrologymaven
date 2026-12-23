@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://metrologymaven.io/schema/entry.schema.json",
-  "title": "Metrology Maven journal entry header (schema versions 1 and 2, spec node CORE.JRN.ENTRY)",
-  "description": "The hashed header of one journal entry. Detachable fields (arguments, event bodies, reason, identities) appear only as salted SHA-256 commitments; their salts and values live in the detachable payload. The entry hash is SHA-256 over the RFC 8785 form of this object with `hash` omitted. The human-assertion pre-image is the same hash computed with `human_assertion` also omitted. Sequences start at 1 per stream and the first entry's `prev` is `sha256:` followed by 64 zeros. Signatures are detached and are not part of the header. Every pattern also refuses any newline, because `$` in ECMA-262 and Python regexes can match before a trailing newline. Schema version 2 adds `agent_coedited` (required) and, on a command entry, `command.event_sources` (required): the pipeline stage that added each committed event, in event order. Version 1 has neither and means every event came from the handler and the entry is not co-edited. A header is written as version 2 only when it records `agent_coedited: true` or some event source other than `handler`; a version 2 header holding only those defaults is invalid, so each content has one encoding.",
+  "title": "Metrology Maven journal entry header (schema versions 1 to 6, spec node CORE.JRN.ENTRY)",
+  "description": "The hashed header of one journal entry. Detachable fields (arguments, event bodies, reason, identities) appear only as salted SHA-256 commitments; their salts and values live in the detachable payload. The entry hash is SHA-256 over the RFC 8785 form of this object with `hash` omitted. The human-assertion pre-image is the same hash computed with `human_assertion` also omitted. Sequences start at 1 per stream and the first entry's `prev` is `sha256:` followed by 64 zeros. Signatures are detached and are not part of the header. Every pattern also refuses any newline, because `$` in ECMA-262 and Python regexes can match before a trailing newline. Schema version 2 adds `agent_coedited` (required) and, on a command entry, `command.event_sources` (required): the pipeline stage that added each committed event, in event order. Version 1 has neither and means every event came from the handler and the entry is not co-edited. A header is written as version 2 only when it records `agent_coedited: true` or some event source other than `handler`; a version 2 header holding only those defaults is invalid, so each content has one encoding. Schema version 3 is a command entry with `command.replay_commit`, the commitment to the replay record in the payload (decision D-076); it always has `agent_coedited`, and it has `command.event_sources` only when some event source is not `handler`. Schema version 4 is a session header with `session.profile_digest`. Schema version 5 is version 3 with `promoted_from` and `promoted_entry`, the origin of a promoted copy (D-126). Schema version 6 names a kernel in development with `manifests.kernel_state` (D-128): on every kind of entry, always with `agent_coedited`, and with every other optional member exactly when it says something.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -23,7 +23,11 @@
     "schema_version": {
       "enum": [
         1,
-        2
+        2,
+        3,
+        4,
+        5,
+        6
       ]
     },
     "kind": {
@@ -126,6 +130,9 @@
         },
         "kernel": {
           "$ref": "#/$defs/digest"
+        },
+        "kernel_state": {
+          "const": "development"
         }
       }
     },
@@ -137,6 +144,18 @@
     },
     "agent_coedited": {
       "type": "boolean"
+    },
+    "promoted_from": {
+      "$ref": "#/$defs/digest",
+      "not": {
+        "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "promoted_entry": {
+      "$ref": "#/$defs/digest",
+      "not": {
+        "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
     },
     "command": {
       "type": "object",
@@ -264,6 +283,9 @@
               "bus_approval"
             ]
           }
+        },
+        "replay_commit": {
+          "$ref": "#/$defs/digest"
         }
       }
     },
@@ -280,6 +302,9 @@
         },
         "app_version": {
           "$ref": "#/$defs/text"
+        },
+        "profile_digest": {
+          "$ref": "#/$defs/digest"
         }
       }
     },
@@ -420,7 +445,8 @@
           "agent_coedited": false,
           "command": {
             "properties": {
-              "event_sources": false
+              "event_sources": false,
+              "replay_commit": false
             }
           }
         }
@@ -464,7 +490,14 @@
               }
             }
           }
-        ]
+        ],
+        "properties": {
+          "command": {
+            "properties": {
+              "replay_commit": false
+            }
+          }
+        }
       }
     },
     {
@@ -487,6 +520,241 @@
           "command": {
             "required": [
               "event_sources"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 3
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "agent_coedited",
+          "command"
+        ],
+        "properties": {
+          "kind": {
+            "const": "command"
+          },
+          "command": {
+            "required": [
+              "replay_commit"
+            ],
+            "properties": {
+              "event_sources": {
+                "contains": {
+                  "not": {
+                    "const": "handler"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 4
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "agent_coedited",
+          "session"
+        ],
+        "properties": {
+          "kind": {
+            "const": "session_header"
+          },
+          "agent_coedited": {
+            "const": false
+          },
+          "session": {
+            "required": [
+              "profile_digest"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 5
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "agent_coedited",
+          "command",
+          "promoted_from",
+          "promoted_entry"
+        ],
+        "properties": {
+          "kind": {
+            "const": "command"
+          },
+          "command": {
+            "required": [
+              "replay_commit"
+            ],
+            "properties": {
+              "event_sources": {
+                "contains": {
+                  "not": {
+                    "const": "handler"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "enum": [
+              4,
+              6
+            ]
+          }
+        }
+      },
+      "then": true,
+      "else": {
+        "properties": {
+          "session": {
+            "properties": {
+              "profile_digest": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "enum": [
+              5,
+              6
+            ]
+          }
+        }
+      },
+      "then": true,
+      "else": {
+        "properties": {
+          "promoted_from": false,
+          "promoted_entry": false
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "schema_version"
+        ],
+        "properties": {
+          "schema_version": {
+            "const": 6
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "agent_coedited"
+        ],
+        "properties": {
+          "manifests": {
+            "required": [
+              "kernel_state"
+            ],
+            "properties": {
+              "kernel": {
+                "not": {
+                  "const": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                }
+              }
+            }
+          },
+          "command": {
+            "properties": {
+              "event_sources": {
+                "contains": {
+                  "not": {
+                    "const": "handler"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "manifests": {
+            "properties": {
+              "kernel_state": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "promoted_from"
+            ]
+          },
+          {
+            "required": [
+              "promoted_entry"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "required": [
+          "promoted_from",
+          "promoted_entry",
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "required": [
+              "replay_commit"
             ]
           }
         }

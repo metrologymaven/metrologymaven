@@ -10,7 +10,7 @@ use fid_bus::authorise_class;
 use fid_bus::error::{BusError, Code, Detail, ValidationReason};
 use fid_bus::handler::{effects_check, CancelToken, EntityId, EntityRef, Event, EventType, Handler, HandlerCtx};
 use fid_bus::handler::{SettingKey, StateView, ValidParams};
-use fid_bus::policy::projection::{authorise_projection, params_commitment, EntryOrigin, Projected};
+use fid_bus::policy::projection::{authorise_projection, params_commitment, EntryOrigin};
 use fid_bus::principal::{
     Channel, ChannelKind, Identity, Principal, PrincipalId, PrincipalKind, PrincipalRef, SessionId, SessionKey,
     SessionTable,
@@ -297,9 +297,10 @@ fn ac3_set_is_a0_human_only_and_never_on_mcp() {
     for kind in [ChannelKind::Mcp, ChannelKind::ServerMcp] {
         let e = authorise_projection(kind, &set_def).unwrap_err();
         assert_eq!((e.code(), e.reason()), (Code::NotFound, "unknown_command"));
-        assert_eq!(authorise_projection(kind, &show_def).unwrap(), Projected::Run);
+        authorise_projection(kind, &show_def).unwrap();
     }
-    // The class check refuses every principal but a human, wherever it arrives.
+    // The class check lets a person, a script and an agent pass (D-072); the handler still holds the
+    // command back from everybody but a person.
     for kind in ChannelKind::ALL {
         let mut table = SessionTable::new();
         let session = table.open_session(SessionId::new("s-2").unwrap()).unwrap();
@@ -312,7 +313,8 @@ fn ac3_set_is_a0_human_only_and_never_on_mcp() {
             class.unwrap();
             assert!(handler.is_ok());
         } else {
-            assert_eq!(class.unwrap_err().code(), Code::Policy, "{kind:?}");
+            let same_steps = matches!(cx.principal().kind(), PrincipalKind::Agent | PrincipalKind::Script);
+            assert_eq!(class.is_ok(), same_steps, "{kind:?}");
             let e = handler.unwrap_err();
             assert_eq!((e.code(), e.reason()), (Code::Policy, "human_only"), "{kind:?}");
         }

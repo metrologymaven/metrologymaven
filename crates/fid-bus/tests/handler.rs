@@ -787,3 +787,20 @@ fn catalogue_digest_unchanged() {
     let committed = std::fs::read_to_string(path).unwrap();
     assert_eq!(bus_errors_digest().unwrap().to_string(), committed.trim());
 }
+
+/// D-107: the same for the pair on `fid_bus::recorded_run`, which differ only in the type of the bus.
+#[test]
+fn a_recorded_run_and_its_control_differ_only_in_the_type() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap().replace("\r\n", "\n");
+    let case = read("tests/compile_fail/recorded_run_port.rs");
+    let control = read("tests/compile_fail/recorded_run_port_control.rs");
+    let (run, bus) = ("(bus: fid_bus::recorded_run::RecordedRun,", "(bus: fid_bus::pipeline::Bus,");
+    assert_eq!(case.matches(run).count(), 1);
+    assert_eq!(case.replacen(run, bus, 1), control);
+    let src = read("src/recorded_run.rs");
+    for (fence, file) in [("```compile_fail", "recorded_run_port.rs"), ("```", "recorded_run_port_control.rs")] {
+        let doc = format!("#![doc = \"{fence}\"]\n#![doc = include_str!(\"../tests/compile_fail/{file}\")]");
+        assert!(src.contains(&doc), "{doc}");
+    }
+}

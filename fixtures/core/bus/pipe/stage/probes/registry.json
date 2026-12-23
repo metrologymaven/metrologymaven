@@ -239,6 +239,55 @@
    "title": "Probe release with a reason",
    "undo": "head_move",
    "web": "available"
+  },
+  {
+   "algorithms": [],
+   "cli_bare": false,
+   "description": "Synthetic command of the CORE.BUS.PIPE.STAGE probe registry.",
+   "determinism": "D0",
+   "effects": [
+    "TestWritten"
+   ],
+   "exposure": [
+    "cli",
+    "gui",
+    "mcp"
+   ],
+   "fs_effect": "none",
+   "human_only": false,
+   "id": "test.sign",
+   "idempotency": "none",
+   "lifecycle": {
+    "since": "2026-11-21",
+    "state": "active"
+   },
+   "major": 1,
+   "mcp_projection": "never",
+   "network": "none",
+   "params_schema": {
+    "additionalProperties": false,
+    "properties": {
+     "count": {
+      "type": "integer"
+     },
+     "target": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "target",
+     "count"
+    ],
+    "type": "object"
+   },
+   "preconditions": [],
+   "result_schema": {
+    "type": "object"
+   },
+   "side_effect": "S1",
+   "title": "Probe signature",
+   "undo": "head_move",
+   "web": "available"
   }
  ]
 }

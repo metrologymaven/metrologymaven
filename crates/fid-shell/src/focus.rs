@@ -431,6 +431,7 @@ mod tests {
             side_effect: fid_types::SideEffect::R0,
             determinism: fid_types::Determinism::D0,
             human_only: false,
+            hints: fid_surface::hints::hints(id, fid_types::SideEffect::R0, &[], false, false),
             params: Vec::new(),
             result: "object".to_string(),
             long_running: false,
@@ -506,7 +507,7 @@ mod tests {
             fn confirm_human(&mut self) -> Result<(), ApiError> {
                 Ok(())
             }
-            fn call(&mut self, call: &BusCall) -> ApiReply {
+            fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
                 let CValue::Obj(map) = &call.params else {
                     return ApiReply::Computed { result: None };
                 };

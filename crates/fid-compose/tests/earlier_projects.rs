@@ -160,7 +160,7 @@ fn a_mesh_of_an_earlier_version_is_used_and_its_file_imported_again() {
 fn an_import_of_an_earlier_version_replays() {
     for e in &EARLIER {
         let (project, base) = (e.project, start(e));
-        let count = journal_headers(&base.join("p")).len() as u64;
+        let count = all_headers(&base.join("p")).len() as u64;
         let store = Store::open(&base.join("p"), OpenMode::Read).unwrap();
         let entries = StoreSpanSource::from_store(&store).entries(&Span::new("main", 1, count).unwrap()).unwrap();
         let found = entries.iter().find_map(|entry| {

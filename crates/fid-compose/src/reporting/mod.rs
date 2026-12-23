@@ -49,11 +49,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// `inspection` member of the events of an export.
-const OUTPUT: &str = "report_output";
+pub(crate) const OUTPUT: &str = "report_output";
 /// Most bytes of a filled-in report in the journal, below the 16 MiB of a command payload.
 const MAX_REPORT_BYTES: usize = 12 << 20;
-/// The version of the program, as `fid --version` gives it.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
@@ -69,6 +67,8 @@ struct State {
     /// The name of the project.
     label: String,
     project: Uuid,
+    /// The version of the program.
+    version: String,
 }
 fn flag(o: &Fields, key: &str) -> bool {
     o.get(key) == Some(&Bool(true))
@@ -121,6 +121,7 @@ struct Host {
     namespace: Uuid,
     project: Uuid,
     undo: Arc<dyn UndoSource>,
+    version: Arc<str>,
 }
 
 /// Why the bus refuses the name of a file that an export would take: a character that looks like one that no file name
@@ -166,7 +167,7 @@ impl<T: Send, E: std::fmt::Display> PreparedFile for Placed<T, E> {
     /// Dropping it removes the temporary files.
     fn discard(self: Box<Self>) {}
 }
-fn placed<T: Send + 'static, E: std::fmt::Display + 'static>(
+pub(crate) fn placed<T: Send + 'static, E: std::fmt::Display + 'static>(
     file: T,
     place: fn(T) -> Result<(), E>,
 ) -> Box<dyn PreparedFile> {
@@ -232,7 +233,8 @@ impl Host {
         let store = self.scan.as_ref().map(|host| host.store());
         let time = store.map(|store| entry_time(store, &head)).transpose()?.flatten();
         let label = store.map(|store| fid_project_cmd::lifecycle::read_project_label(store)).unwrap_or_default();
-        Ok(State { head, time, label, project: self.project })
+        let version = crate::observe::program_version(&self.version);
+        Ok(State { head, time, label, project: self.project, version })
     }
 
     fn generate(
@@ -289,7 +291,7 @@ impl Host {
             journal: &data,
             catalog: &catalog,
             default_decimals: DefaultDecimals::initial(),
-            kernel_version: VERSION.to_owned(),
+            kernel_version: crate::observe::program_version(&self.version),
             metadata: &data.metadata,
             query_provider: None,
             field_sources: vec![],
@@ -374,14 +376,21 @@ impl Host {
         }
         // The policy of the bus: the folder is approved for exports and takes this kind of file.
         let first = if self.def.id == trimmed(csv::EXPORT_CSV) { format!("{name}-meta.json") } else { name.to_owned() };
-        match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
-            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) if overwrite => {}
-            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => return Err(there_already(&first)),
-            checked => drop(checked?),
+        let again = crate::observe::replay_roots();
+        // The recorded call has passed the policy, and a replay looks at no folder of this computer.
+        if again.is_none() {
+            match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
+                Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) if overwrite => {}
+                Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => return Err(there_already(&first)),
+                checked => drop(checked?),
+            }
         }
         let roots = root_set(&self.roots)?;
         // Every folder in the settings of this computer is a local one.
-        let local: BTreeSet<RootId> = self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect();
+        let local: BTreeSet<RootId> = match &again {
+            Some(folders) => folders.keys().filter_map(|id| RootId::new(id)).collect(),
+            None => self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect(),
+        };
         let sink = ExportSink::new(&roots, &local);
         let si = args.get("units") == Some(&si());
         let mark = text(args, "decimal_mark").ok().and_then(csv::DecimalMark::parse).unwrap_or_default();
@@ -399,6 +408,10 @@ impl Host {
         });
         let earlier = exports.flat_map(|export| csv::files_of(export, &root)).collect();
         let written = self.write(&request, &sink, who(ctx), dry, earlier)?;
+        // The events hold the name that was found there, and no entry holds what was in the folder.
+        if again.is_none() && written.files.iter().any(|file| file.name.is_of_the_folder()) {
+            ctx.record().gap(crate::observe::EXPORT_SPELLING)?;
+        }
         let result = self.result(&report, &written, dry)?;
         let journaled = |content, export| {
             let report = Str(report.digest.as_str().to_owned());
@@ -556,6 +569,7 @@ fn register(
             namespace: parts.namespace,
             project: parts.project,
             undo: Arc::clone(&parts.undo),
+            version: Arc::clone(&parts.free.version),
         };
         set.register(def, Box::new(host))?;
     }

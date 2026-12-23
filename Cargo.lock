@@ -1692,6 +1692,7 @@ dependencies = [
  "fid-ors",
  "fid-overlay",
  "fid-pick",
+ "fid-pkg",
  "fid-program",
  "fid-program-rec",
  "fid-project",
@@ -1719,8 +1720,10 @@ dependencies = [
  "fid-unc-fit",
  "fid-unc-inst",
  "fid-uuid",
+ "fid-verify",
  "fid-view",
  "fid-view-defs",
+ "fid-vreplay",
  "png",
  "rustix 1.1.6",
  "serde_json",
@@ -1990,12 +1993,14 @@ dependencies = [
  "fid-filter",
  "fid-fit",
  "fid-geo-cmd",
+ "fid-kci",
  "fid-kernel",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",
  "fid-solv",
  "fid-types",
+ "fid-vreplay",
 ]
 
 [[package]]
@@ -2467,6 +2472,7 @@ dependencies = [
  "libc",
  "regex",
  "sha2 0.10.9",
+ "tempfile",
  "unicode-normalization",
  "winx",
 ]
@@ -3168,6 +3174,7 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-journal",
+ "fid-kci",
  "fid-registry",
  "fid-replay",
  "fid-store",

@@ -1,12 +1,15 @@
-//! `journal.verify_chain@1` and `journal.list_entries@1` on the bus (spec node
+//! `journal.verify_chain@1`, `journal.list_entries@1` and `journal.accept_loss@1` on the bus (spec node
 //! `CORE.JRN.CHAIN.VERIFY`; the verifier, the listing and the registry definitions live in
-//! `fid_journal::verify`, layer model). Both only read, and a journal that does not verify is an
+//! `fid_journal::verify`, layer model). The first two only read, and a journal that does not verify is an
 //! answer (`ok: false`), not an error.
 
 use super::{invariant, schema};
-use fid_bus::error::{BusError, CancelledReason, Detail, InternalReason, NotFoundReason, ValidationReason};
-use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
+use fid_bus::error::{
+    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason,
+};
+use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
+use fid_journal::verify::loss::{LostEnd, ACCEPT_LOSS, LOST_ENTRIES_ACCEPTED};
 use fid_journal::verify::{
     command_defs, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport, LIST_ENTRIES, VERIFY_CHAIN,
 };
@@ -21,6 +24,8 @@ use std::sync::Arc;
 pub trait HistorySource: Send + Sync {
     fn verify(&self, opts: &VerifyOptions) -> Result<VerifyReport, ReadError>;
     fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError>;
+    /// The end that the journal has lost, for `journal.accept_loss@1` (`fid_journal::verify::loss::lost_end`).
+    fn lost_end(&self) -> Result<Option<LostEnd>, ReadError>;
 }
 
 /// The bus error of a refused read: same code, same reason (catalogue v3).
@@ -36,25 +41,28 @@ pub fn read_bus_error(e: &ReadError) -> BusError {
         ReadError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         ReadError::Cancelled => BusError::Cancelled(CancelledReason::Requested, d),
         ReadError::Storage(_) => BusError::Internal(InternalReason::Storage, d),
+        ReadError::Corrupt(fail) if fail.newer().is_some() => BusError::Precondition(PreconditionReason::False, d),
         ReadError::Corrupt(_) => BusError::Internal(InternalReason::InvariantViolated, d),
     }
 }
 
-/// The two commands.
+/// The three commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryOp {
     Verify,
     List,
+    AcceptLoss,
 }
 
 impl HistoryOp {
     /// In the order of `fid_journal::verify::command_defs`.
-    pub const ALL: [HistoryOp; 2] = [HistoryOp::Verify, HistoryOp::List];
+    pub const ALL: [HistoryOp; 3] = [HistoryOp::Verify, HistoryOp::List, HistoryOp::AcceptLoss];
 
     pub const fn command(self) -> &'static str {
         match self {
             HistoryOp::Verify => VERIFY_CHAIN,
             HistoryOp::List => LIST_ENTRIES,
+            HistoryOp::AcceptLoss => ACCEPT_LOSS,
         }
     }
 }
@@ -111,11 +119,29 @@ pub fn run_history(
             };
             source.list(&query).map(|page| page.to_value())
         }
+        HistoryOp::AcceptLoss => return Err(invariant("this command has an event")),
     };
     result.map_err(|e| read_bus_error(&e))
 }
 
-/// The handler of one of the two commands (R0: no events).
+/// The event and the result of `journal.accept_loss@1`. The caller names the last entry that is there, so that
+/// nobody accepts another loss than the one that the refusal told of.
+fn accept_loss(source: &dyn HistorySource, params: &CValue) -> Result<(Vec<Event>, CValue), BusError> {
+    let refused = |why: &str| BusError::Precondition(PreconditionReason::False, Detail::new(why));
+    let CValue::Obj(o) = params else { return Err(schema("parameters are not an object")) };
+    let named = Texts(o).seq("last_entry")?.ok_or_else(|| schema("last_entry is missing"))?;
+    let lost = source.lost_end().map_err(|e| read_bus_error(&e))?;
+    let lost = lost.ok_or_else(|| refused("nothing in the project names an entry that is lost at its end"))?;
+    if named != lost.last.0 {
+        return Err(refused(&format!("the last entry of the project is {}, not {named}", lost.last.0)));
+    }
+    let count = CValue::Str(lost.entries.len().to_string());
+    let result = [("known_lost".to_string(), count), ("last_entry".to_string(), CValue::Str(named.to_string()))];
+    let event = Event::new(EventType::new(LOST_ENTRIES_ACCEPTED)?, lost.to_value());
+    Ok((vec![event], CValue::Obj(BTreeMap::from(result))))
+}
+
+/// The handler of one of the three commands.
 pub struct HistoryHandler {
     op: HistoryOp,
     source: Arc<dyn HistorySource>,
@@ -147,11 +173,15 @@ impl Handler for HistoryHandler {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
+        if self.op == HistoryOp::AcceptLoss {
+            let (events, result) = accept_loss(self.source.as_ref(), params.value())?;
+            return Ok((events, Some(result)));
+        }
         Ok((Vec::new(), Some(run_history(self.op, self.source.as_ref(), params.value(), ctx)?)))
     }
 }
 
-/// Registers both handlers with their definitions.
+/// Registers the handlers with their definitions.
 pub fn register_history(set: &mut HandlerSet, source: &Arc<dyn HistorySource>) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| invariant(&format!("history definitions: {e}")))?;
     if !defs.iter().map(|d| d.id.as_str()).eq(HistoryOp::ALL.map(HistoryOp::command)) {

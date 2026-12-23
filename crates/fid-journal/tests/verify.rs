@@ -13,14 +13,14 @@
 use fid_canon::{digest_bytes, parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::checkpoint::{Reason, MAX_CHECKPOINT_BYTES};
 use fid_journal::verify::{
-    check_heads, list_rows, plan_list, resolve_start, verify_rows, Anchor, BlobSource, BlobState, CheckpointRow,
-    FailureKind, ListQuery, ReadError, Start, StoredEntry, TrustedHead, VerifyOptions, VerifyReport, LIST_ENTRIES,
-    MAX_CHECKPOINTS, MAX_ENTRY_REFS, MAX_PAGE, REASONS, VERIFY_CHAIN,
+    check_heads, damage_of_rows, list_rows, plan_list, resolve_start, verify_rows, verify_whole_store, Anchor,
+    BlobSource, BlobState, CheckpointRow, FailureKind, ListQuery, ReadError, Start, StoredEntry, TrustedHead,
+    VerifyOptions, VerifyReport, LIST_ENTRIES, MAX_CHECKPOINTS, MAX_ENTRY_REFS, MAX_PAGE, REASONS, VERIFY_CHAIN,
 };
 use fid_journal::{
     build, command_defs, parse_digest, verify_store, AiAssistance, AppendRequest, Clock, CommandDraft, DraftBody,
-    EntryDraft, EntryTime, Field, Journal, Manifests, OsSalts, PrincipalDraft, PrincipalKind, RecordedSalts, Salt,
-    GENESIS_PREV,
+    EntryDraft, EntryTime, Field, Journal, Manifests, OsSalts, PrincipalDraft, PrincipalKind, RecordedSalts,
+    ReplayRecord, Salt, GENESIS_PREV,
 };
 use fid_store::cas::PutOpts;
 use fid_store::schema::open_write;
@@ -636,7 +636,8 @@ fn every_refusal_and_failure_maps_into_bus_catalogue_v3() {
 
 #[test]
 fn literal_sql_bounds_match_the_constants() {
-    // store.rs writes these as literals into its SQL.
+    // store.rs writes the first and the last as literals into its SQL. Checkpoints have no bound there
+    // (D-077); the one on `verify_rows` is for rows that are held in memory.
     assert_eq!(MAX_ENTRY_REFS + 1, 4098);
     assert_eq!(MAX_CHECKPOINTS + 1, 65_537);
     assert_eq!(MAX_CHECKPOINT_BYTES + 1, 4097);
@@ -702,10 +703,11 @@ fn draft(seq: u64, command: &str) -> EntryDraft {
             on_behalf_of: None,
         },
         ai_assistance: AiAssistance::None,
-        manifests: Manifests { registry: zero, kernel: zero },
+        manifests: Manifests { registry: zero, kernel: zero, kernel_state: None },
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: command.into(),
             major: 1,
@@ -719,6 +721,7 @@ fn draft(seq: u64, command: &str) -> EntryDraft {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     }
 }
@@ -1001,8 +1004,67 @@ fn tamper_cases_through_the_store_reach_the_oracle_outcome() {
         let (_t, root) = project_of(name, &base, &m);
         let store = Store::open(&root, OpenMode::Read).unwrap();
         let got = verify_store(&store, STREAM, &case_opts(case));
-        check_case(&format!("{name} (store)"), got, obj(case.get("expect").unwrap()));
+        check_case(&format!("{name} (store)"), got.clone(), obj(case.get("expect").unwrap()));
+        // The verification that names everything has the same answer, and its list holds the first failure.
+        let whole = verify_whole_store(&store, STREAM, &case_opts(case));
+        let (Ok(got), Ok(whole)) = (got, whole) else { continue };
+        assert_eq!((&whole.failure, whole.checked), (&got.failure, got.checked), "{name}");
+        if let (Some(f), true) = (&whole.failure, whole.from_seq == 1) {
+            let listed = &whole.damage.as_ref().unwrap().first;
+            assert!(
+                listed.iter().any(|d| (d.kind, d.reason, d.seq) == (f.kind, f.reason, f.seq)),
+                "{name}: {listed:?}"
+            );
+        }
     }
+}
+
+/// REQ-013: in every case of the oracle the walk that goes on finds what the walk that stops has found, and it
+/// finds nothing in a journal that verifies.
+#[test]
+fn the_walk_that_goes_on_finds_the_first_failure_of_every_oracle_case() {
+    let base = good();
+    let c = cases();
+    let (mut damaged, mut sound) = (0, 0);
+    for case in arr(&c, "cases").iter().map(obj) {
+        let (name, opts) = (st(case, "name"), case_opts(case));
+        if opts.from_seq.is_some() || opts.trusted.is_some() {
+            continue;
+        }
+        let m = apply(&base, arr(case, "mutations"));
+        let Ok(report) = verify_model(&m, &opts) else { continue };
+        let got = damage_of_rows(STREAM, &opts, m.rows.iter().cloned().map(Ok), &mut MemBlobs(&m.store)).unwrap();
+        match &report.failure {
+            None => {
+                assert_eq!((got.count, got.dependants.count), (0, 0), "{name}: {got:?}");
+                assert_eq!(got.without_payload.count, report.checked.without_payload, "{name}");
+                sound += 1;
+            }
+            Some(f) if f.kind == FailureKind::Checkpoint || f.reason.starts_with("head_") => {}
+            Some(f) if f.newer().is_some() => assert_eq!(got.count, 0, "{name}: {got:?}"),
+            Some(f) => {
+                let first = got.first.first().map(|d| (d.kind, d.reason, d.seq));
+                assert_eq!(first, Some((f.kind, f.reason, f.seq)), "{name}: {got:?}");
+                damaged += 1;
+            }
+        }
+    }
+    assert!(damaged > 50 && sound > 3, "{damaged} damaged and {sound} sound cases");
+}
+
+/// AC-10, the bound: a thousand are named and all are counted.
+#[test]
+fn a_thousand_damaged_entries_are_named_and_all_are_counted() {
+    let mut rows = synthetic(1_001);
+    for row in &mut rows {
+        row.header = b"{}".to_vec();
+        row.header_len = 2;
+    }
+    let got =
+        damage_of_rows(STREAM, &VerifyOptions::default(), rows.into_iter().map(Ok), &mut MemBlobs(&BTreeMap::new()));
+    let got = got.unwrap();
+    assert_eq!((got.count, got.first.len(), got.complete), (1_001, 1_000, true));
+    assert_eq!(got.first.last().unwrap().seq, Some(1_000));
 }
 
 // ------------------------------------------------------------------ appended journals verify
@@ -1027,7 +1089,7 @@ fn request(e: &Obj) -> AppendRequest {
             .collect(),
     );
     let blobs = arr(e, "blobs").iter().map(|b| digest(st(obj(b), "digest"))).collect();
-    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts) }
+    AppendRequest { draft, blobs, expected_prev: None, salts: Some(salts), opening: None }
 }
 
 /// A journal written by `Journal::append` and checkpointed by `Journal::checkpoint` verifies,
@@ -1063,17 +1125,20 @@ fn an_appended_and_checkpointed_journal_verifies() {
 // ------------------------------------------------------------------ registry definitions
 
 #[test]
-fn both_commands_are_declared_r0_d0_on_cli_and_mcp() {
+fn the_commands_are_declared_with_their_effects() {
     let defs = command_defs().unwrap();
     let ids: Vec<String> = defs.iter().map(|d| d.id.clone()).collect();
-    assert_eq!(ids, [VERIFY_CHAIN, LIST_ENTRIES]);
+    assert_eq!(ids, [VERIFY_CHAIN, LIST_ENTRIES, "journal.accept_loss"]);
     assert_eq!((VERIFY_CHAIN, LIST_ENTRIES), ("journal.verify_chain", "journal.list_entries"));
     for d in &defs {
         let v = d.to_value();
         let o = obj(&v);
-        assert_eq!(st(o, "side_effect"), "R0");
         assert_eq!(st(o, "determinism"), "D0");
-        assert_eq!(arr(o, "effects").len(), 0);
+        // Two only read; the third writes one entry, which nobody can undo.
+        let writes = d.id == "journal.accept_loss";
+        assert_eq!(st(o, "side_effect"), if writes { "W2" } else { "R0" });
+        assert_eq!(arr(o, "effects").len(), usize::from(writes));
+        assert!(!writes || st(o, "undo") == "not_undoable");
     }
 }
 
@@ -1082,4 +1147,128 @@ fn draft_helper_builds_valid_entries() {
     // Guards the paging test's draft: it must hash and validate.
     let e = build(&draft(1, "project.set_tags"), 1, GENESIS_PREV, &mut OsSalts).unwrap();
     assert!(e.header.verify_hash().is_ok());
+}
+
+// ------------------------------------------------------------------ the sources of an entry (D-076)
+
+/// AC-6: the rows of an entry's sources are outside its hash, so they are compared with its record.
+#[test]
+fn ac6_the_source_rows_are_those_of_the_record() {
+    let files = [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()];
+    let digests = files.clone().map(|f| digest_bytes(&f));
+    let mut d = draft(1, "import.demo");
+    let DraftBody::Command(c) = &mut d.body else { panic!() };
+    let observed = |digest: Digest| fid_journal::ObservedInput::Blob { kind: "external_file".into(), digest };
+    let observations = digests[..2].iter().copied().map(observed).collect();
+    c.replay = Some(Box::new(ReplayRecord { observations, ..Default::default() }));
+    let e = build(&d, 1, GENESIS_PREV, &mut OsSalts).unwrap();
+    let payload = to_canonical_bytes(&e.payload.to_value()).unwrap();
+    let header = to_canonical_bytes(&e.header.to_value()).unwrap();
+    let mut store: BTreeMap<_, _> = files.iter().map(|f| (digest_bytes(f).0, f.clone())).collect();
+    store.insert(digest_bytes(&payload).0, payload.clone());
+    let row = |refs: &[(&str, Digest)]| {
+        let mut all = vec![("payload".to_string(), digest_bytes(&payload).to_string())];
+        all.extend(refs.iter().map(|(role, d)| ((*role).to_string(), d.to_string())));
+        StoredEntry {
+            seq: 1,
+            hash: e.header.hash.to_string(),
+            stream: STREAM.into(),
+            branch: "main".into(),
+            kind: "command".into(),
+            prev_hash: Some(GENESIS_PREV.to_string()),
+            header_len: header.len() as u64,
+            header: header.clone(),
+            refs: all,
+        }
+    };
+    let verify = |refs: &[(&str, Digest)], without: &[Digest]| {
+        let mut store = store.clone();
+        without.iter().for_each(|d| drop(store.remove(&d.0)));
+        let m = Model { rows: vec![row(refs)], checkpoints: Vec::new(), heads: Vec::new(), store };
+        let r = verify_model(&m, &VerifyOptions::default()).unwrap();
+        (r.failure.map(|f| (f.kind, f.reason, f.seq)), r.checked.blobs, r.checked.after_checkpoint)
+    };
+    let failed = |reason| Some((FailureKind::Blob, reason, Some(1)));
+    let [one, two, three] = digests;
+    let both = [("source", one), ("source", two)];
+    assert_eq!(verify(&both, &[]), (None, 2, Some(1)));
+    // One that the state is read from as well.
+    assert_eq!(verify(&[both[0], both[1], ("ref", one), ("ref", three)], &[]).0, None);
+    assert_eq!(verify(&both, &[two]).0, failed("missing"), "a removed source is missing");
+    assert_eq!(verify(&both[..1], &[two]).0, failed("source_ref"), "removed with its row");
+    assert_eq!(verify(&[both[0], ("ref", two)], &[]).0, failed("source_ref"), "another role");
+    assert_eq!(verify(&[both[0], both[1], ("source", three)], &[]).0, failed("source_ref"), "not in the record");
+    // Without the payload nobody knows the record.
+    assert_eq!(verify(&both[..1], &[digest_bytes(&payload), two]).0, None);
+}
+
+/// REQ-009 in a partial verification, whose checkpoint is before its start, and after a failure.
+#[test]
+fn the_last_checkpoint_is_reported_wherever_it_is() {
+    let base = good();
+    let last =
+        base.checkpoints.iter().map(|c| fid_journal::Checkpoint::from_bytes(&c.body).unwrap().seq).max().unwrap();
+    let ends = |m: &Model, from: u64| {
+        let trusted = TrustedHead { seq: from - 1, head: digest(&base.rows[from as usize - 2].hash), exact: false };
+        let opts = VerifyOptions { from_seq: Some(from), trusted: Some(trusted), ..VerifyOptions::default() };
+        let r = verify_model(m, &opts).unwrap();
+        (r.ok(), r.checked.last_checkpoint, r.checked.after_checkpoint)
+    };
+    let mut m = base.clone();
+    assert_eq!(ends(&m, last - 1), (true, Some(last), Some(500 - last)));
+    m.checkpoints.truncate(1);
+    let first = fid_journal::Checkpoint::from_bytes(&m.checkpoints[0].body).unwrap().seq;
+    assert_eq!(ends(&m, first + 11), (true, Some(first), Some(490 - first)), "only what was verified counts");
+    m.checkpoints.clear();
+    assert_eq!(ends(&m, 401), (true, None, Some(100)));
+    flip(&mut m.rows[449].header, 9);
+    assert_eq!(ends(&m, 401), (false, None, None));
+}
+
+// ------------------------------------------------------------------ checkpoints without a bound (D-077)
+
+/// AC-7: more checkpoints than any number the verifier once refused, stored out of order, are all
+/// checked, and the last one that differs is found.
+#[test]
+fn ac7_any_number_of_checkpoints_is_checked() {
+    let mut m = good();
+    let one = m.checkpoints[0].clone();
+    let n = MAX_CHECKPOINTS as i64 + 1;
+    let last = m.checkpoints.iter().map(|c| c.id).max().unwrap();
+    let before = m.checkpoints.len();
+    m.checkpoints.extend((1..=n - before as i64).map(|i| CheckpointRow { id: last + i, ..one.clone() }));
+    assert_eq!(m.checkpoints.len(), 65_537);
+    let (_t, root) = project_of("many-checkpoints", &m, &m);
+    let verify = || {
+        let store = Store::open(&root, OpenMode::Read).unwrap();
+        verify_store(&store, STREAM, &VerifyOptions::default()).unwrap()
+    };
+    let report = verify();
+    assert!(report.ok(), "{:?}", report.failure);
+    assert_eq!(report.checked.checkpoints, 65_537);
+    let last = m.checkpoints.iter().map(|c| fid_journal::Checkpoint::from_bytes(&c.body).unwrap().seq).max().unwrap();
+    assert_eq!((report.checked.last_checkpoint, report.checked.after_checkpoint), (Some(last), Some(500 - last)));
+
+    let mut forged = fid_journal::Checkpoint::from_bytes(&one.body).unwrap();
+    forged.head = digest(&m.rows[0].hash);
+    let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+    let db = open_write(&loc, &lock.unwrap()).unwrap();
+    let id = m.checkpoints.iter().map(|c| c.id).max().unwrap() + 1;
+    db.connection()
+        .execute(
+            "INSERT INTO checkpoints (id, stream, entry_hash, body) VALUES (?1, ?2, ?3, ?4)",
+            [
+                Value::Integer(id),
+                Value::Text(STREAM.into()),
+                Value::Text(forged.head.to_string()),
+                Value::Blob(forged.canonical_bytes().unwrap()),
+            ],
+        )
+        .unwrap();
+    drop(db);
+    let f = verify().failure.unwrap();
+    assert_eq!(
+        (f.kind, f.reason, f.checkpoint, f.seq),
+        (FailureKind::Checkpoint, "forked_head", Some(id), Some(forged.seq))
+    );
 }

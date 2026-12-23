@@ -82,7 +82,7 @@ impl DocState for ToyKvState {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: fid_canon::Digest([0x11; 32]), kernel: fid_canon::Digest([0x22; 32]) }
+    Manifests { registry: fid_canon::Digest([0x11; 32]), kernel: fid_canon::Digest([0x22; 32]), kernel_state: None }
 }
 
 fn make_real_entry(
@@ -114,6 +114,7 @@ fn make_real_entry(
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "doc.set_kv".to_string(),
             major: 1,
@@ -127,6 +128,7 @@ fn make_real_entry(
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
     let mut salt_map = BTreeMap::new();

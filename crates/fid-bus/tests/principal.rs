@@ -267,7 +267,7 @@ impl JournalAppend for CountingJournal {
 }
 
 fn manifests() -> Manifests {
-    Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]) }
+    Manifests { registry: Digest([0x11; 32]), kernel: Digest([0x22; 32]), kernel_state: None }
 }
 
 fn ctx() -> UpgradeContext {
@@ -312,6 +312,7 @@ fn invoke_w2(table: &SessionTable, ch: &dyn Channel, journal: &mut MemJournal) -
         reason: None,
         human_assertion: None,
         agent_coedited: false,
+        promoted: None,
         body: DraftBody::Command(CommandDraft {
             id: "test.touch_value".into(),
             major: 1,
@@ -325,6 +326,7 @@ fn invoke_w2(table: &SessionTable, ch: &dyn Channel, journal: &mut MemJournal) -
             outputs: vec![],
             algorithms: vec![],
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
     journal.append(&draft)
@@ -345,7 +347,7 @@ const AC1: [(&str, &str); 11] = [
     ("gui", "human"),
     ("cli", "script"),
     ("python", "script"),
-    ("control", "script"),
+    ("control", "agent"),
     ("mcp", "agent"),
     ("server_mcp", "agent"),
     ("service", "service"),
@@ -414,7 +416,7 @@ fn principal_kind_is_the_one_shared_type() {
 }
 
 #[test]
-fn acting_for_is_ignored_outside_server_session_and_internal() {
+fn acting_for_is_ignored_where_no_one_is_acted_for() {
     let fx = fixture("channels.json");
     let mut table = SessionTable::new();
     for o in arr(&fx, "acting_for_ignored") {
@@ -424,6 +426,21 @@ fn acting_for_is_ignored_outside_server_session_and_internal() {
         assert_eq!(p.kind().as_str(), st(expect, "kind"), "{}", st(o, "name"));
         assert_eq!(p.id().as_str(), st(expect, "id"));
         assert_eq!(p.on_behalf_of(), None, "{}", st(o, "name"));
+    }
+}
+
+/// D-072: an agent's port names the account that it works for, and the entry has both.
+#[test]
+fn an_agent_names_the_account_it_works_for() {
+    let fx = fixture("channels.json");
+    let mut table = SessionTable::new();
+    for o in arr(&fx, "acting_for_read") {
+        let expect = ob(o, "expect");
+        let ch = channel_from(&mut table, o);
+        let p = table.derive_principal(&ch).unwrap();
+        assert_eq!((p.kind(), p.id().as_str()), (PrincipalKind::Agent, st(expect, "id")));
+        assert_eq!(p.on_behalf_of().cloned(), opt_ref(expect, "on_behalf_of"));
+        assert!(p.on_behalf_of().is_some() && p.to_draft().on_behalf_of.is_some());
     }
 }
 
@@ -486,7 +503,7 @@ fn req007_self_asserted_names_never_change_the_principal() {
 #[test]
 fn ac3_cli_and_python_without_upgrade_are_script() {
     let mut table = SessionTable::new();
-    for kind in [ChannelKind::Cli, ChannelKind::Python, ChannelKind::Control] {
+    for kind in [ChannelKind::Cli, ChannelKind::Python] {
         let ch = local(&mut table, kind, "s-1", "alice");
         let p = table.derive_principal(&ch).unwrap();
         assert_eq!(p.kind(), PrincipalKind::Script, "{kind}");
@@ -654,7 +671,7 @@ fn a_grant_counts_only_for_the_same_channel_kind_and_os_user() {
         (ChannelKind::Cli, bob, PrincipalKind::Script),
         (ChannelKind::Cli, no_user, PrincipalKind::Script),
         (ChannelKind::Python, alice.clone(), PrincipalKind::Script),
-        (ChannelKind::Control, alice.clone(), PrincipalKind::Script),
+        (ChannelKind::Control, alice.clone(), PrincipalKind::Agent),
         (ChannelKind::Mcp, alice.clone(), PrincipalKind::Agent),
         (ChannelKind::Cli, alice, PrincipalKind::Human),
     ];

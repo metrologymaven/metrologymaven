@@ -38,13 +38,15 @@ COMMANDS = [
     command("demo.load_scan", "W2", "exposed", "Load a scan"),
     command("demo.move_axis", "M1", "never", "Move an axis"),
     command("demo.release_plan", "W3", "request_only", "Release a plan"),
+    command("request.file_request", "W1", "exposed", "Leave a request"),
 ]
 STEPS = [
     ("demo.load_scan@1", "Bring the scan into the project.", "Call"),
     ("demo.fit_scan@1", "Find the placement that fits it to the nominal model best.", "Call"),
-    ("demo.release_plan@1", "Have the plan released once the fit is good.", "File a request for a human with"),
+    ("demo.release_plan@1", "Have the plan released once the fit is good.", "Call"),
+    ("request.file_request@1", "Or leave the release for somebody else to decide.", "Leave a request with"),
 ]
-SUMMARY = 'Align a "raw" scan to its CAD model, then ask for the release of the plan.'
+SUMMARY = 'Align a "raw" scan to its CAD model, then release the plan.'
 MANIFEST = canon({
     "commands": COMMANDS,
     "format": 1,
@@ -79,7 +81,7 @@ def golden():
         lines.append(f"{i}. {how} `{c.replace('.', '_').removesuffix('@1')}`: {purpose}")
     lines += [
         "",
-        "A request does nothing by itself: a person decides on it. Do not repeat it, and do not act as if it had "
+        "A request does nothing by itself: somebody decides on it. Do not repeat it, and do not act as if it had "
         "been approved.",
     ]
     return ("\n".join(lines) + "\n")

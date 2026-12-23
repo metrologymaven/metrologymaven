@@ -248,10 +248,17 @@ struct Files<'a> {
     /// The definition, which declares `param` as a path.
     def: &'a CommandDef,
     param: &'static str,
+    /// The folder of the project, which gets a copy of a file that the command accepts.
+    project: Option<&'a std::path::Path>,
     refused: RefCell<Option<BusError>>,
 }
 
 impl Files<'_> {
+    /// The bytes of the file, which are in the entry of the command (D-076).
+    fn recorded(&self, handle: &str, limit: usize) -> Result<Vec<u8>, BusError> {
+        crate::program_files::bytes(|| crate::observe::blobs(self.project), || self.open(handle, limit))
+    }
+
     fn open(&self, handle: &str, limit: usize) -> Result<Vec<u8>, BusError> {
         if !is_handle(handle) {
             return Err(BusError::Policy(PolicyReason::RawPathRefused, Detail::new("an import handle is required")));
@@ -271,7 +278,7 @@ impl Files<'_> {
 
 impl ModelFiles for Files<'_> {
     fn read(&self, handle: &str, limit: usize) -> Result<Vec<u8>, String> {
-        self.open(handle, limit).map_err(|e| {
+        self.recorded(handle, limit).map_err(|e| {
             let text = e.reason().to_owned();
             *self.refused.borrow_mut() = Some(e);
             text
@@ -373,6 +380,7 @@ struct Adapter {
     inspection: Arc<crate::inspection::Inputs>,
     roots: Arc<Roots>,
     working: String,
+    project: Option<Arc<std::path::PathBuf>>,
     run: Run,
 }
 
@@ -388,7 +396,15 @@ impl Adapter {
 
     fn files<'a>(&'a self, ctx: &'a HandlerCtx) -> Files<'a> {
         let param = if self.def.effects.iter().any(|e| e == DERIVE_INSTRUMENT_MODEL) { "values" } else { "file" };
-        Files { principal: ctx.principal(), roots: &self.roots, def: &self.def, param, refused: RefCell::new(None) }
+        let project = self.project.as_deref().map(std::path::PathBuf::as_path);
+        Files {
+            principal: ctx.principal(),
+            roots: &self.roots,
+            def: &self.def,
+            param,
+            project,
+            refused: RefCell::new(None),
+        }
     }
 
     fn answer(
@@ -520,6 +536,7 @@ fn register(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, r
             inspection: Arc::clone(&parts.free.inspection),
             roots: Arc::clone(&parts.free.roots),
             working: parts.branch.clone(),
+            project: parts.free.project_root.clone(),
             run,
         };
         set.register(def, Box::new(adapter))?;

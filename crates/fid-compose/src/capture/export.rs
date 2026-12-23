@@ -84,9 +84,9 @@ impl Export {
     fn journal(&self) -> Result<Vec<u8>, BusError> {
         let mut out = Vec::new();
         self.entries.visit(&mut |entry| {
-            let header = entry.header.to_value();
+            let header = entry.header().to_value();
             let bytes = to_canonical_bytes(&header).map_err(|_| storage("journal header"))?;
-            let payload = entry.payload.to_value();
+            let payload = entry.payload().to_value();
             let size = to_canonical_bytes(&payload).map_err(|_| storage("journal payload"))?;
             let mut line = BTreeMap::from([("header".to_owned(), header)]);
             let sha = |b: &[u8]| text(Digest::from_bytes(digest_bytes(b).0).as_str());

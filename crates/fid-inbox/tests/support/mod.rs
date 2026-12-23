@@ -87,7 +87,7 @@ impl Record {
         let agent = branch.starts_with("agent/");
         let seq = self.entries.len() as u64 + 1;
         let parent = canon(self.branches.head(branch).unwrap());
-        let prev = self.entries.last().map(|e| e.header.hash).unwrap_or(fid_journal::GENESIS_PREV);
+        let prev = self.entries.last().map(|e| e.header().hash).unwrap_or(fid_journal::GENESIS_PREV);
         let draft = EntryDraft {
             stream: "record".into(),
             branch: branch.to_string(),
@@ -99,10 +99,15 @@ impl Record {
                 on_behalf_of: None,
             },
             ai_assistance: if agent { AiAssistance::Authored } else { AiAssistance::None },
-            manifests: Manifests { registry: fid_canon::Digest([1; 32]), kernel: fid_journal::NO_KERNEL_MANIFEST },
+            manifests: Manifests {
+                registry: fid_canon::Digest([1; 32]),
+                kernel: fid_journal::NO_KERNEL_MANIFEST,
+                kernel_state: None,
+            },
             reason: None,
             human_assertion: None,
             agent_coedited: false,
+            promoted: None,
             body: DraftBody::Command(CommandDraft {
                 id: command.to_owned(),
                 major: 1,
@@ -116,13 +121,14 @@ impl Record {
                 outputs: std::mem::take(&mut self.next_outputs),
                 algorithms: vec![],
                 event_sources: vec![],
+                replay: None,
             }),
         };
         let entry = fid_journal::build(&draft, seq, prev, &mut Salts(0)).unwrap();
         let replay = fid_journal::build(&draft, seq, prev, &mut entry.payload.recorded_salts()).unwrap();
         assert_eq!(entry, replay, "IDENTICAL");
         let head = Digest::from_bytes(entry.header.hash.0);
-        self.entries.push(VerifiedEntry { header: entry.header, payload: entry.payload, decided_at: parent });
+        self.entries.push(VerifiedEntry::check(entry.header, entry.payload).unwrap());
         self.branches.set_head(&BranchName::parse(branch).unwrap(), head).unwrap();
         head
     }

@@ -19,8 +19,8 @@ use fid_canon::CValue as V;
 use fid_geo_types::{FrameRef, Mesh};
 use fid_io_mesh::builder::{BuiltMesh, MeshImportCounts, SourcePrecision};
 use fid_io_mesh::tmf;
-use fid_journal::{Field, VerifiedEntry};
-use recorded::{entries, record};
+use fid_journal::{Field, HeaderBody, VerifiedEntry};
+use recorded::{entries, record, record_after};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -344,15 +344,15 @@ fn what_cannot_be_read_can_be_made_again() {
     std::fs::write(shop.pc.base.join("in/map.json"), format!(r#"{{"field":"{field}","spec":{spec}}}"#)).unwrap();
     let map = ["view", "set-colormap", "--params", "root:scans/map.json"];
     shop.made(&map).expect("a colour map");
-    let all = entries(&folder);
+    // Each command is a session of its own, whose header stands before its entry.
+    let mut all = entries(&folder);
+    all.retain(|e| matches!(e.header().body, HeaderBody::Command(_)));
     let [.., compared, mapped] = all.as_slice() else { panic!() };
     shop.pc.done(PROJECT, &["journal", "undo", "--steps", "2"]);
     record(&folder, compared, other(compared, Other::Digest).unwrap());
-    let head = entries(&folder).pop().unwrap().header.hash;
-    let Some(V::Arr(events)) = mapped.payload.values.get(&Field::Events).cloned() else { panic!() };
-    let mut mapped = mapped.clone();
-    mapped.header.logical_parent = Some(head);
-    record(&folder, &mapped, events);
+    let head = entries(&folder).pop().unwrap().header().hash;
+    let Some(V::Arr(events)) = mapped.payload().values.get(&Field::Events).cloned() else { panic!() };
+    record_after(&folder, mapped, Some(head), events);
     shop.past.last_mut().unwrap().unread.insert(field.clone());
     shop.run(&compare).expect("the comparison again");
     if shop.made(&["compare", "extreme-search", "--field", &field, "--count", "1", "--separation", "5mm"]).is_none() {
@@ -437,7 +437,7 @@ enum Other {
 
 /// The events of `entry`, of which one has another result. `None` if it has no scan result.
 fn other(entry: &VerifiedEntry, how: Other) -> Option<Vec<V>> {
-    let Some(V::Arr(mut events)) = entry.payload.values.get(&Field::Events).cloned() else { return None };
+    let Some(V::Arr(mut events)) = entry.payload().values.get(&Field::Events).cloned() else { return None };
     let wrong = V::Str(format!("sha256:{}", "7".repeat(64)));
     let bodies = events.iter_mut().filter_map(|e| if let V::Obj(e) = e { e.get_mut("body") } else { None });
     for body in bodies {

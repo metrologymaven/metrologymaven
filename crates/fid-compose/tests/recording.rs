@@ -532,6 +532,41 @@ fn ac2_only_a_person_starts_a_recording() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// The same for the stop, and for an agent that has a name and so a branch to write on.
+#[test]
+fn only_a_person_starts_and_stops_a_recording() {
+    let base = temp_dir("recording-stop");
+    let dir = new_project(&base);
+    let track = Fake::new(SourceKind::ViewTrack, 1);
+    let agent = || {
+        let composition = Composition::workspace()
+            .unwrap()
+            .with_capture_policy(policy(Recording::Allowed))
+            .with_recording_observer(track.clone());
+        let roots = roots("work", "export", &base);
+        let mut h = InProcessHost::with_agent(plain_host(), "robot", roots, composition).unwrap();
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        tracker(h.into_transport())
+    };
+    let script = || session(&base, PortKind::Cli, false, Recording::Allowed, std::slice::from_ref(&track));
+    let person = || session(&base, PortKind::Cli, true, Recording::Allowed, std::slice::from_ref(&track));
+    let refuses = |t: &mut Track, command: &str, params: V| {
+        let e = send(t, command, params);
+        assert_eq!(detail(&e, "bus_reason").as_deref(), Some("human_only"), "{command}: {e:?}");
+    };
+    refuses(&mut agent(), START, sources(&["view_track"]));
+    refuses(&mut script(), START, sources(&["view_track"]));
+    assert!(track.told().is_empty() && !commands(&dir).contains(&"capture.start_recording".to_owned()));
+    let mut t = person();
+    assert_eq!(send(&mut t, START, sources(&["view_track"])).outcome, Outcome::Committed);
+    drop(t);
+    refuses(&mut agent(), STOP, obj(&[]));
+    refuses(&mut script(), STOP, obj(&[]));
+    assert!(!commands(&dir).contains(&"capture.stop_recording".to_owned()));
+    assert_eq!(send(&mut person(), STOP, obj(&[])).outcome, Outcome::Committed);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn ac3_a_refused_start_journals_nothing() {
     let base = temp_dir("recording-policy");

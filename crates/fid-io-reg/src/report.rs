@@ -209,8 +209,8 @@ impl ReportText {
     }
 }
 
-/// Where a report's source was read from or its output written to: a root handle, or a
-/// path a human typed. Opaque: built only through [`Location::handle`] and
+/// Where a report's source was read from or its output written to: a root handle, or the file name in
+/// a path a human typed (`file:<name>`, D-110). Records of older programs hold the whole path. Opaque: built only through [`Location::handle`] and
 /// [`Location::human_path`], which validate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location(Loc);
@@ -219,7 +219,7 @@ pub struct Location(Loc);
 enum Loc {
     /// A `root://` handle.
     Handle(RootHandle),
-    /// A raw path given by a human (agents and scripts use handles only).
+    /// Of a raw path given by a human (agents and scripts use handles only), what a project keeps of it.
     HumanPath(UntrustedText),
 }
 
@@ -232,7 +232,7 @@ impl Location {
         }
     }
 
-    /// The raw path a human gave, if this location is one.
+    /// What was kept of the raw path a human gave, if this location is one.
     pub fn as_human_path(&self) -> Option<&UntrustedText> {
         match &self.0 {
             Loc::Handle(_) => None,
@@ -250,8 +250,14 @@ impl Location {
     }
 
     /// A raw path a human gave: non-empty, at most [`MAX_LOCATION_BYTES`] bytes, and not
-    /// starting with `root://` (which would read back as a handle).
+    /// starting with `root://` (which would read back as a handle). Only its file name is kept.
     pub fn human_path(path: &str) -> Result<Location, ReportError> {
+        Location::written(path)?;
+        Location::written(&fid_types::kept_path(path))
+    }
+
+    /// A location that is no handle, as a record holds it.
+    fn written(path: &str) -> Result<Location, ReportError> {
         if path.is_empty() || path.len() > MAX_LOCATION_BYTES || path.starts_with("root://") {
             return Err(invalid("location", "invalid human path"));
         }
@@ -282,7 +288,7 @@ impl Location {
             }
             Location::handle(h)
         } else {
-            Location::human_path(s)
+            Location::written(s)
         }
     }
 }

@@ -143,7 +143,7 @@ fn request(e: &Obj) -> AppendRequest {
             .collect(),
     );
     let blobs = arr(e, "blobs").iter().map(|b| digest(st(obj(b), "digest"))).collect();
-    AppendRequest { draft, blobs, expected_prev: Some(digest(st(e, "prev"))), salts: Some(salts) }
+    AppendRequest { draft, blobs, expected_prev: Some(digest(st(e, "prev"))), salts: Some(salts), opening: None }
 }
 
 fn put_blobs(blobs: &fid_store::BlobStore, e: &Obj) {

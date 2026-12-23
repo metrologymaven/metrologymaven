@@ -140,7 +140,7 @@ fn text(s: &str) -> CValue {
 
 fn test_manifests() -> Manifests {
     let d = digest_bytes(b"fid-project-cmd-lifecycle-test");
-    Manifests { kernel: d, registry: d }
+    Manifests { kernel: d, registry: d, kernel_state: None }
 }
 
 struct TestEnv {
@@ -422,7 +422,16 @@ fn ac2_p_small_close_reopen_and_lock_exclusion() {
     let loaded_ids: BTreeSet<Uuid> = reopened.load_containers().unwrap().keys().copied().collect();
     assert_eq!(loaded_ids, expected_ids);
     reopened.verify_chain().unwrap();
-    close_project(reopened).unwrap();
+    // Opening wrote nothing; the header of the session comes with its first entry, and only with that.
+    let entries = || reopened.verify_chain().unwrap().checked.entries;
+    let before = entries();
+    assert_eq!(reopened.head().unwrap(), stored_cp.head);
+    for (label, added) in [("one", 2), ("two", 3)] {
+        reopened.commit_container(ContainerKind::Part, &alice, &obj([("label", text(label))]), &mut src).unwrap();
+        assert_eq!(entries(), before + added, "{label}");
+    }
+    let sealed = close_project(reopened).unwrap().checkpoint.unwrap();
+    assert_ne!(sealed.head, stored_cp.head);
 }
 
 /// AC-3 & AC-6: `save_project_as` writes a complete copy with a new UUIDv7 project ID,
@@ -967,6 +976,7 @@ fn a_copy_is_kept_when_its_entry_may_be_there() {
             branch: "main",
             clock: Arc::clone(&user.clock),
             manifests: test_manifests(),
+            profile: None,
         };
         let params = obj([("target", text(&format!("root:exports/{name}")))]);
         let User { env, who, recent, ids, .. } = &mut user;
@@ -998,6 +1008,48 @@ fn labels_are_counted_in_characters() {
         assert_eq!(code(&user.create("root:work/b", bad).err().unwrap()), "validation/label", "{bad:?}");
     }
     assert_eq!(names(&user.env.work_dir), ["a"]);
+}
+
+/// D-110: a person creates a project at a path and saves it at another one. No byte of either project
+/// tells the folders.
+#[test]
+fn projects_do_not_hold_the_paths_a_person_gave() {
+    fn holding(dir: &Path, text: &[u8]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(holding(&path, text));
+            } else if fs::read(&path).unwrap().windows(text.len()).any(|w| w == text) {
+                out.push(path);
+            }
+        }
+        out
+    }
+    let env = TestEnv::new("kept-paths");
+    let alice = human_principal("alice");
+    let mut recent = RecentProjects::new();
+    let mut src = SeededSource::new(909);
+    let folder = env.exports_dir.join("jane.doe").join("acme");
+    fs::create_dir_all(&folder).unwrap();
+    let [first, second] = ["one", "two"].map(|name| folder.join(name));
+    let at = |path: &Path| ("target", text(path.to_str().unwrap()));
+    let (session, _) = create_project(
+        &alice,
+        &env.roots,
+        &mut recent,
+        &obj([("label", text("P")), at(&first)]),
+        &mut src,
+        StepClock::shared(1_760_000_900),
+        test_manifests(),
+    )
+    .unwrap();
+    save_project_as(&session, &alice, &env.roots, &mut recent, &obj([at(&second)]), &mut src).unwrap();
+    close_project(session).unwrap();
+    for project in [first, second] {
+        assert!(project.is_dir());
+        assert_eq!(holding(&project, b"jane.doe"), Vec::<PathBuf>::new());
+    }
 }
 
 /// If a creation or a save-as fails with its folder in place and the folder cannot be taken back,
