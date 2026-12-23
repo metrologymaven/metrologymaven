@@ -84,13 +84,15 @@ pub struct Unjudged {
     /// Those with a surface within that distance that does not match: it faces another way, ends there, or has
     /// no certain side.
     pub unmatched: u64,
+    /// Those for which the search for the nearest nominal point had no answer: how far they are is not known.
+    pub no_answer: u64,
 }
 impl Unjudged {
     /// What a person can do about those that are too far away.
     pub const COMPARE_AGAIN: &str = "compare again with a larger search distance";
 
     pub fn count(&self) -> u64 {
-        self.far.saturating_add(self.unmatched)
+        self.far.saturating_add(self.unmatched).saturating_add(self.no_answer)
     }
     /// To be drawn as what is doubtful: a missing area can be the worst one. Short, so that small pictures hold
     /// them; the largest distance is in the manifest.
@@ -105,6 +107,9 @@ impl Unjudged {
         }
         if self.unmatched > 0 {
             out.push(format!("{}: no matching surface there", points(self.unmatched)));
+        }
+        if self.no_answer > 0 {
+            out.push(format!("{}: deviation not found", points(self.no_answer)));
         }
         Ok(out)
     }
@@ -159,6 +164,7 @@ impl Facts {
                         ("count".into(), V::Str(u.count().to_string())),
                         ("too_far".into(), V::Str(u.far.to_string())),
                         ("unmatched".into(), V::Str(u.unmatched.to_string())),
+                        ("no_answer".into(), V::Str(u.no_answer.to_string())),
                         ("largest_distance_m".into(), V::Num(u.farthest_m)),
                         ("search_radius_m".into(), V::Num(u.radius_m)),
                     ]))

@@ -314,7 +314,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.13";
+const REPORTS: &str = "2026-12-23.15";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -596,7 +596,11 @@ impl Projection<'_> {
                 continue;
             };
             let radius_m = field.provenance().max_distance_m;
-            let unjudged = Unjudged { far: far as u64, farthest_m, radius_m, unmatched: (all - far).max(0.) as u64 };
+            // The report counts these together with those that are too far away.
+            let no_answer = field.not_judged().len() as u64;
+            let far = (far as u64).saturating_sub(no_answer);
+            let unmatched = (all as u64).saturating_sub(far).saturating_sub(no_answer);
+            let unjudged = Unjudged { far, farthest_m, radius_m, unmatched, no_answer };
             self.unjudged.insert(made, unjudged);
         }
     }
