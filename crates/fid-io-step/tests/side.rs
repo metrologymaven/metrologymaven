@@ -430,3 +430,14 @@ fn a_rounded_part_that_is_inside_out_is_refused_or_right() {
         assert!(refused(got) || outside && same_extent(got, want), "{name}");
     }
 }
+
+/// Edges that lie a micrometre off their faces get their trimming curves anew. Those say as much about seams and
+/// folds as any other, so the part is not refused for them.
+#[test]
+fn a_rounded_part_with_edges_a_little_aside_is_read() {
+    let [got] = &read(&records("turned/boss_edges_aside.stp"))[..] else { panic!() };
+    assert!(got.adjustments.iter().any(|a| a.code == AdjustmentCode::TrimmedAtTolerance));
+    assert!(got.adjustments.iter().any(|a| a.code == AdjustmentCode::BoundsTurned));
+    assert!(!refused(got) && !told(got), "{:?} {:?} {:?}", got.turned, got.unsure, got.blind);
+    assert!(got.body.shells().iter().all(|s| s.closed()));
+}

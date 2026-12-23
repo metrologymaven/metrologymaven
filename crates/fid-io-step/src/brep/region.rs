@@ -63,8 +63,22 @@ fn is_endless(body: &Body, face: FaceIx) -> bool {
 }
 
 /// The parameters of the edge of `c` on its face at the edge parameter `t`, and the step to a nearby place.
-fn on_face(pcurves: &Pcurves, c: CoedgeIx, t: f64) -> Option<([f64; 2], [f64; 2])> {
-    let Ok(TrimCurve::Derived { uv, t: ts, .. }) = pcurves.curves.get(c.index())? else { return None };
+fn on_face(pcurves: &Pcurves, c: CoedgeIx, range: [f64; 2], t: f64) -> Option<([f64; 2], [f64; 2])> {
+    let (uv, ts) = match pcurves.curves.get(c.index())? {
+        Ok(TrimCurve::Derived { uv, t, .. }) => (uv, t),
+        Ok(TrimCurve::Imported(p)) => {
+            let [t0, t1] = range;
+            let h = (t1 - t0) * 1e-4;
+            let at = |t: f64| match (p.as_line(), p.as_nurbs()) {
+                (Some((o, d)), _) => Some([o[0] + t * d[0], o[1] + t * d[1]]),
+                (_, Some(n)) => n.eval(t, 0).ok().map(|d| [d.p[0], d.p[1]]),
+                _ => None,
+            };
+            let (a, b) = (at((t - h).max(t0))?, at((t + h).min(t1))?);
+            return Some((at(t)?, [b[0] - a[0], b[1] - a[1]]));
+        }
+        Err(_) => return None,
+    };
     uv.windows(2).zip(ts.windows(2)).find_map(|(p, s)| {
         let ([a, b], [ta, tb]) = (p, s) else { return None };
         if ta == tb || !((*ta <= t && t <= *tb) || (*tb <= t && t <= *ta)) {
@@ -82,7 +96,7 @@ fn beside_seam(body: &Body, pcurves: &Pcurves, index: &TrimIndex, c: CoedgeIx) -
     let chart = index.chart();
     let (mut inside, mut outside) = (0usize, 0usize);
     for part in PLACES {
-        let Some((uv, step)) = on_face(pcurves, c, t0 + (t1 - t0) * part) else { continue };
+        let Some((uv, step)) = on_face(pcurves, c, [t0, t1], t0 + (t1 - t0) * part) else { continue };
         // Across the seam: the periodic direction in which it runs less.
         let run = |k: usize, p: Option<f64>| p.map(|p| (step[k].abs() / p, k, p));
         let across = [run(0, chart.period_u), run(1, chart.period_v)].into_iter().flatten();
@@ -166,7 +180,7 @@ fn away(body: &Body, pcurves: &Pcurves, c: CoedgeIx, t: f64) -> Option<[f64; 3]>
     let coedge = body.coedge(c)?;
     let face = body.face(body.r#loop(coedge.r#loop())?.face())?;
     let along = tangent(body.edge(coedge.edge())?.curve()?, t)?;
-    let ([u, v], _) = on_face(pcurves, c, t)?;
+    let ([u, v], _) = on_face(pcurves, c, body.edge(coedge.edge())?.param_range(), t)?;
     let at = match (face.surface().as_analytic(), face.surface().as_nurbs()) {
         (Some(a), _) => a.eval(u, v, 1).ok()?,
         (_, Some(n)) => n.eval(u, v, 1).ok()?,
