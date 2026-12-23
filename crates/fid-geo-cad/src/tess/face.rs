@@ -33,7 +33,7 @@
 //!    collapsed side. Any other pair of points with the same uv is
 //!    [`FaceFailReason::SelfIntersectingBoundary`] (a pinch), except along a slit, an edge the
 //!    face uses twice in the same chart copy: its two sides are the same vertices, and the
-//!    face lies on both sides of it. Consecutive points with different uv are joined by a segment: a
+//!    face lies on both sides of it, and except where two loops touch at a vertex. Consecutive points with different uv are joined by a segment: a
 //!    TESS.EDGE segment when they are consecutive samples of one coedge, else a connector
 //!    (a pole of a sphere, a joint whose two pcurves disagree). A loop with fewer than three
 //!    distinct points is [`FaceFailReason::DegenerateLoop`].
@@ -1606,7 +1606,8 @@ fn close(
 
 /// The edges that loops run out and back along, in the same copy of the chart.
 struct Slits {
-    /// For each boundary point the first one of the same place on a slit, itself otherwise.
+    /// For each boundary point the first one of the same place on a slit or of loops that touch, itself
+    /// otherwise.
     of: Vec<usize>,
     /// Their segments as triangulation vertices, smaller first, sorted.
     edges: Vec<(u32, u32)>,
@@ -1633,9 +1634,23 @@ fn used_twice(body: &Body, edges: &EdgeTess, face: FaceIx) -> BTreeSet<(u64, u64
     out
 }
 
-/// Finds the slits, whose segments are among `doubles`, and makes `segs` name the first side's
-/// points.
-fn slits(bpts: &[BPt], segs: &mut [(usize, usize, bool)], doubles: &BTreeSet<(u64, u64)>) -> Slits {
+/// Gives a vertex at which a polygon touches an earlier one the uv it has there.
+fn touch(joints: &Joints<'_>, polys: &mut [Poly]) {
+    let mut seen: BTreeMap<u64, Vec<(usize, [f64; 2])>> = BTreeMap::new();
+    for (j, (poly, _)) in polys.iter_mut().enumerate() {
+        for b in poly.iter_mut() {
+            let old = seen.entry(b.ix).or_default();
+            match old.iter().find(|o| o.0 != j && joints.same(b.ix, o.1, b.uv)) {
+                Some(o) => b.uv = o.1,
+                None => old.push((j, b.uv)),
+            }
+        }
+    }
+}
+
+/// Finds the slits, whose segments are among `doubles`, and the vertices at which a polygon (`of_poly`)
+/// touches an earlier one, and makes `segs` name the first side's points.
+fn slits(bpts: &[BPt], of_poly: &[usize], segs: &mut [(usize, usize, bool)], doubles: &BTreeSet<(u64, u64)>) -> Slits {
     let mut out = Slits { of: (0..bpts.len()).collect(), edges: Vec::new() };
     // Zero of either sign is one place.
     let at = |i: usize| bpts.get(i).map(|b| (b.ix, b.uv.map(|x| (x + 0.0).to_bits())));
@@ -1665,6 +1680,13 @@ fn slits(bpts: &[BPt], segs: &mut [(usize, usize, bool)], doubles: &BTreeSet<(u6
             }
         }
         twice.push((a, b));
+    }
+    let mut places = BTreeMap::new();
+    for (i, &j) in of_poly.iter().enumerate() {
+        let &mut (first, poly) = places.entry(at(i)).or_insert((i, j));
+        if let Some(o) = out.of.get_mut(i).filter(|o| poly != j && first < **o) {
+            *o = first;
+        }
     }
     // A place that a loop passes more than twice: follow to the first.
     for i in 0..out.of.len() {
@@ -1831,6 +1853,8 @@ fn run(
     if f.loops().is_empty() && !ball {
         return Err(Fail::NoLoops);
     }
+    let shares = 1 + f.loops().len() as u64 / LOOPS_PER_WORK;
+    let params = &FaceMeshParams { max_work: params.max_work.saturating_mul(shares), ..*params };
     let trim = TrimIndex::build(body, pcurves, face).map_err(Fail::Trim)?;
     if let Some(u) = trim.undecidable() {
         return Err(Fail::Trim(TrimError::Undecidable(u)));
@@ -1853,8 +1877,6 @@ fn run(
     let first_new = edges.points.len() as u64;
     let mut cuts = 0;
     let mut polys: Vec<Poly> = if s.periods() == [None, None] {
-    let shares = 1 + f.loops().len() as u64 / LOOPS_PER_WORK;
-    let params = &FaceMeshParams { max_work: params.max_work.saturating_mul(shares), ..*params };
         loops.into_iter().map(|l| l.0).collect()
     } else {
         cut::turn_at_poles(s, &mut loops, reversed);
@@ -1884,6 +1906,7 @@ fn run(
         }
     };
     let (lo, hi) = uv_box(polys.iter().flat_map(|p| p.0.iter().map(|b| b.uv)));
+    touch(&Joints { s, points: &edges.points, size: [hi[0] - lo[0], hi[1] - lo[1]] }, &mut polys);
     let [su, sv] = metric_at(s, lo, hi)?;
     let probes = Probes::of(s);
     let grid = seed_grid(s, lo, hi, [su, sv], params, probes.as_ref().filter(|_| spans))?;
@@ -1898,7 +1921,9 @@ fn run(
     // Boundary list, duplicates refused.
     let mut bpts: Vec<BPt> = Vec::new();
     let mut segs: Vec<(usize, usize, bool)> = Vec::new();
-    for (poly, kinds) in &polys {
+    let mut of_poly: Vec<usize> = Vec::new();
+    for (j, (poly, kinds)) in polys.iter().enumerate() {
+        of_poly.resize(of_poly.len() + poly.len(), j);
         let base = bpts.len();
         let n = poly.len();
         for m in 0..n {
@@ -1907,7 +1932,7 @@ fn run(
         }
         bpts.extend_from_slice(poly);
     }
-    let slits = slits(&bpts, &mut segs, &used_twice(body, edges, face));
+    let slits = slits(&bpts, &of_poly, &mut segs, &used_twice(body, edges, face));
     let mut order: Vec<usize> = (0..bpts.len()).filter(|&i| slits.of.get(i) == Some(&i)).collect();
     let key = |i: &usize| bpts.get(*i).map(|b| (b.uv[0], b.uv[1]));
     order.sort_by(|a, b| match (key(a), key(b)) {

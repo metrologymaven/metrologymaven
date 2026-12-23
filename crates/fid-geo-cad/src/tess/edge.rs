@@ -64,6 +64,10 @@
 //! `P(t1)` and the stored end vertices is checked against [`ON_CURVE_TOL_M`] = 1e-12 m and
 //! reported as [`EdgeReport::VertexOffCurve`] when larger (REQ-003).
 //!
+//! Where two loops of a face touch at a point, a hole that just reaches the foot of a rib, a file can
+//! have a vertex for each. Vertices of different loops of one face within [`TOUCH_TOL_M`] of each other
+//! are therefore one mesh vertex, at the stored point of the one with the lowest ID.
+//!
 //! **Surface gap.** For each distinct face of an edge's coedges (ascending face order) every
 //! mesh point of the edge is projected onto the face surface: an analytic surface by its
 //! closed form (the distance counts whether or not the foot is unique), a NURBS surface by
@@ -100,8 +104,10 @@ use fid_geo_nurbs::{AnalyticCurve, Curve, EvalError, InvertError, NurbsCurve, St
 use super::span::{restrict, Axis};
 
 use crate::topo::geom::{Curve2, CurveDef};
-use crate::topo::model::{Body, CoedgeIx, EdgeIx, FaceIx, Sense, TopologyId};
-use crate::topo::pcurve::{dist3, hypot, larger, pcurve_point, Inverter, PcurveError, Pcurves, Surf, TrimCurve};
+use crate::topo::model::{Body, CoedgeIx, EdgeIx, FaceIx, Sense, TopologyId, VertexIx};
+use crate::topo::pcurve::{
+    dist3, hypot, larger, pcurve_point, Inverter, PcurveError, Pcurves, Surf, TrimCurve, DEFAULT_TOL_M,
+};
 
 /// REQ-004: bisection depth limit below the whole edge range.
 pub const MAX_DEPTH: u32 = 24;
@@ -119,6 +125,9 @@ const LOOKS: u32 = 5;
 const KINK: f64 = 1e-6;
 /// The rounding of a coordinate, as a part of the largest one.
 const ROUNDING: f64 = 1.0 / 35_184_372_088_832.0; // 2^-45
+/// Vertices of two loops of a face that are no farther apart than this touch, metres: the band in which
+/// GEO.CAD.TOPO.TRIM calls a point on the boundary, so what would lie between them is no face.
+pub const TOUCH_TOL_M: f64 = DEFAULT_TOL_M;
 /// REQ-003: an end vertex farther than this from its edge curve is reported, metres.
 pub const ON_CURVE_TOL_M: f64 = 1e-12;
 
@@ -863,6 +872,45 @@ pub fn tessellate_edges(body: &Body, pcurves: &Pcurves, params: &EdgeTessParams)
     tessellate_edges_finer(body, pcurves, params, &[])
 }
 
+/// The vertices at which two loops of a face touch without sharing one (module docs), each with the one that
+/// stands for it.
+fn touching(body: &Body) -> BTreeMap<usize, usize> {
+    let mut of: BTreeMap<usize, usize> = BTreeMap::new();
+    let root = |of: &BTreeMap<usize, usize>, mut v: usize| {
+        while let Some(&w) = of.get(&v) {
+            v = w;
+        }
+        v
+    };
+    let id = |v: usize| body.vertices().get(v).map(|v| v.id());
+    for f in body.faces().iter().filter(|f| f.loops().len() > 1) {
+        // (point, loop, vertex), along x.
+        let mut at: Vec<([f64; 3], usize, usize)> = Vec::new();
+        for (j, l) in f.loops().iter().enumerate() {
+            let uses = body.r#loop(*l).map_or(&[][..], |l| l.coedges());
+            for e in uses.iter().filter_map(|&c| body.edge(body.coedge(c)?.edge())) {
+                for v in [e.start(), e.end()] {
+                    at.extend(body.vertex(v).map(|x| (x.point(), j, v.index())));
+                }
+            }
+        }
+        at.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])).then(a.2.cmp(&b.2)));
+        at.dedup_by_key(|x| (x.1, x.2));
+        for (k, a) in at.iter().enumerate() {
+            for b in at.iter().skip(k + 1).take_while(|b| b.0[0] - a.0[0] <= TOUCH_TOL_M) {
+                let near = dist3(a.0, b.0).is_some_and(|d| d <= TOUCH_TOL_M);
+                let (p, q) = (root(&of, a.2), root(&of, b.2));
+                if near && a.1 != b.1 && p != q {
+                    let (low, high) = if id(p) < id(q) { (p, q) } else { (q, p) };
+                    of.insert(high, low);
+                }
+            }
+        }
+    }
+    let all: Vec<usize> = of.keys().copied().collect();
+    all.into_iter().map(|v| (v, root(&of, v))).collect()
+}
+
 /// As [`tessellate_edges`], with a smaller chordal tolerance of their own for edges that have one at their place.
 pub(super) fn tessellate_edges_finer(
     body: &Body,
@@ -893,6 +941,8 @@ pub(super) fn tessellate_edges_finer(
     let ids: Vec<&TopologyId> = body.edges().iter().map(|e| e.id()).collect();
     order.sort_by(|&a, &b| ids.get(a).cmp(&ids.get(b)));
 
+    let touching = touching(body);
+    let one = |v: VertexIx| touching.get(&v.index()).map_or(v, |&k| VertexIx::at(k));
     let mut vertex_of: Vec<Option<u64>> = vec![None; body.vertices().len()];
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut reports: Vec<EdgeReport> = Vec::new();
@@ -908,8 +958,8 @@ pub(super) fn tessellate_edges_finer(
         let edge = body.edges().get(e).ok_or(EdgeTessError::PcurvesMismatch)?;
         let eix = EdgeIx::at(e);
         let range = edge.param_range();
-        let (vs, ve) = (edge.start(), edge.end());
-        let pv = |v: crate::topo::model::VertexIx| body.vertex(v).map(|x| x.point());
+        let (vs, ve) = (one(edge.start()), one(edge.end()));
+        let pv = |v: VertexIx| body.vertex(v).map(|x| x.point());
         let (ps, pe) = match (pv(vs), pv(ve)) {
             (Some(a), Some(b)) => (a, b),
             _ => return Err(EdgeTessError::PcurvesMismatch),

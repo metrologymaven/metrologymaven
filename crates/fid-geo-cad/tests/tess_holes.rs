@@ -83,6 +83,21 @@ fn plane_with_rows_of_slots() {
     }
 }
 
+/// Loops that touch at a point where each has a vertex of its own, as writers leave a hole that just
+/// reaches the foot of a rib; also where the two points differ by a rounding.
+#[test]
+fn loops_that_touch() {
+    for off in [0.0, 1e-17, -1e-17, 1e-13, -1e-13, 9e-10, 6e-9] {
+        // The second slot touches the first at a corner, the third the second.
+        let slots =
+            [[0.01, 0.01, 0.02, 0.02], [0.02 + off, 0.02 + off, 0.03, 0.03], [0.03, 0.01, 0.04, 0.02 + 2.0 * off]];
+        let (body, exact) = slotted([0.05, 0.04], &slots);
+        let t = drawn(&body, 1e-5);
+        assert!((area(&t, THICK, 1.0) / exact - 1.0).abs() < 1e-6, "{off}");
+        assert!(t.mesh.facts().oriented, "{off}");
+    }
+}
+
 /// How long it takes, for a person to look at: `cargo test --release ... -- --ignored --nocapture`.
 #[test]
 #[ignore = "prints times"]
