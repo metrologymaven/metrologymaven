@@ -55,6 +55,8 @@ The user-facing `import.cad_step@1` command: it stores the original STEP bytes a
 - **REQ-IO.CAD.STEP.CMD-007** The answer shall name the part as the file names it, the number of bodies and faces, the extent of all bodies in the length unit of the file, that unit, and what was left out, each with a count of zero when there is nothing.
 - **REQ-IO.CAD.STEP.CMD-008** If the file places parts in an assembly and the placements are not applied, then the answer shall say so with the number of placements left out.
 - **REQ-IO.CAD.STEP.CMD-009** If no body can be created, then the command shall fail with `no_bodies` and say what the file holds instead.
+- **REQ-IO.CAD.STEP.CMD-010** The command shall store with each body every reason for which nothing can be compared with it, each with the number of its faces and the first of their entity numbers, and that there is none when there is none.
+- **REQ-IO.CAD.STEP.CMD-011** If a body is stored with such a reason, or without word whether there is one, then every command that needs the shape of the body shall refuse it, whatever it does with the shape, and name the reason and the faces.
 
 ## Acceptance criteria
 
@@ -69,6 +71,8 @@ The user-facing `import.cad_step@1` command: it stores the original STEP bytes a
 - **AC-9** Given an imported body, then `geo.describe_body@1`, `geo.validate_body@1`, `geo.extract_nominal@1` and `compare.surface_cad@1` accept its element ID in the same session and after the project was closed and opened again; after `journal.undo` the body is gone.
 - **AC-10** (error path) Given a file with curves and no body, then `no_bodies`; given a file cut off in the middle, then `truncated_file` or `malformed`; in both cases the project is byte-identical to before.
 - **AC-11** Given a cancellation while the file is read, then the outcome is `cancelled` and nothing is journaled.
+- **AC-12** Given one STEP file for each reason the import knows (a face missing, turned, unsure, with an undecided boundary, with a crease inside, without a closest point, replaced by a surface more than 2e-6 m off), when it is imported and the body is taken as the nominal of `compare.surface_cad@1`, a section, comparison points and an alignment, then each is refused with that reason and the entity number of the face, in the same session and after the project was opened again, and nothing is journaled.
+- **AC-13** Given a body stored by a version that did not keep the reasons, then the same commands refuse it and say to import the file again.
 
 ## Design
 
@@ -99,6 +103,7 @@ Fixtures from sibling leaves under `fixtures/io/cad/step/`; STEP corpus manifest
   - **AC-7 is not run:** there is no `corpus/step.toml`.
   - **AC-2 and AC-6 hold in part.** The IDs of a body and in it come from (blob digest, entity number) and are the same in every project; the element that holds it gets its ID from `IO.REG.ENV`, which uses the project's namespace. `--dry-run` journals nothing, but the bus answers a dry run with its events and drops the report of the handler.
 - As built: a file with curves and no body fails with `step_no_body` and says what it holds instead; a file that is cut off fails with `malformed` or `truncated_file`. The project is unchanged after both. When the file holds the part only as facets, the refusal says so and names the two ways on: an export with exact surfaces, or the facets as STL, OBJ or 3MF.
+- As built: the reasons of REQ-010 are one list that is made once per body (`unfit`), from which come the mark `comparable: false` and the stored document of the body, now of version `fid-cad@2`. A program of before does not read that version, so it cannot compare with such a body either. A document of version 1 says only how many faces are missing or turned; it is read, and without such a number it is refused as not known. The reasons are `faces_missing`, `faces_turned`, `faces_unsure`, `boundary_undecided`, `surface_unsupported`, `no_closest_point`, `not_evaluated` and `approximated_too_far`; a word that a later version adds is refused as well. There is one place at which commands get a stored body (`Assets::load` of `fid-compose`), and the check is there.
 - As built: a comparison refuses a body with a face that takes no projection. The import asks every face beforehand, warns `face_inside_undecided` (it is not known which part of the surface belongs to the body) or `face_not_comparable` (the surface has a crease inside, or no closest point was found) with the faces, marks the element `comparable: false`, and offers no comparison as the next step. The body gets no size when such a face could reach further than all that is known.
 - As built: a body whose file contradicts itself about the side the material is on is imported with the warning `faces_turned`, and every command that needs its shape refuses it (`cad_body_faces_turned`). One that is inside out as a whole is turned round, with the warning `shell_turned`, which asks for a look at the sign.
 - As built: a warning is one sentence for all entities of a body to which it applies, with their number, the first eight and what it means for a result.
