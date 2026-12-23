@@ -3,6 +3,7 @@ use crate::trans::model::{SourceRow, SourceStatus};
 use crate::{
     csv::{
         headings::{self, canonical},
+        limits::{self, Judged},
         map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
         out,
         reading::{file_mark, headings_mark, Reading, FIRST_ROWS},
@@ -585,14 +586,6 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 other_unit = other_unit.take().or(Some((row.line, unit)));
                 return false;
             }
-            // `Total` can be the name of a characteristic: then its row says more than a number.
-            let more = [Field::CharacteristicId, Field::Nominal, Field::LowerLimit, Field::UpperLimit, Field::Status];
-            let more = more
-                .into_iter()
-                .chain([Field::PartId])
-                .filter_map(column)
-                .any(|i| !cell(i).is_empty() && !headings::is_summary(cell(i)));
-            let named = names.iter().flatten().any(|i| headings::is_summary(cell(*i)));
             // `Inspector: Ada` alone in its row.
             let mut filled = row.cells.values().filter(|c| !c.trim().is_empty());
             if let (Some(remark), None) = (filled.next().filter(|c| c.contains([':', '=', '(', '['])), filled.next()) {
@@ -604,7 +597,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 summaries.push(format!("{} ({})", row.line, remark.trim().chars().take(30).collect::<String>()));
                 return false;
             }
-            let summary = named && !more || column(Field::PartId).is_some_and(|i| headings::is_summary(cell(i)));
+            let summary = limits::sums_up(row, &column);
             if summary {
                 summaries.push(format!("{} ({})", row.line, cell(names.iter().flatten().copied().next().unwrap_or(0))));
             }
@@ -626,26 +619,33 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     }
     // Also a reading that a person wrote, or one for every table with these headings, stores no deviations as limits.
     let place_of = |field| slots.iter().find(|(c, _)| c.field == field).map(|(_, i)| *i);
-    match headings::judge_limits(&rows, &place_of) {
-        Ok(limits) if limits.are_deviations && guessed => {
-            let column = "the numbers under the limits are allowed deviations and no limits".to_owned();
-            return Err(Error { code: "limits_are_deviations", at: String::new(), column });
+    let unclear = |lines: &[usize]| {
+        lines.first().map(|first| {
+            let text = format!(
+                "the numbers under the limits of {} rows can be allowed deviations from the nominal, too, the first in line \
+                 {first}. They are read as limits. Check them",
+                lines.len()
+            );
+            ("limits_unclear", text)
+        })
+    };
+    let why = match limits::judge(&rows, &place_of) {
+        Judged::Limits(lines) => {
+            warnings.extend(unclear(&lines));
+            None
         }
-        Err(why) if guessed => return Err(Error { code: "limits_are_deviations", at: String::new(), column: why }),
-        Ok(limits) if !limits.are_deviations => {
-            if let Some(first) = limits.unclear.first() {
-                let text = format!(
-                    "{} rows have no nominal and a value far outside of their limits, which can be allowed deviations from \
-                     one, the first in line {first}. They are read as limits",
-                    limits.unclear.len()
-                );
-                warnings.push(("limits_unclear", text));
-            }
+        Judged::Deviations(line) => Some(format!("the numbers under the limits in line {line} are allowed deviations")),
+        Judged::Unclear(line) => Some(format!(
+            "the numbers under the limits in line {line} can be allowed deviations, and no row shows that they are limits"
+        )),
+        Judged::Both(deviation, limit) => Some(limits::both(deviation, limit)),
+    };
+    if let Some(why) = why {
+        if guessed {
+            return Err(Error { code: "limits_are_deviations", at: String::new(), column: why });
         }
-        _ => {
-            let text = "numbers under the limits look like allowed deviations. The map says that they are limits";
-            warnings.push(("limits_unclear", text.to_owned()));
-        }
+        let why = why.split('\n').next().unwrap_or_default();
+        warnings.push(("limits_unclear", format!("{why}. The map says that they are limits, and so they are read")));
     }
     // Text with a comma among numbers of the same column is 1.234 or 1234, and nothing says which.
     let numeric: Vec<usize> = slots

@@ -4,6 +4,7 @@
 //! count. Nothing is guessed in silence: what was recognised stands in the answer, what was not is named, and a
 //! heading that can mean two things decides by its cells or is not read.
 
+use super::limits;
 use super::map::{self, ColumnMap, Field};
 use super::r#in::{is_unit, Kind, Row};
 use super::reading::{headings_mark, Reading, FIRST_ROWS};
@@ -501,96 +502,6 @@ pub(super) fn again(row: &Row, first: &Row) -> Option<bool> {
     is_heading_row(&headings(row)).then(|| text(row) == text(first))
 }
 
-/// Whether the numbers under the limits are limits.
-pub(super) struct Limits {
-    pub are_deviations: bool,
-    /// The lines of rows that have no nominal and whose limits can be allowed deviations, too.
-    pub unclear: Vec<usize>,
-}
-
-/// Judges by the numbers of each row whether its limits are those of the size or allowed deviations from the
-/// nominal. `Err` if some rows show the one and some the other.
-pub(super) fn judge_limits(
-    data: &[Row],
-    column: &dyn Fn(Field) -> Option<usize>,
-) -> std::result::Result<Limits, String> {
-    let value = |row: &Row, field: Field| -> Option<f64> {
-        measure(row.cells.get(&column(field)?)?).0.replace(',', ".").parse().ok()
-    };
-    // With a nominal: deviations (true), limits of the size (false), or it does not show.
-    let by_nominal = |r: &Row| -> Option<bool> {
-        let [low, high] = [Field::LowerLimit, Field::UpperLimit].map(|f| value(r, f));
-        let given: Vec<f64> = [low, high].into_iter().flatten().collect();
-        let n = value(r, Field::Nominal).filter(|n| *n != 0.0)?;
-        if given.is_empty() || n > 0.0 && low.is_some_and(|l| l == 0.0) && high.is_some_and(|h| h >= n) {
-            return None;
-        }
-        // A limit on the other side of zero than the nominal.
-        let across = low.is_some_and(|l| l < 0.0 && n > 0.0) || high.is_some_and(|h| h > 0.0 && n < 0.0);
-        if low.is_none_or(|l| l <= n) && high.is_none_or(|h| n <= h) && !across {
-            // One limit alone, such as 1.6 for a nominal of 0.8, says little.
-            return (given.len() == 2).then_some(false);
-        }
-        let around = low.zip(high).filter(|(l, h)| *l < 0.0 && *h > 0.0);
-        if around.is_some_and(|(l, h)| n > l && n < h) {
-            return None;
-        }
-        if let ([one], true) = (given.as_slice(), across) {
-            return (n.abs() > 10.0 * one.abs()).then_some(true);
-        }
-        Some(around.is_some() || given.iter().all(|l| l.abs() < (l - n).abs()))
-    };
-    // Without one only the values can show it.
-    let alone = |r: &Row| -> Option<Alone> {
-        if value(r, Field::Nominal).is_some() {
-            return None;
-        }
-        let v = value(r, Field::Actual)?;
-        let limits = [Field::LowerLimit, Field::UpperLimit].map(|f| value(r, f));
-        let largest = limits.iter().flatten().copied().map(f64::abs).reduce(f64::max)?;
-        let far = |times: f64| v.abs() > times * largest;
-        Some(match limits {
-            // A flatness of 0.01 below 0.05: limits, and allowed deviations from 0 as well.
-            [Some(low), Some(high)] if (low..=high).contains(&v) && low <= 0.0 && high >= 0.0 => Alone::Fits,
-            [Some(low), Some(high)] if (low..=high).contains(&v) => Alone::Limits,
-            // 10.01 with 0 and 0.05. A flatness that is 100 times too large is none.
-            [Some(_), Some(_)] if far(100.0) => Alone::Deviations,
-            [Some(low), Some(high)] if far(10.0) || low < 0.0 && high > 0.0 => Alone::Either,
-            [Some(0.0), Some(_)] => Alone::Nothing,
-            [Some(_), Some(_)] => Alone::Limits,
-            // One limit: 0.21 with an upper limit of 0.02 is a flatness that is out of tolerance.
-            _ if far(10.0) => Alone::Either,
-            _ => Alone::Nothing,
-        })
-    };
-    let line_of = |shows: &dyn Fn(&Row) -> bool| data.iter().find(|r| shows(r)).map(|r| r.line);
-    let deviation = line_of(&|r| by_nominal(r) == Some(true) || alone(r) == Some(Alone::Deviations));
-    let limit = line_of(&|r| by_nominal(r) == Some(false) || alone(r) == Some(Alone::Limits));
-    let nominals = data.iter().any(|r| value(r, Field::Nominal).is_some());
-    let either: Vec<usize> = data.iter().filter(|r| alone(r) == Some(Alone::Either)).map(|r| r.line).collect();
-    let fits = data.iter().any(|r| alone(r) == Some(Alone::Fits));
-    match (deviation, limit) {
-        (Some(deviation), Some(limit)) => Err(format!(
-            "the limits in line {deviation} look like allowed deviations, and those in line {limit} like limits.\nWrite the \
-             limits themselves in every row, or correct the value of line {deviation}"
-        )),
-        (Some(_), None) => Ok(Limits { are_deviations: true, unclear: Vec::new() }),
-        // Nothing in the whole table shows limits.
-        (None, None) if !nominals && !either.is_empty() && !fits => Ok(Limits { are_deviations: true, unclear: Vec::new() }),
-        (None, _) => Ok(Limits { are_deviations: false, unclear: either }),
-    }
-}
-
-/// What the limits of a row without a nominal look like beside its value.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Alone {
-    Limits,
-    Deviations,
-    Fits,
-    Either,
-    Nothing,
-}
-
 /// The map of a table whose rows were split at `delimiter`.
 ///
 /// `native`: cells of a workbook, whose numbers have a point whatever a text beside them has. `columns`: an
@@ -785,13 +696,21 @@ pub(super) fn recognise(
     }
 
     // Numbers that are allowed deviations are no limits, whatever the heading says.
-    let limits: Vec<&Heading> =
+    let under: Vec<&Heading> =
         [Field::LowerLimit, Field::UpperLimit].iter().filter_map(|f| columns.get(f).copied()).collect();
     let actual = columns.get(&Field::Actual).copied();
-    let judged = judge_limits(data, &|field| columns.get(&field).map(|h| h.column)).map_err(refused)?;
-    let are_deviations = judged.are_deviations;
+    let judged = limits::judge(data, &|field| columns.get(&field).map(|h| h.column));
+    if let limits::Judged::Both(deviation, limit) = judged {
+        return Err(refused(limits::both(deviation, limit)));
+    }
+    let are_deviations = !matches!(judged, limits::Judged::Limits(_));
+    let mut unclear = None;
     if are_deviations {
-        tolerances.extend(limits.iter().map(|h| h.text.clone()));
+        let names = under.iter().map(|h| h.text.clone());
+        match judged {
+            limits::Judged::Unclear(line) => unclear = Some((line, names.collect::<Vec<_>>())),
+            _ => tolerances.extend(names),
+        }
         columns.remove(&Field::LowerLimit);
         columns.remove(&Field::UpperLimit);
     }
@@ -944,6 +863,13 @@ pub(super) fn recognise(
         "allowed deviations, not limits. For results with limits write Lower limit and Upper limit with the limits \
          themselves",
     );
+    if let Some((line, names)) = unclear {
+        let why = format!(
+            "limits or allowed deviations, which the numbers do not show, for example in line {line}, so not read. \
+             Add a column with the nominals, or say with --map that they are limits"
+        );
+        say("tolerances_not_read", names, &why);
+    }
     say(
         "columns_unclear",
         extremes,

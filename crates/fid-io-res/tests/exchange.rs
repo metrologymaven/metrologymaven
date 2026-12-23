@@ -1279,9 +1279,18 @@ fn no_reading_stores_deviations_as_limits() {
     assert_eq!(shown("Len;1;20;19.9;20.1;20.0\nBore;1;;0;0.05;10.01").unwrap_err().code, "headings_unclear");
     let batch = shown("Flat;1;0;;0.02;0.01\nShaft;1;;-0.05;-0.02;9.97").unwrap();
     assert!(!format!("{:?}", batch.shown).contains("-0.05"), "{:?}", batch.shown);
-    for rows in ["Len;1;20;;;20.1\nBore;1;;;0.05;10.01", "Flat;1;0;;0.02;0.01\nGap;1;;-0.05;0.05;0.31"] {
+    for rows in [
+        "Len;1;20;19.9;20.1;20.1\nBore;1;;;0.05;10.01",
+        "Len;1;20;19.9;;20.1\nLen;2;20;19.9;20.1;20.1\nGap;1;;-0.05;0.05;0.31",
+    ] {
         let said = notes(&shown(rows).unwrap(), "limits_unclear");
-        assert!(said.len() == 1 && said[0].contains("the first in line 3"), "{rows}: {said:?}");
+        let line = format!("the first in line {}.", rows.lines().count() + 1);
+        assert!(said.len() == 1 && said[0].contains(&line), "{rows}: {said:?}");
+    }
+    // No row shows limits.
+    for rows in ["Len;1;20;;;20.1\nBore;1;;;0.05;10.01", "Flat;1;0;;0.02;0.01\nGap;1;;-0.05;0.05;0.31"] {
+        let said = notes(&shown(rows).unwrap(), "tolerances_not_read");
+        assert!(said.len() == 1 && said[0].contains("in line 3"), "{rows}: {said:?}");
     }
 }
 
@@ -1313,7 +1322,7 @@ fn a_bad_part_keeps_the_limits_of_the_table() {
         (without, "Len;19.9;20.1;20.0\nFlat;0;0.02;0.25", true),
         (with, "Len;20;19.9;20.1;20.0\nFlat;;0;0.02;0.25", true),
         (with, "Len;10;9.9;10.1;254\nPin;;9.9;10.1;254", true),
-        (without, "Flat;0;0.02;0.01\nFlat 2;0;0.02;0.25", true),
+        (without, "Flat;0;0.02;0.01\nFlat 2;0;0.02;0.25\nFlat 3;0;0.02;0.01", true),
         (without, "Len;19.9;20.1;20.0\nY;-0.1;0.1;0.15", true),
         (without, "Len;19.9;20.1;20.0\nY;-0.1;0.1;0.05", false),
         (with, "Len;-10;-10.1;-9.9;-10.2", false),
@@ -1335,4 +1344,91 @@ fn a_bad_part_keeps_the_limits_of_the_table() {
     // A row without a unit goes beside a unit of the caller that is the one of the heading.
     let given = Input { unit: Some("mm"), ..shop() };
     csv::import(b"Characteristic;Actual [mm];Unit\nT;1.5;-\nU;2;mm\n", None, None, false, &given).unwrap();
+}
+
+/// The third look at the limits: what every row is on its own, and what the table makes of it.
+#[test]
+fn what_is_in_doubt_is_never_kept_without_a_word() {
+    const N: &str = "Characteristic;Nominal;Lower limit;Upper limit;Actual [mm]";
+    const W: &str = "Characteristic;Lower limit;Upper limit;Actual [mm]";
+    const S: &str = "Sample;Characteristic;Lower limit;Upper limit;Actual [mm]";
+    #[derive(Debug, PartialEq)]
+    enum Is {
+        Kept,
+        KeptAndSaid,
+        LeftOut,
+        Refused,
+    }
+    use Is::*;
+    let is = |head: &str, rows: &str| {
+        let batch = match csv::import(format!("{head}\n{rows}\n").as_bytes(), None, None, false, &shop()) {
+            Ok(batch) => batch,
+            Err(e) => {
+                assert_eq!(e.code, "headings_unclear", "{rows}: {e:?}");
+                return Refused;
+            }
+        };
+        let (kept, out) = (notes(&batch, "limits_unclear").len(), notes(&batch, "tolerances_not_read").len());
+        let limits = batch.shown.unwrap().rows.iter().any(|r| !r.contains("no limits"));
+        assert_eq!(limits, out == 0, "{rows}");
+        match (kept, out) {
+            (0, 0) => Kept,
+            (1, 0) => KeptAndSaid,
+            both => {
+                assert_eq!(both, (0, 1), "{rows}");
+                LeftOut
+            }
+        }
+    };
+    for (head, rows, want) in [
+        // One deviation of a small size.
+        (N, "Chamfer;0.4;-0.05;;0.41", LeftOut),
+        (N, "Edge 1;0.5;-0.1;;0.45\nEdge 2;0.5;-0.1;;0.35", LeftOut),
+        (N, "Len;20;19.9;20.1;20.0\nChamfer;0.4;-0.05;;0.41", Refused),
+        (N, "Y;-0.4;;0.05;-0.41", LeftOut),
+        (N, "Bore;10;0.02;;10.03", LeftOut),
+        // The nominal is outside of them.
+        (N, "Radius;0.3;0;0.2;0.41", LeftOut),
+        (N, "Weld;3;0;2;4.1\nBore;10;0;0.05;10.02", LeftOut),
+        (N, "Depth;5;0;3;5.2", LeftOut),
+        (N, "Depth;0.5;;0.3;0.7", LeftOut),
+        (N, "Pin;10;9.98;9.99;9.97", Kept),
+        // Around zero, and the nominal between them.
+        (N, "X;0.03;-0.05;0.05;0.031", KeptAndSaid),
+        (N, "X;0.5;-1;1;1.2", KeptAndSaid),
+        (N, "Y;0.1;0;0.2;0.25", KeptAndSaid),
+        (N, "Y;-0.1;-0.2;0;-0.25", KeptAndSaid),
+        (N, "Y;0.1;0;0.2;0.15", Kept),
+        (N, "P;0.2;0;0.2;0.9", Kept),
+        (N, "Rough;0.8;;1.6;1.5", Kept),
+        (N, "Rough;0.8;;1.6;2.2", KeptAndSaid),
+        (N, "Len;10;9.9;10.1;254", Kept),
+        // A 0 where nobody filled in the nominal.
+        (N, "Bore;0;-0.05;0.05;10.01", LeftOut),
+        (N, "Flat;0;0;0.02;0.05", Kept),
+        (N, "A;10;;;10.0\nBore;;-0.05;0.05;3.01\nBore2;;-0.05;0.05;4.01", LeftOut),
+        // Without a nominal.
+        (W, "Bore;0;0.3;2.9", KeptAndSaid),
+        (W, "Shaft;-0.3;0;2.9", LeftOut),
+        (W, "Shaft;-0.3;-0.1;2.5", LeftOut),
+        (W, "Shaft;-0.05;-0.02;0.4", LeftOut),
+        (W, "Bore;0.01;0.03;0.2", KeptAndSaid),
+        (W, "Shaft;-0.05;0;9.97\nPin;-0.3;0;2.9", LeftOut),
+        (W, "Bore;-0.05;0.05;3.01\nBore2;-0.05;0.05;4.01\nBore3;-0.05;0.05;4.5\nGap;-0.05;0.05;0.03", LeftOut),
+        (W, "Bore;-0.05;0.05;3.01\nFlat;0;0.05;0.01", LeftOut),
+        (W, "Flat;0;0.02;0.05", Kept),
+        (W, "Len;9.9;10.1;10.3", Kept),
+        // Rows that sum up others say nothing, and a bad part does not take the limits from the good ones.
+        (S, "1;Len;9.9;10.1;10.0\n1;Flat;0;0.02;0.01\nCount;Flat;0;0.02;5", Kept),
+        (S, "1;Bore;-0.05;0.05;3.01\n2;Bore;-0.05;0.05;3.02\nStd dev;Bore;-0.05;0.05;0.01", LeftOut),
+        (S, "1;Flat;0;0.02;0.01\n2;Flat;0;0.02;0.012\nCount;Flat;0;0.02;5", Kept),
+        (S, "1;Flat;0;0.02;0.01\n2;Flat;0;0.02;2.5", KeptAndSaid),
+        (S, "1;Bore;-0.05;0.05;3.01\n2;Bore;-0.05;0.05;3.02\n3;Bore;-0.05;0.05;0", LeftOut),
+    ] {
+        assert_eq!(is(head, rows), want, "{rows}");
+    }
+    // What is said is true: 10 and 9.9 are no deviations, but nothing in the table shows what they are.
+    let batch = csv::import(format!("{W}\nLen;9.9;10.1;2540\n").as_bytes(), None, None, false, &shop()).unwrap();
+    let said = notes(&batch, "tolerances_not_read");
+    assert!(said.len() == 1 && said[0].contains("limits or allowed deviations"), "{said:?}");
 }
