@@ -47,6 +47,6 @@ Readings with an automatic reason, such as `NOT_DECIDABLE` or `NO_VALUE`, are no
 - Applied on 2026-12-22 in `subgroup_with_gaps` of `fid-stats` and in the data set, limits, chart and capability commands. Their algorithm IDs are at version 2.0.0. Without an exclusion and without a row left out at the import the numbers are those of version 1.0.0.
 - On 2026-12-23 point 5 was added. Before, 25 groups of 5 with one empty value gave other members to every later group, another Cp and signals that were none.
 - Not covered: results imported before point 5 do not say where rows were left out, so their later groups still shift. In the order of time nobody knows the place, and the answers count such rows (`without_place`).
-- Not covered: a file in which every row of a characteristic was left out has no result that could hold their places before the next file.
+- Not covered: a data set from a saved catalog query. Its entries say what was left out beside them, and not of which characteristics a file has no result left.
 - Not covered: a run rule over several points still counts the points on both sides of an excluded reading as consecutive.
 - The requirements and criteria of `RPT.STATS.SPC.SUB` change in the same pull request as the code, so that the leaf never claims what the program does not do.
