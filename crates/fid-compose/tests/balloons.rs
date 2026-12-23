@@ -289,7 +289,7 @@ fn a_change_on_the_old_drawing_does_not_lift_the_refusal() {
         );
     };
     let b = p.import("auto/vector_bracket_b.pdf", "B").0;
-    let second = text_at(&carry(&a, &b), &["carried", "0", "to"]).unwrap();
+    let second = text_at(lab::at(&carry(&a, &b), &["carried", "0"]), &["to"]).unwrap();
     refused(&b);
     lab.ok("report.move_balloon@1", &[("balloon", s(&first)), ("anchor", point(1000, 1000))]);
     refused(&b);
