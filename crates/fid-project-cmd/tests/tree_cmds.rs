@@ -52,7 +52,8 @@ impl Hooks for NoHooks {
         Err(BusError::Validation(ValidationReason::UnitMismatch, Detail::new("no literals in tree_cmds schemas")))
     }
     fn entity(&self, _: &str) -> RefLookup {
-        RefLookup::Missing
+        // The commands look the IDs up themselves here.
+        RefLookup::Kind("element".to_string())
     }
 }
 
@@ -467,10 +468,15 @@ fn registry_definitions_and_bus_registration() {
         assert_eq!(o.get("exposure"), Some(&CValue::Arr(vec![text("cli"), text("mcp")])));
     }
     let all = fid_project_cmd::command_defs().unwrap();
-    // 16 of the containers, stages, tree and values, 5 of the lifecycle and the list of templates.
-    assert_eq!(all.len(), 22);
+    // 16 of the containers, stages, tree and values, 2 of the deletion, 5 of the lifecycle and the list of
+    // templates.
+    assert_eq!(all.len(), 24);
     let decls: Vec<CommandDecl> = all.iter().map(CommandDecl::from_def).collect();
-    assert_eq!(validate(&decls), vec![]);
+    // The kind `area` comes with the constructions; the catalogue of the whole program has it. Only the
+    // squares of a tangential fit are one.
+    let area: Vec<_> = validate(&decls).into_iter().map(|e| (e.command, e.field.unwrap_or_default())).collect();
+    let at = "/result_schema/properties/value/anyOf/1/properties/tangent/anyOf/1/properties/objective/x-quantity";
+    assert_eq!(area, [("project.show_value".to_string(), at.to_string())]);
 
     let source = make_source(4);
     let mut set = HandlerSet::new();

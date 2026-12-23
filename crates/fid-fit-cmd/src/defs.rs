@@ -48,6 +48,11 @@ pub fn length() -> CValue {
     obj([("type", text("number")), ("x-quantity", text("length")), ("x-unit", text("m"))])
 }
 
+/// An area, or a square of lengths, in square metres.
+pub fn area() -> CValue {
+    obj([("type", text("number")), ("x-quantity", text("area")), ("x-unit", text("m2"))])
+}
+
 /// A number without a unit.
 pub fn ratio() -> CValue {
     obj([("type", text("number")), ("x-quantity", text("dimensionless")), ("x-unit", text("1"))])
@@ -391,5 +396,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut algorithms: Vec<String> = reject::fits().filter_map(algorithm).map(|r| r.algorithm.to_string()).collect();
     algorithms.extend(reject::policy_algorithms());
     defs.push(reject::def(&algorithms, common_params(), REJECT_SINCE)?);
-    Ok(defs)
+    Ok(defs.into_iter().map(fid_registry::say_units).collect())
 }

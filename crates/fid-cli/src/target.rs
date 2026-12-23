@@ -23,8 +23,8 @@ use fid_types::{CommandId, Digest, SideEffect};
 
 use crate::args::escaped;
 use crate::dispatch::{
-    deliver, hinted, params_only_hint, prepare, resolve_visible, usage_detail, visible_view, Dispatch, Prepared,
-    ReservedFlags, TargetTransport,
+    deliver, hinted, params_only_hint, prepare, resolve_visible, usage_detail, visible_view, Advice, Dispatch,
+    Prepared, ReservedFlags, TargetTransport,
 };
 use crate::tree::ResolveOutcome;
 use crate::{ExitCode, Output};
@@ -188,6 +188,10 @@ pub trait Connector {
     fn open_settings(self: Box<Self>) -> Result<Box<dyn TargetTransport>, OpenError> {
         Err(OpenError::Store { code: "no_user_settings".into(), detail: "user settings are unavailable".into() })
     }
+    /// What to add to a refusal that is made before there is a target.
+    fn advice(&self) -> Advice {
+        Advice::default()
+    }
     /// Where the running app announces itself; `None` if this computer does not say.
     fn app(&self) -> Option<fid_ctrl::client::Target> {
         None
@@ -252,8 +256,27 @@ fn not_confirmed(id: &CommandId, why: &str) -> Envelope {
     Envelope::failed(id.as_str(), ErrorCode::PolicyRefused, &m, d)
 }
 
+/// The commands a person confirms on their own journal, not on that of a project.
+const CONFIRMED_BY_THE_USER: [&str; 3] =
+    ["settings.set_admin_value@1", "settings.set_telemetry_consent@1", "stats.register_catalog@1"];
+
+/// Whether a command that can run without a project is about the one that is named: the values in
+/// force depend on it, and a change of scope `project` is one of it.
+fn about_the_project(id: &str, params: &CValue) -> bool {
+    let scope = match params {
+        CValue::Obj(o) => o.get("scope"),
+        _ => None,
+    };
+    match id {
+        "settings.list_values@1" => true,
+        "settings.set_value@1" | "settings.reset_value@1" => scope == Some(&text("project")),
+        _ => false,
+    }
+}
+
 /// Opens the target of `command` (REQ-AUTO.CLI.TARGET.HEADLESS-003 .. -006). `kind` is the
 /// principal kind the command was checked for; the session that comes back has it, or is dropped.
+#[allow(clippy::too_many_arguments)]
 fn connect(
     mut connector: Box<dyn Connector + '_>,
     flags: &ReservedFlags,
@@ -261,10 +284,14 @@ fn connect(
     kind: PrincipalKind,
     command: &CommandId,
     class: SideEffect,
+    params: &CValue,
     manifest: &Digest,
 ) -> Result<Box<dyn TargetTransport>, Box<Envelope>> {
     let id = command.as_str();
     let needs_project = !connector.runs_without_project(command);
+    // These work without a project, and on the one that is named where they are about one.
+    let named = variable.is_some_and(|project| !project.is_empty());
+    let needs_project = needs_project || (named && about_the_project(id, params));
     let usage = |e: TargetError| usage_detail(id, e.code(), format!("{e}; nothing was run"));
     let target = resolve_target(flags, variable, needs_project).map_err(usage)?;
     let project = match target {
@@ -274,7 +301,7 @@ fn connect(
             }
             return Ok(Box::new(crate::app::connect(connector.app(), manifest, command)?));
         }
-        Target::None if flags.confirm_human && id != "stats.register_catalog@1" => {
+        Target::None if flags.confirm_human && !CONFIRMED_BY_THE_USER.contains(&id) => {
             return Err(usage(TargetError::ConfirmNeedsProject));
         }
         Target::None => None,
@@ -335,13 +362,14 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> ExitCode {
+    let advice = connector.advice();
     // In the app the session is that of an agent, whoever starts this program.
     let app = argv.iter().any(|a| a == APP);
     let base = if app { PrincipalKind::Agent } else { connector.principal_kind() };
     let (prepared, kind) = prepare_for(&mut d, argv, base);
     let (invocation, reserved, json, view) = match prepared {
         Prepared::Render { outcome, tree } => return crate::render_outcome(&tree, d.version, outcome, stdout, stderr),
-        Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
+        Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&advice.on(envelope)),
         Prepared::Send { invocation, reserved, json, view } => (invocation, reserved, json, view),
     };
     let asks = argv.iter().any(|a| a == CONFIRM);
@@ -357,9 +385,18 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     let opened = match major {
         Some(m) => {
             let id = &invocation.command_id;
-            connect(connector, &reserved, variable, kind, id, m.side_effect, &d.tree.manifest_digest)
+            connect(
+                connector,
+                &reserved,
+                variable,
+                kind,
+                id,
+                m.side_effect,
+                &invocation.params,
+                &d.tree.manifest_digest,
+            )
+            .map_err(|e| Box::new(hinted(*e, &params_only_hint(m, argv, &invocation.params))))
         }
-        .map_err(|e| Box::new(hinted(*e, &params_only_hint(m, argv, &invocation.params)))),
         None => {
             let (id, m) = (invocation.command_id.as_str(), "the command is not in the tree; nothing was run");
             Err(Box::new(Envelope::failed(id, ErrorCode::InternalError, m, None)))
@@ -367,14 +404,14 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     };
     let mut transport = match opened {
         Ok(transport) => transport,
-        Err(envelope) => return Output::new(json, stdout, stderr).finish(&envelope),
+        Err(envelope) => return Output::new(json, stdout, stderr).finish(&advice.on(*envelope)),
     };
     show_warnings(transport.as_mut(), json, stdout, stderr);
     let exit = deliver(
         transport.as_mut(),
         invocation,
         &view,
-        json,
+        (json, &reserved),
         (d.version, d.timeout),
         argv,
         clock,

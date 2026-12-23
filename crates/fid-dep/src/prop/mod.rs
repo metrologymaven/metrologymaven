@@ -83,6 +83,11 @@ impl ElementStates {
         self.0.insert(element, state)
     }
 
+    /// Forgets `element`, which is no longer in the project; returns the state it had.
+    pub fn remove(&mut self, element: &EntityId) -> Option<ElementState> {
+        self.0.remove(element)
+    }
+
     pub fn get(&self, element: &EntityId) -> Option<ElementState> {
         self.0.get(element).copied()
     }

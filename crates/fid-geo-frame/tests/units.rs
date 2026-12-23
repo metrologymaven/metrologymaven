@@ -219,3 +219,16 @@ fn extremes_stay_in_capacity() {
         }
     }
 }
+
+/// An error says its code for programs and what is wrong for people.
+#[test]
+fn an_error_says_what_is_wrong() {
+    use fid_geo_frame::units::UnitsError as E;
+    let all =
+        [E::NotDecimal, E::TooManyDigits, E::Overflow, E::NonFinite, E::DigitsOutOfRange, E::KindMismatch, E::Capacity];
+    for e in all {
+        let text = e.to_string();
+        let words = text.strip_prefix(e.code()).and_then(|t| t.strip_prefix(": ")).unwrap();
+        assert!(words.split(' ').count() > 3, "{text}");
+    }
+}

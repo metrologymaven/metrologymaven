@@ -141,6 +141,11 @@ pub struct Fail {
     pub bus: Option<BusError>,
 }
 
+/// An ID as somebody sent it, for a message: any text without control characters passes as one.
+fn shown(id: &str) -> String {
+    id.chars().take(64).flat_map(char::escape_debug).collect()
+}
+
 impl Fail {
     pub(crate) fn new(pointer: &JsonPointer, keyword: &'static str, reason: ValidationReason, message: &str) -> Fail {
         Fail { pointer: pointer.clone(), keyword, reason, message: message.to_string(), bus: None }
@@ -339,6 +344,21 @@ struct Obj {
     quantity: Option<String>,
     x_ref: Option<EntityType>,
     selector: Option<Selector>,
+    /// What the definition says of it: the text of the program, not of a caller.
+    description: Option<String>,
+}
+
+/// Longest description that a refusal repeats, in characters.
+const MAX_SAID: usize = 240;
+
+impl Obj {
+    /// `what`, and then what the definition says of the value.
+    fn told(&self, what: &str) -> String {
+        match self.description.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) if d.chars().nth(MAX_SAID).is_none() => format!("{what}. What it is: {d}"),
+            _ => what.to_string(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -547,10 +567,14 @@ impl Builder {
                 CValue::Str(s) if at_root && !s.contains('#') => {}
                 _ => return Err(bad("$id must be a string without `#`, at the root only")),
             },
-            "$comment" | "$anchor" | "$dynamicAnchor" | "$vocabulary" | "title" | "description" | "default"
-            | "examples" | "deprecated" | "readOnly" | "writeOnly" | "contentEncoding" | "contentMediaType"
-            | "x-unit" | "x-ui" | "x-untrusted" | "x-standards-ref" | "path_like" | "x-extensions"
-            | "value_of_record" => {}
+            "$comment" | "$anchor" | "$dynamicAnchor" | "$vocabulary" | "title" | "default" | "examples"
+            | "deprecated" | "readOnly" | "writeOnly" | "contentEncoding" | "contentMediaType" | "x-unit" | "x-ui"
+            | "x-untrusted" | "x-standards-ref" | "path_like" | "x-extensions" | "value_of_record" => {}
+            "description" => {
+                if let CValue::Str(says) = v {
+                    o.description = Some(says.clone());
+                }
+            }
             "contentSchema" => {
                 // An annotation: compiled so a `$ref` may land on it, never applied.
                 self.child(v, &mut base, &[k], depth)?;
@@ -998,8 +1022,14 @@ impl Eval<'_> {
                 (o.exclusive_minimum, "exclusiveMinimum", |x, l| x > l),
             ];
             for (bound, kw, ok) in checks {
-                if bound.is_some_and(|l| !ok(x, l)) {
-                    note(best, Fail::schema(ptr, kw, "value is out of range"));
+                if let Some(l) = bound.filter(|l| !ok(x, *l)) {
+                    let limit = match kw {
+                        "maximum" => "at most",
+                        "exclusiveMaximum" => "less than",
+                        "minimum" => "at least",
+                        _ => "more than",
+                    };
+                    note(best, Fail::schema(ptr, kw, &format!("value is out of range: it must be {limit} {l}")));
                 }
             }
         }
@@ -1007,16 +1037,18 @@ impl Eval<'_> {
             if o.max_length.is_some() || o.min_length.is_some() {
                 self.charge_bytes(ptr, s.len())?;
                 let n = s.chars().count() as u64;
-                if o.max_length.is_some_and(|m| n > m) {
-                    note(best, Fail::schema(ptr, "maxLength", "string is too long"));
+                if let Some(m) = o.max_length.filter(|m| n > *m) {
+                    let why = format!("string is too long: {n} characters, at most {m}");
+                    note(best, Fail::schema(ptr, "maxLength", &why));
                 }
-                if o.min_length.is_some_and(|m| n < m) {
-                    note(best, Fail::schema(ptr, "minLength", "string is too short"));
+                if let Some(m) = o.min_length.filter(|m| n < *m) {
+                    let why = format!("string is too short: {n} characters, at least {m}");
+                    note(best, Fail::schema(ptr, "minLength", &o.told(&why)));
                 }
             }
             if let Some(p) = &o.pattern {
                 if !self.matches(p, s, ptr)? {
-                    note(best, Fail::schema(ptr, "pattern", "string does not match the pattern"));
+                    note(best, Fail::schema(ptr, "pattern", &o.told("string does not match the pattern")));
                 }
             }
             if let Some(f) = o.format {
@@ -1033,11 +1065,11 @@ impl Eval<'_> {
         }
         if let CValue::Arr(a) = inst {
             let n = a.len() as u64;
-            if o.max_items.is_some_and(|m| n > m) {
-                note(best, Fail::schema(ptr, "maxItems", "array has too many items"));
+            if let Some(m) = o.max_items.filter(|m| n > *m) {
+                note(best, Fail::schema(ptr, "maxItems", &format!("array has too many items: {n}, at most {m}")));
             }
-            if o.min_items.is_some_and(|m| n < m) {
-                note(best, Fail::schema(ptr, "minItems", "array has too few items"));
+            if let Some(m) = o.min_items.filter(|m| n < *m) {
+                note(best, Fail::schema(ptr, "minItems", &format!("array has too few items: {n}, at least {m}")));
             }
             if o.unique_items {
                 // One step per element, on top of the bytes canonicalised (re-review of #341).
@@ -1085,13 +1117,26 @@ impl Eval<'_> {
         let check = |e: &mut Self, id: &str, at: &JsonPointer| -> Result<Option<Fail>, Abort> {
             e.charge(at, 1)?;
             let bad = |m: &str| Some(Fail::new(at, kw, ValidationReason::BadReference, m));
+            let any = want.is_none_or(|kind| kind == EntityType::Entity.as_str());
             Ok(match e.hooks.entity(id) {
                 RefLookup::BadId => bad("value is not a valid entity ID"),
                 RefLookup::Missing if !e.check_refs_exist => None,
-                RefLookup::Missing => bad("no entity with this ID exists"),
+                RefLookup::Missing => {
+                    let what = want.filter(|_| !any);
+                    let list = match what {
+                        Some("element" | "feature") => "; project.list_elements shows what there is",
+                        None => {
+                            "; project.list_elements shows the elements, and the command that made anything else \
+                                 answered with its ID"
+                        }
+                        Some(_) => "",
+                    };
+                    let what = what.map_or("nothing".to_string(), |kind| format!("no {kind}"));
+                    bad(&format!("the project has {what} with the ID {}{list}", shown(id)))
+                }
                 RefLookup::Kind(k) => match want {
-                    Some(t) if !(k == t || k.strip_prefix(t).is_some_and(|r| r.starts_with('.'))) => {
-                        bad("the entity is of another kind")
+                    Some(t) if !any && !(k == t || k.strip_prefix(t).is_some_and(|r| r.starts_with('.'))) => {
+                        bad(&format!("{} is of the kind {k}, and this needs the kind {t}", shown(id)))
                     }
                     _ => None,
                 },

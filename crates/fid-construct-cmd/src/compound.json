@@ -63,7 +63,22 @@
           "type": "string"
         },
         "result": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "compound"
+          ],
+          "properties": {
+            "format": {
+              "type": "string",
+              "description": "The format of the text."
+            },
+            "compound": {
+              "type": "string",
+              "description": "The result in the form that its digest is made of: its kind, then its parts. Numbers are the bits of SI values, 16 hexadecimal digits each."
+            }
+          }
         }
       }
     },
@@ -150,7 +165,22 @@
           "type": "string"
         },
         "result": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "compound"
+          ],
+          "properties": {
+            "format": {
+              "type": "string",
+              "description": "The format of the text."
+            },
+            "compound": {
+              "type": "string",
+              "description": "The result in the form that its digest is made of: its kind, then its parts. Numbers are the bits of SI values, 16 hexadecimal digits each."
+            }
+          }
         }
       }
     },
@@ -237,7 +267,22 @@
           "type": "string"
         },
         "result": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "compound"
+          ],
+          "properties": {
+            "format": {
+              "type": "string",
+              "description": "The format of the text."
+            },
+            "compound": {
+              "type": "string",
+              "description": "The result in the form that its digest is made of: its kind, then its parts. Numbers are the bits of SI values, 16 hexadecimal digits each."
+            }
+          }
         }
       }
     },
@@ -332,7 +377,81 @@
           "type": "string"
         },
         "result": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "compound"
+          ],
+          "properties": {
+            "format": {
+              "type": "string",
+              "description": "The format of the text."
+            },
+            "compound": {
+              "type": "string",
+              "description": "The result in the form that its digest is made of: its kind, then its parts. Numbers are the bits of SI values, 16 hexadecimal digits each."
+            },
+            "faces": {
+              "type": "array",
+              "description": "What became of each face, by its ID.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "face_id",
+                  "outcome"
+                ],
+                "properties": {
+                  "face_id": {
+                    "type": "string",
+                    "description": "The face of the CAD body."
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "created",
+                      "merged_into",
+                      "below_min_area",
+                      "kind_not_requested",
+                      "not_recognised"
+                    ]
+                  },
+                  "merged_into": {
+                    "type": "string",
+                    "description": "With merged_into: the face that stands for both."
+                  },
+                  "element_index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "With created: the place of the element among the created ones."
+                  },
+                  "pairing": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "status"
+                    ],
+                    "properties": {
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "paired",
+                          "unpaired",
+                          "no_actual_data"
+                        ]
+                      },
+                      "count": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "The number of measured points."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

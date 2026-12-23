@@ -27,10 +27,10 @@ impl GeometryHost for Host {
     }
 }
 
-struct View;
+struct View(Option<Arc<GeometryState>>);
 impl StateView for View {
-    fn entity(&self, _: &EntityId) -> Option<EntityRef<'_>> {
-        None
+    fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
+        self.0.as_ref()?.entity(id)
     }
     fn head(&self) -> Digest {
         Digest([0; 32])
@@ -74,6 +74,7 @@ impl Bus {
         state.edges = p.edges;
         state.states = p.states;
         state.selections = p.selections;
+        state.know_loaded([]).unwrap();
         let host = Arc::new(Host(Mutex::new(Arc::new(state))));
         let mut handlers = HandlerSet::new();
         let ids: SharedSource = Arc::new(Mutex::new(p.ids));
@@ -88,7 +89,7 @@ impl Bus {
             .filter(|d| handlers.get(&format!("{}@1", d.id)).is_ok())
             .collect();
         let table = CommandTable::build(
-            View.head(),
+            View(None).head(),
             defs,
             fid_registry::Catalogue::from_json(include_bytes!(
                 "../../../fixtures/core/reg/def/schema/catalogue/workspace_units.json"
@@ -102,7 +103,7 @@ impl Bus {
     }
 
     fn state(&self) -> Arc<GeometryState> {
-        self.host.snapshot(&View).unwrap()
+        self.host.snapshot(&View(None)).unwrap()
     }
 
     fn invoke(&self, command: &str, json: &str) -> Result<(Vec<Event>, V), BusError> {
@@ -110,8 +111,9 @@ impl Bus {
         let handler = self.handlers.get(&key)?;
         let def = self.handlers.def(&key)?;
         let resolved = self.table.resolve(&def.id, 1, self.ctx.principal())?;
-        let params = validate_params_json(&resolved, json.as_bytes(), &View)?.into_params();
-        let (events, result) = handler.run_with_result(&View, &params, &self.ctx).map_err(|e| e.into_bus_error())?;
+        let view = View(Some(self.state()));
+        let params = validate_params_json(&resolved, json.as_bytes(), &view)?.into_params();
+        let (events, result) = handler.run_with_result(&view, &params, &self.ctx).map_err(|e| e.into_bus_error())?;
         effects_check(def, &events)?;
         let result = result.unwrap();
         resolved.validate_result(&result)?;
@@ -185,6 +187,20 @@ fn cancellation_requested_during_a_projection_returns_no_partial_result() {
     assert!(bus.state().document.journal.is_empty());
 }
 
+/// `I18N.UNITS.EVERY.RESULT` AC-4: the report on a body with defects is what its schema says, which
+/// [`Bus::invoke`] checks, and the gap is a length there.
+#[test]
+fn a_report_of_defects_is_what_its_schema_says() {
+    let mut p = Project::new();
+    let name = fixture::load("proj_defects/project.json");
+    let id = p.body(fixture::build(name.get("body").str()));
+    let bus = Bus::new(p);
+    let (_, report) = bus.invoke("validate_body", &format!(r#"{{"body":"{id}","tolerance":"0.1um"}}"#)).unwrap();
+    let defects = rows(field(&report, "defects"));
+    let gap = defects.iter().find(|d| s(field(d, "kind")) == "OpenLoop").unwrap();
+    assert!(matches!(field(gap, "gap_m"), V::Num(gap) if *gap > 1e-7), "{gap:?}");
+}
+
 #[test]
 fn stored_body_commands_read_without_writing_and_extract_replays() {
     let mut p = Project::new();
@@ -223,7 +239,8 @@ fn stored_body_commands_read_without_writing_and_extract_replays() {
     assert_eq!(reopened.edges, bus.state().edges);
     let missing = Bus::new(Project::new());
     let err = missing.invoke("describe_body", &body).unwrap_err();
-    assert_eq!(err.code(), Code::NotFound);
+    // The bus sees it before the command does, and says as much.
+    assert_eq!(err.code(), Code::Validation);
     assert!(err.detail().as_untrusted_str().contains(&id.to_string()));
     assert!(missing.apply(&event).is_err());
     assert!(missing.state().document.journal.is_empty());

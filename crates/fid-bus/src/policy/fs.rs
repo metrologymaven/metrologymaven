@@ -622,6 +622,12 @@ pub struct Roots {
     refused: Option<String>,
 }
 
+/// Whether `v` is a value of [`ROOTS_KEY`] that can be used, before somebody stores or locks it.
+/// It gives no roots: those come from the settings only.
+pub fn check_roots_value(v: &CValue) -> Result<(), RootsError> {
+    Roots::parse_value(v).map(|_| ())
+}
+
 /// How many roots a refusal names.
 const MAX_NAMED_ROOTS: usize = 16;
 
@@ -939,10 +945,26 @@ fn may_pass_raw(kind: PrincipalKind) -> bool {
     }
 }
 
+/// Who calls, as a refusal says it. What a person types is a script's until that person has confirmed it.
+pub(super) fn caller(kind: PrincipalKind) -> &'static str {
+    match kind {
+        PrincipalKind::Human => "a person",
+        PrincipalKind::Agent => "an agent",
+        PrincipalKind::Script => "a call that no person has confirmed",
+        PrincipalKind::Service => "a service",
+        PrincipalKind::Device => "a device",
+        PrincipalKind::System => "the program itself",
+    }
+}
+
 fn raw_refused(kind: PrincipalKind) -> BusError {
     policy(
         PolicyReason::RawPathRefused,
-        &format!("a {} principal must pass a root: handle, not a raw path", kind.as_str()),
+        &format!(
+            "{} cannot use a path of the computer. Say it as root:<folder>/<name>, for example \
+             root:import/scan.stl.",
+            caller(kind)
+        ),
     )
 }
 

@@ -115,6 +115,9 @@ impl Projection<'_> {
         self.poll()?;
         self.imported(params)?;
         self.placed(params)?;
+        if let Some(deleted) = evaluated_by(command, params).iter().find(|i| self.gone.contains(i)) {
+            return Err(refused(&format!("not_found: the point {deleted} was deleted")));
+        }
         if member(params, "frame").is_some() {
             return Err(refused(
                 "not_available: axes of another frame cannot be used in a project yet; use the axes of the nominal, \
@@ -129,9 +132,9 @@ impl Projection<'_> {
             }
             _ => None,
         };
-        let who = match self.principal {
-            PrincipalKind::Human => Principal::Human,
-            PrincipalKind::Agent => Principal::Agent,
+        let who = match self.owner.as_ref().ok_or_else(invalid)?.kind {
+            fid_jobs::PrincipalKind::Human => Principal::Human,
+            fid_jobs::PrincipalKind::Agent => Principal::Agent,
             _ => Principal::Script,
         };
         let tool = command.strip_suffix("@1").ok_or_else(invalid)?.replace('.', "_");

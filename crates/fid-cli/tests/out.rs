@@ -421,9 +421,58 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     assert!(render_human(&env).ends_with("outcome: failed\nreason: The run\u{fffd}stopped.\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"cancelled"}"#).unwrap());
     assert!(render_human(&env).ends_with("\noutcome: cancelled\n"));
+    env.result = Some(parse(br#"{"advice":["a"],"doubts":["not\u001b parallel"],"warnings":["w"]}"#).unwrap());
+    assert!(render_human(&env).ends_with("\nwarning: w\ndoubt: not\u{fffd} parallel\nadvice: a\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
     assert!(render_human(&env).ends_with("\noutcome: succeeded\n"));
     let coded = br#"{"warnings":[{"code":"notice","detail":{"text":"not certified","truncated":false}}]}"#;
     env.result = Some(parse(coded).unwrap());
     assert!(render_human(&env).ends_with("\nwarning: notice: not certified\n"));
+}
+
+/// A fit that is not proven to be the best one and the points that were left out are said beside the result,
+/// whatever command it is and wherever in the result they stand.
+#[test]
+fn an_answer_that_may_not_be_the_best_and_points_left_out_are_said() {
+    let said = |result: &str| -> Vec<String> {
+        let env = Envelope {
+            result: Some(parse(result.as_bytes()).unwrap()),
+            ..Envelope::computed("demo.fit@1", CValue::Null)
+        };
+        render_human(&env).lines().filter_map(|l| l.strip_prefix("warning: ")).map(str::to_string).collect()
+    };
+    assert_eq!(said(r#"{"optimum":"not proven to be the best one"}"#), ["the answer is not proven to be the best one"]);
+    let near = "proven to be the best one within the searched region";
+    assert_eq!(said(&format!(r#"{{"value":{{"optimum":"{near}"}}}}"#)), [format!("the answer is {near}")]);
+    assert!(
+        said(r#"{"optimum":"proven to be the best one","rejection":{"excluded":[],"excluded_count":0}}"#).is_empty()
+    );
+    let one = r#"{"rejection":{"excluded":[7],"excluded_count":1,"warning":"The limit was near."}}"#;
+    assert_eq!(said(one), ["1 point was left out: 7", "The limit was near."]);
+    let list: Vec<String> = (0..100).map(|n| n.to_string()).collect();
+    let many = format!(r#"{{"rejection":{{"excluded":[{}],"excluded_count":250}}}}"#, list.join(","));
+    assert_eq!(said(&many), ["250 points were left out: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, ..."]);
+}
+
+/// Lines that a command made for a person stand on lines of their own, and forge no others.
+#[test]
+fn a_printout_has_its_own_lines() {
+    let result = r#"{"printout":["a | b","1 | 2\nerror[x]: y",""],"u":"1"}"#;
+    let env = Envelope::computed("demo.show_thing@1", fid_canon::parse(result.as_bytes()).unwrap());
+    let text = render_human(&env);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[2..], ["a | b", "1 | 2\u{fffd}error[x]: y", ""], "{text}");
+    let twice = r#"{"advice":["do x","do y"],"printout":["t","advice: do x"]}"#;
+    let twice = render_human(&Envelope::computed("demo.show_thing@1", fid_canon::parse(twice.as_bytes()).unwrap()));
+    assert!(twice.ends_with("t\nadvice: do x\nadvice: do y\n"), "{twice}");
+    let alone = r#"{"printout":["a,b","1,2"],"printout_only":true,"warnings":["w"]}"#;
+    let mut env = Envelope::computed("demo.show_thing@1", fid_canon::parse(alone.as_bytes()).unwrap());
+    assert_eq!(render_human(&env), "a,b\n1,2\n");
+    // Never instead of an error.
+    env.error = Envelope::failed("demo.show_thing@1", ErrorCode::NotFound, "none", None).error;
+    assert!(render_human(&env).contains("error[not_found]"));
+    for result in [r#"{"printout":"a"}"#, r#"{"printout":[1]}"#, r#"{"u":"1"}"#] {
+        let env = Envelope::computed("demo.show_thing@1", fid_canon::parse(result.as_bytes()).unwrap());
+        assert_eq!(render_human(&env).lines().count(), 2, "{result}");
+    }
 }

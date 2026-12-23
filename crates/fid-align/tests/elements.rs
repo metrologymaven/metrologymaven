@@ -271,7 +271,7 @@ fn the_command_records_the_degrees_of_freedom() {
     assert_eq!(again.journal(), w.journal());
     assert_eq!(
         digest_bytes(&common::unnamed(&w.journal()[0])).to_string(),
-        "sha256:bb3645b3d7a33fa02617bb2f6144bbfd57ae25ef868a7cf763ead9fd3030b4aa"
+        "sha256:46929d3844b2e811be983d002a22702d858ea02eee2320f4f8e0a9ad9adf9a0d"
     );
 
     // AC-2 and the refusals of the command.

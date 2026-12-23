@@ -407,6 +407,19 @@ fn run_error(e: &RunError) -> BusError {
     }
 }
 
+/// The geometry of a replayed state, in which a name means what it meant when it was recorded.
+struct Recorded(Arc<ProjectState>);
+
+impl GeometryHost for Recorded {
+    fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError> {
+        self.0.snapshot(view)
+    }
+
+    fn replays(&self) -> bool {
+        true
+    }
+}
+
 impl Replayer {
     /// The bus that runs the replayed commands: the handlers of the project over a state that each
     /// step sets, a journal that refuses every append, and `ids` in place of clock and random bits.
@@ -420,7 +433,7 @@ impl Replayer {
         let parts = ProjectParts {
             revisions: None,
             scan: self.parts.scan.clone(),
-            geometry: Arc::clone(state) as Arc<dyn GeometryHost>,
+            geometry: Arc::new(Recorded(Arc::clone(state))),
             tree: Some(Arc::new(move |view| {
                 let mut cell = tree_state.cell.lock().map_err(|_| poisoned())?;
                 let held = tree_state.held_at(&mut cell, view.head())?;
@@ -434,6 +447,7 @@ impl Replayer {
             diffs: Arc::new(NoProjectJournal),
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
+            ledger: Arc::default(),
             seen: None,
             undo: Arc::new(NoProjectJournal),
             replay: None,
@@ -509,6 +523,7 @@ impl ReplayHost for Replayer {
             unborn: GENESIS_PREV,
             past: None,
             reads_only: true,
+            jobs: Default::default(),
         });
         let bus = Replay {
             past: &self.past,

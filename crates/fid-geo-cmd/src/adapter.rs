@@ -72,9 +72,26 @@ pub(crate) fn scalar_schema() -> V {
 pub(crate) fn ty(name: &str) -> V {
     obj([("type", text(name))])
 }
+/// The ID of any entity of the project (D-123).
+pub(crate) fn entity() -> V {
+    obj([("type", text("string")), ("pattern", text(fid_project::container::ID_PATTERN)), ("x-ref", text("entity"))])
+}
 pub(crate) fn array_of(item: V) -> V {
     obj([("type", text("array")), ("items", item)])
 }
+/// An object whose members `numbers` are lengths and whose members `lists` are lists of lengths, in
+/// metres. Its `others` are none.
+pub(crate) fn lengths(numbers: &[&str], lists: &[&str], others: V) -> V {
+    let or_null = || obj([("oneOf", V::Arr(vec![length_schema(), ty("null")]))]);
+    let one = numbers.iter().map(|k| ((*k).to_string(), or_null()));
+    let many = lists.iter().map(|k| ((*k).to_string(), array_of(length_schema())));
+    let mut all: Fields = one.chain(many).collect();
+    if let V::Obj(others) = others {
+        all.extend(others);
+    }
+    obj([("type", text("object")), ("properties", V::Obj(all)), ("additionalProperties", V::Bool(false))])
+}
+
 pub(crate) fn schema(required: &[&str], fields: V) -> V {
     obj([
         ("type", text("object")),

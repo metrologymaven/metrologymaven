@@ -130,6 +130,7 @@ impl Results for Project {
             _ => return Err(ResultsError::ResultNotFound),
         };
         Ok(ResultFacts {
+            nominal: None,
             id: id.to_owned(),
             digest: fid_types::Digest::from_bytes([0; 32]),
             known_as: vec![],
@@ -448,6 +449,9 @@ fn a_declaration_counts_the_same_whoever_makes_it() {
     let warned = |v: &CValue| if let CValue::Arr(all) = at(v, "warnings") { !all.is_empty() } else { panic!() };
     let first = w.declare(&of("C-R0", "5")).unwrap();
     assert!(!warned(&first));
+    // An uncertainty typed as um that was meant as mm.
+    let slipped = format!("{:?}", at(&w.declare(&of("C-R2", "0.005")).unwrap(), "warnings"));
+    assert!(slipped.contains("0.000005 mm is smaller than length measuring machines reach"), "{slipped}");
     let second = script(&mut w, "C-R0", "0.1");
     assert_eq!(text(&second, "supersedes"), text(&first, "statement_digest"));
     let e = w.read(EXPLAIN_RESULT, r#"{"result":"R0"}"#).unwrap();
@@ -552,7 +556,7 @@ fn a_declaration_does_not_hide_a_claimed_uncertainty() {
     }
 }
 
-/// 1 in is 0.0254 m exactly; a limit in degrees has no exact decimal.
+/// 1 in is 0.0254 m exactly; degrees have pi with 20 digits, and compare as they were written.
 #[test]
 fn a_value_becomes_the_exact_decimal_of_its_si_unit() {
     let c = catalogue();
@@ -561,7 +565,25 @@ fn a_value_becomes_the_exact_decimal_of_its_si_unit() {
     assert_eq!(si("1", "in", Quantity::Length).unwrap(), same("0.0254"));
     assert_eq!(si("-12.5", "um", Quantity::Length).unwrap(), same("-0.0000125"));
     assert_eq!(si("0.1", "rad", Quantity::Angle).unwrap(), same("0.1"));
-    assert_eq!(si("1", "deg", Quantity::Angle), Err(ResultsError::UnitNotExact));
+    for (t, unit, rad) in [
+        ("1", "deg", "0.017453292519943295769"),
+        ("-180", "deg", "-3.14159265358979323842"),
+        ("1", "gon", "0.015707963267948966192"),
+        ("60", "arcmin", "0.01745329251994329577"),
+        ("1", "arcsec", "0.0000048481368110953599359"),
+    ] {
+        assert_eq!(si(t, unit, Quantity::Angle).unwrap().1, rad.parse::<f64>().unwrap(), "{t} {unit}");
+    }
+    assert_eq!(si("1", "deg", Quantity::Angle).unwrap(), same("0.017453292519943295769"));
+    // The last of 17 digits still counts.
+    let exact = |t| to_si(t, "deg", Quantity::Angle, &c).unwrap().decimal;
+    assert_eq!(fid_num::kdec::cmp_dec(&exact("90.000000000000001"), &exact("90")), std::cmp::Ordering::Greater);
+    assert_eq!(fid_num::kdec::cmp_dec(&exact("90.0"), &exact("90")), std::cmp::Ordering::Equal);
+    for i in 1..2000 {
+        let t = format!("{}", f64::from(i) * 0.1773);
+        let (got, near) = (si(&t, "deg", Quantity::Angle).unwrap().1, t.parse::<f64>().unwrap().to_radians());
+        assert!((got / near - 1.0).abs() < 4e-16, "{t}");
+    }
     assert_eq!(si("1", "mm", Quantity::Angle), Err(ResultsError::UnitUnknown));
     assert_eq!(si("1,5", "mm", Quantity::Length), Err(ResultsError::NotANumber));
 }

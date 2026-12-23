@@ -50,7 +50,9 @@ pub mod contrib;
 pub mod dist;
 pub mod inst;
 pub mod model;
+pub mod plain;
 pub mod prop;
+pub mod stack;
 pub mod statement;
 #[cfg(feature = "tangent-harness")]
 pub mod tangent_harness;

@@ -52,9 +52,9 @@ The edge comparison command: given a nominal edge, actual data and an alignment,
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/edge_plate_trimmed` (a plate mesh whose +x edge is trimmed 0.5 mm short of nominal and raised 0.1 mm, free boundary, seed 53), when `fid compare edge-trim --edge e --actual mesh --alignment a1 --spacing 0.01 --search 0.003 --json` runs, then every station reports trim −0.500 mm ± 2 µm and normal +0.100 mm ± 2 µm, and the statistics match.
+- **AC-1** Given fixture `fixtures/scan/edge_plate_trimmed` (a plate mesh whose +x edge is trimmed 0.5 mm short of nominal and raised 0.1 mm, free boundary, seed 53), when `fid compare edge-trim --edge e --actual mesh --alignment a1 --spacing 10mm --search 3mm --json` runs, then every station reports trim −0.500 mm ± 2 µm and normal +0.100 mm ± 2 µm, and the statistics match.
 - **AC-2** Given fixture `fixtures/scan/edge_plate_notch` (the same with a 20 mm missing section), the stations inside the notch are `NO_MATCH`, excluded from statistics and counted.
-- **AC-3** Given stations 3 and 7 of AC-1 and `fid compare edge-create-points --edge-comparison c --stations 3,7 --component trim --upper 0.0003 --lower -0.0003`, then evaluating them yields two ResultRecords with value −0.500 mm ± 2 µm and decision `NONCONFORMS` under the bound decision rule.
+- **AC-3** Given stations 3 and 7 of AC-1 and `fid compare edge-create-points --edge-comparison c --stations 3,7 --component trim --upper 0.3mm --lower -0.3mm`, then evaluating them yields two ResultRecords with value −0.500 mm ± 2 µm and decision `NONCONFORMS` under the bound decision rule.
 - **AC-4** (error path) Given an actual in a different frame, the command fails with `geo.frame.mismatch` and journals nothing.
 - **AC-5** (replay) Exact replay of AC-1 yields `IDENTICAL`.
 

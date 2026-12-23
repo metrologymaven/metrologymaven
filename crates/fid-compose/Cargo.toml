@@ -19,6 +19,8 @@ path = "src/bin/ors-ci.rs"
 
 [dependencies]
 fid-view = { path = "../fid-view" }
+# The settings of the display units (I18N.UNITS.PREF).
+fid-view-defs = { path = "../fid-view-defs" }
 fid-pick = { path = "../fid-pick" }
 # The project-owned scan adapter uses the native chunk store, kernels and display-only preview.
 fid-geo-frame = { path = "../fid-geo-frame" }
@@ -33,7 +35,6 @@ fid-scan-cpt = { path = "../fid-scan-cpt" }
 # VIZ.CAPTURE: stills, scripted cameras, the recording policy and the video segments.
 fid-capture = { path = "../fid-capture" }
 fid-capture-video = { path = "../fid-capture-video" }
-fid-view-defs = { path = "../fid-view-defs" }
 fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-scan-cmd = { path = "../fid-scan-cmd" }
 fid-scan-preview = { path = "../fid-scan-preview" }
@@ -112,6 +113,13 @@ fid-dec = { path = "../fid-dec" }
 fid-kci = { path = "../fid-kci" }
 fid-kdec = { path = "../fid-kdec" }
 fid-kunc = { path = "../fid-kunc" }
+# Dependencies, requests, profile, signature meanings, qualification records and devices
+# (modules `depend`, `ledger` and `reads`).
+fid-esig = { path = "../fid-esig" }
+fid-hal-runtime = { path = "../fid-hal-runtime" }
+fid-profile-cmd = { path = "../fid-profile-cmd" }
+# The policy file of an administrator (PLAT.DEPLOY.MCONF, module `managed`).
+fid-qual = { path = "../fid-qual" }
 fid-ors = { path = "../fid-ors" }
 fid-rdl = { path = "../fid-rdl" }
 fid-unc = { path = "../fid-unc" }
@@ -135,7 +143,7 @@ ctrlc = { version = "~3.4", features = ["termination"] }
 # named `unsafe` exception of D-048, layer services).
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
@@ -145,6 +153,9 @@ fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 fid-canon = { path = "../fid-canon" }
 
 [dev-dependencies]
+# CAD bodies of a host for the selection queries (GEO.SEL.QUERY.CMD).
+fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 # A program run through the kiosk logic on a real project (VIZ.KIOSK). Test-only.
 fid-kiosk = { path = "../fid-kiosk" }
 # The synthetic parts of fid-scan-cmd's tests.

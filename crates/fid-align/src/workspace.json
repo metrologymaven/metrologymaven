@@ -430,21 +430,102 @@
         "primary": {
           "type": "array",
           "items": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "point"
+            ],
+            "properties": {
+              "point": {
+                "type": "string",
+                "description": "The ID of a hit or of a point set with one point."
+              },
+              "nominal": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "length"
+                }
+              },
+              "direction": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "dimensionless"
+                }
+              }
+            }
           },
           "description": "The points that give the first plane. An array of at least 3 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}."
         },
         "secondary": {
           "type": "array",
           "items": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "point"
+            ],
+            "properties": {
+              "point": {
+                "type": "string",
+                "description": "The ID of a hit or of a point set with one point."
+              },
+              "nominal": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "length"
+                }
+              },
+              "direction": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "dimensionless"
+                }
+              }
+            }
           },
           "description": "The points that fix the turn about the normal of the first plane. An array of at least 2 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}."
         },
         "tertiary": {
           "type": "array",
           "items": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "point"
+            ],
+            "properties": {
+              "point": {
+                "type": "string",
+                "description": "The ID of a hit or of a point set with one point."
+              },
+              "nominal": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "length"
+                }
+              },
+              "direction": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "dimensionless"
+                }
+              }
+            }
           },
           "description": "The point or points that fix what is left. An array of at least 1 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}."
         },
@@ -553,11 +634,19 @@
               "number",
               "null"
             ],
-            "x-quantity": "length"
+            "x-quantity": "length",
+            "x-unit": "m"
           }
         },
         "rms": {
-          "type": "object"
+          "type": "object",
+          "description": "The root mean square of the deviations of each group, as the bits of a double.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{16}$",
+            "x-quantity": "length",
+            "x-unit": "m"
+          }
         },
         "inputs": {
           "type": "array",
@@ -650,7 +739,44 @@
         "points": {
           "type": "array",
           "items": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "locked",
+              "name",
+              "nominal",
+              "source",
+              "vector"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "nominal": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "length"
+                }
+              },
+              "vector": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "dimensionless"
+                }
+              },
+              "locked": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": "object",
+                "description": "{\"Hit\": {\"element\": ID}} or {\"Surface\": {\"mesh\": ID}}"
+              }
+            }
           },
           "description": "The points to hold: an array of objects {\"name\", \"nominal\", \"vector\", \"locked\", \"source\"}. `nominal` is where the point should be, [x, y, z], and `vector` the unit vector along which its deviation counts, both in the root frame. `locked` true: the point takes part in the fit; false: only its deviation is reported. `source` is {\"Hit\": {\"element\": ID}} for a probed hit or a point set with one point, or {\"Surface\": {\"mesh\": ID}} for the place where the line along `vector` meets a mesh. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}."
         },
@@ -765,11 +891,19 @@
               "number",
               "null"
             ],
-            "x-quantity": "length"
+            "x-quantity": "length",
+            "x-unit": "m"
           }
         },
         "rms": {
-          "type": "object"
+          "type": "object",
+          "description": "The root mean square of the deviations of each group, as the bits of a double.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{16}$",
+            "x-quantity": "length",
+            "x-unit": "m"
+          }
         },
         "inputs": {
           "type": "array",

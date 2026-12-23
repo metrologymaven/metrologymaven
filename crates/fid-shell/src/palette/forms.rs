@@ -1251,13 +1251,15 @@ fn check_numeric_bounds_exact(
 
 // ------------------------------------------------------------------ SelectionSource & Entity Types
 
-/// All 11 closed entity types from `CORE.REG.DEF.SCHEMA` (`x-ref`).
+/// All 12 closed entity types from `CORE.REG.DEF.SCHEMA` (`x-ref`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EntityType {
     Alignment,
     Characteristic,
     Datum,
     Element,
+    /// Any kind (D-123).
+    Entity,
     Feature,
     Frame,
     Part,
@@ -1275,6 +1277,7 @@ impl EntityType {
             "characteristic" => Some(Self::Characteristic),
             "datum" => Some(Self::Datum),
             "element" => Some(Self::Element),
+            "entity" => Some(Self::Entity),
             "feature" => Some(Self::Feature),
             "frame" => Some(Self::Frame),
             "part" => Some(Self::Part),
@@ -1293,6 +1296,7 @@ impl EntityType {
             Self::Characteristic => "characteristic",
             Self::Datum => "datum",
             Self::Element => "element",
+            Self::Entity => "entity",
             Self::Feature => "feature",
             Self::Frame => "frame",
             Self::Part => "part",
@@ -1305,10 +1309,10 @@ impl EntityType {
 
     /// Matches an entity kind string using exact `fid-bus::validate::schema` prefix rules:
     /// `kind == target || kind.starts_with("{target}.")` (e.g. `"feature.bore"` matches `Feature`,
-    /// `"featurex"` does NOT).
+    /// `"featurex"` does NOT). `Entity` matches every kind.
     pub fn matches_kind(self, kind: &str) -> bool {
         let want = self.as_str();
-        kind == want || kind.strip_prefix(want).is_some_and(|rest| rest.starts_with('.'))
+        self == Self::Entity || kind == want || kind.strip_prefix(want).is_some_and(|rest| rest.starts_with('.'))
     }
 }
 

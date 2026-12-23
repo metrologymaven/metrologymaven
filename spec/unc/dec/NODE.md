@@ -52,7 +52,7 @@ The decision rule engine. Conformance decisions are made only by **typed, versio
 - **REQ-UNC.DEC-006** When a conformance-probability rule is evaluated, the system shall compute the probability from MC samples when available and otherwise from the normal approximation only if `lpu_validated_by_mc` is set or the method selection permits it.
 - **REQ-UNC.DEC-007** When simple acceptance is used, the system shall still report U and the conformance probability at the result, and shall raise a capability warning when U/T exceeds the configured threshold (default 0.25 [unverified]).
 - **REQ-UNC.DEC-008** When a bound rule is changed after any result under it exists, the system shall journal a `decide.change_rule` event that marks every affected result and report "rule changed after measurement".
-- **REQ-UNC.DEC-009** If an agent selects or changes a rule, then the system shall record it as a proposal that a human must adopt before results under it are released.
+- **REQ-UNC.DEC-009** If an agent selects or changes a rule, then the system shall record who it was, and shall treat the rule like one that a person chose (D-072).
 - **REQ-UNC.DEC-010** Any replay in which a conformance outcome differs shall be classified `DIVERGENT`.
 
 ## Interfaces

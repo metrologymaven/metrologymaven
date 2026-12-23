@@ -26,6 +26,7 @@
 //! Determinism N (clock, OS randomness, locks); a composition from the same workspace and
 //! project is deterministic in content.
 
+use crate::ledger::Ledger;
 use crate::lifecycle::{LifeParts, Open};
 use crate::pins::Pins;
 use crate::reads::Commands;
@@ -42,11 +43,13 @@ use fid_bus::pipeline::{
 use fid_bus::policy::fs::ReadGuard;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{CallParts, JournalId, LocalBus, UpgradeJournal};
-use fid_bus::principal::{Channel, JournalAppend, UpgradeClock, UpgradeContext};
+use fid_bus::principal::{Channel, JournalAppend, Principal, UpgradeClock, UpgradeContext};
 use fid_bus::route::{branch_session_id, BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
+use fid_bus_api::BusCall;
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_fit_cmd::{FEATURE_FITTED, FEATURE_VALUE_KIND};
+use fid_geo_cmd::document;
 use fid_geo_cmd::geometry::bus::{is_geometry_event, GeometryHost, GeometryState};
 use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
@@ -64,9 +67,9 @@ use fid_journal_cmd::{undo_bus_error, BranchSource, DiffSource, HistorySource, U
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
 use fid_project::{
-    ElementTypeRegistry, Tree, TreeEvent, Uuid, ACTIVE_STAGE_SET, CONTAINER_CREATED, ELEMENTS_MOVED, ELEMENT_CREATED,
-    ELEMENT_SLOT_SET, GROUP_CREATED, METADATA_SET, RENAMED, STAGES_REORDERED, STAGE_ADDED, STAGE_REMOVED, TAGS_SET,
-    VISIBILITY_SET,
+    ElementTypeRegistry, Tree, TreeEvent, Uuid, ACTIVE_STAGE_SET, CONTAINER_CREATED, ELEMENTS_DELETED, ELEMENTS_MOVED,
+    ELEMENT_CREATED, ELEMENT_SLOT_SET, GROUP_CREATED, METADATA_SET, RENAMED, STAGES_REORDERED, STAGE_ADDED,
+    STAGE_REMOVED, TAGS_SET, VISIBILITY_SET,
 };
 use fid_project_cmd::tree::TreeState;
 use fid_project_cmd::SharedSource;
@@ -180,12 +183,15 @@ const TREE_EVENTS: [&str; 11] = [
 /// Whether the element tree reads events of this type: the [`TREE_EVENTS`], and those of the
 /// construction commands, which have the names of their commands.
 fn in_tree(kind: &str) -> bool {
-    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind) || crate::interop::IMPORTS.contains(&kind)
+    TREE_EVENTS.contains(&kind)
+        || document::TREE_EVENTS.contains(&kind)
+        || fid_construct_cmd::EVENTS.contains(&kind)
+        || crate::interop::IMPORTS.contains(&kind)
 }
 
 /// Whether an event of this type brings a value.
 fn brings_value(kind: &str) -> bool {
-    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind)
+    [POINT_SET_CREATED, FEATURE_FITTED, document::APPLY_TRANSFORM].contains(&kind)
         || fid_construct_cmd::EVENTS.contains(&kind)
         || crate::interop::IMPORTS.contains(&kind)
 }
@@ -348,14 +354,11 @@ impl Composition {
             video_encoder: None,
             live: Default::default(),
             life: LifeParts::default(),
+            settings: Default::default(),
+            jobs: Default::default(),
         };
-        let table = CommandTable::build(
-            manifest_digest,
-            defs.clone(),
-            catalogue,
-            &fid_program_rec::life::command::context_types(),
-        )
-        .map_err(|e| invariant(&format!("command table: {e}")))?;
+        let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &context_types())
+            .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
         let free = FreeParts { life: LifeParts { manifests: Some(manifests), ..LifeParts::default() }, ..free };
@@ -407,6 +410,7 @@ impl Composition {
             diffs: Arc::new(NoProjectJournal),
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
+            ledger: Arc::default(),
             seen: None,
             undo: Arc::new(NoProjectJournal),
             replay: None,
@@ -480,7 +484,20 @@ impl Composition {
         self.free.life.recent = Some(path);
     }
 
-    pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
+    /// The settings files of the user and the computer, and the surface of the session's port.
+    pub(crate) fn set_settings(&mut self, files: Option<Arc<crate::settings::SettingsFiles>>) {
+        self.free.settings.files = files;
+    }
+
+    pub(crate) fn set_port(&mut self, port: fid_bus_api::PortKind) {
+        self.free.settings.port = Some(port);
+    }
+
+    pub(crate) fn set_one_command(&mut self) {
+        self.free.jobs.one_command = true;
+    }
+
+    pub(crate) fn set_catalog_path(&mut self, path: Result<std::path::PathBuf, String>) {
         self.free.catalog_path = Some(path);
     }
 
@@ -488,6 +505,11 @@ impl Composition {
     pub fn with_inspection(mut self, inputs: crate::inspection::Inputs) -> Self {
         self.free.inspection = Arc::new(inputs);
         self
+    }
+
+    /// The jobs of the process, which the job commands show.
+    pub fn jobs(&self) -> &crate::JobPool {
+        &self.free.jobs
     }
 
     /// What the reads of this composition get.
@@ -582,7 +604,7 @@ impl Composition {
         let activity = ActivityLog::nowhere(self.manifests);
         let router = router_for(WORKING_BRANCH, None)?;
         let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, router, activity)?;
-        Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
+        Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts(self.free.jobs.clone())), None)))
     }
 
     /// The bus of `project` (REQ-002, REQ-003, REQ-012; the algorithm of the leaf's Design,
@@ -629,6 +651,7 @@ impl Composition {
         };
         let identified = folded.identified;
         let mut base = GeometryState::new(namespace);
+        base.decode = crate::geometry::decode;
         if let Some(load) = &self.geometry_loader {
             load(namespace, &mut base)?;
         }
@@ -637,8 +660,10 @@ impl Composition {
         if let Some(load) = &self.scan_loader {
             load(namespace, &mut inputs)?;
         }
+        base.know_loaded(inputs.project.elements.keys().copied())?;
         let base = Arc::new(base);
-        let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
+        let scan_host =
+            crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan), self.free.jobs.clone())?;
         let held = folded.held(namespace, Arc::clone(&base))?;
         let life = LifeParts {
             open: Some(match &project.inner {
@@ -657,11 +682,17 @@ impl Composition {
                 (Arc::new(ReadOnlyJournal(Arc::clone(&store))), None, ProjectHold::ReadOnly(store))
             }
         };
+        let ledger = {
+            let journal = Arc::clone(&history);
+            let newest = move || Ok(last_row(&journal.store, None)?.map(|(_, hash)| hash));
+            Arc::new(Ledger::new(Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>, Box::new(newest)))
+        };
         let open = Arc::new(OpenProject {
             store: scan,
             record,
             journal,
             table,
+            ledger,
             history,
             namespace,
             project: project_id,
@@ -678,6 +709,13 @@ impl Composition {
         let _ = open.working.set(state);
         let guard = ProjectGuard { bus: Some(Arc::clone(&bus)), open: Some(open), hold: Some(guard), namespace };
         Ok(ComposedProject { bus, guard })
+    }
+
+    /// The bus of the user's own journal, on which changes of the settings files are committed.
+    pub(crate) fn compose_user_journal(&self, journal: OpenedProject) -> Result<ComposedProject, BusError> {
+        let mut own = self.clone();
+        own.free.settings.user_journal = true;
+        own.compose_project(journal)
     }
 
     /// The bus of branch `branch` of an open project, whose state is `held` at head `at`. A
@@ -720,6 +758,7 @@ impl Composition {
             unborn: if pins.is_some() { at } else { GENESIS_PREV },
             past: Some(past.clone()),
             reads_only: open.journal.is_none(),
+            jobs: self.free.jobs.clone(),
         });
         let mut parts = ProjectParts {
             namespace: open.namespace,
@@ -746,6 +785,7 @@ impl Composition {
             diffs: Arc::clone(&open.history) as Arc<dyn DiffSource>,
             history: Arc::clone(&open.history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&open.history) as Arc<dyn fid_inbox::EntrySource>,
+            ledger: Arc::clone(&open.ledger),
             seen: Some(Arc::clone(&open.history.folds)),
             undo: Arc::clone(&open.history) as Arc<dyn UndoSource>,
             replay: None,
@@ -775,6 +815,11 @@ impl Composition {
             initial: Arc::clone(&self.free.viewport),
             namespace: open.namespace,
         }));
+        bus.register_hook(Arc::new(crate::ledger::Guard(Arc::clone(&open.ledger))));
+        bus.register_hook(Arc::new(crate::jobs::CancelHook(self.free.jobs.clone())));
+        if let Some(files) = self.free.settings.files.as_ref().filter(|_| self.free.settings.user_journal) {
+            bus.register_hook(Arc::new(crate::settings::FileHook(Arc::clone(files))));
+        }
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         // An agent that asks for one of these files a request, and a person should not find some that cannot work.
         bus.set_decision_state(Arc::clone(&state) as Arc<dyn DecisionState>);
@@ -837,6 +882,7 @@ pub(crate) struct OpenProject {
     journal: Option<(JournalId, Arc<Journal>)>,
     table: Option<Arc<BranchHook>>,
     history: Arc<History>,
+    ledger: Arc<Ledger>,
     namespace: Uuid,
     /// The ID that names the project to people ([`ProjectParts::project`]).
     project: Uuid,
@@ -1184,8 +1230,8 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
     if crate::interop::IMPORTS.contains(&kind) {
-        for (id, value) in crate::interop::values(kind, body)? {
-            values.entry(id).or_insert_with(|| (crate::interop::IMPORTED_VALUE, Arc::new(value.clone())));
+        for (id, held, value) in crate::interop::values(kind, body)? {
+            values.entry(id).or_insert_with(|| (held, Arc::new(value.clone())));
         }
         // The elements name their import by the digest of its provenance.
         let (id, record) = crate::interop::import_record(body)?;
@@ -1195,6 +1241,7 @@ fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusEr
     let brought = match kind {
         POINT_SET_CREATED => given::value_of(body).map(|(digest, value)| (digest, value, POINT_SET_VALUE_KIND)),
         FEATURE_FITTED => fid_fit_cmd::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)),
+        document::APPLY_TRANSFORM => document::value_of(body),
         _ => match fid_construct_cmd::value_of_event(kind, body) {
             Some(brought) => brought,
             None => return Ok(()),
@@ -1216,15 +1263,23 @@ fn container_of(body: &CValue) -> Result<(Uuid, (EntityId, String, CValue)), Bus
     Ok((uuid, (EntityId::new(&uuid.to_string())?, kind.clone(), body.clone())))
 }
 
+/// What the geometry of a project learns from a commit, in order.
+enum Step {
+    Event(Event),
+    /// A command of another crate made an element from others ([`crate::depend`]).
+    Made(Uuid, Vec<Uuid>),
+}
+
 /// What the commands up to a state say about the project.
 struct Folded {
     operations: Vec<(Digest, Arc<Event>)>,
-    geometry: Vec<Event>,
+    geometry: Vec<Step>,
     containers: Containers,
     /// The events of the element tree ([`in_tree`]) of each commit that has any, in commit order.
     tree: Vec<Vec<TreeEvent>>,
     /// Whether a `ProjectIdentified` event is among them.
     identified: bool,
+    settings: crate::settings::Values,
 }
 
 impl Folded {
@@ -1234,8 +1289,12 @@ impl Folded {
         for e in self.tree.iter().flatten() {
             add_value(&mut values, &e.event_type, &e.body)?;
         }
-        for event in &self.geometry {
-            Arc::make_mut(&mut geometry).apply(event)?;
+        for step in self.geometry {
+            let geometry = Arc::make_mut(&mut geometry);
+            match step {
+                Step::Event(event) => geometry.apply(&event)?,
+                Step::Made(id, inputs) => document::derive(geometry, id, inputs)?,
+            }
         }
         distinct(&self.containers, &tree, &geometry)?;
         Ok(Held {
@@ -1244,6 +1303,7 @@ impl Folded {
             containers: Arc::new(self.containers),
             tree: Arc::new(tree),
             values: Arc::new(values),
+            settings: Arc::new(self.settings),
         })
     }
 }
@@ -1274,6 +1334,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
         containers: Containers::new(),
         tree: Vec::new(),
         identified: false,
+        settings: Default::default(),
     };
     for (hash, digest) in payloads {
         let d = parse_digest(&digest).ok_or_else(|| invariant("malformed payload digest"))?;
@@ -1301,15 +1362,27 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 out.operations.push((entry_hash(&hash)?, Arc::new(event)));
             } else if is_geometry_event(kind) {
                 without_metadata(&event)?;
-                out.geometry.push(event);
+                if in_tree(kind) {
+                    tree.push(TreeEvent::new(kind, event.body().clone()));
+                }
+                if kind == ELEMENTS_DELETED {
+                    crate::scan::check_deleted(&out.operations, &event)?;
+                    out.operations.push((entry_hash(&hash)?, Arc::new(event.clone())));
+                }
+                out.geometry.push(Step::Event(event));
             } else if in_tree(kind) {
                 without_metadata(&event)?;
+                if let Some((id, inputs)) = crate::depend::made_from(kind, event.body()) {
+                    out.geometry.push(Step::Made(id, inputs));
+                }
                 if kind == RUN_STAGE_OPENED {
                     let first = crate::run_stage::stage_events(event.body());
                     let first = first.map_err(|e| invariant(&format!("payload {digest}: {e}")))?;
                     tree.extend(first.map(|(kind, body)| TreeEvent::new(kind, body)));
                 }
                 tree.push(TreeEvent::new(kind, event.body().clone()));
+            } else if crate::settings::EVENTS.contains(&kind) {
+                crate::settings::fold(&mut out.settings, kind, event.body())?;
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
             }
@@ -1322,6 +1395,15 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
 }
 
 /// Every element type of a project, with the events that make and change them.
+/// What the preconditions of the commands can ask about: the job of a call, and the version of a program.
+fn context_types() -> fid_registry::ContextTypes {
+    let mut all = fid_jobs::commands::context_types();
+    for (path, of) in fid_program_rec::life::command::context_types().0 .0 {
+        all.0 .0.insert(path, of);
+    }
+    all
+}
+
 fn element_types() -> Result<ElementTypeRegistry, fid_project::TreeError> {
     let mut types = ElementTypeRegistry::new();
     crate::interop::register_types(&mut types)?;
@@ -1329,6 +1411,7 @@ fn element_types() -> Result<ElementTypeRegistry, fid_project::TreeError> {
     given::register_types(&mut types)?;
     fid_fit_cmd::register_types(&mut types)?;
     fid_construct_cmd::register_types(&mut types)?;
+    document::register_types(&mut types)?;
     Ok(types)
 }
 
@@ -1480,6 +1563,7 @@ struct Held {
     containers: Arc<Containers>,
     tree: Arc<TreeState>,
     values: Arc<Values>,
+    settings: Arc<crate::settings::Values>,
 }
 
 impl Held {
@@ -1496,14 +1580,22 @@ impl Held {
             } else if is_geometry_event(kind) {
                 without_metadata(e)?;
                 Arc::make_mut(&mut self.geometry).apply(e)?;
+                if in_tree(kind) {
+                    tree.push(e.clone());
+                }
             } else if in_tree(kind) {
                 without_metadata(e)?;
+                if let Some((id, inputs)) = crate::depend::made_from(kind, e.body()) {
+                    document::derive(Arc::make_mut(&mut self.geometry), id, inputs)?;
+                }
                 if kind == RUN_STAGE_OPENED {
                     for (kind, body) in crate::run_stage::stage_events(e.body()).map_err(|e| invariant(e.code()))? {
                         tree.push(Event::new(fid_bus::handler::EventType::new(kind)?, body));
                     }
                 }
                 tree.push(e.clone());
+            } else if crate::settings::EVENTS.contains(&kind) {
+                crate::settings::fold(Arc::make_mut(&mut self.settings), kind, e.body())?;
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
             }
@@ -1523,8 +1615,12 @@ impl Held {
     /// Notes the operations among the `events` of the entry with `hash`, which [`Held::apply`] leaves
     /// out because an event does not know its entry.
     fn note_operations(&mut self, hash: Digest, events: &[Event]) -> Result<(), BusError> {
-        for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
+        let noted = |kind: &str| PROJECT_OPERATIONS.contains(&kind) || kind == ELEMENTS_DELETED;
+        for event in events.iter().filter(|e| noted(e.type_id().as_str())) {
             without_metadata(event)?;
+            if event.type_id().as_str() == ELEMENTS_DELETED {
+                crate::scan::check_deleted(&self.operations, event)?;
+            }
             Arc::make_mut(&mut self.operations).push((hash, Arc::new(event.clone())));
         }
         Ok(())
@@ -1621,6 +1717,7 @@ struct ProjectState {
     /// Set when the project is open for reading: other processes write it then, and no commit hook
     /// tells of it. The lock keeps them out of a project that is open for writing.
     reads_only: bool,
+    jobs: crate::JobPool,
     sessions: Option<Sessions>,
 }
 
@@ -1763,6 +1860,18 @@ impl ProjectState {
     }
 }
 
+/// Every event that changes a project and is applied.
+#[cfg(test)]
+pub(crate) fn every_event() -> BTreeSet<String> {
+    let Watch::Effects(mut kinds) = state_events() else { return BTreeSet::new() };
+    kinds.extend(PROJECT_OPERATIONS.iter().map(|k| k.to_string()));
+    kinds.extend(crate::settings::EVENTS.map(str::to_owned));
+    for other in UNFOLDED_EVENTS.iter().chain(&[BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED]) {
+        kinds.remove(*other);
+    }
+    kinds
+}
+
 /// The events that change project state, applied here or not.
 fn state_events() -> Watch {
     let kinds = [CONTAINER_CREATED, "CadCollectionsChanged", "CadNominalsExtracted"]
@@ -1770,6 +1879,7 @@ fn state_events() -> Watch {
         .chain(TREE_EVENTS)
         .chain(fid_construct_cmd::EVENTS)
         .chain(crate::interop::IMPORTS)
+        .chain(document::EVENTS)
         .chain([BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED])
         .chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
@@ -1852,6 +1962,10 @@ impl DecisionState for ProjectState {
 }
 
 impl CallParts for ProjectState {
+    fn roots_of(&self, who: &Principal, call: &BusCall) -> Result<Option<Box<dyn PredContext>>, BusError> {
+        crate::jobs::roots_of(&self.jobs, who, call)
+    }
+
     fn inputs(&self, channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
         let branch = self.sessions.as_ref().map(|s| s.agent_branch(channel)).transpose()?.flatten();
         let view = match branch {
@@ -1922,11 +2036,13 @@ struct ProjectView {
     head: Digest,
     /// The alignments among the operations, looked up when a call names one.
     alignments: std::sync::OnceLock<BTreeMap<EntityId, CValue>>,
+    /// The results of scan commands among the operations, likewise.
+    scans: std::sync::OnceLock<BTreeMap<EntityId, CValue>>,
 }
 
 impl ProjectView {
     fn new(held: Held, head: Digest) -> ProjectView {
-        ProjectView { held, head, alignments: std::sync::OnceLock::new() }
+        ProjectView { held, head, alignments: std::sync::OnceLock::new(), scans: std::sync::OnceLock::new() }
     }
 }
 
@@ -1945,8 +2061,12 @@ impl StateView for ProjectView {
         }
         self.held.tree.entity(id).or_else(|| self.held.geometry.entity(id)).or_else(|| {
             use crate::inspection::align::{entities, KIND};
-            let (id, body) = self.alignments.get_or_init(|| entities(&self.held.operations)).get_key_value(id)?;
-            Some(EntityRef { id, kind: KIND, body })
+            let operations = &self.held.operations;
+            if let Some((id, body)) = self.alignments.get_or_init(|| entities(operations)).get_key_value(id) {
+                return Some(EntityRef { id, kind: KIND, body });
+            }
+            let (id, body) = self.scans.get_or_init(|| crate::scan::made(operations)).get_key_value(id)?;
+            Some(EntityRef { id, kind: crate::scan::MADE_KIND, body })
         })
     }
 
@@ -1954,8 +2074,8 @@ impl StateView for ProjectView {
         self.head
     }
 
-    fn setting(&self, _key: &SettingKey) -> Option<CValue> {
-        None
+    fn setting(&self, key: &SettingKey) -> Option<CValue> {
+        self.held.settings.get(key.as_str()).cloned()
     }
 }
 
@@ -1977,6 +2097,7 @@ impl CommitHook for StateHook {
             Watch::Effects(mut kinds) => {
                 kinds.insert(HEAD_MOVED.to_string());
                 kinds.extend(PROJECT_OPERATIONS.iter().copied().map(str::to_owned));
+                kinds.extend(crate::settings::EVENTS.map(str::to_owned));
                 Watch::Effects(kinds)
             }
             all => all,
@@ -2193,7 +2314,7 @@ impl BranchSource for NoProjectJournal {
 }
 
 /// The call inputs of the no-project bus: no entities, the empty head, no settings.
-struct NoProjectParts;
+struct NoProjectParts(crate::JobPool);
 
 struct EmptyView;
 
@@ -2212,6 +2333,10 @@ impl StateView for EmptyView {
 }
 
 impl CallParts for NoProjectParts {
+    fn roots_of(&self, who: &Principal, call: &BusCall) -> Result<Option<Box<dyn PredContext>>, BusError> {
+        crate::jobs::roots_of(&self.0, who, call)
+    }
+
     fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
         Ok((Box::new(EmptyView), Box::new(NoRoots)))
     }
@@ -2259,6 +2384,7 @@ mod tests {
                     containers: Arc::new(Containers::new()),
                     tree: Arc::new(tree),
                     values: Arc::new(Values::new()),
+                    settings: Arc::default(),
                 },
                 pending: 0,
                 at: GENESIS_PREV,
@@ -2269,6 +2395,7 @@ mod tests {
             unborn: GENESIS_PREV,
             past: None,
             reads_only: false,
+            jobs: Default::default(),
             sessions: None,
         }
     }
@@ -2335,6 +2462,7 @@ mod tests {
                 containers: Containers::new(),
                 tree,
                 identified: false,
+                settings: Default::default(),
             }
             .held(namespace, Arc::new(GeometryState::new(namespace)))
         };
@@ -2362,6 +2490,7 @@ mod tests {
             containers: Containers::new(),
             tree: commits.to_vec(),
             identified: false,
+            settings: Default::default(),
         };
         let both = both.held(namespace, Arc::new(GeometryState::new(namespace))).unwrap();
         there(&both, &digest, &value);

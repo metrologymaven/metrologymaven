@@ -127,7 +127,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let one = |s: &&Spec| {
         let mut def = s.definition()?;
         texts::describe(&mut def);
-        Ok(def)
+        Ok(fid_registry::say_units(def))
     };
     SPECS.iter().map(one).collect()
 }

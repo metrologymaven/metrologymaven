@@ -29,7 +29,7 @@ pub const SCHEMA_MAX_DEPTH: usize = 64;
 /// Most issues reported for one document; beyond it the list ends with `too_many_issues`.
 pub const MAX_ISSUES: usize = 10_000;
 /// Version of the project vocabulary; a change to a closed list is a new version.
-pub const REGISTRY_KEYWORDS_VERSION: u32 = 3;
+pub const REGISTRY_KEYWORDS_VERSION: u32 = 4;
 /// `$id` of the meta-schema.
 pub const REGISTRY_KEYWORDS_ID: &str = "https://metrologymaven.io/schemas/registry-keywords.schema.json";
 /// The `x-standards-ref` pattern (REQ-007): an identifier-like designator (a letter, then
@@ -103,6 +103,8 @@ closed_enum! {
         Characteristic => "characteristic",
         Datum => "datum",
         Element => "element",
+        // Any kind: the entity has to exist (D-123).
+        Entity => "entity",
         Feature => "feature",
         Frame => "frame",
         Part => "part",

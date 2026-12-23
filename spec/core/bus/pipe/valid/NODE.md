@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-21
+updated: 2026-12-23
 ---
 
 # CORE.BUS.PIPE.VALID: Command resolution, parameter validation and preconditions
@@ -78,6 +78,7 @@ The resolve, validate and precondition stages. VALID looks up `id@major` in the 
   - **Stack (for `CORE.BUS.PIPE.STAGE`):** validation recurses once per nested schema application, so it needs stack in proportion to the 128-application limit: measured under 256 KiB in a release build and under 768 KiB in a debug build (the deep-recursion test runs on a 1 MiB thread). The pipeline must run validation on a thread with at least 1 MiB of stack; the default Rust thread (2 MiB) and the main thread on Linux, macOS and Windows (1 MiB or more) all qualify.
   - **Integers beyond 2^53 (fail closed; maintainer decision in the review of #341):** the text entry point refuses a number token whose value is an integer of magnitude above 2^53 that no binary64 number equals (`9007199254740993`, `1e23`), with `validation`/`schema`, keyword `json`, at the first such value in document order. Exactly representable ones (`9007199254740994`, `1e20`) and numbers with a fractional part pass. The scan is charged against 20,000,000 limb operations, beyond which it is `input_limit`. A parsed value has already been rounded, so callers holding JSON text use `validate_json`.
   - **Authored literals:** where a schema object holds `x-quantity` and the instance is an object, the object is a literal: `unit::normalise_value` with that kind, its refusal reasons kept (`literal_syntax` for a wrong shape or grammar, `unit_mismatch`, `literal_out_of_range`) at the literal's pointer under keyword `x-quantity`; the schema object's other keywords then see the SI number (so `minimum: 0` refuses `-1 mm`). Literals are kept only from passing paths; one literal normalised to two different values is `schema`. A broken invariant inside the unit module is returned as it is (`internal/invariant_violated`, never a caller refusal). Compile-time rule (maintainer decision in the re-review of #341): a numeric keyword (`minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`) is accepted only in a schema object that has its own `x-quantity` or its own `type` excluding `object`; anywhere else (an applicator, a child schema reached through `properties`, `patternProperties`, `prefixItems` or `then`, a `$defs` entry) it could meet an authored literal it would silently ignore, so the schema is refused. `x-quantity` reachable in place from a `contains` or `not` subschema is refused too, since those never keep what their subschema normalised. An `x-quantity` schema carries its own numeric bounds.
+  - **Zeros have no sign:** the canonical form writes `-0.0` as `0`, so the entry has no sign of a zero. The bus takes the sign from every number of the parameters before the handler sees them (`signless`), at this one place for every command. A text such as `-0`, or an authored literal that a handler reads itself, keeps its digits in the entry; who makes a number of it takes the sign away there.
   - **References:** `x-ref` (or `x-selector` alone) on a string: a valid `EntityId` that exists in the state view; with `x-ref` its kind equals the declared type or starts with the type and a dot (`feature.plane` is a `feature`, `featurex` is not); `x-selector: list` takes an array of such strings, the first bad element reported. Otherwise `bad_reference` (a non-string is `schema`).
   - **Preconditions:** compiled at table build with `fid_registry::compile_command`; `params.*` read from the validated (SI) parameters typed by the parameter schema; other roots from the caller's `PredContext` (`NoRoots` when none). False, or an evaluation error, is `precondition`/`false`; the evaluator's budget stop is `step_bound_exceeded`; a precondition that does not compile refuses every call (`false`).
 
@@ -98,6 +99,20 @@ The resolve, validate and precondition stages. VALID looks up `id@major` in the 
 - `CORE.BUS.PIPE.STAGE` should record `Validated::entry_params()`, the literals and `Validated::algorithms()` in the entry, and show `Resolved::deprecation()` on the surfaces.
 - An assignment asked for deprecated majors to be refused. This leaf keeps REQ-001: deprecated majors resolve (with a notice); only unknown, removed and (outside replay) hidden majors are refused. Refusing deprecated majors would need a requirement change here and in `CORE.REG.VER.LIFE`, and a catalogue reason.
 - Performance budget (1 KiB document under 50 µs warm) not yet measured; the step budget bounds the worst case.
+
+- **What is made again on reading is compared over canonical values.** Before the sign was taken away here, a frame made with `-0.0` had it in the result and not in the parameters of its entry, and no alignment command could read the project again. A number that an entry has a second time (a transform by its bits, the record of a conversion, a digest) has to follow from the parameters as the entry has them, and not from what the caller sent. The places in the program that make something again and compare, searched on 2026-12-23:
+
+  | Place | Compared | An old entry with `-0.0` |
+  |---|---|---|
+  | frames and groups of alignments (`Workspace::replay`) | the whole entry | read; only the sign of a zero in the result may differ (`same_entry`) |
+  | RPS runs (`replay_rps`) | the whole entry | the same |
+  | solved alignments and `align.set_matrix` (`restore_run`) | the digest of the parameters, canonical | read |
+  | their residual reports (`rehydrate`) | the ID and digest of the report | equal |
+  | saved methods (`replay_library`) | the whole entry | cannot exist, since the project could not be read |
+  | cloud, mesh and compare commands (`same_result` in `scan.rs`) | the digest of the result | equal; they work from the canonical bytes of the parameters |
+  | geometry, constructions and fits (`journal.replay_exact` only) | the entry | identical |
+
+  For the domains gdt, unc, report and program no such comparison was found, by search only.
 
 ## Change log
 

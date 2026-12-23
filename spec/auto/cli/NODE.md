@@ -54,6 +54,7 @@ The `fid` binary's generated command tree: `fid <domain> <verb-object> [args]` f
 - **REQ-AUTO.CLI-007** The CLI shall parse an authored value with its unit (for example `12.700 mm`) and pass value and unit unchanged to the bus, leaving unit conversion to the single journaled rounding in CORE.
 - **REQ-AUTO.CLI-008** If an M1, S1 or A0 command is invoked from the CLI, then the CLI shall not execute it directly and shall direct the user to the approval station or the out-of-band path that command requires.
 - **REQ-AUTO.CLI-009** `fid --help` and every `fid <domain> <verb-object> --help` shall be generated from the manifest and shall match the generated docs entry for the same manifest digest.
+- **REQ-AUTO.CLI-010** The CLI shall let a person name an element where a command takes its ID, and shall pass only the ID to the bus.
 
 ## Interfaces
 
@@ -91,3 +92,4 @@ Alternatives considered:
 | AUTO.CLI.TARGET | Session targeting: headless project or running app | 001 006 | none |
 | AUTO.CLI.COMP | Generated shell completions (leaf) | 001 009 | none |
 | AUTO.CLI.DISPATCH | Registry command dispatch onto the bus (leaf) | 001 002 005 | none |
+| AUTO.CLI.NAMES | Names in place of element IDs (leaf) | 010 | none |

@@ -71,6 +71,9 @@ Deletes an alignment safely: by default it refuses while anything depends on it,
 
 - **Build note:** that an input has changed makes an alignment `outdated` without an event. The deletion therefore names in `outdated` those of the deleted alignments for which this was so, and a snapshot frame made from one stays unusable. The member is left out when there are none.
 - After `re_parent`, a child's next recompute re-runs its solver from the new parent; its composed transform is kept only until then. This matches the parent requirement's wording.
+- **Open: what was made from a deleted result.** A cascade deletes the scan results that were evaluated in the alignment, but not what was made from those: extreme searches, labels, colour maps and section comparisons. They stay listed as readable, the next command that uses them is refused, and an old label stands in the way of `project delete-element` for the point. Chosen, not built: they go in the same cascade and come back with the same undo, the answer counts them by kind, and a dry run shows them before.
+- **Open:** after a cascade a comparison point is not in the list of scan results until it is measured again, although its definition stays.
+- **Build note:** until 2026-12-23 a result that was evaluated again without an alignment stayed a dependent of the one it had. Entries of that time are replayed as they were made. An older program refuses a project with newer entries of this kind [unverified].
 
 ## Children
 

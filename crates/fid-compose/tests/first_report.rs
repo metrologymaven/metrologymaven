@@ -667,7 +667,7 @@ fn a_scan_comparison_is_in_the_report() {
     let normals =
         first(pc.done(&["cloud", "orient-normals", "--cloud", &normals, "--mode", "propagate", "--axis", "z"]));
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &normals, "--method", "normal"];
-    let compared = first(pc.done(&[&compare[..], &["--max-distance", "0.001"]].concat()));
+    let compared = first(pc.done(&[&compare[..], &["--max-distance", "0.001m"]].concat()));
 
     // A report without a template has nothing but the comparison, and is not called empty for that.
     let bare = text(&pc.done(&["report", "create-report", "--title", "Scan"]), &["report_id"]);
@@ -749,7 +749,7 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     }
     let on = text(&pc.done(&argv), &["alignment"]);
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &normals, "--method", "normal"];
-    pc.done(&[&compare[..], &["--max-distance", "0.001", "--alignment", &on]].concat());
+    pc.done(&[&compare[..], &["--max-distance", "0.001m", "--alignment", &on]].concat());
 
     let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Cover"]);
     let report = text(&made, &["report_id"]);
@@ -1490,7 +1490,10 @@ fn the_guide_to_the_first_program_works_as_written() {
         let (code, envelope) = pc.fid(&args);
         let said = envelope.error.as_ref().map(|e| e.message.clone()).unwrap_or_default();
         if args.contains(&"--confirm-human") {
-            assert!(code != 0 && format!("{envelope:?}").contains("no_presence_provider"), "{args:?}: {envelope:?}");
+            assert!(
+                code != 0 && said.contains("cannot ask a person at the command line yet"),
+                "{args:?}: {envelope:?}"
+            );
             refused += 1;
         } else if ["run", "run-batch", "show-results", "show-batch"].contains(&args[1]) {
             assert!(

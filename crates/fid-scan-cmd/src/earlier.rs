@@ -65,7 +65,7 @@ impl Project {
 
     /// Whether `entry` with its new `outputs` repeats a derivation whose elements are all here, possibly as an earlier
     /// version recorded them. Then that derivation, which stands: what was made from its elements names them by their
-    /// digests.
+    /// digests. Nothing names an element that was deleted, so that one may come back as this version makes it.
     pub(super) fn repeated(
         &self,
         prior: &JournalEntry,
@@ -73,13 +73,21 @@ impl Project {
         outputs: &[Element],
     ) -> Option<JournalEntry> {
         let same = |((id, now), output): ((&Uuid, Digest), &Element)| {
-            let old = self.elements.get(id)?;
+            let Some(old) = self.elements.get(id) else {
+                return self.forgotten.contains(id).then_some((*id, now));
+            };
             let digest = old.digest();
             let earlier = if digest == now { None } else { Some(output.as_recorded(digest)?) };
             old.same_output(earlier.as_ref().unwrap_or(output), digest).then_some((*id, digest))
         };
         let stands = entry.outputs.iter().map(|(id, d)| (id, *d)).zip(outputs).map(same).collect::<Option<Vec<_>>>()?;
         let stands = JournalEntry { outputs: stands, ..entry.clone() };
-        (*prior == stands).then_some(stands)
+        let mut prior = prior.clone();
+        for (old, new) in prior.outputs.iter_mut().zip(&stands.outputs) {
+            if old.0 == new.0 && self.forgotten.contains(&new.0) {
+                old.1 = new.1;
+            }
+        }
+        (prior == stands).then_some(stands)
     }
 }

@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 106] = [
+const NEVER: [&str; 129] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -69,8 +69,17 @@ const NEVER: [&str; 106] = [
     "decide.evaluate_rule",
     "decide.explain_decision",
     "decide.set_default_rule",
+    "device.show_devices",
     "doctor.run_check",
     "doctor.show_report",
+    "geo.create_selection",
+    "geo.reevaluate_selection",
+    "geo.resolve_selection",
+    "geo.set_transform",
+    "job.cancel_job",
+    "job.list_jobs",
+    "job.show_status",
+    "job.wait_job",
     "mesh.check_defects",
     "mesh.clip_box",
     "mesh.clip_halfspace",
@@ -92,12 +101,16 @@ const NEVER: [&str; 106] = [
     "mesh.thin",
     "project.close_project",
     "project.create_project",
+    "project.delete_element",
     "project.describe_element",
     "project.list_projects",
     "project.list_stages",
     "project.list_templates",
     "project.open_project",
     "project.save_project_as",
+    "project.set_recompute_mode",
+    "project.show_dependencies",
+    "project.show_uses",
     "rdl.freeze_release",
     "rdl.run_suite",
     "registry.diff_manifests",
@@ -105,6 +118,15 @@ const NEVER: [&str; 106] = [
     "request.list_requests",
     "request.reject_request",
     "request.withdraw_request",
+    "settings.list_values",
+    "settings.reset_value",
+    "settings.set_admin_value",
+    "settings.set_telemetry_consent",
+    "settings.set_value",
+    "settings.show_privacy",
+    "sign.list_meanings",
+    "sign.set_profile",
+    "sign.show_profile",
     "stats.query_results",
     "stats.register_catalog",
     "stats.reindex_catalog",
@@ -120,6 +142,7 @@ const NEVER: [&str; 106] = [
     "unc.propagate_commit",
     "unc.show_statement",
     "unc.validate_model",
+    "validate.show_record",
     "view.highlight",
     "view.list_proposals",
     "view.list_views",
@@ -133,7 +156,7 @@ const NEVER: [&str; 106] = [
 ];
 
 /// Commands that keep to the active stage in one form.
-pub const CONDITIONAL: [&str; 22] = [
+pub const CONDITIONAL: [&str; 23] = [
     "align.delete_alignment@1",
     "align.run_bestfit@1",
     "align.run_pick_pairs@1",
@@ -143,6 +166,7 @@ pub const CONDITIONAL: [&str; 22] = [
     "compare.surface_cad@1",
     "export.results_aqdef@1",
     "export.results_piweb@1",
+    "geo.query_selection@1",
     "mesh.fill_hole@1",
     "migrate.check_form_map@1",
     "migrate.fill_form@1",
@@ -161,7 +185,7 @@ pub const CONDITIONAL: [&str; 22] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 162] = [
+pub const ALLOWED: [&str; 180] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -243,24 +267,37 @@ pub const ALLOWED: [&str; 162] = [
     "fit.tan_cylinder@1",
     "fit.tan_line2@1",
     "fit.tan_plane@1",
+    "geo.apply_transform@1",
     "geo.assign_group@1",
     "geo.assign_layer@1",
+    "geo.build_index@1",
     "geo.build_lod@1",
+    "geo.combine_selection@1",
     "geo.convert_chunks@1",
+    "geo.convert_units@1",
+    "geo.create_frame@1",
     "geo.create_group@1",
     "geo.create_layer@1",
     "geo.create_point_set@1",
+    "geo.delete_frame@1",
     "geo.delete_group@1",
     "geo.delete_layer@1",
     "geo.describe_body@1",
+    "geo.describe_element@1",
+    "geo.describe_selection@1",
     "geo.evaluate_curve@1",
     "geo.evaluate_surface@1",
     "geo.extract_nominal@1",
+    "geo.grow_selection@1",
     "geo.hide_layer@1",
     "geo.invert_point@1",
     "geo.project_points@1",
+    "geo.query_box@1",
+    "geo.query_knn@1",
+    "geo.query_radius@1",
     "geo.rename_group@1",
     "geo.rename_layer@1",
+    "geo.resolve_transform@1",
     "geo.show_layer@1",
     "geo.validate_body@1",
     "geo.verify_chunks@1",
@@ -310,11 +347,16 @@ pub const ALLOWED: [&str; 162] = [
     "report.show_style@1",
     "unc.bind_instrument_model@1",
     "unc.bind_model@1",
+    "unc.compute_stack@1",
     "unc.declare_uncertainty@1",
+    "unc.derive_angle_model@1",
     "unc.derive_circle_model@1",
+    "unc.derive_cmm_model@1",
+    "unc.derive_distance_model@1",
     "unc.list_contributor@1",
     "unc.propagate_lpu@1",
     "unc.propagate_mcm@1",
+    "unc.show_budget@1",
     "unc.show_contributor@1",
     "unc.show_instrument_model@1",
     "unc.show_model@1",
@@ -359,6 +401,18 @@ fn by_index(v: &CValue) -> bool {
                 || by_index(v)
         }),
         CValue::Arr(items) => items.iter().any(by_index),
+        _ => false,
+    }
+}
+
+/// Whether a query of a selection has the numbers of points or triangles: `"ids": {"ids": [..]}`.
+fn by_number(v: &CValue) -> bool {
+    match v {
+        CValue::Obj(o) => o.iter().any(|(k, v)| {
+            k == "ids" && matches!(v, CValue::Arr(all) if all.iter().any(|n| !matches!(n, CValue::Str(_))))
+                || by_number(v)
+        }),
+        CValue::Arr(items) => items.iter().any(by_number),
         _ => false,
     }
 }
@@ -418,6 +472,7 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
         }
         "align.run_pick_pairs" | "align.run_point_pairs" if counted("pairs") => Some(COUNTS),
         "align.run_rps" if counted("points") => Some(COUNTS),
+        "geo.query_selection" if matches!(arg("query"), Given::Value(v) if by_number(v)) => Some(COUNTS),
         "mesh.fill_hole" if !missing("loop_id") => Some("loop_id counts the holes of one part, and another has others"),
         // Without it, the active alignment places the part, and that may be the recorded part's.
         "compare.surface_cad" if missing("alignment") => Some("alignment must be given"),
@@ -550,12 +605,14 @@ mod tests {
             ("align.run_pick_pairs", "pairs", r#"[{"measured":{"element":"A","index":0},"reference":[0,0,0]}]"#),
             ("align.run_point_pairs", "pairs", r#"[{"measured":{"element":"A","set":[0]},"reference":[0,0,0]}]"#),
             ("align.run_rps", "points", r#"[{"measured":{"element":"A","index":0},"nominal":[0,0,0]}]"#),
+            ("geo.query_selection", "query", r#"{"v":1,"domain":"points","where":{"not":{"ids":{"ids":[1,2]}}}}"#),
         ] {
             assert!(!bound(command, name, v), "{command} {name}");
         }
         for (command, name, v) in [
             ("align.run_bestfit", "reference_selection", "[1]"),
             ("align.run_prealign", "seed", "1"),
+            ("geo.query_selection", "query", r#"{"where":{"face_ids":{"body":"B","ids":["f1"]}}}"#),
             (
                 "align.run_point_pairs",
                 "pairs",

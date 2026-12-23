@@ -5,7 +5,8 @@
 //! Module [`args`] is AUTO.CLI.ARGS: command-line text as typed values. Module [`gate`] is
 //! AUTO.CLI.GATE: what is refused before anything is sent. Module [`target`] is
 //! AUTO.CLI.TARGET.SELECT and AUTO.CLI.TARGET.HEADLESS: where a command runs. Module
-//! [`completion`] is AUTO.CLI.COMP: shell completion scripts from the command tree.
+//! [`completion`] is AUTO.CLI.COMP: shell completion scripts from the command tree. Module
+//! [`units`] shows lengths and angles of the readable output in millimetres and degrees.
 //! The exit-code table is
 //! [`ExitCode`] (defined once, rendered to `docs/cli/exit-codes.md`); [`Output`] is the
 //! single sink that keeps stdout for the final envelope. [`invoke`] runs one
@@ -15,16 +16,23 @@
 
 pub mod app;
 pub mod args;
+pub mod bindings;
 pub mod completion;
 pub mod ctrl;
 pub mod dispatch;
 pub mod exit;
 pub mod gate;
+mod geo_args;
 mod help;
+pub mod names;
 pub mod output;
+mod patches;
 mod scan_args;
+pub mod show;
 pub mod target;
 pub mod tree;
+pub mod units;
+pub mod written;
 
 pub use exit::{exit_codes_markdown, ExitCode, EXIT_CODES_DOC};
 pub use output::{render_human, Output, CLI_COMMAND_ID};
