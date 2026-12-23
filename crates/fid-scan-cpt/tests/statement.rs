@@ -710,3 +710,41 @@ fn a_point_without_an_answer_is_told_as_not_judged() {
     // The hole it leaves is 1 mm wide.
     assert!(could_miss(&lost) >= 0.99 && could_miss(&lost) > could_miss(&whole), "{lost:?} {whole:?}");
 }
+
+/// A step of 3 mm in a CAD part, scanned from above without any deviation. One row of points lies right beside the
+/// riser on the lower face. The search along the riser takes no steps on it, so these points are judged as all others
+/// are, and the place on the upper face keeps its right value.
+#[test]
+fn points_right_beside_a_riser_take_no_value_away() {
+    let profile = [[-10., -5.], [10., -5.], [10., 3.], [0., 3.], [0., 0.], [-10., 0.]];
+    let mut faces: Vec<Vec<usize>> = vec![(0..6).collect(), (6..12).rev().collect()];
+    faces.extend((0..6).map(|k| vec![k, k + 6, (k + 1) % 6 + 6, (k + 1) % 6]));
+    for put in [same, turned] {
+        let mut corners = Vec::new();
+        for y in [-10., 10.] {
+            corners.extend(profile.map(|[x, z]: [f64; 2]| put([x * 1e-3, y * 1e-3, z * 1e-3])));
+        }
+        for beside in [0.1, 0.005, 0.001] {
+            let mut p = Project::default();
+            p.elements.insert(id(1), Element::Cad { body: Box::new(planar_body(&corners, &faces)), frame: FRAME });
+            let mut points = Vec::new();
+            for i in -14..14 {
+                for j in -14..14 {
+                    let (x, y) = (0.25 * f64::from(i + 1) - beside, 0.25 * f64::from(j) + 0.03);
+                    points.push(put([x * 1e-3, y * 1e-3, if x > 0. { 0.003 } else { 0. }]));
+                }
+            }
+            p.elements.insert(id(2), oriented(&points, &vec![put([0., 0., 1.]); points.len()]));
+            let mut w = World::new(p);
+            for from_edge in [0.0003, 0.0006] {
+                let at = place(put([from_edge, 0., 0.003]), put([0., 0., 1.]));
+                let point = w.create(&format!("{at} --upper 0.1mm --lower -0.1mm --search-radius 3.2mm")).remove(0);
+                let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+                let r = row(&report, &point);
+                assert!(num(field(r, "value")).abs() < 1e-8, "{beside}: {r:?}");
+                assert_eq!(count(r, "unclear", "count") + count(r, "not_judged", "no_answer"), 0., "{beside}: {r:?}");
+                assert_eq!(against(r), Vec::<String>::new(), "{beside}");
+            }
+        }
+    }
+}
