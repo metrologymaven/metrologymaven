@@ -15,7 +15,7 @@
 use std::sync::OnceLock;
 
 use fid_bus::error::{BusError, Detail, PreconditionReason};
-use fid_bus::policy::fs::{check_roots_value, Folders, Roots, ROOTS_KEY};
+use fid_bus::policy::fs::{check_limit_value, check_roots_value, Folders, Roots, LIMIT_KEY, ROOTS_KEY};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_catalog::{catalog_location, CATALOG_PATH_KEY};
@@ -44,6 +44,9 @@ pub(crate) fn further(key: &str, value: &CValue) -> Result<(), String> {
     }
     if key == ROOTS_KEY {
         check_roots_value(value).map_err(|e| e.to_string())?;
+    }
+    if key == LIMIT_KEY {
+        check_limit_value(value).map_err(|e| e.to_string())?;
     }
     if key == CATALOG_PATH_KEY {
         catalog_location(value, std::env::consts::OS, |k| std::env::var_os(k)).map_err(|e| e.to_string())?;

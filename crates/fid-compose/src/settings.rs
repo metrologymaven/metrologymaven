@@ -101,8 +101,8 @@ impl SettingsFiles {
     }
 
     /// The folders as they are now, for a change of the user's list. What the administrator says is read again:
-    /// a session can be older than the machine file.
-    pub(crate) fn folders(&self) -> Result<Folders, BusError> {
+    /// a session can be older than the machine file. An `agent` is not told why that file is not used.
+    pub(crate) fn folders(&self, agent: bool) -> Result<Folders, BusError> {
         let refused = |why: &dyn fmt::Display| {
             let why = format!("no folder can be allowed or removed: {why}");
             BusError::Policy(PolicyReason::BadRoot, Detail::new(&why))
@@ -111,6 +111,9 @@ impl SettingsFiles {
         let machine = now.as_ref().map_or(&self.machine, |computer| &computer.machine);
         if machine.managed(OWN_FOLDERS_KEY).is_some() {
             return Err(refusal(settings::locked(OWN_FOLDERS_KEY)));
+        }
+        if agent && machine.refusal().is_some() {
+            return Err(refused(&crate::managed::FOR_AN_AGENT));
         }
         let folders = match &now {
             Some(computer) => computer.folders(&self.user),

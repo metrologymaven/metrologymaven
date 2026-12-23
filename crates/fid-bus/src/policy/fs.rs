@@ -126,7 +126,9 @@ mod limit;
 mod own;
 mod read_folder;
 
-pub use own::{command_defs, Folders, NewFolder, Places, ADD_FOLDER, HOME_NAME, LIST_FOLDERS, REMOVE_FOLDER};
+pub use own::{
+    check_limit_value, command_defs, Folders, NewFolder, Places, ADD_FOLDER, HOME_NAME, LIST_FOLDERS, REMOVE_FOLDER,
+};
 pub use read_folder::{
     resolve_root_folders, EntryKind, FolderEntry, FolderListing, ReadFolder, RootFolders, MAX_FOLDER_ENTRIES,
 };

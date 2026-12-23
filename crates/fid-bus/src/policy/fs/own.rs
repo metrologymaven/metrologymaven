@@ -31,7 +31,7 @@ use fid_canon::CValue;
 use fid_registry::query::levenshtein;
 use fid_registry::{CommandDef, DefError};
 use fid_store::settings::{
-    resolve as resolve_settings, Resolved, Scope, SettingWarning, SettingsRegistry, Source, Sources, WarningReason,
+    resolve as resolve_settings, Scope, SettingWarning, SettingsRegistry, Source, Sources, WarningReason,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -387,7 +387,7 @@ impl Folders {
         }
         let list = of(ROOTS_KEY)?;
         let mut admin = Roots::parse_value(&list.value)?;
-        let limit = limit(of(LIMIT_KEY)?, list.source != Source::Default)?;
+        let limit = limit(&of(LIMIT_KEY)?.value, list.source != Source::Default)?;
         if limit != Limit::Open {
             // The list is the administrator's limit too, so nobody else moves a folder of it.
             keep_in_place(&mut admin);
@@ -644,9 +644,14 @@ fn unknown_keys(warnings: &[SettingWarning], file: &str) -> Vec<String> {
         .collect()
 }
 
-fn limit(found: &Resolved, has_list: bool) -> Result<Limit, RootsError> {
+/// Whether `v` is a value of [`LIMIT_KEY`] that can be used, before an administrator's file with it counts.
+pub fn check_limit_value(v: &CValue) -> Result<(), RootsError> {
+    limit(v, false).map(|_| ())
+}
+
+fn limit(found: &CValue, has_list: bool) -> Result<Limit, RootsError> {
     let bad = |why: &str| Err(RootsError { key: LIMIT_KEY, why: why.to_owned() });
-    match &found.value {
+    match found {
         CValue::Null if has_list => Ok(Limit::ByList),
         CValue::Null => Ok(Limit::Open),
         CValue::Str(word) if word == ANY => Ok(Limit::Open),

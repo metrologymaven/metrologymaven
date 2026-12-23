@@ -296,7 +296,7 @@ impl Computer {
         let typed: Vec<String> = [env!("CARGO_BIN_EXE_fid")].iter().chain(args).map(quoted).collect();
         let line = format!("stty cols 110; {}", typed.join(" "));
         let out = Command::new("unshare")
-            .args(self.unshare)
+            .args(self.unshare.unwrap())
             .args(["sh", "-c", r#"mount --bind "$0" /etc && exec script -qec "$1" /dev/null"#])
             .arg(self.base.join("etc"))
             .arg(line)
@@ -343,14 +343,4 @@ impl Computer {
         let checked = self.run(&["journal", "verify-chain"]);
         text_at(&checked, &["checked", "entries"]).unwrap().parse().unwrap()
     }
-}
-
-pub fn items<'a>(v: &'a CValue, key: &str) -> &'a [CValue] {
-    let CValue::Obj(o) = v else { panic!("{v:?}") };
-    let Some(CValue::Arr(items)) = o.get(key) else { panic!("{key}: {v:?}") };
-    items
-}
-
-pub fn text(v: &CValue, key: &str) -> String {
-    text_at(v, &[key]).unwrap_or_else(|| panic!("{key}: {v:?}"))
 }

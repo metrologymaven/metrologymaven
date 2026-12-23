@@ -1248,7 +1248,6 @@ pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
     out
 }
 
-/// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
 /// The kind of what a scan command made, for the bus.
 pub(crate) const MADE_KIND: &str = "scan.result";
 
@@ -1298,6 +1297,7 @@ pub(crate) fn check_deleted(events: &[(fid_canon::Digest, Arc<Event>)], event: &
     Ok(())
 }
 
+/// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
 pub(crate) fn deleted_with(body: &V) -> Vec<Uuid> {
     let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));
     match data.and_then(|d| member(d, "result")).and_then(|r| member(r, "deleted")) {
@@ -1306,16 +1306,6 @@ pub(crate) fn deleted_with(body: &V) -> Vec<Uuid> {
         }
         _ => Vec::new(),
     }
-}
-
-/// Whether a scan command made the element `id` and no deletion took it along.
-pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)], id: &Uuid) -> bool {
-    let of = |body: &V| {
-        let rows = member(body, "project_outputs").filter(|_| string(body, "domain").ok() == Some(DOMAIN));
-        let Some(V::Arr(rows)) = rows else { return false };
-        rows.iter().any(|row| self::id(row, "element").is_ok_and(|made| made == *id))
-    };
-    events.iter().any(|(_, e)| of(e.body())) && !events.iter().any(|(_, e)| deleted_with(e.body()).contains(id))
 }
 
 /// Whether a call places a scan on a nominal. Every such command asks for an alignment in the same way, so that

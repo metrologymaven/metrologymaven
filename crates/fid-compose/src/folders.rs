@@ -22,6 +22,7 @@ use fid_bus::handler::{
 use fid_bus::policy::fs::{
     command_defs, Folders, NewFolder, Places, RootKind, Roots, ADD_FOLDER, LIST_FOLDERS, OWN_FOLDERS_KEY, REMOVE_FOLDER,
 };
+use fid_bus::PrincipalKind;
 use fid_canon::CValue;
 use fid_store::settings::{documents_dir, machine_config_dir, user_config_dir, FileStore, Scope, Sources};
 
@@ -245,10 +246,10 @@ impl FolderCommand {
             let why = "this session has no journal for the folders of the user";
             return Err(BusError::Precondition(PreconditionReason::CapabilityMissing, Detail::new(why)));
         };
-        let folders = files.folders()?;
+        let principal = ctx.principal();
+        let folders = files.folders(principal.kind() == PrincipalKind::Agent)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let at = fid_project_cmd::lifecycle::format_utc_rfc3339(now);
-        let principal = ctx.principal();
         let by = match principal.client_id() {
             Some(client) => format!("{} {client} of {}", principal.kind().as_str(), principal.id()),
             None => format!("{} {}", principal.kind().as_str(), principal.id()),

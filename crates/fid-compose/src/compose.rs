@@ -2077,9 +2077,8 @@ impl StateView for ProjectView {
 
     fn is_element(&self, id: &EntityId) -> bool {
         self.held.tree.is_element(id)
-            || Uuid::parse(id.as_str()).is_ok_and(|id| {
-                self.held.geometry.tree.contains_key(&id) || crate::scan::made(&self.held.operations, &id)
-            })
+            || Uuid::parse(id.as_str()).is_ok_and(|id| self.held.geometry.tree.contains_key(&id))
+            || self.scans.get_or_init(|| crate::scan::made(&self.held.operations)).contains_key(id)
     }
 
     fn head(&self) -> Digest {

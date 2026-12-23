@@ -278,6 +278,87 @@ fn a_user_allows_a_folder() {
     pc.done(Some("root:projects/q"), &["project", "list-elements"]);
 }
 
+/// What an administrator locks (`PLAT.DEPLOY.MCONF`) holds for the folders of the user too, however it is said and
+/// whoever asks, and a mistake in the file opens nothing, also in a session that runs already.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_folder_goes_past_what_an_administrator_locks() {
+    let pc = Computer::administered("locked-folders");
+    let (work, outside) = (pc.base.join("work"), pc.base.join("in"));
+    let user = pc.base.join("home").join(USER_SETTINGS).join("settings.json");
+    let rules = |values: &str, locked: &str| {
+        let text = format!(r#"{{"format":"fid-settings/2","values":{{{values}}},"locked":{{{locked}}}}}"#);
+        pc.administer("settings.json", &text);
+    };
+    let team = format!(r#""bus.fs_roots":[{{"id":"team","kind":"export","path":"{}"}}]"#, work.display());
+    let limit = format!(r#""bus.folder_limit":["{}"]"#, work.display());
+    let add = |path: &Path| {
+        let args = ["settings", "add-folder", "--path", path.to_str().unwrap(), "--kind", "export"];
+        pc.fid(None, &args)
+    };
+    let not_added = |path: &Path, why: &str| {
+        let (_, envelope) = add(path);
+        let message = envelope.error.unwrap().message;
+        assert!(message.contains(why), "{why}: {message}");
+    };
+    let create = |place: &str| {
+        pc.fid(None, &["project", "create-project", "--target", place, "--label", "P"]).1.error.map(|e| e.message)
+    };
+
+    // The user has allowed a folder before the administrator says anything.
+    assert_eq!(add(&outside.join("mine")).0, 0);
+    assert_eq!(create("root:mine/p"), None);
+    let allowed = std::fs::read_to_string(&user).unwrap();
+
+    // The locked list is all there is: nothing is added, and what the user had is not used.
+    rules("", &team);
+    not_added(&outside, "only an administrator can change");
+    not_added(&work.join("more"), "only an administrator can change");
+    assert!(create("root:mine/q").is_some());
+    assert_eq!(create("root:team/p"), None);
+
+    // A locked limit, whatever the user's own file says about it.
+    rules(&team, &limit);
+    std::fs::write(&user, allowed.replace(r#""values":{"#, r#""values":{"bus.folder_limit":"any","#)).unwrap();
+    not_added(&outside, "only folders in");
+    assert!(create("root:mine/q").is_some());
+    assert_eq!(add(&work.join("more")).0, 0);
+    assert_eq!(create("root:more/p"), None);
+
+    // The user's list itself is locked.
+    rules("", r#""bus.own_folders":[]"#);
+    not_added(&work, "locked by the administrator");
+    let (code, message) = pc.refused(None, &["settings", "remove-folder", "--id", "mine"]);
+    assert!(code == ErrorCode::PreconditionFailed && message.contains("locked by the administrator"), "{message}");
+    assert!(create("root:mine/q").is_some());
+
+    // A file with a mistake: nothing is opened, by nobody. A session that runs already does not go on with what
+    // it had read, and its agent is told no path.
+    rules("", &team);
+    let mut session = Session::start(&pc, r#"["project.open_project@1","settings.add_folder@1"]"#);
+    let open = |session: &mut Session| session.call("project_open_project", r#"{"source":"root:team/p"}"#);
+    let opened = open(&mut session);
+    assert!(opened.contains(r#""read_only""#), "{opened}");
+    for (values, locked, said) in [
+        ("", format!(r#"{team},"bus.folder_limt":[]"#), "there is no setting bus.folder_limt"),
+        ("", format!(r#"{team},"bus.folder_limit":["work"]"#), "the value of bus.folder_limit in"),
+        (r#""bus.folder_limit":["work"]"#, team.clone(), "the value of bus.folder_limit in"),
+    ] {
+        rules(values, &locked);
+        not_added(&work.join("other"), said);
+        let why = create("root:team/q").unwrap();
+        assert!(why.contains(said) && why.contains("nothing was run"), "{why}");
+        for answer in [
+            open(&mut session),
+            session.call("settings_add_folder", &format!(r#"{{"path":"{}","kind":"export"}}"#, work.display())),
+        ] {
+            assert!(answer.contains("The machine settings are not used"), "{answer}");
+            assert!(!answer.contains(&pc.base.display().to_string()), "{answer}");
+        }
+    }
+    assert!(!work.join("q").exists() && !work.join("other").exists());
+}
+
 /// An administrator's limit in the user's own folder: whoever renames that folder and puts a link in its place,
 /// or in the place of one above it, does not move the limit.
 #[cfg(target_os = "linux")]

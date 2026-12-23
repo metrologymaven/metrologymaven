@@ -309,8 +309,11 @@ mod tests {
         std::fs::write(&settings, format!(r#"{{"format":"fid-settings/1","values":{{"bus.own_folders":{list}}}}}"#))
             .unwrap();
         // Read while the folder is there: a link in its place now would be refused before anything is opened.
-        let roots =
-            crate::settings::SettingsFiles::new(settings, base.join("none.json")).unwrap().folders().unwrap().roots();
+        let roots = crate::settings::SettingsFiles::new(settings, base.join("none.json"))
+            .unwrap()
+            .folders(false)
+            .unwrap()
+            .roots();
         let root = roots.iter().next().unwrap().clone();
         let io = root_set(&roots).unwrap();
         let options = fid_io_reg::WriteOptions { overwrite: false, max_bytes: 100 };
