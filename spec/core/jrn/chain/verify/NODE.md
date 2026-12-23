@@ -35,7 +35,7 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 ## Requirements
 
 - **REQ-CORE.JRN.CHAIN.VERIFY-001** When `journal.verify_chain@1` runs, the journal shall recompute each entry hash, check each previous-hash link and sequence step, and check each referenced blob's digest, in sequence order.
-- **REQ-CORE.JRN.CHAIN.VERIFY-002** When verification fails, the result shall name the stream, sequence and kind (`hash`, `link`, `sequence`, `blob`, `checkpoint`) of the first failure and stop.
+- **REQ-CORE.JRN.CHAIN.VERIFY-002** When verification fails, the result shall name the stream, sequence and kind (`hash`, `link`, `sequence`, `blob`, `checkpoint`) of the first failure.
 - **REQ-CORE.JRN.CHAIN.VERIFY-003** When verification succeeds, the result shall report `ok` with the number of entries, blobs and checkpoints checked.
 - **REQ-CORE.JRN.CHAIN.VERIFY-004** When a checkpoint is present, verification shall check that its head hash and count equal the chain at its sequence.
 - **REQ-CORE.JRN.CHAIN.VERIFY-005** When `journal.list_entries@1` runs, the journal shall return entry headers filtered by stream, branch, sequence range, command ID and principal kind, in sequence order, at most 1,000 per page with a continuation token.
@@ -46,6 +46,10 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **REQ-CORE.JRN.CHAIN.VERIFY-009** (D-077) When verification succeeds, the result shall report the sequence of the last checkpoint of the journal, if there is one, and the number of verified entries after it; a failed verification shall report neither.
 - **REQ-CORE.JRN.CHAIN.VERIFY-011** If an entry is the first that does not verify and a newer version of the program wrote it (`CORE.JRN.ENTRY` REQ-022), then the failure of a verification and the refusal of a listing shall say so in words, and the refusal shall be `precondition/false`, not damage.
 - **REQ-CORE.JRN.CHAIN.VERIFY-012** An entry of a higher schema version shall count as one of a newer program (REQ-011) only if it follows from the entry before it, the entry after it follows from it, its columns name its hash and neither a checkpoint nor the trusted head contradicts it; else, and if anything before it does not verify, the project shall be called damaged, with the first entry that does not verify, and nobody shall be told that a newer program would help.
+- **REQ-CORE.JRN.CHAIN.VERIFY-013** (D-134) When an entry does not verify, the verification behind `journal.verify_chain@1` shall go on after it and report every entry that does not verify, at most 1,000 of them by name and all of them as a count.
+- **REQ-CORE.JRN.CHAIN.VERIFY-014** (D-134) When entries do not verify, the result shall report as dependants the later entries that name, as an input, an entity which a damaged entry or another dependant has written, and, if the header of a damaged entry is lost, every later entry of its branch.
+- **REQ-CORE.JRN.CHAIN.VERIFY-015** (D-134) If the database of a project opens, then `journal.verify_chain@1` shall run on it, whatever else in the project is damaged.
+- **REQ-CORE.JRN.CHAIN.VERIFY-016** (D-134) When a row of another table names an entry that the journal does not have, the verification shall report it as damage of kind `link`.
 - **REQ-CORE.JRN.CHAIN.VERIFY-010** (D-077) Verification shall check every checkpoint of the journal, whatever their number, in memory that does not grow with it.
 
 ## Acceptance criteria
@@ -60,11 +64,14 @@ The two read commands over the physical journal. `journal.verify_chain@1` recomp
 - **AC-7** (D-077) Given a journal with 65,537 checkpoints, then verification is `ok`, counts them all and reports the last one with the entries after it; with the last of them naming another head, then it fails with kind `checkpoint`.
 - **AC-8** (error path) Given a journal whose last entry has schema version 7 and the hash of its own header, when it is verified and listed, then the failure is at that entry with the reason `unknown_version` and a `note` that a newer version of the program wrote it, and the listing is refused with `precondition/false` and the same words; with the version changed and the old `hash`, then the failure is `hash_mismatch` without a note and the listing is refused with `internal/invariant_violated`.
 - **AC-9** (error path) (REQ-012) Given a journal in which an entry was changed to a higher version with its own new hash, when the entry after it still names the old one, or the entry itself names another one before it, then the failure is `link/broken` at that entry; given an entry of a newer program at the end and a damaged entry before it, when the project is opened for writing, for reading or by `project.open_project@1`, then each refusal names the damaged entry and none says to update the program.
+- **AC-10** (REQ-013, REQ-014) Given a journal in which the payload of entry 4 is cut short, a source blob of entry 8 is missing and one byte of the header of entry 10 is changed, when it is verified, then `failure` names entry 4, the list names 4, 8 and 10, and the dependants are the entries that name what 4 or 8 wrote and every later entry of the branch of 10; with 1,001 damaged entries, then 1,000 are named and 1,001 counted.
+- **AC-11** (REQ-015) Given a project in which one payload is cut short, removed, or its header changed, or a row of `entries` is gone, when `fid journal verify-chain` runs, then it ends with a result that names the entry, and no other command changes the project.
+- **AC-12** (REQ-016) Given a row of `heads`, `entry_blobs`, `idempotency`, `snapshots`, `settings_current` or `checkpoints` whose entry is gone, then the verification fails with kind `link`.
 
 ## Design
 
 - **Registry command(s):**
-  - `journal.verify_chain@1` R0, D0, long-running for large journals; params `{ stream?: StreamId, from_seq?: U64 }`; result `{ ok: bool, failure?: { stream, seq, kind }, checked: { entries, blobs, checkpoints, without_payload } }`.
+  - `journal.verify_chain@1` R0, D0, long-running for large journals; params `{ stream?: StreamId, from_seq?: U64 }`; result `{ ok: bool, failure?: { stream, seq, kind }, damaged?, damage?: [{ seq, kind, reason }], dependants?: { count, first: [seq] }, checked: { entries, blobs, checkpoints, without_payload } }`.
   - `journal.list_entries@1` R0, D0; params `{ stream?, branch?, from_seq?, to_seq?, command?, principal_kind?, page_token? }`; result `{ headers: [EntryHeader], next?: PageToken }`.
 - **Data structures:** `VerifyReport`; `PageToken` (opaque, encodes stream and next sequence).
 - **Algorithm:** stream entries in sequence order with a bounded read buffer; recompute with `entry::hash`; compare links; hash each referenced blob through the store's verify call once per digest (sorted set); compare checkpoints.

@@ -1,0 +1,91 @@
+---
+id: D-134
+title: What a damaged project still allows, and when the layout number rises
+status: accepted
+raised_by: CORE.JRN.CHAIN.VERIFY
+blocks: []
+decide_by: 2026-12-23
+updated: 2026-12-23
+---
+
+# D-134: What a damaged project still allows, and when the layout number rises
+
+**Status: ACCEPTED 2026-12-23, autonomous under D-052. Parts 1, 2 and 5 are built first; "Order of the work" says what is not built.**
+
+## Question
+
+Two things happen to a project folder that no command has done: a file in it is damaged, or a program of another version writes in it. What may a person still do with it, and what does the program tell them?
+
+What it did before this decision, tried on a project of 14 entries by changing one thing at a time:
+
+| Changed | `journal.verify_chain@1` | Reading | Writing |
+|---|---|---|---|
+| The payload of any entry is cut short, also of one that was undone or that only starts a session | **does not run**: `internal_error` | refused | refused |
+| The payload of a command that leads to the head is missing | **does not run** | refused | refused |
+| The payload of another entry is missing | `ok`, with a count | works | works |
+| A source file of an import is cut short or missing | names the entry | works, says nothing | works |
+| A row of `entries` is gone or has another hash or stream | **does not run** | refused | refused |
+| The last entry is gone | "head past the chain" | works, says nothing | **works, and the next entry covers the loss** |
+| One byte in a header is changed | **does not run** | refused | refused |
+| A checkpoint does not fit | names it | works | works |
+| A row of `heads` names an older entry, or a checkpoint is gone | `ok` | works | works |
+| A stored file that no entry names is cut short | `ok` | works | works |
+
+So the command that is there to name the damage is the first one that stops, and the one case in which entries were lost can be written over.
+
+## Decision
+
+### Part 1: the layout number
+
+1. `format` names the layout. **If an entry, a table or a file of the new program cannot be read by the program before it, the layout number rises with it.** The older program then says that a newer version made the project, before it reads anything else, and not that entry 4 is damaged. This holds for the version of an entry header, of the Access Ledger, of the replay record, of a checkpoint body and of the database schema.
+2. Header versions 3 to 6 have not been in any release, so they get one number together: **layout 2**. New projects and copies are made with it.
+3. **The number rises before the first new entry, not when the project is opened.** Whoever only looks at an old project leaves it as it is. The new `format` is written beside the old one and takes its place in one step, so no crash leaves half a file. The number never falls.
+4. A project of an older layout opens for reading and for writing. A program opens no project of a newer layout, also not for reading.
+5. A test holds the pair: the highest header version and the layout number. Whoever raises the first without the second gets a failing test that says why.
+
+### Part 2: damage is named
+
+6. **The verification does not depend on the project being readable.** `journal.verify_chain@1` runs on every project whose database opens.
+7. It goes on after the first damage and names every damaged entry, with kind and reason as before. `failure` stays the first. The list `damage` holds the first 1,000 and `damaged` counts all.
+   - A damaged payload or blob does not break the chain: the next entry follows from the header.
+   - After a damaged header, the hash in its column counts as the hash of the lost entry if the next entry names it. Else the walk goes on at the next entry and that link is named too.
+8. It also names what **depends** on the damage, `dependants`: each later entry that names, as an input, something which a damaged entry or a dependant of it has written, as the headers say; and, if the header itself is lost, each later entry of its branch. That is the most that can depend on it, not a proof that a value is wrong.
+9. A newer entry stays no damage (REQ-011, REQ-012 of the node).
+
+### Part 3: reading a damaged project
+
+10. **A damaged project opens for reading.** Its state is what the sound entries give. An entry whose payload or header is damaged is left out, and so is each one that depends on it. If one more does not apply without them, it is left out as well and counts as a dependant.
+11. **Nobody is given such a state as if it were whole.** Every answer from a damaged project carries the warning that it is damaged, with the first damaged entry and the number of entries left out. A command that names something which a left-out entry wrote is refused with that entry, and not with "not found". Reports, certificates and packages of results say so on the document, or are refused if a value they need was left out.
+12. Nothing is recalculated without a word. A value whose source file is damaged is still the recorded value; the replay says that it cannot be repeated (`NOT_REPLAYABLE`).
+13. A stored file that no entry names, whole or cut short, is no damage and closes nothing. An import that brings the same file again writes it whole.
+
+### Part 4: writing after damage
+
+14. **New work needs an explicit repair.** Opening for writing refuses if an entry, a payload, a checkpoint or the end of the journal is damaged, and names the damage and the command below. If only a blob that a payload names is damaged, writing goes on: that is found when something reads the blob, and opening does not read all files.
+15. The repair is a command, `journal.accept_damage@1`, and an entry like any other: anybody may run it whom the project allows to write (D-072). It names the digest of the list of damage that the caller was shown, so that nobody accepts more than they saw. The entry holds that list. It removes and changes nothing.
+16. After it, the entries left out stay left out, and what depends on them stays refused. The work can be done again with new entries. A verification then says `ok: false` as before, and that the damage was accepted, by which entry. A project that was damaged never verifies as sound.
+17. If the header of the **last** entry is lost, or a checkpoint or the head names a later entry than there is, the repair entry follows the last sound entry and names what was there.
+18. The better repair is a sound copy of the project. If a file with the right hash is put back, the damage is gone, and no entry is needed. The refusal says that first.
+
+### Part 5: what no digest covers
+
+19. These cells of `project.db` can be changed and no verification sees it:
+    - the rows of role `ref` in `entry_blobs`: that one was removed or added. Rows of role `payload` and `source` are checked. To be put into the header with the next header version, as the node already says;
+    - a checkpoint that was removed, and an end of the journal that was removed together with its checkpoints and its row in `heads`. Only something outside the project can show that: a signed checkpoint, a package, another copy;
+    - a row of `heads` that names an older entry of its branch. It is a cache; the journal wins;
+    - `idempotency`, `snapshots`, `settings_current`: derived from entries. No command may take a value from them that it has not compared with the entry they name. `idempotency` is the one in use, and its row is compared with the entry it names before an answer is given from it.
+20. The verification looks for rows that name an entry which is not there, as the replay already does (D-107), and calls them damage of kind `link`.
+
+## Order of the work
+
+Built with this decision: part 1. Then part 2, then part 3, then part 4. Until part 3 is built, a project whose state cannot be read refuses every other command, with the list of part 2 in the refusal. Until part 4 is built, such a project cannot be written, and the refusal says that a sound copy is the way.
+
+## Options
+
+| Option | For | Against |
+|---|---|---|
+| A. **Leave out what is damaged and what depends on it, say so, and go on only after an entry** (chosen) | The rest of the work can be read and exported; nothing doubtful passes as normal | A dependant may in truth be sound, and is refused all the same |
+| B. Refuse the whole project | Simple; nothing wrong is ever shown | One cut file of a session header costs the whole inspection. That was the state before |
+| C. Run the lost commands again | The state would be whole | The arguments were in the lost payload; and a value nobody recorded would stand as recorded |
+| D. Keep the layout number and let the chain check find newer entries | No change of the file | An older program calls the project damaged, and a person looks for a backup instead of an update |
+| E. Raise the number when a project is opened | One place in the code | Looking at an old project with a new program would lock out the old one |
