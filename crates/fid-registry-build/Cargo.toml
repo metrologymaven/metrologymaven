@@ -68,6 +68,8 @@ fid-unc = { path = "../fid-unc" }
 # unc.show_instrument_model@1, unc.bind_instrument_model@1), `fid_unc_inst::command_defs`.
 # Layer engine.
 fid-unc-inst = { path = "../fid-unc-inst" }
+# unc.derive_circle_model@1 (UNC.MODEL.CONTRIB.FEAT).
+fid-unc-fit = { path = "../fid-unc-fit" }
 # The settings each crate declares with `fid_settings!` (CORE.STO.SET), collected into the
 # workspace settings manifest: `fid_bus::policy::fs::fs_settings` (`bus.fs_roots`); and the
 # request commands of CORE.BUS.POL.PROJ (`fid_bus::policy::projection::command_defs`). Layer

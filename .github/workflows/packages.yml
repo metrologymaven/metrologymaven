@@ -21,6 +21,9 @@ on:
       - "fixtures/plat/deploy/silent/**"
       - "docs/cli/first-report.md"
       - "crates/fid-install/**"
+      - "crates/fid-desktop/src/main.rs"
+      - "crates/fid-desktop/src/window.rs"
+      - "crates/fid-desktop/Cargo.toml"
       - "Cargo.lock"
       - "fixtures/rel/pkg*/**"
       - "platform/peruser-layout.toml"
@@ -63,7 +66,7 @@ jobs:
         # they are checked again below as they are shipped.
         run: |
           shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
-          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/linux/with-libraries.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh packaging/*/window.sh
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
@@ -79,19 +82,33 @@ jobs:
           cargo fetch --locked
           # The C runtime goes into the Windows programs: a new computer does not have it.
           [ "$RUNNER_OS" != Windows ] || export RUSTFLAGS="-C target-feature=+crt-static"
-          cargo build --release --locked -p fid-compose -p fid-verify
+          cargo build --release --locked -p fid-compose -p fid-verify -p fid-desktop
           unset RUSTFLAGS
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           time=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)
           packaging/cli-plan.sh "$version" "$time" > plan.json
           case "$RUNNER_OS" in Linux) os=linux ;; Windows) os=win ;; macOS) os=mac ;; esac
-          cargo xtask rel "pkg-$os" --plan plan.json --bin target/release --out dist
+          if [ "$os" != mac ]; then
+            cargo xtask rel "pkg-$os" --plan plan.json --bin target/release --out dist
+          else
+            for p in fid fid-verify; do
+              cargo xtask rel pkg-mac --plan plan.json --bin target/release --package $p --out dist
+            done
+            # The app has libraries without a licence text (ci/licence-texts.txt). It is refused, and for
+            # the tests made all the same, marked. When nothing is missing any more, this says so.
+            code=0
+            cargo xtask rel pkg-mac --plan plan.json --bin target/release --package inspect --out refused 2> refused.txt || code=$?
+            cat refused.txt
+            [ $code -eq 1 ] && grep -q NOTICE-MISSING refused.txt
+            cargo xtask rel pkg-mac --plan plan.json --bin target/release --package inspect --not-for-release yes --out dist
+          fi
       - name: Install, run and remove in containers without a network
         run: |
           set -euo pipefail
           for image in $IMAGES; do
             docker pull -q "$image"
-            packaging/linux/smoke.sh "$image" stub report report --self-check
+            # An app asks for libraries that could not be fetched there.
+            packaging/linux/smoke.sh "$(packaging/linux/with-libraries.sh "$image" stub report)" stub report report --self-check
             packaging/linux/smoke.sh "$image" stub fid-verify fid-verify --self-check
             packaging/linux/smoke.sh "$image" dist fid fid --version
             packaging/linux/smoke.sh "$image" dist fid-verify fid-verify --version
@@ -100,9 +117,19 @@ jobs:
         run: |
           set -euo pipefail
           for image in $IMAGES; do
-            packaging/linux/unattended.sh "$image" stub target/debug/fid-xtask report
+            packaging/linux/unattended.sh "$(packaging/linux/with-libraries.sh "$image" stub report)" stub target/debug/fid-xtask report
             packaging/linux/unattended.sh "$image" dist target/debug/fid-xtask fid fid-verify
           done
+      - name: Install the app and open its window
+        run: |
+          set -euo pipefail
+          ls -l dist
+          for image in $IMAGES; do packaging/linux/window.sh "$image" dist inspect fid-desktop; done
+      - name: Signatures of the packaging key
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq rpm gnupg > /dev/null
+          FID_NEEDS_RPM=1 cargo test --locked -p fid-xtask --test rel_ossign
       - name: Follow the page for the first report with the installed program
         run: |
           set -euo pipefail
@@ -124,6 +151,7 @@ jobs:
         with:
           name: metrologymaven-linux
           path: dist
+          retention-days: 1
           if-no-files-found: error
 
   windows:
@@ -239,6 +267,9 @@ jobs:
         run: |
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid -Program fid -Check --version
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid-verify -Program fid-verify -Check --version
+      - name: Install the app and open its window
+        shell: pwsh
+        run: ./packaging/windows/window.ps1 -Dist dist -Package inspect -Program fid-desktop
       - name: Follow the page for the first report with the installed program
         shell: pwsh
         run: ./packaging/windows/page.ps1 -Dist dist -Xtask target/debug/fid-xtask.exe
@@ -273,6 +304,7 @@ jobs:
         with:
           name: metrologymaven-windows
           path: dist
+          retention-days: 1
           if-no-files-found: error
 
   windows-2022:
@@ -325,13 +357,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir signed other
-          cp target/release/fid target/release/fid-verify signed
-          codesign --force --options runtime --sign - signed/fid signed/fid-verify
-          for p in fid fid-verify; do
-            ! cmp -s "target/release/$p" "signed/$p"
+          cp target/release/fid target/release/fid-verify target/release/fid-desktop signed
+          codesign --force --options runtime --sign - signed/fid signed/fid-verify signed/fid-desktop
+          for p in fid fid-verify fid-desktop; do
+            # With `!` before it a command never ends the script.
+            if cmp -s "target/release/$p" "signed/$p"; then exit 1; fi
             cargo xtask rel same "target/release/$p" "signed/$p"
           done
-          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-signed
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --not-for-release yes --out dist-signed
           for f in dist/*.tar.gz; do cargo xtask rel same "$f" "dist-signed/$(basename "$f")"; done
           # One byte of the program, signed as well.
           cp target/release/fid target/release/fid-verify other
@@ -350,7 +383,7 @@ jobs:
           check() { cargo xtask rel os-check --system macos --manifest signed.json --artefacts "$1" --mode test --publisher adhoc --out "$2"; }
           check dist-signed checks
           printf 'X' | dd of=signed/fid-verify bs=1 seek=100000 conv=notrunc 2> /dev/null
-          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-changed
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --not-for-release yes --out dist-changed
           if check dist-changed checks-changed; then exit 1; fi
           grep -q 'fid-verify.*"signature":"bad"' checks-changed/os-check-macos.json
       - name: Install, run and remove as a user who is not an administrator
@@ -366,6 +399,8 @@ jobs:
           smoke "$share/stub" fid-verify fid-verify --self-check
           smoke "$share/dist" fid fid --version
           smoke "$share/dist" fid-verify fid-verify --version
+      - name: Install the app and open its window
+        run: &window packaging/macos/window.sh dist inspect fid-desktop
       - name: Follow the page for the first report with the installed program
         run: |
           set -euo pipefail
@@ -384,8 +419,12 @@ jobs:
           cp -R stub dist packaging platform target/debug/fid-xtask "$share/work"
           chmod -R a+rX "$share"
           cd "$share/work"
-          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg
-          tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" -C "$share" work
+          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz dist/*.dmg stub/*.tar.gz stub/*.dmg
+          # Everybody with a GitHub account can download what is uploaded here. The app for macOS lacks licence
+          # texts (ci/licence-texts.txt), so its disk image stays on this machine; and so does our tool, which has
+          # no notices either.
+          rm dist/*.dmg
+          tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" dist stub
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: for-macos-26
@@ -396,7 +435,11 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         with:
           name: metrologymaven-macos
-          path: dist
+          # Without the app: it lacks licence texts (ci/licence-texts.txt).
+          path: |
+            dist
+            !dist/*.dmg
+          retention-days: 1
           if-no-files-found: error
 
   macos-newest:
@@ -404,10 +447,17 @@ jobs:
     # The newest Tier 1 version, with the packages built on the oldest.
     needs: macos
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       actions: read
+      contents: read
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: The tool of the tests
+        run: cargo build --locked -p fid-xtask
       - name: Get the packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -415,7 +465,9 @@ jobs:
           set -euo pipefail
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name for-macos-26
           share=$(mktemp -d /tmp/mm-silent.XXXXXX)
-          tar -xzf macos-next.tar.gz -C "$share"
+          mkdir "$share/work"
+          tar -xzf macos-next.tar.gz -C "$share/work"
+          cp -R packaging platform target/debug/fid-xtask "$share/work"
           chmod -R a+rX "$share"
           echo "WORK=$share/work" >> "$GITHUB_ENV"
       - name: Install, run and remove as a user who is not an administrator
@@ -431,4 +483,5 @@ jobs:
         run: |
           set -euo pipefail
           cd "$WORK"
+          # The app itself is tried on macOS 15 only until it may be uploaded; its stub is here.
           packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg

@@ -345,7 +345,10 @@ pub fn render(c: &Contract) -> String {
          It is in `docs` of every `fid` package for Linux and macOS; unpack the `.tar.gz` to get it first. Its exit \
          code is the one of the command, or 2 when it could not start it, for example because it cannot write the \
          log.\n\n\
-         `<program>` is `fid` or `fid-verify`, and `<app>` the name of an app as people see it.\n",
+         `<program>` is `fid` or `fid-verify`, and `<app>` the name of an app as people see it.\n\n\
+         An app also needs libraries of the window system. `dpkg` and `rpm` do not fetch them. Install an app with \
+         `apt-get install -y ./<file>.deb` or `dnf install -y ./<file>.rpm` after the `--`; these use the network if \
+         a library is missing.\n",
     );
     for (os, title) in [("linux", "Linux"), ("macos", "macOS")] {
         for row in c.rows.iter().filter(|r| r.os == os) {

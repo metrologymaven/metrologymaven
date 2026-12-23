@@ -1,7 +1,7 @@
 # Installing the command line
 
-This page covers `fid`, the command line, and `fid-verify`, which only checks result packages. The desktop
-apps are not released yet.
+This page covers `fid`, the command line, and `fid-verify`, which only checks result packages. There is also
+[a first app with a window](#the-app-with-a-window).
 
 **There is no release to download yet, and nothing is signed.** Until there is, a maintainer can build
 the packages below with the `packages` workflow on GitHub (Actions, packages, Run workflow) and pass them
@@ -16,7 +16,7 @@ Check a download first: see [VERIFY.md](../../VERIFY.md).
 | macOS 15 and 26, Apple silicon | `.tar.gz` |
 
 Automatic tests install and run the packages on Windows Server (standing in for Windows 10 and 11), on both
-Ubuntu versions and on macOS 15. Windows 10, Windows 11 and macOS 26 themselves have not been tried yet.
+Ubuntu versions and on macOS 15 and 26. Windows 10 and Windows 11 themselves have not been tried yet.
 
 You need no administrator rights: the `.msi` on Windows and the `.tar.gz` on Linux and macOS install for you
 alone.
@@ -51,6 +51,37 @@ To install on many computers with nobody there to answer, with exit codes and lo
 An upgrade or removal leaves your projects and settings alone. That includes the settings file of the
 computer, if an administrator made one: it stays after the program is removed. Delete it by hand if you no
 longer need it.
+
+## The app with a window
+
+Metrology Maven Inspect compares scanned parts with their nominal shape (3MF). It is new and cannot do much
+yet: it reads no STEP, IGES or STL files, and it opens no project by a double click.
+
+**Wait with it: this version has no start screen yet.** Its entry in the menu is there, but a click on it opens
+nothing. That is planned for the next version.
+
+| System | File | Its entry is in |
+|---|---|---|
+| Windows | `metrologymaven-inspect-….msi` | Start menu |
+| Ubuntu | `sudo apt install ./metrologymaven-inspect-….deb` | menu of programs |
+| Fedora | `sudo dnf install ./metrologymaven-inspect-….rpm` | menu of programs |
+| Linux, for yourself | `.tar.gz`: unpack and run `./install.sh` | menu of programs |
+| macOS | `.dmg`: open it and drag the app to Applications | Applications |
+
+On Linux use `apt` or `dnf`, not `dpkg` or `rpm`: they also fetch the libraries that the window needs. With the
+`.tar.gz` the app says which one is missing. No graphics card is needed.
+
+The app needs a folder for projects, which an administrator allows once for the computer:
+see [step 2 of the first report](../cli/first-report.md#2-allow-two-folders-once-as-administrator).
+
+## The licences of the software in it
+
+Every program contains software of others. `THIRD-PARTY.txt` lists it with the full texts, next to our own licences:
+
+- **Windows:** in the folder of the program, for example `%LOCALAPPDATA%\Programs\Fiducial\fid\licences`.
+- **Ubuntu and Fedora:** `/opt/metrologymaven/fid/licences`.
+- **Linux and macOS, from the `.tar.gz`:** the folder `licences` in what you unpacked and in the installed program.
+- **The app on macOS:** right-click it in Applications, choose Show Package Contents, then `Contents/Resources/licences`.
 
 ## Check the computer and the install
 

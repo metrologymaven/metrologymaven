@@ -4,7 +4,7 @@
 //! Build results are one JSON object per file with os, arch, package and status.
 
 mod builds;
-mod matrix;
+pub(super) mod matrix;
 
 use crate::plat_matrix_tiers::Tier;
 use crate::rel::version::parse_version;
@@ -146,6 +146,8 @@ fn entry(os: &str, arch: &str, package: &str, tier: Tier, version: &str) -> Resu
     let (kind, binary) = match package {
         "fid" => ("cli", package.to_owned()),
         "fid-verify" => ("verify", package.to_owned()),
+        // The window of the first release is a crate of its own name (VIZ.SHELL.DOCK.WINDOW).
+        "inspect" => ("app", "fid-desktop".to_owned()),
         id if app_id(id) => ("app", format!("fid-app-{id}")),
         _ => return Err("invalid package".into()),
     };
@@ -249,7 +251,7 @@ fn finish(result: Result<bool, String>) -> ExitCode {
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
-        Err(e) if e.starts_with("PLAN-") => {
+        Err(e) if e.starts_with("PLAN-") || e.starts_with("PKG-") => {
             eprintln!("{e}");
             ExitCode::FAILURE
         }

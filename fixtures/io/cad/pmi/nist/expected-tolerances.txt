@@ -1,0 +1,340 @@
+# Geometric tolerances that this program reads from the files of NIST (README.md).
+== nist_ctc_01_asme1_ap242-e1.stp sha256:85a5752da05f53c456ca3a9e038c90358e1d5a3141d1f0d6e5f0970f2356e821
+#21 Position 0.75 mm |A|B|C
+#22 Position 0.75 mm |A|B|C
+#26 SurfaceProfile 1.25 mm |A|B|C
+#27 SurfaceProfile 0.5 mm all around |A
+#56 Perpendicularity 1.5 mm |A
+#57 Flatness 0.2 mm
+== nist_ctc_02_asme1_ap242-e2.stp sha256:99a0a2079ddeb64d05c2432cbe931fa17c89da60d8b0bcb0b11bd0ed94fa2e68
+#53 SurfaceProfile 0.1 mm
+#54 Flatness 0.05 mm
+#56 SurfaceProfile 2.5 mm (U) 0 |A|B|C
+#57 SurfaceProfile 2.5 mm (U) 0.5 |A|B|C
+#58 SurfaceProfile 2.5 mm (U) 2.5 |A|B|C
+#59 SurfaceProfile 0.8 mm |G|H|J(L)
+#60 SurfaceProfile 0.8 mm |G|H(L)|J
+#61 SurfaceProfile 0.8 mm |G|H|J
+#62 SurfaceProfile 0.5 mm |D|E(M)|F(M)
+#63 SurfaceProfile 0.5 mm |D|E|F(M)
+#64 SurfaceProfile 0.5 mm |D|E|F
+#65 SurfaceProfile 0.5 mm |D|E(M)|F
+#66 SurfaceProfile 0.75 mm |A|B|C
+#67 SurfaceProfile 0.8 mm |G|H(L)|J(L)
+#68 Perpendicularity dia 0.1 mm(L) |G
+#69 Position dia 0.05 mm |D|E
+#81 Perpendicularity dia 0.05 mm |D
+#82 Perpendicularity dia 0.254000000000003 mm |K
+#83 LineProfile 0.25 mm |A|B|C
+#183 Position dia 1.5 mm(M) |A|B|C
+#184 Position dia 1 mm(L) |A|B|C
+#185 Position dia 0.15 mm(L) |G|H
+== nist_ctc_03_asme1_ap242-e2.stp sha256:196b665776e759282f80fc8fb27d7bceb995df77cf78b7ce48347535a4d6cb5f
+#35 SurfaceProfile 0.0100000000000001 in
+#36 Angularity 0.04000000000016 in |A
+#37 Flatness 0.005 in / 0.25 in x 0.25 in
+#38 SurfaceProfile 0.06000000000024 in |A|B|C
+#39 SurfaceProfile 0.03000000000012 in |A|B|C
+#40 Position dia 0.0500000000002 in(M) |A|B(M)|C(M)
+#41 Position dia 0.0500000000002 in(M) |D|B|C
+#42 Position dia 0.02000000000008 in |A|B
+#43 Position dia 0.06000000000024 in |D|B|C
+#44 Position dia 0.08000000000032 in |D|B|C ?second_frame_alike
+#45 Position 0.03000000000012 in |D|B|C ?no_diameter_sign ?second_frame_alike
+#79 Perpendicularity dia 0.01000000000004 in |A
+#80 Perpendicularity dia 0.01000000000004 in |E
+== nist_ctc_04_asme1_ap242-e1.stp sha256:20b43b54ce25d4ed17cff794084c406e831c687f5b62471d3371eef33669e355
+#18608 Position dia 0.35 mm |A|B|C
+#18715 Position dia 1.5 mm |D|E|F over dia 0.3 mm |D|E
+#18781 SurfaceProfile 2.0 mm |D|G|H over 0.2 mm |D ?callout_says_more
+#18835 SurfaceProfile 0.5 mm |A|B|C
+#18891 tolerance unsupported no_geometry
+== nist_ctc_05_asme1_ap242-e1.stp sha256:59bbc09a34621c03106e4c1b2a5bc909fdb67463117c16c4965ee7a6fe5c1521
+#946 CircularRunout 0.035 in |A-B
+#947 CircularRunout 0.025 in |A-B
+#948 CircularRunout 0.025 in |A-B
+#955 Perpendicularity 0.01 in |C
+#956 Perpendicularity 0.01 in |D
+#960 Concentricity dia 0.03 in |A
+#961 Circularity 0.002 in
+#962 TotalRunout 0.002 in |A
+#963 TotalRunout 0.015 in |B
+#957 tolerance unsupported no_geometry
+== nist_ftc_06_asme1_ap242-e2.stp sha256:b87afb7f25adc0d44d12e182209d50f0b085b533c0742fb8ffd58f4c87403447
+#107 Perpendicularity 0.012000000000048 in |A
+#108 Perpendicularity 0.012000000000048 in |A|B
+#111 Position dia 0.0250000000001 in(M) |C|A|B ?text_at_feature
+#112 Position dia 0.02 in(M) |F ?text_at_datum
+#113 Position dia 0.0250000000001 in(M) |A|B|C
+#114 Position dia 0.0250000000001 in(M) |A|B|C ?text_at_feature
+#133 Position dia 0.01500000000006 in |E|A|B ?text_at_feature
+#134 Position dia 0.01500000000006 in |C|A|B
+#135 Position S dia 0.0250000000001 in |D|B|C
+#136 Position dia 0.01500000000006 in |D|H
+#137 Position dia 0.01500000000006 in |D|G
+#138 Position 0.0250000000001 in |D|C|J
+#139 Position 0.0250000000001 in |D|C|K
+#146 Flatness 0.01000000000004 in
+#147 Flatness 0.0100000000000401 in
+#148 Flatness 0.01000000000004 in
+#337 SurfaceProfile 0.0500000000002 in |D|B|C over 0.01 in |D
+#339 SurfaceProfile 0.0500000000002 in |D|B|C over 0.01 in |D
+#341 SurfaceProfile 0.02000000000008 in |A|B|C
+#342 SurfaceProfile 0.02000000000008 in |A|B|C
+#343 SurfaceProfile 0.04000000000016 in |A|B|C ?text_at_feature
+#344 SurfaceProfile 0.0500000000002 in |D|B|C over 0.01 in |D
+#346 SurfaceProfile 0.0500000000002 in |D|B|C over 0.01 in |D
+#348 tolerance unsupported no_geometry
+== nist_ftc_07_asme1_ap242-e2.stp sha256:aa8115c12e12a99cc439477cbfd222916f9ec629fbb3c9002b18e0c264c9a892
+#13947 SurfaceProfile 0.015 in ?text_at_feature
+#13984 Perpendicularity dia 0.015 in (P) 0.425 in |A ?text_at_datum
+#14025 Position dia 0.02 in (P) 0.425 in |A|B ?text_at_datum
+#14086 Position dia 0.023 in (P) 0.425 in |A|B|C ?text_at_datum
+#14121 SurfaceProfile 0.04 in |A|B|C over 0.01 in |A ?text_at_feature ?text_at_datum
+#14218 Position dia 0.023 in (P) 0.15 in |D|B|C ?text_at_datum
+#14257 Flatness 0.01 in / dia 1.0 in
+#14290 Parallelism 0.03 in |A ?text_at_datum
+#14323 SurfaceProfile 0.06 in |A|B|C ?text_at_datum
+#14391 Position dia 0.05 in (ST) |A|B|C ?text_at_feature ?text_at_datum ?callout_says_more
+#14472 Position dia 0.06 in |A|B|C over dia 0.015 in |A ?text_at_datum
+#14544 Position dia 0.04 in(M) |A|B|C ?second_frame_alike ?text_at_datum
+#14579 Position dia 0.045 in |A|B|C ?second_frame_alike ?text_at_datum
+#14614 SurfaceProfile 0.07 in |A|B|C over 0.015 in |A ?text_at_feature ?text_at_datum
+#14709 Position dia 0.06 in(M) |E|B|C over dia 0.02 in(M) |E|B|C ?text_at_datum
+#14781 Position dia 0.04 in(M) |A|B|C ?second_frame_alike ?text_at_datum
+#14816 Position dia 0.045 in |A|B|C ?second_frame_alike ?text_at_datum
+#14854 SurfaceProfile 0.006 in |A|B|C ?text_at_datum
+#15026 SurfaceProfile 0.03 in |A|B|C over 0.005 in |A|B|C ?text_at_datum ?callout_says_more
+#15076 SurfaceProfile 0.07 in |A|B|C over 0.015 in |A ?text_at_datum ?callout_says_more
+#13917 tolerance unsupported target_is_no_feature
+== nist_ftc_08_asme1_ap242-e1-tg.stp sha256:841a9ac51a32fe25b872f283b0b8770c77fee4e34adc8499f88a6e1bafd8e578
+== nist_ftc_08_asme1_ap242-e2.stp sha256:7b9283b4288d152fd181d76c39285d7c79fbba34fda1e14a41ac4a983f6d68b3
+#59 Position dia 0.03 in |D|B|C ?text_at_feature
+#67 Parallelism 0.015 in (T) |A
+#68 Parallelism 0.015 in (T) |D
+#69 Parallelism 0.03 in (T) (F) |A
+#80 SurfaceProfile 0.06 in |A|B|C
+#81 SurfaceProfile 0.04 in all around |D|E-F
+#82 SurfaceProfile 0.06 in |A|B|C ?text_at_feature
+#83 SurfaceProfile 0.06 in |A|B|C
+#84 SurfaceProfile 0.035 in |D|B|C
+#85 SurfaceProfile 0.05 in |A|B|C
+#86 SurfaceProfile 0.04 in all around |D|B|C over 0.005 in |D|B|C
+#88 SurfaceProfile 0.015 in all around |D|G(M) ?text_at_datum
+#89 SurfaceProfile 0.015 in all around |D|K(M)|L(M) ?text_at_datum
+#90 SurfaceProfile 0.015 in all around |D|H(M)-J(M) ?text_at_datum
+#91 Position dia 0.023 in(M) (F) |A|B|C ?text_at_feature
+#92 Position dia 0.02 in(M) (F) |A|B
+#93 Position dia 0.04 in(M) |D|B|C over dia 0.02 in(M) |D|B|C ?text_at_feature
+#95 Position dia 0.05 in(M) |D|B|C over dia 0.02 in(M) |D|B|C ?text_at_feature
+#97 Position dia 0.05 in(M) |D|B|C over dia 0.02 in(M) |D|B|C ?text_at_feature
+#99 Position dia 0.05 in(M) |D|B|C over dia 0.02 in(M) |D|B|C ?text_at_feature
+#101 Position dia 0.05 in(M) |D|B|C over dia 0.02 in(M) |D|B|C ?text_at_feature
+#103 Flatness 0.015 in
+#104 Flatness 0.015 in ?text_at_feature
+#105 Parallelism 0.02 in |D
+#106 Parallelism 0.03 in |A
+#402 Flatness 0.03 in (F)
+#431 Perpendicularity dia 0.015 in(M) (F) |A
+== nist_ftc_09_asme1_ap242-e1.stp sha256:f1215fe15a78085a9fa78dd81714caf774b59071be92580b04ebfdc19f52a1bd
+#9702 Flatness 0.010000 mm ?unit_not_of_dimensions
+#9733 Perpendicularity dia 0.016000 mm |A ?unit_not_of_dimensions
+#9771 Position dia 0.016000 mm |A|B ?unit_not_of_dimensions
+#9814 Position dia 0.016000 mm(M) |A|B|C ?unit_not_of_dimensions
+#9956 SurfaceProfile 0.050000 mm all around |A|B|C ?unit_not_of_dimensions
+#9994 Position dia 0.030000 mm |A|B|C ?unit_not_of_dimensions
+#10106 SurfaceProfile 0.020000 mm all around |A|F(M) ?unit_not_of_dimensions
+#10159 Position 0.030000 mm(M) |A|B|C ?unit_not_of_dimensions ?no_diameter_sign ?text_at_feature
+#10197 Position dia 0.040000 mm |A|B|C ?unit_not_of_dimensions
+#10229 Perpendicularity dia 0.010000 mm |A ?unit_not_of_dimensions
+#10273 Position 0.010000 mm |A|G|B ?unit_not_of_dimensions
+#10341 Position 0.010000 mm |A|G|H ?unit_not_of_dimensions ?no_diameter_sign
+#10395 Position 0.010000 mm |A|G|H ?unit_not_of_dimensions ?no_diameter_sign
+#10441 SurfaceProfile 0.008000 mm |A|G|H ?unit_not_of_dimensions
+#10499 Position 0.010000 mm |A|G|H ?unit_not_of_dimensions ?no_diameter_sign
+#10539 Position 0.030000 mm |A|G|H ?unit_not_of_dimensions ?no_diameter_sign
+#10569 Perpendicularity dia 0.010000 mm |A ?unit_not_of_dimensions
+#10613 Position dia 0.020000 mm |A|D|B ?unit_not_of_dimensions
+#10659 Position dia 0.025000 mm(M) |A|D(M)|E(M) ?unit_not_of_dimensions
+#10701 Position dia 0.025000 mm(M) |A|D(M)|E(M) ?unit_not_of_dimensions
+#10741 Position dia 0.050000 mm |A|B|C ?unit_not_of_dimensions
+#10783 Position dia 0.030000 mm |A|B|C ?unit_not_of_dimensions
+#10836 Position dia 0.050000 mm (P) 0.260000 mm |A|B|C over dia 0.010000 mm (P) 0.260000 mm |A ?unit_not_of_dimensions
+#10898 Position dia 0.050000 mm (P) 0.260000 mm |A|B|C over dia 0.010000 mm (P) 0.260000 mm |A ?unit_not_of_dimensions
+#10949 Position 0.020000 mm(M) |A|B|C ?unit_not_of_dimensions
+#11011 Position 0.020000 mm |A|B|C ?unit_not_of_dimensions ?no_diameter_sign ?second_frame_alike
+#11069 Position 0.060000 mm |A|B|C ?unit_not_of_dimensions ?no_diameter_sign ?second_frame_alike
+#11101 Perpendicularity dia 0.010000 mm |A ?unit_not_of_dimensions
+#11143 Position 0.060000 mm(M) |A|B|C ?unit_not_of_dimensions ?no_diameter_sign ?text_at_feature
+== nist_ftc_10_asme1_ap242-e2.stp sha256:9d7711f48e81831c5d1838fdac5c11c0de1aa9b61f3c1d67930a7638b3b25e69
+#18527 Flatness 0.2 mm
+#18546 Perpendicularity dia 0.25 mm |A
+#18568 Position dia 0.5 mm |A|B
+#18610 Position dia 0.65 mm |A|B|C
+#18701 SurfaceProfile 1.2 mm |A|B|C
+#18807 Position dia 0.75 mm |A|B|C ?text_at_feature
+#18825 Position 1.0 mm |A|B|C
+#18842 Perpendicularity 0.1 mm |A
+#18873 Symmetry 0.5 mm |A|J
+#18907 SurfaceProfile 1.5 mm all around |A|B|C
+#18938 Perpendicularity 0.25 mm |H ?no_diameter_sign
+#19001 Position dia 0.8 mm |A|B|C ?second_frame_alike
+#19020 Position dia 1.2 mm |A|B|C ?second_frame_alike
+#19042 SurfaceProfile 1.75 mm |A|B|C
+#19060 Straightness 0.2 mm / 15.0 mm ?no_diameter_sign
+#19077 SurfaceProfile 1.2 mm |A|B|C over 0.2 mm |A ?text_at_feature
+#19103 Position dia 0.8 mm |D|B|C ?text_at_feature ?text_at_datum
+#19125 Perpendicularity dia 0.12 mm |D ?text_at_feature ?text_at_datum
+#19144 Position dia 0.8 mm |D|B|C ?text_at_feature ?text_at_datum
+#19163 Perpendicularity dia 0.12 mm |D ?text_at_feature ?text_at_datum
+#19182 Position dia 0.8 mm |D|B|C ?text_at_feature ?text_at_datum
+#19201 Perpendicularity dia 0.12 mm |D ?text_at_feature ?text_at_datum
+#19248 Position dia 0.8 mm |D|E(M)-F(M)-G(M) ?text_at_datum
+#19313 Position dia 1.0 mm(M) |A|B|C
+#19372 Position dia 0.0 mm(L) |H|K|L ?text_at_feature
+#19391 Cylindricity 0.1 mm ?text_at_feature
+#19418 SurfaceProfile 1.0 mm |A|B|C over 0.12 mm |A
+#19460 Position dia 0.8 mm |H|K|L
+#19525 Position dia 0.8 mm |A|B|C ?second_frame_alike
+#19544 Position dia 1.2 mm |A|B|C ?second_frame_alike
+#19674 SurfaceProfile 1.2 mm |A|B|C over 0.15 mm |A
+#19741 Position dia 0.0 mm(M) |A|B|C
+#19760 Cylindricity 0.1 mm
+#18511 tolerance unsupported target_is_no_feature
+#19580 tolerance unsupported no_geometry
+#19617 tolerance unsupported no_geometry
+#19654 tolerance unsupported no_geometry
+== nist_ftc_11_asme1_ap242-e2.stp sha256:20a92edf514ae0989d556f9c7b9f065aed741cfbb361b7fe4cb7938a1eb5c232
+#52 Flatness 0.3 mm (F)
+#53 SurfaceProfile 0.3 mm (F) |A|B ?text_at_datum
+#72 CircularRunout 1.2 mm (F) |A|B ?text_at_feature ?text_at_datum
+#78 Circularity 1.2 mm (F) ?text_at_feature
+== nist_stc_06_asme1_ap242-e3.stp sha256:71777c28da76da0e8a667e4cbe792d5f72c09b5c56440c9744d3d50ca96ecc8d
+#9761 SurfaceProfile 0.05 in |D|B|C over 0.01 in |D ?callout_says_more
+#9853 SurfaceProfile 0.05 in |D|B|C over 0.01 in |D ?callout_says_more
+#9937 Position dia 0.015 in |C|A|B
+#10006 Position dia 0.025 in(M) |C|A|B
+#10068 SurfaceProfile 0.02 in |A|B|C
+#10128 Flatness 0.01 in
+#10183 Flatness 0.01 in
+#10246 Perpendicularity 0.012 in |A
+#10307 Perpendicularity 0.012 in |A|B
+#10369 Flatness 0.01 in
+#10426 SurfaceProfile 0.02 in |A|B|C
+#10498 SurfaceProfile 0.05 in |D|B|C over 0.01 in |D
+#10580 SurfaceProfile 0.04 in |A|B|C
+#10652 SurfaceProfile 0.05 in |D|B|C over 0.01 in |D
+#10736 Position dia 0.015 in |E|A|B
+#10803 Position S dia 0.025 in |D|B|C
+#10898 Position dia 0.025 in(M) |A|B|C
+#10959 Position 0.025 in |B|C
+#11016 Position 0.025 in |B|C
+#11073 Position dia 0.015 in |A|B|C
+#11135 Position dia 0.02 in(M) |F
+== nist_stc_07_asme1_ap242-e3.stp sha256:2dddf9b8894bc241f7ffddf3dc4502baa3d49c374e8784039d14b86473d54832
+#16527 SurfaceProfile 0.015 in ?text_at_feature
+#16680 SurfaceProfile 0.04 in |A|B|C over 0.01 in |A ?text_at_datum
+#16835 Flatness 0.01 in / dia 1 in
+#16868 Parallelism 0.03 in |A ?text_at_datum
+#16882 SurfaceProfile 0.06 in |A|B|C ?text_at_datum
+#17113 SurfaceProfile 0.07 in |A|B|C over 0.015 in |A ?text_at_datum
+#17255 SurfaceProfile 0.03 in |A|B|C over 0.005 in |A|B|C ?text_at_datum
+#17316 SurfaceProfile 0.06 in |A|B|C over 0.01 in |A ?text_at_datum
+#16567 tolerance unsupported type_not_supported
+#16601 tolerance unsupported type_not_supported
+#16652 tolerance unsupported type_not_supported
+#16793 tolerance unsupported type_not_supported
+#16940 tolerance unsupported type_not_supported
+#17012 tolerance unsupported type_not_supported
+#17026 tolerance unsupported composite_part_unsupported
+#17099 tolerance unsupported type_not_supported
+#17226 tolerance unsupported type_not_supported
+#17240 tolerance unsupported composite_part_unsupported
+== nist_stc_08_asme1_ap242-e3.stp sha256:64f24b914910ce8e20c9e4bd59637b4fd155715c7c7b51689466534ed7db1442
+#75 Position dia 0.03000000000012 in |D|B|C
+#93 Parallelism 0.01500000000006 in (T) |D
+#94 Parallelism 0.01500000000006 in (T) |A
+#95 Parallelism 0.03000000000012 in (T) (F) |A
+#96 Position dia 0.02000000000008 in(M) (F) |A|B
+#97 Position dia 0.023000000000092 in(M) (F) |A|B|C
+#98 Position dia 0.04000000000016 in(M) |D|B|C over dia 0.02 in(M) |D|B|C
+#100 Position dia 0.05 in(M) |D|B|C over dia 0.02 in(M) |D|B|C
+#102 Position dia 0.05 in(M) |D|B|C over dia 0.02 in(M) |D|B|C
+#130 Perpendicularity dia 0.01500000000006 in(M) (F) |A
+#193 Parallelism 0.02000000000008 in |D
+#194 Parallelism 0.03000000000012 in |A
+#223 SurfaceProfile 0.06000000000024 in |A|B|C
+#224 SurfaceProfile 0.06000000000024 in |A|B|C
+#225 SurfaceProfile 0.03500000000014 in |D|B|C
+#226 SurfaceProfile 0.06000000000024 in |A|B|C
+#227 SurfaceProfile 0.04000000000016 in all around |D|E
+#228 SurfaceProfile 0.0500000000002 in |A|B|C
+#229 SurfaceProfile 0.04000000000016 in all around |D|B|C over 0.005 in |D|B|C
+#231 SurfaceProfile 0.01500000000006 in all around |D|G(M)
+#232 SurfaceProfile 0.01500000000006 in all around |D|J|H
+#233 SurfaceProfile 0.01500000000006 in all around |D|H(M)-J(M)
+#469 Flatness 0.01500000000006 in
+#470 Flatness 0.01500000000006 in
+#859 Flatness 0.03000000000012 in (F)
+#234 tolerance unsupported no_geometry
+== nist_stc_09_asme1_ap242-e3.stp sha256:737423afcb223b87d92a4ea7646a97d8d55fb21cc24ba2fb72b952336bcf1fad
+#8716 SurfaceProfile 0.02 in all around |A|F(M)
+#8758 Position dia 0.03 in |A|B|C
+#8800 Position 0.02 in(M) |A|B|C
+#8849 Position 0.03 in(M) |A|B|C ?no_diameter_sign ?text_at_feature
+#8889 Position 0.06 in(M) |A|B|C ?no_diameter_sign ?text_at_feature
+#8931 Position 0.01 in |A|G|B
+#8960 Flatness 0.01 in
+#9011 Position dia 0.05 in (P) 0.26 in |A|B|C over dia 0.01 in (P) 0.26 in |A
+#9054 Perpendicularity dia 0.01 in |A
+#9104 SurfaceProfile 0.008 in |A|G|H
+#9142 Position dia 0.04 in |A|B|C
+#9182 Position dia 0.05 in |A|B|C
+#9226 Position dia 0.02 in |A|D|B
+#9265 Position dia 0.016 in(M) |A|B|C
+#9303 Position dia 0.016 in |A|B
+#9334 Perpendicularity dia 0.016 in |A
+#9366 Perpendicularity dia 0.01 in |A
+#9410 Position dia 0.025 in(M) |A|D(M)|E(M)
+#9452 Position 0.06 in |A|B|C ?no_diameter_sign ?second_frame_alike
+#9492 Position 0.02 in |A|B|C ?no_diameter_sign ?second_frame_alike
+#9530 Position dia 0.01 in |A|G|H
+#9570 Position dia 0.03 in |A|B|C
+#9602 Perpendicularity dia 0.01 in |A
+#9742 SurfaceProfile 0.05 in all around |A|B|C
+#9793 Position dia 0.05 in (P) 0.26 in |A|B|C over dia 0.01 in (P) 0.26 in |A
+== nist_stc_10_asme1_ap242-e2.stp sha256:fba4f46cab1ce1402362038036884631b4a41afe1c9efc5681d358c39db7ed5f
+#83 Cylindricity 0.1 mm
+#84 Cylindricity 0.1 mm
+#91 Symmetry 0.5 mm |A|J
+#96 Straightness 0.2 mm / 15 mm ?no_diameter_sign
+#97 Position dia 1 mm(M) |A|B|C
+#98 Position dia 0 mm(L) |D|E|F ?text_at_datum
+#99 Position dia 0 mm(M) |A|B|C
+#107 Perpendicularity dia 0.25 mm |A
+#108 Perpendicularity 0.25 mm |H ?no_diameter_sign ?text_at_feature
+#109 Perpendicularity 0.1 mm |A
+#110 Perpendicularity dia 0.12 mm |D ?text_at_datum
+#111 Perpendicularity dia 0.12 mm |D ?text_at_datum
+#112 Perpendicularity dia 0.12 mm |D ?text_at_datum
+#122 Flatness 0.2 mm
+#163 Position dia 0.65 mm |A|B|C ?text_at_feature
+#164 Position dia 0.75 mm |A|B|C
+#165 Position dia 0.5 mm |A|B
+#166 Position dia 0.8 mm |D|E(M)-F(M)-G(M) ?text_at_datum
+#167 Position dia 0.8 mm |A|B|C ?text_at_feature
+#168 Position 1 mm |A|B|C
+#169 Position dia 0.8 mm |D|B|C ?text_at_datum
+#170 Position dia 0.8 mm |A|B|C ?text_at_feature
+#171 Position dia 0.8 mm |D|E|F ?text_at_datum
+#172 Position dia 0.8 mm |D|B|C ?text_at_datum
+#173 Position dia 0.8 mm |D|B|C ?text_at_datum
+#174 Position dia 0.8 mm (P) 3.2 mm |D|G|B ?text_at_datum
+#175 Position dia 0.8 mm (P) 3.2 mm |D|F|B ?text_at_datum
+#176 Position dia 0.8 mm (P) 3.2 mm |D|E|B ?text_at_datum
+#483 SurfaceProfile 1.2 mm |A|B|C ?text_at_feature
+#484 SurfaceProfile 1.5 mm all around |A|B|C
+#485 SurfaceProfile 1.75 mm |A|B|C
+#486 SurfaceProfile 1.2 mm |A|B|C over 0.2 mm |A ?text_at_feature
+#488 SurfaceProfile 1 mm |A|B|C over 0.12 mm |A ?text_at_feature
+#490 SurfaceProfile 1.2 mm |A|B|C over 0.15 mm |A

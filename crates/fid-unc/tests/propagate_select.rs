@@ -1,12 +1,12 @@
 //! `UNC.PROP.SELECT` on a project in memory: which method, what the statement says, and what is attached.
-//! `crates/fid-compose` runs the commands over the bus. The operator with a kink is a test operator: a real fit is
-//! no operator of a model yet.
+//! `crates/fid-compose` runs the commands over the bus. The operator with a kink is a test operator.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
 use common::*;
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_kunc::contrib::circle::{port, CircleParams, FitMethod, Output};
 use fid_kunc::contrib::product::{Power, ProductParams};
 use fid_kunc::dist::{Distribution, Quantity, UnitCode};
 use fid_kunc::model::{CorrelationGroup, Edge, Endpoint, InPort, InputSourceKind};
@@ -43,7 +43,7 @@ fn commit(w: &World, seed: u32, kind: &str, digest: &str) -> Result<CValue, Prop
 fn statement(answer: &CValue) -> UncertaintyStatement {
     let made = UncertaintyStatement::parse_canonical(&to_canonical_bytes(get(answer, "statement")).unwrap()).unwrap();
     assert_eq!(made.digest().as_str(), text(answer, "statement_digest"));
-    assert_eq!((made.selection_rule(), made.estimate_convention()), (Some("unc-select@1"), Some("est-policy@1")));
+    assert_eq!((made.selection_rule(), made.estimate_convention()), (Some("unc-select@2"), Some("est-policy@1")));
     assert_eq!((made.provenance().principal.as_ref(), made.provenance().proposal), (None, false));
     made
 }
@@ -208,6 +208,9 @@ fn few_readings_without_their_number_are_held_back() {
         let [advice] = texts(&got, "advice").try_into().unwrap();
         assert!(advice.starts_with("a comes from repeated readings") && advice.contains("scaled t"), "{advice}");
     }
+    // What the advice asks for is not taken for a normal distribution: the trials decide.
+    let four = auto(&repeated(Distribution::scaled_t(q(0.0), q(1.5e-7), one).unwrap()));
+    assert_eq!((texts(&four, "why"), statement(&four).method()), (vec!["not_normal".into()], Some(Method::Mcm)));
 }
 
 /// The shares of correlated inputs: r = 0.5 gives two that add up to 1, and an input that lowers the variance has a
@@ -333,14 +336,14 @@ fn an_attached_statement_ends_with_its_results() {
     assert_eq!(attached.of("R-1", "", &stored(own, own)), Ok(None));
     // The same file in another stage is another measurement.
     assert_eq!(attached.of("R-1", "another", &stored(own, other)), Ok(None));
-    // A proposal does not push aside what a person attached, whichever came last. (Without a principal it counts as
-    // answered for here.)
-    let proposal = event.clone();
+    // The last one counts, whoever attached it (D-072).
+    let first = event.clone();
     event.statement = statement(&auto(&w));
-    let answered = event.statement.clone();
+    let last = event.statement.clone();
     attached.restore(event);
-    attached.restore(proposal);
-    assert_eq!(attached.of("R-1", "", &stored(own, other)), Ok(Some(&answered)));
+    assert_eq!(attached.of("R-1", "", &stored(own, other)), Ok(Some(&last)));
+    attached.restore(first);
+    assert_eq!(attached.of("R-1", "", &stored(own, other)), Ok(Some(&made)));
     // A decision names a statement by its digest, also after another one took its place.
     assert_eq!(attached.by_digest(&made.digest()), Some(&made));
     // What cannot be read stops its own result only.
@@ -451,7 +454,13 @@ fn what_is_propagated_linearly_passes_the_comparison() {
 /// uncertainties the last part is nothing and a straight line is good enough; with 20 % each it is not.
 #[test]
 fn a_product_is_linear_only_if_the_uncertainties_are_small() {
-    for (relative, method) in [(1e-4, Method::Lpu), (0.2, Method::Mcm)] {
+    // At 3 % the variance is right to 0.05 %, but the output leans and its mean is not in the middle any more.
+    let cases = [
+        (1e-4, Method::Lpu, vec![]),
+        (0.03, Method::Mcm, vec!["not_normal"]),
+        (0.2, Method::Mcm, vec!["second_order_needed", "not_normal"]),
+    ];
+    for (relative, method, why) in cases {
         let (ua, ub) = (V * relative, relative);
         let one = |value| Quantity { value, unit: UnitCode::One };
         let b = Distribution::normal(one(1.0), one(ub)).unwrap();
@@ -463,12 +472,72 @@ fn a_product_is_linear_only_if_the_uncertainties_are_small() {
         (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), params.to_json());
         let got = auto(&World::new(parts, &["a"]));
         let made = statement(&got);
-        assert_eq!(made.method(), Some(method), "{relative}");
+        assert_eq!(
+            (made.method(), texts(&got, "why")),
+            (Some(method), why.iter().map(|w| w.to_string()).collect()),
+            "{relative}"
+        );
         assert_eq!(number(&got, "y"), V);
         let want = V * relative * (2.0 + relative * relative).sqrt();
         let u = made.u_std().unwrap();
         assert!((u - want).abs() < if method == Method::Lpu { 1e-8 } else { 1e-2 } * want, "{u} {want}");
     }
+}
+
+/// UNC.MODEL.CONTRIB.CIRC AC-5: eight points with u = 1 um each. The least-squares diameter is a weighted sum, with
+/// `2 u / sqrt(8)`; a roundness is not smooth and never below zero.
+#[test]
+fn a_fitted_circle_is_linear_only_with_least_squares() {
+    let with = |points: u8, method, output, kind: &str| {
+        let ports: Vec<String> = (0..points).map(usize::from).map(port).collect();
+        let inputs: Vec<_> = ports.iter().map(|p| (p.as_str(), "length", normal(0.0, 1e-6, M))).collect();
+        let mut parts = budget(&inputs);
+        let directions = (0..points)
+            .map(|i| (std::f64::consts::TAU * f64::from(i) / f64::from(points)).sin_cos())
+            .map(|(y, x)| [x, y]);
+        let params = CircleParams::new(directions.collect(), method, output).unwrap();
+        let (id, version) = fid_kunc::contrib::circle::ALGORITHM_ID.split_once('@').unwrap();
+        let op = &mut parts.operators[0];
+        (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), params.to_json());
+        op.ports_out[0].quantity_kind = kind.into();
+        parts.outputs[0].quantity_kind = kind.into();
+        World::new(parts, &[])
+    };
+    let model = |method, output, kind: &str| with(8, method, output, kind);
+    let got = auto(&model(FitMethod::LeastSquares, Output::Diameter, "length"));
+    let made = statement(&got);
+    assert_eq!((texts(&got, "why").len(), made.method()), (0, Some(Method::Lpu)));
+    assert!((made.u_std().unwrap() / (2e-6 / 8f64.sqrt()) - 1.0).abs() < 1e-14);
+
+    let got = auto(&with(4, FitMethod::MinimumZone, Output::Roundness, "form"));
+    let made = statement(&got);
+    assert_eq!((texts(&got, "why"), made.method()), (vec!["no_derivative".into()], Some(Method::Mcm)));
+    assert_eq!((get(&got, "bias_disclosed"), number(&got, "y").to_bits()), (&CValue::Bool(true), 0));
+    let interval = made.interval().unwrap();
+    // Four points around a square: the roundness is half of |r1 - r2 + r3 - r4|, with the mean u sqrt(2 / pi).
+    let bias = 1e-6 * std::f64::consts::FRAC_2_PI.sqrt();
+    assert!((made.bias().unwrap() / bias - 1.0).abs() < 0.01, "{:?}", made.bias());
+    assert!(interval.low > 0.0 && made.expanded().is_none());
+
+    // Which points carry any other circle depends on the form of the part, which no model has. Such a number holds back
+    // a release and says why, by every command.
+    assert!(texts(&got, "held_back_by").contains(&"form_not_in_model".to_owned()));
+    for method in [FitMethod::MinimumZone, FitMethod::Circumscribed, FitMethod::Inscribed] {
+        let few = [("result", CValue::Str("R-1".into())), ("seed", CValue::Num(7.0)), ("max_trials", CValue::Num(2e4))];
+        let got = with(4, method, Output::Diameter, "length").call(PROPAGATE_MCM, &few).unwrap();
+        for list in ["marks", "held_back_by"] {
+            assert!(texts(&got, list).contains(&"form_not_in_model".to_owned()), "{method:?}: {list}");
+        }
+        let [advice] = texts(&got, "advice").try_into().unwrap();
+        assert!(advice.contains("form of the part") && advice.contains("unc.derive_circle_model@1"), "{advice}");
+    }
+    let got = auto(&with(4, FitMethod::MinimumZone, Output::Diameter, "length"));
+    // No input has the measured value here, which is a doubt of its own.
+    assert_eq!(texts(&got, "held_back_by"), ["form_not_in_model", "value_differs"]);
+    assert_eq!(statement(&got).marks(), [Mark::FormNotInModel, Mark::ValueDiffers]);
+    let got = auto(&model(FitMethod::LeastSquares, Output::Diameter, "length"));
+    assert_eq!(texts(&got, "held_back_by"), ["value_differs"]);
+    assert_eq!(statement(&got).marks(), [Mark::ValueDiffers]);
 }
 
 /// `y = x + s x^2 / u`, with x of the standard uncertainty u around zero.
@@ -518,6 +587,38 @@ fn a_leaning_output_is_not_propagated_linearly() {
         assert!((end - far).abs() < 0.05, "{name}: {end}");
     }
     assert_eq!(statement(&auto(&curved(1e-6, 1e-5))).method(), Some(Method::Lpu));
+}
+
+/// `y = a + 0.001 (x_1^2 + ... + x_60^2)` in standard uncertainties: no term shows, and together they move the mean by
+/// 0.06 u, more than the tolerance of 0.05 u.
+#[test]
+fn many_small_curves_move_the_mean_together() {
+    let names: Vec<String> = (0..60).map(|i| format!("x{i}")).collect();
+    let all: Vec<_> = std::iter::once("a").chain(names.iter().map(String::as_str)).collect();
+    let mut parts = budget(&all.iter().map(|n| (*n, "length", normal(0.0, 1e-6, M))).collect::<Vec<_>>());
+    // x x / k: the length k = 1 mm is a constant, written as a very narrow distribution.
+    parts.inputs.extend(budget(&[("k", "length", normal(1e-3, 1e-12, M))]).inputs);
+    let (id, version) = fid_kunc::contrib::product::ALGORITHM_ID.split_once('@').unwrap();
+    let at = |node: &str, port: &str| Endpoint { node: node.into(), port: port.into() };
+    for name in &names {
+        let powers = [(name.as_str(), 2), ("k", -1)].map(|(port, power)| Power { port: port.into(), unit: M, power });
+        let square = ProductParams::new(1.0, powers.to_vec(), M).unwrap();
+        let mut op = parts.operators[0].clone();
+        op.id = format!("of-{name}");
+        (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), square.to_json());
+        op.ports_in.retain(|p| p.name == *name);
+        op.ports_in.push(InPort { name: "k".into(), ..op.ports_in[0].clone() });
+        parts.edges.push(Edge { from: at("k", "value"), to: at(&op.id, "k") });
+        let old = parts.edges.iter_mut().find(|e| e.from.node == *name).unwrap();
+        *old = Edge { from: at(name, "value"), to: at(&op.id, name) };
+        parts.edges.push(Edge { from: at(&op.id, "y"), to: at("sum", name) });
+        parts.operators.push(op);
+    }
+    let w = World::new(parts, &[]);
+    let lpu = w.call(PROPAGATE_LPU, &[("result", CValue::Str("R-1".into()))]).unwrap();
+    assert_eq!(text(&lpu, "linearity"), "linear_adequate");
+    let got = auto(&w);
+    assert_eq!((texts(&got, "why"), statement(&got).method()), (vec!["not_normal".into()], Some(Method::Mcm)));
 }
 
 /// A t distribution with 5 degrees of freedom has longer tails than the normal one of the same standard uncertainty.
