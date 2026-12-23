@@ -1866,7 +1866,8 @@ mod tests {
             project.elements.insert(id, Element::Mesh(Box::new(mesh)));
         }
         let geometry = Arc::new(GeometryState::new(namespace));
-        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store).unwrap();
+        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store, Default::default())
+            .unwrap();
         let id = |id: Uuid| text(&id.to_string());
         let params = obj([
             ("actual", id(scan)),
@@ -1967,7 +1968,8 @@ mod tests {
         let [namespace, nominal, scan, field] = [1, 2, 3, 4].map(Uuid::from_u128);
         let geometry = Arc::new(GeometryState::new(namespace));
         let project = Project { namespace, ..Default::default() };
-        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store).unwrap();
+        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store, Default::default())
+            .unwrap();
         let corners = [[0., 0., 0.], [0.1, 0., 0.], [0., 0.1, 0.], [0., 0., 0.1]];
         let mesh = |inward: bool| {
             let faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
