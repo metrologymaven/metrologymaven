@@ -1314,6 +1314,84 @@ fn a_feature_moves_with_its_points() {
     assert!(seen > 30, "{seen}");
 }
 
+/// Points that are turned give the feature turned in the same way, for every command, with its sizes and its direction;
+/// a plane feature lies in the turned plane, which is no plane of the axes.
+#[test]
+fn a_feature_turns_with_its_points() {
+    // About (1, 2, 3) by 40 degrees, and then a shift.
+    let (sin, cos) = 40.0_f64.to_radians().sin_cos();
+    let k = [1.0, 2.0, 3.0].map(|x: f64| x / 14.0_f64.sqrt());
+    let turn = |p: &[f64]| -> [f64; 3] {
+        let along = (k[0] * p[0] + k[1] * p[1] + k[2] * p[2]) * (1.0 - cos);
+        let across = [k[1] * p[2] - k[2] * p[1], k[2] * p[0] - k[0] * p[2], k[0] * p[1] - k[1] * p[0]];
+        [0, 1, 2].map(|j| p[j] * cos + across[j] * sin + k[j] * along)
+    };
+    let place = |p: &[f64]| {
+        let q = turn(p);
+        [q[0] + 0.31, q[1] - 0.17, q[2] + 0.23]
+    };
+    let mut seen = 0;
+    for c in commands().filter(|c| !c.curve()) {
+        let points = near(c.primitive);
+        let turned: Vec<[f64; 3]> = points.iter().map(|p| place(p)).collect();
+        let given = required(c);
+        let given_turned: Vec<_> = given
+            .iter()
+            .map(|(key, v)| match v {
+                CValue::Arr(_) => (*key, fid_fit_cmd::nums(&turn(&list(v, &[])))),
+                v => (*key, v.clone()),
+            })
+            .collect();
+        let of = |points: &[[f64; 3]], given: &[(&str, CValue)]| {
+            let body = fit(c, &state(points), given).unwrap_or_else(|e| panic!("{c:?}: {e:?}"));
+            value_of(&body).unwrap().1.clone()
+        };
+        let (a, b) = (of(&points, &given), of(&turned, &given_turned));
+        let name = format!("{:?} {:?}", c.method, c.primitive);
+        let ((from, free), (to, free_turned)) = (place_of(&a), place_of(&b));
+        assert_eq!(from.len(), to.len(), "{name}");
+        for (from, to) in from.iter().zip(&to) {
+            let want = place(from);
+            let w: Vec<f64> = (0..3).map(|j| to[j] - want[j]).collect();
+            let off = match &free_turned {
+                None => w.iter().map(|x| x * x).sum::<f64>().sqrt(),
+                Some((d, slides)) => {
+                    let t: f64 = w.iter().zip(d).map(|(x, y)| x * y).sum();
+                    let rest = w.iter().zip(d).map(|(x, y)| (x - t * y) * (x - t * y)).sum::<f64>().sqrt();
+                    if *slides {
+                        rest
+                    } else {
+                        t.abs()
+                    }
+                }
+            };
+            assert!(off < 5e-7, "{name}: {off:e} m off");
+        }
+        // Directions up to their sign, which is pinned to the axes, and sizes.
+        let same = |a: &[f64], b: &[f64]| {
+            let a = turn(a);
+            let cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            cross.iter().map(|x| x * x).sum::<f64>().sqrt() < 5e-5
+        };
+        if let (Some((a, _)), Some((b, _))) = (&free, &free_turned) {
+            assert!(same(a, b), "{name}: {a:?} {b:?}");
+        }
+        let (CValue::Obj(fa), CValue::Obj(fb)) = (at(&a, &["feature"]), at(&b, &["feature"])) else { panic!() };
+        for (key, x) in &fa {
+            match (x, &fb[key]) {
+                (CValue::Num(x), CValue::Num(y)) => assert!((x - y).abs() < 5e-7, "{name} {key}: {x} {y}"),
+                (CValue::Arr(x), _) if x.len() == 3 && ["d", "n"].contains(&key.as_str()) => {
+                    let [x, y] = [&a, &b].map(|v| list(v, &["feature", key]));
+                    assert!(same(&x, &y), "{name} {key}: {x:?} {y:?}");
+                }
+                _ => {}
+            }
+        }
+        seen += 1;
+    }
+    assert!(seen > 30, "{seen}");
+}
+
 /// The centre is at the height of the points, a plane point that the call names is kept and its distance is said, and so
 /// is a normal that does not suit the points.
 #[test]
