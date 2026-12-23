@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid stats compute-dataset]
 mcp: [stats_compute_dataset]
 journal: [stats.compute_dataset@1]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # RPT.STATS.DSET.MAT: Data-set materialisation, ordering and digest
@@ -52,6 +52,7 @@ Turns a `DataSetDef` into a `DataSet`: per characteristic, the ordered list of u
 - **REQ-RPT.STATS.DSET.MAT-006** The data-set digest shall be SHA-256 over the RFC 8785 canonical JSON of the definition digest, the ordered entries with values written as their IEEE 754 bit patterns, and the exclusions sorted by record ID.
 - **REQ-RPT.STATS.DSET.MAT-007** Materialising the same definition against the same project journal heads and catalog state shall give the same digest on every supported target.
 - **REQ-RPT.STATS.DSET.MAT-008** If the candidate count for one data set exceeds the configured limit (default 10 000 000 [unverified]), then the command shall fail with `stats.dataset_too_large` and return no partial data set.
+- **REQ-RPT.STATS.DSET.MAT-010** A row that the import of a file left out shall keep its place in the order of the readings, as a reading that a user excluded does (D-097); in the order of time, where its place is not known, `without_place` shall count it; every answer shall give the number of such rows (`rows_left_out`), and the digest shall hold their number and places.
 - **REQ-RPT.STATS.DSET.MAT-009** The `DataSet` shall record the journal head of each source project and the catalog snapshot ID it was read from.
 
 ## Acceptance criteria

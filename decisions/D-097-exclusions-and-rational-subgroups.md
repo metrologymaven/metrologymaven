@@ -5,7 +5,7 @@ status: accepted
 raised_by: review of RPT.STATS.SPC.SUB on 2026-12-22
 blocks: []
 decide_by: 2026-12-22
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # D-097: Excluded readings and fixed subgroups
@@ -44,5 +44,7 @@ Readings with an automatic reason, such as `NOT_DECIDABLE` or `NO_VALUE`, are no
 ## Consequences
 
 - Applied on 2026-12-22 in `subgroup_with_gaps` of `fid-stats` and in the data set, limits, chart and capability commands. Their algorithm IDs are at version 2.0.0. Without an exclusion the numbers are those of version 1.0.0.
+- Extended on 2026-12-23: a row that an import left out (`--skip-bad-rows`) keeps its place by the same rule. Before, 25 groups of 5 with one empty value gave other members to every later group, another Cp and signals that were none.
+- Not covered: a file in which every row of a characteristic was left out has no result that could hold their places before the next file.
 - Not covered: a run rule over several points still counts the points on both sides of an excluded reading as consecutive.
 - The requirements and criteria of `RPT.STATS.SPC.SUB` change in the same pull request as the code, so that the leaf never claims what the program does not do.

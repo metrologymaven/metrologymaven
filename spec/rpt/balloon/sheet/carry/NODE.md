@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid report carry-drawing-balloon]
 mcp: [report_carry_drawing_balloon]
 journal: [report.carry_drawing_balloon@1]
-updated: 2026-12-14
+updated: 2026-12-23
 ---
 
 # RPT.BALLOON.SHEET.CARRY: Carry balloons forward to a new drawing revision
@@ -39,7 +39,7 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 **Out** (and which node owns it instead):
 - Importing the new revision and sheet bounds (`RPT.BALLOON.SHEET.IMPORT`)
 - Balloon numbering rules and storage (`RPT.BALLOON.REG`)
-- Detecting moved callouts automatically: not in scope
+- Finding the place to which a callout has moved: not in scope
 
 ## Requirements
 
@@ -48,6 +48,7 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 - **REQ-RPT.BALLOON.SHEET.CARRY-003** If a source balloon's sheet has no mapped target sheet, or its anchor or label lies outside the target sheet bounds, then the system shall not carry it and shall list it in the result as `not_carried` with the reason.
 - **REQ-RPT.BALLOON.SHEET.CARRY-004** If the target revision already has balloons, belongs to a different part revision, or has a sheet that is not ready, then the command shall fail with error `report.carry_target_invalid` and journal nothing.
 - **REQ-RPT.BALLOON.SHEET.CARRY-005** The source revision and its balloons shall remain unchanged.
+- **REQ-RPT.BALLOON.SHEET.CARRY-006** The answer shall name each carried balloon at which the target drawing has another text than the drawing that its characteristic was read from (`changed`), with both texts, and each for which the two cannot be compared (`not_compared`), with the reason.
 
 ## Acceptance criteria
 
@@ -55,12 +56,14 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 - **AC-2** Given revision C whose sheet 2 is 10000 units narrower, then balloons on sheet 2 beyond the new width are listed `not_carried` with reason `off_sheet` and all others are carried.
 - **AC-3** (error path) Given AC-1, when the carry runs again into C, then it fails with `report.carry_target_invalid` and the journal length is unchanged.
 - **AC-4** (replay) Given the journal after AC-1, when replayed in exact mode, then the outcome is `IDENTICAL` and the new balloon IDs are unchanged.
+- **AC-5** Given `vector_bracket.pdf` as revision A with balloons on `60.00 ±0.05` and `18.50 ±0.05`, and `vector_bracket_b.pdf` as revision B, which has `60.30 ±0.02` at the first place, when the balloons are carried from A to B, then `changed` names the first with both texts and `not_compared` is empty; carried on to `vector_bracket_c.pdf`, each balloon is compared with the revision that its characteristic is from.
 
 ## Design
 
 - **Registry command:** `report.carry_drawing_balloon@1(from: DrawingRevId, to: DrawingRevId, sheet_map: Option<Vec<(SheetId, SheetId)>>) -> { carried: Vec<(BalloonId, BalloonId)>, not_carried: Vec<(BalloonId, Reason)>, committed: bool }`: W2, `--json`, `--dry-run`. A dry run makes the same checks and returns `committed: false`; the new IDs it shows are not used afterwards.
 - **Trait:** `BalloonSink { fn list(&self, rev) -> Vec<BalloonView>; fn check_add(&self, sheets: &dyn SheetInfo, rev, &[BalloonView]) -> Result<(), SinkError>; fn commit_add(&mut self, Vec<BalloonView>, &CarryEvent); }`. `check_add` changes nothing; `commit_add` takes only balloons that `check_add` accepted and cannot fail. `BalloonView` holds the ID, number, sheet, characteristic, anchor, label and zone.
 - **Algorithm:** validate target → default sheet map by index → per source balloon in number order: map sheet, bounds check through `SheetInfo`, new ID → `check_add` for all → write the predecessor map → `commit_add` → one event. Everything is checked before the first change, so no step needs a rollback.
+- **Compared:** the revision that a characteristic was read from is the first one of the chain of carries, or the last one on which the balloon was linked to another characteristic. The lines of text below the anchor are compared, white space apart, then the texts right beside them and the notes on units and general tolerances of the whole drawing. It is worked out for each answer and is no part of the event.
 - **Zone:** the drawing zone is copied with the balloon, because it describes the same callout position.
 - **Sheet map:** a map may name any subset of the source sheets, and several source sheets may go to one target sheet. A sheet that is not on its revision, or a source sheet named twice, is `report.bad_params`.
 - **Carry again:** a target whose balloons were all removed has no balloons, so REQ-004 lets a carry run again. `carried_from` keeps the entries of the removed balloons (IDs are never reused).

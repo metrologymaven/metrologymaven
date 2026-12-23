@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid import results-csv]
 mcp: [import_results_csv]
 journal: [import.results_csv@1]
-updated: 2026-11-17
+updated: 2026-12-23
 ---
 
 # IO.RES.CSV.IN: Result table import through a column map
@@ -53,7 +53,7 @@ updated: 2026-11-17
 - **REQ-IO.RES.CSV.IN-009** Each refusal shall say what the person can do next, with the parameter or the change of the table.
 - **REQ-IO.RES.CSV.IN-010** The words of a status column shall count as the claim of the source if they are among the known ones for passed and failed; any other word shall be kept and decide nothing, and the answer shall name it (`status_not_known`).
 - **REQ-IO.RES.CSV.IN-011** When neither a column map nor a reading is given, the command shall store nothing and shall answer with the reading that it recognised as a text (`reading`), with the first three rows and the row that deviates most as they would be stored, and with the complete command that stores exactly that.
-- **REQ-IO.RES.CSV.IN-012** When a reading is given, the command shall read the table by it alone, without recognising anything but allowed deviations (REQ-029), and the journal event shall hold the text of the reading.
+- **REQ-IO.RES.CSV.IN-012** When a reading is given, the command shall read the table by it, without recognising anything but allowed deviations (REQ-029), units that contradict it (REQ-030, REQ-031) and rows that are no results, and the journal event shall hold the text of the reading.
 - **REQ-IO.RES.CSV.IN-013** If a reading was made for a file with other bytes, or the table has no row with its headings, then the import shall fail with `reading_of_another_file` or `reading_headings_missing` and store nothing.
 - **REQ-IO.RES.CSV.IN-014** When a person runs the command at a terminal without a map and without a reading, the program shall show the reading and ask once whether to store it; any answer but yes, any key typed before the question, and any caller that is not at a terminal, shall store nothing.
 - **REQ-IO.RES.CSV.IN-015** When the project holds an earlier import by a reading of a table with the same headings, the command shall offer the columns of that reading in place of the recognised ones and say so; it shall judge the unit, the decimal mark and whether limits are limits by the new table, and name the columns of limits that the earlier reading does not have, or why the table would be refused without it.
@@ -65,12 +65,16 @@ updated: 2026-11-17
 - **REQ-IO.RES.CSV.IN-022** If a result takes its unit of length from the table or from the caller and its name can be that of an angle, then the answer shall name the result, its line and the unit on a line of its own.
 - **REQ-IO.RES.CSV.IN-023** When a number of a workbook that is no whole number of 16 digits or more has more than 15 significant digits, the import shall read the number with 15, as a spreadsheet shows it, and the answer shall name how many there are and the first with both numbers. Whole numbers of that length, such as those of parts, shall keep their digits.
 - **REQ-IO.RES.CSV.IN-024** If a sheet, a row or a column that is read is hidden in the workbook, or the format of a number shows a percent sign, a scale or a text beside it that is not the unit of the row, then the answer shall say so for each such format with the first place; if the format shows another length than the unit of the row, whoever stated that unit, or degrees, or a percent sign beside the unit %, the import shall refuse the row.
-- **REQ-IO.RES.CSV.IN-025** Without a map, a unit in a column shall be read by its known spelling and the answer shall name each spelling that was changed; a word such as `none` shall mean no unit; a word that differs by one letter from a unit of length or an angle shall be refused; any other word shall be kept and named as unknown.
+- **REQ-IO.RES.CSV.IN-025** Without a map, a unit in a column, in a heading or above the headings shall be read by its known spelling and the answer shall name each spelling that was changed; a word such as `none` shall mean no unit; a word that differs by one letter from a unit of length or an angle shall be refused; any other word shall be kept and named as unknown.
 - **REQ-IO.RES.CSV.IN-026** If the results have several units, then the answer shall count the results of each of the first 15 units in one line, say how many more units there are, and show the first result of each.
 - **REQ-IO.RES.CSV.IN-027** If results have no unit because their names are those of angles, then the answer shall name them.
 - **REQ-IO.RES.CSV.IN-028** Without a map, a number with a unit behind it, as the reports of this program write it, shall be read if the unit is that of its row, and refused if it is not; a word such as `none` below a nominal or a limit shall count as an empty cell.
 - **REQ-IO.RES.CSV.IN-029** If the numbers below the limits are allowed deviations by the numbers of their rows, or can be and no row shows that they are limits, then an import by a reading shall fail with `limits_are_deviations`, also by one without `file`; an import without a map or a reading shall leave them out and say which of the two it is with a line; an import by a map shall read them and say so. If a row can be read both ways and other rows show limits, or more rows hold their value than are in doubt and no value without a nominal is more than 100 times as large as both of its limits, then its limits shall be kept and the answer shall count such rows and name the first line.
 - **REQ-IO.RES.CSV.IN-019** Every row shall be held against both meanings, limits and allowed deviations, by its nominal or, without one, by its value; rows that show the one beside rows that show the other shall be refused; limits on both sides of zero whose values lie outside shall not be taken as limits unless other rows of the table or most results of the same characteristic show it; a value of exactly 0 shall count only beside other values between the limits; rows that sum up others shall take part only where a map reads them.
+- **REQ-IO.RES.CSV.IN-030** If a line above the headings names a unit of length that is not the one the reading states for the whole table, or if the reading states none, then an import by that reading shall fail and name the line and both units; for a reading without `file`, a unit of length in any remark above the headings shall count too.
+- **REQ-IO.RES.CSV.IN-031** Nothing being converted, the unit of a row, whoever stated it, shall be held against each unit that the heading of a number in that row names: if both are lengths, both angles or both of other known kinds and they differ, or if one of them is no known unit, then the import shall refuse the row, however the table is read. A row in a unit of another kind, such as degrees below `Actual [mm]`, shall be read. If two headings of numbers name different units, or with a map the caller gives another unit than a heading names, then the import shall refuse the table.
+- **REQ-IO.RES.CSV.IN-032** The unit in the heading of a limit or a nominal alone shall not be given to a value whose row names none.
+- **REQ-IO.RES.CSV.IN-033** When rows are left out, each stored result shall say how many rows of its characteristic were left out right before it, and behind it if it is the last one of its characteristic in the file; a row that names no characteristic shall count for every one, and an empty line for none.
 
 ## Acceptance criteria
 
@@ -87,6 +91,8 @@ updated: 2026-11-17
 - **AC-11** (error path) Given `Characteristic,Actual,Nominal` with the row `Bore,10,01`, or `Feature,Nominal,Actual` with `Bore,10,5` and `Pin,9,95`, then the table is refused.
 - **AC-12** Given a table whose reading was changed by hand and stored, when another file with the same headings is imported without a reading, then the changed reading is offered, bound to the new file.
 - **AC-13** (error path) Given an earlier reading with the unit mm and a table with the same headings below `Units: inch`, when the table is imported without a reading, then inch is offered; given a table with a line `Units: inch` between its rows after millimetres, then it is refused.
+- **AC-14** (error path) Given `Characteristic;Part;Actual;Unit;Lower limit [mm];Upper limit [mm];Status` with the row `Bore;1;5.1;dm;1;10;OK`, or nm, uin or `Hundertstel` in place of dm, then the row is refused; with deg or N it is read.
+- **AC-15** (error path) Given a reading without `file` that was made for a table below `Units: mm`, when it is used for the same table below `Units: inch`, then the import is refused and names the line.
 
 ## Design
 

@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid report propose-balloons]
 mcp: [report_propose_balloons]
 journal: [report.propose_balloons@1]
-updated: 2026-12-14
+updated: 2026-12-23
 ---
 
 # RPT.BALLOON.AUTO.PROPOSE: Batched balloon and characteristic proposal command
@@ -55,6 +55,8 @@ Turns a 2D drawing into a numbered list of proposed balloons and characteristics
 - **REQ-RPT.BALLOON.AUTO.PROPOSE-009** An OCR candidate that lies on a text of the PDF shall have no effect on any proposal.
 - **REQ-RPT.BALLOON.AUTO.PROPOSE-010** If a callout got a balloon after the list was made that is not from the list, then the system shall refuse the adoption of its proposal with `report.proposal_stale`.
 - **REQ-RPT.BALLOON.AUTO.PROPOSE-011** If a sheet has another size than when the list was made, then the system shall refuse the adoption of its proposals with `report.proposal_stale`.
+- **REQ-RPT.BALLOON.AUTO.PROPOSE-012** If the balloon at a callout was carried from a drawing with another text there, then the callout shall be proposed with the remark `callout_changed`.
+- **REQ-RPT.BALLOON.AUTO.PROPOSE-013** A ready characteristic shall hold the text of the drawing, its area, its origin and, for a callout such as `4X`, the number of features.
 
 ## Acceptance criteria
 

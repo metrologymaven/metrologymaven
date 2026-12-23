@@ -20,7 +20,7 @@ determinism: D0
 cli: [fid report export-balloon-pack]
 mcp: [report_export_balloon_pack]
 journal: [report.export_balloon_pack@1]
-updated: 2026-12-14
+updated: 2026-12-23
 ---
 
 # RPT.BALLOON.AUTO.EXPORT: Quick ballooned-PDF and AS9102 Form 3 starter pack export
@@ -55,6 +55,7 @@ Gives job shops immediate Day-1 output from 2D drawing ballooning in a single co
 - **REQ-RPT.BALLOON.AUTO.EXPORT-006** The ballooned PDF shall begin with the imported drawing file, byte for byte.
 - **REQ-RPT.BALLOON.AUTO.EXPORT-007** Where a characteristic asks for something that has no column of its own, its row shall state it as text in `Also required`.
 - **REQ-RPT.BALLOON.AUTO.EXPORT-008** If a file of the pack exists already, then the command shall fail with `report.export_exists` and leave it as it is.
+- **REQ-RPT.BALLOON.AUTO.EXPORT-009** If the drawing has another text at a carried balloon than the drawing that its characteristic was read from, then the command shall fail with `report.callout_changed`, name the balloon and both texts, and write nothing; where the two texts are the same or cannot be compared, the row shall say from which revision the requirement is and which of the two it is.
 
 ## Acceptance criteria
 
@@ -64,6 +65,7 @@ Gives job shops immediate Day-1 output from 2D drawing ballooning in a single co
 - **AC-4** Given a balloon zone `=1+1` and a characteristic named `=CMD|'/C calc'!A0`, then the CSV neutralises both and has no cell that a spreadsheet could take for a formula.
 - **AC-5** Given three of the balloons with results and `include_unmeasured` false, then the CSV has these three rows with the texts of the formatter, their decisions and their labels, and the PDF still has all 15 balloons.
 - **AC-6** (error path) Given a drawing revision without balloons, then the command fails with `report.no_balloons` and writes no files.
+- **AC-7** (error path) Given balloons that were carried to a drawing with another text at one of them, then the command fails with `report.callout_changed` and writes no files; when that balloon is linked to the characteristic of the new text, then the CSV has the new requirement for it and names the earlier revision in the other rows.
 
 ## Design
 
@@ -83,7 +85,7 @@ Gives job shops immediate Day-1 output from 2D drawing ballooning in a single co
   - A result with a marker is a text with the marker, and an angle in degrees, minutes and seconds is a text with its unit.
   - CSV has no types. A spreadsheet that opens the file directly can still take a text such as `10-32` for a date. Importing the columns as text avoids that.
   - A characteristic without a result has the decision `not_evaluated`, or no row if `include_unmeasured` is false.
-- **Errors:** `io.root_violation`, `report.not_found`, `report.no_balloons`, `report.drawing_not_pdf`, `report.balloon_outside_sheet`, `report.export_exists`, `report.export_name_invalid`, `report.export_partial`, `report.bad_params`, and those of `RPT.BALLOON.AUTO.TEXT` for a PDF that cannot be read.
+- **Errors:** `io.root_violation`, `report.not_found`, `report.no_balloons`, `report.drawing_not_pdf`, `report.balloon_outside_sheet`, `report.callout_changed`, `report.export_exists`, `report.export_name_invalid`, `report.export_partial`, `report.bad_params`, and those of `RPT.BALLOON.AUTO.TEXT` for a PDF that cannot be read.
 - **Determinism:** D0.
 - **Performance budget:** 100-balloon drawing pack exported in < 250 ms [unverified].
 - **Crate:** `fid-report` (module `balloon::auto_export`) and `fid-report-out` (module `balloon_pack`), because the export roots belong to the latter, which depends on the former.
