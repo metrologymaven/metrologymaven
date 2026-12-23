@@ -206,6 +206,9 @@ fn doubt(code: &str) -> String {
         "poor_fit" => "The parts fit badly in it.".to_owned(),
         fid_align::OLD_321_ORIGIN => format!("{}.", fid_align::OLD_321_ORIGIN_WORDS),
         "actual_not_an_input" => "It was made from another scan.".to_owned(),
+        "input_in_doubt" => {
+            "A feature that it was made from is in doubt: the value of that feature in the project says why.".to_owned()
+        }
         "alignment_without_inputs" => {
             "It was made from numbers only, so nothing shows that it belongs to this scan.".to_owned()
         }

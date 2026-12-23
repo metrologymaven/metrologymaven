@@ -171,6 +171,10 @@ fn placed(doubts: &[String]) -> String {
         "coarse_alignment" => "The alignment is only a rough one.".to_owned(),
         "poor_fit" => "The parts fit badly in the alignment.".to_owned(),
         "actual_not_an_input" => "The alignment was made from another scan.".to_owned(),
+        "input_in_doubt" => {
+            "A feature that the alignment was made from is in doubt: the value of that feature in the project says why."
+                .to_owned()
+        }
         "alignment_without_inputs" => {
             "The alignment was made from numbers only, so nothing shows that it belongs to this scan.".to_owned()
         }

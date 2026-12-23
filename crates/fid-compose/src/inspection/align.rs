@@ -243,8 +243,17 @@ pub(crate) struct Placed {
 
 /// The points are not among the data that the alignment was made from.
 const NOT_AN_INPUT: &str = "actual_not_an_input";
+/// A feature that the alignment was made from is in doubt: not proven to be the best one, made by an older method that
+/// did not look at everything, or made from such a one. `project.show_value` of the feature says which.
+const IN_DOUBT: &str = "input_in_doubt";
 /// The alignment was made from numbers only, so nothing says which part it belongs to.
 const NO_INPUTS: &str = "alignment_without_inputs";
+
+fn in_doubt(view: &dyn StateView, r: &fid_align::ElementRef) -> bool {
+    let entity = EntityId::new(r.digest.as_str()).ok().and_then(|id| view.entity(&id));
+    entity
+        .is_some_and(|e| e.kind == fid_fit_cmd::FEATURE_VALUE_KIND && fid_construct_cmd::shape::doubt(e.body).is_some())
+}
 
 impl Placed {
     /// What a result says about it; `chosen` tells how it came to apply.
@@ -353,6 +362,9 @@ impl Poses {
         } else if actual.is_some() && !data.iter().any(from) {
             warnings.push(NOT_AN_INPUT);
         }
+        if data.iter().any(|r| in_doubt(view, r)) {
+            warnings.push(IN_DOUBT);
+        }
         match placed {
             Transform::Rigid(pose) => Ok(Some(Placed { id, pose, stamp, warnings })),
             Transform::Similarity(_) => Err(no("alignment_not_rigid: a scaled alignment changes the distances").into()),
@@ -448,4 +460,39 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
         set.register(def, Box::new(handler))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A cylinder of eight points that an older version made: nobody looked for others through them.
+    #[test]
+    fn a_feature_in_doubt_is_one_for_the_alignment() {
+        struct One(EntityId, V);
+        impl StateView for One {
+            fn entity(&self, id: &EntityId) -> Option<fid_bus::handler::EntityRef<'_>> {
+                let kind = fid_fit_cmd::FEATURE_VALUE_KIND;
+                (*id == self.0).then_some(fid_bus::handler::EntityRef { id: &self.0, kind, body: &self.1 })
+            }
+            fn head(&self) -> fid_canon::Digest {
+                fid_canon::Digest([0; 32])
+            }
+            fn setting(&self, _: &fid_bus::handler::SettingKey) -> Option<V> {
+                None
+            }
+        }
+        let digest = fid_types::Digest::from_bytes([7; 32]);
+        let of = |rules: &str| {
+            let v = format!(
+                r#"{{"algorithm":"fit.cylinder.ls@1.0.0","params":{{"constraints":{{}}}},"stats":{{"max":0,"min":0,"n":8}}{rules}}}"#
+            );
+            One(EntityId::new(digest.as_str()).unwrap(), fid_canon::parse(v.as_bytes()).unwrap())
+        };
+        let r = fid_align::ElementRef { id: Uuid::from_u128(1), digest };
+        assert!(in_doubt(&of(""), &r));
+        assert!(!in_doubt(&of(r#","rules":{"version":2}"#), &r));
+        assert!(!in_doubt(&of(""), &fid_align::ElementRef { digest: fid_types::Digest::from_bytes([8; 32]), ..r }));
+    }
 }

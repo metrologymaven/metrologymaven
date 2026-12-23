@@ -55,6 +55,7 @@ fn words(warning: &str) -> String {
         COARSE_WARNING => "rough alignment".into(),
         POOR_FIT => "poorly fitting alignment".into(),
         "actual_not_an_input" => "aligned with other data".into(),
+        "input_in_doubt" => "aligned with a feature in doubt".into(),
         "alignment_without_inputs" => "alignment from typed numbers".into(),
         other => other.replace('_', " "),
     }
