@@ -48,6 +48,7 @@ Imports delimited text point tables, from a dozen nominal points typed in a spre
 - **REQ-IO.CLOUD.ASCII-004** Decimal numbers shall be parsed to f64 with correct rounding.
 - **REQ-IO.CLOUD.ASCII-005** By default the exporter shall write the shortest decimal form that re-imports to the identical f64; when `digits=n` is given, it shall write n decimals and record `n` in the journal.
 - **REQ-IO.CLOUD.ASCII-006** The exporter shall write exactly the selected attribute columns in the requested order, with an optional header row.
+- **REQ-IO.CLOUD.ASCII-007** If two headings of a table fit the same field other than the label, such as the x of the nominal and of the measured points, then the command shall propose no mapping and refuse with `mapping_required`, naming both headings.
 
 ## Acceptance criteria
 
@@ -59,6 +60,7 @@ Imports delimited text point tables, from a dozen nominal points typed in a spre
 - **AC-6** Given a point set of 1,000 seeded random f64 points exported with defaults and re-imported, then all coordinates are bit-identical; with `--digits 3`, the journal records `digits: 3`.
 - **AC-7** Given a seeded 10^7-line XYZ file, when imported, then the import streams through `PointSink` and peak resident memory stays below 1.5 GiB [unverified until measured].
 - **AC-8** (replay) Given the journal of AC-1, when replayed exactly, then `IDENTICAL`.
+- **AC-9** (error path) Given a table with the headings `X Soll;Y Soll;Z Soll;X Ist;Y Ist;Z Ist`, then the import fails `mapping_required` with and without `confirm_mapping`, and with `map` `x=3,y=4,z=5` it reads the measured points.
 
 ## Design
 

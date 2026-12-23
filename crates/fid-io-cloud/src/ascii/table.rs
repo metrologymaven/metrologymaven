@@ -301,8 +301,21 @@ impl ColumnMap {
     pub fn propose(headings: &[String]) -> Result<ColumnMap, String> {
         let mut map = ColumnMap::default();
         for (i, heading) in headings.iter().enumerate() {
-            if let Some(field) = Field::of_heading(heading).filter(|f| map.column(*f).is_none()) {
-                map.0.push((field, i));
+            let Some(field) = Field::of_heading(heading) else { continue };
+            match map.column(field) {
+                None => map.0.push((field, i)),
+                // Such as a nominal and a measured one. The first would be as good a guess as the second.
+                Some(first) if field != Field::Label => {
+                    let name = |i: usize| format!("`{}` (column {i})", headings.get(i).map_or("", String::as_str));
+                    return Err(format!(
+                        "{} and {} both can be {}. Say which columns to read with the option `map`, by number from 0 \
+                         or by heading, such as x=1,y=2,z=3. A table with nominal and measured values has both",
+                        name(first),
+                        name(i),
+                        field.as_str()
+                    ));
+                }
+                Some(_) => {}
             }
         }
         for triple in [[Field::Nx, Field::Ny, Field::Nz], [Field::R, Field::G, Field::B]] {
@@ -327,6 +340,17 @@ impl ColumnMap {
         }
         self.0.sort_unstable();
         Ok(self)
+    }
+}
+
+impl ColumnMap {
+    /// The map in words, with the heading of each column.
+    pub fn in_words(&self, headings: &[String]) -> String {
+        let of = |(field, column): &(Field, usize)| {
+            let heading = headings.get(*column).map_or("", String::as_str);
+            format!("{} from `{heading}`", field.as_str())
+        };
+        self.0.iter().map(of).collect::<Vec<_>>().join(", ")
     }
 }
 

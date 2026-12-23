@@ -47,6 +47,9 @@ Imports ASCII and binary STL into GEO triangle meshes and exports meshes back to
 - **REQ-IO.MESH.STL-003** The reader shall store f32 coordinates widened exactly to f64 before unit conversion and shall record source precision `f32`.
 - **REQ-IO.MESH.STL-004** When a mesh is exported, the writer shall produce binary STL by default and ASCII when `encoding=ascii`, and the export report shall include the f32 precision report.
 - **REQ-IO.MESH.STL-005** The importer shall read a 10-million-triangle binary STL in under 5 s on the reference hardware [unverified until measured].
+- **REQ-IO.MESH.STL-006** When a closed body of an imported mesh is inside out, the reader shall turn its triangles round and warn `mesh_turned`, a closed shell that faces the other way within the box around a larger body counting as a hollow in it (`hollows_in_mesh`).
+- **REQ-IO.MESH.STL-007** If triangles of an imported mesh contradict each other about their outer side, or more than two meet at an edge so that the bodies cannot be told apart, then the reader shall leave them as they are and warn `triangles_against_each_other` or `facing_not_checked`.
+- **REQ-IO.MESH.STL-008** If a mesh is not closed and the normals of most of its triangles that have one point against the order of their corners, then the import shall fail with `normals_contradict`.
 
 ## Acceptance criteria
 
@@ -58,6 +61,8 @@ Imports ASCII and binary STL into GEO triangle meshes and exports meshes back to
 - **AC-6** Given the mesh from AC-1, when exported to binary STL and re-imported, then all coordinates are bit-identical.
 - **AC-7** Given a seeded 10^7-triangle binary STL generated at test time, when imported on reference hardware, then wall time < 5 s (benchmark, not a unit test gate until hardware is fixed).
 - **AC-8** (replay) Given the journal of AC-1 and the same source file, when replayed exactly, then the outcome is `IDENTICAL`.
+- **AC-9** Given a closed block written inside out and a scan whose top is 0.05 mm high, when the scan is compared with the imported block, then the top is at +0.05 mm, as with the block written the right way round, and the import warns `mesh_turned`.
+- **AC-10** (error path) Given one open triangle whose normal points against the order of its corners, then the import fails `normals_contradict`; with a zero normal it succeeds.
 
 ## Design
 
@@ -81,6 +86,7 @@ Synthetic cubes and broken variants under `fixtures/io/mesh/stl/` (CC-BY-4.0, ge
 
 - Whether the importer should weld coincident vertices into an indexed mesh is a SCAN processing choice; this leaf keeps triangle soup to stay lossless.
 - Build: the stored payload stays triangle soup. `staged::decode`, through which every command reads imported geometry, joins vertices with equal coordinates (no tolerance, nothing moves), because holes, connected parts and edge normals need shared vertices.
+- Build: whether an imported mesh is inside out is looked at in every import, because the reader does not know the role. For 10 million triangles that share no corner by number this took 7.8 s in a release build on a shared cloud machine, on top of the reading that REQ-005 is about. The normals of PLY and OBJ files are not compared with the order of the corners.
 
 ## Children
 

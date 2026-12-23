@@ -26,11 +26,11 @@ updated: 2026-12-13
 
 ## Purpose
 
-The bus-side guard for file-system parameters. Agents and scripts never pass raw paths (CONSTITUTION §3, D-012); they pass a handle `root:<root_id>/<relative path>` to an approved import or export root configured by an administrator. The resolver canonicalises the path, refuses anything outside the root (including through links), refuses extensions the command does not allow, and refuses overwrite for `write_root` effects. Humans in a desktop app or an upgraded CLI session may pass raw paths. This is defence in depth behind the surface gate in `AUTO`.
+The bus-side guard for file-system parameters. Agents and scripts never pass raw paths (CONSTITUTION §3, D-012); they pass a handle `root:<root_id>/<relative path>` to an approved import or export root configured by an administrator. The resolver canonicalises the path, refuses anything outside the root (including through links), refuses extensions the command does not allow, and refuses to replace a file for `write_root` effects unless the command declares `overwrite` and the caller sets it (D-136). Humans in a desktop app or an upgraded CLI session may pass raw paths. This is defence in depth behind the surface gate in `AUTO`.
 
 ## Scope
 
-**In:** the `FileHandle` type and grammar; detection of raw paths in `path_like` parameters; resolution and canonicalisation; root containment after symlink, junction and `..` resolution; per-command extension allowlist; no-overwrite for `write_root`; folder targets, including the read-only folder target with its bounded entry listing and member reads, and the listing of an import root's child folders; refusal reasons.
+**In:** the `FileHandle` type and grammar; detection of raw paths in `path_like` parameters; resolution and canonicalisation; root containment after symlink, junction and `..` resolution; per-command extension allowlist; no overwrite for `write_root` unless the caller asks for it, and its limits; folder targets, including the read-only folder target with its bounded entry listing and member reads, and the listing of an import root's child folders; refusal reasons.
 **Out:** configuring roots (an A0 setting in `CORE.STO.SET`); the CLI/MCP pre-send gate and pickers (`AUTO.SURF.ROOTS`, `AUTO.CLI.GATE`); crash-safe writes into the root (`CORE.STO`); off-machine destinations (`CORE.BUS.POL.EGRESS`); what the content of a folder means (the command that reads it, for example the template package rules of `CORE.PRJ.TPL.PKG`).
 
 ## Requirements
@@ -64,12 +64,13 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **REQ-CORE.BUS.POL.FS-027** When the folder comes from a human's raw path, the bus shall apply REQ-012 to REQ-021 without the root-kind rule, the hard-link rule and the root extension list, and give that path, as the person gave it, as the handle text.
 - **REQ-CORE.BUS.POL.FS-028** `ReadFolder`, `RootFolders`, their listings and their refusals shall never expose a path the policy derived; they give the handle or root ID, entry names, entry kinds and counts only (REQ-010).
 - **REQ-CORE.BUS.POL.FS-029** If a call carries, in a parameter declared `path_like`, a handle that can name neither a file or folder below a root nor a root itself, then the bus shall return `policy` with reason `outside_root` for a `..` segment and `bad_handle` otherwise, before it files a request or runs the command.
+- **REQ-CORE.BUS.POL.FS-030** If the caller has set `overwrite` and the existing target is not an ordinary writable file, lies outside the approved export roots or lies in the folder of a project, then the system shall refuse with `policy` before the command computes anything, and leave the target as it is.
 
 ## Acceptance criteria
 
 - **AC-1** Given fixture `fixtures/core/bus/pol/fs/tree` (a temporary root with files, a symlink pointing outside, a junction on Windows, and `..` cases) and `fixtures/core/bus/pol/fs/cases.csv` (at least 40 handle strings with expected outcome), when each is resolved on Linux, Windows and macOS in CI, then every outcome matches.
 - **AC-2** (error path) Given an MCP agent passing `C:\data\part.stl` or `/home/u/part.stl`, then `policy` / `raw_path_refused`; given a CLI session not upgraded, the same; given an upgraded human CLI session, then the raw path is accepted.
-- **AC-3** (error path) Given an export handle to an existing file under a `write_root` command, then `would_overwrite` and nothing is written.
+- **AC-3** (error path) Given an export handle to an existing file under a `write_root` command without `overwrite`, then `would_overwrite` and nothing is written; with `overwrite`, the file is replaced and the journal names the digest of the old one; with `overwrite` and a link, a read-only file or a file in the folder of a project, nothing is written.
 - **AC-4** (error path) Given `root:imports/../../etc/passwd`, then `outside_root`.
 - **AC-5** Given the fixture tree with an export root `work`, when an agent resolves the folder target `root:work/p1` and calls `create_new`, then the folder exists below the root; a second `create_new` on the same handle gives `would_overwrite`; `root:work/../p1` gives `outside_root`; `root:work/.fid-copy-0a1b` gives `bad_handle`; a raw path from the agent gives `raw_path_refused`.
 - **AC-6** (error path) Given a folder target whose last component is a symbolic link (on Windows, a junction), whether its target lies inside or outside the root, when `create_new` or `open_project` runs, then `outside_root` and nothing is created or opened; given a link swapped in after resolution, the same.

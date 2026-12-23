@@ -48,6 +48,8 @@ Imports the mesh objects of a 3MF package (ZIP with OPC parts and a 3D model XML
 - **REQ-IO.MESH.TMF-003** If the model XML contains a DOCTYPE or external entity, then the import shall fail with `xml_forbidden_construct`.
 - **REQ-IO.MESH.TMF-004** Build-item and component transforms shall be recorded as frames on the imported meshes and shall not be baked into coordinates.
 - **REQ-IO.MESH.TMF-005** When a mesh is exported, the writer shall declare the unit `millimeter` unless the caller names another, and re-import shall reproduce coordinates within one ulp of the declared-unit decimal values written.
+- **REQ-IO.MESH.TMF-006** When a closed body of an imported mesh is inside out, the reader shall turn its triangles round and warn `mesh_turned`, a closed shell that faces the other way within the box around a larger body counting as a hollow in it (`hollows_in_mesh`).
+- **REQ-IO.MESH.TMF-007** If triangles of an imported mesh contradict each other about their outer side, or more than two meet at an edge so that the bodies cannot be told apart, then the reader shall leave them as they are and warn `triangles_against_each_other` or `facing_not_checked`.
 
 ## Acceptance criteria
 
@@ -57,6 +59,7 @@ Imports the mesh objects of a 3MF package (ZIP with OPC parts and a 3D model XML
 - **AC-4** (error path) Given `fixtures/io/mesh/tmf/doctype.3mf`, then fails `xml_forbidden_construct`.
 - **AC-5** Given `fixtures/io/mesh/tmf/two_items_transformed.3mf`, then two meshes are imported, each with a frame equal to its build transform, and raw vertex coordinates equal the file's.
 - **AC-6** Given AC-1's mesh exported and re-imported, then coordinates match within one ulp.
+- **AC-7** Given an object whose triangles face inwards, when it is imported, then they face outwards and the import warns `mesh_turned`.
 
 ## Design
 

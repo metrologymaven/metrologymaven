@@ -46,6 +46,8 @@ Imports the geometry part of Wavefront OBJ (vertices, normals, polygonal faces) 
 - **REQ-IO.MESH.OBJ-002** The reader shall resolve negative (relative) indices, and if any index resolves outside the vertex list, then the import shall fail with `malformed` naming the line.
 - **REQ-IO.MESH.OBJ-003** Statements the reader does not import shall be counted by keyword in the import report, and the reader shall never open a file referenced by `mtllib`.
 - **REQ-IO.MESH.OBJ-004** OBJ coordinates shall be parsed as f64 with correct rounding, and the exporter shall write shortest round-trip decimal forms so that export and re-import is bit-identical.
+- **REQ-IO.MESH.OBJ-005** When a closed body of an imported mesh is inside out, the reader shall turn its triangles round and warn `mesh_turned`, a closed shell that faces the other way within the box around a larger body counting as a hollow in it (`hollows_in_mesh`).
+- **REQ-IO.MESH.OBJ-006** If triangles of an imported mesh contradict each other about their outer side, or more than two meet at an edge so that the bodies cannot be told apart, then the reader shall leave them as they are and warn `triangles_against_each_other` or `facing_not_checked`.
 
 ## Acceptance criteria
 
@@ -54,6 +56,7 @@ Imports the geometry part of Wavefront OBJ (vertices, normals, polygonal faces) 
 - **AC-3** Given `fixtures/io/mesh/obj/with_mtl.obj` referencing `missing.mtl` and using `usemtl`, `vt`, then import succeeds, no file-open of `missing.mtl` is recorded by the test's file-system mock, and the report counts `mtllib:1, usemtl:2, vt:24`.
 - **AC-4** (error path) Given `fixtures/io/mesh/obj/bad_index.obj` (`f 1 2 99` with 8 vertices), then fails `malformed{line: 10}`.
 - **AC-5** Given AC-1's mesh exported and re-imported, then coordinates are bit-identical.
+- **AC-6** Given a closed block written inside out and a scan whose top is 0.05 mm high, when the scan is compared with the imported block, then the top is at +0.05 mm, as with the block written the right way round, and the import warns `mesh_turned`.
 
 ## Design
 

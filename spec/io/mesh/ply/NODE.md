@@ -49,6 +49,8 @@ Imports PLY files in all three encodings (ASCII, binary little-endian, binary bi
 - **REQ-IO.MESH.PLY-004** If the header declares more elements than the body holds, then the import shall fail with `truncated_file`.
 - **REQ-IO.MESH.PLY-005** When a mesh or point set with f64 coordinates is exported to binary PLY with `precision=double` and re-imported, the coordinates shall be bit-identical.
 - **REQ-IO.MESH.PLY-006** Elements other than `vertex` and `face` shall be skipped and listed in the import report with their counts.
+- **REQ-IO.MESH.PLY-007** When a closed body of an imported mesh is inside out, the reader shall turn its triangles round and warn `mesh_turned`, a closed shell that faces the other way within the box around a larger body counting as a hollow in it (`hollows_in_mesh`).
+- **REQ-IO.MESH.PLY-008** If triangles of an imported mesh contradict each other about their outer side, or more than two meet at an edge so that the bodies cannot be told apart, then the reader shall leave them as they are and warn `triangles_against_each_other` or `facing_not_checked`.
 
 ## Acceptance criteria
 
@@ -59,6 +61,7 @@ Imports PLY files in all three encodings (ASCII, binary little-endian, binary bi
 - **AC-5** Given `fixtures/io/mesh/ply/with_edges.ply` (extra `edge` element), then import succeeds and the report lists `dropped: edge × 12`.
 - **AC-6** (error path) Given a header with `element vertex 99999999999`, then the import fails `limit_exceeded` before allocating.
 - **AC-7** (replay) Given the journal of AC-2, when replayed exactly, then `IDENTICAL`.
+- **AC-8** Given a closed block written inside out and a scan whose top is 0.05 mm high, when the scan is compared with the imported block, then the top is at +0.05 mm, as with the block written the right way round, and the import warns `mesh_turned`.
 
 ## Design
 

@@ -90,6 +90,26 @@ pub struct StlImportResult {
     pub encoding: StlEncoding,
     /// Untrusted 80-byte binary header or ASCII solid name.
     pub header_text: UntrustedText,
+    /// Triangles whose normal in the file points as their corners say, and those where it points the other way.
+    pub normals: Normals,
+}
+
+/// The normals of an STL file against the order of the corners of its triangles. Those that are zero count for
+/// neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Normals {
+    pub with: u64,
+    pub against: u64,
+}
+impl Normals {
+    fn add(&mut self, normal: [f32; 3], corners: [[f32; 3]; 3]) {
+        let [a, b, c] = corners.map(|p| p.map(f64::from));
+        let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let along = n[0] * f64::from(normal[0]) + n[1] * f64::from(normal[1]) + n[2] * f64::from(normal[2]);
+        self.with += u64::from(along > 0.);
+        self.against += u64::from(along < 0.);
+    }
 }
 
 /// Export options for [`write_stl`].
@@ -247,6 +267,7 @@ fn parse_binary_body<R: Read>(
     let mut remaining = n64;
     let mut byte_pos = BINARY_PREAMBLE_LEN as u64;
     let mut next_v = 0u64;
+    let mut normals = Normals::default();
 
     while remaining > 0 {
         let batch = usize::try_from(remaining.min(CHUNK_RECORDS as u64)).unwrap_or(CHUNK_RECORDS);
@@ -259,6 +280,8 @@ fn parse_binary_body<R: Read>(
             let v0 = [read_le_f32(rec, 12, rec_pos)?, read_le_f32(rec, 16, rec_pos)?, read_le_f32(rec, 20, rec_pos)?];
             let v1 = [read_le_f32(rec, 24, rec_pos)?, read_le_f32(rec, 28, rec_pos)?, read_le_f32(rec, 32, rec_pos)?];
             let v2 = [read_le_f32(rec, 36, rec_pos)?, read_le_f32(rec, 40, rec_pos)?, read_le_f32(rec, 44, rec_pos)?];
+            let normal = [0, 4, 8].map(|off| read_le_f32(rec, off, rec_pos).unwrap_or(0.));
+            normals.add(normal, [v0, v1, v2]);
             builder.push_vertex_f32(v0, scale, budget, rec_pos).map_err(|e| map_build_err(e, rec_pos))?;
             builder.push_vertex_f32(v1, scale, budget, rec_pos).map_err(|e| map_build_err(e, rec_pos))?;
             builder.push_vertex_f32(v2, scale, budget, rec_pos).map_err(|e| map_build_err(e, rec_pos))?;
@@ -274,7 +297,7 @@ fn parse_binary_body<R: Read>(
     let built = builder
         .build_mesh(frame, budget, Position::byte(byte_pos))
         .map_err(|e| map_build_err(e, Position::byte(byte_pos)))?;
-    Ok(StlImportResult { built, encoding: StlEncoding::Binary, header_text: decode_header_text(header80) })
+    Ok(StlImportResult { built, encoding: StlEncoding::Binary, header_text: decode_header_text(header80), normals })
 }
 
 fn read_exact_io<R: Read>(reader: &mut R, mut dst: &mut [u8], mut at: u64) -> Result<(), IoError> {
@@ -326,6 +349,7 @@ fn parse_ascii_bytes(
     let mut line_no: u32 = 0;
     let mut offset: usize = 0;
     let mut tri_verts: [[f32; 3]; 3] = [[0.0; 3]; 3];
+    let (mut normal, mut normals) = ([0.0f32; 3], Normals::default());
 
     while offset < bytes.len() {
         line_no = line_no.saturating_add(1);
@@ -372,8 +396,8 @@ fn parse_ascii_bytes(
                     if tokens.len() != 5 || !tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("normal")) {
                         return Err(IoError::Malformed { at, reason: "expected_facet_normal" });
                     }
-                    for &coord_tok in tokens.get(2..5).unwrap_or(&[]) {
-                        let _ = parse_ascii_f32(coord_tok, at)?;
+                    for (n, coord_tok) in normal.iter_mut().zip(tokens.get(2..5).unwrap_or(&[])) {
+                        *n = parse_ascii_f32(coord_tok, at)?;
                     }
                     state = AsciiState::InFacet;
                 } else if kw.eq_ignore_ascii_case("endsolid") {
@@ -408,6 +432,7 @@ fn parse_ascii_bytes(
                     }
                     state = AsciiState::InLoop(count + 1);
                 } else if tokens.len() == 1 && kw.eq_ignore_ascii_case("endloop") {
+                    normals.add(normal, tri_verts);
                     let v0 =
                         builder.push_vertex_f32(tri_verts[0], scale, budget, at).map_err(|e| map_build_err(e, at))?;
                     let v1 =
@@ -436,7 +461,7 @@ fn parse_ascii_bytes(
     }
 
     let built = builder.build_mesh(frame, budget, end_pos).map_err(|e| map_build_err(e, end_pos))?;
-    Ok(StlImportResult { built, encoding: StlEncoding::Ascii, header_text: UntrustedText::new(&solid_name) })
+    Ok(StlImportResult { built, encoding: StlEncoding::Ascii, header_text: UntrustedText::new(&solid_name), normals })
 }
 
 // ------------------------------------------------------------------ public read entry points
@@ -969,7 +994,7 @@ impl Reader for StlReader {
         // unit_required (since STL declares no unit) and records the resolved LengthUnit in
         // SourceProvenance. Callers materialize metres via decode_staged_mesh_payload.
         let frame = FrameRef::from_bytes([0u8; 16]);
-        let decoded = read_stl_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
+        let mut decoded = read_stl_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
         drop(raw);
 
         if let Ok(ver) = VersionToken::new("1.0") {
@@ -997,6 +1022,22 @@ impl Reader for StlReader {
             if let Ok(code) = Code::new("non_manifold_edges") {
                 report.warn(&code, None, &UntrustedText::new(&decoded.built.counts.non_manifold_edges.to_string()));
             }
+        }
+
+        let (turned, closed) = crate::outward::outward(&decoded.built.mesh, report);
+        if let Some(turned) = turned {
+            decoded.built.mesh = turned;
+        }
+        let Normals { with, against } = decoded.normals;
+        if !closed && against > with {
+            let why = format!(
+                "the file contradicts itself about which side is outside: at {against} of {} triangles the normal \
+                 points one way and the order of the corners the other, and the mesh is not closed, so nobody can \
+                 tell which is right. A deviation could have the wrong sign. Export the part again, from another \
+                 program if need be, or as STEP",
+                with + against
+            );
+            return Err(sink.reject("normals_contradict", None, [why]));
         }
 
         // The header of a binary file says which program wrote it, not what the part is.

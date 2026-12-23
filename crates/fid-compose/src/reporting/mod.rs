@@ -314,8 +314,12 @@ impl Host {
         // The policy of the bus: the folder is approved for exports and takes this kind of file.
         // Asked before the report is filled in, which can take minutes.
         let dry = dry || flag(args, "preview");
+        // How many tables a report has is known only afterwards, so every table of an earlier export counts.
+        let earlier = if self.def.id == trimmed(csv::EXPORT_CSV) { self.tables_there(id, name) } else { vec![] };
         let files = if self.def.id == trimmed(csv::EXPORT_CSV) {
-            vec![format!("{name}-meta.json"), format!("{name}-01.csv")]
+            let mut files = vec![format!("{name}-meta.json"), format!("{name}-01.csv")];
+            files.extend(earlier.iter().filter(|(n, _)| *n > 1).map(|(_, file)| file.clone()));
+            files
         } else {
             vec![name.to_owned()]
         };
@@ -335,6 +339,14 @@ impl Host {
             return Err(bad("limit_exceeded: the report is too large for one journal entry"));
         }
         let written = self.write(&request, &sink, who(ctx), dry)?;
+        // Beside the new tables they would look like part of the same report.
+        let own = |file: &String| written.files.iter().any(|w| w.name.as_str() == file);
+        if let Some((_, left)) = earlier.iter().find(|(_, file)| !own(file)) {
+            return Err(bad(format!(
+                "nothing was written: {left} is of an earlier export with more tables and would stay beside the new \
+                 ones. Take it away, or give another name with --base"
+            )));
+        }
         let result = self.result(&report, &written, dry)?;
         let Some((event, file)) = written.prepared else {
             return Ok(HandlerOutcome::with_result(vec![], Some(result)));
@@ -345,6 +357,15 @@ impl Host {
         let mut outcome = HandlerOutcome::with_result(vec![event], Some(result));
         outcome.prepared.push(file);
         Ok(outcome)
+    }
+
+    /// The tables that an earlier export with this name left in the folder, by their number.
+    fn tables_there(&self, root: &str, base: &str) -> Vec<(usize, String)> {
+        let Some(root) = fid_bus::policy::fs::RootId::new(root).and_then(|id| self.roots.get(&id)) else {
+            return Vec::new();
+        };
+        let named = (1..=fid_report_out::sheet::csv::MAX_TABLES).map(|n| (n, format!("{base}-{n:02}.csv")));
+        named.filter(|(_, file)| root.path().join(file).symlink_metadata().is_ok()).collect()
     }
 
     /// The files of the export under temporary names, or in a dry run only what they would be.

@@ -199,7 +199,11 @@ impl import::Reader for Codec {
         if model.ignored_extensions > 0 {
             report.count(&TypeName::new("mesh.ignored_extension").map_err(|_| bad("type"))?, model.ignored_extensions);
         }
+        // Of each object once, however often it is placed.
+        let mut looked: std::collections::BTreeMap<*const _, Option<fid_geo_types::Mesh>> = Default::default();
         for (item, name) in model.items.iter().zip(names(&model.items)) {
+            let key = std::sync::Arc::as_ptr(&item.geometry);
+            let turned = looked.entry(key).or_insert_with(|| crate::outward::outward(&item.geometry.mesh, report).0);
             let name = UntrustedText::new(&name);
             // Each occurrence owns a frame chain. The payload embeds the
             // untransformed object mesh in metres, not a world-space copy.
@@ -216,7 +220,7 @@ impl import::Reader for Codec {
                     bytes.extend(n.to_le_bytes());
                 }
             }
-            bytes.extend(crate::stl::encode_staged_mesh_payload(&item.geometry.mesh));
+            bytes.extend(crate::stl::encode_staged_mesh_payload(turned.as_ref().unwrap_or(&item.geometry.mesh)));
             report.count(&TypeName::new("mesh.vertex").map_err(|_| bad("type"))?, item.geometry.counts.vertices);
             report.count(&TypeName::new("mesh.face").map_err(|_| bad("type"))?, item.geometry.counts.faces);
             sink.add_entity("geo.mesh", &name, &bytes, at, report)?;

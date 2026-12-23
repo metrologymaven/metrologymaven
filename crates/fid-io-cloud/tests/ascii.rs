@@ -84,6 +84,7 @@ fn ac2_a_proposed_mapping_waits_for_confirmation() {
     assert_eq!(e.code(), "mapping_not_confirmed");
     let said = e.to_string();
     assert!(said.contains("`label=0,x=1,y=2,z=3`") && said.contains("`confirm_mapping`: true"), "{said}");
+    assert!(said.contains("x from `x`"), "{said}");
     p.dry_run = true;
     let plan = bench.prepare(&command, &p).unwrap();
     assert!(plan.events().is_empty());
@@ -96,6 +97,31 @@ fn ac2_a_proposed_mapping_waits_for_confirmation() {
     let plan = bench.prepare(&command, &params("nominal_10.csv", LengthUnit::Mm, options)).unwrap();
     check_nominal(&bench, &plan);
     assert!(journal(&plan).contains(r#""mapping":"label=0,x=1,y=2,z=3""#));
+}
+
+/// The nominal columns come first in most tables with both. Read as the scan, they show a perfect part.
+#[test]
+fn a_table_with_nominal_and_measured_columns_proposes_nothing() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("both", &[&command]);
+    for (i, headings) in ["X Soll;Y Soll;Z Soll;X Ist;Y Ist;Z Ist", "X;Y;Z;X;Y;Z", "x [nominal];y;z;x [actual];b;c"]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("both{i}.csv");
+        std::fs::write(bench.dir.join("in").join(&name), format!("{headings}\n1;2;3;1.1;2.1;3.1\n")).unwrap();
+        for sure in [false, true] {
+            let options = [("role", text("actual")), ("confirm_mapping", CValue::Bool(sure))];
+            let e = bench.prepare(&command, &params(&name, LengthUnit::Mm, options)).unwrap_err();
+            assert_eq!(e.code(), "mapping_required", "{headings}");
+            let said = format!("{e} {e:?}");
+            assert!(said.contains("both can be x") && said.contains("`map`"), "{said}");
+        }
+        // Given, the measured ones are read.
+        let options = [("role", text("actual")), ("map", text("x=3,y=4,z=5"))];
+        let plan = bench.prepare(&command, &params(&name, LengthUnit::Mm, options)).unwrap();
+        assert_eq!(points(&read(&bench, &plan).1), [[0.0011, 0.0021, 0.0031]]);
+    }
 }
 
 #[test]

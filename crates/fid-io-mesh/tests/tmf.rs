@@ -193,6 +193,27 @@ fn registered() {
     assert_eq!(large.event().entities.len(), 1);
     let again = prepare(&own, &parse(r#"{"source":"root://in/again.3mf"}"#), None).unwrap_err();
     assert_eq!((again.code, again.limit), ("limit_exceeded", Some("alloc")));
+    // A cube that is inside out is turned round, and is then the same mesh.
+    let mut item = load("cube_mm").unwrap().items.remove(0);
+    fs::write(out.join("right.3mf"), write(std::slice::from_ref(&item), Some(LengthUnit::Mm)).unwrap()).unwrap();
+    let mut built = (*item.geometry).clone();
+    let faces = built.mesh.triangles().map(|[a, b, c]| [a, c, b]).collect::<Vec<_>>();
+    let (vertices, attrs) = (built.mesh.vertices().clone(), built.mesh.vertex_attrs().clone());
+    built.mesh = fid_geo_types::Mesh::new(built.mesh.frame(), vertices, attrs, faces).unwrap();
+    item.geometry = Arc::new(built);
+    fs::write(out.join("turned.3mf"), write(&[item], Some(LengthUnit::Mm)).unwrap()).unwrap();
+    let [right, turned] = ["right", "turned"].map(|name| {
+        let mut stored = fid_io_reg::env::import::MemoryBlobs::default();
+        let source = parse(&format!(r#"{{"source":"root://in/{name}.3mf"}}"#));
+        let plan = prepare(&own, &source, Some(&mut stored)).unwrap();
+        // The mesh is by far the largest of what is stored.
+        let mesh = stored.blobs.into_values().max_by_key(Vec::len).unwrap();
+        (format!("{:?}", plan.report().to_cvalue()).contains("mesh_turned"), mesh)
+    });
+    assert_eq!((right.0, turned.0), (false, true));
+    assert_eq!(right.1, turned.1);
+    // 8 points and 12 triangles.
+    assert!(right.1.len() >= 8 * 24 + 12 * 12, "{}", right.1.len());
     let many = vec![load("cube_mm").unwrap().items.remove(0); 1001];
     fs::write(out.join("many.3mf"), write(&many, Some(LengthUnit::Mm)).unwrap()).unwrap();
     let many = fid_io_reg::env::import::ImportParams::from_value(&parse(r#"{"source":"root://made/many.3mf"}"#), false);

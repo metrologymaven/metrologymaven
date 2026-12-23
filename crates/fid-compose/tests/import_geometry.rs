@@ -143,6 +143,28 @@ fn scan(n: usize) -> (Vec<Point>, Vec<[usize; 3]>) {
     (points, triangles)
 }
 
+/// The least and the largest deviation of the scan from the nominal in `file`.
+fn off_from(base: &Path, file: &str, actual: &str, alignment: &str) -> (V, f64, f64) {
+    let mm = ("unit", s("mm"));
+    // Nothing in an OBJ file says what it is.
+    let command = if file.ends_with(".obj") { "import.mesh_obj@1" } else { "import.file@1" };
+    let made = commit(base, command, &[("source", s(&format!("root:src/{file}"))), mm]);
+    let compared = commit(
+        base,
+        "compare.surface_cad@1",
+        &[
+            ("actual", s(actual)),
+            ("nominal", s(&imported(&made))),
+            ("alignment", s(alignment)),
+            ("method", s("shortest")),
+            ("max_distance", V::Num(0.001)),
+            ("max_angle", V::Num(3.0)),
+        ],
+    );
+    let V::Obj(fields) = &compared else { panic!() };
+    (made, number(&fields["report"], "min"), number(&fields["report"], "max"))
+}
+
 /// 3-2-1 on the bottom, front and left side of the block, measured on the scan `mesh`.
 fn align(base: &Path, mesh: &str) -> String {
     let made = commit(base, "align.run_rps_vector@1", &six_points(mesh));
@@ -210,6 +232,51 @@ fn an_imported_scan_aligns_to_an_imported_nominal_and_shows_its_known_offset() {
     let field = output(&compared);
     let counts = bins(&base, &field, &[-0.0000001, 0.0000001, 0.0000499, 0.0000501]);
     assert_eq!(counts, [0., points.len() as f64 - 121., 0., 121., 0.]);
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// A deviation is positive outside of the nominal, whichever way round its triangles are written.
+#[test]
+fn a_nominal_that_is_inside_out_does_not_turn_the_sign() {
+    let base = start("inside-out");
+    let (points, triangles) = scan(10);
+    fs::write(base.join("in/scan.ply"), ply(&points, &triangles)).unwrap();
+    let source = [("source", s("root:src/scan.ply")), ("unit", s("mm"))];
+    let actual = imported(&commit(&base, "import.file@1", &source));
+    let alignment = align(&base, &actual);
+    let (points, right) = block(SIZE, 4);
+    let turned: Vec<_> = right.iter().map(|&[a, b, c]| [a, c, b]).collect();
+    for (name, triangles) in [("right", &right), ("turned", &turned)] {
+        fs::write(base.join(format!("in/{name}.stl")), stl(&points, triangles)).unwrap();
+        fs::write(base.join(format!("in/{name}.ply")), ply(&points, triangles)).unwrap();
+        let corners = points.iter().map(|[x, y, z]| format!("v {x} {y} {z}\n"));
+        let sides = triangles.iter().map(|[a, b, c]| format!("f {} {} {}\n", a + 1, b + 1, c + 1));
+        fs::write(base.join(format!("in/{name}.obj")), corners.chain(sides).collect::<String>()).unwrap();
+        for ending in ["stl", "ply", "obj"] {
+            let (made, low, high) = off_from(&base, &format!("{name}.{ending}"), &actual, &alignment);
+            assert!((high - HIGH / 1000.).abs() < 1e-7 && low.abs() < 1e-7, "{name}.{ending}: {low} {high}");
+            assert_eq!(format!("{made:?}").contains("mesh_turned"), name == "turned", "{made:?}");
+        }
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// An open mesh cannot be asked where its outside is. If its own normals say the opposite, nobody knows.
+#[test]
+fn an_open_mesh_that_contradicts_its_normals_is_refused() {
+    let base = start("contradicts");
+    let side = |normal: [f32; 3]| {
+        let mut file = stl(&[[0., 0., 0.], [9., 0., 0.], [0., 9., 0.]], &[[0, 1, 2]]);
+        file.splice(84..96, normal.iter().flat_map(|x| x.to_le_bytes()));
+        file
+    };
+    for (name, normal, good) in [("up", [0., 0., 1.], true), ("none", [0.; 3], true), ("down", [0., 0., -1.], false)] {
+        fs::write(base.join(format!("in/{name}.stl")), side(normal)).unwrap();
+        let source = [("source", s(&format!("root:src/{name}.stl"))), ("unit", s("mm"))];
+        let answer = call(&base, "import.mesh_stl@1", &source);
+        assert_eq!(answer.outcome == Outcome::Committed, good, "{name}: {answer:?}");
+        assert!(good || refusal(answer).contains("contradicts itself about which side is outside"));
+    }
     fs::remove_dir_all(base).unwrap();
 }
 
