@@ -472,6 +472,23 @@ fn ensure(ok: bool, reason: &'static str) -> Result<(), ModelError> {
 }
 
 impl FeatureControlFrame {
+    /// Refuses a tolerance below zero (`tolerance_below_zero`), which no part can meet. QIF can express it, so
+    /// [`FeatureControlFrame::new`] accepts it; a command that takes a tolerance from a person asks here.
+    pub fn check_tolerances(&self) -> Result<(), ModelError> {
+        let per_unit = |p: &PerUnit| match p {
+            PerUnit::Length(z) | PerUnit::ArcLength(z) => z.tolerance.quantity().si(),
+            PerUnit::Angle(z) => z.tolerance.quantity().si(),
+            PerUnit::Area(z) => z.tolerance.quantity().si(),
+            PerUnit::PolarArea(z) => z.tolerance.quantity().si(),
+        };
+        let below = |s: &CompositeSegment| {
+            let own = [&s.tolerance, &s.tolerance_dual, &s.max_tolerance, &s.to_point_tolerance];
+            own.into_iter().flatten().any(|t| t.quantity().si() < 0.0)
+                || s.per_unit.as_ref().is_some_and(|p| per_unit(p) < 0.0)
+        };
+        ensure(!self.0.segments.iter().any(below), "tolerance_below_zero")
+    }
+
     /// Checks the parts (`invalid_fcf`).
     pub fn new(parts: FcfParts) -> Result<FeatureControlFrame, ModelError> {
         let max = max_segments(parts.symbol);

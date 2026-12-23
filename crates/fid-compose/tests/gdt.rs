@@ -12,6 +12,8 @@ mod counterexamples;
 mod datum_axis;
 #[path = "gdt/decisions.rs"]
 mod decisions;
+#[path = "gdt/doubt.rs"]
+mod doubt;
 #[path = "gdt/one_state.rs"]
 mod one_state;
 #[path = "gdt/pieces.rs"]
@@ -717,6 +719,40 @@ fn orientation_and_position_in_the_datum_frame() {
     measured(&ok(&mut t, "check.eval_angularity@1", &params), 0.010, "mm");
     // The angle is that of the call. The characteristic states none, so nobody can say it is right.
     open_because(&mut t, &char, &run, "angle_not_in_characteristic");
+    // With the angle of the drawing it is decided, and only when the call has the same one. The ramp is
+    // twisted: its corners stand 4 um out of the plane at 30 degrees.
+    let twisted = grid(|u, v| {
+        let (along, off) = (10.0 * v, 0.004 * (u - 1.0) * (v - 1.0));
+        [20.0 * u, along * cos - off * sin, 30.0 + along * sin + off * cos]
+    });
+    let twisted = given(&mut t, "twisted ramp", &twisted);
+    // This one is flat and too steep: over its 20 mm it leaves the angle by 40 um, however the zone is turned.
+    let lean = (0.002f64).asin();
+    let (rise, run_out) = ((30f64.to_radians() + lean).sin(), (30f64.to_radians() + lean).cos());
+    let steep = given(&mut t, "steep ramp", &grid(|u, v| [20.0 * u, 10.0 * v * run_out, 30.0 + 10.0 * v * rise]));
+    for (surface, value, angle, want) in
+        [(&twisted, 0.008, "30", "CONFORMS"), (&twisted, 0.008, "31", "open"), (&steep, 0.040, "30", "NONCONFORMS")]
+    {
+        let char = characteristic(&mut t, &plan, "ramp", &located("Angularity", "0.020", "planar", "A", None));
+        let set =
+            format!(r#"[{{"path":"nominal","value":{{"target":{{"angle":{{"text":"{angle}","unit":"deg"}}}}}}}}]"#);
+        ok(&mut t, "gdt.edit_characteristic@1", &[("char", s(&char)), ("set", json(&set))]);
+        let surfaces = sizes(&[("points", &[40.0, 20.0]), ("A", &[100.0, 60.0])]);
+        let params = [
+            ("char", s(&char)),
+            run_p.clone(),
+            ("points", s(surface)),
+            ("basic_angle", obj(&[("deg", CValue::Num(30.0))])),
+            ("direction", xyz([0.0, 0.5, -0.866])),
+            surfaces,
+            one_setup(),
+        ];
+        measured(&ok(&mut t, "check.eval_angularity@1", &params), value, "mm");
+        match want {
+            "open" => open_because(&mut t, &char, &run, "angle_not_in_characteristic"),
+            want => assert_eq!(outcome(&mut t, &char, &run), want),
+        }
+    }
 
     // A hole through the block of 20 mm whose axis leans 0.6 mrad: over the 16 mm between the probed
     // sections that is 9.6 um sideways, and over the whole hole 12 um, which is the diameter of the

@@ -69,7 +69,7 @@ pub(super) fn words(outcome: &str, holds_if: Option<&str>) -> String {
         "NOT_DECIDABLE" => "not decided",
         "NOT_EVALUATED" => "not decided yet",
         "STALE" => "out of date",
-        _ => return holds_if.map_or_else(|| outcome.to_owned(), |what| format!("{outcome}, if {what}")),
+        _ => return fid_gdt::evidence::verdict(outcome, holds_if),
     };
     format!("{outcome} ({means})")
 }

@@ -27,6 +27,9 @@ impl QifKind {
             | QifKind::PointProfile
             | QifKind::SurfaceProfile
             | QifKind::SurfaceProfileNonUniform => Family::Linear,
+            // The basic angle of the drawing. No other member of the model holds it, and without it nobody can
+            // tell whether a check was made at the right one.
+            QifKind::Angularity => Family::Angular,
             _ => match self.family() {
                 Family::Geometric => Family::Other,
                 family => family,

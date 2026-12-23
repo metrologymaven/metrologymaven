@@ -675,6 +675,8 @@ fn an_agent_checks_two_pieces_in_units_of_its_own() {
             let kept = run("check.record_decision@1", format!("{{{id},{terms}}}"));
             assert_eq!((get(&kept, "outcome"), get(&kept, "stage_label")), (want.to_owned(), piece.to_owned()));
             assert_eq!(get(&kept, "interpretation"), "provisional");
+            // Whoever shows one text only shows what the outcome holds under as well.
+            assert_eq!(get(&kept, "verdict"), format!("{want}, if {}", get(&kept, "holds_if")));
             let CValue::Obj(kept) = kept else { panic!() };
             let CValue::Obj(checked) = checked else { panic!() };
             // Everything but the word on whether it was stored before, and what is about the entry.
@@ -691,6 +693,9 @@ fn an_agent_checks_two_pieces_in_units_of_its_own() {
     let CValue::Obj(all) = all else { panic!() };
     let CValue::Arr(rows) = &all["results"] else { panic!() };
     let of = |r: &CValue| ["stage_label", "status", "decision"].map(|k| get(r, k)).join(" ");
+    for r in rows.iter().filter(|r| get(r, "status") == "active") {
+        assert_eq!(get(r, "verdict"), format!("{}, if {}", get(r, "decision"), get(r, "holds_if")));
+    }
     let rows: Vec<String> = rows.iter().map(of).filter(|r| r.contains("active")).collect();
     assert_eq!(rows, ["Piece 1 active NONCONFORMS", "Piece 2 active CONFORMS"]);
     c.end().unwrap();

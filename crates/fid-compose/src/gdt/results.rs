@@ -349,6 +349,7 @@ pub(crate) fn checks_of(
             coverage_factor: get("coverage_factor"),
             decision: get("decision").unwrap_or_else(|| "NOT_EVALUATED".to_owned()),
             holds_if: get("holds_if"),
+            verdict: get("verdict").unwrap_or_default(),
             reason: get("reason"),
             provisional: matches!(&r.row, CValue::Obj(o) if o.get("provisional") == Some(&CValue::Bool(true))),
         }

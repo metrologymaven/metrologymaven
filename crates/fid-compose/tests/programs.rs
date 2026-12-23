@@ -5035,7 +5035,7 @@ fn a_recorded_check_decides_on_the_part_of_the_run() {
         // Whoever started the run sees the verdict on this part, and what it holds under.
         let shown = done(send(&mut t, "program.show_results@1", obj(&[("run", s(&text(&ran, "run_id")))])));
         assert_eq!(text_in(&shown, "checks", "decision"), [want], "{shown:?}");
-        assert!(text_in(&shown, "checks", "holds_if")[0].contains("only lean, bow and twist"), "{shown:?}");
+        assert!(text_in(&shown, "checks", "verdict")[0].starts_with(&format!("{want}, if ")), "{shown:?}");
         // What the run did stays on its branch.
         let seen = done(send(&mut t, "gdt.list_results@1", obj(&[])));
         assert_eq!(text_in(&seen, "results", "decision"), ["CONFORMS"]);

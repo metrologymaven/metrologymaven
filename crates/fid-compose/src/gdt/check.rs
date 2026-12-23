@@ -714,6 +714,7 @@ impl Check<'_> {
         let done = loc::invoke_mcp(&self.taken(), &inputs, self.principal, &self.tool(), &raw(params)?);
         let mut evidence = Evidence::default();
         let element = done.as_ref().ok().map(|d| (d.computed().payload.element, d.computed().payload.value_si));
+        let others = done.as_ref().ok().and_then(|d| d.computed().other_datums);
         if let Some((LocElement::Surface, value)) = element {
             let angle = match self.command {
                 loc::EVAL_PARALLELISM_COMMAND => Some(0.0),
@@ -749,6 +750,13 @@ impl Check<'_> {
                 });
             }
         }
+        // The calculation of the proof covers every one of these planes. Whoever reads the value has to know.
+        if let (Some(proof), Some([least, most])) = (&mut evidence.proof, others) {
+            proof.note(format!(
+                "Several planes fit the points of the datum equally well. With them the value is from {} to {} mm, and a decision counts on the worst.",
+                microns(least), microns(most)
+            ));
+        }
         if element.is_some_and(|(e, _)| e == LocElement::Axis) {
             if !params.contains_key("ends") {
                 evidence.leaves_open("axis_ends_unknown");
@@ -774,6 +782,11 @@ impl Check<'_> {
     fn tool(&self) -> String {
         self.command.split('@').next().unwrap_or_default().replace('.', "_")
     }
+}
+
+/// A length in millimetres to a tenth of a micrometre, for a sentence.
+fn microns(metres: f64) -> String {
+    format!("{:.4}", metres * 1e3)
 }
 
 /// What the caller states about the surfaces, beside the parameters of the evaluator.

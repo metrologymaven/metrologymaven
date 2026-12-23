@@ -401,7 +401,15 @@ pub fn prove(
             mm(e)
         );
         let [x, y, z] = r.at.map(|v| format!("{:.3}", v * 1e3 + 0.0));
-        let next = format!("Clean the place at x {x}, y {y}, z {z} mm and measure it again, with more points around it. If it stays, use a gauge or another way to check the part.");
+        // Half of the way to the nearest other point: far enough to say whether the bad place is one point.
+        let near = |p: &V3| root(dot(sub(*p, r.at), sub(*p, r.at)));
+        let nearest = proof.at.iter().map(near).filter(|d| *d > ROUNDING).fold(f64::INFINITY, f64::min);
+        let around = if nearest.is_finite() {
+            format!("and four more points around it, {} mm away or as far as the surface goes", mm(nearest / 2.0))
+        } else {
+            "and four more points around it".to_owned()
+        };
+        let next = format!("Clean the place at x {x}, y {y}, z {z} mm. Measure it again, {around}, and check with these in place of the old point. If the place was only dirty or badly probed, the part gets its decision. If it stays, the part has a dent or a wave there, which no number of points settles here: use a gauge or another way to check it.");
         gaps.push(Gap::of("points_not_smooth", text, next));
     }
     let u_ok = q.u.is_finite() && q.u > 0.0;
@@ -681,11 +689,17 @@ impl Proof {
     /// is no decision.
     pub fn points_outside(&self, limits: (Option<f64>, Option<f64>)) -> (usize, usize) {
         let outside = if self.zone {
-            let half = limits.1.unwrap_or(f64::INFINITY) / 2.0;
-            if self.value <= 2.0 * half + ROUNDING {
+            // The zone lies where the most points are in it: about the middle of all, one point far off would
+            // put every other one outside.
+            let width = limits.1.unwrap_or(f64::INFINITY);
+            if self.value <= width + ROUNDING {
                 0
             } else {
-                self.points.iter().filter(|x| x.abs() > half + ROUNDING).count().max(1)
+                let mut sorted = self.points.clone();
+                sorted.sort_unstable_by(f64::total_cmp);
+                let from = |i: usize| sorted.partition_point(|x| *x <= sorted[i] + width + ROUNDING) - i;
+                let most = (0..sorted.len()).map(from).max().unwrap_or(0);
+                (sorted.len() - most).max(1)
             }
         } else {
             let (l, h) = (limits.0.unwrap_or(f64::NEG_INFINITY), limits.1.unwrap_or(f64::INFINITY));
@@ -700,7 +714,8 @@ impl Proof {
         let text = if k == 0 {
             format!("All {n} measured points are within the limits. This is no decision about the part.")
         } else {
-            format!("{k} of {n} measured points are outside the limits. This is no decision about the part.")
+            let of = if self.zone { "the zone, where it holds the most of them" } else { "the limits" };
+            format!("{k} of {n} measured points are outside {of}. This is no decision about the part.")
         };
         let items =
             [("measured", CValue::Num(n as f64)), ("outside", CValue::Num(k as f64)), ("text", CValue::Str(text))];

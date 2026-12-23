@@ -21,6 +21,13 @@
 //!   (a face perpendicular to the primary datum and nothing else). The value is the least width
 //!   of the points seen along that axis. The least width of a convex polygon is attained with one
 //!   side of the slab on an edge, so the edges of the hull are the candidates.
+//! - **The rotation about the axis of the frame that a zone of two planes leans to** (a face at an
+//!   angle to the primary datum and nothing else). The normal goes round a cone. For any two points
+//!   the height of one over the other is then one sine curve in the angle of turn, and the size is the
+//!   greatest of these curves. So the least of the curves that are the greatest at the ends and in the
+//!   middle of a stretch is a bound from below for the whole stretch. Stretches are halved until no one can
+//!   hold a size that is less by more than [`CONE_TOL`] of the extent of the points ([`MAX_STRETCHES`]
+//!   at most, else it is refused). The answer is the least over the whole turn within that.
 //!
 //! A rotation about an axis parallel to a cylinder adds nothing when both translations across the
 //! cylinder are free, and a rotation about the axis of the cylinder itself never does anything;
@@ -30,6 +37,7 @@ use super::payload::{cross, dot, finite, norm, sub, V3};
 use crate::drf::build::{Dof, DofSet};
 use fid_fit::vor::convex_hull;
 use fid_fit::xchk::{mcc_circle2d_welzl, mcc_sphere_welzl};
+use fid_num::f::sqrt;
 use std::fmt;
 
 /// Directions closer to parallel or perpendicular than this count as exactly so. The directions
@@ -38,6 +46,12 @@ pub const DIRECTION_TOL: f64 = 1e-9;
 /// Largest number of points that the line search over one direction takes. It looks at the hull of
 /// the envelope only, and an axis has two points.
 pub const MAX_LINE_POINTS: usize = 4096;
+/// How far above the least size the one that is given can be, as a part of the extent of the points.
+pub const CONE_TOL: f64 = 1e-12;
+/// The most stretches of the turn that are looked at.
+pub const MAX_STRETCHES: usize = 100_000;
+/// Stretches at the start. Each is shorter than half a turn, so a curve has at most one lowest place in it.
+const FIRST_STRETCHES: usize = 16;
 const SEED: u64 = 0;
 
 /// The zone to place.
@@ -192,9 +206,7 @@ fn moves(zone: &FreeZone, free: DofSet) -> Result<Moves, PoseError> {
             let turning: Vec<V3> = r.into_iter().filter(|a| dot(*a, *normal).abs() < 1.0 - DIRECTION_TOL).collect();
             match turning.as_slice() {
                 [] => Ok(Moves { translations: t, rotation: None }),
-                [one] if dot(*one, *normal).abs() <= DIRECTION_TOL => {
-                    Ok(Moves { translations: t, rotation: Some(*one) })
-                }
+                [one] => Ok(Moves { translations: t, rotation: Some(*one) }),
                 _ => no("free_rotation"),
             }
         }
@@ -310,6 +322,98 @@ fn narrowest(points: &[V3], axis: V3) -> Result<Placed, PoseError> {
         Some(b) => Ok(b),
         None => slab(points, e1, true),
     }
+}
+
+/// The height of one point over another while the normal goes round its cone: `rise + a cos t + b sin t`.
+#[derive(Debug, Clone, Copy)]
+struct Curve {
+    rise: f64,
+    a: f64,
+    b: f64,
+}
+
+/// An angle of turn with its cosine and sine.
+type Turn = (f64, f64, f64);
+
+impl Curve {
+    fn at(&self, (_, c, s): Turn) -> f64 {
+        self.rise + self.a * c + self.b * s
+    }
+
+    /// The least value between two turns that are less than half a turn apart.
+    fn least(&self, from: Turn, to: Turn) -> Result<f64, PoseError> {
+        let slope = |(_, c, s): Turn| self.b * c - self.a * s;
+        if slope(from) < 0.0 && slope(to) > 0.0 {
+            return Ok(self.rise - sqrt(self.a * self.a + self.b * self.b).map_err(|_| PoseError::NanInput)?);
+        }
+        Ok(self.at(from).min(self.at(to)))
+    }
+}
+
+/// The least width over the rotations about `axis` of two planes that lean to it.
+fn leaning(points: &[V3], axis: V3, normal: V3) -> Result<Placed, PoseError> {
+    let along_axis = dot(axis, normal);
+    let aside = along(normal, axis, -along_axis);
+    let lean = length(aside)?;
+    let e1 = unit(aside)?;
+    let e2 = cross(axis, e1);
+    let first = points.first().ok_or(PoseError::EmptyPoints)?;
+    // About one of the points, so that a place far from the origin costs no digits.
+    let near: Vec<V3> = points.iter().map(|p| sub(*p, *first)).collect();
+    let mut extent = 0.0f64;
+    for p in &near {
+        extent = extent.max(length(*p)?);
+    }
+    let turn = |t: f64| -> Result<Turn, PoseError> {
+        let bad = |_| PoseError::NanInput;
+        Ok((t, fid_num::f::cos(t).map_err(bad)?, fid_num::f::sin(t).map_err(bad)?))
+    };
+    let facing = |(_, c, s): Turn| [0, 1, 2].map(|k| along_axis * axis[k] + lean * (c * e1[k] + s * e2[k]));
+    // The size at a turn, and the curve of the two points that make it.
+    let look = |t: Turn| -> Result<(f64, Curve), PoseError> {
+        let (hi, i, lo, j) = spread(&near, facing(t))?;
+        let (Some(p), Some(q)) = (near.get(i), near.get(j)) else { return Err(PoseError::EmptyPoints) };
+        let d = sub(*p, *q);
+        let curve = Curve { rise: along_axis * dot(axis, d), a: lean * dot(e1, d), b: lean * dot(e2, d) };
+        Ok((hi - lo, curve))
+    };
+    let step = 2.0 * std::f64::consts::PI / FIRST_STRETCHES as f64;
+    let mut ends = Vec::with_capacity(FIRST_STRETCHES + 1);
+    for k in 0..=FIRST_STRETCHES {
+        let t = turn(k as f64 * step)?;
+        ends.push((t, look(t)?));
+    }
+    let mut best = (f64::INFINITY, ends.first().ok_or(PoseError::EmptyPoints)?.0);
+    let mut take = |t: Turn, size: f64| {
+        if size < best.0 {
+            best = (size, t);
+        }
+        best
+    };
+    for (t, (size, _)) in &ends {
+        take(*t, *size);
+    }
+    let mut open: Vec<_> = ends.iter().copied().zip(ends.iter().copied().skip(1)).collect();
+    let mut looked = 0;
+    while let Some((from, to)) = open.pop() {
+        looked += 1;
+        if looked > MAX_STRETCHES {
+            return Err(PoseError::Unsupported { reason: "free_rotation" });
+        }
+        let middle = turn(0.5 * (from.0 .0 + to.0 .0))?;
+        let seen = look(middle)?;
+        let best = take(middle, seen.0);
+        let mut below = f64::NEG_INFINITY;
+        for curve in [from.1 .1, seen.1, to.1 .1] {
+            below = below.max(curve.least(from.0, to.0)?);
+        }
+        if below < best.0 - CONE_TOL * extent {
+            open.push((from, (middle, seen)));
+            open.push(((middle, seen), to));
+        }
+    }
+    let best = take(turn(0.0)?, f64::INFINITY);
+    slab(points, unit(facing(best.1))?, true)
 }
 
 /// The furthest point from `centre` in the space across `direction` (all of space without one).
@@ -438,7 +542,8 @@ pub fn solve_zone(zone: &FreeZone, points: &[V3], free: DofSet) -> Result<Placed
     let moves = moves(zone, free)?;
     match zone {
         FreeZone::TwoPlanes { normal } => match moves.rotation {
-            Some(axis) => narrowest(points, axis),
+            Some(axis) if dot(axis, *normal).abs() <= DIRECTION_TOL => narrowest(points, axis),
+            Some(axis) => leaning(points, axis, *normal),
             None => slab(points, *normal, false),
         },
         _ => round(points, point, direction, &moves.translations),

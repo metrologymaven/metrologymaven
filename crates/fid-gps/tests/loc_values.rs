@@ -252,6 +252,72 @@ fn orientation_of_an_axis_and_of_line_elements() {
     assert_eq!(e, Err(PoseError::Unsupported { reason: "free_rotation" }));
 }
 
+/// A face at 30 degrees to datum A alone: the zone may turn about the normal of A. The reference is a walk
+/// round the whole turn in 20 000 steps, which shares no code with the bounds: the answer is never above
+/// what it finds, and no further below than the size can fall within half a step.
+#[test]
+fn a_leaning_face_may_turn_about_the_datum() {
+    let (sin, cos) = (0.5f64, 0.75f64.sqrt());
+    let a_only = DrfView::new(
+        [0.0; 3],
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        DofSet::of(&[Dof::Tx, Dof::Ty, Dof::Rz]),
+    )
+    .unwrap();
+    let nominal = [0.0, sin, -cos];
+    // Pseudo-random numbers between -1 and 1.
+    let mut state = 7u64;
+    let mut noise = || {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as f64 / f64::from(1u32 << 30) - 1.0
+    };
+    for case in 0..60 {
+        // A face of 40 x 20 mm that is turned by up to 5 degrees and rough by up to 20 um; every fourth is rough
+        // by 5 mm, so that the normal has several places with nearly the same size.
+        let (turned, rough) = (0.087 * noise(), if case % 4 == 3 { 5e-3 } else { 2e-5 * noise().abs() });
+        let points: Vec<V3> = (0..25)
+            .map(|i| {
+                let (u, v) = (0.01 * f64::from(i % 5), 0.005 * f64::from(i / 5));
+                let off = rough * noise();
+                let [x, y, z] = [u, v * cos + off * sin, v * sin - off * cos];
+                [x * turned.cos() - y * turned.sin(), x * turned.sin() + y * turned.cos(), z]
+            })
+            .collect();
+        let run = |points: &[V3], policy| {
+            orientation_value(
+                Toleranced::Points(points),
+                OrientZoneKind::TwoPlanes,
+                nominal,
+                &a_only,
+                policy,
+                &ExactPose,
+            )
+        };
+        let got = run(&points, FreeRotationPolicy::Optimize).unwrap();
+        assert!(got.optimised);
+        let size = |n: V3| {
+            let h = points.iter().map(|p| p[0] * n[0] + p[1] * n[1] + p[2] * n[2]);
+            let (low, high) = h.fold((f64::MAX, f64::MIN), |(l, g), x| (l.min(x), g.max(x)));
+            high - low
+        };
+        let steps = 20_000;
+        let round = |k: i32| f64::from(k) * std::f64::consts::TAU / f64::from(steps);
+        let walked = (0..steps).map(|k| size([sin * round(k).cos(), sin * round(k).sin(), -cos]));
+        let walked = walked.fold(f64::MAX, f64::min);
+        // Two points are at most 46 mm apart across the axis.
+        let fall = 0.055 * sin * round(1) / 2.0;
+        assert!(got.value_m <= walked + 1e-15, "{case}: {} {walked}", got.value_m);
+        assert!(got.value_m >= walked - fall, "{case}: {} {walked}", got.value_m);
+        // The direction that is given has the size that is given, and stands at the angle.
+        assert!((size(got.direction) - got.value_m).abs() < 1e-15 && (got.direction[2] + cos).abs() < 1e-15);
+        // Turned about the datum, the face has the same size.
+        let other: Vec<V3> = points.iter().map(|p| [-p[1] + 0.3, p[0] - 0.2, p[2]]).collect();
+        near(run(&other, FreeRotationPolicy::Optimize).unwrap().value_m, got.value_m, 2.0 * TOL);
+        let fixed = run(&points, FreeRotationPolicy::Unsupported);
+        assert_eq!(fixed, Err(PoseError::Unsupported { reason: "free_rotation" }));
+    }
+}
+
 /// AC-1, AC-2 and AC-4 of GDT.LOC.POS.RFS, and the least zone over the free moves.
 #[test]
 fn position_of_an_axis_and_of_a_centre() {

@@ -453,6 +453,11 @@ impl FeaturePoints {
         Ok(digest)
     }
 
+    /// The coordinates of a feature's points.
+    pub fn coordinates(&self, feature: &str) -> Option<&[f64]> {
+        RefId::parse(feature).and_then(|id| self.map.get(&id)).map(|m| m.xyz.as_slice())
+    }
+
     /// The digest of a feature's points.
     pub fn digest(&self, feature: &str) -> Option<Digest> {
         RefId::parse(feature).and_then(|id| self.map.get(&id)).map(|m| m.digest)

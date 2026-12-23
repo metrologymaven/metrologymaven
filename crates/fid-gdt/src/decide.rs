@@ -352,6 +352,7 @@ pub fn decide(
             },
         },
     };
+    let verdict = evidence::verdict(outcome, if let CValue::Str(what) = &holds_if { Some(what) } else { None });
     let limit = |d: &Option<Decimal>| match d {
         None => Ok(CValue::Null),
         Some(d) => d.to_f64().map(|v| readable(v, &tolerance.unit)).map_err(numeric),
@@ -393,6 +394,7 @@ pub fn decide(
         ("uncertainty_of", req.uncertainty_of.map_or(CValue::Null, text)),
         ("upper_limit", limit(&tolerance.usl)?),
         ("value", readable(value, &tolerance.unit)),
+        (evidence::VERDICT, text(&verdict)),
     ]))
 }
 
@@ -437,7 +439,7 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
 
 /// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label`, `run`, `stage`, its
 /// label and `point_error_basis`, and whether the decision is `stored`.
-const RESULT: [(&str, &[&str]); 28] = [
+const RESULT: [(&str, &[&str]); 29] = [
     ("advice", &["string", "null"]),
     ("basis", &["string"]),
     ("char", &["string"]),
@@ -466,6 +468,7 @@ const RESULT: [(&str, &[&str]); 28] = [
     ("uncertainty_of", &["string", "null"]),
     ("upper_limit", &["object", "null"]),
     ("value", &["object"]),
+    (evidence::VERDICT, &["string"]),
 ];
 
 /// The registry definitions: `check.decide_result@1` (R1), a pure function of the committed result and
@@ -530,6 +533,7 @@ fn shaped(
             ("description", text("What has to be true for a CONFORMS or a NONCONFORMS, to be read after \"if\". Show the two together: the program cannot see the surface between the points.")),
             ("type", strs(types)),
         ]),
+        _ if k == evidence::VERDICT => obj([("description", text(evidence::VERDICT_SAYS)), ("type", strs(types))]),
         _ => obj([("type", strs(types))]),
     }
     };

@@ -541,6 +541,38 @@ fn a_refused_create_draws_no_identity() {
     assert_eq!(run.rng.counter(), drawn);
 }
 
+/// No part can meet a tolerance below zero. Zero is one, with a bonus.
+#[test]
+fn a_tolerance_below_zero_is_refused() {
+    let mut run = Run::new();
+    let step = named(&run, "position_mmc");
+    let id = run.step(&step).unwrap().characteristic().parts().id.clone();
+    let before = run.state.clone();
+    for (value, good) in [("-0.04", false), ("0", true)] {
+        let tolerance = [("text", value), ("unit", "mm")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
+        let set = |path: &str, value| FieldPatch::new(vec![SetField { path: path.into(), value }]).unwrap();
+        let patch = set("fcf/segments/0/tolerance", CValue::Obj(tolerance.clone().into()));
+        let edited = run.state.edit(Principal::Human, id.as_str(), &patch, true);
+        assert_eq!(edited.is_ok(), good, "{edited:?}");
+        if let Err(e) = edited {
+            assert_eq!(e.to_string(), "invalid_fcf: tolerance_below_zero");
+        }
+        let mut params = obj(&step["params"]).clone();
+        let mut given = obj(&params["characteristic"]).clone();
+        let mut fcf = obj(&given["fcf"]).clone();
+        let CValue::Arr(mut segments) = fcf["segments"].clone() else { panic!() };
+        let mut first = obj(&segments[0]).clone();
+        first.insert("tolerance".into(), CValue::Obj(tolerance.into()));
+        segments[0] = CValue::Obj(first);
+        fcf.insert("segments".into(), CValue::Arr(segments));
+        given.insert("fcf".into(), CValue::Obj(fcf));
+        params.insert("characteristic".into(), CValue::Obj(given));
+        let made = run.call(CREATE_COMMAND, Principal::Human, &CValue::Obj(params), true);
+        assert_eq!(made.is_ok(), good, "{made:?}");
+    }
+    assert_eq!(run.state, before);
+}
+
 /// A journal has no separate inheritance event: the create holds what it handed down. And an ID
 /// with a governing spec but no characteristic is taken.
 #[test]

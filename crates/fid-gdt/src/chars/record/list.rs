@@ -191,7 +191,7 @@ pub const MARKS: [(&str, &str); 15] = [
     ("voided", "it was declared void"),
 ];
 
-/// Puts the marks of a finished row into it. They follow from its other members, so that the two never
+/// Puts the marks of a finished row and its verdict into it. They follow from its other members, so that the two never
 /// disagree.
 pub fn mark(row: &mut CValue) {
     let is = |k: &str| at(row, &[k]) == Some(&CValue::Bool(true));
@@ -207,6 +207,9 @@ pub fn mark(row: &mut CValue) {
     let marks = MARKS.iter().filter(|(m, _)| on(m)).map(|(m, _)| text(m)).collect();
     if let CValue::Obj(o) = row {
         o.insert("marks".to_owned(), CValue::Arr(marks));
+        let of = |k: &str| if let Some(CValue::Str(s)) = o.get(k) { Some(s.as_str()) } else { None };
+        let verdict = evidence::verdict(of("decision").unwrap_or_default(), of(evidence::HOLDS_IF));
+        o.insert(evidence::VERDICT.to_owned(), text(&verdict));
     }
 }
 
@@ -428,6 +431,7 @@ fn row_schema() -> CValue {
             ("unit", maybe("The unit of every number of the row: mm, deg or 1.")),
             ("upper", maybe("The upper limit when the check ran, with the bonus, a decimal text.")),
             ("value", maybe("The value, a decimal text rounded to 12 decimals.")),
+            (evidence::VERDICT, types(&["string"], evidence::VERDICT_SAYS)),
         ],
         false,
     )

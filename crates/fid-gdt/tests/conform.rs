@@ -484,7 +484,9 @@ fn the_points_are_counted() {
     let p = grid([100.0, 50.0], [3, 3], 0.95, |x, y| if x > 1.0 && y > 1.0 { 0.03 } else { 0.0 });
     let f = conform::flatness(&face("the face", &p, None), span(&p, 2), false);
     assert_eq!(f.points_outside((None, Some(0.05e-3))), (9, 0));
-    assert!(f.points_outside((None, Some(0.01e-3))).1 > 0);
+    // One corner is 0.03 mm up and pulls the least-squares plane over: three points are out of a zone of 0.01 mm
+    // along it. About the middle of the highest and the lowest point it would be all nine.
+    assert_eq!(f.points_outside((None, Some(0.01e-3))), (9, 3));
     let s = rings(&WHOLE, 12, |a, _| if a < 0.1 { 10.1 } else { 10.0 });
     let d = conform::diameter(&s.concat(), AXIS, tube(30.0), 0.02);
     assert_eq!(d.points_outside((Some(0.01995), Some(0.02005))), (36, 3));
@@ -579,6 +581,36 @@ fn points_that_show_a_dent_leave_the_part_open() {
     assert_eq!(flat(0.001).0, Verdict::Conforms);
     // Where it is so deep that a point is outside, that place is bad whatever the rest is.
     assert_eq!(flat(0.1).0, Verdict::Nonconforms);
+
+    // A point on a grain of dirt: the answer says where to measure again, how many points and how far away, and
+    // with these the part gets its decision.
+    let mut p = grid(size, [6, 5], 0.95, |_, _| 0.0);
+    let (at, _) = p.iter().enumerate().find(|(_, p)| p[0].abs() < 20.0 * MM && p[1] == 0.0).unwrap();
+    p[at][2] += 0.008 * MM;
+    let proof = |p: &[V3]| {
+        let mut proof = conform::flatness(&face("the face", p, rect(100.0, 50.0)), span(p, 2), true);
+        proof.from_one_setup(Who::Person);
+        proof
+    };
+    let q = Question {
+        limits: (None, Some(0.05 * MM)),
+        u: U * MM,
+        of_this_value: true,
+        point_error: Some(U * MM / 2.0),
+        open: &[],
+    };
+    let mut accept = |v: f64| v <= 0.05 * MM;
+    let gaps = conform::prove(&proof(&p), &q, &mut accept).unwrap_err();
+    let near = |q: &V3| ((q[0] - p[at][0]).powi(2) + (q[1] - p[at][1]).powi(2)).sqrt();
+    let half = p.iter().map(near).filter(|d| *d > 0.0).fold(f64::MAX, f64::min) / 2.0;
+    let place = format!("Clean the place at x {:.3}, y {:.3}, z 0.008 mm", p[at][0] * 1e3, p[at][1] * 1e3);
+    let more = format!("and four more points around it, {:.4} mm away", half * 1e3);
+    assert!(gaps[0].next.starts_with(&place) && gaps[0].next.contains(&more), "{place} {more}: {gaps:?}");
+    p[at][2] = 0.0;
+    for [x, y] in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+        p.push([p[at][0] + half * x, p[at][1] + half * y, 0.0]);
+    }
+    assert!(conform::prove(&proof(&p), &q, &mut accept).is_ok());
 
     // Seven waves in a bore that is taken to have no more than five.
     let limits = (Some(19.95), Some(20.05));

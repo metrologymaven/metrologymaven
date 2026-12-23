@@ -173,7 +173,7 @@ pub fn gap(code: &'static str) -> Gap {
         ),
         "angle_not_in_characteristic" => (
             "The basic angle of the call is not that of the characteristic, or the characteristic has none.",
-            "Give the angle of the drawing as the nominal of the characteristic, and the same one in the call.",
+            "Give the angle of the drawing as the nominal of the characteristic (gdt.edit_characteristic with the path nominal/target and a value such as {\"angle\": {\"text\": \"30\", \"unit\": \"deg\"}}), and the same one in the call; then check again.",
         ),
         "section_only" => (
             "The size is that of a circle in one plane. An oval that is cut at an angle can look round, and other heights can have another size.",
@@ -268,6 +268,16 @@ impl Evidence {
 /// What has to be true for a CONFORMS or a NONCONFORMS, in words that go on after "if"; whoever shows such an
 /// outcome shows it beside it.
 pub const HOLDS_IF: &str = "holds_if";
+/// The outcome and what it holds under in one sentence, for whoever shows one text only.
+pub const VERDICT: &str = "verdict";
+/// What [`VERDICT`] is, for the schemas.
+pub const VERDICT_SAYS: &str = "The outcome with what has to be true for it in one line, such as: CONFORMS, if the surface between the points only leans, bows and twists. Show this and not the bare outcome.";
+
+/// `CONFORMS, if ...`: an outcome never stands without what it holds under.
+pub fn verdict(outcome: &str, holds_if: Option<&str>) -> String {
+    holds_if.map_or_else(|| outcome.to_owned(), |what| format!("{outcome}, if {what}"))
+}
+
 /// What a result rests on, in words.
 pub const JUDGED_ON: &str = "judged_on";
 /// Who stated that all points are from one setup, as a code.

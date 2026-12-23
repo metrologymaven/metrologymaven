@@ -55,6 +55,7 @@ use fid_canon::CValue;
 use fid_gps::dmt::{DmtRow, OperatorChain, OperatorKind, Param};
 use fid_gps::drf::build::{Dof, DofSet};
 use fid_gps::drf::check::{datum_mobility, CheckError, Envelope, Frame};
+use fid_gps::drf::plane_sim::equal_planes;
 use fid_gps::loc::derive::axis::AXIS_REDUCTION_ALG;
 use fid_gps::loc::derive::{
     Axis, DerivationReason, DeriveError, DeriveFlag, DeriveRegistry, DeriveRequest, DerivedElement,
@@ -353,6 +354,53 @@ pub struct Computed {
     pub bonus: Option<BonusRecord>,
     /// Caveats.
     pub flags: Vec<&'static str>,
+    /// Several planes fit the points of the only datum equally well: the least and the greatest value in metres
+    /// over them. The value of the payload is that of one of them.
+    pub other_datums: Option<[f64; 2]>,
+}
+
+/// Values that are no further apart (m) are not worth a word.
+const ONE_DATUM: f64 = 1e-7;
+
+/// The least and the greatest `value` over the planes that fit the points of the only datum as well as the plane that
+/// the frame has ([`equal_planes`]): `value` of the way that the plane found turns into another. Nothing if they are
+/// the same to [`ONE_DATUM`], or if the frame does not stand on one plane.
+fn over_equal_datums(
+    inp: &EvalInputs<'_>,
+    asked: &Located,
+    built: &Built,
+    flags: &mut Vec<&'static str>,
+    found: f64,
+    value: impl Fn(&dyn Fn(V3) -> V3) -> Result<f64, EvalError>,
+) -> Result<Option<[f64; 2]>, EvalError> {
+    let ([label], true) = (asked.datums.as_slice(), built.planar) else { return Ok(None) };
+    let datum = inp.frame.datums.datum(Principal::Human, label);
+    let xyz = datum.and_then(|d| inp.frame.points.coordinates(d.feature_ref().as_str()));
+    let Some(xyz) = xyz else { return Ok(None) };
+    let drf = &built.view;
+    let planes = equal_planes(xyz, drf.direction_out([0.0, 0.0, 1.0]));
+    let Some(planes) = planes else {
+        flags.push("other_datum_planes_not_searched");
+        return Ok(None);
+    };
+    let mut range = [found, found];
+    for n in planes {
+        // Turns `n` into the axis z of the frame.
+        let n = drf.direction(n);
+        let turn = move |v: V3| {
+            let w = [n[1], -n[0], 0.0];
+            let a = cross(w, v);
+            let b = cross(w, a);
+            [0, 1, 2].map(|i| (v[i] + a[i]) + b[i] / (1.0 + n[2]))
+        };
+        let x = value(&turn)?;
+        range = [if x < range[0] { x } else { range[0] }, if x > range[1] { x } else { range[1] }];
+    }
+    Ok((range[1] - range[0] > ONE_DATUM).then_some(range))
+}
+
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
 /// A validated evaluation ready to commit. Its fields are private, so the event and the record
@@ -836,6 +884,7 @@ fn compute(
         stated: asked.stated,
         bonus: None,
     };
+    let mut other_datums = None;
     let zone;
     if let (Check::Position, Some(at)) = (check, req.true_position_mm) {
         let (Zone::Diametrical, Some((element, _))) = (asked.zone, &axis) else {
@@ -860,6 +909,10 @@ fn compute(
         let policy = steps.free_rotation;
         let value = orientation_value(Toleranced::Points(&places), kind, direction, drf, policy, &ExactPose)?;
         payload.value_si = value.value_m;
+        other_datums = over_equal_datums(inp, asked, built, &mut flags, value.value_m, |turn| {
+            let places: Vec<V3> = places.iter().map(|p| turn(*p)).collect();
+            Ok(orientation_value(Toleranced::Points(&places), kind, direction, drf, policy, &ExactPose)?.value_m)
+        })?;
         if let Some((_, a)) = &axis {
             payload.dir_dev_rad = Some(direction_deviation(drf.direction(a.direction()), direction)?);
         }
@@ -889,7 +942,7 @@ fn compute(
         added = Some(record);
     }
     let mobility = datum_mobility(built.id.as_str(), drf, drf, Envelope::Pose, None, None)?;
-    Ok(Computed { payload, frame: Frame::Drf(mobility), zone, bonus: added, flags })
+    Ok(Computed { payload, frame: Frame::Drf(mobility), zone, bonus: added, flags, other_datums })
 }
 
 /// Commits the `ResultRecord` of an evaluation with its journal entry hash.

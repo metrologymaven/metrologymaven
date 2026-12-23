@@ -10,7 +10,7 @@
 
 use super::list::short;
 use crate::chars::dprof::store::parse_principal;
-use crate::evidence::{HOLDS_IF, JUDGED_ON, STATED_BY};
+use crate::evidence::{verdict, HOLDS_IF, JUDGED_ON, STATED_BY, VERDICT};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_types::Digest;
@@ -131,6 +131,12 @@ impl Decision {
         }
     }
 
+    fn verdict(&self) -> CValue {
+        let holds = self.holds_if();
+        let holds = if let CValue::Str(what) = &holds { Some(what.as_str()) } else { None };
+        text(&verdict(str_of(self.answer(), "outcome").unwrap_or_default(), holds))
+    }
+
     /// The number in `{"mm": x}` or the like, as a decimal text, and its unit.
     fn number(&self, k: &str) -> (CValue, CValue) {
         match self.said(k) {
@@ -176,6 +182,7 @@ impl Decision {
             ("uncertainty_of", self.said("uncertainty_of")),
             ("unit", unit),
             ("upper", self.number("upper_limit").0),
+            (VERDICT, self.verdict()),
             ("when", when.map_or(CValue::Null, |w| text(w))),
             ("who", text(&self.who)),
         ])
@@ -265,7 +272,7 @@ pub(super) fn none() -> [(&'static str, CValue); 5] {
 }
 
 /// The members of a stored decision in a row, with what they mean and whether they can be null.
-pub(super) const SHOWN: [(&str, bool, &str); 23] = [
+pub(super) const SHOWN: [(&str, bool, &str); 24] = [
     ("algorithm", true, "The method that gave the value."),
     ("basis", false, "Where the uncertainty comes from, in the words of whoever stated it."),
     ("by", false, "Who asked for the decision: human, script or agent."),
@@ -287,6 +294,7 @@ pub(super) const SHOWN: [(&str, bool, &str); 23] = [
     ("uncertainty_of", true, "What the uncertainty is that of."),
     ("unit", true, "The unit of the limits and the uncertainty."),
     ("upper", true, "The upper limit that was used, with the bonus, a decimal text."),
+    (VERDICT, false, "The outcome with what has to be true for it, in one line."),
     ("when", true, "When it was recorded."),
     ("who", false, "The same as by in words; an assistant with its name, if it gave one."),
 ];
