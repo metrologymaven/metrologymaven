@@ -43,6 +43,7 @@ Every condition is checked in one place (`Site::region`), and where one does not
 - the limits are along the normal of the surface, and the largest angle to it is at most 60 degrees;
 - everywhere around the place the part is thicker than the lower limit and six times the noise reach together;
 - six times the noise is not more than the width between the limits;
+- no point within the limits comes from a scan that a registration placed: of the error of a registration only a lower bound is known;
 - the face could be followed everywhere within the search radius;
 - at least one point of the face lies within the limits.
 
