@@ -83,8 +83,10 @@ Made in the tests, with a fixed seed.
 - **The project cannot tell that a model bound by hand is out of date,** because the result of a file does not say which scan and alignment it is of. So every evaluation says it (REQ-007). A command that states the uncertainty for the points of one stored comparison can compare the digests and refuse.
 - **Few repetitions** make the interval too narrow: with a coverage factor of 2 it holds 82 % for 3, 88 % for 5 and 92 % for 10 repetitions (Student distribution). The answer says so. Asking for their number and using a t distribution would be better.
 - **A number that somebody declares without a place model** is not known to be of a scan, so a decision follows from it as for any other result of a file.
-- **A scan that somebody evaluates and attaches with the model of a probe,** without its place model ever having been attached, counts as measured with the probe. The project knows only what it is told; the warning says not to do it.
+- **A scan that somebody evaluates and attaches with the model of a probe,** without its place model ever having been attached, counts as measured with the probe. The project knows only what it is told; the warning says not to do it, and so does the one beside the decision about a result of a characteristic that was scanned as well.
 - **A new version of a model for the same place** can be bound to another characteristic; its advice names the place only as one place.
+- **A value calculated from the value of a place** is another characteristic. With a declared uncertainty it is decided like any other.
+- **No fix is listed** for a result that is held back because nothing says what it is of: the way out is wrong for a scan, so it stands in the warning with that condition and not in `fixes`, where a program could take it.
 - **Neighbouring points of one scan share errors** of the scanner that a scatter does not show. They belong into `u_scanner`.
 - **On a curved surface** a shift along the surface changes the deviation by about `s^2 / (2 radius)`, which is left out.
 
