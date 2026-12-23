@@ -3930,7 +3930,11 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 124] = [
+const ARGUMENTS: [(&str, &str); 125] = [
+    (
+        "align.run_rps_vector",
+        r#"{"points":[{"locked":true,"name":"A","nominal":[0,0,0],"source":{"Hit":{"element":"$E"}},"vector":[0,0,1]}]}"#,
+    ),
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
