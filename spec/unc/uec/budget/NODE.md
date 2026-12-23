@@ -53,19 +53,19 @@ interpretation: provisional
 - **AC-5** Given an unreleased version or a model that is not at the measured value, then the table and the CSV say so as well as the answer.
 - **AC-6** Given IDs with a comma, a quotation mark or a leading equals sign, then a CSV reader gets back the ID, with an apostrophe before the equals sign.
 - **AC-7** (error path) Given a result without a model, then `model_missing` with the command that connects one; given an unknown format, then `bad_params`. The journal has no new entry after any call.
-- **AC-8** Given the human output of `fid unc show-budget`, then the table stands on lines of its own below the result.
+- **AC-8** Given the human output of `fid unc show-budget`, then the table stands on lines of its own below the result; given `--format csv`, then there is nothing but the CSV.
 
 ## Design
 
 - **Registry command(s):** `unc.show_budget@1` (R1, since it calculates). Parameters: `result` as in `unc.propagate_auto@1`, `format` (`table`, the default, or `csv`).
-- **Result:** `result`, `characteristic`, `notice`, `value`, `y`, `unit`, `u_c`, `k`, `U`, `nu_eff`, `why`, `no_shares` (a sentence), `inputs`, `correlated`, `marks`, `advice`, `held_back_by`, `in_force`, `replaced`, `calculated_not_used`, `declared_not_used`, `warnings`, `in_force_is_this`, `model`, `model_digest`, `binding`, `printout` (lines), `interpretation`.
+- **Result:** `result`, `characteristic`, `notice`, `value`, `y`, `unit`, `u_c`, `k`, `U`, `nu_eff`, `why`, `no_shares` (a sentence), `inputs`, `correlated`, `marks`, `advice`, `held_back_by`, `in_force`, `replaced`, `calculated_not_used`, `declared_not_used`, `warnings`, `in_force_is_this`, `model`, `model_digest`, `binding`, `printout` (lines), `printout_only`, `interpretation`.
 - **Rows:** `input`, `estimate`, `unit`, `u`, `distribution` (`normal`, `rectangular`, `triangular`, `arcsine`, `t`, `trapezoidal`), `dof` for `t`, `source`, `characteristic` if the value was measured, `sensitivity`, `contribution`, `share`.
 - **Calculation:** the choice of `UNC.PROP.SELECT` without its trials; contributions and shares from `UNC.PROP.RANK`. No Monte Carlo run is made: the answer names `unc.propagate_auto@1` for that.
 - **`in_force_is_this`:** the attached statement counts, is one of linear propagation, and has the model, the binding and the standard uncertainty of this budget.
 - **Table:** lengths in mm and uncertainties in um, three significant digits, shares in percent with one decimal; the answer has the full numbers. The unit stands in the head of a column or beside the number.
 - **CSV:** header, one line for each input, then one line for each of `u_c`, `k`, `U`, and for each mark, reason and notice. Decimal point, comma between the fields.
 - **One source:** `InForce::shown` in `fid-unc` gives the uncertainty in force together with its author, the others and the warnings. This command and `unc.explain_result@1` take it from there, and so can every report and export.
-- **Terminal:** `fid` prints the lines of `printout` below the result, for any command that has it.
+- **Terminal:** `fid` prints the lines of `printout` below the result, for any command that has it. If the result says `printout_only`, as for CSV, it prints them alone: `fid unc show-budget --result C01 --format csv > budget.csv`.
 - **Limits:** no shares for more than 1000 inputs, and the answer says so.
 - **Crate:** `fid-unc`, module `propagate::budget`; the lines in `fid-cli`.
 
