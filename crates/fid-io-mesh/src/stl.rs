@@ -137,7 +137,11 @@ fn parse_unit_symbol(s: &str) -> Option<LengthUnit> {
 
 // ------------------------------------------------------------------ detection
 
+/// The mark that some editors put before a text.
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+
 fn is_ascii_solid_prefix(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
     let inspect = bytes.get(..bytes.len().min(512)).unwrap_or(bytes);
     // Any NUL byte in the leading prefix marks a binary file (including binary headers
     // that begin with "solid ...").
@@ -361,7 +365,7 @@ fn parse_ascii_bytes(
     let mut solid_name = String::new();
     let mut has_solid_name = false;
     let mut line_no: u32 = 0;
-    let mut offset: usize = 0;
+    let mut offset: usize = if bytes.starts_with(BOM) { BOM.len() } else { 0 };
     let mut tri_verts: [[f32; 3]; 3] = [[0.0; 3]; 3];
 
     while offset < bytes.len() {
@@ -378,7 +382,7 @@ fn parse_ascii_bytes(
         if line_bytes.len() > MAX_ASCII_LINE_BYTES {
             return Err(IoError::Malformed { at, reason: "line_too_long" });
         }
-        let line = std::str::from_utf8(line_bytes).map_err(|_| IoError::Malformed { at, reason: "invalid_utf8" })?;
+        let line = crate::line_text(line_bytes);
         let trimmed = line.trim();
         offset = next_offset;
 
@@ -405,12 +409,10 @@ fn parse_ascii_bytes(
             }
             AsciiState::InSolid => {
                 if kw.eq_ignore_ascii_case("facet") {
-                    // `facet normal nx ny nz`
+                    // `facet normal nx ny nz`. The normal is not used, and some writers put `nan` for one of a
+                    // triangle without an area.
                     if tokens.len() != 5 || !tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("normal")) {
                         return Err(IoError::Malformed { at, reason: "expected_facet_normal" });
-                    }
-                    for &coord_tok in tokens.get(2..5).unwrap_or(&[]) {
-                        let _ = parse_ascii_f32(coord_tok, at)?;
                     }
                     state = AsciiState::InFacet;
                 } else if kw.eq_ignore_ascii_case("endsolid") {
@@ -760,6 +762,7 @@ pub fn stl_import_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
         Signature::new(0, Matcher::Predicate(Predicate::StlBinarySize), 90)?,
         Signature::new(0, Matcher::Bytes(b"solid".to_vec()), 40)?,
         Signature::new(0, Matcher::Bytes(b"SOLID".to_vec()), 40)?,
+        Signature::new(0, Matcher::Bytes([BOM, b"solid"].concat()), 40)?,
     ];
     let opts_schema = CValue::Obj(BTreeMap::from([
         ("additionalProperties".to_string(), CValue::Bool(false)),

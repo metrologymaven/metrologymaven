@@ -83,3 +83,12 @@ fn unit_assumed(options: &fid_canon::CValue, report: &mut fid_io_reg::report::Re
         }
     }
 }
+
+/// A line as text. Names and comments are written in the alphabet of the writer's system: what is no UTF-8 is
+/// taken as Latin-1, in which every byte is a character.
+fn line_text(line: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(line) {
+        Ok(text) => text.into(),
+        Err(_) => line.iter().map(|b| char::from(*b)).collect::<String>().into(),
+    }
+}
