@@ -2380,6 +2380,7 @@ dependencies = [
  "libc",
  "regex",
  "sha2 0.10.9",
+ "winx",
 ]
 
 [[package]]
