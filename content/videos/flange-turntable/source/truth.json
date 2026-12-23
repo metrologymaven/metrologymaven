@@ -1,0 +1,26 @@
+{
+  "flange_warp_mm": 0.12,
+  "bump_mm": 0.18,
+  "bump_at": {
+    "theta_deg": 130.0,
+    "z_mm": 26.0,
+    "sigma_mm": 5.0
+  },
+  "bore_oversize_mm": 0.035,
+  "noise_sigma_mm": 0.003,
+  "pose_scan_from_part": {
+    "rotation_deg_xyz": [
+      0.4,
+      -0.3,
+      0.7
+    ],
+    "translation_mm": [
+      0.6,
+      -0.4,
+      0.3
+    ]
+  },
+  "seed": 20261222,
+  "nominal_points": 62197,
+  "scan_points": 60274
+}

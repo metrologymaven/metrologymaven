@@ -29,7 +29,7 @@ use std::{
     time::Instant,
 };
 
-mod colour;
+pub(crate) mod colour;
 mod display;
 mod document;
 mod extreme;
@@ -45,7 +45,7 @@ pub use moves::{beginnings, Moves, Rooms};
 pub use origin::Fit;
 pub use shared::Facings;
 
-struct Interactive {
+pub(crate) struct Interactive {
     tool: String,
     initial: Arc<Store>,
     displays: Displays,
@@ -58,7 +58,7 @@ struct Interactive {
     nominal: Arc<nominal::Found>,
     imported: Arc<points::Imported>,
 }
-fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
+pub(crate) fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
     let CValue::Obj(o) = p else { return Err(invalid("InvalidParams")) };
     let Some(CValue::Str(name)) = o.get("view") else { return Err(invalid("UnknownView")) };
     let view = store
@@ -73,7 +73,7 @@ fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError
     Ok((name.clone(), view))
 }
 
-fn samples(element: &GeometryElement) -> u64 {
+pub(crate) fn samples(element: &GeometryElement) -> u64 {
     match element {
         GeometryElement::Mesh(m) => m.vertex_count(),
         GeometryElement::PointCloud(c) => c.len(),
@@ -90,7 +90,7 @@ pub fn neighbour_colour() -> [f32; 3] {
     colour::rgb(NEIGHBOUR_COLOUR)
 }
 
-fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
+pub(crate) fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
     let mut scene = Scene::default();
     // A map that the view hides colours nothing.
@@ -165,7 +165,37 @@ fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable
     }
     Ok((scene, table))
 }
+fn shown(
+    elements: BTreeMap<Uuid, GeometryElement>,
+    hidden: &BTreeMap<Uuid, String>,
+    ctx: &HandlerCtx,
+) -> Result<Targets, HandlerError> {
+    let mut targets = Targets::new();
+    for (id, element) in elements.into_iter().filter(|(id, _)| !hidden.contains_key(id)) {
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        targets.insert(id, Target::new(element, false).map_err(|_| invalid("InvalidGeometry"))?);
+    }
+    Ok(targets)
+}
 impl Interactive {
+    pub(crate) fn new(parts: &ProjectParts, tool: String, poses: Arc<Poses>) -> Self {
+        Interactive {
+            tool,
+            initial: parts.free.viewport.clone(),
+            namespace: parts.namespace,
+            displays: parts.free.displays.clone(),
+            revisions: parts.revisions.clone(),
+            branches: parts.branches.clone(),
+            geometry: parts.geometry.clone(),
+            scan: parts.scan.clone(),
+            poses,
+            nominal: Arc::default(),
+            imported: Arc::default(),
+        }
+    }
+
     fn source(&self, store: &Store, id: &str, heads: &multi::Branches) -> Result<Option<Digest>, BusError> {
         if store.layout.is_none() || !store.viewports.contains_key(id) {
             return Ok(None);
@@ -209,7 +239,7 @@ impl Interactive {
         let mut colours = colour::Mapped::default();
         if let Some(host) = &self.scan {
             let snapshot = host.snapshot(state, ctx.cancel())?;
-            colours = colour::of(&snapshot, ctx)?;
+            colours = colour::of(&snapshot, &|| ctx.cancel().is_cancelled())?;
             colours.nominal = self.nominal.of(&snapshot, &colours.fields);
             for field in &mut colours.fields {
                 field.unsigned_edge = self.nominal.has_unsigned_edge(&snapshot, field);
@@ -255,14 +285,25 @@ impl Interactive {
     ) -> Result<(Targets, colour::Mapped, BTreeMap<Uuid, String>), HandlerError> {
         let (elements, colours, document) = self.read(active, ctx, source, &[view])?;
         let hidden = document.hidden(view);
-        let mut targets = Targets::new();
-        for (id, element) in elements.into_iter().filter(|(id, _)| !hidden.contains_key(id)) {
-            if ctx.cancel().is_cancelled() {
-                return Err(HandlerError::Cancelled);
-            }
-            targets.insert(id, Target::new(element, false).map_err(|_| invalid("InvalidGeometry"))?);
+        Ok((shown(elements, &hidden, ctx)?, colours, hidden))
+    }
+
+    /// What all of `views` show of the project, for a picture. A sequence has one scene, so views that
+    /// hide different elements are refused.
+    pub(crate) fn pictured(
+        &self,
+        active: &dyn StateView,
+        ctx: &HandlerCtx,
+        views: &[ViewState],
+    ) -> Result<(Targets, colour::Colours), HandlerError> {
+        let views: Vec<_> = views.iter().collect();
+        let (elements, mapped, document) = self.read(active, ctx, None, &views)?;
+        let mut hidden = views.iter().map(|v| document.hidden(v));
+        let first = hidden.next().unwrap_or_default();
+        if hidden.any(|other| other != first) {
+            return Err(invalid("the views hide different elements").into());
         }
-        Ok((targets, colours, hidden))
+        Ok((shown(elements, &first, ctx)?, mapped.colours))
     }
 
     /// The scene of a revision as `view` shows it, and what the frame says about it.
@@ -454,22 +495,12 @@ fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::C
     let (nominal, imported) = (Arc::default(), Arc::default());
     for def in defs {
         let tool = def.id.to_string().replace('.', "_");
-        set.register(
-            def,
-            Box::new(Interactive {
-                tool,
-                initial: parts.free.viewport.clone(),
-                namespace: parts.namespace,
-                displays: parts.free.displays.clone(),
-                revisions: parts.revisions.clone(),
-                branches: parts.branches.clone(),
-                geometry: parts.geometry.clone(),
-                scan: parts.scan.clone(),
-                poses: Arc::clone(&poses),
-                nominal: Arc::clone(&nominal),
-                imported: Arc::clone(&imported),
-            }),
-        )?;
+        let interactive = Interactive {
+            nominal: Arc::clone(&nominal),
+            imported: Arc::clone(&imported),
+            ..Interactive::new(parts, tool, Arc::clone(&poses))
+        };
+        set.register(def, Box::new(interactive))?;
     }
     Ok(())
 }

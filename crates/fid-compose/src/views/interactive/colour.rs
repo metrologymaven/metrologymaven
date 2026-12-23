@@ -208,7 +208,7 @@ pub(super) fn made(project: &fid_scan_cmd::Project) -> Vec<Made> {
 
 /// The colours of a scene and the fields they come from.
 #[derive(Default)]
-pub(super) struct Mapped {
+pub(crate) struct Mapped {
     pub colours: Colours,
     pub fields: Vec<MappedField>,
     pub made: Vec<Made>,
@@ -222,7 +222,7 @@ pub(super) struct Mapped {
 /// The display of each sample of an element.
 pub(crate) type Colours = BTreeMap<Uuid, Vec<Shade>>;
 
-pub(super) fn paint(shade: Shade) -> Paint {
+pub(crate) fn paint(shade: Shade) -> Paint {
     match shade.pattern {
         Pattern::Plain => Paint::Flat,
         Pattern::Beyond => Paint::Hatched,
@@ -231,7 +231,7 @@ pub(super) fn paint(shade: Shade) -> Paint {
     }
 }
 /// The colour of a point. A point is too small for a pattern and takes one colour for it.
-pub(super) fn point(shade: Shade) -> Rgb {
+pub(crate) fn point(shade: Shade) -> Rgb {
     match shade.pattern {
         // The key counts the points outside the limits and leads to the worst. One beyond the scale is
         // dark, inside the limits and outside.
@@ -242,7 +242,7 @@ pub(super) fn point(shade: Shade) -> Rgb {
     }
 }
 /// sRGB as linear light.
-pub(super) fn rgb(c: [u8; 3]) -> Rgb {
+pub(crate) fn rgb(c: [u8; 3]) -> Rgb {
     c.map(linear)
 }
 
@@ -257,7 +257,7 @@ fn linear(c: u8) -> f32 {
 
 /// The colours of every element that a mapped field measures. When several fields measure one
 /// element, the one whose colour map was set last is shown.
-pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusError> {
+pub(crate) fn of(snapshot: &Snapshot, cancelled: &dyn Fn() -> bool) -> Result<Mapped, BusError> {
     let mut out = Mapped::default();
     for id in &snapshot.map_order {
         let Some(spec) = snapshot.color_maps.get(id) else { continue };
@@ -266,7 +266,7 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
         let catalogue = Catalogue::shipped(resolution).map_err(|_| invalid("UnknownPalette"))?;
         let bands = to_band_set(spec).map_err(|_| invalid("InvalidColourMap"))?;
         let binned = snapshot
-            .compare_surface_bin(&id.to_string(), field.digest(), &bands, &|| ctx.cancel().is_cancelled())
+            .compare_surface_bin(&id.to_string(), field.digest(), &bands, cancelled)
             .map_err(|_| invalid("InvalidField"))?;
         // No command gives a comparison its tolerance limits yet.
         let shading = shade_field(spec, &catalogue, &binned, field.values(), Limits::default())

@@ -27,6 +27,7 @@ use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, Pr
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
 use fid_overlay::cmap::usual;
+use fid_overlay::legend::Unjudged;
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
 use fid_registry::{CommandDef, DefError};
@@ -95,6 +96,8 @@ pub struct Snapshot {
     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
     /// The mapped fields in the order in which they were made or their maps were set, the last one last.
     pub map_order: Vec<Uuid>,
+    /// The points that a comparison did not judge, by its field. A field without any is not here.
+    pub unjudged: BTreeMap<Uuid, Unjudged>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
 }
@@ -149,7 +152,7 @@ impl Snapshot {
 }
 
 impl Host {
-    pub(crate) fn store(&self) -> &Store {
+    pub(crate) fn store(&self) -> &Arc<Store> {
         &self.store
     }
 
@@ -169,6 +172,7 @@ impl Host {
             project: state.project,
             color_maps: state.maps,
             map_order: state.map_order,
+            unjudged: state.unjudged,
             chunks: state.chunks.versions,
         })
     }
@@ -186,6 +190,7 @@ impl Host {
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
             map_order: Vec::new(),
+            unjudged: BTreeMap::new(),
             poses: BTreeMap::new(),
         };
         state.restore(view)?;
@@ -287,7 +292,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-22.6";
+const REPORTS: &str = "2026-12-22.7";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -314,6 +319,7 @@ struct Projection<'a> {
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
     map_order: Vec<Uuid>,
+    unjudged: BTreeMap<Uuid, Unjudged>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
 }
@@ -503,6 +509,22 @@ impl Projection<'_> {
         Ok(())
     }
 
+    /// The report of a comparison says how many points it did not judge, and why; the field does not.
+    fn keep_unjudged(&mut self, result: &V) {
+        let number = |v: Option<&V>| if let Some(V::Num(n)) = v { Some(*n) } else { None };
+        let Some(report) = member(result, "report") else { return };
+        let Some(all) = number(member(report, "no_match")).filter(|n| *n > 0.) else { return };
+        let of_far = |key: &str| member(report, "not_judged").and_then(|f| number(member(f, key)));
+        let (far, farthest_m) = (of_far("count").unwrap_or(0.), of_far("largest_distance").unwrap_or(0.));
+        let Some(V::Arr(rows)) = member(result, "outputs") else { return };
+        for made in rows.iter().filter_map(|r| id(r, "element").ok()) {
+            let Some(Element::Field { field, .. }) = self.project.elements.get(&made) else { continue };
+            let radius_m = field.provenance().max_distance_m;
+            let unjudged = Unjudged { far: far as u64, farthest_m, radius_m, unmatched: (all - far).max(0.) as u64 };
+            self.unjudged.insert(made, unjudged);
+        }
+    }
+
     fn restore(&mut self, view: &dyn StateView) -> Result<(), HandlerError> {
         for (_, event) in view.project_events() {
             let body = event.body();
@@ -525,6 +547,7 @@ impl Projection<'_> {
             self.project.namespace = current;
             self.note_fields(&result);
             same_result(body, &result)?;
+            self.keep_unjudged(&result);
         }
         // At the end, because an event before the deletion may use what it deleted.
         for (_, event) in view.project_events() {
@@ -1012,6 +1035,7 @@ impl Command {
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
+                unjudged: BTreeMap::new(),
                 poses: BTreeMap::new(),
             }
         } else {

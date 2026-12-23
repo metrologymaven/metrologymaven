@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid export cad-step]
 mcp: [export_cad_step]
 journal: [export.cad_step@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # IO.CAD.EXPORT.STEPW: STEP export of geometric elements
@@ -59,7 +59,8 @@ updated: 2026-11-17
 
 ## Design
 
-- **Registry commands:** `export.cad_step@1` (W1, `fs_effect: write_root`; `elements: [ElementId]`, `target: RootHandle`, `frame?: FrameId` (default world), `unit: mm|m|inch`, `extents?: {ElementId: Extent}`, `margin?`, `skip_unsupported?`, `overwrite?`, `dry_run?`; result `ExportReport`). CLI `fid export cad-step`, MCP `export_cad_step`.
+- **Registry commands:** `export.cad_step@1` (W1, `fs_effect: write_root`; `elements: [ElementId]`, `target: RootHandle`, `frame?: FrameId` (default world), `unit: mm|m|inch`, `extents?: {ElementId: [Length]}`, `margin?: Length`, `skip_unsupported?`, `overwrite?`, `dry_run?`; result `ExportReport`). CLI `fid export cad-step`, MCP `export_cad_step`.
+- **Lengths in the parameters:** each bound of `extents` and `margin` is a length with its own unit (`{"unit": "mm", "value": "-5"}`, on the command line `--margin 5mm`). A plain number is refused, because on the bus it means metres, whatever `unit` says of the file.
 - **Algorithm:** plan via `IO.CAD.EXPORT.BOUND` → map each item to Part 21 instances with ascending entity numbers in plan order → convert metres to output unit with one division → print with the shared printer (shortest round-trip reals) → `IO.REG.WRITE` atomic write.
 - **Errors:** `element_unsupported`, `extent_required`, `target_exists`, `raw_path_forbidden`, `path_outside_root`.
 - **Determinism:** D0.

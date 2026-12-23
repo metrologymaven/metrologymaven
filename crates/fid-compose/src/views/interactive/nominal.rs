@@ -34,7 +34,7 @@ enum Source {
 }
 
 /// The nominal shape of a comparison that colours an element.
-pub(super) struct Nominal {
+pub(crate) struct Nominal {
     pub element: Uuid,
     pub field: Uuid,
     digest: Digest,

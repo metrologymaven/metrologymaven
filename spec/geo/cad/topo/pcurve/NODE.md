@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # GEO.CAD.TOPO.PCURVE: Parameter-space curves for coedges
@@ -78,6 +78,7 @@ Trimming is defined in each face's parameter space, but many STEP files give onl
 
 ## Open questions
 
+- Disagreement beyond the end of a surface (D-052, 2026-12-22): CAD systems round pcurves along the side of a spline surface, up to 5e-6 of the parameter range outside of it in the public NIST PMI files. Up to 1/1024 of the range, `pcurve_disagreement` takes the surface at its end and adds the length by which the pcurve lies beyond, in metres; farther out there is no value, as before.
 - The derivation tolerance (1e-8 m) and the 33-sample disagreement check need evidence from IO.CORP STEP files [unverified].
 
 ## Children
