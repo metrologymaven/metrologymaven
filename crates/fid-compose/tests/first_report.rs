@@ -1096,7 +1096,17 @@ fn an_uncertainty_of_the_project_is_neither_denied_nor_given_to_others() {
     }
     // A height that was measured here has none, and page 1 and the note under the table agree on that.
     distance(&pc, "Height", &block(&pc), &LIMITS);
-    let [(_, pdf), (_, html), ..] = shown("measured");
+    let [(_, pdf), (_, html), (_, csv), ..] = shown("measured");
+    // Each row has the word that belongs to its own value.
+    for (name, own, other) in [
+        (",C1,25.0,", ",notusedhere,", ",notevaluated,"),
+        (",C2,10.0,", ",notevaluated,", ",notusedhere,"),
+        (",\"Height,measuredinthisproject\",", ",notevaluated,", ",notusedhere,"),
+    ] {
+        let row = csv.split_once(name).unwrap_or_else(|| panic!("{name}: {csv}")).1;
+        let first = |word: &str| row.find(word).unwrap_or(usize::MAX);
+        assert!(first(own) < first(other), "{name}: {row}");
+    }
     for shown in [pdf, html] {
         assert!(
             contains(&shown, "for 1 of 3 values that this report does not use yet: C1. The others were"),

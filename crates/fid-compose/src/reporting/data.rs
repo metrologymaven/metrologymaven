@@ -671,10 +671,13 @@ impl Data {
         }
         digits.retain(|r, (decimals, whole)| r.measured || *decimals + *whole as usize <= MAX_DIGITS as usize);
         found.retain(|(one, _)| digits.contains_key(&one.requirement));
+        // The indices of `found` hold until the values are sorted.
+        let mut evaluated = Vec::new();
         for (_, i) in &found {
             if let Some(value) = self.values.get_mut(*i) {
                 value.shown = true;
             }
+            evaluated.push(self.values.get(*i).is_some_and(|value| value.evaluated));
         }
         let position: BTreeMap<Uuid, usize> = self.stages.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
         self.values.sort_by_cached_key(|i| (i.origin, natural(&i.name), position.get(&i.stage).copied()));
@@ -685,10 +688,10 @@ impl Data {
             self.model.characteristics.push(item);
             characteristics.insert(requirement, id);
         }
-        for (one, i) in found {
+        for ((one, _), evaluated) in found.into_iter().zip(evaluated) {
             let Some(characteristic) = characteristics.get(&one.requirement) else { continue };
             let id = self.result(&one, *characteristic, head)?;
-            if self.values.get(i).is_some_and(|value| value.evaluated) {
+            if evaluated {
                 self.evaluated.insert(id);
             }
         }
