@@ -276,7 +276,11 @@ fn leaving_points_out_is_said_and_leaves_enough() {
     let report = w.run(&format!("{line} --excluded {}:0-{} --exclusion-reason x", id(2), all - 1)).unwrap();
     let r = row(&report, &point);
     assert!(words(r).starts_with("No point in the file is taken for this face within 2.00 mm"), "{}", words(r));
-    assert!(words(r).ends_with("How large a defect could be missed here is not known."), "{}", words(r));
+    assert!(
+        words(r).ends_with("cannot be told here, because no measured point of this face is within the limits."),
+        "{}",
+        words(r)
+    );
 
     let one = format!("{line} --excluded {}:{high} --exclusion-reason dust", id(2));
     let report = w.run(&one).unwrap();
@@ -715,5 +719,126 @@ fn a_side_that_was_guessed_wrong_costs_no_value() {
         w.state.project.elements.insert(id(5), oriented(&all, &wrong));
         let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(5))).unwrap();
         assert_eq!(verdict(&report, &point), said("NONE", "no_match"));
+    }
+}
+
+/// Why the size is not told, by the codes.
+fn untold(row: &V) -> Vec<String> {
+    let statement = field(row, "statement");
+    let codes: Vec<String> =
+        list(field(statement, "could_miss_not_told")).iter().map(|c| string(c).to_owned()).collect();
+    assert_eq!(codes.is_empty(), field(statement, "could_miss") != &V::Null, "{row:?}");
+    assert_eq!(codes.is_empty(), !words(row).contains("cannot be told here, because"), "{row:?}");
+    codes
+}
+/// A bar 16 mm long along y with a cross-section of corners (x, z), counter-clockwise, in millimetres.
+fn bar(put: fn(V3) -> V3, section: &[[f64; 2]]) -> Element {
+    let n = section.len() as u64;
+    let points: Vec<V3> = [-8., 8.]
+        .iter()
+        .flat_map(|y| section.iter().map(move |[x, z]| put([*x * 1e-3, y * 1e-3, *z * 1e-3])))
+        .collect();
+    let mut faces: Vec<[u64; 3]> = (1..n - 1).flat_map(|i| [[0, i, i + 1], [n, n + i + 1, n + i]]).collect();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        faces.extend([[i, n + i, n + j], [i, n + j, j]]);
+    }
+    mesh(Mesh::from_points(FRAME, &points, &faces).unwrap())
+}
+
+/// AC-42: the size is told only inside the region that D-130 names. Each condition on its own takes it away and is
+/// said, and a part that meets all of them has one.
+#[test]
+fn every_condition_for_the_size_is_checked() {
+    for put in [same, turned] {
+        let evaluate = |p: Project, at: V3, n: V3, how: &str| {
+            let mut w = World::new(p);
+            let point = w.create(&format!("{} {how}", place(put(at), put(n)))).remove(0);
+            let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+            row(&report, &point).clone()
+        };
+        let up = [0., 0., 1.];
+        let scanned = |nominal: Element, scan: Element| {
+            let mut p = Project::default();
+            p.elements.insert(id(1), nominal);
+            p.elements.insert(id(2), scan);
+            p
+        };
+        let usual = "--upper 0.1mm --lower -0.1mm --search-radius 2mm";
+        let flat_scan = || seen_from_above(put, 30, |_, _| 0.);
+        let good = evaluate(scanned(slab(put, 0.002), flat_scan()), [1e-4, 1e-4, 0.], up, usual);
+        assert_eq!(untold(&good), Vec::<String>::new());
+        assert!((0.28..0.45).contains(&could_miss(&good)), "{good:?}");
+        // One open sheet on a table, with a hole of 6 mm: it does not say how thick the part is.
+        let hole = seen_from_above(put, 40, |x, y| if x.hypot(y) < 3. { -0.5 } else { 0. });
+        let open = mesh(flat(put, |_, _| 0.));
+        let wide = "--upper 0.6mm --lower -0.6mm --search-radius 4mm";
+        let r = evaluate(scanned(open, hole), [1e-4, 1e-4, 0.], up, wide);
+        assert!(untold(&r).contains(&"nominal_not_closed".to_owned()), "{r:?}");
+        // Limits that reach through the part.
+        let deep = "--upper 0.1mm --lower -2.5mm --search-radius 2mm";
+        let r = evaluate(scanned(slab(put, 0.002), flat_scan()), [1e-4, 1e-4, 0.], up, deep);
+        assert_eq!(untold(&r), ["part_too_thin"]);
+        // Points that scatter as widely as the limits.
+        let mut rng = Rng(3);
+        let mut scatter = || 0.06 * rng.normal();
+        let rows = (0..3721).map(|i| [0.2 * f64::from(i % 61) - 6., 0.2 * f64::from(i / 61) - 6., scatter()]);
+        let points: Vec<V3> = rows.map(|q| put(q.map(|x| x * 1e-3))).collect();
+        let noisy = oriented(&points, &vec![put(up); points.len()]);
+        let r = evaluate(scanned(slab(put, 0.002), noisy), [1e-4, 1e-4, 0.], up, usual);
+        assert_eq!(untold(&r), ["noise_too_large"]);
+        // Nothing of the face was measured.
+        let away = seen_from_above(put, 40, |x, y| if x.hypot(y) < 5. { -1. } else { 0. });
+        let r = evaluate(scanned(slab(put, 0.002), away), [1e-4, 1e-4, 0.], up, usual);
+        assert_eq!(untold(&r), ["no_point_within_limits"]);
+    }
+    // Limits along x on a flank of 45 degrees that is 0.13 mm too far out all over: along x that is 0.09 mm.
+    let ridge = bar(same, &[[-6., -6.], [6., -6.], [0., 0.]]);
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let flank: Vec<V3> = (0..1600)
+        .map(|i| (0.1 * f64::from(i % 40) + 1., 0.2 * f64::from(i / 40) - 4.))
+        .map(|(x, y)| [x + 0.13 * s, y, 0.13 * s - x].map(|v| v * 1e-3))
+        .collect();
+    let mut p = Project::default();
+    p.elements.insert(id(1), ridge);
+    p.elements.insert(id(2), oriented(&flank, &vec![[s, 0., s]; flank.len()]));
+    let at = place([3e-3, 0., -3e-3], [s, 0., s]);
+    let mut w = World::new(p);
+    for (how, outside) in [("--type normal", true), ("--type axis_x", false)] {
+        let limits = "--upper 0.1mm --lower -0.1mm --search-radius 1mm";
+        let point = w.create(&format!("{at} {limits} {how}")).remove(0);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        let r = row(&report, &point);
+        let out = num(field(field(field(r, "statement"), "this_face"), "outside_limits"));
+        assert_eq!(out > 0., outside, "{r:?}");
+        assert_eq!(untold(r).contains(&"not_along_the_normal".to_owned()), !outside, "{r:?}");
+    }
+}
+
+/// AC-43: a ridge with a flat top of 1 mm and flanks of 55 degrees, and a hole of 2 mm in a flank 4.2 mm beside the
+/// place on the top, which is further down than the search radius is wide. The search follows the flank all the way.
+#[test]
+fn a_steep_flank_is_followed_to_the_search_radius() {
+    let slope = 55f64.to_radians().tan();
+    let (s, c) = 55f64.to_radians().sin_cos();
+    let z = |x: f64| if x.abs() <= 0.5 { 0. } else { (0.5 - x.abs()) * slope };
+    let ridge = [[-9., z(9.) - 2.], [9., z(9.) - 2.], [9., z(9.)], [0.5, 0.], [-0.5, 0.], [-9., z(9.)]];
+    for (put, side) in [(same as fn(V3) -> V3, 1.), (same, -1.), (turned, 1.)] {
+        let hole = side * 4.2;
+        let rows = (0..9000).map(|i| (0.12 * f64::from(i % 120) - 7.14, 0.2 * f64::from(i / 120) - 7.4));
+        let kept: Vec<(f64, f64)> = rows.filter(|(x, y)| ((x - hole) / c).hypot(*y) > 1.).collect();
+        let points: Vec<V3> = kept.iter().map(|(x, y)| put([*x, *y, z(*x)].map(|v| v * 1e-3))).collect();
+        let normal = |x: f64| if x.abs() <= 0.5 { [0., 0., 1.] } else { [s * x.signum(), 0., c] };
+        let normals: Vec<V3> = kept.iter().map(|(x, _)| put(normal(*x))).collect();
+        let mut p = Project::default();
+        p.elements.insert(id(1), bar(put, &ridge));
+        p.elements.insert(id(2), oriented(&points, &normals));
+        let mut w = World::new(p);
+        let at = place([0.; 3], put([0., 0., 1.]));
+        let how = "--upper 0.1mm --lower -0.1mm --search-radius 5mm --max-angle 60deg";
+        let point = w.create(&format!("{at} {how}")).remove(0);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        let r = row(&report, &point);
+        assert!(could_miss(r) >= 2. && could_miss(r) < 2.6, "{r:?}");
     }
 }

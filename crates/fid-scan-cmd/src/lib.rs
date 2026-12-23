@@ -35,7 +35,7 @@ mod told;
 pub use told::{Told, AGAINST};
 pub mod trace;
 pub use args::{cli as parse_flags, Args, Spec};
-pub use around::{Allowed, Around, Excluded};
+pub use around::{Allowed, Around, Excluded, UNTOLD};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_geo_cmd::{
     derive_id,
@@ -299,8 +299,8 @@ pub struct Project {
     /// fills it in.
     pub copies: BTreeMap<Uuid, Vec<Uuid>>,
     pub indexes: Indexes,
-    /// Whether a statement about a place says how large a defect could be missed. Off: two readers found cases in
-    /// which the size was too small (D-130).
+    /// Whether a statement about a place says how large a defect could be missed, inside the region that D-130
+    /// names. A host can switch it off.
     pub sizes: bool,
 }
 
@@ -490,7 +490,7 @@ impl Default for Project {
             origins: BTreeMap::new(),
             copies: BTreeMap::new(),
             indexes: Indexes::default(),
-            sizes: false,
+            sizes: true,
         }
     }
 }

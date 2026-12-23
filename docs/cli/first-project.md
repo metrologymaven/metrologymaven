@@ -118,7 +118,7 @@ fid compare point-create --nominal <nominal> --position 15mm --position 15mm --p
 fid compare point-evaluate --points <point> --actual <scan>
 ```
 
-`comparison` says whether the value lies within the limits. `statement` says in words what is in the file there: how many points taken for this face lie within and outside the limits, and how many the program cannot attribute, for example "All 212 points in the file that are taken for this face lie within the limits, in this alignment, which was fitted to this same scan." This is no decision that the part is good: a scan samples a surface, and nobody knows what lies between its points; and a best fit to a damaged scan spreads the damage over the part. `speaks_against` lists why not to rely on the value.
+`comparison` says whether the value lies within the limits. `statement` says in words what is in the file there: how many points taken for this face lie within and outside the limits, and how many the program cannot attribute, for example "All 212 points in the file that are taken for this face lie within the limits, in this alignment, which was fitted to this same scan." This is no decision that the part is good: a scan samples a surface, and nobody knows what lies between its points; and a best fit to a damaged scan spreads the damage over the part. Where the program can check what it needs for that, it also says how narrow a defect could be missed, and else why it cannot tell. `speaks_against` lists why not to rely on the value.
 
 A report has the comparison and the places:
 
