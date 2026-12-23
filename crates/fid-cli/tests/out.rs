@@ -434,6 +434,9 @@ fn a_printout_has_its_own_lines() {
     let text = render_human(&env);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[2..], ["a | b", "1 | 2\u{fffd}error[x]: y", ""], "{text}");
+    let twice = r#"{"advice":["do x","do y"],"printout":["t","advice: do x"]}"#;
+    let twice = render_human(&Envelope::computed("demo.show_thing@1", fid_canon::parse(twice.as_bytes()).unwrap()));
+    assert!(twice.ends_with("t\nadvice: do x\nadvice: do y\n"), "{twice}");
     let alone = r#"{"printout":["a,b","1,2"],"printout_only":true,"warnings":["w"]}"#;
     let mut env = Envelope::computed("demo.show_thing@1", fid_canon::parse(alone.as_bytes()).unwrap());
     assert_eq!(render_human(&env), "a,b\n1,2\n");

@@ -27,7 +27,7 @@ const MAP: &str = r#"{"schema":"colmap@1","id":"example.results","version":"1.0.
 {"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false},{"field":"nominal","header":"nominal","required":false}]}"#;
 
 /// A coordinate, and two deviations from a nominal length.
-const FILE: &str = "characteristic_id;actual;unit;lsl;usl;nominal\nX1;-300.001;mm;-301;-299;-300\nX2;0.004;mm;-0.005;0.005;\nX3;0.004;mm;0.001;0.005;300\n";
+const FILE: &str = "characteristic_id;actual;unit;lsl;usl;nominal\nX1;-300.001;mm;-301;-299;-300\nX2;0.004;mm;-0.005;0.005;\nX3;0.004;mm;0.001;0.005;300\nX4;0.004;mm;-0.005;;\nX5;300.001;mm;-0.01;0.01;300\n";
 
 fn s(t: &str) -> CValue {
     CValue::Str(t.into())
@@ -840,6 +840,10 @@ fn datasheet(e0: &str, task: &str, more: &[(&'static str, CValue)]) -> Vec<(&'st
     [&[("name", s("cmm")), ("e0", s(e0)), ("task", s(task)), ("u_repeat", n(2e-7))], more].concat()
 }
 
+fn with_name(ask: &[(&'static str, CValue)], name: &str) -> Vec<(&'static str, CValue)> {
+    ask.iter().map(|(k, v)| (*k, if *k == "name" { s(name) } else { v.clone() })).collect()
+}
+
 /// AC-1, AC-2 and AC-6: what stands in every datasheet becomes the uncertainty of two lengths with one model, and each
 /// has the limit of its own length.
 #[test]
@@ -919,15 +923,33 @@ fn a_datasheet_that_says_too_little_is_refused() {
     p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
     let bind = [
         ("model", member("reference")),
-        ("chars", CValue::Arr(["X1", "X2", "X3"].map(s).to_vec())),
+        ("chars", CValue::Arr(["X1", "X2", "X3", "X4", "X5"].map(s).to_vec())),
         ("map", member("map")),
     ];
     p.done(true, "unc.bind_model@1", &bind);
     // X2 and X3 are deviations from a nominal length, which its limits or the nominal one show.
-    for id in ["X1", "X2", "X3"] {
+    for id in ["X1", "X2", "X3", "X4"] {
         let e = p.call(false, "unc.propagate_auto@1", &[("result", s(id)), ("seed", n(7.0))]);
         assert!(format!("{e:?}").contains("value_negative"), "{e:?}");
     }
+    // The whole length, with its tolerances as deviations. Every answer says what the value is taken for.
+    assert!(texts(&made, "assumptions").iter().any(|a| a.contains("the whole length")));
+    let got = p.done(false, "unc.propagate_auto@1", &[("result", s("X5")), ("seed", n(7.0))]);
+    let u = |a: f64| ((a * a + 1.9 * 1.9) / 3.0 + 0.04).sqrt() * 1e-6;
+    near(number(&got, &["uncertainty", "u_std"]), ((1.5 + 300.0 / 333.0_f64).powi(2) / 3.0 + 0.04).sqrt() * 1e-6, 0.01);
+    let advice = texts(&got, "advice").join(" ");
+    assert!(advice.contains("is taken for the whole length") && !advice.contains("unc.op.product"), "{advice}");
+    // A limit without growth is right for a deviation and a coordinate too. The size error is in the stored model.
+    let round = p.done(false, CMM, &with_name(&datasheet("1.5", "diameter", &[("p_size", n(1.9e-6))]), "round"));
+    assert!(!texts(&round, "assumptions").iter().any(|a| a.contains("the whole length")));
+    let member = |k: &str| if let CValue::Obj(o) = &round { o[k].clone() } else { panic!() };
+    p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
+    let bind = [("model", member("reference")), ("chars", CValue::Arr(vec![s("X1")])), ("map", member("map"))];
+    p.done(true, "unc.bind_model@1", &bind);
+    let got = p.done(false, "unc.propagate_auto@1", &[("result", s("X1")), ("seed", n(7.0))]);
+    near(number(&got, &["uncertainty", "u_std"]), u(1.5), 0.01);
+    assert!(texts(&got, "advice").is_empty(), "{got:?}");
+    assert_eq!(fid_unc_fit::cmm::IN_LIMIT, fid_unc::inputs::IN_LIMIT);
     // The terms are those of the table that the program ships, with the same clauses.
     let table = fid_unc_inst::mpe::shipped(fid_unc_fit::cmm::TABLE).unwrap();
     assert!(fid_unc_inst::mpe::lint(table.as_bytes()).is_empty());

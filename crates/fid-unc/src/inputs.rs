@@ -201,6 +201,9 @@ impl Inputs {
 /// The quantity kind of an input that is the size of a length and never negative.
 pub const UNSIGNED_LENGTH: &str = "unsigned_length";
 
+/// The quantity kind of an error as a part of its limit. The factor of one is the limit of an instrument.
+pub const IN_LIMIT: &str = "part_of_limit";
+
 /// Why there are no inputs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputsError {
@@ -335,10 +338,8 @@ pub fn inputs_for(
                 let value = facts.value.clone();
                 let value =
                     value.map_err(|error| InputsError::Result { characteristic: characteristic.clone(), error })?;
-                // Limits below zero are those of a deviation from the nominal length, or of a coordinate.
-                let below = || matches!(&facts.limits, Ok((Some(lower), _)) if lower.nearest < 0.0);
                 let deviation = facts.is_deviation();
-                if input.quantity_kind == UNSIGNED_LENGTH && (value.nearest < 0.0 || below() || deviation) {
+                if input.quantity_kind == UNSIGNED_LENGTH && (value.nearest < 0.0 || deviation) {
                     return Err(InputsError::ValueNegative { input: input.id.clone() });
                 }
                 let statement = declarations.statement_of(&facts).map_err(InputsError::Uncertainty)?;
@@ -378,7 +379,8 @@ pub fn inputs_for(
     let fixed = fixed_lengths(model, &inputs);
     let turned = |angle: bool| -> Vec<String> {
         let of = |op: &'_ OperatorNode| -> Vec<String> {
-            let ports = into_metres(op).filter(|p| (p.unit == UnitCode::Radian) == angle);
+            let ports =
+                into_metres(op).filter(|p| (p.unit == UnitCode::Radian) == angle && p.quantity_kind != IN_LIMIT);
             ports.map(|p| format!("{}.{}", op.id, p.name)).collect()
         };
         model.operators().iter().flat_map(of).collect()

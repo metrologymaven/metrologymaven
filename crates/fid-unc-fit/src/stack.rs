@@ -74,6 +74,8 @@ fn decimal(s: &str) -> Option<f64> {
 
 /// `<+ or -> <name> <nominal> <deviations> [normal|rectangular]`.
 fn line(s: &str, unit: &Unit, shape: Shape) -> Option<(String, Dimension)> {
+    // The two deviations with a stroke between them, and a sign for both sides with a blank behind it.
+    let s = s.replace("/-", " -").replace("/+", " +").replace("\u{b1} ", "\u{b1}").replace("+- ", "+-");
     let mut words: Vec<&str> = s.split_whitespace().collect();
     let shape = match words.last() {
         Some(&"normal") => Shape::Normal,
@@ -88,8 +90,10 @@ fn line(s: &str, unit: &Unit, shape: Shape) -> Option<(String, Dimension)> {
         _ => return None,
     };
     // Two lines run together would read as one with the deviation of the other.
-    // A name without a letter is a number with a blank in it, such as 1 500.
-    if name.starts_with(['+', '-']) || name.chars().count() > 40 || !name.chars().any(char::is_alphabetic) {
+    // A name without a letter is a number with a blank in it, such as 1 500, and one with a digit in front or a sign
+    // for a product is a factor, which there is none.
+    let factor = name.starts_with(|c: char| c.is_ascii_digit()) || name.contains(['*', '/', '=', '\u{d7}']);
+    if name.starts_with(['+', '-']) || factor || name.chars().count() > 40 || !name.chars().any(char::is_alphabetic) {
         return None;
     }
     let signed = |s: &str| if s.starts_with(['+', '-']) || s == "0" { decimal(s) } else { None };
@@ -99,7 +103,11 @@ fn line(s: &str, unit: &Unit, shape: Shape) -> Option<(String, Dimension)> {
             let t = decimal(t).filter(|_| !t.starts_with(['+', '-']))?;
             (t, -t)
         }
-        [upper, lower] => (signed(upper)?, signed(lower)?),
+        // In either order if one is above zero and the other one below.
+        [a, b] => match (signed(a)?, signed(b)?) {
+            (lower, upper) if lower < 0.0 && upper > 0.0 => (upper, lower),
+            ends => ends,
+        },
         _ => return None,
     };
     let of = |x| unit.metres(x);
@@ -153,7 +161,7 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
         }
         let (name, dimension) = line(l, &unit, shape).ok_or_else(|| {
             schema(&format!(
-                "bad_line {}: write a sign, a name with a letter in it, the nominal value and the deviations with a decimal point, the larger \
+                "bad_line {}: write + or -, a name that starts with a letter, the nominal value and the deviations with a decimal point and without a unit, the larger \
                  first, for example: + housing 50 +0.2 -0; - ring 20 +-0.1",
                 i + 1
             ))
@@ -195,7 +203,20 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
     for (key, _) in limits {
         digits = digits.max(said(key)?.map_or(0, written_decimals));
     }
-    let places = unit.decimals(&chain, digits);
+    let mut places = unit.decimals(&chain, digits);
+    // What is beyond a limit may not look like the limit.
+    let alike = |places: usize| {
+        let mut ends = ways.iter().flat_map(|(_, _, [low, high])| [(lower, *low), (upper, *high)]);
+        ends.any(|(limit, end)| {
+            limit.is_some_and(|l| {
+                let apart = l - end;
+                !(-s.rounding..=s.rounding).contains(&apart) && unit.show(l, places) == unit.show(end, places)
+            })
+        })
+    };
+    while places < 12 && alike(places) {
+        places += 1;
+    }
     let show = |x| unit.show(x, places);
     let mut table = vec![
         format!("nominal {} {}, middle of the tolerances {}", show(s.nominal), unit.name, show(s.middle)),
@@ -380,6 +401,11 @@ mod tests {
             ("+ a 1 0.2 0.1", "bad_line 1"),
             ("+ a 1 +-0", "bad_line 1"),
             ("+ 1 500 +-0.1", "bad_line 1"),
+            ("+ 2*a 10 +-0.1", "bad_line 1"),
+            ("+ 2a 10 +-0.1", "bad_line 1"),
+            ("+ a*2 10 +-0.1", "bad_line 1"),
+            ("+ a 10mm +-0.1", "without a unit"),
+            ("+ a 10 -0.1 -0.2 -0.3", "bad_line 1"),
             ("+ 25,4 12 +-0.1", "bad_line 1"),
             ("+ a 1 +--0.1", "bad_line 1"),
             ("a 1 +-0.1", "bad_line 1"),
@@ -392,5 +418,63 @@ mod tests {
         assert!(format!("{:?}", ask(&many, &[]).unwrap_err()).contains("too_many"));
         let wrong = [("lower", text("2")), ("upper", text("1"))];
         assert!(format!("{:?}", ask("+ a 1 +-0.1", &wrong).unwrap_err()).contains("bad_limits"));
+    }
+
+    /// The numbers against those worked out by hand: units, columns, shapes and the scatter of a fraction.
+    #[test]
+    fn every_number_is_its_own() {
+        let x = |v: &CValue, path: &[&str]| {
+            let Some(CValue::Num(x)) = member(v, path) else { return f64::NAN };
+            *x
+        };
+        let near = |got: f64, want: f64, within: f64| assert!((got / want - 1.0).abs() < within, "{got} {want}");
+        for (unit, metres) in [("mm", 1e-3), ("um", 1e-6), ("m", 1.0), ("in", 0.0254)] {
+            let made = ask("+ a 3 +-0.5; - b 1 +-0.1", &[("unit", text(unit))]).unwrap();
+            near(x(&made, &["nominal"]), 2.0 * metres, 1e-14);
+            near(x(&made, &["worst_case", "high"]), 2.6 * metres, 1e-14);
+            near(x(&made, &["rss", "high"]), (2.0 + 0.26_f64.sqrt()) * metres, 1e-14);
+        }
+        // 0.5 of 0.6 of the worst case, and 0.25 of 0.26 of the variance.
+        let made = ask("+ a 3 +-0.5; - b 1 +-0.1", &[]).unwrap();
+        let parts = match member(&made, &["dimensions"]) {
+            Some(CValue::Arr(parts)) => parts.clone(),
+            _ => Vec::new(),
+        };
+        near(x(&parts[0], &["worst_case_part"]), 0.5 / 0.6, 1e-12);
+        near(x(&parts[0], &["variance_part"]), 0.25 / 0.26, 1e-12);
+        let line = printed(&made).lines().find(|l| l.starts_with("a ")).unwrap().to_owned();
+        assert!(line.find("83.3 %").unwrap() < line.find("96.2 %").unwrap(), "{line}");
+        // The 99.73 % of a rectangle are nearly all of it, and those of a normal distribution about its tolerance.
+        let width = |chain: &str, more: &[(&str, CValue)]| {
+            let made = ask(chain, &[&[("trials", num(1e6))], more].concat()).unwrap();
+            x(&made, &["trials", "high"]) - x(&made, &["trials", "low"])
+        };
+        let sum = "+ a 1 +-0.1; + b 1 +-0.1";
+        let rectangles = "+ a 1 +-0.1 rectangular; + b 1 +-0.1 rectangular";
+        // Two equal rectangles are a triangle: 0.27 % outside leaves 1 - sqrt(0.0027) of the half width.
+        for wide in [width(rectangles, &[]), width(sum, &[("distribution", text("rectangular"))])] {
+            near(wide, 0.4e-3 * (1.0 - 0.0027_f64.sqrt()), 0.005);
+        }
+        near(width(sum, &[]), 0.2e-3 * 2f64.sqrt(), 0.01);
+        // Worked out from the distribution function of the sum.
+        near(width("+ a 1 +-0.1 rectangular; + b 1 +-0.1 normal", &[]), 0.334502e-3, 0.01);
+        let made = ask("+ a 1 +-0.1", &[("upper", text("1")), ("trials", num(4e4))]).unwrap();
+        near(x(&made, &["outside"]), 0.5, 0.02);
+        near(x(&made, &["outside_u"]), 0.0025, 0.001);
+    }
+
+    /// Spellings that people use, and what is beyond a limit does not look like it.
+    #[test]
+    fn deviations_as_people_write_them() {
+        let low = |chain: &str| member(&ask(chain, &[]).unwrap(), &["worst_case", "low"]).cloned();
+        for chain in ["+ a 10 +0.2 -0.1", "+ a 10 +0.2/-0.1", "+ a 10 -0.1 +0.2", "+ a 10 -0.1/+0.2"] {
+            assert_eq!(low(chain), low("+ a 10 +0.2 -0.1"), "{chain}");
+        }
+        assert_eq!(low("+ a 10 \u{b1} 0.1"), low("+ a 10 +-0.1"));
+        assert_eq!(low("+ a 10 +- 0.1"), low("+ a 10 +-0.1"));
+        let chain = "+ housing 50 +0.2 -0; - ring 20 +-0.1; - shaft 29.5 +-0.1";
+        let made = printed(&ask(chain, &[("upper", text("0.7732"))]).unwrap());
+        let line = made.lines().find(|l| l.starts_with("root")).unwrap();
+        assert!(line.contains("0.77321") && line.contains("beyond") && made.contains("0.77320"), "{made}");
     }
 }
