@@ -49,7 +49,7 @@ The implementation of `BusPort` (`CORE.BUS.API`) over a composed `fid_bus::Bus`,
 ## Requirements
 
 - **REQ-CORE.BUS.PORT-001** The port shall offer ways to open sessions of the kinds `cli`, `python`, `control`, `mcp` and `gui` only, and none to open a channel of kind `internal`, `device`, `service`, `server_mcp`, `server_session` or `server_service`.
-- **REQ-CORE.BUS.PORT-018** When a call arrives on a `gui` port, the window of the app, the bus shall record it as one of a person on the channel `gui` and give it the rights of a `script` principal (D-072): that a person is there is the word of the program, no proof.
+- **REQ-CORE.BUS.PORT-018** When a call arrives on a `gui` port, the window of the app, the bus shall record it as one of a person on the channel `gui` and give it the rights of a `script` principal (D-072): that a person is there is the word of the program, no proof. Every entry with a replay record shall name the channel of its call.
 - **REQ-CORE.BUS.PORT-002** When `SessionHost::open` opens a port, the port shall take its session key from `SessionTable::open_session` and present, as its channel's authenticated identity, the subject and OS user given to `SessionHost::new`.
 - **REQ-CORE.BUS.PORT-003** The public constructors of `SessionHost` and `LocalBus` shall take only `fid-bus` types for the OS user, presence provider, upgrade clock, bus, call parts and upgrade journal, so that only a crate that links `fid-bus` can build them.
 - **REQ-CORE.BUS.PORT-004** The port shall keep its session key, its upgrade grant and any pending upgrade private to `fid-bus`, with no operation that returns, clones or accepts any of them.
@@ -111,7 +111,7 @@ Reuses `fixtures/core/bus/principal/presence.json` (scripted presence outcomes) 
 
 ## Open questions
 
-- **The window (2026-12-23, D-072).** Until then no port could be `gui`, because a `human` had to be confirmed, and every click in the app was recorded as one of a script. An agent that clicks in the window is recorded as that person. Nobody can tell them apart, which is why the kind opens nothing here.
+- **The window (2026-12-23, D-072).** Until then no port could be `gui`, because a `human` had to be confirmed, and every click in the app was recorded as one of a script. An agent that clicks in the window is recorded as that person. Nobody can tell them apart, which is why the kind opens nothing here: no recording, no trial run of a draft, no answer to an operator step and no release of a program, as long as these ask for a person. Undo, redo and the creation of a project have no replay record and so name a person without the channel.
 
 - Resolved by D-093: `call_cancellable` takes a flag that stops the call.
 - A control-channel server could open `control` ports for its clients, but REQ-CORE.BUS.PRIN-010 refuses upgrades on `control` channels, while `AUTO.CLI.TARGET.APP` expects the app to confirm a human for a CLI client. Which channel kind an app-side CLI session uses is for `AUTO.CTRL.EXEC` and `CORE.BUS.PRIN`.
