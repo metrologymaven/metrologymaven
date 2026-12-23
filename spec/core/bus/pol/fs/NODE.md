@@ -70,6 +70,10 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **REQ-CORE.BUS.POL.FS-033** If a user's folder is the root of a disk, belongs to the system or to a program, holds the home folder or is one of the folders in it where programs keep their settings, or is reached through a link, then the bus shall not use it, whoever wrote it into the settings.
 - **REQ-CORE.BUS.POL.FS-034** When a settings file with approved roots changes, the bus shall use the changed roots from the next call on, in every program that runs.
 - **REQ-CORE.BUS.POL.FS-035** The folders that stand for a missing `bus.own_folders` shall be made by the first `project.create_project@1` that names one of them, and by no read and no dry run.
+- **REQ-CORE.BUS.POL.FS-036** The bus shall take each folder of `bus.folder_limit`, and of `bus.fs_roots` unless `bus.folder_limit` is `"any"`, as it is written, and shall follow a link in its path only on a system with Unix owners and only if the link and every folder above it belong to user 0 and no folder above it is writable for a group or for others.
+- **REQ-CORE.BUS.POL.FS-037** If the path of such a folder has any other link in it, then the bus shall let that folder allow nothing, and shall name the link in the refusal.
+- **REQ-CORE.BUS.POL.FS-038** If the machine settings hold a key that starts with `bus.` and that no setting has, then `settings.list_folders@1` on the command line and `fid doctor` shall name the file, the key and the nearest name of a setting.
+- **REQ-CORE.BUS.POL.FS-039** If `bus.own_folders` or the settings file of the user is damaged, then `settings.list_folders@1` and `settings.remove_folder@1` shall fail with the name of the file, and `settings.add_folder@1` shall keep the damaged file beside it, start a new list and name the kept file.
 
 ## Acceptance criteria
 
@@ -101,6 +105,8 @@ The bus-side guard for file-system parameters. Agents and scripts never pass raw
 - **AC-26** (error path) Given each folder of REQ-033, added by the command and written into the settings by hand, then the command refuses it with the reason, and by hand it is listed as not used.
 - **AC-27** (error path) Given machine settings with and without `bus.fs_roots`, and `bus.folder_limit` absent, `"any"`, a list or an empty list, then the user's folders are used and can be added as the table of D-131 says, and a refusal names the setting, the file and the administrator.
 - **AC-28** Given a running `fid mcp`, when it adds a folder itself, and when another process adds or removes one, then its next call uses the list as it is then.
+- **AC-29** (security) Given a limit in a folder that a user may rename, when the folder of the limit, or one above it, is replaced by a link to another place, then no folder can be added or used through it, for a new program and for one that runs, and the refusal names the link; and a link that belongs to the administrator in folders that only they can write to is followed.
+- **AC-30** (error path) Given a misspelled key of the bus in the machine settings, or a damaged settings file of the user, then the user is told as REQ-038 and REQ-039 say, and one `settings.add_folder@1` leaves a list that works.
 
 ## Design
 
@@ -231,6 +237,7 @@ The trees of AC-9 to AC-23 are built by the tests at run time in a temporary fol
 - 2026-12-02: REQ-012 to REQ-028 and AC-9 to AC-23 added: the read-only folder target (`resolve_read_folder`, `FolderTarget::open_read`, `ReadFolder` with a bounded entry listing and member reads) and the listing of an import root's child folders (`resolve_root_folders`). Import roots only, refused before any file-system call; any command that declares a file effect; names and kinds, with names typed as untrusted text; never a path the policy derived; no new error code or reason. REQ-020 has the bus confirm the hard-link rule at open instead of reading the link count from the handle, for every root-bound file the module opens; AC-22 tests it under a race and AC-23 where it cannot be confirmed. Decision D-058, so that `CORE.PRJ.TPL.PKG` can list and read a template package through the policy. Revised before merge after three rounds of independent review of the draft and its build. Scope gains one clause in In and one in Out, and one existing Open questions line now names the second resolver. No existing requirement changes and nothing is renumbered.
 
 - 2026-12-23 (D-131): REQ-030 to REQ-035 and AC-24 to AC-28 added: folders that a user allows, the administrator's limit and roots that follow the settings; REQ-010 says where the path of a root may be shown.
+- 2026-12-23 (D-131): REQ-036 to REQ-039 and AC-29 and AC-30 added: a link does not move the administrator's limit, a misspelled key and a damaged list are told.
 
 ## Children
 

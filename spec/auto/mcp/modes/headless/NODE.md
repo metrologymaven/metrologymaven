@@ -48,7 +48,7 @@ updated: 2026-11-17
 - **REQ-AUTO.MCP.MODES.HEADLESS-002** The tool list in headless mode shall be computed only from the embedded manifest projection and the profile, so it is byte-identical to bridge mode's for the same manifest digest and profile.
 - **REQ-AUTO.MCP.MODES.HEADLESS-003** The `--project` value shall be a root handle, and if it is a raw path, then `fid mcp` shall exit 3 with `raw_path_refused` before any MCP handshake.
 - **REQ-AUTO.MCP.MODES.HEADLESS-004** When the project's write lock is free, the session shall take it for its lifetime; when another process holds it, the session shall open the project read-only.
-- **REQ-AUTO.MCP.MODES.HEADLESS-005** While the session holds the project read-only, a call to a W1, W2 or W3 tool shall fail with `conflict` naming the lock holder and shall invoke nothing.
+- **REQ-AUTO.MCP.MODES.HEADLESS-005** While the session holds the project read-only, a call to a W1, W2 or W3 tool that can write to the project shall fail with `conflict` naming the lock holder and shall invoke nothing; `settings.add_folder` and `settings.remove_folder` write only to the settings of the user (D-131) and shall run.
 - **REQ-AUTO.MCP.MODES.HEADLESS-006** When the client disconnects, stdin closes or the process receives an interrupt or terminate signal, the session shall cancel its running jobs and release the project's write lock before exiting.
 - **REQ-AUTO.MCP.MODES.HEADLESS-007** The tool list shall contain no tool for an M1, S1 or A0 command.
 
