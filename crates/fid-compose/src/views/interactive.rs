@@ -33,12 +33,14 @@ mod colour;
 mod display;
 mod document;
 mod extreme;
+mod moves;
 mod nominal;
 mod origin;
 mod points;
 pub use colour::{Applied, KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
 pub use extreme::Extreme;
+pub use moves::{beginnings, Moves};
 pub use origin::Fit;
 
 struct Interactive {

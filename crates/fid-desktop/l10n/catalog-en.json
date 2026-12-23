@@ -190,6 +190,7 @@
     "desktop.fit.ambiguous": "{scan} fits on {target} in more than one way, for example because the part is round. So nothing was moved. Compare it as it lies, or give the turn with point pairs",
     "desktop.fit.coarse": "{scan} was moved roughly onto {target}. The distances that are left: {usual} mm on average (RMS), {most} mm at most. Next: 3. Fit",
     "desktop.fit.done": "{scan} was moved onto {target}. The distances that are left: {usual} mm on average (RMS), {most} mm at most. Next: 4. Compare",
+    "desktop.fit.doubts": "Check: {doubts}",
     "desktop.fit.failed": "The fit of {scan} to {target} gave no position that can be used",
     "desktop.fit.failed_to_settle": "The fit of {scan} to {target} did not settle and is not used",
     "desktop.fit.next_check": "The two fit badly. Check that they are the same part, and move the scan roughly onto its target first",

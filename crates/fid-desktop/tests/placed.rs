@@ -253,13 +253,18 @@ fn a_scale_in_inches_stays_in_inches() {
 /// The bar tells how the job stands, and not how it once stood.
 #[test]
 fn a_fit_that_succeeded_stands_for_one_that_failed_before() {
-    let (_project, mut session, [block, scan, _]) = parts("placed-rail");
+    let (_project, mut session, [block, scan, scan2]) = parts("placed-rail");
     let state =
         |session: &mut Session, name: &str| see(session, name).get_str("viz.rail/fit/state").unwrap().name.clone();
     // The block fits on itself in more than one way.
     commit(&mut session, "align.run_prealign@1", &[("measured", s(&scan)), ("reference", s(&block))]);
     assert!(state(&mut session, "placed-rail-failed").ends_with("Failed"));
+    // The fit of another scan changes nothing about this one.
+    fit(&mut session, &scan2, &block);
+    assert!(state(&mut session, "placed-rail-other").ends_with("Failed"));
+    assert_eq!(session.problems().len(), 1);
     fit(&mut session, &scan, &block);
+    assert!(session.problems().is_empty());
     assert!(state(&mut session, "placed-rail").ends_with("Done, an earlier one failed"));
 }
 
@@ -336,6 +341,8 @@ fn a_turned_scan_is_moved_roughly_and_then_fitted_from_there() {
     let ax = see(&mut session, "placed-turned-rough");
     assert!(ax.iter().any(|n| n.name.contains("was moved roughly onto") && n.name.contains("3. Fit")));
     assert!(far(&session) < 2., "{}", far(&session));
+    // A rough move is no fit yet.
+    assert!(ax.get_str("viz.rail/fit/state").unwrap().name.ends_with("To do"));
     // The step that the message names, without a further entry than the two parts.
     form(&mut session, FIT);
     let ax = see(&mut session, "placed-turned-form");

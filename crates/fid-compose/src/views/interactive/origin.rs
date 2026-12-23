@@ -25,6 +25,8 @@ pub struct Fit {
     /// It was made only to start from, or fits badly.
     pub coarse: bool,
     pub poor_fit: bool,
+    /// The codes of all that the alignment says against itself.
+    pub warnings: Vec<String>,
     /// Its place in the history of the project, to tell what is newer.
     pub at: usize,
 }
@@ -47,6 +49,11 @@ fn member<'a>(v: &'a CValue, key: &str) -> Option<&'a CValue> {
 }
 
 impl Fit {
+    /// Whether a comparison would take it: it holds, and is a pure movement.
+    pub fn is_usable(&self) -> bool {
+        self.status == "ok" && matches!(self.pose, Some(Transform::Rigid(_)))
+    }
+
     /// Reads an alignment as `align.get_alignment@1` gives it.
     pub(crate) fn read(v: &CValue, pose: Option<Transform>) -> Option<Self> {
         let run = member(v, "run");
@@ -69,6 +76,15 @@ impl Fit {
             max_abs_m: number("max_abs_m"),
             coarse: is("coarse"),
             poor_fit: is("poor_fit"),
+            warnings: [Some(v), result]
+                .into_iter()
+                .flatten()
+                .filter_map(|v| if let Some(CValue::Arr(all)) = member(v, "warnings") { Some(all) } else { None })
+                .flatten()
+                .filter_map(|w| if let CValue::Str(w) = w { Some(w.clone()) } else { None })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             at: 0,
         })
     }

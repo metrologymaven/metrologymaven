@@ -395,13 +395,16 @@ fn idle(s: &[[u8; 3]]) -> bool {
 /// What the message after a fit that failed advises: the rough move, found by its words, and then the fit again. The
 /// parts are known, so there is nothing to choose.
 fn follow_the_advice(person: &mut Person, red: impl Fn(&[[u8; 3]]) -> bool) {
+    let before = person.look();
     person.click(435, 102);
     person.write("roughly");
     person.see("roughly found", has_bar);
     person.press(RETURN);
     person.see("roughly ready", has_bar);
     person.press(RETURN);
-    let rough = person.see("moved roughly", |s| idle(s) && !red(s));
+    // The step stays failed: a rough move is no fit.
+    let rough =
+        person.see("moved roughly", |s| idle(s) && red(s) && shows_body(s) && part(s, VIEW) != part(&before, VIEW));
     person.click(415, 20);
     person.see("fit again ready", has_bar);
     person.press(RETURN);

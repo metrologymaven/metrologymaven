@@ -4,7 +4,7 @@ use crate::details::{self, Selected, DETAILS_PANEL_ID};
 use crate::dialog::{self, Dialogs, Step};
 use crate::files::FILES_PANEL_ID;
 use crate::findings::FINDINGS_PANEL_ID;
-use crate::fits::{self, Moves};
+use crate::fits;
 use crate::guide::Offered;
 use crate::input::{Key, Mods};
 use crate::notice::NOTICE_PANEL_ID;
@@ -17,8 +17,8 @@ use crate::{names, triad, worst};
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::{
-    DisplayFrame, Displays, Extreme, HostError, InProcessHost, KeyRow, ProjectRef, MAP_BACKGROUND, NEIGHBOUR_COLOUR,
-    NO_DATA_COLOURS,
+    DisplayFrame, Displays, Extreme, HostError, InProcessHost, KeyRow, Moves, ProjectRef, MAP_BACKGROUND,
+    NEIGHBOUR_COLOUR, NO_DATA_COLOURS,
 };
 use fid_geo_frame::{FrameId, FrameTree};
 use fid_render::scene::idtab::Slot;
@@ -712,7 +712,7 @@ impl Session {
     fn place_rows(&mut self) {
         let Some(rows) = &self.listed else { return };
         let (rows, labels) = self.with_view(rows.clone());
-        let replaced = self.frame.as_ref().map(|f| fits::replaced(&f.fits)).unwrap_or_default();
+        let replaced = self.frame.as_ref().map(|f| fits::replaced(&f.fits, &f.made)).unwrap_or_default();
         lock(&self.rail).update_without(&rows, &replaced);
         self.list_failed_fits(&labels, &replaced);
         self.names = labels.values().cloned().collect();
@@ -982,7 +982,7 @@ impl Session {
     fn tell_fit(&mut self) {
         let Some(frame) = &self.frame else { return };
         let fit = self.fitted.take().and_then(|id| frame.fits.iter().find(|f| f.id == id));
-        if fit.is_some_and(fits::is_usable) {
+        if fit.is_some_and(fid_compose::Fit::is_usable) {
             self.before_fit = Some(lock(&self.tree).selection().clone());
         }
         let mut said: Vec<String> =
@@ -1024,7 +1024,7 @@ impl Session {
         };
         scene.meshes.retain(|m| keep(&m.entity));
         scene.points.retain(|(id, _)| keep(id));
-        let moves = Moves::of(frame);
+        let moves = Moves::of_frame(frame);
         moves.apply(&mut scene);
         let mut aside: BTreeSet<String> = moves.aside(&scene).iter().map(ToString::to_string).collect();
         // One that the view hides has no place now, and is still the one that was asked for.
