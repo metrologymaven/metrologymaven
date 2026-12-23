@@ -558,8 +558,8 @@ impl<'a> Replay<'a> {
                 Err(cannot(CANCELLED))
             }
             (Err(NotRun::NotAllowed(why)), _) => Err(self.not_allowed(entry.header(), record, &why)),
-            // Another version of the program took this call. What this one asks of parameters says nothing about it.
-            (Err(NotRun::Failed(e @ BusError::Validation(..))), _) if self.other_program(entry.header()) => {
+            // Another version of the program took this call. That this one refuses it says nothing about the entry.
+            (Err(NotRun::Failed(e)), _) if self.other_program(entry.header()) => {
                 Err(cannot(format!("another version of the program recorded the call, and this one refuses it: {e}")))
             }
             // What the command gave means nothing if it did not read what was recorded.
@@ -825,15 +825,7 @@ fn header_differs(names: &[String]) -> BusStepError {
 
 impl ReplayBus for Replay<'_> {
     fn execute(&self, ctx: ReplayDispatchContext<'_, '_>) -> Result<DispatchOutput, BusStepError> {
-        let seq = ctx.observations.seq();
-        self.step(ctx).map_err(|mut e| {
-            let other = self.entries.borrow().get(&seq).is_some_and(|entry| self.other_program(&entry.header));
-            if e.code != BusStepError::NOT_REPLAYABLE && other {
-                // It may compute otherwise since, with nobody at fault.
-                e.message.push_str(OTHER_PROGRAM);
-            }
-            e
-        })
+        self.step(ctx)
     }
 }
 
@@ -922,6 +914,8 @@ fn run_error(e: &RunError) -> BusError {
 /// What the entries of a span gave, in the order of their sequence.
 #[derive(Default)]
 struct Findings {
+    /// The entries that another version of the program recorded.
+    of_others: BTreeSet<u64>,
     /// By sequence: the outcome and the item of the report.
     items: BTreeMap<u64, (ReplayOutcome, CValue)>,
     /// Entries that hold no change: they say who wrote and since when.
@@ -1061,6 +1055,9 @@ impl Findings {
                 self.unreleased.insert(m.kernel.to_string());
             }
             self.attested &= fid_journal::same_attested_kernel(m, own);
+            if m.registry != own.registry {
+                self.of_others.insert(e.header.seq);
+            }
             self.any = true;
             if let Some(session) = session_of(&self.sessions, e.header.seq) {
                 self.profiles.extend(session.profile.clone());
@@ -1084,7 +1081,12 @@ impl Findings {
             item.push(("events_differ", CValue::Bool(step.events_differ)));
         }
         if outcome != ReplayOutcome::Identical {
-            item.push(("reason", text(&why.unwrap_or_else(|| reason(step)))));
+            let mut why = why.unwrap_or_else(|| reason(step));
+            if outcome == ReplayOutcome::Divergent && self.of_others.contains(&step.seq) {
+                // It may compute otherwise since, with nobody at fault.
+                why.push_str(OTHER_PROGRAM);
+            }
+            item.push(("reason", text(&why)));
         }
         self.items.insert(step.seq, (outcome, object(item)));
     }

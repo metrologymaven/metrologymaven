@@ -650,9 +650,15 @@ fn an_entry_that_its_principal_cannot_have_made_is_found() {
 fn an_entry_of_another_version_is_not_accused() {
     let base = temp_dir("replay-version");
     let dir = new_project(&base);
-    points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let mut t = open(&base, OpenMode::Write);
+    let ring = points(&mut t, "ring", &ring(0.0));
+    let e = send(&mut t, "project.rename_element@1", obj(&[("id", s(&ring)), ("name", s("first"))]));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    drop(t);
     let last = journal_all(&dir);
-    let like = entries(&dir, last).pop().unwrap();
+    let mut like = entries(&dir, last).pop().unwrap();
+    // Each copy follows the last entry.
+    like.header.logical_parent = None;
     let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
     const VERSIONS: &str = "the difference may be one between the versions";
     let cases = [
@@ -667,14 +673,15 @@ fn an_entry_of_another_version_is_not_accused() {
         copy_dir(&dir, &copy);
         let mut like = like.clone();
         let payload = like.payload.as_mut().unwrap();
+        let Some(CValue::Obj(args)) = payload.values.get_mut(&Field::Args) else { panic!() };
+        args.insert("name".to_string(), s("second"));
         if parameter {
-            let Some(CValue::Obj(args)) = payload.values.get_mut(&Field::Args) else { panic!() };
             args.insert("gone_since".to_string(), CValue::Bool(true));
         }
         let record = payload.values.get(&Field::Replay).cloned();
         append_as(&copy, "main", &like, record.as_ref(), by(PrincipalKind::Script, &like), registry, |events| {
-            // The same point set twice would be damage.
-            *events = CValue::Arr(vec![]);
+            // It says another name than the call gave.
+            edit(events, "first", "third");
         });
         let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
         let item = list(&report, "entries").last().unwrap();
