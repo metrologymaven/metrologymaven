@@ -417,6 +417,8 @@ pub struct Session {
     asked: Vec<String>,
     /// Those that make no room for others because they were asked for, the last one first.
     first: Vec<Uuid>,
+    /// Where that is kept until the project is opened again.
+    kept: Option<crate::kept::Kept>,
     /// What makes room for what, as long as nothing has moved.
     rooms: fid_compose::Rooms,
     /// What was selected when a fit was made, until something is selected again: that is not chosen for the step
@@ -576,6 +578,7 @@ impl Session {
         let (displays, namespace) = (host.displays(), host.project_namespace());
         let files = crate::files::Files::of(host.import_roots());
         let outputs = host.export_roots();
+        let kept = host.window_folder().zip(namespace).map(|(folder, id)| crate::kept::Kept::of(&folder, id));
         let dialogs = Dialogs::new(&manifest.bytes, &catalogue)?;
         let port = host.into_port();
         let messages = port.messages();
@@ -703,6 +706,7 @@ impl Session {
             gone: Vec::new(),
             asked: Vec::new(),
             first: Vec::new(),
+            kept,
             rooms: fid_compose::Rooms::default(),
             before_fit: None,
             scales: BTreeMap::new(),
@@ -1216,6 +1220,9 @@ impl Session {
             self.first.clear();
             self.uncovered.retain(|id| self.behind.contains(id));
         }
+        if let Some(kept) = self.kept.as_mut().filter(|_| self.moves.is_none()) {
+            self.first = kept.read(frame);
+        }
         let there = || scene.meshes.iter().map(|m| &m.entity).chain(scene.points.iter().map(|(id, _)| id));
         let mut aside = self.rooms.aside(moves, scene, &frame.facings, &self.first);
         // What was just switched on is seen: of several the one that was worked on last.
@@ -1247,6 +1254,9 @@ impl Session {
             }
         }
         self.gone = gone;
+        if let Some(kept) = &mut self.kept {
+            kept.write(frame, &self.first);
+        }
         let all = frame.scene.meshes.iter().map(|m| &m.entity).chain(frame.scene.points.iter().map(|(id, _)| id));
         self.met.extend(all.chain(frame.hidden.keys()).map(ToString::to_string));
     }
@@ -2957,6 +2967,11 @@ impl Session {
                 selected: !is_old
                     && (tree.selection().contains(&r.entity_id)
                         || (tree.selection().is_empty() && self.brought.contains(&r.entity_id))),
+                across_m: self
+                    .frame
+                    .as_deref()
+                    .filter(|_| ["align.", "compare."].iter().any(|area| command.name().starts_with(area)))
+                    .and_then(|frame| fits::across(frame, &Uuid::parse(&r.entity_id).ok()?)),
             };
             tree.rows().map(offered).collect()
         };

@@ -84,6 +84,7 @@ pub(crate) fn offered(frame: Option<&DisplayFrame>) -> Vec<Fitted> {
     fits.map(|f| Fitted {
         id: f.id.to_string(),
         coarse: f.coarse,
+        poor: f.rms_m.filter(|_| frame.is_some_and(|frame| lies_badly(frame, f))),
         kin: f.measured.iter().flat_map(kin).map(|id| id.to_string()).collect(),
         shows: f.measured.iter().flat_map(kin).filter(|of| shows(f, of)).map(|id| id.to_string()).collect(),
         measured: f.measured.as_ref().map(id),
@@ -113,19 +114,29 @@ fn is_held(frame: &DisplayFrame, fit: &Fit) -> bool {
 /// do anything about it, so only the details tell it.
 pub(crate) const ABOVE_BEST: &str = "converged_above_best";
 
+/// How far across a body of the picture is, in metres.
+pub(crate) fn across(frame: &DisplayFrame, id: &Uuid) -> Option<f64> {
+    let mesh = frame.scene.meshes.iter().find(|m| m.entity == *id);
+    let mesh = mesh.into_iter().flat_map(|m| m.vertices.iter().map(|v| v.position));
+    let cloud = frame.scene.points.iter().find(|(of, _)| of == id);
+    let all = mesh.chain(cloud.into_iter().flat_map(|(_, all)| all.iter().map(|p| p.position)));
+    let ball = fid_view::nav::BoundingSphere::from_points(&all.collect::<Vec<_>>());
+    ball.map(|ball| 2. * ball.radius_m)
+}
+
 /// Whether a fit that did not settle had come as close as a scan of a part comes: a rough move cannot do better.
 fn came_close(frame: &DisplayFrame, fit: &Fit) -> bool {
-    let of = |id: Uuid| {
-        let mesh = frame.scene.meshes.iter().find(|m| m.entity == id);
-        let mesh = mesh.into_iter().flat_map(|m| m.vertices.iter().map(|v| v.position));
-        let cloud = frame.scene.points.iter().find(|(of, _)| *of == id);
-        fid_view::nav::BoundingSphere::from_points(
-            &mesh.chain(cloud.into_iter().flat_map(|(_, all)| all.iter().map(|p| p.position))).collect::<Vec<_>>(),
-        )
-    };
-    let size = [fit.reference, fit.measured].into_iter().flatten().find_map(of).map(|ball| 2. * ball.radius_m);
+    let size = [fit.reference, fit.measured].into_iter().flatten().find_map(|id| across(frame, &id));
     fit.rms_m.zip(size).is_some_and(|(rms, size)| rms < CLOSE * size)
 }
+/// Whether a fit left so much between the two that they may be different parts. The command that fits says that of
+/// a rough move only.
+fn lies_badly(frame: &DisplayFrame, fit: &Fit) -> bool {
+    let size = || [fit.reference, fit.measured].into_iter().flatten().find_map(|id| across(frame, &id));
+    fit.poor_fit || fit.rms_m.is_some_and(|rms| size().is_some_and(|size| rms > FAR * size))
+}
+/// The root mean square of the distances, as a part of the size of the target, that no usual scan of the part has.
+const FAR: f64 = 0.01;
 /// The root mean square of the distances, as a part of the size of the target, below which two parts lie on each other.
 const CLOSE: f64 = 0.002;
 
@@ -143,7 +154,7 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
     let name = |id: Option<Uuid>| id.and_then(|id| crate::names::path(tree, &id.to_string()));
     let (scan, target) = (name(fit.measured), name(fit.reference));
     let mm = |m: Option<f64>| m.map(|m| format!("{:.3}", m * 1000.));
-    let id = match (fit.is_usable(), fit.coarse, fit.poor_fit) {
+    let id = match (fit.is_usable(), fit.coarse, lies_badly(frame, fit)) {
         (usable, ..) if fit.measured.is_none() || fit.reference.is_none() => {
             if usable {
                 "desktop.fit.no_parts"
@@ -186,7 +197,7 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
         return part(id);
     }
     // What is said of the fit itself stays, also where the picture does not follow it.
-    let next = match (fit.coarse, fit.poor_fit) {
+    let next = match (fit.coarse, lies_badly(frame, fit)) {
         (true, _) if was_closer(&frame.fits, &frame.made, fit) => "desktop.fit.next_undo",
         (true, _) => "desktop.fit.next_fit",
         (_, true) => "desktop.fit.next_check",

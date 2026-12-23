@@ -98,6 +98,7 @@ const MSG_FORM_ADD_ITEM: &str = "form.action.add_item";
 const MSG_FORM_REMOVE_ITEM: &str = "form.action.remove_item";
 const MSG_FORM_PICK_SELECTION: &str = "form.action.pick_selection";
 const MSG_FORM_STATUS_READY: &str = "form.status.ready";
+const MSG_FORM_STATUS_CAUTION: &str = "form.status.caution";
 const MSG_FORM_STATUS_INVALID: &str = "form.status.invalid";
 const MSG_FORM_UNIT_LABEL: &str = "form.field.unit_label";
 const MSG_FORM_SI_UNIT_HINT: &str = "form.field.si_unit_hint";
@@ -5679,7 +5680,12 @@ impl CommandForm {
                     ui.ax_live_status("status", loc, LiveRegion::Polite);
                 }
             } else if self.can_submit() {
-                if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_READY) {
+                if let Some(caution) = &self.shown.help.caution {
+                    if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_CAUTION) {
+                        let said = ui.message(&msg_id, &Args::new().with_text("caution", caution.as_str()));
+                        ui.ax_live_status("status", said, LiveRegion::Polite);
+                    }
+                } else if let Ok(msg_id) = MessageId::parse(MSG_FORM_STATUS_READY) {
                     ui.ax_live_status("status", msg_id, LiveRegion::Polite);
                 }
             }

@@ -40,7 +40,6 @@ struct Person {
 }
 
 const RETURN: u32 = 0xff0d;
-const TAB: u32 = 0xff09;
 const DOWN: u32 = 0xff54;
 const CONTROL: u32 = 0xffe3;
 const SHIFT: u32 = 0xffe1;
@@ -268,14 +267,12 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
         person.see(&format!("{what} imported"), shows_body);
     }
 
-    // The fit: which of the two is the scan is chosen from a list of the file names.
+    // The fit asks which of the two is the scan, with the list of the file names open. The other one is the target.
     person.click(415, 20);
-    person.press(u32::from(' '));
+    person.see("scan asked", has_bar);
+    person.press(DOWN);
     person.press(DOWN);
     person.see("scan chosen", has_bar);
-    person.press(RETURN);
-    person.press(TAB);
-    person.press(u32::from(' '));
     person.press(RETURN);
     let before = person.see("fit ready", has_bar);
     person.press(RETURN);
@@ -445,13 +442,12 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
         person.press(RETURN);
         person.see(&format!("{file} imported"), shows_body);
     }
-    // In each list the target is the first and the scan that is meant the `nth` after it.
+    // The form asks for the scan and then for its target, with a list of the parts each time. The target is the
+    // first row and the scan that is meant the `nth` after it.
     let choose = |person: &Person, nth: usize| {
-        person.press(u32::from(' '));
-        (0..nth).for_each(|_| person.press(DOWN));
+        (0..=nth).for_each(|_| person.press(DOWN));
         person.press(RETURN);
-        person.press(TAB);
-        person.press(u32::from(' '));
+        person.press(DOWN);
         person.press(RETURN);
     };
     // The fit alone ends nowhere, and its step says so.

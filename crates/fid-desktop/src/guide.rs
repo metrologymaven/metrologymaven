@@ -71,16 +71,18 @@ pub(crate) fn guide<'a>(known: impl Iterator<Item = &'a CommandId> + Clone, kind
 }
 
 /// An element that a form can offer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Offered {
     pub id: String,
     pub label: String,
     pub kind: String,
     pub selected: bool,
+    /// How far across it is in metres, where the view has it. Turning it hardly changes that.
+    pub across_m: Option<f64>,
 }
 
 /// An alignment that a comparison can use: what was moved, and onto what.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Fitted {
     pub id: String,
     pub measured: Option<String>,
@@ -91,6 +93,8 @@ pub(crate) struct Fitted {
     pub shows: BTreeSet<String>,
     /// It was made only to begin from.
     pub coarse: bool,
+    /// The usual distance in metres that it left, where the two do not lie well on each other by it.
+    pub poor: Option<f64>,
 }
 
 /// Whether a parameter of a command takes an element of this type. The registry has no type for it.
@@ -155,6 +159,32 @@ pub(crate) const START_ELSEWHERE: &str =
     "The fit begins where this alignment puts the scan. The picture shows it somewhere else now";
 pub(crate) const START_OTHER: &str = "This alignment was made for another scan, so the fit cannot begin there";
 pub(crate) const START_NAMELESS: &str = "This alignment does not name its parts. Check that it was made for this scan";
+
+/// What the form asks where nothing says which part is the scan.
+pub(crate) const WHICH_SCAN: &str = "Which of these is the scan?";
+pub(crate) const WHICH_OF_TWO: &str = "Which of these is the scan? The other one is its target";
+pub(crate) const WHICH_TARGET: &str = "Which of these is its target: the shape that it should have?";
+
+/// Why a scan and a target of these sizes in metres may not belong together: a scan with a little of what stood
+/// round it is somewhat larger than its part, and one of a detail is smaller.
+pub(crate) fn sizes_differ(scan: f64, target: f64, unit: Option<&str>) -> Option<String> {
+    let (scan_is, target_is) = (length_said(scan, unit)?, length_said(target, unit)?);
+    let share = scan / target;
+    if (0.05..=1.25).contains(&share) {
+        return None;
+    }
+    Some(format!(
+        "But the scan is {scan_is} across and its target {target_is}. Check that they are the same part, and the unit \
+         of their files"
+    ))
+}
+/// A length in three digits with its unit.
+pub(crate) fn length_said(m: f64, unit: Option<&str>) -> Option<String> {
+    let unit = unit.unwrap_or("m");
+    let value: f64 = length(m, Some(unit))?.parse().ok().filter(|v: &f64| *v > 0.)?;
+    let digits = (2 - value.log10().floor() as i32).clamp(0, 6) as usize;
+    Some(format!("{value:.digits$} {unit}"))
+}
 
 /// The alignment that a form uses for a scan and its target: the newest one of the two.
 pub(crate) fn fit_of<'a>(fits: &'a [Fitted], scan: &str, target: &str) -> Option<&'a Fitted> {
@@ -443,6 +473,7 @@ mod tests {
             label: id.to_uppercase(),
             kind: kind.into(),
             selected,
+            across_m: None,
         };
         let (scan, part) = (element("s", "geo.mesh", false), element("n", "geo.mesh", true));
         let (cloud, cad) = (element("c", "scan.cloud", false), element("b", "scan.cad", false));

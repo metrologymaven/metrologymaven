@@ -421,3 +421,139 @@ fn a_shared_scale_is_told() {
     eye(session, &a);
     assert_eq!(said(session, "one-place-scale-swap", "b.3mf: not shown now").len(), 1);
 }
+
+fn value(session: &Session, field: &str) -> Option<String> {
+    let form = session.form()?;
+    Some(form.choices(field).get(form.chosen(field)?)?.label.clone())
+}
+fn open(session: &mut Session, command: &str) {
+    session.open_form(&CommandId::parse(command).unwrap(), &BTreeMap::new());
+}
+
+/// Nobody can know which of two surfaces is the scan. The form asks it with both on show; the other one follows.
+#[test]
+fn the_first_fit_asks_which_part_is_the_scan() {
+    let (_project, mut session, _) = opened("one-place-asks", ["block", "a"], blocks);
+    let session = &mut session;
+    open(session, FIT);
+    let row = |at: usize| format!("viz.palette.form/ctrl/choose/{FIT}/measured/{at}");
+    let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+    keep("one-place-asks", &shown);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert_eq!([0, 1].map(|at| ax.get_str(&row(at)).unwrap().name.clone()), ["block.3mf", "a.3mf"]);
+    assert!(ax.iter().any(|n| n.name.contains("Which of these is the scan? The other one is its target")));
+    assert_eq!([value(session, "measured"), value(session, "reference")], [None, None]);
+    // The keys alone: into the list, to the second row, and run.
+    session.key(Key::Down, Default::default());
+    session.key(Key::Down, Default::default());
+    session.key(Key::Enter, Default::default());
+    let is = |label: &str| Some(label.to_string());
+    assert_eq!([value(session, "measured"), value(session, "reference")], [is("a.3mf"), is("block.3mf")]);
+    assert_eq!(said(session, "one-place-answered", "Ready to run").len(), 1);
+    assert_eq!(session.focused_widget(), Some("viz.palette.form/action/submit"));
+    // Who meant the other one says so, and the two change places.
+    session.activate(&format!("viz.palette.form/{FIT}/measured"));
+    session.activate(&row(0));
+    assert_eq!([value(session, "measured"), value(session, "reference")], [is("block.3mf"), is("a.3mf")]);
+}
+
+/// With more than two the target is asked too.
+#[test]
+fn of_three_parts_the_target_is_asked_too() {
+    let (_project, mut session, _) = opened("one-place-three", ["block", "a", "b"], blocks);
+    let session = &mut session;
+    open(session, COMPARE);
+    session.activate(&format!("viz.palette.form/ctrl/choose/{COMPARE}/actual/1"));
+    assert_eq!([value(session, "actual"), value(session, "nominal")], [Some("a.3mf".into()), None]);
+    assert_eq!(
+        said(session, "one-place-three", "Which of these is its target: the shape that it should have?").len(),
+        1
+    );
+    session.key(Key::Enter, Default::default());
+    session.key(Key::Enter, Default::default());
+    assert_eq!(value(session, "nominal"), Some("block.3mf".into()));
+}
+
+/// A target of another part, or a file in another unit: it can run, and the form does not call it ready.
+#[test]
+fn a_target_of_another_size_is_doubted_before_it_runs() {
+    let (_project, mut session, [block, large, tiny, half, bump]) =
+        opened("one-place-sizes", ["block", "large", "tiny", "half", "bump"], |folder| {
+            let times = |f: f64| move |p: [f64; 3]| p.map(|x| x * f);
+            blocks(folder);
+            partial(&folder.join("large.3mf"), |_, _, _| true, times(1.5));
+            partial(&folder.join("tiny.3mf"), |_, _, _| true, times(1. / 25.4));
+            partial(&folder.join("half.3mf"), |_, _, c| c[0] < 30., times(1.));
+            common::block(&folder.join("bump.3mf"), Some(0.2));
+        });
+    let session = &mut session;
+    let mut status = |scan: &str| {
+        let args = [("measured".to_string(), s(scan)), ("reference".to_string(), s(&block))];
+        session.open_form(&CommandId::parse(FIT).unwrap(), &BTreeMap::from(args));
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        keep(&format!("one-place-size-{}", &scan[..4]), &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        ax.get_str("viz.palette.form/ctrl/status").unwrap().name.clone()
+    };
+    assert_eq!([status(&half), status(&bump)], ["Ready to run", "Ready to run"]);
+    let said = status(&large);
+    assert!(said.starts_with("It can run. But the scan is 112 mm across and its target 74.8 mm."), "{said}");
+    assert!(status(&tiny).contains("Check that they are the same part, and the unit of their files"));
+}
+
+/// Which scan was put in front is kept on this computer, also for a project that is only looked at.
+#[test]
+fn what_was_put_in_front_is_there_again() {
+    let (project, mut session, [block, a, b]) = opened("one-place-again", ["block", "a", "b"], blocks);
+    for scan in [&a, &b] {
+        let by = fit(&mut session, scan, &block);
+        compare(&mut session, scan, &block, &by);
+    }
+    drop(session);
+    let again = |write: bool| {
+        let files = project.0.join("files").to_string_lossy().into_owned();
+        let host = project.host_roots(&[("part", "import", &files)]);
+        let host = host.with_recent_projects(project.0.join("user/recent.json")).unwrap().remembering();
+        Session::over(fid_desktop::session::open_in(host, "root:work/p", write).unwrap()).unwrap()
+    };
+    let mut session = again(false);
+    assert_eq!(drawn(&session, [&a, &b]), [false, true]);
+    eye(&mut session, &a);
+    assert_eq!(drawn(&session, [&a, &b]), [true, false]);
+    drop(session);
+    let mut session = again(true);
+    assert_eq!(drawn(&session, [&a, &b]), [true, false]);
+    // A later fit is what is worked on, here and after opening again.
+    let by = fit(&mut session, &b, &block);
+    compare(&mut session, &b, &block, &by);
+    assert_eq!(drawn(&session, [&a, &b]), [false, true]);
+    drop(session);
+    assert_eq!(drawn(&again(false), [&a, &b]), [false, true]);
+    // Nothing is left behind of what no longer holds.
+    let left = std::fs::read_dir(project.0.join("user/window")).unwrap().count();
+    assert_eq!(left, 0);
+}
+
+/// Of two parts of one size only the fit tells that they are not the same: the comparison says it before it runs.
+#[test]
+fn a_comparison_with_a_poor_fit_is_doubted_before_it_runs() {
+    let (_project, mut session, [block, other, a]) = opened("one-place-poor", ["block", "other", "a"], |folder| {
+        blocks(folder);
+        stepped(&folder.join("other.3mf"), 0., [0.; 3], 0.);
+    });
+    let session = &mut session;
+    let status = |session: &mut Session, name: &str| {
+        open(session, COMPARE);
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        keep(name, &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        ax.get_str("viz.palette.form/ctrl/status").unwrap().name.clone()
+    };
+    fit(session, &other, &block);
+    assert_eq!(said(session, "one-place-poor-fit", "but the two fit badly").len(), 1);
+    let said = status(session, "one-place-poor");
+    assert!(said.starts_with("It can run. But after this fit they are still ") && said.contains(" mm apart"), "{said}");
+    session.close_dialog();
+    fit(session, &a, &block);
+    assert_eq!(status(session, "one-place-good"), "Ready to run");
+}

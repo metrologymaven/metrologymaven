@@ -517,6 +517,13 @@ impl InProcessHost {
         self
     }
 
+    /// The folder of this user for what a window keeps of the projects that a person opens: beside the list of the
+    /// recent ones, and like that only for a host that remembers them.
+    pub fn window_folder(&self) -> Option<PathBuf> {
+        let list = self.composition.recent_projects().filter(|_| self.remembers)?;
+        Some(list.parent()?.join("window"))
+    }
+
     /// The names of the folders in which projects can be made, as they were approved.
     pub fn export_roots(&self) -> Vec<String> {
         self.roots_of(fid_bus::policy::fs::RootKind::Export)

@@ -28,6 +28,8 @@ pub struct FormHelp {
     pub order: Vec<String>,
     /// What the application has filled in and a person need not see.
     pub given: BTreeSet<String>,
+    /// Why the result may not be what is meant although the form can run: said in place of "Ready to run".
+    pub caution: Option<String>,
 }
 
 /// How a form is shown.
@@ -61,6 +63,11 @@ impl CommandForm {
             Some(hint) => self.shown.help.hints.insert(path.into(), hint),
             None => self.shown.help.hints.remove(path),
         };
+    }
+
+    /// Says a reservation about a form that can run, or takes it back.
+    pub fn set_caution(&mut self, caution: Option<String>) {
+        self.shown.help.caution = caution;
     }
 
     /// Shows or hides the parameters that are not needed. One that has an entry by now, or that is wrong,

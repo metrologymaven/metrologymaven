@@ -1641,6 +1641,7 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("form.field.wrong", "{field}: {problem}"),
     ("form.more.close", "Fewer settings"),
     ("form.more.open", "More settings: {count}"),
+    ("form.status.caution", "It can run. {caution}"),
     ("form.status.invalid", "Missing or wrong entries: {count}"),
     ("form.status.ready", "Ready to run"),
     ("menu.file.save", "Save"),

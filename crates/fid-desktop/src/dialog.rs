@@ -145,9 +145,26 @@ pub(crate) struct Dialogs {
     names: Vec<(String, String)>,
     /// The scan and the target of the form for which its alignment was chosen last.
     pair: Mutex<Option<[Option<String>; 2]>>,
+    /// How far across the elements are in metres, and the unit that lengths are said in.
+    sizes: BTreeMap<String, f64>,
+    unit: Option<String>,
+    /// The form asks which part is the scan and which its target, as nothing says it.
+    asks: bool,
 }
 
 use crate::session::lock;
+
+/// The two parameters of a form that takes a scan and its target.
+fn places(form: &CommandForm) -> Option<[&'static str; 2]> {
+    let of = |names: [&'static str; 2]| names.into_iter().find(|name| !form.choices(name).is_empty());
+    Some([of(["actual", "measured"])?, of(["nominal", "reference"])?])
+}
+/// The one element beside this one that a parameter can take, if there is no third.
+fn other(form: &CommandForm, name: &str, than: &str) -> Option<usize> {
+    let choices = form.choices(name);
+    let mut left = choices.iter().enumerate().filter(|(_, c)| c.value != than).map(|(at, _)| at);
+    left.next().filter(|_| left.next().is_none())
+}
 
 /// The scan and the target that a form has now.
 fn pair(form: &CommandForm) -> [Option<String>; 2] {
@@ -189,6 +206,9 @@ impl Dialogs {
             fits: Vec::new(),
             names: Vec::new(),
             pair: Mutex::default(),
+            sizes: BTreeMap::new(),
+            unit: None,
+            asks: false,
         })
     }
 
@@ -312,7 +332,16 @@ impl Dialogs {
         }
         self.fits = fits.to_vec();
         self.names = elements.iter().map(|e| (e.id.clone(), e.label.clone())).collect();
+        self.sizes = elements.iter().filter_map(|e| Some((e.id.clone(), e.across_m?))).collect();
+        self.unit = units.get("length").map(str::to_string);
         *lock(&self.pair) = Some(pair(&form));
+        // The parts are shown to choose from; which of them is the scan is never guessed.
+        let asked = places(&form).filter(|_| pair(&form) == [None, None]);
+        let asked = asked.filter(|[scan, _]| form.choices(scan).len() > 1);
+        self.asks = asked.is_some();
+        if let Some([scan, _]) = asked {
+            form.list_choices(Some(scan));
+        }
         self.warn(&mut form);
         drop(palette);
         *lock(&self.form) = Some(form);
@@ -435,6 +464,8 @@ impl Dialogs {
         }
         let of = |f: &&Fitted| now[0].as_deref().is_some_and(|s| f.kin.contains(s)) && f.reference == now[1];
         let fit = self.fits.iter().rev().find(of);
+        // A list that waits for the person stays open.
+        let open = form.choosing().map(str::to_string);
         for name in ["alignment", "parent"] {
             let choices = form.choices(name);
             let chosen = form.chosen(name).and_then(|at| choices.get(at)).map(|c| c.value.clone());
@@ -450,10 +481,29 @@ impl Dialogs {
                 None => Ok(()),
             };
         }
+        form.list_choices(open.as_deref());
         // What was filled in is seen, also where the field was with those that are not needed.
         if !form.shows_more() {
             form.show_more(false);
         }
+    }
+
+    /// Goes on after a choice in a form that asks for the scan and its target: where only one other part is there, it
+    /// is the target, and otherwise that is asked next. Gives the widget that the keys go to.
+    fn go_on(&self, form: &mut CommandForm, path: &str) -> Option<String> {
+        let [scan, target] = places(form).filter(|_| self.asks)?;
+        let [is_scan, is_target] = pair(form);
+        let is_scan = is_scan?;
+        if path == scan && is_target.as_ref().is_none_or(|id| *id == is_scan) {
+            if let Some(at) = other(form, target, &is_scan) {
+                let _ = form.choose(target, at);
+            } else {
+                // The keys begin above the list, as none of its rows is more likely than another.
+                form.list_choices(Some(target));
+                return Some(format!("{FORM}/{}/{target}", form.command()));
+            }
+        }
+        form.first_open().is_none().then(|| format!("{FORM}/action/submit"))
     }
 
     /// The field with an alignment that was made for other parts than the chosen ones. A fit may begin from where
@@ -474,8 +524,7 @@ impl Dialogs {
     /// Says it where the scan and its target seem to have changed places: one of the two was the other in an
     /// alignment of the project.
     fn warn(&self, form: &mut CommandForm) {
-        let Some(target) = ["nominal", "reference"].into_iter().find(|t| !form.choices(t).is_empty()) else { return };
-        let Some(scan) = ["actual", "measured"].into_iter().find(|t| !form.choices(t).is_empty()) else { return };
+        let Some([scan, target]) = places(form) else { return };
         let chosen = |name: &str| {
             let at = form.chosen(name)?;
             form.choices(name).get(at).map(|c| c.value.clone())
@@ -534,12 +583,34 @@ impl Dialogs {
             };
             form.set_hint("parent", Some(hint.into()));
         }
+        let size = |id: &Option<String>| self.sizes.get(id.as_ref()?).copied();
+        let differ = size(&is_scan).zip(size(&is_target));
+        let differ = differ.and_then(|(a, b)| crate::guide::sizes_differ(a, b, self.unit.as_deref()));
+        let left = fit.filter(|f| is_of(f)).and_then(|f| crate::guide::length_said(f.poor?, self.unit.as_deref()));
+        let left = left.map(|usual| {
+            format!(
+                "But after this fit they are still {usual} apart on average (RMS). Check that they are the same part"
+            )
+        });
+        form.set_caution(differ.or(left));
+        let ask = |is_next: bool, asked: &'static str, usual: &'static str| {
+            if self.asks && is_next {
+                asked
+            } else {
+                usual
+            }
+        };
+        let which = if form.choices(target).len() == 2 && form.choices(scan).len() == 2 {
+            crate::guide::WHICH_OF_TWO
+        } else {
+            crate::guide::WHICH_SCAN
+        };
         form.set_hint(
             scan,
             Some(hint(
                 swapped,
                 "Check: is this the scan? It was the target when the parts were fitted.",
-                "The part as it was measured",
+                ask(is_scan.is_none(), which, "The part as it was measured"),
             )),
         );
         form.set_hint(
@@ -547,7 +618,11 @@ impl Dialogs {
             Some(hint(
                 swapped_target,
                 "Check: is this the target? It was the scan when the parts were fitted.",
-                "The shape that it should have",
+                ask(
+                    is_scan.is_some() && is_target.is_none(),
+                    crate::guide::WHICH_TARGET,
+                    "The shape that it should have",
+                ),
             )),
         );
     }
@@ -631,6 +706,9 @@ impl Dialogs {
                     // The list itself.
                     Err(_) => return Ok(Step::Stay),
                 };
+                if let Some(next) = self.go_on(form, path) {
+                    return Ok(Step::Focus(next));
+                }
                 return Ok(Step::Focus(format!("{FORM}/{within}{path}")));
             }
             "ctrl/pick" => form.apply_selection(path, &self.selection).map(|_| ()),
@@ -675,6 +753,10 @@ impl Dialogs {
                         }
                     }
                     (Key::Down, Some(at)) => return Ok(Step::Focus(format!("{FORM}/{list}{}", (at + 1).min(last)))),
+                    // Open, with none of its rows taken yet.
+                    (Key::Down | Key::Enter, None) if part == Some(&format!("{}/{path}", form.command())) => {
+                        return Ok(Step::Focus(format!("{FORM}/{list}0")));
+                    }
                     (Key::Up, Some(at)) => return Ok(Step::Focus(format!("{FORM}/{list}{}", at.saturating_sub(1)))),
                     _ => {}
                 }

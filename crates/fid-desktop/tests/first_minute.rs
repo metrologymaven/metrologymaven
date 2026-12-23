@@ -318,13 +318,11 @@ fn a_fit_is_used_and_a_comparison_has_colours_that_can_be_changed() {
     assert_eq!(name(&ax, &field(fit, "measured")), "Scan (measured)");
     assert_eq!(name(&ax, &field(fit, "reference")), "Target (CAD or master)");
     assert_eq!(session.focused_widget(), Some(field(fit, "measured").as_str()));
-    for (key, times) in [(Key::Char(' '), 1), (Key::Down, 1), (Key::Enter, 1), (Key::Tab, 1), (Key::Char(' '), 1)] {
-        for _ in 0..times {
-            session.key(key, Mods::default());
-        }
+    // The list is open: the second part is the scan, and the other one is its target then.
+    for key in [Key::Down, Key::Down, Key::Enter] {
+        session.key(key, Mods::default());
         see(&mut session, "colours-fit-steps");
     }
-    session.key(Key::Enter, Mods::default());
     // The lowest place of each body: the scan lies 0.3 mm above the block.
     let lowest = |session: &Session| -> Vec<f64> {
         let of = |m: &fid_view::draw::Mesh| m.vertices.iter().map(|v| v.position[2]).fold(f64::MAX, f64::min) * 1e3;
