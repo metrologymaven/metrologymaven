@@ -4,4 +4,5 @@ pub mod lut;
 pub mod metal;
 pub mod rebin;
 pub mod shade;
+pub mod side;
 pub mod spec;

@@ -257,7 +257,7 @@ fn a_triangle_shows_the_worst_of_its_corners_in_any_order() {
         let samples = shaded(&edges, &values, limits).samples;
         for order in orders {
             let shown = Shade::worst(order.map(|i| samples[i])).unwrap();
-            assert_eq!((shown.class, shown.distance), (class, samples[1].distance));
+            assert_eq!((shown.class, shown.value), (class, samples[1].value));
         }
     }
     let samples = shaded(&edges, &[0.3, 0.45, NONE], [Some(-0.1), None]).samples;

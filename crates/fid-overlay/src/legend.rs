@@ -8,6 +8,7 @@
 use crate::cmap::{
     metal::Metal,
     shade::{Class, Limits, Shade, Shading, NO_DATA_COLOURS},
+    side::{self, Below},
     spec::{self, ColorMapSpec, Mode},
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
@@ -54,6 +55,8 @@ pub struct Row {
     pub count: u64,
     /// Drawn as metal in place of the colour, in the realistic look.
     pub metal: bool,
+    /// Under the lines of a band below nominal.
+    pub below: bool,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Legend {
@@ -126,7 +129,7 @@ pub struct Facts {
     pub beyond: u64,
     /// ...and so many have no value.
     pub no_data: u64,
-    /// Metres. `None` when no sample has a value.
+    /// The value farthest from nominal in metres, with its sign. `None` when no sample has a value.
     pub largest: Option<f64>,
     /// Whether triangles stand for samples.
     pub surface: bool,
@@ -137,13 +140,13 @@ impl Facts {
     pub fn of(samples: &[Shade], limits: Limits, surface: bool) -> Self {
         let count = |class| samples.iter().filter(|s| s.class == class).count() as u64;
         let outside = limits.are_known().then(|| count(Class::OutsideLimits));
-        let values = samples.iter().filter(|s| s.class != Class::NoData).map(|s| s.distance);
+        let values = samples.iter().filter(|s| s.class != Class::NoData).map(|s| s.value);
         Self {
             total: samples.len() as u64,
             outside,
             beyond: count(Class::Beyond),
             no_data: count(Class::NoData),
-            largest: values.max_by(f64::total_cmp),
+            largest: values.max_by(|a, b| a.abs().total_cmp(&b.abs()).then(a.total_cmp(b))),
             surface,
             unjudged: None,
         }
@@ -155,7 +158,7 @@ impl Facts {
             ("outside_limits".into(), self.outside.map_or(V::Null, |n| V::Str(n.to_string()))),
             ("beyond_scale".into(), V::Str(self.beyond.to_string())),
             ("no_data".into(), V::Str(self.no_data.to_string())),
-            ("largest_m".into(), self.largest.map_or(V::Null, |n| V::Num(n + 0.))),
+            ("largest_deviation_m".into(), self.largest.map_or(V::Null, |n| V::Num(n + 0.))),
             ("triangles_show_worst_corner".into(), V::Bool(self.surface)),
             (
                 "not_judged".into(),
@@ -171,7 +174,7 @@ impl Facts {
             ),
         ]))
     }
-    /// The counts and the largest distance, a text of the kernel's formatter in the display unit.
+    /// The counts and the largest deviation, a text of the kernel's formatter in the display unit.
     fn counts(&self, unit: LengthUnit, no_data: bool) -> Result<Vec<String>, Error> {
         let of = |n: u64| format!("{} of {} points", grouped(n), grouped(self.total));
         // What was not judged is not counted among the good ones.
@@ -201,7 +204,9 @@ impl Facts {
                     (Some(_), true) => "Largest judged deviation",
                     (Some(_), false) => "Largest judged:",
                 };
-                format!("{what} {text} {}", unit.symbol())
+                // What rounds to zero has no sign.
+                let plus = if metres > 0. && text.contains(|c| matches!(c, '1'..='9')) { "+" } else { "" };
+                format!("{what} {plus}{text} {}", unit.symbol())
             }
             None => "No point has a value".to_owned(),
         });
@@ -347,7 +352,14 @@ impl Legend {
         for (i, band) in shading.key.iter().enumerate() {
             let lower = i.checked_sub(1).and_then(|k| edges.get(k)).cloned();
             let count = band.count.ok_or(Error::Mode)?;
-            rows.push(Row { colour: band.colour, lower, upper: edges.get(i).cloned(), count, metal: false });
+            rows.push(Row {
+                colour: band.colour,
+                lower,
+                upper: edges.get(i).cloned(),
+                count,
+                metal: false,
+                below: false,
+            });
         }
         rows.reverse();
         let mut content = spec.content_json().map_err(|_| Error::Stale)?;
@@ -385,6 +397,12 @@ impl Legend {
         Ok(())
     }
 
+    /// Puts the lines of what is below nominal on its bands, and says what they mean. A band that is metal has none.
+    pub fn show_below(&mut self, below: &Below) {
+        self.rows.iter_mut().for_each(|r| r.below = !r.metal && below.has(r.colour));
+        self.remarks.extend(side::words([below]));
+    }
+
     pub fn to_value(&self) -> V {
         let text = |s: &str| V::Str(s.to_owned());
         let opt = |s: &Option<String>| s.as_ref().map_or(V::Null, |s| text(s));
@@ -401,6 +419,9 @@ impl Legend {
                 ]);
                 if r.metal {
                     row.insert("shown_as".into(), text("metal"));
+                }
+                if r.below {
+                    row.insert("under_lines".into(), V::Bool(true));
                 }
                 V::Obj(row)
             })
@@ -477,6 +498,7 @@ pub fn metal_line(metal: Metal, spec: &ColorMapSpec, shading: &Shading) -> Resul
         upper: edges.get(i).cloned(),
         count: b.count.unwrap_or(0),
         metal: false,
+        below: false,
     };
     let rows: Vec<Row> = shading.key.iter().enumerate().map(row).collect();
     let edges: Vec<_> = shading.key.iter().map(|b| [b.from, b.to]).collect();
@@ -814,6 +836,8 @@ impl<'a> Layout<'a> {
         for row in &legend.rows {
             if row.metal {
                 sheen(&mut panel, [inner, y, size * 1.7, step]);
+            } else if row.below {
+                panel.painted([inner, y, size * 1.7, step], linear(row.colour), Paint::Below);
             } else {
                 panel.rect([inner, y, size * 1.7, step], linear(row.colour));
             }

@@ -631,7 +631,7 @@ fn the_committed_results_are_drawn_each_with_its_own_legend() {
         let e = send(&mut files(&base), RENDER, turntable(3., &shown));
         assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
         let said = words(find(e.result.as_ref().unwrap(), "notes").unwrap());
-        (manifest(&dir, &e), said.iter().any(|w| w.contains("no room in the key to say \"Hatched or dull")))
+        (manifest(&dir, &e), said.iter().any(|w| w.contains("no room in the key to say \"Grey with slanted lines")))
     };
     let images = |m: &std::collections::BTreeMap<String, V>| -> Vec<String> {
         let V::Arr(f) = &m["frames"] else { panic!() };
@@ -1665,17 +1665,15 @@ fn a_screenshot_has_the_labels_of_its_field() {
     };
     let shown: Vec<_> = labels.iter().map(largest).collect();
     let V::Obj(legend) = &m["legend"] else { panic!() };
-    let Some(V::Num(metres)) = find(&legend["facts"], "largest_m") else { panic!() };
-    let wanted = format!("{:.4}", metres * 1000.);
-    assert!(
-        shown.iter().any(|t| t.trim_start_matches(['+', '-']) == wanted.trim_start_matches('-')),
-        "{shown:?} {wanted}"
-    );
+    let Some(V::Num(metres)) = find(&legend["facts"], "largest_deviation_m") else { panic!() };
+    // With its sign, as at the label.
+    let wanted = format!("{:+.4}", metres * 1000.);
+    assert!(shown.contains(&wanted), "{shown:?} {wanted}");
     assert_ne!(picture, shot(&field, false).0);
     let counts = |m: &BTreeMap<String, V>| ["all", "covered", "hidden"].map(|k| find(&m["label_counts"], k).cloned());
     assert_eq!(counts(&m), [labels.len() as f64, 0., 0.].map(|n| Some(V::Num(n))));
     // The scan is of the outside only, so its walls are seen from behind.
-    let back = "Hatched or dull: back of a surface";
+    let back = "Grey with slanted lines: back of a surface";
     assert_eq!(words(find(&m["legend"], "remarks").unwrap()), [back]);
     // From the front the points lie behind a wall of the part: said at the label and in the legend.
     let (behind, m, _) = shot_from(&field, true, "fit:front");
@@ -1822,5 +1820,109 @@ fn the_best_corner_shows_the_front() {
         let e = send(&mut files(&base), RENDER, film);
         assert!(format!("{e:?}").contains("fit:best is for one picture"), "{e:?}");
     }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Lines on what is below nominal, for a grey print: on the part and in the key, only when they are asked for, in both
+/// looks and in a film.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn what_is_below_nominal_can_have_lines() {
+    let base = temp_dir("capture-below");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    let hill = |x: f64, y: f64| 0.0008 * (x * 160.).sin() * (y * 110. + 0.6).cos() - 0.00005;
+    corner(&base.join("in/scan.3mf"), 121, hill, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.002).0;
+    let mark = ("mark_below_nominal", V::Bool(true));
+    let shot = |legend, more: &[(&str, V)]| {
+        let mut params = picture(Some(&field), legend);
+        let V::Obj(p) = &mut params else { panic!() };
+        p.extend(more.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+        (manifest(&dir, &e), png)
+    };
+    // Pixels right of the text that differ, and whether as many stayed as they were: the colours between the lines.
+    let on_part = |a: &[u8], b: &[u8]| {
+        let read = |png: &[u8]| {
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png.to_vec())).read_info().unwrap();
+            let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut rgba).unwrap();
+            (reader.info().width as usize, rgba)
+        };
+        let ((wide, a), (_, b)) = (read(a), read(b));
+        let right = |(i, _): &(usize, _)| i % wide > wide / 2;
+        let coloured = |p: &[u8]| p[0].abs_diff(p[2]) > 20;
+        let pairs = a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate().filter(right);
+        let (other, same): (Vec<_>, Vec<_>) = pairs.map(|(_, p)| p).partition(|(a, b)| a != b);
+        (other.len(), same.iter().filter(|(a, _)| coloured(a)).count() > other.len() / 2)
+    };
+    let under = |m: &BTreeMap<String, V>| -> Vec<bool> {
+        let V::Arr(rows) = m["legend"].clone().into_rows() else { panic!() };
+        rows.iter().map(|r| find(r, "under_lines") == Some(&V::Bool(true))).collect()
+    };
+    let says = |m: &BTreeMap<String, V>| {
+        words(find(&m["legend"], "remarks").unwrap()).contains(&"Level lines: bands below nominal".to_owned())
+    };
+    let (plain, first) = shot(true, &[]);
+    let (off, again) = shot(true, &[("mark_below_nominal", V::Bool(false))]);
+    assert!(first == again && !says(&plain) && !off.contains_key("below_nominal") && !under(&plain).contains(&true));
+    let (lined, png) = shot(true, std::slice::from_ref(&mark));
+    assert!(says(&lined) && png != first && lined.contains_key("below_nominal"));
+    assert_eq!(under(&lined), [false, false, false, true, true]);
+    // The lines are on the part, and between them nothing changed.
+    let (changed, colours_stay) = on_part(&first, &png);
+    assert!(changed > 2000 && colours_stay, "{changed}");
+    let bytes = fid_canon::to_canonical_bytes(&lined["legend"]).unwrap();
+    assert_eq!(lined["legend_digest"], text(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0).as_str()));
+    // The value farthest from nominal is the one below it.
+    let Some(V::Num(largest)) = find(find(&lined["legend"], "facts").unwrap(), "largest_deviation_m") else { panic!() };
+    assert!(*largest < -0.0008, "{largest}");
+    // Without a legend the notes say it.
+    let (noted, _) = shot(false, std::slice::from_ref(&mark));
+    assert!(words(&noted["facts"]).contains(&"Level lines: bands below nominal".to_owned()));
+    let (real, png) = shot(true, &[mark.clone(), ("look", text("realistic"))]);
+    let (_, without) = shot(true, &[("look", text("realistic"))]);
+    assert!(on_part(&without, &png).0 > 2000);
+    assert!(says(&real) && under(&real) == under(&lined));
+    let size = [("width", n(640.)), ("height", n(480.))];
+    let film = |more: &[(&str, V)]| {
+        let shown = [&[("field", text(&field)), ("legend", V::Bool(true))], &size[..], more].concat();
+        let e = send(&mut files(&base), RENDER, turntable(2., &shown));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let m = manifest(&dir, &e);
+        let V::Arr(frames) = &m["frames"] else { panic!() };
+        let frames: Vec<_> = frames.iter().map(|f| object(&dir, &text_at(f, &["image"]).unwrap())).collect();
+        (m, frames)
+    };
+    let ((m, lined), (_, plain)) = (film(std::slice::from_ref(&mark)), film(&[]));
+    assert!(says(&m));
+    for (a, b) in plain.iter().zip(&lined) {
+        let (changed, colours_stay) = on_part(a, b);
+        assert!(changed > 1000 && colours_stay, "{changed}");
+    }
+    if let Ok(to) = std::env::var("BELOW_PNG") {
+        for (i, (w, h)) in [(1600., 900.), (800., 450.), (1890., 1063.), (4096., 2304.)].into_iter().enumerate() {
+            // The realistic look has a limit of size on a computer without a graphics card.
+            for look in ["measuring", "realistic"].into_iter().take(if w > 4000. { 1 } else { 2 }) {
+                let size = [("width", n(w)), ("height", n(h)), ("view", text("fit:isometric")), ("look", text(look))];
+                std::fs::write(format!("{to}-{i}-{look}.png"), shot(true, &[&[mark.clone()], &size[..]].concat()).1)
+                    .unwrap();
+            }
+        }
+    }
+    // A continuous map has no bands that a line could stand for. Without a field the picture would show it.
+    let ramp = r#"{"mode":"continuous","edges_m":["-0.0002","0.0002"],"display_unit":"mm","palette":{"id":"pal.cont.seq-cvd","version":1},"out_of_range":"clamp_hatch"}"#;
+    let ramp = fid_canon::parse(ramp.as_bytes()).unwrap();
+    done(&base, "view.set_colormap@1", obj(&[("field", text(&field)), ("spec", ramp)]));
+    let mut shot = picture(None, false);
+    let V::Obj(p) = &mut shot else { panic!() };
+    p.insert(mark.0.to_owned(), mark.1);
+    let e = send(&mut files(&base), SHOT, shot);
+    assert!(format!("{e:?}").contains("needs a colour map with bands"), "{e:?}");
     std::fs::remove_dir_all(base).unwrap();
 }

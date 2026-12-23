@@ -103,6 +103,20 @@ fn notes() -> V {
         ("items", field("string", "Note.")),
     ])
 }
+/// For a grey print, and for those who cannot tell the colours apart.
+fn below() -> (&'static str, V) {
+    (
+        "mark_below_nominal",
+        field(
+            "boolean",
+            "Put level lines on every surface whose band of the key lies below nominal, for a grey print. The colours \
+             stay as they are and the key says what the lines are. From 1600 pixels of width on the lines are 0.5 to 1 mm \
+             apart in a print 16 cm wide, and wider apart in smaller pictures; a smaller place can be without one. It \
+             needs a colour map with bands. Points are too small for lines, and the \
+             picture says so. Default false.",
+        ),
+    )
+}
 fn look() -> [(&'static str, V); 3] {
     [
         (
@@ -187,6 +201,7 @@ fn animation() -> Spec {
                 look,
                 all_colours,
                 contact_shadow,
+                below(),
                 (
                     "field",
                     field("string", "Show the actual geometry of this deviation field in its committed colour map."),
@@ -320,6 +335,7 @@ fn screenshot() -> Spec {
                 look,
                 all_colours,
                 contact_shadow,
+                below(),
                 (
                     "field",
                     field("string", "Show the actual geometry of this deviation field in its committed colour map."),

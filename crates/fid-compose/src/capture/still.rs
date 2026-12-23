@@ -60,6 +60,9 @@ impl Screenshot {
         if format.look == Look::Realistic {
             subject.realistic(all_colours)?;
         }
+        if args.flag("mark_below_nominal")? {
+            subject.mark_below()?;
+        }
         if name.starts_with("fit:") {
             subject.look_for_strays();
         }

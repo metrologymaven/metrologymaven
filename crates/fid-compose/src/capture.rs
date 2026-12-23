@@ -49,6 +49,7 @@ use fid_overlay::{
         hollow::{self, HOLLOWS},
         metal::{self, Metal},
         shade::{shade_field, Limits, Shade, Shading, MAP_BACKGROUND},
+        side::{self, Below, Unmarked},
         spec::{self, Catalogue, Mode, Resolution},
     },
     label::{
@@ -237,6 +238,8 @@ struct Subject {
     notes: Option<Notes>,
     /// What of each coloured element is metal in the realistic look, and the words for it.
     metal: BTreeMap<Uuid, Metal>,
+    /// What of each coloured element lies below nominal.
+    below: BTreeMap<Uuid, Result<Below, Unmarked>>,
     metal_words: Vec<String>,
     about: BTreeMap<String, V>,
     /// Whether it shows a colour map.
@@ -526,6 +529,27 @@ impl Subject {
         Ok(())
     }
 
+    /// Puts lines on what is below nominal, on the part and in the key. What the realistic look has as metal is metal by
+    /// now and gets none.
+    fn mark_below(&mut self) -> Result<(), Refusal> {
+        if !self.mapped {
+            return Err(Refusal(bad("mark_below_nominal needs a comparison: nothing here is above or below nominal")));
+        }
+        let maps = std::mem::take(&mut self.below).into_iter().map(|(id, b)| b.map(|b| (id, b)));
+        let maps: BTreeMap<_, _> = maps.collect::<Result<_, _>>().map_err(|e| Refusal(missing(&e.to_string())))?;
+        side::dress(&mut self.scene, &maps);
+        if let Some((legend, _)) = &mut self.legend {
+            maps.values().for_each(|b| legend.show_below(b));
+            self.about.insert("legend".into(), legend.to_value());
+            self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
+        } else if let Some(notes) = &mut self.notes {
+            notes.facts.extend(side::words(maps.values()));
+        }
+        let said = side::words(maps.values());
+        self.about.insert("below_nominal".into(), V::Arr(said.iter().map(|w| text(w)).collect()));
+        Ok(())
+    }
+
     /// Makes this ready for the realistic look: metal within the band, or `all` colours, and what the picture
     /// then has to say.
     fn realistic(&mut self, all: bool) -> Result<(), Refusal> {
@@ -596,7 +620,7 @@ impl Subject {
             is_seen = is_seen || back::has_border(part, cancelled).ok_or(HandlerError::Cancelled)?;
         }
         if is_seen {
-            self.remark_if_room(back::WORDS, views)?;
+            self.remark_if_room(back::words(&self.scene.meshes), views)?;
         }
         Ok(())
     }
@@ -725,7 +749,7 @@ fn field_subject(
     let mut legend = Legend::new(map, &binned, &shading, field.digest(), samples, surface)?;
     legend.facts.unjudged = state.unjudged.get(&id).copied();
     let shown = maps::record([actual, &id], field.digest(), map, &shading, &legend.facts, &state.project);
-    let metal = Metal::of(&shading, surface);
+    let (metal, below) = (Metal::of(&shading, surface), Below::of(&shading, surface));
     let metal_words = legend::metal_line(metal, map, &shading)?.into_iter().collect();
     let mut said = placed.notes;
     let mut hints = Vec::new();
@@ -773,6 +797,7 @@ fn field_subject(
         legend,
         notes,
         metal: BTreeMap::from([(*actual, metal)]),
+        below: BTreeMap::from([(*actual, below)]),
         metal_words,
         about,
         mapped: true,
@@ -1000,6 +1025,7 @@ impl Shared {
         let (mut notes, mut hints) = (None, Vec::new());
         let (mut metal, mut metal_words) = (BTreeMap::new(), Vec::new());
         let mut fields = Vec::new();
+        let mut below = BTreeMap::new();
         if let (Some(host), true) = (&self.scan, mapped) {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             let (mut said, records) = placed::of_all(&snapshot, &coloured, &self.poses, state, ctx)?;
@@ -1019,6 +1045,7 @@ impl Shared {
                 let of = Metal::of(&shading, surface);
                 metal.insert(*id, of);
                 fields.push(*field);
+                below.insert(*id, Below::of(&shading, surface));
                 words.push(legend::metal_line(of, map, &shading).map_err(Refusal::from)?);
             }
             about.insert("maps".to_owned(), V::Arr(maps));
@@ -1049,6 +1076,7 @@ impl Shared {
             legend: None,
             notes,
             metal,
+            below,
             metal_words,
             about,
             mapped,
@@ -1194,6 +1222,9 @@ impl Animation {
             .collect::<Result<Vec<_>, _>>()?;
         if format.look == Look::Realistic {
             parts.iter_mut().try_for_each(|p| p.realistic(all_colours))?;
+        }
+        if args.flag("mark_below_nominal")? {
+            parts.iter_mut().try_for_each(Subject::mark_below)?;
         }
         let framed = match &path {
             None => args.text("start_view")?.is_some_and(|n| n.starts_with("fit:")),
@@ -1626,6 +1657,7 @@ mod tests {
             legend: None,
             notes,
             metal: BTreeMap::new(),
+            below: BTreeMap::new(),
             metal_words: vec![],
             about: BTreeMap::new(),
             mapped: false,
@@ -1659,6 +1691,30 @@ mod tests {
                 "the largest deviation above nominal is on the far side of the part",
             ]
         );
+    }
+
+    /// Points are too small for lines: they stay as they are, and the picture says so. Colours that stand on both sides
+    /// of nominal are refused.
+    #[test]
+    fn a_picture_says_that_points_have_no_lines() {
+        use fid_overlay::cmap::shade::{KeyBand, Pattern};
+        let band = |c, from, to| KeyBand { colour: [c; 3], from, to, count: Some(1), pattern: Pattern::Plain };
+        let map = |last| {
+            let key = vec![band(10, None, Some(-0.1)), band(90, Some(-0.1), Some(0.1)), band(last, Some(0.1), None)];
+            Below::of(&Shading { samples: vec![], key, no_data: 0, limits: Limits::default() }, false)
+        };
+        let cloud = Uuid::from_u128(8);
+        let mut s = shown(&[], &[[0.; 3]], true);
+        (s.mapped, s.below) = (true, BTreeMap::from([(cloud, map(200))]));
+        assert!(s.mark_below().is_ok());
+        assert_eq!(s.notes.unwrap().facts, [side::POINTS]);
+        let mut s = shown(&[], &[[0.; 3]], true);
+        (s.mapped, s.below) = (true, BTreeMap::from([(cloud, map(10))]));
+        let why = format!("{:?}", s.mark_below().unwrap_err());
+        assert!(why.contains("same colour above and below nominal"), "{why}");
+        // What has no values cannot be above or below.
+        let why = format!("{:?}", shown(&[], &[[0.; 3]], true).mark_below().unwrap_err());
+        assert!(why.contains("mark_below_nominal needs a comparison"), "{why}");
     }
 
     /// Looks down at the plane z = 0 from `up` metres.

@@ -2,13 +2,25 @@
 //! front, and in a comparison grey and hatched, because the values belong to the front.
 use fid_uuid::Uuid;
 use fid_view_state::{
-    draw::{cross, dot, opacity, sub, unit, Mesh, Point},
+    draw::{cross, dot, opacity, sub, unit, Mesh, Paint, Point},
     state::{Projection, ViewState},
 };
 use std::collections::HashMap;
 
-/// What the key of a comparison says when a back may be seen.
-pub const WORDS: &str = "Hatched or dull: back of a surface";
+/// What the key of a comparison says when a back may be seen...
+pub const WORDS: &str = "Grey with slanted lines: back of a surface";
+/// ...and when there is also a part without values in it, whose back has its own colour.
+pub const WORDS_BESIDE: &str = "Grey with slanted lines, or dull: back of a surface";
+
+/// The words that fit these parts.
+pub fn words(parts: &[Mesh]) -> &'static str {
+    let is_lit = |m: &Mesh| m.triangles.iter().any(|t| t.paint == Paint::Lit);
+    if parts.iter().any(is_lit) {
+        WORDS_BESIDE
+    } else {
+        WORDS
+    }
+}
 
 /// Longest side of the small picture that [`is_seen`] looks at.
 const SIDE: f64 = 480.;
