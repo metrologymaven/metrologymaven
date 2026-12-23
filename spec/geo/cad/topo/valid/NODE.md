@@ -92,6 +92,8 @@ Checks a built body against the topological and geometric conditions the rest of
   - AC-2: "exactly one seeded defect" means one seeded cause, with the defects derived from it listed too. An edge curve off its surface always also gives a PcurveFailed (derived pcurve) or a PcurveMismatch (imported pcurve), so `defects/edge_off_surface.json` expects both.
 - **MODEL erratum needed (owned by GEO.CAD.TOPO.MODEL): the line convention of `cube_labelled.json`.** The MODEL scripts give a line's direction in `axis` with a perpendicular `ref_dir`, but GEO.NURBS.ANALYTIC's line is `O + t X` along `ref_dir`. Read literally, the cube's edges do not meet, so AC-1 reads its lines with the two swapped, as the GEO.DIST.FACE tests already do. MODEL should either regenerate the cube with lines along `ref_dir` (updating its expected encodings and the GEO.DIST.FACE readers) or state the convention.
 
+- **Open (2026-12-23): faces on closed surfaces, `InsideOut`, touching loops.** 025044b06 (and three specification commits before it) is unfinished and read by nobody. In it: the side of faces on balls and tori, a volume from every chord, patches that fold back on their neighbours, loops that only touch, area and volume for other crates. Not in it: a loop that comes back to a point of its own, and the time of many slots across one meridian.
+
 ## Children
 
 _Leaf: none._

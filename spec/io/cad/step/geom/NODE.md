@@ -86,6 +86,8 @@ Hand-written STEP fragments under `fixtures/io/cad/step/geom/` (CC-BY-4.0) with 
 - 2026-11-25 (maintainer decision, matching REQ-003 as amended in #630): the Purpose paragraph now says approximation error is recorded per surface entity, with per-face association done by `IO.CAD.STEP.BREP`. No REQ ID was renumbered.
 - 2026-12-22: on a `surface_of_revolution` the first parameter is the angle and the second that of the swept curve (ISO 10303-42, the definition of that entity). The mapper had them the other way round, so the normal of every such surface pointed to the wrong side: a revolved solid was inside out and an offset of it lay on the other side. Found by comparing the volume of a revolved part with an independent program. The scales of a pcurve on it are `(A, c)`.
 
+- **Open (2026-12-23): offsets.** 483708d47 is withdrawn: many sound faces lose their sign, because GEO.DIST.FACE takes the shortest knot span for its scale (files and a tried patch: `repro-rev4/` on claude/mm-step). 20035efda continues it, unfinished: the fit runs over a parameter in which the speed goes on, offsets that fold are to be named `offset_folds`, very many spans are looked at in fewer places. Nobody has read it; clippy still refuses `panic!` in its unit tests; the test that the last measurement is not dropped is missing; 15 of 20 faults have not been put back.
+
 ## Children
 
 _Leaf: none._

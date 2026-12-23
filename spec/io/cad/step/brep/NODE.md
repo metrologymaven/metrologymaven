@@ -125,6 +125,8 @@ Hand-written STEP files under `fixtures/io/cad/step/brep/` and `fixtures/io/cad/
 - `bounds_turned` needs the repair of GEO.CAD.TOPO.TRIM of 2026-12-23: without it some mirrored tori whose own seam is cut away in part are taken with the wrong side; with it they are right (8 files of a reviewer). Where no seam says which part of its surface a face is, as with a ball that is cut by one plane, the body stays refused.
 - Most of the time goes into trimming curves on B-spline faces.
 
+- **Known limit (2026-12-23).** A ring of a weld bead with a knife edge and one wrong sense is accepted with the wrong side, with exact edges and with edges moved aside (three files of a review, `weld_ring_120`).
+
 ## Children
 
 _Leaf: none._

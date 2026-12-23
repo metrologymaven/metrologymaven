@@ -110,6 +110,10 @@ Fixtures from sibling leaves under `fixtures/io/cad/step/`; STEP corpus manifest
 - As built: a body with a face that could not be read is imported with the warning `body_incomplete`, and every command that needs its shape refuses it (`cad_body_incomplete`): a distance to the rest of the body would be wrong without a sign of it. Results on such a body from development builds before that check stay as they are in their projects; there is no migration, because no release had them.
 - As built: one element for each place of a body, all sharing the stored body of the part. The placement is kept beside the body and applied when a command reads it, so nothing is baked in. `GEO.CAD.ASSY` instances as elements of their own are not in the project tree.
 
+- **Open (2026-12-23), REQ-011.** 0aa70d050 refuses an unfit body in every command tried (486 pairs of command and parameter by a reader, many of which stopped earlier at a parameter). Not to be used on existing projects yet: a body of version 1 is refused with "import its STEP file again", and that import fails with `id_collision` as long as the file and the stage are the same. Comparisons and sections on sound bodies of version 1 become unreadable as well. Either the import has to replace such an element, or the program has to judge a stored body anew.
+- **Open: one bad face refuses the whole body.** Better: the rest stays usable, and every point for which that face could be the nearest gets no answer, with the face named, never the neighbour in its place. A lower bound of the distance to the face can come from its bounding box or its control net. It needs GEO.DIST.FACE too. No proposal is written yet.
+- **Open: `comparable` and still refused.** A thin tube, a cross drill and slots with edges 1 um aside are called comparable, and the comparison fails with `not_judged` (seen by a reader, not looked into).
+
 ## Children
 
 _Leaf: none._
