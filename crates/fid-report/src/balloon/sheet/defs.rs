@@ -205,6 +205,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ("type", text("string")),
                         ("minLength", num(1)),
                         ("maxLength", num(MAX_FILE_PARAM_BYTES)),
+                        ("path_like", CValue::Bool(true)),
                         ("description", text("Approved import-root handle (root://<id>/<rel>).")),
                     ]),
                 ),

@@ -207,9 +207,9 @@ fn six_extremes_give_six_labels() {
         assert!(num(field(&report, k)).abs() < 1e-12, "{k}");
     }
     let own = own[0].to_string();
-    let bands = ["--field", own.as_str(), "--bands", "-0.0001,0.0001", "--summary-only"];
+    let bands = ["--field", own.as_str(), "--bands", "-0.0001,0.0001", "--no-summary-only"];
     let mut bin = |n: usize| p.invoke_cli("compare", "surface-bin", &bands[..n]).unwrap();
-    let (V::Obj(mut whole), short) = (bin(4), bin(5)) else { panic!() };
+    let (V::Obj(mut whole), short) = (bin(5), bin(4)) else { panic!() };
     assert!(whole.remove("bins").is_some());
     assert_eq!(V::Obj(whole), short);
     let values: Vec<f64> = made.iter().map(|k| p.label(*k).unwrap().value.unwrap()).collect();

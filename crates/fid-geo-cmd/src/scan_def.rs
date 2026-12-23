@@ -40,10 +40,11 @@ pub fn schema(fields: &[(&str, &str)]) -> CValue {
             ]),
             "integer" => obj([("type", text(kind)), ("minimum", CValue::Num(0.))]),
             "number" => quantity(name),
-            "numbers" | "ids" => obj([
-                ("type", text("array")),
-                ("items", if kind == "ids" { obj([("type", text("string"))]) } else { quantity(name) }),
-            ]),
+            "ids" => obj([("type", text("array")), ("items", obj([("type", text("string"))]))]),
+            // A place is typed as `30mm,20mm,20mm`, not as the same flag three times.
+            "numbers" => {
+                obj([("type", text("array")), ("items", quantity(name)), ("x-ui", obj([("cli_array", text("csv"))]))])
+            }
             k if k.contains('|') => obj([("type", text("string")), ("enum", strs(&k.split('|').collect::<Vec<_>>()))]),
             _ => obj([("type", text(kind))]),
         };

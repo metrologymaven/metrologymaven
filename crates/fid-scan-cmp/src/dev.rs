@@ -75,6 +75,7 @@
 //! clamp, no hash containers. Nothing panics.
 
 pub mod curve;
+pub mod place;
 pub mod stream;
 use core::f64::consts::PI;
 use core::fmt;

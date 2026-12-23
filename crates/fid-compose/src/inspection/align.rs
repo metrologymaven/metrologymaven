@@ -134,6 +134,12 @@ impl Command {
         Ok(ws.mark_outdated(|id| self.elements.digest(view, id, &self.inputs.measurements)).map_err(|e| refusal(&e))?)
     }
 
+    /// The same for what is said about results: they stay what they are when another stage becomes the active one.
+    fn outdated_results(&self, view: &dyn StateView, ws: &mut Workspace) -> Result<(), HandlerError> {
+        let holds = |r: &fid_align::ElementRef| self.elements.holds(view, r, &self.inputs.measurements);
+        Ok(ws.mark_changed(|r| !holds(r)).map_err(|e| refusal(&e))?)
+    }
+
     fn execute(&self, view: &dyn StateView, params: &V, ctx: &HandlerCtx) -> Result<(Vec<Event>, V), HandlerError> {
         let command = self.id.as_str();
         if matches!(params, V::Obj(o) if o.get("dry_run") == Some(&V::Bool(true))) {
@@ -407,7 +413,7 @@ impl Poses {
         ctx: &HandlerCtx,
     ) -> Result<BTreeMap<Uuid, Behind>, HandlerError> {
         let mut ws = self.0.fold(view, ctx)?;
-        self.0.outdated(view, &mut ws)?;
+        self.0.outdated_results(view, &mut ws)?;
         let made = entities(view.project_events());
         let mut out = BTreeMap::new();
         for (result, on) in view.project_events().iter().flat_map(|(_, e)| crate::scan::evaluated_in(e.body())) {
@@ -445,7 +451,7 @@ impl Poses {
         ctx: &HandlerCtx,
     ) -> Result<BTreeMap<Uuid, &'static str>, HandlerError> {
         let mut ws = self.0.fold(view, ctx)?;
-        self.0.outdated(view, &mut ws)?;
+        self.0.outdated_results(view, &mut ws)?;
         Ok(ws.states.iter().filter_map(|(id, _)| Some((*id, ws.place_state(*id)?))).collect())
     }
 }

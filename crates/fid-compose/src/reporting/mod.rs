@@ -1,7 +1,8 @@
 //! Reports of an open project: `report.generate_report@1`, and its exports as PDF, HTML, CSV and XLSX.
 //!
-//! A report is filled in at the current head ([`data`]) and gets a last part ([`about`]) that says what the
-//! file of an import states, which alignment was used, which program and journal head it comes from, and
+//! A report is filled in at the current head ([`data`]) with what was imported and what was measured
+//! ([`measured`]), and gets a last part ([`about`]) that says where each value comes from, what the project has
+//! and the report does not show ([`left_out`]), which alignment was used, which program and journal head it comes from, and
 //! whether anyone signed it. An export journals the filled-in report, so its digest names the same report
 //! later, and its file is moved to its name only after that entry is in the journal.
 //!
@@ -9,6 +10,9 @@
 
 mod about;
 mod data;
+mod left_out;
+mod measured;
+mod places;
 mod refusals;
 mod run;
 mod scans;
@@ -18,7 +22,7 @@ use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeS
 use crate::ProjectParts;
 use data::Data;
 use fid_bus::{
-    error::{BusError, Detail, InternalReason, PreconditionReason},
+    error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason},
     handler::{
         Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, PreparedFile,
         StateView, ValidParams,
@@ -35,8 +39,8 @@ use fid_report::bind::{
 };
 use fid_report::doc::{show_report, ShowReport};
 use fid_report::fmt::{Catalog, DefaultDecimals};
-use fid_report_out::sheet::{command::ExportResult, csv, xlsx};
-use fid_report_out::{commands, html, pdf, ExportReceipt, ExportSink};
+use fid_report_out::sheet::{command::ExportResult, csv, xlsx, SheetExportError};
+use fid_report_out::{commands, html, pdf, ExportError, ExportName, ExportReceipt, ExportSink, ExportedFile};
 use fid_report_pdf::layout::{LayoutWarning, Setup};
 use fid_store::Store;
 use fid_types::Digest;
@@ -72,6 +76,9 @@ fn flag(o: &Fields, key: &str) -> bool {
 fn number(n: usize) -> CValue {
     CValue::Num(n as f64)
 }
+fn texts(lines: Vec<String>) -> CValue {
+    Arr(lines.into_iter().map(Str).collect())
+}
 /// The ID of a command without its major version, as its definition has it.
 fn trimmed(command: &str) -> &str {
     command.trim_end_matches("@1")
@@ -88,13 +95,20 @@ struct Request<'a> {
     name: &'a str,
     overwrite: bool,
     si: bool,
+    /// Only for an export of CSV files.
+    mark: csv::DecimalMark,
 }
 
 /// The files of an export, and unless it is a dry run its journal event and the step that gives them their
 /// names.
+#[derive(Default)]
 struct Written {
     files: Vec<ExportReceipt>,
     warnings: Vec<LayoutWarning>,
+    /// Only for an export of several files.
+    leftovers: Option<Vec<String>>,
+    /// What a dry run would journal.
+    planned: Option<CValue>,
     prepared: Option<(CValue, Box<dyn PreparedFile>)>,
 }
 
@@ -107,6 +121,40 @@ struct Host {
     namespace: Uuid,
     project: Uuid,
     undo: Arc<dyn UndoSource>,
+}
+
+/// Why the bus refuses the name of a file that an export would take: a character that looks like one that no file name
+/// can have, or what could be the short name of another file.
+fn not_for_every_computer(name: &str) -> Option<String> {
+    if fs::plain_segment(name) {
+        return None;
+    }
+    let strange = name.chars().find(|c| !fs::plain_segment(&format!("-{c}-")));
+    Some(match strange {
+        Some(c) => format!(
+            "a file name cannot have the character {c} (U+{:04X}) in it: it looks like one that no file name can have.",
+            u32::from(c)
+        ),
+        None => {
+            "a file name cannot have a ~ with a digit behind it: Windows shortens the names of other files to that."
+                .to_owned()
+        }
+    })
+}
+
+/// The refusal to write over a file that nobody said to replace.
+fn there_already(name: &str) -> BusError {
+    let says =
+        format!("the folder has a file {name} already. Take another name, or set overwrite to true to replace it.");
+    BusError::Policy(PolicyReason::WouldOverwrite, Detail::new(&says))
+}
+
+/// What a person reads when a table export is refused.
+fn no_tables(report: &ResolvedReport, error: SheetExportError) -> BusError {
+    match error {
+        SheetExportError::Export(ExportError::Exists { name }) => there_already(name.as_str()),
+        other => refused(report, other),
+    }
 }
 
 struct Placed<T, E>(T, fn(T) -> Result<(), E>);
@@ -204,8 +252,27 @@ impl Host {
         let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
         let own = crate::run_stage::own_run(view, self.namespace)?;
         let own = own.map(|run| run::RunPart::read(run, state.tree(), view)).transpose()?;
-        let stage = own.as_ref().map(|own| own.run.stage);
-        let mut data = Data::read(view, state.tree(), &at.head, self.namespace, self.project, stage)?;
+        let mut points = places::Points::default();
+        let comparisons = match &self.scan {
+            Some(host) => {
+                let only = own.as_ref().map(|own| own.compared(view));
+                let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
+                let of_reference = |scan: &Uuid| own.as_ref()?.of_reference(scan).map(str::to_owned);
+                let wanted = scans::Wanted { only: only.as_ref(), remark: &remark, of_reference: &of_reference };
+                scans::read(host, &self.poses, view, ctx, state.tree(), &wanted, &mut points)?
+            }
+            None => scans::Comparisons::default(),
+        };
+        if !points.is_empty() {
+            points.states = self.poses.states(view, ctx).map_err(|e| match e {
+                HandlerError::Refused(e) => e,
+                _ => bad("the alignments of the project cannot be read"),
+            })?;
+        }
+        let only = own.as_ref().map(|own| &own.of_run);
+        let mut data =
+            Data::read(view, state.tree(), &at.head, self.namespace, self.project, &comparisons.elements, only)?;
+        data.left_out.extend(comparisons.left_out.iter().cloned());
         // A person knows the part by its serial. The label of the stage is the ID of the run.
         if let Some(own) = &own {
             let part = own.run.record.serial().unwrap_or("This run");
@@ -230,15 +297,6 @@ impl Host {
             scratch: &mut scratch,
         };
         let report = generate_report(params, &mut env).map_err(|e| bad(format!("{}: {e}", e.code())))?;
-        let comparisons = match &self.scan {
-            Some(host) => {
-                let only = own.as_ref().map(|own| own.compared(view));
-                let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
-                let of_reference = |scan: &Uuid| own.as_ref()?.of_reference(scan).map(str::to_owned);
-                scans::read(host, &self.poses, view, ctx, state.tree(), only.as_ref(), [&remark, &of_reference])?
-            }
-            None => scans::Comparisons::default(),
-        };
         let of = match params.report.as_deref().map(Uuid::parse) {
             Some(Ok(id)) => {
                 let shown = show_report(&book.backend, &book.kinds, &ShowReport { report: id })
@@ -247,7 +305,7 @@ impl Host {
             }
             _ => None,
         };
-        about::add(report, of, &data, &comparisons, own.as_ref(), view, &at, self.namespace)
+        about::add(report, of, &data, (&comparisons, &points), own.as_ref(), view, &at, self.namespace)
     }
 
     /// The report that `resolved` names, and its content if the journal does not have it yet.
@@ -303,39 +361,78 @@ impl Host {
         let id = given.trim_start_matches("root:").trim_start_matches('/');
         let (root, overwrite) = (format!("root://{id}"), flag(args, "overwrite"));
         let name = text(args, "name").or_else(|_| text(args, "base"))?;
+        let name = match self.def.id.as_str() {
+            "report.export_pdf" => ExportName::ending(name, ".pdf"),
+            "report.export_html" => ExportName::ending(name, ".html"),
+            "report.export_spreadsheet" => ExportName::ending(name, ".xlsx"),
+            _ => ExportName::parse(name),
+        };
+        let name = name.map_err(|e| refused(&report, e))?;
+        let name = name.as_str();
+        if let Some(why) = not_for_every_computer(name) {
+            return Err(bad(format!("report.export_name_invalid: {why}")));
+        }
         // The policy of the bus: the folder is approved for exports and takes this kind of file.
         let first = if self.def.id == trimmed(csv::EXPORT_CSV) { format!("{name}-meta.json") } else { name.to_owned() };
         match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
-            Err(BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, _)) if overwrite => {}
+            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) if overwrite => {}
+            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => return Err(there_already(&first)),
             checked => drop(checked?),
         }
         let roots = root_set(&self.roots)?;
         // Every folder in the settings of this computer is a local one.
         let local: BTreeSet<RootId> = self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect();
         let sink = ExportSink::new(&roots, &local);
-        let request = Request { report: &report, root: &root, name, overwrite, si: args.get("units") == Some(&si()) };
+        let si = args.get("units") == Some(&si());
+        let mark = text(args, "decimal_mark").ok().and_then(csv::DecimalMark::parse).unwrap_or_default();
+        let request = Request { report: &report, root: &root, name, overwrite, si, mark };
+        // The answer to `--dry-run` has the events only, and that to `preview` the result only.
+        let tried = dry;
         let dry = dry || flag(args, "preview");
         if !dry && content != Null && report.to_content_canonical_bytes().map_or(true, |b| b.len() > MAX_REPORT_BYTES) {
             return Err(bad("limit_exceeded: the report is too large for one journal entry"));
         }
-        let written = self.write(&request, &sink, who(ctx), dry)?;
+        // Whether a file is left over is asked of every export of this project into the folder, not only of the last one.
+        let exports = view.project_events().iter().filter_map(|(_, event)| {
+            let body = fields(event.body()).ok().filter(|b| b.get("inspection") == Some(&Str(OUTPUT.to_owned())))?;
+            get(fields(get(body, "data").ok()?).ok()?, "export").ok()
+        });
+        let earlier = exports.flat_map(|export| csv::files_of(export, &root)).collect();
+        let written = self.write(&request, &sink, who(ctx), dry, earlier)?;
         let result = self.result(&report, &written, dry)?;
-        let Some((event, file)) = written.prepared else {
-            return Ok(HandlerOutcome::with_result(vec![], Some(result)));
+        let journaled = |content, export| {
+            let report = Str(report.digest.as_str().to_owned());
+            let data = obj([("report", report), ("content", content), ("export", export)]);
+            let kind = format!("{}@{}", self.def.id, self.def.major);
+            Ok::<_, BusError>(Event::new(
+                EventType::new(&kind)?,
+                obj([("inspection", Str(OUTPUT.to_owned())), ("data", data)]),
+            ))
         };
-        let data = obj([("report", Str(report.digest.as_str().to_owned())), ("content", content), ("export", event)]);
-        let kind = format!("{}@{}", self.def.id, self.def.major);
-        let event = Event::new(EventType::new(&kind)?, obj([("inspection", Str(OUTPUT.to_owned())), ("data", data)]));
+        let Some((event, file)) = written.prepared else {
+            let planned = written.planned.filter(|_| tried);
+            let events = planned.map(|event| journaled(Null, event)).transpose()?.into_iter().collect();
+            return Ok(HandlerOutcome::with_result(events, Some(result)));
+        };
+        let event = journaled(content, event)?;
         let mut outcome = HandlerOutcome::with_result(vec![event], Some(result));
         outcome.prepared.push(file);
         Ok(outcome)
     }
 
     /// The files of the export under temporary names, or in a dry run only what they would be.
-    fn write(&self, to: &Request<'_>, sink: &ExportSink<'_>, who: Principal, dry: bool) -> Result<Written, BusError> {
-        let Request { report, root, name, overwrite, si } = *to;
+    /// `earlier` are the files that exports of tables wrote before.
+    fn write(
+        &self,
+        to: &Request<'_>,
+        sink: &ExportSink<'_>,
+        who: Principal,
+        dry: bool,
+        earlier: Vec<ExportedFile>,
+    ) -> Result<Written, BusError> {
+        let Request { report, root, name, overwrite, si, mark } = *to;
         let setup = Setup::default();
-        let plan = |(receipt, warnings)| Written { files: vec![receipt], warnings, prepared: None };
+        let plan = |(receipt, warnings)| Written { files: vec![receipt], warnings, ..Default::default() };
         let id = self.def.id.as_str();
         if id == trimmed(pdf::EXPORT_PDF) {
             let request = pdf::PdfRequest { report, setup: &setup, root, name, overwrite };
@@ -345,7 +442,8 @@ impl Host {
             let file = pdf::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
             let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
             let event = file.event();
-            return Ok(Written { files, warnings, prepared: Some((event, placed(file, |f| f.place().map(drop)))) });
+            let prepared = Some((event, placed(file, |f| f.place().map(drop))));
+            return Ok(Written { files, warnings, prepared, ..Default::default() });
         }
         if id == trimmed(html::EXPORT_HTML) {
             let request = html::HtmlRequest { report, root, name, overwrite };
@@ -355,31 +453,36 @@ impl Host {
             let file = html::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
             let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
             let event = file.event();
-            return Ok(Written { files, warnings, prepared: Some((event, placed(file, |f| f.place().map(drop)))) });
+            let prepared = Some((event, placed(file, |f| f.place().map(drop))));
+            return Ok(Written { files, warnings, prepared, ..Default::default() });
         }
         if id == trimmed(csv::EXPORT_CSV) {
-            let request = csv::CsvRequest { report, root, base: name, overwrite, si };
-            let files = csv::check(&request, sink, who).map_err(|e| refused(report, e))?;
+            let request = csv::CsvRequest { report, root, base: name, overwrite, si, decimal_mark: mark };
+            let files = csv::check(&request, sink, who).map_err(|e| no_tables(report, e))?;
+            let leftovers = csv::leftovers(&request, sink, &files, earlier).map_err(|e| no_tables(report, e))?;
             if dry {
-                return Ok(Written { files, warnings: vec![], prepared: None });
+                let planned = Some(csv::planned_event(&request, &files, &leftovers));
+                return Ok(Written { files, leftovers: Some(leftovers), planned, ..Default::default() });
             }
-            let staged = csv::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
+            let staged = csv::prepare(&request, sink, who).map_err(|e| no_tables(report, e))?;
             let event = staged.event();
             let prepared = Some((event, placed(staged, |f| f.place().map(drop))));
-            return Ok(Written { files, warnings: vec![], prepared });
+            return Ok(Written { files, leftovers: Some(leftovers), prepared, ..Default::default() });
         }
         let request = xlsx::XlsxRequest { report, root, name, overwrite, si };
         let files = vec![xlsx::check(&request, sink, who).map_err(|e| refused(report, e))?];
         if dry {
-            return Ok(Written { files, warnings: vec![], prepared: None });
+            return Ok(Written { files, ..Default::default() });
         }
         let staged = xlsx::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
         let event = staged.event();
-        Ok(Written { files, warnings: vec![], prepared: Some((event, placed(staged, |f| f.place().map(drop)))) })
+        Ok(Written { files, prepared: Some((event, placed(staged, |f| f.place().map(drop)))), ..Default::default() })
     }
 
     fn result(&self, report: &ResolvedReport, written: &Written, dry_run: bool) -> Result<CValue, BusError> {
-        let sheets = ExportResult { report: report.digest, dry_run, files: written.files.clone() }.to_value();
+        let (files, leftovers) = (written.files.clone(), written.leftovers.clone());
+        let sheets =
+            ExportResult { report: report.digest, dry_run, files, left_out: report.left_out(), leftovers }.to_value();
         if matches!(self.def.id.as_str(), id if id == trimmed(csv::EXPORT_CSV) || id == trimmed(xlsx::EXPORT_SPREADSHEET))
         {
             return Ok(sheets);
@@ -392,6 +495,7 @@ impl Host {
             ("file", files.first().cloned().ok_or_else(|| bad("no file"))?),
             ("warnings", Arr(shown)),
             ("warning_count", number(written.warnings.len())),
+            ("left_out", texts(report.left_out())),
         ]))
     }
 
@@ -408,6 +512,7 @@ impl Host {
             ("locale_release", Str(from.locale_release.clone())),
             ("page_count", number(report.pages.len())),
             ("warning_count", number(report.warnings.len())),
+            ("left_out", texts(report.left_out())),
         ]);
         Ok(HandlerOutcome::with_result(vec![], Some(result)))
     }

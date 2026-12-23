@@ -895,11 +895,17 @@ impl Workspace {
     /// The inputs whose content is no longer what an alignment was solved with, by `current`. Such an
     /// alignment and everything placed by it becomes `outdated`.
     pub fn mark_outdated(&mut self, current: impl Fn(&Uuid) -> Option<Digest>) -> R<()> {
+        self.mark_changed(|r| current(&r.id) != Some(r.digest))
+    }
+
+    /// The same, where `changed` says it of each input. An element has a value in every stage, so what the
+    /// alignment was solved with can still be there although it is not the value of the active stage.
+    pub fn mark_changed(&mut self, changed: impl Fn(&ElementRef) -> bool) -> R<()> {
         let stale: Vec<Uuid> = self
             .model
             .iter()
             .filter(|a| {
-                let changed = |r: &ElementRef| self.model.get(&r.id).is_none() && current(&r.id) != Some(r.digest);
+                let changed = |r: &ElementRef| self.model.get(&r.id).is_none() && changed(r);
                 a.status() != AlignmentStatus::Outdated && a.inputs().iter().any(changed)
             })
             .map(Alignment::id)

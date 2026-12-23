@@ -38,7 +38,7 @@ pub const SPECS: &[Spec] = &[
             ("definition", "string"),
             ("actual?", "id"),
             ("nominal?", "id"),
-            ("alignment?", "id"),
+            ("alignment?", "alignment|active"),
             ("chordal_tolerance?", "number"),
             ("slab_thickness?", "number"),
             ("reference_direction?", "string"),
@@ -312,7 +312,7 @@ fn source_error(e: Error) -> Error {
 
 fn create(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result<Pending> {
     let optional = |key: &str| if a.has(key) { a.id(key).map(Some) } else { Ok(None) };
-    let (actual, nominal, alignment) = (optional("actual")?, optional("nominal")?, optional("alignment")?);
+    let (actual, nominal, alignment) = (optional("actual")?, optional("nominal")?, a.alignment()?);
     if actual.is_none() && nominal.is_none() {
         return Err(Error::new("scan.sect.no_source"));
     }

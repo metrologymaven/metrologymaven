@@ -182,10 +182,20 @@ impl Handler for CreateHandler {
 /// ([`query::register`]) and the value query ([`value::register`]), each with its definition from [`command_defs`]. A handler already in
 /// `set` is `internal/invariant_violated`.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
+    register_with(set, namespace, source, None)
+}
+
+/// [`register`], and the list of elements says as well what the scan commands made.
+pub fn register_with(
+    set: &mut HandlerSet,
+    namespace: Uuid,
+    source: &SharedSource,
+    scans: Option<query::ScanResults>,
+) -> Result<(), BusError> {
     register_containers(set, namespace, source)?;
     stage::register(set, namespace, source)?;
     tree_cmds::register(set, namespace, source)?;
-    query::register(set, namespace)?;
+    query::register_with(set, namespace, scans)?;
     value::register(set, namespace)
 }
 
