@@ -16,8 +16,13 @@ mod body;
 mod edge;
 mod extent;
 mod meta;
+mod region;
+mod side;
 mod surface;
 mod trim;
+
+pub use extent::extent;
+pub use trim::MAX_TRIM_M;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,11 +53,20 @@ pub struct BrepOptions {
     pub max_faces: u64,
     /// Most edge uses of all bodies together.
     pub max_coedges: u64,
+    /// Whether a shell that shows its inside, and bounds written against their neighbours, are turned
+    /// round (REQ-010, REQ-014). Without it the body is as the file says and the faces are named; for a
+    /// caller that decides the sides itself.
+    pub turn: bool,
 }
 
 impl Default for BrepOptions {
     fn default() -> Self {
-        BrepOptions { geometry: GeomOptions::default(), max_faces: DEFAULT_MAX_FACES, max_coedges: DEFAULT_MAX_COEDGES }
+        BrepOptions {
+            geometry: GeomOptions::default(),
+            max_faces: DEFAULT_MAX_FACES,
+            max_coedges: DEFAULT_MAX_COEDGES,
+            turn: true,
+        }
     }
 }
 
@@ -188,8 +202,18 @@ pub enum AdjustmentCode {
     /// The edge lies off the surface by more than the default tolerance of GEO.CAD.TOPO.PCURVE;
     /// it was trimmed at the value given.
     TrimmedAtTolerance,
+    /// The two ends of a surface that closes on itself are this far apart; the body has them as one seam.
+    SurfaceNearlyClosed,
     /// A face or loop used a second time in one body has a derived ID there.
     EntityUsedTwice,
+    /// A closed shell showed its inside to the outside, or a void its outside, and was turned round;
+    /// the value is the number of its faces.
+    ShellTurned,
+    /// The bounds of a face on a ball or a ring run against those of all its neighbours in the file; the
+    /// body has them the other way round.
+    BoundsTurned,
+    /// It could not be seen on which side of a closed shell the material is.
+    SideUnknown,
 }
 
 impl AdjustmentCode {
@@ -204,7 +228,11 @@ impl AdjustmentCode {
             AdjustmentCode::VertexLoopLeftOut => "vertex_loop_left_out",
             AdjustmentCode::SeveralOuterBounds => "several_outer_bounds",
             AdjustmentCode::TrimmedAtTolerance => "trimmed_at_tolerance",
+            AdjustmentCode::SurfaceNearlyClosed => "surface_nearly_closed",
             AdjustmentCode::EntityUsedTwice => "entity_used_twice",
+            AdjustmentCode::ShellTurned => "shell_turned",
+            AdjustmentCode::BoundsTurned => "bounds_turned",
+            AdjustmentCode::SideUnknown => "side_unknown",
         }
     }
 }
@@ -253,8 +281,22 @@ pub struct StepBody {
     /// The error of each face whose surface is approximated.
     pub approximations: BTreeMap<u64, Approx>,
     /// The smallest and largest coordinates, metres; found on B-spline faces by search, so a
-    /// statement for people and not a bound. `None` when nothing could be evaluated.
+    /// statement for people and not a bound. `None` when a face whose boundary is not known could
+    /// reach further than everything that is known.
     pub extent_m: Option<([f64; 3], [f64; 3])>,
+    /// The box around what is known of it, also where there is no `extent_m`: it reaches at least so far.
+    /// Never to be shown as its size.
+    pub at_least_m: Option<([f64; 3], [f64; 3])>,
+    /// Faces that no point can be compared with, by entity number, with the reason:
+    /// `boundary_undecided`, `surface_unsupported`, `no_closest_point` or `not_evaluated`.
+    pub blind: Vec<(u64, &'static str)>,
+    /// Faces of which the file contradicts itself about the side the material is on. A deviation from
+    /// such a body can have the wrong sign, so nobody may measure on it when there are any.
+    pub turned: BTreeSet<u64>,
+    /// Faces on a ball, a ring or a closed spline surface of which nothing in the shape says that the part
+    /// is meant that the file names: the larger one, or any when the shell is inside out. A deviation from
+    /// this body can have the wrong sign, or be measured to a surface that the part does not have.
+    pub unsure: BTreeSet<u64>,
     /// The defects GEO.CAD.TOPO.VALID found at `tolerance_m`; `Err` holds its code when it could
     /// not run.
     pub validation: Result<ValidationReport, &'static str>,
@@ -589,14 +631,26 @@ pub fn build_bodies(
             seen.insert(s.entity);
             seen.extend(s.faces.iter().map(|f| f.0));
         }
-        let made = body::build(&mut run, &shells, tolerance, body_id(root.entity), omitted, &mut seen)?;
+        let source = body::Source {
+            bounds: &BTreeSet::new(),
+            entity: root.entity,
+            shells: &shells,
+            solid: root.kind == BodyKind::Solid,
+            tol: tolerance,
+            id: body_id(root.entity),
+        };
+        let made = body::build(&mut run, &source, &omitted, &mut seen)?;
         match made {
             Ok(b) => {
                 let faces = b.faces.iter().map(|&n| (n, looks.face(file, n, root.entity))).collect();
                 let inst = file.get(root.entity);
                 run.step(root.entity, 0)?;
                 out.bodies.push(StepBody {
-                    extent_m: extent::extent(&b.body),
+                    extent_m: b.extent_m,
+                    at_least_m: b.at_least_m,
+                    blind: b.blind,
+                    turned: b.turned,
+                    unsure: b.unsure,
                     entity: root.entity,
                     kind: root.kind,
                     name: inst.map(name_of).unwrap_or_default(),

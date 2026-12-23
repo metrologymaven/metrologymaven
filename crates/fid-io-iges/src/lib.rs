@@ -30,10 +30,11 @@
 //! → write → parse yields identical Global parameters, directory and parameter lists
 //! ([`IgesFile::content_eq`], REQ-IO.CAD.IGES.SECT-006).
 //!
-//! What an entity means is out of scope (`IO.CAD.IGES.ENT`): the parser cannot tell a
+//! What an entity means is the business of [`ent`] (`IO.CAD.IGES.ENT`): the parser cannot tell a
 //! pointer from an integer without the entity's schema, so it yields [`IgesParam::Int`]
 //! for both; [`IgesParam::Ptr`] exists for callers that build files to write.
 
+pub mod ent;
 mod error;
 mod lines;
 mod parse;

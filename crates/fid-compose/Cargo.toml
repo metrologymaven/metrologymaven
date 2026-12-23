@@ -21,7 +21,7 @@ path = "src/bin/ors-ci.rs"
 fid-view = { path = "../fid-view" }
 fid-pick = { path = "../fid-pick" }
 # The project-owned scan adapter uses the native chunk store, kernels and display-only preview.
-fid-geo-frame = { path = "../fid-geo-frame" }
+# Search trees of imported scans, the measured side of an alignment (GEO.INDEX.BVH). Layer kernel.
 fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-ooc = { path = "../fid-geo-ooc", features = ["store"] }
 fid-geo-types = { path = "../fid-geo-types" }
@@ -46,8 +46,11 @@ fid-fit = { path = "../fid-fit" }
 # `fid doctor` and the two doctor commands (PLAT.DOCTOR.CMD), with live GPU probing.
 fid-doctor = { path = "../fid-doctor", features = ["gpu"] }
 fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-io-cad = { path = "../fid-io-cad" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
+fid-io-cloud = { path = "../fid-io-cloud" }
 fid-io-mesh = { path = "../fid-io-mesh" }
 fid-io-score = { path = "../fid-io-score" }
 fid-num = { path = "../fid-num" }
@@ -79,7 +82,8 @@ fid-construct-cmd = { path = "../fid-construct-cmd" }
 fid-geo-cmd = { path = "../fid-geo-cmd" }
 # The reads of what is built into the program (module `reads`): the register of migration sources
 # and the shipped uncertainty contributors. Layers services and engine.
-fid-io-reg = { path = "../fid-io-reg" }
+fid-io-reg = { path = "../fid-io-reg", features = ["cas"] }
+fid-io-formats = { path = "../fid-io-formats" }
 fid-io-res = { path = "../fid-io-res" }
 fid-qif = { path = "../fid-qif" }
 fid-mig = { path = "../fid-mig" }

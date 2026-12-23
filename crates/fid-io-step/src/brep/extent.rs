@@ -6,9 +6,11 @@
 //! narrower than the grid can be missed: the result is a statement for people, not a bound.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::collections::BTreeMap;
 
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, Body, CurveDef, CurveParams, EntityIx, SurfaceDef, TrimClass, TrimIndex, DEFAULT_TOL_M,
+    classify_uv, Body, CurveDef, CurveParams, EdgeIx, EntityIx, FaceIx, Pcurves, SurfaceDef, TrimClass, TrimIndex,
+    DEFAULT_TOL_M,
 };
 use fid_geo_nurbs::{AnalyticSurface, Curve, NurbsCurve, NurbsSurface, Surface};
 
@@ -24,6 +26,11 @@ struct Extent {
 }
 
 impl Extent {
+    /// Whether `p` lies outside of the box.
+    fn grows(&self, p: [f64; 3]) -> bool {
+        (0..3).any(|k| p[k] < self.lo[k] || p[k] > self.hi[k])
+    }
+
     fn add(&mut self, p: [f64; 3]) {
         for k in 0..3 {
             if p[k] < self.lo[k] {
@@ -36,8 +43,18 @@ impl Extent {
     }
 }
 
-/// `(min, max)` in metres, or `None` when nothing could be evaluated.
-pub(crate) fn extent(body: &Body) -> Option<([f64; 3], [f64; 3])> {
+/// `(min, max)` in metres. `None` when nothing could be evaluated, or when a face whose boundary is not
+/// known could reach further than all that is known.
+pub fn extent(body: &Body, pcurves: &Pcurves) -> Option<Corners> {
+    let (known, at_most) = reach(body, pcurves)?;
+    (known == at_most).then_some(known)
+}
+
+/// The smallest and the largest coordinates.
+pub type Corners = ([f64; 3], [f64; 3]);
+
+/// The box around what is known of a body, and the one around all that could belong to it.
+pub(super) fn reach(body: &Body, pcurves: &Pcurves) -> Option<(Corners, Corners)> {
     let mut out = Extent { lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3] };
     for v in body.vertices() {
         out.add(v.point());
@@ -49,15 +66,34 @@ pub(crate) fn extent(body: &Body) -> Option<([f64; 3], [f64; 3])> {
     }
     let round =
         |s: &SurfaceDef| !matches!(s.as_analytic(), Some(AnalyticSurface::Plane(_) | AnalyticSurface::Cylinder(_)));
-    if body.faces().iter().any(|f| round(f.surface())) {
-        let pcurves = derive_pcurves(body, DEFAULT_TOL_M).ok()?;
-        for f in body.faces().iter().filter(|f| round(f.surface())) {
-            let Some(EntityIx::Face(ix)) = body.lookup(f.id()) else { continue };
-            face(TrimIndex::build(body, &pcurves, ix).ok(), f.surface(), &mut out);
+    let mut unknown = Vec::new();
+    // Places of which it cannot be told whether they belong to their face.
+    let mut doubt = Vec::new();
+    for f in body.faces().iter().filter(|f| round(f.surface())) {
+        let Some(EntityIx::Face(ix)) = body.lookup(f.id()) else { continue };
+        let index = TrimIndex::build(body, pcurves, ix).ok().filter(|i| i.undecidable().is_none());
+        if index.is_none() && !whole(body, ix) {
+            unknown.push(f.surface());
+        } else {
+            face(index.as_ref(), f.surface(), &mut out, &mut doubt);
         }
     }
+    let known = (out.lo, out.hi);
+    // The whole surface is never smaller than the face on it.
+    unknown.into_iter().for_each(|s| face(None, s, &mut out, &mut doubt));
+    doubt.into_iter().for_each(|p| out.add(p));
     let ok = out.lo.iter().chain(&out.hi).all(|x| x.is_finite());
-    ok.then_some((out.lo, out.hi))
+    ok.then_some((known, (out.lo, out.hi)))
+}
+
+/// Whether every edge of a face is a seam: used twice by it, so that no other face goes on there.
+fn whole(body: &Body, face: FaceIx) -> bool {
+    let mut uses: BTreeMap<EdgeIx, u32> = BTreeMap::new();
+    let loops = body.face(face).into_iter().flat_map(|f| f.loops()).filter_map(|&l| body.r#loop(l));
+    for c in loops.flat_map(|l| l.coedges()).filter_map(|&c| body.coedge(c)) {
+        *uses.entry(c.edge()).or_default() += 1;
+    }
+    uses.values().all(|&n| n == 2)
 }
 
 fn atan2(y: f64, x: f64) -> f64 {
@@ -138,19 +174,28 @@ fn spline(n: &NurbsCurve, t0: f64, t1: f64, out: &mut Extent) {
     }
 }
 
-fn face(index: Option<TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
-    // A boundary that cannot be decided counts as no boundary: the extent is then too large
-    // rather than too small.
-    let known = index.as_ref().is_some_and(|i| i.undecidable().is_none());
-    let inside = |u: f64, v: f64| match &index {
-        Some(i) if known => !matches!(classify_uv(i, u, v, DEFAULT_TOL_M), Ok(TrimClass::Outside)),
-        _ => true,
+/// The places of a face at which it can reach further than its boundary; of the whole surface without
+/// an index.
+fn face(index: Option<&TrimIndex>, s: &SurfaceDef, out: &mut Extent, doubt: &mut Vec<[f64; 3]>) {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for g in index.iter().flat_map(|i| i.segments()) {
+        for k in 0..2 {
+            lo[k] = lo[k].min(g.bbox[0][k]);
+            hi[k] = hi[k].max(g.bbox[1][k]);
+        }
+    }
+    let inside = |u: f64, v: f64| match index {
+        Some(i) => classify_uv(i, u, v, DEFAULT_TOL_M).ok().map(|c| c != TrimClass::Outside),
+        None => Some(true),
     };
     if let Some(a) = s.as_analytic() {
         let mut at = |u: f64, v: f64| {
-            if let Ok(d) = a.eval(u, v, 0) {
-                if inside(u, v) {
-                    out.add(d.p);
+            if let Some(d) = a.eval(u, v, 0).ok().filter(|d| out.grows(d.p)) {
+                match inside(u, v) {
+                    Some(true) => out.add(d.p),
+                    Some(false) => {}
+                    None => doubt.push(d.p),
                 }
             }
         };
@@ -188,19 +233,11 @@ fn face(index: Option<TrimIndex>, s: &SurfaceDef, out: &mut Extent) {
         return;
     }
     if let Some(n) = s.as_nurbs() {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
-        for g in index.iter().filter(|_| known).flat_map(|i| i.segments()) {
-            for k in 0..2 {
-                lo[k] = lo[k].min(g.bbox[0][k]);
-                hi[k] = hi[k].max(g.bbox[1][k]);
-            }
-        }
         let ((u0, u1), (v0, v1)) = n.domain();
-        let whole = n.periodic_u() || n.periodic_v() || !lo[0].is_finite();
+        let all = n.periodic_u() || n.periodic_v() || !lo[0].is_finite();
         let range =
-            if whole { [(u0, u1), (v0, v1)] } else { [(lo[0].max(u0), hi[0].min(u1)), (lo[1].max(v0), hi[1].min(v1))] };
-        patch(n, range, &inside, out);
+            if all { [(u0, u1), (v0, v1)] } else { [(lo[0].max(u0), hi[0].min(u1)), (lo[1].max(v0), hi[1].min(v1))] };
+        patch(n, range, &inside, out, doubt);
     }
 }
 
@@ -213,51 +250,85 @@ fn turn(t: f64) -> f64 {
     }
 }
 
-fn patch(n: &NurbsSurface, r: [(f64, f64); 2], inside: &dyn Fn(f64, f64) -> bool, out: &mut Extent) {
+fn patch(
+    n: &NurbsSurface,
+    r: [(f64, f64); 2],
+    inside: &dyn Fn(f64, f64) -> Option<bool>,
+    out: &mut Extent,
+    doubt: &mut Vec<[f64; 3]>,
+) {
     let at = |k: usize, i: usize| r[k].0 + (r[k].1 - r[k].0) * (i as f64 + 0.5) / GRID as f64;
-    // The best samples of each axis and side, inside or not: a neighbour of an inner extreme may
-    // lie outside.
-    let mut best = [[(f64::INFINITY, [0.0; 2]), (f64::NEG_INFINITY, [0.0; 2])]; 3];
+    let mut seen: Vec<([usize; 2], [f64; 3])> = Vec::with_capacity(GRID * GRID);
     for i in 0..GRID {
         for j in 0..GRID {
-            let (u, v) = (at(0, i), at(1, j));
-            let Ok(d) = n.eval(u, v, 0) else { continue };
-            for (k, b) in best.iter_mut().enumerate() {
-                if (d.p[k] < b[0].0 || d.p[k] > b[1].0) && inside(u, v) {
-                    if d.p[k] < b[0].0 {
-                        b[0] = (d.p[k], [u, v]);
+            if let Ok(d) = n.eval(at(0, i), at(1, j), 0) {
+                seen.push(([i, j], d.p));
+            }
+        }
+    }
+    // Whether a place belongs to the face is a dear question, so it is asked once, and only where the answer
+    // can matter: at a place that reaches further than what is known, or whose neighbours could.
+    let mut asked: BTreeMap<[usize; 2], Option<bool>> = BTreeMap::new();
+    for k in 0..3 {
+        for up in [false, true] {
+            let high = |x: f64| if up { x } else { -x };
+            let step = seen.windows(2).filter(|w| w[0].0[0] == w[1].0[0]).map(|w| (w[0].1[k] - w[1].1[k]).abs());
+            let mut slack = step.fold(0.0f64, f64::max);
+            let rows = seen.iter().zip(seen.iter().skip(GRID)).filter(|(a, b)| a.0[1] == b.0[1]);
+            slack = rows.map(|(a, b)| (a.1[k] - b.1[k]).abs()).fold(slack, f64::max);
+            let mut order: Vec<&([usize; 2], [f64; 3])> = seen.iter().collect();
+            order.sort_by(|a, b| high(b.1[k]).total_cmp(&high(a.1[k])));
+            for (place, p) in order {
+                let known = if up { out.hi[k] } else { -out.lo[k] };
+                if high(p[k]) + slack <= known {
+                    break;
+                }
+                let start = [at(0, place[0]), at(1, place[1])];
+                match *asked.entry(*place).or_insert_with(|| inside(start[0], start[1])) {
+                    Some(true) => {
+                        out.add(*p);
+                        climb(n, r, start, k, inside, out, doubt);
+                        break;
                     }
-                    if d.p[k] > b[1].0 {
-                        b[1] = (d.p[k], [u, v]);
-                    }
+                    Some(false) => {}
+                    None => doubt.push(*p),
                 }
             }
         }
     }
-    for (k, b) in best.iter().enumerate() {
-        for &(value, start) in b {
-            if !value.is_finite() {
-                continue;
-            }
-            let [mut u, mut v] = start;
-            for _ in 0..STEPS {
-                let Ok(d) = n.eval(u, v, 2) else { break };
-                if inside(u, v) {
-                    out.add(d.p);
-                }
-                let (Some(su), Some(sv), Some(a), Some(b), Some(c)) = (d.su, d.sv, d.suu, d.suv, d.svv) else { break };
-                let det = a[k] * c[k] - b[k] * b[k];
-                if det == 0.0 {
-                    break;
-                }
-                let du = (b[k] * sv[k] - c[k] * su[k]) / det;
-                let dv = (b[k] * su[k] - a[k] * sv[k]) / det;
-                let next = [(u + du).clamp(r[0].0, r[0].1), (v + dv).clamp(r[1].0, r[1].1)];
-                if next == [u, v] || !next.iter().all(|x| x.is_finite()) {
-                    break;
-                }
-                [u, v] = next;
+}
+
+/// Goes from `start` to the place where the surface is square to the axis `k`, by Newton steps.
+fn climb(
+    n: &NurbsSurface,
+    r: [(f64, f64); 2],
+    start: [f64; 2],
+    k: usize,
+    inside: &dyn Fn(f64, f64) -> Option<bool>,
+    out: &mut Extent,
+    doubt: &mut Vec<[f64; 3]>,
+) {
+    let [mut u, mut v] = start;
+    for _ in 0..STEPS {
+        let Ok(d) = n.eval(u, v, 2) else { break };
+        if out.grows(d.p) {
+            match inside(u, v) {
+                Some(true) => out.add(d.p),
+                Some(false) => {}
+                None => doubt.push(d.p),
             }
         }
+        let (Some(su), Some(sv), Some(a), Some(b), Some(c)) = (d.su, d.sv, d.suu, d.suv, d.svv) else { break };
+        let det = a[k] * c[k] - b[k] * b[k];
+        if det == 0.0 {
+            break;
+        }
+        let du = (b[k] * sv[k] - c[k] * su[k]) / det;
+        let dv = (b[k] * su[k] - a[k] * sv[k]) / det;
+        let next = [(u + du).clamp(r[0].0, r[0].1), (v + dv).clamp(r[1].0, r[1].1)];
+        if next == [u, v] || !next.iter().all(|x| x.is_finite()) {
+            break;
+        }
+        [u, v] = next;
     }
 }

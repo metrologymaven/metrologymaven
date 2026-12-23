@@ -462,6 +462,8 @@ pub enum HeaderError {
     UnitUnsupported {
         /// The unit's (or context's) entity number.
         entity: u64,
+        /// The unit as the file writes it.
+        unit: UntrustedText,
     },
     /// The US survey foot or inch (`step_unit_unsupported`, with a sentence of its own).
     SurveyUnit {
@@ -516,7 +518,7 @@ impl HeaderError {
         match self {
             HeaderError::UnitRequired { context } => *context,
             HeaderError::UnitConflict { context } => Some(*context),
-            HeaderError::UnitUnsupported { entity }
+            HeaderError::UnitUnsupported { entity, .. }
             | HeaderError::SurveyUnit { entity, .. }
             | HeaderError::UnitContradiction { entity, .. } => Some(*entity),
             HeaderError::Malformed { entity, .. } => *entity,
@@ -532,6 +534,10 @@ impl fmt::Display for HeaderError {
             HeaderError::SchemaUnsupported { raw } => {
                 let shown = raw.as_display().to_string();
                 write!(f, ": \"{}\"", shown.replace('"', "\\\""))
+            }
+            HeaderError::UnitUnsupported { entity, unit } => {
+                let unit = unit.as_display().to_string().replace('"', "\\\"");
+                write!(f, ": the unit #{entity} \"{unit}\" is not known. Export the file again in mm, cm, m or inch")
             }
             HeaderError::SurveyUnit { entity, unit } => {
                 write!(f, ": the unit #{entity} is the US survey {unit}, which is not supported")
@@ -552,6 +558,10 @@ impl fmt::Display for HeaderError {
 }
 
 impl std::error::Error for HeaderError {}
+
+fn unknown_unit(entity: u64, unit: &str) -> HeaderError {
+    HeaderError::UnitUnsupported { entity, unit: UntrustedText::new(unit) }
+}
 
 fn bad(entity: Option<u64>, reason: &'static str) -> HeaderError {
     HeaderError::Malformed { entity, reason }
@@ -701,7 +711,7 @@ fn classify_si(n: u64, up: &UnitParts<'_>, params: &[Param]) -> Result<Kind, Hea
                 Some("MILLI") => StepLengthUnit::Mm,
                 Some("MICRO") => StepLengthUnit::Um,
                 Some("NANO") => StepLengthUnit::Nm,
-                Some(_) => return Err(HeaderError::UnitUnsupported { entity: n }),
+                Some(other) => return Err(unknown_unit(n, &format!("{other} METRE"))),
             };
             Ok(Kind::Length(unit))
         }
@@ -711,7 +721,7 @@ fn classify_si(n: u64, up: &UnitParts<'_>, params: &[Param]) -> Result<Kind, Hea
             }
             match prefix {
                 None => Ok(Kind::Angle(AngleUnit::Radian)),
-                Some(_) => Err(HeaderError::UnitUnsupported { entity: n }),
+                Some(other) => Err(unknown_unit(n, &format!("{other} RADIAN"))),
             }
         }
         _ if up.is_length || up.is_angle => Err(bad(Some(n), "unit_kind_conflict")),
@@ -879,7 +889,8 @@ impl<'f> Walk<'f> {
                         });
                     }
                     let Some(unit) = LENGTH_UNITS.into_iter().find(|&u| off(u) <= LENGTH_FACTOR_ROUNDING) else {
-                        return Err(HeaderError::UnitUnsupported { entity: n });
+                        let unit = format!("{word}, {authored} {}", base_unit.symbol());
+                        return Err(unknown_unit(n, &unit));
                     };
                     if said.is_none() {
                         let name = name.to_untrusted();
@@ -891,7 +902,7 @@ impl<'f> Walk<'f> {
                     Ok(Kind::Length(unit))
                 } else {
                     if !word.eq_ignore_ascii_case("DEGREE") {
-                        return Err(HeaderError::UnitUnsupported { entity: n });
+                        return Err(unknown_unit(n, word));
                     }
                     if base != Kind::Angle(AngleUnit::Radian) {
                         return Err(bad(Some(n), "conversion_base_kind"));
@@ -1480,7 +1491,7 @@ impl StepHeaderInfo {
                         "#{}: the unit \"{name}\" is not known and is taken as {}, because the file gives it {} {}",
                         w.entity,
                         unit.symbol(),
-                        w.authored,
+                        w.authored.trim_end_matches('.'),
                         base.symbol()
                     )
                 }

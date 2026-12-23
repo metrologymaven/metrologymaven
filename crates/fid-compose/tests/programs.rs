@@ -4934,3 +4934,77 @@ fn a_result_of_the_recorded_part_is_not_found_in_a_run() {
     let ran = done(try_out(&mut t, &digest, &[RECORDED, bound]));
     assert!(text(&ran, "outcome") == "failed" && format!("{ran:?}").contains("result_not_found"), "{ran:?}");
 }
+
+/// A flat scan of the design in its middle, `up` mm above it.
+fn flat_scan(up: f64) -> String {
+    let at = |x: u32, y: u32| format!("vertex {} {} {up}\n", 5 * x, 5 * y);
+    let facet = |of: [String; 3]| format!("facet normal 0 0 1\nouter loop\n{}endloop\nendfacet\n", of.concat());
+    let cells = (1..7).flat_map(|x| (1..5).map(move |y| (x, y)));
+    let one =
+        |(x, y)| facet([at(x, y), at(x + 1, y), at(x + 1, y + 1)]) + &facet([at(x, y), at(x + 1, y + 1), at(x, y + 1)]);
+    format!("solid scan\n{}endsolid scan\n", cells.map(one).collect::<String>())
+}
+
+/// Two steps that every inspection of a scan has: read the file in its unit, and compare it with the design,
+/// which every part shares. The third writes what was read. A run takes its own file, also when a file has the
+/// name of the last part's and other content.
+#[test]
+fn a_program_compares_the_scan_file_of_each_part_with_one_design() {
+    let base = temp_dir("programs-scan-file");
+    let dir = new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    // A block of 100 x 60 x 40 mm, whose top the scans see.
+    let design = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/io/cad/step/cmd/block.stp");
+    std::fs::copy(design, base.join("in/design.stp")).unwrap();
+    std::fs::write(base.join("in/part1.stl"), flat_scan(40.1)).unwrap();
+    std::fs::write(base.join("in/scan.stl"), flat_scan(40.25)).unwrap();
+    let mut t = open(&base, true);
+    let nominal = send(&mut t, "import.cad_step@1", obj(&[("source", s("root:in/design.stp"))]));
+    let first = |made: &CValue| {
+        let Some(CValue::Arr(ids)) = field(made, "elements") else { panic!("{made:?}") };
+        ids.first().and_then(|id| if let CValue::Str(id) = id { Some(id.clone()) } else { None }).unwrap()
+    };
+    let nominal = first(&done(nominal));
+    let ask = [("role", s("actual")), ("source", s("root:in/part1.stl")), ("unit", s("mm"))];
+    let e = send(&mut t, "import.mesh_stl@1", obj(&ask));
+    let from = e.journal_entry_hash.clone().unwrap_or_else(|| panic!("{e:?}"));
+    let scan = first(&done(e));
+    let compare = |t: &mut Track, scan: &str| {
+        let mut ask = vec![("actual", s(scan)), ("nominal", s(&nominal)), ("alignment", s("none"))];
+        ask.extend([("max_angle", CValue::Num(1.0)), ("max_distance", CValue::Num(0.001)), ("method", s("shortest"))]);
+        done(send(t, "compare.surface_cad@1", obj(&ask)))
+    };
+    compare(&mut t, &scan);
+    let target = ("target", s("root:work/read.stl"));
+    let export = send(&mut t, "export.mesh_stl@1", obj(&[("source", s(&scan)), target]));
+    let to = export.journal_entry_hash.clone().unwrap_or_else(|| panic!("{export:?}"));
+    done(export);
+    let shared = CValue::Arr(vec![s(&nominal)]);
+    let range = obj(&[("from", s(&from)), ("shared", shared), ("to", s(&to))]);
+    let made = done(send(&mut t, "program.from_journal@1", range));
+    let id = text(&made, "program_id");
+    let lift = obj(&[("expected_digest", s(&text(&made, "draft_digest"))), ("program", s(&id))]);
+    let digest = text(&done(send(&mut t, "program.lift_parameters@1", lift)), "draft_digest");
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    drop(t);
+
+    let mut t = open(&base, false);
+    let mut run = || {
+        let inputs = obj(&[("input_1", s("root:in/scan.stl"))]);
+        let ran = done(send(&mut t, "program.run@1", obj(&[("inputs", inputs), ("program", s(&id))])));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        let all = entries(&dir);
+        let own: Vec<_> = all.into_iter().filter(|e| e.0 == text(&ran, "branch")).collect();
+        let compared = own.iter().find(|e| e.1 == "compare.surface_cad").unwrap();
+        assert_eq!(text(&compared.2, "nominal"), nominal);
+        assert_ne!(text(&compared.2, "actual"), scan);
+        std::fs::read(base.join(format!("read-{}.stl", text(&ran, "run_id")))).unwrap()
+    };
+    // The heights in the binary file that each run wrote, in metres: an export without a unit writes them.
+    let height = |stl: Vec<u8>| f32::from_le_bytes(stl[84 + 12 + 8..84 + 12 + 12].try_into().unwrap());
+    assert!((height(run()) - 40.25e-3).abs() < 1e-8);
+    // The next part: the scanner writes to the same name.
+    std::fs::write(base.join("in/scan.stl"), flat_scan(39.6)).unwrap();
+    assert!((height(run()) - 39.6e-3).abs() < 1e-8);
+}

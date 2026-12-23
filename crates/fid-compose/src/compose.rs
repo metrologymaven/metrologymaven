@@ -161,6 +161,12 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "script.unregister@1",
 ];
 
+/// Whether the project keeps an event for the commands after it. The exports of points and meshes say
+/// which file holds which elements, so that an import recognises it (`role`).
+fn is_operation(kind: &str) -> bool {
+    PROJECT_OPERATIONS.contains(&kind) || crate::role::EXPORTS.contains(&kind)
+}
+
 /// The events that change the element tree: its groups, its stages, the point sets and the
 /// fitted features.
 const TREE_EVENTS: [&str; 11] = [
@@ -1184,8 +1190,8 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
     if crate::interop::IMPORTS.contains(&kind) {
-        for (id, value) in crate::interop::values(kind, body)? {
-            values.entry(id).or_insert_with(|| (crate::interop::IMPORTED_VALUE, Arc::new(value.clone())));
+        for (id, value_kind, value) in crate::interop::values(kind, body)? {
+            values.entry(id).or_insert_with(|| (value_kind, Arc::new(value)));
         }
         // The elements name their import by the digest of its provenance.
         let (id, record) = crate::interop::import_record(body)?;
@@ -1296,7 +1302,7 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 }
             } else if kind == PROJECT_IDENTIFIED {
                 out.identified = true;
-            } else if PROJECT_OPERATIONS.contains(&kind) {
+            } else if is_operation(kind) {
                 without_metadata(&event)?;
                 out.operations.push((entry_hash(&hash)?, Arc::new(event)));
             } else if is_geometry_event(kind) {
@@ -1523,7 +1529,7 @@ impl Held {
     /// Notes the operations among the `events` of the entry with `hash`, which [`Held::apply`] leaves
     /// out because an event does not know its entry.
     fn note_operations(&mut self, hash: Digest, events: &[Event]) -> Result<(), BusError> {
-        for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
+        for event in events.iter().filter(|e| is_operation(e.type_id().as_str())) {
             without_metadata(event)?;
             Arc::make_mut(&mut self.operations).push((hash, Arc::new(event.clone())));
         }
@@ -1976,7 +1982,7 @@ impl CommitHook for StateHook {
         match state_events() {
             Watch::Effects(mut kinds) => {
                 kinds.insert(HEAD_MOVED.to_string());
-                kinds.extend(PROJECT_OPERATIONS.iter().copied().map(str::to_owned));
+                kinds.extend(PROJECT_OPERATIONS.iter().chain(&crate::role::EXPORTS).copied().map(str::to_owned));
                 Watch::Effects(kinds)
             }
             all => all,

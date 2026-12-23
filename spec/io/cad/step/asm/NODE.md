@@ -17,7 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
+built_in: [fid-io-step]
 ---
 
 # IO.CAD.STEP.ASM: STEP product structure and placements
@@ -75,6 +76,8 @@ Hand-written assembly files under `fixtures/io/cad/step/asm/` (CC-BY-4.0).
 ## Open questions
 
 - Mirrored instances need improper transforms, which GEO.FRAME rejects today (see GEO.CAD.ASSY open questions); they are skipped and reported until that changes.
+- As built: `T = from⁻¹ · to` is read as "first out of `from`, then into `to`", with `from` the frame in the child's representation, whichever side of the relation the file puts it on. A root part is an instance with an empty path, which is how AC-1 counts three. The parameter order of `cartesian_transformation_operator_3d` is taken from the schema and has not been checked against exporter output [unverified].
+- As built: a `draughting_model` (a drawing or a saved view) maps the part once more to show it. It places no part, so a part with twelve saved views is one body. A representation without a product that holds the solid of a product once more, and that no mapped item places, is no second part either.
 
 ## Children
 

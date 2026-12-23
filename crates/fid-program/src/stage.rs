@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 102] = [
+const NEVER: [&str; 103] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -67,6 +67,7 @@ const NEVER: [&str; 102] = [
     "decide.set_default_rule",
     "doctor.run_check",
     "doctor.show_report",
+    "import.list_files",
     "mesh.check_defects",
     "mesh.clip_box",
     "mesh.clip_halfspace",
@@ -157,7 +158,7 @@ pub const CONDITIONAL: [&str; 22] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 162] = [
+pub const ALLOWED: [&str; 177] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -208,7 +209,13 @@ pub const ALLOWED: [&str; 162] = [
     "construct.symmetry_elements@1",
     "decide.list_rule@1",
     "export.cad_step@1",
+    "export.cloud_ascii@1",
+    "export.cloud_las@1",
+    "export.list_formats@1",
     "export.mesh_3mf@1",
+    "export.mesh_obj@1",
+    "export.mesh_ply@1",
+    "export.mesh_stl@1",
     "export.qif_json@1",
     "expr.evaluate_formula@1",
     "fit.ls_circle2@1",
@@ -260,7 +267,16 @@ pub const ALLOWED: [&str; 162] = [
     "geo.show_layer@1",
     "geo.validate_body@1",
     "geo.verify_chunks@1",
+    "import.cad_step@1",
+    "import.cloud_ascii@1",
+    "import.cloud_e57@1",
+    "import.cloud_las@1",
+    "import.file@1",
+    "import.list_formats@1",
     "import.mesh_3mf@1",
+    "import.mesh_obj@1",
+    "import.mesh_ply@1",
+    "import.mesh_stl@1",
     "import.qif_json@1",
     "import.results_aqdef@1",
     "import.results_csv@1",

@@ -10,10 +10,20 @@ repository.workspace = true
 [dependencies]
 # The reader harness: Budget, BoundedSource, IoError, Position, UntrustedText (IO.REG.LIMITS).
 fid-io-reg = { path = "../fid-io-reg" }
+# IO.CAD.IGES.ENT: the instance graph and the builder of bodies (IO.CAD.STEP.BREP), the model of
+# faces (GEO.CAD, kernel), curves and surfaces with their evaluators (GEO.NURBS, kernel) and the
+# pinned functions (KRN.NUM, num). Workspace crates.
+fid-io-step = { path = "../fid-io-step" }
+fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-num = { path = "../fid-num" }
 
 [dev-dependencies]
 # Tests check the corpus manifest's SHA-256 digests. Already in the tree through fid-io-reg.
 fid-canon = { path = "../fid-canon" }
+# Tests measure distances to the bodies that come out.
+fid-geo-dist = { path = "../fid-geo-dist" }
+fid-geo-types = { path = "../fid-geo-types" }
 # Tests read the IGES corpus manifest (IO.CORP.MANIF schema) as an untyped TOML table.
 # Already in the lock (fid-io-dmis and others), same features.
 toml = { version = "0.8", default-features = false, features = ["parse"] }

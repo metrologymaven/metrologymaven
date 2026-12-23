@@ -100,7 +100,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 
 ## Open questions
 
-- **Build status (2026-12-22).** `built_in` (first set by PR 295) was removed for a while: a review found points of whole balls classified outside, where the seam runs through a pole of the surface. The corrections of the second amendment are in `fid-geo-cad` and an independent review has confirmed them (1.4 million distance queries on turned bodies, none wrong). AC-5 is checked by the CI targets, not yet on this change. A torus whose seam is cut away in part was still on the wrong side until the amendment of 2026-12-23.
+- **Build status (2026-12-22).** `built_in` (first set by PR 295) was removed for a while: a review found points of whole balls classified outside, where the seam runs through a pole of the surface. The corrections of the second amendment are in `fid-geo-cad` and an independent review has confirmed them (1.4 million distance queries on turned bodies, none wrong). AC-5 is checked by the CI targets, not yet on this change. A torus whose seam is cut away in part, as Open CASCADE and CadQuery write it, was still on the wrong side until the amendment of 2026-12-23.
 - **A face without an end (2026-12-23).** Loops that run the wrong way round on a cylinder or a cone leave the rest of an endless surface as the material. TRIM says so and refuses nothing; the mesher refuses the face (`Cut`) and GEO.CAD.TOPO.VALID reports it, but a distance to it is a distance to a surface without an end.
 - None; pcurves are primary (GEO.CAD.TOPO.PCURVE) and pcurve disagreement is reported by GEO.CAD.TOPO.VALID, as the parent's open question proposed.
 

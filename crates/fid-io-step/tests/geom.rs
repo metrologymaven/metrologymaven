@@ -446,7 +446,7 @@ fn ac4_unknown_surface_is_skipped_and_the_plane_is_mapped() {
 #[test]
 fn extrusion_and_revolution_are_exact_nurbs() {
     let file = "swept.stp";
-    let m = map_with(file, None, &GeomOptions::default());
+    let m = map(file);
     check_skips(file, &m);
     // Extrusion of a B-spline: exact against the rational oracle, STEP parameters kept.
     let (s, exact, defaulted) = match surface(&m, 11) {
@@ -501,7 +501,7 @@ fn extrusion_and_revolution_are_exact_nurbs() {
 #[test]
 fn pcurves_and_surface_curves() {
     let file = "swept.stp";
-    let m = map_with(file, None, &GeomOptions::default());
+    let m = map(file);
     let pc = &m.pcurves[&36];
     assert_eq!((pc.surface, pc.representation, pc.curve_entity), (30, 35, 34));
     assert!(pc.param_exact);

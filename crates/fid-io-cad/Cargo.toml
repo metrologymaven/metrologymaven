@@ -1,0 +1,27 @@
+[package]
+name = "fid-io-cad"
+description = "Metrology Maven CAD import: the STEP import command and the payload of an imported body (spec node IO.CAD.STEP.CMD)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-io-step = { path = "../fid-io-step" }
+fid-registry = { path = "../fid-registry" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+
+[dev-dependencies]
+fid-io-reg = { path = "../fid-io-reg", features = ["test-hooks"] }
+fid-project = { path = "../fid-project" }
+
+[lints]
+workspace = true

@@ -1,6 +1,7 @@
 # cargo-fuzz harness for fid-io-iges (IO.CAD.IGES.SECT AC-6). Not a workspace member: it
 # needs nightly and libFuzzer. Run from crates/fid-io-iges:
 #   cargo +nightly fuzz run iges_parse -- -max_total_time=300
+#   cargo +nightly fuzz run iges_ent -- -max_total_time=300   (IO.CAD.IGES.ENT AC-12)
 [package]
 name = "fid-io-iges-fuzz"
 version = "0.0.0"
@@ -14,10 +15,19 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 fid-io-iges = { path = ".." }
+fid-io-reg = { path = "../../fid-io-reg" }
+fid-geo-cad = { path = "../../fid-geo-cad" }
 
 [[bin]]
 name = "iges_parse"
 path = "fuzz_targets/iges_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "iges_ent"
+path = "fuzz_targets/iges_ent.rs"
 test = false
 doc = false
 bench = false
