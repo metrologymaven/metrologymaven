@@ -204,7 +204,7 @@ pub struct Incident {
 /// Why one point has no answer although the target and the query are sound: other points can have one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Unanswered {
-    /// The search for the nearest point of a face did not converge.
+    /// The search for the nearest point of a face did not converge, or its budget ran out.
     Search,
     /// The face is too narrow at its boundary to tell which side the point is on.
     Narrow,
