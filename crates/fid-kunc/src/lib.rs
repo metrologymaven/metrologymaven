@@ -39,7 +39,8 @@
 //! [`contrib::stylus`]) and `UNC.MODEL.CONTRIB.THERM` (the thermal expansion deviation of a
 //! length, `unc.contrib.thermal@1.0.0`, see [`contrib::thermal`]) and `UNC.MODEL.CONTRIB.LIN` (the weighted
 //! sum of a budget, `unc.op.linear@1.0.0`, see [`contrib::linear`]) and `UNC.MODEL.CONTRIB.PROD`
-//! (`unc.op.product@1.0.0`, see [`contrib::product`]).
+//! (`unc.op.product@1.0.0`, see [`contrib::product`]), and a circle fitted to the points of a model (`unc.op.fit_circle@1.0.0`, see
+//! [`contrib::circle`]).
 //!
 //! The `statement` module never computes an uncertainty. It holds what other nodes computed
 //! or a person declared, and refuses any statement that breaks the invariants.

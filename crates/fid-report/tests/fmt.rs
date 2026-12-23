@@ -14,16 +14,16 @@ use fid_gdt::chars::interp::PROVISIONAL_LABEL_TEXT;
 use fid_gdt::chars::record::EvaluationBasis;
 use fid_io_res::trans::model::{load_rows, transcribe, Transcription};
 use fid_kdec::{Catalog as RuleCatalog, Decision, EvidenceBasis, NotDecidableReason, Outcome, RuleRef};
-use fid_kunc::{EvidenceClass, UncertaintyStatement};
+use fid_kunc::{EvidenceClass, Mark, UncertaintyStatement};
 use fid_num::fmt::ang::{format_with_ladder, PiEnclosure};
 use fid_num::fmt::{Conversion, FormatSpec, FormatterId, Reported, SideOutcome, Unit};
 use fid_num::kdec::Decimal;
 use fid_project::{IdService, ReplaySource, Uuid};
 use fid_report::fmt::{
-    fmt_outcome, fmt_requirement, fmt_value, fmt_value_with, labels, Catalog, CatalogError, Characteristic,
-    DefaultDecimals, FmtContext, FmtError, GaugeId, InterpretationStatus, Label, LimitSet, LimitUnit, LocaleError,
-    LocaleRules, Marker, SiValue, Side, UnitOverride, ValueKind, ValueRecord, ValueText, WARN_DISPLAY_TIE,
-    WARN_DISPLAY_UNDECIDABLE,
+    fmt_outcome, fmt_requirement, fmt_uncertainty, fmt_value, fmt_value_with, labels, Catalog, CatalogError,
+    Characteristic, DefaultDecimals, FmtContext, FmtError, GaugeId, InterpretationStatus, Label, LimitSet, LimitUnit,
+    LocaleError, LocaleRules, Marker, SiValue, Side, UncertaintyText, UnitOverride, ValueKind, ValueRecord, ValueText,
+    WARN_DISPLAY_TIE, WARN_DISPLAY_UNDECIDABLE,
 };
 use fid_types::Digest;
 
@@ -369,6 +369,33 @@ fn ac2_side_rule_never_prints_the_limit() {
     // AC-10: above, and the printed text is strictly greater than the limit.
     assert_eq!(v.side(), Side::Above);
     assert!(dec(v.text().canonical) > dec("0.050"));
+}
+
+/// Nothing in the cell can say what is doubtful about an uncertainty yet, so one with a mark that holds back a release
+/// has no number there. The one mark that does not hold it back changes nothing.
+#[test]
+fn an_uncertainty_with_a_doubt_has_no_number() {
+    let cat = Catalog::english();
+    let c = ch("C1", ValueKind::Length, Unit::Mm, Some(4), None);
+    let shown = |marks: Vec<Mark>| {
+        let mut parts = stmt("uec1_lpu.json").to_parts();
+        parts.marks = marks;
+        let st = UncertaintyStatement::new(parts).unwrap();
+        let d = decision(None, Outcome::NotDecidable(NotDecidableReason::RuleMissing), &st);
+        match fmt_uncertainty(&rec("r", 0.01, &d, &st), &c, &ctx(en(), &cat)) {
+            Ok(UncertaintyText::Expanded { value, .. }) => Ok(value.text().canonical.to_owned()),
+            Err(FmtError::Unformattable { reason, .. }) => Err(reason),
+            other => panic!("{other:?}"),
+        }
+    };
+    let plain = shown(vec![]);
+    assert!(plain.is_ok(), "{plain:?}");
+    let mut held = 0;
+    for mark in Mark::ALL.iter().copied() {
+        assert_eq!(shown(vec![mark]), if mark.blocks_release() { Err(mark.wire()) } else { plain.clone() });
+        held += u32::from(mark.blocks_release());
+    }
+    assert!(held >= 9, "{held}");
 }
 
 #[test]

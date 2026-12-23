@@ -1710,6 +1710,7 @@ dependencies = [
  "fid-surface",
  "fid-types",
  "fid-unc",
+ "fid-unc-fit",
  "fid-unc-inst",
  "fid-uuid",
  "fid-view",
@@ -3033,6 +3034,7 @@ dependencies = [
  "fid-store",
  "fid-surface",
  "fid-unc",
+ "fid-unc-fit",
  "fid-unc-inst",
  "fid-uuid",
  "fid-verify",
@@ -3604,6 +3606,21 @@ dependencies = [
  "fid-replay",
  "fid-store",
  "fid-types",
+]
+
+[[package]]
+name = "fid-unc-fit"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-canon",
+ "fid-fit",
+ "fid-fit-cmd",
+ "fid-geo-cmd",
+ "fid-kunc",
+ "fid-project",
+ "fid-project-cmd",
+ "fid-registry",
 ]
 
 [[package]]

@@ -253,6 +253,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     src("fid-stats-cmd", none),
     src("fid-store", none),
     HandlerSource { krate: "fid-unc", project: crate::uncertainty::models, free: Some(|set, _| reads::unc(set)) },
+    src("fid-unc-fit", |set, parts| fid_unc_fit::register(set, parts.namespace)),
     src("fid-unc-inst", crate::uncertainty::instruments),
     src("fid-view", crate::views::register),
 ];
