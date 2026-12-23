@@ -628,7 +628,7 @@ pub struct DockHost {
     generated_menu_bar: Option<crate::palette::keymap::MenuBar>,
     status_bar: Option<Arc<Mutex<crate::dock::statbar::StatusBar>>>,
     active_dialog: Option<DialogSpec>,
-    announcements: std::collections::VecDeque<&'static str>,
+    announcements: std::collections::VecDeque<String>,
 }
 
 impl std::fmt::Debug for DockHost {
@@ -649,8 +649,8 @@ impl std::fmt::Debug for DockHost {
 
 impl DockHost {
     /// Queue one announcement for the next successful tree projection.
-    pub fn announce(&mut self, text: &'static str) {
-        self.announcements.push_back(text);
+    pub fn announce(&mut self, text: impl Into<String>) {
+        self.announcements.push_back(text.into());
     }
 
     /// Invoke the reserved final composition pass on the primary and all torn-off
@@ -920,7 +920,8 @@ impl DockHost {
         }
 
         if let Some(label) = self.announcements.front() {
-            let mut event = crate::a11y::AxNodeSpec::new("shell.reserved.status", crate::a11y::AxRole::Status, *label);
+            let mut event =
+                crate::a11y::AxNodeSpec::new("shell.reserved.status", crate::a11y::AxRole::Status, label.as_str());
             event.state.live = crate::a11y::LiveRegion::Assertive;
             builder.add_node(&root_id, event)?;
         }

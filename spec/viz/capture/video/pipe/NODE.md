@@ -33,7 +33,7 @@ The common path every video frame source feeds (viewport readback now, OS window
 - `VideoPipeline` with `push(TimedFrame, FrameMeta)` and a bounded input queue (depth 8)
 - Segment cutting at the first frame at or after 10 s from the segment start, and at stop
 - `SegmentManifest` (canonical JSON): recording ID, sequence number, source kind, width, height, frame count, first and last monotonic timestamps, per-frame monotonic timestamps, dropped-frame intervals, redaction counts, encoder ID
-- `capture.attach_segment@1` (W2, exposure `internal`: written by the pipeline, never invoked from a surface)
+- `capture.attach_segment@1` (W2, exposure `mcp` only because the bus asks for it when the program itself calls the command for an assistant; written by the program for every stored segment)
 - Reporting attached digests to the recording session (`SessionObserver::segment_attached`)
 
 **Out** (and which node owns it instead):
@@ -47,7 +47,7 @@ The common path every video frame source feeds (viewport readback now, OS window
 - **REQ-VIZ.CAPTURE.VIDEO.PIPE-002** The pipeline shall close a segment at the first frame whose timestamp is at least 10 s after the segment's first frame, so every segment except the last spans 10 s ± 1 s at frame rates of 1 fps or more.
 - **REQ-VIZ.CAPTURE.VIDEO.PIPE-003** Each segment file and its manifest shall be stored in the project content-addressed store, and one `capture.attach_segment@1` entry shall carry the segment's SHA-256, the manifest's SHA-256, the recording ID and the sequence number.
 - **REQ-VIZ.CAPTURE.VIDEO.PIPE-004** The manifest shall list the monotonic timestamp of every encoded frame and every dropped-frame interval reported by the source.
-- **REQ-VIZ.CAPTURE.VIDEO.PIPE-005** `capture.attach_segment@1` shall have exposure `internal` and no CLI or MCP projection.
+- **REQ-VIZ.CAPTURE.VIDEO.PIPE-005** `capture.attach_segment@1` shall have no CLI projection, shall say that the program calls it, and shall take only a segment that is stored already and whose manifest says the same, and only the one that the program itself is attaching, whoever calls.
 - **REQ-VIZ.CAPTURE.VIDEO.PIPE-006** When the recording session stops, the pipeline shall finish and attach the open segment before acknowledging the flush.
 - **REQ-VIZ.CAPTURE.VIDEO.PIPE-007** If the input queue is full, then `push` shall return `Busy` immediately instead of blocking the caller.
 
@@ -57,12 +57,12 @@ The common path every video frame source feeds (viewport readback now, OS window
 - **AC-2** Given the AC-1 manifests, then each lists exactly its frames' timestamps, and the union of all manifests covers all 750 timestamps once.
 - **AC-3** (error path) Given a frame with a timestamp equal to its predecessor, then `push` returns `NonMonotonicFrame` and the recording continues.
 - **AC-4** Given a source that reports a 2 s drop interval, then the manifest of that segment lists the interval.
-- **AC-5** Given the generated surfaces, then no CLI command or MCP tool exists for `capture.attach_segment@1`.
+- **AC-5** Given the generated surfaces, then no CLI command exists for `capture.attach_segment@1`; given a call with a segment that is not stored or not the one of its manifest, then it is refused; given a film that an assistant renders, then its segments are attached; given a call of anybody else, then nothing is.
 - **AC-6** Given a test encoder that blocks, when 9 frames are pushed, then the ninth returns `Busy` within 1 ms.
 
 ## Design
 
-- **Registry command(s):** `capture.attach_segment@1`, W2, exposure `internal`, D0 for the entry; params `{ recording_id, seq: u32, segment: Digest, manifest: Digest, source: Viewport|Window }`.
+- **Registry command(s):** `capture.attach_segment@1`, W2, exposure `mcp` only because the bus asks for it when the program itself calls the command for an assistant, D0 for the entry; params `{ recording_id, seq: u32, segment: Digest, manifest: Digest, source: Viewport|Window }`.
 - **Data structures:** `FrameMeta { source, dropped_before: Option<(u64, u64)>, redactions: u16 }`; `SegmentManifest` serialised with `fid-canon` (RFC 8785).
 - **Algorithm:** worker thread drains the queue → encoder → on cut, finish encoder, put blob and manifest durably in CAS, commit the attach entry through the bus as the recording's principal, notify the session.
 - **Errors:** `NonMonotonicFrame`, `Busy`, `StorageFull` (stops the recording with a journaled stop reason through REC.SESSION).

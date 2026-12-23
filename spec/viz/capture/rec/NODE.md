@@ -22,7 +22,7 @@ updated: 2026-11-17
 
 ## Purpose
 
-The recording session that view-track and video capture run inside: start and stop commands, the always-visible recording indicator, org policy (mandate, forbid, allow screenshots only), panel redaction, local-only storage with retention, and the rule that an agent can only propose a recording, never start one.
+The recording session that view-track and video capture run inside: start and stop commands, the always-visible recording indicator, org policy (mandate, forbid, allow screenshots only), panel redaction, local-only storage with retention, and the rule that an agent can only propose a recording, never start or stop one, and nobody can hide it.
 
 ## Scope
 
@@ -31,6 +31,7 @@ The recording session that view-track and video capture run inside: start and st
 - Recording policy model in org settings (mandate, forbid, screenshots-only, retention)
 - Recording indicator in every app window (hosted by the shell)
 - Agent start requests turned into Inbox proposals
+- The name of whoever started a recording, in its entry and in the indicator
 - Panel redaction rules for captured frames
 - Local storage of recorded media in the project store
 
@@ -48,6 +49,7 @@ The recording session that view-track and video capture run inside: start and st
 - **REQ-VIZ.CAPTURE.REC-004** While org policy mandates recording, the system shall start recording at session start and shall refuse stop by non-admin principals.
 - **REQ-VIZ.CAPTURE.REC-005** Recorded media shall be stored only in the local project store, and the module shall offer no path that sends media off the machine.
 - **REQ-VIZ.CAPTURE.REC-006** Panels marked for redaction shall be blanked in every captured frame before encoding.
+- **REQ-VIZ.CAPTURE.REC-007** If the indicator cannot be shown in every open window, then the system shall record no viewport video and no window video.
 
 ## Interfaces
 
@@ -61,7 +63,7 @@ SESSION (start, stop, state), POLICY, INDIC (indicator), AGENTREQ (proposal path
 ## Open questions
 
 - Retention rules may later follow an export-control classification in project metadata (candidate owner `CORE.PRJ.META`); `VIZ.CAPTURE.REC.POLICY` only computes `retain_until`, and payload disposal is TRUST's (per `CORE.STO.CAS`), not yet specified there.
-- Split: policy (data), session (commands and the Activity Log recording flag, CONSTITUTION Â§3 D-031), indicator (UI rule) and redaction (frame rule) are independent and each testable alone. Agent start requests use `human_only` and the generic pending-request path (`CORE.BUS.POL.PROJ`), approved in `VIZ.INBOX.ACTIONS.REQS`. Media leaves the machine only through `egress.send@1` (CONSTITUTION Â§3.1).
+- Split: policy (data), session (commands and the Activity Log recording flag, CONSTITUTION Â§3 D-031), indicator (UI rule) and redaction (frame rule) are independent and each testable alone. Agent start requests use `human_only` and the generic pending-request path (`CORE.BUS.POL.PROJ`), approved in `VIZ.INBOX.ACTIONS.REQS`. D-072 lets agents start most commands; whether that holds for recording what a person does is a safeguard that only the owner of the product can lift, and it is an open question. The same holds for stopping one. Media leaves the machine only through `egress.send@1` (CONSTITUTION Â§3.1).
 - `VIZ.SHELL.DOCK` must expose a reserved per-window draw layer and per-frame layout snapshots (requested by INDIC and REDACT).
 
 ## Children
@@ -69,6 +71,6 @@ SESSION (start, stop, state), POLICY, INDIC (indicator), AGENTREQ (proposal path
 | ID | Title | Satisfies | Covers |
 |---|---|---|---|
 | VIZ.CAPTURE.REC.POLICY | Recording policy keys and policy evaluation (leaf) | 003 004 | none |
-| VIZ.CAPTURE.REC.SESSION | Recording session start, stop and status (leaf) | 002 003 004 005 | none |
+| VIZ.CAPTURE.REC.SESSION | Recording session start, stop and status (leaf) | 002 003 004 005 007 | none |
 | VIZ.CAPTURE.REC.INDIC | Unsuppressible recording indicator (leaf) | 001 | none |
 | VIZ.CAPTURE.REC.REDACT | Panel redaction marks and frame masking (leaf) | 006 | none |

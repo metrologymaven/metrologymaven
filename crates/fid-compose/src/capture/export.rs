@@ -14,7 +14,7 @@ use fid_bus::{
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_capture::export::{animation_names, screenshot_names, segment_names};
 use fid_geo_cmd::scan_def::{obj, text};
-use fid_types::Digest;
+use fid_types::{Digest, PrincipalKind};
 use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION, TAKE_SCREENSHOT};
 use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
@@ -48,10 +48,29 @@ impl Export {
         Self { scan: parts.scan.clone(), roots: Arc::clone(&parts.free.roots), entries: Arc::clone(&parts.entries) }
     }
 
-    /// File names by digest of every medium that the commits up to this head stored, grouped
-    /// under the digest that selects it.
-    fn media(&self, view: &dyn StateView, host: &Host) -> Result<BTreeMap<Digest, Vec<(String, Digest)>>, BusError> {
+    /// File names by digest of every medium that the commits up to this head stored, grouped under the digest that
+    /// selects it. A person also gets every video segment of a recording, whatever branch it is on.
+    fn media(
+        &self,
+        view: &dyn StateView,
+        host: &Host,
+        person: bool,
+    ) -> Result<BTreeMap<Digest, Vec<(String, Digest)>>, BusError> {
         let mut out = BTreeMap::new();
+        // The video of one recording can be on several branches: each segment is on that of the call that stored it.
+        // What was rendered as a film belongs to its branch, like the film.
+        let all = if person { super::session::recorded(self.entries.as_ref())? } else { Vec::new() };
+        for (command, body) in all {
+            let args = Args(&body);
+            let get = |key: &str| args.text(key).ok().flatten();
+            let is_recorded = matches!(get("source"), Some("viewport" | "window"));
+            let digest = |key: &str| get(key).and_then(|d| Digest::parse(d).ok());
+            if let (ATTACH_SEGMENT, true, Some(segment), Some(manifest)) =
+                (command.as_str(), is_recorded, digest("segment"), digest("manifest"))
+            {
+                out.insert(segment, segment_names(segment, manifest));
+            }
+        }
         for (_, event) in view.project_events() {
             let V::Obj(body) = event.body() else { continue };
             let args = Args(body);
@@ -117,7 +136,7 @@ impl Export {
         let wanted = args.need("root")?;
         let root = local_root(&self.roots, wanted, fid_store::layout::is_network_folder)?;
         let host = self.scan.as_ref().ok_or_else(|| missing("no project store"))?;
-        let media = self.media(view, host)?;
+        let media = self.media(view, host, ctx.principal().kind() == PrincipalKind::Human)?;
         let mut files: BTreeMap<String, Digest> = BTreeMap::new();
         let mut journal = false;
         for item in args.need("items")?.split(',') {

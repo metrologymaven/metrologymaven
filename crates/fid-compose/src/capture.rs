@@ -1296,8 +1296,18 @@ impl Handler for Animation {
     }
 }
 
+/// Refuses what a caller would attach itself, whoever it is: only the program does, with what a recording or a film has
+/// just made.
+fn made_here(live: &session::Live, args: &Args) -> Result<(), BusError> {
+    if live.made(args.0.get("segment")) {
+        return Ok(());
+    }
+    let why = "only the program attaches a segment, and only one that it has just made";
+    Err(BusError::Policy(PolicyReason::ClassForbidden, Detail::new(why)))
+}
+
 /// `capture.attach_segment@1`: the segment and its manifest are in the store and belong together.
-struct Attach(Option<Arc<Host>>);
+struct Attach(Option<Arc<Host>>, session::Live);
 impl Handler for Attach {
     fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.run_with_result(view, p, ctx).map(|(events, _)| events)
@@ -1309,6 +1319,7 @@ impl Handler for Attach {
         _: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
         let args = Args::of(p.value())?;
+        made_here(&self.1, &args)?;
         let digest = |key: &str| Digest::parse(args.need(key)?).map_err(|_| bad("bad digest"));
         let (segment, manifest) = (digest("segment")?, digest("manifest")?);
         let host = self.0.as_ref().ok_or_else(|| missing("scan project not open"))?;
@@ -1337,7 +1348,7 @@ impl Handler for Attach {
 }
 
 /// `capture.attach_track_segment@1`: the stored file is the view-track segment that the call names.
-struct AttachTrack(Option<Arc<Host>>);
+struct AttachTrack(Option<Arc<Host>>, session::Live);
 impl Handler for AttachTrack {
     fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.run_with_result(view, p, ctx).map(|(events, _)| events)
@@ -1349,6 +1360,7 @@ impl Handler for AttachTrack {
         _: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
         let args = Args::of(p.value())?;
+        made_here(&self.1, &args)?;
         let segment = Digest::parse(args.need("segment")?).map_err(|_| bad("bad digest"))?;
         let host = self.0.as_ref().ok_or_else(|| missing("no project store"))?;
         let max = sample::MAX_SEGMENT_BYTES as u64;
@@ -1392,13 +1404,13 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
     for def in fid_view_defs::capture::command_defs().map_err(|_| bad("capture declarations"))? {
         let id = format!("{}@{}", def.id, def.major);
         let handler: Box<dyn Handler> = if id == ATTACH_SEGMENT {
-            Box::new(Attach(parts.scan.clone()))
+            Box::new(Attach(parts.scan.clone(), parts.free.live.clone()))
         } else if id == TAKE_SCREENSHOT {
             Box::new(still::Screenshot(Shared::new(parts, id)))
         } else if id == EXPORT_MEDIA {
             Box::new(export::Export::new(parts))
         } else if id == ATTACH_TRACK {
-            Box::new(AttachTrack(parts.scan.clone()))
+            Box::new(AttachTrack(parts.scan.clone(), parts.free.live.clone()))
         } else if matches!(id.as_str(), START_RECORDING | STOP_RECORDING | GET_RECORDING_STATUS) {
             Box::new(session::Session::new(parts, id))
         } else if id == VERIFY_MEDIA {

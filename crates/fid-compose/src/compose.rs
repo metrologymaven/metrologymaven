@@ -470,6 +470,12 @@ impl Composition {
         self
     }
 
+    /// The sign in the windows of this host that a recording runs. Without one it records no pictures.
+    pub fn with_recording_sign(mut self, sign: Arc<dyn fid_capture::rec::session::RecordingSign>) -> Self {
+        self.free.live.show_with(sign);
+        self
+    }
+
     pub(crate) fn recording(&self) -> (&crate::capture::session::Live, &fid_capture::rec::policy::RecordingPolicy) {
         (&self.free.live, &self.free.capture_policy)
     }

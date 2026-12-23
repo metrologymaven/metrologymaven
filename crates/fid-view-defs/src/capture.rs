@@ -70,7 +70,14 @@ fn def(d: Spec) -> Result<CommandDef, DefError> {
         ("title", s(d.title)),
         ("description", s(d.about)),
         ("determinism", s(d.determinism)),
-        ("side_effect", s(["R0", "W1", "W2", "W2"][d.effect as usize])),
+        (
+            "side_effect",
+            s(match d.effect {
+                Effect::R0 => "R0",
+                Effect::W1 => "W1",
+                Effect::W2 | Effect::Person => "W2",
+            }),
+        ),
         ("idempotency", s("none")),
         ("undo", s(if d.effect == Effect::W2 { "head_move" } else { "not_undoable" })),
         ("effects", list(if d.effect == Effect::R0 { &[] } else { &["ProjectOperation"] })),
@@ -283,9 +290,11 @@ fn attach() -> Spec {
     Spec {
         id: "capture.attach_segment",
         title: "Attach a video segment",
-        about: "Internal: written by the video pipeline for every stored segment. Never invoked by a surface.",
+        about:
+            "Internal: the program calls it for every video segment that it stored, of a recording or of a film. It \
+                takes nothing that a caller attaches itself.",
         determinism: "D0",
-        surfaces: &[],
+        surfaces: &["mcp"],
         effect: Effect::W2,
         params: record(
             &["recording_id", "seq", "segment", "manifest", "source"],
@@ -328,6 +337,13 @@ fn attach_track() -> Spec {
         result: record(&["segment"], [("segment", field("string", "SHA-256 of the attached segment."))]),
     }
 }
+fn started_by() -> V {
+    obj([
+        ("type", s("string")),
+        ("enum", list(&["person", "script", "assistant", "policy"])),
+        ("description", s("Who started the recording. policy: it is mandated on this computer.")),
+    ])
+}
 fn sources(min: f64) -> V {
     obj([
         ("type", s("array")),
@@ -343,8 +359,10 @@ fn start() -> Spec {
         id: "capture.start_recording",
         title: "Start a recording",
         about:
-            "Starts recording the named sources into the project. Only a person starts one; an agent's call becomes \
-                a request. Nothing leaves this computer.",
+            "Starts recording the named sources into the project, as far as the policy of this computer allows. Only a \
+                person starts one; an agent's call becomes a request. Every window shows that it runs, with a \
+                place to stop it. Without that sign no pictures are recorded. Only windows of this program, no sound, and \
+                nothing leaves this computer.",
         determinism: "D0",
         surfaces: &["cli", "mcp"],
         effect: Effect::Person,
@@ -353,8 +371,10 @@ fn start() -> Spec {
             [("sources", sources(1.)), ("viewport", field("string", "Viewport to record. Default: all."))],
         ),
         result: record(
-            &["recording_id", "sources", "started_mono_ns"],
+            &["recording_id", "sources", "started_by", "started_mono_ns"],
             [
+                ("started_by", started_by()),
+                ("assistant", field("string", "Name that the assistant is connected under.")),
                 ("unattached", unattached()),
                 ("recording_id", id()),
                 ("sources", sources(1.)),
@@ -374,7 +394,7 @@ fn stop() -> Spec {
         title: "Stop the recording",
         about:
             "Stops the active recording and lists every segment attached to it. Only a person stops one, and nobody \
-                while the policy mandates recording.",
+                while the policy of this computer mandates recording.",
         determinism: "D0",
         surfaces: &["cli", "mcp"],
         effect: Effect::Person,
@@ -451,8 +471,11 @@ fn status() -> Spec {
                     ),
                 ),
                 ("mandated", field("boolean", "Whether the policy mandates recording.")),
+                ("not_recorded", field("string", "Why what the policy mandates cannot be recorded now.")),
                 ("sources", sources(0.)),
                 ("segment_count", count(0., 9e15, "Segments attached so far.")),
+                ("started_by", started_by()),
+                ("assistant", field("string", "Name that the assistant is connected under.")),
                 ("unattached", unattached()),
                 ("recording_id", field("string", "Recording ID.")),
                 ("started_mono_ns", field("string", "Monotonic start time of the journal's clock, in nanoseconds.")),

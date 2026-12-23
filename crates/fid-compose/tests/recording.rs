@@ -7,7 +7,9 @@ use common::*;
 use fid_bus_api::PortKind;
 use fid_canon::CValue as V;
 use fid_capture::rec::policy::{Permission, Policy, Recording, RecordingPolicy};
-use fid_capture::rec::session::{RecordingSession, Segment, SegmentSender, SessionObserver, SourceKind, FEED};
+use fid_capture::rec::session::{
+    RecordingSession, RecordingSign, Seen, Segment, SegmentSender, SessionObserver, SourceKind, StartedBy, FEED,
+};
 use fid_capture::track::sample::{Sampler, INTERVAL_NS};
 use fid_capture_video::encode::{EncodeParams, Preset, TimedFrame};
 use fid_capture_video::pipe::{Finished, FrameMeta, PushError, SegmentWriter, Sink, Source, StopReason, VideoPipeline};
@@ -62,6 +64,29 @@ impl SessionObserver for Fake {
     }
 }
 
+/// The sign of a host with windows. Notes what it was told to show.
+#[derive(Default)]
+struct Sign {
+    seen: Mutex<Seen>,
+    shown: Mutex<Vec<Option<StartedBy>>>,
+}
+impl Sign {
+    fn hide(&self, why: &str) {
+        let mut seen = self.seen.lock().unwrap();
+        *seen = Seen { hidden: Some(why.into()), lapses: seen.lapses + 1 };
+    }
+    fn back(&self) {
+        self.seen.lock().unwrap().hidden = None;
+    }
+}
+impl RecordingSign for Sign {
+    fn seen(&self) -> Seen {
+        self.seen.lock().unwrap().clone()
+    }
+    fn show(&self, session: Option<&RecordingSession>) {
+        self.shown.lock().unwrap().push(session.map(|s| s.started_by.clone()));
+    }
+}
 fn policy(recording: Recording) -> RecordingPolicy {
     RecordingPolicy::from_policy(Policy {
         recording: Some(recording),
@@ -71,12 +96,29 @@ fn policy(recording: Recording) -> RecordingPolicy {
     })
 }
 fn session(base: &Path, kind: PortKind, person: bool, rule: Recording, observers: &[Arc<Fake>]) -> Track {
+    signed(base, kind, person, rule, observers, Some(Arc::default()))
+}
+fn signed(
+    base: &Path,
+    kind: PortKind,
+    person: bool,
+    rule: Recording,
+    observers: &[Arc<Fake>],
+    sign: Option<Arc<Sign>>,
+) -> Track {
     let mut composition = Composition::workspace().unwrap().with_capture_policy(policy(rule));
+    if let Some(sign) = sign {
+        composition = composition.with_recording_sign(sign);
+    }
     for o in observers {
         composition = composition.with_recording_observer(o.clone());
     }
     let who = if person { confirming_host() } else { plain_host() };
-    let mut h = InProcessHost::with_host(who, kind, roots("work", "export", base), composition).unwrap();
+    let roots = roots("work", "export", base);
+    let mut h = match kind {
+        PortKind::Mcp => InProcessHost::with_agent(who, "claude", roots, composition).unwrap(),
+        _ => InProcessHost::with_host(who, kind, roots, composition).unwrap(),
+    };
     if person {
         h.confirm_human().unwrap();
     }
@@ -202,7 +244,10 @@ impl SessionObserver for Screen {
 fn a_25_second_video_is_attached_as_three_segments() {
     let base = temp_dir("recording-video");
     let dir = new_project(&base);
-    let composition = Composition::workspace().unwrap().with_recording_observer(Arc::new(Screen::default()));
+    let composition = Composition::workspace()
+        .unwrap()
+        .with_recording_sign(Arc::new(Sign::default()))
+        .with_recording_observer(Arc::new(Screen::default()));
     let roots = roots("work", "export", &base);
     let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
     h.confirm_human().unwrap();
@@ -260,7 +305,10 @@ fn an_interrupted_recording_is_reported_and_never_resumed() {
     }
     // Read-only, nothing is started or written either.
     let observers = track();
-    let composition = Composition::workspace().unwrap().with_recording_observer(observers[0].clone());
+    let composition = Composition::workspace()
+        .unwrap()
+        .with_recording_sign(Arc::new(Sign::default()))
+        .with_recording_observer(observers[0].clone());
     let roots = roots("work", "export", &base);
     let mut h = InProcessHost::with_host(plain_host(), PortKind::Cli, roots, composition).unwrap();
     h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
@@ -310,7 +358,10 @@ impl SessionObserver for Liar {
 fn a_segment_that_cannot_be_attached_is_named_in_the_result() {
     let base = temp_dir("recording-unattached");
     let dir = new_project(&base);
-    let composition = Composition::workspace().unwrap().with_recording_observer(Arc::new(Liar::default()));
+    let composition = Composition::workspace()
+        .unwrap()
+        .with_recording_sign(Arc::new(Sign::default()))
+        .with_recording_observer(Arc::new(Liar::default()));
     let roots = roots("work", "export", &base);
     let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
     h.confirm_human().unwrap();
@@ -396,6 +447,7 @@ fn a_segment_that_can_never_be_attached_does_not_hold_up_the_stop() {
     let dir = new_project(&base);
     let composition = Composition::workspace()
         .unwrap()
+        .with_recording_sign(Arc::new(Sign::default()))
         .with_recording_observer(Arc::new(Huge(SourceKind::ViewTrack, Mutex::default())))
         .with_recording_observer(Arc::new(Huge(SourceKind::ViewportVideo, Mutex::default())));
     let roots = roots("work", "export", &base);
@@ -422,7 +474,10 @@ fn an_idle_person_costs_segments_but_neither_memory_nor_silence() {
     let base = temp_dir("recording-idle");
     let dir = new_project(&base);
     let slow = Arc::new(Slow::default());
-    let composition = Composition::workspace().unwrap().with_recording_observer(slow.clone());
+    let composition = Composition::workspace()
+        .unwrap()
+        .with_recording_sign(Arc::new(Sign::default()))
+        .with_recording_observer(slow.clone());
     let roots = roots("work", "export", &base);
     let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
     h.confirm_human().unwrap();
@@ -485,7 +540,10 @@ fn a_source_that_does_not_finish_in_time_is_named_and_its_segment_comes_later() 
     let base = temp_dir("recording-slow");
     let dir = new_project(&base);
     let slow = Arc::new(Slow::default());
-    let composition = Composition::workspace().unwrap().with_recording_observer(slow.clone());
+    let composition = Composition::workspace()
+        .unwrap()
+        .with_recording_sign(Arc::new(Sign::default()))
+        .with_recording_observer(slow.clone());
     let roots = roots("work", "export", &base);
     let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
     h.confirm_human().unwrap();
@@ -513,22 +571,227 @@ fn a_source_that_does_not_finish_in_time_is_named_and_its_segment_comes_later() 
     std::fs::remove_dir_all(base).unwrap();
 }
 
-/// The first half of AC-2: an agent's or a script's call starts nothing.
+/// AC-2: an agent's or a script's call starts nothing and stops nothing, whatever the policy says.
 #[test]
 fn ac2_only_a_person_starts_a_recording() {
     let base = temp_dir("recording-agent");
     let dir = new_project(&base);
     for kind in [PortKind::Mcp, PortKind::Cli] {
-        let track = Fake::new(SourceKind::ViewTrack, 1);
-        let mut t = session(&base, kind, false, Recording::Allowed, std::slice::from_ref(&track));
-        let e = send(&mut t, START, sources(&["view_track"]));
-        println!("{kind:?}: {e:?}");
-        assert!(!matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{e:?}");
-        assert!(track.told().is_empty());
-        assert_eq!(result(send(&mut t, STATUS, obj(&[])))["active"], V::Bool(false));
-        assert_eq!(activity(&dir), 0);
+        for rule in [Recording::Allowed, Recording::Mandated, Recording::Forbidden] {
+            let both = [Fake::new(SourceKind::ViewTrack, 1), Fake::new(SourceKind::ViewportVideo, 0)];
+            let sign = Arc::new(Sign::default());
+            let mut t = signed(&base, kind, false, rule, &both, Some(sign.clone()));
+            for (command, params) in [(START, sources(&["view_track"])), (STOP, obj(&[]))] {
+                let e = send(&mut t, command, params);
+                println!("{kind:?}: {e:?}");
+                assert!(!matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{e:?}");
+                // The bus files a request for a person, or refuses because the command is a person's.
+                let is_kept = e.outcome == Outcome::RequestFiled || format!("{e:?}").contains("human_only");
+                assert!(is_kept, "{e:?}");
+            }
+            assert!(both.iter().all(|o| o.told().is_empty()) && sign.shown.lock().unwrap().is_empty());
+            assert_eq!(result(send(&mut t, STATUS, obj(&[])))["active"], V::Bool(false));
+            assert_eq!(activity(&dir), 0);
+        }
     }
+    assert!(!commands(&dir).iter().any(|c| c.starts_with("capture.")));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// A person's recording is named as such in its entry, in the status and on the sign.
+#[test]
+fn ac2_whoever_starts_a_recording_is_named() {
+    let base = temp_dir("recording-by-person");
+    new_project(&base);
+    let (track, sign) = (Fake::new(SourceKind::ViewTrack, 150), Arc::new(Sign::default()));
+    let mut t =
+        signed(&base, PortKind::Cli, true, Recording::Allowed, std::slice::from_ref(&track), Some(sign.clone()));
+    let started = result(send(&mut t, START, sources(&["view_track"])));
+    assert_eq!((&started["started_by"], started.get("assistant")), (&text("person"), None));
+    assert_eq!(sign.shown.lock().unwrap().last(), Some(&Some(StartedBy::Person)));
+    let status = result(send(&mut t, STATUS, obj(&[])));
+    assert_eq!((&status["active"], &status["started_by"]), (&V::Bool(true), &text("person")));
+    assert_eq!(send(&mut t, STOP, obj(&[])).outcome, Outcome::Committed);
+    assert_eq!(sign.shown.lock().unwrap().last(), Some(&None));
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// An assistant and a script cannot add anything to a recording themselves, not even what is stored and says that it
+/// belongs to it.
+#[test]
+fn ac2_only_the_program_adds_to_a_recording() {
+    let base = temp_dir("recording-added");
+    let dir = new_project(&base);
+    let mut t = filming(&base, Arc::default());
+    let id = result(send(&mut t, START, sources(&["viewport_video"])))["recording_id"].clone();
+    let V::Arr(segments) = result(send(&mut t, STOP, obj(&[])))["segments"].clone() else { panic!() };
+    drop(t);
+    let before = commands(&dir);
+    // The refusal comes before the segment is looked at, so any manifest will do.
+    let own = obj(&[
+        ("recording_id", id.clone()),
+        ("source", text("viewport")),
+        ("seq", V::Num(0.)),
+        ("segment", segments[0].clone()),
+        ("manifest", segments[0].clone()),
+    ]);
+    for kind in [PortKind::Mcp, PortKind::Cli] {
+        let mut t = session(&base, kind, false, Recording::Allowed, &[]);
+        let e = send(&mut t, "capture.attach_segment@1", own.clone());
+        assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
+        match kind {
+            PortKind::Mcp => refused(e, "only the program attaches a segment"),
+            _ => {
+                // Nor a view track. No surface has that command, so an assistant does not get this far.
+                let track = obj(&[
+                    ("recording_id", id.clone()),
+                    ("viewport", text("main")),
+                    ("seq", V::Num(0.)),
+                    ("segment", segments[0].clone()),
+                ]);
+                refused(send(&mut t, "capture.attach_track_segment@1", track), "only the program attaches a segment");
+            }
+        }
+    }
+    assert_eq!(commands(&dir), before);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// No picture is recorded that whoever sits at the computer cannot know of.
+#[test]
+fn ac8_no_sign_no_pictures() {
+    let base = temp_dir("recording-sign");
+    let dir = new_project(&base);
+    let of = |kind| Fake::new(kind, 1);
+    let all = [of(SourceKind::ViewTrack), of(SourceKind::ViewportVideo), of(SourceKind::WindowVideo)];
+    let mut t = signed(&base, PortKind::Cli, true, Recording::Allowed, &all, None);
+    for source in ["viewport_video", "window_video"] {
+        refused(send(&mut t, START, sources(&["view_track", source])), "NoRecordingSign");
+    }
+    drop(t);
+    let sign = Arc::new(Sign::default());
+    sign.hide("a window is on another desktop");
+    let mut t = signed(&base, PortKind::Cli, true, Recording::Allowed, &all, Some(sign.clone()));
+    refused(send(&mut t, START, sources(&["window_video"])), "a window is on another desktop");
+    assert!(all.iter().all(|o| o.told().is_empty()) && sign.shown.lock().unwrap().is_empty());
+    drop(t);
     assert!(!commands(&dir).contains(&"capture.start_recording".to_owned()));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// A host that records 25 s of video when it is told to stop.
+fn filming(base: &Path, sign: Arc<Sign>) -> Track {
+    let composition = Composition::workspace()
+        .unwrap()
+        .with_capture_policy(policy(Recording::Allowed))
+        .with_recording_sign(sign)
+        .with_recording_observer(Arc::new(Screen::default()));
+    let roots = roots("work", "export", base);
+    let mut h = InProcessHost::with_host(confirming_host(), PortKind::Cli, roots, composition).unwrap();
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    tracker(h.into_transport())
+}
+
+/// Pictures from a time in which the sign was hidden are thrown away, and the entry of the stop names them. It does
+/// not matter that the sign is there again when somebody asks for them, nor that it goes away afterwards.
+#[test]
+fn ac8_what_is_recorded_out_of_sight_is_not_kept() {
+    for is_back in [false, true] {
+        let base = temp_dir("recording-out-of-sight");
+        new_project(&base);
+        let sign = Arc::new(Sign::default());
+        let mut t = filming(&base, sign.clone());
+        assert_eq!(send(&mut t, START, sources(&["viewport_video"])).outcome, Outcome::Committed);
+        sign.hide("a window covers it");
+        if is_back {
+            sign.back();
+        }
+        let stopped = result(send(&mut t, STOP, obj(&[])));
+        let V::Arr(missing) = &stopped["missing"] else { panic!("{stopped:?}") };
+        let why = |m: &V| text_at(m, &["why"]).unwrap();
+        assert!(why(&missing[0]).contains("the sign of the recording could not be seen all the time"), "{missing:?}");
+        // The gap was in the time of the first segment or just after it. While the sign is hidden, all are.
+        let V::Arr(kept) = &stopped["segments"] else { panic!() };
+        assert_eq!((missing.len(), kept.len()), if is_back { (2, 1) } else { (3, 0) });
+        drop(t);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}
+
+/// AC-9 with a real journal: a person's recording ends without a stop. An assistant, whose branch may have no entry of
+/// it, is told of it but cannot close it. The person does, and then nobody hears of it any more.
+#[test]
+fn ac9_a_recording_is_seen_and_closed_from_another_branch() {
+    let base = temp_dir("recording-branches");
+    let dir = new_project(&base);
+    // The assistant has its branch before there is a recording.
+    drop(session(&base, PortKind::Mcp, false, Recording::Allowed, &[]));
+    let track = Fake::new(SourceKind::ViewTrack, 150);
+    let mut t = session(&base, PortKind::Cli, true, Recording::Allowed, std::slice::from_ref(&track));
+    let id = result(send(&mut t, START, sources(&["view_track"])))["recording_id"].clone();
+    drop(t);
+    for (kind, person) in [(PortKind::Cli, true), (PortKind::Cli, false), (PortKind::Mcp, false)] {
+        let mut t = session(&base, kind, person, Recording::Allowed, &[]);
+        let status = result(send(&mut t, STATUS, obj(&[])));
+        assert_eq!((&status["active"], &status["interrupted"]), (&V::Bool(false), &id));
+        assert_eq!((&status["started_by"], status.get("assistant")), (&text("person"), None));
+    }
+    let e = send(&mut session(&base, PortKind::Mcp, false, Recording::Allowed, &[]), STOP, obj(&[]));
+    assert!(!matches!(e.outcome, Outcome::Committed), "{e:?}");
+    let mut t = session(&base, PortKind::Cli, true, Recording::Allowed, &[]);
+    assert_eq!(result(send(&mut t, STOP, obj(&[])))["recording_id"], id);
+    refused(send(&mut t, STOP, obj(&[])), "NotRecording");
+    drop(t);
+    for (kind, person) in [(PortKind::Mcp, false), (PortKind::Cli, true)] {
+        let mut t = session(&base, kind, person, Recording::Allowed, &[]);
+        assert_eq!(result(send(&mut t, STATUS, obj(&[]))).get("interrupted"), None, "{kind:?}");
+    }
+    assert_eq!(commands(&dir).iter().filter(|c| *c == "capture.stop_recording").count(), 1);
+
+    let mut t = filming(&base, Arc::default());
+    assert_eq!(send(&mut t, START, sources(&["viewport_video"])).outcome, Outcome::Committed);
+    let V::Arr(segments) = result(send(&mut t, STOP, obj(&[])))["segments"].clone() else { panic!() };
+    assert_eq!(segments.len(), 3);
+    drop(t);
+    let mut t = session(&base, PortKind::Cli, true, Recording::Allowed, &[]);
+    let what = obj(&[("root", text("work")), ("items", segments[0].clone())]);
+    let e = send(&mut t, "capture.export_media@1", what);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Only what the policy itself started has its name and cannot be stopped. Where it cannot record what it mandates,
+/// nothing runs, a program neither, but the status says why.
+#[test]
+fn a_mandate_names_only_its_own_recording() {
+    let base = temp_dir("recording-mandate-names");
+    let dir = new_project(&base);
+    let track = Fake::new(SourceKind::ViewTrack, 1);
+    // This host has no viewport, so the policy starts nothing in it.
+    let mut t = session(&base, PortKind::Cli, true, Recording::Mandated, std::slice::from_ref(&track));
+    assert_eq!(result(send(&mut t, START, sources(&["view_track"])))["started_by"], text("person"));
+    let e = send(&mut t, STOP, obj(&[]));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    drop(t);
+    let both = [Fake::new(SourceKind::ViewTrack, 1), Fake::new(SourceKind::ViewportVideo, 0)];
+    let sign = Arc::new(Sign::default());
+    sign.hide("a window is too small");
+    let mut t = signed(&base, PortKind::Cli, true, Recording::Mandated, &both, Some(sign.clone()));
+    let before = journal_headers(&dir).len();
+    refused(send(&mut t, READ, obj(&[])), "a window is too small");
+    refused(send(&mut t, "program.run@1", obj(&[])), "a window is too small");
+    let status = result(send(&mut t, STATUS, obj(&[])));
+    assert_eq!((&status["active"], &status["mandated"]), (&V::Bool(false), &V::Bool(true)));
+    assert_eq!(status["not_recorded"], text("a window is too small"));
+    assert_eq!(journal_headers(&dir).len(), before);
+    // As soon as it can be seen, it records and works.
+    sign.back();
+    assert_eq!(send(&mut t, READ, obj(&[])).outcome, Outcome::Computed);
+    assert_eq!(result(send(&mut t, STATUS, obj(&[])))["started_by"], text("policy"));
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 
