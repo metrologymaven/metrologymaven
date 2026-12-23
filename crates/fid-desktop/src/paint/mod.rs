@@ -148,7 +148,8 @@ pub struct Look<'a> {
     pub hover: Option<&'a str>,
     /// The names in the project, so that one that is cut can still be told from the others.
     pub names: &'a [String],
-    /// The technical words behind the plain ones, by what is shown, for the hint under the pointer.
+    /// For the hint under the pointer: the technical words behind the plain ones, by what is shown, and what else
+    /// there is to say about a control, by its ID.
     pub originals: &'a BTreeMap<String, String>,
 }
 
@@ -468,7 +469,9 @@ impl Painter<'_> {
         let Some(at) = self.look.hover.and_then(|id| self.bounds.get(id)).copied() else { return };
         let within =
             |r: &Rect| r.y >= at.y - 1. && r.bottom() <= at.bottom() + 1. && r.x >= at.x - 1. && r.x < at.right();
-        let Some(text) = self.cut.iter().rfind(|(r, _)| within(r)).map(|(_, text)| text.clone()) else { return };
+        let more = self.look.hover.and_then(|id| self.look.originals.get(id));
+        let cut = self.cut.iter().rfind(|(r, _)| within(r)).map(|(_, text)| text);
+        let Some(text) = more.or(cut).cloned() else { return };
         let d = self.dims;
         let most = (window.w - 4. * d.pad).max(0.);
         let lines = self.fonts.lines(Face::Regular, d.font, &text, most);

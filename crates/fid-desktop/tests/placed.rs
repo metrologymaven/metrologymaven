@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use fid_canon::CValue as V;
 use fid_desktop::paint::Rect;
+use fid_desktop::paint::{Hit, Target};
 use fid_desktop::view3d::View3d;
 use fid_desktop::Session;
 use fid_shell::AxTree;
@@ -604,6 +605,15 @@ fn the_steps_stay_where_they_are() {
     assert_eq!(steps(&mut session, "placed-still-partly"), before);
     fit(&mut session, &scan2, &block);
     let after = steps(&mut session, "placed-still-again");
-    eprintln!("{after:?}");
     assert_eq!(after, before);
+    // Which scan a step waits for stands in the hint at its button.
+    let hint = |session: &Session, step: &str| session.hint(&format!("viz.rail/{step}/start"));
+    assert_eq!(hint(&session, "fit"), None);
+    let named = hint(&session, "compare").unwrap();
+    assert!(named.starts_with("Still to do for: ") && !named.contains(','), "{named}");
+    let shown = still(&mut session, &mut View3d::cpu(), [1440, 900]);
+    let is_button = |h: &&Hit| matches!(&h.target, Target::Widget { id, .. } if id == "viz.rail/compare/start");
+    let button = shown.frame.hits.iter().find(is_button).unwrap().clone();
+    session.set_hover(Some(&button));
+    keep("placed-still-hint", &still(&mut session, &mut View3d::cpu(), [1440, 900]));
 }

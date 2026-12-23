@@ -462,7 +462,8 @@ pub struct Session {
     fit_is_usable: bool,
     /// The names of the rows of the tree, alone and with what they stand in, to tell cut ones apart.
     names: Vec<String>,
-    /// What the program said, by the plain words shown for it.
+    /// What the hint under the pointer says: what the program said, by the plain words shown for it, and more
+    /// about a control, by its ID.
     originals: Mutex<BTreeMap<String, String>>,
     /// Something was committed in this window.
     has_changed: bool,
@@ -829,7 +830,24 @@ impl Session {
         };
         let parts = rows.iter().filter(|r| has_shape(&r.kind)).filter_map(|r| Uuid::parse(&r.entity_id).ok());
         let parts: Vec<Uuid> = parts.collect();
-        let behind = self.frame.as_ref().map(|f| fits::behind(f, &parts)).unwrap_or_default();
+        let (behind, waiting) = self.frame.as_ref().map(|f| fits::behind(f, &parts)).unwrap_or_default();
+        // Which scans a step still waits for stands in the hint at its button.
+        for (step, scans) in ["fit", "compare"].into_iter().zip(waiting) {
+            let names: Vec<&str> =
+                scans.iter().filter_map(|id| labels.get(&id.to_string())).map(String::as_str).collect();
+            let said = names::say(
+                self.text.as_ref(),
+                "desktop.step.waiting",
+                &Args::new().with_text("names", names.join(", ")),
+            );
+            let mut originals = lock(&self.originals);
+            let button = format!("viz.rail/{step}/start");
+            if names.is_empty() {
+                originals.remove(&button);
+            } else {
+                originals.insert(button, said);
+            }
+        }
         let facts = fid_shell::RailFacts { replaced, behind };
         lock(&self.rail).update_with(&rows, &facts);
         let replaced = facts.replaced;
@@ -1524,6 +1542,11 @@ impl Session {
         drop(chrome);
         self.name_keys();
         self.extent = self.measure();
+    }
+
+    /// What the hint at a control says beside its name, by the ID of the control.
+    pub fn hint(&self, widget: &str) -> Option<String> {
+        lock(&self.originals).get(widget).cloned()
     }
 
     /// Shows a failed reply in the problems panel.

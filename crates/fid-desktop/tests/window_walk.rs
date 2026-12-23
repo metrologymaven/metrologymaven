@@ -435,12 +435,15 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
     person.write("Steps");
     person.press(RETURN);
     person.see("new project", has_bar);
-    for file in ["nominal", "turned", "second"] {
+    for (k, file) in ["nominal", "turned", "second"].into_iter().enumerate() {
         person.click(114, 20);
         person.press(RETURN);
         person.write(&format!("root:import/{file}.3mf"));
         person.press(RETURN);
-        person.see(&format!("{file} imported"), shows_body);
+        // The new part is in the list, with its button: the body on show can be the one before it.
+        let row = [312, 120 + 32 * k, 48, 24];
+        let is_listed = |s: &[[u8; 3]]| part(s, row).iter().filter(|p| p.iter().all(|c| *c < 120)).count() > 40;
+        person.see(&format!("{file} imported"), |s| shows_body(s) && is_listed(s));
     }
     // The form asks for the scan and then for its target, with a list of the parts each time. The target is the
     // first row and the scan that is meant the `nth` after it.

@@ -458,6 +458,7 @@
     "desktop.view.closing": "Closing when this has stopped. {seconds} s: {name}",
     "desktop.view.commands": "Commands...",
     "desktop.view.cpu": "Drawn on the CPU (slow)",
+    "desktop.step.waiting": "Still to do for: {names}",
     "desktop.view.alone": "Next: import the other part too, the scan or its target",
     "desktop.view.empty": "Nothing here yet. 1. Import: first the target, then the scan",
     "desktop.view.fault": "The 3D view cannot be drawn ({why})",
