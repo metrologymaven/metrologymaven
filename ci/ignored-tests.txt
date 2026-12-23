@@ -30,7 +30,7 @@ weekly | crates/fid-compose/tests/capture.rs | the_part_has_exactly_the_colours_
 weekly | crates/fid-compose/tests/capture.rs | the_realistic_look_keeps_the_colours_and_names_itself | draws, needs a graphics adapter
 never | crates/fid-compose/tests/programs.rs | batch_speed | a measurement, checks nothing
 weekly | crates/fid-compose/tests/scan.rs | a_high_fanout_conversion_is_reachable_from_one_entry_after_copy | 15 s, 4096 files
-weekly | crates/fid-compose/tests/scan_order.rs | many_random_commands_keep_the_project_readable | a long search
+weekly | crates/fid-compose/tests/scan_order.rs | many_random_commands_keep_the_project_readable | 3 min, a long search
 weekly | crates/fid-compose/tests/scan_preview.rs | resident_preview_renders_a_viewport_without_publishing_field_values | draws, needs a graphics adapter
 never | crates/fid-construct/tests/deriv_sect_mesh.rs | a_large_mesh_is_cut_quickly | a measurement, checks nothing
 never | crates/fid-dep/tests/prop.rs | ac4_benchmark_under_100_ms | a time on reference hardware
@@ -41,7 +41,7 @@ never | crates/fid-fit/tests/axis_span.rs | time | a measurement, checks nothing
 never | crates/fid-fit/tests/held_cyl.rs | time | a measurement, checks nothing
 weekly | crates/fid-fit/tests/mz_cyl.rs | a_ball_ends_marked | 2 s with optimisation
 normal | crates/fid-geo-cad/tests/topo_pcurve.rs | an_uncertified_inversion_never_yields_a_pcurve | left out on WASM, too slow there
-weekly | crates/fid-geo-index/tests/kdtree.rs | ac4_seeded_1e8_cloud | 100 million points, about 4 GB of memory
+weekly | crates/fid-geo-index/tests/kdtree.rs | ac4_seeded_1e8_cloud | 5 min, 100 million points, 3 GB of memory
 never | crates/fid-geo-ooc/tests/writer_1e9.rs | ac3_one_billion_points_under_one_gib | 200 GB of disk
 never | crates/fid-geo-types/tests/points.rs | ac6_more_than_2_pow_31_points | 64 GB of memory
 never | crates/fid-golden/tests/display.rs | reference_10m_meshlets | a time on reference hardware
@@ -69,9 +69,9 @@ weekly | crates/fid-scan-cmd/tests/decim.rs | a_fine_sphere_is_thinned_within_a_
 weekly | crates/fid-scan-cmd/tests/poly.rs | full_sphere_points | 14 s
 weekly | crates/fid-scan-cmp/tests/dev_prim.rs | ac5_a_million_points | 44 s
 never | crates/fid-scan-cpt/tests/hunt.rs | one_part_again | looks at one part that is named by hand
-weekly | crates/fid-scan-cpt/tests/hunt.rs | search_for_hidden_defects | a long search
+weekly | crates/fid-scan-cpt/tests/hunt.rs | search_for_hidden_defects | 8 min, a long search
 weekly | crates/fid-scan-cpt/tests/hunt.rs | the_parts_that_broke_the_claim_hold | half a minute
-weekly | crates/fid-scan-cpt/tests/hunt.rs | what_is_said_of_good_places | a long search
+weekly | crates/fid-scan-cpt/tests/hunt.rs | what_is_said_of_good_places | 12 min, a long search
 normal | crates/fid-scan-poly/tests/stitch.rs | ac1_sphere_is_closed_manifold_and_outward_and_ac3_on_it | left out on WASM, which has no threads
 never | crates/fid-scan-preview/tests/benchmark.rs | preview_10m | a time on reference hardware
 never | crates/fid-solv/tests/nlls.rs | ac1_nist_strd_local | needs files of NIST that may not be in the repository
