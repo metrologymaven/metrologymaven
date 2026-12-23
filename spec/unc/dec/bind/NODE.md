@@ -32,7 +32,7 @@ The write path for decision rules. Binding a rule to characteristics or a plan i
 - `decide.bind_rule@1` (W2): bind a rule to characteristics or as the plan default, only while no results exist under the previous resolution
 - `decide.change_rule@1` (W2): change a binding when results exist; mark affected results
 - `decide.adopt_rule@1` (W2): record that somebody accepts a binding that an agent or a script made
-- `decide.set_default_rule@1` (A0, never on MCP): set the tenant default rule
+- `decide.set_default_rule@1` (A0): set the tenant default rule
 - The `rule_changed_after_measurement` mark on results and its reason text (untrusted)
 
 **Out:**
@@ -57,7 +57,7 @@ The write path for decision rules. Binding a rule to characteristics or a plan i
 - **AC-3** (change) Given C-1 and C-2 each with a result, when `fid decide change-rule --chars C-1,C-2 --rule dr:guard-band(r=1)@1 --reason "customer request"` runs, then both results carry `rule_changed_after_measurement` with old and new rule, and exactly one `decide.change_rule@1` event is journaled.
 - **AC-4** (error path) Given `change-rule` without `--reason`, then it fails with `reason_required`.
 - **AC-5** (agent) Given a rule that an agent or a script bound, then a decision under it is releasable like one of a person and names the kind of its author, and `decide.adopt_rule@1` by the same caller is a record that names it.
-- **AC-6** (MCP surface) Given the generated MCP tool list, then it contains `decide_bind_rule`, `decide_change_rule` and `decide_adopt_rule`; `decide_set_default_rule` follows when the bus projects its class.
+- **AC-6** (MCP surface) Given the generated MCP tool list, then it contains `decide_bind_rule`, `decide_change_rule`, `decide_adopt_rule` and `decide_set_default_rule`.
 - **AC-7** (replay) Given the journal from AC-1..3, when replayed in exact mode, then the outcome is `IDENTICAL`.
 
 ## Design
@@ -82,7 +82,7 @@ The write path for decision rules. Binding a rule to characteristics or a plan i
 
 ## Open questions
 
-- **D-072 (2026-12-22):** no command here waits for a person. Where the Build prompt says otherwise, this page goes before it. The class A0 of `decide.set_default_rule@1` is still closed to agents and scripts by the bus policy (`CORE.BUS.POL.CLASS`), which changes in its own session; the handler refuses nobody.
+- **D-072 (2026-12-22):** no command here waits for a person. Where the Build prompt says otherwise, this page goes before it. The bus policy lets agents and scripts run the class A0 too since then, so `decide.set_default_rule@1` is on MCP. An agent that may write on `main` (`journal.set_branch_coediting@1`) also binds rules and models and declares uncertainties there; the entry names it. Only the router of the bus decides where an agent may write.
 - **A removed stage (2026-12-22):** its results are decided no more, but the data stays in the project and the file can be imported again. So a change of the rule needs its reason then as well, and marks them. A result that an undo took back before the change is not known to the project at that head and leaves no trace.
 - Classing `decide.set_default_rule@1` as A0 (admin configuration) follows CONSTITUTION §3; if the steering group prefers W3, only the class changes.
 - **Replay cannot tell whether a change marked every result.** A `decide.change_rule@1` or `decide.set_default_rule@1` entry lists the results it marked, but nothing in it says which results existed at that head, so an entry with a mark left out replays as `IDENTICAL`. Recording, for each affected characteristic, the number of its results and a SHA-256 over their sorted project-wide IDs at the parent head would make it checkable, if replay also gets the project state at that head.
