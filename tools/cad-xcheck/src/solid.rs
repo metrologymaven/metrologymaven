@@ -33,11 +33,11 @@ fn mm(p: P3) -> P3 {
     p.map(|x| x * 1000.0)
 }
 
-fn target(b: &Body) -> Res<BodyTarget<'_>> {
+pub fn target(b: &Body) -> Res<BodyTarget<'_>> {
     BodyTarget::new(b, FrameRef::from_bytes([7; 16])).map_err(err)
 }
 
-fn project(t: &BodyTarget<'_>, p: P3, along: Option<P3>) -> Res<Option<ProjectionHit>> {
+pub fn project(t: &BodyTarget<'_>, p: P3, along: Option<P3>) -> Res<Option<ProjectionHit>> {
     let o = ProjectionOptions { direction: along, ..ProjectionOptions::default() };
     let r = match along {
         None => t.project(metres(p), &o),

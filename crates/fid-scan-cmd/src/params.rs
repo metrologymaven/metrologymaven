@@ -155,7 +155,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("source", "The scan, a cloud with normals or a mesh."),
     ("compare.point_add_label source", "The comparison, thickness or comparison point whose value is shown."),
     ("spacing", "The distance between two of them."),
-    ("summary_only", "Leaves out the band of each single point. Default: false."),
+    ("summary_only", "Leaves out the band of each single point. Default: true."),
     ("target", "How many points to keep."),
     ("target_triangles", "How many triangles may be left. By itself it does not limit how far the surface moves."),
     ("theta", "The angle that makes an edge."),

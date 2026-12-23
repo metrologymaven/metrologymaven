@@ -297,9 +297,9 @@ fn assert_places_are_free(p: &Project, proposals: &[Proposal]) {
     }
 }
 
-/// AC-2: a person accepts ten as they are and completes two; the journal replays.
+/// AC-2: ten are adopted as they are and two completed, by a person, an agent or a script; the journal replays.
 #[test]
-fn a_person_adopts_proposals() {
+fn everybody_adopts_proposals() {
     let mut p = Project::new("vector_bracket.pdf");
     let mut params = p.asme();
     params.zone_grid = Some(GRID);
@@ -325,8 +325,12 @@ fn a_person_adopts_proposals() {
     accepted.push(six);
 
     let before = (p.gdt.clone(), p.register.clone());
-    let refused = p.adopt(Principal::Agent, &proposals, None, accepted.clone()).unwrap_err();
-    assert_eq!((refused.code(), &before.0, &before.1), ("report.human_required", &p.gdt, &p.register));
+    // An agent and a script can adopt them as well (D-072).
+    for who in [Principal::Agent, Principal::Script] {
+        let made = p.adopt(who, &proposals, None, accepted.clone()).unwrap();
+        assert_eq!((made.len(), p.register.list(p.rev).len()), (12, 12), "{who:?}");
+        (p.gdt, p.register) = before.clone();
+    }
 
     let made = p.adopt(Principal::Human, &proposals, None, accepted).unwrap();
     let numbers: Vec<u32> = made.iter().map(|m| m.balloon().number).collect();

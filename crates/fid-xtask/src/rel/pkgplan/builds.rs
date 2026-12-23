@@ -5,7 +5,8 @@
 //! versioned `file_name`, and give the SHA-256 of every file it made in `files`,
 //! the planned one among them. The gate compares them with the files in
 //! `--packages`, the ones to be released: a package that was made anew or
-//! changed after its build is refused (`PKG-CHANGED`).
+//! changed after its build is refused (`PKG-CHANGED`). What else is in that
+//! folder, a link or a file that no successful build names, blocks the release.
 //! Every supplied identifier must agree with the plan.
 //! Failed builds can predate file creation and need neither. Package metadata
 //! and branding can be nested under `metadata` and `branding`. Diagnostic text
@@ -16,9 +17,12 @@ use crate::plat_matrix_tiers::Tier;
 use crate::rel::sums::{hash_file, is_valid_name};
 use crate::rel::version::{parse_version, Channel};
 use fid_canon::CValue;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+
+/// Most entries in the folder of the packages.
+const MAX_FILES: usize = 4 * MAX_ENTRIES;
 
 pub(super) struct Plan<'a> {
     version: &'a str,
@@ -176,7 +180,14 @@ pub(super) fn validate(doc: &CValue) -> Result<Plan<'_>, String> {
 }
 
 /// The files of a successful build are the ones in `packages`, byte for byte.
-fn unchanged(key: &str, planned: &str, fields: &Fields, packages: &Path) -> Result<(), String> {
+/// Their names go into `named`.
+fn unchanged(
+    key: &str,
+    planned: &str,
+    fields: &Fields,
+    packages: &Path,
+    named: &mut BTreeSet<String>,
+) -> Result<(), String> {
     let Some(CValue::Obj(files)) = fields.get("files") else {
         return Err(format!("successful build for {key} requires files"));
     };
@@ -187,15 +198,45 @@ fn unchanged(key: &str, planned: &str, fields: &Fields, packages: &Path) -> Resu
         if !is_valid_name(name) {
             return Err(format!("invalid file name of {key}"));
         }
-        let (now, _) = hash_file(&packages.join(name)).map_err(|e| format!("PKG-CHANGED {name}: {e}"))?;
+        let path = packages.join(name);
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("PKG-CHANGED {name}: {e}"))?;
+        if !meta.is_file() || linked(&meta) {
+            return Err(format!("PKG-CHANGED {name} is a link or no file"));
+        }
+        let (now, _) = hash_file(&path).map_err(|e| format!("PKG-CHANGED {name}: {e}"))?;
         if string(files, name)? != now.to_string() {
             return Err(format!("PKG-CHANGED {name} is not the file that was built"));
         }
+        named.insert(name.clone());
     }
     Ok(())
 }
 
-fn evidence(dir: &Path, packages: &Path, plan: &mut Plan<'_>) -> Result<BTreeMap<String, bool>, String> {
+/// What is in `packages` and not in `named`, sorted. The folder of the build results may be in there.
+fn unnamed(packages: &Path, results: &Path, named: &BTreeSet<String>) -> Result<Vec<String>, String> {
+    let results = fs::canonicalize(results).map_err(|e| e.to_string())?;
+    let mut found = Vec::new();
+    for (i, item) in fs::read_dir(packages).map_err(|e| e.to_string())?.enumerate() {
+        if i >= MAX_FILES {
+            return Err("too many files in the packages directory".into());
+        }
+        let item = item.map_err(|e| e.to_string())?;
+        let name = item.file_name().to_string_lossy().into_owned();
+        let meta = fs::symlink_metadata(item.path()).map_err(|e| e.to_string())?;
+        let is_results =
+            meta.is_dir() && !linked(&meta) && fs::canonicalize(item.path()).is_ok_and(|path| path == results);
+        if !is_results && !named.contains(&name) {
+            found.push(name);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// Which planned packages were built, and the files of those that were.
+type Evidence = (BTreeMap<String, bool>, BTreeSet<String>);
+
+fn evidence(dir: &Path, packages: &Path, plan: &mut Plan<'_>) -> Result<Evidence, String> {
     let meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
     if !meta.is_dir() || linked(&meta) {
         return Err("invalid results directory".into());
@@ -213,6 +254,7 @@ fn evidence(dir: &Path, packages: &Path, plan: &mut Plan<'_>) -> Result<BTreeMap
     paths.sort();
     let mut left = 64usize << 20;
     let mut results = BTreeMap::new();
+    let mut named = BTreeSet::new();
     for path in paths {
         let bytes = read(&path, left.min(1 << 20))?;
         left -= bytes.len();
@@ -234,17 +276,35 @@ fn evidence(dir: &Path, packages: &Path, plan: &mut Plan<'_>) -> Result<BTreeMap
             return Err(format!("successful build for {key} requires version or file_name"));
         }
         if success {
-            unchanged(&key, file, fields, packages)?;
+            unchanged(&key, file, fields, packages, &mut named)?;
         }
         if results.insert(key, success).is_some() {
             return Err("duplicate build result".into());
         }
         plan.internal |= metadata_marker(fields)?;
     }
-    Ok(results)
+    Ok((results, named))
+}
+
+/// Remove the verdict of an earlier run below `out`.
+fn withdraw(out: &Path) -> Result<(), String> {
+    let packages = out.join("packages");
+    for dir in [out, packages.as_path()] {
+        if fs::symlink_metadata(dir).is_ok_and(|m| linked(&m)) {
+            return Err("refusing linked output root".into());
+        }
+    }
+    match fs::remove_file(packages.join("gate.json")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("gate.json: {e}")),
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn run(args: &[String]) -> Result<bool, String> {
+    // Before anything can be refused, the flags included: a refusal must leave no verdict to read.
+    for pair in args.windows(2).filter(|pair| pair[0] == "--out" && !pair[1].starts_with("--")) {
+        withdraw(Path::new(&pair[1]))?;
+    }
     let opts = flags(
         args,
         &[
@@ -260,18 +320,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
             "--phase",
         ],
     )?;
-    // Withdraw the verdict of an earlier run first: any refusal below must leave none to read.
-    let out = Path::new(required(&opts, "--out")?);
-    let packages = out.join("packages");
-    for dir in [out, packages.as_path()] {
-        if fs::symlink_metadata(dir).is_ok_and(|m| linked(&m)) {
-            return Err("refusing linked output root".into());
-        }
-    }
-    match fs::remove_file(packages.join("gate.json")) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("gate.json: {e}")),
-        _ => {}
-    }
+    let packages = Path::new(required(&opts, "--out")?).join("packages");
     let doc = json(&read(Path::new(required(&opts, "--plan")?), MAX_PLAN)?)?;
     let mut plan = validate(&doc)?;
     // A plan that leaves out a platform or an app would pass without its build.
@@ -283,10 +332,24 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
     }
     let channel = Channel::parse(required(&opts, "--channel")?).ok_or("invalid release channel")?;
     plan.internal |= branding(Path::new(required(&opts, "--branding")?))?;
-    let results = {
-        let results = Path::new(required(&opts, "--results")?);
-        evidence(results, Path::new(required(&opts, "--packages")?), &mut plan)?
-    };
+    let (results_dir, files_dir) =
+        (Path::new(required(&opts, "--results")?), Path::new(required(&opts, "--packages")?));
+    if linked(&fs::symlink_metadata(files_dir).map_err(|e| format!("--packages: {e}"))?) {
+        return Err("refusing linked packages directory".into());
+    }
+    let (results, named) = evidence(results_dir, files_dir, &mut plan)?;
+    // The file of a Tier 1 package without a successful build: that package is a reason already.
+    let known: BTreeSet<&str> = plan
+        .expected
+        .iter()
+        .filter(|(key, (tier, _))| *tier == Tier::Tier1 && results.get(*key) != Some(&true))
+        .map(|(_, (_, file))| *file)
+        .collect();
+    let strange: Vec<String> = unnamed(files_dir, results_dir, &named)?
+        .into_iter()
+        .filter(|name| !known.contains(name.as_str()))
+        .map(|name| format!("unnamed file {name}"))
+        .collect();
     let mut blocked = Vec::new();
     let mut notes = Vec::new();
     for (key, (tier, _)) in &plan.expected {
@@ -302,6 +365,7 @@ pub(super) fn run(args: &[String]) -> Result<bool, String> {
         blocked.push("placeholder_name");
         blocked.sort();
     }
+    blocked.extend(strange.iter().map(String::as_str));
     let pass = blocked.is_empty();
     let report = CValue::Obj(Fields::from([
         ("release".into(), text(plan.version)),

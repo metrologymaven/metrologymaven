@@ -3,10 +3,11 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
+use fid_testkit::spawn_new_program;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 struct Install(PathBuf);
 
@@ -22,10 +23,14 @@ impl Install {
         let path = self.0.join("fid-eval-harness");
         fs::write(&path, format!("#!/bin/sh\nprintf '[%s]' \"$@\"\nexit {exit}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        // `fid-eval` starts it without a second try, so it has to be ready before.
+        spawn_new_program(Command::new(&path).stdout(Stdio::null())).unwrap().wait().unwrap();
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(self.0.join("fid-eval")).args(args).env("PATH", "/usr/bin:/bin").output().unwrap()
+        let mut c = Command::new(self.0.join("fid-eval"));
+        c.args(args).env("PATH", "/usr/bin:/bin").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        spawn_new_program(&mut c).unwrap().wait_with_output().unwrap()
     }
 }
 

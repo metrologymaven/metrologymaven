@@ -122,6 +122,8 @@ fn ac6_real_release_dir() {
         ("i18n-gate", vec!["i18n"]),
         ("kernel-patch-gate", vec!["krn-xart"]),
         ("lts-gate", vec!["lts"]),
+        // Again, about the packages with the signed programs, which are the published ones.
+        ("package-signed", vec!["pkg-plan"]),
         ("os-sign", vec!["os-sign"]),
     ];
     assert_eq!(listed, want);

@@ -5,6 +5,8 @@
 //! - A value with a marker becomes a text that holds the marker. What else has to be shown with a value
 //!   (its labels, such as `claimed`) goes into a notes column.
 //! - An angle in degrees, minutes and seconds is a text, because it is no decimal number.
+//! - A number that a report repeats from another file, such as `-0.012 mm`, becomes one in the same way if its column
+//!   has a title that can take the unit.
 //! - A text that a spreadsheet could take for a formula gets an apostrophe in front.
 //!
 //! The document can come from a file, so a number is one only if it is written like one, and whatever
@@ -13,7 +15,7 @@
 use fid_canon::CValue;
 use fid_num::fmt::Unit;
 use fid_report::bind::{GeneratedBlock, ResolvedReport, UnitOverrideMode};
-use fid_report_pdf::layout::content::outside;
+use fid_report_pdf::layout::content::{form, none, outside, row_notes};
 use fid_types::text::is_forbidden_char;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -115,6 +117,9 @@ pub struct HeaderCell {
     pub unit: Option<&'static str>,
 }
 
+/// The name of the table that says what the project has and the report does not show.
+pub const LEFT_OUT_TABLE: &str = "not_in_this_report";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SheetTable {
     /// `table_01` and so on, in the order of the report.
@@ -146,9 +151,32 @@ pub fn tables(report: &ResolvedReport, si: bool) -> Result<Vec<SheetTable>, Shee
         let (header, rows) = grid.into_cells();
         SheetTable { name: format!("table_{:02}", i + 1), block: block.id.to_string(), header, rows }
     });
-    let tables: Vec<_> = tables.collect();
+    let mut tables: Vec<_> = tables.collect();
     if tables.is_empty() {
         return Err(SheetError::UnsupportedBlock { block: None, reason: "no table" });
+    }
+    // The file is read without the answer of the program, and without the texts of the report. What is missing stands
+    // after the tables, so that the numbers of those do not depend on it.
+    let left_out = report.left_out();
+    if !left_out.is_empty() {
+        let keyed = |b: &&GeneratedBlock| matches!(&b.payload, CValue::Obj(o) if o.get("key") == Some(&CValue::Str(ResolvedReport::LEFT_OUT_KEY.to_owned())));
+        let block = report.pages.iter().flat_map(|p| &p.blocks).find(keyed);
+        tables.push(SheetTable {
+            name: LEFT_OUT_TABLE.to_owned(),
+            block: block.map(|b| b.id.to_string()).unwrap_or_default(),
+            // The file can stay beside the files of a later export. Then this tells that it is not of them.
+            header: ["Not in this report", "Report", "State of the project"]
+                .map(|title| HeaderCell { text: SafeText::new(title), unit: None })
+                .into(),
+            rows: left_out
+                .iter()
+                .map(|line| {
+                    [line, report.digest.as_str(), report.provenance.head.digest().as_str()]
+                        .map(|text| Cell::Text(SafeText::new(text)))
+                        .into()
+                })
+                .collect(),
+        });
     }
     Ok(tables)
 }
@@ -359,6 +387,7 @@ fn plain(payload: &Object) -> Result<Grid, Refusal> {
         let CValue::Str(title) = title else { return Err("a title that is no text") };
         titles.push(column(title.as_str()));
     }
+    let (of_rows, no_notes) = (row_notes(payload)?, Vec::new());
     let mut rows = Vec::new();
     for row in list(payload, "rows")? {
         let CValue::Arr(cells) = row else { return Err("a row that is no list") };
@@ -366,12 +395,49 @@ fn plain(payload: &Object) -> Result<Grid, Refusal> {
             return Err("a row with another number of cells than the header");
         }
         let mut notes = Notes::default();
-        let mut out = cells.iter().map(|c| cell(c, &mut notes)).collect::<Result<Vec<_>, _>>()?;
+        let of_title = titles.iter().map(|column| !column.title.is_empty());
+        let mut out: Vec<Raw> = Vec::new();
+        for (c, titled) in cells.iter().zip(of_title) {
+            let repeated = if titled { repeated_number(c) } else { None };
+            out.push(repeated.map_or_else(|| cell(c, &mut notes), Ok)?);
+        }
+        // A table that signs its texts itself has the notes of each row.
+        for note in of_rows.get(rows.len()).unwrap_or(&no_notes) {
+            notes.add(note);
+        }
         out.push(notes.joined());
         rows.push(out);
     }
+    // What the form says where it has no rows, such as `none`.
+    if let (true, false, Some(words)) = (rows.is_empty(), titles.is_empty(), none(payload)) {
+        let mut row: Vec<Raw> = titles.iter().map(|_| Raw::Empty).collect();
+        row.push(Raw::Empty);
+        if let Some(first) = row.first_mut() {
+            *first = Raw::Text(words.to_owned());
+        }
+        rows.push(row);
+    }
     titles.push(column_of_notes("Notes"));
+    // A row has the heading of its form with it, for a reader that takes it out of the table.
+    if let Some(band) = form(payload, titles.len() - 1)?.and_then(|form| form.band) {
+        titles.insert(0, column("Table"));
+        rows.iter_mut().for_each(|row| row.insert(0, Raw::Text(band.text.clone())));
+    }
     Ok(Grid { titles, rows })
+}
+
+/// The number of a cell that repeats a value with the digits of its source, with a unit of the formatter or without
+/// one. Nothing is lost: the digits stay as they are.
+fn repeated_number(v: &CValue) -> Option<Raw> {
+    let o = object(v).ok()?;
+    if text(o, "kind") != Ok("source_value") {
+        return None;
+    }
+    let whole = text(o, "text").ok()?;
+    let (number, symbol) = whole.split_once(' ').unwrap_or((whole, ""));
+    let unit = if symbol.is_empty() { "" } else { unit(symbol).ok().filter(|u| !u.is_empty())? };
+    // An angle in degrees, minutes and seconds is no decimal number.
+    (is_decimal(number) && unit != Unit::Dms.symbol()).then(|| Raw::Number { canonical: number.to_owned(), unit })
 }
 
 /// A cell with its `kind`.

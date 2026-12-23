@@ -2,8 +2,8 @@
 //! `fid` program. Run it on every new base; `docs/cli/first-project.md` describes the same steps.
 //!
 //! The part is a box of 60 x 40 x 20 mm with a bump of 0.3 mm, scanned turned and moved, with a scatter of
-//! 5 um. Not here yet: the walk is to end with a report that has the largest deviation, its uncertainty
-//! and its decision. That needs the comparison points of `SCAN.CMP.CPT` as commands of the program.
+//! 5 um. Places of the nominal are compared with their limits, and a report has them; nothing is decided
+//! yet, and no uncertainty is evaluated.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -91,7 +91,7 @@ fn a_first_scan_with_only_the_program() {
     let (work, scans) = (pc.base.join("work"), pc.base.join("in"));
     pc.approve(&[("work", "export", &work), ("scans", "import", &scans)]);
     std::fs::write(scans.join("nominal.3mf"), boxed(1., |p| p)).unwrap();
-    std::fs::write(scans.join("scan.3mf"), boxed(0.001, measured)).unwrap();
+    std::fs::write(scans.join("scan.3mf"), boxed(0.0005, measured)).unwrap();
 
     pc.done(None, &["project", "create-project", "--target", "root:work/first", "--label", "First"]);
     let project = Some("root:work/first");
@@ -121,16 +121,15 @@ fn a_first_scan_with_only_the_program() {
     run(&["align", "set-active", "--alignment", &start]);
     let (_, why) = pc.refused(project, &compare);
     assert!(why.contains("ambiguous"), "{why}");
-    // The scan was turned little, so its corner is near that of the part in the right one.
-    let rank = items(&near, "candidates").iter().find(|c| {
-        let t = inner(c, "transform");
-        let turned = items(t, "r").iter().enumerate().all(|(i, row)| {
-            let V::Arr(row) = row else { panic!() };
-            matches!(row[i], V::Num(x) if x > 0.99)
-        });
-        turned && number(c, "score") > 0.9
-    });
-    let rank = number(rank.unwrap(), "rank").to_string();
+    // The scan lies nearly where the nominal does, so the right one moves it least, as the page says.
+    let moved = |c: &V| {
+        let shift = items(inner(c, "transform"), "t").iter().map(|x| if let V::Num(x) = x { x * x } else { panic!() });
+        shift.sum::<f64>().sqrt()
+    };
+    let good = items(&near, "candidates").iter().filter(|c| number(c, "score") > 0.9);
+    let least = good.min_by(|a, b| moved(a).total_cmp(&moved(b))).unwrap();
+    assert!(moved(least) < 0.01, "{near:?}");
+    let rank = number(least, "rank").to_string();
     let near = run(&[&["align", "run-prealign"], &pair[..], &["--candidate-index", &rank]].concat());
     let start = text(&near, "alignment");
     let fit = ["--parent", start.as_str(), "--metric", "point_to_plane"];
@@ -151,7 +150,7 @@ fn a_first_scan_with_only_the_program() {
     assert_eq!(number(report, "no_match"), 0.);
     let field = text(&items(&compared, "outputs")[0], "element");
 
-    let bands = ["--field", field.as_str(), "--bands", "-0.1mm,0.1mm", "--summary-only", "true"];
+    let bands = ["--field", field.as_str(), "--bands", "-0.1mm,0.1mm"];
     let bands = run(&[&["compare", "surface-bin"], &bands[..]].concat());
     let counts: Vec<f64> = items(&bands, "summary").iter().map(|b| number(b, "count")).collect();
     assert!(counts.len() == 3 && counts[0] == 0. && counts[2] > 10. && counts[1] > 50. * counts[2], "{counts:?}");
@@ -166,5 +165,68 @@ fn a_first_scan_with_only_the_program() {
     for (at, want) in items(&placed[0], "anchor").iter().zip(top) {
         assert!(matches!(at, V::Num(x) if (x - want).abs() < 2. * loose), "{placed:?} {top:?}");
     }
+
+    // Two places of the nominal, on the flat top and on the bump, with limits. The active alignment places them.
+    let point = |name: &str, x: &str, y: &str| {
+        let at = ["--position", x, "--position", y, "--position", "20mm"];
+        let out = ["--direction", "0", "--direction", "0", "--direction", "1"];
+        let limits = ["--search-radius", "6mm", "--lower", "-0.1mm", "--upper", "0.1mm", "--name", name];
+        let made = run(&[&["compare", "point-create", "--nominal", &nominal], &at[..], &out, &limits].concat());
+        let V::Str(id) = &items(&made, "outputs")[0] else { panic!("{made:?}") };
+        id.clone()
+    };
+    let (flat, bump) = (point("Top", "15mm", "15mm"), point("Bump", "40mm", "25mm"));
+    let read = ["compare", "point-evaluate", "--points", &flat, "--points", &bump, "--actual", &scan];
+    let read = run(&read);
+    for (row, (value, within)) in items(&read, "points").iter().zip([(0., true), (high, false)]) {
+        assert!((number(row, "value") - value).abs() < loose, "{row:?}");
+        assert_eq!(inner(inner(row, "comparison"), "inside"), &V::Bool(within), "{row:?}");
+        assert_eq!(text(row, "decision"), "NOT_DECIDABLE");
+        let against: Vec<String> = items(row, "speaks_against").iter().map(|a| text(a, "reason")).collect();
+        let want = if within {
+            vec!["no_governing_spec", "no_uncertainty"]
+        } else {
+            vec!["points_outside_limits", "no_governing_spec", "no_uncertainty"]
+        };
+        assert_eq!(against, want, "{row:?}");
+    }
+    // The start of the best-fit is only near, and that speaks against a place that was read with it.
+    let near = ["compare", "point-evaluate", "--points", &flat, "--actual", &scan, "--alignment", &start];
+    let near = run(&near);
+    let against = items(&items(&near, "points")[0], "speaks_against");
+    assert!(against.iter().any(|a| text(a, "reason") == "pose_in_doubt"), "{near:?}");
+    run(&["compare", "point-add-label", "--source", &bump]);
+
+    // The report has the comparison and both places with what is known against them.
+    run(&["compare", "point-evaluate", "--points", &flat, "--actual", &scan]);
+    let made = run(&["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "First scan"]);
+    let report = text(&made, "report_id");
+    for (export, file) in [("export-pdf", "first.pdf"), ("export-html", "first.html")] {
+        run(&["report", export, "--resolved", &report, "--root", "root:work", "--name", file]);
+    }
+    assert!(std::fs::read(work.join("first.pdf")).unwrap().starts_with(b"%PDF"));
+    let shown = std::fs::read_to_string(work.join("first.html")).unwrap();
+    // A number and its unit stay on one line, in a tag of their own.
+    let shown = shown.replace("<span class=\"w\">", "").replace("</span>", "");
+    for text in [
+        "1 of 2 places on a scan is outside its limits: Bump.",
+        "Scan comparison 1 of 1",
+        "Places on scans",
+        "Top at 15.000, 15.000, 20.000 mm",
+        "above the upper limit",
+        "All ",
+        " points in the file that are taken for this face lie within the limits, in this alignment, which was fitted to \
+         this same scan.",
+        "no standard is named that says how the value has to be measured; no uncertainty was evaluated",
+        "A scan samples a surface, so no place is decided.",
+    ] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    assert!(!shown.contains("CONFORM") && !shown.contains("missed"), "{shown}");
+    // Nothing is said about a size, and every result of a scan command is in the list of elements.
+    assert!(!String::from_utf8(fid_canon::to_canonical_bytes(&read).unwrap()).unwrap().contains("could_miss"));
+    let list = run(&["project", "list-elements", "--check-scan-results", "true"]);
+    assert_eq!(number(inner(&list, "scan_results"), "cannot_be_read"), 0.);
+    assert!(items(inner(&list, "scan_results"), "results").len() > 4);
     run(&["journal", "verify-chain"]);
 }

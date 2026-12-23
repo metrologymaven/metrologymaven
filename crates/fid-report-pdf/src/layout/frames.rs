@@ -10,7 +10,7 @@ pub(super) fn read(id: &str, value: &CValue) -> Result<Option<Rect>, LayoutError
     if value == &CValue::Null {
         return Ok(None);
     }
-    let invalid = || LayoutError::UnsupportedBlock { block: id.to_owned(), reason: "invalid designer frame" };
+    let invalid = || LayoutError::UnsupportedBlock { block: id.to_owned(), reason: "invalid designer frame".into() };
     let fields = content::object(value).map_err(|_| invalid())?;
     if fields.len() != 4 {
         return Err(invalid());
@@ -80,6 +80,7 @@ pub(super) fn place(
                 let top = y - (size - size / 5);
                 (top < bottom.min(sheet.height) && y + size / 5 > 0 && x < sheet.width && end > 0).then_some(item)
             }
+            Item::Tone(_) => Some(item),
             Item::Rule(mut r) => {
                 r.height = r.height.min(bottom - r.y);
                 (r.height > 0).then_some(Item::Rule(r))
@@ -88,7 +89,7 @@ pub(super) fn place(
         .collect();
     // A clipped table would drop rows, and with them results that do not conform, from the page and
     // from its searchable text. A clipped text could keep a value and lose the note that calls it
-    // claimed or provisional. A person has to make the frame larger.
+    // claimed or provisional. The frame has to be larger.
     let refused = match &block.content {
         content::Content::Table(_) => Some("the table does not fit into its designer frame"),
         content::Content::Text { parts, notes, .. }
@@ -99,7 +100,7 @@ pub(super) fn place(
         content::Content::Text { .. } => None,
     };
     if let Some(reason) = refused.filter(|_| lost) {
-        return Err(LayoutError::UnsupportedBlock { block: block.id.clone(), reason });
+        return Err(LayoutError::UnsupportedBlock { block: block.id.clone(), reason: reason.into() });
     }
     if exceeded {
         overflow.insert(block.id.clone());

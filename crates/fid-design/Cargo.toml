@@ -26,5 +26,9 @@ unicode-normalization = "0.1.24"
 
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
 
+[dev-dependencies]
+# The least light of a key colour in a hollow, checked with the colour differences here (VIZ.RENDER.SHADE.REAL).
+fid-overlay = { path = "../fid-overlay" }
+
 [lints]
 workspace = true

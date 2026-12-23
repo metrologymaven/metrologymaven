@@ -207,7 +207,7 @@ fn report_forms_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-run` declares `program.run@1` and `project.finalise_run@1` of AUTO.RUN.EXEC and the three
 /// batch commands of AUTO.RUN.BATCH.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 44] = [
+pub const SOURCES: [Source; 45] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -281,6 +281,7 @@ pub const SOURCES: [Source; 44] = [
     Source { krate: "fid-report-out", defs: report_out_defs },
     Source { krate: "fid-run", defs: fid_run::bus::command_defs },
     Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
+    Source { krate: "fid-scan-cpt", defs: fid_scan_cpt::command_defs },
     Source { krate: "fid-scan-preview", defs: fid_view_defs::scan::preview },
     Source { krate: "fid-stats-cmd", defs: fid_stats_cmd::command_defs },
     Source { krate: "fid-store", defs: store_defs },

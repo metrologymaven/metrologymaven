@@ -152,3 +152,70 @@ fn a_length_with_a_unit_is_converted_once() {
     found.sort();
     assert_eq!(found, WITH_UNIT);
 }
+
+/// An older version kept the sign of a typed zero in the result and not in the parameters, so that it could not
+/// read its own entry again, and no alignment of the project after it.
+#[test]
+fn an_entry_with_the_sign_of_a_zero_can_be_read() {
+    let zeros = |zero: f64, r: [f64; 3]| V::Arr(r.map(|x| V::Num(if x == 0.0 { zero } else { x })).to_vec());
+    let signed = r#""si_hex":"8000000000000000","text":"-0""#;
+    let frame = |member: &str, value: V| {
+        let V::Obj(mut o) = json(r#"{"mode":"nested","name":"f"}"#) else { panic!() };
+        o.insert(member.into(), value);
+        V::Obj(o)
+    };
+    let rows = |zero| V::Arr([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]].map(|r| zeros(zero, r)).to_vec());
+    for (call, sign) in [
+        (frame("rotation", rows(-0.0)), "0x8000000000000000"),
+        (frame("translate", zeros(-0.0, [0.0, 0.0, 1.0])), signed),
+    ] {
+        let mut made = Workspace::default();
+        made.execute("align.create_frame@1", Some(key(1)), &call).unwrap();
+        let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
+        assert!(entry.contains(sign), "this test needs such an entry: {entry}");
+        Workspace::default().replay(entry.as_bytes()).unwrap();
+        // Any other difference is still one.
+        for (from, to) in [
+            ("0x3ff0000000000000", "0x3ff0000000000001"),
+            ("0x3ff0000000000000", "0x0000000000000000"),
+            ("0x8000000000000000", "0x8000000000000001"),
+            ("8000000000000000\",\"text\":\"-0", "8000000000000000\",\"text\":\"0.0"),
+            ("8000000000000000\",\"text\":\"-0\",\"unit\":\"m", "8000000000000000\",\"text\":\"-0\",\"unit\":\"mm"),
+        ] {
+            let other = entry.replace(from, to);
+            assert!(other == entry || Workspace::default().replay(other.as_bytes()).is_err(), "{from} {to}");
+        }
+    }
+    for command in [VECTOR, ITERATIVE] {
+        let row = |(i, (n, d)): (usize, ([f64; 3], [f64; 3]))| {
+            let hit = format!(r#"{{"Hit":{{"element":"{}"}}}}"#, key(i));
+            let (row, direction) = match command {
+                VECTOR => (format!(r#"{{"name":"p{i}","locked":true,"source":{hit}}}"#), "vector"),
+                _ => (format!(r#"{{"point":"{}"}}"#, key(i)), "direction"),
+            };
+            let V::Obj(mut o) = json(&row) else { panic!() };
+            o.insert("nominal".into(), zeros(-0.0, n));
+            o.insert(direction.into(), zeros(-0.0, d));
+            V::Obj(o)
+        };
+        let rows: Vec<V> = HITS.into_iter().enumerate().map(row).collect();
+        let part = |name: &str, r: std::ops::Range<usize>| (name.to_string(), V::Arr(rows[r].to_vec()));
+        let call = V::Obj(match command {
+            VECTOR => [part("points", 0..6)].into(),
+            _ => [part("primary", 0..3), part("secondary", 3..5), part("tertiary", 5..6)].into(),
+        });
+        let mut made = Workspace::default();
+        for i in 0..HITS.len() {
+            made.edges.apply(&[EdgesSet::new(key(i), vec![]).unwrap()]).unwrap();
+            made.states.insert(key(i), ElementState::Current);
+        }
+        let mut again = made.clone();
+        let actor = Actor { principal: "qa-1", kind: PrincipalKind::Human, session: None };
+        made.run_rps(command, Some(key(200)), &call, &sources(), actor).unwrap();
+        let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
+        assert!(entry.contains(signed), "this test needs such an entry: {entry}");
+        let other = entry.replace("0x3ff0000000000000", "0x3ff0000000000001");
+        assert!(other != entry && again.replay_rps(other.as_bytes(), &sources()).is_err());
+        again.replay_rps(entry.as_bytes(), &sources()).unwrap();
+    }
+}
