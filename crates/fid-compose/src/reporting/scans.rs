@@ -768,6 +768,10 @@ mod tests {
         };
         let found: BTreeSet<String> = defs.iter().filter_map(|decl| writer(&decl.0)).collect();
         let known = [
+            // `places`: every kind of comparison point is a place of its own in the table.
+            "compare.edge_create_points",
+            "compare.point_create",
+            "compare.thickness_create_points",
             // `limits_broken` above.
             "compare.thickness_stats",
             // `measured` and `data`: a value of its own in the table.
