@@ -1403,7 +1403,7 @@ fn forge(dir: &Path, like: &VerifiedEntry, change: impl FnOnce(&mut fid_journal:
 }
 
 /// Up to 2026-12-23 an alignment of a script named it as an agent with a session. Such an entry is as good as it was: a
-/// replay gives the same. (A form did too; its digest covers the name, so none is forged here.)
+/// replay gives the same. An entry like it of the program itself is a difference. (A form did too; its digest covers the name, so none is forged here.)
 #[test]
 fn a_script_that_was_named_an_agent_replays() {
     let mut lab = Lab::new("replay-named");
@@ -1416,27 +1416,34 @@ fn a_script_that_was_named_an_agent_replays() {
         ("matrix", list(&matrix)),
     ];
     lab.run("align.set_matrix@1", &known);
+    let older = fid_canon::Digest([9; 32]);
     let project = lab.base.join("p");
     let commands = entries(&project).into_iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_)));
     for (step, like) in lab.steps.iter().zip(commands) {
-        let copy = step.before.join("p");
-        copy_dir(&project.join("blobs"), &copy.join("blobs"));
-        forge(&copy, &like, |draft| {
-            let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
-            let mut text = String::from_utf8(to_canonical_bytes(&Arr(c.events.clone())).unwrap()).unwrap();
-            // The actor of the event with a session, and the alignment of the element itself.
-            let now = r#""kind":"script","params""#;
-            assert!(text.contains(now) && text.contains(r#""result""#), "{text}");
-            text = text.replace(r#""kind":"script""#, r#""kind":"agent""#);
-            let at = text.rfind(r#""result":"#).unwrap() + 9;
-            text.insert_str(at + closing(&text[at..]), r#","session":"7""#);
-            let Arr(events) = fid_canon::parse(text.as_bytes()).unwrap() else { panic!() };
-            c.events = events;
-        });
-        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &step.before));
-        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
-        let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
-        assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "IDENTICAL", "{}: {report:?}", step.command);
+        for (registry, outcome) in [(older, "IDENTICAL"), (like.header().manifests.registry, "DIVERGENT")] {
+            let base = step.before.join(outcome);
+            fs::create_dir(&base).unwrap();
+            copy_dir(&step.before.join("p"), &base.join("p"));
+            let copy = base.join("p");
+            copy_dir(&project.join("blobs"), &copy.join("blobs"));
+            forge(&copy, &like, |draft| {
+                draft.manifests.registry = registry;
+                let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
+                let mut text = String::from_utf8(to_canonical_bytes(&Arr(c.events.clone())).unwrap()).unwrap();
+                // The actor of the event with a session, and the alignment of the element itself.
+                let now = r#""kind":"script","params""#;
+                assert!(text.contains(now) && text.contains(r#""result""#), "{text}");
+                text = text.replace(r#""kind":"script""#, r#""kind":"agent""#);
+                let at = text.rfind(r#""result":"#).unwrap() + 9;
+                text.insert_str(at + closing(&text[at..]), r#","session":"7""#);
+                let Arr(events) = fid_canon::parse(text.as_bytes()).unwrap() else { panic!() };
+                c.events = events;
+            });
+            let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+            h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+            let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+            assert_eq!(text_at(&report, &["aggregate"]).unwrap(), outcome, "{}: {report:?}", step.command);
+        }
     }
     fs::remove_dir_all(&lab.base).unwrap();
 }

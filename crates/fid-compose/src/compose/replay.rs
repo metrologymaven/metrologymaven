@@ -696,6 +696,10 @@ impl<'a> Replay<'a> {
             Some(CValue::Arr(events)) => events.iter().find_map(crate::observe::NamedActor::of),
             _ => None,
         };
+        // Only other versions of the program named a script as an agent. This one does not, so such an entry of its
+        // own is a difference.
+        let is_agent = entry.header().principal.kind == fid_types::PrincipalKind::Agent;
+        let actor = actor.filter(|a| a.agent == is_agent || self.other_program(entry.header()));
         let version = session_of(&self.sessions, seq).and_then(|session| session.version.clone());
         let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)?, actor, version };
         let writes = def.fs_effect == fid_registry::FsEffect::WriteRoot;
