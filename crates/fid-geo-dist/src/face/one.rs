@@ -100,6 +100,7 @@
 //! GEO.NURBS), vectors, sorted lists and binary heaps keyed by bit patterns and sequence
 //! numbers, every loop bounded. Nothing panics.
 
+mod bounds;
 mod curve;
 mod patch;
 
@@ -313,6 +314,15 @@ fn ord_key(x: f64) -> u64 {
     }
 }
 
+impl Searched {
+    /// A candidate at distance `d` is known.
+    fn know(&mut self, d: f64) {
+        if d < self.least {
+            self.least = d;
+        }
+    }
+}
+
 fn num(r: Result<f64, fid_num::NumError>) -> Result<f64, FaceError> {
     r.map_err(|_| FaceError::NonFinite)
 }
@@ -361,6 +371,8 @@ struct BEdge<'a> {
     range: [f64; 2],
     closed: bool,
     lip: f64,
+    bounds: Option<bounds::EdgeBox>,
+    places: curve::Places,
 }
 
 /// The closest point on an edge: foot and (for an edge given by its pcurve) the surface
@@ -371,6 +383,25 @@ struct EdgeFoot {
     /// Parameter on the edge (a circle's up to whole turns).
     t: f64,
     uv: Option<[f64; 2]>,
+}
+
+/// The edges that a query has searched so far.
+struct Searched {
+    /// Of every edge a lower bound of its distance, or `None` once it is searched.
+    open: Vec<Option<f64>>,
+    /// The foot and its distance of every edge that has one.
+    feet: Vec<Option<(f64, EdgeFoot)>>,
+    /// The least distance of a candidate that is known.
+    least: f64,
+}
+
+/// What the search of one edge found.
+enum Edge {
+    Foot(EdgeFoot),
+    /// The foot is an end of an open edge.
+    End,
+    /// Every point is farther than the limit, and at least this far.
+    Beyond(f64),
 }
 
 /// The nearest point of the boundary: on an edge, or a corner.
@@ -633,6 +664,11 @@ impl<'a> FaceProjector<'a> {
             let range = e.param_range();
             let closed = e.start() == e.end();
             let id = e.id().clone();
+            let bounds = e.curve().and_then(|c| match (c.as_analytic(), c.as_nurbs()) {
+                (Some(a), _) => bounds::EdgeBox::analytic(a, range),
+                (None, n) => n.and_then(bounds::EdgeBox::nurbs),
+            });
+            let places = curve::Places::default();
             let (geom, lip) = match e.curve() {
                 Some(cd) => match (cd.as_analytic(), cd.as_nurbs()) {
                     (Some(AnalyticCurve::Line(l)), _) => (Geom::Line(l), 1.0),
@@ -675,7 +711,7 @@ impl<'a> FaceProjector<'a> {
                 // A seam: crossed, not boundary; on a NURBS face (which may be only C0 there)
                 // a curve candidate over its whole range.
                 if nurbs {
-                    seams.push(BEdge { id, geom, range, closed: true, lip });
+                    seams.push(BEdge { id, geom, range, closed: true, lip, bounds, places });
                 }
                 continue;
             }
@@ -686,7 +722,7 @@ impl<'a> FaceProjector<'a> {
                     }
                 }
             }
-            edges.push(BEdge { id, geom, range, closed, lip });
+            edges.push(BEdge { id, geom, range, closed, lip, bounds, places });
         }
         seams.sort_by(|a, b| a.id.cmp(&b.id));
         if let SurfRef::Nurbs(n) = surf {
@@ -772,9 +808,13 @@ impl<'a> FaceProjector<'a> {
     /// (`None` without edges and corners).
     fn nearest_boundary(&self, x: [f64; 3]) -> Result<Option<(f64, Near<'_, 'a>)>, FaceError> {
         let mut near: Option<(f64, Near<'_, 'a>)> = None;
-        for e in &self.edges {
-            if let Some(f) = self.edge_foot(e, x)? {
-                let d = norm3(sub3(f.foot, x))?;
+        let mut searched = Self::start(&self.edges, x)?;
+        for (_, pt) in &self.vertices {
+            searched.know(norm3(sub3(*pt, x))?);
+        }
+        self.search(&self.edges, x, &mut searched, f64::INFINITY)?;
+        for (e, f) in self.edges.iter().zip(&searched.feet) {
+            if let Some((d, f)) = *f {
                 if near.as_ref().map_or(true, |n| d < n.0) {
                     near = Some((d, Near::Edge(e, f)));
                 }
@@ -789,15 +829,58 @@ impl<'a> FaceProjector<'a> {
         Ok(near)
     }
 
-    /// Closest point on a boundary edge; `None` at an end of an open edge.
-    fn edge_foot(&self, e: &BEdge<'a>, q: [f64; 3]) -> Result<Option<EdgeFoot>, FaceError> {
+    /// Before any edge is searched: the bounds of their boxes.
+    fn start(edges: &[BEdge<'a>], q: [f64; 3]) -> Result<Searched, FaceError> {
+        let open = edges
+            .iter()
+            .map(|e| e.bounds.as_ref().map_or(Ok(f64::NEG_INFINITY), |b| b.below(q)).map(Some))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Searched { feet: vec![None; open.len()], open, least: f64::INFINITY })
+    }
+
+    /// Searches the edges, the nearest box first, until each one left is farther than `limit` or than the least
+    /// distance known (see `bounds`).
+    fn search(&self, edges: &[BEdge<'a>], q: [f64; 3], s: &mut Searched, limit: f64) -> Result<(), FaceError> {
+        let ties = (self.edges.len() + self.seams.len() + self.vertices.len() + self.poles.len() + 4) as f64;
+        loop {
+            let mut next: Option<(f64, usize)> = None;
+            for (k, lb) in s.open.iter().enumerate() {
+                if let Some(lb) = *lb {
+                    if next.map_or(true, |n| lb < n.0) {
+                        next = Some((lb, k));
+                    }
+                }
+            }
+            let Some((lb, k)) = next else { return Ok(()) };
+            let far = if s.least < limit { s.least } else { limit } + ties * FACE_TIE_WINDOW_M;
+            if lb > far {
+                return Ok(());
+            }
+            let Some(e) = edges.get(k) else { return Ok(()) };
+            let (open, foot) = match self.edge_foot(e, q, far)? {
+                Edge::Beyond(lb) => (Some(lb), None),
+                Edge::End => (None, None),
+                Edge::Foot(f) => (None, Some((norm3(sub3(f.foot, q))?, f))),
+            };
+            if let Some((d, _)) = foot {
+                s.know(d);
+            }
+            if let (Some(o), Some(f)) = (s.open.get_mut(k), s.feet.get_mut(k)) {
+                *o = open;
+                *f = foot;
+            }
+        }
+    }
+
+    /// Closest point on a boundary edge, unless all of it is farther than `limit`.
+    fn edge_foot(&self, e: &BEdge<'a>, q: [f64; 3], limit: f64) -> Result<Edge, FaceError> {
         let [t0, t1] = e.range;
         let at_end = |t: f64| !e.closed && (t <= t0 || t >= t1);
         let (foot, t, uv) = match e.geom {
             Geom::Line(l) => {
                 let t = l.placement().to_local(q).map_err(|_| FaceError::NonFinite)?[0];
                 if at_end(t) {
-                    return Ok(None);
+                    return Ok(Edge::End);
                 }
                 (l.eval(t, 0).map_err(|_| FaceError::NonFinite)?.p, t, None)
             }
@@ -813,11 +896,11 @@ impl<'a> FaceProjector<'a> {
                     if e.closed {
                         t = t1;
                     } else {
-                        return Ok(None);
+                        return Ok(Edge::End);
                     }
                 }
                 if at_end(t) {
-                    return Ok(None);
+                    return Ok(Edge::End);
                 }
                 (cf.foot, cf.t, None)
             }
@@ -827,24 +910,30 @@ impl<'a> FaceProjector<'a> {
                     let (Some(d1), Some(d2)) = (d.d1, d.d2) else { return Err(FaceError::NonFinite) };
                     Ok([d.p, d1, d2])
                 };
-                let cf = curve::closest(&ev, e.lip, t0, t1, q)?;
+                let cf = match curve::closest(&ev, &e.places, e.lip, [t0, t1], q, limit)? {
+                    curve::Found::Foot(cf) => cf,
+                    curve::Found::Beyond(lb) => return Ok(Edge::Beyond(lb)),
+                };
                 if at_end(cf.t) {
-                    return Ok(None);
+                    return Ok(Edge::End);
                 }
                 (cf.foot, cf.t, None)
             }
             Geom::OnSurface(pc) => {
                 let s = self.surf.dyn_surface();
                 let ev = |t: f64| on_surface_eval(s, pc, t);
-                let cf = curve::closest(&ev, e.lip, t0, t1, q)?;
+                let cf = match curve::closest(&ev, &e.places, e.lip, [t0, t1], q, limit)? {
+                    curve::Found::Foot(cf) => cf,
+                    curve::Found::Beyond(lb) => return Ok(Edge::Beyond(lb)),
+                };
                 if at_end(cf.t) {
-                    return Ok(None);
+                    return Ok(Edge::End);
                 }
                 let uv = pcurve_eval(pc, cf.t)?[0];
                 (cf.foot, cf.t, Some(uv))
             }
         };
-        Ok(Some(EdgeFoot { foot, t, uv }))
+        Ok(Edge::Foot(EdgeFoot { foot, t, uv }))
     }
 
     /// Point and tangent of a boundary edge at `t`.
@@ -1129,7 +1218,6 @@ impl<'a> FaceProjector<'a> {
                 return Err(FaceError::BadOptions);
             }
         }
-        let mut best: Option<Cand> = None;
         let offer = |best: &mut Option<Cand>, c: Cand| {
             let take = match best {
                 None => true,
@@ -1139,41 +1227,75 @@ impl<'a> FaceProjector<'a> {
                 *best = Some(c);
             }
         };
-        for (k, e) in self.edges.iter().enumerate() {
-            if let Some(f) = self.edge_foot(e, p)? {
-                let c = Cand { distance: norm3(sub3(f.foot, p))?, foot: f.foot, uv: f.uv, feat: Feat::Edge(k) };
-                offer(&mut best, c);
-            }
-        }
+        let mut corners = Vec::with_capacity(self.vertices.len());
+        let mut known = f64::INFINITY;
         for (k, (_, pt)) in self.vertices.iter().enumerate() {
             let c = Cand { distance: norm3(sub3(*pt, p))?, foot: *pt, uv: None, feat: Feat::Vertex(k) };
-            offer(&mut best, c);
-        }
-        // NURBS seams and poles: points of the face (Interior), not boundary.
-        for e in &self.seams {
-            if let Some(f) = self.edge_foot(e, p)? {
-                let c = Cand { distance: norm3(sub3(f.foot, p))?, foot: f.foot, uv: f.uv, feat: Feat::Interior };
-                offer(&mut best, c);
+            if c.distance < known {
+                known = c.distance;
             }
+            corners.push(c);
         }
+        let mut poles = Vec::with_capacity(self.poles.len());
         for (pt, uv) in &self.poles {
             let c = Cand { distance: norm3(sub3(*pt, p))?, foot: *pt, uv: Some(*uv), feat: Feat::Interior };
-            offer(&mut best, c);
+            if c.distance < known {
+                known = c.distance;
+            }
+            poles.push(c);
         }
+        let mut edges = Self::start(&self.edges, p)?;
+        let mut seams = Self::start(&self.seams, p)?;
+        edges.know(known);
+        // The best of the boundary (and of NURBS seams and poles, points of the face, not boundary) as far as
+        // `limit`: every candidate at most that far off is among those that are compared.
+        let mut boundary = |limit: f64| -> Result<Option<Cand>, FaceError> {
+            self.search(&self.edges, p, &mut edges, limit)?;
+            seams.know(edges.least);
+            self.search(&self.seams, p, &mut seams, limit)?;
+            let mut best = None;
+            let of = |f: &Option<(f64, EdgeFoot)>, feat: Feat| {
+                f.as_ref().map(|(distance, f)| Cand { distance: *distance, foot: f.foot, uv: f.uv, feat })
+            };
+            for c in edges.feet.iter().enumerate().filter_map(|(k, f)| of(f, Feat::Edge(k))) {
+                offer(&mut best, c);
+            }
+            for c in &corners {
+                offer(&mut best, c.clone());
+            }
+            for c in seams.feet.iter().filter_map(|f| of(f, Feat::Interior)) {
+                offer(&mut best, c);
+            }
+            for c in &poles {
+                offer(&mut best, c.clone());
+            }
+            Ok(best)
+        };
+        let mut best: Option<Cand> = None;
         let mut unresolved = false;
         match self.surf {
             SurfRef::Analytic(s) => {
+                // As long as no point of the inside is kept, the boundary is searched as far as the next one only.
+                let mut kept = false;
                 for uv in Self::analytic_points(s, p)? {
                     let foot = s.eval(uv[0], uv[1], 0).map_err(|_| FaceError::NonFinite)?.p;
                     let c = Cand { distance: norm3(sub3(foot, p))?, foot, uv: Some(uv), feat: Feat::Interior };
+                    if !kept {
+                        best = boundary(c.distance)?;
+                    }
                     // Only a point that could win is classified.
                     let could_win = best.as_ref().map_or(true, |b| c.better_than(b));
                     if could_win && self.inside(uv, foot, tol)? {
                         offer(&mut best, c);
+                        kept = true;
                     }
+                }
+                if !kept {
+                    best = boundary(opts.max_distance.unwrap_or(f64::INFINITY))?;
                 }
             }
             SurfRef::Nurbs(s) => {
+                best = boundary(opts.max_distance.unwrap_or(f64::INFINITY))?;
                 let mut bound = best.as_ref().map_or(f64::INFINITY, |b| b.distance);
                 if let Some(m) = opts.max_distance {
                     if m < bound {
