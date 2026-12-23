@@ -41,7 +41,7 @@ Show a part as a thing of metal in a lit room, for people who want to see what t
 ## Requirements
 
 - **REQ-VIZ.RENDER.SHADE.REAL-001** While the measuring look is chosen, or none is, every picture shall be the same bytes as without this module.
-- **REQ-VIZ.RENDER.SHADE.REAL-002** Where a triangle has a colour of a key, a pixel that it covers wholly shall have exactly the colour and the marks of the measuring view, whatever the light.
+- **REQ-VIZ.RENDER.SHADE.REAL-002** Where a triangle has a colour of a key, a pixel that it covers wholly shall have the marks of the measuring view and exactly its colour, whatever the light; only where the sky is hidden may the colour be darker, in the same hue and by at most half the step to any other colour of its palette.
 - **REQ-VIZ.RENDER.SHADE.REAL-003** The renderer shall take the shape from the triangles of the scene alone, and shall say it in the notes of the picture when it averages normals between them.
 - **REQ-VIZ.RENDER.SHADE.REAL-004** While camera and scene stand still, the renderer shall add light directions and shifts below one pixel in a fixed order up to a fixed number, and shall say whether it is still refining.
 - **REQ-VIZ.RENDER.SHADE.REAL-005** When the adapter is of a lower tier or is a software adapter, the renderer shall take fewer directions and a smaller shadow map by itself, and shall name the level in its statistics.
@@ -61,7 +61,6 @@ LIGHT (material, lamps, tone, exact colours), ACCUM (geometry on the card, shado
 ## Open questions
 
 - Whether a saved view keeps its look (D-135).
-- A floor for presentation pictures (D-135, 7), built last.
 
 ## Children
 
