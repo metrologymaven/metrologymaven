@@ -584,7 +584,7 @@ fn a_report_stays_the_same_until_the_project_changes() {
     assert_ne!(export("3.pdf").0, first.0);
 }
 
-/// A person sees on the page that a character has no glyph, and that a page between others was left empty.
+/// A person sees on the page that a character has no glyph. A page that nobody put anything on is not printed.
 #[test]
 fn what_the_pdf_cannot_show_is_said_on_the_page() {
     let pc = Computer::new("glyphs");
@@ -596,10 +596,57 @@ fn what_the_pdf_cannot_show_is_said_on_the_page() {
     pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "g.pdf"]);
     let pages = pdf_pages(&std::fs::read(pc.base.join("out/g.pdf")).unwrap());
     assert!(pages[0].contains("a box stands for each of them: U+5B54, U+5F84."), "{}", pages[0]);
-    // The first page and the last one have something on them.
-    let empty: Vec<bool> = pages.iter().map(|p| p.contains("This page of the report is empty.")).collect();
-    assert_eq!(empty.iter().filter(|e| **e).count(), 1, "{pages:?}");
-    assert!(!empty[0] && !empty[pages.len() - 1], "{pages:?}");
+    for page in &pages {
+        assert!(!page.contains("empty") && page.split_whitespace().count() > 20, "{pages:?}");
+    }
+    // A browser shows all pages below each other, so the word would stand above what the next one has.
+    for (format, shown) in all_formats(&pc, &id, "pages") {
+        assert!(!shown.contains("is empty"), "{format}: {shown}");
+    }
+}
+
+/// What a person wrote above or below a page is not left out because nothing else is on it. A refusal calls a page by the
+/// number that `show-report` gives it, also when a page before it is left out.
+#[test]
+fn a_page_with_only_a_header_or_a_footer_stays() {
+    let pc = Computer::new("headers");
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let add = |id: &str, blocks: &[(&str, &str)]| {
+        let page = text(&pc.done(&["report", "add-page", "--report", id]), &["page_id"]);
+        for (kind, payload) in blocks {
+            pc.done(&["report", "add-block", "--report", id, "--page", &page, "--kind", kind, "--payload", payload]);
+        }
+    };
+    let id = new_report(&pc);
+    let runs = |kind: &str, text: &str| {
+        let run = format!(r#"{{"kind":"literal","text":{{"text":"{text}","untrusted":true}}}}"#);
+        format!(r#"{{"runs":[{run}],"schema":"{kind}_block@1"}}"#)
+    };
+    let (header, footer) = (&*runs("header", "Customer ACME, order 4711"), &*runs("footer", "Checked by: ____"));
+    add(&id, &[("header", header)]);
+    add(&id, &[]);
+    add(&id, &[("footer", footer)]);
+    add(&id, &[("header", header), ("footer", footer)]);
+    add(&id, &[]);
+    for (format, shown) in all_formats(&pc, &id, "written").into_iter().take(2) {
+        assert_eq!(shown.matches("Customer ACME, order 4711").count(), 2, "{format}: {shown}");
+        assert_eq!(shown.matches("Checked by: ____").count(), 2, "{format}: {shown}");
+    }
+    // The first page and these three, but not the two that nobody put anything on.
+    let pages = pdf_pages(&std::fs::read(pc.base.join("out/written.pdf")).unwrap());
+    assert_eq!(pages.len(), 4, "{pages:?}");
+
+    let id = new_report(&pc);
+    let image = format!(
+        r#"{{"caption":null,"digest":"sha256:{}","height_px":"10","mime":"image/png","schema":"image_block@1","width_px":"10"}}"#,
+        "0".repeat(64)
+    );
+    add(&id, &[]);
+    add(&id, &[]);
+    add(&id, &[("image", &image)]);
+    let refusal = pc.refused(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "i.pdf"]);
+    assert!(refusal.contains("on page 4 of the report cannot be written"), "{refusal}");
 }
 
 /// A report of a project without anything to show says what to do.
@@ -675,6 +722,12 @@ fn a_scan_comparison_is_in_the_report() {
     let shown = pdf_words(&std::fs::read(pc.base.join("out/bare.pdf")).unwrap());
     assert!(shown.contains("Scan comparison 1 of 1"), "{shown}");
     assert!(!shown.contains("This page of the report is empty") && !shown.contains("Nothing has been"), "{shown}");
+    // Nor is the page of a template that is for something else.
+    let made = pc.done(&["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Scan"]);
+    for (format, shown) in all_formats(&pc, &text(&made, &["report_id"]), "summary") {
+        assert!(shown.contains("Scan comparison 1 of 1") || matches!(format, "CSV" | "XLSX"), "{format}: {shown}");
+        assert!(!shown.contains("is empty") && !shown.contains("Nothing has been"), "{format}: {shown}");
+    }
 
     let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Cover"]);
     let report = text(&made, &["report_id"]);

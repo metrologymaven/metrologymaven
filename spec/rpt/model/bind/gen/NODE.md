@@ -51,9 +51,11 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **REQ-RPT.MODEL.BIND.GEN-013** If the points of a scan comparison are of a removed stage only, then the report shall not show the comparison, and `left_out` shall name it.
 - **REQ-RPT.MODEL.BIND.GEN-014** When another stage becomes the active one and nothing else changes, a scan comparison shall not be called outdated.
 - **REQ-RPT.MODEL.BIND.GEN-015** If the scan that a place on a scan has its value from is of a removed stage only, also where the place is on a wall thickness or an edge comparison of that scan, then the report shall not show the place, and `left_out` shall name it with what speaks against its value. Where the project has several stages, the table of places shall name the stage of each.
-- **REQ-RPT.MODEL.BIND.GEN-016** A place without a name shall have a number that no other place of the project has, and shall keep it when other places are made or get a value.
+- **REQ-RPT.MODEL.BIND.GEN-016** A place without a name shall have a number that no other place of the project has, and shall keep it when other places are made, named or get a value. If a person gives a later place the name `place 2` and there is a place with this number, then the report shall call the later one `place 2 (named)`. A place whose making was undone counts as never made, so the next one can get its number.
 - **REQ-RPT.MODEL.BIND.GEN-017** If a scan comparison did not judge measured points because the reference is farther away than the search distance, then the first page shall say how many, the search distance and the distance of the farthest, or its least distance where the distance of some is not known, unless it is the search distance.
 - **REQ-RPT.MODEL.BIND.GEN-018** If a scan comparison has measured points for which no nearest point of the reference was found, then the first page shall say how many and that no deviation is known there, and shall not call them too far away.
+- **REQ-RPT.MODEL.BIND.GEN-022** An exported report shall leave out a page, other than the first, that has no block at all. A header, a footer, a remark, an image or a table without rows that a person put on a page is a block, and such a page shall stay with all of it.
+- **REQ-RPT.MODEL.BIND.GEN-023** Where an export refuses a block, the refusal shall give the page the number that `report.show_report@1` gives it, or no number if no report of the project has the page any more.
 
 ## Acceptance criteria
 
@@ -71,6 +73,7 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **AC-12** (REQ-015, REQ-016) Given two unnamed places outside their limits on the wall thickness of a mesh of the first of two stages, of which the second was evaluated first, when a report is generated, then it shows `place 1` and `place 2` in the order in which they were made, with this stage and calls neither the thickness nor the mesh unused; when the stage is removed, then `left_out` names both places as outside their limits.
 - **AC-13** (REQ-017) Given a scan with two points 3 mm and 5 mm from the reference, compared with a search distance of 1 mm, when a report is generated, then its first page says that 2 points were not judged and that the farthest is 5 mm away; with a third point whose distance is not known, it says that 3 points were not judged and that the farthest is at least 5 mm away.
 - **AC-14** (REQ-018) Given a comparison with 2 points without an answer, when a report is generated, then its first page says that 2 points were not judged because no nearest point of the reference was found for them, and advises no larger search distance.
+- **AC-16** (REQ-022, REQ-023) Given a report with added pages of which one has only a header, one only a footer, one both and two nothing, when it is exported, then PDF and HTML have both texts twice and the PDF has the first page and these three; given an image that the format cannot show on the fourth page, behind two pages without anything, then the refusal says page 4.
 
 ## Design
 
@@ -106,6 +109,7 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **Records without an uncertainty (2026-12-22).** A record of class UEC-0 needs no statement: its value is shown with "not evaluated" and the reason why nothing was decided. A record of another class whose statement is missing is refused.
 - **Limits (REQ-009, 2026-12-13).** They are the specification limits. A decision with a guard band also has acceptance limits, which no record gives to the generator yet. So generating a report fails if such a decision is `CONFORMS` or `NONCONFORMS` (`acceptance_limits_missing`), and with another outcome the report shows the specification limits only. Limits are those of the characteristic at the report's journal head. Stored limits that cannot be read, with an unknown member, or in a unit other than `si` and `deg`, are refused as `store_invalid`; they were taken for absent before. Reports made before have no member `limits`, and the exports say so or leave the columns out.
 - The locale is part of the digest, so a German and an English rendering of the same journal are different resolved reports; ResultRecord digests and decisions never change (REQ-I18N.LOCALE-007).
+- **Older reports exported again (2026-12-23, for the release notes).** Versions before REQ-022 printed a page without blocks. Exported again by its report ID, such a report has fewer pages and another digest. Exported by the digest of an earlier export it is unchanged.
 
 ## Children
 

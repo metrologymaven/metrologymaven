@@ -88,6 +88,7 @@ The file does not hold the warnings of the layout, such as a character without a
 - **No compression (maintainer decision, 2026-12-13).** The bracket report has 120 KB. A compressor would have to give the same bytes for ever, so it is a decision of its own.
 - The information dictionary is deprecated in PDF 2.0 in favour of XMP metadata. PDF/A needs XMP as well; both can come together.
 - PDF/A (ISO 19005) conformance for archiving is likely wanted by regulated users [unverified]; it would add an output intent and XMP rules and is not required yet.
+- **Set-up of a page that is left out (2026-12-23).** An export leaves out a page without blocks (REQ-RPT.MODEL.BIND.GEN-022), and REQ-009 refuses a set-up for a page that the report does not have. No command stores a page set-up in a project yet. When `report.set_page_layout@1` is connected, a set-up of a page that was left out has to be ignored, or it stops the whole export.
 
 ## Children
 
