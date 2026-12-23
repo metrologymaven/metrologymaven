@@ -4594,7 +4594,7 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
     let hand = [plane(&mut t, "Hand top", &points("20.031")), plane(&mut t, "Hand floor", floor)];
     height(&mut t, "Hand height", &hand[0].1, &hand[1].1);
     // The part that the program is recorded from.
-    let (from, top) = plane(&mut t, "Top", &points("20.044"));
+    let (from, top) = plane(&mut t, "Top", &points("20.084"));
     let below = plane(&mut t, "Floor", floor).1;
     height(&mut t, "Height", &top, &below);
     let template = [("template", s("tmpl:char-table")), ("title", s("Block"))];
@@ -4621,13 +4621,26 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
         digest = text(&go(&mut t, "program.lift_value@1", &value).1, "draft_digest");
     }
     let mut runs = Vec::new();
-    for (serial, z) in [("SN-1", "20.012"), ("SN-2", "20.074")] {
+    // The last two have the coordinates of the part that was measured by hand and of the recorded one.
+    for (serial, z) in [("SN-1", "20.012"), ("SN-2", "20.074"), ("SN-3", "20.031"), ("SN-4", "20.084")] {
         let binding = obj(&[("floor", s(floor)), ("measured", s(&points(z)))]);
         let ran = trial(&mut t, &id, &digest, &[("binding", binding), ("serial", s(serial))]);
         assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
         runs.push(text(&ran, "run_id"));
     }
     let read = |name: &str| std::fs::read(base.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    // Nobody can tell whether such a height was measured on this part. The first page says that it is not among the
+    // values, and above all that it is outside its limits.
+    for (run, height) in runs[2..].iter().zip(["Height.", "Height (outside its limits)."]) {
+        let shown = words_of(&read(&format!("block-{run}.html")));
+        let line = format!(
+            "1 distance or angle is not among the values, because this report cannot say that it was measured on this \
+             part: {height} See the remarks in"
+        );
+        let at = shown.find(&line);
+        assert!(at.is_some() && at < shown.find("Features, distances and angles|"), "{line}: {shown}");
+        assert!(shown.contains("Not compared."), "{shown}");
+    }
     for (run, (serial, own, off, other)) in runs
         .iter()
         .zip([("SN-1", "20.012", "0.012", ["SN-2", "20.074"]), ("SN-2", "20.074", "0.074", ["SN-1", "20.012"])])
@@ -4652,6 +4665,7 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
         assert_eq!(shown.contains("is outside its limits"), serial == "SN-2", "{shown}");
         // The height is among the values, with its limits, so it is not listed a second time as not compared.
         assert!(!shown.contains("Not compared.") && !shown.contains("in this project"), "{shown}");
+        assert!(!shown.contains("not among the values"), "{shown}");
         assert!(
             shown.contains(&format!("Serial: {serial}")) || shown.contains(&format!("Serial: |{serial}")),
             "{shown}"
@@ -4664,7 +4678,7 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
             .collect();
         let tables: String = tables.iter().map(|n| String::from_utf8(read(n)).unwrap()).collect();
         assert!(tables.contains(own), "{tables}");
-        for strange in ["Hand", "20.031", "20.044", other[0], other[1]] {
+        for strange in ["Hand", "20.031", "20.084", other[0], other[1]] {
             assert!(!shown.contains(strange) && !tables.contains(strange), "{strange}: {shown}\n{tables}");
         }
     }

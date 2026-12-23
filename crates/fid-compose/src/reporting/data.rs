@@ -526,7 +526,7 @@ fn relation(view: &dyn StateView, digest: &Digest) -> Result<Option<Relation>, B
 }
 
 /// Says so if the value `digest`, which the report does not show, is outside of its limits.
-fn was_outside(view: &dyn StateView, digest: Option<Digest>) -> Result<Option<String>, BusError> {
+pub(super) fn was_outside(view: &dyn StateView, digest: Option<Digest>) -> Result<Option<String>, BusError> {
     let Some(digest) = digest else { return Ok(None) };
     let place = relation(view, &digest)?.map(|relation| relation.place);
     Ok(place.filter(|place| matches!(place, Place::Above | Place::Below)).map(|_| "outside its limits".to_owned()))
