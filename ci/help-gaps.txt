@@ -16,7 +16,7 @@ doctor 0 2
 export 11 5
 expr 2 1
 fit 0 28
-geo 91 37
+geo 88 37
 import 12 5
 job 5 4
 journal 0 15
