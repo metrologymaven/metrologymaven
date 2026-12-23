@@ -50,13 +50,14 @@ pub use store_adapter::{StoreBlobSource, StoreSpanSource};
 pub use types::span_to_recorded_span_trusting;
 pub use types::{
     entry_to_recorded_step, is_replay_engine_principal, is_w_class, payload_from_value, span_to_recorded_span,
-    CallerPrincipal, CancelCheck, JournalSink, MigratorId, NeverCancel, PrincipalCheck, RecordedOutput, RecordingSink,
-    ReplayCall, ReplayCancelSource, ReplayCancelToken, ReplayConfig, ReplayEntry, ReplayLimits, ReplayPrincipal,
-    ReplayRun, Requester, RunError, ScratchCommit, ScratchSink, Span, StepError, StepRecord, DEFAULT_MAX_COMMANDS,
-    DEFAULT_MAX_COMMITS, DEFAULT_MAX_DECISIONS_PER_STEP, DEFAULT_MAX_ERROR_MSG_BYTES, DEFAULT_MAX_EVENTS_PER_STEP,
-    DEFAULT_MAX_LIMITS_PER_STEP, DEFAULT_MAX_MIGRATORS, DEFAULT_MAX_MIGRATOR_HOPS, DEFAULT_MAX_OUTPUTS_PER_STEP,
-    MAX_BRANCH_BYTES, MAX_COMMANDS_CAP, MAX_DECISION_BYTES, MAX_ERROR_MSG_BYTES_CAP, MAX_MIGRATORS_CAP,
-    MAX_MIGRATOR_HOPS_CAP, MAX_MIGRATOR_ID_BYTES, MAX_PER_STEP_CAP, MAX_REQUESTER_ID_BYTES, REPLAY_PRINCIPAL_ID,
+    span_to_recorded_span_but, CallerPrincipal, CancelCheck, JournalSink, MigratorId, NeverCancel, PrincipalCheck,
+    RecordedOutput, RecordingSink, ReplayCall, ReplayCancelSource, ReplayCancelToken, ReplayConfig, ReplayEntry,
+    ReplayLimits, ReplayPrincipal, ReplayRun, Requester, RunError, ScratchCommit, ScratchSink, Span, StepError,
+    StepRecord, DEFAULT_MAX_COMMANDS, DEFAULT_MAX_COMMITS, DEFAULT_MAX_DECISIONS_PER_STEP, DEFAULT_MAX_ERROR_MSG_BYTES,
+    DEFAULT_MAX_EVENTS_PER_STEP, DEFAULT_MAX_LIMITS_PER_STEP, DEFAULT_MAX_MIGRATORS, DEFAULT_MAX_MIGRATOR_HOPS,
+    DEFAULT_MAX_OUTPUTS_PER_STEP, MAX_BRANCH_BYTES, MAX_COMMANDS_CAP, MAX_DECISION_BYTES, MAX_ERROR_MSG_BYTES_CAP,
+    MAX_MIGRATORS_CAP, MAX_MIGRATOR_HOPS_CAP, MAX_MIGRATOR_ID_BYTES, MAX_PER_STEP_CAP, MAX_REQUESTER_ID_BYTES,
+    REPLAY_PRINCIPAL_ID,
 };
 
 use types::{truncate_utf8, validate_clean_id};

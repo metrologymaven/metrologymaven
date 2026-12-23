@@ -644,6 +644,46 @@ fn an_entry_that_its_principal_cannot_have_made_is_found() {
     }
 }
 
+/// Older versions kept no inputs. Where a command reads nothing but its new IDs, these are taken from the event and all
+/// else is calculated again, so such an entry keeps its proof, and a changed one is still found.
+#[test]
+fn an_entry_without_inputs_replays_from_its_event() {
+    let base = temp_dir("replay-no-inputs");
+    let dir = new_project(&base);
+    let empty = base.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    copy_dir(&dir, &empty.join("p"));
+    let points = points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let like = entries(&dir, journal_all(&dir)).pop().unwrap();
+    let blobs = dir.join("blobs");
+    let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
+    let cases = [
+        ("older", other, None, "IDENTICAL", ""),
+        ("changed", other, Some(("ring", "disc")), "DIVERGENT", "differ"),
+        // This program always writes what a command read, so an entry of it without that has lost something.
+        ("own", now, None, "NOT_REPLAYABLE", "did not keep its inputs"),
+    ];
+    for (name, registry, change, outcome, why) in cases {
+        let copy = base.join(name).join("p");
+        std::fs::create_dir(base.join(name)).unwrap();
+        copy_dir(&empty.join("p"), &copy);
+        copy_dir(&blobs, &copy.join("blobs"));
+        append_as(&copy, "main", &like, None, by(PrincipalKind::Script, &like), registry, |events| {
+            if let Some((from, to)) = change {
+                edit(events, from, to);
+            }
+        });
+        let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
+        let item = list(&report, "entries").last().unwrap();
+        assert_eq!(at(item, &["outcome"]), outcome, "{name}: {item:?}");
+        let CValue::Obj(fields) = item else { panic!() };
+        assert_eq!(fields.contains_key("ids_from_events"), name != "own", "{item:?}");
+        assert!(format!("{item:?}").contains(why) && format!("{:?}", fields).contains(&at(item, &["command"])));
+        assert_eq!(format!("{report:?}").contains("which were taken from the events"), name != "own", "{report:?}");
+    }
+    assert!(!points.is_empty());
+}
+
 /// An entry of another version of the program: a call that this one refuses says nothing about it, and a difference
 /// names the version. Under the version of this program both are differences.
 #[test]

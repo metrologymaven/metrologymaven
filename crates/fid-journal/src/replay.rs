@@ -195,6 +195,13 @@ fn result() -> CValue {
             ("reason", string("Why the outcome is not IDENTICAL.")),
             ("events_compared", flag("The events were compared with the recorded ones, bit by bit.")),
             ("events_differ", flag("The compared events differ.")),
+            (
+                "ids_from_events",
+                number(
+                    "Only for an entry of an older version that kept no inputs: how many new IDs were taken from its \
+                     events. Everything else was calculated again.",
+                ),
+            ),
         ]),
     );
     let other = || {

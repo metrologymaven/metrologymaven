@@ -471,6 +471,10 @@ pub fn differs(mut draft: EntryDraft, entry: &VerifiedEntry) -> Result<Vec<Strin
     draft.manifests = header.manifests;
     // The commit stage puts it in, and not the command.
     draft.promoted = header.promoted;
+    // An entry from before there were replay records has none to compare.
+    if let (DraftBody::Command(c), None) = (&mut draft.body, entry.payload().values.get(&Field::Replay)) {
+        c.replay = None;
+    }
     let mut salts = entry.payload().recorded_salts();
     let built = build(&draft, header.seq, header.prev, &mut salts)
         .map_err(|e| NotRun::Failed(invariant(&format!("the entry cannot be built again: {e}"))))?;
