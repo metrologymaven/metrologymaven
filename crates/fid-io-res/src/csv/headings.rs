@@ -23,6 +23,8 @@ enum Name {
     /// The smallest or the largest allowed value, or the smallest or largest one that was measured. No table says
     /// which, so none is read.
     Extreme,
+    /// The characteristic, beside a column of its number and if nothing else names it.
+    Label,
     /// The part; if several columns can say it, the one with the smallest number that has cells does. `Part no` is
     /// that of the drawing beside a serial number.
     Part(u8),
@@ -72,7 +74,7 @@ fn words(heading: &str) -> (String, Option<String>) {
 }
 
 /// What each heading can say, in English, German, French, Spanish and Italian.
-const NAMES: [(Name, &str); 20] = [
+const NAMES: [(Name, &str); 21] = [
     (
         Name::Is(Field::CharacteristicId),
         "characteristic id|char id|characteristic no|characteristic number|characteristic nr|char no|char nr|char #|dim no|\
@@ -81,10 +83,11 @@ const NAMES: [(Name, &str); 20] = [
     ),
     (
         Name::Is(Field::CharacteristicName),
-        "characteristic|characteristic name|name|char|char name|dimension|dim|measurand|merkmal|merkmalname|merkmalsname|\
+        "characteristic|characteristic name|char|char name|dimension|dim|measurand|merkmal|merkmalname|merkmalsname|\
          merkmalsbezeichnung|pr\u{fc}fmerkmal|ma\u{df}|cote|caract\u{e9}ristique|caracteristica|caracter\u{ed}stica|\
          caratteristica",
     ),
+    (Name::Label, "name|bezeichnung"),
     (Name::Feature, "feature|feature name|element|elementname"),
     (Name::Axis, "axis|ax|achse|axe|eje|asse"),
     (
@@ -151,7 +154,15 @@ fn name(words: &str) -> Option<Name> {
 pub(super) fn measure(cell: &str) -> (&str, Option<&str>) {
     let cell = cell.trim();
     let bare = cell.strip_prefix('\'').filter(|rest| rest.starts_with(['+', '-'])).unwrap_or(cell);
-    let end = bare.find(|c: char| !matches!(c, '0'..='9' | '+' | '-' | '.' | ',')).unwrap_or(bare.len());
+    let plain = |text: &str| text.find(|c: char| !matches!(c, '0'..='9' | '+' | '-' | '.' | ',')).unwrap_or(text.len());
+    let mut end = plain(bare);
+    // `3e-5 mm`.
+    if let Some(exponent) = bare.get(end..).and_then(|rest| rest.strip_prefix(['e', 'E'])) {
+        let sign = usize::from(exponent.starts_with(['+', '-']));
+        let digits = exponent.get(sign..).unwrap_or_default();
+        let digits = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+        end += if digits > 0 { 1 + sign + digits } else { 0 };
+    }
     let (number, unit) = bare.split_at(end);
     if number.contains(|c: char| c.is_ascii_digit()) && !unit.trim().is_empty() && is_unit(unit) {
         (number, Some(unit.trim()))
@@ -303,23 +314,87 @@ pub(super) fn canonical(unit: &str) -> (String, bool) {
     }
 }
 
-/// A unit of a column of units as this program writes it: `MM` and `Millimeter` are mm, `Inches` is in. Other
-/// known units stay as they are. `None` for a word that is no unit.
-pub(super) fn unit_as_read(text: &str) -> Option<String> {
-    const OTHERS: &str =
-        "nm|dm|km|mrad|rad|grad|gon|sec|arcmin|arcsec|min|s|ms|h|g|kg|mg|t|n|kn|mn|n\u{b7}m|n*m|nm|ncm|\
-        pa|kpa|mpa|bar|mbar|psi|n/mm\u{b2}|n/mm2|mm\u{b2}|mm2|cm\u{b2}|cm2|m\u{b2}|m2|mm\u{b3}|mm3|cm\u{b3}|cm3|l|ml|\
-        %|\u{2030}|ppm|\u{b0}c|\u{b0}f|k|c|hrc|hrb|hra|hb|hbw|hv|db|db(a)|v|mv|a|ma|w|kw|hz|khz|rpm|1/min|j|pcs|pc|st|\
-        stk|ea|count|1|-|m/s|mm/s|m/s\u{b2}|lb|lbs|lbf|oz|in-lb|ft-lb|\u{b5}in|uin";
+/// What a cell of a column of units says.
+pub(super) enum UnitWord {
+    /// That there is none.
+    None,
+    /// A unit as this program writes it: `MM` and `Millimeter` are mm, `Inches` is in. Other known ones stay.
+    Known(String),
+    /// A word that is no known unit. It is kept, and nothing is converted by it.
+    Kept(String),
+    /// Nearly a length or an angle, such as `mmm` or `inhc`.
+    Misspelled,
+}
+
+pub(super) fn unit_word(text: &str) -> UnitWord {
+    const OTHERS: &str = "nm|dm|km|mrad|rad|arcmin|arcsec|sec|min|s|ms|h|g|kg|mg|t|n|kn|mn|nmm|ncm|knm|n\u{b7}m|n*m|n.m|\
+        kn\u{b7}m|kgf|pa|kpa|mpa|gpa|bar|mbar|psi|n/mm\u{b2}|n/mm2|mm\u{b2}|mm2|mm^2|cm\u{b2}|cm2|m\u{b2}|m2|mm\u{b3}|mm3|\
+        cm\u{b3}|cm3|l|ml|%|\u{2030}|ppm|\u{b0}c|\u{b0}f|k|c|deg c|deg f|hrc|hrb|hra|hrbw|hb|hbw|hv|hv1|hv10|hv30|shore a|\
+        shore d|sha|shd|db|db(a)|v|mv|a|ma|w|kw|ohm|\u{3c9}|\u{2126}|hz|khz|rpm|1/min|j|pcs|pc|st|stk|ea|count|1|m/s|mm/s|\
+        m/s\u{b2}|mm/m|\u{b5}m/m|\u{3bc}m/m|um/m|lb|lbs|lbf|oz|in-lb|ft-lb|in-lbs|ft-lbs|\u{b5}in|\u{3bc}in|uin";
     let text = text.trim();
-    let (length, is_length) = canonical(text);
+    // `[mm]` and `(mm)`.
+    let inside = [('[', ']'), ('(', ')')].iter().find_map(|(a, b)| text.strip_prefix(*a)?.strip_suffix(*b));
+    let text = inside.unwrap_or(text).trim();
     let lower = text.trim_end_matches('.').to_lowercase();
+    if text.is_empty() || is_one_of(&lower, "none|n/a|na|-|--|\u{2013}|\u{2014}|keine|kein|no unit|ohne") {
+        return UnitWord::None;
+    }
+    let (length, is_length) = canonical(text);
     if is_length {
-        Some(length)
-    } else if is_one_of(&lower, "\u{b0}|deg|degs|degree|degrees") {
-        Some("deg".to_owned())
+        return UnitWord::Known(length);
+    }
+    if is_one_of(&lower, "\u{b0}|deg|degs|degree|degrees") {
+        return UnitWord::Known("deg".to_owned());
+    }
+    if is_one_of(&lower, OTHERS) {
+        return UnitWord::Known(text.to_owned());
+    }
+    const SPELLED: [&str; 12] = [
+        "mm",
+        "inch",
+        "inches",
+        "zoll",
+        "micron",
+        "microns",
+        "millimeter",
+        "millimetre",
+        "millimeters",
+        "degree",
+        "degrees",
+        "\u{b5}m",
+    ];
+    if SPELLED.iter().any(|unit| nearly(&lower, unit)) {
+        UnitWord::Misspelled
     } else {
-        is_one_of(&lower, OTHERS).then(|| text.to_owned())
+        UnitWord::Kept(text.to_owned())
+    }
+}
+
+/// Whether two words differ by one letter that is missing, too many, another one, or by two that changed places.
+fn nearly(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let same = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+    let (rest_a, rest_b) = (a.get(same..).unwrap_or_default(), b.get(same..).unwrap_or_default());
+    let behind = |a: &[char], n: usize| a.get(n..).map(<[char]>::to_vec);
+    match (rest_a, rest_b) {
+        ([], []) => true,
+        // Two letters are too few for another one in their place: `cm`, `Hm`.
+        (x, y) if x.len() == y.len() => {
+            b.len() > 2 && behind(x, 1) == behind(y, 1)
+                || matches!((x, y), ([a, b, x @ ..], [c, d, y @ ..]) if (a, b) == (d, c) && x == y)
+        }
+        (x, y) if x.len() == y.len() + 1 => behind(x, 1).as_deref() == Some(y),
+        (x, y) if x.len() + 1 == y.len() => b.len() > 2 && behind(y, 1).as_deref() == Some(x),
+        _ => false,
+    }
+}
+
+/// [`unit_word`], if it is known.
+pub(super) fn unit_as_read(text: &str) -> Option<String> {
+    match unit_word(text) {
+        UnitWord::Known(unit) => Some(unit),
+        _ => None,
     }
 }
 
@@ -486,6 +561,7 @@ pub(super) fn recognise(
     let (mut extremes, mut tolerances) = (Vec::new(), Vec::new());
     let mut result: Option<&Heading> = None;
     let mut parts: Vec<(u8, &Heading)> = Vec::new();
+    let mut labels: Vec<&Heading> = Vec::new();
     let (mut feature, mut axis): (Option<&Heading>, Option<&Heading>) = (None, None);
     // What an earlier reading says needs no name.
     for heading in headings.iter().filter(|_| given.is_none()) {
@@ -508,6 +584,10 @@ pub(super) fn recognise(
                 if let Some(other) = feature.replace(heading) {
                     return Err(both(other, heading, "feature"));
                 }
+                continue;
+            }
+            Some(Name::Label) => {
+                labels.push(heading);
                 continue;
             }
             Some(Name::Axis) => {
@@ -544,6 +624,14 @@ pub(super) fn recognise(
         let second = columns.get(&Field::CharacteristicName).copied().or(axis);
         together = second.map(|_| feature);
         columns.insert(Field::CharacteristicName, second.unwrap_or(feature));
+    }
+    // `Name` can also be that of the operator, so only right behind the number of the characteristic.
+    if let (Some(id), [label], false) =
+        (columns.get(&Field::CharacteristicId), labels.as_slice(), columns.contains_key(&Field::CharacteristicName))
+    {
+        if label.column == id.column + 1 {
+            columns.insert(Field::CharacteristicName, label);
+        }
     }
     if let Some(reading) = given {
         let at =
@@ -608,10 +696,12 @@ pub(super) fn recognise(
     let limits: Vec<&Heading> =
         [Field::LowerLimit, Field::UpperLimit].iter().filter_map(|f| columns.get(f).copied()).collect();
     let value = |row: &Row, heading: &Heading| -> Option<f64> {
-        row.cells.get(&heading.column)?.trim().replace(',', ".").parse().ok()
+        measure(row.cells.get(&heading.column)?).0.replace(',', ".").parse().ok()
     };
     let nominal = columns.get(&Field::Nominal).copied();
     let actual = columns.get(&Field::Actual).copied();
+    // Rows without a nominal are judged by their values, also below a heading for one.
+    let has_nominal = |r: &Row| nominal.is_some_and(|h| value(r, h).is_some());
     // Whether the limits of a row are deviations (true), limits of the size (false), or do not show it.
     let deviations = |r: &Row| -> Option<bool> {
         let [low, high] = [Field::LowerLimit, Field::UpperLimit].map(|f| value(r, columns.get(&f)?));
@@ -643,7 +733,7 @@ pub(super) fn recognise(
         }
         (deviation, _) => deviation.is_some(),
     };
-    if nominal.is_none() && !limits.is_empty() {
+    if !data.iter().any(has_nominal) && !limits.is_empty() {
         // Without a nominal only the values can show it. One limit alone does not: 0.21 with an upper limit of
         // 0.02 is a flatness that is out of tolerance.
         let far = |r: &Row| {
@@ -674,6 +764,27 @@ pub(super) fn recognise(
             // No row has two limits that show it.
             (None, None) => data.iter().filter_map(far).any(|(_, v, largest)| v.abs() > 10.0 * largest),
         };
+    }
+    // Some rows have a nominal and some do not: 10.01 between -0.05 and 0.05 needs none to be seen.
+    let alone = |r: &&Row| {
+        let [Some(low), Some(high)] = [Field::LowerLimit, Field::UpperLimit].map(|f| value(r, columns.get(&f)?)) else {
+            return false;
+        };
+        let largest = low.abs().max(high.abs());
+        !has_nominal(r)
+            && low < 0.0
+            && high > 0.0
+            && actual.and_then(|h| value(r, h)).is_some_and(|v| v.abs() > 10.0 * largest)
+    };
+    if let (false, true, Some(row)) = (are_deviations, data.iter().any(has_nominal), data.iter().find(alone)) {
+        if let Some(limit) = line_of(false) {
+            return Err(refused(format!(
+                "the limits in line {} look like allowed deviations, and those in line {limit} like limits.\nWrite the \
+                 limits themselves in every row",
+                row.line
+            )));
+        }
+        are_deviations = true;
     }
     if are_deviations {
         tolerances.extend(limits.iter().map(|h| h.text.clone()));
@@ -734,9 +845,13 @@ pub(super) fn recognise(
         }
     }
 
+    let mut whole = None;
     // `Bore,10,01` below Characteristic, Part and Actual: the part can be the whole number.
     if let (map::Delimiter::Comma, true, Some(actual)) = (delimiter, marked.is_empty(), actual) {
-        let digits = |c: &str| c.trim().bytes().all(|b| b.is_ascii_digit());
+        let digits = |c: &str| {
+            let whole = measure(c).0.trim_start_matches(['+', '-']);
+            !whole.is_empty() && whole.bytes().all(|b| b.is_ascii_digit())
+        };
         let named = [Field::CharacteristicId, Field::CharacteristicName];
         let is_name = |h: &Heading| {
             named.iter().any(|f| columns.get(f).is_some_and(|n| n.column == h.column))
@@ -745,7 +860,20 @@ pub(super) fn recognise(
         let before =
             headings.iter().find(|h| h.column + 1 == actual.column && !is_name(h) && !of_numbers.contains(&h.column));
         let all = |h: &Heading| cells(h.column).next().is_some() && cells(h.column).all(digits);
-        if let Some(before) = before.filter(|h| !native && all(h) && all(actual)) {
+        // `01` is written behind a comma. `45` or `12` is an ordinary value too.
+        let split = |c: &str| measure(c).0.len() > 1 && measure(c).0.starts_with('0');
+        let signed = |c: &str| c.trim().starts_with(['+', '-']);
+        let before = before.filter(|h| !native && all(h) && all(actual));
+        if let Some(before) = before.filter(|h| !cells(actual.column).any(split) && !cells(h.column).any(signed)) {
+            let example =
+                (cells(before.column).next().unwrap_or_default(), cells(actual.column).next().unwrap_or_default());
+            whole = Some(format!(
+                "no number has a decimal point. If {},{} is one number with a decimal comma, this table is read wrongly: \
+                 export it with semicolons",
+                example.0.chars().take(20).collect::<String>(),
+                example.1.chars().take(20).collect::<String>()
+            ));
+        } else if let Some(before) = before {
             return Err(refused(format!(
                 "no number has a decimal point, and \"{}\" in front of \"{}\" has only digits: together they can be one \
                  number with a decimal comma.\nExport the table with semicolons between the columns, or write the \
@@ -783,8 +911,11 @@ pub(super) fn recognise(
         let named = if *mark == ',' { "comma" } else { "point" };
         // `1.234` alone can also be one thousand two hundred and thirty-four.
         let mut all = of_numbers.iter().flat_map(|c| cells(*c)).filter(|c| c.contains(*mark)).peekable();
-        let note =
-            if all.peek().is_some() && all.all(|c| thousands(c, *mark)) { ", not a number of thousands" } else { "" };
+        let note = if all.peek().is_some() && all.all(|c| thousands(measure(c).0, *mark)) {
+            ", not a number of thousands"
+        } else {
+            ""
+        };
         format!("decimal {named}, so {example} is {}{note}", example.replace(',', "."))
     }));
     for piece in pieces {
@@ -797,6 +928,7 @@ pub(super) fn recognise(
         line.push_str(&piece);
     }
     said.push(("columns_recognised", line));
+    said.extend(whole.map(|text| ("comma_unclear", text)));
     let mut say = |code, names: Vec<String>, why: &str| {
         for some in names.get(..names.len().min(NAMED)).unwrap_or_default().chunks(4) {
             said.push((code, format!("{}: {why}", quoted(some.iter().map(|n| n.chars().take(25).collect())))));

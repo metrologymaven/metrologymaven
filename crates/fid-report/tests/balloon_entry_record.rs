@@ -575,11 +575,20 @@ fn a_journal_of_several_actors_replays() {
     second.insert("id".into(), CValue::Str("019a9f00-0000-7000-8000-0000000000ff".into()));
     p.run(Principal::Human, &second).unwrap();
     assert_eq!(replay(&p.journal, p.env()).outcome, ReplayOutcome::Identical);
-    // What a trial says holds: nobody voids on a branch that is not their own.
+    // A trial says the same as the call that follows it.
     let mut void = p.step("ac6_void");
-    for dry in [true, false] {
-        void.insert("dry_run".into(), CValue::Bool(dry));
+    for reading in ["019a9f00-0000-7000-8000-0000000000ff", st(&step["id"])] {
+        set_in(&mut void, "reading", reading);
+        void.insert("dry_run".into(), CValue::Bool(true));
         let before = p.state();
-        assert!(p.run(Principal::Script, &void).is_ok() || p.state() == before);
+        let trial = p.run(Principal::Script, &void).map(drop).map_err(|e| e.code());
+        assert_eq!(p.state(), before);
+        void.insert("dry_run".into(), CValue::Bool(false));
+        assert_eq!(p.run(Principal::Script, &void).map(drop).map_err(|e| e.code()), trial, "{reading}");
     }
+}
+
+fn set_in(step: &mut Map, key: &str, value: &str) {
+    let Some(CValue::Obj(params)) = step.get_mut("params") else { panic!("params") };
+    params.insert(key.into(), CValue::Str(value.into()));
 }

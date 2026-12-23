@@ -118,9 +118,9 @@ impl Cell {
     }
 }
 /// What a number format puts beside the number and a reader of the sheet sees: a percent sign, which also makes the
-/// number 100 times as large, or a text such as a unit.
+/// number 100 times as large, a comma that makes it 1000 times smaller, or a text such as a unit.
 fn shows_more(format: &str) -> Option<String> {
-    let (mut quoted, mut seen, mut percent) = (false, String::new(), false);
+    let (mut quoted, mut seen, mut percent, mut scaled) = (false, String::new(), false, false);
     let mut chars = format.chars();
     // Only the part for positive numbers.
     while let Some(c) = chars.next() {
@@ -129,12 +129,22 @@ fn shows_more(format: &str) -> Option<String> {
             ';' if !quoted => break,
             '\\' if !quoted => seen.extend(chars.next()),
             '%' if !quoted => percent = true,
+            // `[$in]` and `[$€-407]` are texts, `[Red]` and `[>5]` are none.
+            '[' if !quoted => {
+                let inside: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                if let Some(text) = inside.strip_prefix('$') {
+                    seen.push_str(text.split('-').next().unwrap_or_default());
+                }
+            }
+            '0' | '#' | '?' if !quoted => scaled = false,
+            ',' if !quoted => scaled = true,
             _ if quoted => seen.push(c),
             _ => {}
         }
     }
     let seen = seen.trim().to_owned();
     match (percent, seen.is_empty()) {
+        _ if scaled => Some("a comma for thousands left out".to_owned()),
         (true, _) => Some("%".to_owned()),
         (false, false) => Some(seen),
         (false, true) => None,
@@ -150,6 +160,10 @@ pub(super) fn shown_number(stored: &str) -> Option<String> {
         return None;
     }
     let value = text.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    // A whole number with so many digits is the number of a part and no measured value.
+    if value.fract() == 0.0 && value.abs() >= 1e15 {
+        return None;
+    }
     let rounded = format!("{value:.14e}");
     let (mantissa, exponent) = rounded.split_once('e')?;
     let exponent = exponent.parse::<i32>().ok()?;

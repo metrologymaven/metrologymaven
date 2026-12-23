@@ -77,21 +77,22 @@ A table needs the characteristic and the measured value. Several parts need a co
 - `TRUE`, `FALSE` or an error of the workbook, such as `#N/A`, in a column that is read.
 - A lower limit that is above the upper one.
 - A text such as `1,234` in a column whose other cells are numbers.
-- A table with commas between the columns in which no number has a decimal point, if digits stand behind a column of numbers or in front of the measured value: the comma can be the decimal mark.
-- A word in the column of units that is no known unit. `MM`, `Inches` and `micron` are read as mm, in and um, and the answer says so.
+- A table with commas between the columns in which no number has a decimal point, if digits stand behind a column of numbers, or in front of a measured value such as `01`: the comma can be the decimal mark. With whole numbers such as `1,45` the answer only points it out.
+- A word in the column of units that is nearly a length or an angle, such as `mmm` or `inhc`. `MM`, `Inches` and `micron` are read as mm, in and um, and the answer says so. `none` and `n/a` mean no unit. Any other word is kept and named.
+- A number that the workbook shows with another length than the row has, as `0.394 in` in a table in mm, or with a percent sign beside the unit %.
 - A number whose own unit, as in `0.394 in`, is not that of its row.
 
 ## What the answer points out
 
 - Several units in one table: how many results have which, and one row of each.
 - Results without a unit because their names are those of angles.
-- Numbers of a workbook with more than 15 digits. A workbook stores a typed 9.95 as 9.949999999999999; the import reads 9.95, as the spreadsheet shows it.
-- Hidden rows, columns and sheets, which are read, and formats that show a percent sign or a text beside a number.
+- Numbers of a workbook with more than 15 digits. A workbook stores a typed 9.95 as 9.949999999999999; the import reads 9.95, as the spreadsheet shows it. Whole numbers with 16 digits or more, such as serial numbers, keep all digits.
+- Hidden rows, columns and sheets, which are read, and each format that shows a percent sign, a scale or a text beside a number.
 - A line above the table that names a unit in words that are not understood.
 
 ## Tables from this program
 
-The CSV files that `fid report export-csv` writes can be read again. Take the one with the characteristics (`…-01.csv`): it has the limits in columns of their own. The column `Limits` of the other one, with texts such as `min 4.95 mm, max 5.05 mm`, is not read.
+The CSV files that `fid report export-csv` writes can be read again. Take the one whose headings start with `Characteristic ID,Name`: it has the limits in columns of their own. In the others the limits stand in one text, such as `min 4.95 mm, max 5.05 mm`, which is not read. The names come back as the report has them, with the part inside (`Bore, part 1`). A report with several stages or several units side by side has several columns of measured values and is refused.
 
 ## A map for other tables
 

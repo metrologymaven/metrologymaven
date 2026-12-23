@@ -65,10 +65,11 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
             "the cell is a text and the others of the column are numbers, so 1,234 can be 1.234 or 1234. Type it as a number"
         }
         "unit_unknown" => {
-            "this is no unit that the program knows. Correct it, or say with --map which column holds what: a map takes \
-             units as they are"
+            "this is nearly a unit of length or an angle. Correct it, or say with --map which column holds what: a map \
+             takes units as they are"
         }
-        "unit_in_cell" | "unit_in_format" => "write one unit for the row, in the heading or in a column Unit",
+        "unit_in_cell" => "write one unit for the row, in the heading or in a column Unit",
+        "unit_in_format" => "give the row the unit that the sheet shows, or the cell the format of a plain number",
         "limits_reversed" => "correct the row, or leave such rows out with --skip-bad-rows",
         "reading_of_another_file" => {
             "the file is not the one that this reading was shown for. Import it without --reading to see how it is read"
@@ -142,8 +143,8 @@ pub fn units_line(units: &BTreeMap<String, (usize, String)>) -> Option<String> {
     let mut all: Vec<_> = units.iter().map(|(unit, (n, _))| (*n, unit.as_str())).collect();
     all.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     let name = |unit: &str| if unit.is_empty() { "without a unit".to_owned() } else { unit.chars().take(20).collect() };
-    let shown: Vec<String> = all.iter().take(8).map(|(n, unit)| format!("{} {n}", name(unit))).collect();
-    let more = if all.len() > 8 { ", ..." } else { "" };
+    let shown: Vec<String> = all.iter().take(15).map(|(n, unit)| format!("{} {n}", name(unit))).collect();
+    let more = if all.len() > 15 { format!(" and {} more units", all.len() - 15) } else { String::new() };
     (all.len() > 1).then(|| format!("units: {}{more}", shown.join(", ")))
 }
 impl Shown {
@@ -153,7 +154,7 @@ impl Shown {
         most: Option<(f64, String)>,
         units: &BTreeMap<String, (usize, String)>,
     ) -> Vec<String> {
-        let units = units.values().map(|(_, row)| row.clone()).take(if units.len() > 1 { 8 } else { 0 });
+        let units = units.values().map(|(_, row)| row.clone()).take(if units.len() > 1 { 15 } else { 0 });
         for row in most.map(|(_, row)| row).into_iter().chain(units) {
             if !rows.contains(&row) {
                 rows.push(row);

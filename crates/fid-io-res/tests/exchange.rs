@@ -1100,7 +1100,7 @@ fn what_a_workbook_hides_or_shows_otherwise_is_said() {
     assert!(hidden.contains("the first is row 3") && hidden.contains("the first at B1"), "{hidden}");
     let formats = notes(&batch, "cell_format");
     assert!(
-        formats.len() == 1 && formats[0].contains("1 numbers") && formats[0].contains("shown with \"%\""),
+        formats.len() == 1 && formats[0].contains("1 numbers") && formats[0].contains("shown with \"%\" in"),
         "{formats:?}"
     );
     assert_eq!(typed("typed_inch.xlsx").unwrap_err().code, "unit_in_format");
@@ -1110,6 +1110,13 @@ fn what_a_workbook_hides_or_shows_otherwise_is_said() {
 fn a_part_before_the_value_can_be_the_whole_number() {
     let e = by_headings("Characteristic,Part,Actual\nBore,10,01\n").unwrap_err();
     assert!(e.contains("\"Part\" in front of \"Actual\""), "{e}");
+    for split in ["Dev,-10,01", "Dev2,+0,5", "Bore,10,01 mm"] {
+        let e = by_headings(&format!("Characteristic,Part,Actual [mm]\n{split}\n")).unwrap_err();
+        assert!(e.contains("\"Part\" in front of \"Actual [mm]\""), "{split}: {e}");
+    }
+    // Whole numbers are ordinary values too: that they can be decimals stands beside them.
+    let (rows, said) = by_headings("Characteristic,Part,Actual,Unit\nHardness,1,45,HRC\n").unwrap();
+    assert!(rows[0].contains("45 HRC") && said.contains("If 1,45 is one number"), "{rows:?} {said}");
     by_headings("Characteristic,Part,Actual\nBore,10,1.0\n").unwrap();
     by_headings("Characteristic;Part;Actual\nBore;10;1\n").unwrap();
     by_headings("Char no,Actual\n5,10\n").unwrap();
@@ -1130,8 +1137,25 @@ fn units_of_a_column_are_counted_read_and_shown() {
     for part in ["O: measured 0.5 in", "P: measured 8 um", "R: measured 30 N\u{b7}m"] {
         assert!(rows.iter().any(|r| r.contains(part)), "{part}: {rows:?}");
     }
-    let e = by_headings("Feature;Actual;Unit\nA;1;mm\nB;2;foo\n").unwrap_err();
-    assert!(e.contains("unit_unknown 3"), "{e}");
+    // Nearly a length is a mistake, any other word is the unit of somebody.
+    for wrong in ["mmm", "inhc", "inchs", "Milimeter", "degre"] {
+        let e = by_headings(&format!("Feature;Actual;Unit\nA;1;mm\nB;2;{wrong}\n")).unwrap_err();
+        assert!(e.contains("unit_unknown 3"), "{wrong}: {e}");
+    }
+    for known in ["N.m", "Nmm", "HV10", "GPa", "deg C", "mm^2", "mm/m", "Shore A", "\u{3a9}", "cm", "um", "nm", "km"] {
+        let (rows, said) = by_headings(&format!("Feature;Actual;Unit\nB;2;{known}\n")).unwrap();
+        assert!(
+            rows[0].contains(&format!("2 {known} ")) && !said.contains("units_not_known"),
+            "{known}: {rows:?} {said}"
+        );
+    }
+    for none in ["none", "n/a", "-"] {
+        let (rows, said) = by_headings(&format!("Feature;Actual [mm];Unit\nB;2;{none}\nC;2;[mm]\n")).unwrap();
+        assert!(rows[0].starts_with("B - 2 - ") && rows[1].contains("2 mm"), "{none}: {rows:?}");
+        assert!(said.contains("unit_not_stated"), "{said}");
+    }
+    let (rows, said) = by_headings("Feature;Actual;Unit\nB;2;widgets\n").unwrap();
+    assert!(rows[0].contains("2 widgets") && said.contains("widgets: not known as units"), "{said}");
 }
 fn exchange_units(shown: &fid_io_res::exchange::Shown) -> Option<String> {
     fid_io_res::exchange::units_line(&shown.units)
@@ -1181,4 +1205,59 @@ fn tables_of_our_own_reports_can_be_read_again() {
     assert!(e.contains("unit_in_cell"), "{e}");
     let e = by_headings("Feature;Nominal;Actual\nA;10 mm;10\n").unwrap_err();
     assert!(e.contains("unit_in_cell"), "{e}");
+}
+
+/// The review of the fixes: a unit or an apostrophe in the cell hides no allowed deviation.
+#[test]
+fn deviations_with_a_unit_in_their_cells_are_no_limits() {
+    let head = "Characteristic;Part;Nominal;Lower limit;Upper limit;Actual";
+    for row in [
+        "10 mm;-0.05 mm;0.05 mm;10.01 mm",
+        "10 mm;'-0.05 mm;'+0.05 mm;10.01 mm",
+        "10 mm;0 mm;0.05 mm;10.01 mm",
+        ";-0.05 mm;0.05 mm;10.01 mm",
+        "10;'-0.05;'+0.05;10.01",
+    ] {
+        let (rows, said) = by_headings(&format!("{head}\nBore;1;{row}\n")).unwrap();
+        assert!(said.contains("tolerances_not_read") && !rows[0].contains("0.05"), "{row}: {rows:?}");
+    }
+    let (rows, _) = by_headings(&format!("{head}\nBore;1;10 mm;9.95 mm;10.05 mm;10.01 mm\n")).unwrap();
+    assert!(rows[0].contains("9.95") && rows[0].contains("10.05"), "{rows:?}");
+    // One row has a nominal and the other does not.
+    let e = by_headings(&format!("{head}\nBore;1;10;9.95;10.05;10.01\nPin;1;;-0.05;0.05;10.01\n")).unwrap_err();
+    assert!(e.contains("in line 3 look like allowed deviations"), "{e}");
+    by_headings(&format!("{head}\nBore;1;10;9.95;10.05;10.01\nOffset;1;;-0.05;0.05;0.06\n")).unwrap();
+    // Exponents, and the hint on thousands.
+    let (rows, _) = by_headings("Feature;Actual\nA;3e-5 mm\n").unwrap();
+    assert!(rows[0].contains("3e-5 mm"), "{rows:?}");
+    let (_, said) = by_headings("Feature;Actual\nA;1,234 mm\n").unwrap();
+    assert!(said.contains("not a number of thousands"), "{said}");
+}
+
+#[test]
+fn numbers_of_parts_keep_their_digits() {
+    let batch = typed("typed_serial.xlsx").unwrap();
+    let parts: Vec<_> = batch.transcription.results().iter().map(|r| r.part().unwrap().escaped()).collect();
+    assert_eq!(parts, ["1234567890123451", "1234567890123449"]);
+}
+
+#[test]
+fn every_format_that_shows_more_is_named_or_refused() {
+    assert_eq!(notes(&typed("typed_formats.xlsx").unwrap(), "cell_format").len(), 2);
+    for name in ["typed_bracket.xlsx", "typed_degrees.xlsx", "typed_sign.xlsx"] {
+        assert_eq!(typed(name).unwrap_err().code, "unit_in_format", "{name}");
+    }
+    // The unit of the caller counts too.
+    let given = Input { unit: Some("mm"), ..shop() };
+    let e = csv::import(&data("csv/in/typed_given.xlsx"), None, None, false, &given).unwrap_err();
+    assert_eq!(e.code, "unit_in_format");
+    assert_eq!(typed("typed_percent.xlsx").unwrap_err().code, "unit_in_format");
+}
+
+#[test]
+fn a_name_is_that_of_the_characteristic_only_beside_its_number() {
+    let (rows, _) = by_headings("Characteristic;Part;Actual [mm];Name\nBore;1;5;Miller\n").unwrap();
+    assert!(rows[0].starts_with("Bore 1 5 mm"), "{rows:?}");
+    let batch = csv::import(b"Char No;Part;Actual [mm];Name\n1;1;5;Miller\n", None, None, false, &shop()).unwrap();
+    assert!(!batch.shown.unwrap().rows[0].contains("Miller"));
 }

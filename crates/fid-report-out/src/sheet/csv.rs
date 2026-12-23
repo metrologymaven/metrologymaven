@@ -109,7 +109,7 @@ fn is_signed_number(text: &str) -> bool {
     let Some(rest) = text.strip_prefix(['+', '-']) else { return false };
     let (number, unit) = rest.split_once(' ').unwrap_or((rest, "mm"));
     let (whole, part) = number.split_once(['.', ',']).unwrap_or((number, "0"));
-    let digits = |s: &str| (1..=30).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let digits = |s: &str| (1..=15).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
     digits(whole)
         && digits(part)
         && matches!(unit, "mm" | "in" | "um" | "\u{b5}m" | "m" | "cm" | "deg" | "\u{b0}" | "rad")

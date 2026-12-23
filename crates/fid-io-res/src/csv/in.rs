@@ -678,7 +678,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let mut more_angles = BTreeSet::new();
     // Units that stand in the file in another way, and cells whose format shows something beside the number.
     let mut spelled: BTreeMap<String, String> = BTreeMap::new();
-    let mut formats: (usize, Option<String>) = (0, None);
+    let mut formats: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut kept_units: BTreeSet<String> = BTreeSet::new();
     let mut unknown_status: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows {
         let mut changed = 0;
@@ -702,6 +703,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             }
             // `5.01 mm` in a cell of numbers, as reports have it.
             let mut in_cells: Option<(Field, String)> = None;
+            let mut shown_beside: Vec<(String, String, String)> = Vec::new();
+            let mut no_unit = false;
             for &(c, i) in &slots {
                 let fail = || Error::malformed(place(i), format!("{}\n{}", c.field, says(i)));
                 let Some(raw) = row.cells.get(&i).filter(|s| !s.trim().is_empty()) else {
@@ -729,34 +732,33 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                     raw = number.to_owned();
                 }
                 if guessed && c.field == Field::Unit {
-                    let known = headings::unit_as_read(&raw).ok_or_else(|| Error {
-                        code: "unit_unknown",
-                        at: place(i),
-                        column: says(i),
-                    })?;
-                    if known != raw {
-                        spelled.entry(raw.chars().take(20).collect()).or_insert_with(|| known.clone());
+                    match headings::unit_word(&raw) {
+                        headings::UnitWord::None => {
+                            no_unit = true;
+                            continue;
+                        }
+                        headings::UnitWord::Known(known) => {
+                            if known != raw {
+                                spelled.entry(raw.chars().take(20).collect()).or_insert_with(|| known.clone());
+                            }
+                            raw = known;
+                        }
+                        headings::UnitWord::Kept(kept) => {
+                            kept_units.insert(kept.chars().take(20).collect());
+                            raw = kept;
+                        }
+                        headings::UnitWord::Misspelled => {
+                            return Err(Error { code: "unit_unknown", at: place(i), column: says(i) });
+                        }
                     }
-                    raw = known;
+                }
+                // The export of this program puts an apostrophe before a text that could be a formula.
+                if guessed && !workbook_input && c.field.field_type() != FieldType::Decimal {
+                    raw = out::unneutralise(&raw).to_owned();
                 }
                 let raw = &raw;
                 if let (Some(shown), FieldType::Decimal) = (row.more.get(&i), c.field.field_type()) {
-                    let wrong = headings::unit_as_read(shown).filter(|unit| canonical(unit).1);
-                    let table = unit_slot.and_then(|u| row.cells.get(&u)).cloned().or_else(|| unit_of_headings.clone());
-                    let mut same = false;
-                    if let (Some(unit), Some(table)) = (wrong, table.filter(|t| canonical(t).1)) {
-                        if !headings::same_unit(&unit, &table) {
-                            let column = format!("the sheet shows this number in {unit}, and the table is in {table}");
-                            return Err(Error { code: "unit_in_format", at: place(i), column });
-                        }
-                        same = true;
-                    }
-                    // `10.012 mm` in a table in mm says nothing new.
-                    if !same {
-                        formats.0 += 1;
-                        let shown: String = shown.chars().take(30).collect();
-                        formats.1.get_or_insert_with(|| format!("{raw} in {} is shown with {shown:?}", place(i)));
-                    }
+                    shown_beside.push((place(i), raw.clone(), shown.chars().take(30).collect::<String>()));
                 }
                 if guessed && workbook_input && c.field == Field::TimestampText && raw.parse::<f64>().is_ok() {
                     dates += 1;
@@ -819,7 +821,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 // An angle in a table in mm is not in mm.
                 let named = [Field::CharacteristicId, Field::CharacteristicName].map(|f| fields.get(&f));
                 let angle = turned || named.into_iter().flatten().any(|name| headings::is_angle(name));
-                if !(angle && canonical(unit).1) {
+                if !(angle && canonical(unit).1) && !no_unit {
                     of_table = !fields.contains_key(&Field::Unit);
                     fields.entry(Field::Unit).or_insert_with(|| unit.clone());
                 }
@@ -835,6 +837,29 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                         return Err(Error { code: "unit_in_cell", at: row.line.to_string(), column });
                     }
                 }
+            }
+            // What the sheet shows beside the number has to go with the unit of the row.
+            let angle = turned
+                || [Field::CharacteristicId, Field::CharacteristicName]
+                    .iter()
+                    .filter_map(|f| fields.get(f))
+                    .any(|name| headings::is_angle(name));
+            let given = input.unit.filter(|_| !angle);
+            let unit = fields.get(&Field::Unit).map(String::as_str).or(given).map(|u| canonical(u).0);
+            for (at, number, shown) in shown_beside {
+                let words = shown.split_whitespace().chain([shown.trim()]);
+                let beside =
+                    words.filter_map(headings::unit_as_read).find(|u| canonical(u).1 || u == "deg" || u == "%");
+                match (&beside, &unit) {
+                    (Some(beside), Some(unit)) if canonical(beside).0 == *unit && beside != "%" => continue,
+                    (Some(beside), Some(unit)) if canonical(beside).1 || beside == "deg" || unit == "%" => {
+                        let column =
+                            format!("the sheet shows {number} with {shown}, and the unit of the row is {unit}");
+                        return Err(Error { code: "unit_in_format", at, column });
+                    }
+                    _ => {}
+                }
+                formats.entry(shown).or_insert_with(|| (0, format!("{number} in {at}"))).0 += 1;
             }
             let limit = |f| fields.get(&f).and_then(|v: &String| v.trim().parse::<f64>().ok());
             if let (Some(low), Some(high)) = (limit(Field::LowerLimit), limit(Field::UpperLimit)) {
@@ -904,11 +929,21 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         let more = if spelled.len() > 8 { ", ..." } else { "" };
         warnings.push(("units_read_as", format!("{}{more}", all.join(", "))));
     }
-    if let (n, Some(first)) = &formats {
-        let text = format!(
-            "{n} numbers have a format that shows more than the number, the first: {first}. The number is read"
-        );
+    for (shown, (n, first)) in formats.iter().take(8) {
+        let text =
+            format!("{n} numbers are shown with {shown:?} in the workbook, the first is {first}. The number is read");
         warnings.push(("cell_format", text));
+    }
+    if formats.len() > 8 {
+        warnings
+            .push(("cell_format", format!("and {} more formats that show more than the number", formats.len() - 8)));
+    }
+    if !kept_units.is_empty() {
+        let all: Vec<&str> = kept_units.iter().take(8).map(String::as_str).collect();
+        let more = if kept_units.len() > 8 { ", ..." } else { "" };
+        let text =
+            format!("{}{more}: not known as units. They are kept, and nothing is converted by them", all.join(", "));
+        warnings.push(("units_not_known", text));
     }
     for (name, (line, unit)) in &angles {
         let name: String = name.chars().take(60).collect();
