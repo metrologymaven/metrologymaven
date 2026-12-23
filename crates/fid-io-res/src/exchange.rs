@@ -324,8 +324,8 @@ impl Input<'_> {
                     }
                 };
                 let text = format!(
-                    "{without} of {total} results have no unit, so their numbers are compared with their limits as they are \
-                     written and go into no statistics: {why}, or leave them as they are"
+                    "{without} of {total} results have no unit: they are in no statistics, and limits are compared as \
+                     written; {why}"
                 );
                 let mut said = vec![("unit_not_stated", text)];
                 said.extend(angles_named(&named));

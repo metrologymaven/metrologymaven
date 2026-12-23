@@ -106,6 +106,8 @@ fn a_table_without_any_unit_can_be_imported_and_not_averaged() {
     assert_eq!(units.len(), 2);
     assert!(units.iter().all(|u| *u == (Null, Null, false)));
     assert!(warning(&answer)[0].1.starts_with("2 of 2 results"), "{answer:?}");
+    // The last words of the advice are there.
+    assert!(warning(&answer)[0].1.ends_with("undo this one first if it is stored"), "{answer:?}");
     let options = [("name", s("all")), ("order", s("part-sequence"))];
     let set = text_at(&lab.ok("stats.save_dataset@1", &options), &["id"]).unwrap();
     let summary = lab.ok("stats.compute_summary@1", &[("dataset", s(&set))]);
