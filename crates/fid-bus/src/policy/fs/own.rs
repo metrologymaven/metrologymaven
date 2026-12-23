@@ -620,8 +620,7 @@ fn idle_limits(limit: &Limit, file: &str) -> Vec<String> {
 
 /// The keys in the machine settings that no setting has and that were probably meant for the bus, with the setting that
 /// was. A limit under a misspelled name limits nothing, and the administrator has to hear of it. The settings of other
-/// parts of the program are unknown here too, so a key outside `bus.` counts only if it is a slip away from one of these,
-/// or one without its `bus.`.
+/// parts of the program are unknown here too, so a key outside `bus.` counts only if it is a slip away from one of these.
 fn unknown_keys(warnings: &[SettingWarning], file: &str) -> Vec<String> {
     let declared = super::fs_settings().into_iter().chain(crate::policy::egress::egress_settings());
     let known: Vec<&str> = declared.map(|d| d.key).collect();
@@ -629,7 +628,7 @@ fn unknown_keys(warnings: &[SettingWarning], file: &str) -> Vec<String> {
         let far = |k: &&&str| levenshtein(key, k);
         known.iter().min_by_key(far).filter(|k| far(k) * 3 <= k.chars().count())
     };
-    let is_slip = |key: &str| known.iter().any(|k| levenshtein(key, k) <= 2 || k.strip_prefix("bus.") == Some(key));
+    let is_slip = |key: &str| known.iter().any(|k| levenshtein(key, k) <= 2);
     let strange = warnings.iter().filter(|w| w.scope == Scope::Machine && w.reason == WarningReason::UnknownKey);
     strange
         .filter_map(|w| match &w.key {
@@ -639,7 +638,7 @@ fn unknown_keys(warnings: &[SettingWarning], file: &str) -> Vec<String> {
             }
             Some(_) => None,
             None => Some(format!(
-                "{file}: a name in it cannot be that of a setting, so it has no effect; a name has only a-z, 0-9, _ and dots"
+                "{file}: a name in it cannot be that of a setting, so it has no effect; a name is like bus.folder_limit, of a-z, 0-9 and _ with a dot between its parts"
             )),
         })
         .collect()
@@ -1210,14 +1209,17 @@ mod tests {
         let limits = notes(r#""bus.folder_limits":["/data"],"desk.colour":"red""#);
         assert!(limits.contains("no setting bus.folder_limits") && limits.ends_with("did you mean bus.folder_limit?"));
         assert!(!limits.contains("desk"));
-        for slip in ["buss.folder_limit", "folder_limit", "bis.folder_limits"] {
+        for slip in ["buss.folder_limit", "bis.folder_limits"] {
             let told = notes(&format!(r#""{slip}":["/data"]"#));
             assert!(told.contains(slip) && told.ends_with("did you mean bus.folder_limit?"), "{told}");
         }
         assert_eq!(notes(r#""doc.folder_limit_of_parts":["/data"]"#), "");
         let other = notes(r#""bus.weather":"fair""#);
         assert!(other.contains("no setting bus.weather") && !other.contains("did you mean"), "{other}");
-        assert!(notes(r#""bus.folder-limit":["/data"]"#).contains("a name in it cannot be that of a setting"));
+        for no_name in ["bus.folder-limit", "folder_limit"] {
+            let told = notes(&format!(r#""{no_name}":["/data"]"#));
+            assert!(told.contains("a name in it cannot be that of a setting"), "{told}");
+        }
         // Every setting of the bus is known.
         assert_eq!(notes(r#""bus.folder_limit":"any","bus.egress_destinations":[]"#), "");
     }
