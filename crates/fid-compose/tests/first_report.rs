@@ -584,7 +584,7 @@ fn a_report_stays_the_same_until_the_project_changes() {
     assert_ne!(export("3.pdf").0, first.0);
 }
 
-/// A person sees on the page that a character has no glyph, and that a page between others was left empty.
+/// A person sees on the page that a character has no glyph. A page that nobody put anything on is not printed.
 #[test]
 fn what_the_pdf_cannot_show_is_said_on_the_page() {
     let pc = Computer::new("glyphs");
@@ -596,10 +596,13 @@ fn what_the_pdf_cannot_show_is_said_on_the_page() {
     pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "g.pdf"]);
     let pages = pdf_pages(&std::fs::read(pc.base.join("out/g.pdf")).unwrap());
     assert!(pages[0].contains("a box stands for each of them: U+5B54, U+5F84."), "{}", pages[0]);
-    // The first page and the last one have something on them.
-    let empty: Vec<bool> = pages.iter().map(|p| p.contains("This page of the report is empty.")).collect();
-    assert_eq!(empty.iter().filter(|e| **e).count(), 1, "{pages:?}");
-    assert!(!empty[0] && !empty[pages.len() - 1], "{pages:?}");
+    for page in &pages {
+        assert!(!page.contains("empty") && page.split_whitespace().count() > 20, "{pages:?}");
+    }
+    // A browser shows all pages below each other, so the word would stand above what the next one has.
+    for (format, shown) in all_formats(&pc, &id, "pages") {
+        assert!(!shown.contains("is empty"), "{format}: {shown}");
+    }
 }
 
 /// A report of a project without anything to show says what to do.
@@ -675,6 +678,12 @@ fn a_scan_comparison_is_in_the_report() {
     let shown = pdf_words(&std::fs::read(pc.base.join("out/bare.pdf")).unwrap());
     assert!(shown.contains("Scan comparison 1 of 1"), "{shown}");
     assert!(!shown.contains("This page of the report is empty") && !shown.contains("Nothing has been"), "{shown}");
+    // Nor is the page of a template that is for something else.
+    let made = pc.done(&["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Scan"]);
+    for (format, shown) in all_formats(&pc, &text(&made, &["report_id"]), "summary") {
+        assert!(shown.contains("Scan comparison 1 of 1") || matches!(format, "CSV" | "XLSX"), "{format}: {shown}");
+        assert!(!shown.contains("is empty") && !shown.contains("Nothing has been"), "{format}: {shown}");
+    }
 
     let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Cover"]);
     let report = text(&made, &["report_id"]);
