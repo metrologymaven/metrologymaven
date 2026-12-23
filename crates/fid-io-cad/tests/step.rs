@@ -341,8 +341,17 @@ fn a_cancelled_import_stops_between_bodies() {
     let (whole, takes) = run(None);
     assert!(whole.is_ok(), "{whole:?}");
     for part in [4, 2] {
-        let after = takes / part;
-        let (made, ended) = run(Some(after));
+        // On a busy computer one run can take many times as long as the next: one that was through before it was
+        // cancelled is tried again, with the time that it took.
+        let mut takes = takes;
+        let (made, ended, after) = loop {
+            let after = takes / part;
+            let (made, ended) = run(Some(after));
+            if made.is_err() || ended > after {
+                break (made, ended, after);
+            }
+            takes = ended;
+        };
         assert_eq!(made, Err("cancelled".into()));
         assert!(ended < after + Duration::from_secs(2), "{ended:?} of {takes:?}");
     }

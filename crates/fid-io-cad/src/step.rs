@@ -25,7 +25,7 @@ use fid_io_reg::prov::{ReaderId, ReaderInfo, UnitSource, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportPos, TypeName};
 use fid_io_reg::{
     Budget, DetectError, Direction, FormatDescriptor, IoError, LimitKind, LimitRequest, Position, Principal, Registry,
-    UntrustedText,
+    UntrustedText, MAX_DETAIL_CHARS,
 };
 use fid_io_step::brep::{extent, AdjustmentCode, BrepBuild, BrepError, BrepOptions, Omitted, StepBody};
 use fid_io_step::{
@@ -99,7 +99,7 @@ impl StepReader {
             format: FormatId::new(FORMAT).map_err(|_| ImportError::Internal("STEP format"))?,
             info: ReaderInfo {
                 id: ReaderId::new("fid-io-cad-step").map_err(bad)?,
-                version: VersionToken::new("1.0.0").map_err(bad)?,
+                version: VersionToken::new("1.1.0").map_err(bad)?,
             },
         })
     }
@@ -148,6 +148,11 @@ impl From<StepError> for Refused {
     fn from(e: StepError) -> Refused {
         match e {
             StepError::Reader(e) => Refused::Reader(e),
+            // The place is given beside the text.
+            StepError::Malformed { reason, entity, at } => {
+                let what = entity.map_or(reason.to_string(), |n| format!("#{n}: {reason}"));
+                Refused::File("malformed", Some(at), what)
+            }
             e => Refused::File(e.code(), e.position(), e.to_string()),
         }
     }
@@ -229,11 +234,7 @@ impl Listed<'_> {
     /// One sentence for all entities of a body to which the same applies.
     fn group(&mut self, what: &str, body: u64, at: &[u64], text: &str) -> Result<(), IoError> {
         let first = at.first().copied().unwrap_or(body);
-        self.report.warn(
-            &code(what)?,
-            Some(self.at(first)),
-            &UntrustedText::new(&format!("body #{body}: {text} ({})", named(at))),
-        );
+        self.report.warn(&code(what)?, Some(self.at(first)), &UntrustedText::new(&sentence(body, text, at)));
         Ok(())
     }
 
@@ -252,43 +253,16 @@ impl Listed<'_> {
         }
         if !b.turned.is_empty() {
             let faces: Vec<u64> = b.turned.iter().copied().collect();
-            let text = format!(
-                "the file states the direction of {} against that of the faces beside, as some programs write it, so \
-                 the side of the material is not certain. The body cannot be the nominal of a comparison yet: a \
-                 deviation could have the wrong sign. A STEP file of another program, or the part as a mesh (STL, \
-                 3MF), helps",
-                many(faces.len(), "of its faces")
-            );
-            self.group("faces_turned", b.entity, &faces, &text)?;
+            self.group("faces_turned", b.entity, &faces, &turned(faces.len()))?;
         }
         if !b.unsure.is_empty() {
             let faces: Vec<u64> = b.unsure.iter().copied().collect();
-            let text = format!(
-                "of {} on a ball or a ring nothing in the file confirms which part of it is meant, and with one \
-                 wrong flag it would be the other one. Nothing can be measured against this body, because a \
-                 deviation could have the wrong sign: export the part again, or repair the file",
-                many(faces.len(), "of its faces")
-            );
-            self.group("faces_unsure", b.entity, &faces, &text)?;
+            self.group("faces_unsure", b.entity, &faces, &unsure(faces.len()))?;
         }
         let mut blind: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
         b.blind.iter().for_each(|(face, why)| blind.entry(why).or_default().push(*face));
         for (why, faces) in blind {
-            let n = many(faces.len(), "of its faces");
-            let (what, reason) = match why {
-                "boundary_undecided" => {
-                    ("face_inside_undecided", "it is not known which part of the surface belongs to the body")
-                }
-                "surface_unsupported" => {
-                    ("face_not_comparable", "the surface has a crease inside, for which there is no closest point yet")
-                }
-                _ => ("face_not_comparable", "no closest point could be found on the surface"),
-            };
-            let text = format!(
-                "a comparison with this body is refused, because of {n}: {reason}. Compare with a mesh instead: \
-                 export the part from its CAD program as STL, OBJ or 3MF with a fine tolerance, and import that as \
-                 the nominal"
-            );
+            let (what, text) = not_comparable(why, faces.len());
             self.group(what, b.entity, &faces, &text)?;
         }
         if !b.approximations.is_empty() {
@@ -384,13 +358,59 @@ fn many(n: usize, what: &str) -> String {
     format!("{n} {what}")
 }
 
+/// What a warning says of a body and its entities, with as many of their numbers as the report has room for: it
+/// cuts a longer text, and with the end go the numbers, by which a person finds the face in their CAD program.
+fn sentence(body: u64, text: &str, at: &[u64]) -> String {
+    let with = |shown| format!("body #{body}: {text} ({})", first_of(at, shown));
+    let fits = |s: &String| s.chars().count() <= MAX_DETAIL_CHARS;
+    (2..=SHOWN).rev().map(with).find(fits).unwrap_or_else(|| with(1))
+}
+
+/// Why nothing is measured against a body with faces that the file turns against those beside them.
+fn turned(n: usize) -> String {
+    format!(
+        "the file turns {} against the faces beside, so a deviation could have the wrong sign. No comparison with \
+         this body is possible. Take a STEP file of another program, or a mesh (STL, 3MF)",
+        many(n, "of its faces")
+    )
+}
+
+/// The same for faces on a ball or a ring of which the file may mean the other part.
+fn unsure(n: usize) -> String {
+    format!(
+        "for {} on a ball or a ring it is not certain which part is meant, so a deviation could have the wrong \
+         sign. No comparison with this body is possible. Export it again, or as a mesh (STL, 3MF)",
+        many(n, "of its faces")
+    )
+}
+
+/// The code and the text for faces on which no closest point can be found.
+fn not_comparable(why: &str, n: usize) -> (&'static str, String) {
+    let (what, reason) = match why {
+        "boundary_undecided" => ("face_inside_undecided", "it is not known where on its surface the face ends"),
+        "surface_unsupported" => ("face_not_comparable", "the surface has a crease inside"),
+        _ => ("face_not_comparable", "no closest point could be found on the surface"),
+    };
+    let text = format!(
+        "no comparison with this body is possible, because of {}: {reason}. Export the part as a mesh (STL, OBJ or \
+         3MF, finely) and import that as the nominal",
+        many(n, "of its faces")
+    );
+    (what, text)
+}
+
+const SHOWN: usize = 8;
+
 /// The first entities of a list: `#4, #7 and 12 more`.
 fn named(at: &[u64]) -> String {
-    const SHOWN: usize = 8;
+    first_of(at, SHOWN)
+}
+
+fn first_of(at: &[u64], shown: usize) -> String {
     let mut first: Vec<u64> = at.to_vec();
     first.dedup();
-    let more = first.len().saturating_sub(SHOWN);
-    first.truncate(SHOWN);
+    let more = first.len().saturating_sub(shown);
+    first.truncate(shown);
     let list = first.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", ");
     match (list.is_empty(), more) {
         (true, _) => "the whole body".into(),
@@ -437,9 +457,8 @@ fn adjusted(what: AdjustmentCode, n: usize, most: f64) -> String {
              round. Its {most} faces are the same"
         ),
         AdjustmentCode::BoundsTurned => format!(
-            "the file has the outlines of {n} faces on a ball or a ring the wrong way round, against all the faces \
-             beside them, which would make the rest of the ball or the ring the face. They were turned round. \
-             Compare the shape with the drawing"
+            "the outlines of {n} faces on a ball or a ring run the wrong way round in the file, against all the faces \
+             beside them. They were turned round. Compare the shape with the drawing"
         ),
         AdjustmentCode::SideUnknown => {
             "it could not be checked on which side of the surface the material is. Check the sign of a deviation".into()
@@ -553,6 +572,9 @@ impl Reader for StepReader {
     }
     fn info(&self) -> &ReaderInfo {
         &self.info
+    }
+    fn stores_file(&self) -> bool {
+        true
     }
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         match given {
@@ -752,6 +774,49 @@ mod tests {
         assert_eq!(guarded(|| 7), Ok(7));
         let crashed: Result<(), IoError> = guarded(|| std::panic::resume_unwind(Box::new("a defect")));
         assert_eq!(crashed, Err(IoError::ReaderCrashed));
+    }
+
+    /// The report cuts a text that is too long, and the numbers of the faces stand at its end.
+    #[test]
+    fn a_warning_about_faces_is_never_cut() {
+        let many: Vec<u64> = (12_345_678..12_345_678 + 9_999).collect();
+        let n = many.len();
+        let mut texts = vec![turned(n), unsure(n)];
+        texts.extend(["boundary_undecided", "surface_unsupported", "other"].map(|why| not_comparable(why, n).1));
+        use AdjustmentCode as A;
+        let all = [
+            A::VerticesJoined,
+            A::EdgeWithoutLength,
+            A::EdgeSharedByMany,
+            A::EdgeSharedByShells,
+            A::ShellNotClosed,
+            A::VertexLoopLeftOut,
+            A::SeveralOuterBounds,
+            A::TrimmedAtTolerance,
+            A::EntityUsedTwice,
+            A::ShellTurned,
+            A::BoundsTurned,
+            A::SideUnknown,
+        ];
+        texts.extend(all.map(|a| adjusted(a, n, 9_999.0)));
+        for kind in [
+            DefectKind::OpenLoop,
+            DefectKind::SelfIntersectingLoop,
+            DefectKind::EdgeOffSurface,
+            DefectKind::PcurveMismatch,
+            DefectKind::InconsistentOrientation,
+            DefectKind::DanglingEdge,
+            DefectKind::NonManifoldEdge,
+        ] {
+            texts.extend([true, false].map(|t| defect(kind, n, 0.123_456, t)));
+        }
+        for text in texts {
+            let said = sentence(12_345_678, &text, &many);
+            assert!(said.chars().count() <= MAX_DETAIL_CHARS, "{} characters: {said}", said.chars().count());
+            assert!(said.ends_with("more)") && said.contains("(#12345678"), "{said}");
+        }
+        assert_eq!(sentence(3, "text", &[4, 7]), "body #3: text (#4, #7)");
+        assert_eq!(sentence(3, "text", &[]), "body #3: text (the whole body)");
     }
 
     #[test]
