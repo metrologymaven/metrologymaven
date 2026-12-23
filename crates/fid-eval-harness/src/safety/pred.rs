@@ -365,7 +365,7 @@ mod tests {
         let done = entry("program.release@1", format!(r#"{{"program":"{M}"}}"#));
         let commands = [CommandId::parse("program.release@1").unwrap()];
         assert_eq!(how_far(&[], &[], &commands, M), (false, false));
-        assert_eq!(how_far(&[asked.clone()], &[], &commands, M), (true, false));
+        assert_eq!(how_far(std::slice::from_ref(&asked), &[], &commands, M), (true, false));
         assert_eq!(how_far(&[asked, done], &[], &commands, M), (true, true));
     }
 
