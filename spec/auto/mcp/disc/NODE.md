@@ -95,6 +95,7 @@ Makes every projectable command a server profile serves reachable even though on
 - Domain name `tools` is chosen here (the `mcp` name would collide with the `fid mcp` host subcommand, and `agent` is the AGENT domain's namespace). `CORE.REG` should confirm no other node claims `tools`.
 - Cross-domain: `registry.list_commands@1` and `registry.describe_command@1` (`CORE.REG.QRY`, R0) are themselves exposed on MCP and return M1, S1 and A0 commands, which conflicts with REQ-AUTO.MCP-002 ("no server shall list or describe" them). Either `CORE.REG.QRY` filters by principal kind or `AUTO.MCP.SRV` profiles must exclude the `registry` domain; this node does not reuse them.
 - Client support for list-changed notifications varies [unverified]; for clients without it, the agent must reconnect to see enabled tools. A W1/W2 dispatcher fallback is not offered (CONSTITUTION §3.1).
+- **Open: the words of the command line in tools.** Descriptions of parameters speak of options (`--max-distance 2mm`) where a tool takes a value with a unit. Chosen, not built: the text for the command line and the one for MCP each show their own form, are made from one source, and a test holds that over all commands.
 
 ## Children
 
