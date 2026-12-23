@@ -66,6 +66,7 @@ fn at_stage(command: &str, stage: Uuid) -> (V, Value) {
         format: FormatId::new(if command == CSV { "results-csv" } else { "results-aqdef" }).unwrap(),
         format_named: true,
         unit: None,
+        name: None,
         stage,
         options: V::Obj(BTreeMap::new()),
         provenance_sha256: sha(&provenance),

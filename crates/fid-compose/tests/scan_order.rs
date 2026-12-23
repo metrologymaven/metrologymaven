@@ -480,7 +480,7 @@ fn record(folder: &Path, entry: &VerifiedEntry, events: Vec<V>) {
             on_behalf_of: None,
         },
         ai_assistance: entry.header.ai_assistance,
-        manifests: entry.header.manifests.clone(),
+        manifests: entry.header.manifests,
         reason: None,
         human_assertion: None,
         agent_coedited: false,
@@ -540,7 +540,7 @@ fn random(seed: u64, steps: u64) {
                 let made = shop.run(&["mesh", "remove-spikes", "--mesh", &mesh, "--threshold", "0.02mm"]);
                 if let Some(made) = made {
                     if dice.below(2) == 0 {
-                        shop.differ(&[made.clone()], Other::Digest);
+                        shop.differ(std::slice::from_ref(&made), Other::Digest);
                     }
                     shop.meshes.push(made);
                 }
