@@ -102,7 +102,7 @@ fn a_point_that_is_not_judged_is_told_first() {
     // One more is more than one in twenty.
     let refused = run(3).1.unwrap_err();
     assert_eq!(refused.code, "scan.cmp.not_judged");
-    let said = "no deviation is known for 3 of 40 points, too many for a comparison. The first is point 7 at (0.000, \
+    let said = "no deviation is known for at least 3 of 40 points, too many for a comparison. The first is point 7 at (0.000, \
                 0.000, -1.000) mm in the coordinates of the nominal: the search for the nearest point of a face did not \
                 come to an end. ";
     assert!(refused.detail.starts_with(said), "{}", refused.detail);
