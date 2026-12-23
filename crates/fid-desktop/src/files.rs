@@ -1,6 +1,7 @@
 //! Choosing a file to import (VIZ.SHELL.DOCK.WINDOW): a folder that was approved for imports, by its
 //! approved name, and then a file from the list that `import.list_files@1` gives. The window sees
 //! handles and never a path, and it reads no folder itself.
+use crate::chooser::{Choose, Chosen as FromDialog};
 use crate::findings::whole;
 use crate::session::{lock, Replaced, Session};
 use crate::{names, DesktopError};
@@ -8,7 +9,7 @@ use fid_canon::CValue;
 use fid_shell::{Args, DockArea, MessageId, PanelDecl, PanelId, UiNumber, UiStyleToken, UntrustedText};
 use fid_surface::Outcome;
 use fid_types::CommandId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 pub const FILES_PANEL_ID: &str = "viz.files";
@@ -84,6 +85,10 @@ pub(crate) struct Files {
     asking: Option<usize>,
     first: usize,
     problem: Option<String>,
+    /// Whether the system has a dialog to choose files with.
+    pub chooses: bool,
+    /// Files that were chosen and are still to be brought in, as their handles.
+    waiting: VecDeque<String>,
     /// What the command said about it, for whoever helps, and whether that is on show.
     support: Option<String>,
     support_open: bool,
@@ -119,6 +124,20 @@ fn string(v: &CValue, key: &str) -> Option<String> {
 
 /// Ends of names that say nothing about what is in the file.
 const MANY: &[&str] = &[".csv", ".tsv", ".txt", ".dat", ".asc", ".json", ".xml"];
+
+/// The formats of files by the ends of their names, where this version does not tell them itself.
+const ENDS: &[(&str, &[&str])] = &[
+    ("mesh-3mf", &["3mf"]),
+    ("mesh-stl", &["stl"]),
+    ("mesh-ply", &["ply"]),
+    ("mesh-obj", &["obj"]),
+    ("cad-step", &["stp", "step", "p21"]),
+    ("results-csv", &["csv"]),
+    ("results-aqdef", &["dfq"]),
+    ("qif-json", &["json"]),
+];
+/// Takes any file and finds out by itself what it is.
+const ANY_FILE_CMD: &str = "import.file@1";
 
 /// The command that imports a format: they have the same name.
 fn command_for(kind: &str) -> Option<CommandId> {
@@ -216,7 +235,7 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
     let id = |id: &str| MessageId::parse(&format!("desktop.files.{id}"));
     let (title, choose) = (id("title")?, id("choose")?);
     let (empty, next, back, close) = (id("empty")?, id("next")?, id("back")?, id("close")?);
-    let (up, not_now) = (id("up")?, id("not_now")?);
+    let (up, not_now, dialog) = (id("up")?, id("not_now")?, id("dialog")?);
     Ok(PanelDecl {
         id: PanelId::parse(FILES_PANEL_ID)?,
         owning_crate: "fid-desktop".into(),
@@ -242,6 +261,9 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
                 if files.support_open {
                     ui.text("support_text", UntrustedText::from_content(support), soft, ground);
                 }
+            }
+            if files.chooses {
+                ui.button("dialog", dialog.clone(), None, "enabled");
             }
             if files.folders.is_empty() {
                 let line = say(ui, "no_folder", &Args::new());
@@ -387,16 +409,13 @@ impl Session {
             return;
         }
         if !self.lists_files() {
-            self.open_palette();
-            for c in "import".chars() {
-                self.key(crate::input::Key::Char(c), Default::default());
-            }
-            return;
+            return if self.chooser.is_some() { self.choose_files() } else { self.search_imports() };
         }
         self.close_dialog();
         let only = {
             let mut files = lock(&self.files);
-            *files = Files { folders: std::mem::take(&mut files.folders), ..Files::default() };
+            let chooses = self.chooser.is_some();
+            *files = Files { folders: std::mem::take(&mut files.folders), chooses, ..Files::default() };
             files.folders.len() == 1
         };
         // With one folder there is nothing to choose.
@@ -404,6 +423,110 @@ impl Session {
             self.show_folder(0);
         }
         self.show_dialog(FILES_PANEL_ID);
+    }
+
+    /// Leads to the import commands, whose forms take a handle.
+    fn search_imports(&mut self) {
+        self.open_palette();
+        for c in "import".chars() {
+            self.key(crate::input::Key::Char(c), Default::default());
+        }
+    }
+
+    /// Opens the dialog of the system for the files that this version reads.
+    fn choose_files(&mut self) {
+        let formats = self.formats();
+        let known = |id: &str| CommandId::parse(id).is_ok_and(|c| self.dialogs.knows(&c));
+        let reads = |kind: &str| known(ANY_FILE_CMD) || command_for(kind).is_some_and(|c| self.dialogs.knows(&c));
+        let mut kinds: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (kind, ends) in formats.into_iter().filter(|(kind, _)| reads(kind)) {
+            let what = names::say(self.words(), holds(&kind), &Args::new().with_text("kind", &kind));
+            kinds.entry(what).or_default().extend(ends);
+        }
+        let all: BTreeSet<String> = kinds.values().flatten().cloned().collect();
+        let first = (names::say(self.words(), "desktop.files.all_kinds", &Args::new()), all.into_iter().collect());
+        let rest = kinds.into_iter().map(|(what, ends)| (what, ends.into_iter().collect()));
+        self.close_dialog();
+        self.choose(Choose::Files(std::iter::once(first).chain(rest).collect()));
+    }
+
+    /// The formats of this version with the ends of their files' names.
+    fn formats(&mut self) -> Vec<(String, Vec<String>)> {
+        let asks = CommandId::parse("import.list_formats@1").is_ok_and(|c| self.dialogs.knows(&c));
+        let reply = if asks { self.ask("import.list_formats@1", BTreeMap::new()).ok() } else { None };
+        let rows = reply.and_then(|r| if let CValue::Obj(mut o) = r.result? { o.remove("formats") } else { None });
+        let Some(CValue::Arr(rows)) = rows else {
+            return ENDS
+                .iter()
+                .map(|(k, ends)| (k.to_string(), ends.iter().map(|e| e.to_string()).collect()))
+                .collect();
+        };
+        let row = |r: &CValue| {
+            let CValue::Obj(o) = r else { return None };
+            let CValue::Arr(ends) = o.get("extensions")? else { return None };
+            let ends = ends.iter().filter_map(|e| if let CValue::Str(e) = e { Some(e.clone()) } else { None });
+            Some((string(r, "id")?, ends.collect()))
+        };
+        rows.iter().filter_map(row).collect()
+    }
+
+    /// Goes on with what the dialog of the system has given. Returns whether there was an answer.
+    pub(crate) fn take_files(&mut self) -> bool {
+        if self.is_start() {
+            return false;
+        }
+        let paths = match self.take_answer() {
+            None => return false,
+            Some((_, FromDialog::Nothing)) => return true,
+            Some((_, FromDialog::NoDialog)) => {
+                self.search_imports();
+                return true;
+            }
+            Some((_, FromDialog::These(paths))) => paths,
+        };
+        let (mut handles, mut elsewhere) = (VecDeque::new(), Vec::new());
+        for path in &paths {
+            match self.places.handle_of(path) {
+                Some(handle) => handles.push_back(handle),
+                // Only its name: where it lies is nobody's business but the person's.
+                None => elsewhere.extend(path.file_name().map(|n| n.to_string_lossy().into_owned())),
+            }
+        }
+        if !elsewhere.is_empty() {
+            let places = lock(&self.files).folders.join(", ");
+            let id = if places.is_empty() { "desktop.files.not_approved" } else { "desktop.files.elsewhere" };
+            let args = Args::new().with_text("name", elsewhere.join(", ")).with_text("places", places);
+            let said = names::say(self.words(), id, &args);
+            self.say(&said);
+            self.remark("import", &said);
+        }
+        lock(&self.files).waiting = handles;
+        self.import_next();
+        true
+    }
+
+    /// Brings in the next of the files that were chosen.
+    pub(crate) fn import_next(&mut self) {
+        let Some(handle) = lock(&self.files).waiting.pop_front() else { return };
+        let knows = |c: &CommandId| self.dialogs.knows(c);
+        let end = handle.rsplit('.').next().unwrap_or_default().to_lowercase();
+        let by_end = ENDS.iter().find(|(_, ends)| ends.contains(&end.as_str()));
+        let by_end = by_end.and_then(|(kind, _)| command_for(kind)).filter(knows);
+        // A table of results needs more than its file, which its own form asks for.
+        let own = by_end.clone().filter(|c| c.name().starts_with("import.results"));
+        let any = CommandId::parse(ANY_FILE_CMD).ok().filter(knows);
+        let Some(command) = own.or(any).or(by_end) else {
+            let name = handle.rsplit('/').next().unwrap_or_default();
+            let args = Args::new().with_text("name", name);
+            let said = names::say(self.words(), "desktop.files.no_reader", &args);
+            self.say(&said);
+            return self.remark("import", &said);
+        };
+        self.import_with(&command, handle);
+    }
+    /// After one that failed the person decides first.
+    pub(crate) fn forget_files(&mut self) {
+        lock(&self.files).waiting.clear();
     }
 
     /// Shows an approved folder; the one that is on show is listed again where the person is in it.
@@ -504,6 +627,8 @@ impl Session {
             files.first = files.first.saturating_sub(PAGE);
             drop(files);
             self.another_list();
+        } else if widget == "dialog" {
+            self.choose_files();
         } else if widget == "close" {
             self.close_dialog();
         }
@@ -516,8 +641,11 @@ impl Session {
             file.and_then(|f| Some((f.commands.get(way)?.1.clone(), f.handle.clone()?)))
         };
         let Some((command, handle)) = chosen else { return };
+        self.import_with(&command, handle);
+    }
+    fn import_with(&mut self, command: &CommandId, handle: String) {
         // The form runs at once when the file is all that it needs, and otherwise asks for the rest.
-        self.open_form(&command, &BTreeMap::from([("source".to_string(), CValue::Str(handle))]));
+        self.open_form(command, &BTreeMap::from([("source".to_string(), CValue::Str(handle))]));
         if self.dialog() == Some(crate::dialog::FORM) {
             self.key(crate::input::Key::Enter, Default::default());
         }

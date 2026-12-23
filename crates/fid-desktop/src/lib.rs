@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod a11y;
+pub mod chooser;
 pub mod details;
 pub mod dialog;
 pub mod error;

@@ -37,6 +37,7 @@ pub mod leftover;
 mod lifecycle;
 pub mod mcp;
 mod pins;
+mod places;
 pub mod presence;
 mod programs;
 mod proposals;
@@ -72,6 +73,7 @@ pub use host::{
     PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
+pub use places::Places;
 pub use reads::Commands;
 pub use runs::RunDesk;
 #[doc(hidden)]

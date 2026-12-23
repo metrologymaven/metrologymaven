@@ -538,6 +538,11 @@ impl InProcessHost {
         Some(list.parent()?.join("window"))
     }
 
+    /// Where the approved folders are.
+    pub fn places(&self) -> crate::Places {
+        crate::Places::of(&self.roots)
+    }
+
     /// The names of the folders in which projects can be made, as they were approved.
     pub fn export_roots(&self) -> Vec<String> {
         self.roots_of(fid_bus::policy::fs::RootKind::Export)

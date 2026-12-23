@@ -197,6 +197,7 @@ impl App {
             }
         };
         window.set_visible(true);
+        self.session.set_chooser(crate::chooser::of_system(&window));
         Ok(Shown { window, output, adapter })
     }
 
@@ -206,7 +207,7 @@ impl App {
 
     /// Puts the project that was chosen on the start screen into this window.
     fn take_chosen(&mut self) {
-        if let Some(next) = self.session.open_chosen() {
+        if let Some(next) = self.session.next_session() {
             self.session = next;
             (self.frame, self.pointer) = (None, Pointer::default());
             if let Some(shown) = &self.shown {

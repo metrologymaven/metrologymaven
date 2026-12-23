@@ -1,0 +1,95 @@
+//! The dialog of the system in which a person chooses a file or a folder (D-137). What comes back is a place on this
+//! computer; the window turns it into a handle of an approved folder at once ([`fid_compose::Places`]), and neither
+//! shows it nor sends it to a command.
+use crate::session::{lock, Session};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// What is to be chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choose {
+    /// The folder of a project.
+    Project,
+    /// Files to import: what a kind is called, and the ends of the names.
+    Files(Vec<(String, Vec<String>)>),
+}
+/// Takes what was chosen; nothing when the person changed their mind.
+pub type Answer = Box<dyn FnOnce(Vec<PathBuf>) + Send>;
+/// Opens the dialog and comes back at once.
+pub type Chooser = Arc<dyn Fn(Choose, Answer) + Send + Sync>;
+
+/// Nobody closes a dialog as fast as this: it was never there.
+const NEVER_SEEN: Duration = Duration::from_millis(250);
+
+/// A dialog that is open.
+#[derive(Clone)]
+pub(crate) struct Choosing {
+    pub what: Choose,
+    since: Instant,
+    answer: Arc<Mutex<Option<Vec<PathBuf>>>>,
+}
+pub(crate) enum Chosen {
+    Nothing,
+    /// The dialog did not open, as on a system without one.
+    NoDialog,
+    These(Vec<PathBuf>),
+}
+
+impl Session {
+    /// Gives the window the dialog of the system.
+    pub fn set_chooser(&mut self, chooser: Chooser) {
+        self.chooser = Some(chooser);
+        self.start_chooses();
+    }
+
+    /// Opens the dialog, if there is none open.
+    pub(crate) fn choose(&mut self, what: Choose) {
+        let Some(chooser) = self.chooser.clone().filter(|_| self.choosing.is_none()) else { return };
+        let answer: Arc<Mutex<Option<Vec<PathBuf>>>> = Arc::default();
+        let (to, wake) = (Arc::clone(&answer), self.wake.clone());
+        self.choosing = Some(Choosing { what: what.clone(), since: Instant::now(), answer });
+        chooser(
+            what,
+            Box::new(move |chosen| {
+                *lock(&to) = Some(chosen);
+                wake.iter().for_each(|w| w());
+            }),
+        );
+    }
+
+    /// What the dialog has given, once.
+    pub(crate) fn take_answer(&mut self) -> Option<(Choose, Chosen)> {
+        let paths = lock(&self.choosing.as_ref()?.answer).take()?;
+        let asked = self.choosing.take()?;
+        let chosen = match paths.is_empty() {
+            true if asked.since.elapsed() < NEVER_SEEN => Chosen::NoDialog,
+            true => Chosen::Nothing,
+            false => Chosen::These(paths),
+        };
+        Some((asked.what, chosen))
+    }
+}
+
+/// The dialog of the system over a window. Without one, as on a Linux without a desktop portal, nothing is chosen.
+pub(crate) fn of_system(window: &Arc<winit::window::Window>) -> Chooser {
+    let window = Arc::clone(window);
+    Arc::new(move |what, answer| {
+        let dialog = rfd::AsyncFileDialog::new().set_parent(window.as_ref());
+        // It is made here, on the thread of the window, as macOS wants it, and waited for on another.
+        let (one, many) = match what {
+            Choose::Project => (Some(dialog.pick_folder()), None),
+            Choose::Files(kinds) => {
+                let all = kinds.iter().fold(dialog, |d, (name, ends)| d.add_filter(name, ends));
+                (None, Some(all.pick_files()))
+            }
+        };
+        let wait = move || {
+            let one = one.and_then(pollster::block_on).map(|f| vec![f]);
+            let many = many.and_then(pollster::block_on);
+            let files = one.or(many).unwrap_or_default();
+            answer(files.iter().map(|f| f.path().to_path_buf()).collect());
+        };
+        let _ = std::thread::Builder::new().name("choose".into()).spawn(wait);
+    })
+}

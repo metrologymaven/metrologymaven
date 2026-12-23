@@ -295,7 +295,7 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     };
     person.see("highest place", |s| near(s) > 1500 && part(s, middle).iter().filter(|p| **p == [0; 3]).count() > 40);
     // And back to the whole part.
-    person.click(532, 102);
+    person.click(630, 102);
     let whole = person.see("whole part", |s| shows_colours(s) && shows_key(s));
 
     // Whoever asks for it to be saved is told that it is.
@@ -319,9 +319,9 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     let person = &mut stage.person;
     person.take_window();
     person.see("start again", light);
-    person.click(500, 330);
+    person.click(500, 360);
     person.see("opened again", |s| shows_colours(s) && shows_key(s));
-    person.click(532, 102);
+    person.click(630, 102);
     let again = person.see("whole part again", |s| shows_colours(s) && shows_key(s));
     let differ = part(&whole, VIEW).iter().zip(part(&again, VIEW)).filter(|(a, b)| **a != *b).count();
     assert!(differ * 200 < VIEW[2] * VIEW[3], "{differ} places of the view are not what they were");
@@ -398,14 +398,14 @@ fn highest_button(s: &[[u8; 3]]) -> (i16, i16) {
 
 /// Nothing runs: what does is named beside the tools of the view, for so many seconds.
 fn idle(s: &[[u8; 3]]) -> bool {
-    part(s, [1100, 85, 80, 18]).iter().all(|p| p.iter().all(|c| *c > 200))
+    part(s, [1200, 85, 80, 18]).iter().all(|p| p.iter().all(|c| *c > 200))
 }
 
 /// What the message after a fit that failed advises: the rough move, found by its words, and then the fit again. The
 /// parts are known, so there is nothing to choose.
 fn follow_the_advice(person: &mut Person, red: impl Fn(&[[u8; 3]]) -> bool) {
     let before = person.look();
-    person.click(435, 102);
+    person.click(530, 102);
     person.write("roughly");
     person.see("roughly found", has_bar);
     person.press(RETURN);

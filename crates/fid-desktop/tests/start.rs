@@ -3,7 +3,9 @@
 mod common;
 use common::*;
 use fid_compose::{InProcessHost, ProjectRef};
+use fid_desktop::chooser::Choose;
 use fid_desktop::input::{Key, Mods};
+use fid_desktop::start::Home;
 use fid_desktop::view3d::View3d;
 use fid_desktop::{DesktopError, Session};
 use fid_shell::AxTree;
@@ -25,9 +27,14 @@ fn start_with(base: &std::path::Path, more: &[(&str, &str, &str)]) -> Session {
         let host = project.host_roots(&more).with_recent_projects(here.join("user/recent.json")).unwrap();
         fid_desktop::session::open_in(host.remembering(), handle, write)
     };
-    let project = std::mem::ManuallyDrop::new(Project(base.to_path_buf()));
-    let host = project.host_roots(more).with_recent_projects(base.join("user/recent.json")).unwrap();
-    Session::start_over(host, Arc::new(opener)).unwrap()
+    let here = base.to_path_buf();
+    let more_too: Vec<[String; 3]> = more.iter().map(|(a, b, c)| [a, b, c].map(|t| t.to_string())).collect();
+    let host = move || {
+        let project = std::mem::ManuallyDrop::new(host(&here));
+        let more: Vec<_> = more_too.iter().map(|[a, b, c]| (a.as_str(), b.as_str(), c.as_str())).collect();
+        Ok(project.host_roots(&more).with_recent_projects(here.join("user/recent.json")).unwrap())
+    };
+    Session::start_at(Home { host: Arc::new(host), opener: Arc::new(opener) }).unwrap()
 }
 fn seen(session: &mut Session, name: &str) -> AxTree {
     let shown = still(session, &mut View3d::cpu(), [1000, 700]);
@@ -61,7 +68,7 @@ fn name(ax: &AxTree, id: &str) -> Option<String> {
 
 #[test]
 fn a_new_project_is_made_opened_and_offered_again() {
-    let base = Project::new("start-new");
+    let base = Project::empty("start-new");
     let mut session = start(&base.0);
     assert!(session.is_start());
     let ax = seen(&mut session, "start-empty");
@@ -512,7 +519,7 @@ fn with_two_folders_the_person_chooses() {
 /// In a window a project opens beside it: it says so, and says so too when it does not open.
 #[test]
 fn a_window_goes_on_while_a_project_opens() {
-    let base = Project::new("start-beside");
+    let base = Project::empty("start-beside");
     let mut session = start(&base.0);
     typed(&mut session, "Lid");
     session.key(Key::Enter, Mods::default());
@@ -932,4 +939,163 @@ fn the_list_says_where_it_is_and_what_each_answer_means() {
     session.activate("viz.files/file_0");
     session.activate("viz.files/as_0");
     assert_eq!((session.dialog(), session.tree().len()), (None, 1));
+}
+
+/// Waits for the look into the approved folders, which goes on beside the window.
+fn found(session: &mut Session) {
+    for _ in 0..500 {
+        if session.start_news() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the folders were not looked through");
+}
+fn rows(ax: &AxTree) -> Vec<String> {
+    (0..9).filter_map(|i| name(ax, &format!("open_{i}"))).collect()
+}
+
+/// Every project of an approved folder is on the list, also one that was never opened here, and is found by its name.
+#[test]
+fn every_project_can_be_reached() {
+    let base = Project::empty("start-all");
+    for i in 1..=11 {
+        drop(fid_store::Store::create(&base.0.join(format!("Flange {i:02}"))).unwrap());
+    }
+    std::fs::create_dir(base.0.join("no project")).unwrap();
+    let mut session = start(&base.0);
+    typed(&mut session, "Mine");
+    session.key(Key::Enter, Mods::default());
+    drop(session.next_session().unwrap());
+
+    let mut session = start(&base.0);
+    found(&mut session);
+    let ax = seen(&mut session, "start-all");
+    let first = rows(&ax);
+    assert!(first.len() == 8 && first[0].starts_with("Mine (last opened "), "{first:?}");
+    assert_eq!(first[1], "Flange 01 (in work/Flange 01, not opened here yet)");
+    assert_eq!(name(&ax, "which").as_deref(), Some("1 to 8 of 12"));
+    session.activate("viz.start/next");
+    let ax = seen(&mut session, "start-all-more");
+    assert_eq!((rows(&ax).len(), name(&ax, "which").as_deref()), (4, Some("9 to 12 of 12")));
+    assert!(name(&ax, "next").is_none() && name(&ax, "back").is_some());
+    // By its name, wherever it stands. Enter opens the first that fits.
+    assert!(session.accessible_action("viz.start/find", accesskit::Action::SetValue, Some("")));
+    typed(&mut session, "FLANGE 1x");
+    assert_eq!(rows(&seen(&mut session, "start-all-none")), [""; 0]);
+    session.key(Key::Backspace, Mods::default());
+    let ax = seen(&mut session, "start-all-found");
+    assert_eq!(rows(&ax).iter().map(|r| &r[..9]).collect::<Vec<_>>(), ["Flange 10", "Flange 11"], "{:?}", rows(&ax));
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(session.next_session().unwrap().title(), "Flange 10 - Metrology Maven");
+}
+
+/// From a project back to all of them, by its button and by the commands that say so.
+#[test]
+fn a_project_is_left_for_another_one() {
+    let base = Project::empty("start-back");
+    let mut session = start(&base.0);
+    typed(&mut session, "One");
+    session.key(Key::Enter, Mods::default());
+    let mut one = session.next_session().unwrap();
+    assert!(seen(&mut one, "start-back-one").get_str("viz.viewport/projects").is_some());
+    one.activate("viz.viewport/projects");
+    let mut start = one.next_session().expect("the start screen");
+    assert!(start.is_start());
+    drop(one);
+    assert!(rows(&seen(&mut start, "start-back"))[0].starts_with("One"));
+    // The project was closed, so it opens again.
+    start.activate("viz.start/open_0");
+    let mut one = start.next_session().unwrap();
+    drop(start);
+    // A command that makes a project leads into it, and one that closes it back to the start.
+    let args = obj(&[("label", s("Two")), ("target", s("root:work/Two"))]);
+    one.submit("project.create_project@1", args).unwrap();
+    let mut start = one.next_session().unwrap();
+    drop(one);
+    let mut two = start.next_session().unwrap();
+    assert_eq!(two.title(), "Two - Metrology Maven");
+    two.submit("project.close_project@1", obj(&[])).unwrap();
+    assert!(two.next_session().unwrap().is_start());
+    // The search for a command leads to the start screen in place of a form that wants handles.
+    two.open_palette();
+    typed(&mut two, "create project");
+    two.key(Key::Enter, Mods::default());
+    assert!(two.dialog().is_none() && two.next_session().unwrap().is_start());
+}
+
+/// A folder is chosen in the dialog of the system. One that lies elsewhere is named without its place.
+#[test]
+fn a_folder_is_chosen_with_the_dialog_of_the_system() {
+    let base = Project::empty("start-folder");
+    let away = Project::empty("start-folder-away");
+    drop(fid_store::Store::create(&base.0.join("Bracket")).unwrap());
+    let mut session = start(&base.0);
+    assert!(name(&seen(&mut session, "start-folder-none"), "choose").is_none(), "no dialog, no button");
+    let answers = Arc::new(std::sync::Mutex::new(vec![vec![base.0.join("Bracket")], vec![away.0.clone()], vec![]]));
+    let next = Arc::clone(&answers);
+    session.set_chooser(Arc::new(move |what, answer| {
+        assert_eq!(what, Choose::Project);
+        answer(next.lock().unwrap().pop().unwrap());
+    }));
+    let press = |session: &mut Session, shot: &str| {
+        assert!(session.activate("viz.start/choose"));
+        let next = session.next_session();
+        (next, name(&seen(session, shot), "problem").unwrap_or_default())
+    };
+    // An answer at once is a dialog that nobody saw.
+    let (next, said) = press(&mut session, "start-folder-no-dialog");
+    assert!(next.is_none() && said.starts_with("This system has no dialog"), "{said}");
+    let (next, said) = press(&mut session, "start-folder-elsewhere");
+    assert!(next.is_none() && said.contains("is not in a folder for projects") && said.ends_with(": work"), "{said}");
+    let (next, _) = press(&mut session, "start-folder-opened");
+    assert_eq!(next.unwrap().title(), "Bracket - Metrology Maven");
+}
+
+/// Files are chosen in the dialog of the system, several at once. What cannot be read from there is said by its name.
+#[test]
+fn files_are_chosen_with_the_dialog_of_the_system() {
+    let base = Project::new("start-files");
+    let away = Project::empty("start-files-away");
+    let folder = base.0.join("files");
+    std::fs::create_dir(&folder).unwrap();
+    for (file, bump) in [("nominal", None), ("scan", Some(0.2))] {
+        block(&folder.join(format!("{file}.3mf")), bump);
+    }
+    block(&away.0.join("private.3mf"), None);
+    std::fs::write(folder.join("notes.txt"), "no part").unwrap();
+    let mut session = base.with_part(&folder.to_string_lossy());
+    let at = |names: &[&str]| names.iter().map(|n| folder.join(n)).collect::<Vec<_>>();
+    let answers = vec![at(&["notes.txt"]), vec![away.0.join("private.3mf")], at(&["nominal.3mf", "scan.3mf"])];
+    let answers = Arc::new(std::sync::Mutex::new(answers));
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (next, noted) = (Arc::clone(&answers), Arc::clone(&asked));
+    session.set_chooser(Arc::new(move |what, answer| {
+        noted.lock().unwrap().push(what);
+        answer(next.lock().unwrap().pop().unwrap());
+    }));
+    // The first step of the work leads to it.
+    let import = |session: &mut Session, shot: &str| {
+        session.open_files();
+        assert!(session.poll());
+        session.finish();
+        let shown = still(session, &mut View3d::cpu(), [1000, 700]);
+        keep(shot, &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).map(|n| n.name.clone());
+        said.unwrap_or_default()
+    };
+    import(&mut session, "start-files");
+    let labels = |session: &Session| -> Vec<String> {
+        let tree = session.tree();
+        tree.rows().filter_map(|r| tree.label(&r.entity_id)).collect()
+    };
+    assert_eq!(labels(&session), ["nominal.3mf", "scan.3mf"]);
+    let Choose::Files(kinds) = asked.lock().unwrap()[0].clone() else { panic!("a folder was asked for") };
+    assert!(kinds[0].1.contains(&"3mf".to_string()) && kinds.len() > 1, "{kinds:?}");
+    let said = import(&mut session, "start-files-away");
+    assert!(said.starts_with("private.3mf: not in a folder") && said.ends_with(": part"), "{said}");
+    let said = import(&mut session, "start-files-unread");
+    assert_eq!(said, "notes.txt: this version cannot import files with this ending");
+    assert_eq!(labels(&session).len(), 2);
 }

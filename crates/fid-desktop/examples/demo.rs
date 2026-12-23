@@ -101,7 +101,7 @@ fn start(dir: PathBuf) -> Session {
         let import = dir.to_string_lossy().into_owned();
         project.host_roots(&[("import", "import", &import)]).with_recent_projects(dir.join("user/recent.json")).unwrap()
     };
-    let first = host();
+    let start = host.clone();
     let opener = move |handle: &str, write: bool| {
         let mut host = host().remembering();
         let mode = if write { OpenMode::Write } else { OpenMode::Read };
@@ -110,7 +110,11 @@ fn start(dir: PathBuf) -> Session {
         opened.map_err(failed)?;
         Ok(host)
     };
-    Session::start_over(first, std::sync::Arc::new(opener)).unwrap()
+    let home = fid_desktop::start::Home {
+        host: std::sync::Arc::new(move || Ok(start())),
+        opener: std::sync::Arc::new(opener),
+    };
+    Session::start_at(home).unwrap()
 }
 
 fn sheets(project: &Project, made: bool) -> Session {

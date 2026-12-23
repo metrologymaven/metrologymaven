@@ -95,6 +95,8 @@ struct ViewportChrome {
     stale: bool,
     /// The project was opened only to look at it.
     read_only: bool,
+    /// There is a way to the other projects.
+    has_home: bool,
     /// The deviation fields whose colours are shown.
     keys: Vec<Key3d>,
     /// What is drawn without a colour map beside something that has one: a target, and anything else.
@@ -284,6 +286,7 @@ struct ViewportText {
     fault: MessageId,
     read_only: MessageId,
     stale: MessageId,
+    projects: MessageId,
     buttons: Vec<(&'static str, MessageId)>,
     modes: [(&'static str, MeshDisplayMode, MessageId); 2],
     reference: MessageId,
@@ -421,6 +424,14 @@ pub struct Session {
     asked: Vec<String>,
     /// Those that make no room for others because they were asked for, the last one first.
     first: Vec<Uuid>,
+    /// Where the approved folders are.
+    pub(crate) places: fid_compose::Places,
+    /// How the window gets to another project, and that it is about to.
+    pub(crate) home: Option<crate::start::Home>,
+    pub(crate) leaving: Option<crate::start::Next>,
+    /// The dialog of the system for files and folders, and the one that is open.
+    pub(crate) chooser: Option<crate::chooser::Chooser>,
+    pub(crate) choosing: Option<crate::chooser::Choosing>,
     /// Where that is kept until the project is opened again.
     kept: Option<crate::kept::Kept>,
     /// What makes room for what, as long as nothing has moved.
@@ -512,6 +523,11 @@ pub(crate) fn open_host(handle: &str, write: bool) -> Result<InProcessHost, Desk
     open_in(process_host()?.remembering(), handle, write)
 }
 
+/// How a window of this process gets to its projects.
+pub(crate) fn home() -> crate::start::Home {
+    crate::start::Home { host: Arc::new(process_host), opener: Arc::new(open_host) }
+}
+
 /// Opens a project in a host that has none.
 pub fn open_in(mut host: InProcessHost, handle: &str, write: bool) -> Result<InProcessHost, DesktopError> {
     let mode = if write { OpenMode::Write } else { OpenMode::Read };
@@ -533,6 +549,7 @@ impl Session {
         let mut session = Self::over(open_host(handle, write)?)?;
         session.set_read_only(!write);
         session.place = Some(crate::refusal::place(handle));
+        session.set_home(Some(home()));
         Ok(session)
     }
 
@@ -556,6 +573,9 @@ impl Session {
     /// The same for one command: what only reads is not refused.
     fn refuse(&self, command: Option<&CommandId>) -> bool {
         command.is_some_and(|c| self.dialogs.writing().contains(c)) && self.refuse_write()
+    }
+    pub(crate) fn show_way_home(&self, on: bool) {
+        lock(&self.chrome).has_home = on;
     }
     /// The title of the window: the project, and whether it can only be looked at.
     pub fn title(&self) -> String {
@@ -585,7 +605,7 @@ impl Session {
         let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| fault("manifest", &e))?;
         let (displays, namespace) = (host.displays(), host.project_namespace());
         let files = crate::files::Files::of(host.import_roots());
-        let outputs = host.export_roots();
+        let (outputs, places) = (host.export_roots(), host.places());
         let kept = host.window_folder().zip(namespace).map(|(folder, id)| crate::kept::Kept::of(&folder, id));
         let dialogs = Dialogs::new(&manifest.bytes, &catalogue)?;
         let port = host.into_port();
@@ -715,6 +735,11 @@ impl Session {
             asked: Vec::new(),
             first: Vec::new(),
             kept,
+            places,
+            home: None,
+            leaving: None,
+            chooser: None,
+            choosing: None,
             rooms: fid_compose::Rooms::default(),
             before_fit: None,
             scales: BTreeMap::new(),
@@ -1443,7 +1468,7 @@ impl Session {
     }
 
     /// Says something to the person in the problems panel: a sentence, without a code.
-    fn remark(&self, key: &str, text: &str) {
+    pub(crate) fn remark(&self, key: &str, text: &str) {
         self.list(key, text, fid_shell::ProblemSource::Diagnostic);
     }
     fn list(&self, key: &str, text: &str, source: fid_shell::ProblemSource) {
@@ -1524,6 +1549,9 @@ impl Session {
         if let Some(ticket) = Worker::ticket(reply) {
             return self.wait_for(ticket, &reply.command_id, What::Command, false);
         }
+        if let Some(next) = self.leads_to(reply) {
+            return self.leave(next);
+        }
         match reply.outcome {
             Outcome::Committed => {
                 if ["journal.undo@1", "journal.redo@1"].contains(&reply.command_id.as_str()) {
@@ -1573,8 +1601,12 @@ impl Session {
                     };
                     self.removed(count);
                 }
+                if reply.command_id.starts_with("import.") {
+                    self.import_next();
+                }
             }
             Outcome::Failed => {
+                self.forget_files();
                 self.refused.insert(reply.command_id.clone());
                 self.note(reply);
                 // A form that came back says it itself.
@@ -1720,7 +1752,7 @@ impl Session {
 
     /// Takes the replies that have come. Returns whether there were any.
     pub fn poll(&mut self) -> bool {
-        let mut any = self.found_direction();
+        let mut any = self.found_direction() | self.take_files();
         while let Some((ticket, reply)) = self.worker.done() {
             let Some(at) = self.waiting.iter().position(|w| w.ticket == ticket) else { continue };
             let Some(waited) = self.waiting.remove(at) else { continue };
@@ -2811,6 +2843,7 @@ impl Session {
     fn press_view(&mut self, name: &str) {
         let mode = match name {
             "commands" => return self.open_palette(),
+            "projects" => return self.leave(crate::start::Next::Start),
             "remarks" => return self.show_remarks(),
             "cancel" => return self.cancel(),
             "canvas" => {
@@ -3289,6 +3322,11 @@ impl Session {
             }
             Ok(Step::Stay) => {}
             Ok(Step::Close) => self.close_dialog(),
+            // The start screen asks for less than their forms, and shows what there is.
+            Ok(Step::Form(command)) if self.home.is_some() && crate::start::belongs_to_start(&command) => {
+                self.close_dialog();
+                self.leave(crate::start::Next::Start);
+            }
             Ok(Step::Form(command)) => self.open_form(&command, &BTreeMap::new()),
             Ok(Step::Focus(widget)) => {
                 self.focus_on(&widget);
@@ -3335,7 +3373,8 @@ impl Session {
     /// The field that takes what is typed now.
     pub(crate) fn text_field(&self) -> Option<String> {
         if self.is_start() {
-            return Some("viz.start/name".into());
+            let finds = self.focused_widget() == Some("viz.start/find");
+            return Some(if finds { "viz.start/find" } else { "viz.start/name" }.into());
         }
         if self.dialog() == Some(dialog::PALETTE) {
             return Some(format!("{}/query", dialog::PALETTE));
@@ -3415,6 +3454,9 @@ impl Session {
                 self.focus = WidgetId::parse(widget).ok();
                 if widget == "viz.start/name" {
                     self.set_start_name(value);
+                    true
+                } else if widget == "viz.start/find" {
+                    self.set_find(value);
                     true
                 } else if widget == "viz.tree/filter" {
                     lock(&self.tree).set_filter(value).is_ok()
@@ -3620,6 +3662,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         reference: msg("desktop.view.reference")?,
         key_missing: msg("desktop.key.missing")?,
         running: msg("desktop.view.running")?,
+        projects: msg("desktop.view.projects")?,
         wait: msg("desktop.view.wait")?,
         closing: msg("desktop.view.closing")?,
         cancel: msg("desktop.view.cancel")?,
@@ -3687,6 +3730,9 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         if chrome.read_only {
             let label = text.read_only.clone();
             ui.ax_status_chip("read_only", "[!]", label, UiStyleToken::StatusStale, raised, None, None);
+        }
+        if chrome.has_home {
+            ui.button("projects", text.projects.clone(), None, "enabled");
         }
         for (name, label) in &text.buttons {
             ui.button(name, label.clone(), None, "enabled");
