@@ -77,7 +77,7 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-050** The Details panel shall say that the surface of an element points inwards as long as that is so.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-051** When a step fails and another step of the window helps, the message shall have a button that opens that step with the same parts filled in.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-052** The names of the steps of the workflow bar and their states shall stay where they are when a state changes, and the buttons of a form shall stay where they are when its message changes.
-- **REQ-VIZ.SHELL.DOCK.WINDOW-053** Every name, entry and refusal of a command that the window shows shall be in plain words without identifiers of the specification or of commands, with the original in the hint under the pointer.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-053** Every name, entry and refusal of a command that the window shows shall be in plain words without identifiers of the specification or of commands, with the original in the hint under the pointer. In a refusal, a word that can be a name of the person shall stay as it is.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-054** The Details panel shall show identifiers, fingerprints and commands only after a press on its control for support.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-055** The 3D view shall have a control that takes back the last change, and it shall not be there where the project is open for reading.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-056** When a file was saved, the message shall have a button that opens its folder.
@@ -86,6 +86,8 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-059** While the project has one part only, the 3D view shall say that the other one, the scan or its target, comes next.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-060** The hint at the steps for the fit and for the comparison shall name the scans for which they are still to do.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-061** While the pointer rests on a part, a hint beside it shall give the deviation at that place, or its coordinates where the part was not compared, without selecting or writing anything; it shall end when the pointer moves or the view changes, and shall give way to every command.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-062** When a file whose lengths are not in millimetres was imported, the window shall say the unit and the longest side of the part in both units, and the details of the part shall keep the unit.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-063** When an import ends without bringing in its file, the window shall name the chosen files that were still to come, and shall not import them later unasked; a file that no command reads shall not keep back the others.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-027** When the colour scale is to be changed, the form shall ask for its limit and its number of colours, filled in with those of the map on show, also where the project has others, and for nothing else.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-028** The key of a comparison shall say what plus and minus mean; where it would cover more than three tenths of the view, or several together more than 45 percent, it shall leave out counts and notes first, then the bands between the ends and the middle, then the names, and at last all but these bands and the number of points that are not judged. It shall say where the sign means nothing because what was compared with is an open surface, and that its scale is its own when another key on show has another scale. Whatever it leaves out, it shall name the band in which most samples lie, and say it where the parts were compared without an alignment.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-029** When an undo or a redo is done, the window shall take the colours of the view away until it has read the project again.
@@ -151,6 +153,9 @@ The application a person starts. It opens a project through the composition root
 - **AC-54** Given one part, then the view asks for the other one, and does not when there are two; given a part that is added far outside the picture, then both are in the picture; given a file that was saved, then the message has a button for its folder; given a project that is open for reading, then nothing offers to take a change back.
 - **AC-55** Given two scans that were fitted, of which one was compared, then the hint at the comparison names the other one, and the fit has no hint.
 - **AC-56** Given a part that was not compared, when the pointer rests on it, then the hint has its name and coordinates; given one that was compared, then the hint has the value at the nearest measured point, the history and the selection are as before, and the next move, a key or an open form leaves no hint.
+- **AC-57** Given a part of 60 by 40 by 20 in a file in inches, then the message has inches, 60 and 1524 mm, and Details has the unit; given the same in millimetres, then there is no message.
+- **AC-58** Given refusals with names without quotes, with spaces, in capitals or like a technical word, then the names are shown as they are.
+- **AC-59** Given a table and a scan that were chosen together, when the form for the table is given up, then the scan is named as not imported and does not come in with a later import; given a text file and a scan, then the scan is imported.
 - **AC-24** Given a window of 1024 by 768, one of 1416 by 790, and an enlargement of 200 percent, then the key shows the ends and the middle of the scale and covers less than half of the view.
 
 ## Design
