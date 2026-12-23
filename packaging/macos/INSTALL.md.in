@@ -34,7 +34,13 @@ A new Mac does not look for programs in `~/.local/bin`. Type this once, and open
 `@BINARY@` is enough:
 
 ```sh path
-grep -qs '^[^#]*/\.local/bin' ~/.zprofile || printf '\n%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+if grep -qs '^[^#]*/\.local/bin' ~/.zprofile; then
+  echo "Nothing was changed: ~/.zprofile has a line for ~/.local/bin"
+else
+  test -z "$(tail -c 1 ~/.zprofile 2>/dev/null)" || echo >> ~/.zprofile
+  echo 'export PATH="$HOME/.local/bin:$PATH" # Metrology Maven' >> ~/.zprofile &&
+    echo "One line was added at the end of ~/.zprofile, which a new terminal reads"
+fi
 ```
 
 ## To remove it
@@ -46,10 +52,17 @@ if test "$(readlink ~/.local/bin/@BINARY@)" = ~/.local/opt/@PACKAGE@/bin/@BINARY
   rm ~/.local/bin/@BINARY@
 fi
 rm -r ~/.local/opt/@PACKAGE@
+if grep -qs ' # Metrology Maven$' ~/.zprofile && ! ls ~/.local/opt | grep -q '^metrologymaven-'; then
+  copy=$(mktemp ~/.zprofile.XXXXXX) && cat ~/.zprofile > "$copy" &&
+    sed '/^export PATH="$HOME\/\.local\/bin:$PATH" # Metrology Maven$/d' "$copy" > ~/.zprofile &&
+    rm "$copy" && echo "The line for ~/.local/bin was taken out of ~/.zprofile again" ||
+    echo "Look at ~/.zprofile: its line for Metrology Maven could not be taken out. A copy of before: $copy"
+fi
 ```
 
 This deletes the folder `~/.local/opt/@PACKAGE@` with everything in it, so move away anything you put
-there. A program of the same name that is not from this folder stays.
+there. A program of the same name that is not from this folder stays. The line that was added to `~/.zprofile` goes with the
+last program of Metrology Maven; every other line of that file stays as it is.
 
 Your projects and settings are elsewhere and stay.
 

@@ -63,6 +63,8 @@ note old 'sh path'
 note old 'sh path'
 # shellcheck disable=SC2016
 window '[ "$MM_BEFORE" = 1 ]' || fail 'the line that was there before is damaged'
+# What the person adds later stays too.
+echo 'export MM_AFTER=1' >>"$HOME/.zprofile"
 [ "$(grep -c '\.local/bin' "$HOME/.zprofile")" -eq 1 ] || fail 'the line is there twice'
 before=$(window 'fid --version')
 say "a new terminal knows it: $before"
@@ -120,6 +122,9 @@ say "updated from $before to $after, and the projects go on"
 files >"$HOME/files"
 [ "$(wc -l <"$HOME/files")" -gt 3 ] || fail 'where is the project?'
 note new 'sh remove'
+# shellcheck disable=SC2016
+[ "$(cat "$HOME/.zprofile")" = 'eval "$(echo export MM_BEFORE=1)"
+export MM_AFTER=1' ] || fail 'the removal did not take exactly its own line out of .zprofile'
 ! window 'command -v fid' >/dev/null || fail 'fid is still there'
 files | cmp - "$HOME/files" || fail 'the removal touched the project'
 [ -s '/Library/Application Support/fiducial/settings.json' ] || fail 'the settings are gone'
