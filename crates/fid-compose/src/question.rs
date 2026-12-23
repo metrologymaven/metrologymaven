@@ -7,7 +7,7 @@
 use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_surface::Envelope;
 use std::io::{BufRead, Read as _, Write};
-use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What the caller decides with a flag, so that there is nothing to ask.
 const DECIDED: [&str; 7] =
@@ -129,15 +129,15 @@ pub struct Terminal<'a> {
     pub out: &'a mut dyn Write,
     /// Forgets what was typed before the question stands there, as far as the system can.
     pub forget: &'a mut dyn FnMut(),
-    /// Nobody reads the question and answers it in this time: such a line was typed before it.
-    pub too_quick: Duration,
+    /// Where typed keys cannot be forgotten: a number that yes has to be followed by. Nobody can have typed it before.
+    pub code: Option<u32>,
 }
 
 impl<'a> Terminal<'a> {
     pub fn new(input: &'a mut dyn BufRead, out: &'a mut dyn Write, forget: &'a mut dyn FnMut()) -> Terminal<'a> {
-        // Where typed keys cannot be forgotten, the time tells them.
-        let too_quick = if cfg!(unix) { Duration::ZERO } else { Duration::from_millis(150) };
-        Terminal { input, out, forget, too_quick }
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let code = if cfg!(unix) { None } else { Some(100 + nanos / 1000 % 900) };
+        Terminal { input, out, forget, code }
     }
 }
 
@@ -149,7 +149,7 @@ pub fn forget_typed() {
 
 /// Shows how a table was read, and asks once whether to store it like this.
 pub fn ask(answer: &Envelope, terminal: Terminal<'_>) -> std::io::Result<Decision> {
-    let Terminal { input, out, forget, too_quick } = terminal;
+    let Terminal { input, out, forget, code } = terminal;
     let Some(result) = answer.result.as_ref() else { return Ok(Decision::Nothing) };
     let Some(page) = page(result) else { return Ok(Decision::Nothing) };
     writeln!(out, "Nothing is stored yet. This is how the table is read:")?;
@@ -157,20 +157,14 @@ pub fn ask(answer: &Envelope, terminal: Terminal<'_>) -> std::io::Result<Decisio
         writeln!(out, "{line}")?;
     }
     let mut line = String::new();
-    loop {
-        forget();
-        write!(out, "{} results. Store them like this? [y/N] ", page.results)?;
-        out.flush()?;
-        let asked = Instant::now();
-        line.clear();
-        // The end of the input is no yes.
-        let read = (&mut *input).take(100).read_line(&mut line)?;
-        if read == 0 || asked.elapsed() >= too_quick {
-            break;
-        }
-        writeln!(out, "This was typed before the question and does not count.")?;
-    }
-    if matches!(line.trim().to_lowercase().as_str(), "y" | "yes" | "j" | "ja") {
+    forget();
+    let yes = code.map_or_else(|| "y".to_owned(), |code| format!("y {code}"));
+    write!(out, "{} results. Store them like this? [{yes}/N] ", page.results)?;
+    out.flush()?;
+    // The end of the input is no yes.
+    (&mut *input).take(100).read_line(&mut line)?;
+    let line = line.trim().to_lowercase();
+    if line == yes || code.is_none() && line == "yes" {
         return Ok(Decision::Store(page.readings.into_iter().flat_map(|r| ["--reading".to_owned(), r]).collect()));
     }
     writeln!(out, "Nothing was stored. If a column is read wrongly, change its number in the reading and run:")?;
@@ -204,23 +198,18 @@ mod tests {
     }
 
     fn at_once<'a>(input: &'a mut dyn BufRead, out: &'a mut dyn Write) -> Terminal<'a> {
-        Terminal { input, out, forget: Box::leak(Box::new(|| ())), too_quick: Duration::ZERO }
+        Terminal { input, out, forget: Box::leak(Box::new(|| ())), code: None }
     }
 
     #[test]
     fn what_was_typed_before_the_question_does_not_count() {
         let mut out = Vec::new();
-        let mut input = "y\ny\n".as_bytes();
-        let slow = Terminal { too_quick: Duration::from_secs(60), ..at_once(&mut input, &mut out) };
-        assert_eq!(ask(&answer(), slow).unwrap(), Decision::Keep);
-        assert_eq!(String::from_utf8(out).unwrap().matches("does not count").count(), 2);
-    }
-
-    fn answer() -> Envelope {
-        let result = r#"{"metadata":{"reading":{"text":"file=1,actual=2","truncated":false},"results":{"text":"3","truncated":false}},"next":"fid import results-csv --reading \"file=1,actual=2\"","warnings":[{"code":"columns_recognised","detail":{"text":"\"Ist\" as measured value","truncated":false},"pos":null},{"code":"as_it_would_be_stored","detail":{"text":"line 2: D\u001b[2J1: measured 5 mm","truncated":false},"pos":null}]}"#;
-        let mut answer = Envelope::failed("import.results_csv@1", fid_surface::ErrorCode::InternalError, "", None);
-        answer.result = Some(fid_canon::parse(result.as_bytes()).unwrap());
-        answer
+        for (typed, stores) in [("y\n", false), ("yes\n", false), ("y 124\n", false), ("y 123\n", true)] {
+            let mut input = typed.as_bytes();
+            let asked = Terminal { code: Some(123), ..at_once(&mut input, &mut out) };
+            assert_eq!(matches!(ask(&answer(), asked).unwrap(), Decision::Store(_)), stores, "{typed:?}");
+        }
+        assert!(String::from_utf8(out).unwrap().contains("[y 123/N]"));
     }
 
     fn answered(input: &str) -> (Decision, String) {
@@ -232,11 +221,11 @@ mod tests {
 
     #[test]
     fn only_yes_stores() {
-        for yes in ["y\n", "Y\r\n", "yes\n", "ja", " y "] {
+        for yes in ["y\n", "Y\r\n", "yes\n", " y "] {
             let store = Decision::Store(vec!["--reading".into(), "file=1,actual=2".into()]);
             assert_eq!(answered(yes).0, store, "{yes:?}");
         }
-        for no in ["", "\n", "n\n", "no\n", "maybe\n", "yy\n", "\u{0}y\n"] {
+        for no in ["", "\n", "j\n", "ja\n", "n\n", "no\n", "maybe\n", "yy\n", "\u{0}y\n"] {
             let (decision, out) = answered(no);
             assert_eq!(decision, Decision::Keep, "{no:?}");
             assert!(out.contains("Nothing was stored") && out.contains("--reading \"file=1,actual=2\""), "{out}");
