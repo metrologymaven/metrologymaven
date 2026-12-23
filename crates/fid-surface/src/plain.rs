@@ -134,14 +134,16 @@ impl Plain {
                 "a number",
             ),
         };
+        let pair = |unit: &str| format!("{{\"value\":\"{x}\",\"unit\":\"{unit}\"}}");
         let advice = match self.form {
             Form::Text => format!("With its unit, \"{x}{si}\" or \"{x}{unit}\", {it} cannot be mistaken"),
-            Form::Pair => {
-                format!("With its unit, as {{\"value\":\"{x}\",\"unit\":\"{unit}\"}}, {it} cannot be mistaken")
-            }
-            Form::Beside => {
-                format!("With the unit beside them, as \"length_unit\":\"{unit}\", {it} cannot be mistaken")
-            }
+            // The bus knows an area in no other unit.
+            Form::Pair if kind == "area" => format!("With its unit, {}, {it} cannot be mistaken", pair(si)),
+            Form::Pair => format!("With its unit, {} or {}, {it} cannot be mistaken", pair(si), pair(&unit)),
+            Form::Beside => format!(
+                "With the unit beside them, \"length_unit\":\"{si}\" or \"length_unit\":\"{unit}\", {it} cannot be \
+                 mistaken"
+            ),
             Form::Metres => "This parameter takes metres only".to_string(),
         };
         format!("{what}. {advice}")
@@ -420,7 +422,8 @@ mod tests {
     #[test]
     fn the_advice_can_be_followed() {
         let number = r#"{"properties":{"x":{"type":"number","x-quantity":"length","x-unit":"m"},
-            "a":{"type":"number","x-quantity":"angle","x-unit":"rad"}}}"#;
+            "a":{"type":"number","x-quantity":"angle","x-unit":"rad"},
+            "s":{"type":"number","x-quantity":"area","x-unit":"m2"}}}"#;
         let texts = r#"{"properties":{}}"#;
         let shown = |kind: &str, x: f64| on_the_shop_floor(kind, x);
         let si = |kind: &str, x: f64| {
@@ -430,11 +433,12 @@ mod tests {
         let none = |_: &str, _: f64| None;
         let by_columns = r#"{"order":"column_major","matrix":[1,0,0,3,0,1,0,0,0,0,1,0,5,0,0,1]}"#;
         for (command, schema, params, says) in [
-            ("x.y@1", number, r#"{"x":5}"#, r#"as {"value":"5","unit":"mm"}, it"#),
-            ("x.y@1", number, r#"{"a":0.01}"#, r#"as {"value":"0.01","unit":"deg"}, it"#),
+            ("x.y@1", number, r#"{"x":5}"#, r#"{"value":"5","unit":"m"} or {"value":"5","unit":"mm"}, it"#),
+            ("x.y@1", number, r#"{"a":0.01}"#, r#"{"value":"0.01","unit":"rad"} or {"value":"0.01","unit":"deg"}, it"#),
+            ("x.y@1", number, r#"{"s":1}"#, r#"With its unit, {"value":"1","unit":"m2"}, it"#),
             ("mesh.repair@1", texts, r#"{"degenerate_area":"1e-7"}"#, r#""1e-7m2" or "1e-7mm2", it"#),
             ("align.set_matrix@1", texts, by_columns, r#"`matrix`: 5 was read as 5 m"#),
-            ("align.set_matrix@1", texts, by_columns, r#"as "length_unit":"mm", it"#),
+            ("align.set_matrix@1", texts, by_columns, r#"them, "length_unit":"m" or "length_unit":"mm", it"#),
             ("view.set_clip@1", texts, r#"{"point":"0,0,5"}"#, "This parameter takes metres only"),
         ] {
             let CValue::Obj(params) = json(params) else { panic!() };

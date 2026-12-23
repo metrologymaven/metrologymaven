@@ -250,24 +250,31 @@ fn an_entry_with_the_sign_of_a_zero_can_be_read() {
     }
 }
 
-/// `-0` as a text means the place 0 as well. The parameters keep what was written, and an entry of an older version,
-/// which kept the sign in the result, can be read.
+/// `-0` as a text means the place 0 as well, however it is spelled. The parameters keep what was written, and an
+/// entry of an older version, which kept the sign in the result, can be read.
 #[test]
 fn a_zero_as_a_text_has_no_sign_either() {
-    let mut made = Workspace::default();
-    let call =
-        json(r#"{"mode":"nested","name":"f","translate":[{"unit":"mm","value":"-0"},{"unit":"mm","value":"1"},0]}"#);
-    made.execute("align.create_frame@1", Some(key(1)), &call).unwrap();
-    let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
-    assert!(!entry.contains("8000000000000000"), "{entry}");
-    assert!(entry.contains(r#"{"unit":"mm","value":"-0"}"#), "{entry}");
-    let zero = r#""si_hex":"0000000000000000","text":"-0""#;
-    assert!(entry.contains(zero), "{entry}");
-    let older = entry.replace(zero, r#""si_hex":"8000000000000000","text":"-0""#).replacen(
-        "\"0x0000000000000000\",\"0x3f50624dd2f1a9fc\"",
-        "\"0x8000000000000000\",\"0x3f50624dd2f1a9fc\"",
-        1,
-    );
-    assert!(older.contains("0x8000000000000000"), "{older}");
-    Workspace::default().replay(older.as_bytes()).unwrap();
+    for text in ["-0", "-0.0", "-0.00", "-0e0", "-.0"] {
+        let mut made = Workspace::default();
+        let call = format!(
+            r#"{{"mode":"nested","name":"f","translate":[{{"unit":"mm","value":"{text}"}},{{"unit":"mm","value":"1"}},0]}}"#
+        );
+        if made.execute("align.create_frame@1", Some(key(1)), &json(&call)).is_err() {
+            assert!(["-0e0", "-.0"].contains(&text), "{text}");
+            continue;
+        }
+        let entry = String::from_utf8(made.journal().last().unwrap().clone()).unwrap();
+        assert!(!entry.contains("8000000000000000"), "{entry}");
+        assert!(entry.contains(&format!(r#"{{"unit":"mm","value":"{text}"}}"#)), "{entry}");
+        let record = |si: &str| format!(r#""si_hex":"{si}","text":"{text}""#);
+        let place = |si: &str| format!(r#""{si}","0x3f50624dd2f1a9fc""#);
+        let older = entry
+            .replace(&record("0000000000000000"), &record("8000000000000000"))
+            .replace(&place("0x0000000000000000"), &place("0x8000000000000000"));
+        assert_eq!(older.matches("8000000000000000").count(), 2, "{older}");
+        Workspace::default().replay(older.as_bytes()).unwrap();
+        // The text of the record is still that of the parameters.
+        let other = older.replace(&record("8000000000000000"), r#""si_hex":"8000000000000000","text":"-0.000""#);
+        assert!(Workspace::default().replay(other.as_bytes()).is_err(), "{text}");
+    }
 }

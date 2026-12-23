@@ -277,7 +277,7 @@ fn a_plain_number_in_a_document_is_not_taken_in_silence() {
 
     // What the note says to write is taken, and says nothing more.
     let form = r#"{"value":"5","unit":"mm"}"#;
-    assert!(err.contains(&format!("With its unit, as {form}, it cannot be mistaken")), "{err}");
+    assert!(err.contains(&format!("or {form}, it cannot be mistaken")), "{err}");
     let (_, err) = said(&point.replace("\"x\":5", &format!("\"x\":{form}")), &["construct", "build-point"]);
     assert!(!err.contains("note:"), "{err}");
 

@@ -158,12 +158,16 @@ fn same_but_for_zeros(a: &V, b: &V) -> bool {
     const ZEROS: [&str; 2] = ["0x0000000000000000", "0x8000000000000000"];
     let zero = |o: &Fields| {
         let is = |k: &str, any: [&str; 2]| matches!(o.get(k), Some(V::Str(s)) if any.contains(&s.as_str()));
-        o.len() == 3 && is("si_hex", ["0000000000000000", "8000000000000000"]) && is("text", ["0", "-0"])
+        o.len() == 3 && is("si_hex", ["0000000000000000", "8000000000000000"])
     };
     match (a, b) {
         (V::Str(x), V::Str(y)) => x == y || [x, y].iter().all(|s| ZEROS.contains(&s.as_str())),
         (V::Arr(x), V::Arr(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_but_for_zeros(x, y)),
-        (V::Obj(x), V::Obj(y)) if zero(x) && zero(y) => x.get("unit") == y.get("unit"),
+        // A number that came as `-0.0` was written as `-0`; a text is the same in both, whatever its spelling.
+        (V::Obj(x), V::Obj(y)) if zero(x) && zero(y) => {
+            let plain = |o: &Fields| matches!(o.get("text"), Some(V::Str(s)) if s == "0" || s == "-0");
+            x.get("unit") == y.get("unit") && (x.get("text") == y.get("text") || (plain(x) && plain(y)))
+        }
         (V::Obj(x), V::Obj(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|((k, x), (l, y))| k == l && same_but_for_zeros(x, y))
         }
