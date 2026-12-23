@@ -13,6 +13,7 @@
 use super::{format_command_id, ImportError, IMPORT_FILE, MAX_SOURCE_BYTES, MAX_STAGE_TEXT_BYTES};
 use crate::detect::{OriginFilter, Registry};
 use crate::env::export::command::{CODE_PATTERN, FORMAT_ID_PATTERN, TYPE_NAME_PATTERN, U64_PATTERN};
+use crate::env::settings;
 use crate::prov::LengthUnit;
 use crate::report::{FormatId, MAX_LISTED};
 use crate::roots::Direction;
@@ -140,7 +141,13 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
         obj([
             ("type", text("object")),
             ("default", CValue::Obj(BTreeMap::new())),
-            ("description", text("Reader options, checked against the format's options schema.")),
+            (
+                "description",
+                format.and_then(|f| settings::of(reg, Direction::Import, f)).map_or_else(
+                    || text("Settings of the format, as one JSON object. import.list_formats@1 names them."),
+                    |d| text(&settings::text(d)),
+                ),
+            ),
         ]),
     );
     props.insert(

@@ -3,10 +3,10 @@ use crate::stream::{AttributeId, AttributeSelection, AttributeType, CloudSource,
 use fid_canon::CValue;
 use fid_geo_ooc::ChannelSet;
 use fid_geo_types::PointCloud;
-use fid_io_reg::env::export::{ByteSink, ExportCommand, ExportError, Writer};
+use fid_io_reg::env::export::{unitless, ByteSink, ExportCommand, ExportError, Writer};
 use fid_io_reg::prov::LengthUnit;
 use fid_io_reg::prov::VersionToken;
-use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportText};
+use fid_io_reg::report::{FormatId, ReportBuilder, ReportText};
 use fid_io_reg::{IoError, Position, UntrustedText};
 use std::fmt::Write as _;
 
@@ -134,7 +134,7 @@ impl Writer for AsciiWriter {
         let CValue::Obj(mut o) = given.clone() else { return Err("options must be an object") };
         o.insert("delimiter".into(), super::text(read.delimiter.as_str()));
         o.insert("header".into(), CValue::Bool(read.header));
-        // A unit that was not chosen stays out, so that `write` can say so.
+        o.insert("unit".into(), unitless::chosen(given));
         Ok(CValue::Obj(o))
     }
 
@@ -165,11 +165,7 @@ impl Writer for AsciiWriter {
     ) -> Result<(), IoError> {
         let at = Position::byte(0);
         let given = Given::read(opts).map_err(|reason| IoError::Malformed { at, reason })?;
-        if matches!(opts, CValue::Obj(o) if !o.contains_key("unit")) {
-            let code = Code::new("unit_assumed").map_err(|_| IoError::Malformed { at, reason: "report_code" })?;
-            let what = "m: the table does not hold its unit, and none was chosen";
-            report.warn(&code, None, &UntrustedText::new(what));
-        }
+        unitless::say(opts, report);
         let (columns, selection) = plan(src, &given);
         let delimiter = given.delimiter.text();
         let mut out = String::new();

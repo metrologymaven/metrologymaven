@@ -328,7 +328,7 @@ fn ac5_export_round_trip_bit_identical_and_conformance_kit() {
     let default_opts = CValue::Obj(BTreeMap::new());
     let variants = vec![
         fid_canon::parse(b"{\"normals\":true}").unwrap(),
-        fid_canon::parse(b"{\"unit\":\"mm\"}").unwrap(),
+        fid_canon::parse(b"{\"unit\":\"m\"}").unwrap(),
         fid_canon::parse(b"{\"normals\":\"yes\"}").unwrap(),
         fid_canon::parse(b"{\"unknown\":1}").unwrap(),
     ];
@@ -465,7 +465,7 @@ fn negative_zero_round_trips_bit_identically() {
     let mesh =
         Mesh::from_points(frame0(), &[[-0.0, 0.0, -0.0], [1.0, -0.0, 0.0], [0.0, 1.0, -0.0]], &[[0, 1, 2]]).unwrap();
     let mut sink = VecSink(Vec::new());
-    write_obj(&mesh, &ObjExportOptions::default(), &mut sink).unwrap();
+    write_obj(&mesh, &ObjExportOptions { unit: LengthUnit::M, ..ObjExportOptions::default() }, &mut sink).unwrap();
     assert!(String::from_utf8_lossy(&sink.0).contains("v -0 0 -0\n"));
     let mut b = default_budget();
     let back = read_obj_bytes(&sink.0, LengthUnit::M, frame0(), &mut b).unwrap();
@@ -491,4 +491,23 @@ fn a_vertex_may_have_a_weight_or_a_colour() {
     for more in [" 1 0.5", " 1 1 1 1 1", " 1 0.5 red"] {
         assert!(read(more).is_err(), "{more}");
     }
+}
+
+/// Long faces are written over several lines, and names in the alphabet of the writer's system.
+#[test]
+fn a_statement_goes_on_after_a_backslash_and_a_name_may_be_latin_1() {
+    let mut file =
+        b"# Teil C:\\\no Geh\xe4use\nv 0 0 0\nv 1 0 0\nv 1 \\\r\n 1 0\nv 0 1 0\nf 1 2 \\\n3 \\\n4\n".to_vec();
+    let read = |file: &[u8]| read_obj_bytes(file, LengthUnit::M, frame0(), &mut default_budget());
+    let r = read(&file).unwrap();
+    assert_eq!((r.built.counts.vertices, r.built.counts.faces), (4, 2));
+    assert_eq!(r.built.mesh.vertex(2), Some([1., 1., 0.]));
+    assert_eq!(r.object_names[0].as_display().to_string(), "Geh\u{e4}use");
+    // The place of a fault is the line of the file, also after such a statement.
+    file.extend(b"f 1 2 9\n");
+    let e = read(&file).unwrap_err();
+    assert!(e.to_string().contains("line 11"), "{e}");
+    // One that never ends is not followed without a bound.
+    let endless = b"f \\\n".iter().copied().chain(b"1 \\\n".repeat(40_000)).collect::<Vec<_>>();
+    assert!(matches!(read(&endless), Err(IoError::Malformed { reason: "line_too_long", .. })));
 }

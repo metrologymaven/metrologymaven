@@ -416,7 +416,7 @@ fn ac7_replay_identical_and_export_conformance_kit() {
     let variants = vec![
         fid_canon::parse(b"{\"encoding\":\"ascii\",\"precision\":\"double\"}").unwrap(),
         fid_canon::parse(b"{\"encoding\":\"binary_le\",\"precision\":\"float\",\"properties\":[\"quality\"]}").unwrap(),
-        fid_canon::parse(b"{\"unit\":\"mm\"}").unwrap(),
+        fid_canon::parse(b"{\"unit\":\"m\"}").unwrap(),
         fid_canon::parse(b"{\"encoding\":\"binary_be\"}").unwrap(),
         fid_canon::parse(b"{\"precision\":\"half\"}").unwrap(),
         fid_canon::parse(b"{\"unknown\":1}").unwrap(),
@@ -699,7 +699,7 @@ fn negative_zero_round_trips_bit_identically() {
     let BuiltGeometry::Mesh(ref bm) = geom else { panic!("expected mesh") };
     for encoding in [PlyExportEncoding::Ascii, PlyExportEncoding::BinaryLe] {
         let mut sink = VecSink(Vec::new());
-        let opts = PlyExportOptions { encoding, ..PlyExportOptions::default() };
+        let opts = PlyExportOptions { encoding, unit: LengthUnit::M, ..PlyExportOptions::default() };
         write_ply(&geom, &opts, &mut sink).unwrap();
         let mut b = default_budget();
         let BuiltGeometry::Mesh(back) = read_ply_bytes(&sink.0, LengthUnit::M, frame0(), &mut b).unwrap().geometry

@@ -82,6 +82,7 @@ Script-generated PLY files under `fixtures/io/mesh/ply/` (CC-BY-4.0); public sam
 
 ## Open questions
 
+- Build: a PLY cannot say its unit, and other programs take its numbers as millimetres. So an export without `unit` is written in millimetres, whatever unit the project is displayed in; the recorded options name the unit, and the report says it in one sentence (`notes`), for a chosen unit too. An entry from before this rule has no `unit` in its options: its file is in metres, and a replay writes metres again.
 - Build: a normal is a direction. The file may have it with six digits, as 32-bit numbers or with any length; one that has not length one within 1e-9 is divided by its length, one that has is kept to the bit. A normal of length zero, or with a NaN or an infinity, has no direction, and then the whole mesh or cloud has no normals, because GEO.TYPES allows none that is missing. The coordinates are read all the same. This is what `read_ply_bytes` returns; the import stores coordinates and faces only and lists the normals as dropped, whatever their length.
 
 ## Children

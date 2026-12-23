@@ -453,7 +453,7 @@ fn export_command_passes_shared_conformance_kit() {
     let default_opts = CValue::Obj(BTreeMap::new());
     let variants = vec![
         fid_canon::parse(b"{\"encoding\":\"ascii\"}").unwrap(),
-        fid_canon::parse(b"{\"unit\":\"mm\"}").unwrap(),
+        fid_canon::parse(b"{\"unit\":\"m\"}").unwrap(),
         fid_canon::parse(b"{\"encoding\":\"yaml\"}").unwrap(),
         fid_canon::parse(b"{\"unknown\":1}").unwrap(),
     ];

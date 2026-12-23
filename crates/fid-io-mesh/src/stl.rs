@@ -22,7 +22,7 @@ use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{FrameRef, Mesh};
 use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Predicate, Registry, Signature, VersionRange};
-use fid_io_reg::env::export::{self, ByteSink, ExportCommand, ExportError, Writer};
+use fid_io_reg::env::export::{self, unitless, ByteSink, ExportCommand, ExportError, Writer};
 use fid_io_reg::env::import::{self, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{to_metres, ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, TypeName};
@@ -98,7 +98,7 @@ pub struct StlImportResult {
 pub struct StlExportOptions {
     /// Binary (default) or ASCII encoding.
     pub encoding: StlEncoding,
-    /// Coordinate unit written into the STL file (default: metres).
+    /// Coordinate unit written into the STL file (default: millimetres).
     pub unit: LengthUnit,
     /// Solid name emitted in ASCII STL (`solid <name>`); sanitized to ASCII tokens.
     pub solid_name: String,
@@ -106,7 +106,7 @@ pub struct StlExportOptions {
 
 impl Default for StlExportOptions {
     fn default() -> Self {
-        StlExportOptions { encoding: StlEncoding::Binary, unit: LengthUnit::M, solid_name: "mesh".to_string() }
+        StlExportOptions { encoding: StlEncoding::Binary, unit: unitless::DEFAULT, solid_name: "mesh".to_string() }
     }
 }
 
@@ -797,17 +797,7 @@ pub fn stl_export_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
             ("type".to_string(), CValue::Str("string".to_string())),
         ])),
     );
-    props.insert(
-        "unit".to_string(),
-        CValue::Obj(BTreeMap::from([
-            ("default".to_string(), CValue::Str("m".to_string())),
-            (
-                "enum".to_string(),
-                CValue::Arr(LengthUnit::ALL.iter().map(|u| CValue::Str(u.symbol().to_string())).collect()),
-            ),
-            ("type".to_string(), CValue::Str("string".to_string())),
-        ])),
-    );
+    props.insert("unit".to_string(), unitless::schema());
     let opts_schema = CValue::Obj(BTreeMap::from([
         ("additionalProperties".to_string(), CValue::Bool(false)),
         ("properties".to_string(), CValue::Obj(props)),
@@ -1127,6 +1117,7 @@ fn parse_export_opts(v: &CValue) -> Result<StlExportOptions, &'static str> {
         Some(_) => return Err("encoding must be a string"),
     };
     let unit = match o.get("unit") {
+        // Only an entry from before `unitless` has none.
         None => LengthUnit::M,
         Some(CValue::Str(s)) => parse_unit_symbol(s).ok_or("unknown length unit")?,
         Some(_) => return Err("unit must be a string"),
@@ -1148,10 +1139,7 @@ impl Writer for StlWriter {
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
         let mut all = BTreeMap::from([("encoding".to_string(), CValue::Str(parsed.encoding.as_str().to_string()))]);
-        // Without a unit the numbers are metres, and the report says so: see `unit_assumed`.
-        if let Some(unit) = crate::given_unit(given) {
-            all.insert("unit".to_string(), unit);
-        }
+        all.insert("unit".to_string(), unitless::chosen(given));
         Ok(CValue::Obj(all))
     }
 
@@ -1164,7 +1152,7 @@ impl Writer for StlWriter {
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
-        crate::unit_assumed(opts, report);
+        unitless::say(opts, report);
         let summary = write_stl(src, &parsed, sink)?;
         if summary.precision.max_abs_m > 0.0 {
             if let Ok(tn) = TypeName::new("f64_precision") {

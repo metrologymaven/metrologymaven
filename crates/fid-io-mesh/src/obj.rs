@@ -23,7 +23,7 @@ use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{FrameRef, Mesh};
 use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Predicate, Registry, Signature, VersionRange};
-use fid_io_reg::env::export::{self, ByteSink, ExportCommand, ExportError, Writer};
+use fid_io_reg::env::export::{self, unitless, ByteSink, ExportCommand, ExportError, Writer};
 use fid_io_reg::env::import::{self, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{to_metres, ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportPos, TypeName};
@@ -36,6 +36,8 @@ use std::collections::BTreeMap;
 pub const OBJ_FORMAT_ID: &str = "mesh-obj";
 /// Maximum OBJ line length in bytes (Design: 4 KiB).
 pub const MAX_OBJ_LINE_BYTES: usize = 4096;
+/// Longest statement in bytes that goes over several lines.
+const MAX_JOINED_LINE_BYTES: usize = 64 * 1024;
 /// Maximum vertices in a single polygonal face (defensive bound, CONSTITUTION §8).
 pub const MAX_FACE_VERTICES: usize = 1_024;
 /// Maximum stored object/group metadata names.
@@ -75,7 +77,7 @@ pub struct ObjImportResult {
 /// Export options for [`write_obj`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjExportOptions {
-    /// Coordinate unit written into the OBJ file (default: metres).
+    /// Coordinate unit written into the OBJ file (default: millimetres).
     pub unit: LengthUnit,
     /// Emit per-face `vn` normals and `f v//n` references when `true`.
     pub normals: bool,
@@ -85,7 +87,7 @@ pub struct ObjExportOptions {
 
 impl Default for ObjExportOptions {
     fn default() -> Self {
-        ObjExportOptions { unit: LengthUnit::M, normals: false, object_name: "mesh".to_string() }
+        ObjExportOptions { unit: unitless::DEFAULT, normals: false, object_name: "mesh".to_string() }
     }
 }
 
@@ -232,13 +234,35 @@ pub fn read_obj_bytes(
         if line_bytes.len() > MAX_OBJ_LINE_BYTES {
             return Err(IoError::Malformed { at, reason: "line_too_long" });
         }
-        let line = std::str::from_utf8(line_bytes).map_err(|_| IoError::Malformed { at, reason: "invalid_utf8" })?;
         offset = next_offset;
+        // A statement that ends with a backslash goes on in the next line.
+        let goes_on = |part: &[u8]| part.last() == Some(&b'\\') && !part.contains(&b'#');
+        let mut joined = Vec::new();
+        let mut open = goes_on(line_bytes);
+        if open {
+            joined.extend_from_slice(line_bytes);
+        }
+        while open && offset < bytes.len() {
+            let rest = bytes.get(offset..).unwrap_or(&[]);
+            let end = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+            let next = rest.get(..end).unwrap_or(&[]);
+            let next = next.strip_suffix(b"\r").unwrap_or(next);
+            if joined.len() + next.len() > MAX_JOINED_LINE_BYTES {
+                return Err(IoError::Malformed { at, reason: "line_too_long" });
+            }
+            joined.pop();
+            joined.push(b' ');
+            joined.extend_from_slice(next);
+            open = goes_on(next);
+            offset = (offset + end + 1).min(bytes.len());
+            line_no = line_no.saturating_add(1);
+        }
+        let line = crate::line_text(if joined.is_empty() { line_bytes } else { &joined });
 
         // Strip `#` comment suffix and surrounding whitespace.
         let body = match line.find('#') {
-            Some(pos) => line.get(..pos).unwrap_or(line),
-            None => line,
+            Some(pos) => line.get(..pos).unwrap_or(&line),
+            None => &line,
         }
         .trim();
         if body.is_empty() {
@@ -520,17 +544,7 @@ pub fn obj_export_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
             ("type".to_string(), CValue::Str("boolean".to_string())),
         ])),
     );
-    props.insert(
-        "unit".to_string(),
-        CValue::Obj(BTreeMap::from([
-            ("default".to_string(), CValue::Str("m".to_string())),
-            (
-                "enum".to_string(),
-                CValue::Arr(LengthUnit::ALL.iter().map(|u| CValue::Str(u.symbol().to_string())).collect()),
-            ),
-            ("type".to_string(), CValue::Str("string".to_string())),
-        ])),
-    );
+    props.insert("unit".to_string(), unitless::schema());
     let opts_schema = CValue::Obj(BTreeMap::from([
         ("additionalProperties".to_string(), CValue::Bool(false)),
         ("properties".to_string(), CValue::Obj(props)),
@@ -723,6 +737,7 @@ fn parse_export_opts(v: &CValue) -> Result<ObjExportOptions, &'static str> {
         Some(_) => return Err("normals must be a boolean"),
     };
     let unit = match o.get("unit") {
+        // Only an entry from before `unitless` has none.
         None => LengthUnit::M,
         Some(CValue::Str(s)) => parse_unit_symbol(s).ok_or("unknown length unit")?,
         Some(_) => return Err("unit must be a string"),
@@ -744,10 +759,7 @@ impl Writer for ObjWriter {
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
         let mut all = BTreeMap::from([("normals".to_string(), CValue::Bool(parsed.normals))]);
-        // Without a unit the numbers are metres, and the report says so: see `unit_assumed`.
-        if let Some(unit) = crate::given_unit(given) {
-            all.insert("unit".to_string(), unit);
-        }
+        all.insert("unit".to_string(), unitless::chosen(given));
         Ok(CValue::Obj(all))
     }
 
@@ -760,7 +772,7 @@ impl Writer for ObjWriter {
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
-        crate::unit_assumed(opts, report);
+        unitless::say(opts, report);
         let _ = write_obj(src, &parsed, sink)?;
         Ok(())
     }

@@ -16,7 +16,7 @@ pub use write::{export_command, AsciiWriter, CloudExport};
 
 use fid_canon::CValue;
 use fid_io_reg::detect::{Matcher, Origin, Phase, Predicate, Signature, VersionRange};
-use fid_io_reg::prov::LengthUnit;
+use fid_io_reg::env::export::unitless;
 use fid_io_reg::{DetectError, Direction, FormatDescriptor, FormatId, Registry};
 
 pub const FORMAT: &str = "cloud-ascii";
@@ -54,7 +54,6 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
         ("header", typed("boolean", "Whether the first row holds headings; found from the row when not given.")),
         ("skip_bad_rows", typed("boolean", "Leave out rows that cannot be read, and list them in the report.")),
     ]);
-    let units: Vec<&str> = LengthUnit::ALL.iter().map(|u| u.symbol()).collect();
     let export = options([
         ("columns", typed("string", "The columns in order, as x,y,z,intensity; by default all that the cloud has.")),
         ("delimiter", delimiters("Between the fields: a comma by default.")),
@@ -68,7 +67,7 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
                 ("description", text("Decimal places; by default as few as read back to the same number.")),
             ]),
         ),
-        ("unit", one_of(&units, "The unit of the coordinates: metres by default.")),
+        ("unit", unitless::schema()),
     ]);
     for (schema, direction) in [(import, Direction::Import), (export, Direction::Export)] {
         let invalid = |field| move |_| DetectError::Invalid { field, reason: "point table" };

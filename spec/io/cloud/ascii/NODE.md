@@ -80,6 +80,7 @@ Hand-written and seeded synthetic text files under `fixtures/io/cloud/ascii/` (C
 
 ## Open questions
 
+- Build: a table of points cannot say its unit, and other programs take its numbers as millimetres. So an export without `unit` is written in millimetres, whatever unit the project is displayed in; the recorded options name the unit, and the report says it in one sentence (`notes`), for a chosen unit too. An entry from before this rule has no `unit` in its options: its file is in metres, and a replay writes metres again.
 - Not marked `built_in`, although `import.cloud_ascii@1` and `export.cloud_ascii@1` work in `fid-io-cloud`:
   - AC-1, AC-2, AC-4, AC-5 and AC-6 name flags (`--role`, `--map`, `--confirm-mapping`, `--skip-bad-rows`, `--digits`) that the CLI does not have. The generated command takes them in the `options` object. Either the CLI derives flags from the options of a format, or these criteria name the parameters.
   - AC-7 (10^7 rows) has a test that is ignored by default and is a dry run: it does not measure the storing of the points.
