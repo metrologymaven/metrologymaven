@@ -30,8 +30,8 @@ fn name(d: &CommandDef) -> String {
 
 const PROGRAMS: &str = "of the programs, whose own work opens it";
 const NOT_WIRED: &str = "nobody can call it yet, neither a person: whoever wires it has to open it";
-const RECORDING: &str = "it records the session of the person at the computer: an agent asks for it";
-const RELEASE: &str = "an agent asks for a release of reference data; a script and a person make one";
+const RECORDING: &str = "it records the session of the person at the computer; its handler refuses everybody else";
+const RELEASE: &str = "its definition still says so, and it keeps nobody out (REQ-UNC.RDL.FREEZE-004)";
 
 /// The commands whose definition still says that they are for a person, or that an agent only asks for them.
 const KEPT_BY_DEFINITION: &[(&str, &str)] = &[
@@ -108,6 +108,8 @@ fn answer(t: &mut Track, command: &str, params: &CValue) -> String {
 
 /// The commands whose handler refuses a script or an agent because they are no person.
 const KEPT_BY_HANDLER: &[(&str, &str)] = &[
+    ("capture.start_recording@1", RECORDING),
+    ("capture.stop_recording@1", RECORDING),
     ("program.adopt_steps@1", PROGRAMS),
     ("program.deprecate@1", PROGRAMS),
     ("program.open_draft@1", PROGRAMS),
@@ -352,7 +354,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-bus/src/validate/mod.rs", 1, "what an agent is told of a parameter that is wrong"),
     ("fid-catalog/src/register.rs", 1, PATH),
     ("fid-cli/src/dispatch.rs", 1, "the settings of the administrator are not shown to a script"),
-    ("fid-compose/src/capture/session.rs", 1, "what is recorded is the session of a person: a call of anybody else runs without a segment"),
+    ("fid-compose/src/capture/session.rs", 3, RECORDING),
     ("fid-compose/src/compose.rs", 1, NAMES),
     ("fid-compose/src/compose/proof.rs", 1, PATH),
     ("fid-compose/src/host.rs", 3, PATH),
@@ -383,7 +385,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-io-reg/src/limits.rs", 1, "a higher limit for a file, which no command of `fid` can ask for"),
     ("fid-journal-cmd/src/lib.rs", 1, SERVICE),
     ("fid-journal-cmd/src/promote.rs", 1, SERVICE),
-    ("fid-kunc/src/statement/mod.rs", 1, STATE),
+    ("fid-kunc/src/statement/mod.rs", 1, NAMED),
     ("fid-mcp/src/session/mod.rs", 1, "a session of MCP has to be that of an agent"),
     ("fid-mig/src/explain/cat.rs", 1, NAMES),
     ("fid-mig/src/parallel/pair.rs", 1, NOT_REACHED),

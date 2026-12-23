@@ -45,7 +45,7 @@ enum Effect {
     W1,
     /// Changes the project.
     W2,
-    /// Changes the project, and only a person decides it. An agent files a request.
+    /// Changes the project, and only a person decides it. The handler refuses everybody else.
     Person,
 }
 struct Spec {
@@ -303,8 +303,8 @@ fn start() -> Spec {
         id: "capture.start_recording",
         title: "Start a recording",
         about:
-            "Starts recording the named sources into the project. Only a person starts one; an agent's call becomes \
-                a request. Nothing leaves this computer.",
+            "Starts recording the named sources into the project. Only a person starts one; the call of an agent or a \
+                script is refused. Nothing leaves this computer.",
         determinism: "D0",
         surfaces: &["cli", "mcp"],
         effect: Effect::Person,

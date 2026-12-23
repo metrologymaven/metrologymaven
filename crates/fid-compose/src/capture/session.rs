@@ -334,8 +334,14 @@ impl Handler for Session {
         &self,
         view: &dyn StateView,
         p: &ValidParams,
-        _: &HandlerCtx,
+        ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
+        // The bus asks nobody for a person any more (D-072). What is recorded here is the session of the one in
+        // front of the computer, and only for them does the host begin and end it (`call`).
+        if self.id != GET_RECORDING_STATUS && ctx.principal().kind() != PrincipalKind::Human {
+            let why = "only the person at this computer starts and stops a recording of their session";
+            return Err(BusError::Policy(PolicyReason::HumanOnly, Detail::new(why)).into());
+        }
         let args = Args::of(p.value())?;
         let result = match self.id.as_str() {
             START_RECORDING => self.start(&args)?,
