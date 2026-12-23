@@ -6,9 +6,10 @@
 //!
 //! 1. **Decomposition.** Every distinct knot in the domain is inserted (Boehm, homogeneous
 //!    coordinates) up to multiplicity `p`; each non-empty knot span pair is one Bézier patch,
-//!    numbered u-span major. A face whose original knots have an interior multiplicity of at
-//!    least `p` (a possible C0 crease, where the closest point need not be a stationary point
-//!    of either patch) is refused with [`Unsupported::Crease`].
+//!    numbered u-span major. Where the original knots have an interior multiplicity of `p` the
+//!    surface may bend (a crease, where the closest point need not be a stationary point of
+//!    either patch): it is cut there first (`pieces`), and the knot line is searched as a net
+//!    with one direction of degree zero.
 //! 2. **Nodes** are patches and their halves, popped in `(lower bound, sequence number)` order;
 //!    the root patches get sequence numbers in patch order. The lower bound is the distance
 //!    from the query to the box of the projected control points (convex hull, weights
@@ -18,6 +19,10 @@
 //!    whose zeros are the stationary points. When every coefficient of `H_s` or of `H_t` has
 //!    one strict sign beyond `2^-36` times its magnitude polynomial, the node holds no
 //!    stationary point and is dropped.
+//!    The same holds when the second derivatives, read off the derivatives of `H_s` and `H_t`
+//!    (they agree up to a positive factor where both vanish), are of one strict sign on the
+//!    node and allow no minimum there: a maximum along s or t, or a saddle. A foot outside the
+//!    trim leaves such points in reach, and nothing else would end the halving around them.
 //! 4. **Uniqueness.** When the symmetric part of the Jacobian of `(H_s, H_t)` is positive
 //!    definite on the node (Bernstein coefficient ranges), `H` is injective there: at most one
 //!    stationary point, a strict minimum that is also the minimum of the node. A box-limited
@@ -212,12 +217,26 @@ pub(super) struct Found {
     pub distance: f64,
 }
 
-/// What the search returns: accepted candidates (in the order found) and whether some node
-/// could not be resolved.
-#[derive(Debug, Clone, Default)]
+/// What the search returns: accepted candidates (in the order found) and the smallest lower
+/// bound of a node that could not be resolved (infinite when all were).
+#[derive(Debug, Clone)]
 pub(super) struct Search {
     pub found: Vec<Found>,
-    pub unresolved: bool,
+    pub open: f64,
+}
+
+impl Default for Search {
+    fn default() -> Search {
+        Search { found: Vec::new(), open: f64::INFINITY }
+    }
+}
+
+impl Search {
+    fn leave_open(&mut self, lb: f64) {
+        if lb < self.open {
+            self.open = lb;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -229,7 +248,7 @@ struct Node {
     lb: f64,
 }
 
-fn mult(knots: &[f64], x: f64) -> usize {
+pub(super) fn mult(knots: &[f64], x: f64) -> usize {
     knots.iter().filter(|&&k| k == x).count()
 }
 
@@ -313,19 +332,6 @@ fn refine(knots: &mut Vec<f64>, p: usize, curves: &mut [Vec<H4>], lo: f64, hi: f
     Ok(())
 }
 
-fn crease(knots: &[f64], p: usize, lo: f64, hi: f64) -> bool {
-    let mut last = None;
-    for &k in knots {
-        if k > lo && k < hi && last != Some(k) {
-            last = Some(k);
-            if mult(knots, k) >= p {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 impl Patches {
     /// Decomposes `s` into Bézier patches.
     pub(super) fn new(s: &NurbsSurface) -> Result<Patches, Unsupported> {
@@ -336,9 +342,6 @@ impl Patches {
         let mut kv = s.knots_v().as_slice().to_vec();
         if p == 0 || q == 0 {
             return Err(Unsupported::KnotLayout);
-        }
-        if crease(&ku, p, ulo, uhi) || crease(&kv, q, vlo, vhi) {
-            return Err(Unsupported::Crease);
         }
         let ctrl = s.ctrl();
         let w = s.weights();
@@ -395,6 +398,56 @@ impl Patches {
         let rational = s.is_rational();
         let bin = Binom::new(3 * (p + q) + 2);
         Ok(Patches { p, q, rational, list, bin, scale })
+    }
+
+    /// The line of the surface at the lower end of its domain in u (`along_t`, so it runs in v)
+    /// or in v, as patches of degree zero in the other direction.
+    pub(super) fn first_line(&self, along_t: bool) -> Patches {
+        let start = |r: &Patch| if along_t { r.u[0] } else { r.v[0] };
+        let mut first = f64::INFINITY;
+        for pt in &self.list {
+            if start(pt) < first {
+                first = start(pt);
+            }
+        }
+        let list = self
+            .list
+            .iter()
+            .filter(|pt| start(pt) == first)
+            .map(|pt| {
+                if along_t {
+                    Patch { u: [first; 2], v: pt.v, net: pt.net.iter().take(self.q + 1).copied().collect() }
+                } else {
+                    Patch { u: pt.u, v: [first; 2], net: pt.net.iter().step_by(self.q + 1).copied().collect() }
+                }
+            })
+            .collect();
+        let (p, q) = if along_t { (0, self.q) } else { (self.p, 0) };
+        Patches { p, q, rational: self.rational, list, bin: self.bin.clone(), scale: self.scale }
+    }
+
+    /// Whether all control points lie within `reach` of the first one.
+    pub(super) fn is_point(&self, reach: f64) -> bool {
+        let mut all = self.list.iter().flat_map(|pt| pt.net.iter()).map(Self::projected);
+        let Some(a) = all.next() else { return true };
+        all.all(|b| (0..3).all(|c| (a[c] - b[c]).abs() <= reach))
+    }
+
+    /// Largest control-point coordinate magnitude.
+    pub(super) fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// Smallest lower bound of the patches.
+    pub(super) fn nearest(&self, q: [f64; 3]) -> Result<f64, FaceError> {
+        let mut lb = f64::INFINITY;
+        for pt in &self.list {
+            let x = self.lower_bound(&pt.net, q)?;
+            if x < lb {
+                lb = x;
+            }
+        }
+        Ok(lb)
     }
 
     /// Number of Bézier patches.
@@ -504,8 +557,15 @@ impl Patches {
         total.unwrap_or_else(|| Poly::zero(0, 0))
     }
 
-    /// Positive definiteness of the symmetric part of the Jacobian of `(H_s, H_t)`.
-    fn unique(hs: &Poly, ht: &Poly) -> bool {
+    /// Positive definiteness of the symmetric part of the Jacobian of `(H_s, H_t)`; on a line
+    /// the sign of the one derivative.
+    fn unique(hs: Option<&Poly>, ht: Option<&Poly>) -> bool {
+        let (hs, ht) = match (hs, ht) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(h), None) => return h.deriv_range(false).is_some_and(|d| d.0 > 0.0),
+            (None, Some(h)) => return h.deriv_range(true).is_some_and(|d| d.0 > 0.0),
+            (None, None) => return false,
+        };
         let (Some(a), Some(b), Some(c), Some(d)) =
             (hs.deriv_range(false), hs.deriv_range(true), ht.deriv_range(false), ht.deriv_range(true))
         else {
@@ -517,6 +577,26 @@ impl Patches {
         let (lo, hi) = (b.0 + c.0, b.1 + c.1);
         let mx = fmax(lo.abs(), hi.abs()) * 0.5;
         a.0 * d.0 > mx * mx
+    }
+
+    /// Whether no point where `H_s` and `H_t` vanish on the node can be a minimum of the distance: it has a
+    /// direction along the net in which it is a maximum, or it is a saddle.
+    fn no_minimum(hs: Option<&Poly>, ht: Option<&Poly>) -> bool {
+        let range = |h: Option<&Poly>, along_t: bool| h.and_then(|h| h.deriv_range(along_t));
+        let (a, d) = (range(hs, false), range(ht, true));
+        if a.is_some_and(|a| a.1 < 0.0) || d.is_some_and(|d| d.1 < 0.0) {
+            return true;
+        }
+        let (Some(a), Some(d), Some(b), Some(c)) = (a, d, range(hs, true), range(ht, false)) else { return false };
+        // The mixed derivatives agree in sign where both polynomials vanish.
+        let mixed = if b.0 > 0.0 && c.0 > 0.0 {
+            b.0 * c.0
+        } else if b.1 < 0.0 && c.1 < 0.0 {
+            b.1 * c.1
+        } else {
+            return false;
+        };
+        a.1 > 0.0 && d.1 > 0.0 && mixed > a.1 * d.1
     }
 
     /// Halves a net along u (`along_t == false`) or v at its midpoint (de Casteljau).
@@ -545,6 +625,9 @@ impl Patches {
     /// True when the projected net extends further along v than along u.
     fn split_along_t(&self, net: &[H4]) -> bool {
         let (p, q) = (self.p, self.q);
+        if p == 0 || q == 0 {
+            return p == 0;
+        }
         let pr = |a: usize, b: usize| Self::projected(&net[a * (q + 1) + b]);
         let (mut ds, mut dt) = (0.0, 0.0);
         for a in 0..=p {
@@ -598,18 +681,21 @@ impl Patches {
             }
             visited += 1;
             if visited > BUDGET {
-                out.unresolved = true;
+                out.leave_open(node.lb);
                 break;
             }
-            let hs = self.grad_poly(&node.net, q, false);
-            let ht = self.grad_poly(&node.net, q, true);
-            if hs.signed() || ht.signed() {
+            let hs = (self.p > 0).then(|| self.grad_poly(&node.net, q, false));
+            let ht = (self.q > 0).then(|| self.grad_poly(&node.net, q, true));
+            if hs.iter().chain(&ht).any(Poly::signed) {
                 continue;
             }
-            let unique = Self::unique(&hs, &ht);
+            if Self::no_minimum(hs.as_ref(), ht.as_ref()) {
+                continue;
+            }
+            let unique = Self::unique(hs.as_ref(), ht.as_ref());
             if unique || node.depth >= MAX_DEPTH {
                 if !unique {
-                    out.unresolved = true;
+                    out.leave_open(node.lb);
                 }
                 let seed = [mid(node.u), mid(node.v)];
                 match newton(s, q, [node.u[0], node.v[0]], [node.u[1], node.v[1]], seed, m)? {
@@ -622,7 +708,7 @@ impl Patches {
                     // The minimum of the node is on its box: no stationary point inside.
                     NewtonEnd::Boundary => {}
                     // Neither: the node is not resolved (fails closed).
-                    NewtonEnd::Failed => out.unresolved = true,
+                    NewtonEnd::Failed => out.leave_open(node.lb),
                 }
                 continue;
             }
@@ -684,7 +770,8 @@ fn kkt_dir(x: f64, lo: f64, hi: f64, g: f64, e: f64, t2: f64) -> (bool, bool) {
 /// `[lo, hi]`. A point is stationary when it passes the orthogonality test
 /// `|S_x . r| <= |S_x| T`, `T = max(REL max(d, FLOOR), NOISE m)`, in both directions, or when
 /// the full Newton step (positive definite Hessian, inside the box) moves the foot by at most
-/// `STEP_REL m`; the point returned is then the one after that step, evaluated.
+/// `STEP_REL m`; the point returned is then the one after that step, evaluated. A direction in
+/// which the box has no width is held: the point is stationary along the other one.
 pub(super) fn newton(
     s: &NurbsSurface,
     q: [f64; 3],
@@ -698,6 +785,7 @@ pub(super) fn newton(
         let p = ev(x, 0)?.p;
         Ok(Found { uv: x, foot: p, distance: super::norm3(sub3(p, q))? })
     };
+    let held = [lo[0] == hi[0], lo[1] == hi[1]];
     let mut x = [clamp(seed[0], lo[0], hi[0]), clamp(seed[1], lo[1], hi[1])];
     for _ in 0..=MAX_ITER {
         let d = ev(x, 2)?;
@@ -712,14 +800,14 @@ pub(super) fn newton(
         let t2 = t * t;
         let (ou, ku) = kkt_dir(x[0], lo[0], hi[0], gu, eu, t2);
         let (ov, kv) = kkt_dir(x[1], lo[1], hi[1], gv, ev2, t2);
-        if ou && ov {
+        if (ou || held[0]) && (ov || held[1]) {
             return Ok(NewtonEnd::Critical(Found { uv: x, foot: d.p, distance: dist }));
         }
         if ku && kv {
             return Ok(NewtonEnd::Boundary);
         }
-        let fu = !((x[0] == lo[0] && gu > 0.0) || (x[0] == hi[0] && gu < 0.0));
-        let fv = !((x[1] == lo[1] && gv > 0.0) || (x[1] == hi[1] && gv < 0.0));
+        let fu = !held[0] && !((x[0] == lo[0] && gu > 0.0) || (x[0] == hi[0] && gu < 0.0));
+        let fv = !held[1] && !((x[1] == lo[1] && gv > 0.0) || (x[1] == hi[1] && gv < 0.0));
         let a = eu + dot3(r, suu);
         let b = dot3(su, sv) + dot3(r, suv);
         let c = ev2 + dot3(r, svv);
@@ -762,7 +850,8 @@ pub(super) fn newton(
                 let xn = [x[0] + du, x[1] + dv];
                 let inside = (lo[0]..=hi[0]).contains(&xn[0]) && (lo[1]..=hi[1]).contains(&xn[1]);
                 if inside && super::norm3(mv)? <= STEP_REL * m {
-                    return Ok(NewtonEnd::Boundary);
+                    let line = held[0] || held[1];
+                    return Ok(if line { NewtonEnd::Critical(found(xn)?) } else { NewtonEnd::Boundary });
                 }
             }
             (du, dv)
@@ -799,7 +888,7 @@ pub(super) fn newton(
     let t2 = t * t;
     let (ou, ku) = kkt_dir(x[0], lo[0], hi[0], dot3(su, r), dot3(su, su), t2);
     let (ov, kv) = kkt_dir(x[1], lo[1], hi[1], dot3(sv, r), dot3(sv, sv), t2);
-    Ok(if ou && ov {
+    Ok(if (ou || held[0]) && (ov || held[1]) {
         NewtonEnd::Critical(Found { uv: x, foot: d.p, distance: dist })
     } else if ku && kv {
         NewtonEnd::Boundary

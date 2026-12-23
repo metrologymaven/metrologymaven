@@ -149,6 +149,7 @@
 //! order, vectors only (no hash containers), every loop bounded by the body's size. Nothing
 //! panics.
 
+mod bend;
 mod corner;
 mod side;
 
@@ -1544,6 +1545,11 @@ impl<'b> Incid<'b> {
                 }
             }
         }
+        let list = self.bent(f, uv, hit.foot, gap_m)?;
+        if !list.is_empty() {
+            let (faces, on) = (vec![f; list.len()], vec![hit.foot; list.len()]);
+            return Ok(Around { list, faces, on, ..Around::default() });
+        }
         match self.outward(f, uv)? {
             Some((normal, fallback)) => {
                 let list = vec![Incident { normal, angle: TAU, fallback, gap_m }];
@@ -1603,6 +1609,7 @@ impl<'b> Incid<'b> {
             let (uv, gap_m) = self.nearest_uv(c, t, foot)?;
             let (_, _, f) = self.coedge(c)?;
             self.within(f, gap_m, limit)?;
+            self.unbent(f, uv, foot)?;
             let Some((normal, fallback)) = self.outward(f, uv)? else {
                 return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: fid });
             };

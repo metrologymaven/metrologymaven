@@ -173,7 +173,7 @@ impl Incid<'_> {
         to: (CoedgeIx, f64),
         from: (CoedgeIx, f64),
         at: V3,
-    ) -> Result<Option<usize>, IncidError> {
+    ) -> Result<Option<usize>, Undefined> {
         let (surf, _, _) = self.surface(f)?;
         if !parts.is_empty() && !matches!(surf, Surf::Nurbs(_)) {
             return Ok(Some(0));
@@ -188,6 +188,7 @@ impl Incid<'_> {
                 }
             }
         }
+        self.unbent(f, uv, at)?;
         let Some((normal, fallback)) = self.outward(f, uv)? else { return Ok(None) };
         let same =
             |p: &Part| dot3(p.normal, normal) > 0.0 && norm3(cross3(p.normal, normal)).is_some_and(|s| s <= SMOOTH);

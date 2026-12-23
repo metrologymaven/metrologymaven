@@ -28,7 +28,8 @@
 //!    the parameter domain (all its control points equal within `2^-40` of the largest
 //!    coordinate) that a trimming segment ends on. A seam ends at its vertices, where its line or circle
 //!    goes on; an end that is a vertex of a boundary edge is left to the boundary. On analytic
-//!    faces the closed forms below already cover seams and poles.
+//!    faces the closed forms below already cover seams and poles. The same holds inside a NURBS face
+//!    along a knot line of full multiplicity, where the surface can bend: `pieces` (module docs there).
 //! 4. **Interior stationary points** that could still win (lower distance, or a tie the
 //!    interior wins), kept when the face contains them (REQ-002, see *Trim test*). Analytic
 //!    surfaces in closed form, in the surface's placement with `rho = hypot(x, y)`,
@@ -103,6 +104,7 @@
 
 mod curve;
 mod patch;
+mod pieces;
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::fmt;
@@ -190,9 +192,6 @@ pub enum FaceProjection {
 /// Why a face cannot be projected onto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
-    /// A NURBS face surface with an interior knot of multiplicity at least the degree (a
-    /// possible crease, where the closest point need not be a stationary point).
-    Crease,
     /// The knot vector could not be decomposed into Bézier patches.
     KnotLayout,
     /// The face surface is neither analytic nor NURBS.
@@ -390,7 +389,7 @@ pub struct FaceProjector<'a> {
     face_id: TopologyId,
     trim: TrimIndex,
     surf: SurfRef<'a>,
-    patches: Option<patch::Patches>,
+    patches: Option<pieces::Pieces>,
     edges: Vec<BEdge<'a>>,
     vertices: Vec<(TopologyId, [f64; 3])>,
     /// NURBS face: seam edges (points of the face, not boundary), ascending edge ID.
@@ -407,7 +406,7 @@ impl fmt::Debug for FaceProjector<'_> {
             .field("face", &self.face_id)
             .field("edges", &self.edges.iter().map(|e| &e.id).collect::<Vec<_>>())
             .field("vertices", &self.vertices.iter().map(|v| &v.0).collect::<Vec<_>>())
-            .field("patches", &self.patches.as_ref().map(patch::Patches::len))
+            .field("patches", &self.patches.as_ref().map(pieces::Pieces::len))
             .finish()
     }
 }
@@ -612,7 +611,7 @@ impl<'a> FaceProjector<'a> {
             (None, None) => return Err(Unsupported::Surface.into()),
         };
         let patches = match surf {
-            SurfRef::Nurbs(n) => Some(patch::Patches::new(n)?),
+            SurfRef::Nurbs(n) => Some(pieces::Pieces::new(n)?),
             SurfRef::Analytic(_) => None,
         };
         // Uses of each edge by this face, with the first coedge's pcurve.
@@ -746,7 +745,7 @@ impl<'a> FaceProjector<'a> {
 
     /// Number of Bézier patches of a NURBS face (`None` for an analytic face).
     pub fn patch_count(&self) -> Option<usize> {
-        self.patches.as_ref().map(patch::Patches::len)
+        self.patches.as_ref().map(pieces::Pieces::len)
     }
 
     /// Trim test of an interior candidate at `uv` with foot `x`: Inside is kept, Outside
@@ -1179,7 +1178,8 @@ impl<'a> FaceProjector<'a> {
             let c = Cand { distance: norm3(sub3(*pt, p))?, foot: *pt, uv: Some(*uv), feat: Feat::Interior };
             offer(&mut best, c);
         }
-        let mut unresolved = false;
+        // Nothing nearer than this was left open.
+        let mut open = f64::INFINITY;
         match self.surf {
             SurfRef::Analytic(s) => {
                 for uv in Self::analytic_points(s, p)? {
@@ -1202,7 +1202,7 @@ impl<'a> FaceProjector<'a> {
                 if let Some(pt) = &self.patches {
                     let mut accept = |uv: [f64; 2], x: [f64; 3]| self.inside(uv, x, tol);
                     let found = pt.search(s, p, bound + FACE_TIE_WINDOW_M, &mut accept)?;
-                    unresolved = found.unresolved;
+                    open = found.open;
                     for f in found.found {
                         offer(
                             &mut best,
@@ -1212,7 +1212,13 @@ impl<'a> FaceProjector<'a> {
                 }
             }
         }
-        let Some(b) = best else { return Ok(FaceProjection::NoHit) };
+        let Some(b) = best else {
+            return if open < f64::INFINITY {
+                Err(FaceError::NonConvergence { best: None })
+            } else {
+                Ok(FaceProjection::NoHit)
+            };
+        };
         let uv = match b.uv {
             Some(uv) => uv,
             None => self.uv_of(b.foot)?,
@@ -1226,7 +1232,7 @@ impl<'a> FaceProjector<'a> {
         };
         let hit = FaceHit { foot: b.foot, distance: b.distance, face: self.face_id.clone(), uv, feature };
         let beyond = opts.max_distance.is_some_and(|m| hit.distance > m);
-        if unresolved {
+        if open <= b.distance {
             return Err(FaceError::NonConvergence { best: if beyond { None } else { Some(hit) } });
         }
         if beyond {
