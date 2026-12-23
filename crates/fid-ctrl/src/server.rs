@@ -20,6 +20,7 @@ use crate::msg::{
     ReplyBody, Request, HELLO_OP, MANIFEST_DIGEST, PROTOCOL_VERSIONS,
 };
 use crate::token::{Permissions, TokenFile};
+use crate::wake;
 use fid_canon::CValue;
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Read, Write};
@@ -86,7 +87,10 @@ pub trait Handler: Send + Sync {
     /// What answers one authenticated connection, if it has state of its own or replies more than
     /// once to a request (AUTO.CTRL.EXEC). Called once, right after the client proof verified; dropped
     /// when the connection ends. `None`: every request goes to [`Handler::handle`].
-    fn connect(&self) -> Option<Box<dyn Connection>> {
+    ///
+    /// `over` is set as soon as the server stops, before anything waits for the connection to end. Work that has not
+    /// begun by then must not begin.
+    fn connect(&self, _over: &Arc<AtomicBool>) -> Option<Box<dyn Connection>> {
         None
     }
 
@@ -205,7 +209,8 @@ struct Shared {
     active: AtomicUsize,
     refusing: AtomicUsize,
     next_conn: AtomicU64,
-    conns: Mutex<BTreeMap<u64, TcpStream>>,
+    /// The socket of each connection, and the flag that tells its threads that it is over.
+    conns: Mutex<BTreeMap<u64, (TcpStream, Arc<AtomicBool>)>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -299,14 +304,25 @@ impl Server {
         self.shutdown()
     }
 
+    /// Tells every thread that the server stops. That alone ends them all: the shutdown of the sockets only makes it
+    /// quicker where it wakes a waiting read ([`crate::wake`]).
+    fn tell(&self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        for (_, over) in lock(&self.shared.conns).values() {
+            over.store(true, Ordering::SeqCst);
+        }
+    }
+
     fn shutdown(&mut self) -> io::Result<()> {
         let Some(accept) = self.accept.take() else {
             return Ok(());
         };
-        self.shared.stop.store(true, Ordering::SeqCst);
+        self.tell();
         let _ = accept.join();
-        for s in lock(&self.shared.conns).values() {
-            let _ = s.shutdown(Shutdown::Both);
+        // Again, for a connection that came in between.
+        self.tell();
+        for (stream, _) in lock(&self.shared.conns).values() {
+            let _ = stream.shutdown(Shutdown::Both);
         }
         let workers: Vec<_> = lock(&self.shared.workers).drain(..).collect();
         for w in workers {
@@ -397,11 +413,12 @@ fn admit(stream: TcpStream, peer: SocketAddr, shared: &Arc<Shared>) {
     };
     let id = shared.next_conn.fetch_add(1, Ordering::SeqCst);
     shared.active.fetch_add(1, Ordering::SeqCst);
-    lock(&shared.conns).insert(id, registered);
+    let over = Arc::new(AtomicBool::new(false));
+    lock(&shared.conns).insert(id, (registered, Arc::clone(&over)));
     let slot = Slot { shared: Arc::clone(shared), id };
     let worker = thread::Builder::new().name(format!("fid-ctrl-conn-{id}")).spawn(move || {
         let slot = slot;
-        serve(stream, &slot.shared);
+        serve(stream, &slot.shared, &over);
     });
     // On spawn failure the closure (and its Slot) is dropped, which unregisters it.
     if let Ok(w) = worker {
@@ -452,6 +469,8 @@ struct Deadline {
     deadline: Instant,
     in_line: bool,
     cap: Option<Instant>,
+    /// The connection is over, whatever the socket says.
+    over: Arc<AtomicBool>,
 }
 
 impl Deadline {
@@ -467,22 +486,11 @@ impl Deadline {
 
 impl Read for Deadline {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let now = Instant::now();
-        let left = self.deadline.saturating_duration_since(now);
-        if left.is_zero() {
-            return Err(ErrorKind::TimedOut.into());
+        let n = wake::read(&mut self.stream, buf, Some(self.deadline), &self.over)?;
+        if n > 0 && !self.in_line {
+            self.arm(true);
         }
-        self.stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
-        match self.stream.read(buf) {
-            Ok(n) => {
-                if n > 0 && !self.in_line {
-                    self.arm(true);
-                }
-                Ok(n)
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Err(ErrorKind::TimedOut.into()),
-            Err(e) => Err(e),
-        }
+        Ok(n)
     }
 }
 
@@ -501,7 +509,7 @@ enum AuthState {
     Authenticated,
 }
 
-fn serve(stream: TcpStream, shared: &Arc<Shared>) {
+fn serve(stream: TcpStream, shared: &Arc<Shared>, over: &Arc<AtomicBool>) {
     let Ok(read_half) = stream.try_clone() else {
         return;
     };
@@ -515,6 +523,7 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>) {
         deadline: Instant::now(),
         in_line: false,
         cap: Some(Instant::now() + cfg.first_request_timeout),
+        over: Arc::clone(over),
     });
     let mut state = AuthState::Fresh;
     loop {
@@ -526,7 +535,7 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>) {
         match reader.next_line(request_limit("")) {
             Ok(Frame::Line(line)) => {
                 reader.get_mut().idle = cfg.idle_timeout;
-                if let Next::Close = on_line(&line, &writer, shared, &mut state, &mut connection) {
+                if let Next::Close = on_line(&line, &writer, shared, over, &mut state, &mut connection) {
                     close(&mut reader, &writer, cfg.drain_timeout);
                     return;
                 }
@@ -594,6 +603,7 @@ fn on_line(
     line: &[u8],
     writer: &Out,
     shared: &Arc<Shared>,
+    over: &Arc<AtomicBool>,
     state: &mut AuthState,
     connection: &mut Option<Box<dyn Connection>>,
 ) -> Next {
@@ -647,7 +657,7 @@ fn on_line(
     if req.op.as_str() == AUTH_OP {
         let next = authenticate(&req, writer, shared, state);
         if let AuthState::Authenticated = state {
-            *connection = shared.handler.connect();
+            *connection = shared.handler.connect(over);
         }
         return next;
     }
@@ -703,4 +713,98 @@ fn authenticate(req: &Request, writer: &Out, shared: &Arc<Shared>, state: &mut A
     *state = AuthState::Authenticated;
     shared.log.log("ctrl_authenticated", "client proof verified");
     Next::Continue
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+    use crate::client::{self, Target};
+    use crate::exec::{ExecHandler, ExecHost, ExecSession};
+    use fid_surface::jobs::{
+        uuid_v7, BusEvent, BusRequest, BusTransport, InstantClock, SendError, SystemKeySource, Tracker,
+    };
+    use fid_surface::{project, Envelope, Outcome};
+    use fid_types::{CommandId, PrincipalKind};
+    use std::collections::VecDeque;
+
+    /// How long one call holds the session.
+    const HELD: Duration = Duration::from_millis(500);
+    const CALLS: usize = 20;
+
+    /// A session that runs a command inside the send, and counts those it has begun.
+    struct Slow(Arc<AtomicUsize>, VecDeque<BusEvent>);
+
+    impl BusTransport for Slow {
+        fn send(&mut self, r: &BusRequest) -> Result<(), SendError> {
+            let job = uuid_v7(1, self.0.fetch_add(1, Ordering::SeqCst) as u128);
+            thread::sleep(HELD);
+            let envelope = Box::new(Envelope::bare(r.command.as_str(), Outcome::Computed));
+            self.1.push_back(BusEvent::Accepted { key: r.key, job });
+            self.1.push_back(BusEvent::Finished { key: r.key, job, envelope });
+            Ok(())
+        }
+
+        fn recv(&mut self) -> Option<BusEvent> {
+            self.1.pop_front()
+        }
+    }
+
+    impl ExecSession for Slow {
+        fn principal_kind(&self) -> PrincipalKind {
+            PrincipalKind::Agent
+        }
+    }
+
+    struct Host(Arc<AtomicUsize>);
+
+    impl ExecHost for Host {
+        fn open(&self) -> Result<Box<dyn ExecSession>, String> {
+            Ok(Box::new(Slow(Arc::clone(&self.0), VecDeque::new())))
+        }
+    }
+
+    /// The shutdown of a socket need not wake the read that waits in it (Windows), and a client that stays does not
+    /// close its side. So the server is only told to stop here, and no socket is touched: the calls that wait must not
+    /// begin, and the connection must end.
+    #[test]
+    fn a_stop_that_wakes_no_read_still_begins_nothing_more() {
+        let root = std::env::temp_dir().join(format!("fid-ctrl-tell-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let token_path = root.join("profile").join("ctrl.token");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/manifest/min-classes.json");
+        let projection = project(&std::fs::read(manifest).unwrap()).unwrap();
+        let begun = Arc::new(AtomicUsize::new(0));
+        let handler = Arc::new(ExecHandler::new(Arc::new(Host(Arc::clone(&begun))), projection));
+        let config = Config::new("127.0.0.1", &root.join("run"), &token_path);
+        let server = Server::start(config, handler, Arc::new(MemoryLog::default())).unwrap();
+        let limit = Duration::from_secs(20);
+        let target = Target { runtime_dir: root.join("run"), token_path, instance_id: None, timeout: limit };
+        let mut client = Tracker::new(client::connect(&target).unwrap(), InstantClock::new(), SystemKeySource::new());
+        let command = CommandId::parse("align.run_bestfit@2").unwrap();
+        for _ in 0..CALLS {
+            client.submit(command.clone(), CValue::Obj(BTreeMap::new()), limit).unwrap();
+        }
+        let start = Instant::now();
+        while begun.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < limit, "no call begins");
+            thread::sleep(Duration::from_millis(1));
+        }
+        server.tell();
+        let before = begun.load(Ordering::SeqCst);
+        while server.active_connections() > 0 {
+            assert!(start.elapsed() < limit, "the connection outlives the stop of its server");
+            thread::sleep(Duration::from_millis(1));
+        }
+        // One may have passed the look at the flag just before it was set.
+        let after = begun.load(Ordering::SeqCst);
+        assert!(
+            after <= before + 1,
+            "{} of {CALLS} calls were begun after the server had been stopped",
+            after - before
+        );
+        drop(client);
+        server.stop().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

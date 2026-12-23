@@ -455,6 +455,7 @@ fn ac6_the_job_of_another_session_is_out_of_reach() {
 #[test]
 fn a_session_that_ends_begins_nothing_more() {
     for stopped in [false, true] {
+        let case = if stopped { "the server stopped, the client stayed" } else { "the client went" };
         let app = app(if stopped { "stopped" } else { "gone" });
         let mut t = app.track();
         for _ in 0..20 {
@@ -462,23 +463,27 @@ fn a_session_that_ends_begins_nothing_more() {
         }
         let start = Instant::now();
         while app.sent().is_empty() {
-            assert!(start.elapsed() < T);
+            assert!(start.elapsed() < T, "{case}: no call begins");
             std::thread::sleep(Duration::from_millis(1));
         }
-        if !stopped {
-            drop(t);
-            while app.server.active_connections() > 0 {
-                assert!(start.elapsed() < T);
-                std::thread::sleep(Duration::from_millis(1));
-            }
+        let client = stopped.then_some(t);
+        while !stopped && app.server.active_connections() > 0 {
+            assert!(start.elapsed() < T, "{case}: the connection does not end");
+            std::thread::sleep(Duration::from_millis(1));
         }
         let App { server, sent, journal, .. } = app;
+        let (stop, before) = (Instant::now(), sent.lock().unwrap().len());
         server.stop().unwrap();
+        let took = stop.elapsed();
+        drop(client);
         let (begun, ended) = (sent.lock().unwrap().len(), journal.lock().unwrap().len());
-        assert_eq!(begun, ended, "what had begun has ended");
-        assert!(begun < 20, "{begun}");
+        assert_eq!(begun, ended, "{case}: what had begun has ended");
+        assert!(
+            begun < 20,
+            "{case}: all {begun} calls were begun, {before} of them before the stop, which took {took:?}"
+        );
         std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(sent.lock().unwrap().len(), begun);
+        assert_eq!(sent.lock().unwrap().len(), begun, "{case}: a call was begun after the stop");
     }
 }
 

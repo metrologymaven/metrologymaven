@@ -14,6 +14,7 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -171,7 +172,7 @@ impl Handler for Fake {
     fn handle(&self, _: &Request) -> ReplyBody {
         panic!("every request goes to the connection")
     }
-    fn connect(&self) -> Option<Box<dyn Connection>> {
+    fn connect(&self, _over: &Arc<AtomicBool>) -> Option<Box<dyn Connection>> {
         Some(Box::new(Line(self.says, self.got.clone(), Arc::clone(&self.held))))
     }
     fn manifest_digest(&self) -> Option<String> {
