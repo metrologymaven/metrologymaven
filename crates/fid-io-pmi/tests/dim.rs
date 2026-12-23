@@ -1076,6 +1076,9 @@ fn a_callout_is_compared_with_the_dimension() {
         (pm, "DIM\\w⌀20 +0.1 -0.05 VIEW A1", &[more]),
         (pm, "DIM\\w20x15 +0.1 -0.05", &[differs, more]),
         (pm, "DIM\\w20 +0.1 -0.05x10 ±0.1", &[more]),
+        (pm, "DIM\\w2X ⌀20 +0.1 -0.05 M6", &[more]),
+        (pm, "DIM\\w2X M6 ⌀20 +0.1 -0.05", &[more]),
+        ("dim/fit_h7.stp", "DIM\\w⌀20 mm H7", &[]),
         ("dim/fit_h7.stp", "DIM\\w⌀20 H7/g6", &[]),
         ("dim/fit_h7.stp", "DIM\\w⌀20H7/g6", &[]),
         // The data has lost the tolerance.
@@ -1148,4 +1151,32 @@ fn deviations_that_are_not_plus_and_minus() {
     for text in ["⌀20 0|-0.2", "⌀20 0|+0.1", "⌀20 -0.1|-0.2", "⌀20 0"] {
         assert!(doubts("-0.1", "0.", text).contains(&"differs_from_callout"), "{text}");
     }
+}
+
+#[test]
+fn two_equal_sizes_share_a_callout() {
+    let base = file("dim/dia_pm.stp");
+    let second = "#170=DIMENSIONAL_SIZE(#42,'diameter');\n#173=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#170,#62);\n\
+                  #177=PLUS_MINUS_TOLERANCE(#72,#170);\n\
+                  #150=PROPERTY_DEFINITION('pmi validation property','',#158);\n\
+                  #151=PROPERTY_DEFINITION_REPRESENTATION(#150,#152);\n#152=REPRESENTATION('',(#153),#12);\n\
+                  #158=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',#159,$);\n#159=DRAUGHTING_CALLOUT('',());\n\
+                  #160=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#60,$,#159);\n\
+                  #161=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#170,$,#159);\n";
+    let made = |text: &str| {
+        let coded =
+            text.replace('⌀', "\\X2\\2300\\X0\\").replace('↧', "\\X2\\21A7\\X0\\").replace('⌴', "\\X2\\2334\\X0\\");
+        let item = format!("#153=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','{coded}');\n#60=");
+        let o = map(&base.replacen("#60=", &(second.to_string() + &item), 1));
+        assert_eq!(o.characteristics.len(), 2, "{o:?}");
+        let said = |m: &MappedDimension| m.doubts.iter().map(|d| d.as_str()).collect::<Vec<_>>();
+        (said(&o.characteristics[0]), said(&o.characteristics[1]))
+    };
+    let (none, more, differs) = (vec![], vec!["callout_says_more"], vec!["differs_from_callout"]);
+    assert_eq!(made("2X ⌀20 +0.1 -0.05"), (none.clone(), none.clone()));
+    for text in ["2X ⌀20 +0.1 -0.05 ↧8", "2X ⌀20 +0.1 -0.05 ⌴⌀30", "⌀20 +0.1 -0.05 ↧8", "⌀20 +0.1 -0.05 ⌴⌀30"]
+    {
+        assert_eq!(made(text), (more.clone(), more.clone()), "{text}");
+    }
+    assert_eq!(made("⌀20 +0.1 -0.05 x ⌀8 +0.1 -0.05"), (none, differs));
 }

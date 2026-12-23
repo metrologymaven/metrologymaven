@@ -451,15 +451,19 @@ fn datums_with_texts(graph: &PmiGraph, datums: &DatMapOut, meter: &mut Meter) ->
             out.insert(d.entity);
         }
     }
-    let labels: BTreeSet<&str> = datums.datums.iter().map(|d| d.label.as_str()).collect();
     for s in &datums.systems {
-        let parts = s.boxes.iter().flat_map(|b| b.members.iter().map(|m| m.entity).chain([b.entity]));
+        let parts = s.boxes.iter().flat_map(|b| {
+            // A box says the label of its datum, or those of a common datum.
+            let label = b.members.iter().map(|m| m.label.as_str()).collect::<Vec<_>>().join("-");
+            let own = b.members.iter().map(|m| (m.entity, m.label.as_str().to_owned()));
+            own.chain([(b.entity, label)]).collect::<Vec<_>>()
+        });
         let mut any = s.remarks.iter().any(text);
-        for n in parts {
+        for (n, label) in parts {
             meter.step(1)?;
             let said = |p: &PmiText| {
                 let words = plain(&lines(&p.texts));
-                p.texts.is_empty() || !(words.is_empty() || labels.contains(words.as_str()))
+                p.texts.is_empty() || !(words.is_empty() || words == label)
             };
             any |= graph.texts.get(&n).is_some_and(|all| all.iter().any(said));
         }

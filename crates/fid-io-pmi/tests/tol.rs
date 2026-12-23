@@ -1022,3 +1022,21 @@ fn ac20_callouts_and_texts_do_not_run_away() {
     // Generous for a debug build: before the fix it was minutes.
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
+
+#[test]
+fn ac19_a_missing_mark_of_all_around_is_found_from_any_segment() {
+    let text = file("tol/composite.stp").replace("POSITION_TOLERANCE", "SURFACE_PROFILE_TOLERANCE");
+    let text = with(&text, &[("#43=SHAPE_ASPECT(", "#43=ALL_AROUND_SHAPE_ASPECT(")]);
+    // A profile has no diameter sign, so its zones go.
+    let text: String = text.lines().filter(|l| !l.contains("TOLERANCE_ZONE")).map(|l| l.to_string() + "\n").collect();
+    let rows = "FCF\\w⌓\\w0.5\\wA\\wB\\wC\\n0.2\\wA";
+    for on in [100, 110] {
+        let said = |callout_text: &str| {
+            let part = callout(on, &coded(callout_text)).replace("#103=", "#100=");
+            doubts(&only(&with(&text, &[("#100=", &part)])))
+        };
+        assert_eq!(said(rows), [DIFFERS], "{on}");
+        assert_eq!(said(&format!("AAS\\w\\x\\n{rows}")), [""; 0], "{on}");
+        assert_eq!(said(&format!("{rows}\\x\\nTXT\\wALL AROUND")), [""; 0], "{on}");
+    }
+}

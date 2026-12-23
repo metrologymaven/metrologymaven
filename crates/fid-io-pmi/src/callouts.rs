@@ -181,6 +181,8 @@ enum Token {
     /// The sign of a diameter or radius: `⌀`, `S⌀`, `R`, `SR` or `CR`.
     Size(&'static str),
     Symbol(char),
+    /// The code of a thread, which can look like a fit.
+    Code(String),
     Word(String),
 }
 
@@ -253,7 +255,7 @@ fn tokens(text: &str, frame: bool) -> Vec<Token> {
         if let Some((word, tail)) = code(rest)
             .filter(|_| !frame && sign == Sign::None && (digit(rest) || spaced || out.last() == Some(&Token::Count)))
         {
-            out.push(Token::Word(word));
+            out.push(Token::Code(word));
             rest = tail;
             spaced = false;
             continue;
@@ -524,6 +526,10 @@ struct Entry {
     deviations: Option<Deviations>,
     /// The code of a fit, or those of the hole and the shaft.
     fit: Vec<String>,
+    /// A code behind it that is a fit or a thread.
+    code: Option<String>,
+    /// It has the sign of a counterbore or countersink.
+    seat: bool,
     /// `MAX` (true) or `MIN`.
     side: Option<bool>,
     brackets: bool,
@@ -537,6 +543,8 @@ struct Entries {
     words: BTreeSet<String>,
     /// There is a sign or a number that was not understood.
     unknown: bool,
+    /// It says how often something is there.
+    counts: bool,
 }
 
 impl Entries {
@@ -577,6 +585,7 @@ impl Entries {
         let mut open: Vec<Deviations> = Vec::new();
         let (mut brackets, mut parentheses) = (false, false);
         let mut before = None;
+        let mut seat = false;
         let mut tokens = tokens.into_iter().peekable();
         while let Some(t) = tokens.next() {
             // `⌀20 0/-0.1`: a zero with a signed number behind it is a deviation.
@@ -592,6 +601,7 @@ impl Entries {
                 Token::Number { .. } => Some('0'),
                 Token::Symbol('/') if before == Some('H') => Some('/'),
                 Token::Word(w) if is_fit(w) => Some('H'),
+                Token::Word(w) if before == Some('0') && matches!(w.as_str(), "mm" | "MM" | "in" | "IN") => before,
                 _ => None,
             };
             let last = std::mem::replace(&mut before, kind);
@@ -615,6 +625,7 @@ impl Entries {
                                 degrees,
                                 brackets,
                                 parentheses,
+                                seat: std::mem::take(&mut seat),
                                 ..Entry::default()
                             });
                         }
@@ -632,10 +643,11 @@ impl Entries {
                 Token::Number { sign: Sign::Both, text, .. } => open.push(((true, text.clone()), Some((false, text)))),
                 Token::Number { sign: Sign::Plus, text, .. } => out.deviation(&mut open, (false, text)),
                 Token::Number { sign: Sign::Minus, text, .. } => out.deviation(&mut open, (true, text)),
-                Token::Count => {}
+                Token::Count => out.counts = true,
                 Token::Size(s) => marks.push_back(Some(s)),
                 Token::Symbol('↧') => marks.push_back(None),
-                Token::Symbol('⌴' | '⌵' | '/') => {}
+                Token::Symbol('⌴' | '⌵') => seat = true,
+                Token::Symbol('/') => {}
                 Token::Symbol(c @ ('[' | ']')) => {
                     out.give(&mut open, brackets);
                     brackets = c == '[';
@@ -645,13 +657,18 @@ impl Entries {
                     out.all.iter_mut().rev().take(1).for_each(|e| e.unit = Some(Unit::Length(LengthUnit::In)));
                 }
                 Token::Symbol(_) => out.unknown = true,
+                Token::Code(w) => {
+                    let size = out.all.last_mut().filter(|_| last == Some('0') && is_fit(&w));
+                    size.into_iter().for_each(|e| e.code = Some(w.clone()));
+                    out.words.insert(w);
+                }
                 Token::Word(w) => {
                     // `↧THRU`: the word stands for the depth.
                     if marks.back() == Some(&None) {
                         marks.pop_back();
                     }
                     let fits: Vec<String> = w.split('/').map(str::to_owned).collect();
-                    let is_code = matches!(last, Some('0' | '/')) && fits.iter().all(|f| is_fit(f));
+                    let is_code = open.is_empty() && matches!(last, Some('0' | '/')) && fits.iter().all(|f| is_fit(f));
                     match (w.to_uppercase().trim_end_matches('.'), out.all.last_mut()) {
                         ("X", Some(_)) => {}
                         ("MM", Some(e)) => e.unit = Some(Unit::Length(LengthUnit::Mm)),
@@ -675,20 +692,24 @@ impl Entries {
 /// Degrees beside radians, which are a rounded number in the file.
 const ANGLE_ROUNDING: f64 = 1e-4;
 
-/// Whether an entry, or with `next` the two as limits, is this dimension. `dual` is another unit
-/// in which a drawing repeats a size, rounded.
-fn is_entry(d: &Shown<'_>, e: &Entry, next: Option<&Entry>, dual: Option<Unit>) -> bool {
-    let sign = match e.sign {
+/// Whether the sign in front of an entry is that of this dimension.
+fn has_sign(d: &Shown<'_>, e: &Entry) -> bool {
+    match e.sign {
         None => true,
         Some("⌀") => d.kind == QifKind::Diameter,
         Some("S⌀") => d.kind == QifKind::SphericalDiameter,
         Some("SR") => d.kind == QifKind::SphericalRadius,
         Some(_) => d.kind == QifKind::Radius,
-    };
+    }
+}
+
+/// Whether an entry, or with `next` the two as limits, is this dimension. `dual` is another unit
+/// in which a drawing repeats a size, rounded.
+fn is_entry(d: &Shown<'_>, e: &Entry, next: Option<&Entry>, dual: Option<Unit>) -> bool {
     let round =
         matches!(d.kind, QifKind::Diameter | QifKind::Radius | QifKind::SphericalDiameter | QifKind::SphericalRadius);
-    let fit = d.fit.as_ref().map_or(e.fit.is_empty(), |f| e.fit.contains(f));
-    if !sign || (e.depth && round) || !fit || (e.parentheses && !d.reference) {
+    let fit = d.fit.as_ref().map_or(e.fit.is_empty(), |f| e.fit.contains(f) || e.code.as_ref() == Some(f));
+    if !has_sign(d, e) || (e.depth && round) || !fit || (e.parentheses && !d.reference) {
         return false;
     }
     if dual.is_none() && e.brackets && !d.basic {
@@ -805,7 +826,8 @@ fn compare_dimensions(
     }
     let read = Entries::of(all);
     for w in &read.words {
-        more = more || !known.has(w, meter)?;
+        let is_fit = dims.iter().any(|d| d.fit.as_ref() == Some(w));
+        more = more || !(is_fit || known.has(w, meter)?);
     }
     let tries = read.all.len().saturating_mul(dims.len()).saturating_mul(64);
     meter.step(u64::try_from(tries).unwrap_or(u64::MAX))?;
@@ -843,9 +865,14 @@ fn compare_dimensions(
         there.push(any);
     }
     let left = read.all.len().saturating_sub(used.len());
-    // Two dimensions of 20 beside `20 x 8`: one of them is not what the callout says.
-    if complete && left > there.iter().filter(|t| !**t).count() {
-        there.iter_mut().zip(&shares).filter(|(_, s)| **s).for_each(|(t, _)| *t = false);
+    // Two dimensions of 20 beside `20 x 8`: one of them is not what the callout says. Beside `2X 20`
+    // both are, and a depth or a counterbore that is left is another dimension.
+    if complete && !read.counts && left > there.iter().filter(|t| !**t).count() {
+        let rest = read.all.iter().enumerate().filter(|(i, e)| !used.contains(i) && !e.depth && !e.seat);
+        let rest: Vec<&Entry> = rest.map(|(_, e)| e).collect();
+        for ((there, shares), d) in there.iter_mut().zip(shares).zip(dims) {
+            *there &= !(shares && rest.iter().any(|e| has_sign(d, e)));
+        }
     }
     let missing = there.iter().filter(|t| !**t).count();
     // A size that is wrong for one dimension is not one too many as well.
@@ -1270,7 +1297,7 @@ fn compare_tolerances(
         }
         if !rows.is_empty() {
             seen.frames.entry(*at).or_insert(place);
-            ok &= marked || !extent(s);
+            ok &= marked || !t.segments.iter().any(extent);
         }
         ok &= any;
         // Something unknown in the only row that can be meant hides whether it is right.
@@ -1396,7 +1423,7 @@ mod tests {
         assert_eq!(numbers("R.022-.012"), [n(Sign::None, ".022"), n(Sign::Joined, ".012")]);
         assert_eq!(numbers("R.012 - .022"), [n(Sign::None, ".012"), n(Sign::Joined, ".022")]);
         assert_eq!(numbers("+.003-.001"), [n(Sign::Plus, ".003"), n(Sign::Minus, ".001")]);
-        assert_eq!(tokens("4X M12x1.75-6H", false), [Token::Count, Token::Word("M12x1.75-6H".into())]);
+        assert_eq!(tokens("4X M12x1.75-6H", false), [Token::Count, Token::Code("M12x1.75-6H".into())]);
         assert_eq!(
             tokens("SR.5", false),
             [Token::Size("SR"), Token::Number { sign: Sign::None, text: ".5".into(), degrees: false }]
