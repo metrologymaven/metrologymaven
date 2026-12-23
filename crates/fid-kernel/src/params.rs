@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! {"constraints":{"fixed_axis_direction":[<f>,<f>,<f>],"fixed_radius":<f>,
+//!                 "near_axis_direction":[<f>,<f>,<f>],
 //!                 "projection_plane":{"n":[<f>,<f>,<f>],"p":[<f>,<f>,<f>]}},
 //!  "nlls":{"cond_limit":<f>,"lm_tau":<f>,"max_iter":"<u64>","method":"levenberg_marquardt",
 //!          "rank_tol":<f>,"tol_cost":<f>,"tol_grad":<f>,"tol_step":<f>},
@@ -70,6 +71,7 @@ pub fn encode(params: &FitParams) -> Result<Vec<u8>, KernelError> {
         constraints.push(match c {
             Constraint::FixedAxisDirection(d) => ("fixed_axis_direction", vector(d)),
             Constraint::FixedRadius(r) => ("fixed_radius", number(*r)),
+            Constraint::NearAxisDirection(d) => ("near_axis_direction", vector(d)),
             Constraint::ProjectionPlane { p, n } => {
                 ("projection_plane", object(vec![("n", vector(n)), ("p", vector(p))]))
             }
@@ -211,7 +213,7 @@ impl<'a> Reader<'a> {
         if self.eat("\"fixed_axis_direction\":") {
             out.push(Constraint::FixedAxisDirection(self.vector()?));
         }
-        for name in ["\"fixed_radius\":", "\"projection_plane\":"] {
+        for name in ["\"fixed_radius\":", "\"near_axis_direction\":", "\"projection_plane\":"] {
             let rest = self.0;
             if !out.is_empty() && !self.eat(",") {
                 break;
@@ -220,6 +222,8 @@ impl<'a> Reader<'a> {
                 self.0 = rest;
             } else if name.starts_with("\"fixed") {
                 out.push(Constraint::FixedRadius(self.number()?));
+            } else if name.starts_with("\"near") {
+                out.push(Constraint::NearAxisDirection(self.vector()?));
             } else {
                 self.expect("{\"n\":")?;
                 let n = self.vector()?;

@@ -577,6 +577,7 @@ fn every_command_gives_the_bytes_of_the_kernel() {
             match c {
                 Constraint::FixedAxisDirection(d) => given.push(("direction", three(d))),
                 Constraint::FixedRadius(r) => given.push(("radius", CValue::Num(*r))),
+                Constraint::NearAxisDirection(d) => given.push(("near", three(d))),
                 Constraint::ProjectionPlane { p, n } => {
                     given.extend([("plane_normal", three(n)), ("plane_point", three(p))]);
                 }

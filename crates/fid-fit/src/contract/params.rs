@@ -40,6 +40,9 @@ pub enum Constraint {
     FixedAxisDirection(V3),
     /// The data is projected onto the plane through `p` with normal `n` before the fit.
     ProjectionPlane { p: V3, n: V3 },
+    /// About where the axis points, for a cylinder whose axis is fitted: finite, norm at least `2^-1022`. It
+    /// chooses among several cylinders that go through the points. The axis can be up to 30 degrees from it.
+    NearAxisDirection(V3),
 }
 
 impl Constraint {
@@ -48,6 +51,7 @@ impl Constraint {
             Constraint::FixedRadius(_) => 0,
             Constraint::FixedAxisDirection(_) => 1,
             Constraint::ProjectionPlane { .. } => 2,
+            Constraint::NearAxisDirection(_) => 3,
         }
     }
 }
@@ -142,6 +146,14 @@ impl FitParams {
         })
     }
 
+    /// About where the axis points, if given.
+    pub fn near_axis_direction(&self) -> Option<V3> {
+        self.constraints.iter().find_map(|c| match c {
+            Constraint::NearAxisDirection(d) => Some(*d),
+            _ => None,
+        })
+    }
+
     /// The projection plane `(p, n)`, if constrained.
     pub fn projection_plane(&self) -> Option<(V3, V3)> {
         self.constraints.iter().find_map(|c| match c {
@@ -171,7 +183,7 @@ impl FitParams {
         if !(t.cond_max.is_finite() && t.cond_max >= 1.0) {
             return bad("thresholds.cond_max");
         }
-        let mut seen = [false; 3];
+        let mut seen = [false; 4];
         for c in &self.constraints {
             let k = c.kind();
             if seen[k] {
@@ -197,7 +209,16 @@ impl FitParams {
                         return bad("constraints.projection_plane.n");
                     }
                 }
+                Constraint::NearAxisDirection(d) => {
+                    if !direction_ok(d) {
+                        return bad("constraints.near_axis_direction");
+                    }
+                }
             }
+        }
+        // An axis that is given needs no hint.
+        if seen[1] && seen[3] {
+            return bad("constraints.near_axis_direction");
         }
         if let Weights::PerPoint(w) = &self.weights {
             if w.len() != pts.len() || !w.iter().all(|x| x.is_finite() && x.is_normal() && *x > 0.0) {

@@ -139,6 +139,7 @@ pub(crate) fn read(o: &BTreeMap<String, CValue>) -> Result<(&'static FitCommand,
     let c = fits().find(|c| name_of(c) == name).ok_or_else(|| schema("fit must be the name of a fit"))?;
     for (key, takes) in [
         ("direction", c.direction),
+        ("near", c.near()),
         ("plane_normal", c.plane),
         ("plane_point", c.plane),
         ("radius", c.radius),
@@ -472,6 +473,7 @@ fn params_schema(common: Vec<(&str, CValue)>) -> CValue {
         ("min_inliers", count("For `ransac`: the call is refused when fewer points agree.", 1.0, MAX_POINTS)),
         ("seed", count("Seed of the samples of `ransac`, for which it must be given, and of the random starts of a fit that has them. The same seed gives the same result.", 0.0, MAX_SEED)),
         ("direction", three(limited(ratio()), "Fixed direction or normal, for a fit that takes one.")),
+        ("near", three(limited(ratio()), "About where the axis points, for example [0, 0, 1], for a cylinder whose axis is fitted.")),
         ("plane_normal", three(limited(ratio()), "Normal of the projection plane, for a fit in a plane, which needs it.")),
         ("plane_point", three(limited(length()), "A point of the projection plane; the world origin if omitted.")),
         ("radius", saying(limited(length()), "Fixed radius, for a fit that takes one.")),

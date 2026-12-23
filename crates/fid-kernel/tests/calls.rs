@@ -89,6 +89,20 @@ fn golden() {
     assert_eq!(out.len(), want.len());
 }
 
+/// Whether a fit takes about where the axis points. One that does not refuses it, and none passes over it.
+fn takes_near(fit: &dyn fid_fit::contract::Fit, c: &KernelCall, method: Method) -> bool {
+    let pts = points::decode(&c.inputs[0].0).unwrap();
+    let mut p = FitParams::new(method);
+    p.constraints.push(Constraint::NearAxisDirection([0.0, 0.0, 1.0]));
+    match fit.fit(&pts.view().unwrap(), &p, c.seed) {
+        Err(fid_fit::contract::FitError::InvalidParams { field }) => {
+            assert_eq!(field, "constraints", "{}", c.algorithm);
+            false
+        }
+        _ => true,
+    }
+}
+
 /// Every registered fit is in the fixture, and its call gives the bytes of a direct call.
 #[test]
 fn a_call_gives_what_the_function_gives() {
@@ -138,6 +152,11 @@ fn a_fit_with_settings() {
             _ => Settings::Trust { tr_fraction: 0.2, boundary_tol: 1e-9 },
         };
         assert_eq!(settings::call(&id, &view, &p, &other, c.seed).unwrap_err(), invalid("settings"), "{id}");
+        assert_eq!(
+            takes_near(&*f.with(&s).unwrap(), &c, f.method()),
+            id.to_string() == "fit.cylinder.mi@1.0.0",
+            "{id}"
+        );
         // The parameters alone are not a call of this fit, and no bytes less, more or changed are the same call.
         let plain = params::encode(&p).unwrap();
         assert_eq!(settings::decode(&plain, f.method()).unwrap_err(), invalid("malformed_params"), "{id}");
@@ -242,6 +261,8 @@ fn seeds_and_constraints_are_checked_first() {
             assert_eq!(call(&id, &pts.view().unwrap(), &p, good.seed).is_ok(), takes, "{id} {set}");
         }
         taken.push(format!("{id} {row}"));
+        let near = takes_near(f.fit(), &good, f.method());
+        assert_eq!(near, id.feature == "cylinder" && id.method != "mz", "{id}");
     }
     // Sets of constraints: none, axis, radius, both, plane, plane and axis, plane and radius, all.
     let want = [
@@ -296,11 +317,16 @@ fn parameters_round_trip() {
     let all = [
         Constraint::FixedAxisDirection([0.0, -0.6, 0.8]),
         Constraint::FixedRadius(0.0125),
+        Constraint::NearAxisDirection([0.0, 0.5, 0.75]),
         Constraint::ProjectionPlane { p: [1.0, 2.0, -3.0], n: [0.0, 0.0, 1.0] },
     ];
-    for set in 0..8 {
+    for set in 0..16 {
+        // An axis that is held and one that is only near do not go together.
+        if set & 5 == 5 {
+            continue;
+        }
         let mut p = FitParams::new(Method::MinimumZone);
-        p.constraints = (0..3).filter(|i| (set >> i) & 1 == 1).map(|i| all[i]).collect();
+        p.constraints = (0..4).filter(|i| (set >> i) & 1 == 1).map(|i| all[i]).collect();
         p.nlls.method = nlls::Method::GaussNewton;
         (p.nlls.max_iter, p.nlls.tol_grad, p.nlls.tol_step, p.nlls.tol_cost) = (0, 1e-3, 2e-3, 3e-3);
         (p.nlls.cond_limit, p.nlls.rank_tol, p.nlls.lm_tau) = (4e3, 5e-3, 6e-3);

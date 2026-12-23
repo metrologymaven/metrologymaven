@@ -192,7 +192,7 @@ fn check_params(pts: &PointsView<'_>, params: &FitParams, tp: &TanLineParams) ->
     if params.weights != Weights::Uniform {
         return Err(FitError::InvalidParams { field: "weights" });
     }
-    if params.constraints.iter().any(|c| matches!(c, Constraint::FixedRadius(_))) {
+    if params.constraints.iter().any(|c| matches!(c, Constraint::FixedRadius(_) | Constraint::NearAxisDirection(_))) {
         return Err(FitError::InvalidParams { field: "constraints" });
     }
     if !(tp.side_tol.is_finite() && tp.side_tol >= 0.0) {

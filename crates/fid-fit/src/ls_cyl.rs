@@ -130,7 +130,7 @@ use fid_types::Determinism;
 use crate::contract::{
     algorithm_id, check, command_row, normalize_direction, unit_direction, Centred, CommandRow, Constraint, Field, Fit,
     FitDiagnostics, FitError, FitParams, FitResult, FittedFeature, Method, Normalisation, PointsView, Primitive,
-    ResidualStats, StopReason, SummaryAccum, Thresholds, ValueType, Weights, DEFAULT_RANK_TOL, V3,
+    ResidualStats, Seen, StopReason, SummaryAccum, Thresholds, ValueType, Weights, DEFAULT_RANK_TOL, NO_AXIS_NEAR, V3,
 };
 use crate::init::{AxialStart, AxisFrame, PreparedCylinder};
 
@@ -1946,7 +1946,9 @@ fn constraints(pts: &PointsView<'_>, params: &FitParams) -> Result<(Option<f64>,
     if params.weights != Weights::Uniform {
         return Err(FitError::InvalidParams { field: "weights" });
     }
-    if params.constraints.iter().any(|c| !matches!(c, Constraint::FixedRadius(_) | Constraint::FixedAxisDirection(_))) {
+    if params.constraints.iter().any(|c| {
+        !matches!(c, Constraint::FixedRadius(_) | Constraint::FixedAxisDirection(_) | Constraint::NearAxisDirection(_))
+    }) {
         return Err(FitError::InvalidParams { field: "constraints" });
     }
     Ok((params.fixed_radius(), params.fixed_axis_direction()))
@@ -2103,6 +2105,9 @@ fn fit_with(
     let prep = crate::init::prepare_cylinder_cloud(pts, &params.thresholds)?;
     if dir.is_some() {
         return run_prepared(&prep, radius, dir, &params.nlls, None, sc);
+    }
+    if let Some(near) = params.near_axis_direction() {
+        return run_near(&prep, radius, params, near, seed, sc);
     }
     // Preserve INIT's default rank_tol check when caller passes a looser custom rank_tol.
     if params.thresholds.rank_tol < DEFAULT_RANK_TOL
@@ -2270,15 +2275,15 @@ fn far_apart(prep: &PreparedCylinder) -> Result<Vec<usize>, FitError> {
     Ok(places)
 }
 
-/// Rule 9: the best cylinder found from the principal axes and the search directions, and its RMS on all
-/// points (scaled). `None` if no solve converged. With `away`, only cylinders whose axis is at least 30 degrees from
-/// that unit direction count.
-fn search(
+/// Rule 9: a fast solve from each of the principal axes and the search directions, and from `more`. `take` gets the
+/// result of every one that converged, in that order; its cost is over the points of the search.
+fn from_all_directions(
     prep: &PreparedCylinder,
     radius: Option<f64>,
-    away: Option<V3>,
+    more: Option<V3>,
     sc: &mut EvalScratch,
-) -> Result<Option<(Outcome, f64)>, FitError> {
+    mut take: impl FnMut(Outcome) -> Result<(), FitError>,
+) -> Result<Layout, FitError> {
     let n = prep.len();
     let cap = if n > SEARCH_POINTS { SEARCH_POINTS + SEARCH_FAR } else { n };
     let mut places = alloc(cap)?;
@@ -2302,47 +2307,75 @@ fn search(
     };
     let layout = Layout { dir: true, radius: fixed };
     let cfg = NllsConfig::default();
-    let mut best: Option<Outcome> = None;
-    // Whether the unit direction `d` is one that is looked for.
-    let wanted = |d: V3| -> Result<bool, FitError> {
-        let Some(from) = away else { return Ok(true) };
-        Ok(f::total_cmp(red::dot(&d, &from)?.abs(), AWAY_COS)? == Ordering::Less)
-    };
-    for &a in prep.deg.shape.axes.iter().chain(SEARCH_DIRS_UNIT.iter()) {
+    for &a in prep.deg.shape.axes.iter().chain(SEARCH_DIRS_UNIT.iter()).chain(more.iter()) {
         let Some((e1, e2, centre, r)) = crate::init::kasa_prepared(prep, a)? else { continue };
         let frame = Frame { p0: [0.0; 3], a, e1, e2 };
         let start = [0.0, 0.0, centre[0], centre[1], fixed.unwrap_or(r)];
         let Ok(Some(found)) = solve_fast_lm(soa, frame, layout, start, &cfg, sc) else { continue };
-        if !wanted(found.d)? {
-            continue;
-        }
-        let better = match &best {
-            None => found.cost.is_finite(),
-            Some(lowest) => found.cost.is_finite() && f::total_cmp(found.cost, lowest.cost)? == Ordering::Less,
-        };
-        if better {
-            best = Some(found);
+        if found.cost.is_finite() {
+            take(found)?;
         }
     }
-    let Some(found) = best else { return Ok(None) };
+    Ok(layout)
+}
+
+/// The RMS of a found cylinder on all points (scaled); `None` if it has none.
+fn rms_on_all(
+    prep: &PreparedCylinder,
+    found: &Outcome,
+    layout: Layout,
+    sc: &mut EvalScratch,
+) -> Result<Option<f64>, FitError> {
     let (e1, e2) = crate::init::basis_fast(found.d)?;
     let geom = CylGeom { p: found.p, d: found.d, e1, e2, rad: found.r };
     let all = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
     let Some(on_all) = eval_normal_eq(all, geom, layout, sc)? else { return Ok(None) };
-    let rms = f::sqrt(on_all.cost / n as f64)?;
-    Ok(rms.is_finite().then_some((found, rms)))
+    let rms = f::sqrt(on_all.cost / prep.len() as f64)?;
+    Ok(rms.is_finite().then_some(rms))
+}
+
+/// Rule 9: the best cylinder found from the principal axes and the search directions, and its RMS on all
+/// points (scaled). `None` if no solve converged. With `near` only cylinders whose axis is within 30 degrees of that
+/// unit direction count, and the search starts from it too.
+fn search(
+    prep: &PreparedCylinder,
+    radius: Option<f64>,
+    near: Option<V3>,
+    sc: &mut EvalScratch,
+) -> Result<Option<(Outcome, f64)>, FitError> {
+    let mut best: Option<Outcome> = None;
+    let layout = from_all_directions(prep, radius, near, sc, |found| {
+        if near.map_or(Ok(false), |near| apart(found.d, near))? {
+            return Ok(());
+        }
+        let better = match &best {
+            None => true,
+            Some(lowest) => f::total_cmp(found.cost, lowest.cost)? == Ordering::Less,
+        };
+        if better {
+            best = Some(found);
+        }
+        Ok(())
+    })?;
+    let Some(found) = best else { return Ok(None) };
+    Ok(rms_on_all(prep, &found, layout, sc)?.map(|rms| (found, rms)))
 }
 
 /// The cosine of 30 degrees: an axis so far from another one belongs to another cylinder.
 const AWAY_COS: f64 = 0.866_025_403_784_438_6;
 
-/// The least-squares cylinder with the axis of the feature near the direction `near`: the solve starts from the circle
-/// of the points seen along it, and other directions are not tried. With few points this can be another cylinder
-/// than that of [`fit_cylinder`], and the caller looks at how far its axis is from `near`.
+/// Whether the lines along two unit directions are more than 30 degrees apart.
+fn apart(a: V3, b: V3) -> Result<bool, FitError> {
+    Ok(f::total_cmp(red::dot(&a, &b)?.abs(), AWAY_COS)? == Ordering::Less)
+}
+
+/// The least-squares cylinder among those whose axis is within 30 degrees of `near`: the best one that the search of
+/// rule 9 finds there, solved again from it alone. With few points this can be another cylinder than that of
+/// [`fit_cylinder`].
 ///
 /// # Errors
 ///
-/// As [`fit_cylinder`], and `IllConditioned` for points without a circle along `near`.
+/// As [`fit_cylinder`], and `Undefined` ([`NO_AXIS_NEAR`]) if there is none.
 pub fn fit_cylinder_near(
     pts: &PointsView<'_>,
     params: &FitParams,
@@ -2351,28 +2384,28 @@ pub fn fit_cylinder_near(
 ) -> Result<CylinderFit, FitError> {
     let (radius, _) = constraints(pts, params)?;
     let prep = crate::init::prepare_cylinder_cloud(pts, &params.thresholds)?;
-    let axis = normalize_direction(near)?;
-    let Some((e1, e2, centre, r)) = crate::init::kasa_prepared(&prep, axis)? else {
-        return Err(FitError::IllConditioned { cond: None });
-    };
-    let p = [0, 1, 2].map(|k| centre[0] * e1[k] + centre[1] * e2[k]);
-    let start = crate::init::cylinder_start_on(&prep, seed.unwrap_or(DEFAULT_SEED), p, axis, r)?;
-    run_prepared(&prep, radius, None, &params.nlls, Some(&start), &mut EvalScratch::new())
+    run_near(&prep, radius, params, near, seed, &mut EvalScratch::new())
 }
 
-/// Another cylinder through the same points: the best one found by the search of rule 9 whose axis is at least 30
-/// degrees from `axis`, as its direction and its RMS in metres. With few points it can fit as well as the first, and
-/// then the points alone do not say which one is the feature. `None` if there is none.
-///
-/// # Errors
-///
-/// The errors of the point checks and numeric ones.
-pub fn other_axis(pts: &PointsView<'_>, params: &FitParams, axis: V3) -> Result<Option<(V3, f64)>, FitError> {
-    let prep = crate::init::prepare_cylinder_cloud(pts, &params.thresholds)?;
-    let axis = normalize_direction(axis)?;
-    match search(&prep, None, Some(axis), &mut EvalScratch::new())? {
-        Some((found, rms)) => Ok(Some((unit_direction(found.d)?, prep.map().inverse_length(rms)?))),
-        None => Ok(None),
+fn run_near(
+    prep: &PreparedCylinder,
+    radius: Option<f64>,
+    params: &FitParams,
+    near: V3,
+    seed: Option<u64>,
+    sc: &mut EvalScratch,
+) -> Result<CylinderFit, FitError> {
+    let none = || FitError::Undefined { reason: NO_AXIS_NEAR };
+    let near = unit_direction(near)?;
+    let (found, _) = search(prep, radius, Some(near), sc)?.ok_or_else(none)?;
+    let axis = unit_direction(found.d)?;
+    let mut start = crate::init::cylinder_start_on(prep, seed.unwrap_or(DEFAULT_SEED), found.p, axis, found.r)?;
+    // The other starts could end at the cylinder that is not wanted.
+    start.spec.count = 1;
+    let made = run_prepared(prep, radius, None, &params.nlls, Some(&start), sc)?;
+    match made.result.feature {
+        FittedFeature::Cylinder { d, .. } if !apart(unit_direction(d)?, near)? => Ok(made),
+        _ => Err(none()),
     }
 }
 
@@ -2383,26 +2416,124 @@ const OTHER_FACTOR: f64 = 100.0;
 /// See [`OTHER_FACTOR`]; as a part of the radius.
 const OTHER_MOST: f64 = 0.01;
 
+/// The other cylinders through the points, the best one first: those that the search of rule 9 finds with an RMS of at
+/// most `most` metres, each at least 30 degrees from `axis` and from the ones before it.
+///
+/// # Errors
+///
+/// The errors of the point checks and numeric ones.
+fn other_axes(pts: &PointsView<'_>, params: &FitParams, axis: V3, most: f64) -> Result<Vec<Seen>, FitError> {
+    let prep = crate::init::prepare_cylinder_cloud(pts, &params.thresholds)?;
+    let (map, mut sc) = (prep.map(), EvalScratch::new());
+    let mut far = Vec::new();
+    let layout = from_all_directions(&prep, None, None, &mut sc, |found| {
+        if apart(found.d, axis)? {
+            far.push(found);
+        }
+        Ok(())
+    })?;
+    let mut good = Vec::new();
+    for found in far {
+        let Some(rms) = rms_on_all(&prep, &found, layout, &mut sc)? else { continue };
+        let rms = map.inverse_length(rms)?;
+        if rms <= most {
+            good.push((rms, found));
+        }
+    }
+    good.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<Seen> = Vec::new();
+    for (_, found) in good {
+        let d = unit_direction(found.d)?;
+        let mut new = true;
+        for seen in &out {
+            new = new && apart(unit_direction(seen.direction)?, d)?;
+        }
+        if new {
+            out.push(Seen { radius: map.inverse_length(found.r)?, direction: normalize_direction(d)? });
+        }
+    }
+    Ok(out)
+}
+
 /// Refuses an axis `axis` that the points alone do not decide: another cylinder, at least 30 degrees away, fits them
 /// about as well as the least-squares one near `axis`.
 ///
 /// # Errors
 ///
-/// [`FitError::AxisAmbiguous`], and those of [`other_axis`].
+/// [`FitError::AxisAmbiguous`], and those of the point checks and the least-squares fit.
 pub fn check_one_axis(pts: &PointsView<'_>, params: &FitParams, axis: V3) -> Result<(), FitError> {
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
-    let Some((other, rms)) = other_axis(pts, &lp, axis)? else { return Ok(()) };
-    let own = fit_cylinder_near(pts, &lp, axis, None)?.result;
+    let own = match fit_cylinder_near(pts, &lp, axis, None) {
+        Ok(own) => own.result,
+        // An envelope whose axis is not near that of any cylinder of the surface.
+        Err(FitError::Undefined { reason: NO_AXIS_NEAR }) => {
+            return Err(FitError::FlaggedFit { local_optimum_only: false, suspect_axis: true, rms_ratio: 0.0 })
+        }
+        Err(e) => return Err(e),
+    };
     let FittedFeature::Cylinder { r, .. } = own.feature else { return Err(FitError::InvalidParams { field: "axis" }) };
-    let limit = OTHER_FACTOR * (own.stats.rms + 1e-12 * r);
-    if rms > limit || rms > OTHER_MOST * r {
+    // A cylinder has 5 numbers. One or two points more can lie on it by chance as closely as one likes.
+    let mut most = OTHER_MOST * r;
+    if pts.len() >= 8 {
+        most = f::total_min(most, OTHER_FACTOR * (own.stats.rms + 1e-12 * r))?;
+    }
+    let others = other_axes(pts, &lp, unit_direction(axis)?, most)?;
+    if others.is_empty() {
         return Ok(());
     }
-    let cos = red::dot(&unit_direction(axis)?, &other)?.abs();
-    let sin = f::sqrt(f::total_max(0.0, 1.0 - cos * cos)?)?;
-    Err(FitError::AxisAmbiguous { degrees: f::atan2(sin, cos)?.to_degrees().round() as u32 })
+    let mut others = others.into_iter();
+    Err(FitError::AxisAmbiguous {
+        own: Seen { radius: r, direction: normalize_direction(axis)? },
+        others: core::array::from_fn(|_| others.next()),
+    })
 }
+
+/// Runs `fit`, a cylinder fit about the least-squares axis near the direction it gets, and makes sure that its axis is
+/// that of the feature as far as anybody knows: with a direction in `params` the axis has to be within 30 degrees of
+/// it. Without one, points that lie as well on another cylinder are fitted again about the axis that their normals
+/// show, and are refused if they have none.
+///
+/// # Errors
+///
+/// Those of `fit`, [`FitError::AxisAmbiguous`], and `Undefined` ([`NO_AXIS_NEAR`]).
+pub(crate) fn of_one_axis<T>(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    axis: impl Fn(&T) -> Option<V3>,
+    fit: impl Fn(Option<V3>) -> Result<T, FitError>,
+) -> Result<T, FitError> {
+    let off = |t: &T, near: V3| -> Result<bool, FitError> {
+        let d = axis(t).ok_or(FitError::InvalidParams { field: "feature" })?;
+        apart(unit_direction(d)?, unit_direction(near)?)
+    };
+    if params.fixed_axis_direction().is_some() {
+        return fit(None);
+    }
+    if let Some(near) = params.near_axis_direction() {
+        let made = fit(Some(near))?;
+        return if off(&made, near)? { Err(FitError::Undefined { reason: NO_AXIS_NEAR }) } else { Ok(made) };
+    }
+    let made = fit(None)?;
+    let d = axis(&made).ok_or(FitError::InvalidParams { field: "feature" })?;
+    let Err(e) = check_one_axis(pts, params, d) else { return Ok(made) };
+    match (&e, pts.normals()) {
+        (FitError::AxisAmbiguous { .. }, Some(normals)) => {
+            let near = crate::init::least_axis(normals)?;
+            let made = fit(Some(near))?;
+            if off(&made, near)? {
+                Err(e)
+            } else {
+                Ok(made)
+            }
+        }
+        _ => Err(e),
+    }
+}
+
+/// The least-squares fit looks for another cylinder only among fewer points than this. Of 8 000 random parts no fit
+/// with 24 points or more had its axis across the part \[unverified limit\].
+const FEW_POINTS: usize = 64;
 
 /// The cylinder fit from a caller-supplied start (the command's `StartSpec` override; its
 /// spec must be INIT's `[a, b, u, v, r]` relative to its frame). A fixed axis direction
@@ -2620,9 +2751,30 @@ impl Fit for CylinderLs {
         id()
     }
 
-    /// Rule 10: fails closed on a flagged fit ([`FitError::FlaggedFit`]).
+    /// Rule 10: fails closed on a flagged fit ([`FitError::FlaggedFit`]), and on few points that lie as well on
+    /// another cylinder ([`FitError::AxisAmbiguous`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
-        let f = fit_cylinder(pts, params, seed)?;
+        let f = if pts.len() < FEW_POINTS || params.near_axis_direction().is_some() {
+            let axis = |f: &CylinderFit| match f.result.feature {
+                FittedFeature::Cylinder { d, .. } => Some(d),
+                _ => None,
+            };
+            let made = of_one_axis(pts, params, axis, |near| match near {
+                Some(d) => fit_cylinder_near(pts, params, d, seed),
+                None => fit_cylinder(pts, params, seed),
+            });
+            match made {
+                // Such a fit is refused below, or was before anything was compared, for a reason of its own.
+                Err(FitError::FlaggedFit { .. } | FitError::ImplausibleFit { .. })
+                    if params.near_axis_direction().is_none() =>
+                {
+                    fit_cylinder(pts, params, seed)?
+                }
+                made => made?,
+            }
+        } else {
+            fit_cylinder(pts, params, seed)?
+        };
         if f.local_optimum_only || f.suspect_axis {
             return Err(FitError::FlaggedFit {
                 local_optimum_only: f.local_optimum_only,

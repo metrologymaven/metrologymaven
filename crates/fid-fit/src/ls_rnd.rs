@@ -165,7 +165,7 @@ fn params_for(p: Primitive, pts: &PointsView<'_>, params: &FitParams) -> Result<
         let ok = match c {
             Constraint::FixedRadius(_) => true,
             Constraint::ProjectionPlane { .. } => p == Primitive::Circle2,
-            Constraint::FixedAxisDirection(_) => false,
+            Constraint::FixedAxisDirection(_) | Constraint::NearAxisDirection(_) => false,
         };
         if !ok {
             return Err(FitError::InvalidParams { field: "constraints" });

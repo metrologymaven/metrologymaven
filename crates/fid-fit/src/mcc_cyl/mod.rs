@@ -342,7 +342,11 @@ fn constraints(pts: &PointsView<'_>, params: &FitParams) -> Result<Option<V3>, F
     if params.weights != Weights::Uniform {
         return Err(FitError::InvalidParams { field: "weights" });
     }
-    if params.constraints.iter().any(|c| !matches!(c, Constraint::FixedAxisDirection(_))) {
+    if params
+        .constraints
+        .iter()
+        .any(|c| !matches!(c, Constraint::FixedAxisDirection(_) | Constraint::NearAxisDirection(_)))
+    {
         return Err(FitError::InvalidParams { field: "constraints" });
     }
     Ok(params.fixed_axis_direction())
@@ -358,7 +362,7 @@ fn ls_frame(
 ) -> Result<(Frame, bool), FitError> {
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
-    let ls = match near {
+    let ls = match near.or(params.near_axis_direction()) {
         Some(d) => ls_cyl::fit_cylinder_near(pts, &lp, d, Some(seed))?,
         None => ls_cyl::fit_cylinder(pts, &lp, Some(seed))?,
     };
@@ -379,6 +383,16 @@ fn ls_frame(
 /// least-squares fit's errors, [`FitError::SeqFailed`] when no start certifies,
 /// [`FitError::SideViolation`] and [`FitError::ImplausibleFit`] (rules 7 and 9).
 pub fn fit_mcc_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<MccCylinder, FitError> {
+    near_mcc(pts, params, None, seed)
+}
+
+/// [`fit_mcc_cylinder`] about the least-squares axis near a direction.
+fn near_mcc(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    near: Option<V3>,
+    seed: Option<u64>,
+) -> Result<MccCylinder, FitError> {
     let fixed = constraints(pts, params)?;
     let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
     disc_test(&c)?;
@@ -389,7 +403,7 @@ pub fn fit_mcc_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u
             let (e1, e2) = init::basis(a)?;
             (Frame { p0: [0.0; 3], a, e1, e2 }, false)
         }
-        None => ls_frame(pts, params, &c, None, seed)?,
+        None => ls_frame(pts, params, &c, near, seed)?,
     };
     if fixed.is_some() {
         return run((&c, pts.stop()), fr, false, ls_flagged, seed);
@@ -451,11 +465,11 @@ pub fn fit_round_the_feature(
     near: Option<V3>,
     seed: Option<u64>,
 ) -> Result<(MccCylinder, bool), FitError> {
-    let (mut m, proven) = round(pts, params, near, seed)?;
-    // Whoever knows no direction hears that the points do not show one.
-    if near.is_none() && params.fixed_axis_direction().is_none() {
-        one_axis(pts, params, &m)?;
-    }
+    let (mut m, proven) = match near {
+        Some(_) => round(pts, params, near, seed)?,
+        // Whoever knows no direction hears that the points do not show one.
+        None => ls_cyl::of_one_axis(pts, params, |(m, _)| axis(m), |near| round(pts, params, near, seed))?,
+    };
     if !proven {
         // Nothing is known then of how small it can be.
         (m.gap, m.local_optimum_only) = (radius(&m), true);
@@ -466,10 +480,11 @@ pub fn fit_round_the_feature(
     Ok((m, proven))
 }
 
-/// Refuses a free fit of points that lie as well on another cylinder ([`ls_cyl::check_one_axis`]).
-fn one_axis(pts: &PointsView<'_>, params: &FitParams, m: &MccCylinder) -> Result<(), FitError> {
-    let FittedFeature::Cylinder { d, .. } = m.feature else { return Err(FitError::InvalidParams { field: "feature" }) };
-    ls_cyl::check_one_axis(pts, params, d)
+fn axis(m: &MccCylinder) -> Option<V3> {
+    match m.feature {
+        FittedFeature::Cylinder { d, .. } => Some(d),
+        _ => None,
+    }
 }
 
 fn round(
@@ -870,11 +885,7 @@ impl Fit for MccCylinderFit {
 
     /// Rule 10: fails closed on a flagged fit ([`to_fit_result`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
-        let m = fit_mcc_cylinder(pts, params, seed)?;
-        if params.fixed_axis_direction().is_none() {
-            one_axis(pts, params, &m)?;
-        }
-        to_fit_result(m)
+        to_fit_result(ls_cyl::of_one_axis(pts, params, axis, |near| near_mcc(pts, params, near, seed))?)
     }
 
     /// Rule 14: an answer without a proof is given with its flag.

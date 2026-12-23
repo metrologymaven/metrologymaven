@@ -1237,3 +1237,30 @@ fn splines() {
     let e = fit(c, &state(&mixed), &required(c)).unwrap_err();
     assert!(e.detail().as_untrusted_str().contains("not_ordered"), "{e:?}");
 }
+
+/// Two rings of four points, as a touch probe takes them: they lie on three cylinders. The call says so, names them and
+/// what to do; with about where the axis points it gives the feature, and the value holds that direction.
+#[test]
+fn a_hole_of_eight_points() {
+    let form = [[0.0, 4e-6, 1e-6, 5e-6], [2e-6, 3e-6, 6e-6, 0.0]];
+    let round = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+    let ring = |k: usize| (0..4).map(move |i| (0.05 + form[k][i], round[i], 0.01 * k as f64));
+    let points: Vec<_> = (0..2).flat_map(ring).map(|(r, [x, y], z)| [r * x, r * y, z]).collect();
+    let st = state(&points);
+    for method in [Method::LeastSquares, Method::MinimumCircumscribed, Method::MaximumInscribed] {
+        let c = command(method, Primitive::Cylinder);
+        let BusError::Precondition(_, detail) = fit(c, &st, &required(c)).unwrap_err() else { panic!() };
+        let says = detail.as_untrusted_str().to_string();
+        assert!(says.contains("axis_ambiguous") && says.contains("radius 50.0") && says.contains("near = ["), "{says}");
+        let more = |key: &'static str, v: &[f64]| [required(c), vec![(key, fid_fit_cmd::nums(v))]].concat();
+        let body = fit(c, &st, &more("near", &[0.1, 0.0, -1.0])).unwrap();
+        let (_, v) = value_of(&body).unwrap();
+        assert!((number(v, &["feature", "r"]) - 0.05).abs() < 1e-5);
+        assert_eq!(at(v, &["params", "constraints", "near"]), fid_fit_cmd::nums(&[0.1, 0.0, -1.0]));
+        let both = [more("near", &[0.0, 0.0, 1.0]), vec![("direction", fid_fit_cmd::nums(&[0.0, 0.0, 1.0]))]].concat();
+        assert!(matches!(fit(c, &st, &both), Err(BusError::Validation(..))));
+    }
+    // No other fit passes over it in silence.
+    let c = command(Method::MinimumZone, Primitive::Plane);
+    assert!(matches!(fit(c, &st, &[("near", fid_fit_cmd::nums(&[0.0, 0.0, 1.0]))]), Err(BusError::Validation(..))));
+}

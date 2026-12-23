@@ -295,7 +295,11 @@ fn check_params(
     if params.weights != Weights::Uniform {
         return bad("weights");
     }
-    if params.constraints.iter().any(|c| matches!(c, Constraint::ProjectionPlane { .. })) {
+    if params
+        .constraints
+        .iter()
+        .any(|c| matches!(c, Constraint::ProjectionPlane { .. } | Constraint::NearAxisDirection(_)))
+    {
         return bad("constraints");
     }
     if !(tp.side_tol.is_finite() && tp.side_tol >= 0.0) {

@@ -2,7 +2,8 @@
 //! words. Many were refused before, most because a smaller cylinder lies across a short part.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView, V3};
+use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView, V3};
+use fid_fit::ls_cyl::CylinderLs;
 use fid_fit::mcc_cyl::MccCylinderFit;
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::MicCylinderFit;
@@ -220,4 +221,97 @@ fn holes_get_an_answer_with_its_words() {
     }
     // Those have their axis at the end of the region: with few points the largest cylinder has no place.
     assert!(proven > 190 && refused.keys().all(|c| *c == "unbounded_envelope"), "{proven} {open} {refused:?}");
+}
+
+/// Few points can lie on two cylinders. The refusal names both, a direction from the user or the normals of the points
+/// decides, and of parts that lie on one no more than the review allowed are refused.
+#[test]
+fn points_on_two_cylinders() {
+    let mut u = Rng(88_172_645_463_325_252);
+    let (mut refused, mut across, mut own_was_right, mut made, mut unmade) = (0, 0, 0, 0, Vec::new());
+    for k in 0..3000 {
+        let r = 10_f64.powf(-3.0 + 1.7 * u.next());
+        let len = r * 10_f64.powf(-1.0 + 2.3 * u.next());
+        let (levels, n) = ([2, 2, 3, 3, 4][k % 5], [3, 4, 5, 6, 8, 12][k / 5 % 6]);
+        let (form, phase) = (r * 10_f64.powf(-5.5 + 1.5 * u.next()), u.next());
+        let (mut xyz, mut normals) = (Vec::new(), Vec::new());
+        for i in 0..levels * n {
+            let t = phase + core::f64::consts::TAU * (i % n) as f64 / n as f64;
+            let rho = r + form * (u.next() - 0.5);
+            xyz.extend([rho * t.cos(), rho * t.sin(), len * (i / n) as f64 / (levels - 1) as f64]);
+            normals.extend([t.cos(), t.sin(), 0.0]);
+        }
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let mut params = FitParams::new(Method::LeastSquares);
+        let axis = |r: &fid_fit::contract::FitResult| {
+            let FittedFeature::Cylinder { d, r, .. } = r.feature else { panic!() };
+            (d, r)
+        };
+        let e = match CylinderLs.fit(&pts, &params, Some(0)) {
+            Ok(fit) => {
+                assert!(axis(&fit).0[2] > 0.9, "{k}: {:?} was not refused", fit.feature);
+                continue;
+            }
+            Err(e @ FitError::AxisAmbiguous { .. }) => e,
+            Err(_) => continue,
+        };
+        refused += 1;
+        let FitError::AxisAmbiguous { own, others } = e else { panic!() };
+        let near_z = |s: &fid_fit::contract::Seen| s.direction[2] > 0.9 && (s.radius / r - 1.0).abs() < 0.05;
+        across += usize::from(!near_z(&own));
+        own_was_right += usize::from(near_z(&own));
+        assert!([own].iter().chain(others.iter().flatten()).any(near_z), "{k}: the right one is not named: {e}");
+        let says = e.to_string();
+        for seen in [own].iter().chain(others.iter().flatten()) {
+            assert!(says.contains(&format!("radius {:.3} mm along [", seen.radius * 1e3)), "{says}");
+        }
+        assert!(says.contains("one more height") && says.contains("near = ["), "{says}");
+
+        params.constraints.push(Constraint::NearAxisDirection([0.05, -0.05, -1.0]));
+        let given = CylinderLs.fit(&pts, &params, Some(0));
+        let seen = PointsView::new(&xyz, Some(&normals)).unwrap();
+        let normal = CylinderLs.fit(&seen, &FitParams::new(Method::LeastSquares), Some(0));
+        for fit in [given, normal] {
+            match fit {
+                Ok(fit) => {
+                    let (d, radius) = axis(&fit);
+                    assert!(d[2].abs() > 0.9 && (radius / r - 1.0).abs() < 0.05, "{k}: {d:?} {radius} for {r}");
+                    made += 1;
+                }
+                Err(e) => unmade.push((k, levels, n, e.to_string())),
+            }
+        }
+    }
+    println!("{refused} refused, {across} across, {own_was_right} right; {made} made, {unmade:#?}");
+    assert!(across > 50 && own_was_right > 10, "{across} {own_was_right}");
+    assert!(unmade.is_empty(), "{unmade:?}");
+}
+
+/// The envelopes take the direction too, and one that no cylinder has is said to be so.
+#[test]
+fn envelopes_near_a_direction() {
+    let form = [[0.0, 4e-6, 1e-6, 5e-6], [2e-6, 3e-6, 6e-6, 0.0]];
+    let round = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+    let mut xyz = Vec::new();
+    for (off, z) in form.into_iter().zip([0.0, 0.01]) {
+        for (off, [x, y]) in off.into_iter().zip(round) {
+            let r = 0.05 + off;
+            xyz.extend([r * x, r * y, z]);
+        }
+    }
+    let pts = PointsView::new(&xyz, None).unwrap();
+    let inscribed = MicCylinderFit { mic: MicParams::new(0.2, 1e-9) };
+    let fits: [(&dyn Fit, Method); 2] =
+        [(&MccCylinderFit, Method::MinimumCircumscribed), (&inscribed, Method::MaximumInscribed)];
+    for (fit, method) in fits {
+        let mut params = FitParams::new(method);
+        let e = fit.fit_judged(&pts, &params, Some(1)).unwrap_err();
+        assert_eq!(e.code(), "axis_ambiguous", "{e}");
+        params.constraints = vec![Constraint::NearAxisDirection([0.0, 0.1, 1.0])];
+        let (made, _) = fit.fit_judged(&pts, &params, Some(1)).unwrap();
+        let FittedFeature::Cylinder { d, r, .. } = made.feature else { panic!() };
+        assert!(d[2] > 0.99 && (r - 0.05).abs() < 1e-5, "{d:?} {r}");
+        params.constraints.push(Constraint::FixedAxisDirection([0.0, 0.0, 1.0]));
+        assert_eq!(fit.fit(&pts, &params, Some(1)).unwrap_err().code(), "invalid_params");
+    }
 }

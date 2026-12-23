@@ -6,6 +6,7 @@ use fid_num::NumError;
 use fid_solv::nlls::{Diagnostics, NllsConfig, SolverError};
 
 use super::primitive::{Method, Primitive};
+use super::V3;
 // `TanVariant` lives in `tan_rock` because spec node KRN.ENV.TAN.ROCK owns it (with the
 // defined-pairs table); the contract's error type names it only so that an undefined
 // (primitive, variant) pair can be reported with both values (REQ-KRN.ENV.TAN.ROCK-004).
@@ -117,9 +118,9 @@ pub enum FitError {
     /// itself is available from the method's own entry point (`ls_cyl::fit_cylinder`). Code
     /// `flagged_fit`.
     FlaggedFit { local_optimum_only: bool, suspect_axis: bool, rms_ratio: f64 },
-    /// The points lie about as well on another cylinder, whose axis is `degrees` from that of the fit, so they do not
-    /// show which one the feature is (`ls_cyl::check_one_axis`). Code `axis_ambiguous`.
-    AxisAmbiguous { degrees: u32 },
+    /// The points lie about as well on up to three other cylinders, whose axes are more than 30 degrees from that of the
+    /// fit, so they do not show which one the feature is (`ls_cyl::check_one_axis`). Code `axis_ambiguous`.
+    AxisAmbiguous { own: Seen, others: [Option<Seen>; 3] },
     /// Every start of a multi-start run (`fid_solv::mstart`) failed. `starts` is the number
     /// of starts and `first` the code of the primary start's error. Code `multi_start`.
     MultiStartFailed { starts: u32, first: &'static str },
@@ -275,6 +276,10 @@ impl fmt::Display for FitError {
                 f,
                 "fit: undefined ({reason}): there is no such cylinder with its axis within half a radius of the least-squares one; whether there is one with an axis farther away was not looked at"
             ),
+            FitError::Undefined { reason: reason @ NO_AXIS_NEAR } => write!(
+                f,
+                "fit: undefined ({reason}): the cylinder found from the direction in `near` has its axis more than 30 degrees from it. Check that direction against the coordinates of the points, or leave it out"
+            ),
             FitError::Undefined { reason } => write!(f, "fit: undefined ({reason})"),
             FitError::UnboundedEnvelope { boundary_distance_m } => write!(
                 f,
@@ -284,10 +289,17 @@ impl fmt::Display for FitError {
             FitError::ImplausibleFit { rms, bound } => {
                 write!(f, "fit: residual RMS {rms:e} m is not below the bounding plane's {bound:e} m (not the global optimum, or none exists)")
             }
-            FitError::AxisAmbiguous { degrees } => write!(
-                f,
-                "fit: the points also lie on a cylinder whose axis is {degrees} degrees from this one, and do not show which of the two the feature is: give the direction of the axis, or measure more points, all around the feature and at three or more heights"
-            ),
+            FitError::AxisAmbiguous { own, others } => {
+                write!(f, "fit: the points lie on more than one cylinder and do not show which one the feature is: {own}")?;
+                for other in others.iter().flatten() {
+                    write!(f, ", or {other}")?;
+                }
+                let [x, y, z] = own.direction.map(tenths);
+                write!(
+                    f,
+                    ". Measure points at one more height, for example half way, or say about where the axis points, for example near = [{x}, {y}, {z}] for the first one"
+                )
+            }
             FitError::FlaggedFit { suspect_axis: true, .. } => write!(
                 f,
                 "fit: refused, because the points do not show well enough where the axis is (suspect_axis): measure more points, all around the feature and over a longer part of it, or give the direction of the axis if this fit takes one"
@@ -307,6 +319,34 @@ impl fmt::Display for FitError {
 }
 
 impl core::error::Error for FitError {}
+
+/// The reason of [`FitError::Undefined`] for a cylinder whose axis is not near the given direction.
+pub const NO_AXIS_NEAR: &str = "no_axis_near";
+
+/// One of the cylinders that points lie on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seen {
+    /// Metres.
+    pub radius: f64,
+    pub direction: V3,
+}
+
+/// To one decimal, without a sign for nothing.
+fn tenths(x: f64) -> f64 {
+    let t = (x * 10.0).round() / 10.0;
+    if t == 0.0 {
+        0.0
+    } else {
+        t
+    }
+}
+
+impl fmt::Display for Seen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [x, y, z] = self.direction.map(tenths);
+        write!(f, "radius {:.3} mm along [{x}, {y}, {z}]", self.radius * 1000.0)
+    }
+}
 
 impl From<NumError> for FitError {
     fn from(e: NumError) -> Self {

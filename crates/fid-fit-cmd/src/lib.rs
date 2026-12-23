@@ -119,6 +119,14 @@ enum Runner {
     Spline,
 }
 
+impl FitCommand {
+    /// `near` is a parameter: about where the axis points.
+    pub fn near(&self) -> bool {
+        self.primitive == Primitive::Cylinder
+            && matches!(self.method, Method::LeastSquares | Method::MinimumCircumscribed | Method::MaximumInscribed)
+    }
+}
+
 impl fmt::Debug for FitCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("FitCommand").field(&self.method).field(&self.primitive).finish()
@@ -239,6 +247,7 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::UnboundedEnvelope { .. }
         | FitError::Undefined { .. }
         | FitError::FlaggedFit { .. }
+        | FitError::AxisAmbiguous { .. }
         | FitError::NotCertifiable { .. }
         | FitError::AmbiguousCandidate { .. }
         | FitError::NotConverged { .. } => unmet(&m),
@@ -265,6 +274,17 @@ fn fit_params(c: &FitCommand, o: &BTreeMap<String, CValue>) -> Result<FitParams,
     let mut params = (c.defaults)();
     if c.direction {
         params.constraints.extend(vector(o, "direction")?.map(Constraint::FixedAxisDirection));
+    }
+    if let Some(near) = vector(o, "near")? {
+        if !c.near() {
+            return Err(schema(
+                "near is only for the axis of a cylinder that is fitted by least squares, circumscribed or inscribed",
+            ));
+        }
+        if c.direction && !matches!(o.get("direction"), None | Some(CValue::Null)) {
+            return Err(schema("direction holds the axis, so near must not be given with it"));
+        }
+        params.constraints.push(Constraint::NearAxisDirection(near));
     }
     if c.may_plane() {
         if let Some(n) = vector(o, "plane_normal")? {
@@ -296,6 +316,7 @@ pub fn params_value(p: &FitParams) -> CValue {
         let (key, value) = match c {
             Constraint::FixedRadius(r) => ("radius", num(*r)),
             Constraint::FixedAxisDirection(d) => ("direction", nums(d)),
+            Constraint::NearAxisDirection(d) => ("near", nums(d)),
             Constraint::ProjectionPlane { p, n } => ("plane", obj([("normal", nums(n)), ("point", nums(p))])),
         };
         constraints.insert(key.to_string(), value);

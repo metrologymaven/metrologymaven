@@ -185,7 +185,11 @@ fn check_params(pts: &PointsView<'_>, params: &FitParams, mic: &MicParams) -> Re
     if params.weights != Weights::Uniform {
         return Err(FitError::InvalidParams { field: "weights" });
     }
-    if !params.constraints.iter().all(|c| matches!(c, Constraint::FixedAxisDirection(_))) {
+    if !params
+        .constraints
+        .iter()
+        .all(|c| matches!(c, Constraint::FixedAxisDirection(_) | Constraint::NearAxisDirection(_)))
+    {
         return Err(FitError::InvalidParams { field: "constraints" });
     }
     mic.check()
@@ -220,9 +224,7 @@ pub fn fit_mic_cylinder_flagged(
     mic: &MicParams,
     seed: Option<u64>,
 ) -> Result<MicCylinder, FitError> {
-    let m = fit(pts, params, (mic, true), None, seed)?;
-    one_axis(pts, params, &m)?;
-    Ok(m)
+    ls_cyl::of_one_axis(pts, params, axis, |near| fit(pts, params, (mic, true), near, seed))
 }
 
 /// [`fit_mic_cylinder`] of a feature whose direction `near` is known, for example from the CAD model: the trust region
@@ -242,13 +244,11 @@ pub fn fit_mic_cylinder_near(
     fit(pts, params, (mic, false), Some(near), seed)
 }
 
-/// Refuses a free fit of points that lie as well on another cylinder ([`ls_cyl::check_one_axis`]).
-fn one_axis(pts: &PointsView<'_>, params: &FitParams, m: &MicCylinder) -> Result<(), FitError> {
-    if params.fixed_axis_direction().is_some() {
-        return Ok(());
+fn axis(m: &MicCylinder) -> Option<V3> {
+    match m.feature {
+        FittedFeature::Cylinder { d, .. } => Some(d),
+        _ => None,
     }
-    let FittedFeature::Cylinder { d, .. } = m.feature else { return Err(num("feature")) };
-    ls_cyl::check_one_axis(pts, params, d)
 }
 
 /// [`fit_mic_cylinder`]; if `open`, a fit that has neither a certificate nor a proof is given with its flag.
@@ -431,7 +431,7 @@ fn free(
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
     lp.nlls = params.nlls;
-    let ls = match near {
+    let ls = match near.or(params.near_axis_direction()) {
         Some(d) => ls_cyl::fit_cylinder_near(pts, &lp, d, Some(seed))?,
         None => ls_cyl::fit_cylinder(pts, &lp, Some(seed))?,
     };
@@ -648,9 +648,8 @@ impl Fit for MicCylinderFit {
     }
 
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
-        let m = fit_mic_cylinder(pts, params, &self.mic, seed)?;
-        one_axis(pts, params, &m)?;
-        to_fit_result(m)
+        let one = |near| fit(pts, params, (&self.mic, false), near, seed);
+        to_fit_result(ls_cyl::of_one_axis(pts, params, axis, one)?)
     }
 
     /// An answer without a proof is given with its flag.

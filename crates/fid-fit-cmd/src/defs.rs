@@ -186,6 +186,10 @@ fn params_schema(c: &FitCommand) -> CValue {
         };
         p.push(("direction", three(limited(ratio()), &format!("{d} {SIGN}: see the result."))));
     }
+    if c.near() {
+        let d = "About where the axis points, for example [0, 0, 1]; the axis is still fitted and can be up to 30 degrees from it. Few points, such as two rings of four, can lie on two cylinders: then the call is refused without it. Not with `direction`.";
+        p.push(("near", three(limited(ratio()), d)));
+    }
     if c.plane {
         let d = format!("Normal [x, y, z] of the projection plane. {SIGN}: see `frame` of the result.");
         p.push(("plane_normal", three(limited(ratio()), &d)));

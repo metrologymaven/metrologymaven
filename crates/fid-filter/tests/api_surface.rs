@@ -111,7 +111,6 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/ls_cyl.rs::fit_cylinder", "LS cylinder fit"),
     ("fid-fit/src/ls_cyl.rs::check_one_axis", "refuses points that lie as well on another cylinder; removes no point"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder_near", "LS cylinder fit from a direction"),
-    ("fid-fit/src/ls_cyl.rs::other_axis", "the best LS cylinder in another direction"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder_from", "LS cylinder fit from given start values"),
     (
         "fid-fit/src/ls_ell.rs::fit_ellipse",

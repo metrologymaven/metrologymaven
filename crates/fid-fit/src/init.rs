@@ -1344,6 +1344,11 @@ pub(crate) fn kasa_prepared(prep: &PreparedCylinder, d: V3) -> Result<Option<Kas
     Ok(circle_from_moments(&mut cref, soa, prep.moments.as_ref(), d, false)?.map(|k| (k.e1, k.e2, k.centre, k.r)))
 }
 
+/// The direction that is most nearly square to all of the unit normals: the axis of a cylinder that has them.
+pub(crate) fn least_axis(normals: &[f64]) -> Result<V3, FitError> {
+    Ok(shape_of_rows(normals)?.axes[2])
+}
+
 /// The start specification about a known axis (centred, scaled units): through `p`, the foot of the
 /// centroid, along the unit direction `d`, with radius `r`. No candidate is evaluated.
 pub(crate) fn cylinder_start_on(
