@@ -46,10 +46,11 @@ So the command that is there to name the damage is the first one that stops, and
 ### Part 2: damage is named
 
 6. **The verification does not depend on the project being readable.** `journal.verify_chain@1` runs on every project whose database opens.
-7. It goes on after the first damage and names every damaged entry, with kind and reason as before. `failure` stays the first. The list `damage` holds the first 1,000 and `damaged` counts all.
+7. It goes on after the first damage and names every damaged entry, with kind and reason as before. `failure` stays the first. The member `damage` holds the first 1,000 and counts all. It also lists the entries whose payload is not there: they verify, since a payload may be removed on purpose, but nobody can read them.
    - A damaged payload or blob does not break the chain: the next entry follows from the header.
-   - After a damaged header, the hash in its column counts as the hash of the lost entry if the next entry names it. Else the walk goes on at the next entry and that link is named too.
-8. It also names what **depends** on the damage, `dependants`: each later entry that names, as an input, something which a damaged entry or a dependant of it has written, as the headers say; and, if the header itself is lost, each later entry of its branch. That is the most that can depend on it, not a proof that a value is wrong.
+   - After a damaged header, the hash in its column or in the header itself counts as the hash of the lost entry if the next entry names it. Else the walk goes on at the next entry and that link is named too.
+8. It also names what **depends** on the damage: each later entry that names something which a damaged or unreadable entry or a dependant of it has written, by its ID or its digest, in its arguments, events, inputs or outputs. If the header itself is lost, nobody knows what the entry wrote, so each later entry of its branch counts, and what follows from one of these on another branch. If an entry is gone, its branch is not known either, and every later entry counts.
+   - An entry that used something without naming it is not found, as one that worked in the active stage. The header has a place for what a command read (`inputs`), but nearly no command fills it. So the list says what certainly refers to the damage, and not that the rest is untouched.
 9. A newer entry stays no damage (REQ-011, REQ-012 of the node).
 
 ### Part 3: reading a damaged project
@@ -78,7 +79,7 @@ So the command that is there to name the damage is the first one that stops, and
 
 ## Order of the work
 
-Built with this decision: part 1. Then part 2, then part 3, then part 4. Until part 3 is built, a project whose state cannot be read refuses every other command, with the list of part 2 in the refusal. Until part 4 is built, such a project cannot be written, and the refusal says that a sound copy is the way.
+Built with this decision: part 1. Then part 2, then part 3, then part 4. Until part 3 is built, a project whose state cannot be read refuses every other command, with the damage in the refusal. Until part 4 is built, such a project cannot be written, and the refusal says that a sound copy is the way.
 
 ## Options
 
