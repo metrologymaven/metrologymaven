@@ -1,5 +1,4 @@
-//! Native mesh-operation adapters. Area thresholds use exact decimal
-//! strings in square metres, as the workspace has no canonical area unit.
+//! Native mesh-operation adapters. Area thresholds are exact decimal strings in square metres.
 use super::*;
 use fid_geo_sel::{Domain, EntityId, IndexSetBuilder, Selection, SelectionBody};
 use fid_geo_types::digest_mesh;
@@ -182,7 +181,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             }
             "mesh.remove_noise" => Action::Noise {
                 min_triangles: a.int("min_triangles").ok(),
-                min_area: a.string("min_area").ok().map(|s| s.parse::<f64>().map_err(|_| invalid())).transpose()?,
+                min_area: a.string("min_area").ok().map(crate::args::area).transpose()?,
             },
             _ => return Err(invalid()),
         };

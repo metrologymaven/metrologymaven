@@ -58,7 +58,7 @@ Assigns every value of a deviation field (or thickness field) to a band from a s
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/field_ramp` (a field of 10 001 values from −0.5 mm to +0.5 mm in 0.1 µm steps on a cloud), when `fid compare surface-bin --field f --bands -0.0003,-0.0001,0.0001,0.0003 --json` runs, then each boundary value falls in the lower bin (for example −0.0001 m goes to the bin ending at −0.0001), and counts equal the analytic counts exactly.
+- **AC-1** Given fixture `fixtures/scan/field_ramp` (a field of 10 001 values from −0.5 mm to +0.5 mm in 0.1 µm steps on a cloud), when `fid compare surface-bin --field f --bands -0.3mm,-0.1mm,0.1mm,0.3mm --json` runs, then each boundary value falls in the lower bin (for example −0.0001 m goes to the bin ending at −0.0001), and counts equal the analytic counts exactly.
 - **AC-2** Given fixture `fixtures/scan/field_mesh_two_area` (a mesh where half the area has +0.2 mm and half −0.2 mm, but with 3× the vertices on one half), when binning with bands at 0, then each data bin's weighted fraction is 0.5 ± 1e-12 while counts differ.
 - **AC-3** Given a field with 100 `NO_MATCH` values, they appear in the no-data bin and data fractions still sum to 1.
 - **AC-4** Given bands `0.1,0.1`, the command fails with `scan.cmp.bad_band_set`.

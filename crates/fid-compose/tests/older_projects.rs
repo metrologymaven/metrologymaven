@@ -333,7 +333,10 @@ fn limits_are_typed_with_their_unit() {
     let to = ["--root", "root:work", "--name", "limits.html"];
     pc.done(PROJECT, &[&["report", "export-html", "--resolved", &report], &to[..]].concat());
     let html = std::fs::read_to_string(pc.base.join("work/limits.html")).unwrap();
-    assert!(html.contains("-0.1 to +0.1 mm") && html.contains("Points outside the limits"), "{html}");
+    // Its words, without the marks that keep a number and its unit on one line.
+    let mut words = String::new();
+    html.split('<').filter_map(|part| part.split_once('>')).for_each(|(_, text)| words.push_str(text));
+    assert!(words.contains("-0.1 to +0.1 mm") && words.contains("Points outside the limits"), "{words}");
     let after = all_readable(&pc, "with limits");
     assert!(after.iter().all(|r| text(r, "readable") == "yes"));
     let shown = pc.done(PROJECT, &["compare", "show-limits", "--field", &field]).1;

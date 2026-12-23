@@ -61,6 +61,7 @@ fn rows_are_the_committed_edges_and_the_kernel_counts() {
         lower: lower.map(Into::into),
         upper: upper.map(Into::into),
         count,
+        metal: false,
     };
     assert_eq!(
         l.rows,
@@ -222,7 +223,7 @@ fn the_facts_say_what_a_picture_can_hide() {
         l.facts.lines(l.unit).unwrap(),
         [
             "No tolerance given",
-            "2 of 1 244 points beyond the scale",
+            "2 of 1 239 compared beyond the scale",
             "Largest deviation 1.0000 mm",
             "A triangle shows its worst corner",
         ]
@@ -232,7 +233,7 @@ fn the_facts_say_what_a_picture_can_hide() {
     let shading = shade_field(&spec, &catalogue, &bins(&spec, FIELD), &values(), known).unwrap();
     let facts = Facts::of(&shading.samples, known, false);
     let lines = facts.lines(spec.input().display_unit).unwrap();
-    assert_eq!(lines, ["Beyond the limits: 5 of 1 244 points, no decision", "Largest deviation 1.0000 mm"]);
+    assert_eq!(lines, ["Beyond the limits: 5 of 1 239 compared, no decision", "Largest deviation 1.0000 mm"]);
     let none = Facts::of(&[], Limits::default(), false).lines(spec.input().display_unit).unwrap();
     assert_eq!(none, ["No tolerance given", "0 of 0 points beyond the scale", "No point has a value"]);
     // Without a legend the points without data are counted here, and several elements have their names.
@@ -245,11 +246,11 @@ fn the_facts_say_what_a_picture_can_hide() {
         [
             "No tolerance given",
             "0190a3b2:",
-            "2 of 1 244 points beyond the scale",
+            "2 of 1 239 compared beyond the scale",
             "5 of 1 244 points without a value",
             "Largest deviation 1.0000 mm",
             "0190a3b3:",
-            "2 of 1 244 points beyond the scale",
+            "2 of 1 239 compared beyond the scale",
             "5 of 1 244 points without a value",
             "Largest deviation 0.0000400 m",
             "A triangle shows its worst corner",
@@ -341,7 +342,8 @@ fn a_legend_in_inches() {
 fn what_was_not_judged_is_said_by_its_reason() {
     use fid_overlay::legend::Unjudged;
     let mm = fid_geo_frame::LengthUnit::Mm;
-    let all = Unjudged { far: 1234, farthest_m: Some(0.004), radius_m: 0.0001, unmatched: 1, no_answer: 0 };
+    let all =
+        Unjudged { far: 1234, farthest_m: Some(0.004), least_m: 0.004, radius_m: 0.0001, unmatched: 1, no_answer: 0 };
     let far = "1 234 points not judged: no surface within 0.1 mm";
     assert_eq!(all.notes(mm).unwrap(), [far, "1 point not judged: no matching surface there"]);
     assert_eq!(all.count(), 1235);

@@ -195,7 +195,8 @@ impl Shop {
         let _ = std::fs::remove_file(&page);
         let to = ["--root", "root:work", "--name", "look.html"];
         self.pc.done(look, &[&["report", "export-html", "--resolved", &report], &to[..]].concat());
-        let page = std::fs::read_to_string(page).unwrap();
+        // A number and its unit stay on one line, in a tag of their own.
+        let page = std::fs::read_to_string(page).unwrap().replace("<span class=\"w\">", "").replace("</span>", "");
         let cells: Vec<&str> =
             page.split('<').filter_map(|t| t.split_once('>')).map(|t| t.1.trim()).filter(|t| !t.is_empty()).collect();
         let now = self.past.last().unwrap();
@@ -568,4 +569,128 @@ fn random(seed: u64, steps: u64) {
         shop.read_all();
         shop.look();
     }
+}
+
+/// A result that cannot be read any more can be deleted like any other, and nothing speaks of it after that; undone,
+/// it is named again. The same for a place, whose definition goes with it.
+#[test]
+fn what_cannot_be_read_can_be_deleted() {
+    let mut shop = Shop::open("scan-order-deleted");
+    let (nominal, scan) = (shop.nominal.clone(), shop.imported[0].clone());
+    let compare = ["compare", "surface-cad", "--actual", &scan, "--nominal", &nominal];
+    let made = shop.made(&[&compare[..], &NEAR].concat()).expect("a comparison");
+    shop.differ(&made, Other::Digest);
+    let field = made[0].clone();
+    let at = ["--position", "30mm,40mm,0mm", "--direction", "0,0,1", "--name", "Q"];
+    let limits = ["--upper", "0.1mm", "--lower", "-0.1mm", "--search-radius", "8mm"];
+    let what = ["compare", "point-create", "--nominal", &nominal];
+    let place = shop.run(&[&what[..], &at, &limits].concat()).expect("a place");
+    let scans = |shop: &Shop| {
+        let list = shop.pc.done(PROJECT, &["project", "list-elements", "--check-scan-results"]).1;
+        let V::Obj(list) = list else { panic!() };
+        let V::Obj(scans) = &list["scan_results"] else { panic!("{list:?}") };
+        let V::Num(unread) = scans["cannot_be_read"] else { panic!("{scans:?}") };
+        let all = format!("{:?}", scans["results"]);
+        (unread, all.contains(&field), all.contains(&place))
+    };
+    assert_eq!(scans(&shop), (1., true, true));
+    shop.pc.done(PROJECT, &["project", "delete-element", "--ids", &field]);
+    assert_eq!(scans(&shop), (0., false, true));
+    shop.pc.done(PROJECT, &["project", "delete-element", "--ids", &place]);
+    assert_eq!(scans(&shop), (0., false, false));
+    let read = ["compare", "point-evaluate", "--points", &place, "--actual", &scan, "--alignment", "none"];
+    let (code, why) = shop.pc.refused(PROJECT, &read);
+    assert!(why.contains(&format!("the point {place} was deleted")), "{code:?} {why}");
+    // The same comparison again has the same ID, and it is there.
+    assert_eq!(shop.run(&[&compare[..], &NEAR].concat()).as_ref(), Some(&field));
+    assert_eq!(scans(&shop), (0., true, false));
+    for want in [(0., false, false), (0., false, true), (1., true, true)] {
+        shop.pc.done(PROJECT, &["journal", "undo"]);
+        assert_eq!(scans(&shop), want);
+    }
+}
+
+/// The alignment was wrong: it is deleted with what was measured in it, and the same place is measured again. The new
+/// value is there for every command and stays, also when the project is opened again and after an undo and a redo.
+#[test]
+fn a_place_is_measured_again_after_its_alignment_was_deleted() {
+    let mut shop = Shop::open("scan-order-aligned-again");
+    let (nominal, scan) = (shop.nominal.clone(), shop.imported[0].clone());
+    let at = ["--position", "30mm,40mm,0mm", "--direction", "0,0,1", "--name", "Q"];
+    let limits = ["--upper", "0.1mm", "--lower", "-0.1mm", "--search-radius", "8mm"];
+    let what = ["compare", "point-create", "--nominal", &nominal];
+    let place = shop.run(&[&what[..], &at, &limits].concat()).expect("a place");
+    let align = |shop: &Shop, by: &str| {
+        let matrix = format!("1,0,0,0,0,1,0,0,0,0,1,{by},0,0,0,1");
+        let form = ["--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+        let what = ["align", "set-matrix", "--direction", "data_to_reference", "--matrix", &matrix];
+        text(&shop.pc.done(PROJECT, &[&what[..], &form].concat()).1, "alignment")
+    };
+    let measure = |shop: &mut Shop, alignment: &str| {
+        let read = ["compare", "point-evaluate", "--points", &place, "--actual", &scan, "--alignment", alignment];
+        shop.made(&read).expect("a value");
+    };
+    let label = |shop: &Shop| shop.pc.fid(PROJECT, &["compare", "point-add-label", "--source", &place]).0;
+    let first = align(&shop, "0.25");
+    measure(&mut shop, &first);
+    assert_eq!(label(&shop), 0);
+    shop.pc.done(PROJECT, &["align", "delete-alignment", "--alignment", &first, "--mode", "cascade"]);
+    assert_ne!(label(&shop), 0, "its value went with the alignment");
+    let second = align(&shop, "0.01");
+    for alignment in [second.as_str(), "none"] {
+        measure(&mut shop, alignment);
+        assert_eq!(label(&shop), 0, "{alignment}");
+    }
+    for step in ["undo", "redo"] {
+        shop.pc.done(PROJECT, &["journal", step]);
+    }
+    assert_eq!(label(&shop), 0);
+    // It is an element of the project like any other.
+    shop.pc.done(PROJECT, &["project", "show-dependencies", "--element", &place]);
+}
+
+/// A comparison that was deleted and is made again has the same ID. What came with the first one is gone: its limits,
+/// its labels and its extremes. New ones are there and stay (SCAN.CMP.BAND).
+#[test]
+fn a_comparison_that_was_deleted_and_made_again_starts_afresh() {
+    let mut shop = Shop::open("scan-order-made-again");
+    let (nominal, scan) = (shop.nominal.clone(), shop.imported[0].clone());
+    let compare = ["compare", "surface-cad", "--actual", &scan, "--nominal", &nominal];
+    let compare = [&compare[..], &NEAR].concat();
+    let field = shop.run(&compare).expect("a comparison");
+    let set = |shop: &Shop, upper: &str| {
+        shop.pc.fid(PROJECT, &["compare", "set-limits", "--field", &field, "--upper", upper]).0
+    };
+    let show = |shop: &Shop| {
+        let shown = shop.pc.done(PROJECT, &["compare", "show-limits", "--field", &field]).1;
+        let V::Obj(shown) = shown else { panic!() };
+        shown["limits"].clone()
+    };
+    let extremes = ["compare", "extreme-search", "--field", &field, "--count", "1", "--separation", "5mm"];
+    let section = |shop: &mut Shop| {
+        let made = shop.run(&extremes).expect("extremes");
+        shop.made(&["compare", "point-add-labels-extremes", "--extremes", &made]).expect("labels");
+        made
+    };
+    assert_eq!(set(&shop, "0.1mm"), 0);
+    let old = section(&mut shop);
+    let results = |shop: &Shop| -> Vec<String> {
+        let list = shop.pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;
+        let V::Obj(list) = &list else { panic!() };
+        items(&list["scan_results"], "results").iter().map(|r| text(r, "id")).collect()
+    };
+    // With what was made from it.
+    shop.pc.done(PROJECT, &["project", "delete-element", "--ids", &results(&shop).join(",")]);
+    assert_ne!(set(&shop, "0.1mm"), 0, "it is deleted");
+    // The same command gives the same ID.
+    assert_eq!(shop.run(&compare).as_deref(), Some(field.as_str()));
+    assert_eq!(show(&shop), V::Null, "the limits of the deleted one came back");
+    assert_eq!(set(&shop, "0.2mm"), 0);
+    assert_eq!(section(&mut shop), old);
+    for step in ["undo", "redo"] {
+        shop.pc.done(PROJECT, &["journal", step]);
+    }
+    assert_ne!(show(&shop), V::Null);
+    let made = results(&shop);
+    assert!(made.contains(&field) && made.contains(&old), "{made:?}");
 }

@@ -3,7 +3,9 @@
 
 use crate::html::EXPORT_HTML;
 use crate::pdf::EXPORT_PDF;
-use crate::sheet::registry::{closed, name, obj, pattern, receipt, resolved, strings, text, wire_id, ROOT_PARAM};
+use crate::sheet::registry::{
+    closed, left_out, name, obj, pattern, receipt, resolved, strings, text, wire_id, ROOT_PARAM,
+};
 use crate::MAX_EXPORT_NAME_BYTES;
 use fid_canon::CValue;
 use fid_registry::{decl::rt::number, CommandDef, DefError};
@@ -35,14 +37,8 @@ fn params(extension: &str) -> CValue {
             text("A report ID: the report is filled in now. Or the digest of a report that an earlier export wrote."),
         ),
     ]);
-    let mut file = name(&format!(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*\.{extension}$"), MAX_EXPORT_NAME_BYTES);
-    if let CValue::Obj(fields) = &mut file {
-        let what = format!(
-            "Name of the new file in the folder, for example report.{extension}: \
-             letters, digits, _, - and dots, at most {MAX_EXPORT_NAME_BYTES}."
-        );
-        fields.insert("description".to_owned(), text(&what));
-    }
+    let what = format!("Name of the new file in the folder, for example report.{extension}.");
+    let file = name(&what, MAX_EXPORT_NAME_BYTES);
     closed(
         BTreeMap::from([
             ("resolved", report),
@@ -70,6 +66,7 @@ fn result() -> CValue {
         ("dry_run", obj([("type", text("boolean"))])),
         ("file", receipt()),
         ("warnings", warnings),
+        ("left_out", left_out()),
     ]);
     result.insert("warning_count", obj([("type", text("integer")), ("minimum", number(0))]));
     closed(result, &[])
@@ -80,6 +77,12 @@ pub fn warning_value(warning: &LayoutWarning) -> CValue {
     let (block, detail) = match warning {
         LayoutWarning::BlockOverflow { block } => (block, "Part of the block does not fit into its frame.".to_owned()),
         LayoutWarning::ColumnAbsent { block, column } => (block, column.clone()),
+        LayoutWarning::TableWide { block, column } => (
+            block,
+            format!(
+                "The columns of the table may need more room than an A4 page has. A browser then prints the page smaller or without the last columns. The most room goes to \"{column}\". The PDF has all columns on every page size."
+            ),
+        ),
         LayoutWarning::GlyphMissing { block, code_point } => (block, format!("U+{code_point:04X}")),
     };
     obj([("code", text(warning.code())), ("block", text(block)), ("detail", text(&detail))])

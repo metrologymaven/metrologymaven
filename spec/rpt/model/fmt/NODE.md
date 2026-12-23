@@ -68,6 +68,7 @@ The single place in RPT where a value of record becomes text. It chooses the ker
 - **REQ-RPT.MODEL.FMT-017** When the binary number of a value that is not decided as `NONCONFORMS` is the one nearest to a limit, its `ValueText` shall have the side `within` and the digits of the limit.
 - **REQ-RPT.MODEL.FMT-018** When a record says that nothing was decided, its `OutcomeText` shall say why with the words that the shared table of `fid-types` has for the reason code of the record.
 - **REQ-RPT.MODEL.FMT-019** If the shared table has no words for the reason code, then the `OutcomeText` shall say that nothing was decided for a reason that this version does not know, with the code in a label, and never the text of another reason or a decision.
+- **REQ-RPT.MODEL.FMT-020** The deviation of a value shall have at least as many decimals as the formatted value itself, unless the unit is `dms`: a value that needs more digits to show that it is beyond its limit needs them in its deviation too.
 
 ## Acceptance criteria
 

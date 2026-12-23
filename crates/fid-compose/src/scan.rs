@@ -11,6 +11,7 @@ use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_gdt::chars::cmds::GdtState;
 use fid_geo_cmd::{
     cad_topo::load_body,
+    document::deleted::Gone,
     geometry::bus::GeometryState,
     given::{points_of, POINT_SET_TYPE, POINT_SET_VALUE_KIND},
     ooc_cmds::{self, Clouds, Job, Version, BUILD_LOD, CONVERT, VERIFY},
@@ -24,11 +25,11 @@ use fid_io_reg::env::{
     export::{ExportEvent, SourceRef},
     import::ImportEvent,
 };
-use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
+use fid_jobs::{commands::Caller, JobId, JobOpts, JobState, Jobs, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
 use fid_overlay::legend::Unjudged;
-use fid_project::{StageListing, Uuid};
+use fid_project::{StageListing, Uuid, ELEMENTS_DELETED};
 use fid_project_cmd::BusView;
 use fid_registry::{CommandDef, DefError};
 use fid_render::frame::graph::{Backend, FrameGraph, WgpuSource};
@@ -92,6 +93,8 @@ pub struct Host {
     inputs: Inputs,
     geometry: Arc<GeometryState>,
     store: Arc<Store>,
+    /// Where its jobs run, unless the importer brought a scheduler.
+    pool: crate::JobPool,
 }
 
 /// Measurements, CPU-derived geometry and presentation state reconstructed
@@ -107,6 +110,8 @@ pub struct Snapshot {
     pub unjudged: BTreeMap<Uuid, Unjudged>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
+    /// What was deleted, by ID and content, for entries before the deletion.
+    pub buried: BTreeMap<(Uuid, Digest), Element>,
     /// Results that are left out, because computed again they are not what the project recorded, each with a
     /// sentence that names the command. Running the command again replaces them.
     pub unread: BTreeMap<Uuid, String>,
@@ -186,6 +191,7 @@ impl Host {
             map_order: state.map_order,
             unjudged: state.unjudged,
             chunks: state.chunks.versions,
+            buried: state.buried,
             unread: state.unread,
         })
     }
@@ -205,12 +211,15 @@ impl Host {
             head: view.head(),
             cancel,
             project: self.inputs.project.clone(),
-            principal: PrincipalKind::Script,
+            owner: None,
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
             map_order: Vec::new(),
             unjudged: BTreeMap::new(),
             poses: BTreeMap::new(),
+            buried: BTreeMap::new(),
+            gone: BTreeSet::new(),
+            map_ids: BTreeMap::new(),
             points: GdtState::default(),
             unread: BTreeMap::new(),
             bound: Vec::new(),
@@ -224,11 +233,12 @@ impl Host {
         inputs: Inputs,
         geometry: Arc<GeometryState>,
         store: Arc<Store>,
+        pool: crate::JobPool,
     ) -> Result<Self, BusError> {
         if inputs.project.namespace != namespace || !inputs.project.journal.is_empty() {
             return Err(invariant("scan importer must supply base elements in this project only"));
         }
-        Ok(Self { inputs, geometry, store, display: Mutex::new(None) })
+        Ok(Self { inputs, geometry, store, pool, display: Mutex::new(None) })
     }
 }
 
@@ -432,13 +442,19 @@ struct Projection<'a> {
     host: &'a Host,
     cancel: &'a CancelToken,
     project: Project,
-    principal: PrincipalKind,
+    /// Who the jobs of this call belong to; a history fold submits none.
+    owner: Option<Caller>,
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
     map_order: Vec<Uuid>,
     unjudged: BTreeMap<Uuid, Unjudged>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
+    buried: BTreeMap<(Uuid, Digest), Element>,
+    /// What was deleted by itself and not made again. The definition of a point is kept beside its element.
+    gone: BTreeSet<Uuid>,
+    /// The ID of the map that each field has.
+    map_ids: BTreeMap<Uuid, Uuid>,
     /// The definitions of the comparison points.
     points: GdtState,
     /// Results that could not be computed again as they were recorded, each with a sentence.
@@ -658,6 +674,22 @@ impl Projection<'_> {
         Ok(())
     }
 
+    /// Takes deleted elements out. An older entry of another domain may still name one by its content.
+    fn bury(&mut self, gone: &BTreeSet<Uuid>) {
+        for id in gone {
+            if let Some(element) = self.project.forget(*id) {
+                self.buried.insert((*id, element.digest()), element);
+            }
+            self.chunks.versions.remove(id);
+            self.unjudged.remove(id);
+            self.unread.remove(id);
+        }
+        // The ID is that of the field or of its map.
+        self.map_ids.retain(|field, map| !gone.contains(field) && !gone.contains(map));
+        self.maps.retain(|field, _| self.map_ids.contains_key(field));
+        self.map_order.retain(|field| self.map_ids.contains_key(field));
+    }
+
     /// The report of a comparison says how many points it did not judge, and why; the field does not.
     fn keep_unjudged(&mut self, result: &V) {
         let number = |v: Option<&V>| if let Some(V::Num(n)) = v { Some(*n) } else { None };
@@ -676,11 +708,12 @@ impl Projection<'_> {
                 continue;
             };
             let radius_m = field.provenance().max_distance_m;
+            let least_m = farthest_m.or(of_far("largest_distance_at_least")).unwrap_or(radius_m);
             // The report counts these together with those that are too far away.
             let no_answer = field.not_judged().len() as u64;
             let far = (far as u64).saturating_sub(no_answer);
             let unmatched = (all as u64).saturating_sub(far).saturating_sub(no_answer);
-            let unjudged = Unjudged { far, farthest_m, radius_m, unmatched, no_answer };
+            let unjudged = Unjudged { far, farthest_m, least_m, radius_m, unmatched, no_answer };
             self.unjudged.insert(made, unjudged);
         }
     }
@@ -755,8 +788,23 @@ impl Projection<'_> {
     fn restore(&mut self, view: &dyn StateView, call: Option<&Call>) -> Result<(), HandlerError> {
         let events: Vec<&V> =
             view.project_events().iter().map(|(_, e)| e.as_ref()).filter(of_scans).map(Event::body).collect();
-        let needed = call.map(|call| needed::events(events.iter().copied(), &call.names, &call.replaces));
-        for (k, body) in events.into_iter().enumerate() {
+        let needed = call.map(|call| needed::events(events.into_iter(), &call.names, &call.replaces));
+        let mut place = 0;
+        for (_, event) in view.project_events() {
+            // At its place: what came before may use what it deletes, and what comes after may make the same again.
+            if event.type_id().as_str() == ELEMENTS_DELETED {
+                let gone = Gone::of(event.body())?.all();
+                self.bury(&gone);
+                self.gone.extend(gone);
+                continue;
+            }
+            // With an alignment goes what was measured in it. A point keeps its definition and can be measured again.
+            self.bury(&deleted_with(event.body()).into_iter().collect());
+            if !of_scans(&event.as_ref()) {
+                continue;
+            }
+            let (k, body) = (place, event.body());
+            place += 1;
             if needed.as_ref().is_some_and(|(events, _)| events.get(k) != Some(&true)) {
                 continue;
             }
@@ -771,7 +819,10 @@ impl Projection<'_> {
             self.project.namespace = namespace;
             match again {
                 // A command that was run again replaces what could not be read.
-                Ok(()) => made.iter().for_each(|i| drop(self.unread.remove(i))),
+                Ok(()) => made.iter().for_each(|i| {
+                    self.unread.remove(i);
+                    self.gone.remove(i);
+                }),
                 Err(HandlerError::Cancelled) => return Err(HandlerError::Cancelled),
                 Err(e) => {
                     // Also what it made and does not name. Only where it names nothing the reader is told of that.
@@ -788,6 +839,7 @@ impl Projection<'_> {
                     let command = string(body, "command")?;
                     if let (COLORMAP, Some(Ok(field))) = (command, member(body, "params").map(|p| id(p, "field"))) {
                         self.maps.remove(&field);
+                        self.map_ids.remove(&field);
                         self.map_order.retain(|of| *of != field);
                     }
                     let mut names = BTreeSet::new();
@@ -815,16 +867,6 @@ impl Projection<'_> {
             let why = self.unread.iter().find(|(i, _)| stops(i)).map(|(_, why)| why);
             if let Some(why) = why {
                 return Err(refused(why));
-            }
-        }
-        // At the end, because an event before the deletion may use what it deleted.
-        for (_, event) in view.project_events() {
-            for gone in deleted_with(event.body()) {
-                self.project.elements.remove(&gone);
-                self.project.limits.remove(&gone);
-                self.maps.remove(&gone);
-                self.unread.remove(&gone);
-                self.unjudged.remove(&gone);
             }
         }
         Ok(())
@@ -992,13 +1034,7 @@ impl Projection<'_> {
         };
         let jobs = match &self.host.inputs.scheduler {
             Some(pool) => pool.clone(),
-            None => Arc::new(
-                Jobs::new(
-                    JobsConfig { max_running: 1, timer_poll: None, ..Default::default() },
-                    Arc::new(NullLifecycleSink),
-                )
-                .map_err(|_| refused("scheduler_unavailable"))?,
-            ),
+            None => self.host.pool.jobs()?,
         };
         let state = Arc::new(Mutex::new(ooc_cmds::JobState {
             project: std::mem::take(&mut self.chunks),
@@ -1026,9 +1062,13 @@ impl Projection<'_> {
             }
         })
         .map_err(|_| invalid())?;
-        let jid = jobs
-            .submit(work, JobOpts { principal: self.principal, ..Default::default() })
-            .map_err(|e| refused(e.code()))?;
+        let owner = self.owner.as_ref().ok_or_else(invalid)?;
+        let jid = if self.host.inputs.scheduler.is_some() {
+            jobs.submit(work, JobOpts { principal: owner.kind, ..Default::default() })
+        } else {
+            self.host.pool.service()?.submit_as(owner, work, JobOpts::default())
+        }
+        .map_err(|e| refused(e.code()))?;
         if let Some(listener) = &self.host.inputs.chunk_observer {
             listener.submitted(&jobs, jid);
         }
@@ -1105,6 +1145,7 @@ impl Projection<'_> {
         let entry = maps.invoke_mcp("view_set_colormap", raw).map_err(|e| refused(&format!("{e:?}")))?;
         self.map_order.retain(|f| *f != key);
         self.map_order.push(key);
+        self.map_ids.insert(key, entry.spec_id);
         self.maps.insert(key, maps.get(&entry.field).ok_or_else(mismatch)?.clone());
         Ok(obj([("spec_id", text(&entry.spec_id.to_string())), ("digest", text(entry.digest.as_str()))]))
     }
@@ -1151,9 +1192,9 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
             order.push(made);
             rows.insert(made, V::Obj(row));
         }
-        for gone in deleted_with(body) {
-            order.retain(|i| *i != gone);
-        }
+        let deleted = event.type_id().as_str() == ELEMENTS_DELETED;
+        let gone = if deleted { Gone::of(body)?.scans.into_iter().collect() } else { deleted_with(body) };
+        order.retain(|i| !gone.contains(i));
     }
     // What an event made that does not name it is told as well.
     for (made, why) in unread.iter().flatten().filter(|(i, _)| !rows.contains_key(i)).collect::<Vec<_>>() {
@@ -1176,18 +1217,86 @@ pub(crate) fn outputs(body: &V) -> Vec<Uuid> {
     rows.iter().filter_map(|o| id(o, "element").ok()).collect()
 }
 
-/// The scans that a scan event worked on: not what it compared them with.
+/// The parameters that name what was measured, or something that was read out of it.
+const MEASURED: [&str; 11] = [
+    "actual",
+    "cloud",
+    "edge_comparison",
+    "element",
+    "extremes",
+    "field",
+    "mesh",
+    "moving",
+    "section",
+    "slice",
+    "source",
+];
+/// The same for parameters that name several.
+const MEASURED_LISTS: [&str; 3] = ["scans", "clouds", "meshes"];
+
+/// The scans and results of scans that a scan event worked on: not what it compared them with.
 pub(crate) fn worked_on(body: &V) -> Vec<Uuid> {
     let Some(params) = member(body, "params").filter(|_| string(body, "domain").ok() == Some(DOMAIN)) else {
         return Vec::new();
     };
-    let one = ["cloud", "element", "actual", "mesh"].iter().filter_map(|key| id(params, key).ok());
-    let many = match member(params, "scans") {
-        Some(V::Arr(scans)) => scans.as_slice(),
-        _ => &[],
-    };
-    let many = many.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
+    let one = MEASURED.iter().filter_map(|key| id(params, key).ok());
+    let many = MEASURED_LISTS.iter().filter_map(|key| match member(params, key) {
+        Some(V::Arr(scans)) => Some(scans),
+        _ => None,
+    });
+    let many = many.flatten().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
     one.chain(many).collect()
+}
+
+/// `used` and every scan that one of them was made from.
+pub(crate) fn with_sources(view: &dyn StateView, mut used: BTreeSet<Uuid>) -> BTreeSet<Uuid> {
+    for (_, event) in view.project_events().iter().rev() {
+        if outputs(event.body()).iter().any(|made| used.contains(made)) {
+            used.extend(worked_on(event.body()));
+        }
+    }
+    used
+}
+
+/// Whether a command puts places on a result of a scan.
+fn is_place_on_a_result(command: &str) -> bool {
+    command.split('@').next().is_some_and(|c| c.starts_with("compare.") && c.ends_with("_create_points"))
+}
+
+/// The elements of the tree that the scan `result` was made from, each with the digest that it had then: a point set
+/// has a value in every stage.
+pub(crate) fn measured_from(view: &dyn StateView, result: Uuid) -> Vec<(Uuid, Digest)> {
+    let events = view.project_events();
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::from([result]);
+    // What has to be followed yet, and before which event it was made.
+    let mut open = vec![(result, events.len())];
+    while let Some((made, before)) = open.pop() {
+        let earlier = events.get(..before).unwrap_or_default();
+        let makes = |(_, e): &(_, Arc<Event>)| outputs(e.body()).contains(&made);
+        // A place on a result, such as a wall thickness, has its value from there, however it was evaluated later. A
+        // place on a nominal was made without a scan, so its latest value says which one it was read from.
+        let first = earlier.iter().position(makes).filter(|at| {
+            let body = earlier.get(*at).map(|(_, e)| e.body());
+            body.is_some_and(|b| string(b, "command").is_ok_and(is_place_on_a_result))
+        });
+        let by = first.or_else(|| earlier.iter().rposition(makes));
+        let Some((at, body)) = by.and_then(|at| Some((at, earlier.get(at)?.1.body()))) else { continue };
+        for from in worked_on(body) {
+            let bound = member(body, "bindings").and_then(|b| member(b, &from.to_string()));
+            let digest = match bound {
+                Some(V::Str(digest)) => Some(digest.as_str()),
+                Some(bound) => string(bound, "digest").ok(),
+                None => None,
+            };
+            match digest.and_then(|d| Digest::parse(d).ok()) {
+                Some(digest) => found.push((from, digest)),
+                None if seen.insert(from) => open.push((from, at)),
+                None => {}
+            }
+        }
+    }
+    found
 }
 
 /// The results of a scan event and the alignment or frame of the project they were evaluated in.
@@ -1211,7 +1320,56 @@ pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
 }
 
 /// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
-fn deleted_with(body: &V) -> Vec<Uuid> {
+/// The kind of what a scan command made, for the bus.
+pub(crate) const MADE_KIND: &str = "scan.result";
+
+/// What the scan commands in `events` made and no later one deleted, by ID, with its digest. The values are
+/// computed again only when a command needs them.
+pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<EntityId, V> {
+    let mut out = BTreeMap::new();
+    for (_, event) in events {
+        let body = event.body();
+        if event.type_id().as_str() == ELEMENTS_DELETED {
+            for gone in Gone::of(body).into_iter().flat_map(|gone| gone.scans) {
+                if let Ok(id) = EntityId::new(&gone.to_string()) {
+                    out.remove(&id);
+                }
+            }
+        }
+        for gone in deleted_with(body) {
+            if let Ok(id) = EntityId::new(&gone.to_string()) {
+                out.remove(&id);
+            }
+        }
+        if string(body, "domain").ok() != Some(DOMAIN) {
+            continue;
+        }
+        let Some(V::Arr(outputs)) = member(body, "project_outputs") else { continue };
+        for output in outputs {
+            if let Some(id) = string(output, "element").ok().and_then(|id| EntityId::new(id).ok()) {
+                out.insert(id, output.clone());
+            }
+        }
+    }
+    out
+}
+
+/// That the results of scan commands which `event` deletes are there after `events`.
+pub(crate) fn check_deleted(events: &[(fid_canon::Digest, Arc<Event>)], event: &Event) -> Result<(), BusError> {
+    let gone = Gone::of(event.body())?.scans;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let made = made(events);
+    for id in gone {
+        if !made.contains_key(&EntityId::new(&id.to_string())?) {
+            return Err(invariant(&format!("the scan result {id} that is deleted does not exist")));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn deleted_with(body: &V) -> Vec<Uuid> {
     let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));
     match data.and_then(|d| member(d, "result")).and_then(|r| member(r, "deleted")) {
         Some(V::Arr(list)) => {
@@ -1304,12 +1462,15 @@ impl Command {
                 head: view.head(),
                 cancel: ctx.cancel(),
                 project: Project { namespace: host.inputs.project.namespace, ..Default::default() },
-                principal: PrincipalKind::Script,
+                owner: None,
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
                 unjudged: BTreeMap::new(),
                 poses: BTreeMap::new(),
+                buried: BTreeMap::new(),
+                gone: BTreeSet::new(),
+                map_ids: BTreeMap::new(),
                 points: GdtState::default(),
                 unread: BTreeMap::new(),
                 bound: Vec::new(),
@@ -1320,11 +1481,7 @@ impl Command {
             let call = Call { names: V::Arr(vec![params.clone(), bindings]), replaces };
             host.project(view, ctx.cancel(), Some(&call))?
         };
-        state.principal = match ctx.principal().kind() {
-            fid_types::PrincipalKind::Human => PrincipalKind::Human,
-            fid_types::PrincipalKind::Agent => PrincipalKind::Agent,
-            _ => PrincipalKind::Script,
-        };
+        state.owner = Some(crate::job_owner(ctx.principal())?);
         if self.id == VERIFY {
             let report = state.verify_target(view, params)?;
             state.poll()?;
@@ -1489,6 +1646,40 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
+    /// A command with a new parameter for an element has to say whether that was measured. Otherwise a report does not
+    /// know what a result came from, and shows it after its scan is gone.
+    #[test]
+    fn it_is_known_of_every_parameter_whether_it_names_what_was_measured() {
+        const COMPARED_WITH_OR_CHOSEN: [&str; 13] = [
+            "actual_selection",
+            "alignment",
+            "boundary_edge",
+            "faces",
+            "fixed",
+            "frame",
+            "nominal",
+            "nominal_selection",
+            "opposite_faces",
+            // The places themselves: `measured_from` follows them to where they were made.
+            "points",
+            "reference",
+            "regions",
+            "selection",
+        ];
+        for spec in fid_scan_cmd::specs().chain(fid_scan_cpt::specs()) {
+            for (key, kind) in spec.fields.iter().filter(|(_, kind)| ["id", "ids"].contains(kind)) {
+                let key = key.trim_end_matches('?');
+                let measured = MEASURED.contains(&key) || MEASURED_LISTS.contains(&key);
+                assert!(
+                    measured != COMPARED_WITH_OR_CHOSEN.contains(&key),
+                    "{}: say in one of the lists whether {key} ({kind}) was measured",
+                    spec.id
+                );
+            }
+            assert_eq!(is_place_on_a_result(spec.id), spec.id.ends_with("_create_points"), "{}", spec.id);
+        }
+    }
+
     #[test]
     fn a_project_of_an_earlier_version_is_not_called_damaged() {
         let result = |more: f64| obj([("outputs", V::Arr(Vec::new())), ("report", obj([("points", V::Num(more))]))]);
@@ -1550,7 +1741,8 @@ mod tests {
             project.elements.insert(id, Element::Mesh(Box::new(mesh)));
         }
         let geometry = Arc::new(GeometryState::new(namespace));
-        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store).unwrap();
+        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store, Default::default())
+            .unwrap();
         let id = |id: Uuid| text(&id.to_string());
         let params = obj([
             ("actual", id(scan)),
@@ -1584,6 +1776,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The value of a place is from the scan that it was read from last, or from the result that it was put on, also if one
+    /// command evaluated both.
+    #[test]
+    fn a_place_is_followed_to_the_scan_that_its_value_is_from() {
+        let [nominal, first, second, fine, wall, edge] = [1, 2, 3, 4, 5, 6].map(Uuid::from_u128);
+        let [on_nominal, on_wall, on_edge] = [11, 12, 13].map(Uuid::from_u128);
+        let id = |id: Uuid| text(&id.to_string());
+        let ids = |all: &[Uuid]| V::Arr(all.iter().map(|one| id(*one)).collect());
+        let at = |scan: Uuid| format!("sha256:{:064x}", scan.as_u128());
+        let event = |command: &str, params: &[(&str, V)], bound: &[Uuid], made: &[Uuid]| {
+            let rows = made.iter().map(|one| obj([("element", id(*one))])).collect();
+            let bindings = bound.iter().map(|one| (one.to_string(), text(&at(*one)))).collect();
+            let params = params.iter().map(|(key, is)| ((*key).to_owned(), is.clone())).collect();
+            let body = obj([
+                ("bindings", V::Obj(bindings)),
+                ("command", text(command)),
+                ("domain", text(DOMAIN)),
+                ("params", V::Obj(params)),
+                ("project_outputs", V::Arr(rows)),
+            ]);
+            (fid_canon::Digest([0; 32]), Arc::new(Event::new(EventType::new(OPERATION).unwrap(), body)))
+        };
+        let read = |scan: Uuid, places: &[Uuid]| {
+            let params = [("points", ids(places)), ("actual", id(scan))];
+            event("compare.point_evaluate@1", &params, &[scan], places)
+        };
+        let journal = Journal(vec![
+            event("mesh.refine@1", &[("mesh", id(first))], &[first], &[fine]),
+            event("compare.thickness_wall@1", &[("source", id(fine))], &[], &[wall]),
+            event(
+                "compare.edge_trim@1",
+                &[("actual", id(first)), ("nominal", id(nominal))],
+                &[first, nominal],
+                &[edge],
+            ),
+            event("compare.point_create@1", &[("nominal", id(nominal))], &[nominal], &[on_nominal]),
+            event("compare.thickness_create_points@1", &[("field", id(wall))], &[], &[on_wall]),
+            event("compare.edge_create_points@1", &[("edge_comparison", id(edge))], &[], &[on_edge]),
+            read(first, &[on_nominal]),
+            event("compare.point_evaluate@1", &[("points", ids(&[on_edge]))], &[], &[on_edge]),
+            read(second, &[on_nominal, on_wall]),
+        ]);
+        let from = |one: Uuid| measured_from(&journal, one);
+        let of = |scan: Uuid| vec![(scan, Digest::parse(&at(scan)).unwrap())];
+        assert_eq!(from(on_nominal), of(second));
+        assert_eq!(from(on_wall), of(first));
+        assert_eq!(from(on_edge), of(first));
+        // What a report with these places used is not named as unused.
+        let used = with_sources(&journal, BTreeSet::from([on_wall, on_edge]));
+        assert!([wall, fine, edge, first].iter().all(|one| used.contains(one)), "{used:?}");
+        assert_eq!(points::nominals(&journal, &used), BTreeSet::from([nominal]));
+    }
+
     /// A comparison that is left out takes along what it said of the points that it did not judge, also what an
     /// earlier run of the same comparison said, and one that is read keeps it.
     #[test]
@@ -1602,7 +1847,8 @@ mod tests {
         let cloud = Cloud::new(PointCloud::from_points(frame, &cloud).unwrap());
         project.elements.insert(scan, Element::Cloud(Box::new(cloud)));
         let geometry = Arc::new(GeometryState::new(namespace));
-        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store).unwrap();
+        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store, Default::default())
+            .unwrap();
         let id = |id: Uuid| text(&id.to_string());
         let params = obj([
             ("actual", id(scan)),

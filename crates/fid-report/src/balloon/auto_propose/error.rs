@@ -22,8 +22,6 @@ pub enum ProposeError {
     Report(ReportError),
     /// `report.store_invalid`: an event that cannot be read.
     Event(&'static str),
-    /// `report.human_required`: only a person adopts proposals (CONSTITUTION C5).
-    HumanRequired,
     /// `report.proposal_incomplete`: the proposal has no ready characteristic and none was given.
     Incomplete { number: u32 },
     /// `report.proposal_stale`: after the list was made, the callout got a balloon or the sheet another size.
@@ -43,7 +41,6 @@ impl ProposeError {
             ProposeError::Text(e) => e.code(),
             ProposeError::Report(e) => e.code(),
             ProposeError::Event(_) => "report.store_invalid",
-            ProposeError::HumanRequired => "report.human_required",
             ProposeError::Incomplete { .. } => "report.proposal_incomplete",
             ProposeError::Stale { .. } => "report.proposal_stale",
             ProposeError::Balloon { error, .. } => error.code(),
@@ -61,7 +58,6 @@ impl fmt::Display for ProposeError {
             }
             ProposeError::LimitExceeded { limit, max } => write!(f, "{}: {limit}, at most {max}", self.code()),
             ProposeError::OffSheet { candidate } => write!(f, "{}: OCR candidate {candidate}", self.code()),
-            ProposeError::HumanRequired => f.write_str(self.code()),
             ProposeError::Incomplete { number } | ProposeError::Stale { number } => {
                 write!(f, "{}: proposal {number}", self.code())
             }

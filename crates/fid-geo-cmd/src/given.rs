@@ -191,24 +191,38 @@ fn counted(points: Vec<[f64; 3]>) -> Result<Vec<[f64; 3]>, GivenError> {
 
 /// The value of a point set (module docs).
 pub fn point_set_value(points: &[[f64; 3]]) -> CValue {
+    framed_value(Uuid::from_bytes(FrameId::WORLD.to_bytes()), points)
+}
+
+/// The value of a point set whose coordinates are in `frame`. `geo.apply_transform@1` makes one.
+pub fn framed_value(frame: Uuid, points: &[[f64; 3]]) -> CValue {
     let rows = points.iter().map(|p| CValue::Arr(p.iter().map(|c| CValue::Num(*c)).collect())).collect();
-    obj([
-        ("frame", text(&Uuid::from_bytes(FrameId::WORLD.to_bytes()).to_string())),
-        ("kind", text("point_set")),
-        ("points", CValue::Arr(rows)),
-    ])
+    obj([("frame", text(&frame.to_string())), ("kind", text("point_set")), ("points", CValue::Arr(rows))])
 }
 
 /// The points of a value, in metres. `Err` when it is not exactly what [`point_set_value`] gives.
 /// [`MAX_GIVEN_POINTS`] is a rule for calls and not checked here, so that a project opens also when a
 /// later version allows fewer.
 pub fn points_of(value: &CValue) -> Result<Vec<[f64; 3]>, GivenError> {
+    match framed_points_of(value)? {
+        (frame, points) if frame.as_bytes() == &FrameId::WORLD.to_bytes() => Ok(points),
+        _ => Err(params("the value is not a point set in the world frame")),
+    }
+}
+
+/// The frame of a point set and its points in it, in metres. `Err` when the value is not exactly
+/// what [`framed_value`] gives.
+pub fn framed_points_of(value: &CValue) -> Result<(Uuid, Vec<[f64; 3]>), GivenError> {
     let CValue::Obj(o) = value else { return Err(params("the value is not an object")) };
     let points = some(read_points(o.get("points").unwrap_or(&CValue::Null))?)?;
-    if point_set_value(&points) != *value {
-        return Err(params("the value is not a point set in the world frame"));
+    let frame = match o.get("frame") {
+        Some(CValue::Str(s)) => Uuid::parse(s).ok(),
+        _ => None,
+    };
+    match frame {
+        Some(frame) if framed_value(frame, &points) == *value => Ok((frame, points)),
+        _ => Err(params("the value is not a point set in the world frame")),
     }
-    Ok(points)
 }
 
 // ------------------------------------------------------------------ the command

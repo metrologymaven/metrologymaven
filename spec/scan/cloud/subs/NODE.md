@@ -56,10 +56,10 @@ Reduces the number of points in a cloud while keeping its shape: by spatial grid
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/cloud_cube_dense` (10⁶ points on the surface of a 100 mm cube, seed 3), when `fid cloud subsample-grid --spacing 0.002 --json` runs, then no two output points share a 2 mm cell, every occupied input cell has exactly one output point, and the output digest is stable across 1, 4 and 16 threads.
+- **AC-1** Given fixture `fixtures/scan/cloud_cube_dense` (10⁶ points on the surface of a 100 mm cube, seed 3), when `fid cloud subsample-grid --spacing 2mm --json` runs, then no two output points share a 2 mm cell, every occupied input cell has exactly one output point, and the output digest is stable across 1, 4 and 16 threads.
 - **AC-2** Given the same fixture, when `fid cloud subsample-count --target 50000` runs, then exactly 50 000 points are output; with `--target 2000000` exactly 10⁶ points are output.
 - **AC-3** Given the same fixture, when `fid cloud subsample-random --target 10000 --seed 42` runs twice, then both outputs have the same digest, and with `--seed 43` the digest differs.
-- **AC-4** Given fixture `fixtures/scan/cloud_cylinder_fillet` (flat faces joined by 2 mm fillets, seed 5), when `fid cloud subsample-curvature --min-spacing 0.0005 --max-spacing 0.004` runs, then the minimum pairwise distance among kept points in each region is at least the local spacing, and point density on fillets is at least 4× that on flat faces.
+- **AC-4** Given fixture `fixtures/scan/cloud_cylinder_fillet` (flat faces joined by 2 mm fillets, seed 5), when `fid cloud subsample-curvature --min-spacing 0.5mm --max-spacing 4mm` runs, then the minimum pairwise distance among kept points in each region is at least the local spacing, and point density on fillets is at least 4× that on flat faces.
 - **AC-5** (error path) Given `--spacing 0` or `--min-spacing` greater than `--max-spacing`, the command fails with `scan.cloud.invalid_parameter` and journals nothing.
 - **AC-6** (replay) Given the journals from AC-1 and AC-3, when replayed in exact mode, then the outcomes are `IDENTICAL`.
 

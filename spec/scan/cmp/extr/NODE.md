@@ -49,7 +49,7 @@ Finds the largest positive and largest negative deviations in a field or a regio
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/field_bumps` (a plate field with three Gaussian bumps of +0.3, +0.2, +0.1 mm and two dents of −0.25, −0.15 mm, centres ≥ 30 mm apart, seed 41), when `fid compare extreme-search --field f --count 3 --separation 0.01 --json` runs, then the positive extremes are the three bump peaks in order and the negative extremes are the two dent minima with a shortfall of 1 reported.
+- **AC-1** Given fixture `fixtures/scan/field_bumps` (a plate field with three Gaussian bumps of +0.3, +0.2, +0.1 mm and two dents of −0.25, −0.15 mm, centres ≥ 30 mm apart, seed 41), when `fid compare extreme-search --field f --count 3 --separation 10mm --json` runs, then the positive extremes are the three bump peaks in order and the negative extremes are the two dent minima with a shortfall of 1 reported.
 - **AC-2** Given the same field with separation 0, then the three positive extremes all come from the +0.3 mm bump.
 - **AC-3** Given a selection covering only one bump, only that bump's peak is reported as positive.
 - **AC-4** Given a field with ties, results are ordered by lowest index and repeat runs are byte-identical.

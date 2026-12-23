@@ -121,6 +121,26 @@ pub fn validate_body(
     validate(&body, tolerance_m.unwrap_or(DEFAULT_VALID_TOL_M), cap)
         .map_err(|e| error(if e.code() == "BadTolerance" { "bad_quantity" } else { "body_corrupt" }, e))
 }
+/// What [`defect`] makes. Which members are there depends on `kind`.
+fn defect_schema() -> V {
+    let or_null = obj([("oneOf", V::Arr(vec![length_schema(), ty("null")]))]);
+    schema(
+        &["kind"],
+        obj([
+            ("kind", ty("string")),
+            ("loop", ty("string")),
+            ("edge", ty("string")),
+            ("coedge", ty("string")),
+            ("face", ty("string")),
+            ("gap_m", length_schema()),
+            ("deviation_m", length_schema()),
+            ("best_deviation_m", or_null),
+            ("reason", ty("string")),
+            ("uses", ty("integer")),
+            ("periods", array_of(ty("integer"))),
+        ]),
+    )
+}
 fn defect(d: &Defect) -> V {
     let kind = text(d.kind().code());
     let id = id_value(d.entity());
@@ -178,26 +198,30 @@ pub fn execute(tree: &dyn ElementTree, source: &dyn BodySource, command: &str, p
     }
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
-    let describe = schema(&["body"], obj([("body", ty("string")), ("page", ty("integer"))]));
-    let validate =
-        schema(&["body"], obj([("body", ty("string")), ("tolerance", ty("string")), ("cap", ty("integer"))]));
+    let describe = schema(&["body"], obj([("body", entity()), ("page", ty("integer"))]));
+    let validate = schema(&["body"], obj([("body", entity()), ("tolerance", ty("string")), ("cap", ty("integer"))]));
+    let counted = || obj([("type", text("object")), ("additionalProperties", ty("integer"))]);
     let description = schema(
         &["counts", "body_digest", "ids"],
         obj([
-            ("counts", ty("object")),
-            ("surface_kinds", ty("object")),
-            ("curve_kinds", ty("object")),
-            ("aabb", ty("object")),
+            ("counts", counted()),
+            ("surface_kinds", counted()),
+            ("curve_kinds", counted()),
+            ("aabb", lengths(&[], &["max", "min"], obj([]))),
             ("body_digest", ty("string")),
             ("ids", array_of(ty("string"))),
             ("page", ty("integer")),
         ]),
     );
+    let unchecked = schema(
+        &["check", "entity", "reason"],
+        obj([("check", ty("string")), ("entity", ty("string")), ("reason", ty("string"))]),
+    );
     let report = schema(
         &["defects", "unchecked", "truncated", "tolerance_m"],
         obj([
-            ("defects", array_of(ty("object"))),
-            ("unchecked", array_of(ty("object"))),
+            ("defects", array_of(defect_schema())),
+            ("unchecked", array_of(unchecked)),
             ("truncated", ty("integer")),
             ("tolerance_m", length_schema()),
         ]),

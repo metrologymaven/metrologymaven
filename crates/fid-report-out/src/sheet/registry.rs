@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 const ROOT: &str = "^root://[A-Za-z0-9][A-Za-z0-9_-]{0,63}$";
 /// `root:out` as a person writes it, or `root://out`.
 pub(crate) const ROOT_PARAM: &str = "^root:(//)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}$";
-const NAME: &str = "^[A-Za-z0-9_-][A-Za-z0-9._-]*$";
 const REPORT_ID: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 
 pub(crate) fn text(s: &str) -> CValue {
@@ -35,8 +34,14 @@ pub(crate) fn closed(fields: BTreeMap<&str, CValue>, optional: &[&str]) -> CValu
 pub(crate) fn pattern(s: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text(s))])
 }
-pub(crate) fn name(s: &str, max: usize) -> CValue {
-    obj([("type", text("string")), ("pattern", text(s)), ("maxLength", number(max))])
+/// The name of a file that a person chooses, or `what` it begins with. There is no pattern: a refusal by one does not say
+/// what is wrong, and [`crate::ExportName`] does.
+pub(crate) fn name(what: &str, max: usize) -> CValue {
+    let description = format!(
+        "{what} Letters of every language, digits and blanks are allowed, at most {max} bytes, but none of / \\ : * ? \" < > | \
+         and no blank or dot at the start or the end."
+    );
+    obj([("type", text("string")), ("description", text(&description))])
 }
 /// What names a report in a call: the digest of a resolved one, or the ID of a report.
 pub(crate) fn resolved() -> CValue {
@@ -52,7 +57,7 @@ pub(crate) fn receipt() -> CValue {
         BTreeMap::from([
             ("bytes", pattern(U64_PATTERN)),
             ("root", pattern(ROOT)),
-            ("name", name(NAME, MAX_EXPORT_NAME_BYTES)),
+            ("name", obj([("type", text("string"))])),
             ("sha256", pattern(Digest::PATTERN)),
         ]),
         &[],
@@ -78,15 +83,31 @@ fn params(workbook: bool) -> CValue {
     let mut fields =
         BTreeMap::from([("root", root), ("resolved", resolved), ("overwrite", overwrite), ("preview", preview)]);
     if workbook {
-        fields.insert("name", name(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*\.xlsx$", MAX_EXPORT_NAME_BYTES));
+        fields.insert(
+            "name",
+            name("Name of the new file in the folder, for example report.xlsx.", MAX_EXPORT_NAME_BYTES),
+        );
         fields.insert(
             "units",
             obj([("type", text("string")), ("enum", strings(&["authored", "si"])), ("default", text("authored"))]),
         );
     } else {
-        fields.insert("base", name(NAME, MAX_EXPORT_NAME_BYTES - "-meta.json".len()));
+        let what =
+            "What the names of the new files begin with, for example report: then the first one is report-01.csv.";
+        fields.insert("base", name(what, MAX_EXPORT_NAME_BYTES - csv::LEFT_OUT_FILE.len()));
+        let what = "point: 20.013 with commas between the fields. comma: 20,013 with semicolons between them, for a \
+                    spreadsheet that is set to decimal commas, as in Germany. Such a program reads 20.013 as 20013.";
+        fields.insert(
+            "decimal_mark",
+            obj([
+                ("type", text("string")),
+                ("enum", strings(&csv::DecimalMark::NAMES)),
+                ("default", text("point")),
+                ("description", text(what)),
+            ]),
+        );
     }
-    closed(fields, &["overwrite", "preview", "units"])
+    closed(fields, &["decimal_mark", "overwrite", "preview", "units"])
 }
 fn result(workbook: bool) -> CValue {
     let max = if workbook { 1 } else { csv::MAX_TABLES + 1 };
@@ -96,14 +117,41 @@ fn result(workbook: bool) -> CValue {
         ("minItems", number(if workbook { 1 } else { 2 })),
         ("maxItems", number(max)),
     ]);
-    closed(
-        BTreeMap::from([
-            ("report", pattern(Digest::PATTERN)),
-            ("dry_run", obj([("type", text("boolean"))])),
-            ("files", files),
-        ]),
-        &[],
-    )
+    let mut fields = BTreeMap::from([
+        ("report", pattern(Digest::PATTERN)),
+        ("dry_run", obj([("type", text("boolean"))])),
+        ("files", files),
+        ("left_out", left_out()),
+    ]);
+    if !workbook {
+        let said =
+            "Files that exports before with the same base wrote and this one does not replace, unchanged since. They \
+             show an earlier report. They are named each time, as long as they are there. Any other file of such a \
+             name is not named.";
+        let names = obj([
+            ("type", text("array")),
+            ("items", obj([("type", text("string"))])),
+            ("maxItems", number(csv::MAX_TABLES + 1)),
+            ("description", text(said)),
+        ]);
+        fields.insert("leftovers", names);
+    }
+    closed(fields, &[])
+}
+
+/// What the project has and the report does not show, in every result of an export.
+pub(crate) fn left_out() -> CValue {
+    obj([
+        ("type", text("array")),
+        ("items", obj([("type", text("string"))])),
+        (
+            "description",
+            text(
+                "What the project has and the report does not show, one sentence for each kind: missing measured \
+                 values, then features, points and others.",
+            ),
+        ),
+    ])
 }
 
 fn export(workbook: bool) -> Result<CommandDef, DefError> {
@@ -114,7 +162,15 @@ fn export(workbook: bool) -> Result<CommandDef, DefError> {
             "Write one worksheet per report table and a metadata sheet. SI requires a report resolved in SI units.",
         )
     } else {
-        (csv::EXPORT_CSV,"Export report tables as CSV","Write numbered CSV files and a metadata file together. A dry run checks every destination without placing files.")
+        (
+            csv::EXPORT_CSV,
+            "Export report tables as CSV",
+            "Write numbered CSV files and a metadata file together. A dry run checks every destination without placing \
+             files. A spreadsheet that is set to decimal commas, as in Germany, reads 20.013 in such a file as 20013: \
+             use decimal_mark comma for it, or export-spreadsheet, whose workbook has numbers that every setting \
+             reads right. Files of an earlier export with the same base that this one does not replace stay in the \
+             folder. The answer names them in leftovers, that of a dry run too.",
+        )
     };
     CommandDef::from_value(obj([
         ("id", text(wire_id(id))),

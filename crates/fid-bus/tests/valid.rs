@@ -866,3 +866,47 @@ fn validated_params_are_valid_params() {
     let v: ValidParams = r.validate_value(&p, &view()).unwrap().into_params();
     assert_eq!(v.value(), &p);
 }
+
+/// A refusal says what the limit is and, where a pattern is all there is, what the value stands for.
+#[test]
+fn a_refusal_says_what_is_allowed() {
+    let schema = r#"{"type":"object","properties":{
+        "serial":{"type":"string","pattern":"^[A-Z0-9-]+$","description":"The serial of the part: capital letters, digits and -."},
+        "name":{"type":"string","maxLength":4},"share":{"type":"number","exclusiveMaximum":1},
+        "ids":{"type":"array","minItems":2}}}"#;
+    let schema = fid_bus::validate::Compiled::compile(&fid_canon::parse(schema.as_bytes()).unwrap()).unwrap();
+    for (params, says) in [
+        (r#"{"serial":"SN 2"}"#, "string does not match the pattern. What it is: The serial of the part: capital"),
+        (r#"{"name":"longer"}"#, "string is too long: 6 characters, at most 4"),
+        (r#"{"share":1}"#, "value is out of range: it must be less than 1"),
+        (r#"{"ids":[1]}"#, "array has too few items: 1, at least 2"),
+    ] {
+        let params = fid_canon::parse(params.as_bytes()).unwrap();
+        let why = schema.evaluate(&params, &NoHooks).unwrap_err().message;
+        assert!(why.contains(says), "{why}");
+    }
+}
+
+/// The entry of a call keeps no sign of a zero, so its handler sees none, wherever the number came from. The
+/// smallest numbers get through as they are, and what is no number at all does not.
+#[test]
+fn a_handler_sees_the_numbers_that_the_entry_keeps() {
+    let schema = r#"{"type":"object","properties":{"n":{"type":"number"},
+        "q":{"type":"number","x-quantity":"length","x-unit":"m"},"list":{"type":"array"}}}"#;
+    let t =
+        CommandTable::build(DIGEST, vec![def_with("t.zero", schema, "[]")], catalogue(), &ContextTypes::new()).unwrap();
+    let r = t.resolve("t.zero", 1, &principal("human")).unwrap();
+    let document = br#"{"n":-0.0,"q":{"value":"-0","unit":"mm"},"list":[-0,{"deep":[-0.0]},5e-324,-0.1]}"#;
+    let v = r.validate_json(document, &view()).unwrap();
+    let again = parse(&fid_canon::to_canonical_bytes(v.entry_params()).unwrap()).unwrap();
+    let again = r.validate_value(&again, &view()).unwrap();
+    // `==` holds for both zeros; the text of the numbers does not.
+    assert_eq!(format!("{:?}", v.params().value()), format!("{:?}", again.params().value()));
+    assert_eq!(format!("{:?}", v.params().entered()), format!("{:?}", again.params().entered()));
+    let seen = format!("{:?}", v.params().value());
+    assert!(!seen.contains("-0.0") && seen.contains("5e-324") && seen.contains("-0.1"), "{seen}");
+    for none in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(fid_canon::to_canonical_bytes(&obj(&[("n", CValue::Num(none))])).is_err());
+        assert!(fid_canon::to_canonical_bytes(&obj(&[("n", CValue::F64Bits(none))])).is_err());
+    }
+}

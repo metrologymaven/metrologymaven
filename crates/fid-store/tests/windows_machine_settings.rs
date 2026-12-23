@@ -224,6 +224,34 @@ fn a_right_that_only_new_entries_inherit_counts_there() {
     assert_eq!(s.read(), Err(Refused::NotOnlyAdministrators(s.folder())));
 }
 
+/// What an administrator makes under their own name, as from Git Bash, is refused, and the commands in the
+/// refusal put it right, typed as they stand there.
+#[test]
+fn the_refusal_says_how_to_put_it_right() {
+    let Some(s) = System::new() else { return };
+    let me = format!("*{}", current_user_sid_string().unwrap());
+    std::fs::create_dir(s.folder()).unwrap();
+    std::fs::write(s.file(), SETTINGS).unwrap();
+    // Theirs, and then of the administrators but with their rights left on it.
+    for owner in [me.as_str(), ADMINISTRATORS] {
+        assert!(icacls(&s.folder(), &["/setowner", owner, "/T"]));
+        assert!(icacls(&s.folder(), &["/grant", &format!("{me}:F"), "/T"]));
+        let why = s.read().unwrap_err();
+        assert_eq!(why, Refused::NotOnlyAdministrators(s.folder()), "{owner}");
+        let said = why.to_string();
+        let commands: Vec<&str> =
+            said.split("icacls ").skip(1).map(|c| c.split_once("/T").expect("a command ends with /T").0).collect();
+        assert_eq!(commands.len(), 2, "{said}");
+        for command in commands {
+            let line = s.0.join("repair.cmd");
+            std::fs::write(&line, format!("@icacls {command}/T\r\n")).unwrap();
+            let ran = Command::new("cmd").args(["/d", "/c"]).arg(&line).output().unwrap();
+            assert!(ran.status.success(), "{command}: {ran:?}");
+        }
+        assert_eq!(s.read(), Ok(Some(SETTINGS.to_vec())), "{said}");
+    }
+}
+
 /// The user of this process is an administrator here, and still not exempt.
 #[test]
 fn another_owner_is_noticed() {

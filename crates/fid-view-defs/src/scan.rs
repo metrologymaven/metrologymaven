@@ -89,12 +89,19 @@ pub fn preview() -> Result<Vec<CommandDef>, DefError> {
     let result = obj([("type", s("object")), ("oneOf", V::Arr(vec![result, resident]))]);
     Ok(vec![def("compare.surface_preview", "Preview surface deviations for display only", false, parameters, result)?])
 }
+const SPEC: &str = "The colour map: mode (stepped or continuous), edges_m (the edges between the colours, each a \
+    decimal text in metres, such as \"0.0005\" for 0.5 mm, whatever display_unit says), display_unit (the unit of \
+    the legend), palette (its id and version), out_of_range and uncertainty_bands.";
+
 pub fn colormap() -> Result<Vec<CommandDef>, DefError> {
     Ok(vec![def(
         "view.set_colormap",
         "Set a field colour map",
         true,
-        rec(&["field", "spec"], [("field", ty("string")), ("spec", ty("object"))]),
+        rec(
+            &["field", "spec"],
+            [("field", ty("string")), ("spec", obj([("type", s("object")), ("description", s(SPEC))]))],
+        ),
         rec(&["spec_id", "digest"], [("spec_id", ty("string")), ("digest", ty("string"))]),
     )?])
 }

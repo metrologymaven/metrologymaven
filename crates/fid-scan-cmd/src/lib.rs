@@ -81,7 +81,8 @@ fn wrong(why: impl Into<String>) -> Error {
 fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
 }
-fn specs() -> impl Iterator<Item = &'static Spec> {
+/// Every command, with the kinds of its parameters.
+pub fn specs() -> impl Iterator<Item = &'static Spec> {
     cloud::SPECS
         .iter()
         .chain([&poly::SPEC])
@@ -99,7 +100,7 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain([&scans::SPEC, &pair::SPEC, &edge::SPEC])
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
-    specs().map(Spec::definition).collect()
+    specs().map(|spec| spec.definition().map(fid_registry::say_units)).collect()
 }
 
 /// Immutable evidence retained on a registered cloud version. A merge of versions of one registration
@@ -290,6 +291,8 @@ pub struct Project {
     pub elements: BTreeMap<Uuid, Element>,
     pub selections: BTreeMap<Uuid, Selection>,
     pub journal: Vec<JournalEntry>,
+    /// Outputs of the journal that somebody deleted ([`Project::forget`]): a repeat makes them again.
+    pub forgotten: BTreeSet<Uuid>,
     pub cancel: Cancel,
     /// Worker threads of the thickness methods, 1 to 256; the results do not depend on it.
     pub threads: usize,
@@ -327,6 +330,14 @@ struct Pending {
 }
 
 impl Project {
+    /// Takes a deleted element out; returns it. Its limits go with it, also where it was not loaded.
+    pub fn forget(&mut self, id: Uuid) -> Option<Element> {
+        self.limits.remove(&id);
+        let element = self.elements.remove(&id)?;
+        self.forgotten.insert(id);
+        Some(element)
+    }
+
     pub fn cloud(&self, id: Uuid) -> Result<&Cloud> {
         match self.elements.get(&id) {
             Some(Element::Cloud(c)) => Ok(c),
@@ -477,9 +488,11 @@ impl Project {
             let stands = prior.and_then(|prior| self.repeated(prior, &entry, &pending.outputs));
             entry = stands.ok_or_else(|| Error::new("scan.id_collision"))?;
             result = answer(&entry.outputs, pending.report);
-        } else {
-            for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
-                self.elements.insert(*id, el);
+        }
+        for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
+            self.forgotten.remove(id);
+            if let std::collections::btree_map::Entry::Vacant(new) = self.elements.entry(*id) {
+                new.insert(el);
                 if let Some(effect) = &pending.effect {
                     self.effects.insert(*id, effect.clone());
                 }
@@ -497,6 +510,7 @@ impl Default for Project {
             elements: BTreeMap::new(),
             selections: BTreeMap::new(),
             journal: Vec::new(),
+            forgotten: BTreeSet::new(),
             cancel: Cancel::default(),
             threads: 1,
             effects: BTreeMap::new(),

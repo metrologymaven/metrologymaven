@@ -81,12 +81,31 @@ impl ModelFiles for Files {
         if handle.contains("..") {
             return Err("handle leaves the fixture folder".to_owned());
         }
-        let bytes = std::fs::read(dir().join(handle)).map_err(|e| e.to_string())?;
+        let bytes = match too_good(handle) {
+            Some(written) => written,
+            None => std::fs::read(dir().join(handle)).map_err(|e| e.to_string())?,
+        };
         if bytes.len() > limit {
             return Err("file too large".to_owned());
         }
         Ok(bytes)
     }
+}
+
+/// Two invented models with numbers in the wrong unit.
+fn too_good(handle: &str) -> Option<Vec<u8>> {
+    let slipped =
+        r#"{"name":"mpe_e_a","unit":"um","value":"0.02"},{"name":"mpe_e_divisor","unit":"1","value":"50000000"}"#;
+    let noise =
+        r#"{"name":"noise","unit":"um","value":"0","dist":{"kind":"normal","params":{"mu":"0","sigma":"0.0015"}}}"#;
+    let (name, params) = match handle {
+        "slipped.json" => ("slipped", slipped),
+        "noise.json" => ("noise", noise),
+        _ => return None,
+    };
+    let head = r#"{"device_class":"cmm","kind":"spec_derived","schema":"instrument-model/v1","source":"invented""#;
+    let axis = r#""range":[{"axis":"length","max":"1","min":"0","unit":"m"}]"#;
+    Some(format!(r#"{head},"id":"im:{name}@1.0.0",{axis},"params":[{params}]}}"#).into_bytes())
 }
 
 /// An in-memory content-addressed store.
@@ -749,6 +768,8 @@ fn derive_stores_the_model_and_replays_identically() {
     let mut w = World::new();
     let done = w.derive(&a, false, DERIVE).unwrap();
     assert_eq!((done.model.as_str(), done.outcome.as_str(), done.draft_map), (EXAMPLE, "stored", false));
+    assert_eq!(done.lengths, ["mpe_ex_l: at 100 mm the limit is +-0.0018 mm", "mpe_ex_p: the limit is +-0.0019 mm"]);
+    assert!(done.doubts.is_empty());
     assert_eq!(w.journal.entries.len(), 1);
     assert_eq!(w.derive(&a, false, DERIVE).unwrap().outcome.as_str(), "already_stored");
     w.cli(&a, MAIN, &["unc", "bind-instrument-model", "--model", EXAMPLE, "--project"]).unwrap();
@@ -800,6 +821,24 @@ fn derive_stores_the_model_and_replays_identically() {
     assert_eq!(forged(&|e| e.derivation_digest = e.digest), ReplayOutcome::Divergent);
     assert_eq!(forged(&|e| e.model = "im:other@1.0.0".into()), ReplayOutcome::Divergent);
     assert_eq!(replay(&start, &MemBlobs::default(), &w.journal.entries).outcome, ReplayOutcome::NotReplayable);
+}
+
+/// A datasheet in mm whose numbers were given as um, and one whose noise is far too small: both say so.
+#[test]
+fn a_model_that_is_too_good_says_so() {
+    let mut table = SessionTable::new();
+    let a = alice(&mut table);
+    let mut w = World::new();
+    for (file, line, doubt) in [
+        ("slipped.json", "mpe_e: at 100 mm the limit is +-0.000022 mm", "a limit of 0.000022 mm is smaller"),
+        ("noise.json", "noise: 0 mm with a standard uncertainty of 0.0000015 mm", "0.000003 mm is smaller"),
+    ] {
+        let told = text(&w.import(&a, file).unwrap());
+        assert!(told.contains(line) && told.contains(doubt), "{told}");
+        let id = format!("im:{}@1.0.0", file.trim_end_matches(".json"));
+        let shown = text(&w.cli(&a, MAIN, &["unc", "show-instrument-model", "--id", &id]).unwrap());
+        assert!(shown.contains(line) && shown.contains(doubt), "{shown}");
+    }
 }
 
 /// AC-2 and AC-3, and what else is refused. Nothing is kept of any of it.

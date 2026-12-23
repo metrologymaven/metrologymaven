@@ -244,7 +244,7 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
             None => length(&text(default), "m")?,
         };
         params.insert(k, q.text(), q.unit().symbol()).map_err(|_| invalid())?;
-        conversions.push(fid_canon::parse(q.to_record_json().as_bytes()).map_err(w::graph)?);
+        conversions.push(crate::matrix::ConversionRecord::of(&q));
         Ok(q.si())
     };
     let threshold = quantity("threshold", "0.000001")?;
@@ -527,7 +527,7 @@ impl Workspace {
             sources,
             actor,
         )?;
-        if stage.journal.last().map(Vec::as_slice) != Some(bytes) {
+        if !stage.journal.last().is_some_and(|own| w::same_entry(own, bytes)) {
             return Err(EditError::new("replay_mismatch"));
         }
         *self = stage;

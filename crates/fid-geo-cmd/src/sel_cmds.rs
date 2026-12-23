@@ -152,6 +152,11 @@ impl SelectionRegistry {
         self.entries.insert(stored.id, stored);
     }
 
+    /// Takes a selection out; returns it.
+    pub fn remove(&mut self, id: &EntityId) -> Option<StoredSelection> {
+        self.entries.remove(id)
+    }
+
     /// Number of stored selections.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -331,14 +336,18 @@ pub struct DescribeSelectionResult {
     pub ranges_count: u64,
     pub digest: Digest,
     pub stale: bool,
+    /// The frame of the target, if it is still there.
+    pub frame: Option<fid_geo_types::FrameRef>,
 }
 
 impl DescribeSelectionResult {
     pub fn to_value(&self) -> CValue {
+        let frame = self.frame.map(|f| text(&Uuid::from_bytes(f.to_bytes()).to_string()));
         obj([
             ("count", CValue::Num(self.count as f64)),
             ("digest", text(self.digest.as_str())),
             ("domain", text(self.domain.as_str())),
+            ("frame", frame.unwrap_or(CValue::Null)),
             ("id", text(&self.id.to_string())),
             ("ranges_count", CValue::Num(self.ranges_count as f64)),
             ("stale", CValue::Bool(self.stale)),
@@ -381,6 +390,11 @@ pub fn resolve_selection(
     params: &ResolveSelectionParams,
 ) -> Result<SelectionResult, GeoCmdError> {
     let target_elem = lookup_geometry(tx.tree, params.target)?;
+    // The camera is in the coordinates of the element's frame. Where one unit of them is no metre it
+    // would look at another place than the one somebody means.
+    if tx.tree.metres_per_unit(target_elem.frame())? != 1.0 {
+        return Err(GeoCmdError::BadParams("a pick or a lasso needs an element in a frame without a scale"));
+    }
     let domain = params.domain.unwrap_or_else(|| default_domain(target_elem));
     let target_dig = elem_digest(target_elem);
     let mut inputs = vec![(params.target, target_dig.to_digest())];
@@ -389,7 +403,7 @@ pub fn resolve_selection(
             let bvh = match (target_elem, domain) {
                 (GeometryElement::Mesh(mesh), Domain::Triangles) => {
                     let payload: Vec<u64> = (0..mesh.triangle_count()).collect();
-                    Some(PrimitiveBvh::build(mesh, &payload, 1).map_err(|e| GeoCmdError::Index(format!("{e:?}")))?)
+                    Some(PrimitiveBvh::build(mesh, &payload, 1).map_err(|e| GeoCmdError::Index(e.to_string()))?)
                 }
                 _ => None,
             };
@@ -405,6 +419,10 @@ pub fn resolve_selection(
             let mut scene = Vec::with_capacity(occluders.len());
             for id in occluders {
                 let element = lookup_geometry(tx.tree, *id)?;
+                // One depth pass has one camera, which is in the frame of the target.
+                if element.frame() != target_elem.frame() {
+                    return Err(GeoCmdError::FrameMismatch { expected: target_elem.frame(), found: element.frame() });
+                }
                 if *id != params.target {
                     inputs.push((*id, elem_digest(element).to_digest()));
                 }
@@ -447,9 +465,12 @@ pub fn combine_selection(
             let SelectionBody::IndexSet(set_a) = stored_a.selection.body() else {
                 return Err(GeoCmdError::Selection("selection is not an index set".to_owned()));
             };
-            let count = domain_count(elem_a, set_a.domain())
-                .map_err(map_sel_err)?
-                .ok_or_else(|| GeoCmdError::DomainMismatch(format!("no count for {}", set_a.domain())))?;
+            let count = domain_count(elem_a, set_a.domain()).map_err(map_sel_err)?.ok_or_else(|| {
+                GeoCmdError::DomainMismatch(format!(
+                    "a selection of {} cannot be inverted; a query with `not` can say the same",
+                    set_a.domain()
+                ))
+            })?;
             let inv = invert_selection(&stored_a.selection, count).map_err(map_sel_err)?;
             let da = sel_content_digest(&stored_a.selection)?;
             (inv, vec![(target_a, stored_a.selection.target_digest().to_digest()), (params.a, da)])
@@ -500,6 +521,7 @@ pub fn grow_or_shrink_selection(
     let target_elem = lookup_geometry(tx.tree, target_id)?;
     validate_fresh(params.selection, &stored.selection, target_elem)?;
 
+    let metres = tx.tree.metres_per_unit(target_elem.frame())?;
     let (grow_spec, spec_args) = match &params.spec {
         GrowParam::Rings { rings, adjacency } => (
             GrowSpec::Rings(*rings, *adjacency),
@@ -508,11 +530,14 @@ pub fn grow_or_shrink_selection(
         GrowParam::Radius(len) => {
             let unit = Unit::from_symbol(&len.unit)
                 .ok_or_else(|| GeoCmdError::BadQuantity(format!("unknown length unit {}", kept(&len.unit))))?;
-            let q = AuthoredQuantity::parse(&len.text, unit).map_err(|e| GeoCmdError::BadQuantity(format!("{e:?}")))?;
+            let q = AuthoredQuantity::parse(&len.text, unit).map_err(|e| GeoCmdError::BadQuantity(e.to_string()))?;
             if !matches!(unit, Unit::Length(_)) {
                 return Err(GeoCmdError::BadQuantity(format!("unit {} is not a length", kept(&len.unit))));
             }
-            (GrowSpec::Radius(q.si()), obj([("radius", obj([("text", text(&len.text)), ("unit", text(&len.unit))]))]))
+            (
+                GrowSpec::Radius(crate::wider(q.si() / metres, metres)),
+                obj([("radius", obj([("text", text(&len.text)), ("unit", text(&len.unit))]))]),
+            )
         }
     };
 
@@ -554,9 +579,11 @@ pub fn describe_selection(
             return Err(GeoCmdError::Selection("selection is not an index set".to_owned()));
         };
         let target_id = from_sel_entity(stored.selection.target());
-        let stale = match tree.get(&target_id) {
-            Some(TreeEntry::Geometry(g)) => apply(&stored.selection, &g.element).is_err(),
-            _ => true,
+        let (stale, frame) = match tree.get(&target_id) {
+            Some(TreeEntry::Geometry(g)) => {
+                (validate_fresh(selection_id, &stored.selection, &g.element).is_err(), Some(g.facts.frame))
+            }
+            _ => (true, None),
         };
         let dig = sel_content_digest(&stored.selection)?;
         Ok(DescribeSelectionResult {
@@ -568,6 +595,7 @@ pub fn describe_selection(
             ranges_count: set.ranges().len() as u64,
             digest: dig,
             stale,
+            frame,
         })
     };
     let out = run();
@@ -748,34 +776,38 @@ pub fn invoke_sel_mcp(
     let CValue::Obj(o) = &val else {
         return Err(GeoCmdError::BadParams("params must be an object"));
     };
-    match tool {
+    let value = dispatch(selections, tx, journal, log, principal, tool, o)?;
+    to_canonical_bytes(&value).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+}
+
+/// Runs one of the five tools on parsed parameters.
+pub(crate) fn dispatch(
+    selections: &mut SelectionRegistry,
+    tx: &mut GeoTx<'_>,
+    journal: &mut Vec<SelJournalEntry>,
+    log: &mut Vec<ActivityEntry>,
+    principal: &FramePrincipal,
+    tool: &str,
+    o: &BTreeMap<String, CValue>,
+) -> Result<CValue, GeoCmdError> {
+    Ok(match tool {
         MCP_CREATE_SELECTION => {
-            let p = parse_mcp_create_selection(o)?;
-            let res = create_selection(selections, tx, journal, principal, &p)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            create_selection(selections, tx, journal, principal, &parse_mcp_create_selection(o)?)?.to_value()
         }
         MCP_RESOLVE_SELECTION => {
-            let p = parse_mcp_resolve_selection(o)?;
-            let res = resolve_selection(selections, tx, journal, principal, &p)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            resolve_selection(selections, tx, journal, principal, &parse_mcp_resolve_selection(o)?)?.to_value()
         }
         MCP_COMBINE_SELECTION => {
-            let p = parse_mcp_combine_selection(o)?;
-            let res = combine_selection(selections, tx, journal, principal, &p)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            combine_selection(selections, tx, journal, principal, &parse_mcp_combine_selection(o)?)?.to_value()
         }
         MCP_GROW_SELECTION => {
-            let p = parse_mcp_grow_selection(o)?;
-            let res = grow_or_shrink_selection(selections, tx, journal, principal, &p)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            grow_or_shrink_selection(selections, tx, journal, principal, &parse_mcp_grow_selection(o)?)?.to_value()
         }
         MCP_DESCRIBE_SELECTION => {
-            let id = parse_uuid_field(o, "selection")?;
-            let res = describe_selection(selections, tx.tree, log, Surface::Mcp, id)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            describe_selection(selections, tx.tree, log, Surface::Mcp, parse_uuid_field(o, "selection")?)?.to_value()
         }
-        other => Err(GeoCmdError::UnknownCommand(kept(other))),
-    }
+        other => return Err(GeoCmdError::UnknownCommand(kept(other))),
+    })
 }
 
 // ================================================================== Registry definitions
@@ -783,11 +815,13 @@ pub fn invoke_sel_mcp(
 /// Returns the five registry command definitions for `GEO.SEL.CMD` (`AC-6`).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let uuid_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN))]);
+    let entity_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("entity"))]);
     let domain_schema = || obj([("type", text("string")), ("enum", strs(&["points", "triangles", "faces", "edges"]))]);
     let authored_len = || {
         obj([
             ("type", text("object")),
             ("additionalProperties", CValue::Bool(false)),
+            ("description", text("A length as you write it, such as {\"text\": \"2.5\", \"unit\": \"mm\"}.")),
             ("required", strs(&["text", "unit"])),
             ("properties", obj([("text", obj([("type", text("string"))])), ("unit", obj([("type", text("string"))]))])),
         ])
@@ -828,7 +862,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ("maxItems", CValue::Num(MAX_INLINE_INDICES as f64)),
                     ]),
                 ),
-                ("target", obj([("type", text("string")), ("x-ref", text("element")), ("pattern", text(ID_PATTERN))])),
+                ("target", entity_schema()),
             ]),
         ),
     ]);
@@ -840,16 +874,31 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         (
             "properties",
             obj([
-                ("camera", obj([("type", text("object")), ("description", text("Explicit CPU camera parameters."))])),
+                (
+                    "camera",
+                    obj([
+                        ("type", text("object")),
+                        (
+                            "description",
+                            text("Explicit CPU camera parameters. Places and sizes are in metres, angles in radians."),
+                        ),
+                    ]),
+                ),
                 ("domain", domain_schema()),
-                ("lasso", obj([("type", text("object")), ("description", text("Screen-space closed polygon."))])),
+                (
+                    "lasso",
+                    obj([
+                        ("type", text("object")),
+                        ("description", text("Closed polygon on the screen, its corners x, y in pixels.")),
+                    ]),
+                ),
                 ("mode", obj([("type", text("string")), ("enum", strs(&["through", "visible"]))])),
                 (
                     "pick",
                     obj([("type", text("object")), ("description", text("Screen-space pixel pick and tolerance."))]),
                 ),
                 ("rule", obj([("type", text("string")), ("enum", strs(&["all_vertices", "any_vertex", "centroid"]))])),
-                ("target", obj([("type", text("string")), ("x-ref", text("element")), ("pattern", text(ID_PATTERN))])),
+                ("target", entity_schema()),
             ]),
         ),
     ]);
@@ -899,15 +948,30 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let desc_result = obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["count", "digest", "domain", "id", "ranges_count", "stale", "target", "target_digest"])),
+        (
+            "required",
+            strs(&["count", "digest", "domain", "frame", "id", "ranges_count", "stale", "target", "target_digest"]),
+        ),
         (
             "properties",
             obj([
                 ("count", obj([("type", text("integer")), ("minimum", CValue::Num(0.0))])),
                 ("digest", obj([("type", text("string"))])),
                 ("domain", domain_schema()),
+                (
+                    "frame",
+                    obj([
+                        ("type", strs(&["string", "null"])),
+                        ("description", text("The frame of the element; null when it is gone.")),
+                    ]),
+                ),
                 ("id", uuid_schema()),
                 ("ranges_count", obj([("type", text("integer")), ("minimum", CValue::Num(0.0))])),
+                (
+                    "query",
+                    obj([("type", text("object")), ("description", text("The query that made it, if one did."))]),
+                ),
+                ("query_digest", obj([("type", text("string"))])),
                 ("stale", obj([("type", text("boolean"))])),
                 ("target", uuid_schema()),
                 ("target_digest", obj([("type", text("string"))])),
@@ -949,7 +1013,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         build_cmd(
             "geo.grow_selection",
             "Grow or shrink selection",
-            "Expands or shrinks a selection by mesh rings or an authored-length radius.",
+            "Expands or shrinks a selection by mesh rings or an authored-length radius. A radius is measured in a straight line, not along the surface: on a thin sheet it also reaches the other side. Use rings to stay on one side.",
             "W2",
             "head_move",
             &["SelectionCreated"],
@@ -1394,7 +1458,7 @@ fn parse_camera_value(v: &CValue) -> Result<Camera, GeoCmdError> {
     };
     let r = [parse_f64_vec3(&r_rows[0])?, parse_f64_vec3(&r_rows[1])?, parse_f64_vec3(&r_rows[2])?];
     let t = parse_f64_vec3(o.get("view_t").ok_or_else(|| GeoCmdError::BadCamera("missing view_t".to_owned()))?)?;
-    let view = Rigid::new(r, t).map_err(|e| GeoCmdError::BadCamera(format!("{e:?}")))?;
+    let view = Rigid::new(r, t).map_err(|e| GeoCmdError::BadCamera(e.to_string()))?;
     Ok(Camera { view, proj, viewport: (vw, vh) })
 }
 
@@ -1582,39 +1646,45 @@ fn default_domain(el: &GeometryElement) -> Domain {
 
 fn validate_fresh(sel_id: EntityId, sel: &Selection, elem: &GeometryElement) -> Result<(), GeoCmdError> {
     match apply(sel, elem) {
-        Ok(_) => Ok(()),
+        // The digests are compared first. A body has no count here, but the same body has the same faces.
+        Ok(_) | Err(SelError::TopologyCountRequired { .. }) => Ok(()),
         Err(SelError::StaleSelection { .. }) => Err(GeoCmdError::StaleSelection(sel_id)),
         Err(e) => Err(map_sel_err(e)),
     }
 }
 
-fn sel_content_digest(sel: &Selection) -> Result<Digest, GeoCmdError> {
+pub(crate) fn sel_content_digest(sel: &Selection) -> Result<Digest, GeoCmdError> {
     sel.content_digest()
         .map(|d| d.to_digest())
         .ok_or_else(|| GeoCmdError::Selection("selection has no index-set digest".to_owned()))
 }
 
-fn to_sel_entity(id: EntityId) -> SelEntityId {
+pub(crate) fn to_sel_entity(id: EntityId) -> SelEntityId {
     SelEntityId::from_bytes(*id.as_bytes())
 }
 
-fn from_sel_entity(id: SelEntityId) -> EntityId {
+pub(crate) fn from_sel_entity(id: SelEntityId) -> EntityId {
     Uuid::from_bytes(id.to_bytes())
 }
 
 fn map_sel_err(e: SelError) -> GeoCmdError {
     match e {
         SelError::StaleSelection { .. } => GeoCmdError::StaleSelection(Uuid::from_bytes([0u8; 16])),
-        SelError::ElementMismatch { .. } => GeoCmdError::ElementMismatch(format!("{e:?}")),
+        SelError::ElementMismatch { .. } => {
+            GeoCmdError::ElementMismatch("the two selections are on different elements".to_owned())
+        }
         SelError::DomainMismatch { .. } | SelError::SetDomainMismatch { .. } => {
-            GeoCmdError::DomainMismatch(format!("{e:?}"))
+            GeoCmdError::DomainMismatch(e.to_string())
+        }
+        SelError::TopologyCountRequired { domain } => {
+            GeoCmdError::DomainMismatch(format!("this cannot be done with a selection of {domain}"))
         }
         SelError::BadCamera { reason } => GeoCmdError::BadCamera(reason.to_owned()),
         SelError::BadPolygon { reason } => GeoCmdError::BadPolygon(reason.to_owned()),
         SelError::TooManyIndices { count, limit } => {
             GeoCmdError::TooManyIndices { count: count as usize, max: limit as usize }
         }
-        other => GeoCmdError::Selection(format!("{other:?}")),
+        other => GeoCmdError::Selection(other.to_string()),
     }
 }
 
@@ -1626,7 +1696,7 @@ fn map_canon_err(e: CanonError) -> GeoCmdError {
     }
 }
 
-fn parse_domain(s: &str) -> Result<Domain, GeoCmdError> {
+pub(crate) fn parse_domain(s: &str) -> Result<Domain, GeoCmdError> {
     match s {
         "points" => Ok(Domain::Points),
         "triangles" => Ok(Domain::Triangles),

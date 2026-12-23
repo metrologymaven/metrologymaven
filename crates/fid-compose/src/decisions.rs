@@ -77,6 +77,7 @@ fn text<'a>(v: &'a CValue, path: &[&str]) -> Option<&'a str> {
 
 /// One stored transcription, not read further before a call asks for it.
 struct Row<'a> {
+    element: Uuid,
     plan: Uuid,
     stage: Uuid,
     id: &'a str,
@@ -169,6 +170,7 @@ impl<'a> Transcribed<'a> {
         let own = crate::run_stage::own_run(view, namespace)?.map(|run| run.stage);
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == TRANSCRIBED) else { continue };
+            let id_of = element.id();
             for (stage, slot) in element.slots().iter().filter(|(stage, _)| own.is_none_or(|own| own == **stage)) {
                 let Some(digest) = slot.digest else { continue };
                 // The data of a removed stage stays in the project, but it is no result any more.
@@ -181,7 +183,16 @@ impl<'a> Transcribed<'a> {
                 let (Some(id), Some(characteristic)) = (text(body, &["id"]), text(body, &["characteristic"])) else {
                     return Err(failed("a transcribed result has no ID or characteristic"));
                 };
-                let row = Row { plan, stage: *stage, id, characteristic, body, digest, active: *stage == active };
+                let row = Row {
+                    element: id_of,
+                    plan,
+                    stage: *stage,
+                    id,
+                    characteristic,
+                    body,
+                    digest,
+                    active: *stage == active,
+                };
                 if live.is_none() {
                     out.removed.push(row);
                     continue;
@@ -202,7 +213,7 @@ impl<'a> Transcribed<'a> {
                     .map_err(|e| e.reason().to_owned())?;
             let mut kinds = BTreeMap::<String, BTreeMap<Uuid, BTreeSet<String>>>::new();
             let (mut once, mut twice) = (BTreeSet::new(), BTreeSet::new());
-            for (stage, items) in documents {
+            for (_, stage, items) in documents {
                 let Some(plan) = self.plans.get(&stage) else { continue };
                 if *plan == self.tree.default_stage_id() {
                     // A document can name a characteristic more than once.
@@ -404,6 +415,7 @@ impl<'a> Transcribed<'a> {
             .number(row, &["as_reported", "lower_limit"])
             .and_then(|lower| Ok((lower, self.number(row, &["as_reported", "upper_limit"])?)));
         Ok(ResultFacts {
+            nominal: self.number(row, &["as_reported", "nominal"]).ok().flatten(),
             id: wide(&row.plan, row.id),
             digest: row.digest,
             known_as: self.known_as(row)?,
@@ -665,6 +677,56 @@ fn dec_error(e: &DecError) -> BusError {
     }
 }
 
+/// Every characteristic with a rule, a model or a declared uncertainty of its own that nothing but
+/// `ids` still gives a meaning: no other result of its plan has it, and no other QIF plan names it. The
+/// plan, the characteristic and one of `ids` that has it.
+pub(crate) fn bound_by_one(
+    tree: &fid_project::Tree,
+    view: &dyn StateView,
+    ctx: &HandlerCtx,
+    namespace: Uuid,
+    ids: &BTreeSet<Uuid>,
+) -> Result<Vec<(Uuid, String, Uuid)>, BusError> {
+    if !ids.iter().any(|id| tree.element(id).is_some_and(|e| [TRANSCRIBED, "qif.document"].contains(&e.type_id()))) {
+        return Ok(Vec::new());
+    }
+    let mut bound = BTreeSet::new();
+    for (_, event) in view.project_events() {
+        let binds = [fid_dec::BIND_RULE, fid_dec::CHANGE_RULE, model_bind::BIND_MODEL, DECLARE_UNCERTAINTY];
+        if !binds.contains(&event.type_id().as_str()) {
+            continue;
+        }
+        let rows = match member(event.body(), &["bindings"]) {
+            Some(CValue::Arr(rows)) => rows.as_slice(),
+            _ => &[],
+        };
+        let all = rows.iter().chain(member(event.body(), &["declared"]));
+        bound.extend(all.filter_map(|v| text(v, &["characteristic"])).filter_map(split_plan));
+    }
+    let results = Transcribed::read(tree, view, ctx, namespace)?;
+    let mut have: BTreeMap<(Uuid, &str), BTreeSet<Uuid>> = BTreeMap::new();
+    for row in &results.rows {
+        have.entry((row.plan, row.characteristic)).or_default().insert(row.element);
+    }
+    let documents = crate::interop::records::planned(tree, view, &|| ctx.cancel().is_cancelled())?;
+    for (document, stage, items) in &documents {
+        for (id, _) in items {
+            if let Some(plan) = results.plans.get(stage) {
+                have.entry((*plan, id)).or_default().insert(*document);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (plan, characteristic) in bound {
+        let Ok(plan) = Uuid::parse(plan) else { continue };
+        let Some(elements) = have.get(&(plan, characteristic)) else { continue };
+        if let Some(one) = elements.first().filter(|_| elements.is_subset(ids)) {
+            out.push((plan, characteristic.to_string(), *one));
+        }
+    }
+    Ok(out)
+}
+
 // ------------------------------------------------------------------ the committed state
 
 /// Whether an event names a characteristic without its plan, or binds a rule to a plan it does not
@@ -698,6 +760,40 @@ fn committed(view: &dyn StateView, wanted: fn(&str) -> bool) -> Result<Vec<Vec<u
             to_canonical_bytes(e.body()).map_err(failed)
         })
         .collect()
+}
+
+/// The transcribed results that somebody gave an uncertainty in this project, one declared for the characteristic or a
+/// calculated one attached to the result.
+pub(crate) struct Uncertain {
+    plans: BTreeMap<Uuid, Uuid>,
+    /// With their plan.
+    characteristics: BTreeSet<String>,
+    /// With their plan, and the stage.
+    results: BTreeSet<(String, String)>,
+}
+
+impl Uncertain {
+    pub(crate) fn read(tree: &fid_project::Tree, view: &dyn StateView) -> Result<Uncertain, BusError> {
+        let mut out =
+            Uncertain { plans: plans(tree, view)?, characteristics: BTreeSet::new(), results: BTreeSet::new() };
+        for (_, event) in view.project_events() {
+            let of = |path: &[&str]| text(event.body(), path).map(str::to_owned);
+            match event.type_id().as_str() {
+                DECLARE_UNCERTAINTY => out.characteristics.extend(of(&["declared", "characteristic"])),
+                PROPAGATE_COMMIT => out.results.extend(of(&["result"]).zip(of(&["measurement"]))),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether the result `id` of `characteristic` in `stage` is one of them.
+    pub(crate) fn has(&self, stage: &Uuid, characteristic: &str, id: &str) -> bool {
+        self.plans.get(stage).is_some_and(|plan| {
+            self.characteristics.contains(&wide(plan, characteristic))
+                || self.results.contains(&(wide(plan, id), stage.to_string()))
+        })
+    }
 }
 
 fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
@@ -1017,7 +1113,7 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
     Ok(())
 }
 
-/// The three commands of `fid_unc::uec`, the two of `fid_unc::model_bind` and the five of `fid_unc::propagate`.
+/// The three commands of `fid_unc::uec`, the two of `fid_unc::model_bind` and the six of `fid_unc::propagate`.
 pub(crate) fn uncertainties(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     wire(set, parts, model_bind::command_defs(), binding)?;
     wire(set, parts, propagate::command_defs(), propagation)?;

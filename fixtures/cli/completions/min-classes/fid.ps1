@@ -87,18 +87,18 @@ Register-ArgumentCompleter -Native -CommandName fid, fid.exe -ScriptBlock {
             $candidates = $values
         } else {
             switch -CaseSensitive ($cmd) {
-                'align adopt-alignment' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--version') }
-                'align run-bestfit' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
-                'align set-datum' { $candidates = @('--angle', '--app', '--confirm-human', '--dry-run', '--frame', '--help', '--json', '--major', '--mode', '--note', '--offset', '--params', '--project', '--source', '--version') }
-                'egress send' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
-                'motion move-axis' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
-                'plugin install-pack' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
-                'probe read-temperature' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
-                'program save-draft' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
-                'project list-features' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
-                'rpt release-report' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
-                'sim run-program' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
-                'trust sign-record' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--tolerance', '--version') }
+                'align adopt-alignment' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--version') }
+                'align run-bestfit' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
+                'align set-datum' { $candidates = @('--angle', '--app', '--confirm-human', '--dry-run', '--frame', '--help', '--json', '--major', '--mode', '--note', '--offset', '--params', '--project', '--show-ids', '--si', '--source', '--version') }
+                'egress send' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
+                'motion move-axis' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
+                'plugin install-pack' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
+                'probe read-temperature' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
+                'program save-draft' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
+                'project list-features' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
+                'rpt release-report' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
+                'sim run-program' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
+                'trust sign-record' { $candidates = @('--app', '--confirm-human', '--dry-run', '--help', '--json', '--major', '--params', '--project', '--show-ids', '--si', '--tolerance', '--version') }
             }
         }
     }

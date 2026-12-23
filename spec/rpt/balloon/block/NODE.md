@@ -20,7 +20,7 @@ determinism: D0
 cli: [fid report set-drawing-balloon]
 mcp: [report_set_drawing_balloon]
 journal: [report.set_drawing_balloon@1]
-updated: 2026-12-14
+updated: 2026-12-23
 ---
 
 # RPT.BALLOON.BLOCK: Ballooned-drawing report block
@@ -100,6 +100,7 @@ A report block kind `drawing` that shows one drawing sheet, or a cropped region 
 
 ## Open questions
 
+- **No handler yet:** nobody can run `report.set_drawing_balloon@1` from `fid`: `fid-compose` has no handler for it, and a call answers `handler not wired`.
 - **Generation:** the generator of `RPT.MODEL.BIND.GEN` gives each block to a resolver that knows only values and records. It needs the register, the sheets and the block's frame before it can resolve a `drawing` block. Until then nothing but tests registers the block kind, and the command has no handler in the command line and MCP programs, so AC-5 is tested through the command's function.
 - **A sheet that gets another size:** `RPT.BALLOON.SHEET` can restate the size of a scan and leaves the balloons where they were, so that they no longer point at their features. REQ-010 and REQ-012 notice only what is off the new sheet. The sheet node has to move the balloons with the scan, or refuse while there are any.
 - **Precision:** `RPT.OUTPUT.PDF.DRAW` AC-3 wants the centre of a balloon within 1 µm. The places in the content are rounded to 10 µm, an error of up to 5 µm. Either the tolerance or the unit of the content has to change.

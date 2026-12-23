@@ -206,6 +206,8 @@ fn a_first_scan_with_only_the_program() {
     }
     assert!(std::fs::read(work.join("first.pdf")).unwrap().starts_with(b"%PDF"));
     let shown = std::fs::read_to_string(work.join("first.html")).unwrap();
+    // A number and its unit stay on one line, in a tag of their own.
+    let shown = shown.replace("<span class=\"w\">", "").replace("</span>", "");
     for text in [
         "1 of 2 places on a scan is outside its limits: Bump.",
         "Scan comparison 1 of 1",

@@ -22,12 +22,18 @@ use fid_bus::{
     handler::{EntityId, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams},
 };
 use fid_canon::{parse, to_canonical_bytes, Digest};
+use fid_geo_cmd::document::frames::Aligned;
+use fid_geo_cmd::geometry::bus::{GeometryHost, GeometryState};
 use fid_geo_frame::{Rigid, Transform};
 use fid_project::{uuid_v7, ObservationSource, SystemSource, Uuid};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// The entity kind an alignment has in the project view, as `x-ref` names it.
 pub(crate) const KIND: &str = "alignment";
+const CREATE_FRAME: &str = "align.create_frame@1";
 
 /// The alignments the events leave, by ID, with the data of the event that made each.
 pub(crate) fn entities(events: &[(Digest, Arc<Event>)]) -> BTreeMap<EntityId, V> {
@@ -102,6 +108,12 @@ impl Command {
             for (result, on) in crate::scan::evaluated_in(e.body()) {
                 ws.add_result(result, on).map_err(|e| refusal(&e))?;
             }
+            if e.type_id().as_str() == fid_project::ELEMENTS_DELETED {
+                for result in fid_geo_cmd::document::deleted::Gone::of(e.body())?.scans {
+                    ws.remove_result(result).map_err(|e| refusal(&e))?;
+                }
+                continue;
+            }
             if text(e.body(), "inspection") != Some(KIND) {
                 continue;
             }
@@ -125,6 +137,12 @@ impl Command {
 
     fn outdated(&self, view: &dyn StateView, ws: &mut Workspace) -> Result<(), HandlerError> {
         Ok(ws.mark_outdated(|id| self.elements.digest(view, id, &self.inputs.measurements)).map_err(|e| refusal(&e))?)
+    }
+
+    /// The same for what is said about results: they stay what they are when another stage becomes the active one.
+    fn outdated_results(&self, view: &dyn StateView, ws: &mut Workspace) -> Result<(), HandlerError> {
+        let holds = |r: &fid_align::ElementRef| self.elements.holds(view, r, &self.inputs.measurements);
+        Ok(ws.mark_changed(|r| !holds(r)).map_err(|e| refusal(&e))?)
     }
 
     fn execute(&self, view: &dyn StateView, params: &V, ctx: &HandlerCtx) -> Result<(Vec<Event>, V), HandlerError> {
@@ -185,10 +203,13 @@ impl Command {
                 self.outdated(view, &mut ws)?;
             }
             self.elements.clouds(view, ctx, &params, &mut ws)?;
-            let creates = matches!(command, "align.create_frame@1" | "align.create_group@1");
+            if let Some(name) = text(&params, "name").filter(|_| command == CREATE_FRAME) {
+                self.elements.free_for_a_frame(view, name, ws.frames().map(|(id, f)| (*id, f.frame.name.clone())))?;
+            }
+            let creates = matches!(command, CREATE_FRAME | "align.create_group@1");
             let id = if creates { Some(draw()?) } else { None };
             let mut result = ws.execute_by(command, id, &params, Some(&actor), &Default::default()).map_err(refused)?;
-            if let (Some(id), V::Obj(o), "align.create_frame@1") = (id, &mut result, command) {
+            if let (Some(id), V::Obj(o), CREATE_FRAME) = (id, &mut result, command) {
                 // The transform looks as good from an alignment that does not hold. The event cannot say it,
                 // because that an input changed is known at the head only.
                 let mut now = ws.clone();
@@ -235,10 +256,49 @@ pub(crate) struct Placed {
     warnings: Vec<&'static str>,
 }
 
+/// An alignment or a group of them that holds an element.
+pub(crate) struct Holder {
+    pub id: Uuid,
+    /// The name, if it is a group.
+    pub group: Option<String>,
+    pub element: Uuid,
+}
+
 /// The points are not among the data that the alignment was made from.
 const NOT_AN_INPUT: &str = "actual_not_an_input";
 /// The alignment was made from numbers only, so nothing says which part it belongs to.
 const NO_INPUTS: &str = "alignment_without_inputs";
+
+/// The geometry of the project, with the frames of the alignments beside it.
+struct Frames {
+    geometry: Arc<dyn GeometryHost>,
+    poses: Poses,
+}
+
+impl GeometryHost for Frames {
+    fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError> {
+        self.geometry.snapshot(view)
+    }
+
+    fn aligned(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Vec<Aligned>, HandlerError> {
+        let of_a_frame = |e: &Event| {
+            super::field(e.body(), "data").is_ok_and(|data| text(data, "command") == Some(CREATE_FRAME))
+                && text(e.body(), "inspection") == Some(KIND)
+        };
+        if !view.project_events().iter().any(|(_, e)| of_a_frame(e)) {
+            return Ok(Vec::new());
+        }
+        self.poses.frames(view, ctx)
+    }
+
+    fn replays(&self) -> bool {
+        self.geometry.replays()
+    }
+}
+
+pub(crate) fn frames(parts: &ProjectParts) -> Arc<dyn GeometryHost> {
+    Arc::new(Frames { geometry: Arc::clone(&parts.geometry), poses: Poses::of(parts) })
+}
 
 impl Placed {
     /// What a result says about it; `chosen` tells how it came to apply.
@@ -287,6 +347,58 @@ fn method_words(command: &str) -> &'static str {
     }
 }
 
+fn unusable(why: &str) -> BusError {
+    BusError::Precondition(PreconditionReason::False, Detail::new(why))
+}
+
+/// The alignment that a frame hangs on, itself or through the frames above it.
+fn hangs_on(ws: &Workspace, id: &Uuid) -> Option<Uuid> {
+    let mut seen = BTreeSet::new();
+    let mut at = *id;
+    while seen.insert(at) {
+        let up = Uuid::from_bytes(ws.frame(at)?.frame.parent?.to_bytes());
+        if ws.model.get(&up).is_some() {
+            return Some(up);
+        }
+        at = up;
+    }
+    None
+}
+
+type Stands = (Transform, Option<fid_align::AlignmentStamp>, Vec<&'static str>);
+
+/// Where the alignment or the frame `id` stands in the root frame, with what is doubtful about it; `None` when there
+/// is no such thing. One that does not hold is refused.
+fn stands(ws: &Workspace, id: Uuid) -> Result<Option<Stands>, BusError> {
+    let usable = |status: AlignmentStatus, of: Option<Uuid>| {
+        let again = match (status, of.and_then(|id| ws.typed_command(id))) {
+            (AlignmentStatus::Ok, _) => return Ok(()),
+            (AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
+            (_, Some(command)) => format!("; run `{command}` again"),
+            _ => String::new(),
+        };
+        let what = if of.is_some() { "it" } else { "an alignment behind it" };
+        Err(unusable(&format!("alignment_not_usable: {id}: {what} is {}{again}", status.as_str())))
+    };
+    if let Some(alignment) = ws.model.get(&id) {
+        usable(alignment.status(), Some(id))?;
+        let stamp = ws.stamp(id).map_err(|e| refusal(&e))?;
+        let pose = fid_align::compose_to_root(&ws.model, id).map_err(|e| unusable(e.code()))?;
+        return Ok(Some((pose, Some(stamp), stamp.warnings())));
+    }
+    let Some(named) = ws.frame(id) else { return Ok(None) };
+    let doubt = ws.frame_doubt(id);
+    usable(doubt.status.unwrap_or(AlignmentStatus::Ok), None)?;
+    let tree = ws.tree().map_err(|e| refusal(&e))?;
+    let pose = tree.resolve(named.frame.id, tree.world()).map_err(|_| unusable("the frame does not resolve"))?;
+    let doubts = [
+        (doubt.coarse, runs::COARSE_WARNING),
+        (doubt.poor_fit, runs::POOR_FIT),
+        (doubt.old_origin, fid_align::OLD_321_ORIGIN),
+    ];
+    Ok(Some((pose, None, doubts.into_iter().filter(|(is, _)| *is).map(|(_, code)| code).collect())))
+}
+
 impl Poses {
     pub(crate) fn of(parts: &ProjectParts) -> Self {
         Self(Command { id: String::new(), inputs: Arc::clone(&parts.free.inspection), elements: Elements::of(parts) })
@@ -306,40 +418,7 @@ impl Poses {
         let mut ws = self.0.fold(view, ctx)?;
         let Some(id) = id.or(ws.active()) else { return Ok(None) };
         self.0.outdated(view, &mut ws)?;
-        let no = |why: &str| BusError::Precondition(PreconditionReason::False, Detail::new(why));
-        let usable = |status: AlignmentStatus, of: Option<Uuid>| {
-            let again = match (status, of.and_then(|id| ws.typed_command(id))) {
-                (AlignmentStatus::Ok, _) => return Ok(()),
-                (AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
-                (_, Some(command)) => format!("; run `{command}` again"),
-                _ => String::new(),
-            };
-            let what = if of.is_some() { "it" } else { "an alignment behind it" };
-            Err(no(&format!("alignment_not_usable: {id}: {what} is {}{again}", status.as_str())))
-        };
-        let (placed, stamp, mut warnings) = if let Some(alignment) = ws.model.get(&id) {
-            usable(alignment.status(), Some(id))?;
-            let stamp = ws.stamp(id).map_err(|e| refusal(&e))?;
-            let pose = fid_align::compose_to_root(&ws.model, id).map_err(|e| no(e.code()))?;
-            (pose, Some(stamp), stamp.warnings())
-        } else if let Some(named) = ws.frame(id) {
-            let doubt = ws.frame_doubt(id);
-            usable(doubt.status.unwrap_or(AlignmentStatus::Ok), None)?;
-            let tree = ws.tree().map_err(|e| refusal(&e))?;
-            let pose = tree.resolve(named.frame.id, tree.world()).map_err(|_| no("the frame does not resolve"))?;
-            let rough = doubt.coarse.then_some(runs::COARSE_WARNING);
-            (
-                pose,
-                None,
-                rough
-                    .into_iter()
-                    .chain(doubt.poor_fit.then_some(runs::POOR_FIT))
-                    .chain(doubt.old_origin.then_some(fid_align::OLD_321_ORIGIN))
-                    .collect(),
-            )
-        } else {
-            return Ok(None);
-        };
+        let Some((placed, stamp, mut warnings)) = stands(&ws, id)? else { return Ok(None) };
         let data = ws.data_behind(id);
         let from = |r: &fid_align::ElementRef| Some(r.id) == actual || self.0.elements.fitted_to(view, r) == actual;
         if data.is_empty() {
@@ -349,8 +428,27 @@ impl Poses {
         }
         match placed {
             Transform::Rigid(pose) => Ok(Some(Placed { id, pose, stamp, warnings })),
-            Transform::Similarity(_) => Err(no("alignment_not_rigid: a scaled alignment changes the distances").into()),
+            Transform::Similarity(_) => {
+                Err(unusable("alignment_not_rigid: a scaled alignment changes the distances").into())
+            }
         }
+    }
+
+    /// Every frame of the alignments, as it is now.
+    fn frames(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Vec<Aligned>, HandlerError> {
+        let mut ws = self.0.fold(view, ctx)?;
+        self.0.outdated(view, &mut ws)?;
+        let one = |(id, named): (&Uuid, &fid_align::workspace::NamedFrame)| Aligned {
+            id: *id,
+            name: named.frame.name.clone(),
+            on: hangs_on(&ws, id),
+            place: match stands(&ws, *id) {
+                Ok(Some((at, _, warnings))) => Ok((at, warnings)),
+                Ok(None) => Err(unusable("the frame is not among the alignments")),
+                Err(why) => Err(why),
+            },
+        };
+        Ok(ws.frames().map(one).collect())
     }
 
     /// What has become of the alignment behind `result` since it was evaluated: `current` or `outdated`.
@@ -363,6 +461,15 @@ impl Poses {
         Ok(self.states(view, ctx)?.remove(&result))
     }
 
+    /// Every element that an alignment was solved from or a group of them has.
+    pub(crate) fn holders(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Vec<Holder>, HandlerError> {
+        let ws = self.0.fold(view, ctx)?;
+        let of = |id: Uuid, group: Option<&str>, element: Uuid| Holder { id, group: group.map(str::to_owned), element };
+        let inputs = ws.model.iter().flat_map(|a| a.inputs().iter().map(move |i| of(a.id(), None, i.id)));
+        let members = ws.groups().flat_map(|(id, g)| g.members.iter().map(move |m| of(*id, Some(&g.name), *m)));
+        Ok(inputs.chain(members).collect())
+    }
+
     /// What a report says of the alignment or frame behind every result that was evaluated in one.
     pub(crate) fn behind(
         &self,
@@ -370,7 +477,7 @@ impl Poses {
         ctx: &HandlerCtx,
     ) -> Result<BTreeMap<Uuid, Behind>, HandlerError> {
         let mut ws = self.0.fold(view, ctx)?;
-        self.0.outdated(view, &mut ws)?;
+        self.0.outdated_results(view, &mut ws)?;
         let made = entities(view.project_events());
         let mut out = BTreeMap::new();
         for (result, on) in view.project_events().iter().flat_map(|(_, e)| crate::scan::evaluated_in(e.body())) {
@@ -404,7 +511,7 @@ impl Poses {
         ctx: &HandlerCtx,
     ) -> Result<BTreeMap<Uuid, &'static str>, HandlerError> {
         let mut ws = self.0.fold(view, ctx)?;
-        self.0.outdated(view, &mut ws)?;
+        self.0.outdated_results(view, &mut ws)?;
         Ok(ws.states.iter().map(|(id, s)| (*id, s.as_str())).collect())
     }
 }

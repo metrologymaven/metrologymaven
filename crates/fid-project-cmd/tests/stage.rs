@@ -448,7 +448,11 @@ fn command_definitions() {
     }
     let all = fid_project_cmd::command_defs().unwrap();
     let decls: Vec<CommandDecl> = all.iter().map(CommandDecl::from_def).collect();
-    assert_eq!(validate(&decls), vec![]);
+    // The kind `area` comes with the constructions; the catalogue of the whole program has it. Only the
+    // squares of a tangential fit are one.
+    let area: Vec<_> = validate(&decls).into_iter().map(|e| (e.command, e.field.unwrap_or_default())).collect();
+    let at = "/result_schema/properties/value/anyOf/1/properties/tangent/anyOf/1/properties/objective/x-quantity";
+    assert_eq!(area, [("project.show_value".to_string(), at.to_string())]);
 }
 
 #[test]

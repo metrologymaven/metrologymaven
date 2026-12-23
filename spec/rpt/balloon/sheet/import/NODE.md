@@ -18,7 +18,7 @@ cli: [fid report add-drawing-balloon, fid report list-drawing-balloon, fid repor
 mcp: [report_add_drawing_balloon, report_list_drawing_balloon, report_set_size_drawing_balloon]
 journal: [report.add_drawing_balloon@1, report.list_drawing_balloon@1, report.set_size_drawing_balloon@1]
 built_in: [fid-report]
-updated: 2026-12-14
+updated: 2026-12-23
 ---
 
 # RPT.BALLOON.SHEET.IMPORT: Drawing revision import and sheet coordinates
@@ -94,6 +94,7 @@ Brings a 2D drawing file into the project as a drawing revision made of sheets, 
 
 ## Open questions
 
+- **No handler yet:** nobody can run `report.add_drawing_balloon@1`, `report.list_drawing_balloon@1` or `report.set_size_drawing_balloon@1` from `fid`: `fid-compose` has no handler for them, and a call answers `handler not wired`.
 - `RPT.BALLOON.REG`: REQ-009 does not make the replay of the register safe against a size that was stated later. Its events do not hold the size of the sheet, and its replay uses the last one. If a scan gets a smaller size after its balloons were removed or moved to another sheet, or in a journal from before REQ-009, a balloon that was beyond the new edge makes the replay `DIVERGENT`. The events of adding and moving would have to hold the size.
 - REQ-009 counts the balloons of the register that the command is given. When the commands are wired and there is a register for each branch, the size of a sheet, which all branches share, must be checked against each of them.
 - **Cross-domain:** no node owns rendering vector PDF page content to pixels for on-screen ballooning (raised in `IO.REG.PLUGIN.DRAW`); vector PDF sheets have exact geometry but `image` is `None` until a renderer exists.

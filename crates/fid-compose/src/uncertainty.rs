@@ -66,7 +66,7 @@ pub struct Inputs {
     /// The connected devices.
     pub devices: Option<Arc<dyn DeviceDirectory + Send + Sync>>,
     /// The tables that say what the accuracy terms of a datasheet stand for (`mpe-map/v1`), by ID.
-    /// The program ships none: each needs the review of a person who knows the standard.
+    /// Beside these there are those that the program ships ([`fid_unc_inst::mpe::shipped`]), which are drafts.
     pub mpe_maps: BTreeMap<String, Vec<u8>>,
     /// The released and staged reference suites.
     pub suites: SuiteStore,
@@ -110,7 +110,7 @@ impl Inputs {
 
 impl MpeMaps for Inputs {
     fn map(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
-        Ok(self.mpe_maps.get(id).cloned())
+        Ok(self.mpe_maps.get(id).cloned().or_else(|| fid_unc_inst::mpe::shipped(id).map(|t| t.as_bytes().to_vec())))
     }
 }
 

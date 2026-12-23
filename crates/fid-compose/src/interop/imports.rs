@@ -66,26 +66,31 @@ fn decode(body: &CValue) -> Result<Vec<TreeEvent>, BusError> {
     Ok(events)
 }
 
-pub(crate) fn values<'a>(kind: &str, body: &'a CValue) -> Result<Vec<(EntityId, &'a CValue)>, BusError> {
+/// What an import brings into the state, each under its digest, with its kind.
+pub(crate) fn values<'a>(kind: &str, body: &'a CValue) -> Result<Vec<(EntityId, &'static str, &'a CValue)>, BusError> {
     let o = fields(body)?;
-    if text(fields(get(o, "record")?)?, "command")? != kind {
+    let record = fields(get(o, "record")?)?;
+    if text(record, "command")? != kind {
         return Err(failure("import command mismatch"));
     }
-    fields(get(o, "values")?)?
-        .iter()
-        .map(|(key, v)| {
-            let computed = if kind == tmf::IMPORT {
-                let bytes = mesh_blob(v)?;
-                Digest::from_bytes(fid_canon::digest_bytes(&bytes).0)
-            } else {
-                hash(v)?
-            };
-            if computed.as_str() != key {
-                return Err(failure("import payload mismatch"));
-            }
-            Ok((EntityId::new(key)?, v))
-        })
-        .collect()
+    let (provenance, digest) = (get(record, "provenance")?, text(record, "provenance_sha256")?);
+    if hash(provenance)?.as_str() != digest {
+        return Err(failure("import provenance mismatch"));
+    }
+    let held = if kind == tmf::IMPORT { BYTES_KIND } else { VALUE_KIND };
+    let values = fields(get(o, "values")?)?.iter().map(|(key, v)| {
+        let computed = if kind == tmf::IMPORT {
+            let bytes = mesh_blob(v)?;
+            Digest::from_bytes(fid_canon::digest_bytes(&bytes).0)
+        } else {
+            hash(v)?
+        };
+        if computed.as_str() != key {
+            return Err(failure("import payload mismatch"));
+        }
+        Ok((EntityId::new(key)?, held, v))
+    });
+    values.collect()
 }
 
 /// The record in the event of an import, by the digest of its provenance.

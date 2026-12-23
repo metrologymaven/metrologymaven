@@ -6,6 +6,7 @@ use crate::results::{Quantity, ResultFacts};
 use fid_bus::unit::{normalise, AuthoredLiteral};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kci::kci::sha256_digest;
+use fid_kunc::dist::UnitCode;
 use fid_kunc::uec::{assign, AssignInput, Basis, ContributorSource, RecordFacts, RecordTable, SourceClaim};
 use fid_kunc::{EvidenceClass, Expanded, Mark, Method, ModelRef, PrincipalKind, SourceKind, SourceRef, StatementParts};
 use fid_kunc::{Provenance, Uec0Reason, UncertaintyStatement};
@@ -301,9 +302,12 @@ impl InForce {
         standard(&self.statement).is_some_and(|u| others.any(|other| 2.0 * u < other))
     }
 
-    /// The sentence for [`Self::much_smaller`].
+    /// The sentence for [`Self::much_smaller`], and one for a length that no machine measures that well.
     pub fn warnings(&self) -> Vec<String> {
-        self.much_smaller().then(|| MUCH_SMALLER_TEXT.to_owned()).into_iter().collect()
+        let smaller = self.much_smaller().then(|| MUCH_SMALLER_TEXT.to_owned());
+        let expanded = self.statement.expanded().map(|e| e.value).or_else(|| self.statement.u_std().map(|u| 2.0 * u));
+        let length = expanded.filter(|_| self.statement.unit() == Some(UnitCode::Metre.as_str()));
+        smaller.into_iter().chain(length.and_then(|u| fid_kunc::plain::too_small(u, None))).collect()
     }
 }
 

@@ -674,7 +674,10 @@ fn result_schema() -> CValue {
     );
     closed(
         &["sources"],
-        obj([("sources", obj([("type", s("array")), ("items", source), ("description", s("Sorted by source ID."))]))]),
+        obj([
+            ("note", str_prop("Why there is no source, in a program that registers none.")),
+            ("sources", obj([("type", s("array")), ("items", source), ("description", s("Sorted by source ID."))])),
+        ]),
     )
 }
 
