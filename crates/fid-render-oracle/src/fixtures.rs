@@ -173,6 +173,14 @@ pub fn fixture(name: &str) -> Result<(Scene, ViewState), String> {
                 _ => &include_bytes!("../../../fixtures/viz/golden-cube/view.json")[..],
             };
             view = state::parse_canonical(bytes).map_err(|e| e.to_string())?;
+            if name == "cube-clipbox" {
+                // A card rounds corners to 1/256 of a pixel, so a pixel centre that is nearer to an edge than half of
+                // that may be on either side of it. Here one was 1/5000 of a pixel beside an edge of the box. From
+                // this eye none is nearer than 1/240 to any edge.
+                for (x, by) in view.camera.eye_m.iter_mut().zip([0.051, 0.025, 0.049]) {
+                    *x += by;
+                }
+            }
             scene.meshes.push(cube());
         }
         // Legend colours on the faces that look away from the light, one face beyond its range.
