@@ -62,14 +62,30 @@ impl Axis {
         }
         Ok(Self { point, dir: unit(dir) })
     }
+    /// `x,y,z:dx,dy,dz`: a point of the axis, whose coordinates are lengths, and its direction, which has no unit.
+    /// A length without a unit is in metres, as in every stored command.
     pub fn parse(text: &str) -> Result<Self, AnimError> {
-        let triple = |s: &str| -> Option<Point> {
-            let values =
-                s.split(',').map(|v| Decimal::parse(v.trim()).ok()?.to_f64().ok()).collect::<Option<Vec<_>>>()?;
-            values.try_into().ok()
+        let number = |s: &str| Decimal::parse(s.trim()).ok()?.to_f64().ok();
+        let length = |s: &str| {
+            let s = s.trim();
+            // The longer names first: a millimetre ends like a metre.
+            let units = [("mm", 1e3), ("cm", 1e2), ("um", 1e6), ("\u{b5}m", 1e6), ("\u{3bc}m", 1e6), ("m", 1.)];
+            match units.iter().find_map(|(unit, per_m)| Some((s.strip_suffix(unit)?, per_m))) {
+                Some((digits, per_m)) => Some(number(digits)? / per_m),
+                None => match s.strip_suffix("in") {
+                    Some(digits) => Some(number(digits)? * 0.0254),
+                    None => number(s),
+                },
+            }
+        };
+        let triple = |s: &str, read: &dyn Fn(&str) -> Option<f64>| -> Option<Point> {
+            s.split(',').map(read).collect::<Option<Vec<_>>>()?.try_into().ok()
         };
         let (point, dir) = text.split_once(':').ok_or(AnimError::InvalidAxis)?;
-        Self::new(triple(point).ok_or(AnimError::InvalidAxis)?, triple(dir).ok_or(AnimError::InvalidAxis)?)
+        Self::new(
+            triple(point, &length).ok_or(AnimError::InvalidAxis)?,
+            triple(dir, &number).ok_or(AnimError::InvalidAxis)?,
+        )
     }
 }
 

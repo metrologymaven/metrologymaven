@@ -158,8 +158,9 @@ fn animation() -> Spec {
             &["width", "height"],
             [
                 ("turntable", field("boolean", "Turn the start view about an axis.")),
-                ("axis", field("string", "Turntable axis in metres as x,y,z:dx,dy,dz.")),
-                ("angle", field("string", "Total turntable angle in decimal degrees.")),
+                ("axis", field("string", "Turntable axis: a point of it and its direction, for example 10mm,0mm,5mm:0,0,1. Units: m, cm, mm, um, \
+                         in. In a stored command a number without a unit is in metres; the command line asks for the unit.")),
+                ("angle", field("string", "Total turntable angle in degrees, a number without a unit, for example 360.")),
                 ("frames", count(1., 1e9, "Number of turntable frames, at most 3600.")),
                 (
                     "start_view",

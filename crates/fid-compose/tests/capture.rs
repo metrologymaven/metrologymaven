@@ -345,6 +345,11 @@ fn the_command_lines_of_the_nodes_work() {
     let image = text_at(&run(shot, Outcome::Committed).result.unwrap(), &["image_digest"]).unwrap();
     assert_eq!(&object(&dir, &image)[1..4], b"PNG");
     run("capture take-screenshot --view fit:front --width 64 --height 48", Outcome::Committed);
+    // A length without a unit is refused with an example, before anything runs.
+    let bare = "capture render-animation --turntable --axis 0.01,0,0:0,0,1 --width 64 --height 48 --frames 2";
+    let said = format!("{:?}", run(bare, Outcome::Failed));
+    assert!(said.contains("the length 0.01 has no unit") && said.contains("10mm,0mm,5mm:0,0,1"), "{said}");
+    run(&bare.replace("0.01,0,0:", "10mm,0,-0.5in:"), Outcome::Committed);
     let turn = "capture render-animation --turntable --axis 0,0,0:0,0,1 --angle 360 --width 320 --height 240";
     let e = run(&format!("{turn} --frames 36"), Outcome::Committed);
     let V::Arr(frames) = &manifest(&dir, &e)["frames"] else { panic!() };
@@ -361,8 +366,8 @@ fn the_command_lines_of_the_nodes_work() {
     let e = run("capture export-media --root exports --items all", Outcome::Committed);
     let V::Obj(result) = e.result.unwrap() else { panic!() };
     let V::Arr(files) = &result["files"] else { panic!() };
-    // Two pictures and two sequences with their manifests, a video segment with its own, the journal.
-    assert_eq!(files.len(), 4 + 37 + 3 + 2 + 1);
+    // Two pictures and three sequences with their manifests, a video segment with its own, the journal.
+    assert_eq!(files.len(), 4 + 37 + 3 + 3 + 2 + 1);
     for f in files {
         let bytes = std::fs::read(base.join("out").join(text_at(f, &["name"]).unwrap())).unwrap();
         let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);

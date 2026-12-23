@@ -30,6 +30,17 @@ pub(crate) fn alias<'a>(
     }
 }
 
+/// Refuses a value that somebody could read in another unit than the program does. `None`: nothing to refuse.
+pub(crate) fn refusal(cmd: &str, param: &CliParam, value: &str) -> Option<String> {
+    if (cmd, param.name.as_str()) != ("capture.render_animation@1", "axis") {
+        return None;
+    }
+    let point = value.split(':').next().unwrap_or_default();
+    // Zero is zero in every unit.
+    let bare = point.split(',').map(str::trim).find(|v| v.parse::<f64>().is_ok_and(|x| x != 0.))?;
+    Some(format!("parameter `axis`: the length {bare} has no unit. For example 10mm,0mm,5mm:0,0,1, where the direction after the colon has none"))
+}
+
 /// Bare SI values are allowed only for these explicitly defined scan
 /// parameters. Decimal syntax is still checked by the standard parser.
 pub(crate) fn quantity(cmd: &str, param: &CliParam, value: &str) -> String {
