@@ -493,8 +493,7 @@ fn no_rough_move_is_advised_where_the_scan_lies_close() {
     // Whoever moves it all the same learns whether that was worse.
     commit(session, "align.run_prealign@1", &[("measured", s(&scan)), ("reference", s(&block))]);
     let rough = said(session, "placed-one-side-rough");
-    let rms =
-        |said: &str| said.split(" mm on average").next().unwrap().rsplit(' ').next().unwrap().parse::<f64>().unwrap();
+    let rms = |said: &str| said.split(" mm RMS").next().unwrap().rsplit(' ').next().unwrap().parse::<f64>().unwrap();
     let is_worse = rms(&close) < 0.5 * rms(&rough);
     eprintln!("{close}\n{rough}");
     assert_eq!(rough.contains("undo the rough move"), is_worse, "{rough}");
@@ -585,4 +584,26 @@ fn the_keys_are_told_why_a_place_has_no_value() {
     }
     assert!(session.scene().0.meshes.is_empty());
     assert!(read(&mut session, "placed-nothing").starts_with("There is nothing in the middle of the view"));
+}
+
+/// The steps of the bar stand still, whatever their states say.
+#[test]
+fn the_steps_stay_where_they_are() {
+    let (_project, mut session, [block, scan, scan2]) = parts("placed-still");
+    let steps = |session: &mut Session, name: &str| {
+        let shown = still(session, &mut View3d::cpu(), [1440, 900]);
+        keep(name, &shown);
+        let ids = ["import", "surface", "fit", "compare", "report"];
+        ids.map(|id| shown.frame.bounds[&format!("viz.rail/{id}/start")])
+    };
+    let before = steps(&mut session, "placed-still-before");
+    commit(&mut session, "align.run_prealign@1", &[("measured", s(&scan)), ("reference", s(&block))]);
+    assert_eq!(steps(&mut session, "placed-still-failed"), before);
+    let made = fit(&mut session, &scan, &block);
+    compare(&mut session, COMPARE, &scan, &block, &made);
+    assert_eq!(steps(&mut session, "placed-still-partly"), before);
+    fit(&mut session, &scan2, &block);
+    let after = steps(&mut session, "placed-still-again");
+    eprintln!("{after:?}");
+    assert_eq!(after, before);
 }

@@ -396,6 +396,13 @@ fn an_inverted_scan_is_no_second_surface() {
     assert_eq!(drawn(session, [&block, &a, &x]), [false, false, true]);
     eye(session, &a);
     assert_eq!(drawn(session, [&a, &x]), [true, false]);
+    // It stays readable, on the scan and among the results, as long as it is so.
+    session.activate(&format!("viz.tree/{x}"));
+    let detail =
+        said(session, "one-place-inverted-details", "Inside out: the triangles of this scan face the other way");
+    assert_eq!(detail.len(), 1);
+    session.activate(&format!("viz.tree/{a}"));
+    assert!(said(session, "one-place-inverted-other", "Inside out: ").is_empty());
     // The next right one takes its place as well, and nothing is said twice.
     fit(session, &b, &block);
     assert_eq!(drawn(session, [&a, &b, &x]), [false, true, false]);
@@ -621,4 +628,126 @@ fn comparisons_are_results() {
     session.activate(&format!("viz.findings/compared_{at}"));
     assert_eq!(drawn(session, [&a, &b]), [true, false]);
     assert!(session.selection().contains(&a));
+}
+
+/// The message after a fit has the next step as a button, for the same two parts.
+#[test]
+fn a_fit_that_fails_offers_the_step_that_helps() {
+    let make = |folder: &Path| {
+        stepped(&folder.join("block.3mf"), 0., [0.; 3], 0.);
+        stepped(&folder.join("near.3mf"), 0.5, [0.6, -0.4, 0.3], 0.2);
+        stepped(&folder.join("turned.3mf"), 180., [150., 60., 8.], 0.2);
+        // Nothing of it lies near the target.
+        stepped(&folder.join("away.3mf"), 0., [4000., 0., 0.], 0.2);
+    };
+    let (_project, mut session, [block, near, turned, away]) =
+        opened("one-place-next-step", ["block", "near", "turned", "away"], make);
+    let session = &mut session;
+    let next = |session: &mut Session, name: &str| {
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        keep(name, &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        ax.get_str("viz.notice/next").map(|n| n.name.clone())
+    };
+    fit(session, &near, &block);
+    assert_eq!(next(session, "one-place-step-compare").as_deref(), Some("Compare a scan with its target"));
+    session.activate("viz.notice/next");
+    assert_eq!(value(session, "actual"), Some("near.3mf".into()));
+    session.close_dialog();
+    fit(session, &turned, &block);
+    let rough = Some("Move a scan roughly onto its target");
+    assert_eq!(next(session, "one-place-step-rough").as_deref(), rough);
+    session.activate("viz.notice/next");
+    let is = |label: &str| Some(label.to_string());
+    assert_eq!([value(session, "measured"), value(session, "reference")], [is("turned.3mf"), is("block.3mf")]);
+    session.key(Key::Enter, Default::default());
+    assert_eq!(next(session, "one-place-step-fit").as_deref(), Some("Fit a scan to its target"));
+    // One whose fit cannot even begin: the words of a person in place of a code, and the same button.
+    session.run_in_background(|| {});
+    let args = [("measured".to_string(), s(&away)), ("reference".to_string(), s(&block))];
+    session.open_form(&CommandId::parse(FIT).unwrap(), &BTreeMap::from(args));
+    session.key(Key::Enter, Default::default());
+    session.finish();
+    assert_eq!(next(session, "one-place-step-away").as_deref(), rough);
+    let told = said(session, "one-place-step-away", "it lies too far from its target");
+    assert!(!told.is_empty() && told.iter().all(|t| !t.contains('_')), "{told:?}");
+    assert!(said(session, "one-place-step-away", "unobservable").is_empty());
+    session.activate("viz.notice/next");
+    assert_eq!([value(session, "measured"), value(session, "reference")], [is("away.3mf"), is("block.3mf")]);
+}
+
+/// The button takes the last change back.
+#[test]
+fn the_last_change_is_taken_back_with_one_press() {
+    let (project, mut session, [block, a, _, _]) = opened("one-place-undo", ["block", "a", "b", "c"], blocks);
+    fit(&mut session, &a, &block);
+    assert!(!said(&mut session, "one-place-before-undo", "was moved onto").is_empty());
+    let before = project.entries();
+    session.activate("viz.viewport/undo");
+    assert_eq!(project.entries(), before + 1);
+    assert!(said(&mut session, "one-place-after-undo", "was moved onto").is_empty());
+}
+
+/// A scan that lies far away from what the view shows is in the picture as soon as it is there.
+#[test]
+fn a_part_that_is_added_out_of_view_is_shown() {
+    let make = |folder: &Path| {
+        block(&folder.join("near.3mf"), None);
+        stepped(&folder.join("far.3mf"), 0., [900., 0., 0.], 0.);
+    };
+    let (_project, mut session, [near, far]) = opened("one-place-far", ["near", "far"], make);
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    keep("one-place-far", &shown);
+    assert_eq!(drawn(&session, [&near, &far]), [true, true]);
+    let camera = session.camera().anim.as_ref().map_or(session.camera().live, |a| a.end);
+    // The target of the view is between the two, which are 900 mm apart.
+    assert!((0.2..0.8).contains(&camera.target_m[0]), "{:?}", camera.target_m);
+}
+
+/// With one part the window says what comes next, and with two it does not any more.
+#[test]
+fn after_the_first_part_the_window_asks_for_the_other_one() {
+    let (project, mut session, _) = opened("one-place-alone", ["block"], |f| block(&f.join("block.3mf"), None));
+    let words = "Next: import the other part too, the scan or its target";
+    assert_eq!(said(&mut session, "one-place-alone", words).len(), 1);
+    block(&project.0.join("files/scan.3mf"), Some(0.2));
+    commit(&mut session, "import.mesh_3mf@1", &[("source", s("root:part/scan.3mf"))]);
+    assert!(said(&mut session, "one-place-not-alone", words).is_empty());
+}
+
+/// The key of the first comparison takes a part of the view, and the part is then drawn beside it with the
+/// whole scale; who has turned the view meanwhile keeps what they look at.
+#[test]
+fn the_part_stands_beside_the_key() {
+    for turned in [false, true] {
+        let name = if turned { "one-place-key-turned" } else { "one-place-key" };
+        let (_project, mut session, [target, a]) = opened(name, ["block", "a"], |f| {
+            block(&f.join("block.3mf"), None);
+            block(&f.join("a.3mf"), Some(0.2));
+        });
+        let by = fit(&mut session, &a, &target);
+        still(&mut session, &mut View3d::cpu(), [1280, 720]);
+        if turned {
+            session.drag(fid_desktop::session::Drag::Orbit, 60., 0.);
+        }
+        let before = session.camera().live;
+        compare(&mut session, &a, &target, &by);
+        let shown = still(&mut session, &mut View3d::cpu(), [1280, 720]);
+        keep(name, &shown);
+        assert_eq!(session.camera().live == before, turned);
+        let bins = shown.frame.bounds.keys().filter(|id| id.starts_with("viz.viewport/key_bin_")).count();
+        assert_eq!(bins, 9);
+        // The leftmost place of the part in the picture.
+        let slot = shown.frame.viewports[0].rect;
+        let key = shown.frame.bounds["viz.viewport/key"];
+        let left = session
+            .scene()
+            .0
+            .meshes
+            .iter()
+            .flat_map(|m| m.vertices.iter())
+            .filter_map(|v| session.place_in_view(v.position))
+            .fold(f64::INFINITY, |left, [x, _]| left.min(x));
+        assert!(turned || f64::from(slot.x) + left >= f64::from(key.right()), "{left} {key:?}");
+    }
 }

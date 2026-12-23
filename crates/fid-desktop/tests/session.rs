@@ -494,11 +494,17 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     // The details of the field, with the IDs and digests that the other panels leave out.
     let field = ids.last().unwrap();
     session.activate(&format!("viz.tree/{field}"));
+    // They are for whoever helps, so a person has to ask for them.
+    let shown = still(&mut session, &mut view, [1280, 800]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert_eq!(ax.get_str("viz.details/made_by").unwrap().name, "Made by: Compare two scans");
+    assert!(["id", "command", "journal_head"].iter().all(|id| ax.get_str(&format!("viz.details/{id}")).is_none()));
+    session.activate("viz.details/support");
     let shown = still(&mut session, &mut view, [1280, 800]);
     let ax = session.ax_tree(&shown.frame).unwrap();
     let line = |id: &str| ax.get_str(&format!("viz.details/{id}")).unwrap().name.clone();
     assert_eq!(line("shown_as"), "Shown as: Deviation from Nominal");
-    assert_eq!(line("command"), "Made by: compare.surface_actual@1");
+    assert_eq!(line("command"), "Command: compare.surface_actual@1");
     assert_eq!(line("from"), "Made from: Scan / Surface, Nominal / With oriented normals");
     assert_eq!(line("id"), format!("ID: {field}"));
     assert!(line("journal_head").starts_with("Journal: "));
@@ -1185,6 +1191,7 @@ fn the_details_scroll_by_keys() {
     let size = [640, 400];
     let row = session.tree().shown().next().unwrap().to_string();
     session.activate(&format!("viz.tree/{row}"));
+    session.activate("viz.details/support");
     let shown = still(&mut session, &mut view, size);
     let button = "viz.details/element".to_string();
     assert!(session.ax_tree(&shown.frame).unwrap().focusable_order().iter().any(|w| w.as_str() == button));

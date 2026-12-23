@@ -44,6 +44,11 @@ impl Places {
         wanted.iter().chain(&other).find_map(of)
     }
 
+    /// The place of an approved folder, by its name, to show it in the program of the system for files.
+    pub fn folder(&self, name: &str) -> Option<&Path> {
+        self.0.iter().find(|p| p.name == name).map(|p| p.path.as_path())
+    }
+
     /// The projects that lie in the folders for projects, by handle and by the name of their folder. It reads the
     /// disk, which can take a while on a drive that sleeps.
     pub fn projects(&self) -> Vec<(String, String)> {

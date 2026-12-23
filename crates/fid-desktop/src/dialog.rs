@@ -2,6 +2,7 @@
 //! Every command of the registry can be run from here; the bus decides what it allows.
 use crate::guide::{Fitted, Offered};
 use crate::input::{Key, Mods};
+use crate::plain::plain;
 use crate::{scale, DesktopError};
 use fid_canon::CValue;
 use fid_registry::{pred::Value, Catalogue};
@@ -51,6 +52,13 @@ pub(crate) enum Step {
     Done(Box<Envelope>),
 }
 
+/// Whether a fit could not even begin, because too little of the scan lies near its target.
+pub(crate) fn lies_too_far(reply: &Envelope) -> bool {
+    let codes = ["unobservable_step", "insufficient_correspondences", "singular_step"];
+    reply.command_id.starts_with("align.run_bestfit")
+        && reply.error.as_ref().is_some_and(|e| codes.iter().any(|code| e.message.contains(code)))
+}
+
 /// Says why a file was not taken in, in words and at its field. Every other refusal keeps the words that it has.
 fn explain(form: &mut CommandForm, reply: &Envelope, names: &[(String, String)], text: &dyn UiText) {
     use fid_surface::ErrorCode;
@@ -61,6 +69,10 @@ fn explain(form: &mut CommandForm, reply: &Envelope, names: &[(String, String)],
     {
         let words = crate::names::say(text, "desktop.export.exists", &fid_shell::Args::new());
         form.explain_refusal("name", &words);
+        return;
+    }
+    if lies_too_far(reply) {
+        form.explain_refusal("", &crate::names::say(text, "desktop.fit.too_far", &fid_shell::Args::new()));
         return;
     }
     if !form.command().name().starts_with("import.")
@@ -150,6 +162,10 @@ pub(crate) struct Dialogs {
     unit: Option<String>,
     /// The form asks which part is the scan and which its target, as nothing says it.
     asks: bool,
+    /// What stood in the form that is open, by the plain words shown for it.
+    was: BTreeMap<String, String>,
+    /// The commands whose own name has technical words.
+    technical: Vec<CommandId>,
 }
 
 use crate::session::lock;
@@ -190,7 +206,9 @@ impl Dialogs {
         let scope = PaletteScope::for_namespaces(names).with_include_cli(true);
         let index = PaletteIndex::from_manifest_bytes(manifest, &scope).map_err(|e| shell(&e))?;
         let offered = index.commands().iter().filter(|c| !crate::guide::WITHHELD.contains(&c.command.name()));
-        let offered = offered.cloned().collect();
+        let offered: Vec<_> = offered.cloned().collect();
+        let differs = |c: &&PaletteCommandDef| plain(&c.fallback_title, &|_| None) != c.fallback_title;
+        let technical = offered.iter().filter(differs).map(|c| c.command.clone()).collect();
         let index = PaletteIndex::from_commands(index.manifest_digest(), offered, &scope).map_err(|e| shell(&e))?;
         Ok(Self {
             palette: Arc::new(Mutex::new(CommandPalette::new(index, RecencyList::new()))),
@@ -209,6 +227,8 @@ impl Dialogs {
             sizes: BTreeMap::new(),
             unit: None,
             asks: false,
+            was: BTreeMap::new(),
+            technical,
         })
     }
 
@@ -289,6 +309,12 @@ impl Dialogs {
                 ..simple.map_err(|e| DesktopError::Shell(e.to_string()))?
             };
         }
+        self.was.clear();
+        let title = |id: &str| {
+            let def = palette.index().get(&CommandId::parse(id).ok()?)?;
+            Some(plain(&def.fallback_title, &|_| None))
+        };
+        crate::plain::form(&mut spec.root, &title, &mut self.was);
         let (mut help, mut filled) = crate::guide::help(command, spec.top_level_fields(), elements, fits, args);
         crate::guide::output(command, spec.top_level_fields(), out, args, (&mut help, &mut filled));
         let mut form =
@@ -351,21 +377,57 @@ impl Dialogs {
     /// The name of a command in words, or its ID.
     pub fn title(&self, command: &CommandId, text: &dyn UiText) -> String {
         let palette = lock(&self.palette);
-        let Some(def) = palette.index().get(command) else { return command.to_string() };
+        let Some(def) = palette.index().get(command) else {
+            // It is not offered here, but can stand in a project or in a refusal.
+            let words = plain(&command.name().replace(['.', '_'], " "), &|_| None);
+            let mut letters = words.chars();
+            return letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+        };
         let said = text.message(&def.title_id, &fid_shell::Args::new());
         // A catalogue without the name gives its ID in brackets.
         if said.starts_with('[') {
-            return def.fallback_title.clone();
+            return plain(&def.fallback_title, &|_| None);
         }
         said.into_owned()
     }
 
+    /// A text of the program in plain words, with commands by their names.
+    pub(crate) fn plain(&self, said: &str, text: &dyn UiText) -> String {
+        let title = |id: &str| {
+            let command = CommandId::parse(id).ok()?;
+            lock(&self.palette).index().get(&command)?;
+            Some(self.title(&command, text))
+        };
+        plain(said, &title)
+    }
+
+    /// The technical words behind the plain ones that the dialogs show now, for the hint under the pointer.
+    pub(crate) fn originals(&self, text: &dyn UiText) -> BTreeMap<String, String> {
+        let titles = self.technical.iter().filter_map(|command| {
+            let was = lock(&self.palette).index().get(command)?.fallback_title.clone();
+            Some((self.title(command, text), was))
+        });
+        self.was.clone().into_iter().chain(titles).collect()
+    }
+
     /// Shows in the form why the bus refused it.
     pub fn refused(&self, reply: &Envelope, text: &dyn UiText) {
+        let mut said = reply.clone();
+        if let Some(error) = &mut said.error {
+            error.message = self.plain(&error.message, text);
+        }
         if let Some(form) = lock(&self.form).as_mut() {
-            form.apply_bus_envelope(reply, text);
+            form.apply_bus_envelope(&said, text);
             explain(form, reply, &self.names, text);
         }
+    }
+
+    /// The scan and the target of the form, as entries for another one.
+    pub fn parts(&self) -> BTreeMap<String, CValue> {
+        let form = lock(&self.form);
+        let names = ["measured", "reference"].map(str::to_string);
+        let parts = form.as_ref().map(pair).unwrap_or_default();
+        names.into_iter().zip(parts).filter_map(|(name, id)| Some((name, CValue::Str(id?)))).collect()
     }
 
     pub fn palette_index(&self) -> PaletteIndex {
@@ -399,6 +461,18 @@ impl Dialogs {
             _ => {}
         }
         Ok(Step::Stay)
+    }
+
+    /// Goes up or down in the list, as the wheel does: the line that is chosen stays in view.
+    pub fn scroll_palette(&self, lines: f32) {
+        let mut palette = lock(&self.palette);
+        for _ in 0..(lines.abs().ceil() as usize).min(PALETTE_ROWS) {
+            if lines < 0. {
+                palette.move_selection_down();
+            } else {
+                palette.move_selection_up();
+            }
+        }
     }
 
     /// Runs a command of the palette, or opens its form when it takes arguments.
@@ -588,9 +662,7 @@ impl Dialogs {
         let differ = differ.and_then(|(a, b)| crate::guide::sizes_differ(a, b, self.unit.as_deref()));
         let left = fit.filter(|f| is_of(f)).and_then(|f| crate::guide::length_said(f.poor?, self.unit.as_deref()));
         let left = left.map(|usual| {
-            format!(
-                "But after this fit they are still {usual} apart on average (RMS). Check that they are the same part"
-            )
+            format!("But after this fit they are still {usual} apart (RMS). Check that they are the same part")
         });
         form.set_caution(differ.or(left));
         let ask = |is_next: bool, asked: &'static str, usual: &'static str| {

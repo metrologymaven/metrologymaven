@@ -168,10 +168,12 @@ fn the_workflow_bar_follows_the_project_and_opens_forms() {
     // The first entry of a project cannot be undone.
     commit(&mut session, "project.create_part@1", &[("label", s("P"))]);
     points(&mut session, "Scan", sheet(4, |_, _| 0.));
-    assert_eq!(states(&session), [Done, Todo, Todo, Todo, Todo]);
+    // One part alone is half an import: there is nothing yet to compare it with.
+    assert_eq!(states(&session), [Todo; 5]);
+    assert!(session.rail().statuses()[0].partly);
     let undo = session.submit("journal.undo@1", obj(&[])).unwrap();
     assert_eq!(undo.outcome, fid_surface::Outcome::Committed, "{undo:?}");
-    assert_eq!(states(&session), [Todo; 5]);
+    assert!(!session.rail().statuses()[0].partly);
     session.submit("journal.redo@1", obj(&[])).unwrap();
     let entries = project.entries();
     let shown = see(&mut session, "rail");
@@ -184,6 +186,8 @@ fn the_workflow_bar_follows_the_project_and_opens_forms() {
     assert_eq!(project.entries(), entries);
     session.key(Key::Escape, Mods::default());
 
+    // Without the first points, which nothing is compared with.
+    session.submit("journal.undo@1", obj(&[])).unwrap();
     compared(&mut session);
     assert_eq!(
         states(&session),

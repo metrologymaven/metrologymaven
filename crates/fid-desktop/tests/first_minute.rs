@@ -562,6 +562,8 @@ fn a_report_comes_out_without_an_id() {
     assert_eq!(step(&session), fid_shell::StepState::Done);
     assert_eq!(session.dialog(), None, "{:?}", ax.iter().map(|n| &n.name).collect::<Vec<_>>());
     assert!(ax.iter().any(|n| n.name == "Saved as Report.pdf in the folder work"));
+    // Where that is can be seen with one press.
+    assert_eq!(ax.get_str("viz.notice/next").unwrap().name, "Show the folder work");
     let pdf = std::fs::read(project.0.join("Report.pdf")).unwrap();
     assert!(pdf.starts_with(b"%PDF") && pdf.len() > 2000, "{}", pdf.len());
     if let Some(dir) = std::env::var_os("FID_DESKTOP_SHOTS") {

@@ -268,7 +268,7 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     }
 
     // The fit asks which of the two is the scan, with the list of the file names open. The other one is the target.
-    person.click(415, 20);
+    person.click(499, 20);
     person.see("scan asked", has_bar);
     person.press(DOWN);
     person.press(DOWN);
@@ -277,11 +277,11 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     let before = person.see("fit ready", has_bar);
     person.press(RETURN);
     // The step of the bar changes to done, and the message lies over the tools of the view.
-    let step = [440, 8, 70, 24];
+    let step = [531, 8, 106, 24];
     person.see("fitted", |s| part(s, step) != part(&before, step) && shows_body(s));
 
     // The comparison needs no entry any more, and has its colours and its key at once.
-    person.click(582, 20);
+    person.click(690, 20);
     person.see("comparison ready", has_bar);
     person.press(RETURN);
     let compared = person.see("colours and key", |s| shows_colours(s) && shows_key(s));
@@ -295,7 +295,7 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     };
     person.see("highest place", |s| near(s) > 1500 && part(s, middle).iter().filter(|p| **p == [0; 3]).count() > 40);
     // And back to the whole part.
-    person.click(630, 102);
+    person.click(690, 102);
     let whole = person.see("whole part", |s| shows_colours(s) && shows_key(s));
 
     // Whoever asks for it to be saved is told that it is.
@@ -303,7 +303,7 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     let saved = person.see("saved", |s| s != whole.as_slice());
 
     // The report: its title is there, then the form that saves it, and three keys are all it takes.
-    person.click(750, 20);
+    person.click(894, 20);
     let title = person.see("report title", |s| has_bar(s) && s != saved.as_slice());
     person.press(RETURN);
     let form = person.see("report made", |s| has_bar(s) && part(s, VIEW) != part(&title, VIEW) && idle(s));
@@ -321,7 +321,7 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     person.see("start again", light);
     person.click(500, 360);
     person.see("opened again", |s| shows_colours(s) && shows_key(s));
-    person.click(630, 102);
+    person.click(690, 102);
     let again = person.see("whole part again", |s| shows_colours(s) && shows_key(s));
     let differ = part(&whole, VIEW).iter().zip(part(&again, VIEW)).filter(|(a, b)| **a != *b).count();
     assert!(differ * 200 < VIEW[2] * VIEW[3], "{differ} places of the view are not what they were");
@@ -414,7 +414,7 @@ fn follow_the_advice(person: &mut Person, red: impl Fn(&[[u8; 3]]) -> bool) {
     // The step stays failed: a rough move is no fit.
     let rough =
         person.see("moved roughly", |s| idle(s) && red(s) && shows_body(s) && part(s, VIEW) != part(&before, VIEW));
-    person.click(415, 20);
+    person.click(499, 20);
     person.see("fit again ready", has_bar);
     person.press(RETURN);
     person.see("fitted", |s| idle(s) && !red(s) && shows_body(s) && part(s, VIEW) != part(&rough, VIEW));
@@ -451,22 +451,21 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
         person.press(RETURN);
     };
     // The fit alone ends nowhere, and its step says so.
-    person.click(415, 20);
+    person.click(499, 20);
     choose(person, 1);
     person.see("fit ready", has_bar);
-    let step = [440, 8, 240, 24];
+    let step = [531, 8, 106, 24];
     let red = |s: &[[u8; 3]]| part(s, step).iter().filter(|p| p[0] > 120 && p[1] < 60 && p[2] < 90).count() > 40;
     person.press(RETURN);
     person.see("fit failed", red);
     follow_the_advice(person, red);
-    // The next step has moved in the bar, because the step before it has more to say.
-    person.click(716, 20);
+    person.click(690, 20);
     person.see("comparison ready", has_bar);
     person.press(RETURN);
     person.see("first compared", |s| shows_colours(s) && shows_key(s));
 
     // The second scan, which was imported last: its fit and its comparison need no entry.
-    person.click(415, 20);
+    person.click(499, 20);
     person.see("second fit ready", has_bar);
     person.press(RETURN);
     let alone = |s: &[[u8; 3]]| !red(s) && !shows_colours(s) && shows_body(s);
@@ -476,7 +475,7 @@ fn ac29_a_turned_scan_and_a_second_one_end_in_the_right_place() {
         follow_the_advice(person, red);
         person.see("second fitted at last", alone);
     }
-    person.click(716, 20);
+    person.click(690, 20);
     person.see("second comparison ready", has_bar);
     person.press(RETURN);
     person.see("second compared", |s| shows_colours(s) && shows_key(s));

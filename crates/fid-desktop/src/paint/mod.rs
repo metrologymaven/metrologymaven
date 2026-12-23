@@ -148,6 +148,8 @@ pub struct Look<'a> {
     pub hover: Option<&'a str>,
     /// The names in the project, so that one that is cut can still be told from the others.
     pub names: &'a [String],
+    /// The technical words behind the plain ones, by what is shown, for the hint under the pointer.
+    pub originals: &'a BTreeMap<String, String>,
 }
 
 /// What a window shows, from the bottom up.
@@ -247,7 +249,8 @@ struct Painter<'a> {
     signed: bool,
     /// The form fields with an entry that is missing or wrong.
     wrong: BTreeSet<String>,
-    /// The texts that were cut, whole, and where they stand.
+    /// What the hint under the pointer says, and where: a text that was cut, whole, and the technical words
+    /// behind plain ones.
     cut: Vec<(Rect, String)>,
 }
 
@@ -284,10 +287,13 @@ impl Painter<'_> {
     /// Text on one line, centred in the height of `rect` and cut with an ellipsis.
     fn label(&mut self, text: &str, face: Face, px: f32, rect: Rect, colour: Rgb8, clip: Rect) {
         let most = rect.w + 0.5;
+        let was = self.look.originals.get(text);
         let shown = if self.fonts.width(face, px, text) <= most {
+            self.cut.extend(was.map(|was| (rect.intersect(clip), was.clone())));
             text.to_string()
         } else {
-            self.cut.push((rect.intersect(clip), text.to_string()));
+            let whole = was.map_or_else(|| text.to_string(), |was| format!("{text} ({was})"));
+            self.cut.push((rect.intersect(clip), whole));
             let fonts = &*self.fonts;
             crate::names::cut(text, self.look.names, fonts.dots(face), |t| fonts.width(face, px, t) <= most)
         };
@@ -450,13 +456,14 @@ impl Painter<'_> {
         let (edge, under) = (self.colour(UiStyleToken::BorderStrong), self.colour(UiStyleToken::SurfaceRaised));
         self.canvas.fill(rect.inset(-2. * d.unit), edge, window);
         self.canvas.fill(rect, under, window);
+        // Its button lies over it.
+        self.hits.push(Hit { panel: None, target: Target::Notice, rect });
         self.panel(content, rect);
         self.panel = None;
-        self.hits.push(Hit { panel: None, target: Target::Notice, rect });
         self.bounds.insert(id.as_str().to_string(), rect);
     }
 
-    /// The whole text of what is under the pointer, below it, when it was cut.
+    /// What there is to say about the text under the pointer, below it.
     fn tip(&mut self, window: Rect) {
         let Some(at) = self.look.hover.and_then(|id| self.bounds.get(id)).copied() else { return };
         let within =

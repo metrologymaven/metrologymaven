@@ -28,6 +28,8 @@ pub(crate) struct Selected {
     /// follow.
     pub state: Option<ElementState>,
     pub made: Option<Made>,
+    /// The name of the command that made it.
+    pub made_by: Option<String>,
     /// The names of what it was made from.
     pub from: Vec<String>,
     /// What a reader must know before trusting it: the message of the line and its value.
@@ -83,10 +85,38 @@ pub(crate) struct Shown {
     pub answer: Option<(String, String)>,
     /// The selected element can be removed.
     pub removable: bool,
+    /// Whether the identifiers are on show, which nobody needs but whoever helps.
+    pub support_open: bool,
 }
 
 /// The most lines of an answer that the panel holds.
 const MAX_ANSWER_LINES: usize = 500;
+
+/// The name of a part of an answer, in words.
+fn named(key: &str) -> String {
+    crate::plain::plain(&key.replace('_', " "), &|_| None)
+}
+
+/// What an answer says, on one line: its values without the identifiers, which say nothing to a person, and
+/// the lists by their length.
+pub(crate) fn brief(v: &CValue) -> String {
+    let is_code = |s: &str| s.starts_with("sha256:") || s.parse::<fid_uuid::Uuid>().is_ok();
+    let one = |v: &CValue| match v {
+        CValue::Null => None,
+        CValue::Str(s) if s.is_empty() || is_code(s) => None,
+        CValue::Str(s) => Some(s.clone()),
+        CValue::Bool(b) => Some(if *b { "yes" } else { "no" }.to_string()),
+        CValue::Arr(all) => Some(all.len().to_string()),
+        CValue::Obj(_) => None,
+        other => fid_canon::to_canonical_bytes(other).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+    };
+    match v {
+        CValue::Obj(o) => {
+            o.iter().filter_map(|(k, v)| Some(format!("{}: {}", named(k), one(v)?))).collect::<Vec<_>>().join(", ")
+        }
+        other => one(other).unwrap_or_default(),
+    }
+}
 
 /// A result as indented lines, for reading, and whether some of it was left out.
 pub(crate) fn written(v: &CValue) -> (String, bool) {
@@ -99,7 +129,7 @@ pub(crate) fn written(v: &CValue) -> (String, bool) {
         match v {
             CValue::Obj(o) if !o.is_empty() => {
                 out.push(format!("{lead}:"));
-                o.iter().for_each(|(k, v)| put(v, k, depth + 1, out));
+                o.iter().for_each(|(k, v)| put(v, &named(k), depth + 1, out));
             }
             CValue::Arr(a) if !a.is_empty() => {
                 out.push(format!("{lead}: {}", a.len()));
@@ -114,7 +144,7 @@ pub(crate) fn written(v: &CValue) -> (String, bool) {
     }
     let mut out = Vec::new();
     match v {
-        CValue::Obj(o) => o.iter().for_each(|(k, v)| put(v, k, 0, &mut out)),
+        CValue::Obj(o) => o.iter().for_each(|(k, v)| put(v, &named(k), 0, &mut out)),
         other => put(other, "result", 0, &mut out),
     }
     let left_out = out.len() > MAX_ANSWER_LINES;
@@ -130,6 +160,7 @@ pub(crate) fn panel(shown: Arc<Mutex<Shown>>, status: Arc<Mutex<StatusBar>>) -> 
     let (title, none, project) =
         (id("desktop.details.title")?, id("desktop.details.none")?, id("desktop.details.project")?);
     let remove = id("desktop.remove.ask")?;
+    let (support, hide) = (id("desktop.details.support")?, id("desktop.start.support_hide")?);
     Ok(PanelDecl {
         id: PanelId::parse(DETAILS_PANEL_ID)?,
         owning_crate: "fid-desktop".into(),
@@ -142,7 +173,9 @@ pub(crate) fn panel(shown: Arc<Mutex<Shown>>, status: Arc<Mutex<StatusBar>>) -> 
             let shown = lock(&shown);
             match &shown.selected {
                 // One list, so that Tab leads here and the arrow keys then scroll the panel.
-                Some(selected) => ui.ax_list("element", title.clone(), LINES, |ui| element(ui, selected)),
+                Some(selected) => {
+                    ui.ax_list("element", title.clone(), LINES, |ui| element(ui, selected, shown.support_open))
+                }
                 None => ui.ax_list("element", title.clone(), LINES, |ui| {
                     ui.text("none", none.clone(), UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
                 }),
@@ -159,12 +192,15 @@ pub(crate) fn panel(shown: Arc<Mutex<Shown>>, status: Arc<Mutex<StatusBar>>) -> 
                 }
             }
             ui.heading("project", project.clone(), None);
-            lock(&status).render_ui(ui);
+            ui.button("support", if shown.support_open { hide.clone() } else { support.clone() }, None, "enabled");
+            if shown.support_open {
+                lock(&status).render_ui(ui);
+            }
         }),
     })
 }
 
-fn element(ui: &mut PanelUi, selected: &Selected) {
+fn element(ui: &mut PanelUi, selected: &Selected, support: bool) {
     let type_name = say(ui.ui_text(), kind(&selected.row.kind), &Args::new());
     // The stored name first: a label of the tree is no name.
     let mut lines = Vec::new();
@@ -196,12 +232,17 @@ fn element(ui: &mut PanelUi, selected: &Selected) {
         lines.push(("state", say(ui.ui_text(), &format!("desktop.state.{state}"), &Args::new())));
     }
     if let Some(made) = &selected.made {
-        lines.push(("command", made.command.clone()));
+        lines.extend(selected.made_by.iter().map(|name| ("made_by", name.clone())));
+        if support {
+            lines.push(("command", made.command.clone()));
+        }
         if !selected.from.is_empty() {
             lines.push(("from", selected.from.join(", ")));
         }
     }
-    lines.push(("id", selected.row.entity_id.clone()));
+    if support {
+        lines.push(("id", selected.row.entity_id.clone()));
+    }
     for (key, value) in lines {
         let line = say(ui.ui_text(), &format!("desktop.details.{key}"), &Args::new().with_text("value", value));
         let line = fid_shell::UntrustedText::from_content(&line);

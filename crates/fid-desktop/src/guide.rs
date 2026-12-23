@@ -113,7 +113,7 @@ fn takes(command: &str, parameter: &str, kind: &str) -> bool {
         ("compare", "reference") => surface || points,
         ("compare", "nominal") => surface || cad,
         ("compare" | "view", "field") => kind == "scan.field",
-        ("align", "parent") | ("compare", "alignment") => kind == "scan.alignment",
+        ("align", "parent" | "alignment") | ("compare", "alignment") => kind == "scan.alignment",
         _ => false,
     }
 }
@@ -357,7 +357,7 @@ pub(crate) fn help(
         let fits: Vec<&Offered> = elements.iter().filter(|e| known(&e.kind)).collect();
         let mut choices: Vec<FormChoice> =
             fits.iter().map(|e| FormChoice { value: e.id.clone(), label: e.label.clone() }).collect();
-        if *name == "alignment" {
+        if *name == "alignment" && compares {
             choices.insert(0, FormChoice { value: "none".into(), label: "None: the parts stay where they are".into() });
         }
         help.choices.insert(field.name.clone(), choices);

@@ -134,8 +134,13 @@ impl Session {
             self.say_saved();
             return true;
         }
+        if let Key::Char('z' | 'Z') = key {
+            if !mods.shift {
+                self.step_back();
+                return true;
+            }
+        }
         let command = match key {
-            Key::Char('z' | 'Z') if !mods.shift => "journal.undo@1",
             Key::Char('z' | 'Z' | 'y' | 'Y') => "journal.redo@1",
             _ => return false,
         };

@@ -64,6 +64,20 @@ pub(crate) fn no_screen(detail: &str) -> DesktopError {
     DesktopError::System(said)
 }
 
+/// Shows a folder in the program of the system for files. Returns whether one started.
+pub(crate) fn show_folder(folder: &std::path::Path) -> bool {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let quiet = std::process::Stdio::null;
+    let mut run = std::process::Command::new(program);
+    run.arg(folder).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().is_ok()
+}
+
 /// Shows a message to a person who started the program from a menu and sees no terminal. A program of the
 /// desktop does that, since this one cannot open a window; nobody waits for it. Returns whether one started.
 pub fn show(message: &str) -> bool {

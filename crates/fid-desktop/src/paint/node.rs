@@ -319,6 +319,9 @@ impl Painter<'_> {
         let w = self.fonts.width(self.face(node), d.font, text(node)).ceil() + mark;
         if is_button(node) {
             (w + 2. * d.pad).max(d.row)
+        } else if is_chip(node) && node.widget_id.starts_with("viz.rail/") {
+            // The steps stay where they are when a state changes. A longer one is cut, and the pointer shows it whole.
+            self.fonts.width(Face::Regular, d.font, "[ ] Partly done").ceil() + 2. * d.pad
         } else if is_chip(node) {
             w + 2. * d.pad
         } else {

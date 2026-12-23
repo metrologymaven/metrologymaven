@@ -373,6 +373,11 @@ fn shapes(scene: &Scene) -> Vec<Shape> {
 }
 
 impl Rooms {
+    /// Whether a scan was found to be inside out. It stays so: another one is made of it.
+    pub fn is_inside_out(&self, id: &Uuid) -> bool {
+        self.inverted.contains(id)
+    }
+
     /// Looks for scans that are inside out, in a scene that has their targets too ([`Moves::inside_out`]), and gives
     /// those that were not known before.
     pub fn look_inside(&mut self, moves: &Moves, scene: &Scene, facings: &Facings) -> Vec<Uuid> {

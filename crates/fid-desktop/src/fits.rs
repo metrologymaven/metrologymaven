@@ -169,12 +169,9 @@ fn was_closer(fits: &[Fit], made: &[Made], fit: &Fit) -> bool {
     fit.rms_m.is_some_and(|rms| earlier < 0.5 * rms)
 }
 
-/// What a fit came to, in a sentence: what stands on what now, and how far off it is.
-pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &dyn UiText) -> String {
-    let name = |id: Option<Uuid>| id.and_then(|id| crate::names::path(tree, &id.to_string()));
-    let (scan, target) = (name(fit.measured), name(fit.reference));
-    let mm = |m: Option<f64>| m.map(|m| format!("{:.3}", m * 1000.));
-    let id = match (fit.is_usable(), fit.coarse, lies_badly(frame, fit)) {
+/// What came of a fit, as the message that says it.
+fn verdict(frame: &DisplayFrame, fit: &Fit) -> &'static str {
+    match (fit.is_usable(), fit.coarse, lies_badly(frame, fit)) {
         (usable, ..) if fit.measured.is_none() || fit.reference.is_none() => {
             if usable {
                 "desktop.fit.no_parts"
@@ -206,7 +203,26 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
         (_, true, _) => "desktop.fit.coarse",
         (_, _, true) => "desktop.fit.poor",
         _ => "desktop.fit.done",
-    };
+    }
+}
+
+/// The command that goes on from there, where there is one: what the message calls the next step.
+pub(crate) fn next(frame: &DisplayFrame, fit: &Fit) -> Option<&'static str> {
+    match verdict(frame, fit) {
+        "desktop.fit.not_settled" | "desktop.fit.not_usable" | "desktop.fit.poor" => Some("align.run_prealign@1"),
+        "desktop.fit.not_settled_worse" | "desktop.fit.coarse_worse" => Some("journal.undo@1"),
+        "desktop.fit.not_settled_from_file" | "desktop.fit.coarse" => Some("align.run_bestfit@1"),
+        "desktop.fit.not_settled_again" | "desktop.fit.done" | "desktop.fit.no_parts" => Some("compare.surface_cad@1"),
+        _ => None,
+    }
+}
+
+/// What a fit came to, in a sentence: what stands on what now, and how far off it is.
+pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &dyn UiText) -> String {
+    let name = |id: Option<Uuid>| id.and_then(|id| crate::names::path(tree, &id.to_string()));
+    let (scan, target) = (name(fit.measured), name(fit.reference));
+    let mm = |m: Option<f64>| m.map(|m| format!("{:.3}", m * 1000.));
+    let id = verdict(frame, fit);
     let args = Args::new()
         .with_text("scan", scan.unwrap_or_default())
         .with_text("target", target.unwrap_or_default())

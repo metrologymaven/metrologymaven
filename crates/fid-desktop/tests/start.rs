@@ -323,6 +323,8 @@ fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
         keep(name, &shown);
         let ax = session.ax_tree(&shown.frame).unwrap();
         let sign = ax.get_str("viz.viewport/read_only").map(|n| n.name.clone());
+        // Who may only look is not offered to take anything back.
+        assert_eq!(ax.get_str("viz.viewport/undo").is_none(), sign.is_some());
         (sign, shown.frame.bounds.contains_key("viz.viewport/read_only"))
     };
     assert_eq!(sign(&mut holder, "look-write"), (None, false));

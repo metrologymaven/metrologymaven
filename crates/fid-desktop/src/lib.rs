@@ -28,6 +28,7 @@ mod names;
 mod notice;
 pub mod paint;
 mod place;
+pub mod plain;
 pub mod pointer;
 pub mod present;
 mod refusal;

@@ -8,10 +8,25 @@ use std::sync::{Arc, Mutex};
 
 pub const NOTICE_PANEL_ID: &str = "viz.notice";
 
+/// A step that helps, offered below the sentence.
+#[derive(Debug, Clone)]
+pub(crate) struct Next {
+    pub label: String,
+    pub does: Does,
+}
+#[derive(Debug, Clone)]
+pub(crate) enum Does {
+    /// Opens the form of a command with some of its entries.
+    Command(fid_types::CommandId, std::collections::BTreeMap<String, fid_canon::CValue>),
+    /// Shows an approved folder, by its name, in the program of the system for files.
+    Folder(String),
+}
+
 /// The sentence on show.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Notice {
     pub said: Option<String>,
+    pub next: Option<Next>,
     /// The widget that was pressed. Where it is now is known when the window is painted.
     pub near: Option<String>,
     /// The place in the 3D view that it is about, in the pixels of the view.
@@ -39,6 +54,9 @@ pub(crate) fn panel(notice: Arc<Mutex<Notice>>) -> Result<PanelDecl, DesktopErro
                     UntrustedText::from_content(said),
                     LiveRegion::Assertive,
                 );
+                if let Some(next) = &notice.next {
+                    ui.button("next", UntrustedText::from_content(&next.label), None, "enabled");
+                }
             }
         }),
     })
