@@ -126,7 +126,8 @@ fn the_drawn_panel_shows_the_exact_colours_and_stays_inside_the_picture() {
         view.camera.near_m = 0.05;
         let mesh =
             Layout::new(&l, &pen, &view).unwrap().draw(&pen, &view, Uuid::from_u128(9), &mut IdTable::new()).unwrap();
-        let frame = gpu.render(&Scene { meshes: vec![mesh], points: vec![] }, &view, size, Options::default()).unwrap();
+        let frame =
+            gpu.render(&Scene { meshes: vec![mesh], ..Scene::default() }, &view, size, Options::default()).unwrap();
         let mut seen: BTreeMap<[u8; 3], usize> = BTreeMap::new();
         for p in &frame.rgba {
             *seen.entry([p[0], p[1], p[2]]).or_default() += 1;
