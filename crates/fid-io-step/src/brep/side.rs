@@ -59,6 +59,8 @@ pub(super) struct Sides {
     pub blind: Vec<(u64, &'static str)>,
     /// Faces whose sense and bounds contradict each other.
     pub turned: BTreeSet<u64>,
+    /// Those that are the wrong part of a surface without an end, told by their own seam or the end of a tube.
+    pub proven: BTreeSet<u64>,
     /// Faces that are the larger part of a surface without an end, when the shape does not say that this
     /// part is meant.
     pub unsure: BTreeSet<u64>,
@@ -228,11 +230,12 @@ pub(super) fn look(
         }
     }
     run.step(entity, 0)?;
-    let Regions { turned, open, large, half } = regions(body, pcurves, &indexes, &against, off);
+    let Regions { turned, proven, open, large, half } = regions(body, pcurves, &indexes, &against, off);
     let numbers = |set: BTreeSet<FaceIx>| -> Vec<u64> {
         set.into_iter().filter_map(|ix| Some(body.face(ix).map(|f| number(f.id()))?.unwrap_or(entity))).collect()
     };
     out.turned.extend(numbers(turned));
+    out.proven.extend(numbers(proven));
     out.open.extend(numbers(open));
     out.unsure.extend(numbers(large));
     out.half.extend(numbers(half));

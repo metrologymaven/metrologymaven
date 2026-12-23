@@ -736,14 +736,15 @@ pub(super) fn build(
     omitted: &[Omitted],
     seen: &mut BTreeSet<u64>,
 ) -> Result<Result<Made, Vec<Omitted>>, BrepError> {
-    let Built { mut made, inside_out, open, backwards } = match build_once(run, source, omitted.to_vec(), seen)? {
+    let Built { mut made, inside_out, open, backwards, proven } = match build_once(run, source, omitted.to_vec(), seen)?
+    {
         Ok(m) => m,
         Err(left) => return Ok(Err(left)),
     };
     if !run.opts.turn {
         return Ok(Ok(made));
     }
-    if !backwards.is_empty() {
+    if !backwards.is_empty() && backwards.is_subset(&proven) {
         if let Some(made) = bounds_turned(run, source, omitted, seen, &backwards)? {
             return Ok(Ok(made));
         }
@@ -782,12 +783,12 @@ pub(super) fn build(
     Ok(Ok(made))
 }
 
-/// The body with the bounds of the faces `backwards` run the other way round (REQ-014), when that and
-/// only that makes a sound solid.
+/// The body with the bounds of the faces `backwards` run the other way round (REQ-014), when that makes a
+/// sound solid.
 ///
-/// Faces on balls and rings that run against their neighbours either have wrong bounds, or show their
-/// inside as a whole. The body is built both ways, and each is held against every rule of
-/// [`super::side`] and [`super::region`].
+/// Faces on balls and rings that run against their neighbours have wrong bounds, or a wrong sense and wrong
+/// bounds, or the neighbours have. Only in the first case do they name the wrong part of their surface, so
+/// that has to be proven of each of them by itself, before this is called.
 fn bounds_turned(
     run: &mut Run<'_>,
     source: &Source<'_>,
@@ -817,16 +818,6 @@ fn bounds_turned(
     if !sound(&one) {
         return Ok(None);
     }
-    let mut shells = source.shells.to_vec();
-    for f in shells.iter_mut().flat_map(|s| s.faces.iter_mut()).filter(|f| backwards.contains(&f.0)) {
-        f.1 = !f.1;
-    }
-    let other = build_once(run, &Source { shells: &shells, ..*source }, omitted.to_vec(), seen)?;
-    // That one shows its inside when the faces beside them are the wrong ones, and a doubt about it does not
-    // make it false.
-    if other.is_ok_and(|b| whole(&b) && b.made.turned.is_empty()) {
-        return Ok(None);
-    }
     let mut made = one.made;
     let note = |&entity| Adjustment { code: AdjustmentCode::BoundsTurned, entity, value: None };
     made.adjustments.extend(backwards.iter().map(note));
@@ -842,6 +833,8 @@ struct Built {
     open: BTreeSet<u64>,
     /// Faces on balls and rings that run against their neighbours, see [`Plan::backwards`].
     backwards: BTreeSet<u64>,
+    /// Faces of which the file names a part of the surface that they cannot be, whatever the flags of others say.
+    proven: BTreeSet<u64>,
 }
 
 /// Builds one body and says which of its closed shells show their inside.
@@ -971,5 +964,5 @@ fn build_once(
         turned,
         unsure: sides.unsure,
     };
-    Ok(Ok(Built { made, inside_out, open: sides.open, backwards: plan.backwards() }))
+    Ok(Ok(Built { made, inside_out, open: sides.open, backwards: plan.backwards(), proven: sides.proven }))
 }

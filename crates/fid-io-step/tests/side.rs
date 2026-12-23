@@ -368,7 +368,7 @@ fn wrong_signs(b: &StepBody, points: &[Vec<f64>]) -> usize {
 fn a_ball_that_is_cut_never_becomes_the_other_part() {
     let text = std::fs::read(dir().join("cut/values.json")).unwrap();
     let fid_canon::CValue::Obj(all) = fid_canon::parse(&text).unwrap() else { panic!() };
-    assert_eq!(all.len(), 5);
+    assert_eq!(all.len(), 7);
     let mut refusals = 0;
     for (name, points) in &all {
         let numbers = |v: &fid_canon::CValue| match v {
@@ -384,22 +384,49 @@ fn a_ball_that_is_cut_never_becomes_the_other_part() {
         let points: Vec<Vec<f64>> = points.iter().map(list).collect();
         let good = records(&format!("cut/{name}.stp"));
         let [want] = &read(&good)[..] else { panic!("{name}") };
-        // Nothing says that a knob on a sharp neck is no hollow, and the edges of the bead are knives.
-        assert_eq!(refused(want), ["knob", "weld_bead"].contains(&name.as_str()), "{name}");
+        // Nothing says that a knob on a sharp neck is no hollow, and the edges of the others are knives.
+        assert_eq!(refused(want), ["knob", "weld_bead", "boss_and_knob", "knife"].contains(&name.as_str()), "{name}");
         assert!(refused(want) || wrong_signs(want, &points) == 0, "{name}");
-        for at in (0..good.len()).filter(|&i| is_face(&good[i])) {
+        // Each face alone, and all of them together: the whole part inside out.
+        let faces: Vec<usize> = (0..good.len()).filter(|&i| is_face(&good[i])).collect();
+        let sets = faces.iter().map(|&at| vec![at]).chain([faces.clone()]);
+        for set in sets {
+            let at = set[0];
             for how in [Wrong::Bounds, Wrong::Both] {
                 let mut bad = good.clone();
-                turn_face(&mut bad, at, how);
+                set.iter().for_each(|&at| turn_face(&mut bad, at, how));
                 let [got] = &read(&bad)[..] else { panic!("{name}") };
                 if refused(got) {
                     refusals += 1;
                 } else {
-                    assert!(same_extent(got, want), "{name} #{} {how:?}", number(&good[at]));
-                    assert_eq!(wrong_signs(got, &points), 0, "{name} #{} {how:?}", number(&good[at]));
+                    assert!(same_extent(got, want), "{name} #{} of {} {how:?}", number(&good[at]), set.len());
+                    assert_eq!(wrong_signs(got, &points), 0, "{name} #{} of {} {how:?}", number(&good[at]), set.len());
                 }
             }
         }
     }
     assert!(refusals > 10);
+}
+
+/// The program's own fault on one round, and the whole part inside out as well: the bounds of the round are
+/// proven wrong, and yet what comes out of turning them shows its inside.
+#[test]
+fn a_rounded_part_that_is_inside_out_is_refused_or_right() {
+    for name in ["turned/boss_rounded.stp", "turned/torus_part_mirrored.stp"] {
+        let good = records(name);
+        let want = &read(&good)[0];
+        assert!(!refused(want));
+        let mut bad = good.clone();
+        (0..good.len()).filter(|&i| is_face(&good[i])).for_each(|at| turn_face(&mut bad, at, Wrong::Both));
+        let got = &read(&bad)[0];
+        let (lo, hi) = want.extent_m.unwrap();
+        let away = [0, 1, 2].map(|k| hi[k] + 5e-3 + 0.01 * (hi[k] - lo[k]));
+        let target = BodyTarget::new(&got.body, FrameRef::from_bytes([3; 16])).unwrap();
+        let all = ProjectionOptions { max_distance: None, subset: None, direction: None };
+        let outside = match target.project(away, &all) {
+            Ok(Projection::Hit(h)) => Option::<f64>::from(h.signed_distance).is_some_and(|d| d > 0.0),
+            _ => false,
+        };
+        assert!(refused(got) || outside && same_extent(got, want), "{name}");
+    }
 }
