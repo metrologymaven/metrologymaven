@@ -782,17 +782,13 @@ fn ac6_prop_refuses_a_valid_model_checked_against_another_manifest() {
 // ------------------------------------------------------------------ caller rules
 
 #[test]
-fn agents_create_on_their_branch_and_people_off_agent_branches() {
+fn nobody_but_the_agent_creates_on_its_branch() {
     let ex = Expected::load();
     let mut table = SessionTable::new();
     let a = alice(&mut table);
     let agent = principal(&mut table, PrincipalKind::Agent, "claude-client");
 
     let mut w = World::toy(&ex);
-    assert_eq!(
-        w.cli(&agent, MAIN, &create_args("bore_ls.json")).unwrap_err(),
-        StoreError::PolicyRefused { reason: "not_agent_branch" }
-    );
     assert_eq!(
         w.cli(&a, AGENT_BRANCH, &create_args("bore_ls.json")).unwrap_err(),
         StoreError::PolicyRefused { reason: "agent_branch" }

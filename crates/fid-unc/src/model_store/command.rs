@@ -290,14 +290,13 @@ fn authorise_write(principal: &Principal, branch: &str, def: &CommandDef) -> Res
     Ok(kind)
 }
 
-/// An agent writes only on an agent branch; a person or a script only off one (CONSTITUTION §3,
-/// W2). It is the rule of the bus router, checked again here.
+/// The branch of an agent is the agent's: nobody else writes there (CONSTITUTION §3, W2). Where else an agent may
+/// write, such as on `main` with a permission of a person, the router of the bus decides.
 pub(crate) fn branch_allowed(kind: AuthorKind, branch: &str) -> Result<(), StoreError> {
-    match (kind == AuthorKind::Agent, is_agent_branch(branch)) {
-        (false, true) => Err(StoreError::PolicyRefused { reason: "agent_branch" }),
-        (true, false) => Err(StoreError::PolicyRefused { reason: "not_agent_branch" }),
-        (true, true) | (false, false) => Ok(()),
+    if kind != AuthorKind::Agent && is_agent_branch(branch) {
+        return Err(StoreError::PolicyRefused { reason: "agent_branch" });
     }
+    Ok(())
 }
 
 fn read_input(files: &dyn ModelFiles, file: Option<&str>, inline: Option<&str>) -> Result<Vec<u8>, StoreError> {

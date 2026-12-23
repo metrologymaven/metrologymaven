@@ -133,7 +133,6 @@ const KEPT_BY_HANDLER: &[(&str, &str)] = &[
 const NOT_ON_MCP: &[&str] = &[
     "capture.attach_segment@1",
     "capture.attach_track_segment@1",
-    "decide.set_default_rule@1",
     "program.resume_batch@1",
     "program.run@1",
     "program.run_batch@1",

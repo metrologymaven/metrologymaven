@@ -281,17 +281,23 @@ fn an_angle_in_degrees_and_a_name_with_spaces() {
 
 #[test]
 fn decl_ac4_what_an_agent_or_a_script_declares_names_it() {
-    for (kind, branch) in [(PrincipalKind::Agent, AGENT_BRANCH), (PrincipalKind::Script, MAIN)] {
+    // An agent also on `main`, if the bus lets it write there.
+    for (kind, branch) in
+        [(PrincipalKind::Agent, AGENT_BRANCH), (PrincipalKind::Agent, MAIN), (PrincipalKind::Script, MAIN)]
+    {
         let mut w = World::default();
         let r = w.run(&principal(kind, "helper"), branch, DECLARE_UNCERTAINTY, CERT).unwrap();
         assert_eq!((text(&r, "by"), text(&r, "author_kind")), ("helper", kind.as_str()));
         let p = w.declarations.get("C-001").unwrap().statement.provenance().clone();
         // The stored form keeps the member that tells a statement of no person from one of a person.
         assert!(p.proposal && p.adopted_by.is_none());
-        let other = if branch == MAIN { AGENT_BRANCH } else { MAIN };
-        let refused = w.run(&principal(kind, "helper"), other, DECLARE_UNCERTAINTY, CERT).unwrap_err();
-        assert_eq!(refused.code(), "policy_refused");
+        // Nobody but an agent writes on the branch of one.
+        if kind != PrincipalKind::Agent {
+            let refused = w.run(&principal(kind, "helper"), AGENT_BRANCH, DECLARE_UNCERTAINTY, CERT).unwrap_err();
+            assert_eq!(refused.code(), "policy_refused");
+        }
         assert_eq!(w.journal.events.len(), 1);
+        assert_eq!(replay(&Declarations::default(), &catalogue(), &w.journal.events).0, ReplayOutcome::Identical);
     }
     let mut w = World::default();
     let service = w.run(&principal(PrincipalKind::Service, "svc"), MAIN, DECLARE_UNCERTAINTY, CERT);

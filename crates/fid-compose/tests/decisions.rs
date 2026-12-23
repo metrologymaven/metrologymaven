@@ -271,8 +271,7 @@ fn a_wrong_call_changes_nothing_and_says_why() {
     assert!(why.contains("result_ambiguous"), "{why}");
 }
 
-/// `UNC.DEC.BIND` AC-6: an agent learns of every command of the domain but the one that sets the default, whose class the
-/// bus keeps from it.
+/// `UNC.DEC.BIND` AC-6: an agent learns of every command of the domain, also of the one that sets the default (D-072).
 #[test]
 fn what_an_agent_is_told_of() {
     let transport = host(plain_host(), PortKind::Mcp, Roots::default()).into_transport();
@@ -282,7 +281,7 @@ fn what_an_agent_is_told_of() {
     let names: Vec<String> = rows.iter().map(|r| text(r, "id")).collect();
     let has = |n: &str| names.iter().any(|id| id.contains(n));
     assert!(has("decide.bind_rule") && has("decide.change_rule"), "{names:?}");
-    assert!(has("decide.adopt_rule") && !has("decide.set_default_rule"), "{names:?}");
+    assert!(has("decide.adopt_rule") && has("decide.set_default_rule"), "{names:?}");
 }
 
 /// The case of the review: 10.0079 mm against 10.01 mm with u = 2 um. For k = 2 the guard band ends

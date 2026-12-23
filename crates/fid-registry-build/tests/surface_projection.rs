@@ -277,8 +277,6 @@ fn only_motion_signatures_and_the_administrator_are_closed_to_an_agent() {
         // A host attaches them itself, to the recording of a person.
         "capture.attach_segment@1",
         "capture.attach_track_segment@1",
-        // Its definition is older than D-072 and has no MCP among its surfaces.
-        "decide.set_default_rule@1",
         // Closed until a run can go on while the client asks for other things (AUTO.RUN).
         "program.resume_batch@1",
         "program.run@1",

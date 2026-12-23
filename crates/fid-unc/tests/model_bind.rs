@@ -348,19 +348,21 @@ fn ac3_ac4_anybody_adopts_exactly_one_digest_and_is_named() {
     }
 }
 
-/// An agent writes to its agent branch and nowhere else, everybody else never there (CONSTITUTION §3).
+/// Nobody but the agent writes on its branch (CONSTITUTION §3). It binds on `main` too if the bus lets it write there,
+/// and is named (D-072).
 #[test]
-fn an_agent_binds_on_its_own_branch_only() {
+fn only_an_agent_binds_on_its_branch() {
     let mut w = World::new();
     let params = bind("1.0.0", "\"DIM-1\"", "value");
-    for (kind, branch) in
-        [(PrincipalKind::Agent, "main"), (PrincipalKind::Script, AGENT_BRANCH), (PrincipalKind::Human, AGENT_BRANCH)]
-    {
+    for (kind, branch) in [(PrincipalKind::Script, AGENT_BRANCH), (PrincipalKind::Human, AGENT_BRANCH)] {
         assert_eq!(w.on(kind, branch, BIND_MODEL, &params).unwrap_err().code(), "policy_refused", "{kind:?} {branch}");
     }
     assert!(w.journal.entries.is_empty());
-    w.on(PrincipalKind::Agent, AGENT_BRANCH, BIND_MODEL, &params).unwrap();
-    assert_eq!(w.bindings.get("DIM-1").unwrap().author_kind, AuthorKind::Agent);
+    for branch in [AGENT_BRANCH, "main"] {
+        let mut w = World::new();
+        w.on(PrincipalKind::Agent, branch, BIND_MODEL, &params).unwrap();
+        assert_eq!(w.bindings.get("DIM-1").unwrap().author_kind, AuthorKind::Agent, "{branch}");
+    }
 }
 
 /// AC-5 as far as bindings go: the old one stays as it was. No command computes a result under a
