@@ -2,6 +2,7 @@
 //! ordinary typed flags, so duplicate, limit, policy and schema checks
 //! remain in force. No other commands acquire implicit flags, and no number
 //! acquires a unit.
+use crate::tree::CliParam;
 
 pub(crate) fn positional(cmd: &str) -> bool {
     matches!(cmd, "geo.verify_chunks@1" | "geo.build_lod@1" | "geo.convert_chunks@1")
