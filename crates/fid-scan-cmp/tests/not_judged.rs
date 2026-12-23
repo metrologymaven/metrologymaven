@@ -157,7 +157,7 @@ fn a_lost_point_is_named_and_the_others_are_compared() {
     points[30] = lost;
     assert_eq!(field(&set, &points).unwrap().not_judged(), [(7, WHY), (30, WHY)]);
     points.pop();
-    let refused = DevError::Field(FieldError::NotJudged { count: 2, compared: 39, first: 7 });
+    let refused = DevError::Field(FieldError::NotJudged { count: 2, compared: 39, first: 7, why: WHY });
     assert_eq!(field(&set, &points), Err(refused));
     assert_eq!(field(&set, &[lost]).unwrap().not_judged(), [(0, WHY)]);
 }

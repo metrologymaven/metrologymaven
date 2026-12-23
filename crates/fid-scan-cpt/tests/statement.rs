@@ -878,6 +878,12 @@ fn a_point_without_an_answer_is_told_as_not_judged() {
     let sentence = "1 point was not judged: the search for the nearest point of the nominal had no answer there.";
     assert!(words(&lost).contains(sentence), "{}", words(&lost));
     assert!(against(&lost).contains(&"points_not_judged".to_owned()), "{lost:?}");
+    // It does not count with its height, and the values beside it do not stand in for it.
+    assert_eq!((field(&lost, "value"), string(field(&lost, "reason"))), (&V::Null, "points_not_judged"), "{lost:?}");
+    assert!(!matches!(field(&whole, "value"), V::Null), "{whole:?}");
+    let face = field(field(&lost, "statement"), "this_face");
+    assert_eq!(count(&lost, "this_face", "outside_limits"), 0., "{lost:?}");
+    assert!(num(field(face, "smallest")).abs() < 1e-6 && num(field(face, "largest")).abs() < 1e-6, "{lost:?}");
     // The hole it leaves is 1 mm wide.
     assert!(could_miss(&lost) >= 0.99 && could_miss(&lost) > could_miss(&whole), "{lost:?} {whole:?}");
 }
