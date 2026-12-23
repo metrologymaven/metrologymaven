@@ -1226,13 +1226,26 @@ pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
     outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
 }
 
-/// What each result says about the alignment that it was evaluated in, as it was recorded.
+/// The results of a scan event that were evaluated in no alignment. Such a result can have had one before.
+pub(crate) fn evaluated_in_none(body: &V) -> Vec<Uuid> {
+    if evaluated_in(body).is_empty() {
+        outputs(body)
+    } else {
+        Vec::new()
+    }
+}
+
+/// What each result says about the alignment that it was evaluated in last, as it was recorded.
 pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
-    let of = |body: &V| {
-        let record = member(body, "alignment").cloned();
-        evaluated_in(body).into_iter().filter_map(move |(result, _)| Some((result, record.clone()?)))
-    };
-    view.project_events().iter().flat_map(|(_, e)| of(e.body()).collect::<Vec<_>>()).collect()
+    let mut out = BTreeMap::new();
+    for (_, event) in view.project_events() {
+        let body = event.body();
+        if let Some(record) = member(body, "alignment") {
+            out.extend(evaluated_in(body).into_iter().map(|(result, _)| (result, record.clone())));
+        }
+        evaluated_in_none(body).iter().for_each(|result| drop(out.remove(result)));
+    }
+    out
 }
 
 /// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).

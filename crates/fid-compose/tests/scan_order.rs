@@ -645,6 +645,10 @@ fn a_place_is_measured_again_after_its_alignment_was_deleted() {
         shop.pc.done(PROJECT, &["journal", step]);
     }
     assert_eq!(label(&shop), 0);
+    // It was measured without an alignment last, so it does not go with the one before.
+    let gone = shop.pc.done(PROJECT, &["align", "delete-alignment", "--alignment", &second, "--mode", "cascade"]).1;
+    assert!(!format!("{gone:?}").contains(&place), "{gone:?}");
+    assert_eq!(label(&shop), 0);
     // It is an element of the project like any other.
     shop.pc.done(PROJECT, &["project", "show-dependencies", "--element", &place]);
 }

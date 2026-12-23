@@ -108,6 +108,10 @@ impl Command {
             for (result, on) in crate::scan::evaluated_in(e.body()) {
                 ws.add_result(result, on).map_err(|e| refusal(&e))?;
             }
+            // Measured again without an alignment, it depends on none any more.
+            for result in crate::scan::evaluated_in_none(e.body()) {
+                ws.remove_result(result).map_err(|e| refusal(&e))?;
+            }
             if e.type_id().as_str() == fid_project::ELEMENTS_DELETED {
                 for result in fid_geo_cmd::document::deleted::Gone::of(e.body())?.scans {
                     ws.remove_result(result).map_err(|e| refusal(&e))?;
