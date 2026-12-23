@@ -12,7 +12,11 @@ use fid_geo_frame::Rigid;
 use fid_geo_types::Mesh;
 use fid_io_mesh::tmf;
 use fid_io_reg::{Budget, Principal};
+use fid_project::{StageListing, Uuid};
+use fid_project_cmd::BusView;
 
+/// The type of an imported mesh.
+pub(crate) const MESH_TYPE: &str = "geo.mesh";
 /// Kind of a value that an import brought in.
 pub(crate) const VALUE_KIND: &str = "ImportedValue";
 
@@ -21,6 +25,10 @@ fn bad(reason: &str) -> BusError {
 }
 fn missing(reason: &str) -> BusError {
     BusError::Precondition(PreconditionReason::False, Detail::new(reason))
+}
+
+pub(crate) fn active_stage(view: &dyn StateView, namespace: Uuid) -> Result<Uuid, BusError> {
+    Ok(StageListing::read(&BusView(view), namespace).map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?.active_stage)
 }
 
 /// The mesh of an imported value, placed by the build transforms of its file. The project's

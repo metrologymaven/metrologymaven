@@ -67,6 +67,8 @@ fn describe(e: &LasError) -> String {
             format!("truncated_file {declared} {actual} {}", unit.as_str())
         }
         LasError::Malformed { field } => format!("malformed {field}"),
+        LasError::MalformedChunk { chunk } => format!("malformed chunk {chunk}"),
+        LasError::LazCompressorUnsupported => "laz_compressor_unsupported".to_string(),
         LasError::LimitExceeded { limit, value, .. } => format!("limit_exceeded {limit} {value}"),
         LasError::LasVersionUnsupported { major, minor } => format!("las_version_unsupported {major} {minor}"),
         LasError::Io { kind, at } => format!("io {kind:?} {at}"),

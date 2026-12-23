@@ -10,11 +10,11 @@
 //! the gauge, the governing spec. Then every value is checked, so that a person who mistyped two of
 //! them is told of both ([`SeriesError::Invalid`]).
 
-use super::command::{char_id, check_shared, gauge_id, optional, params, plan, required, run_id};
+use super::command::{char_id, check_shared, gauge_id, optional, params, plan, required, run_id, PROJECT};
 use super::command::{EnterReading, Entered, EntryEnv, Stamp};
 use super::error::EntryError;
 use super::event::SeriesEvent;
-use super::model::{text, ReadingId};
+use super::model::{text, Actor, ReadingId};
 use super::store::{reading_value, Reading, ReadingStore};
 use super::MAX_SERIES;
 use crate::doc::model::obj;
@@ -23,9 +23,7 @@ use crate::json_num::num_usize;
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::CharId;
 use fid_gdt::chars::record::{ResultStore, RunId, StageId};
-use fid_gdt::dmt_flow::roster::PrincipalIdentity;
 use fid_gdt::dmt_flow::status::Utc;
-use fid_io_reg::Principal;
 use fid_types::Digest;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -95,7 +93,7 @@ impl From<EntryError> for SeriesError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesStamp {
     pub ids: Vec<ReadingId>,
-    pub operator: PrincipalIdentity,
+    pub operator: Actor,
     pub at: Utc,
 }
 
@@ -178,20 +176,16 @@ impl EnteredSeries {
 
 /// Plans `report.enter_series_reading@1` (`REQ-001` to `REQ-005`) and changes nothing.
 ///
-/// Checks, in this order: a person; the number of values; what all of them share; then each value: its
+/// Checks, in this order: the number of values; what all of them share; then each value: its
 /// form, its stage, and what [`super::enter_reading`] checks.
 pub fn enter_series(
     readings: &ReadingStore,
     results: &ResultStore,
     env: EntryEnv<'_>,
-    principal: Principal,
     stamp: SeriesStamp,
     req: &EnterSeries,
     dry_run: bool,
 ) -> Result<EnteredSeries, SeriesError> {
-    if principal != Principal::Human {
-        return Err(EntryError::HumanRequired.into());
-    }
     match req.values.len() {
         0 => return Err(EntryError::BadParams("values").into()),
         n if n > MAX_SERIES => return Err(SeriesError::TooLong(n)),
@@ -259,7 +253,7 @@ pub fn commit_series<'s>(
         let record = one.builder.clone().journal_entry(journal_entry).finish()?;
         added.push(Reading { reading: one.reading.clone(), record, void: None });
     }
-    results.commit_all(Principal::Human, added.iter().map(|r| r.record.clone()).collect())?;
+    results.commit_all(PROJECT, added.iter().map(|r| r.record.clone()).collect())?;
     let first = readings.readings().len();
     for reading in added {
         readings.push(reading)?;
@@ -272,10 +266,9 @@ pub fn execute_series(
     readings: &ReadingStore,
     results: &ResultStore,
     env: EntryEnv<'_>,
-    principal: Principal,
     stamp: SeriesStamp,
     v: &CValue,
     dry_run: bool,
 ) -> Result<EnteredSeries, SeriesError> {
-    enter_series(readings, results, env, principal, stamp, &EnterSeries::from_value(v)?, dry_run)
+    enter_series(readings, results, env, stamp, &EnterSeries::from_value(v)?, dry_run)
 }

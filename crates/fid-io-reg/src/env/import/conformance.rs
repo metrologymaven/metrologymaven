@@ -37,8 +37,8 @@
 //!    (`conflict/id_collision`) and changes nothing.
 
 use super::{
-    blob_manifest, provenance_meta, BlobSink, Fault, ImportEnv, ImportError, ImportEvent, ImportParams, ImportRun,
-    MemoryBlobs, PreparedImport, IMPORT_FILE,
+    blob_manifest, provenance_meta, settings_digest, BlobSink, Fault, ImportEnv, ImportError, ImportEvent,
+    ImportParams, ImportRun, MemoryBlobs, PreparedImport, IMPORT_FILE,
 };
 use crate::detect::{OriginFilter, Registry};
 use crate::limits::Principal;
@@ -150,7 +150,7 @@ fn check_definition(cmd: &dyn ImportRun, def: &CommandDef, reg: &Registry) -> Re
         .list(Direction::Import, OriginFilter::Any)
         .into_iter()
         .filter(|d| cmd.fixed_format().map_or(true, |f| d.id() == f))
-        .flat_map(|d| d.accepted().cloned())
+        .flat_map(|d| d.extensions().iter().cloned())
         .collect();
     if str_list(source.get("x-extensions")) != want {
         return Err(fail("definition", "x-extensions are not exactly the command's formats' extensions"));
@@ -194,7 +194,13 @@ fn check_commit(
         Some(CValue::Str(name)) => Some(name.as_str()),
         _ => None,
     };
-    let meta = provenance_meta(evidence, &rec.provenance_sha256, file);
+    let unit = match obj(step, &rec.provenance)?.get("unit") {
+        Some(CValue::Str(unit)) => crate::prov::LengthUnit::ALL.into_iter().find(|u| u.symbol() == unit),
+        _ => None,
+    };
+    let unit = unit.ok_or_else(|| fail(step, "the provenance has no unit"))?;
+    let settings = settings_digest(&rec.options, unit).map_err(|e| fail(step, e))?;
+    let meta = provenance_meta(evidence, &rec.provenance_sha256, Some(&settings), file);
     let mut payloads = Vec::with_capacity(n);
     for (i, id) in rec.entities.iter().enumerate() {
         let (c, s) = (&events[2 * i], &events[2 * i + 1]);

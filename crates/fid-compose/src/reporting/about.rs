@@ -1,7 +1,9 @@
 //! The part of a report that says where its numbers come from. The program adds it to every report, so
 //! nobody can leave it out of a template.
 
-use super::data::{natural, Data, Imported, Place, SourceFile};
+use super::data::{end_of, Data, Origin, Place, SourceFile, Value};
+use super::left_out;
+use super::places::{self, Points};
 use super::run::{self, RunPart};
 use super::scans::Comparisons;
 use super::{bad, obj, State, VERSION};
@@ -20,8 +22,10 @@ const MAX_WHOLE: usize = 40;
 /// Most rows of a table above the results, so that both of them have room on the first page.
 const MAX_FIRST: usize = 20;
 /// Most names that a line of the first facts lists, and the longest text of a file that it repeats whole.
-const MAX_NAMES: usize = 5;
-const MAX_CLAIM: usize = 40;
+pub(super) const MAX_NAMES: usize = 5;
+const MAX_CLAIM: usize = 48;
+/// The title of the column that says in which stage a value was measured.
+pub(super) const STAGE: &str = "Stage";
 /// The words with which programs say that a value is in order, without dots and blanks. A person sees the
 /// values with any other word first: a word that is not known here can mean that a part is bad.
 const OK: [&str; 16] = [
@@ -47,18 +51,23 @@ fn string(text: &str) -> CValue {
     Str(text.to_owned())
 }
 
-fn cell(text: &str) -> CValue {
+pub(super) fn cell(text: &str) -> CValue {
     obj([("kind", string("text")), ("text", string(text))])
 }
 
 /// A number as its file states it, which is never broken within its digits.
-fn number(text: &str) -> CValue {
+pub(super) fn number(text: &str) -> CValue {
     let kind = if text.len() <= MAX_WHOLE { "source_value" } else { "text" };
     obj([("kind", string(kind)), ("text", string(text))])
 }
 
+/// What a file or a comparison says about a value, such as `NOK`. No word of it is broken.
+fn verdict(text: &str) -> CValue {
+    number(text)
+}
+
 /// The same in bold type.
-fn strong(cell: CValue) -> CValue {
+pub(super) fn strong(cell: CValue) -> CValue {
     let CValue::Obj(mut cell) = cell else { return cell };
     cell.insert("strong".to_owned(), CValue::Bool(true));
     CValue::Obj(cell)
@@ -71,7 +80,7 @@ fn time(utc: &str) -> String {
 }
 
 /// `1 value` or `3 values`.
-fn count(n: usize, one: &str) -> String {
+pub(super) fn count(n: usize, one: &str) -> String {
     if n == 1 {
         format!("1 {one}")
     } else {
@@ -122,9 +131,13 @@ impl Blocks {
     }
 
     fn add_table(&mut self, name: &str, header: &[&str], rows: Vec<Vec<CValue>>) -> Result<(), BusError> {
+        // Two rows with the same characteristic differ in the stage. So a page that has no room for all columns, and
+        // shows some of them further down, repeats both.
+        let named = if header.get(1) == Some(&STAGE) { "2" } else { "1" };
         let payload = obj([
             ("schema", string("resolved_table@1")),
             ("header", Arr(header.iter().map(|h| string(h)).collect())),
+            ("named", string(named)),
             ("rows", Arr(rows.into_iter().map(Arr).collect())),
         ]);
         let block = self.block(name, "table", payload)?;
@@ -146,9 +159,39 @@ fn label_stages(payload: &mut CValue, labels: &BTreeMap<Uuid, String>) {
     }
 }
 
+/// Says at the values that the project has an uncertainty for that it is not used here. The records of the report do not
+/// have it, and without this they would be called "not evaluated".
+fn not_used(payload: &mut CValue, evaluated: &BTreeSet<Uuid>) {
+    match payload {
+        CValue::Obj(o) => {
+            let of = match o.get("record_id") {
+                Some(Str(id)) => Uuid::parse(id).ok(),
+                _ => None,
+            };
+            if of.is_some_and(|id| evaluated.contains(&id)) {
+                o.values_mut().for_each(say_not_used);
+            } else {
+                o.values_mut().for_each(|v| not_used(v, evaluated));
+            }
+        }
+        Arr(all) => all.iter_mut().for_each(|v| not_used(v, evaluated)),
+        _ => {}
+    }
+}
+
+fn say_not_used(of: &mut CValue) {
+    match of {
+        CValue::Obj(o) => o.values_mut().for_each(say_not_used),
+        Arr(all) => all.iter_mut().for_each(say_not_used),
+        Str(s) if s == "not evaluated" => *s = "not used here".to_owned(),
+        Str(s) if s == "uncertainty not evaluated" => *s = "uncertainty not used here".to_owned(),
+        _ => {}
+    }
+}
+
 /// The starter templates sort by the ID of the characteristic. The IDs here come from a digest, so a person
-/// would see no order in them. Such a table gets the order of the names instead.
-fn by_name(payload: &mut CValue) {
+/// would see no order in them. Such a table gets the order of the values instead, which is the one of the names.
+fn as_listed(payload: &mut CValue, order: &BTreeMap<Uuid, usize>) {
     let CValue::Obj(table) = payload else { return };
     let Some(Arr(rows)) = table.get_mut("rows") else { return };
     let member = |row: &CValue, key: &str| match row {
@@ -160,7 +203,10 @@ fn by_name(payload: &mut CValue) {
     };
     let ids: Option<Vec<String>> = rows.iter().map(|row| member(row, "characteristic_id")).collect();
     if ids.is_some_and(|ids| ids.is_sorted()) {
-        rows.sort_by_cached_key(|row| (natural(&member(row, "name").unwrap_or_default()), member(row, "row_id")));
+        let place = |id: Option<String>| Uuid::parse(&id?).ok().and_then(|id| order.get(&id).copied());
+        rows.sort_by_cached_key(|row| {
+            (place(member(row, "characteristic_id")).unwrap_or(usize::MAX), member(row, "row_id"))
+        });
     }
 }
 
@@ -168,8 +214,17 @@ fn said(text: &Option<String>) -> &str {
     text.as_deref().unwrap_or("none")
 }
 
+/// Why a person should look at a value first, in a few words.
+pub(super) fn reason(i: &Value) -> Option<String> {
+    match i.place {
+        Place::Above | Place::Below => Some("outside its limits".to_owned()),
+        _ if not_ok(i) => says(i.status.as_deref()),
+        _ => None,
+    }
+}
+
 /// Whether the file says something else than that the value is in order.
-fn not_ok(i: &Imported) -> bool {
+fn not_ok(i: &Value) -> bool {
     i.status.as_ref().is_some_and(|status| {
         let word: String =
             status.chars().filter(|c| *c != '.' && !c.is_whitespace()).flat_map(char::to_uppercase).collect();
@@ -178,36 +233,45 @@ fn not_ok(i: &Imported) -> bool {
 }
 
 /// Whether the value is not between its limits, or has none that can be right.
-fn misplaced(i: &Imported) -> bool {
+fn misplaced(i: &Value) -> bool {
     matches!(i.place, Place::Above | Place::Below | Place::Contradiction)
 }
 
 /// Whether a person should look at the value first.
-fn stands_out(i: &Imported) -> bool {
+fn stands_out(i: &Value) -> bool {
     not_ok(i) || misplaced(i)
 }
 
-/// The rows of `of` as their files state them. Columns that say the same in every row are left out: the
-/// caller says it in a sentence.
+/// The rows of `of` with where each comes from. Imported ones are as their files state them. Columns that say the
+/// same in every row are left out: the caller says it in a sentence.
 fn source_table<'a>(
-    of: impl Iterator<Item = &'a Imported>,
+    of: impl Iterator<Item = &'a Value>,
     stages: Option<&BTreeMap<Uuid, String>>,
     whole: bool,
     data: &Data,
 ) -> (Vec<&'static str>, Vec<Vec<CValue>>) {
-    let files = data.files.len() > 1;
-    let uncertainty = whole && data.imported.iter().any(|i| i.uncertainty.is_some());
-    let measured = whole && data.imported.iter().any(|i| i.measured.is_some());
-    let nominal = data.imported.iter().any(|i| i.nominal.is_some());
+    let measured_here = data.values.iter().any(|i| !i.imported());
+    // Without a file there is no column for its status, and with measured values the room is needed.
+    let status = !measured_here || data.values.iter().any(|i| i.status.is_some());
+    let files = data.files.len() > 1 && !measured_here;
+    let uncertainty = whole && data.values.iter().any(|i| i.uncertainty.is_some());
+    let measured = whole && data.values.iter().any(|i| i.measured.is_some());
+    let nominal = data.values.iter().any(|i| i.nominal.is_some());
     let mut header = vec!["Characteristic"];
-    header.extend(stages.map(|_| "Stage"));
+    header.extend(stages.map(|_| STAGE));
     header.push("Value");
     header.extend(nominal.then_some(["Nominal", "Deviation"]).into_iter().flatten());
-    header.extend(["Limits", "Compared with the limits", "Status in the file"]);
+    header.extend(["Limits", "Compared with the limits"]);
+    header.extend(status.then_some("Status in the file"));
     header.extend(uncertainty.then_some("Uncertainty in the file"));
     header.extend(measured.then_some("Measured"));
     header.extend(files.then_some("File"));
-    let row = |i: &Imported| {
+    header.extend(measured_here.then_some("Source"));
+    let source = |i: &Value| match i.origin {
+        Origin::Measured => format!("measured in {} ({})", data.here, i.how.as_deref().unwrap_or("no more is known")),
+        Origin::File(n) => format!("file {} ({})", n + 1, data.files.get(n).map_or("", |f| &f.software)),
+    };
+    let row = |i: &Value| {
         let bold = |cell| if stands_out(i) { strong(cell) } else { cell };
         let mut row = vec![bold(cell(&i.name))];
         row.extend(stages.map(|labels| cell(labels.get(&i.stage).map_or("", String::as_str))));
@@ -217,14 +281,14 @@ fn source_table<'a>(
             let deviation = i.deviation.as_deref().map_or_else(|| cell(unknown), number);
             row.extend([i.nominal.as_deref().map_or_else(|| cell("none"), number), deviation]);
         }
-        row.extend([
-            cell(if i.limits.is_empty() { "none" } else { &i.limits }),
-            bold(cell(i.place.words())),
-            bold(cell(said(&i.status))),
-        ]);
+        row.extend([cell(if i.limits.is_empty() { "none" } else { &i.limits }), bold(verdict(i.compared()))]);
+        row.extend(status.then(|| if i.imported() { bold(verdict(said(&i.status))) } else { cell("no file") }));
         row.extend(uncertainty.then(|| cell(said(&i.uncertainty))));
         row.extend(measured.then(|| cell(said(&i.measured))));
-        row.extend(files.then(|| number(&(i.file + 1).to_string())));
+        if let (true, Origin::File(n)) = (files, i.origin) {
+            row.push(number(&(n + 1).to_string()));
+        }
+        row.extend(measured_here.then(|| cell(&source(i))));
         row
     };
     (header, of.map(row).collect())
@@ -240,7 +304,7 @@ fn skipped_table(files: &[SourceFile]) -> (Vec<&'static str>, Vec<Vec<CValue>>) 
             let mut cells = vec![
                 strong(cell(row.characteristic.as_deref().unwrap_or("no name in the file"))),
                 strong(cell(said(&row.value))),
-                strong(cell(said(&row.status))),
+                strong(verdict(said(&row.status))),
                 cell(&row.why),
                 number(&row.at),
             ];
@@ -262,31 +326,47 @@ pub(super) fn claim(status: &str) -> String {
 }
 
 /// The names of `rows` in their order, each with its note. Rows of the same name are one. `all` is how many
-/// rows there are, if `rows` has only the first ones.
-fn names<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>, all: usize) -> String {
-    let mut found: Vec<(Option<&str>, usize, BTreeSet<String>)> = vec![];
+/// rows there are, if `rows` has only the first ones. After the number of rows of a name stands
+/// `several`.
+pub(super) fn names<'a>(
+    rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>,
+    all: usize,
+    several: &str,
+) -> String {
+    listed(rows, all, several, MAX_NAMES)
+}
+
+/// The same with up to `most` names, and as many notes of each.
+pub(super) fn listed<'a>(
+    rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>,
+    all: usize,
+    several: &str,
+    most: usize,
+) -> String {
+    let mut found: Vec<(Option<&str>, usize, Vec<String>)> = vec![];
+    let mut places: BTreeMap<Option<&str>, usize> = BTreeMap::new();
     for (name, note) in rows {
-        let at = found.iter().position(|(n, ..)| *n == name).unwrap_or(found.len());
+        let at = *places.entry(name).or_insert(found.len());
         if at == found.len() {
-            found.push((name, 0, BTreeSet::new()));
+            found.push((name, 0, vec![]));
         }
         if let Some((_, times, notes)) = found.get_mut(at) {
             *times += 1;
-            notes.extend(note);
+            notes.extend(note.filter(|note| !notes.contains(note)));
         }
     }
-    let mut listed = 0;
+    let mut shown = 0;
     let mut names: Vec<String> = vec![];
-    for (name, times, notes) in found.into_iter().take(MAX_NAMES) {
-        listed += times;
-        let times = (times > 1).then(|| format!("{times} values"));
-        let more = notes.len().checked_sub(MAX_NAMES).filter(|n| *n > 0).map(|n| format!("{n} more"));
-        let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(MAX_NAMES)).chain(more).collect();
+    for (name, times, notes) in found.into_iter().take(most) {
+        shown += times;
+        let times = (times > 1).then(|| format!("{times} {several}"));
+        let more = notes.len().checked_sub(most).filter(|n| *n > 0).map(|n| format!("{n} more"));
+        let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(most)).chain(more).collect();
         let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
         names.push(format!("{}{notes}", name.map_or_else(|| "no name in the file".to_owned(), claim)));
     }
     let list = names.join(", ");
-    match all.saturating_sub(listed) {
+    match all.saturating_sub(shown) {
         0 => list,
         more => format!("{list} and {more} more"),
     }
@@ -302,24 +382,24 @@ fn says(status: Option<&str>) -> Option<String> {
 ///
 /// The lines about the limits have every value once, so their numbers add up. A value without limits to compare with is never said
 /// to be inside of them.
-fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
+fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
     let mut lines: Vec<String> = vec![];
-    let outside = |i: &&Imported| matches!(i.place, Place::Above | Place::Below);
-    let at = |place: Place, bad: bool| move |i: &&Imported| i.place == place && not_ok(i) == bad;
+    let outside = |i: &&Value| matches!(i.place, Place::Above | Place::Below);
+    let at = |place: Place, bad: bool| move |i: &&Value| i.place == place && not_ok(i) == bad;
     let how_many = |n: usize, first: bool| match n {
         1 if all.len() == 1 => "The only value".to_owned(),
         _ if n == all.len() => format!("All {n} values"),
         _ if first => format!("{n} of {} values", all.len()),
         _ => count(n, "value"),
     };
-    let mut line = |rows: Vec<&Imported>, [one, more]: [&str; 2], note: &dyn Fn(&Imported) -> Option<String>| {
+    let mut line = |rows: Vec<&Value>, [one, more]: [&str; 2], note: &dyn Fn(&Value) -> Option<String>| {
         if !rows.is_empty() {
             let values = how_many(rows.len(), lines.is_empty());
-            let names = names(rows.iter().map(|i| (Some(i.name.as_str()), note(i))), rows.len());
+            let names = names(rows.iter().map(|i| (Some(i.name.as_str()), note(i))), rows.len(), "values");
             lines.push(format!("{values} {}: {names}.", if rows.len() == 1 { one } else { more }));
         }
     };
-    let bad = |i: &Imported| says(i.status.as_deref().filter(|_| not_ok(i)));
+    let bad = |i: &Value| says(i.status.as_deref().filter(|_| not_ok(i)));
 
     // That the file calls a value good that is outside is worth a word.
     line(all.iter().filter(outside).collect(), ["is outside its limits", "are outside their limits"], &|i| {
@@ -352,7 +432,15 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
         &bad,
     );
     line(
-        all.iter().filter(|i| i.place == Place::Unknown).collect(),
+        all.iter().filter(|i| i.place == Place::Unknown && !i.imported()).collect(),
+        [
+            "has limits that this report cannot calculate exactly, so it is not counted as an outcome",
+            "have limits that this report cannot calculate exactly, so they are not counted as outcomes",
+        ],
+        &bad,
+    );
+    line(
+        all.iter().filter(|i| i.place == Place::Unknown && i.imported()).collect(),
         ["has limits that cannot be read", "have limits that cannot be read"],
         &bad,
     );
@@ -362,11 +450,12 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
     let skipped: usize = files.iter().map(|f| f.skipped_count).sum();
     if skipped > 0 {
         let rows = files.iter().flat_map(|f| &f.skipped);
-        let names = names(rows.map(|row| (row.characteristic.as_deref(), says(row.status.as_deref()))), skipped);
+        let names =
+            names(rows.map(|row| (row.characteristic.as_deref(), says(row.status.as_deref()))), skipped, "values");
         let were = if skipped == 1 { "was not imported and is" } else { "were not imported and are" };
         lines.push(format!("{} {were} missing here: {names}.", count(skipped, "row")));
     }
-    let without: Vec<&Imported> = all.iter().filter(at(Place::NoLimits, false)).collect();
+    let without: Vec<&Value> = all.iter().filter(at(Place::NoLimits, false)).collect();
     if !without.is_empty() {
         let have = if without.len() == 1 { "has no limits" } else { "have no limits" };
         lines.push(format!("{} {have} to compare with.", how_many(without.len(), lines.is_empty())));
@@ -377,7 +466,8 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
         lines.push(format!("{} {are}.", how_many(inside, lines.is_empty())));
     }
     // These are in one of the lines above as well.
-    let hidden: Vec<&Imported> = all.iter().filter(|i| !i.shown && i.place != Place::Contradiction).collect();
+    let hidden: Vec<&Value> =
+        all.iter().filter(|i| !i.shown && i.imported() && i.place != Place::Contradiction).collect();
     if !hidden.is_empty() {
         let what = if hidden.len() == 1 {
             "has a unit or a number that the other tables cannot show, so it is only in the tables of the source \
@@ -386,7 +476,7 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
             "have a unit or a number that the other tables cannot show, so they are only in the tables of the source \
              file and not counted as outcomes"
         };
-        let names = names(hidden.iter().map(|i| (Some(i.name.as_str()), None)), hidden.len());
+        let names = names(hidden.iter().map(|i| (Some(i.name.as_str()), None)), hidden.len(), "values");
         lines.push(format!("{} {what}: {names}.", count(hidden.len(), "value")));
     }
     lines
@@ -403,8 +493,8 @@ fn one_of(names: BTreeSet<&str>, plural: &str, none: &str) -> String {
 
 /// What the report is about, and of when.
 fn subject(data: &Data, run: Option<&RunPart>, state: &State) -> String {
-    let parts = data.imported.iter().filter_map(|i| i.part.as_deref()).collect();
-    let mut measured: Vec<&str> = data.imported.iter().filter_map(|i| i.measured.as_deref()).collect();
+    let parts = data.values.iter().filter_map(|i| i.part.as_deref()).collect();
+    let mut measured: Vec<&str> = data.values.iter().filter_map(|i| i.measured.as_deref()).collect();
     measured.sort_unstable();
     let mut lines = vec![format!("Project: {}", state.label)];
     lines.extend(run.map(RunPart::subject));
@@ -435,19 +525,33 @@ fn fact_rows(facts: &[(String, String)]) -> Vec<Vec<CValue>> {
     facts.iter().map(|(what, is)| vec![cell(what), number(is)]).collect()
 }
 
-fn alignment(view: &dyn StateView, run: Option<&RunPart>, imported: bool, compared: bool) -> String {
-    let used = match (imported, compared) {
-        (true, _) => {
+fn alignment(view: &dyn StateView, run: Option<&RunPart>, data: &Data, compared: bool) -> String {
+    let values = &data.values;
+    let mut used = Vec::new();
+    if values.iter().any(|i| !i.imported()) {
+        used.push(format!(
+            "Values measured in {}: none was applied. They were calculated in the coordinates of the \
+             points that they come from.",
+            data.here
+        ));
+    }
+    if values.iter().any(Value::imported) {
+        used.push(
             "Imported values: none was applied. They are as the source files state them, and the files do not say \
              which alignment they have."
-        }
-        (false, true) => "See the scan comparisons.",
-        (false, false) => "None was used.",
+                .to_owned(),
+        );
+    }
+    let used = match (used.is_empty(), compared) {
+        (false, _) => used.join(" "),
+        (true, true) => "See the scan comparisons.".to_owned(),
+        (true, false) => "None was used.".to_owned(),
     };
     let own = run.map_or(0, |part| part.run.before);
     let has = if run.is_some() { "The run made" } else { "The project has" };
-    match (crate::inspection::alignments(view.project_events().get(own..).unwrap_or_default()), imported) {
-        (0, _) | (_, false) => used.to_owned(),
+    let made = crate::inspection::alignments(view.project_events().get(own..).unwrap_or_default());
+    match (made, !values.is_empty()) {
+        (0, _) | (_, false) => used,
         (1, true) => format!("{used} {has} 1 alignment, which these values do not use."),
         (n, true) => format!("{used} {has} {n} alignments, which these values do not use."),
     }
@@ -457,7 +561,7 @@ fn alignment(view: &dyn StateView, run: Option<&RunPart>, imported: bool, compar
 fn signed(view: &dyn StateView) -> String {
     let entries = view.project_events().iter().filter(|(_, event)| event.type_id().as_str().starts_with("sign."));
     match entries.count() {
-        0 => "No. Nobody has signed this project or this report.".to_owned(),
+        0 => "No. This project and this report have no signature.".to_owned(),
         n => format!("Not checked. The journal has {n} entries about signatures, and this report did not check them."),
     }
 }
@@ -505,6 +609,25 @@ fn without_decisions(blocks: Vec<GeneratedBlock>, sentence: &GeneratedBlock) -> 
     blocks.into_iter().enumerate().filter_map(kept).collect()
 }
 
+/// Which `values` the project has an uncertainty for that the report does not show. None if it has none for them.
+fn uncertain(values: &[Value]) -> Option<String> {
+    let with: Vec<&Value> = values.iter().filter(|i| i.evaluated).collect();
+    let (n, all) = (with.len(), values.len());
+    let named = names(with.iter().map(|i| (Some(i.name.as_str()), None)), n, "values");
+    let of = match (n, all) {
+        (0, _) => return None,
+        (1, 1) => "the only value".to_owned(),
+        (n, all) if n == all => format!("all {all} values"),
+        _ => format!("{n} of {all} values"),
+    };
+    let others = match all.saturating_sub(n) {
+        0 => "",
+        1 => " The other one was not evaluated.",
+        _ => " The others were not evaluated.",
+    };
+    Some(format!("The project has an uncertainty for {of} that this report does not use yet: {named}.{others}"))
+}
+
 /// `report` with what it is about and what stands out above the results, with its sources below them and with
 /// a footer on every page. The title that a person gave it is above all, if it was made from the report `of`.
 #[allow(clippy::too_many_arguments)]
@@ -512,20 +635,27 @@ pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
-    comparisons: &Comparisons,
+    (comparisons, points): (&Comparisons, &Points),
     run: Option<&RunPart>,
     view: &dyn StateView,
     state: &State,
     project: Uuid,
 ) -> Result<ResolvedReport, BusError> {
     let ResolvedReport { provenance, mut pages, warnings, .. } = report;
-    let labels: BTreeMap<Uuid, String> = data.stages.iter().cloned().collect();
+    // Two stages can have the same label. Then the end of the ID tells them apart; the whole one is under "About this
+    // report".
+    let label = |(id, label): &(Uuid, String)| {
+        let same: Vec<Uuid> = data.stages.iter().filter(|(_, other)| other == label).map(|(id, _)| *id).collect();
+        (*id, if same.len() > 1 { format!("{label} ({})", end_of(id, &same)) } else { label.clone() })
+    };
+    let labels: BTreeMap<Uuid, String> = data.stages.iter().map(label).collect();
     // A project with one stage has nothing to tell apart.
     let stages = (labels.len() > 1).then_some(&labels);
     let mut blocks = Blocks { project, head: state.head, made: vec![] };
     for block in pages.iter_mut().flat_map(|page| &mut page.blocks) {
-        by_name(&mut block.payload);
+        as_listed(&mut block.payload, &data.order);
         label_stages(&mut block.payload, &labels);
+        not_used(&mut block.payload, &data.evaluated);
     }
 
     let undecided = match run {
@@ -543,31 +673,50 @@ pub(super) fn add(
         page.blocks = without_decisions(std::mem::take(&mut page.blocks), &sentence);
     }
 
+    let imported = data.values.iter().any(Value::imported);
+    let measured = data.values.iter().any(|i| !i.imported());
+    let heading = match (measured, imported) {
+        (false, _) => "As the source files state it",
+        (true, false) => &format!("Measured in {}", data.here),
+        (true, true) => "All values, and where they come from",
+    };
     blocks.add_text("subject", &subject(data, run, state))?;
-    let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
+    let known = !data.values.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
     let mut first = run.map(RunPart::first).unwrap_or_default();
     first.extend(comparisons.first());
-    first.extend(first_facts(&data.imported, &data.files));
-    let undecided =
-        |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");
-    first.push(match (known, comparisons.all.is_empty()) {
+    first.extend(points.first());
+    first.extend(left_out::lines(&data.left_out, true));
+    first.extend(first_facts(&data.values, &data.files));
+    let undecided = |what| match uncertain(&data.values) {
+        Some(said) => format!("{said} So this report does not decide whether a {what} conforms."),
+        None => format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms."),
+    };
+    first.push(match (known, comparisons.all.is_empty() && points.is_empty()) {
         (false, true) if run.is_some_and(|part| !part.features.is_empty()) => undecided("part"),
         (false, true) if run.is_some() => "This run has no results so far.".to_owned(),
-        (false, true) => "This project has no results.".to_owned(),
+        (false, true) if data.left_out.is_empty() => {
+            "Nothing has been measured in this project yet. Import a file with measured values or measure something, \
+             and export this report again."
+                .to_owned()
+        }
+        (false, true) => {
+            "This report has no results. What the project has is named under \"Not in this report\".".to_owned()
+        }
         (false, false) => undecided("part"),
         (true, _) => undecided("value"),
     });
     blocks.add_text("uncertainty", &first.join("\n"))?;
-    let mut out: Vec<&Imported> = data.imported.iter().filter(|i| stands_out(i)).collect();
+    let mut out: Vec<&Value> = data.values.iter().filter(|i| stands_out(i)).collect();
     // What is outside of its limits comes first, so that no number of other words can push it off the page.
     out.sort_by_key(|i| !misplaced(i));
     if !out.is_empty() {
-        blocks.add_text("out.heading", "Outside the limits, or with another status than OK in the source file")?;
+        let title = "Outside the limits, or with another status than OK in the source file";
+        blocks.add_text("out.heading", if imported { title } else { "Outside the limits" })?;
         let (header, rows) = source_table(out.iter().copied().take(MAX_FIRST), stages, false, data);
         blocks.add_table("out", &header, rows)?;
         if out.len() > MAX_FIRST {
             let more = count(out.len() - MAX_FIRST, "more value");
-            blocks.add_text("out.more", &format!("{more} of this kind: see \"As the source files state it\"."))?;
+            blocks.add_text("out.more", &format!("{more} of this kind: see \"{heading}\"."))?;
         }
     }
     let (header, rows) = skipped_table(&data.files);
@@ -581,18 +730,24 @@ pub(super) fn add(
     }
     let above = std::mem::take(&mut blocks.made);
 
-    if !data.imported.is_empty() {
-        blocks.add_text("source.heading", "As the source files state it")?;
-        let (header, rows) = source_table(data.imported.iter(), stages, true, data);
+    if !data.values.is_empty() {
+        blocks.add_text("source.heading", heading)?;
+        let (header, rows) = source_table(data.values.iter(), stages, true, data);
         blocks.add_table("source", &header, rows)?;
-        let mut note = "The comparison with the limits leaves out the uncertainty, so it is not a decision. The \
-                        status is the claim of the source file."
-            .to_owned();
-        if data.imported.iter().any(|i| i.nominal.is_some()) {
+        let mut note = "The comparison with the limits leaves out the uncertainty, so it is not a decision.".to_owned();
+        match (data.values.iter().any(|i| i.status.is_some()), measured) {
+            (false, true) if imported => note.push_str(" The files state no status."),
+            (false, true) => {}
+            _ => note.push_str(" The status is the claim of the source file."),
+        }
+        if data.values.iter().any(|i| i.nominal.is_some()) {
             note.push_str(" The deviation is the value minus the nominal.");
         }
-        if data.imported.iter().all(|i| i.uncertainty.is_none()) {
+        if imported && data.values.iter().all(|i| i.uncertainty.is_none()) {
             note.push_str(" The files state no uncertainty.");
+        }
+        if measured {
+            note.push_str(&format!(" The uncertainty of the values measured in {} was not evaluated.", data.here));
         }
         blocks.add_text("source.note", &note)?;
     }
@@ -613,7 +768,7 @@ pub(super) fn add(
     if let Some(part) = run.filter(|part| !part.features.is_empty()) {
         blocks.add_text("features.heading", "Features, distances and angles")?;
         let listed = part.features.iter().take(run::MAX_FEATURES);
-        let rows = listed.map(|e| Ok(run::row(e)?.iter().map(|text| cell(text)).collect::<Vec<_>>()));
+        let rows = listed.map(|e| Ok(part.row(e)?.iter().map(|text| cell(text)).collect::<Vec<_>>()));
         blocks.add_table("features", &run::HEADER, rows.collect::<Result<_, BusError>>()?)?;
         let left = part.features.len().saturating_sub(run::MAX_FEATURES);
         if left > 0 {
@@ -628,9 +783,25 @@ pub(super) fn add(
         blocks.add_text(&format!("scan.{i}.heading"), &title)?;
         blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
     }
+    if !points.is_empty() {
+        blocks.add_text("places.heading", "Places on scans")?;
+        blocks.add_table("places", &points.header(), points.rows()?)?;
+        blocks.add_text("places.note", places::NOTE)?;
+    }
+    let left_out = left_out::lines(&data.left_out, false);
+    if !left_out.is_empty() {
+        blocks.add_text("left_out.heading", "Not in this report")?;
+        let name = ResolvedReport::LEFT_OUT_KEY.trim_start_matches("rpt.about.");
+        blocks.add_text(name, &left_out.join("\n"))?;
+    }
     blocks.add_text("about.heading", "About this report")?;
+    let stated = match data.values.iter().any(|i| i.uncertainty.is_some()) {
+        true => "Not evaluated. What a source file states stands with its values.",
+        false => "Not evaluated.",
+    };
     let mut facts = vec![
-        ("Alignment".to_owned(), alignment(view, run, !data.imported.is_empty(), !comparisons.all.is_empty())),
+        ("Alignment".to_owned(), alignment(view, run, data, !comparisons.all.is_empty())),
+        ("Uncertainty".to_owned(), uncertain(&data.values).unwrap_or_else(|| stated.to_owned())),
         ("Signed".to_owned(), signed(view)),
         ("Software".to_owned(), format!("Metrology Maven (fid) {VERSION}")),
         ("Journal head".to_owned(), state.head.as_str().to_owned()),
@@ -641,7 +812,7 @@ pub(super) fn add(
         facts.insert(0, ("Report ID".to_owned(), id.to_string()));
     }
     for (id, label) in &data.stages {
-        facts.push((format!("ID of {label}"), id.to_string()));
+        facts.push((format!("ID of {}", labels.get(id).unwrap_or(label)), id.to_string()));
     }
     facts.extend(run.map(RunPart::facts).unwrap_or_default());
     blocks.add_table("facts", &["", ""], fact_rows(&facts))?;
@@ -651,9 +822,11 @@ pub(super) fn add(
     let title = title.unwrap_or_else(|| "Measurement report".to_owned());
     let footer = format!("{title}, {}", state.label);
     let title = blocks.text("title.heading", &title)?;
-    for page in &mut pages {
-        // An empty page of the report stays an empty page, and says so.
-        if page.blocks.is_empty() {
+    // The first page gets what the report is about, and the last one its sources. Any other page without blocks would
+    // come out blank, so it says that it is meant to be.
+    let last = pages.len().saturating_sub(1);
+    for (n, page) in pages.iter_mut().enumerate() {
+        if page.blocks.is_empty() && n > 0 && n < last {
             page.blocks.push(blocks.text(&format!("empty.{}", page.id), "This page of the report is empty.")?);
         }
         if !page.blocks.iter().any(|b| b.kind.as_str() == "footer") {
@@ -676,8 +849,30 @@ mod tests {
     use super::*;
     use crate::reporting::data::Skipped;
 
-    fn value(name: &str, place: Place, status: Option<&str>) -> Imported {
-        Imported {
+    /// The results stand in the order of the table of the values, whatever their IDs are.
+    #[test]
+    fn the_results_have_the_order_of_the_values() {
+        let id = |n: u128| Uuid::from_u128(n).to_string();
+        let row = |n: u128| obj([("characteristic_id", Str(id(n))), ("row_id", Str(id(9 - n)))]);
+        let ids = |payload: &CValue| -> Vec<String> {
+            let CValue::Obj(o) = payload else { return vec![] };
+            let Some(Arr(rows)) = o.get("rows") else { return vec![] };
+            rows.iter().map(|r| format!("{r:?}")).collect()
+        };
+        let table = |rows: [u128; 4]| obj([("rows", Arr(rows.map(row).into()))]);
+        let order = BTreeMap::from([(Uuid::from_u128(1), 2), (Uuid::from_u128(2), 0), (Uuid::from_u128(4), 1)]);
+        let mut payload = table([1, 2, 3, 4]);
+        as_listed(&mut payload, &order);
+        // The third one has no value and comes last.
+        assert_eq!(ids(&payload), ids(&table([2, 4, 1, 3])));
+        // A template with an order of its own keeps it.
+        let mut payload = table([4, 1, 2, 3]);
+        as_listed(&mut payload, &order);
+        assert_eq!(ids(&payload), ids(&table([4, 1, 2, 3])));
+    }
+
+    fn value(name: &str, place: Place, status: Option<&str>) -> Value {
+        Value {
             name: name.to_owned(),
             part: None,
             stage: Uuid::from_u128(1),
@@ -688,8 +883,10 @@ mod tests {
             place,
             status: status.map(str::to_owned),
             uncertainty: None,
+            evaluated: false,
             measured: None,
-            file: 0,
+            origin: Origin::File(0),
+            how: None,
             shown: true,
         }
     }
@@ -768,7 +965,7 @@ mod tests {
         };
         let none = first_facts(&[], &[file()]);
         assert_eq!((none.len(), none[0].as_str()), (2, "No value was imported."));
-        let hidden = Imported { shown: false, ..value("Hardness", Place::Inside, None) };
+        let hidden = Value { shown: false, ..value("Hardness", Place::Inside, None) };
         assert_eq!(
             first_facts(&[hidden], &[file()]),
             [

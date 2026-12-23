@@ -24,7 +24,7 @@ updated: 2026-12-16
 
 ## Purpose
 
-Freezes a named, versioned set of RDL datasets into an immutable release whose digest (`rdl_suite_digest`) enters the kernel manifest. The frozen set defines what "bit-identical on the reference set" means for kernel patch releases and for the native-versus-WASM gate. Freezing is a controlled-record action done by a human maintainer.
+Freezes a named, versioned set of RDL datasets into an immutable release whose digest (`rdl_suite_digest`) enters the kernel manifest. The frozen set defines what "bit-identical on the reference set" means for kernel patch releases and for the native-versus-WASM gate. Freezing is a controlled-record action.
 
 ## Scope
 
@@ -40,7 +40,7 @@ Freezes a named, versioned set of RDL datasets into an immutable release whose d
 - **REQ-UNC.RDL.FREEZE-001** The system shall freeze a list of dataset IDs under a name into a release that holds the current digest of each dataset and one `suite_digest` over members, name and schema.
 - **REQ-UNC.RDL.FREEZE-002** If a release with the same name exists, then freezing shall fail with `release_exists`, and no release shall ever be modified after it is stored.
 - **REQ-UNC.RDL.FREEZE-003** If any listed dataset is missing, fails validation, is tier B, or has an open cross-check, then freezing shall fail with a typed error naming it and store nothing.
-- **REQ-UNC.RDL.FREEZE-004** If the principal is an agent, then `rdl.freeze_release@1` shall not execute and shall at most file a human-approval request, as for every W3 command.
+- **REQ-UNC.RDL.FREEZE-004** The command `rdl.freeze_release@1` shall not refuse a caller for being no person (D-072); who may run a W3 command is for the bus policy, and the journal entry names the true actor.
 - **REQ-UNC.RDL.FREEZE-005** The `suite_digest` shall be identical on every platform for the same release.
 
 ## Acceptance criteria

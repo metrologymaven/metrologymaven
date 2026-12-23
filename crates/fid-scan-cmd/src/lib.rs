@@ -1,21 +1,21 @@
 //! Native adapters. A command is resolved and computed against immutable inputs,
 //! then committed with its complete output set and one canonical journal entry.
 mod args;
+mod around;
 mod cloud;
 mod compare;
-mod cover;
 mod cut;
 mod decim;
+mod earlier;
 mod edge;
-pub use compare::{behind, not_judged, SURFACE_BIN};
+pub use compare::{behind, SURFACE_BIN};
 mod group;
 mod help;
 mod index;
 pub use index::Indexes;
 mod label;
-pub use label::{frame_text, Judged, Label};
+pub use label::{frame_text, Judged, Label, PointResult};
 mod mesh;
-mod nearby;
 mod overlap_view;
 mod pair;
 mod params;
@@ -26,13 +26,17 @@ mod poly;
 mod quantities;
 mod recompute;
 mod record;
+mod refusals;
 mod repair;
 mod scans;
 mod sect;
 mod select;
 mod thk;
+mod told;
+pub use told::{Told, AGAINST};
 pub mod trace;
 pub use args::{cli as parse_flags, Args, Spec};
+pub use around::{Allowed, Around, Excluded};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_geo_cmd::{
     derive_id,
@@ -44,7 +48,6 @@ use fid_registry::{CommandDef, DefError};
 pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
-pub use nearby::{gap_limit, Allowed, Excluded, Outside};
 pub use place::Displacement;
 pub use point::{FieldPlace, Probe, POINT_RESULT};
 pub use poly::reconstruct_chunks;
@@ -60,7 +63,7 @@ pub struct Error {
 }
 impl Error {
     fn new(code: &'static str) -> Self {
-        Self { code, detail: String::new() }
+        Self { code, detail: refusals::words(code).to_owned() }
     }
     fn with(code: &'static str, detail: String) -> Self {
         Self { code, detail }
@@ -70,10 +73,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 fn bad() -> Error {
     Error::new("scan.cloud.invalid_parameter")
 }
+/// A refusal of the parameters that says which and why.
+fn wrong(why: impl Into<String>) -> Error {
+    Error::with("scan.cloud.invalid_parameter", why.into())
+}
 fn hash(v: &CValue) -> Result<Digest> {
     Ok(Digest::from_bytes(digest_bytes(&to_canonical_bytes(v).map_err(|_| bad())?).0))
 }
-fn specs() -> impl Iterator<Item = &'static Spec> {
+/// Every command, with the kinds of its parameters.
+pub fn specs() -> impl Iterator<Item = &'static Spec> {
     cloud::SPECS
         .iter()
         .chain([&poly::SPEC])
@@ -114,7 +122,7 @@ impl Registration {
         let doubt = |code, words: &str| PairFit {
             warnings: vec![code],
             condition_number: None,
-            pose_uncertainty: None,
+            pose_uncertainty_at_least: None,
             weakness: Some(words.into()),
         };
         let unknown = "it is not known how well this registration fixes the pose of the scans";
@@ -131,8 +139,9 @@ impl Registration {
 pub struct PairFit {
     pub warnings: Vec<&'static str>,
     pub condition_number: Option<f64>,
-    /// Predicted standard deviation in metres of the point that the pose places worst.
-    pub pose_uncertainty: Option<f64>,
+    /// At least so large is the standard deviation in metres of the point that the pose places worst. It is a lower
+    /// bound and no uncertainty.
+    pub pose_uncertainty_at_least: Option<f64>,
     /// The warning about a weak pose in words, with the direction it is weak in.
     pub weakness: Option<String>,
 }
@@ -292,6 +301,9 @@ pub struct Project {
     /// fills it in.
     pub copies: BTreeMap<Uuid, Vec<Uuid>>,
     pub indexes: Indexes,
+    /// Whether a statement about a place says how large a defect could be missed. Off: two readers found cases in
+    /// which the size was too small (D-130).
+    pub sizes: bool,
 }
 
 /// What meshing a cloud, or taking points out of it, did to the shape.
@@ -415,7 +427,6 @@ impl Project {
             .collect::<Result<Vec<_>>>()?;
         let command = CommandId::parse(&format!("{}@1", spec.id)).map_err(|_| bad())?;
         let mut outputs = Vec::new();
-        let mut results = Vec::new();
         let params_hash = hash(&params)?;
         for (i, out) in pending.outputs.iter().enumerate() {
             let id = derive_id(
@@ -433,11 +444,15 @@ impl Project {
             }
             let d = out.digest();
             outputs.push((id, d));
-            results.push(obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]));
         }
-        let result = obj([("outputs", CValue::Arr(results)), ("report", pending.report)]);
+        let answer = |outputs: &[(Uuid, Digest)], report: CValue| {
+            let row =
+                |(id, d): &(Uuid, Digest)| obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]);
+            obj([("outputs", CValue::Arr(outputs.iter().map(row).collect())), ("report", report)])
+        };
+        let mut result = answer(&outputs, pending.report.clone());
         let result_digest = hash(&result)?;
-        let entry = JournalEntry { command, params, inputs, outputs, result_digest };
+        let mut entry = JournalEntry { command, params, inputs, outputs, result_digest };
         // A repeat of the same derivation names the same immutable elements.
         // Only reuse a complete, journalled output set. Never replace an import
         // or silently repair a missing or modified member of a previous set.
@@ -447,13 +462,9 @@ impl Project {
                 old.outputs.iter().any(|(id, _)| entry.outputs.iter().any(|(candidate, _)| candidate == id))
             });
         if occupied || prior.is_some() {
-            let unchanged = prior == Some(&entry)
-                && entry.outputs.iter().zip(&pending.outputs).all(|((id, digest), output)| {
-                    self.elements.get(id).is_some_and(|old| old.same_output(output, *digest))
-                });
-            if !unchanged {
-                return Err(Error::new("scan.id_collision"));
-            }
+            let stands = prior.and_then(|prior| self.repeated(prior, &entry, &pending.outputs));
+            entry = stands.ok_or_else(|| Error::new("scan.id_collision"))?;
+            result = answer(&entry.outputs, pending.report);
         } else {
             for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
                 self.elements.insert(*id, el);
@@ -480,6 +491,7 @@ impl Default for Project {
             origins: BTreeMap::new(),
             copies: BTreeMap::new(),
             indexes: Indexes::default(),
+            sizes: false,
         }
     }
 }

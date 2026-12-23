@@ -71,9 +71,38 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
             ["stages", "target"].as_slice()
         }
     };
+    for (key, what) in HELP {
+        if let Some(Obj(prop)) = props.get_mut(*key) {
+            prop.entry("description".into()).or_insert_with(|| Str((*what).into()));
+        }
+    }
     schema.insert("required".into(), Arr(required.iter().map(|k| Str((*k).into())).collect()));
+    // The skeleton's example names an element, and has none of the parameters of these commands.
+    let example: &[(&str, &str)] = match name.as_str() {
+        "import.results_csv" => {
+            &[("map", "root:in/map.json"), ("source", "root:in/results.csv"), ("source_software", "Gauge 1.0")]
+        }
+        "export.results_piweb" => &[("stages", "active"), ("target_dir", "root:out/piweb")],
+        name if name.starts_with("export.") => &[("stages", "active"), ("target", "root:out/results.dfq")],
+        _ => &[("source", "root:in/results.dfq")],
+    };
+    let example = example.iter().map(|(k, v)| ((*k).into(), Str((*v).into()))).collect();
+    schema.insert("examples".into(), Arr(vec![Obj(example)]));
     Ok(def)
 }
+
+/// What the parameters of the result commands mean.
+const HELP: &[(&str, &str)] = &[
+    ("create_missing", "Makes a characteristic for each result whose characteristic the project does not have."),
+    ("map", "The file (JSON) that says which column of the table holds what."),
+    ("profile", "The program that is to read the file."),
+    ("sheet", "The sheet of a workbook."),
+    ("skip_bad_rows", "Leaves out rows that lack a required value, and lists them in the report."),
+    ("source_software", "The program that made the results, when the file does not say it."),
+    ("source_version", "The version of that program."),
+    ("stages", "The stages with the results: active, the name of one, or the first and the last as S1..S4."),
+    ("target_dir", "The folder for the files."),
+];
 
 fn io_handle(input: &str) -> String {
     if input.starts_with("root://") {

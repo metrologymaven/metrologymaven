@@ -24,7 +24,7 @@ updated: 2026-12-22
 
 ## Purpose
 
-Lets a human maintainer freeze a release from the datasets in the RDL store, and anybody show it. A stored release never changes.
+Lets a maintainer freeze a release from the datasets in the RDL store, and anybody show it. A stored release never changes.
 
 ## Scope
 
@@ -34,10 +34,10 @@ Lets a human maintainer freeze a release from the datasets in the RDL store, and
 
 ## Requirements
 
-- **REQ-UNC.RDL.FREEZE.CMD-001** When a human principal runs `rdl.freeze_release@1` with a name and a selection file, the system shall store the release of `UNC.RDL.FREEZE.SET` in one journaled commit whose entry has the `suite_digest`.
+- **REQ-UNC.RDL.FREEZE.CMD-001** When a principal that the bus lets run W3 commands runs `rdl.freeze_release@1` with a name and a selection file, the system shall store the release of `UNC.RDL.FREEZE.SET` in one journaled commit whose entry has the `suite_digest`.
 - **REQ-UNC.RDL.FREEZE.CMD-002** If a release with the same name exists, then the command shall fail with `release_exists` and leave the stored release unchanged.
 - **REQ-UNC.RDL.FREEZE.CMD-003** If freezing fails, then the command shall store nothing and return the error of `UNC.RDL.FREEZE.SET`.
-- **REQ-UNC.RDL.FREEZE.CMD-004** If the principal is an agent, then the command shall not execute and shall at most file a human-approval request.
+- **REQ-UNC.RDL.FREEZE.CMD-004** The command shall not refuse a caller for being no person (D-072), and the journal entry shall name the true actor.
 - **REQ-UNC.RDL.FREEZE.CMD-005** When `rdl.show_release@1` is called with a name, the system shall return the members and the `suite_digest` of that release, and whether a person froze it in this project, it came with the program or the host, or its name says that it is a candidate.
 - **REQ-UNC.RDL.FREEZE.CMD-006** If the pre-release part of the name contains `candidate`, in upper or lower case, then the command shall fail with `candidate_name`.
 - **REQ-UNC.RDL.FREEZE.CMD-007** When the command freezes, the system shall take the data sets from the release directory that the call names, and check every selected record and point file against its digest.
@@ -50,7 +50,7 @@ Lets a human maintainer freeze a release from the datasets in the RDL store, and
 - **AC-1** Given the records and the selection of `fixtures/rdl/freeze/`, when `fid rdl freeze-release --name rdl-release-0.0.0-fixture.1 --from <handle> --source-digest <digest> --select <handle> --result-digest <digest> --json` runs as a human maintainer, then the stored release equals `release/release.json` and one journal entry has its `suite_digest`.
 - **AC-2** (error path) Given AC-1 again with the same name, then it fails with `release_exists` and the stored release is unchanged.
 - **AC-3** (error path) Given a selection with a tier B ID, an unknown ID or a record whose cross-check is open, then it fails naming that ID and stores nothing.
-- **AC-4** (agent) Given an MCP call from an agent principal, then no release is created and the result is a pending human-approval request.
+- **AC-4** Given a caller that the bus refuses by the class of the command, then no release is created; the handler itself refuses nobody.
 - **AC-5** (replay) Given the journal from AC-1, when replayed in exact mode, then the outcome is `IDENTICAL`.
 - **AC-6** (error path) Given a name that says candidate, a name that differs from a taken one only in case, or a selected record or point file that is missing or changed, then it fails, names the data set or the file, and stores nothing.
 - **AC-7** Given a release that a person froze, one that came with the program and a candidate, when each is shown, then the result says which it is.
@@ -61,7 +61,7 @@ Lets a human maintainer freeze a release from the datasets in the RDL store, and
 - **Registry command(s):** `rdl.freeze_release@1` (W3; `name`, `from: ImportHandle` of a folder, `source_digest`, `select: ImportHandle`, `result_digest`, the suite digest that the person expects of the frozen release; returns `{name, suite_digest, count, source, source_digest}`), `rdl.show_release@1` (R0; `name`; returns `{release, source, standing}` with `standing` one of `frozen`, `supplied`, `candidate`).
 - **Data structures:** `rdl-freeze/v1`, the body of the event: `{release, schema, source}` with the whole release file and the name and digest of the directory it was selected from. The releases of a project are what these events add up to. Nothing removes one.
 - **Where it is kept:** in the journal of the project that the command runs in, because the confirmation by a person and the journal entry both need one. A maintainer keeps one project for reference data. The records and points stay in the release directory.
-- **Errors:** those of `UNC.RDL.FREEZE.SET`, `release_exists`, `release_not_found`, `candidate_name`, `file_unreadable`, `principal_not_human`, `source_differs`, `result_differs`, `digest_invalid`, `source_invalid`, `release_too_large`.
+- **Errors:** those of `UNC.RDL.FREEZE.SET`, `release_exists`, `release_not_found`, `candidate_name`, `file_unreadable`, `source_differs`, `result_differs`, `digest_invalid`, `source_invalid`, `release_too_large`.
 - **Determinism:** D0.
 - **Performance budget:** freeze 10,000 members in under 1 s [unverified until measured].
 - **Crate:** `fid-rdl`.

@@ -101,7 +101,33 @@ def build_fixtures() -> dict[str, bytes]:
         "cube_ascii.stl": cube_ascii,
         "cube_bin_truncated.stl": cube_bin_truncated,
         "bad_vertex.stl": bad_vertex,
+        "cubes_touch_edge.stl": two_cubes((10, 10, 0)),
+        "cubes_touch_side.stl": two_cubes((10, 0, 0)),
     }
+
+
+def two_cubes(shift: tuple[int, int, int]) -> bytes:
+    """Two cubes of 10 mm, each side in 2 * 5 * 5 triangles, the second one moved by `shift`."""
+    triangles = []
+    for origin in ((0, 0, 0), shift):
+        for axis in range(3):
+            u, v = (axis + 1) % 3, (axis + 2) % 3
+            for side in (0, 10):
+                for i in range(0, 10, 2):
+                    for j in range(0, 10, 2):
+                        square = []
+                        for a, b in ((i, j), (i + 2, j), (i + 2, j + 2), (i, j + 2)):
+                            p = [0, 0, 0]
+                            p[axis], p[u], p[v] = side, a, b
+                            square.append([p[k] + origin[k] for k in range(3)])
+                        if side == 0:
+                            square.reverse()
+                        a, b, c, d = square
+                        triangles += [(a, b, c), (a, c, d)]
+    out = b"two cubes that touch".ljust(80) + struct.pack("<I", len(triangles))
+    for triangle in triangles:
+        out += struct.pack("<12fH", 0, 0, 0, *(x for p in triangle for x in p), 0)
+    return out
 
 
 def main() -> int:

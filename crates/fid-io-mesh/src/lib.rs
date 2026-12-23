@@ -19,6 +19,7 @@
 
 pub mod attrs;
 pub mod builder;
+mod corners;
 pub mod error;
 pub mod obj;
 pub mod ply;

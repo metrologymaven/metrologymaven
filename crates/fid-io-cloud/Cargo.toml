@@ -20,6 +20,7 @@ fid-io-reg = { path = "../fid-io-reg" }
 fid-num = { path = "../fid-num" }
 fid-registry = { path = "../fid-registry" }
 fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
 
 [dev-dependencies]
 fid-io-reg = { path = "../fid-io-reg", features = ["test-hooks"] }

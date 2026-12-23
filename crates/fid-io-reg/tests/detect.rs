@@ -398,6 +398,34 @@ fn stl_size_predicate() {
     assert_eq!(Predicate::from_wire("shell"), None);
 }
 
+/// A 3MF file is known by the names of its entries, wherever the first of them stand. Other ZIP archives
+/// are not taken for one.
+#[test]
+fn a_3mf_package_is_told_from_other_archives() {
+    let entry = |name: &str, size: usize| {
+        let mut e = b"PK\x03\x04".to_vec();
+        e.extend([0; 22]);
+        e.extend((name.len() as u16).to_le_bytes());
+        e.extend([0; 2]);
+        e.extend(name.as_bytes());
+        e.extend(vec![7; size]);
+        e
+    };
+    let p = Predicate::ThreeMfPackage;
+    let has = |names: &[&str]| p.eval(&names.iter().flat_map(|n| entry(n, 300)).collect::<Vec<_>>(), 1);
+    assert!(has(&["3D/3dmodel.model"]));
+    assert!(has(&["[Content_Types].xml", "_rels/.rels", "3d/part.model"]));
+    assert!(has(&["[Content_Types].xml", "Metadata/thumbnail.png"]));
+    assert!(has(&["[Content_Types].xml", "Models/cube.model"]));
+    assert!(!has(&["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "docProps/thumbnail.jpeg"]));
+    assert!(!has(&["notes/3D/readme.txt"]));
+    assert!(!p.eval(b"", 0) && !p.eval(b"PK\x03\x04", 4));
+    assert!(!p.eval(&[&b"x"[..], &entry("3D/a.model", 0)].concat(), 1));
+    // A name that goes on behind the prefix is no name.
+    let long = entry("3D/3dmodel.model", 0);
+    assert!(!p.eval(&long[..40], 900));
+}
+
 #[test]
 fn contains_signature_is_windowed() {
     let s = Signature::new(2, Matcher::Contains { needle: b"<Q".to_vec(), window: 8 }, 1).unwrap();
@@ -529,4 +557,46 @@ fn hostile_prefixes_never_panic() {
             let _ = reg.detect(&data, total, Some("x.stl"), None);
         }
     }
+}
+
+/// Text files without a mark are known by their lines, and each by one test only.
+#[test]
+fn obj_ptx_and_point_tables_are_told_apart() {
+    let kind = |text: &str| {
+        let is = |p: &&Predicate| p.eval(text.as_bytes(), text.len() as u64);
+        let found: Vec<_> = Predicate::ALL.iter().filter(is).map(|p| p.as_str()).collect();
+        assert!(found.len() < 2, "{found:?}: {text}");
+        found.first().copied().unwrap_or("")
+    };
+    let head = "2\n1\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n1 0 0 0\n0 1 0 0\n0 0 1 0\n0 0 0 1\n";
+    for (text, want) in [
+        ("# by hand\nmtllib a.mtl\no part\nv 0 0 0\nv 1 0 0 0.5 0.5 0.5\nvn 0 0 1\nf 1//1 2//1 1//1\n", "obj_text"),
+        ("\u{feff}v -1e-3 2 3\r\n", "obj_text"),
+        ("v 0 0\n", ""),
+        ("v 0 0 0\nsolid\n", ""),
+        ("vn 0 0 1\n", ""),
+        (&format!("{head}1 2 3 0.5\n4 5 6 0.5\n"), "ptx_head"),
+        (&head.replace('\n', "\r\n"), "ptx_head"),
+        (&head.replacen("2\n1\n", "2\n", 1), ""),
+        ("1 2 3\n4 5 6\n", "point_rows"),
+        ("// scan\n2\n1 2 3 10 255 0 0\n4 5 6 11 255 0 0\n", "point_rows"),
+        ("\"X\",\"Y\",\"Z\",\"I\"\n1,2,3,4\n", "point_rows"),
+        ("1,5;2,25;3\n1;2;3;\n", "point_rows"),
+        ("1,5 2,25 3\n", "point_rows"),
+        ("x;y;z\n", ""),
+        ("1 2\n3 4\n", ""),
+        ("1 2 3\n4 5\n", ""),
+        ("1 2 3\nend\n", ""),
+        ("name,nominal,actual\na,1,2\n", ""),
+        ("x,y,z,name\n1,2,3,a\n", ""),
+        ("1 2 nan\n", ""),
+        ("", ""),
+    ] {
+        assert_eq!(kind(text), want, "{text}");
+    }
+    // The prefix ends within the last row.
+    assert!(Predicate::PointRows.eval(b"1 2 3\n4 5", 900));
+    assert!(!Predicate::PointRows.eval(b"1 2 3\n4 5", 9));
+    assert!(!Predicate::PointRows.eval(b"1 2 3 4 5", 900));
+    assert!(!Predicate::ObjText.eval(b"v 1 2 3\n\xff\xfe\n", 11));
 }

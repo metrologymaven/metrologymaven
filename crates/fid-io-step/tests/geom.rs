@@ -352,7 +352,7 @@ fn ac3_offset_cylinder_error_is_within_tolerance_and_matches_the_closed_form() {
         assert!(a.max_dev_m <= 1e-7, "#{n}: {:e}", a.max_dev_m);
         assert!(a.max_dev_m > 0.0);
         // REQ-003: 33 samples per knot span of the basis (8 for a turn), 7 at least per span of the fit.
-        assert!(a.grid[0] >= 8 * 32 + 1 && a.grid[0] >= a.spans[0] * 6 + 1, "{a:?}");
+        assert!(a.grid[0] > 8 * 32 && a.grid[0] > a.spans[0] * 6, "{a:?}");
         assert_eq!((a.spans[1], a.grid[1]), (1, 33));
         assert_eq!(a.samples, (a.grid[0] * a.grid[1]) as u64);
         assert!(a.refined <= MAX_REFINEMENTS);
@@ -447,7 +447,7 @@ fn ac4_unknown_surface_is_skipped_and_the_plane_is_mapped() {
 #[test]
 fn extrusion_and_revolution_are_exact_nurbs() {
     let file = "swept.stp";
-    let m = map(file);
+    let m = map_with(file, None, &GeomOptions::default());
     check_skips(file, &m);
     // Extrusion of a B-spline: exact against the rational oracle, STEP parameters kept.
     let (s, exact, defaulted) = match surface(&m, 11) {
@@ -502,7 +502,7 @@ fn extrusion_and_revolution_are_exact_nurbs() {
 #[test]
 fn pcurves_and_surface_curves() {
     let file = "swept.stp";
-    let m = map(file);
+    let m = map_with(file, None, &GeomOptions::default());
     let pc = &m.pcurves[&36];
     assert_eq!((pc.surface, pc.representation, pc.curve_entity), (30, 35, 34));
     assert!(pc.param_exact);

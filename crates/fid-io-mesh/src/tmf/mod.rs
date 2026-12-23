@@ -18,7 +18,7 @@ pub fn register(reg: &mut Registry) -> Result<(), IoError> {
         reg.register(FormatDescriptor::new(
             id.clone(),
             VersionRange::new("1", "1")?,
-            vec![],
+            vec![Signature::new(0, Matcher::Predicate(Predicate::ThreeMfPackage), 90)?],
             vec!["3mf".into()],
             Obj(BTreeMap::new()),
             Phase::new(1).ok_or_else(|| bad("phase"))?,
@@ -132,7 +132,7 @@ impl Codec {
     fn new() -> TmfResult<Self> {
         let format = FormatId::new(FORMAT).map_err(|_| "invalid_format")?;
         let id = ReaderId::new("fid-io-mesh-3mf").map_err(|_| "invalid_reader")?;
-        let version = VersionToken::new("1.0.0").map_err(|_| "invalid_version")?;
+        let version = VersionToken::new("1.1.0").map_err(|_| "invalid_version")?;
         Ok(Self { format, info: ReaderInfo { id, version } })
     }
 }
@@ -217,6 +217,7 @@ impl import::Reader for Codec {
             bytes.extend(crate::stl::encode_staged_mesh_payload(&item.geometry.mesh));
             report.count(&TypeName::new("mesh.vertex").map_err(|_| bad("type"))?, item.geometry.counts.vertices);
             report.count(&TypeName::new("mesh.face").map_err(|_| bad("type"))?, item.geometry.counts.faces);
+            crate::staged::warn_of_faults(&item.geometry.counts, report);
             sink.add_entity("geo.mesh", &name, &bytes, at, report)?;
             sink.size_in_metres(crate::staged::placed_size(&item.geometry.mesh, &item.frames));
         }

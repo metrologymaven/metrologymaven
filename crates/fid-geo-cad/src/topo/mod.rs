@@ -39,5 +39,6 @@ pub use pcurve::{
 };
 pub use trim::{classify_uv, inside_uv, TrimClass, TrimError, TrimIndex, TrimSeg, Undecidable};
 pub use valid::{
-    validate, Defect, DefectKind, Unchecked, ValidError, ValidationReport, DEFAULT_VALID_TOL_M, EDGE_SAMPLES,
+    validate, validate_until, Defect, DefectKind, Unchecked, ValidError, ValidationReport, DEFAULT_VALID_TOL_M,
+    EDGE_SAMPLES,
 };

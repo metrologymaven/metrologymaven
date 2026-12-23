@@ -66,9 +66,10 @@ impl Bench {
         let mut params = vec![("target", s(&format!("root:work/{file}")))];
         match format {
             "mesh_3mf" => params.push(("meshes", V::Arr(vec![s(element)]))),
+            "cloud_e57" => params.push(("source", V::Arr(vec![s(element)]))),
             _ => params.push(("source", s(element))),
         }
-        if format != "cloud_las" && format != "mesh_3mf" {
+        if !HAVE_UNITS.contains(&format) {
             params.push(("options", obj(&[("unit", s("mm"))])));
         }
         if format == "mesh_3mf" {
@@ -157,6 +158,7 @@ const IMPORTS: &[&str] = &[
     "import.cloud_ascii@1",
     "import.cloud_e57@1",
     "import.cloud_las@1",
+    "import.cloud_ptx@1",
     "import.file@1",
     "import.mesh_3mf@1",
     "import.mesh_obj@1",
@@ -183,9 +185,12 @@ const OTHERS: &[&str] = &[
     "import.results_csv@1",
 ];
 
+/// The formats whose files say their unit.
+const HAVE_UNITS: [&str; 3] = ["cloud_e57", "cloud_las", "mesh_3mf"];
 /// The exports of clouds and meshes with the file that the test below writes and reads again.
 const EXPORTS: &[(&str, &str)] = &[
     ("export.cloud_ascii@1", "table.csv"),
+    ("export.cloud_e57@1", "copy.e57"),
     ("export.cloud_las@1", "copy.las"),
     ("export.mesh_3mf@1", "copy.3mf"),
     ("export.mesh_obj@1", "copy.obj"),
@@ -292,7 +297,7 @@ fn a_file_that_the_project_wrote_from_the_design_comes_back_as_the_design() {
         });
         assert!(warned, "{file}: {report:?}");
         let mut params = vec![("source", s(&format!("root:src/{file}")))];
-        if !["cloud_las", "mesh_3mf"].contains(&format) {
+        if !HAVE_UNITS.contains(&format) {
             params.push(("unit", s("mm")));
         }
         let back = bench.commit(&format!("import.{format}@1"), &params);
@@ -330,35 +335,6 @@ fn a_file_that_the_project_wrote_from_the_design_comes_back_as_the_design() {
     fs::write(path, changed).unwrap();
     let back = bench.commit("import.mesh_obj@1", &[("source", s("root:src/copy.obj")), ("unit", s("mm"))]);
     assert_eq!(text_at(&list(&back, "created")[0], &["role"]).as_deref(), Some("not_stated"));
-}
-
-/// Some programs name an uncompressed LAS file `.laz`. A compressed one gets the advice what to do.
-#[test]
-fn a_laz_file_is_read_or_gets_advice() {
-    let mut bench = Bench::new("role-laz");
-    let cloud = bench.points("scan", "actual", &part());
-    bench.export("cloud_las", &cloud, "copy.las");
-    fs::copy(bench.base.join("in/copy.las"), bench.base.join("in/plain.laz")).unwrap();
-    bench.commit("import.cloud_las@1", &[("source", s("root:src/plain.laz"))]);
-    let said = bench.refusal("import.file@1", &[("source", s("root:src/plain.laz"))]);
-    assert!(said.contains("already imported"), "{said}");
-    let mut bytes = fs::read(bench.base.join("in/copy.las")).unwrap();
-    bytes[104] |= 0x80;
-    fs::write(bench.base.join("in/small.laz"), bytes).unwrap();
-    for command in ["import.cloud_las@1", "import.file@1"] {
-        let said = bench.refusal(command, &[("source", s("root:src/small.laz"))]);
-        assert!(
-            said.contains("container_unsupported") && said.contains("convert it to LAS first"),
-            "{command}: {said}"
-        );
-    }
-    // It is not listed as a format that works.
-    let V::Arr(formats) = bench.call("import.list_formats@1", &[]).result.unwrap() else { panic!() };
-    assert!(!formats.iter().any(|f| list(f, "extensions").contains(&s("laz"))), "{formats:?}");
-    let files = bench.call("import.list_files@1", &[]).result.unwrap();
-    let small = list(&files, "files").iter().find(|f| text_at(f, &["name"]).as_deref() == Some("small.laz")).unwrap();
-    assert_eq!(text_at(small, &["kind"]).as_deref(), Some("not_readable"));
-    assert!(text_at(small, &["reason"]).unwrap().contains("convert it to LAS first"), "{small:?}");
 }
 
 /// Every import of points or meshes takes the role, and a comparison refuses the two the wrong way round.
@@ -414,6 +390,7 @@ fn a_scan_and_a_design_are_not_swapped_without_a_word() {
         ("import.mesh_3mf@1", "mesh/tmf/cube_mm.3mf", "a.3mf", false),
         ("import.cloud_las@1", "cloud/las/cmd/small_mm.las", "a.las", false),
         ("import.cloud_e57@1", "cloud/e57/read/two_scans.e57", "a.e57", false),
+        ("import.cloud_ptx@1", "cloud/ptx/two_scans.ptx", "a.ptx", true),
     ] {
         fs::copy(fixtures.join(from), bench.base.join("in").join(to)).unwrap();
         let mut params = vec![source(to), role("actual")];

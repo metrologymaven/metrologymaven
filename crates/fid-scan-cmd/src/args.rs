@@ -37,26 +37,45 @@ impl Spec {
         self.fields.iter().find(|(k, _)| k.trim_end_matches('?') == key).map(|(_, kind)| *kind).ok_or_else(bad)
     }
 }
+/// The name of a parameter as people type it.
+fn flag(key: &str) -> String {
+    format!("--{}", key.replace('_', "-"))
+}
+/// What a parameter of this kind takes.
+fn expected(kind: &str) -> String {
+    match kind {
+        "id" => "the ID of an element".into(),
+        "ids" => "a list of IDs".into(),
+        "integer" => "a whole number of at least 0".into(),
+        "number" => "a finite number".into(),
+        "numbers" => "a list of numbers".into(),
+        "boolean" => "true or false".into(),
+        "string" => "a text".into(),
+        "alignment|active" | "alignment|none" => "the ID of an alignment or none".into(),
+        choice => format!("one of {}", choice.replace('|', ", ")),
+    }
+}
 pub struct Args<'a>(&'a BTreeMap<String, CValue>);
 impl<'a> Args<'a> {
     pub fn new(spec: &Spec, v: &'a CValue) -> Result<Self> {
-        let CValue::Obj(map) = v else { return Err(bad()) };
+        let CValue::Obj(map) = v else { return Err(wrong("the parameters have to be an object")) };
         for (k, x) in map {
-            let kind = spec.kind(k)?;
+            let kind = spec.kind(k).map_err(|_| wrong(format!("{} has no parameter {k}", spec.id)))?;
+            let refused = || wrong(format!("{} is not {}", flag(k), expected(kind)));
             match (kind, x) {
                 ("alignment|active" | "alignment|none", CValue::Str(s)) if s == "none" => {}
                 ("id" | "alignment|active" | "alignment|none", CValue::Str(s)) => {
-                    Uuid::parse(s).map_err(|_| bad())?;
+                    Uuid::parse(s).map_err(|_| refused())?;
                 }
                 ("integer", CValue::Num(n)) if (0.0..=9007199254740991.).contains(n) && n.fract() == 0. => {}
                 ("number", CValue::Num(n)) if n.is_finite() => {}
                 ("boolean", CValue::Bool(_)) | ("numbers" | "ids", CValue::Arr(_)) | ("string", CValue::Str(_)) => {}
                 (s, CValue::Str(v)) if s.contains('|') && s.split('|').any(|x| x == v) => {}
-                _ => return Err(bad()),
+                _ => return Err(refused()),
             }
         }
-        if spec.fields.iter().any(|(k, _)| !k.ends_with('?') && !map.contains_key(*k)) {
-            return Err(bad());
+        if let Some((k, _)) = spec.fields.iter().find(|(k, _)| !k.ends_with('?') && !map.contains_key(*k)) {
+            return Err(wrong(format!("{} is missing", flag(k))));
         }
         Ok(Self(map))
     }
@@ -64,7 +83,7 @@ impl<'a> Args<'a> {
         self.0.contains_key(k)
     }
     pub fn get(&self, k: &str) -> Result<&CValue> {
-        self.0.get(k).ok_or_else(bad)
+        self.0.get(k).ok_or_else(|| wrong(format!("{} is missing", flag(k))))
     }
     pub fn string(&self, k: &str) -> Result<&str> {
         match self.get(k)? {
@@ -74,6 +93,14 @@ impl<'a> Args<'a> {
     }
     pub fn id(&self, k: &str) -> Result<Uuid> {
         Uuid::parse(self.string(k)?).map_err(|_| bad())
+    }
+    /// The alignment, unless there is none or `none` is given.
+    pub fn alignment(&self) -> Result<Option<Uuid>> {
+        match self.0.get("alignment") {
+            None => Ok(None),
+            Some(v) if *v == text("none") => Ok(None),
+            Some(_) => self.id("alignment").map(Some),
+        }
     }
     pub fn ids(&self, k: &str) -> Result<Vec<Uuid>> {
         let CValue::Arr(arr) = self.get(k)? else { return Err(bad()) };

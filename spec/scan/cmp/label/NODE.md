@@ -47,6 +47,8 @@ Deviation labels (annotations) show the value of a deviation field or a comparis
 - **REQ-SCAN.CMP.LABEL-004** When the source recomputes, the label shall be recomputed by the dependency graph and shall show the new value and digest.
 - **REQ-SCAN.CMP.LABEL-005** When `compare.point_add_labels_extremes@1` runs on an extremes element, the system shall create one label per reported extreme, anchored at its position.
 - **REQ-SCAN.CMP.LABEL-006** Label evaluation shall be determinism class D0, with nearest-point ties broken by lowest point index.
+- **REQ-SCAN.CMP.LABEL-007** When a label holds a value read from a field, the label shall be anchored at the field point that the value was read from and shall record the position that was asked for and its distance from that point.
+- **REQ-SCAN.CMP.LABEL-008** A label that an earlier version recorded shall be read as it was recorded; what it did not record then (the typed place and its distance, before 2026-12-22) is not made up. It shall never make other results of the project unreadable.
 
 ## Acceptance criteria
 
@@ -54,7 +56,10 @@ Deviation labels (annotations) show the value of a deviation field or a comparis
 - **AC-2** Given a position 5 mm from any field point with snap 0.5 mm, the label status is `NO_MATCH` and it holds no value.
 - **AC-3** Given a label on a field from `compare.surface_cad@1`, when the actual mesh is replaced and the project recomputes, then the label shows the new field's value and digest.
 - **AC-4** Given an extremes element with 3 + 3 extremes, `fid compare point-add-labels-extremes` creates 6 labels at the extreme positions with their values.
+- **AC-6** Given a position 0.2 mm from a field point and snap 0.5 mm, the label's anchor equals the field point bit for bit and the label records the position asked for and the distance.
 - **AC-5** (replay) Exact replay of AC-1 and AC-4 yields `IDENTICAL`.
+- **AC-7** Given the projects that earlier shared versions wrote (`fixtures/projects/older`), every result of a scan command can be read, a report shows the comparison, and new labels and searches work (`crates/fid-compose/tests/older_projects.rs`).
+- **AC-8** Given one of these projects, each of its scan commands run once and twice more exactly as recorded gives the same elements with the digests that are recorded, and every result stays readable, also after undo and redo; so does a project in which every command was recorded twice, and one that holds a comparison and a label both in their older and in their present form (`crates/fid-compose/tests/older_projects.rs`).
 
 ## Design
 
@@ -78,7 +83,7 @@ Deviation labels (annotations) show the value of a deviation field or a comparis
 ## Open questions
 
 - VIZ.OVERLAY also lists `view.add_label`; proposed boundary: VIZ's label command places and styles the visual label for any element, and for deviation labels it references this element rather than reading values itself. Confirm when VIZ.OVERLAY is expanded.
-- As built: a label holds its anchor with the frame, the value in metres, `quantity` (`deviation` or `thickness`), the source with its digest, `edge_limited`, and what must be shown with the value, such as that points were left out. A drawing or a report reads it with `Project::label` and `Project::labels` (`fid-scan-cmd`, type `Label`) and never from a field. For a comparison point `Label::judged` gives the limits, whether the value lies within them, the decision with its reason (while decisions are not released always `NOT_DECIDABLE`, SCAN.CMP.CPT REQ-023), the digest of the result record, the class of the uncertainty and whether the reading of the rules is provisional. The label element holds none of these: they are read from the result that its value came from. When the source is gone or has another digest, `Label::stale` is true and there is no decision; a drawing shows both `stale` and the note with the value. Creating and reopening over the project bus is tested in `crates/fid-compose/tests/scan_cad.rs`.
+- As built: a label holds its anchor with the frame, the value in metres, `quantity` (`deviation` or `thickness`), the source with its digest, `edge_limited`, and what must be shown with the value, such as that points were left out. A drawing or a report reads it with `Project::label` and `Project::labels` (`fid-scan-cmd`, type `Label`) and never from a field. For a comparison point `Label::judged` gives the limits, whether the value lies within them, what was measured around the place and what speaks against the value (`Told`, whose words must be shown with the comparison, SCAN.CMP.CPT REQ-023), the digest of the result record, the class of the uncertainty and whether the reading of the rules is provisional. The label element holds none of these: they are read from the result that its value came from. When the source is gone or has another digest, `Label::stale` is true and there is no decision; a drawing shows both `stale` and the note with the value. Creating and reopening over the project bus is tested in `crates/fid-compose/tests/scan_cad.rs`.
 - As built: the result of `compare.point_add_labels_extremes@1` lists place and value of each label in `placed`, in the order of the outputs.
 - Partly built (2026-12-22, `fid-scan-cmd` module `label`): labels on fields and extremes, AC-1 to AC-5. REQ-002 (a label on a comparison point) is tested in `fid-scan-cpt`, whose commands are not composed yet, and a recompute (AC-3) runs only in the library, so the leaf is not marked built.
 

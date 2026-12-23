@@ -14,7 +14,7 @@ use fid_io_reg::env::import::{BlobSink, CasBlobs, ImportEvent, PreparedImport};
 use fid_project::{ElementTypeDef, ElementTypeRegistry, TreeError, TreeEvent, ELEMENT_CREATED, ELEMENT_SLOT_SET};
 use fid_types::Digest;
 /// The commands whose event is an import record.
-pub(crate) const IMPORTS: [&str; 12] = [
+pub(crate) const IMPORTS: [&str; 13] = [
     tmf::IMPORT,
     cmd::IMPORT,
     aqdef::r#in::COMMAND,
@@ -26,10 +26,11 @@ pub(crate) const IMPORTS: [&str; 12] = [
     "import.cloud_ascii@1",
     "import.cloud_e57@1",
     "import.cloud_las@1",
+    "import.cloud_ptx@1",
     "import.cad_step@1",
 ];
 /// The types of imported geometry: elements whose payloads are in the project store.
-pub(crate) const GEOMETRY: [&str; 3] = ["geo.mesh", "geo.point_set", cad::ELEMENT_TYPE];
+pub(crate) const GEOMETRY: [&str; 3] = [crate::scan_mesh::MESH_TYPE, "geo.point_set", cad::ELEMENT_TYPE];
 const DOCUMENTS: [&str; 4] =
     ["qif.document", "qif.entity", "results.transcription_record", "results.transcribed_result"];
 
@@ -159,8 +160,12 @@ pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Re
             Ok((digest.to_string(), value))
         })
         .collect::<Result<Fields, BusError>>()?;
-    let body =
+    let mut body =
         obj([("record", record.to_value()), ("values", Obj(values)), ("manifest", manifest), ("tree", tree(plan))]);
+    // The file itself, if it was to be kept, is in the project store.
+    if let (Obj(body), [_, ..]) = (&mut body, plan.parts()) {
+        body.insert("blob_refs".into(), Arr(plan.parts().iter().map(|d| Str(d.to_string())).collect()));
+    }
     let event = Event::new(EventType::new(record.command.as_str())?, body);
     Ok(HandlerOutcome::with_result(vec![event], Some(result)))
 }
@@ -256,6 +261,9 @@ impl BlobSink for Stored<'_> {
         let digest = CasBlobs(self.store.blobs()).put(bytes)?;
         self.sizes.insert(digest, bytes.len() as u64);
         Ok(digest)
+    }
+    fn put_from(&mut self, reader: &mut dyn std::io::Read) -> Result<Digest, fid_io_reg::IoError> {
+        CasBlobs(self.store.blobs()).put_from(reader)
     }
 }
 

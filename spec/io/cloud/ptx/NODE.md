@@ -73,6 +73,9 @@ Hand-written PTX files under `fixtures/io/cloud/ptx/` (CC-BY-4.0).
 
 ## Open questions
 
+- Build: REQ-005 as written refuses nearly every real file, since programs write the transform with six or seven decimals [unverified]. [D-129](../../../../decisions/D-129-rounded-transforms-of-scans.md): a transform as far from a rotation as its digits explain is brought to the next rotation, with the warning `pose_normalised`. The same allowance holds for REQ-002.
+- Build: the pose is stored with the element (as for E57), not as a GEO frame element; the points stay as written, apart from the unit.
+- Build: the row and column of a point in the grid are not kept: a chunk has no channel for them (GEO.OOC). Missing returns are counted, so the size of a grid is not lost, but the place of a hole is. Not marked `built_in` for that reason.
 - PTX unit is conventionally metres [unverified]; the leaf still requires `unit` because the format does not declare it.
 
 ## Children

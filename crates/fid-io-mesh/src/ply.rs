@@ -31,7 +31,7 @@ use crate::error::MeshBuildError;
 use crate::stl::{encode_staged_mesh_payload, STL_ELEMENT_TYPE};
 use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
-use fid_geo_types::{FrameRef, PointSet};
+use fid_geo_types::{is_unit_normal, FrameRef, PointSet};
 use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Registry, Signature, VersionRange};
 use fid_io_reg::env::export::{self, ByteSink, ExportCommand, ExportError, Writer};
 use fid_io_reg::env::import::{self, Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
@@ -325,8 +325,8 @@ enum ScalarVal {
 }
 
 impl ScalarVal {
-    fn as_f64_coord(self, at: Position) -> Result<f64, IoError> {
-        let v = match self {
+    fn as_f64(self) -> f64 {
+        match self {
             ScalarVal::I8(x) => f64::from(x),
             ScalarVal::U8(x) => f64::from(x),
             ScalarVal::I16(x) => f64::from(x),
@@ -335,7 +335,11 @@ impl ScalarVal {
             ScalarVal::U32(x) => f64::from(x),
             ScalarVal::F32(x) => f64::from(x),
             ScalarVal::F64(x) => x,
-        };
+        }
+    }
+
+    fn as_f64_coord(self, at: Position) -> Result<f64, IoError> {
+        let v = self.as_f64();
         if !v.is_finite() {
             return Err(IoError::Malformed { at, reason: "non_finite_coordinate" });
         }
@@ -736,6 +740,26 @@ fn has_normals(vertex_el: &ElementDecl) -> bool {
     has("nx") && has("ny") && has("nz")
 }
 
+/// Keeps the direction of a normal. Files have them with six digits or as 32-bit numbers, and some do not
+/// have length one at all, so each is divided by its length. Where one has no direction, as programs write
+/// for points without a normal, the mesh gets none, and the answer is false.
+fn push_normal(builder: &mut MeshBuilder, n: [f64; 3], budget: &mut Budget, at: Position) -> Result<bool, IoError> {
+    let unit = if is_unit_normal(n) {
+        n
+    } else {
+        let largest = n.iter().fold(0.0f64, |m, c| m.max(c.abs()));
+        let scaled = n.map(|c| c / largest);
+        let length = scaled.iter().map(|c| c * c).sum::<f64>().sqrt();
+        scaled.map(|c| c / length)
+    };
+    if !is_unit_normal(unit) {
+        builder.attrs_mut().standard.normal = None;
+        return Ok(false);
+    }
+    builder.attrs_mut().push_normal(unit, budget, at).map_err(|e| map_build_err(e, at))?;
+    Ok(true)
+}
+
 /// Decodes PLY bytes (ASCII, binary LE, or binary BE) into a GEO [`Mesh`] or [`PointSet`]
 /// (`REQ-001..006`). Element counts are charged to `budget` before allocating (`AC-6`).
 pub fn read_ply_bytes(
@@ -812,7 +836,8 @@ pub fn read_ply_bytes(
                 match el.name.as_str() {
                     "vertex" => {
                         let keep_rgb = has_rgb_uchar(el);
-                        let keep_n = has_normals(el);
+                        let normals = has_normals(el);
+                        let mut keep_n = normals;
                         for _ in 0..el.count {
                             let Some((line, at)) = lines.next_non_empty()? else {
                                 return Err(IoError::TruncatedFile { at: lines.eof_pos() });
@@ -832,9 +857,9 @@ pub fn read_ply_bytes(
                                             "x" => vx = sv.as_f64_coord(at)?,
                                             "y" => vy = sv.as_f64_coord(at)?,
                                             "z" => vz = sv.as_f64_coord(at)?,
-                                            "nx" if keep_n => nx = sv.as_f64_coord(at)?,
-                                            "ny" if keep_n => ny = sv.as_f64_coord(at)?,
-                                            "nz" if keep_n => nz = sv.as_f64_coord(at)?,
+                                            "nx" if normals => nx = sv.as_f64(),
+                                            "ny" if normals => ny = sv.as_f64(),
+                                            "nz" if normals => nz = sv.as_f64(),
                                             "red" if keep_rgb => cr = sv.as_u8_color().unwrap_or(0),
                                             "green" if keep_rgb => cg = sv.as_u8_color().unwrap_or(0),
                                             "blue" if keep_rgb => cb = sv.as_u8_color().unwrap_or(0),
@@ -869,12 +894,7 @@ pub fn read_ply_bytes(
                             refuse_extra_tokens(&mut toks, at)?;
                             let p = if is_metres { [vx, vy, vz] } else { [vx * scale, vy * scale, vz * scale] };
                             builder.push_vertex(p, budget, at).map_err(|e| map_build_err(e, at))?;
-                            if keep_n {
-                                builder
-                                    .attrs_mut()
-                                    .push_normal([nx, ny, nz], budget, at)
-                                    .map_err(|e| map_build_err(e, at))?;
-                            }
+                            keep_n = keep_n && push_normal(&mut builder, [nx, ny, nz], budget, at)?;
                             if keep_rgb {
                                 builder
                                     .attrs_mut()
@@ -978,7 +998,8 @@ pub fn read_ply_bytes(
                 match el.name.as_str() {
                     "vertex" => {
                         let keep_rgb = has_rgb_uchar(el);
-                        let keep_n = has_normals(el);
+                        let normals = has_normals(el);
+                        let mut keep_n = normals;
                         for _ in 0..el.count {
                             let at = cur.pos_info();
                             let (mut vx, mut vy, mut vz) = (0.0_f64, 0.0_f64, 0.0_f64);
@@ -992,9 +1013,9 @@ pub fn read_ply_bytes(
                                             "x" => vx = sv.as_f64_coord(at)?,
                                             "y" => vy = sv.as_f64_coord(at)?,
                                             "z" => vz = sv.as_f64_coord(at)?,
-                                            "nx" if keep_n => nx = sv.as_f64_coord(at)?,
-                                            "ny" if keep_n => ny = sv.as_f64_coord(at)?,
-                                            "nz" if keep_n => nz = sv.as_f64_coord(at)?,
+                                            "nx" if normals => nx = sv.as_f64(),
+                                            "ny" if normals => ny = sv.as_f64(),
+                                            "nz" if normals => nz = sv.as_f64(),
                                             "red" if keep_rgb => cr = sv.as_u8_color().unwrap_or(0),
                                             "green" if keep_rgb => cg = sv.as_u8_color().unwrap_or(0),
                                             "blue" if keep_rgb => cb = sv.as_u8_color().unwrap_or(0),
@@ -1024,12 +1045,7 @@ pub fn read_ply_bytes(
                             }
                             let p = if is_metres { [vx, vy, vz] } else { [vx * scale, vy * scale, vz * scale] };
                             builder.push_vertex(p, budget, at).map_err(|e| map_build_err(e, at))?;
-                            if keep_n {
-                                builder
-                                    .attrs_mut()
-                                    .push_normal([nx, ny, nz], budget, at)
-                                    .map_err(|e| map_build_err(e, at))?;
-                            }
+                            keep_n = keep_n && push_normal(&mut builder, [nx, ny, nz], budget, at)?;
                             if keep_rgb {
                                 builder
                                     .attrs_mut()
@@ -1742,11 +1758,11 @@ pub struct PlyReader {
 }
 
 impl PlyReader {
-    /// Constructs the first-party PLY reader (`fid-io-mesh-ply` v1.0.0).
+    /// Constructs the first-party PLY reader (`fid-io-mesh-ply` v1.1.0).
     pub fn new() -> Result<Self, ImportError> {
         let format = ply_format_id().map_err(|_| ImportError::Internal("invalid mesh-ply format id"))?;
         let id = ReaderId::new("fid-io-mesh-ply").map_err(|_| ImportError::Internal("invalid ply reader id"))?;
-        let version = VersionToken::new("1.0.0").map_err(|_| ImportError::Internal("invalid ply reader version"))?;
+        let version = VersionToken::new("1.1.0").map_err(|_| ImportError::Internal("invalid ply reader version"))?;
         Ok(PlyReader { format, info: ReaderInfo { id, version } })
     }
 }
@@ -1828,6 +1844,7 @@ impl Reader for PlyReader {
                 report.count(&tn, counts.faces);
             }
         }
+        crate::staged::warn_of_faults(&counts, report);
         if decoded.triangulated_faces > 0 {
             if let Ok(tn) = TypeName::new("mesh.triangulated_face") {
                 report.count(&tn, decoded.triangulated_faces);

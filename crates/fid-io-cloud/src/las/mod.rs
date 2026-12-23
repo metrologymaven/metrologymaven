@@ -2,8 +2,8 @@
 //!
 //! A LAS file holds rounded integers. The import keeps the step, the offset and the uncertainty of
 //! the rounding with the points; the export writes a step of at most 0.1 µm and refuses points that
-//! do not fit. The compressed containers, LAZ and COPC, are not read or written yet: such a file is
-//! refused with `container_unsupported`.
+//! do not fit. The import reads LAZ too, and with it COPC, whose points are LAZ. The export writes only
+//! uncompressed LAS.
 
 mod read;
 mod unit;
@@ -78,21 +78,17 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
     for (schema, direction, signatures) in
         [(import, Direction::Import, vec![signature()?]), (export, Direction::Export, Vec::new())]
     {
-        let format = FormatDescriptor::new(
+        let extensions = if direction == Direction::Import { vec!["las", "laz"] } else { vec!["las"] };
+        reg.register(FormatDescriptor::new(
             FormatId::new(FORMAT).map_err(|_| DetectError::Invalid { field: "format", reason: "LAS" })?,
             VersionRange::new("1", "*")?,
             signatures,
-            vec!["las".into()],
+            extensions.into_iter().map(String::from).collect(),
             schema,
             Phase::new(1).ok_or(DetectError::Invalid { field: "phase", reason: "LAS" })?,
             Origin::FirstParty,
             direction,
-        )?;
-        // Some programs give an uncompressed file this name.
-        reg.register(match direction {
-            Direction::Import => format.with_partly("laz", "LAZ files are compressed: convert it to LAS first")?,
-            Direction::Export => format,
-        })?;
+        )?)?;
     }
     Ok(())
 }

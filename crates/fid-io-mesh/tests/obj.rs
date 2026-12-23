@@ -474,3 +474,21 @@ fn negative_zero_round_trips_bit_identically() {
         assert_eq!(a.map(f64::to_bits), c.map(f64::to_bits), "v[{i}]");
     }
 }
+
+/// MeshLab and Open3D write the colour of a vertex behind its coordinates.
+#[test]
+fn a_vertex_may_have_a_weight_or_a_colour() {
+    let read = |more: &str| {
+        let text = format!("v 0 0 0{more}\nv 1 0 0{more}\nv 0 1 0{more}\nf 1 2 3\n");
+        read_obj_bytes(text.as_bytes(), LengthUnit::M, frame0(), &mut default_budget())
+    };
+    let plain = read("").unwrap();
+    for (more, coloured) in [(" 1.0", 0), (" 1 0.5 0", 3), (" 1 0.5 0 1", 3)] {
+        let with = read(more).unwrap();
+        assert_eq!(with.built.mesh, plain.built.mesh);
+        assert_eq!(with.coloured_vertices, coloured);
+    }
+    for more in [" 1 0.5", " 1 1 1 1 1", " 1 0.5 red"] {
+        assert!(read(more).is_err(), "{more}");
+    }
+}

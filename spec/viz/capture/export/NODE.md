@@ -64,6 +64,7 @@ Copy recorded media (screenshots, frame sequences, video segments, with their ma
 
 ## Open questions
 
+- The command and its tests exist in `fid-compose`. AC-1 and AC-2 export media that has to be drawn first: those tests need a Vulkan adapter and are ignored by default; no workflow runs them yet, so the leaf is not marked built.
 - REQ-VIZ.CAPTURE-009 requires that media leaves the machine only through an X1 command. No general X1 egress command exists yet in the tree; whichever domain owns egress (IO or PLAT) should provide it, and media should use it rather than a capture-specific upload.
 
 ## Children

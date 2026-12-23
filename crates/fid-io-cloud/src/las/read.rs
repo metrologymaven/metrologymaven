@@ -11,7 +11,6 @@ use fid_io_reg::prov::LengthUnit;
 use fid_io_reg::prov::{ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, TypeName};
 use fid_io_reg::{IoError, Position, UntrustedText};
-use std::io::{Read as _, Seek as _, SeekFrom};
 
 /// `import.cloud_las@1`.
 pub fn import_command() -> Result<ImportCommand<LasPoints>, ImportError> {
@@ -162,9 +161,6 @@ fn unit(
     Ok(found)
 }
 
-/// Bit 7 or 6 of the point format marks compressed records.
-const FORMAT_AT: usize = 104;
-
 impl Reader for LasPoints {
     fn format(&self) -> &FormatId {
         &self.format
@@ -180,17 +176,10 @@ impl Reader for LasPoints {
     fn read(&self, opts: &CValue, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder) -> Result<(), IoError> {
         let start = Position::byte(0);
         let wanted = chosen(opts).map_err(|reason| IoError::Malformed { at: start, reason })?;
-        let mut spool = Spool::read(sink)?;
+        let spool = Spool::read(sink)?;
         let end = Position::byte(sink.source().bytes_hashed());
-        let io = |e: std::io::Error| IoError::Io { kind: e.kind(), at: start };
-        let mut head = [0u8; FORMAT_AT + 1];
-        if spool.read_exact(&mut head).is_ok() && head.starts_with(&fid_io_las::SIGNATURE) && head[FORMAT_AT] >= 64 {
-            let help = "a compressed LAZ or COPC file: convert it to LAS first";
-            return Err(sink.reject("container_unsupported", None, [help.into()]));
-        }
-        spool.seek(SeekFrom::Start(0)).map_err(io)?;
         let limits = ReaderOptions { limits: *sink.source().budget_mut().limits(), ..ReaderOptions::default() };
-        let mut file = LasReader::open_with(spool, limits).map_err(|e| refused(sink, e))?;
+        let mut file = LasReader::open_laz(spool, limits).map_err(|e| refused(sink, e))?;
 
         let header = file.header().clone();
         let format = file.format();
@@ -203,6 +192,7 @@ impl Reader for LasPoints {
         let unit = unit(declared(&known), wanted.survey_foot, sink, report)?;
         let factor = |v: f64| unit.metres(v);
         for (key, text) in [
+            ("container", if file.is_compressed() { "laz" } else { "las" }.to_string()),
             ("version", format!("{}.{}", header.version_major, header.version_minor)),
             ("point_format", format.id().to_string()),
         ] {

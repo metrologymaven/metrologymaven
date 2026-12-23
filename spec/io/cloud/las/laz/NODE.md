@@ -72,7 +72,10 @@ Seeded round trips; public LAZ samples in `corpus/las.toml` [unverified: licence
 
 ## Open questions
 
-- Codec crate licence and determinism across platforms [unverified].
+- The codec is the crate `laz` ([D-120](../../../../../decisions/D-120-laz-codec-crate.md)). Its output is the same whatever the size of the batches (tested); that it is the same on other platforms is [unverified].
+- AC-2 needs `corpus/las.toml`, which is not in the repository. Until then six files of LASzip itself under `fixtures/io/cloud/las/laz/` stand in, so the leaf has no `built_in` yet.
+- Files with all points in one run without chunks (the first LASzip versions) are refused with `laz_compressor_unsupported`: their memory has no bound per chunk.
+- `LazWriter` writes no EVLRs.
 
 ## Children
 

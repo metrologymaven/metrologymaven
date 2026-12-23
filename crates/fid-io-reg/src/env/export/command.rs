@@ -301,16 +301,32 @@ pub fn format_def(reg: &Registry, format: &FormatId, taken: &[&str]) -> Result<C
 /// quotes. The skeleton allows a list and refers to a project element, but imported meshes and clouds
 /// have the types of their crates (`geo.mesh`). The host resolves the ID against the active stage under
 /// the journal's head guard, as it does for 3MF. Commands that import are left alone.
-pub fn single_source(def: &mut fid_registry::CommandDef) {
+pub fn single_source(def: &mut CommandDef) {
+    let one = [
+        ("type", text("string")),
+        ("pattern", text(ENTITY_ID_PATTERN)),
+        ("description", text("The mesh or point cloud to export.")),
+    ];
+    set_source(def, obj(one));
+}
+
+/// The same for a format that holds several: a list of IDs.
+pub fn several_sources(def: &mut CommandDef) {
+    let several = [
+        ("type", text("array")),
+        ("items", obj([("type", text("string")), ("pattern", text(ENTITY_ID_PATTERN))])),
+        ("minItems", num(1)),
+        ("maxItems", num(MAX_SOURCE_IDS)),
+        ("description", text("The point clouds to export, in the order of the file.")),
+    ];
+    set_source(def, obj(several));
+}
+
+fn set_source(def: &mut CommandDef, source: CValue) {
     let CValue::Obj(schema) = &mut def.params_schema else { return };
     let Some(CValue::Obj(props)) = schema.get_mut("properties") else { return };
     // The source of an import is a file, and stays as it is.
-    let Some(source) = props.get_mut("source") else { return };
-    if matches!(source, CValue::Obj(o) if o.contains_key("anyOf")) {
-        *source = obj([
-            ("type", text("string")),
-            ("pattern", text(ENTITY_ID_PATTERN)),
-            ("description", text("The mesh or point cloud to export.")),
-        ]);
+    if props.get("source").is_some_and(|s| matches!(s, CValue::Obj(o) if o.contains_key("anyOf"))) {
+        props.insert("source".into(), source);
     }
 }

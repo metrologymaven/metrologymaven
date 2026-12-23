@@ -1394,15 +1394,6 @@ impl StepHeaderInfo {
     /// `too_large` with field `step.units`, and nothing is declared. A value over
     /// `IO.REG.PROV`'s size limit fails as it does there; nothing is truncated.
     pub fn record_provenance(&self, b: &mut ProvenanceBuilder) -> Result<(), ProvError> {
-        for (key, value) in self.provenance_items()? {
-            b.declare(&key, value)?;
-        }
-        Ok(())
-    }
-
-    /// The items [`StepHeaderInfo::record_provenance`] declares, for a reader that hands them to
-    /// the import skeleton (`IO.REG.ENV.IMPORT`) instead of a builder.
-    pub fn provenance_items(&self) -> Result<Vec<(String, UntrustedText)>, ProvError> {
         let groups = self.unit_groups();
         let affected = self.not_declared();
         let runs = if affected.is_empty() { Vec::new() } else { self.not_declared_runs() };
@@ -1417,40 +1408,38 @@ impl StepHeaderInfo {
         if planned > MAX_DECLARED {
             return Err(ProvError::TooLarge { field: "step.units", limit: MAX_DECLARED as u64 });
         }
-        let mut out: Vec<(String, UntrustedText)> = Vec::with_capacity(planned);
-        let mut declare = |key: &str, value: UntrustedText| out.push((key.to_string(), value));
-        declare("step.schema", mine(self.schema.as_str()));
-        declare("step.schema_identifier", self.raw_schema.to_untrusted());
-        declare("step.originating_system", self.originating_system.to_untrusted());
-        declare("step.file_name", self.file_name.name.to_untrusted());
-        declare("step.time_stamp", self.file_name.time_stamp.to_untrusted());
-        declare("step.author", UntrustedText::from_string(json_list(&self.file_name.author)));
-        declare("step.organization", UntrustedText::from_string(json_list(&self.file_name.organization)));
-        declare("step.preprocessor_version", self.file_name.preprocessor_version.to_untrusted());
-        declare("step.authorization", self.file_name.authorization.to_untrusted());
-        declare("step.description", UntrustedText::from_string(json_list(&self.description.description)));
-        declare("step.implementation_level", self.description.implementation_level.to_untrusted());
-        declare("step.contexts", mine(&self.contexts.len().to_string()));
+        b.declare("step.schema", mine(self.schema.as_str()))?;
+        b.declare("step.schema_identifier", self.raw_schema.to_untrusted())?;
+        b.declare("step.originating_system", self.originating_system.to_untrusted())?;
+        b.declare("step.file_name", self.file_name.name.to_untrusted())?;
+        b.declare("step.time_stamp", self.file_name.time_stamp.to_untrusted())?;
+        b.declare("step.author", UntrustedText::from_string(json_list(&self.file_name.author)))?;
+        b.declare("step.organization", UntrustedText::from_string(json_list(&self.file_name.organization)))?;
+        b.declare("step.preprocessor_version", self.file_name.preprocessor_version.to_untrusted())?;
+        b.declare("step.authorization", self.file_name.authorization.to_untrusted())?;
+        b.declare("step.description", UntrustedText::from_string(json_list(&self.description.description)))?;
+        b.declare("step.implementation_level", self.description.implementation_level.to_untrusted())?;
+        b.declare("step.contexts", mine(&self.contexts.len().to_string()))?;
         if !self.unitless.is_empty() {
-            declare("step.unitless_contexts", mine(&self.unitless.len().to_string()));
+            b.declare("step.unitless_contexts", mine(&self.unitless.len().to_string()))?;
         }
         if mixed {
-            declare("step.units.mixed", mine("true"));
+            b.declare("step.units.mixed", mine("true"))?;
         }
         for (k, (signature, count, first)) in groups.iter().enumerate() {
             let value = format!("{signature} contexts={count} first=#{first}");
-            declare(&format!("step.units.group_{}", k + 1), mine(&value));
+            b.declare(&format!("step.units.group_{}", k + 1), mine(&value))?;
         }
         if !affected.is_empty() {
             let overridden = affected.iter().filter(|c| c.source == UnitSource::Override).count();
             let summary =
                 format!("contexts={} override={} caller={}", affected.len(), overridden, affected.len() - overridden);
-            declare("step.units.not_declared", mine(&summary));
+            b.declare("step.units.not_declared", mine(&summary))?;
             for (k, piece) in runs.iter().enumerate() {
-                declare(&format!("step.units.not_declared_{}", k + 1), mine(piece));
+                b.declare(&format!("step.units.not_declared_{}", k + 1), mine(piece))?;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// `(signature, context count, first context)` per distinct signature, in order of the

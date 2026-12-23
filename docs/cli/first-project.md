@@ -12,7 +12,7 @@ Choose the folder that will hold your projects and a second one for the files th
 |---|---|
 | Linux | `/etc/fiducial/settings.json` |
 | macOS | `/Library/Application Support/fiducial/settings.json` |
-| Windows | not possible yet; it will be `C:\Program Files\Fiducial\settings.json` |
+| Windows | `C:\Program Files\Fiducial\settings.json` |
 
 ```json
 {
@@ -50,14 +50,23 @@ sudo nano /etc/fiducial/settings.json
 3. If `fid` still says it, set the permissions of the new ones: `sudo chmod 755 /etc/fiducial` and `sudo chmod 644 /etc/fiducial/settings.json`
 4. Delete the old folder: `sudo rm -r /etc/fiducial.old`
 
-**Windows: Project folders cannot be approved on Windows yet.** So `fid` cannot create or open a project there. The check that only an administrator can change the settings is built, but has not passed its tests on a real Windows. The place will be the `Program Files` folder. An administrator will create the file in a command window that was opened with "Run as administrator":
+**Windows:** the folder `Fiducial` and the file have to belong to the group Administrators, and nobody but administrators may change them. That is so for what an administrator makes in a command window or a PowerShell window that was opened with "Run as administrator":
 
 ```bat
 mkdir "C:\Program Files\Fiducial"
 notepad "C:\Program Files\Fiducial\settings.json"
 ```
 
+In the file, write a path with two backslashes: `"path": "C:\\Users\\ada\\metrology"`.
+
 Create the file there and do not move it there from another folder, because a moved file keeps the rights that it had. What was said above about making both anew holds on Windows too. A file in `C:\ProgramData` is not used, because ordinary users can put files there.
+
+If `fid` says that users who are not administrators can change a folder that you made yourself, it was made in another way, for example from Git Bash, and belongs to your account alone. If nobody else can have written there, correct it in a window that was opened with "Run as administrator":
+
+```bat
+icacls "C:\Program Files\Fiducial" /setowner *S-1-5-32-544 /T
+icacls "C:\Program Files\Fiducial" /reset /T
+```
 
 ## 2. Create the project
 
@@ -65,6 +74,8 @@ Create the file there and do not move it there from another folder, because a mo
 fid project create-project --target root:work/housing --label "Housing"
 export FID_PROJECT=root:work/housing
 ```
+
+In PowerShell on Windows the second line is `$env:FID_PROJECT = "root:work/housing"`.
 
 `FID_PROJECT` names the project for the commands that follow. You can also give `--project root:work/housing` with each command, which wins over the variable.
 
@@ -102,16 +113,34 @@ fid align run-bestfit --measured <scan> --reference <nominal> --parent <alignmen
 fid align set-active --alignment <best fit>
 ```
 
-`run-prealign` brings the scan near the nominal. If its `status` in `fid align list-alignments` is `ambiguous`, the part fits in more than one way, as a box does. Run it again with `--candidate-index` and the `rank` of the candidate that is right.
+`run-prealign` brings the scan near the nominal. If its `status` in `fid align list-alignments` is `ambiguous`, the part fits in more than one way, as a box does. Run it again with `--candidate-index` and the `rank` of the candidate that is right. To find it, look at `t` under `transform`: it is how far the candidate moves the origin of the scan, in metres. If the scan lay nearly where the nominal is, the right candidate has a small `t` and the others one of about the size of the part. This does not help when the origin is in the middle of the part or the scan lay somewhere else. Then say what you know: with `--up` and `--up-tolerance` which side was on top, and with `--allowed-axes` about which axes the part was turned. If two candidates are still left, take one, run the comparison, and check on a place that you know, such as a mark or a hole; if it is on the wrong side, take the other.
 
 ```sh
 fid compare surface-cad --actual <scan> --nominal <nominal> --method normal --max-distance 2mm --max-angle 45deg
-fid compare surface-bin --field <comparison> --bands -0.1mm,0.1mm --summary-only true
+fid compare surface-bin --field <comparison> --bands -0.1mm,0.1mm
 fid compare extreme-search --field <comparison> --count 1 --separation 5mm
 fid compare point-add-labels-extremes --extremes <extremes>
 ```
 
-Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. Results are in metres. `--help` after each command says what it needs and what to do with what it made.
+Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. To look at a place of your choice, give its position on the nominal, the direction out of the material and the limits. Write each of the three numbers with the name of the flag:
+
+```sh
+fid compare point-create --nominal <nominal> --position 15mm --position 15mm --position 20mm --direction 0 --direction 0 --direction 1 --search-radius 6mm --lower -0.1mm --upper 0.1mm --name Top
+fid compare point-evaluate --points <point> --actual <scan>
+```
+
+`comparison` says whether the value lies within the limits. `statement` says in words what is in the file there: how many points taken for this face lie within and outside the limits, and how many the program cannot attribute, for example "All 212 points in the file that are taken for this face lie within the limits, in this alignment, which was fitted to this same scan." This is no decision that the part is good: a scan samples a surface, and nobody knows what lies between its points; and a best fit to a damaged scan spreads the damage over the part. `speaks_against` lists why not to rely on the value.
+
+A report has the comparison and the places:
+
+```sh
+fid report apply-template --template tmpl:deviation-summary --title "First scan"
+fid report export-pdf --resolved <report_id> --root root:work --name first-scan.pdf
+```
+
+The PDF is in the folder of step 1. It names the places outside their limits first. The table `Places on scans` has the value, the limits, this statement and what speaks against the value.
+
+Results are in metres. `--help` after each command says what it needs and what to do with what it made.
 
 ## 4. Undo and check
 

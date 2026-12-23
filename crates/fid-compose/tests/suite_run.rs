@@ -179,6 +179,7 @@ fn ac1_ac2_ac3_ac6_the_mini_suites() {
     let one = CValue::Arr(vec![CValue::Str("ors-mini-c@1.0.0".into())]);
     let one = send(&mut t, RUN_SUITE, obj(&[("suites", one)])).result.unwrap();
     assert_eq!(arr(get(&one, "cases")).len(), 2);
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 

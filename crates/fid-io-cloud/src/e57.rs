@@ -1,8 +1,12 @@
-//! E57 scans (`IO.CLOUD.E57.READ`): `import.cloud_e57@1`.
+//! E57 scans: `import.cloud_e57@1` (`IO.CLOUD.E57.READ`) and `export.cloud_e57@1` (`IO.CLOUD.E57.WRITE`).
 //!
 //! Each scan becomes one element with the points as the scanner wrote them. The place of the scanner
 //! is the pose of the element, never applied to what is stored. E57 lengths are metres
 //! \[unverified\], so the import takes no unit.
+
+mod write;
+
+pub use write::{export_command, E57Out, ScanExport};
 
 use crate::doc::{self, CloudMeta, Entity, Pose, WORLD};
 use crate::spool::Spool;
@@ -30,7 +34,7 @@ const POSE_REFUSED: f64 = 1e-3;
 const POSE_WARNED: f64 = 1e-6;
 const FROM_FILE: [AttributeId; 3] = [AttributeId::Intensity, AttributeId::Colour, AttributeId::Timestamp];
 
-/// Registers the import format.
+/// Registers the import and the export format.
 pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
     let invalid = |field| move |_| DetectError::Invalid { field, reason: "E57" };
     let text = |s: &str| CValue::Str(s.to_string());
@@ -76,6 +80,25 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
         Phase::new(1).ok_or(DetectError::Invalid { field: "phase", reason: "E57" })?,
         Origin::FirstParty,
         Direction::Import,
+    )?)?;
+    let attributes = list(
+        obj(vec![("type", text("string"))]),
+        "The attributes to write, intensity or colour; both by default. Another is refused by its name.",
+    );
+    let options = obj(vec![
+        ("type", text("object")),
+        ("additionalProperties", CValue::Bool(false)),
+        ("properties", obj(vec![("attributes", attributes)])),
+    ]);
+    reg.register(FormatDescriptor::new(
+        FormatId::new(FORMAT).map_err(invalid("format"))?,
+        VersionRange::new("1", "*")?,
+        Vec::new(),
+        vec!["e57".into()],
+        options,
+        Phase::new(1).ok_or(DetectError::Invalid { field: "phase", reason: "E57" })?,
+        Origin::FirstParty,
+        Direction::Export,
     )?)
 }
 

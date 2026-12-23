@@ -88,6 +88,8 @@ fn gate_plan(plan: &Path, out: &Path, results: &Path, channel: &str, branding: &
         .arg(plan)
         .arg("--results")
         .arg(results)
+        .arg("--packages")
+        .arg(basic("packages"))
         .args(["--channel", channel])
         .arg("--branding")
         .arg(basic(branding))
@@ -176,10 +178,9 @@ fn ac4_placeholder_branding_and_package_metadata_gate_public_channels() -> TestR
         let blocked: &[&str] = if matches!(channel, "stable" | "lts") { &["placeholder_name"] } else { &[] };
         verdict(&work.0, run, true, blocked, &[])?;
     }
-    fs::write(
-        results.join("ubuntu-aarch64-report.json"),
-        r#"{"package":"report","os":"ubuntu","arch":"aarch64","status":"success","version":"0.0.1","metadata":{"description":"Preview PLACEHOLDER name"}}"#,
-    )?;
+    let report = results.join("ubuntu-aarch64-report.json");
+    let more = r#"{"metadata":{"description":"Preview PLACEHOLDER name"},"#;
+    fs::write(&report, fs::read_to_string(&report)?.replacen('{', more, 1))?;
     let run = gate(&work.0, &results, "lts", "branding.toml")?;
     verdict(&work.0, run, true, &["placeholder_name"], &[])
 }
@@ -268,6 +269,8 @@ fn app_branding_flag_blocks_stable_even_with_clean_product_and_build_metadata() 
         .arg(work.0.join("package-plan.json"))
         .arg("--results")
         .arg(basic("results"))
+        .arg("--packages")
+        .arg(basic("packages"))
         .args(["--channel", "stable", "--branding"])
         .arg(basic("branding.toml"))
         .arg("--out")
@@ -329,6 +332,70 @@ fn success_requires_evidence_for_this_release() -> TestResult {
     fs::write(&path, by_file)?;
     let run = gate(&work.0, &results, "stable", "branding.toml")?;
     verdict(&work.0, run, false, &[], &[])
+}
+
+/// A refused command line leaves no verdict of an earlier run either.
+#[test]
+fn a_wrong_flag_withdraws_the_earlier_verdict() -> TestResult {
+    let work = Scratch::new()?;
+    let results = work.builds()?;
+    let file = work.0.join("packages/gate.json");
+    for more in [&["--chanel", "stable"][..], &["--channel", "stable"], &["--channel"]] {
+        gate(&work.0, &results, "stable", "branding.toml")?;
+        assert!(file.exists());
+        let mut cmd = rel("pkg-gate");
+        sources(&mut cmd, &basic("apps-status.json"));
+        let run = cmd.arg("--out").arg(&work.0).args(["--channel", "stable"]).args(more).output()?;
+        diagnostic(&run, 2, "INPUT-PARSE");
+        assert!(!file.exists(), "{more:?}");
+    }
+    Ok(())
+}
+
+/// A package that was made anew, changed or lost after its build is not the one that the record speaks of; and a
+/// record for a test does not count.
+#[test]
+fn a_success_is_that_of_the_file_that_is_released() -> TestResult {
+    let work = Scratch::new()?;
+    let results = work.builds()?;
+    let packages = work.0.join("files");
+    let run = |packages: &Path| {
+        let mut cmd = rel("pkg-gate");
+        sources(&mut cmd, &basic("apps-status.json"));
+        cmd.arg("--plan").arg(basic("expected-plan.json")).arg("--results").arg(&results);
+        cmd.arg("--packages").arg(packages).args(["--channel", "stable", "--branding"]).arg(basic("branding.toml"));
+        cmd.arg("--out").arg(&work.0).output()
+    };
+    let fresh = || -> TestResult {
+        let _ = fs::remove_dir_all(&packages);
+        fs::create_dir(&packages)?;
+        for entry in fs::read_dir(basic("packages"))? {
+            let entry = entry?;
+            fs::copy(entry.path(), packages.join(entry.file_name()))?;
+        }
+        Ok(())
+    };
+    fresh()?;
+    verdict(&work.0, run(&packages)?, false, &[], &[])?;
+    for name in ["metrologymaven-fid-0.0.1-windows-x86_64.msi", "metrologymaven-fid-0.0.1-ubuntu-aarch64.tar.gz"] {
+        fs::write(packages.join(name), "another")?;
+        diagnostic(&run(&packages)?, 1, &format!("PKG-CHANGED {name}"));
+        assert!(!work.0.join("packages/gate.json").exists());
+        fs::remove_file(packages.join(name))?;
+        diagnostic(&run(&packages)?, 1, &format!("PKG-CHANGED {name}"));
+        fresh()?;
+    }
+    let path = results.join("windows-x86_64-fid.json");
+    let record = fs::read_to_string(&path)?;
+    let file = "metrologymaven-fid-0.0.1-windows-x86_64.msi";
+    for invalid in
+        [record.replace("\"files\"", "\"other\""), record.replace(file, "another.msi"), record.replace(file, "../x")]
+    {
+        fs::write(&path, invalid)?;
+        diagnostic(&run(&packages)?, 2, "INPUT-PARSE");
+    }
+    fs::write(&path, record.replace("success", "not_for_release"))?;
+    verdict(&work.0, run(&packages)?, false, &["windows/x86_64/fid"], &[])
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Who can change the machine settings on Windows (decisions/D-101): the check of owner and access list in
 //! `fid-ctrl-acl` and the reading by `fid-store`, on real folders. Run alone with
 //! `cargo test -p fid-store --test windows_machine_settings`. `READ_ON_WINDOWS` in `settings/machine.rs` may
-//! only be turned on after this file has passed on a real Windows with nothing skipped.
+//! only stay on while this file passes on a real Windows with nothing skipped.
 //!
 //! **Administrator rights:** most tests need an elevated process, because only that can give a folder to the
 //! group Administrators. Without it each such test prints on stderr that it was skipped, and why, and

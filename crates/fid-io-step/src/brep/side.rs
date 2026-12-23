@@ -187,6 +187,7 @@ fn point_of(body: &Body, face: &Face) -> Option<[f64; 3]> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Looks at `body`, which lies within the corners given. Its first `outer` shells are seen from outside, the
 /// others are around voids. `off` is how far edges lie from their faces at most, in metres.
 pub(super) fn look(

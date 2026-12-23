@@ -37,7 +37,7 @@ Imports ASCII and binary STL into GEO triangle meshes and exports meshes back to
 - `import.mesh_stl@1` (W2) and `export.mesh_stl@1` (W1, `fs_effect: write_root`)
 
 **Out:**
-- Vertex welding (SCAN); STL has no shared vertices, so the importer stores three vertices per face as read [see open questions]
+- Vertex welding with a tolerance (SCAN). STL has no shared vertices; the importer makes one vertex of corners with equal coordinates and moves nothing
 - Units: STL declares none, so `unit` is required (`IO.REG.PROV`)
 
 ## Requirements
@@ -50,7 +50,7 @@ Imports ASCII and binary STL into GEO triangle meshes and exports meshes back to
 
 ## Acceptance criteria
 
-- **AC-1** Given `fixtures/io/mesh/stl/cube_bin.stl` (12 triangles, binary) and `--unit mm`, when `fid import mesh-stl --json` runs, then the report shows 12 faces, 36 vertices, source precision `f32`, unit `mm`.
+- **AC-1** Given `fixtures/io/mesh/stl/cube_bin.stl` (12 triangles, binary) and `--unit mm`, when `fid import mesh-stl --json` runs, then the report shows 12 faces, 8 vertices, source precision `f32`, unit `mm`.
 - **AC-2** Given `fixtures/io/mesh/stl/cube_bin_solid_header.stl` (binary with header `solid cube`), then the result equals AC-1.
 - **AC-3** Given `fixtures/io/mesh/stl/cube_ascii.stl`, then 12 faces are imported with coordinates equal to AC-1's.
 - **AC-4** (error path) Given `fixtures/io/mesh/stl/cube_bin_truncated.stl` (last 20 bytes removed), then the import fails `truncated_file` and journals nothing.
@@ -79,8 +79,7 @@ Synthetic cubes and broken variants under `fixtures/io/mesh/stl/` (CC-BY-4.0, ge
 
 ## Open questions
 
-- Whether the importer should weld coincident vertices into an indexed mesh is a SCAN processing choice; this leaf keeps triangle soup to stay lossless.
-- Build: the stored payload stays triangle soup. `staged::decode`, through which every command reads imported geometry, joins vertices with equal coordinates (no tolerance, nothing moves), because holes, connected parts and edge normals need shared vertices.
+- Build: corners with equal coordinates (0 and -0 are equal, no tolerance, nothing moves) become one vertex, numbered by its first use, while the file is read. Holes, connected parts and edge normals need shared vertices, and the stored mesh is a third of the size. The effective options of the import say so (`equal_corners`: `joined`). The reader is version 1.1.0 since then. Version 1.0.0 had no such option and stored three vertices per face: a replay reads them so (`Reader::recorded_options`), and `staged::decode`, through which every command reads imported geometry, joins their corners in the same way. One number for corners at one place does not say that their triangles are neighbours: two bodies that touch along an edge or with a side have such corners too, and a comparison that takes them for one surface finds no value on either (as before this change; the repair is not part of this leaf). So the payload has its own magic (`FIDSTL02`), and `staged::decode_as_in_file` gives three vertices of its own to each triangle, as in the file.
 
 ## Children
 

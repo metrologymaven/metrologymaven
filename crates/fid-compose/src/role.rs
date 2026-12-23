@@ -23,8 +23,9 @@ pub(crate) const KEY: &str = "role";
 const NOT_STATED: &str = "not_stated";
 
 /// The exports of points and meshes. Their events say which file holds which elements.
-pub(crate) const EXPORTS: [&str; 6] = [
+pub(crate) const EXPORTS: [&str; 7] = [
     "export.cloud_ascii@1",
+    "export.cloud_e57@1",
     "export.cloud_las@1",
     "export.mesh_3mf@1",
     "export.mesh_obj@1",

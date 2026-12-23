@@ -1,0 +1,667 @@
+//! What a place on a scan is told to be (SCAN.CMP.CPT REQ-014, REQ-020, REQ-023, D-130): a defect shows in the
+//! counts, in what nobody can attribute, or in the size of a defect that could have been missed, and never does
+//! the program say that a place is good.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "../../fid-scan-cmd/tests/synth/mod.rs"]
+mod synth;
+mod world;
+use fid_canon::CValue as V;
+use fid_geo_types::Mesh;
+use fid_io_reg::Principal;
+use fid_scan_cmd::{Element, Project};
+use fid_uuid::Uuid;
+use synth::*;
+use world::*;
+
+/// Points between two points of a scan.
+const STEP: f64 = 0.0002;
+/// A wall 16 mm wide between z = 0 and z = -`thick`, scanned from both sides: the points, the direction
+/// of every side, and the place of the point in the middle of the top. `top` is added to the top.
+fn wall(put: fn(V3) -> V3, thick: f64, top: impl Fn(f64, f64) -> f64) -> (Vec<V3>, Vec<V3>, usize) {
+    let n = (0.016 / STEP).round() as usize;
+    let (mut points, mut normals) = (Vec::new(), Vec::new());
+    for side in 0..2 {
+        for i in 0..(n + 1) * (n + 1) {
+            let (x, y) = ((i % (n + 1)) as f64 * STEP - 0.008, (i / (n + 1)) as f64 * STEP - 0.008);
+            let z = if side == 0 { top(x, y) } else { -thick };
+            points.push(put([x, y, z]));
+            normals.push(put([0., 0., if side == 0 { 1. } else { -1. }]));
+        }
+    }
+    (points, normals, n / 2 * (n + 1) + n / 2)
+}
+/// The closed nominal of that wall.
+fn slab(put: fn(V3) -> V3, thick: f64) -> Element {
+    let corners: Vec<V3> = (0..8)
+        .map(|i| {
+            let s = |bit: usize| if i & bit == 0 { -0.008 } else { 0.008 };
+            put([s(1), s(2), if i & 4 == 0 { -thick } else { 0. }])
+        })
+        .collect();
+    let quads: [[u64; 4]; 6] = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]];
+    let faces: Vec<[u64; 3]> = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
+    mesh(Mesh::from_points(FRAME, &corners, &faces).unwrap())
+}
+/// One point in the middle of the top is `out` off.
+fn one(out: f64) -> impl Fn(f64, f64) -> f64 {
+    move |x, y| if x.abs().max(y.abs()) < 1e-5 { out } else { 0. }
+}
+/// The nominal 1 and the scan 2 with a place in the middle of the top.
+fn world(p: Project, put: fn(V3) -> V3, tolerance: &str) -> (World, String) {
+    let mut w = World::new(p);
+    let line = format!("{} {tolerance}", place(put([0.0001, 0.0001, 0.]), put([0., 0., 1.])));
+    let point = w.create(&line).remove(0);
+    w.declare(&point, 1e-6);
+    (w, point)
+}
+fn filtered(p: &mut Project, cloud: Uuid) -> Uuid {
+    let line = format!("cloud remove-outliers --cloud {cloud} --method radius --radius 0.21mm --min-count 3");
+    let (made, report) = cli(p, &line).unwrap();
+    assert!(num(field(&report, "removed")) >= 1.);
+    made[0]
+}
+fn meshed(p: &mut Project, cloud: Uuid) -> Uuid {
+    cli(p, &format!("mesh polygonize-cloud --cloud {cloud} --resolution 0.5mm --max-gap 1mm")).unwrap().0[0]
+}
+fn normals(p: &mut Project, cloud: Uuid) -> Uuid {
+    let made = cli(p, &format!("cloud estimate-normals --cloud {cloud} --k 12")).unwrap().0[0];
+    cli(p, &format!("cloud orient-normals --cloud {made} --propagate --axis z")).unwrap().0[0]
+}
+/// Whether a defect `wide` millimetres wide shows in what is said of a place.
+fn shows(row: &V, wide: f64) -> bool {
+    let codes = against(row);
+    could_miss(row) >= wide
+        || ["points_outside_limits", "points_unclear"].iter().any(|c| codes.contains(&(*c).to_owned()))
+}
+/// Evaluates `point` on each of `actual`; a defect `wide` millimetres wide has to show. The rows.
+fn all_show(w: &mut World, point: &str, actual: &[Uuid], wide: f64) -> Vec<V> {
+    let mut rows = Vec::new();
+    for a in actual {
+        let report = w.run(&format!("{EVALUATE} {point} --actual {a}")).unwrap();
+        let r = row(&report, point);
+        assert!(shows(r, wide), "{wide}: {r:?}");
+        rows.push(r.clone());
+    }
+    rows
+}
+fn count(row: &V, of: &str, k: &str) -> f64 {
+    num(field(field(field(row, "statement"), of), k))
+}
+fn words(row: &V) -> &str {
+    string(field(field(row, "statement"), "text"))
+}
+/// A point missing in the grid leaves a circle of twice its step, without what the noise takes.
+const ONE_MISSING: f64 = 0.39;
+
+/// AC-20: a dent of 0.4 mm in a wall of 0.6 mm is nearer to the opposite face. The scan came without
+/// normals; those of a later version show the way, and without any the point counts.
+#[test]
+fn a_dent_past_the_middle_of_a_thin_wall_is_not_the_other_side() {
+    for put in [same, turned] {
+        let (points, _, _) = wall(put, 0.0006, one(-0.0004));
+        let mut p = Project::default();
+        p.elements.insert(id(1), slab(put, 0.0006));
+        p.elements.insert(id(2), cloud(&points));
+        let with = normals(&mut p, id(2));
+        // Normals before and after the dent was taken away.
+        let kept = filtered(&mut p, with);
+        let first = filtered(&mut p, id(2));
+        let later = normals(&mut p, first);
+        let made = [meshed(&mut p, kept), meshed(&mut p, later)];
+        let (mut w, point) = world(p, put, TOLERANCE);
+        for r in all_show(&mut w, &point, &[with, kept, later, made[0], made[1]], ONE_MISSING) {
+            assert!(could_miss(&r) >= ONE_MISSING, "{r:?}");
+        }
+    }
+}
+
+/// Nothing is said against the same wall without a dent, whether its normals were measured or guessed, and no more
+/// could be missed than what lies between its points.
+#[test]
+fn nothing_is_said_against_a_good_wall() {
+    for put in [same, turned] {
+        for thick in [0.0006, 0.003] {
+            let (points, n, _) = wall(put, thick, |_, _| 0.);
+            let mut p = Project::default();
+            p.elements.insert(id(1), slab(put, thick));
+            p.elements.insert(id(2), oriented(&points, &n));
+            p.elements.insert(id(3), cloud(&points));
+            let later = normals(&mut p, id(3));
+            let made = [meshed(&mut p, id(2)), meshed(&mut p, later)];
+            let (mut w, point) = world(p, put, TOLERANCE);
+            for actual in [id(2), later, made[0], made[1]] {
+                let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
+                let r = row(&report, &point);
+                assert_eq!(verdict(&report, &point), clean(), "{r:?}");
+                assert!((0.28..0.4).contains(&could_miss(r)), "{r:?}");
+                assert!(words(r).starts_with("All ") && words(r).contains("could be missed"), "{}", words(r));
+            }
+        }
+    }
+}
+
+/// AC-21: a peak or dent higher than the search radius, removed and meshed over.
+#[test]
+fn what_lies_beyond_the_search_radius_counts() {
+    for put in [same, turned] {
+        for out in [0.0004, -0.0004, 0.004, -0.0009] {
+            let (points, n, _) = wall(put, 0.001, one(out));
+            let mut p = Project::default();
+            p.elements.insert(id(1), slab(put, 0.001));
+            p.elements.insert(id(2), oriented(&points, &n));
+            let kept = filtered(&mut p, id(2));
+            let made = meshed(&mut p, kept);
+            let tight = "--upper 0.10mm --lower -0.10mm --search-radius 0.15mm";
+            let (mut w, point) = world(p, put, tight);
+            all_show(&mut w, &point, &[id(2), kept, made], ONE_MISSING);
+        }
+    }
+}
+
+/// AC-22: one spot of a 1 mm plate was measured at 0.6 mm; the outliers were removed and the rest meshed.
+#[test]
+fn a_thickness_after_points_were_removed_says_so() {
+    let (points, n, _) = wall(same, 0.001, one(-0.0004));
+    let mut p = Project::default();
+    p.elements.insert(id(2), oriented(&points, &n));
+    let kept = filtered(&mut p, id(2));
+    let made = meshed(&mut p, kept);
+    // A mesh that only lost a corner far away as well.
+    let cut = cli(&mut p, &format!("mesh cut-plane --mesh {made} --point 0.007,0,0 --normal 1,0,0 --side negative"));
+    let cut = cut.unwrap().0[0];
+    let fields: Vec<Uuid> = [made, cut]
+        .iter()
+        .map(|m| cli(&mut p, &format!("compare thickness-wall --source {m} --max-thickness 5mm")).unwrap().0[0])
+        .collect();
+    let mut w = World::new(p);
+    for made in fields {
+        let line = format!("compare thickness-create-points --plan plan-1 --field {made}");
+        let point =
+            w.create(&format!("{line} --lower 0.0009 --upper 0.0011 --at 0.0001,0.0001,0 --snap 2mm")).remove(0);
+        w.declare(&point, 1e-6);
+        let report = w.run(&format!("{EVALUATE} {point}")).unwrap();
+        assert!((num(field(row(&report, &point), "value")) - 0.001).abs() < 1e-5);
+        let codes = against(row(&report, &point));
+        assert_eq!(codes[..2], ["surroundings_not_looked_at", "data_removed"], "{codes:?}");
+        // A drawing can say why.
+        let mut p = w.state.project.clone();
+        let label = cli(&mut p, &format!("compare point-add-label --source {point}")).unwrap().0[0];
+        let shown = p.label(label).unwrap().judged.unwrap();
+        let removed = shown.told.reasons().find(|r| r.0 == "data_removed").unwrap();
+        assert!(removed.2.unwrap().contains("a mesh that was imported"));
+    }
+}
+
+/// AC-22: an overhang of 0.5 mm is cut off, and the edge is where it should be.
+#[test]
+fn an_edge_after_a_cut_says_so() {
+    let mut p = Project::default();
+    p.elements.insert(id(1), Element::Cad { body: Box::new(plate_body()), frame: FRAME });
+    let part = edge_fixture("edge_plate_trimmed");
+    // The trimmed edge is 0.5 mm short; the same part drawn 1 mm longer is 0.5 mm long.
+    let points: Vec<V3> = (0..part.vertex_count())
+        .map(|i| part.vertex(i).unwrap())
+        .map(|q| if q[0] > 0.0994 { [q[0] + 0.001, q[1], q[2]] } else { q })
+        .collect();
+    let triangles: Vec<[u64; 3]> = part.triangles().collect();
+    p.elements.insert(id(2), mesh(Mesh::from_points(FRAME, &points, &triangles).unwrap()));
+    let line = format!("mesh cut-plane --mesh {} --point 0.1,0,0 --normal 1,0,0 --side negative", id(2));
+    let cut = cli(&mut p, &line).unwrap().0[0];
+    let line = "compare edge-trim --face top --edges e2 --spacing 10mm --search 3mm --method mesh_free_boundary";
+    let made = cli(&mut p, &format!("{line} --nominal {} --actual {cut}", id(1))).unwrap().0[0];
+    let mut w = World::new(p);
+    let line = format!("compare edge-create-points --plan plan-1 --edge-comparison {made}");
+    let point = w.create(&format!("{line} --stations 3 --component trim --upper 0.0001 --lower -0.0001")).remove(0);
+    w.declare(&point, 1e-6);
+    let report = w.run(&format!("{EVALUATE} {point}")).unwrap();
+    assert!(num(field(row(&report, &point), "value")).abs() < 0.0001);
+    assert!(against(row(&report, &point)).contains(&"data_removed".to_owned()));
+}
+
+/// AC-23: a wedge of 20 degrees. The displacement does not bound the thickness, so nothing is decided.
+#[test]
+fn the_thickness_of_a_smoothed_wedge_is_in_doubt() {
+    let slope = 20f64.to_radians().tan();
+    let mut rng = Rng(23);
+    let n = 60usize;
+    let (mut points, mut triangles) = (Vec::new(), Vec::new());
+    for side in 0..2u64 {
+        let first = points.len() as u64;
+        for i in 0..(n + 1) * (n + 1) {
+            let (x, y) = ((i % (n + 1)) as f64 * 0.0003, (i / (n + 1)) as f64 * 0.0003);
+            let z = if side == 0 { 0.002 + slope * x } else { 0. };
+            points.push([x, y, z + 2e-5 * rng.normal()]);
+        }
+        for k in 0..n * n {
+            let a = first + (k / n * (n + 1) + k % n) as u64;
+            let (b, c, d) = (a + 1, a + n as u64 + 2, a + n as u64 + 1);
+            triangles.extend(if side == 0 { [[a, b, c], [a, c, d]] } else { [[a, c, b], [a, d, c]] });
+        }
+    }
+    let mut p = Project::default();
+    p.elements.insert(id(1), mesh(Mesh::from_points(FRAME, &points, &triangles).unwrap()));
+    let line = format!("mesh smooth --mesh {} --max-displacement 0.03mm --iterations 5", id(1));
+    let smooth = cli(&mut p, &line).unwrap().0[0];
+    let made = cli(&mut p, &format!("compare thickness-wall --source {smooth} --max-thickness 20mm")).unwrap().0[0];
+    let mut w = World::new(p);
+    let line = format!("compare thickness-create-points --plan plan-1 --field {made} --snap 0.2mm");
+    let mut read = 0;
+    for k in 0..12 {
+        let (x, y) = (0.004 + 0.0007 * f64::from(k), 0.009);
+        let point =
+            w.create(&format!("{line} --lower 0.0001 --upper 0.02 --at {x},{y},{}", 0.002 + slope * x)).remove(0);
+        w.declare(&point, 1e-6);
+        let report = w.run(&format!("{EVALUATE} {point}")).unwrap();
+        // Noise can take the value of a vertex away.
+        if *field(row(&report, &point), "value") == V::Null {
+            assert_eq!(verdict(&report, &point), said("NONE", "no_match"));
+            continue;
+        }
+        read += 1;
+        assert!(against(row(&report, &point)).contains(&"shape_changed".to_owned()));
+    }
+    assert!(read > 3, "{read}");
+}
+
+/// AC-24: what was left out is said, and leaving out everything proves nothing.
+#[test]
+fn leaving_points_out_is_said_and_leaves_enough() {
+    let (points, n, high) = wall(same, 0.001, one(0.0003));
+    let all = points.len();
+    let mut p = Project::default();
+    p.elements.insert(id(1), slab(same, 0.001));
+    p.elements.insert(id(2), oriented(&points, &n));
+    let (mut w, point) = world(p, same, TOLERANCE);
+    let line = format!("{EVALUATE} {point} --actual {}", id(2));
+    let report = w.run(&format!("{line} --excluded {}:0-{} --exclusion-reason x", id(2), all - 1)).unwrap();
+    let r = row(&report, &point);
+    assert!(words(r).starts_with("No point in the file is taken for this face within 2.00 mm"), "{}", words(r));
+    assert!(words(r).ends_with("How large a defect could be missed here is not known."), "{}", words(r));
+
+    let one = format!("{line} --excluded {}:{high} --exclusion-reason dust", id(2));
+    let report = w.run(&one).unwrap();
+    assert_eq!(verdict(&report, &point), clean());
+    let left = field(row(&report, &point), "points_left_out");
+    let (count, of) = (num(field(left, "count")), num(field(left, "of")));
+    assert!(count == 1. && of > 200., "{left:?}");
+    assert_eq!(string(field(left, "note")), format!("after 1 of {of} points were left out by a person"));
+    // The record itself says it.
+    let text = String::from_utf8(w.record(&report, &point).canonical_json().to_vec()).unwrap();
+    assert!(text.contains("points_left_out") && text.contains("left out by a person"), "{text}");
+    // And the label that shows the value.
+    let (made, label) = cli(&mut w.state.project, &format!("compare point-add-label --source {point}")).unwrap();
+    assert!(w.state.project.label(made[0]).unwrap().note.unwrap().contains("left out by a person"));
+    assert_eq!(string(field(&label, "points_left_out")), format!("after 1 of {of} points were left out by a person"));
+}
+
+/// AC-24: no person has accepted what an agent left out.
+#[test]
+fn an_exclusion_by_an_agent_is_said() {
+    let (points, n, high) = wall(same, 0.001, one(0.0003));
+    let mut p = Project::default();
+    p.elements.insert(id(1), slab(same, 0.001));
+    p.elements.insert(id(2), oriented(&points, &n));
+    let mut w = World::new(p);
+    let line = format!("{} {TOLERANCE}", place([0.0001, 0.0001, 0.], [0., 0., 1.]));
+    let out = w.run_as(Principal::Agent, &line).unwrap();
+    let point = string(&list(field(&out, "outputs"))[0]).to_owned();
+    w.declare(&point, 1e-6);
+    let line = format!("{EVALUATE} {point} --actual {} --excluded {}:{high} --exclusion-reason dust", id(2), id(2));
+    let report = w.run_as(Principal::Agent, &line).unwrap();
+    assert_eq!(count(row(&report, &point), "not_judged", "left_out_outside_limits"), 1.);
+    let note = string(field(field(row(&report, &point), "points_left_out"), "note"));
+    assert!(note.ends_with("by an agent"), "{note}");
+}
+
+/// AC-19: the table under a plate lies behind its opposite face. Under a nominal that is one open sheet
+/// nothing tells it from a dent.
+#[test]
+fn a_table_behind_the_part_is_named() {
+    for put in [same, turned] {
+        let (points, n, _) = wall(put, 0.001, |_, _| 0.);
+        let table: Vec<V3> =
+            (0..441).map(|i| put([(i % 21) as f64 * 1e-3 - 0.01, (i / 21) as f64 * 1e-3 - 0.01, -0.02])).collect();
+        let up = put([0., 0., 1.]);
+        let with = |more: &[V3]| {
+            let (mut p, mut m) = (points.clone(), n.clone());
+            p.extend(more);
+            m.extend(more.iter().map(|_| up));
+            oriented(&p, &m)
+        };
+        let mut p = Project::default();
+        p.elements.insert(id(1), slab(put, 0.001));
+        p.elements.insert(id(2), with(&table));
+        p.elements.insert(id(3), with(&[put([0., 0., -0.02])]));
+        p.elements.insert(id(4), mesh(flat(put, |_, _| 0.)));
+        p.origins.insert(id(2), "imported from part.e57, earlier processing unknown".into());
+        let (mut w, point) = world(p, put, TOLERANCE);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        assert_eq!(verdict(&report, &point), clean(), "{:?}", row(&report, &point));
+        // Within 2 mm beside the line through the place.
+        let r = row(&report, &point);
+        assert_eq!(count(r, "not_judged", "beside_or_behind"), 11.);
+        assert!((count(r, "not_judged", "farthest") - 0.019).abs() < 1e-9);
+        assert!(words(r).contains("11 points were not judged: they lie beside or behind the part."), "{}", words(r));
+        let origin = &list(field(&report, "origins"))[0];
+        assert_eq!(
+            string(field(origin, "origin")),
+            "imported from part.e57, earlier processing unknown, nothing changed since"
+        );
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(3))).unwrap();
+        assert!(words(row(&report, &point)).contains("1 point was not judged: it lies beside or behind"));
+        let line = format!("{} {TOLERANCE}", place_on(id(4), put([0.0001, 0.0001, 0.]), up));
+        let open = w.create(&line).remove(0);
+        let report = w.run(&format!("{EVALUATE} {open} --actual {}", id(2))).unwrap();
+        let r = row(&report, &open);
+        assert!(count(r, "unclear", "count") >= 11., "{r:?}");
+        assert!(words(r).contains("the program cannot tell whether they belong to this face"), "{}", words(r));
+    }
+}
+
+/// An evaluation can be stopped at any time and then leaves nothing.
+#[test]
+fn an_evaluation_can_be_stopped() {
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering::Relaxed, Arc};
+    let (points, n, _) = wall(same, 0.001, |_, _| 0.);
+    let mut p = Project::default();
+    p.elements.insert(id(1), slab(same, 0.001));
+    p.elements.insert(id(2), oriented(&points, &n));
+    let (mut w, point) = world(p, same, TOLERANCE);
+    let line = format!("{EVALUATE} {point} --actual {}", id(2));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let stop_after = |w: &mut World, limit: usize| {
+        asked.store(0, Relaxed);
+        let count = asked.clone();
+        w.state.project.cancel = fid_scan_cmd::Cancel::when(move || count.fetch_add(1, Relaxed) >= limit);
+        w.run(&line)
+    };
+    let events = w.state.journal.len();
+    stop_after(&mut w, usize::MAX).unwrap();
+    let all = asked.load(Relaxed);
+    assert!(all > 5, "{all}");
+    w.state.journal.truncate(events);
+    w.state.results = w.first.results.clone();
+    for limit in [0, 1, all / 2, all - 1] {
+        let e = stop_after(&mut w, limit).unwrap_err();
+        assert!(e.code().ends_with("cancelled"), "{e}");
+        assert_eq!((w.state.journal.len(), w.state.results.len()), (events, 0));
+    }
+}
+
+/// AC-26: a hole that a mesh spans is no measurement: its size could be missed.
+#[test]
+fn a_mesh_over_a_hole_measured_nothing() {
+    for put in [same, turned] {
+        for wide in [0.0006, 0.001, 0.0014] {
+            let (points, n, _) = wall(put, 0.003, |_, _| 0.);
+            // The points of the top lie as those of a wall without a turn.
+            let (flat, _, _) = wall(same, 0.003, |_, _| 0.);
+            let kept: Vec<usize> =
+                (0..points.len()).filter(|&i| flat[i][2] < 0. || flat[i][0].hypot(flat[i][1]) > 0.5 * wide).collect();
+            let of = |v: &[V3]| kept.iter().map(|&i| v[i]).collect::<Vec<_>>();
+            let mut p = Project::default();
+            p.elements.insert(id(1), slab(put, 0.003));
+            p.elements.insert(id(2), oriented(&of(&points), &of(&n)));
+            let line = format!("mesh polygonize-cloud --cloud {} --resolution 1mm --max-gap 2mm", id(2));
+            let made = cli(&mut p, &line).unwrap().0[0];
+            let mut w = World::new(p);
+            let up = put([0., 0., 1.]);
+            for (x, radius) in [(0.0001, 0.3), (0.0001, 2.), (0.0012, 2.)] {
+                let tolerance = format!("--upper 0.1mm --lower -0.1mm --search-radius {radius}mm");
+                let point = w.create(&format!("{} {tolerance}", place(put([x, 0.0001, 0.]), up))).remove(0);
+                w.declare(&point, 1e-6);
+                for actual in [id(2), made] {
+                    let line = format!("{EVALUATE} {point} --actual {actual} --run {actual}");
+                    let report = w.run(&line).unwrap();
+                    let r = row(&report, &point);
+                    assert!(could_miss(r) >= 1e3 * wide || radius < 1., "{wide} {radius}: {r:?}");
+                    if radius < 1. && wide > 0.001 {
+                        assert_eq!(verdict(&report, &point), said("NONE", "no_match"), "{wide}: {r:?}");
+                        assert_eq!((field(r, "value"), field(r, "record")), (&V::Null, &V::Null));
+                        assert!(words(r).starts_with("No point in the file is taken for this face"), "{}", words(r));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// AC-27: how much the tolerance allows on one side says nothing about which face a point is of.
+#[test]
+fn a_wide_tolerance_on_one_side_hides_no_dent() {
+    for put in [same, turned] {
+        let (points, n, _) = wall(put, 0.001, one(-0.0006));
+        let mut p = Project::default();
+        p.elements.insert(id(1), slab(put, 0.001));
+        p.elements.insert(id(2), oriented(&points, &n));
+        p.elements.insert(id(3), cloud(&points));
+        let guessed = normals(&mut p, id(3));
+        let kept = [id(2), guessed].map(|c| filtered(&mut p, c));
+        let made = kept.map(|c| meshed(&mut p, c));
+        for tolerance in ["--upper 1mm --lower -0.05mm", "--upper 0.05mm --lower -1mm"] {
+            let (mut w, point) = world(p.clone(), put, &format!("{tolerance} --search-radius 2mm"));
+            let all = [id(2), guessed, kept[0], kept[1], made[0], made[1]];
+            // The second tolerance allows the dent.
+            if tolerance.contains("lower -1mm") {
+                let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+                assert_eq!(verdict(&report, &point), clean(), "{:?}", row(&report, &point));
+            } else {
+                all_show(&mut w, &point, &all, ONE_MISSING);
+            }
+        }
+    }
+}
+
+/// AC-28: dents that end at the opposite face or just before it, of one point and of a patch, with
+/// normals that the program guessed.
+#[test]
+fn a_dent_down_to_the_other_face_is_not_that_face() {
+    for (k, short) in [0., 0.00002, 0.00005, 0.0001, 0.00012].into_iter().enumerate() {
+        for patch in [0., 0.0002, 0.0004, 0.0006] {
+            for thick in [0.0006, 0.001] {
+                let deep = short - thick;
+                let top = move |x: f64, y: f64| if x.abs().max(y.abs()) < patch + 1e-5 { deep } else { 0. };
+                let put = [same, turned][k % 2];
+                let (points, _, _) = wall(put, thick, top);
+                let mut p = Project::default();
+                p.elements.insert(id(1), slab(put, thick));
+                p.elements.insert(id(2), cloud(&points));
+                let guessed = normals(&mut p, id(2));
+                let made = meshed(&mut p, guessed);
+                let (mut w, point) = world(p, put, TOLERANCE);
+                all_show(&mut w, &point, &[guessed, made], 2e3 * patch + ONE_MISSING);
+            }
+        }
+    }
+}
+
+/// AC-29: neighbours that are wrong together do not vouch for each other. The normals of a dent of many
+/// points are turned round, and it ends far from the opposite face, near to it or on it.
+#[test]
+fn a_dent_with_turned_normals_is_not_another_face() {
+    for put in [same, turned] {
+        for deep in [-0.0008, -0.002, -0.0025, -0.00295, -0.003, -0.0032, -0.005] {
+            for patch in [0.00022, 0.00042, 0.00062] {
+                let dent = move |x: f64, y: f64| (x - 0.0008).abs().max(y.abs()) < patch;
+                let (points, mut n, _) = wall(put, 0.003, move |x, y| if dent(x, y) { deep } else { 0. });
+                let (flat, _, _) = wall(same, 0.003, |_, _| 0.);
+                let mut own = 0;
+                for (q, n) in flat.iter().zip(&mut n).filter(|(q, _)| q[2] == 0. && dent(q[0], q[1])) {
+                    assert!(q[2] == 0.);
+                    *n = n.map(|v| -v);
+                    own += 1;
+                }
+                assert!(own >= 4);
+                let mut p = Project::default();
+                p.elements.insert(id(1), slab(put, 0.003));
+                p.elements.insert(id(2), oriented(&points, &n));
+                let (mut w, point) = world(p, put, TOLERANCE);
+                all_show(&mut w, &point, &[id(2)], 2e3 * patch);
+            }
+        }
+    }
+}
+
+/// AC-30: nothing is said against a face because the other one is off.
+#[test]
+fn the_other_face_may_be_off() {
+    for put in [same, turned] {
+        for off in [0.0002, -0.0003] {
+            let (points, n, _) = wall(put, 0.003 + off, |_, _| 0.);
+            let mut p = Project::default();
+            p.elements.insert(id(1), slab(put, 0.003));
+            p.elements.insert(id(2), oriented(&points, &n));
+            let (mut w, point) = world(p, put, TOLERANCE);
+            let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+            assert_eq!(verdict(&report, &point), clean(), "{:?}", row(&report, &point));
+        }
+    }
+}
+
+/// AC-34, AC-35: every command, for a person and for an agent, on a good place, one that is out and one beside a
+/// hole: the limits, the comparison and the statement, but no verdict in any result, record, event or label.
+#[test]
+fn no_word_of_the_program_is_a_verdict() {
+    for (out, hole) in [(0., 0.), (0.0003, 0.), (0., 0.0005)] {
+        for who in [Principal::Human, Principal::Agent] {
+            let (points, n, _) = wall(same, 0.003, |x, y| if x.hypot(y) < 0.003 { out } else { 0. });
+            let kept: Vec<usize> = (0..points.len())
+                .filter(|&i| points[i][2] < -0.001 || (points[i][0] - 0.0009).hypot(points[i][1]) >= hole)
+                .collect();
+            let of = |v: &[V3]| kept.iter().map(|&i| v[i]).collect::<Vec<_>>();
+            let mut p = Project::default();
+            p.elements.insert(id(1), slab(same, 0.003));
+            p.elements.insert(id(2), oriented(&of(&points), &of(&n)));
+            let line = format!("compare thickness-wall --source {} --max-thickness 5mm --corridor 0.0003", id(2));
+            let wall = cli(&mut p, &line).unwrap().0[0];
+            let mut w = World::new(p);
+            let limits = "--upper 0.0001 --lower -0.0001 --search-radius 0.0015";
+            let made = [
+                format!("{} {limits}", place([0.0001, 0.0001, 0.], [0., 0., 1.])),
+                format!(
+                    "compare thickness-create-points --plan plan-1 --field {wall} --lower 0.0029 --upper 0.0031 --at 0,0,{out}"
+                ),
+            ]
+            .map(|line| string(&list(field(&w.run_as(who, &line).unwrap(), "outputs"))[0]).to_owned());
+            let report = w.run_as(who, &format!("{EVALUATE} {} --actual {}", made.join(" "), id(2))).unwrap();
+            let r = row(&report, &made[0]);
+            assert_eq!(verdict(&report, &made[0]).0, if out > 0. { "OUT" } else { "IN" });
+            assert_eq!(could_miss(r) >= 1., hole > 0. || out > 0., "{r:?}");
+            let text = words(r);
+            assert_eq!(text.starts_with("All "), out == 0., "{text}");
+            let mut all = format!("{:?}", report);
+            w.state.journal.iter().for_each(|e| all.push_str(std::str::from_utf8(e).unwrap()));
+            for e in w.state.project.elements.values() {
+                if let Element::Record(r) = e {
+                    all.push_str(&format!("{:?}", r.value));
+                }
+            }
+            if who == Principal::Human {
+                w.replays();
+                let made = cli(&mut w.state.project, &format!("compare point-add-label --source {}", made[0]));
+                let judged = w.state.project.label(made.unwrap().0[0]).unwrap().judged.unwrap();
+                assert_eq!((judged.told.words().as_str(), judged.inside), (text, Some(out == 0.)));
+                all.push_str(&format!("{judged:?}"));
+            }
+            for word in ["CONFORM", "conforms", "passed", "good"] {
+                assert!(!all.contains(word), "{word}: {all}");
+            }
+        }
+    }
+}
+
+/// AC-33: one triangle of an imported mesh is the wrong way round. Its place has no value, it is said that it was not
+/// used, and nothing speaks against the rest of the part.
+#[test]
+fn one_turned_triangle_costs_only_its_place() {
+    let (n, step) = (80u64, 0.00025);
+    let at = |i: u64| i as f64 * step;
+    let points: Vec<V3> = (0..(n + 1) * (n + 1)).map(|k| turned([at(k % (n + 1)), at(k / (n + 1)), 0.])).collect();
+    let mut faces: Vec<[u64; 3]> = (0..n * n)
+        .flat_map(|k| {
+            let a = k / n * (n + 1) + k % n;
+            [[a, a + 1, a + n + 2], [a, a + n + 2, a + n + 1]]
+        })
+        .collect();
+    let whole = faces.clone();
+    // The lower triangle of the cell 40, 40.
+    faces[2 * (40 * n as usize + 40)].swap(1, 2);
+    let mut p = Project::default();
+    p.elements.insert(id(1), mesh(Mesh::from_points(FRAME, &points, &whole).unwrap()));
+    p.elements.insert(id(2), mesh(Mesh::from_points(FRAME, &points, &faces).unwrap()));
+    assert_eq!((p.badly_joined(id(1)), p.badly_joined(id(2))), (0, 4));
+    let mut w = World::new(p);
+    let mut create = |i: f64, j: f64| {
+        let line = place(turned([i * step, j * step, 0.]), turned([0., 0., 1.]));
+        w.create(&format!("{line} --upper 0.1mm --lower -0.1mm --search-radius 1.5mm")).remove(0)
+    };
+    let there = create(40.7, 40.3);
+    let rest: Vec<String> = (0..20).map(|k| create(10.3 + 3. * f64::from(k), 20.6)).collect();
+    let report = w.run(&format!("{EVALUATE} {there} {} --actual {}", rest.join(" "), id(2))).unwrap();
+    assert_eq!(num(field(field(&report, "triangles_not_used"), "count")), 4.);
+    assert_eq!(verdict(&report, &there).0, "NONE");
+    for point in &rest {
+        assert_eq!(verdict(&report, point), clean(), "{:?}", row(&report, point));
+    }
+}
+
+/// A box between two corners, closed, its faces out of the material.
+fn block(low: V3, high: V3) -> (Vec<V3>, Vec<[u64; 3]>) {
+    let corner = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 0 { low[k] } else { high[k] });
+    let quads: [[u64; 4]; 6] = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]];
+    let faces = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+    ((0..8).map(corner).collect(), faces.collect())
+}
+/// A nominal of several of them.
+fn blocks(put: fn(V3) -> V3, all: &[(V3, V3)]) -> Element {
+    let (mut points, mut faces) = (Vec::new(), Vec::new());
+    for (low, high) in all {
+        let (p, f) = block(*low, *high);
+        let first = points.len() as u64;
+        faces.extend(f.into_iter().map(|t| t.map(|v| v + first)));
+        points.extend(p.into_iter().map(put));
+    }
+    mesh(Mesh::from_points(FRAME, &points, &faces).unwrap())
+}
+/// A scan from above with a point every 0.2 mm, `z` high; in millimetres.
+fn seen_from_above(put: fn(V3) -> V3, half: i32, z: impl Fn(f64, f64) -> f64) -> Element {
+    let rows = (0 - half..=half).flat_map(|i| (0 - half..=half).map(move |j| (0.2 * f64::from(i), 0.2 * f64::from(j))));
+    let points: Vec<V3> = rows.map(|(x, y)| put([x, y, z(x, y)].map(|v| v * 1e-3))).collect();
+    oriented(&points, &vec![put([0., 0., 1.]); points.len()])
+}
+
+/// AC-36: a sheet on a table that is in the nominal too, and a lap joint whose upper sheet ends too early. The
+/// limits reach through the sheet, and what lies under it is there and faces the same way. It is not the sheet.
+#[test]
+fn what_lies_under_a_sheet_is_not_the_sheet() {
+    let table = |z: f64| ([-0.02, -0.02, z - 0.005], [0.02, 0.02, z]);
+    for put in [same, turned] {
+        for (thick, limit, radius) in [(0.5, 0.52, 2.), (0.3, 0.5, 2.), (0.3, 0.5, 4.)] {
+            let t = thick * 1e-3;
+            let mut p = Project::default();
+            p.elements.insert(id(1), blocks(put, &[([-0.008, -0.008, 0. - t], [0.008, 0.008, 0.]), table(0. - t)]));
+            let hole = |x: f64, y: f64| if x.hypot(y) < 3. { 0. - thick } else { 0. };
+            p.elements.insert(id(2), seen_from_above(put, 40, hole));
+            let limits = format!("--upper {limit}mm --lower -{limit}mm --search-radius {radius}mm");
+            let (mut w, point) = world(p, put, &limits);
+            let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+            let r = row(&report, &point);
+            // The hole is 6 mm wide. A search radius of 2 mm sees none of the sheet.
+            let size = field(field(r, "statement"), "could_miss");
+            assert!(if radius < 3. { size == &V::Null } else { could_miss(r) >= 6. }, "{r:?}");
+            assert!(against(r).contains(&"part_thinner_than_limits".to_owned()), "{r:?}");
+        }
+        // The upper sheet is 0.8 mm thick and should reach x = 3; it ends at 0.
+        let sheets =
+            [([-0.008, -0.008, -0.0008], [0.003, 0.008, 0.]), ([-0.008, -0.008, -0.0018], [0.008, 0.008, -0.0008])];
+        let mut p = Project::default();
+        p.elements.insert(id(1), blocks(put, &sheets));
+        p.elements.insert(id(2), seen_from_above(put, 40, |x, _| if x <= 0. { 0. } else { -0.8 }));
+        let mut w = World::new(p);
+        let at = place(put([0.0015, 0., 0.]), put([0., 0., 1.]));
+        let point = w.create(&format!("{at} --upper 1mm --lower -1mm --search-radius 2.5mm")).remove(0);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        // The strip without the upper sheet is 3 mm wide; beyond it the lower sheet is rightly seen.
+        assert!(could_miss(row(&report, &point)) >= 3., "{:?}", row(&report, &point));
+    }
+}
