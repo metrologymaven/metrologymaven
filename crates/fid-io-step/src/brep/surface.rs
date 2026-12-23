@@ -8,8 +8,8 @@
 
 use fid_geo_cad::{SurfaceDef, SurfaceParams};
 use fid_geo_nurbs::{
-    surface_normal, AnalyticSurface, Cone, Cylinder, NurbsSurface, NurbsSurfaceParts, Placement, Plane, Sphere,
-    Surface, Torus,
+    invert_surface, surface_normal, AnalyticSurface, Cone, Cylinder, InvertError, NurbsSurface, NurbsSurfaceParts,
+    Placement, Plane, Sphere, Surface, Torus,
 };
 
 use super::edge::{dist, frame_of, resolve, Shape};
@@ -25,6 +25,9 @@ const CLOSED_M: f64 = 1e-9;
 /// Sine of the angle below which two directions count as parallel, and cosine below which they
 /// count as perpendicular. A sweep is replaced by the analytic surface only then.
 const PARALLEL: f64 = 1e-12;
+/// How far beyond the feet of its boundary an offset is made, as a part of their box; the boundary is looked
+/// at in points only.
+const MARGIN: f64 = 0.1;
 /// Basis surfaces followed from one face.
 const MAX_DEPTH: usize = 8;
 
@@ -127,6 +130,7 @@ pub(crate) fn surface(
     n: u64,
     units: Units,
     points: &[[f64; 3]],
+    bound: &dyn Fn() -> Vec<[f64; 3]>,
     opts: &GeomOptions,
     warnings: &mut Vec<GeomWarning>,
 ) -> Result<Resolved, Fail> {
@@ -175,7 +179,7 @@ pub(crate) fn surface(
         };
         let total = offsets.iter().fold(0.0, |a: f64, d| a + d);
         if total != 0.0 {
-            base = offset(base, total, opts, at)?;
+            base = offset(base, total, bound, opts, at)?;
         }
         base.flipped ^= flipped;
         return Ok(base);
@@ -281,9 +285,45 @@ fn revolved(file: &P21File, n: u64, units: Units) -> Result<Resolved, Fail> {
     }
 }
 
+/// The part of the parameters that a face uses whose boundary goes through `bound`, with a margin; `None`
+/// for all of them. Programs carry a surface on beyond its face, where it can fold and has no offset.
+fn used(n: &NurbsSurface, d: f64, bound: &[[f64; 3]]) -> Option<ParamBox> {
+    if n.periodic_u() || n.periodic_v() || bound.is_empty() {
+        return None;
+    }
+    let mut all = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    for &q in bound {
+        let (Ok(i) | Err(InvertError::NonConvergence { best: i })) = invert_surface(n, q) else { return None };
+        // Where the surface is bent more than the offset, another place can be nearer than the right one.
+        if (i.distance - d).abs() > 0.05 * d {
+            return None;
+        }
+        for (r, x) in all.iter_mut().zip([i.u, i.v]) {
+            *r = [r[0].min(x), r[1].max(x)];
+        }
+    }
+    let (du, dv) = n.domain();
+    let sides = [(all[0], du, n.knots_u().as_slice()), (all[1], dv, n.knots_v().as_slice())];
+    let [u, v] = sides.map(|([lo, hi], (from, to), knots)| {
+        let still = 1e-6 * (to - from);
+        let margin = MARGIN * (hi - lo) + still;
+        // At a knot the offset can have a kink. Where the face ends there, so does the approximation.
+        let below = knots.iter().copied().filter(|k| (lo - margin..=lo + still).contains(k));
+        let above = knots.iter().copied().filter(|k| (hi - still..=hi + margin).contains(k));
+        (below.fold((lo - margin).max(from), f64::max), above.fold((hi + margin).min(to), f64::min))
+    });
+    Some(ParamBox { u, v }).filter(|b| b.u.0 < b.u.1 && b.v.0 < b.v.1)
+}
+
 /// The surface at distance `d` along the normal of the file's surface: exact on an analytic
 /// surface, else a B-spline with its measured error.
-fn offset(base: Resolved, d: f64, opts: &GeomOptions, at: u64) -> Result<Resolved, Fail> {
+fn offset(
+    base: Resolved,
+    d: f64,
+    bound: &dyn Fn() -> Vec<[f64; 3]>,
+    opts: &GeomOptions,
+    at: u64,
+) -> Result<Resolved, Fail> {
     let along = if base.flipped { -d } else { d };
     let geo = |err| Fail::Geo { at, err };
     let shifted = |pl: &Placement, by: f64| placed(axpy(pl.origin(), by, pl.axis()), pl.axis(), pl.ref_dir(), at);
@@ -309,7 +349,8 @@ fn offset(base: Resolved, d: f64, opts: &GeomOptions, at: u64) -> Result<Resolve
             }
         }),
         Def::Nurbs(n) => {
-            let (nurbs, approx) = approximate(&SurfaceRef::Nurbs(n.clone()), along, opts, None)?;
+            let part = used(n, along.abs(), &bound());
+            let (nurbs, approx) = approximate(&SurfaceRef::Nurbs(n.clone()), along, opts, part.as_ref())?;
             return Ok(Resolved { def: Def::Nurbs(nurbs), flipped: base.flipped, approx: Some(approx) });
         }
     };

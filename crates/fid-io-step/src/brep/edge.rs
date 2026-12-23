@@ -358,6 +358,20 @@ fn twice(c: &NurbsCurve) -> Result<NurbsCurve, Cause> {
         .map_err(|_| Cause::EdgeRange)
 }
 
+/// Points on the edge, its ends among them.
+pub(crate) fn along(curve: &CurveDef, [t0, t1]: [f64; 2]) -> Vec<[f64; 3]> {
+    const PARTS: usize = 24;
+    let at = |k: usize| {
+        let t = if k == PARTS { t1 } else { t0 + (t1 - t0) * k as f64 / PARTS as f64 };
+        match (curve.as_analytic(), curve.as_nurbs()) {
+            (Some(a), _) => a.eval(t, 0).ok().map(|d| d.p),
+            (_, Some(n)) => n.eval(t, 0).ok().map(|d| d.p),
+            _ => None,
+        }
+    };
+    (0..=PARTS).filter_map(at).collect()
+}
+
 /// Points whose hull contains the edge.
 pub(crate) fn hull(curve: &CurveDef, range: [f64; 2], out: &mut Vec<[f64; 3]>) {
     if let Some(c) = curve.as_nurbs() {
