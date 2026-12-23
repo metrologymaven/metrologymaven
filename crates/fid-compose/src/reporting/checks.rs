@@ -9,6 +9,7 @@ use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_inbox::EntrySource;
 use fid_project::{Hierarchy, Uuid};
 use fid_project_cmd::BusView;
+use fid_types::Digest;
 use std::collections::BTreeSet;
 
 /// One check, in the words of the report.
@@ -163,16 +164,23 @@ impl Check {
 }
 
 /// The checks that count, in the order they were made. The ones that a later check replaced and those declared
-/// void are counted in a note.
-pub(super) fn read(view: &dyn StateView, entries: &dyn EntrySource) -> Result<Checks, BusError> {
-    let found = project_results(view, None, entries)?;
+/// void are counted in a note. With `before`, only the checks that came after that many events of the project: those
+/// of a program run, whose report shows nothing of the recorded part (D-125).
+pub(super) fn read(view: &dyn StateView, entries: &dyn EntrySource, before: Option<usize>) -> Result<Checks, BusError> {
+    let mut found = project_results(view, None, entries)?;
+    if let Some(before) = before {
+        let own = view.project_events().get(before..).unwrap_or_default();
+        let own: BTreeSet<Digest> = own.iter().map(|(entry, _)| Digest::from_bytes(entry.0)).collect();
+        found.rows.retain(|r| own.contains(&r.entry));
+    }
     let bus = BusView(view);
     // A run has no name, and an ID that nobody can look up stays as it is.
     let label = |id: &str| {
         let named = Uuid::parse(id).ok().and_then(|id| Hierarchy::new(&bus).get(&id).ok().flatten());
         named.as_ref().and_then(|c| c.label()).map_or_else(|| id.to_owned(), |l| l.as_untrusted_str().to_owned())
     };
-    let mut notes = found.notice.clone();
+    // They are about the whole project.
+    let mut notes = if before.is_none() { std::mem::take(&mut found.notice) } else { vec![] };
     for (status, says) in [("superseded", "replaced by a later check"), ("voided", "declared void")] {
         match found.rows.iter().filter(|r| r.status == status).count() {
             0 => {}

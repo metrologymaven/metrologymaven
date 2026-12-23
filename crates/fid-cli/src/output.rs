@@ -172,9 +172,9 @@ fn project_lines(result: &CValue) -> Vec<String> {
 const MAX_WARNINGS: usize = 20;
 
 /// The parts of a result that say something is wrong although the command itself went well:
-/// `outcome: <word>`, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
-/// `warning: <text>` for each of its `warnings`. A decision on a part has its outcome, its reason and
-/// each sentence about what is not proven, what it rests on and what else to know on a line of its own.
+/// `outcome: <word>` where a result has one, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
+/// `warning: <text>` for each of its `warnings`. A decision on a part has its reason and each sentence about what is
+/// not proven, what it rests on and what else to know on a line of its own.
 fn notices(result: &CValue, s: &mut String) {
     let CValue::Obj(o) = result else { return };
     let text = |v: Option<&CValue>| match v {
@@ -183,7 +183,7 @@ fn notices(result: &CValue, s: &mut String) {
     };
     let outcome = text(o.get("outcome"));
     let error = o.get("error").filter(|e| matches!(e, CValue::Obj(_)));
-    if let Some(outcome) = outcome.filter(|o| error.is_some() || o == "cancelled") {
+    if let Some(outcome) = outcome {
         s.push_str(&format!("outcome: {outcome}\n"));
     }
     if let Some(CValue::Obj(e)) = error {
@@ -199,7 +199,6 @@ fn notices(result: &CValue, s: &mut String) {
                 s.push_str(&format!("{label}: {t}\n"));
             }
         };
-        line("outcome", text(o.get("outcome")));
         line("reason", text(o.get("reason")));
         let list = |k: &str| if let Some(CValue::Arr(a)) = o.get(k) { a.as_slice() } else { &[] };
         for gap in list("not_proven") {
@@ -214,11 +213,26 @@ fn notices(result: &CValue, s: &mut String) {
         for sentence in list("notice") {
             line("note", text(Some(sentence)));
         }
+        line("note", text(o.get("notice")));
+    }
+    // How something stands that a read shows, such as an old run, with the reason if it did not go well.
+    if let (Some(state), Some(why)) = (text(o.get("state")), text(o.get("why"))) {
+        s.push_str(&format!("state: {state}\nreason: {why}\n"));
+        if let Some(advice) = text(o.get("advice")) {
+            s.push_str(&format!("advice: {advice}\n"));
+        }
     }
     let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };
     for w in warnings.iter().take(MAX_WARNINGS) {
         let said = match w {
-            CValue::Obj(w) => text(w.get("message")).or_else(|| text(w.get("code"))),
+            CValue::Obj(w) => {
+                let detail = match w.get("detail") {
+                    Some(CValue::Obj(d)) => text(d.get("text")),
+                    d => text(d),
+                };
+                let coded = |d: String| text(w.get("code")).map_or(d.clone(), |c| format!("{c}: {d}"));
+                text(w.get("message")).or_else(|| detail.map(coded)).or_else(|| text(w.get("code")))
+            }
             w => text(Some(w)),
         };
         let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();

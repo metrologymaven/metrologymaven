@@ -155,13 +155,20 @@ fn adjusted_fraction(variation: f64, population_trace: f64, max: f64) -> Result<
         return Ok(0.);
     }
     let rms = fid_num::f::sqrt(population_trace).map_err(|_| Error::Numeric)?;
-    let gain = (max / rms).max(1.);
+    let gain = max / rms;
+    let gain = if gain > 1. { gain } else { 1. };
     // Multiply in this order so gain squared cannot overflow before scaling.
-    Ok((3. * variation * gain * gain).min(1.))
+    let fraction = 3. * variation * gain * gain;
+    Ok(if fraction < 1. { fraction } else { 1. })
 }
 
 fn local_spacing(fraction: f64, min: f64, max: f64) -> f64 {
-    (min + (max - min) * (1. - fraction)).min(max)
+    let spacing = min + (max - min) * (1. - fraction);
+    if spacing < max {
+        spacing
+    } else {
+        max
+    }
 }
 
 #[test]

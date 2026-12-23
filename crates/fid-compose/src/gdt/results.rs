@@ -247,7 +247,7 @@ pub struct ProjectResult {
     /// Its digest.
     pub digest: Digest,
     /// The journal entry that has it. For an imported result, which came with others, its digest.
-    entry: Digest,
+    pub(crate) entry: Digest,
     /// Who stated that all points of the check are from one setup: `person`, `script`, `agent`, or nobody.
     pub one_setup_stated_by: Option<String>,
     /// Who accepted the evaluation rules for the project, in words. That is no review of the rules.

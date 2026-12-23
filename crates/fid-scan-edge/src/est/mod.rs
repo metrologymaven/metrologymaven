@@ -4,7 +4,8 @@
 //! * [`silh`]: `projected_silhouette` (`SCAN.EDGE.EST.SILH`, D-028 option C).
 //! * [`tang`]: `tangency_break` (`SCAN.EDGE.EST.TANG`, D-028 option A).
 //!
-//! The default method per data kind (`SCAN.EDGE.EST.DEFS`) is not built yet.
+//! * [`defaults`]: the method when none is named (`SCAN.EDGE.EST.DEFS`).
 
+pub mod defaults;
 pub mod silh;
 pub mod tang;

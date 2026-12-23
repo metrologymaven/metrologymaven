@@ -169,7 +169,14 @@ impl Elements {
                 Loaded::Mesh(mesh.mesh().clone())
             }
             Element::Cad { body, frame } => Loaded::Cad(body.clone(), *frame),
-            Element::Alignment { .. } | Element::Field { .. } => return Ok(None),
+            Element::Alignment { .. }
+            | Element::Field { .. }
+            | Element::Section(_)
+            | Element::SectionComparison { .. }
+            | Element::Slice(_)
+            | Element::Thickness { .. }
+            | Element::Record(_)
+            | Element::Region(_) => return Ok(None),
         };
         Ok(Some((element.digest(), loaded)))
     }
@@ -298,10 +305,7 @@ impl Elements {
         let id = |v: &V| {
             let V::Str(name) = v else { return Ok(v.clone()) };
             let called = |id: &&Uuid| tree.tree().element(id).is_some_and(|e| e.name().as_untrusted_str() == name);
-            let all: Vec<&Uuid> = group.members.iter().filter(called).collect();
-            // Of two with one name, the one with a value here is meant.
-            let here: Vec<&Uuid> = all.iter().filter(|id| current(tree.tree(), id).is_some()).copied().collect();
-            let mut found = if here.len() == 1 { here } else { all }.into_iter();
+            let mut found = group.members.iter().filter(called);
             match (Uuid::parse(name).is_ok(), found.next(), found.next()) {
                 (true, ..) => Ok(v.clone()),
                 (_, Some(id), None) => Ok(V::Str(id.to_string())),

@@ -36,8 +36,8 @@ use crate::sources::{
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{EntityId, EntityRef, Event, HandlerCtx, HandlerSet, SettingKey, StateView};
 use fid_bus::pipeline::{
-    journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, OutputSource,
-    RecordJournal, StagedFold, Watch,
+    journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, DecisionState,
+    OutputSource, RecordJournal, StagedFold, Watch,
 };
 use fid_bus::policy::fs::ReadGuard;
 use fid_bus::policy::projection::RequestId;
@@ -74,6 +74,7 @@ use fid_registry::manifest::ManifestInForce;
 use fid_registry::{Catalogue, CommandDef, FsEffect, PredContext, Undo};
 use fid_run::bus::RUN_STAGE_OPENED;
 use fid_store::{OpenMode, ProjectLocation, Store, StoreWarning};
+use fid_types::{CommandId, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -101,6 +102,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "decide.bind_rule@1",
     "decide.change_rule@1",
     "decide.set_default_rule@1",
+    "export.mesh_3mf@1",
     "rdl.freeze_release@1",
     "report.add_block@1",
     "report.add_page@1",
@@ -121,6 +123,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "unc.declare_uncertainty@1",
     "unc.derive_instrument_model@1",
     "unc.import_instrument_model@1",
+    "unc.propagate_commit@1",
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",
@@ -543,6 +546,9 @@ impl Composition {
             stream: RECORD_STREAM.to_string(),
             manifests: self.manifests,
         });
+        for (id, _) in &self.unwired {
+            bus.no_requests_for(CommandId::parse(id).map_err(|e| invariant(&e.to_string()))?);
+        }
         if let Some(table) = branches {
             bus.register_hook(Arc::clone(&table) as Arc<dyn CommitHook>);
             bus.set_branch_state(table);
@@ -751,6 +757,11 @@ impl Composition {
             namespace: open.namespace,
         }));
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
+        // An agent that asks for one of these files a request, and a person should not find some that cannot work.
+        bus.set_decision_state(Arc::clone(&state) as Arc<dyn DecisionState>);
+        for (id, _) in self.defs.iter().filter(|(_, def)| def.side_effect == SideEffect::W3) {
+            bus.check_before_filing(CommandId::parse(id).map_err(|e| invariant(&e.to_string()))?)?;
+        }
         let parts: Arc<dyn CallParts> = state.clone();
         Ok((Arc::new(LocalBus::new(bus, parts, upgrades)), state))
     }
@@ -938,8 +949,8 @@ impl OpenedProject {
         path: &Path,
     ) -> Result<OpenedProject, crate::HostError> {
         let id = location.folder_id().map_err(|e| crate::HostError::from_store(&e))?;
-        let lock_warnings = lock.warnings().to_vec();
         let journal = Journal::open(location, lock, RECORD_STREAM).map_err(|e| crate::HostError::from_journal(&e))?;
+        let lock_warnings = journal.lock_warnings().to_vec();
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
         // Commands ask for the head of their own branch only. A cache row that is wrong for a branch nobody
         // writes to any more is put right here. It is a cache: whoever needs a head reads the journal.
@@ -1160,8 +1171,11 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
     if crate::interop::IMPORTS.contains(&kind) {
         for (id, value) in crate::interop::values(kind, body)? {
-            values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value.clone())));
+            values.entry(id).or_insert_with(|| (crate::interop::IMPORTED_VALUE, Arc::new(value.clone())));
         }
+        // The elements name their import by the digest of its provenance.
+        let (id, record) = crate::interop::import_record(body)?;
+        values.entry(id).or_insert_with(|| (crate::interop::IMPORT_RECORD, Arc::new(record.clone())));
         return Ok(());
     }
     let brought = match kind {
@@ -1801,9 +1815,9 @@ impl crate::sources::RevisionSource for ProjectState {
         };
         let history = fold(&past.store, payloads_of(&past.store, &path)?)?;
         let held = history.held(past.namespace, Arc::clone(&past.base))?;
-        let geometry = Arc::clone(&held.geometry);
+        let (geometry, tree) = (Arc::clone(&held.geometry), Arc::clone(&held.tree));
         let view = Box::new(ProjectView::new(held, Digest(head.to_bytes())));
-        Ok(crate::sources::Revision { view, geometry })
+        Ok(crate::sources::Revision { view, tree, geometry })
     }
 }
 
@@ -1814,6 +1828,12 @@ impl GeometryHost for ProjectState {
             Some(held) => Ok(Arc::clone(&held.geometry)),
             None => Err(BusError::Conflict(ConflictReason::HeadMoved, Detail::new("geometry snapshot has changed"))),
         }
+    }
+}
+
+impl DecisionState for ProjectState {
+    fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        ProjectState::view(self)
     }
 }
 

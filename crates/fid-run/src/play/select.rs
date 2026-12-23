@@ -39,7 +39,7 @@ const DEF: &str = r#"{
   "programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["asks_person","blocked","may_stop","needs_serial","program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{
   "asks_person":{"type":"boolean","description":"A step may ask a person. Such a run needs a confirmed person who starts it."},"blocked":{WHY},"may_stop":{WHY},
   "needs_serial":{"type":"boolean"},"program_digest":{"type":"string"},"program_id":{"type":"string"},
-  "required_params":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","quantity_kind","type"],"properties":{"name":{"type":"string"},"quantity_kind":{"type":["string","null"]},"type":{"type":"string"}}}},
+  "required_params":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["description","name","quantity_kind","recorded","type"],"properties":{"description":{"x-untrusted":true},"recorded":{"type":["string","null"],"description":"The file of the part that the program was recorded with, for a file."},"name":{"type":"string"},"quantity_kind":{"type":["string","null"]},"type":{"type":"string"}}}},
   "serial_pattern":{"type":["string","null"]},"title":{"x-untrusted":true},"variants":{"type":"array","items":{"x-untrusted":true}},"version":{"type":"integer","minimum":1}}}}}},
  "side_effect":"R0","mcp_projection":"exposed","determinism":"D0","idempotency":"natural","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":[],"algorithms":[],"exposure":["cli","mcp","gui"],
@@ -82,9 +82,15 @@ fn untrusted(t: &str) -> CValue {
 impl Entry {
     fn to_value(&self) -> CValue {
         let param = |p: &ParamDecl| {
+            let recorded = match (&p.default, p.ty) {
+                (Some(d), ParamType::DataHandle) => d.to_value(),
+                _ => CValue::Null,
+            };
             obj([
+                ("description", p.description.as_deref().map_or(CValue::Null, untrusted)),
                 ("name", s(&p.name)),
                 ("quantity_kind", p.quantity_kind.as_deref().map_or(CValue::Null, s)),
+                ("recorded", recorded),
                 ("type", s(&p.ty.name())),
             ])
         };

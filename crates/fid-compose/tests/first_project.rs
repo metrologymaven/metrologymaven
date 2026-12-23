@@ -21,6 +21,8 @@ use std::process::{Command, Stdio};
 struct Computer {
     base: PathBuf,
     unshare: &'static [&'static str],
+    /// What the shell in the namespace starts the program with.
+    start: &'static str,
 }
 
 /// The options with which this user gets a mount namespace.
@@ -47,7 +49,7 @@ impl Computer {
         for folder in ["etc", "etc/fiducial"] {
             mode(&base.join(folder), 0o755);
         }
-        Computer { base, unshare: namespace() }
+        Computer { base, unshare: namespace(), start: "exec" }
     }
 
     fn approve(&self, roots: &[(&str, &str, &Path)]) {
@@ -69,7 +71,7 @@ impl Computer {
         let mut command = Command::new("unshare");
         command
             .args(self.unshare)
-            .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
+            .args(["sh", "-c", &format!(r#"mount --bind "$0" /etc && {} "$@""#, self.start)])
             .arg(self.base.join("etc"))
             .arg(env!("CARGO_BIN_EXE_fid"))
             .args(args)
@@ -174,7 +176,9 @@ fn a_first_project_with_only_the_program() {
     assert_eq!(pc.refused(None, &create).0, ErrorCode::PolicyRefused);
     let (mut args, inside) = (create, "root:in/housing");
     args[3] = inside;
-    assert_eq!(pc.refused(None, &args).0, ErrorCode::PolicyRefused, "an import root is not written");
+    let (code, why) = pc.refused(None, &args);
+    assert_eq!(code, ErrorCode::PolicyRefused, "an import root is not written");
+    assert!(why.contains("root in is an import root") && why.contains("kind export: root:work/..."), "{why}");
 
     // Work in it.
     let project = Some("root:work/housing");
@@ -442,6 +446,8 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     told(&["--project", "root:work/part"], 4, &["root:work/part is no project", CREATE]);
     std::fs::create_dir(work.join("notes")).unwrap();
     told(&["--project", "root:work/notes"], 4, &["root:work/notes is no project", CREATE]);
+    pc.approve(&[("work", "export", &work), ("usb", "export", &pc.base.join("unplugged"))]);
+    told(&["--project", "root:usb/part"], 4, &["root_missing", "approved as root:usb cannot be reached", "drive"]);
     told(&["--project", "root:work"], 2, &["root:<root id>/<project>"]);
 
     // Without a project the client is told at once, and again when it tries.
@@ -459,11 +465,43 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     let modern = r#"{"id":1,"jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
     assert!(pc.mcp(&["--headless"], &[modern]).1.contains("No project is open"));
 
+    // Adopting what an agent did needs a person, and the command line says so.
+    pc.done(None, &["project", "create-project", "--target", "root:work/adopt", "--label", "A"]);
+    let none = format!("sha256:{}", "0".repeat(64));
+    let promote = ["journal", "promote-branch", "--source", "agent/x/1", "--target", "main", "--source-head", &none];
+    let promote = [&promote[..], &["--target-head", &none, "--diff", &none]].concat();
+    let (code, message) = pc.refused(Some("root:work/adopt"), &promote);
+    assert!(code == ErrorCode::PolicyRefused && message.contains("confirmation of a person"), "{message}");
+    assert!(message.contains(GUIDE), "{message}");
+
     // As the guide says it, it works, and nothing is said of a missing project.
     pc.done(None, &["project", "create-project", "--target", "root:work/part", "--label", "Part"]);
     let (code, out, err) = pc.mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &list]);
     assert_eq!(code, 0, "{err}");
     assert!(!out.contains("o project") && out.contains("\"outcome\":\"computed\""), "{out}");
+
+    // Also the brief: the commands for it are there without another option.
+    let brief =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent/propose/brief-valid.json"));
+    let brief = String::from_utf8(fid_canon::to_canonical_bytes(&fid_canon::parse(&brief.unwrap()).unwrap()).unwrap());
+    let enable = call("tools_enable_tools", r#"{"commands":["project.create_group@1","agent.attach_brief@1"]}"#);
+    let group = call("project_create_group", r#"{"name":"Top"}"#);
+    let attach = call("agent_attach_brief", &format!(r#"{{"branch":"agent/fid-mcp/1","brief":{}}}"#, brief.unwrap()));
+    let numbered = |call: &str, id: u32| call.replacen(r#""id":2"#, &format!(r#""id":{id}"#), 1);
+    let (_, out, _) =
+        pc.mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &numbered(&group, 3), &numbered(&attach, 4)]);
+    assert_eq!(out.matches(r#""outcome":"committed""#).count(), 2, "{out}");
+
+    // A client that shows `brief` as an object only is told its members, in the definition and, all at once, in the
+    // refusal.
+    let describe = call("tools_describe_tool", r#"{"command":"agent.attach_brief@1"}"#);
+    let empty = call("agent_attach_brief", r#"{"branch":"agent/fid-mcp/1","brief":{"goal":"g"}}"#);
+    let (_, out, _) = pc
+        .mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &numbered(&describe, 3), &numbered(&empty, 4)]);
+    let members = "assumptions, claimed_characteristics, client, confidence, confidence_reasons, goal, model, rationale, skills_used";
+    assert!(out.contains(&format!("an object with all of these members: {members}.")), "{out}");
+    let missing = members.replace("goal, ", "").replace(", ", "`, `");
+    assert!(out.contains(&format!("required members are missing: `{missing}`")), "{out}");
 }
 
 /// D-101, point 3: a value of the setting that is not valid stops the program with the reason, without the value. A
@@ -521,6 +559,129 @@ fn a_used_project_opens_from_an_import_folder() {
     assert_eq!(pc.done(Some("root:in/p"), &["project", "list-elements"]).1, there);
     pc.refused(Some("root:in/p"), &["project", "create-part", "--label", "No"]);
     assert_eq!(files(), before);
+}
+
+/// `CORE.STO.LAYOUT`, "Why a project does not open", as a user meets it: a sound project is not called
+/// missing or damaged, each refusal names its cause, and none changes the folder.
+#[test]
+fn a_project_that_does_not_open_says_why() {
+    let mut pc = Computer::new("why");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    let sh =
+        |script: &str| assert!(Command::new("sh").args(["-c", script]).current_dir(&work).status().unwrap().success());
+    let files = |name: &str| {
+        let list = r#"find "$0" -exec stat -c '%n %A' {} + | sort; find "$0" -type f -exec sha256sum {} + | sort -k2"#;
+        let listed = Command::new("sh").args(["-c", list, name]).current_dir(&work).output().unwrap();
+        String::from_utf8(listed.stdout).unwrap()
+    };
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    pc.done(Some("root:work/p"), &["project", "create-part", "--label", "Bracket"]);
+    sh("chmod -R a+rwX p ../home");
+    let may_not = "not_permitted: the operating system does not permit this user to";
+    // The change to a copy of the project, whether it needs a user who is not root, and the cause.
+    let mut cases = vec![
+        ("rm -r $p/tmp $p/kernels", false, String::new()),
+        ("rm -r $p/blobs", false, "part_missing: the folder `blobs`".to_owned()),
+        ("rm $p/project.db", false, "part_missing: the file `project.db`".to_owned()),
+        ("rm $p/format", false, "part_missing: the file `format`".to_owned()),
+        (": > $p/project.db", false, "part_missing: the file `project.db` of the project is empty".to_owned()),
+        ("truncate -s -1 $p/project.db", false, "schema_invalid: ".to_owned()),
+        ("truncate -s 8192 $p/project.db; rm -r $p/kernels", false, "schema_invalid: ".to_owned()),
+        ("echo x > $p/format", false, "format_invalid: ".to_owned()),
+        ("sed -i s/layout@1/layout@2/ $p/format", false, "layout_too_new: ".to_owned()),
+        ("rm -r $p/*", false, "not_a_project: ".to_owned()),
+        ("echo x > $p/project.db-journal", false, "leftover_journal: the file project.db-journal".to_owned()),
+        ("chmod 0 $p/format", true, format!("{may_not} read the file `format`")),
+        ("chmod 0 $p/blobs", true, format!("{may_not} read the folder `blobs`")),
+        ("chmod 0 $p/project.db", true, format!("{may_not} write the file `project.db`")),
+        ("chmod 555 $p", true, format!("{may_not} write the project folder")),
+        ("chmod 0 $p", true, format!("{may_not} read the project folder")),
+    ];
+    if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap()) == 0 {
+        pc.start = "exec setpriv --reuid 65534 --regid 65534 --clear-groups";
+    } else {
+        // In the namespace this user passes as root, who may open everything of their own.
+        cases.retain(|(_, ordinary, _)| !ordinary);
+    }
+    for (i, (change, _, cause)) in cases.iter().enumerate() {
+        let name = format!("c{i}");
+        sh(&format!("cp -a p {name} && p={name} && {change}"));
+        let handle = format!("root:work/{name}");
+        let before = files(&name);
+        let open = ["project", "open-project", "--source", &handle];
+        if cause.is_empty() {
+            pc.done(None, &open);
+            pc.done(Some(&handle), &["project", "create-part", "--label", "Plate"]);
+            assert!(work.join(&name).join("tmp").is_dir(), "{change}");
+            continue;
+        }
+        let part = (Some(&*handle), &["project", "create-part", "--label", "No"][..]);
+        let mut uses = vec![(None, &open[..]), part];
+        if cause.contains("project.db` of the project is empty") || cause.starts_with("schema_invalid") {
+            uses.push((Some(&*handle), &["project", "list-elements"]));
+        }
+        for (project, args) in uses {
+            let (code, envelope) = pc.fid(project, args);
+            let said = envelope.error.unwrap().message;
+            assert!(said.contains(cause.as_str()), "{change}, {args:?}: {said}");
+            assert_eq!(code, 4, "{change}, {args:?}: {said}");
+            // What to do is at the end.
+            for (cause, end) in [("leftover_journal", "for it"), ("layout_too_new", "opened it")] {
+                assert!(!said.contains(cause) || said.ends_with(end), "{change}, {args:?}: {said}");
+            }
+        }
+        assert_eq!(files(&name), before, "{change}");
+    }
+    sh("chmod -R u+rwX .");
+}
+
+/// The results of a user are in one store and one catalog beside it, which the first command makes. Commands
+/// at the same time wait for each other, and a store that an interruption left half made says what to do.
+#[test]
+fn the_first_look_at_the_results() {
+    let pc = Computer::new("results");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    let query = ["stats", "query-results"];
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..4).map(|_| s.spawn(|| pc.done(Some("root:work/p"), &query))).collect();
+        all.into_iter().for_each(|h| drop(h.join().unwrap()));
+    });
+    let find = |name: &str| {
+        let out = Command::new("find").arg(pc.base.join("home")).args(["-name", name]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let (db, catalog) = (find("project.db"), find("*.sqlite"));
+    std::fs::remove_file(&catalog).unwrap();
+    pc.done(Some("root:work/p"), &query);
+    std::fs::write(&db, b"").unwrap();
+    let (_, said) = pc.refused(Some("root:work/p"), &query);
+    let folder = Path::new(&db).parent().unwrap().display().to_string();
+    assert!(said.contains(&folder) && said.contains("delete it, and the next command makes it again"), "{said}");
+    // Only that is safe to delete. A folder that lost its objects and has its history, or that holds a file of
+    // somebody else, is not.
+    let folder = Path::new(&folder);
+    std::fs::write(folder.join("mine.txt"), b"x").unwrap();
+    let keep = |what: &str| {
+        let (_, said) = pc.refused(Some("root:work/p"), &query);
+        assert!(!said.contains("delete") && said.contains("or rename the folder"), "{what}: {said}");
+    };
+    keep("a file of somebody else in an unfinished store");
+    std::fs::remove_dir_all(folder).unwrap();
+    pc.done(Some("root:work/p"), &query);
+    let bytes = std::fs::read(&db).unwrap();
+    std::fs::write(&db, &bytes[..bytes.len() - 1]).unwrap();
+    keep("a store without its last byte");
+    std::fs::write(&db, &bytes).unwrap();
+    pc.done(Some("root:work/p"), &query);
+    std::fs::remove_dir_all(folder.join("blobs")).unwrap();
+    keep("a store without its objects");
+    std::fs::remove_dir_all(folder).unwrap();
+    std::fs::create_dir(folder).unwrap();
+    std::fs::write(folder.join("mine.txt"), b"x").unwrap();
+    keep("only a file of somebody else");
 }
 
 /// A document in an approved folder, as people save one: `--params root:in/<name>.json`.

@@ -24,6 +24,7 @@ use crate::command::SuiteStore;
 use crate::suite::{parse_handle, Suite};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_gps::dmt::row::RowStatus;
+use fid_rdl::selftest::noted;
 use fid_rdl::{BlobRef, HexF64, Kind, RdlDataset};
 use fid_registry::{fid_command, fid_commands, FidSchema};
 use fid_types::{CommandId, Digest};
@@ -244,13 +245,14 @@ impl RunRecord {
     /// record by its digest.
     pub fn stats_document(&self) -> Result<CValue, RunError> {
         let record = Digest::from_bytes(digest_bytes(&self.to_canonical_bytes()?).0);
-        Ok(obj([
+        let stats = obj([
             ("kernel_manifest_digest", self.kernel_manifest_digest.map_or(CValue::Null, |d| text(d.as_str()))),
             ("passed", CValue::Bool(self.passed())),
             ("record_digest", text(record.as_str())),
             ("schema", text(STATS_SCHEMA)),
             ("suites", self.stats_value()),
-        ]))
+        ]);
+        Ok(noted(stats, self.kernel_manifest_digest.as_ref()))
     }
 
     /// Whether this is a record that a run can write.
@@ -355,7 +357,7 @@ impl RunRecord {
         let shard = self.shard.map_or(CValue::Null, |(index, count)| {
             obj([("count", CValue::Num(f64::from(count))), ("index", CValue::Num(f64::from(index)))])
         });
-        obj([
+        let record = obj([
             ("cases", CValue::Arr(cases.collect())),
             ("kernel_manifest_digest", self.kernel_manifest_digest.map_or(CValue::Null, |d| text(d.as_str()))),
             ("passed", CValue::Bool(self.passed())),
@@ -363,7 +365,8 @@ impl RunRecord {
             ("shard", shard),
             ("stats", self.stats_value()),
             ("suites", CValue::Arr(suites.collect())),
-        ])
+        ]);
+        noted(record, self.kernel_manifest_digest.as_ref())
     }
 
     /// Canonical JSON bytes: what the journal holds.
