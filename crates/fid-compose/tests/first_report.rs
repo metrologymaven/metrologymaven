@@ -584,7 +584,7 @@ fn a_report_stays_the_same_until_the_project_changes() {
     assert_ne!(export("3.pdf").0, first.0);
 }
 
-/// A person sees on the page that a character has no glyph, and that a page was left empty.
+/// A person sees on the page that a character has no glyph, and that a page between others was left empty.
 #[test]
 fn what_the_pdf_cannot_show_is_said_on_the_page() {
     let pc = Computer::new("glyphs");
@@ -592,10 +592,25 @@ fn what_the_pdf_cannot_show_is_said_on_the_page() {
     import(&pc, "names", &[]);
     let id = new_report(&pc);
     pc.done(&["report", "add-page", "--report", &id]);
+    pc.done(&["report", "add-page", "--report", &id]);
     pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "g.pdf"]);
     let pages = pdf_pages(&std::fs::read(pc.base.join("out/g.pdf")).unwrap());
     assert!(pages[0].contains("a box stands for each of them: U+5B54, U+5F84."), "{}", pages[0]);
-    assert!(pages.iter().any(|p| p.contains("This page of the report is empty.")), "{pages:?}");
+    // The first page and the last one have something on them.
+    let empty: Vec<bool> = pages.iter().map(|p| p.contains("This page of the report is empty.")).collect();
+    assert_eq!(empty.iter().filter(|e| **e).count(), 1, "{pages:?}");
+    assert!(!empty[0] && !empty[pages.len() - 1], "{pages:?}");
+}
+
+/// A report of a project without anything to show says what to do.
+#[test]
+fn a_report_of_nothing_says_what_to_do() {
+    let pc = Computer::new("no-blocks");
+    let id = text(&pc.done(&["report", "create-report", "--title", "Scan"]), &["report_id"]);
+    pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "none.pdf"]);
+    let shown = pdf_words(&std::fs::read(pc.base.join("out/none.pdf")).unwrap());
+    assert!(shown.contains("Nothing has been measured in this project yet. Import a file"), "{shown}");
+    assert!(!shown.contains("This page of the report is empty"), "{shown}");
 }
 
 /// A deviation summary has nothing to sum up while nothing is decided. It says so in one sentence, and what the
@@ -653,6 +668,13 @@ fn a_scan_comparison_is_in_the_report() {
         first(pc.done(&["cloud", "orient-normals", "--cloud", &normals, "--mode", "propagate", "--axis", "z"]));
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &normals, "--method", "normal"];
     let compared = first(pc.done(&[&compare[..], &["--max-distance", "0.001"]].concat()));
+
+    // A report without a template has nothing but the comparison, and is not called empty for that.
+    let bare = text(&pc.done(&["report", "create-report", "--title", "Scan"]), &["report_id"]);
+    pc.done(&["report", "export-pdf", "--resolved", &bare, "--root", "root:out", "--name", "bare.pdf"]);
+    let shown = pdf_words(&std::fs::read(pc.base.join("out/bare.pdf")).unwrap());
+    assert!(shown.contains("Scan comparison 1 of 1"), "{shown}");
+    assert!(!shown.contains("This page of the report is empty") && !shown.contains("Nothing has been"), "{shown}");
 
     let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Cover"]);
     let report = text(&made, &["report_id"]);

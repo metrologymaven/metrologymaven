@@ -669,7 +669,11 @@ pub(super) fn add(
     first.push(match (known, comparisons.all.is_empty()) {
         (false, true) if run.is_some_and(|part| !part.features.is_empty()) => undecided("part"),
         (false, true) if run.is_some() => "This run has no results so far.".to_owned(),
-        (false, true) if data.left_out.is_empty() => "This project has no results.".to_owned(),
+        (false, true) if data.left_out.is_empty() => {
+            "Nothing has been measured in this project yet. Import a file with measured values or measure something, \
+             and export this report again."
+                .to_owned()
+        }
         (false, true) => {
             "This report has no results. What the project has is named under \"Not in this report\".".to_owned()
         }
@@ -788,9 +792,11 @@ pub(super) fn add(
     let title = title.unwrap_or_else(|| "Measurement report".to_owned());
     let footer = format!("{title}, {}", state.label);
     let title = blocks.text("title.heading", &title)?;
-    for page in &mut pages {
-        // An empty page of the report stays an empty page, and says so.
-        if page.blocks.is_empty() {
+    // The first page gets what the report is about, and the last one its sources. Any other page without blocks would
+    // come out blank, so it says that it is meant to be.
+    let last = pages.len().saturating_sub(1);
+    for (n, page) in pages.iter_mut().enumerate() {
+        if page.blocks.is_empty() && n > 0 && n < last {
             page.blocks.push(blocks.text(&format!("empty.{}", page.id), "This page of the report is empty.")?);
         }
         if !page.blocks.iter().any(|b| b.kind.as_str() == "footer") {
