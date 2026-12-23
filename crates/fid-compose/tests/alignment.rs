@@ -953,14 +953,14 @@ fn a_person_adopts_what_a_script_proposed() {
     assert_eq!(exit, ExitCode::PolicyRefused, "{env:?}");
     assert_eq!(journal_headers(&dir).len(), headers);
 
-    // An agent has no identity to write with in this host yet, so that not even a request is filed.
+    // For an agent a request is filed, on a branch of its own, and the alignment stays as it was.
     close();
     let mut agent = host(plain_host(), PortKind::Mcp, both(&base));
     agent.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
     let mut agent = tracker(agent.into_transport());
     let asked =
         send(&mut agent, "align.adopt_alignment@1", obj(&[("alignment", s(&id)), ("expected_digest", s(&digest))]));
-    assert_eq!((asked.outcome, asked.result), (Outcome::Failed, None));
+    assert_eq!((asked.outcome, asked.result), (Outcome::RequestFiled, None));
     drop(agent);
     assert_eq!(custody(), (before, digest.clone()));
 

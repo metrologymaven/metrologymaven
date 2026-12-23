@@ -763,13 +763,13 @@ fn a_user_reads_and_changes_settings() {
         ("set-value", "report.grid_pitch", "machine", "1", "scope_not_allowed"),
         ("set-value", "no.such_key", "user", "1", "unknown_key"),
         ("set-value", "privacy.telemetry_consent", "user", "true", "settings.set_telemetry_consent@1"),
-        ("set-admin-value", "bus.fs_roots", "machine", "[]", "human"),
+        ("set-admin-value", "bus.fs_roots", "machine", "[]", "unknown command"),
     ] {
         let (_, message) = set(command, key, scope, value);
         assert!(message.contains(expected), "{command} {key} {scope}: {message}");
     }
     let (_, message) = c.refused(None, &["settings", "set-telemetry-consent", "--consent", "true"]);
-    assert!(message.contains("human"), "{message}");
+    assert!(message.contains("may not invoke"), "{message}");
     assert_eq!(std::fs::read(&file).unwrap(), before);
     assert_eq!(journal_headers(&file.with_file_name("catalog-settings")).len(), journal);
     let (_, privacy) = c.done(None, &["settings", "show-privacy"]);
@@ -817,10 +817,10 @@ fn a_user_looks_into_a_project() {
 
     // The points, by what they are and by what is near.
     let described = c.done(project, &["geo", "describe-element", "--element", &points]).1;
-    assert_eq!(text(&described, "kind"), "point_set");
+    assert_eq!(text(&described, "kind"), "PointSet");
     // Where a frame lies, by its name.
-    let frame = r#"{"mode":"nested","name":"Table","translate":["10","0","0"],"unit":"mm"}"#;
-    c.done(project, &["align", "create-frame", "--params", frame]);
+    let moved = ["--translate", "10mm", "--translate", "0mm", "--translate", "0mm"];
+    c.done(project, &[&["align", "create-frame", "--mode", "nested", "--name", "Table"][..], &moved].concat());
     let entries = entries + 1;
     let between = |from: &str, to: &str| ["geo", "resolve-transform", "--from", from, "--to", to].map(str::to_owned);
     let ask = |ends: [String; 6]| c.fid(project, &ends.each_ref().map(String::as_str));
@@ -829,11 +829,11 @@ fn a_user_looks_into_a_project() {
     let (code, none) = ask(between("Table", "Chair"));
     assert_eq!((code, none.error.unwrap().code), (4, ErrorCode::NotFound));
     let near = |args: &[&str]| c.done(project, &[&["geo"], args, &["--element", &points]].concat()).1;
-    let at = "[[0.001,0,0]]";
+    let at = "[0.001,0,0]";
     for found in [
         near(&["query-knn", "--k", "1", "--points", at]),
         near(&["query-radius", "--radius", "5mm", "--points", at]),
-        near(&["query-box", "--min", "[-0.001,-0.001,-0.001]", "--max", "[0.001,0.001,0.001]"]),
+        near(&[&["query-box"][..], &["--min", "-1mm"].repeat(3), &["--max", "1mm"].repeat(3)].concat()),
     ] {
         let found = format!("{found:?}");
         assert!(found.contains("Num(0.0)") && !found.contains("Num(2.0)"), "{found}");
@@ -844,13 +844,13 @@ fn a_user_looks_into_a_project() {
             &c.done(None, &["geo", "convert-units", "--text", "1.5", "--unit", "in", "--to-unit", "mm"]).1,
             "formatted"
         ),
-        "38.1"
+        "38.100000"
     );
 
     // Nothing is aligned, filed or running yet.
     let found = c.done(project, &["align", "list-alignments"]).1;
     assert_eq!(found, CValue::Arr(Vec::new()));
-    assert_eq!(c.refused(project, &["align", "get-alignment", "--id", unknown]).0, ErrorCode::NotFound);
+    assert_eq!(c.refused(project, &["align", "get-alignment", "--id", unknown]).0, ErrorCode::ValidationError);
     assert!(items(&c.done(project, &["request", "list-requests"]).1, "requests").is_empty());
     let (_, listed, messages) = c.fid_with_messages(None, &["job", "list-jobs"]);
     assert!(items(&listed.result.unwrap(), "jobs").is_empty());
@@ -917,7 +917,7 @@ fn a_read_of_the_project_commands_writes_nothing() {
         let args: &[&str] = match def.id.as_str() {
             "project.list_projects" | "project.list_elements" | "project.list_stages" | "project.list_templates" => &[],
             "project.describe_element" => &["--id", &points],
-            "project.show_value" => &["--element", &points],
+            "project.show_value" => &["--id", &points],
             other => panic!("{other} calls itself a read: add its parameters here"),
         };
         let (domain, verb) = def.id.split_once('.').unwrap();

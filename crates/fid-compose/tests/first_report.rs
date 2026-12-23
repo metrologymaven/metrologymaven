@@ -648,7 +648,7 @@ fn a_scan_comparison_is_in_the_report() {
     // A result of the scan commands is an element like those that were typed in.
     let cloud = pc.done(&["geo", "describe-element", "--element", &normals]);
     assert_eq!(text(&cloud, &["kind"]), "PointCloud");
-    let near = pc.done(&["geo", "query-knn", "--element", &normals, "--k", "1", "--points", "[[0.0011,0.0009,0]]"]);
+    let near = pc.done(&["geo", "query-knn", "--element", &normals, "--k", "1", "--points", "[0.0011,0.0009,0]"]);
     assert!(format!("{near:?}").contains("Num(7.0)"), "{near:?}");
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &normals, "--method", "normal"];
     let compared = first(pc.done(&[&compare[..], &["--max-distance", "0.001"]].concat()));
