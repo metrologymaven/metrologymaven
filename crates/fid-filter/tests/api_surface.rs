@@ -84,6 +84,7 @@ const ALLOWED: &[(&str, &str)] = &[
         "fid-fit/src/contract/mod.rs::Fit::fit_flagged",
         "the fit trait: as fit, and says whether the result is a local optimum only",
     ),
+    ("fid-fit/src/contract/mod.rs::Fit::fit_judged", "the fit with the words for its proof; removes no point"),
     ("fid-fit/src/contract/normalise.rs::Centred::is_empty", "accessor: no points"),
     ("fid-fit/src/contract/normalise.rs::Centred::len", "accessor: point count"),
     ("fid-fit/src/contract/normalise.rs::Centred::map", "accessor: the normalisation map"),
