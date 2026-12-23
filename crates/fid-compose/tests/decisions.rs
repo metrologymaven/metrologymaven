@@ -391,6 +391,9 @@ fn one_result_id_in_two_stages_means_that_of_the_active_one() {
     for name in ["C01", &id] {
         let d = p.done(false, "decide.evaluate_rule@1", &[("result", s(name)), ("rule", s(SIMPLE))]);
         assert_eq!((text(&d, "value"), text(&d, "outcome")), ("0.01002".into(), "NONCONFORMS".into()), "{name}");
+        // A person reads it in their units, with a unit at every number.
+        let read = fid_cli::units::readable(&d, None, Default::default());
+        assert_eq!((text(&read, "value"), text(&read, "upper_limit")), ("10.02 mm".into(), "10.01 mm".into()));
     }
     let changed = p.done(true, "decide.change_rule@1", &change(&["C01"], Some("r")));
     let CValue::Obj(o) = &changed else { panic!() };

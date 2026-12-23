@@ -63,6 +63,8 @@ impl Results for Project {
         };
         let si = Si { decimal: Decimal::parse(&value.to_string()).unwrap(), nearest: value };
         Ok(ResultFacts {
+            // The value of C-2 is a deviation from it.
+            nominal: (id == "C-2").then(|| Si { decimal: Decimal::parse("0.025").unwrap(), nearest: 0.025 }),
             id: format!("result of {id}"),
             digest: fid_types::Digest::from_bytes([value.to_bits() as u8; 32]),
             known_as: vec![],
@@ -477,6 +479,20 @@ mod rewritten {
             let advice = found.advice();
             assert_eq!(advice.iter().filter(|a| a.contains("does not follow the part")).count(), usize::from(said));
             assert!(!found.marks().contains(&Mark::OperatorSizeFixed));
+        }
+    }
+
+    /// `d alpha dT` with a deviation d instead of the whole length loses the size, and no mark can say so for sure.
+    #[test]
+    fn a_deviation_in_the_place_of_a_length_is_told() {
+        let heat = |of: Vec<(f64, E)>| {
+            Sum(vec![(1.0, Input("d")), (1.0, Product(1.0, vec![Sum(of), Input("alpha"), Input("dt")]))])
+        };
+        let (alone, with) = (heat(vec![(1.0, Input("d"))]), heat(vec![(1.0, Input("l0")), (1.0, Input("d"))]));
+        for (e, d, said) in [(&alone, "C-2.value", true), (&alone, "value", false), (&with, "C-2.value", false)] {
+            let advice = found(e, 0.025, d).advice();
+            let told = advice.iter().filter(|a| a.contains("the value of C-2, which is a deviation")).count();
+            assert_eq!(told, usize::from(said), "{advice:?}");
         }
     }
 

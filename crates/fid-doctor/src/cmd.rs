@@ -179,9 +179,10 @@ pub fn is_cli(args: &[String]) -> bool {
         && verb.is_none_or(|v| v.starts_with('-') || v == "run-check" || v == "show-report")
 }
 
-/// Whether the command line `args`, one that [`cli`] answers, looks at this computer.
-pub fn looks_here(args: &[String]) -> bool {
-    !args.iter().any(|a| matches!(a.as_str(), "show-report" | "--help" | "-h"))
+/// Whether a command line that [`cli`] answers checks this computer, and does not print help or a report
+/// that somebody else made.
+pub fn is_check(args: &[String]) -> bool {
+    !args.iter().any(|a| ["--help", "-h", "show-report"].contains(&a.as_str()))
 }
 
 /// `fid doctor ...`: `args` without the program name. Returns the exit code.

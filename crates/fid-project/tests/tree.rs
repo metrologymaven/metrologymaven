@@ -8,7 +8,7 @@ use fid_canon::{parse, CValue};
 use fid_project::tree::{is_type_id, MAX_GROUP_DEPTH, RESERVED_TYPE_PREFIX};
 use fid_project::{
     ElementName, ElementState, ElementTypeDef, ElementTypeRegistry, IdIndex, Tree, TreeError, TreeEvent, Uuid,
-    ELEMENT_CREATED, ELEMENT_SLOT_SET, GROUP_CREATED, GROUP_KIND, MAX_NAME_CHARS,
+    ELEMENTS_DELETED, ELEMENT_CREATED, ELEMENT_SLOT_SET, GROUP_CREATED, GROUP_KIND, MAX_NAME_CHARS,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -430,4 +430,79 @@ fn displayed_state_is_the_active_stage_slot() {
     assert_eq!(tree.displayed_state(&e), Some(ElementState::Current));
     assert_eq!(tree.element(&e).unwrap().slots().get(&st.stage).unwrap().digest.unwrap().as_str(), D1);
     assert_eq!(tree.displayed_state(&id(2)), None);
+}
+
+fn deleted(ids: &[Uuid], reason: Option<&str>) -> CValue {
+    let ids = ids.iter().map(|i| t(&i.to_string())).collect();
+    o([
+        ("elements", CValue::Arr(ids)),
+        ("reason", reason.map_or(CValue::Null, t)),
+        ("scans", CValue::Arr(Vec::new())),
+        ("selections", CValue::Arr(Vec::new())),
+    ])
+}
+
+/// CORE.DEP.DELETE.STATE: what is deleted is out of the list, of its group and of the count of data.
+#[test]
+fn a_deleted_element_is_gone_and_known_as_deleted() {
+    let (st, mut tree) = empty();
+    let (g, a, b) = (id(1), id(2), id(3));
+    tree.apply(GROUP_CREATED, &group(g, st.root, "g")).unwrap();
+    tree.apply(ELEMENT_CREATED, &element(a, g, "test.alpha", "a")).unwrap();
+    tree.apply(ELEMENT_CREATED, &element(b, g, "test.alpha", "b")).unwrap();
+    let before = tree.to_value();
+    tree.apply(ELEMENT_SLOT_SET, &slot(a, st.stage, "current", Some(D1))).unwrap();
+
+    tree.apply(ELEMENTS_DELETED, &deleted(&[a], Some("measured twice"))).unwrap();
+    tree.verify().unwrap();
+    assert!(!tree.contains_id(&a) && tree.contains_id(&b));
+    assert_eq!(tree.element_count(), 1);
+    let gone = tree.deleted().get(&a).unwrap();
+    assert_eq!((gone.reason(), gone.element().slots().len()), (Some("measured twice"), 1));
+    assert_ne!(tree.to_value(), before);
+
+    // The same ID may come back, and is then not a deleted one.
+    tree.apply(ELEMENT_CREATED, &element(a, g, "test.alpha", "a")).unwrap();
+    tree.verify().unwrap();
+    assert!(tree.deleted().is_empty() && tree.contains_id(&a));
+
+    // A group and everything in it, in any order.
+    tree.apply(ELEMENTS_DELETED, &deleted(&[g, a, b], None)).unwrap();
+    tree.verify().unwrap();
+    assert_eq!((tree.element_count(), tree.contains_id(&g), tree.deleted().len()), (0, false, 2));
+}
+
+#[test]
+fn a_deletion_that_is_not_possible_changes_nothing() {
+    let (st, mut tree) = empty();
+    let (g, a, b) = (id(1), id(2), id(3));
+    tree.apply(GROUP_CREATED, &group(g, st.root, "g")).unwrap();
+    tree.apply(ELEMENT_CREATED, &element(a, g, "test.alpha", "a")).unwrap();
+    tree.apply(ELEMENT_CREATED, &element(b, st.root, "test.alpha", "b")).unwrap();
+    let before = tree.state_digest().unwrap();
+    let long = "x".repeat(501);
+    for (body, code) in [
+        (deleted(&[b, id(9)], None), "not_found"),
+        (deleted(&[b, b], None), "schema"),
+        (deleted(&[], None), "schema"),
+        (deleted(&[g], None), "hierarchy"),
+        (deleted(&[st.root], None), "hierarchy"),
+        (deleted(&[b], Some("two\nlines")), "schema"),
+        (deleted(&[b], Some(" ")), "schema"),
+        (deleted(&[b], Some(&long)), "schema"),
+        (CValue::Null, "schema"),
+    ] {
+        assert_eq!(err_code(tree.apply(ELEMENTS_DELETED, &body)), code, "{body:?}");
+        assert_eq!(tree.state_digest().unwrap(), before);
+    }
+    // One that fails later in the same commit takes the deletion back, order of the children included.
+    let events = [
+        TreeEvent::new(ELEMENTS_DELETED, deleted(&[g, a], None)),
+        TreeEvent::new(ELEMENT_CREATED, element(a, st.root, "test.alpha", "again")),
+        TreeEvent::new(ELEMENTS_DELETED, deleted(&[id(9)], None)),
+    ];
+    assert!(tree.apply_commit(&events).is_err());
+    tree.verify().unwrap();
+    assert_eq!(tree.state_digest().unwrap(), before);
+    assert!(tree.deleted().is_empty());
 }

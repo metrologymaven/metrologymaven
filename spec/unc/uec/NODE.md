@@ -15,7 +15,7 @@ depends_on: [KRN]
 cli: [fid unc show-*, fid unc declare-*, fid unc explain-*]
 mcp: [unc_show_*, unc_declare_*, unc_explain_*]
 journal: [unc.declare_*]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # UNC.UEC: Uncertainty evidence classes and result uncertainty statement
@@ -30,7 +30,7 @@ Owns the **uncertainty part of every ResultRecord**: the evidence class UEC-0..3
 - The UEC-0..3 enumeration and the criteria for assigning each class
 - The uncertainty statement schema on ResultRecord (expanded U, k or coverage interval and probability, standard uncertainty, method tag, model ID and digest, contributor sources, `lpu_validated_by_mc` flag)
 - UEC-0 handling: "not evaluated" marker, typed reason, suggested fix
-- UEC-1 declared uncertainty entered by a person (author, source, date)
+- UEC-1 declared uncertainty (author, what the author is, source, date)
 - Mapping of the statement into QIF 3.0 results through sanctioned extension hooks
 - Read-only explanation queries: contributors, sensitivities, largest contributors (data supplied by `UNC.PROP`)
 
@@ -49,9 +49,10 @@ Owns the **uncertainty part of every ResultRecord**: the evidence class UEC-0..3
 - **REQ-UNC.UEC-004** The uncertainty statement of every UEC-1..3 result shall state the method (`LPU | MCM | ISO15530-3 | ISO15530-4 | DECLARED | SPEC_DERIVED`), the coverage factor or the coverage interval with its coverage probability, the model ID with its content digest, and the unit.
 - **REQ-UNC.UEC-005** The system shall assign UEC-2 only when every contributor of the model references a characterized source record (calibration certificate, qualification record or type-A dataset), and shall otherwise assign at most UEC-1.
 - **REQ-UNC.UEC-006** The system shall assign UEC-3 only to results produced by an ISO 15530-3 substitution evaluation or an ISO/TS 15530-4 simulation that is recorded as validated against calibrated workpieces.
-- **REQ-UNC.UEC-007** When a person declares an uncertainty for a characteristic, the system shall record it as UEC-1 with author, source text and timestamp through a journaled W2 command.
-- **REQ-UNC.UEC-008** If an agent declares an uncertainty, then the system shall mark it as an agent proposal that requires human adoption before any result using it is released (CONSTITUTION C5).
+- **REQ-UNC.UEC-007** When somebody declares an uncertainty for a characteristic, the system shall record it as UEC-1 with author, source text and timestamp through a journaled W2 command.
+- **REQ-UNC.UEC-008** If an agent or a script declares an uncertainty, then the system shall show that wherever it shows the uncertainty (D-072).
 - **REQ-UNC.UEC-009** The uncertainty statement shall round-trip through QIF 3.0 export and import without loss of class, method, coverage, model digest or sources.
+- **REQ-UNC.UEC-010** When a result has a bound Uncertainty Model, the system shall show on request what each input of the model adds to its uncertainty, in a form that a person can read and a spreadsheet can take.
 
 ## Interfaces
 
@@ -68,7 +69,7 @@ STMT (statement schema and QIF mapping), CLASS (class assignment rules), DECL (d
 
 ## Split rationale
 
-Split by **artifact and responsibility**: the value type and its invariants (STMT), the rule that grants a class (CLASS), the only human write path (DECL), the read-only explanation surface (EXPL), and the exchange mapping (QIF). Types and class rules sit in the kernel crate because the class is part of the value of record; the commands sit above it.
+Split by **artifact and responsibility**: the value type and its invariants (STMT), the rule that grants a class (CLASS), the write path for a declaration (DECL), the read-only explanation surface (EXPL), the budget of a result (BUDGET), and the exchange mapping (QIF). Types and class rules sit in the kernel crate because the class is part of the value of record; the commands sit above it.
 
 Alternatives considered:
 - **UEC-0 handling as its own child.** Rejected: the UEC-0 invariant is a type rule (STMT), its reason is chosen by CLASS and its fixes are shown by EXPL; a separate child would share all three.
@@ -82,4 +83,5 @@ Alternatives considered:
 | UNC.UEC.CLASS | Evidence class assignment rules (leaf) | 002 005 006 | none |
 | UNC.UEC.DECL | Declared uncertainty command (leaf) | 007 008 | none |
 | UNC.UEC.EXPL | Show and explain uncertainty queries (leaf) | 003 | none |
+| UNC.UEC.BUDGET | Uncertainty budget of a result as a table (leaf) | 010 | none |
 | UNC.UEC.QIF | QIF 3.0 mapping of the uncertainty statement | 009 | none |

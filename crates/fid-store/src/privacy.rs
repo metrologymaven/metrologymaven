@@ -34,7 +34,7 @@ use fid_registry::{fid_command, fid_commands, FidSchema, Surface};
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// User-scope setting key owned by `CORE.STO.PRIV`.
 pub const TELEMETRY_CONSENT_KEY: &str = "privacy.telemetry_consent";
@@ -45,6 +45,14 @@ pub const SHOW_PRIVACY: &str = "settings.show_privacy@1";
 /// Reason reported by `settings.show_privacy@1` when stored consent lapsed because the shipped
 /// telemetry description changed (REQ-CORE.STO.PRIV-005).
 pub const REASON_DESCRIPTION_CHANGED: &str = "description_changed";
+/// Reason reported when the policy file of an administrator keeps telemetry off.
+pub const REASON_MANAGED: &str = "managed";
+/// Reason reported when the file says yes and the last journaled change says no.
+pub const REASON_WITHDRAWN: &str = "withdrawn_in_journal";
+/// Reason reported when the file says yes and no entry of the journal is that consent.
+pub const REASON_NOT_JOURNALED: &str = "not_in_journal";
+/// Reason reported when the file says yes and the journal that would confirm it cannot be read.
+pub const REASON_UNCONFIRMED: &str = "journal_unreadable";
 /// `format` of `telemetry-description.json`.
 pub const TELEMETRY_DESCRIPTION_FORMAT: &str = "fid-telemetry-description/1";
 /// `format` of `offline_session.json`.
@@ -436,6 +444,36 @@ pub fn set_telemetry_consent(
     ctx: &PrivacyCtx<'_>,
     params: SetTelemetryConsentParams,
 ) -> Result<SetTelemetryConsentResult, SettingsError> {
+    let (entry, result, created) = plan(ctx, params)?;
+    if let Err(e) = ctx.journal.commit(&JournalTarget::UserSettings, &entry) {
+        remove_created(&created);
+        return Err(SettingsError::Journal(e));
+    }
+    // Persist the updated setting atomically after the journal commit.
+    ctx.user.write_value(TELEMETRY_CONSENT_KEY, entry.value())?;
+    // Stop any active telemetry synchronously before returning when consent is off (REQ-006).
+    if !params.consent {
+        ctx.telemetry.stop();
+    }
+    Ok(result)
+}
+
+/// The entry of a consent change and the result of its command, for a host that commits the entry
+/// itself (the bus). It makes every check of [`set_telemetry_consent`] and changes nothing. Once
+/// the entry is committed the host calls [`FileStore::apply`] and, when consent is off, stops the
+/// telemetry.
+pub fn plan_telemetry_consent(
+    ctx: &PrivacyCtx<'_>,
+    params: SetTelemetryConsentParams,
+) -> Result<(ChangeEntry, SetTelemetryConsentResult), SettingsError> {
+    let (entry, result, created) = plan(ctx, params)?;
+    remove_created(&created);
+    Ok((entry, result))
+}
+
+type Planned = (ChangeEntry, SetTelemetryConsentResult, Vec<PathBuf>);
+
+fn plan(ctx: &PrivacyCtx<'_>, params: SetTelemetryConsentParams) -> Result<Planned, SettingsError> {
     // 1. Surface and principal check (REQ-CORE.STO.PRIV-004, AC-3, AC-4).
     if !matches!(ctx.caller.surface, Surface::Cli | Surface::Gui) {
         return Err(SettingsError::Policy(format!(
@@ -444,6 +482,9 @@ pub fn set_telemetry_consent(
     }
     if ctx.caller.kind != PrincipalKind::Human {
         return Err(SettingsError::Policy(format!("{SET_TELEMETRY_CONSENT} commits only for a human principal")));
+    }
+    if ctx.user.managed(TELEMETRY_CONSENT_KEY).is_some() {
+        return Err(crate::settings::locked(TELEMETRY_CONSENT_KEY));
     }
     // 2. Scope check: telemetry consent is a user-scope setting.
     if ctx.user.scope() != Scope::User {
@@ -465,37 +506,24 @@ pub fn set_telemetry_consent(
         .map_err(|e| SettingsError::Validation(format!("consent record fails schema {e}")))?;
 
     // 4. Verify the user settings file is writable before committing to the journal.
-    let created = ctx.user.check_writable()?;
+    let created = ctx.user.check_writable((TELEMETRY_CONSENT_KEY, Some(&stored_value)))?;
 
     // 5. Look up previous valid stored value (if any).
     let loaded = ctx.user.load();
     let previous =
         loaded.values.get(TELEMETRY_CONSENT_KEY).filter(|v| parse_stored_consent(v, &schema).is_some()).cloned();
 
-    // 6. Commit one W3 journal entry to the per-user settings journal.
+    // 6. The W3 journal entry for the per-user settings journal.
     let entry = ChangeEntry::new(
         SET_TELEMETRY_CONSENT,
         TELEMETRY_CONSENT_KEY.to_string(),
         Scope::User,
-        Some(stored_value.clone()),
+        Some(stored_value),
         previous,
         PrincipalKind::Human,
         None,
     );
-    if let Err(e) = ctx.journal.commit(&JournalTarget::UserSettings, &entry) {
-        remove_created(&created);
-        return Err(SettingsError::Journal(e));
-    }
-
-    // 7. Persist the updated setting atomically after the journal commit.
-    ctx.user.write_value(TELEMETRY_CONSENT_KEY, Some(&stored_value))?;
-
-    // 8. Stop any active telemetry synchronously before returning when consent is off (REQ-006).
-    if !params.consent {
-        ctx.telemetry.stop();
-    }
-
-    Ok(SetTelemetryConsentResult { consent: params.consent, description_digest: digest_str })
+    Ok((entry, SetTelemetryConsentResult { consent: params.consent, description_digest: digest_str }, created))
 }
 
 #[fid_command(
@@ -526,6 +554,10 @@ pub fn show_privacy(ctx: &PrivacyCtx<'_>, _params: ShowPrivacyParams) -> Result<
         changed_by_kind: None,
         description_digest: current_digest.clone(),
     };
+    if ctx.user.managed(TELEMETRY_CONSENT_KEY).is_some() {
+        // A policy can switch it off and never on (C7).
+        return Ok(ShowPrivacyResult { reason: Some(REASON_MANAGED.to_string()), ..default_off });
+    }
     let loaded = ctx.user.load();
     if loaded.unreadable {
         ctx.log.warn(&SettingWarning { key: None, scope: ctx.user.scope(), reason: WarningReason::Unreadable });

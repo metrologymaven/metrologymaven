@@ -58,7 +58,7 @@ Removes noise and isolated outlier points from a point cloud by a neighbourhood 
 - **AC-1** Given fixture `fixtures/scan/cloud_plane_outliers` (10⁵ points on a 1 m plane with 0.1 mm Gaussian noise plus 1 000 injected outliers 5–50 mm off the plane, seed 7), when `fid cloud remove-outliers --method statistical --k 16 --multiplier 2.0 --json` runs, then at least 99 % of the injected outliers are removed, at most 0.5 % of plane points are removed, and the report counts satisfy removed = input − output.
 - **AC-2** Given the same fixture, when the radius criterion runs with r = 2 mm and c = 4, then the removed set equals the brute-force O(n²) reference on the same points exactly (same indices).
 - **AC-3** Given the fixture converted to chunked form by GEO.OOC, when AC-1 is repeated, then the output element digest equals the in-memory output digest.
-- **AC-4** (error path) Given `--k 0` or `--radius -1`, when the command runs, then it fails with error `scan.cloud.invalid_parameter`, creates no element and journals nothing.
+- **AC-4** (error path) Given `--k 0` or `--radius -1mm`, when the command runs, then it fails with error `scan.cloud.invalid_parameter`, creates no element and journals nothing.
 - **AC-5** (input integrity) After AC-1, the input element digest is unchanged.
 - **AC-6** (replay) Given the journal from AC-1, when replayed in exact mode on a different thread count, then the outcome is `IDENTICAL`.
 - **AC-7** (performance) Given fixture `fixtures/scan/cloud_1e8_synthetic` (generator, seed 11), the benchmark records wall time and peak memory for both criteria; the result is published, and the budget in REQ-007 is checked [unverified until measured].

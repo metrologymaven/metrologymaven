@@ -55,6 +55,7 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
             details(&mut out, 8, s, root, 0);
         }
     }
+    out.push_str(unit_note(major, Some(root)));
     for sets in alternatives(root) {
         let sets: Vec<String> = sets
             .iter()
@@ -81,6 +82,35 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
     out.chars().map(|c| if c != '\n' && is_forbidden_char(c) { '\u{fffd}' } else { c }).collect()
 }
 
+/// That a length, an area or an angle is typed with its unit, for a command that takes one (`AUTO.CLI.ARGS`).
+pub(crate) fn unit_note(major: &CliMajor, schema: Option<&Obj>) -> &'static str {
+    let typed = major.params.iter().filter(|p| has_flag(&p.name)).any(|p| {
+        let kind = p.items.as_ref().map_or(&p.quantity_kind, |items| &items.quantity_kind);
+        matches!(kind.as_deref(), Some("angle" | "area" | "length"))
+    });
+    let typed = typed || schema.is_some_and(|root| root.values().any(|v| takes_length(v, 0)));
+    if major.command_id.as_str() == "align.set_matrix@1" {
+        "\nA translation needs --length-unit, such as mm or in, unless it is zero.\n"
+    } else if typed || crate::written::takes(major.command_id.as_str()) {
+        "\nA length, area or angle needs its unit, such as 0.1mm or 0.1in, 0.1m2, 0.1deg or 0.1rad; only 0\nmay stand alone, also in JSON that you type. In a file, as for --params, it is in SI: m, m2 or rad.\n"
+    } else {
+        ""
+    }
+}
+
+/// Whether a schema has a length, an area or an angle anywhere.
+fn takes_length(v: &CValue, depth: usize) -> bool {
+    match v {
+        _ if depth > fid_canon::MAX_DEPTH => false,
+        CValue::Arr(all) => all.iter().any(|x| takes_length(x, depth + 1)),
+        CValue::Obj(o) => {
+            matches!(o.get("x-quantity"), Some(CValue::Str(q)) if ["angle", "area", "length"].contains(&q.as_str()))
+                || o.values().any(|x| takes_length(x, depth + 1))
+        }
+        _ => false,
+    }
+}
+
 /// The flags that every command takes.
 const OPTIONS: &str =
     "    --project <handle>  the project, such as root:projects/housing; else the variable FID_PROJECT names it
@@ -96,7 +126,9 @@ A file or folder is named by an approved folder and the path in it, such as root
 /// The line of a parameter: its flag, type, unit, whether it is needed, and its default.
 pub(crate) fn heading(p: &CliParam) -> String {
     let mut meta = vec![p.ty.clone()];
-    meta.extend(p.quantity_kind.iter().map(|q| format!("quantity={q}")));
+    // Of a list, what its elements are.
+    let kind = p.items.as_ref().map_or(&p.quantity_kind, |items| &items.quantity_kind);
+    meta.extend(kind.iter().map(|q| format!("quantity={q}")));
     meta.extend(p.unit.iter().map(|u| format!("unit={u}")));
     if p.required {
         meta.push("required".to_string());
@@ -291,7 +323,7 @@ fn typed(values: &Obj) -> Option<String> {
 }
 
 /// A word for `sh`, PowerShell and `cmd` alike, or `None`.
-fn quoted(word: &str) -> Option<String> {
+pub(crate) fn quoted(word: &str) -> Option<String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:/".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
         return Some(word.to_string());

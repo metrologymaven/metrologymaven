@@ -12,10 +12,10 @@ claimed_by:
 satisfies: [REQ-CORE-007]
 covers: [GOM.PRJ.05, GOM.PRJ.07]
 depends_on: [CORE.PRJ, CORE.BUS, CORE.JOB]
-cli: [fid project recompute*, fid project show-dependencies]
-mcp: [project_recompute*, project_show_dependencies]
-journal: [project.recompute*]
-updated: 2026-11-16
+cli: [fid project recompute*, fid project show-dependencies, fid project delete-element]
+mcp: [project_recompute*, project_show_dependencies, project_delete_element]
+journal: [project.recompute*, project.delete_element@1]
+updated: 2026-12-22
 ---
 
 # CORE.DEP: Parametric dependency graph
@@ -55,6 +55,7 @@ Makes the project parametric. Every element records which elements and parameter
 - **REQ-CORE.DEP-009** When a recompute is cancelled, the dependency graph shall roll back all of its partial results and journal nothing.
 - **REQ-CORE.DEP-010** Recomputing the same graph with the same inputs and kernel shall produce output digests identical to the original computation for D0 and D1 elements.
 - **REQ-CORE.DEP-011** Change propagation (marking) over a graph of 100,000 elements shall complete in under 100 ms on reference hardware [unverified until measured].
+- **REQ-CORE.DEP-012** Elements shall be deletable from the current state, never from the history, and only while nothing current outside of the deletion needs them ([D-114](../../../decisions/D-114-what-deleting-an-element-means.md)).
 
 ## Interfaces
 
@@ -87,3 +88,4 @@ Alternatives considered:
 | CORE.DEP.PROP | Change propagation and recompute mode (leaf) | 003 008 011 | none |
 | CORE.DEP.RECOMP | Deterministic recompute with failure isolation and single-entry commit | 004 005 006 009 010 | GOM.PRJ.05 |
 | CORE.DEP.REPL | Input replacement (leaf) | 007 | GOM.PRJ.07 |
+| CORE.DEP.DELETE | Delete elements | 012 | none |

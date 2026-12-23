@@ -21,6 +21,7 @@ use fid_fit::contract::FittedFeature;
 use fid_fit_cmd::FEATURE_VALUE_KIND;
 use fid_geo_cmd::{
     cad_topo::load_body,
+    document::frames,
     geometry::bus::GeometryHost,
     given::{points_of, POINT_SET_VALUE_KIND},
     TreeEntry,
@@ -96,9 +97,7 @@ fn value(view: &dyn StateView, digest: &Digest) -> Result<Option<Loaded>, BusErr
             };
             Some(Loaded::Feature(feature, extent))
         }
-        "ImportedValue" if matches!(entity.body, V::Str(_)) => {
-            Some(Loaded::Mesh(crate::scan_mesh::decode(entity.body)?))
-        }
+        crate::scan_mesh::VALUE_KIND => Some(Loaded::Mesh(crate::scan_mesh::decode(entity.body)?)),
         _ => None,
     })
 }
@@ -112,6 +111,27 @@ fn current(tree: &Tree, id: &Uuid) -> Option<Digest> {
     }
 }
 
+/// What a scan element is to an alignment or a program.
+fn scanned(element: &Element, derived: impl FnOnce() -> Result<Mesh, BusError>) -> Result<Option<Loaded>, BusError> {
+    Ok(Some(match element {
+        Element::Cloud(c) => {
+            let points = PointSet::new(c.data.frame(), c.data.buffer().clone(), c.data.attributes().clone());
+            Loaded::Points(points.map_err(|_| broken("cloud"))?)
+        }
+        Element::Mesh(m) => Loaded::Mesh((**m).clone()),
+        Element::DerivedMesh(_) => Loaded::Mesh(derived()?),
+        Element::Cad { body, frame } => Loaded::Cad(body.clone(), *frame),
+        Element::Alignment { .. }
+        | Element::Field { .. }
+        | Element::Section(_)
+        | Element::SectionComparison { .. }
+        | Element::Slice(_)
+        | Element::Thickness { .. }
+        | Element::Record(_)
+        | Element::Region(_) => return Ok(None),
+    }))
+}
+
 impl Elements {
     pub(super) fn of(parts: &ProjectParts) -> Self {
         Self { tree: parts.tree.clone(), scan: parts.scan.clone(), geometry: Arc::clone(&parts.geometry) }
@@ -119,6 +139,31 @@ impl Elements {
 
     fn tree(&self, view: &dyn StateView) -> Result<Arc<fid_project_cmd::tree::TreeState>, BusError> {
         self.tree.as_ref().ok_or_else(|| broken("no element tree"))?(view)
+    }
+
+    /// Refuses a name that another frame of the project has, of the alignments (`aligned`) or of the geometry, and one
+    /// that no frame can have.
+    pub(super) fn free_for_a_frame(
+        &self,
+        view: &dyn StateView,
+        name: &str,
+        mut aligned: impl Iterator<Item = (Uuid, String)>,
+    ) -> Result<(), BusError> {
+        let no = |why: &str| Err(BusError::Precondition(PreconditionReason::False, Detail::new(why)));
+        if !frames::is_a_name(name) {
+            return no(
+                "bad_frame_name: a frame name is not empty, not `world`, not an ID, has no control characters and \
+                       is in Unicode form NFC",
+            );
+        }
+        let geometry = self.geometry.snapshot(view)?;
+        let own = geometry.frames.frames().find(|f| frames::same(name, &f.name));
+        let there = own.map(|f| Uuid::from_bytes(f.id.to_bytes()));
+        let there = there.or_else(|| aligned.find(|(_, other)| frames::same(name, other)).map(|(id, _)| id));
+        match there {
+            Some(id) => no(&format!("frame_name_exists: the frame {id} has this name")),
+            None => Ok(()),
+        }
     }
 
     /// The digest of what an element is now, `None` when it is gone from the active stage.
@@ -172,27 +217,36 @@ impl Elements {
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new(why)).into());
         }
         let Some(element) = snapshot.project.elements.get(id) else { return Ok(None) };
-        let loaded = match element {
-            Element::Cloud(c) => {
-                let points = PointSet::new(c.data.frame(), c.data.buffer().clone(), c.data.attributes().clone());
-                Loaded::Points(points.map_err(|_| broken("cloud"))?)
-            }
-            Element::Mesh(m) => Loaded::Mesh((**m).clone()),
-            Element::DerivedMesh(_) => {
-                let mesh = snapshot.project.mesh(*id).map_err(|_| broken("derived mesh"))?;
-                Loaded::Mesh(mesh.mesh().clone())
-            }
-            Element::Cad { body, frame } => Loaded::Cad(body.clone(), *frame),
-            Element::Alignment { .. }
-            | Element::Field { .. }
-            | Element::Section(_)
-            | Element::SectionComparison { .. }
-            | Element::Slice(_)
-            | Element::Thickness { .. }
-            | Element::Record(_)
-            | Element::Region(_) => return Ok(None),
-        };
-        Ok(Some((element.digest(), loaded)))
+        let loaded = scanned(element, || {
+            let mesh = snapshot.project.mesh(*id).map_err(|_| broken("derived mesh"))?;
+            Ok(mesh.mesh().clone())
+        })?;
+        Ok(loaded.map(|loaded| (element.digest(), loaded)))
+    }
+
+    /// The digest of one content that a deleted result of a scan command had.
+    fn buried_as(&self, view: &dyn StateView, ctx: &HandlerCtx, id: &Uuid) -> Result<Option<Digest>, HandlerError> {
+        let Some(scan) = self.scan.as_ref() else { return Ok(None) };
+        let snapshot = scan.snapshot(view, ctx.cancel())?;
+        Ok(snapshot.buried.keys().find(|(buried, _)| buried == id).map(|(_, digest)| *digest))
+    }
+
+    /// A result of a scan command that was deleted, with the content it had.
+    fn buried(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        key: (Uuid, Digest),
+    ) -> Result<Option<(Digest, Loaded)>, HandlerError> {
+        let deleted = view.project_events().iter().any(|(_, e)| e.type_id().as_str() == fid_project::ELEMENTS_DELETED);
+        let Some(scan) = self.scan.as_ref().filter(|_| deleted) else { return Ok(None) };
+        let snapshot = scan.snapshot(view, ctx.cancel())?;
+        let Some(element) = snapshot.buried.get(&key) else { return Ok(None) };
+        let loaded = scanned(element, || match element {
+            Element::DerivedMesh(m) => Ok(m.mesh().clone()),
+            _ => Err(broken("derived mesh")),
+        })?;
+        Ok(loaded.map(|loaded| (key.1, loaded)))
     }
 
     /// Adds `id` to `sources`, as it is now or as it was with the digest `at`.
@@ -221,6 +275,11 @@ impl Elements {
                 BusError::Precondition(PreconditionReason::False, Detail::new(&why))
             };
             (digest, value(view, &digest)?.ok_or_else(why)?)
+        } else if let (Some(at), Some(_)) = (at, tree.tree().deleted().get(&id)) {
+            // An entry from before the deletion has its input as it was then.
+            (at, value(view, &at)?.ok_or_else(|| broken("the value of a deleted element"))?)
+        } else if let Some(buried) = at.map(|at| self.buried(view, ctx, (id, at))).transpose()?.flatten() {
+            buried
         } else {
             let found = self.outside(view, Some(ctx), &id)?.ok_or_else(|| unknown(&id.to_string()))?;
             if at.is_some_and(|at| at != found.0) {
@@ -412,8 +471,13 @@ impl Elements {
                 let any = tree
                     .tree()
                     .element(&id)
+                    .or_else(|| tree.tree().deleted().get(&id).map(|gone| gone.element()))
                     .and_then(|e| current(tree.tree(), &id).or_else(|| e.slots().values().find_map(|s| s.digest)));
                 let mut sources = Sources::default();
+                let any = match any {
+                    None if self.digest(view, &id, &sources).is_none() => self.buried_as(view, ctx, &id)?,
+                    any => any,
+                };
                 self.load(view, ctx, id, any, &mut sources)?;
                 let Some(cloud) = sources.points.get(&id) else { continue };
                 let points = (0..cloud.points.len()).filter_map(|i| cloud.points.point(i)).collect();

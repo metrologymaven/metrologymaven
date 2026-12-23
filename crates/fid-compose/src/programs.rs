@@ -340,7 +340,7 @@ pub(crate) fn runs(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), Bus
     fid_run::bus::register(set, &project)
 }
 
-fn host(parts: &ProjectParts) -> Arc<dyn ProgramHost> {
+pub(crate) fn host(parts: &ProjectParts) -> Arc<dyn ProgramHost> {
     Arc::new(Host::new(parts))
 }
 

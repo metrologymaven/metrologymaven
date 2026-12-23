@@ -51,7 +51,14 @@ pub(crate) fn snapshot(view: &dyn StateView, initial: &Store) -> Result<Store, B
     }
     for (entry, event) in view.project_events() {
         let kind = event.type_id().as_str();
-        if kind == "ViewportLayoutSet" {
+        if kind == fid_project::ELEMENTS_DELETED {
+            // What comes back under its ID is not hidden for a reason that nobody remembers.
+            let gone = fid_geo_cmd::document::deleted::Gone::of(event.body())?.all();
+            for state in store.viewports.values_mut() {
+                state.visibility.retain(|rule| !gone.contains(&rule.entity));
+                state.transparency.retain(|entry| !gone.contains(&entry.entity));
+            }
+        } else if kind == "ViewportLayoutSet" {
             fid_view::interaction::fold_layout(&mut store, event)?;
         } else if kind == fid_view::edit::STATE_EVENT {
             fid_view::edit::fold_state(&mut store, event)?;

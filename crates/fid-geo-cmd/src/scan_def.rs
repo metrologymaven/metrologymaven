@@ -26,6 +26,11 @@ pub fn schema(fields: &[(&str, &str)]) -> CValue {
                 ("type", text("string")),
                 ("pattern", text("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")),
             ]),
+            "entity" => obj([
+                ("type", text("string")),
+                ("pattern", text("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")),
+                ("x-ref", text("entity")),
+            ]),
             "alignment|active" | "alignment|none" => obj([
                 ("type", text("string")),
                 ("pattern", text("^(none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")),
@@ -44,6 +49,10 @@ pub fn schema(fields: &[(&str, &str)]) -> CValue {
             // A place is typed as `30mm,20mm,20mm`, not as the same flag three times.
             "numbers" => {
                 obj([("type", text("array")), ("items", quantity(name)), ("x-ui", obj([("cli_array", text("csv"))]))])
+            }
+            "chunks" => {
+                let chunk = schema(&[("cell", "string"), ("digest", "string")]);
+                obj([("type", text("array")), ("items", chunk)])
             }
             k if k.contains('|') => obj([("type", text("string")), ("enum", strs(&k.split('|').collect::<Vec<_>>()))]),
             _ => obj([("type", text(kind))]),

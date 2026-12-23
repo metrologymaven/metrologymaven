@@ -53,7 +53,7 @@ Compares the actual section against the nominal section in each section plane an
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/sect_cylinder_offset` (cylinder mesh whose radius is 0.1 mm larger than nominal on one half and nominal on the other, seed 43), when `fid compare section-compare --section s --spacing 0.001 --max-distance 0.002 --json` runs, then stations on the enlarged half report +0.100 mm ± 1 µm, the other half 0 ± 1 µm, max = 0.100 mm ± 1 µm, and the station count for each closed curve of length L equals ceil(L/d).
+- **AC-1** Given fixture `fixtures/scan/sect_cylinder_offset` (cylinder mesh whose radius is 0.1 mm larger than nominal on one half and nominal on the other, seed 43), when `fid compare section-compare --section s --spacing 1mm --max-distance 2mm --json` runs, then stations on the enlarged half report +0.100 mm ± 1 µm, the other half 0 ± 1 µm, max = 0.100 mm ± 1 µm, and the station count for each closed curve of length L equals ceil(L/d).
 - **AC-2** Given fixture `fixtures/scan/sect_gap` (the same with a 10 mm gap in the actual data), stations in the gap are `NO_MATCH`, excluded from the statistics and counted.
 - **AC-3** Given the same section with spacing 0.0005, the max and min agree with AC-1 within 1 µm and each closed curve has ceil(L/0.0005) stations.
 - **AC-4** (error path) Given a section without a nominal curve, the command fails with `scan.sect.missing_nominal` and journals nothing.

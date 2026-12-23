@@ -258,7 +258,7 @@ fn step_extents_and_margin_are_lengths_with_a_unit() {
 
     let plain = bounds("-5,105,-5,55");
     let one_plain = bounds(&format!("{},105", mm("-5")));
-    for (more, at) in [(["--extents", &plain], "/extents/"), (["--extents", &one_plain], "/extents/")] {
+    for (more, at) in [(["--extents", &plain], "`extents`"), (["--extents", &one_plain], "`extents`")] {
         let no = export("no.step", &more);
         assert!(no.error.is_some(), "{no:?}");
         assert!(format!("{no:?}").contains(at), "{no:?}");

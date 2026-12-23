@@ -70,6 +70,13 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `doctor.run_check`, `doctor.show_report`, `rdl.run_suite` | Examine this computer or this build and not a part | No |
 | `settings.add_folder`, `list_folders`, `remove_folder` | The folders belong to the user, not to a part | No |
 | `accept.show_study`, `accept.evaluate_gate`, `stats.query_results`, `view.list_views`, `view.list_proposals`, `view.show_proposal` | Collect over the project or over projects | No |
+| `project.delete_element`, `project.show_uses` | Take elements out of every stage; look for what needs them in every stage | No |
+| `project.show_dependencies`, `project.set_recompute_mode` | Follow the inputs through every stage; set how the whole project is recomputed | No |
+| `geo.set_transform` | Moves a frame, and with it what every part has in it | No |
+| `geo.create_selection`, `geo.resolve_selection` | Name points by their numbers, or by a view on the recorded part | No; a query finds them anew |
+| `geo.query_selection` | `ids` counts the points of one part | Without `ids` |
+| `geo.reevaluate_selection` | Asks a stored query again, which may count the points of the element that it was made for | No, until the check looks into the stored query |
+| `request.*`, `settings.*`, `sign.*`, `job.*`, `device.show_devices`, `validate.show_record` | About the requests, the settings, the profile or the computer, and not a part | No |
 | `project.create_project`, `open_project`, `close_project`, `save_project_as`, `list_projects`, `list_templates` | Work on other projects or end the session | No |
 | `decide.evaluate_rule`, `decide.explain_decision`, `unc.explain_result`, `unc.show_statement` | An ID that only one stage has is found in whichever stage that is | No |
 | `decide.change_rule`, `decide.set_default_rule` | Mark the results of every part | No |

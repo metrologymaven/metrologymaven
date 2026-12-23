@@ -5,12 +5,12 @@
 //! characteristic that has exactly one result, which is what people have at hand.
 //!
 //! [`to_si`] turns an authored value into the exact decimal and the nearest binary64 of the
-//! coherent SI unit. Units that are π times a ratio (degrees) have no exact decimal, so a
-//! tolerance in degrees cannot be decided on yet ([`ResultsError::UnitNotExact`]).
+//! coherent SI unit. Units that are π times a ratio (degrees) have no exact decimal; there π has
+//! 20 digits, and two values in the same unit compare as they were written.
 
 use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_num::kdec::Decimal;
-use fid_registry::QuantityCatalogue;
+use fid_registry::{QuantityCatalogue, Rational};
 use fid_types::Digest;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -149,6 +149,8 @@ pub struct ResultFacts {
     pub quantity: Option<Quantity>,
     /// The limits, lower and upper, or why one is no number.
     pub limits: Result<(Option<Si>, Option<Si>), ResultsError>,
+    /// The nominal value, if its source states one that is a number.
+    pub nominal: Option<Si>,
     /// The stored uncertainty statement.
     pub statement: Option<UncertaintyStatement>,
     /// The other statements there were for it, the oldest first: the one that came with it, and those that were attached
@@ -160,6 +162,18 @@ pub struct ResultFacts {
     pub missing: Uec0Reason,
     /// Where it comes from.
     pub basis: Basis,
+}
+
+impl ResultFacts {
+    /// Whether the value is a deviation from a nominal one and not the whole: it is less than half of a nominal value
+    /// that is known, or else its lower limit is below zero.
+    pub fn is_deviation(&self) -> bool {
+        let Ok(value) = &self.value else { return false };
+        match &self.nominal {
+            Some(nominal) if nominal.nearest != 0.0 => 2.0 * value.nearest.abs() < nominal.nearest.abs(),
+            _ => matches!(&self.limits, Ok((Some(lower), _)) if lower.nearest < 0.0),
+        }
+    }
 }
 
 /// A result that was removed with its stage.
@@ -294,10 +308,12 @@ pub fn to_si(
         return Err(ResultsError::UnitUnknown);
     }
     let factor = catalogue.factor(unit).ok_or(ResultsError::UnitUnknown)?;
-    if factor.times_pi {
-        return Err(ResultsError::UnitNotExact);
-    }
     let value = Decimal::parse(text).map_err(|_| ResultsError::NotANumber)?;
+    if factor.times_pi {
+        let decimal = value.mul(&with_pi(factor.ratio)?).map_err(|_| ResultsError::UnitNotExact)?;
+        let nearest = decimal.to_f64().map_err(|_| ResultsError::NotANumber)?;
+        return Ok(Si { decimal, nearest });
+    }
     // num / den as a decimal: den has to become a power of ten.
     let (mut num, mut den, mut tens) = (u128::from(factor.ratio.num()), factor.ratio.den(), 0_i32);
     while den > 1 {
@@ -315,6 +331,23 @@ pub fn to_si(
         Decimal::new(false, num, tens).and_then(|factor| value.mul(&factor)).map_err(|_| ResultsError::NotANumber)?;
     let nearest = decimal.to_f64().map_err(|_| ResultsError::NotANumber)?;
     Ok(Si { decimal, nearest })
+}
+
+/// `ratio` times pi to 20 digits. Two values in the same unit compare as they were written, because both are multiplied
+/// by the same number; beside a value in another unit it is wrong by 1 part in 10^20 at most, which no binary64 shows.
+fn with_pi(ratio: Rational) -> Result<Decimal, ResultsError> {
+    // 31 digits.
+    const PI: u128 = 3_141_592_653_589_793_238_462_643_383_279;
+    let (mut coeff, mut tens) =
+        (PI.checked_mul(ratio.num().into()).ok_or(ResultsError::UnitNotExact)? / u128::from(ratio.den()), -30_i32);
+    // As long as there are more than 20 digits.
+    while coeff >= 100_000_000_000_000_000_000 {
+        let next = coeff / 10;
+        // The last digit that goes is rounded.
+        coeff = if next < 100_000_000_000_000_000_000 { (coeff + 5) / 10 } else { next };
+        tens += 1;
+    }
+    Decimal::new(false, coeff, tens).map_err(|_| ResultsError::UnitNotExact)
 }
 
 /// A binary64 as the shortest decimal that reads back as the same number.

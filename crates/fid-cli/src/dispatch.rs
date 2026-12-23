@@ -30,14 +30,14 @@
 //! on-behalf-of or session field anywhere (REQ-009). The visibility filter is a convenience,
 //! not a security control: the bus enforces, and DISPATCH never relaxes a bus refusal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::time::Duration;
 
 use fid_canon::CValue;
 use fid_surface::jobs::{
-    BusEvent, BusRequest, BusTransport, KeySource, MonotonicClock, ProgressSubscriber, SendError, State, Tracker,
+    BusEvent, BusRequest, BusTransport, KeySource, MonotonicClock, ProgressSubscriber, SendError, State, Tracker, Uuid,
 };
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{Envelope, ErrorCode, JsonTypes};
@@ -46,12 +46,24 @@ use fid_types::CommandId;
 use crate::args::{read_json, Fault};
 use crate::exit::ExitCode;
 use crate::output::Output;
+use crate::show::{given, is_trial, next_step, takes, People};
 use crate::tree::{nearest_match, resolve_args, CliCommand, CliMajor, CliParam, CliTree, ResolveOutcome};
 
 /// Flags every major shares (REQ-003). A property whose flag would equal one has no flag and is
 /// given through `--params`.
-pub const RESERVED_FLAGS: [&str; 9] =
-    ["--json", "--dry-run", "--major", "--help", "--params", "--project", "--app", "--confirm-human", "--version"];
+pub const RESERVED_FLAGS: [&str; 11] = [
+    "--json",
+    "--dry-run",
+    "--major",
+    "--help",
+    "--params",
+    "--project",
+    "--app",
+    "--confirm-human",
+    "--version",
+    "--si",
+    "--show-ids",
+];
 
 /// Reserved flags that take a value.
 const VALUE_FLAGS: [&str; 2] = ["--params", "--project"];
@@ -109,6 +121,11 @@ fn filter_tree(tree: &CliTree, keep: impl Fn(&CliCommand, &CliMajor) -> bool) ->
         schema: tree.schema.clone(),
         manifest_digest: tree.manifest_digest,
         domains,
+        results: tree.results.clone(),
+        refs: tree.refs.clone(),
+        params: tree.params.clone(),
+        units: tree.units,
+        terminal: tree.terminal,
         not_available: tree.not_available.clone(),
     }
 }
@@ -314,6 +331,10 @@ pub trait ArgParser {
     /// Reads the `--params` document named by `source` (`-` is stdin) as an object keyed by
     /// property name, with the bounded reader of REQ-AUTO.CLI.ARGS-004.
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>>;
+    /// Reads the approved JSON file that `source` names, for a parameter that may name one.
+    fn read_file(&mut self, source: &str) -> Result<CValue, Box<Envelope>> {
+        self.read_params(source).map(CValue::Obj)
+    }
 }
 
 /// `AUTO.CLI.GATE`: the class, dry-run and raw-path checks. A refusal is a `failed` envelope.
@@ -366,9 +387,62 @@ pub trait TargetTransport: BusTransport {
     fn take_warnings(&mut self) -> Vec<String> {
         Vec::new()
     }
+    /// What to add to a refusal.
+    fn advice(&self) -> Advice {
+        Advice::default()
+    }
     /// Called while the tracker waits and no event is pending.
     fn idle(&mut self) {
         std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// What a refusal does not know and a person needs: it belongs to the computer, not to the command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Advice {
+    /// The approved folders as they are typed, with what they are for. `None` if that is not known here.
+    pub folders: Option<Vec<String>>,
+    /// Whether this program can ask a person to confirm.
+    pub asks_a_person: bool,
+}
+
+const NOBODY_ASKS: &str = "This version of fid cannot ask a person at the command line yet, so the command does not \
+                           run from here; nothing was run";
+
+impl Advice {
+    /// The refusal `env` with what to do about it (REQ-AUTO.CLI.OUT-012).
+    pub(crate) fn on(&self, mut env: Envelope) -> Envelope {
+        let Some(error) = env.error.as_mut() else { return env };
+        let said = |key: &str| match &error.details {
+            Some(CValue::Obj(d)) => {
+                d.get(key).and_then(|v| if let CValue::Str(s) = v { Some(s.as_str()) } else { None })
+            }
+            _ => None,
+        };
+        let person = matches!(said("bus_reason"), Some("human_only" | "class_forbidden"));
+        let more = match error.code {
+            ErrorCode::RawPathRefused => match self.folders.as_deref() {
+                Some([]) => " No folder is approved yet; docs/cli/first-project.md says how.".to_string(),
+                Some(all) => format!(" Approved folders: {}.", all.join(", ")),
+                None => String::new(),
+            },
+            ErrorCode::PolicyRefused if person && self.asks_a_person => {
+                ". Run it again with --confirm-human; the system then asks you".to_string()
+            }
+            ErrorCode::PolicyRefused if person && !self.asks_a_person => format!(". {NOBODY_ASKS}"),
+            // The reason is one for programs: there is nothing that could have asked.
+            ErrorCode::PolicyRefused
+                if said("cli_error") == Some("human_confirmation_failed")
+                    && !self.asks_a_person
+                    && error.message.contains("no_presence_provider") =>
+            {
+                error.message = format!("human_confirmation_failed: {NOBODY_ASKS}");
+                return env;
+            }
+            _ => return env,
+        };
+        error.message.push_str(&more);
+        env
     }
 }
 
@@ -398,6 +472,14 @@ pub struct ReservedFlags {
     pub app: bool,
     pub confirm_human: bool,
     pub version: bool,
+    /// SI in the readable output ([`crate::units`]).
+    pub si: bool,
+    /// IDs in the tables of the readable output ([`crate::show`]).
+    pub ids: bool,
+    /// The parameters that were typed, and not given in a JSON document.
+    pub typed: BTreeSet<String>,
+    /// The parameters whose values a file gave, in the units of the schema.
+    pub read: BTreeSet<String>,
 }
 
 /// What the pre-send steps hand to the tracker (Design: `Invocation`).
@@ -458,6 +540,9 @@ fn map_flags(
     command_path: &str,
 ) -> Result<(ReservedFlags, BTreeMap<String, CValue>), Box<Envelope>> {
     let id = &major.command_id;
+    let expanded = crate::geo_args::expand(id.as_str(), rest)
+        .map_err(|why| usage_box(id, format!("{why} for `{command_path}`")))?;
+    let rest = expanded.as_deref().unwrap_or(rest);
     let mut reserved = ReservedFlags::default();
     let mut values: BTreeMap<String, CValue> = BTreeMap::new();
     let mut i = 0;
@@ -508,6 +593,8 @@ fn map_flags(
                 "--app" => reserved.app = true,
                 "--confirm-human" => reserved.confirm_human = true,
                 "--version" => reserved.version = true,
+                "--si" => reserved.si = true,
+                "--show-ids" => reserved.ids = true,
                 // `--major` and `--help` were consumed by the tree's resolution.
                 _ => {}
             }
@@ -541,13 +628,14 @@ fn map_flags(
                 None,
             )));
         };
-        if array {
+        if array && crate::geo_args::from_file(id.as_str(), flag) && !raw.trim_start().starts_with('[') {
+            let document = args.read_file(&raw).map_err(|e| answering(id, e))?;
+            crate::geo_args::points(document, &mut values).map_err(|why| usage_box(id, format!("`{flag}`: {why}")))?;
+            reserved.read.insert(spec.property.clone());
+        } else if array {
             let slot = values.entry(spec.property.clone()).or_insert_with(|| CValue::Arr(Vec::new()));
             let CValue::Arr(items) = slot else { return Err(usage_box(id, "expected array value".into())) };
-            let parse = |token: &str| {
-                args.parse_value(param, &crate::scan_args::quantity(id.as_str(), param, token))
-                    .map_err(|e| answering(id, e))
-            };
+            let parse = |token: &str| args.parse_value(param, token).map_err(|e| answering(id, e));
             match (id.as_str(), flag) {
                 ("compare.surface_bin@1", "--bands") | ("cloud.orient_normals@1", "--origin") => {
                     for token in raw.split(',') {
@@ -569,13 +657,21 @@ fn map_flags(
                     // The named example is the distributed preset. Other files
                     // use exactly the approved handle/standard input reader.
                     let source = if raw == "cmap-5bin.json" { "root:builtins/cmap-5bin.json" } else { &raw };
+                    reserved.read.insert(spec.property.clone());
                     CValue::Obj(args.read_params(source).map_err(|e| answering(id, e))?)
+                } else if crate::geo_args::from_file(id.as_str(), flag) && !raw.trim_start().starts_with('{') {
+                    match args.read_file(&raw).map_err(|e| answering(id, e))? {
+                        document @ CValue::Obj(_) => {
+                            reserved.read.insert(spec.property.clone());
+                            document
+                        }
+                        _ => return Err(usage_box(id, format!("the file for `{flag}` does not hold a JSON object"))),
+                    }
                 } else {
                     read_object(id, flag, &raw)?
                 }
             } else {
-                args.parse_value(param, &crate::scan_args::quantity(id.as_str(), param, &raw))
-                    .map_err(|e| answering(id, e))?
+                args.parse_value(param, &raw).map_err(|e| answering(id, e))?
             };
             values.insert(spec.property.clone(), value);
         }
@@ -641,6 +737,8 @@ pub fn prepare(
             values.insert("project".to_string(), CValue::Str(handle));
         }
     }
+    let typed: BTreeSet<String> = values.keys().cloned().collect();
+    reserved.typed.clone_from(&typed);
     if let Some(source) = &reserved.params {
         let doc = match parser.read_params(source) {
             Ok(d) => d,
@@ -653,6 +751,13 @@ pub fn prepare(
             }
             values.entry(k).or_insert(v);
         }
+    }
+    // Only what was typed: a number in the document is in the units of the schema.
+    let said: BTreeSet<String> = typed.difference(&reserved.read).cloned().collect();
+    let checked = crate::written::check(command_id.as_str(), &said, &mut values)
+        .and_then(|()| crate::written::typed(command_id.as_str(), &said, &view.params, &mut values));
+    if let Err(why) = checked {
+        return refused(usage(&command_id, why));
     }
     let params = CValue::Obj(values);
     // 4. Raw-path check, then the required check.
@@ -742,26 +847,28 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     stderr: &mut dyn Write,
 ) -> ExitCode {
     let kind = target.principal_kind();
-    let (invocation, json, view) = match prepare(d.tree, kind, argv, d.args, d.gate) {
+    let (invocation, form, view) = match prepare(d.tree, kind, argv, d.args, d.gate) {
         Prepared::Render { outcome, tree } => return crate::render_outcome(&tree, d.version, outcome, stdout, stderr),
         Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
-        Prepared::Send { invocation, json, view, .. } => (invocation, json, view),
+        Prepared::Send { invocation, json, view, reserved } => (invocation, (json, reserved), view),
     };
-    deliver(target, invocation, &view, json, (d.version, d.timeout), argv, clock, keys, progress, stdout, stderr)
+    let form = (form.0, &form.1);
+    deliver(target, invocation, &view, form, (d.version, d.timeout), argv, clock, keys, progress, stdout, stderr)
 }
 
-/// The send and the answer of a prepared invocation over `target`, which is open. `of` is the
+/// The send and the answer of a prepared invocation over `target`, which is open. The answer is JSON,
+/// or readable text, in SI and with IDs if the flags say so. `of` is the
 /// version of the program and the deadline.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
     target: &mut dyn TargetTransport,
-    invocation: Invocation,
+    mut invocation: Invocation,
     view: &CliTree,
-    json: bool,
+    (json, flags): (bool, &ReservedFlags),
     of: (&str, Duration),
     argv: &[String],
     clock: C,
-    keys: K,
+    mut keys: K,
     progress: &mut dyn ProgressSubscriber,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
@@ -781,12 +888,217 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
             ));
         }
     }
+    let refs = view.refs.get(id.as_str());
+    if crate::names::asks(refs, &flags.typed, &invocation.params) {
+        let all = match all_elements(target, &clock, &mut keys, timeout) {
+            Ok(all) => all,
+            // For example that no project is open: the answer is that of the lookup, to this command.
+            Err(mut refused) => {
+                refused.command_id = id.as_str().to_string();
+                return Output::new(json, stdout, stderr).finish(&target.advice().on(*refused));
+            }
+        };
+        match crate::names::resolve(refs, &flags.typed, &mut invocation.params, &all) {
+            Ok(said) => {
+                let mut out = Output::new(json, stdout, stderr);
+                said.iter().for_each(|line| out.log(line));
+            }
+            Err(why) => {
+                return Output::new(json, stdout, stderr).finish(&usage(&id, format!("{why}; nothing was run")))
+            }
+        }
+    }
+    if id.as_str().starts_with("program.") {
+        let checked = by_program(target, &mut invocation, &flags.typed, &view.params, &clock, &mut keys, timeout);
+        if let Err(mut refused) = checked {
+            refused.command_id = id.as_str().to_string();
+            return Output::new(json, stdout, stderr).finish(&target.advice().on(*refused));
+        }
+    }
+    let units = (!flags.si).then_some(view.units);
+    for (name, metres) in crate::written::understood(id.as_str(), &flags.typed, &invocation.params) {
+        if let Some(said) = crate::units::lengths(&metres, units) {
+            Output::new(json, stdout, stderr).log(&format!("{name}: {said}"));
+        }
+    }
+    let (given, tried) = (given(&invocation.params), is_trial(&invocation.params));
+    // What came in a document has its units in the schema; a reader is told where nobody said one.
+    let plain = match (&invocation.params, view.params.get(id.as_str())) {
+        (CValue::Obj(all), Some(schema)) => {
+            let from_a_document = |name: &str| !flags.typed.contains(name) || flags.read.contains(name);
+            fid_surface::plain::plain_numbers(id.as_str(), schema, all, &from_a_document)
+        }
+        _ => Vec::new(),
+    };
     let envelope = send(target, clock, keys, progress, invocation, timeout);
+    let envelope = target.advice().on(envelope);
     if is_absent_answer(&envelope) {
         let (outcome, tree) = absent_refusal(view, &id, argv);
         return crate::render_outcome(&tree, version, outcome, stdout, stderr);
     }
-    Output::new(json, stdout, stderr).finish(&envelope)
+    if envelope.error.is_none() {
+        let mut out = Output::new(json, stdout, stderr);
+        for one in plain.iter().take(MOST_NOTES) {
+            out.log(&format!("note: {}", one.note(&|kind, x| crate::units::shown(kind, x, units))));
+        }
+        if plain.len() > MOST_NOTES {
+            out.log(&format!("note: and {} more parameters with such numbers", plain.len() - MOST_NOTES));
+        }
+    }
+    let people = view.terminal.map(|width| People {
+        width,
+        ids: flags.ids,
+        next: next_step(view, &envelope, &given, flags.project.as_deref()),
+        takes: takes(view, id.as_str()),
+        tried,
+    });
+    let out = Output::new(json, stdout, stderr).for_people(people);
+    // The result of a dry run is not that of the command, but its events.
+    let events = (envelope.outcome == fid_surface::Outcome::DryRun)
+        .then(|| crate::units::of_events(view.results.get(crate::units::SHOWS)))
+        .flatten();
+    let schema = events.as_ref().or_else(|| view.results.get(id.as_str()));
+    if flags.si { out.in_si(schema) } else { out.in_units(view.units, schema) }.finish(&envelope)
+}
+
+/// Lends the clock and the keys to a question before the call, which needs them too.
+struct Lent<T>(T);
+
+impl<C: MonotonicClock> MonotonicClock for Lent<&C> {
+    fn now(&self) -> Duration {
+        self.0.now()
+    }
+}
+
+impl<K: KeySource> KeySource for Lent<&mut K> {
+    fn next_key(&mut self) -> Uuid {
+        self.0.next_key()
+    }
+}
+
+/// Most notes about numbers without a unit.
+const MOST_NOTES: usize = 10;
+
+/// A version of a program as `program.show` has it: the open draft, else the newest one.
+struct Shown {
+    steps: Vec<CValue>,
+    state: String,
+    digest: String,
+}
+
+/// The steps of `program` as `program.show` has them.
+fn steps_of<C: MonotonicClock, K: KeySource>(
+    target: &mut dyn TargetTransport,
+    program: &str,
+    clock: &C,
+    keys: &mut K,
+    timeout: Duration,
+) -> Result<Shown, Box<Envelope>> {
+    use crate::patches::{member, next, rows, text, SHOW};
+    let broken = |why: &str| Box::new(Envelope::failed(SHOW, ErrorCode::InternalError, why, None));
+    let Ok(command_id) = CommandId::parse(SHOW) else { return Err(broken("no such command")) };
+    let mut params = BTreeMap::from([("program".to_string(), CValue::Str(program.to_string()))]);
+    let mut all = Vec::new();
+    loop {
+        let show = Invocation { command_id: command_id.clone(), params: CValue::Obj(params.clone()), dry_run: false };
+        let answer = send(target, Lent(clock), Lent(&mut *keys), &mut (), show, timeout);
+        if answer.error.is_some() {
+            return Err(Box::new(answer));
+        }
+        let page = answer.result.as_ref().and_then(|page| Some((page, rows(page)?)));
+        let Some((page, rows)) = page else { return Err(broken("the steps of the program could not be read")) };
+        all.extend_from_slice(rows);
+        match next(page) {
+            // One that does not go on would never end.
+            Some(next) if params.get("cursor") != Some(next) => {
+                params.insert("cursor".to_string(), next.clone());
+            }
+            _ => {
+                let of = |key: &str| text(member(page, key)).unwrap_or_default().to_string();
+                return Ok(Shown { steps: all, state: of("state"), digest: of("program_digest") });
+            }
+        }
+    }
+}
+
+/// Checks what was typed for the steps or the parameters of a program, which only the program can explain.
+fn by_program<C: MonotonicClock, K: KeySource>(
+    target: &mut dyn TargetTransport,
+    call: &mut Invocation,
+    typed: &BTreeSet<String>,
+    schemas: &BTreeMap<String, CValue>,
+    clock: &C,
+    keys: &mut K,
+    timeout: Duration,
+) -> Result<(), Box<Envelope>> {
+    let id = call.command_id.clone();
+    let refused = |why: String| usage(&id, format!("{why}; nothing was run"));
+    if let Some(program) = crate::bindings::asks(id.as_str(), typed, &call.params) {
+        let shown = steps_of(target, &program, clock, keys, timeout)?;
+        // Without a digest a trial runs the draft, or the newest released version if there is no draft; anything
+        // else runs the latter. The steps are those of the draft if there is one.
+        let member = |key: &str| crate::patches::member(&call.params, key);
+        let trial = member("trial") == Some(&CValue::Bool(true));
+        let seen = match crate::patches::text(member("program_digest")) {
+            Some(digest) => digest == shown.digest,
+            None if trial => ["draft", "released"].contains(&shown.state.as_str()),
+            None => shown.state == "released",
+        };
+        return crate::bindings::check(id.as_str(), typed, &shown.steps, !seen, schemas, &mut call.params)
+            .map_err(|why| Box::new(refused(why)));
+    }
+    let command = match crate::patches::asks(id.as_str(), typed, &call.params) {
+        None => None,
+        Some((program, step)) => {
+            let (program, step) = (program.to_string(), step.to_string());
+            let rows = steps_of(target, &program, clock, keys, timeout)?.steps;
+            // What a number in the change means is not known without the step, so it is not sent.
+            crate::patches::command_of(&rows, &step).ok_or_else(|| {
+                let why = format!("the program has no step {}; nothing was run", crate::args::escaped(&step, 60));
+                Box::new(Envelope::failed(id.as_str(), ErrorCode::NotFound, &why, None))
+            })?
+        }
+    };
+    crate::patches::check(id.as_str(), typed, command.as_deref(), schemas, &mut call.params)
+        .map_err(|why| Box::new(refused(why)))
+}
+
+/// The elements of the open project, for the names that were typed.
+fn all_elements<C: MonotonicClock, K: KeySource>(
+    target: &mut dyn TargetTransport,
+    clock: &C,
+    keys: &mut K,
+    timeout: Duration,
+) -> Result<Vec<crate::names::Element>, Box<Envelope>> {
+    let broken = |why: &str| Box::new(Envelope::failed(crate::names::LIST, ErrorCode::InternalError, why, None));
+    let Ok(command_id) = CommandId::parse(crate::names::LIST) else { return Err(broken("no such command")) };
+    let mut all = Vec::new();
+    let mut params = BTreeMap::new();
+    let mut again = 0;
+    loop {
+        let list = Invocation { command_id: command_id.clone(), params: CValue::Obj(params.clone()), dry_run: false };
+        let answer = send(target, Lent(clock), Lent(&mut *keys), &mut (), list, timeout);
+        if answer.error.is_some() {
+            // Somebody else changed the project between two pages, so the first one is no longer right either.
+            if !params.is_empty() && again < 3 {
+                again += 1;
+                all.clear();
+                params.clear();
+                continue;
+            }
+            return Err(Box::new(answer));
+        }
+        let page = answer.result.as_ref().and_then(crate::names::elements);
+        let Some((page, next)) = page else { return Err(broken("the elements could not be listed")) };
+        all.extend(page);
+        // A token that does not go on would never end.
+        match next.map(CValue::Str) {
+            Some(next) if params.get("page_token") != Some(&next) => {
+                params.insert("page_token".to_string(), next);
+            }
+            _ => return Ok(all),
+        }
+    }
 }
 
 /// REQ-001: exactly one invocation through the tracker; waits for its final envelope.

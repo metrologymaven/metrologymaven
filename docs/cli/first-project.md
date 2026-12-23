@@ -72,19 +72,60 @@ A name that no setting has, such as `bus.folder_limits`, has no effect, and in a
 
 `fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes these settings.
 
-**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. What `root` creates there is like that as a rule. On macOS write `/Library/Application Support` in place of `/etc`:
+**Linux and macOS:** the file and the folder `fiducial` have to belong to `root`, without write permission for a group or for others, and must not be links. What `root` creates there is like that as a rule. On Linux:
 
 ```sh
 sudo mkdir /etc/fiducial
 sudo nano /etc/fiducial/settings.json
+sudo chmod 755 /etc/fiducial
+sudo chmod 644 /etc/fiducial/settings.json
 ```
 
-**If `fid` says that others can change the file or the folder,** do not just correct the owner and the permissions. Somebody may have written to the file already, and a program that opened it before can still write to it. Make both anew:
+On macOS, where the quotation marks are needed because of the blank in the name:
+
+```sh
+sudo mkdir "/Library/Application Support/fiducial"
+sudo nano "/Library/Application Support/fiducial/settings.json"
+sudo chmod 755 "/Library/Application Support/fiducial"
+sudo chmod 644 "/Library/Application Support/fiducial/settings.json"
+```
+
+The last two lines let everybody read the file. Without that, `fid` stops with "permission denied" for everybody but `root`.
+
+If the file cannot be used, no command runs, because `fid` cannot know what the administrator wanted. `fid settings list-values`, `fid doctor` and the help still work, and the message says what is wrong. After a change, run `fid settings list-values` to see that the file is used.
+
+**If `fid` says that others can change the file or the folder,** do not just correct the owner and the permissions. Somebody may have written to the file already, and a program that opened it before can still write to it. Make both anew. On macOS write `"/Library/Application Support/fiducial"` in place of `/etc/fiducial`, with the quotation marks:
 
 1. Move the old folder away: `sudo mv /etc/fiducial /etc/fiducial.old`
 2. Create the folder and the file as above. Look at the old file, and take over only the folders and destinations that you know and want. Do not copy or move the file itself.
 3. If `fid` still says it, set the permissions of the new ones: `sudo chmod 755 /etc/fiducial` and `sudo chmod 644 /etc/fiducial/settings.json`
 4. Delete the old folder: `sudo rm -r /etc/fiducial.old`
+
+### Settings that nobody may change
+
+An administrator can lock settings for everybody on the computer. Write them under `locked`, and use the format `fid-settings/2`:
+
+```json
+{
+  "format": "fid-settings/2",
+  "description": "Fleet settings 7",
+  "values": {
+    "bus.fs_roots": [{ "id": "work", "kind": "export", "path": "/home/ada/measurements" }]
+  },
+  "locked": {
+    "report.grid_pitch": 25
+  }
+}
+```
+
+- What is in `values` is a default for the computer. A user can change it where the setting allows that; the approved folders are a setting that only the administrator sets.
+- What is in `locked` holds before everything else. `fid settings list-values` shows such a setting with the source `managed` and names the file.
+- To lock something in a file with the format `fid-settings/1`, change the format to `fid-settings/2` too.
+- A setting can be in one of the two only. A name that is no setting, or a wrong value in `locked`, stops `fid` with a message that names it.
+
+**A file `policy.toml`** in the same folder is not read by any version of `fid`. `fid` does not run while it is there. Move what it locks into `locked` of `settings.json`, and remove it.
+
+**Containers:** a container often does not know the user `root` of the computer. Without the folder `fiducial` the commands that need no project work there. A project does not, because no folder is approved, and the settings are not used if the container cannot show who can change them. Run `fid` outside of the container then, or start the container so that it knows that user.
 
 **Windows:** the folder `Fiducial` and the file have to belong to the group Administrators, and nobody but administrators may change them. That is so for what an administrator makes in a command window or a PowerShell window that was opened with "Run as administrator":
 
@@ -158,10 +199,10 @@ fid compare extreme-search --field <comparison> --count 1 --separation 5mm
 fid compare point-add-labels-extremes --extremes <extremes>
 ```
 
-Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. To look at a place of your choice, give its position on the nominal, the direction out of the material and the limits. Write each of the three numbers with the name of the flag:
+Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. To look at a place of your choice, give its position on the nominal, the direction out of the material and the limits. Three numbers are one text with commas, each length with its unit:
 
 ```sh
-fid compare point-create --nominal <nominal> --position 15mm --position 15mm --position 20mm --direction 0 --direction 0 --direction 1 --search-radius 6mm --lower -0.1mm --upper 0.1mm --name Top
+fid compare point-create --nominal <nominal> --position 15mm,15mm,20mm --direction 0,0,1 --search-radius 6mm --lower -0.1mm --upper 0.1mm --name Top
 fid compare point-evaluate --points <point> --actual <scan>
 ```
 
@@ -176,7 +217,16 @@ fid report export-pdf --resolved <report_id> --root root:projects --name first-s
 
 The PDF is in the folder `projects` of step 1. It names the places outside their limits first. The table `Places on scans` has the value, the limits, this statement and what speaks against the value.
 
-Results are in metres. `--help` after each command says what it needs and what to do with what it made.
+Results are shown in millimetres, and with `--json` in metres. `--help` after each command says what it needs and what to do with what it made.
+
+**Inches and radians.** Results are shown in millimetres and degrees. Each user can change that for themselves; the project and its values stay the same:
+
+```sh
+fid settings set-value --key units.length --scope user --value '"in"'
+fid settings set-value --key units.angle --scope user --value '"rad"'
+```
+
+`--si` shows every number in SI with all its digits, and `--json` always is SI. What you type is never taken from these settings: a length, an area or an angle needs its unit, so that a script means the same for everyone. Write `--max-distance 0.5mm` or `--max-distance 0.02in`, and a list as `--bands -0.3mm,0,0.3mm`. `0.5` alone is refused, and the message says what to type; only `0` may stand alone. That holds in JSON that you type, too: `--points '["0mm","0mm","50mm"]'`. In a file, as for `--params`, a number is in SI: metres, square metres or radians.
 
 ## 4. Undo and check
 
@@ -197,7 +247,15 @@ fid project close-project
 fid project list-projects
 ```
 
-`create-project`, `open-project`, `save-project-as` and `list-projects` show the ID, the folder and the name of each project in a line of its own:
+At a terminal, `create-project`, `open-project` and `save-project-as` show the name, the folder and the ID of the project, each in a line of its own, and `list-projects` shows a table; `--show-ids` adds the IDs to it:
+
+```text
+Projects (1):
+  Label    Handle             Last opened
+  Housing  root:work/housing  2026-12-22T18:58:13Z
+```
+
+In a pipe or a file there is one line for each project instead, before the result as JSON:
 
 ```text
 project 01a29cf0-fc87-75b0-873f-d624d8084919 in root:projects/housing: Housing

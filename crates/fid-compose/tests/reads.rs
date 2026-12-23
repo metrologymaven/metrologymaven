@@ -22,11 +22,16 @@ use std::path::{Path, PathBuf};
 /// - `project.list_templates`: a template is chosen before its project is made. It reads the import
 ///   roots only, which an agent may read too.
 /// - The others read what is built into the program, or a file in an import root.
-const READS: [&str; 22] = [
+const READS: [&str; 29] = [
     "accept.check_fixes@1",
+    "device.show_devices@1",
     "doctor.run_check@1",
     "doctor.show_report@1",
+    "geo.convert_units@1",
     "import.score_fidelity@1",
+    "job.list_jobs@1",
+    "job.show_status@1",
+    "job.wait_job@1",
     "migrate.check_source@1",
     "migrate.list_sources@1",
     "project.list_projects@1",
@@ -43,6 +48,8 @@ const READS: [&str; 22] = [
     "registry.list_commands@1",
     "registry.show_manifest@1",
     "settings.list_folders@1",
+    "settings.list_values@1",
+    "settings.show_privacy@1",
     "unc.list_contributor@1",
     "unc.show_contributor@1",
 ];
@@ -57,15 +64,24 @@ const READS: [&str; 22] = [
 ///   `stats.query_results` too, although it changes no result: it reads the registrations from that
 ///   journal and answers from an index beside it (`catalog.sqlite`), which each call first brings in
 ///   line with the registrations.
-/// - The two for the folders of the user (D-131), on that same journal. There is no folder for a project before.
+/// - `job.cancel_job`: the jobs are those of the process, with a project or without. It cancels nothing
+///   where no entry can be written, and writes no file (`jobs.rs`).
+/// - The four that change a setting, and the two for the folders of the user (D-131): those of the user and
+///   the computer belong to no project. Their entries are in the user's own journal too. What each port and
+///   principal gets is tested in `settings.rs`; an agent changes none of the settings.
 ///
-/// An agent has all of them but the results catalog. `project.save_project_as` copies the open project and
-/// `project.close_project` seals it, so neither runs without one.
-const WRITES: [&str; 9] = [
+/// An agent has the two for the folders and the two for projects. `project.save_project_as` copies the open
+/// project and `project.close_project` seals it, so neither runs without one.
+const WRITES: [&str; 14] = [
+    "job.cancel_job@1",
     "project.create_project@1",
     "project.open_project@1",
     "settings.add_folder@1",
     "settings.remove_folder@1",
+    "settings.reset_value@1",
+    "settings.set_admin_value@1",
+    "settings.set_telemetry_consent@1",
+    "settings.set_value@1",
     "stats.query_results@1",
     "stats.register_catalog@1",
     "stats.reindex_catalog@1",

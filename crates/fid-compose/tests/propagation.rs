@@ -824,6 +824,54 @@ fn an_uncertainty_is_attached_and_decides() {
     assert!(why.contains("stale_statement"), "{why}");
 }
 
+const BUDGET: &str = "unc.show_budget@1";
+
+/// `UNC.UEC.BUDGET` AC-1, AC-4 and AC-5 in a real project: the budget of the fixture, before and after it was attached.
+#[test]
+fn the_budget_of_a_diameter() {
+    let p = Project::new("budget");
+    let c01 = [("result", s("C01"))];
+    let (code, why) = refused(p.call(false, BUDGET, &c01));
+    assert_eq!(code, ErrorCode::PreconditionFailed);
+    assert!(why.contains("model_missing") && why.contains("unc.bind_model@1"), "{why}");
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    let before = p.entries();
+    let got = p.done(false, BUDGET, &c01);
+    let inputs = rows(&got, "inputs");
+    let ids: Vec<String> = inputs.iter().map(|i| text(i, "input")).collect();
+    assert_eq!(ids, ["indication", "probe", "form_dev", "temperature"]);
+    let u = u_c("diameter");
+    let want = [4e-7, 2.0 * 1.5e-7, 2.5e-7, 2.875e-7 * 0.3];
+    for (row, want) in inputs.iter().zip(want) {
+        close(number(row, "contribution"), want);
+        assert!((number(row, "share") - want * want / (u * u)).abs() < 1e-12, "{row:?}");
+    }
+    let calculated = p.done(false, AUTO, &seeded("C01"));
+    for key in ["u_c", "k", "U", "y"] {
+        assert_eq!(text(&got, key), text(get(&calculated, "lpu"), key), "{key}");
+    }
+    assert_eq!((get(&got, "in_force_is_this"), text_at(&got, &["notice"])), (&CValue::Bool(false), None));
+    assert_eq!(p.entries(), before, "nothing is journaled");
+
+    p.done(false, COMMIT, &attach("C01", &text(&calculated, "statement_digest")));
+    assert_eq!(get(&p.done(false, BUDGET, &c01), "in_force_is_this"), &CValue::Bool(true));
+    // Another model gives another budget, and what was attached stays in force.
+    p.bound(false, &p.store(difference("other", Some(0.5))), &["a:value", "b:model"]);
+    let got = p.done(false, BUDGET, &c01);
+    assert_eq!((get(&got, "in_force_is_this"), texts(&got, "correlated").len()), (&CValue::Bool(false), 2));
+    close(number(get(&got, "in_force"), "U"), 2.0 * u);
+
+    // The program as it is shipped says what it is, also on paper.
+    for format in ["table", "csv"] {
+        let params = [("result", s("C01")), ("format", s(format))];
+        let got = p.call_with(uncertainty::Inputs::default(), false, BUDGET, &params).result.unwrap();
+        let said = "calculated by a version that has not been released";
+        assert_eq!(text(&got, "notice"), said);
+        assert!(texts(&got, "printout").iter().any(|l| l.contains(said)), "{got:?}");
+        assert!(texts(&got, "held_back_by").contains(&"kernel_unreleased".to_owned()));
+    }
+}
+
 /// One file in two stages gives two results with one ID. What is attached to one is not that of the other, and it
 /// needs the values that the model took to be there.
 #[test]
@@ -852,8 +900,21 @@ fn an_attached_uncertainty_is_that_of_one_measurement() {
     let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
     let done = p.done(false, COMMIT, &attach("C01", &digest));
     for answer in [&done, &explain(&p), &p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))])] {
-        assert_eq!((shown(answer), texts(answer, "warnings").len()), (first.clone(), 1));
+        assert_eq!(shown(answer), first);
+        // It is far below the one before, and 0.002 um is less than any length measuring machine reaches.
+        let warnings = texts(answer, "warnings");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("less than half of another one"), "{warnings:?}");
+        assert!(warnings[1].contains("0.000002 mm is smaller than length measuring machines reach"), "{warnings:?}");
     }
+    // The flag is about the first of the two warnings only.
+    let declared = [("char", s("C02")), ("U", s("0.05")), ("unit", s("um")), ("source", s("cert"))];
+    assert_eq!(texts(&p.done(false, "unc.declare_uncertainty@1", &declared), "warnings").len(), 1);
+    let flagged = |id: &str| {
+        let d = p.done(false, "decide.evaluate_rule@1", &[("result", s(id))]);
+        (texts(&d, "warnings").len(), texts(&d, "flags").contains(&"uncertainty_much_smaller".to_owned()))
+    };
+    assert_eq!((flagged("C01"), flagged("C02")), ((2, true), (1, false)));
     // Also once that stage is removed: its data stays in the project.
     p.done(true, "project.remove_stage@1", &[("stage", s(&removed))]);
     assert_eq!(shown(&explain(&p)), first);
@@ -1013,4 +1074,42 @@ fn what_a_script_connected_can_be_released() {
     assert_eq!((text(&d, "outcome"), get(&d, "releasable")), ("CONFORMS".into(), &CValue::Bool(true)), "{d:?}");
     assert_eq!((text(&d, "uncertainty_author_kind"), text(&d, "rule_author_kind")), ("script".into(), "script".into()));
     assert!(!text(&d, "uncertainty_by").is_empty() && !text(&d, "rule_by").is_empty());
+}
+
+/// `UNC.UEC.BUDGET` AC-6 with the command itself: the characteristic of a file may be called anything, and a reader of
+/// CSV gets the name back in its field.
+#[test]
+fn any_name_survives_the_csv_of_a_budget() {
+    let p = Project::empty("budget-names");
+    let name = r#"=1+1,"x" y"#;
+    let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+    p.import("one", &[(&quoted, "10.004")]);
+    // A name in a model is of a narrower kind, so this model names none.
+    let mut parts = budget("any", "C01", &[(1.0, input("indication", "length", normal(0.0, 4e-7, M)))], None);
+    parts.outputs[0].characteristic = None;
+    let model = p.store(parts);
+    let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| s(i)).collect());
+    let bind = [("model", s(&model)), ("chars", list(&[name])), ("map", list(&["indication:value"]))];
+    p.done(false, "unc.bind_model@1", &bind);
+    let got = p.done(false, BUDGET, &[("result", s(name)), ("format", s("csv"))]);
+    assert_eq!(get(&got, "printout_only"), &CValue::Bool(true));
+    let rows: Vec<Vec<String>> = texts(&got, "printout").iter().map(|l| fields(l)).collect();
+    assert!(rows.iter().all(|r| r.len() == 11), "{rows:?}");
+    let own = rows.iter().find(|r| r[1] == "indication").unwrap();
+    assert_eq!(own[7], text(&got, "characteristic"));
+    assert!(own[7].ends_with(name));
+}
+
+/// The fields of one line of RFC 4180.
+fn fields(line: &str) -> Vec<String> {
+    let (mut out, mut quoted, mut chars) = (vec![String::new()], false, line.chars().peekable());
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => out.last_mut().unwrap().push(chars.next().unwrap()),
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(String::new()),
+            c => out.last_mut().unwrap().push(c),
+        }
+    }
+    out
 }

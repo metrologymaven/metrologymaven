@@ -648,6 +648,8 @@ fn a_creation_without_room_leaves_nothing() {
     let pc = Computer::administered("full");
     let work = pc.base.join("work");
     pc.approve(&[("work", "export", &work)]);
+    // `tmpfs` as the source: without one, `mount` repeats the options the folder has, and the `uid=` among
+    // them is refused to a user who is not root. For the same reason nothing is mounted again.
     let script = r#"
         mount --bind "$1/etc" /etc || exit 90
         create() { "$2" project create-project --target root:work/p --label P --json; echo "exit $?"; }
@@ -707,21 +709,23 @@ fn machine_settings_that_others_can_change_approve_nothing() {
         let on_a_project: [&[&str]; 2] = [&["project", "list-elements"], &["project", "create-part", "--label", "No"]];
         let mut answers = vec![pc.refused(None, &create), pc.refused(None, &["project", "list-templates"])];
         answers.extend(on_a_project.map(|args| pc.refused(Some("root:work/other"), args)));
+        // Nobody can tell what the file locks, so nothing runs, whether it needs a folder or not (D-112).
+        answers.push(pc.refused(None, &["registry", "list-commands"]));
         for (code, message) in answers {
-            assert_eq!(code, ErrorCode::PolicyRefused, "{message}");
-            assert!(message.contains("no folder is approved") && message.contains(reason), "{reason}: {message}");
+            assert_eq!(code, ErrorCode::PreconditionFailed, "{message}");
+            assert!(message.contains(reason), "{reason}: {message}");
         }
         // A parameter that comes from a file says it too.
         let (code, message) = pc.refused(None, &["view", "resolve-lasso", "--polygon", "root:work/outline.json"]);
         assert_eq!(code, ErrorCode::UsageError);
         assert!(message.contains(reason), "{reason}: {message}");
-        // What needs no approved folder goes on.
-        pc.done(None, &["registry", "list-commands"]);
+        // What shows a person the reason goes on.
+        pc.done(None, &["settings", "list-values"]);
     };
     for (path, bad, good) in [("etc/fiducial/settings.json", 0o664, 0o644), ("etc/fiducial", 0o757, 0o755)] {
         mode(&pc.base.join(path), bad);
         refused(&format!(
-            "/{path} is not used: users who are not administrators can change it. See docs/cli/first-project.md."
+            "/{path} is not used: users who are not administrators can change it. An administrator has to"
         ));
         mode(&pc.base.join(path), good);
     }
@@ -801,7 +805,7 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     let promote = ["journal", "promote-branch", "--source", "agent/x/1", "--target", "main", "--source-head", &none];
     let promote = [&promote[..], &["--target-head", &none, "--diff", &none]].concat();
     let (code, message) = pc.refused(Some("root:work/adopt"), &promote);
-    assert!(code == ErrorCode::PolicyRefused && message.contains("confirmation of a person"), "{message}");
+    assert!(code == ErrorCode::PolicyRefused && message.contains("a person has to confirm"), "{message}");
     assert!(message.contains(GUIDE), "{message}");
 
     // As the guide says it, it works, and nothing is said of a missing project.

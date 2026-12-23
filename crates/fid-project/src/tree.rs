@@ -105,11 +105,15 @@ pub const ELEMENTS_MOVED: &str = "ElementsMoved";
 pub const RENAMED: &str = "Renamed";
 /// Core event: saved visibility set on elements (`CORE.PRJ.TREE.GROUP`).
 pub const VISIBILITY_SET: &str = "VisibilitySet";
+/// Core event: elements and empty groups were taken out of the current state (`CORE.DEP.DELETE.STATE`).
+pub const ELEMENTS_DELETED: &str = "ElementsDeleted";
+/// Longest reason of a deletion, in characters.
+pub const MAX_REASON_CHARS: usize = 500;
 /// Maximum number of entity IDs in one batch move or visibility command (`CORE.PRJ.TREE.GROUP`).
 pub const MAX_BATCH_IDS: usize = 10_000;
 /// The core event types, sorted.
-pub const CORE_EVENTS: [&str; 6] =
-    [ELEMENT_CREATED, ELEMENT_SLOT_SET, ELEMENTS_MOVED, GROUP_CREATED, RENAMED, VISIBILITY_SET];
+pub const CORE_EVENTS: [&str; 7] =
+    [ELEMENT_CREATED, ELEMENT_SLOT_SET, ELEMENTS_DELETED, ELEMENTS_MOVED, GROUP_CREATED, RENAMED, VISIBILITY_SET];
 /// Type IDs under this prefix are reserved for core entities.
 pub const RESERVED_TYPE_PREFIX: &str = "project.";
 
@@ -663,6 +667,26 @@ enum Undo {
     ChildOrderPush(Uuid),
     /// O(1) undo for inserting a new empty `child_order` entry for a newly created group.
     ChildOrderNew(Uuid),
+    /// What was known of a deleted ID before.
+    Deleted(Uuid, Option<Deleted>),
+}
+
+/// An element that was deleted on this branch and has not come back: what it was, and why it went.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Deleted {
+    element: Element,
+    reason: Option<String>,
+}
+
+impl Deleted {
+    pub fn element(&self) -> &Element {
+        &self.element
+    }
+
+    /// What somebody gave as the reason; any text without control characters.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
 }
 
 /// The in-memory element tree of one project.
@@ -692,6 +716,7 @@ pub struct Tree {
     /// While there are no explicit stages: how many elements hold data (a slot other than
     /// [`Slot::NEW`]) in the implicit default stage.
     default_data: usize,
+    deleted: BTreeMap<Uuid, Deleted>,
 }
 
 /// The reserved UUIDv5 of the project namespace for `{"kind": <kind>}`.
@@ -744,6 +769,7 @@ impl Tree {
             list_body: CValue::Null,
             default_stage: stage,
             default_data: 0,
+            deleted: BTreeMap::new(),
         };
         tree.rebuild_list();
         tree.rebuild_group_list();
@@ -1094,7 +1120,20 @@ impl Tree {
             let records = self.records.iter().map(|(id, s)| (id.to_string(), s.body().clone())).collect();
             v.insert("stage_records".to_string(), CValue::Obj(records));
         }
+        // Without a deletion the state is what it was before there were any.
+        if !self.deleted.is_empty() {
+            let one = |(id, d): (&Uuid, &Deleted)| {
+                let reason = d.reason.clone().map_or(CValue::Null, CValue::Str);
+                (id.to_string(), obj([("element", d.element.body.clone()), ("reason", reason)]))
+            };
+            v.insert("deleted".to_string(), CValue::Obj(self.deleted.iter().map(one).collect()));
+        }
         CValue::Obj(v)
+    }
+
+    /// The elements that were deleted on this branch and have not come back, by ID.
+    pub fn deleted(&self) -> &BTreeMap<Uuid, Deleted> {
+        &self.deleted
     }
 
     /// The canonical state digest: SHA-256 of the RFC 8785 bytes of [`Tree::to_value`] (REQ-007).
@@ -1173,6 +1212,12 @@ impl Tree {
                             }
                         }
                         Undo::DefaultData(n) => self.default_data = n,
+                        Undo::Deleted(id, Some(old)) => {
+                            self.deleted.insert(id, old);
+                        }
+                        Undo::Deleted(id, None) => {
+                            self.deleted.remove(&id);
+                        }
                         Undo::Active(old) => self.active_stage = old,
                         Undo::ChildOrder { group, prev, has_moved } => {
                             self.has_moved = has_moved;
@@ -1265,6 +1310,9 @@ impl Tree {
                 let parent = e.parent;
                 undo.push(Undo::ChildOrderPush(parent));
                 undo.push(Undo::Element(id, None));
+                if let Some(old) = self.deleted.remove(&id) {
+                    undo.push(Undo::Deleted(id, Some(old)));
+                }
                 self.child_order.entry(parent).or_default().push(id);
                 self.elements.insert(id, e);
                 created.push(id);
@@ -1327,6 +1375,48 @@ impl Tree {
                 if moved_group {
                     self.rebuild_group_list();
                 }
+            }
+            ELEMENTS_DELETED => {
+                let (ids, reason) = self.check_elements_deleted(body)?;
+                let gone: BTreeSet<Uuid> = ids.iter().copied().collect();
+                let parents: BTreeSet<Uuid> = ids
+                    .iter()
+                    .filter_map(|id| {
+                        self.elements.get(id).map(|e| e.parent).or_else(|| self.groups.get(id).and_then(|g| g.parent))
+                    })
+                    .collect();
+                for p in parents.union(&gone) {
+                    if let Some(prev) = self.child_order.get(p).cloned() {
+                        undo.push(Undo::ChildOrder { group: *p, prev: Some(prev), has_moved: self.has_moved });
+                    }
+                }
+                for p in &parents {
+                    if let Some(kids) = self.child_order.get_mut(p) {
+                        kids.retain(|k| !gone.contains(k));
+                    }
+                }
+                let mut groups = false;
+                for id in ids {
+                    if let Some(e) = self.elements.remove(&id) {
+                        let data = e.slots.get(&self.default_stage).is_some_and(|s| *s != Slot::NEW);
+                        if self.records.is_empty() && data {
+                            undo.push(Undo::DefaultData(self.default_data));
+                            self.default_data = self.default_data.saturating_sub(1);
+                        }
+                        undo.push(Undo::Element(id, Some(e.clone())));
+                        undo.push(Undo::Deleted(id, self.deleted.get(&id).cloned()));
+                        self.deleted.insert(id, Deleted { element: e, reason: reason.clone() });
+                    } else if let Some(g) = self.groups.remove(&id) {
+                        undo.push(Undo::Group(id, Some(g)));
+                        self.child_order.remove(&id);
+                        groups = true;
+                    }
+                }
+                if groups {
+                    self.rebuild_group_list();
+                }
+                // Whether the default stage can still be replaced follows from its data.
+                self.rebuild_list();
             }
             RENAMED => {
                 let (id, name) = self.check_renamed(body)?;
@@ -1664,6 +1754,46 @@ impl Tree {
             return Err(TreeError::NotFound(format!("element {id} not found")));
         }
         Ok((ids, visible))
+    }
+
+    /// Every ID is there once; a group is empty but for what goes with it, and is not the root.
+    fn check_elements_deleted(&self, body: &CValue) -> Result<(Vec<Uuid>, Option<String>), TreeError> {
+        let o = exact_keys(body, &["elements", "reason", "scans", "selections"])?;
+        let reason = match o.get("reason") {
+            Some(CValue::Null) => None,
+            Some(CValue::Str(s)) => {
+                let plain = s.chars().count() <= MAX_REASON_CHARS && !s.trim().is_empty();
+                if !plain || s.chars().any(char::is_control) {
+                    return Err(schema("reason must be a text of 1 to 500 characters without control characters"));
+                }
+                Some(s.clone())
+            }
+            _ => return Err(schema("reason must be a text or null")),
+        };
+        // Those of the other layers are checked there; here only that there is something to delete.
+        let others =
+            ["scans", "selections"].into_iter().any(|k| matches!(o.get(k), Some(CValue::Arr(a)) if !a.is_empty()));
+        if others && matches!(o.get("elements"), Some(CValue::Arr(a)) if a.is_empty()) {
+            return Ok((Vec::new(), reason));
+        }
+        let ids = uuid_batch_field(o, "elements")?;
+        let gone: BTreeSet<Uuid> = ids.iter().copied().collect();
+        for id in &ids {
+            if self.elements.contains_key(id) {
+                continue;
+            }
+            let Some(g) = self.groups.get(id) else {
+                return Err(TreeError::NotFound(format!("element {id} not found")));
+            };
+            if g.parent.is_none() {
+                return Err(TreeError::Hierarchy(format!("root group {id} cannot be deleted")));
+            }
+            let left = self.child_order.get(id).into_iter().flatten().filter(|k| !gone.contains(k)).count();
+            if left > 0 {
+                return Err(TreeError::Hierarchy(format!("group {id} is not empty: it has {left} more")));
+            }
+        }
+        Ok((ids, reason))
     }
 
     /// Checks every invariant of the module docs; `invariant_violated` on the first breach.

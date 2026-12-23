@@ -85,15 +85,14 @@ fn defects(r: &DefectReport) -> CValue {
     CValue::Obj(kinds.collect())
 }
 
-/// The options of a call; an area is an exact decimal in square metres.
+/// The options of a call; an area has its unit, or is in square metres.
 fn options(a: &Args) -> Result<DefectOptions> {
     let mut o = DefectOptions::default();
     if a.has("max_locations") {
         o.max_locations = a.size("max_locations")?;
     }
     if a.has("degenerate_area") {
-        o.degenerate_area =
-            a.string("degenerate_area")?.parse().map_err(|_| Error::new("scan.mesh.invalid_parameter"))?;
+        o.degenerate_area = crate::args::area(a.string("degenerate_area")?)?;
     }
     Ok(o)
 }

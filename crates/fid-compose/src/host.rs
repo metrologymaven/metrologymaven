@@ -36,13 +36,14 @@
 //! port first and then releases the project and its lock (REQ-013).
 
 use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
-use crate::folders::FolderFiles;
 use crate::lifecycle::Warnings;
+use crate::managed::{Administrator, Stop};
 use crate::runs::{Quiet, RunDesk};
+use crate::settings::SettingsFiles;
 use fid_bus::error::{
     BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason, ValidationReason,
 };
-use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
+use fid_bus::policy::fs::{resolve_folder, Root, RootKind, Roots, MAX_RAW_PATH_BYTES};
 use fid_bus::port::{channel_kind, to_api_error, CallCanceller, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
     Channel, ChannelKind, ClientId, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey,
@@ -51,6 +52,8 @@ use fid_bus::principal::{
 use fid_bus::route::{next_agent_branch_number, reduce_client_name};
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_capture::rec::policy::RecordingPolicy;
+use fid_cli::dispatch::Advice;
+use fid_cli::units::Units;
 use fid_journal::JournalError;
 use fid_store::cas::SHA256_DIR;
 use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
@@ -266,7 +269,10 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
 /// administrator can change their file ([`fid_store::settings::FileStore::machine`]), there are none: every
 /// handle is refused, with that reason (D-101).
 pub fn roots_from_settings() -> Roots {
-    crate::folders::live_roots(crate::folders::user_file())
+    match Administrator::read() {
+        Ok(computer) => crate::folders::live_roots(&computer, crate::folders::user_file(), false),
+        Err(why) => Roots::refused(&why.to_string()),
+    }
 }
 
 /// Opens a JSON input in an approved import folder. The refusal is the text of the file policy, and says
@@ -295,14 +301,15 @@ pub fn open_params(handle: &str) -> Result<std::fs::File, String> {
 }
 
 /// The recording policy of the machine's settings; everything is refused when they cannot be read.
-fn capture_policy_from_settings() -> RecordingPolicy {
+fn capture_policy(computer: &Administrator) -> RecordingPolicy {
+    if computer.stop.is_some() || computer.not_read {
+        return RecordingPolicy::default();
+    }
     let Some(user) = user_config_dir(std::env::consts::OS, |k| std::env::var_os(k)) else {
         return RecordingPolicy::default();
     };
-    let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::machine()) else {
-        return RecordingPolicy::default();
-    };
-    RecordingPolicy::from_settings(&Sources { project: None, user: &user, machine: &machine }).0
+    let Ok(user) = FileStore::new(Scope::User, user) else { return RecordingPolicy::default() };
+    RecordingPolicy::from_settings(&Sources { project: None, user: &user, machine: &computer.machine }).0
 }
 
 // ------------------------------------------------------------------ handles
@@ -366,6 +373,13 @@ pub struct InProcessHost {
     composition: Composition,
     roots: Roots,
     catalog_settings: Option<PathBuf>,
+    /// Why only a few commands run.
+    stop: Option<Stop>,
+    machine_not_read: bool,
+    machine_ignored: Vec<String>,
+    display_units: (Units, Vec<String>),
+    /// Whether there is a way to confirm that a person is present.
+    asks_a_person: bool,
     desk: Box<dyn RunDesk>,
 }
 
@@ -384,6 +398,10 @@ impl InProcessHost {
     /// provider [`PRESENCE_PROVIDERS`] lists for the platform (none today), the shipped
     /// [`Composition`], the approved roots of the settings, and one port of `kind` on the
     /// no-project bus, labelled `fid/<process id>`.
+    ///
+    /// If the machine file is there and is not used, every command is refused with the reason but those
+    /// that a person needs to see and mend that (`PLAT.DEPLOY.MCONF`), and no project opens
+    /// ([`crate::MACHINE_SETTINGS_ERROR`]).
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
         InProcessHost::of_process(kind, None)
     }
@@ -396,23 +414,31 @@ impl InProcessHost {
     }
 
     fn of_process(kind: PortKind, agent: Option<&str>) -> Result<InProcessHost, HostError> {
+        let computer = Administrator::read()?;
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
         // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
         let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
-        let mut composition = Composition::workspace()
-            .map_err(|e| HostError::bus(&e))?
-            .with_capture_policy(capture_policy_from_settings());
-        composition.set_folder_files(FolderFiles::of_computer(user.clone()));
-        let mut session = InProcessHost::build(Arc::new(host), kind, agent, roots_from_settings(), composition)?;
-        if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
-            session.composition.set_catalog_path(path);
+        let mut composition =
+            Composition::workspace().map_err(|e| HostError::bus(&e))?.with_capture_policy(capture_policy(&computer));
+        if kind == PortKind::Cli {
+            composition.set_one_command();
         }
+        let roots = crate::folders::live_roots(&computer, user.clone(), kind == PortKind::Mcp);
+        let mut session = InProcessHost::build(Arc::new(host), kind, agent, roots, composition)?;
         if let Some(folder) = user.as_deref().and_then(Path::parent) {
             session.catalog_settings = Some(folder.join("catalog-settings"));
             session.set_recent_projects(folder.join(crate::lifecycle::RECENT_FILE))?;
         }
+        // Without a folder of the user nothing of theirs is stored, but what the administrator says counts.
+        let files = SettingsFiles::of_computer(user, &computer).map_err(|e| HostError::bus(&e))?;
+        session.composition.set_catalog_path(files.catalog_path());
+        session.display_units = files.display_units().unwrap_or_else(|why| (Units::default(), vec![why]));
+        session = session.with_settings_files(files)?;
+        session.stop = computer.stop;
+        session.machine_not_read = computer.not_read;
+        session.machine_ignored = computer.ignored;
         Ok(session)
     }
 
@@ -445,8 +471,12 @@ impl InProcessHost {
         roots: Roots,
         composition: Composition,
     ) -> Result<InProcessHost, HostError> {
-        let composition = composition.with_roots(roots.clone());
+        let hidden = kind == PortKind::Mcp && roots.refusal().is_some();
+        let roots = if hidden { Roots::refused(crate::managed::FOR_AN_AGENT) } else { roots };
+        let mut composition = composition.with_roots(roots.clone());
+        composition.set_port(kind);
         let no_project = composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
+        let asks_a_person = host.asks_a_person();
         let label =
             SessionId::new(&process_label()).map_err(|e| HostError::bus(&invariant(&format!("port label: {e:?}"))))?;
         let port = match agent {
@@ -474,8 +504,57 @@ impl InProcessHost {
             composition,
             roots,
             catalog_settings: None,
+            stop: None,
+            machine_not_read: false,
+            machine_ignored: Vec::new(),
+            display_units: Default::default(),
+            asks_a_person,
             desk: Box::new(Quiet),
         })
+    }
+
+    /// What the command line adds to a refusal. A folder is named by its handle and not by its path.
+    pub(crate) fn advice(&self) -> Advice {
+        let folder = |root: &Root| {
+            let what = if root.kind() == RootKind::Export { "for reading and writing" } else { "for reading" };
+            format!("root:{}/ ({what})", root.id().as_str())
+        };
+        // With settings that are not used, the reason is said elsewhere, and it is not that there is none.
+        let known = self.roots.refusal().is_none();
+        Advice { folders: known.then(|| self.roots.iter().map(folder).collect()), asks_a_person: self.asks_a_person }
+    }
+
+    /// Whether no command runs but those that show a person why ([`InProcessHost::for_process`]).
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_some()
+    }
+
+    /// The refusal of whatever changes something, while [`InProcessHost::is_stopped`].
+    pub(crate) fn check_running(&self) -> Result<(), ApiError> {
+        match self.stop.as_ref().map(|s| s.error(self.kind)) {
+            Some(HostError::Store { detail, .. }) => {
+                let refused = BusError::Precondition(PreconditionReason::False, Detail::new(&detail));
+                Err(to_api_error(&refused, ApiStage::Session).unwrap_or_else(|_| self.closed.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The units in which the user of this process reads results, and what to tell them if a setting of
+    /// these is not used.
+    pub fn display_units(&self) -> (Units, &[String]) {
+        (self.display_units.0, &self.display_units.1)
+    }
+
+    /// What in the machine settings is ignored, for a person to read.
+    pub fn machine_ignored(&self) -> &[String] {
+        &self.machine_ignored
+    }
+
+    /// Whether there is a machine file on a system where none is read yet (Windows, D-101): whoever
+    /// wrote it has to be told that it locks nothing.
+    pub fn machine_file_not_read(&self) -> bool {
+        self.machine_not_read
     }
 
     /// Who watches the programs this session runs and answers their operator steps; default:
@@ -552,9 +631,23 @@ impl InProcessHost {
         Ok(self)
     }
 
+    /// The settings files of the user and the computer. The embedding host supplies them; no
+    /// parameter can name one. Only before the session is used. Changes also need the user's own
+    /// journal ([`InProcessHost::with_catalog_settings`]).
+    pub fn with_settings_files(mut self, files: SettingsFiles) -> Result<Self, HostError> {
+        let files = files.with_journal(self.catalog_settings.clone());
+        self.composition.set_settings(Some(Arc::new(files)));
+        self.compose_again()?;
+        Ok(self)
+    }
+
     fn set_recent_projects(&mut self, path: PathBuf) -> Result<(), HostError> {
         self.composition.set_recent_projects(path);
-        // The bus without a project was composed before the file was known.
+        self.compose_again()
+    }
+
+    /// The bus without a project was composed before a file was known.
+    fn compose_again(&mut self) -> Result<(), HostError> {
         let bus = self.composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
         if self.project.is_none() {
             let port = self.port.as_mut().ok_or_else(|| HostError::Bus(self.closed.clone()))?;
@@ -567,7 +660,7 @@ impl InProcessHost {
     /// The embedding host supplies its trusted per-user settings directory.
     /// There is no command parameter that can override this location.
     pub fn with_catalog_settings(mut self, directory: PathBuf) -> Self {
-        self.composition.set_catalog_path(directory.with_extension("sqlite"));
+        self.composition.set_catalog_path(Ok(directory.with_extension("sqlite")));
         self.catalog_settings = Some(directory);
         self
     }
@@ -598,6 +691,9 @@ impl InProcessHost {
                 PreconditionReason::False,
                 Detail::new("a project is already open"),
             )));
+        }
+        if let Some(stop) = &self.stop {
+            return Err(stop.error(self.kind));
         }
         let Some(port) = self.port.as_ref() else { return Err(HostError::Bus(self.closed.clone())) };
         let raw = matches!(project, ProjectRef::RawPath(_));
@@ -705,12 +801,16 @@ impl InProcessHost {
     }
 
     pub(crate) fn into_settings_transport(self) -> Result<HostTransport, HostError> {
+        if let Some(stop) = &self.stop {
+            return Err(stop.error(self.kind));
+        }
         let warnings = self.composition.warnings().clone();
         let (port, closed, project) = self.split();
         let mut port = port.ok_or(HostError::Bus(closed.error))?;
         let bus = port.settings_bus()?;
         port.port.attach(bus).map_err(HostError::Bus)?;
         port.on_settings = true;
+        port.stays = true;
         Ok(HostTransport {
             transport: InProcTransport::new(Box::new(port), Box::new(SystemKeySource::new())),
             project,
@@ -728,6 +828,7 @@ impl InProcessHost {
             composition,
             no_project,
             catalog_settings,
+            stop,
             desk,
             roots,
             ..
@@ -744,6 +845,8 @@ impl InProcessHost {
             roots,
             settings: None,
             on_settings: false,
+            stays: false,
+            stop,
             desk,
             unavailable: closed,
         });
@@ -764,6 +867,9 @@ struct ScopedPort {
     roots: Roots,
     settings: Option<crate::compose::ComposedProject>,
     on_settings: bool,
+    /// The whole session is one on the user's journal, for a person who confirmed there.
+    stays: bool,
+    stop: Option<Stop>,
     desk: Box<dyn RunDesk>,
     unavailable: ApiError,
 }
@@ -780,10 +886,21 @@ impl ScopedPort {
             .ok_or_else(|| HostError::Internal("user settings directory unavailable".into()))?;
         let places = [("your settings".to_owned(), root.as_path())];
         let opened = open_settings(root).map_err(|e| crate::room::of_opening(e, &places))?;
-        let settings = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?;
+        let settings = self.composition.compose_user_journal(opened).map_err(|e| HostError::bus(&e))?;
         let bus = settings.bus().clone();
         self.settings = Some(settings);
         Ok(bus)
+    }
+}
+
+impl ScopedPort {
+    /// Moves the port back to the project, or to none.
+    fn on_ordinary(&mut self) -> Result<(), ApiError> {
+        if self.on_settings {
+            self.port.attach(self.ordinary.clone())?;
+            self.on_settings = false;
+        }
+        Ok(())
     }
 }
 
@@ -815,13 +932,35 @@ impl BusPort for ScopedPort {
 
 impl ScopedPort {
     fn answer(&mut self, call: &BusCall) -> ApiReply {
+        if let Some(refused) =
+            self.stop.as_ref().and_then(|s| s.refuses(call.command.as_str(), self.port.channel().kind))
+        {
+            return ApiReply::Failed(
+                to_api_error(&refused, ApiStage::Route).unwrap_or_else(|_| self.unavailable.clone()),
+            );
+        }
+        let changes = crate::settings::goes_to_the_user(call, self.port.principal_kind());
         // The catalog belongs to the person and holds the results of every project they registered. An agent
         // works in the one project it was started for: its call stays there, where the bus does not know
         // the command (D-035).
         let user = self.port.principal_kind() != PrincipalKind::Agent
             && crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str())
-            // The folders of the user are for everybody whom the user lets work here (D-131).
-            || crate::folders::WRITES.contains(&call.command.as_str());
+            || changes;
+        // What is refused, and a dry run, are answered where nothing is opened or made for them. The folders
+        // of the user are for everybody whom the user lets work here (D-131), also beside a project that is
+        // open for reading, whose bus would refuse them.
+        if changes && !self.stays && !crate::folders::WRITES.contains(&call.command.as_str()) {
+            let dry =
+                self.on_ordinary().and_then(|()| match self.port.call(&BusCall { dry_run: true, ..call.clone() }) {
+                    ApiReply::Failed(error) => Err(error),
+                    reply => Ok(reply),
+                });
+            match dry {
+                Err(error) => return ApiReply::Failed(error),
+                Ok(reply) if call.dry_run => return reply,
+                Ok(_) => {}
+            }
+        }
         if user != self.on_settings {
             let bus = if user {
                 match self.settings_bus() {
@@ -858,20 +997,9 @@ impl ScopedPort {
             }
         }
         let reply = crate::capture::session::unattached(reply, &failed);
-        // The file of the user's settings follows their journal.
-        let reply = match self.composition.folders().finish(matches!(reply, ApiReply::Committed { .. })) {
-            Ok(note) => {
-                note.into_iter().for_each(|note| self.composition.warnings().note(note));
-                reply
-            }
-            Err(e) => {
-                ApiReply::Failed(to_api_error(&e, ApiStage::Session).unwrap_or_else(|_| self.unavailable.clone()))
-            }
-        };
         // Only one program at a time has the user's journal open. An app or an assistant that runs all day
-        // must not keep it. A port with a grant recorded there cannot leave it.
-        if self.on_settings && self.port.attach(self.ordinary.clone()).is_ok() {
-            self.on_settings = false;
+        // must not keep it. If the port cannot go back now, the next call says so: what this one did stays done.
+        if self.on_settings && !self.stays && self.on_ordinary().is_ok() {
             self.settings = None;
         }
         reply

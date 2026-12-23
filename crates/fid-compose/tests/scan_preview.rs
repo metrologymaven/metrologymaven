@@ -146,6 +146,7 @@ fn viewport_bins_match_a_cancellable_project_command_and_are_cached() {
     );
     maps.set_colormap_json(&key, include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
     let snapshot = Arc::new(Snapshot {
+        buried: Default::default(),
         project,
         color_maps: BTreeMap::from([(field, maps.get(&key).unwrap().clone())]),
         map_order: vec![field],

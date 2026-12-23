@@ -51,7 +51,7 @@ The alternative wall-thickness definition: at each surface point, the diameter o
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/thk_step_plate` (seed 59), when `fid compare thickness-wall --method sphere --max-thickness 0.01` runs, then points at least 3 mm from a step and from the outer rim report 2.000, 3.000 and 4.000 mm within 1 µm, and the headline minimum of the whole plate is 2.000 mm within 1 µm.
+- **AC-1** Given fixture `fixtures/scan/thk_step_plate` (seed 59), when `fid compare thickness-wall --method sphere --max-thickness 10mm` runs, then points at least 3 mm from a step and from the outer rim report 2.000, 3.000 and 4.000 mm within 1 µm, and the headline minimum of the whole plate is 2.000 mm within 1 µm.
 - **AC-2** Given fixture `fixtures/scan/thk_sphere_shell` (hollow sphere, outer radius 50 mm, inner 47 mm), every outer-surface point reports 3.000 mm ± 1 µm.
 - **AC-3** Given fixture `fixtures/scan/thk_rib` (a 1 mm rib on a 5 mm base), points on the rib flank report 1.0 mm ± 2 µm while the ray method at 30° tilt over-reports; the test documents both.
 - **AC-4** Given `--max-thickness 0.0025` on the stepped plate, the 3 and 4 mm regions are `NO_MATCH`.

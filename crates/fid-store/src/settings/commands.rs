@@ -30,10 +30,11 @@ use super::decl::SettingsRegistry;
 use super::files::{remove_created, value_bytes, FileStore};
 use super::resolve::{lookup, resolve, Loads, Lookup, Sources};
 use super::table::ProjectValues;
-use super::{is_valid_key, ActivityLog, Scope, SettingsError, Source, KEY_PATTERN, MAX_KEY_BYTES};
+use super::{is_valid_key, ActivityLog, Scope, SettingsError, Source, WarningReason, KEY_PATTERN, MAX_KEY_BYTES};
 use fid_canon::{parse_with_limits, CValue};
 use fid_registry::{fid_command, fid_commands, FidSchema, Surface};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// The folders that a user allows (D-131), declared by `fid-bus`.
 const OWN_FOLDERS_KEY: &str = "bus.own_folders";
@@ -173,6 +174,26 @@ pub struct ListValuesParams {
     pub scope: Option<Scope>,
 }
 
+/// A stored value that a read did not use, and why ([`super::WarningReason`]).
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredValue {
+    pub scope: Scope,
+    #[fid(max_length = 32)]
+    pub reason: String,
+    /// Why the whole file is not used, if that is known.
+    #[fid(max_length = 1024)]
+    pub detail: Option<String>,
+}
+
+/// The file of the administrator that locks a value.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct LockedBy {
+    #[fid(max_length = 1024)]
+    pub file: String,
+    #[fid(pattern = "^sha256:[0-9a-f]{64}$")]
+    pub sha256: String,
+}
+
 /// One row of `settings.list_values@1`.
 #[derive(FidSchema, Debug, Clone, PartialEq)]
 pub struct ListedValue {
@@ -185,6 +206,16 @@ pub struct ListedValue {
     #[fid(min_items = 1, max_items = 3)]
     pub allowed_scopes: Vec<Scope>,
     pub admin: bool,
+    /// Stored values of this key that are not used because they are not valid; absent if none.
+    #[fid(min_items = 1, max_items = 3)]
+    pub ignored: Option<Vec<IgnoredValue>>,
+    /// The file that locks the value, for a value of the source `managed`; not for an agent.
+    pub locked_by: Option<LockedBy>,
+    /// `differs` when the settings file does not hold what the last journaled change says: somebody
+    /// changed the file, or a change was cut off. `unreadable` when nobody can tell. The file is
+    /// what counts. Absent otherwise.
+    #[fid(max_length = 16)]
+    pub journal: Option<String>,
 }
 
 /// Parameters of `settings.set_value@1` and `settings.set_admin_value@1`.
@@ -235,14 +266,31 @@ fn text(s: &str) -> CValue {
 
 impl ListedValue {
     pub fn to_value(&self) -> CValue {
-        obj(vec![
+        let mut pairs = vec![
             ("admin", CValue::Bool(self.admin)),
             ("allowed_scopes", CValue::Arr(self.allowed_scopes.iter().map(|s| text(s.as_str())).collect())),
             ("default", self.default.0.clone()),
             ("key", text(&self.key)),
             ("source_scope", text(self.source_scope.as_str())),
             ("value", self.value.0.clone()),
-        ])
+        ];
+        if let Some(rows) = &self.ignored {
+            let row = |r: &IgnoredValue| {
+                let detail = r.detail.iter().map(|d| ("detail", text(d)));
+                obj([("reason", text(&r.reason)), ("scope", text(r.scope.as_str()))]
+                    .into_iter()
+                    .chain(detail)
+                    .collect())
+            };
+            pairs.push(("ignored", CValue::Arr(rows.iter().map(row).collect())));
+        }
+        if let Some(by) = &self.locked_by {
+            pairs.push(("locked_by", obj(vec![("file", text(&by.file)), ("sha256", text(&by.sha256))])));
+        }
+        if let Some(journal) = &self.journal {
+            pairs.push(("journal", text(journal)));
+        }
+        obj(pairs)
     }
 }
 
@@ -383,6 +431,36 @@ impl ChangeEntry {
         branch: Option<String>,
     ) -> ChangeEntry {
         ChangeEntry { command, key, scope, value, previous, principal, branch }
+    }
+
+    /// Reads what [`ChangeEntry::to_value`] gave back from a committed entry.
+    pub fn from_value(v: &CValue) -> Result<ChangeEntry, SettingsError> {
+        let o = members(v, &["branch", "command", "key", "previous", "principal", "scope", "value"])?;
+        let text = |k: &str| match o.get(k) {
+            Some(CValue::Str(s)) => Ok(s.as_str()),
+            _ => Err(SettingsError::Validation(format!("{k} is a string"))),
+        };
+        let command = [SET_VALUE, RESET_VALUE, SET_ADMIN_VALUE, crate::privacy::SET_TELEMETRY_CONSENT]
+            .into_iter()
+            .find(|c| text("command") == Ok(*c))
+            .ok_or_else(|| invalid("command is not a settings change"))?;
+        let value = o.get("value").cloned();
+        if value.is_some() == (command == RESET_VALUE) {
+            return Err(invalid("a set carries a value and a reset none"));
+        }
+        let entry = ChangeEntry {
+            command,
+            key: key_param(&o)?,
+            scope: scope_param(&o)?,
+            value,
+            previous: o.get("previous").cloned(),
+            principal: PrincipalKind::parse(text("principal")?).ok_or_else(|| invalid("unknown principal kind"))?,
+            branch: match o.get("branch") {
+                None => None,
+                Some(_) => Some(text("branch")?.to_string()),
+            },
+        };
+        Ok(entry)
     }
 
     /// The command ID, e.g. `settings.set_value@1` (also the journal event type).
@@ -532,6 +610,26 @@ fn change(
     scope: Scope,
     value: Option<&CValue>,
 ) -> Result<(Option<CValue>, Option<CValue>), SettingsError> {
+    let (entry, target, created) = plan(ctx, command, key, scope, value)?;
+    if let Err(e) = ctx.journal.commit(&target, &entry) {
+        remove_created(&created);
+        return Err(SettingsError::Journal(e));
+    }
+    if let Some(file) = ctx.file(scope) {
+        file.write_value(key, entry.value())?;
+    }
+    Ok((entry.previous, entry.value))
+}
+
+/// Every check of a change, and the entry it would commit. Nothing is written but directories
+/// that [`FileStore::check_writable`] made for its probe, which are returned.
+fn plan(
+    ctx: &SettingsCtx<'_>,
+    command: &'static str,
+    key: &str,
+    scope: Scope,
+    value: Option<&CValue>,
+) -> Result<(ChangeEntry, JournalTarget, Vec<PathBuf>), SettingsError> {
     // 1. Declared key.
     let decl = ctx.registry.get(key).ok_or_else(|| SettingsError::UnknownKey(format!("no setting {key}")))?;
     // Dedicated-command guard (CORE.STO.PRIV): telemetry consent is written only through
@@ -549,11 +647,20 @@ fn change(
              settings.add_folder@1 and settings.remove_folder@1"
         )));
     }
+    if ctx.machine.managed(key).is_some() {
+        return Err(locked(key));
+    }
     // 2. Admin flag (REQ-005, REQ-006).
     let admin_command = command == SET_ADMIN_VALUE;
     if decl.admin() && !admin_command {
+        // Whoever follows the answer must not write a value that stops every command.
+        if let Some(Err(e)) = value.map(|v| validate_value(decl.schema(), v)) {
+            let why = format!("{key} is an admin setting, and this value fails its schema {e}; nothing was changed");
+            return Err(SettingsError::AdminSetting(why));
+        }
         return Err(SettingsError::AdminSetting(format!(
-            "{key} is an admin setting; it changes only through {SET_ADMIN_VALUE}"
+            "{key} is an admin setting: {}",
+            ctx.machine.by_hand(key, value, decl.allows(Scope::Machine))
         )));
     }
     if admin_command && !decl.admin() {
@@ -605,7 +712,7 @@ fn change(
             Some(p) => JournalTarget::Project { branch: p.branch.clone() },
         },
         Scope::User | Scope::Machine => {
-            created = ctx.file(scope).ok_or_else(|| invalid("no file store"))?.check_writable()?;
+            created = ctx.file(scope).ok_or_else(|| invalid("no file store"))?.check_writable((key, value.as_ref()))?;
             JournalTarget::UserSettings
         }
     };
@@ -631,14 +738,42 @@ fn change(
             JournalTarget::UserSettings => None,
         },
     };
-    if let Err(e) = ctx.journal.commit(&target, &entry) {
-        remove_created(&created);
-        return Err(SettingsError::Journal(e));
-    }
-    if let Some(file) = ctx.file(scope) {
-        file.write_value(key, value.as_ref())?;
-    }
-    Ok((previous, value))
+    Ok((entry, target, created))
+}
+
+/// The refusal to change what an administrator locked.
+pub fn locked(key: &str) -> SettingsError {
+    SettingsError::ScopeNotWritable(format!("{key} is locked by the administrator of this computer"))
+}
+
+/// The entry of a change and the result of its command, for a host that commits the entry itself
+/// (the bus). It makes every check of [`set_value`], [`reset_value`] and [`set_admin_value`] and
+/// changes nothing; `ctx.journal` is not used. For a file scope the host calls
+/// [`FileStore::apply`] with the entry once it is committed.
+pub fn plan_change(
+    ctx: &SettingsCtx<'_>,
+    command: &str,
+    params: &CValue,
+) -> Result<(ChangeEntry, CValue), SettingsError> {
+    let (command, key, scope, value) = match command {
+        SET_VALUE | SET_ADMIN_VALUE => {
+            let p = SetValueParams::from_value(params)?;
+            (if command == SET_VALUE { SET_VALUE } else { SET_ADMIN_VALUE }, p.key, p.scope, Some(p.value.0))
+        }
+        RESET_VALUE => {
+            let p = ResetValueParams::from_value(params)?;
+            (RESET_VALUE, p.key, p.scope, None)
+        }
+        _ => return Err(invalid("not a settings change")),
+    };
+    let (entry, _, created) = plan(ctx, command, &key, scope, value.as_ref())?;
+    remove_created(&created);
+    let previous = entry.previous.clone().map(SettingValue);
+    let result = match &entry.value {
+        Some(v) => SetValueResult { key, scope, value: SettingValue(v.clone()), previous }.to_value(),
+        None => ResetValueResult { key, scope, previous }.to_value(),
+    };
+    Ok((entry, result))
 }
 
 // ------------------------------------------------------------------ commands
@@ -680,13 +815,35 @@ pub fn list_values(ctx: &SettingsCtx<'_>, params: ListValuesParams) -> Result<Ve
     let mut rows = Vec::with_capacity(values.len());
     for r in values {
         let Some(decl) = ctx.registry.get(&r.key) else { continue };
+        let mut ignored: Vec<IgnoredValue> = warnings
+            .iter()
+            .filter(|w| w.key.as_deref() == Some(r.key.as_str()))
+            .map(|w| IgnoredValue { scope: w.scope, reason: w.reason.code().to_string(), detail: None })
+            .collect();
+        // Of a file that is not read nobody knows what it says about this key, unless it is locked.
+        for w in warnings.iter().filter(|w| w.key.is_none() && w.reason == WarningReason::Unreadable) {
+            // A lock holds whatever scopes the key allows.
+            let locked = w.scope == Scope::Machine && ctx.machine.locks_unknown().is_some();
+            if r.source != Source::Managed && (locked || decl.allows(w.scope)) {
+                let detail = if w.scope == Scope::Machine { ctx.machine.refusal() } else { None };
+                let detail = detail.map(|d| d.chars().take(1024).collect());
+                ignored.push(IgnoredValue { scope: w.scope, reason: w.reason.code().to_string(), detail });
+            }
+        }
+        let locked_by = ctx.machine.file_digest().filter(|_| r.source == Source::Managed).map(|digest| LockedBy {
+            file: ctx.machine.path().display().to_string(),
+            sha256: digest.as_str().to_string(),
+        });
         rows.push(ListedValue {
+            locked_by,
             key: r.key,
             value: SettingValue(r.value),
             source_scope: r.source,
             default: SettingValue(decl.default_value().clone()),
             allowed_scopes: decl.scopes().collect(),
             admin: decl.admin(),
+            ignored: (!ignored.is_empty()).then_some(ignored),
+            journal: None,
         });
     }
     Ok(rows)
@@ -743,7 +900,8 @@ pub fn reset_value(ctx: &SettingsCtx<'_>, params: ResetValueParams) -> Result<Re
     id = "settings.set_admin_value",
     major = 1,
     title = "Set an admin setting value",
-    description = "Sets an admin setting (machine limits, approved roots, security). Human principals only.",
+    description = "Does not change the setting: an administrator writes it by hand. The answer names the file \
+                   and the line.",
     side_effect = A0,
     mcp_projection = Never,
     determinism = D0,

@@ -482,6 +482,16 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
     lines
 }
 
+/// That results are missing because somebody deleted them.
+fn deleted_fact(data: &Data) -> Option<String> {
+    let n = data.deleted.len();
+    let names = names(data.deleted.iter().map(|(i, _)| (Some(i.name.as_str()), None)), n, "values");
+    let were = if n == 1 { "was deleted" } else { "were deleted" };
+    (n > 0).then(|| {
+        format!("{} {were} and {} missing here: {names}.", count(n, "result"), if n == 1 { "is" } else { "are" })
+    })
+}
+
 /// One name if there is one, or how many there are.
 fn one_of(names: BTreeSet<&str>, plural: &str, none: &str) -> String {
     match (names.first(), names.len()) {
@@ -681,10 +691,11 @@ pub(super) fn add(
         (true, true) => "All values, and where they come from",
     };
     blocks.add_text("subject", &subject(data, run, state))?;
-    let known = !data.values.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
+    let known = !(data.values.is_empty() && data.deleted.is_empty()) || data.files.iter().any(|f| f.skipped_count > 0);
     let mut first = run.map(RunPart::first).unwrap_or_default();
     first.extend(comparisons.first());
     first.extend(points.first());
+    first.extend(deleted_fact(data));
     first.extend(left_out::lines(&data.left_out, true));
     first.extend(first_facts(&data.values, &data.files));
     let undecided = |what| match uncertain(&data.values) {
@@ -726,6 +737,23 @@ pub(super) fn add(
         blocks.add_table("skipped", &header, rows)?;
         if left > 0 {
             blocks.add_text("skipped.more", &format!("{} not listed here.", count(left, "more row")))?;
+        }
+    }
+    if !data.deleted.is_empty() {
+        blocks.add_text("deleted.heading", "Deleted from this project")?;
+        let mut header = vec!["Characteristic", "Value"];
+        header.extend(stages.map(|_| "Stage"));
+        header.push("Reason");
+        let row = |(i, reason): &(Value, String)| {
+            let mut row = vec![cell(&i.name), number(&i.value)];
+            row.extend(stages.map(|labels| cell(labels.get(&i.stage).map_or("", String::as_str))));
+            row.push(cell(reason));
+            row
+        };
+        blocks.add_table("deleted", &header, data.deleted.iter().take(MAX_FIRST).map(row).collect())?;
+        if data.deleted.len() > MAX_FIRST {
+            let more = count(data.deleted.len() - MAX_FIRST, "more deleted result");
+            blocks.add_text("deleted.more", &format!("{more} not listed here."))?;
         }
     }
     let above = std::mem::take(&mut blocks.made);

@@ -223,6 +223,25 @@ impl EdgeIndex {
         Ok(true)
     }
 
+    /// Removes all of `gone` in whatever order they depend on each other, and says which of them
+    /// something else still depends on; those stay, and so does what they are made from. An element
+    /// that is not in the index is passed over.
+    pub fn remove_all(&mut self, gone: &BTreeSet<EntityId>) -> Result<BTreeSet<EntityId>, EdgeError> {
+        let mut left: BTreeSet<EntityId> = gone.iter().filter(|e| self.contains(e)).copied().collect();
+        let mut next: Vec<EntityId> = left.iter().copied().collect();
+        while let Some(element) = next.pop() {
+            if !left.contains(&element) {
+                continue;
+            }
+            let inputs: Vec<EntityId> = self.inputs_of(&element).into_iter().flatten().copied().collect();
+            if self.remove_leaf(&element)? {
+                left.remove(&element);
+                next.extend(inputs);
+            }
+        }
+        Ok(left)
+    }
+
     /// Every edge as `(input, element)`, ascending by input then element.
     pub fn edges(&self) -> impl Iterator<Item = (EntityId, EntityId)> + '_ {
         self.forward.iter().flat_map(|(input, deps)| deps.iter().map(move |d| (*input, *d)))

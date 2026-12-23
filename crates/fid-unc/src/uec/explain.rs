@@ -228,6 +228,7 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
     }
     let statement = &in_force.statement;
     let class = statement.class();
+    let shown = in_force.shown();
     let mut out = Explanation {
         result: result.to_owned(),
         label: NOT_EVALUATED.to_owned(),
@@ -240,10 +241,10 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
         contributors_not_stated: class != EvidenceClass::Uec0
             && !statement.is_claimed()
             && statement.contributors().is_empty(),
-        calculated_not_used: in_force.not_used.as_ref().map(InForceRow::of),
-        declared_not_used: in_force.declared_not_used.as_ref().map(InForceRow::of),
-        replaced: in_force.replaced.as_ref().map(InForceRow::of),
-        warnings: in_force.warnings(),
+        calculated_not_used: shown.calculated_not_used,
+        declared_not_used: shown.declared_not_used,
+        replaced: shown.replaced,
+        warnings: shown.warnings,
         same_value_from: Vec::new(),
     };
     if class == EvidenceClass::Uec0 {

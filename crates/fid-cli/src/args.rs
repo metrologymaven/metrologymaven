@@ -5,7 +5,7 @@
 //!
 //! | Declared | Text |
 //! |---|---|
-//! | `x-quantity` | a decimal with a unit, `12.700mm` or `12.700 mm` |
+//! | `x-quantity` | a decimal with a unit, `12.700mm` or `12.700 mm`; a length, an area or an angle of zero needs none |
 //! | `x-quantity` of kind `dimensionless` | a decimal; its one unit, `1`, may be left out |
 //! | text only | taken as it is |
 //! | boolean only | `true` or `false`; the flag alone is `true` |
@@ -43,6 +43,11 @@ pub const UNITS: [(&str, &[&str]); 5] = [
 
 /// The kind of pure numbers. It has one unit, so a number without one can mean nothing else (REQ-007).
 const PURE: (&str, &str) = ("dimensionless", "1");
+
+/// The kinds of which zero needs no unit (REQ-008), each with the unit that is sent for it and with the
+/// units that a message proposes for any other number.
+const ZERO: [(&str, &str, &[&str]); 3] =
+    [("angle", "rad", &["deg", "rad"]), ("area", "m2", &["mm2", "m2"]), ("length", "m", &["mm", "in"])];
 
 /// Longest part of a typed text that a message repeats, in characters.
 const SHOWN_CHARS: usize = 60;
@@ -86,10 +91,18 @@ impl ArgParser for Args<'_> {
                 .split(',')
                 .map(|part| {
                     let item = part.trim();
+                    let numbers = param.items.as_ref().is_some_and(|i| !i.accepts.names().contains(&"string"));
                     if item.is_empty() {
-                        return Err(usage(format!("parameter `{}` has an empty list item", param.name)));
+                        let like = if numbers { "; write a list as `1,2,3`" } else { "" };
+                        return Err(usage(format!("parameter `{}` has an empty list item{like}", param.name)));
                     }
-                    self.parse_value(param, item)
+                    self.parse_value(param, item).map_err(|mut why| {
+                        if let Some(e) = why.error.as_mut().filter(|_| numbers) {
+                            e.message
+                                .push_str("; a list is written with commas, each value with its unit if it has one");
+                        }
+                        why
+                    })
                 })
                 .collect(),
             Some(ArrayInput::JsonFile) => {
@@ -115,6 +128,20 @@ impl ArgParser for Args<'_> {
             }
             None => self.parse_value(param, raw).map(|item| vec![item]),
         }
+    }
+
+    fn read_file(&mut self, source: &str) -> Result<CValue, Box<Envelope>> {
+        if !is_handle(source) {
+            return Err(usage(format!(
+                "give the value as JSON, or a file as a handle such as `root:in/value.json`, not {}",
+                shown(source)
+            )));
+        }
+        let file = self.handles.open_array(source).map_err(|why| cannot_read(source, &why))?;
+        let mut bytes = Vec::new();
+        let limit = u64::try_from(MAX_OBJECT_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+        file.take(limit).read_to_end(&mut bytes).map_err(|e| cannot_read(source, &e.to_string()))?;
+        read_json(&bytes).map_err(|fault| fault.refusal(CLI_COMMAND_ID, source))
     }
 
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {
@@ -166,7 +193,7 @@ pub(crate) fn escaped(text: &str, most: usize) -> String {
 
 /// The decimal and the unit of `raw`, both exactly as typed. The number is read as far as it
 /// goes: `[+-]?\d+(\.\d+)?([eE][+-]?\d+)?`, the grammar of the bus, then spaces, then the unit.
-fn split_quantity(raw: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_quantity(raw: &str) -> Option<(&str, &str)> {
     let bytes = raw.as_bytes();
     let digits = |from: usize| bytes.iter().skip(from).take_while(|b| b.is_ascii_digit()).count();
     let sign = |at: usize| usize::from(matches!(bytes.get(at), Some(b'+' | b'-')));
@@ -203,22 +230,56 @@ fn is_invisible(c: char) -> bool {
     !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1
 }
 
-fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<CValue, String> {
+/// The unit that is sent for a decimal without one, if it is zero, which is the same in every unit.
+/// Otherwise what to type, as `. Say the unit: 0.1mm or 0.1in`: it is not guessed, neither as SI nor as
+/// the unit that the user has set, because the same script must mean the same for everyone.
+pub(crate) fn without_unit(value: &str, kind: &str) -> Result<&'static str, String> {
+    let Some((_, unit, proposed)) = ZERO.iter().find(|(k, ..)| *k == kind) else { return Err(String::new()) };
+    // Whatever the exponent is. The bus has its own limits for that.
+    let digits = value.split(['e', 'E']).next().unwrap_or_default();
+    if digits.contains('0') && !digits.contains(|c: char| ('1'..='9').contains(&c)) {
+        return Ok(unit);
+    }
+    // A number that a message would cut is not repeated: what is proposed can be typed.
+    let value = if value.len() <= SHOWN_CHARS { value } else { "0.1" };
+    let forms: Vec<String> = proposed.iter().map(|unit| format!("{value}{unit}")).collect();
+    Err(format!(". Say the unit: {}", forms.join(" or ")))
+}
+
+fn sent(value: &str, unit: &str) -> CValue {
+    CValue::Obj(BTreeMap::from([
+        ("unit".to_string(), CValue::Str(unit.to_string())),
+        ("value".to_string(), CValue::Str(value.to_string())),
+    ]))
+}
+
+pub(crate) fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<CValue, String> {
     let accepted = || match (UNITS.iter().find(|(k, _)| *k == kind), declared_unit) {
+        (Some(("area", _)), _) => "accepted units: cm2, ft2, in2, m2, mm2, um2".to_string(),
         (Some((_, units)), _) => format!("accepted units: {}", units.join(", ")),
         (None, Some(unit)) => format!("declared unit: {unit}"),
         (None, None) => "its declaration names no unit".to_string(),
     };
     // Not where the manifest declares another unit for the kind than this program knows.
     let pure = kind == PURE.0 && matches!(declared_unit, None | Some("1"));
+    let raw = &crate::written::letters(raw);
+    // The bus knows square metres only, and takes a number in them.
+    let area = split_quantity(raw).filter(|(_, unit)| kind == "area" && !unit.is_empty() && *unit != "m2");
+    if let Some(value) = area.and_then(|(value, unit)| crate::written::in_square_metres(value, unit)) {
+        return Ok(sent(&value, "m2"));
+    }
     match split_quantity(raw).map(|(value, unit)| (value, if unit.is_empty() && pure { PURE.1 } else { unit })) {
-        Some((value, "")) => Err(format!("{} has no unit ({kind}; {})", shown(value), accepted())),
-        Some((value, unit)) => Ok(CValue::Obj(BTreeMap::from([
-            ("unit".to_string(), CValue::Str(unit.to_string())),
-            ("value".to_string(), CValue::Str(value.to_string())),
-        ]))),
+        Some((value, "")) => match without_unit(value, kind) {
+            Ok(unit) => Ok(sent(value, unit)),
+            Err(advice) => Err(format!("{} has no unit{advice} ({kind}; {})", shown(value), accepted())),
+        },
+        Some((value, unit)) => Ok(sent(value, unit)),
         None if pure => Err(format!("{} is not a decimal number ({kind}; {})", shown(raw), accepted())),
-        None => Err(format!("{} is not a decimal number with a unit ({kind}; {})", shown(raw), accepted())),
+        None => {
+            let such = crate::written::such_as(kind);
+            let such = if such.is_empty() { String::new() } else { format!(", such as {such}") };
+            Err(format!("{} is not a decimal number with a unit{such} ({kind}; {})", shown(raw), accepted()))
+        }
     }
 }
 

@@ -28,6 +28,7 @@
           "type": "string"
         },
         "unit": {
+          "description": "The unit of the lengths in this call that are plain numbers, such as mm or in. A length that has its own unit keeps it.",
           "type": "string"
         },
         "translate": {
@@ -49,7 +50,8 @@
             },
             "minItems": 3,
             "maxItems": 3
-          }
+          },
+          "description": "The three rows of the rotation matrix, as plain numbers without a unit."
         }
       }
     },
@@ -381,27 +383,112 @@
       ],
       "properties": {
         "primary": {
+          "description": "The points of the primary direction, at least 3. Each has `point`, the ID of a hit or of a point set with one point, and, unless it is a hit that has them, its `nominal` place [x, y, z] and its `direction` [x, y, z]. Plain numbers of a place are in the unit that `unit` names, or metres without it.",
           "type": "array",
           "items": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "point"
+            ],
+            "properties": {
+              "point": {
+                "type": "string",
+                "description": "The ID of a hit or of a point set with one point."
+              },
+              "nominal": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "length"
+                }
+              },
+              "direction": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "dimensionless"
+                }
+              }
+            }
           }
         },
         "secondary": {
+          "description": "The points of the secondary direction, at least 2. Each has `point`, the ID of a hit or of a point set with one point, and, unless it is a hit that has them, its `nominal` place [x, y, z] and its `direction` [x, y, z]. Plain numbers of a place are in the unit that `unit` names, or metres without it.",
           "type": "array",
           "items": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "point"
+            ],
+            "properties": {
+              "point": {
+                "type": "string",
+                "description": "The ID of a hit or of a point set with one point."
+              },
+              "nominal": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "length"
+                }
+              },
+              "direction": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "dimensionless"
+                }
+              }
+            }
           }
         },
         "tertiary": {
+          "description": "The points of the tertiary direction, at least 1. Each has `point`, the ID of a hit or of a point set with one point, and, unless it is a hit that has them, its `nominal` place [x, y, z] and its `direction` [x, y, z]. Plain numbers of a place are in the unit that `unit` names, or metres without it.",
           "type": "array",
           "items": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "point"
+            ],
+            "properties": {
+              "point": {
+                "type": "string",
+                "description": "The ID of a hit or of a point set with one point."
+              },
+              "nominal": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "length"
+                }
+              },
+              "direction": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "dimensionless"
+                }
+              }
+            }
           }
         },
         "parent": {
           "type": "string"
         },
         "unit": {
+          "description": "The unit of the lengths in this call that are plain numbers, such as mm or in. A length that has its own unit keeps it.",
           "type": "string"
         },
         "threshold": {
@@ -462,11 +549,19 @@
               "number",
               "null"
             ],
-            "x-quantity": "length"
+            "x-quantity": "length",
+            "x-unit": "m"
           }
         },
         "rms": {
-          "type": "object"
+          "type": "object",
+          "description": "The root mean square of the deviations of each group, as the bits of a double.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{16}$",
+            "x-quantity": "length",
+            "x-unit": "m"
+          }
         },
         "inputs": {
           "type": "array",
@@ -546,9 +641,47 @@
       ],
       "properties": {
         "points": {
+          "description": "The points. Each has a `name`, its `nominal` place [x, y, z], its `vector` [x, y, z], `locked`, which is true when it holds the part, and `source`: {\"Hit\": {\"element\": ID}} or {\"Surface\": {\"mesh\": ID}}. Plain numbers of a place are in the unit that `unit` names, or metres without it.",
           "type": "array",
           "items": {
-            "type": "object"
+            "type": "object",
+            "required": [
+              "locked",
+              "name",
+              "nominal",
+              "source",
+              "vector"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "nominal": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "length"
+                }
+              },
+              "vector": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "number",
+                  "x-quantity": "dimensionless"
+                }
+              },
+              "locked": {
+                "type": "boolean"
+              },
+              "source": {
+                "type": "object",
+                "description": "{\"Hit\": {\"element\": ID}} or {\"Surface\": {\"mesh\": ID}}"
+              }
+            }
           }
         },
         "search_length": {
@@ -559,6 +692,7 @@
           "type": "string"
         },
         "unit": {
+          "description": "The unit of the lengths in this call that are plain numbers, such as mm or in. A length that has its own unit keeps it.",
           "type": "string"
         },
         "threshold": {
@@ -619,11 +753,19 @@
               "number",
               "null"
             ],
-            "x-quantity": "length"
+            "x-quantity": "length",
+            "x-unit": "m"
           }
         },
         "rms": {
-          "type": "object"
+          "type": "object",
+          "description": "The root mean square of the deviations of each group, as the bits of a double.",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{16}$",
+            "x-quantity": "length",
+            "x-unit": "m"
+          }
         },
         "inputs": {
           "type": "array",
