@@ -203,10 +203,10 @@ fn surface(o: &mut Out, n: u64, s: &SurfaceRef) {
             o.flag(*domain_defaulted);
             o.nurbs_surface(nurbs);
         }
-        SurfaceRef::Revolution { nurbs, param_exact, u_param_exact } => {
+        SurfaceRef::Revolution { nurbs, param_exact, v_param_exact } => {
             o.word("revolution");
             o.flag(*param_exact);
-            o.flag(*u_param_exact);
+            o.flag(*v_param_exact);
             o.nurbs_surface(nurbs);
         }
         SurfaceRef::Approximated(s) => {

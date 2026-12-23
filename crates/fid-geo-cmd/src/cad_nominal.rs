@@ -34,7 +34,9 @@ fn entities(body: &Body, m: &Fields) -> Result<BTreeMap<TopologyId, EntityIx>> {
     let mut inputs = BTreeMap::new();
     for (key, kind) in [("faces", EntityKind::Face), ("edges", EntityKind::Edge), ("vertices", EntityKind::Vertex)] {
         let Some(v) = m.get(key) else { continue };
-        if matches!(v,V::Str(s) if s=="all"||s=="<all>") {
+        // The schema has a list, so `--faces all` arrives as `["all"]`; `Project::cli` sends the word.
+        let word = if let V::Arr(list) = v { list.as_slice() } else { std::slice::from_ref(v) };
+        if matches!(word, [V::Str(s)] if s == "all" || s == "<all>") {
             inputs.extend(body.ids().iter().filter(|(_, ix)| ix.kind() == kind).map(|(id, ix)| (id.clone(), *ix)));
             continue;
         }
@@ -237,13 +239,17 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let deviation = obj([("oneOf", V::Arr(vec![length_schema(), ty("null")]))]);
     let unrecognised =
         schema(&["best_deviation_m", "entity"], obj([("best_deviation_m", deviation), ("entity", ty("string"))]));
+    let picked = |what: &str| {
+        let words = format!("IDs of {what} in the body, or the one word all for every one of them.");
+        obj([("type", text("array")), ("items", ty("string")), ("description", text(words))])
+    };
     let call = schema(
         &["body"],
         obj([
             ("body", entity()),
-            ("faces", ids.clone()),
-            ("edges", ids.clone()),
-            ("vertices", ids.clone()),
+            ("faces", picked("faces")),
+            ("edges", picked("edges")),
+            ("vertices", picked("vertices")),
             ("selection", ty("string")),
             ("tolerance", ty("string")),
             ("grid", ty("integer")),

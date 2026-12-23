@@ -18,7 +18,7 @@ const OWN_UNITS: [(&str, &str); 3] = [
 
 /// The commands with a unit that is not for the numbers beside it, which are in SI units, each with what it is for.
 const FOR_ANOTHER: [(&str, &str); 2] = [
-    ("export.cad_step@1", "`unit` is that of the file; the margin is in metres"),
+    ("export.cad_step@1", "`unit` is that of the file; margin and extents state their own"),
     ("geo.create_point_set@1", "`unit` is that of the text in `coordinates`; it is refused beside `points`"),
 ];
 

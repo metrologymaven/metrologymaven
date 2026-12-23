@@ -143,8 +143,7 @@ fn number_alone(v: &CValue) -> Option<String> {
 const INSIDE: [(&str, &[&str]); 2] =
     [("align.run_321_iterative@1", &["primary", "secondary", "tertiary"]), ("align.run_rps_vector@1", &["points"])];
 /// Definitions with lengths and angles inside, in SI, that have no place for a unit.
-const DEFINED: [(&str, &str); 5] = [
-    ("export.cad_step@1", "extents"),
+const DEFINED: [(&str, &str); 4] = [
     ("geo.evaluate_curve@1", "def"),
     ("geo.evaluate_surface@1", "def"),
     ("geo.invert_point@1", "def"),
@@ -230,8 +229,10 @@ pub(crate) fn typed(
         let (Some(own), Some(root)) = (all.get(name), schema) else { continue };
         // `unit` is for the plain numbers in these.
         let counted = in_unit && inside(name);
+        let united = only_united(root, name);
         *value = crate::units::typed(value, own, root, &|v, kind, unit| match v {
             CValue::Num(_) if counted => Ok(v.clone()),
+            v if united => say_united(name, v, kind, unit),
             v => say(name, v, kind, unit),
         })?;
     }
@@ -239,6 +240,21 @@ pub(crate) fn typed(
 }
 
 pub(crate) const FILE: &str = "in a file for --params they are in metres and radians";
+
+/// Whether the command takes no plain number in the parameter `name`, in a file neither. Its schema says so of the
+/// value as it was entered, under `dependentSchemas`.
+fn only_united(root: &CValue, name: &str) -> bool {
+    let CValue::Obj(root) = root else { return false };
+    matches!(root.get("dependentSchemas"), Some(CValue::Obj(all)) if all.contains_key(name))
+}
+
+/// [`say`] for such a parameter: zero gets a unit too, and a file is no way out.
+fn say_united(name: &str, v: &CValue, kind: &str, unit: Option<&str>) -> Result<CValue, String> {
+    match v {
+        CValue::Num(x) if *x == 0.0 => say(name, &CValue::Str("0".to_string()), kind, unit),
+        v => say(name, v, kind, unit).map_err(|why| why.replace(FILE, "the same in a file for --params")),
+    }
+}
 
 /// What to send for a typed `v` of a kind inside of the parameter `name`.
 fn say(name: &str, v: &CValue, kind: &str, unit: Option<&str>) -> Result<CValue, String> {
@@ -401,8 +417,15 @@ fn step(cmd: &str, args: &mut BTreeMap<String, CValue>, schemas: &BTreeMap<Strin
     for name in &names {
         let (Some(value), Some(root)) = (values.get_mut(name), schemas.get(cmd)) else { continue };
         if let Some(schema) = param(root, name).filter(|_| !matches!(value, CValue::Arr(_) | CValue::Obj(_))) {
-            *value =
-                crate::units::typed(value, schema, root, &|v, kind, unit| say(name, v, kind, unit)).map_err(of_step)?;
+            let united = only_united(root, name);
+            let say = |v: &CValue, kind: &str, unit: Option<&str>| {
+                if united {
+                    say_united(name, v, kind, unit)
+                } else {
+                    say(name, v, kind, unit)
+                }
+            };
+            *value = crate::units::typed(value, schema, root, &say).map_err(of_step)?;
         }
     }
     for (name, value) in values {

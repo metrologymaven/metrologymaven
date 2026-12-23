@@ -89,7 +89,7 @@ fn args(name: &str, literal: &str) -> String {
 fn a_patch_follows_the_rules_of_its_step() {
     let mut d = Draft::new("patch");
     // What a flag of the command refuses, and how the command gets what it takes.
-    let cases: [Case; 12] = [
+    let cases: [Case; 13] = [
         (
             "mesh.remove_noise",
             "min_area",
@@ -97,7 +97,13 @@ fn a_patch_follows_the_rules_of_its_step() {
             &[("\"2mm2\"", r#""literal":"2e-6""#), ("\"1e-6m2\"", r#""literal":"1e-6""#)],
         ),
         ("mesh.check_defects", "degenerate_area", &["\"2\""], &[("\"1cm2\"", r#""literal":"1e-4""#)]),
-        ("export.cad_step", "extents", &["[5,5]"], &[]),
+        (
+            "export.cad_step",
+            "extents",
+            &[r#"{"a":[5,5]}"#],
+            &[(r#"{"a":[0,"5mm"]}"#, r#"{"a":[{"unit":"m","value":"0"},{"unit":"mm","value":"5"}]}"#)],
+        ),
+        ("export.cad_step", "margin", &["5", "\"5\""], &[("0", r#"{"unit":"m","value":"0"}"#)]),
         ("geo.evaluate_curve", "def", &[PLANE], &[]),
         (
             "geo.query_selection",

@@ -552,7 +552,10 @@ fn a_list_of_lengths_says_what_a_plain_number_is() {
             let Some(CValue::Str(says)) = member(&schema, "description") else {
                 panic!("{} {name} has no description", def.id)
             };
-            assert!(says.contains("metre") || says.contains("radian"), "{} {name}: {says}", def.id);
+            // Where a plain number is refused in every form, that is what it says.
+            let refused = member(&def.params_schema, "dependentSchemas").is_some_and(|d| member(&d, &name).is_some());
+            let said = says.contains("metre") || says.contains("radian");
+            assert!(said || (refused && says.contains("never a plain number")), "{} {name}: {says}", def.id);
             seen += 1;
         }
     }
