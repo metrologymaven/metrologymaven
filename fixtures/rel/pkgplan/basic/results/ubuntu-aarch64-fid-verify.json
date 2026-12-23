@@ -1,1 +1,1 @@
-{"arch":"aarch64","os":"ubuntu","package":"fid-verify","status":"success","version":"0.0.1"}
+{"arch":"aarch64","files":{"metrologymaven-fid-verify-0.0.1-ubuntu-aarch64.tar.gz":"sha256:54257bb8ce8305424fd589ae2ed1e4418b0cae930ccc37ee6d404f3572506cb4"},"os":"ubuntu","package":"fid-verify","status":"success","version":"0.0.1"}

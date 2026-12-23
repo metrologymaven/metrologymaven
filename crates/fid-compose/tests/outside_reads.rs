@@ -70,6 +70,10 @@ const DENYLIST: &str = "a program that builds the list of refused bytes, not a h
 const AGE: &str =
     "the age of a file that is written and not yet in place; it can stop an export and changes nothing in it";
 
+const CAPTURE: &str =
+    "an export reads back what it has just written, and a recording asks the clock when to store its \
+                       next part; no capture command is on the audited list, so their entries name that gap";
+
 /// `(path under crates/, reason)`. A path that ends in `/` stands for all below it.
 const KNOWN: &[(&str, &str)] = &[
     ("fid-accept/src/", STUDY),
@@ -78,6 +82,8 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-catalog/src/", CATALOG),
     ("fid-cli/src/", SURFACE),
     ("fid-compose/src/bin/", SURFACE),
+    ("fid-compose/src/capture/export.rs", CAPTURE),
+    ("fid-compose/src/capture/session.rs", CAPTURE),
     ("fid-compose/src/compose.rs", OBSERVED),
     ("fid-compose/src/compose/replay.rs", REPLAYS),
     ("fid-compose/src/compose/worker.rs", REPLAYS),

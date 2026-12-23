@@ -60,8 +60,8 @@ impl Eq for ClientWatch {}
 #[cfg(unix)]
 pub fn reader_gone<F: std::os::fd::AsFd>(out: &F) -> bool {
     use rustix::event::{poll, PollFd, PollFlags, Timespec};
-    // Nothing is asked for: the closed end is reported anyway.
-    let mut fds = [PollFd::new(out, PollFlags::empty())];
+    // The closed end is reported whatever is asked for, but macOS looks at nothing when nothing is asked for.
+    let mut fds = [PollFd::new(out, PollFlags::OUT)];
     let now = Timespec { tv_sec: 0, tv_nsec: 0 };
     poll(&mut fds, Some(&now)).is_ok() && fds.iter().any(|fd| fd.revents().intersects(PollFlags::ERR | PollFlags::HUP))
 }

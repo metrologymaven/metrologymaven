@@ -1,5 +1,6 @@
 //! Data-only, camera-relative glyphs for the ordinary mesh pass.
 pub mod actor;
+pub mod panel;
 pub mod path;
 pub mod stylus;
 use crate::scene::idtab::{IdError, IdTable, Identity};

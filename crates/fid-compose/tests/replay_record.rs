@@ -1230,6 +1230,13 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("request.withdraw_request@1", NOBODY_LOOKED),
     ("request.reject_request@1", NOBODY_LOOKED),
     ("sign.export_package@1", NOBODY_LOOKED),
+    ("capture.attach_segment@1", NOBODY_LOOKED),
+    ("capture.attach_track_segment@1", NOBODY_LOOKED),
+    ("capture.export_media@1", NOBODY_LOOKED),
+    ("capture.render_animation@1", NOBODY_LOOKED),
+    ("capture.start_recording@1", NOBODY_LOOKED),
+    ("capture.stop_recording@1", NOBODY_LOOKED),
+    ("capture.take_screenshot@1", NOBODY_LOOKED),
 ];
 const CHECKED: &str = "it appends its own entry: a replay checks that and runs nothing (tests/replay_life.rs)";
 const NOT_AUDITED: &str =
