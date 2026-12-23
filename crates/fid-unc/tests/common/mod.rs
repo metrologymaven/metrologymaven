@@ -411,6 +411,7 @@ impl World {
             bindings: vec![("C-1".into(), "binding-1".into())],
             model: model.model_ref(),
             map: model.inputs().iter().map(|i| (i.id.clone(), path(&i.id))).collect(),
+            adopted: false,
             author_kind: AuthorKind::Human,
             by: "alice".into(),
             branch: "main".into(),

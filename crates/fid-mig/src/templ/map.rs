@@ -124,7 +124,10 @@ impl Store {
         };
         let form = build(&book, digest(&data), bindings)?;
         let provenance = match actor {
-            Actor::Agent { agent, session } => Provenance::Proposed { agent: agent.clone(), session: session.clone() },
+            Actor::Agent { agent, session } => {
+                Provenance::Proposed { by: agent.clone(), session: Some(session.clone()) }
+            }
+            Actor::Script { user } => Provenance::Proposed { by: user.clone(), session: None },
             Actor::Human { .. } => Provenance::Human,
         };
         let d = Draft { ids: p.ids, source: p.form.into(), name: p.name.into(), form, provenance };

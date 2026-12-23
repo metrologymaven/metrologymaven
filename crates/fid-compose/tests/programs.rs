@@ -2973,10 +2973,10 @@ fn an_operator_names_no_other_stage_and_a_caller_no_recorded_result() {
     assert!(format!("{ran:?}").contains("is a stage the program does not share"), "{ran:?}");
 }
 
-/// Decisions D-082 and D-125: an entry cut off after it wrote its file is refused while a file is there that is not
-/// what it wrote, the others run, and once the file is gone the batch goes on with that entry.
+/// Decision D-125, 11: an entry was cut off after it wrote its file, and somebody has edited that since. The file
+/// stays as it is, and the part is measured again beside it.
 #[test]
-fn a_file_in_the_way_holds_up_one_entry() {
+fn a_file_that_somebody_edited_stops_no_entry() {
     let base = two_parts("programs-batch-in-the-way");
     let mut t = open(&base, true);
     let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
@@ -2996,12 +2996,10 @@ fn a_file_in_the_way_holds_up_one_entry() {
     std::fs::write(base.join("A.dfq"), "edited by somebody").unwrap();
     let mut t = open(&base, false);
     let second = done(send(&mut t, "program.resume_batch@1", obj(&[])));
-    assert_eq!(states(&second), ["failed", "succeeded", "succeeded"]);
-    assert!(format!("{second:?}").contains("output_unusable: root:work/A.dfq"), "{second:?}");
-    std::fs::rename(base.join("A.dfq"), base.join("A-cut-off.dfq")).unwrap();
-    let third = done(send(&mut t, "program.resume_batch@1", obj(&[])));
-    assert_eq!(states(&third), ["succeeded"; 3]);
-    assert_eq!(batch_rows(&third)[1..], batch_rows(&second)[1..]);
+    assert_eq!(states(&second), ["succeeded"; 3]);
+    assert_eq!(std::fs::read(base.join("A.dfq")).unwrap(), b"edited by somebody");
+    let files = std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+    assert_eq!(files.filter(|f| f.starts_with("A-resumed-")).count(), 1);
     assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("batch_not_found"));
 }
 

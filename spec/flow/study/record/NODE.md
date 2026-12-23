@@ -20,7 +20,7 @@ determinism: D0
 cli: [fid accept import-timing, fid accept show-study]
 mcp: [accept_import_timing, accept_show_study]
 journal: [accept.import_timing@1, accept.show_study@1]
-updated: 2026-11-17
+updated: 2026-12-23
 ---
 
 # FLOW.STUDY.RECORD: Study record format, import and aggregates
@@ -33,7 +33,7 @@ The anonymised record a study session produces, the human-only command that impo
 
 **In:**
 - `study-record@1` format with a closed field set
-- `accept.import_timing@1` (W2, human_only) from an approved import root handle
+- `accept.import_timing@1` (W2) from an approved import root handle
 - `accept.show_study@1` (R0): aggregates only, never individual records
 - `study-aggregate@1` document consumed by `FLOW.RUNNER.GATE` and `FLOW.STUDY.CLAIM`
 
@@ -46,7 +46,7 @@ The anonymised record a study session produces, the human-only command that impo
 - **REQ-FLOW.STUDY.RECORD-001** A study record shall contain exactly the fields `job_id`, `release`, `partner_token` (random, 128-bit, hex), `session`, `profile`, `journal_start`, `journal_end`, `stopwatch_s`, `success`, `sus`, `assisted` and optional `incumbent_s`, and no other field.
 - **REQ-FLOW.STUDY.RECORD-002** If an imported file contains any field outside REQ-001, any attachment, or any string longer than 64 characters, then `accept.import_timing@1` shall reject the whole file with `study.forbidden_content`, naming the field, and journal nothing.
 - **REQ-FLOW.STUDY.RECORD-003** Task time shall be computed as `journal_end - journal_start` and stored with the observer's `stopwatch_s`; if they differ by more than 10 % [unverified threshold], then the record shall be imported with a `time_disagreement` flag.
-- **REQ-FLOW.STUDY.RECORD-004** `accept.import_timing@1` shall be declared `human_only`, take the record file only as an import-root handle, and therefore be offered on MCP only as a request-only tool.
+- **REQ-FLOW.STUDY.RECORD-004** `accept.import_timing@1` shall take the record file only as an import-root handle. A person, an agent and a script may run it (D-072).
 - **REQ-FLOW.STUDY.RECORD-005** `accept.show_study@1` shall return, per job and release, the number of distinct partner tokens, the median of per-partner median task times, the maximum per-partner median, the first-time success rate and the mean SUS, and shall never return individual records or tokens.
 - **REQ-FLOW.STUDY.RECORD-006** Aggregates shall exclude `assisted` records from task-time medians and report them separately.
 
@@ -60,7 +60,7 @@ The anonymised record a study session produces, the human-only command that impo
 
 ## Design
 
-- **Registry command(s):** `accept.import_timing@1` (W2, human_only; `source: ImportRootHandle`); `accept.show_study@1` (R0; `job?`, `release?`). Records are stored in the project's acceptance store.
+- **Registry command(s):** `accept.import_timing@1` (W2; `source: ImportRootHandle`); `accept.show_study@1` (R0; `job?`, `release?`). Records are stored in the project's acceptance store.
 - **Data structures:** `StudyRecord`, `StudyAggregate { job, release, partners, median_task_s, max_partner_median_s, success_rate, mean_sus, assisted: {...} }` serialised as `study-aggregate@1` with digest.
 - **Algorithm:** strict deserialisation with unknown-field rejection; per-partner medians, then median across partners (lower median for even counts, documented).
 - **Errors:** `study.forbidden_content`, `study.schema`, `study.duplicate` (same token, session and job).
@@ -78,7 +78,7 @@ Synthetic records under `fixtures/flow/study/` (no real partner data).
 
 ## Open questions
 
-- REQ-FLOW.STUDY-007 says the import is "not exposed over MCP"; under CONSTITUTION §3 (D-031) a human-only command is projected as request-only, which this leaf follows: no agent can run it.
+- REQ-FLOW.STUDY-007 says the import is "not exposed over MCP". The owner opened it with D-072, which goes before that.
 
 ## Children
 

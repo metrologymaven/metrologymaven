@@ -65,6 +65,10 @@ pub struct BindParams {
         max_items = MAX_MAP
     )]
     pub map: Vec<String>,
+    #[fid(
+        description = "For an agent or a script: true answers for it at once, so that results under it can be released. Without it, it is a proposal. Anybody may answer, and the record names who did. A person always does."
+    )]
+    pub adopt: Option<bool>,
 }
 
 /// Parameters of `unc.adopt_model@1`.
@@ -94,10 +98,12 @@ pub struct BindResult {
     pub model: String,
     #[fid(description = "SHA-256 of the model.", pattern = Digest::PATTERN)]
     pub model_digest: String,
-    #[fid(description = "False while no person made or adopted the model: results under it cannot be released.")]
+    #[fid(
+        description = "False while nobody has adopted a model that an agent or a script made (unc.adopt_model@1): results under it cannot be released."
+    )]
     pub model_releasable: bool,
     #[fid(
-        description = "True when the author of the binding is no person: nobody has answered for how the inputs are connected."
+        description = "True when an agent or a script made the binding without adopt: nobody has answered for how the inputs are connected, and results under it cannot be released. Bind the same with adopt to answer for it."
     )]
     pub proposal: bool,
     #[fid(description = "The kernel manifest the model was validated against when it was stored. A newer kernel may refuse the model.", pattern = Digest::PATTERN)]
@@ -119,8 +125,10 @@ pub struct AdoptResult {
     pub model: String,
     #[fid(description = "SHA-256 of the model.", pattern = Digest::PATTERN)]
     pub model_digest: String,
-    #[fid(description = "The person who adopted it.")]
+    #[fid(description = "Who adopted it.")]
     pub adopted_by: String,
+    #[fid(description = "What they are: human, agent or script.")]
+    pub adopted_by_kind: String,
 }
 
 fn authorise(principal: &Principal, def: &CommandDef) -> Result<(), BindError> {
@@ -220,7 +228,7 @@ fn check_units(
     id = "unc.bind_model",
     major = 1,
     title = "Bind uncertainty model",
-    description = "Says which stored Uncertainty Model evaluates the uncertainty of characteristics, and where each of its inputs gets its value. Every input has to be mapped, also one that stays as the model has it. A later binding holds for results computed after it; existing results keep the model they name. Under a model that an agent or a script made, results cannot be released until a person adopts it.",
+    description = "Says which stored Uncertainty Model evaluates the uncertainty of characteristics, and where each of its inputs gets its value. Every input has to be mapped, also one that stays as the model has it. A later binding holds for results computed after it; existing results keep the model they name. Under a model that an agent or a script made, results cannot be released until unc.adopt_model@1 adopts it.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,
@@ -275,7 +283,10 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
     }
     let unknown = own.iter().chain(others.values()).filter(|c| c.quantity.is_none()).map(|c| c.id.clone());
     let units_unchecked: BTreeSet<String> = unknown.collect();
-    let same = |b: &Bound| b.model == stored.model_ref && *b.map == map;
+    let adopted = params.adopt.unwrap_or(false) && author_kind != AuthorKind::Human;
+    let answers = adopted || author_kind == AuthorKind::Human;
+    // The same again is a change when somebody answers for it now and nobody did before.
+    let same = |b: &Bound| b.model == stored.model_ref && *b.map == map && !(answers && b.is_proposal());
     if own.iter().all(|c| ctx.bindings.get(&c.id).is_some_and(same)) {
         return Err(BindError::BindingUnchanged);
     }
@@ -290,6 +301,7 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
         model: stored.model_ref.clone(),
         map,
         author_kind,
+        adopted,
         by: ctx.principal.id().as_str().to_owned(),
         branch: ctx.branch.to_owned(),
     };
@@ -303,7 +315,7 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
         model: name_of(&model),
         model_digest: model.digest.as_str().to_owned(),
         model_releasable: ctx.bindings.releasable(ctx.models, &model.digest),
-        proposal: author_kind != AuthorKind::Human,
+        proposal: !answers,
         kernel_manifest_digest: stored.kernel_manifest_digest.as_str().to_owned(),
         kernel_unreleased: stored.kernel_unreleased.then_some(true),
         units_unchecked: units_unchecked.into_iter().collect(),
@@ -314,9 +326,9 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
     id = "unc.adopt_model",
     major = 1,
     title = "Adopt uncertainty model",
-    description = "A person answers for exactly one version of an Uncertainty Model that an agent or a script made, named with its digest. Results under it can be released from then on.",
+    description = "Answers for exactly one version of an Uncertainty Model that an agent or a script made, named with its digest. Results under it can be released from then on. A person, an agent or a script may adopt, and the record names who did.",
     side_effect = W2,
-    mcp_projection = Never,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -324,18 +336,14 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
     preconditions = [],
     effects = [ADOPT_MODEL],
     algorithms = [],
-    exposure = [Cli, Gui],
-    human_only = true,
+    exposure = [Cli, Gui, Mcp],
     lifecycle(state = "active", since = "2026-12-22"),
     web = Available,
 )]
 pub fn adopt_model(ctx: &mut BindCtx<'_>, params: AdoptParams) -> Result<AdoptResult, BindError> {
-    if AuthorKind::of(ctx.principal.kind()) != Some(AuthorKind::Human) {
-        return Err(BindError::PrincipalNotHuman);
-    }
     authorise(ctx.principal, &__fid_command_adopt_model().def)?;
-    author(ctx)?;
-    // A person adopts what they have read, so the reference has to say which bytes those were.
+    let author_kind = author(ctx)?;
+    // Whoever adopts has read it, so the reference has to say which bytes those were.
     if !params.model.contains('#') {
         return Err(BindError::BadParams { detail: "adoption needs the digest: um:<name>@<semver>#sha256:<hex>" });
     }
@@ -343,12 +351,20 @@ pub fn adopt_model(ctx: &mut BindCtx<'_>, params: AdoptParams) -> Result<AdoptRe
     read_back(stored, ctx.blobs)?;
     let event = BindingEvent::Adopt {
         model: stored.model_ref.clone(),
+        author_kind,
         by: ctx.principal.id().as_str().to_owned(),
         branch: ctx.branch.to_owned(),
     };
     commit(ctx, &event)?;
-    let BindingEvent::Adopt { model, by, .. } = event else { return Err(BindError::Internal("not an adoption")) };
-    Ok(AdoptResult { model: name_of(&model), model_digest: model.digest.as_str().to_owned(), adopted_by: by })
+    let BindingEvent::Adopt { model, author_kind, by, .. } = event else {
+        return Err(BindError::Internal("not an adoption"));
+    };
+    Ok(AdoptResult {
+        model: name_of(&model),
+        model_digest: model.digest.as_str().to_owned(),
+        adopted_by: by,
+        adopted_by_kind: author_kind.as_str().to_owned(),
+    })
 }
 
 fid_commands![bind_model, adopt_model];
@@ -382,8 +398,16 @@ pub fn dispatch(ctx: &mut BindCtx<'_>, command: &str, params: &CValue) -> Result
     let text = |s: &str| CValue::Str(s.to_owned());
     match command {
         BIND_MODEL => {
-            known(&["chars", "map", "model"])?;
-            let r = bind_model(ctx, BindParams { model: string("model")?, chars: list("chars")?, map: list("map")? })?;
+            known(&["adopt", "chars", "map", "model"])?;
+            let adopt = match o.get("adopt") {
+                None => None,
+                Some(CValue::Bool(b)) => Some(*b),
+                Some(_) => return Err(BindError::BadParams { detail: "adopt is true or false" }),
+            };
+            let r = bind_model(
+                ctx,
+                BindParams { model: string("model")?, chars: list("chars")?, map: list("map")?, adopt },
+            )?;
             let rows = r.bindings.iter().map(|b| {
                 let row = [("binding", &b.binding), ("characteristic", &b.characteristic)];
                 let row = row.into_iter().chain(b.replaces.iter().map(|r| ("replaces", r)));
@@ -404,7 +428,12 @@ pub fn dispatch(ctx: &mut BindCtx<'_>, command: &str, params: &CValue) -> Result
         ADOPT_MODEL => {
             known(&["model"])?;
             let r = adopt_model(ctx, AdoptParams { model: string("model")? })?;
-            let row = [("adopted_by", &r.adopted_by), ("model", &r.model), ("model_digest", &r.model_digest)];
+            let row = [
+                ("adopted_by", &r.adopted_by),
+                ("adopted_by_kind", &r.adopted_by_kind),
+                ("model", &r.model),
+                ("model_digest", &r.model_digest),
+            ];
             Ok(CValue::Obj(row.map(|(k, v)| (k.to_owned(), text(v))).into()))
         }
         _ => Err(BindError::BadParams { detail: "unknown command" }),

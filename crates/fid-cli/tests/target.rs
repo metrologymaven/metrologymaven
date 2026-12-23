@@ -285,7 +285,7 @@ fn headless_every_class_opens_in_its_mode_and_closes() {
         let run = fid(Fake::default(), None, &format!("demo run-{name} --project root:p/a.fid --json"));
         let mode = match class {
             SideEffect::R0 | SideEffect::R1 => "Read",
-            SideEffect::M1 | SideEffect::S1 | SideEffect::A0 => {
+            SideEffect::M1 | SideEffect::S1 => {
                 assert_eq!(run.log.len(), 0, "{class:?}");
                 continue;
             }
@@ -414,9 +414,13 @@ fn confirm_human_as_a_value_is_refused() {
 #[test]
 fn a_human_only_command_is_absent_before_the_confirmation() {
     let fake = Fake { confirms: true, upgraded: true, ..Fake::default() };
-    let run = fid(fake, None, "demo run-a0 --project root:p/a.fid --confirm-human --json");
+    let argv = "settings set-roots --project root:p/a.fid --confirm-human --json";
+    let run = fid_over(&tree("roots-config.json"), fake, None, argv);
     assert_eq!((run.exit, run.log.len()), (ExitCode::Usage, 0));
     assert!(run.refusal().1.contains("unknown"), "{}", run.out);
+    // The class alone closes nothing (D-072).
+    let run = fid(Fake::default(), None, "demo run-a0 --project root:p/a.fid --json");
+    assert_eq!((run.exit, run.log.len()), (ExitCode::Success, 3), "{}", run.out);
 }
 
 /// The same for a newer major that only a person may see: the answers are those of the major that

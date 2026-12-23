@@ -636,8 +636,9 @@ fn decoding_fails_closed() {
     // Parameters: unknown unit, text and SI bits that disagree.
     assert_eq!(decode_err(|o| drop(sub(sub(o, "params"), "tx").insert("unit".into(), s("furlong")))), "unknown_kind");
     assert_eq!(decode_err(|o| drop(sub(sub(o, "params"), "tx").insert("text".into(), s("251")))), "bad_element");
-    // Provenance: unknown kind, agent marked human.
-    assert_eq!(decode_err(|o| drop(sub(o, "provenance").insert("kind".into(), s("script")))), "unknown_kind");
+    // Provenance: unknown kind, an agent or a script marked human.
+    assert_eq!(decode_err(|o| drop(sub(o, "provenance").insert("kind".into(), s("service")))), "unknown_kind");
+    assert_eq!(decode_err(|o| drop(sub(o, "provenance").insert("kind".into(), s("script")))), "bad_element");
     assert_eq!(decode_err(|o| drop(sub(o, "provenance").insert("kind".into(), s("agent")))), "bad_element");
     // Inputs: a repeated input.
     assert_eq!(

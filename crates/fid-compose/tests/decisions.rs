@@ -202,7 +202,7 @@ fn an_imported_result_gets_an_uncertainty_a_rule_and_a_decision() {
 }
 
 #[test]
-fn what_a_script_chooses_waits_for_a_person() {
+fn what_a_script_chooses_waits_until_somebody_answers_for_it() {
     let p = Project::new("decide-script");
     assert!(flag(&p.done(false, "unc.declare_uncertainty@1", &declare("C01", "4", "um")), "proposal"));
     let r = p.done(false, "decide.change_rule@1", &change(&["C01"], Some("nightly")));
@@ -214,13 +214,43 @@ fn what_a_script_chooses_waits_for_a_person() {
     assert_eq!(text(&d, "outcome"), "CONFORMS");
     assert!(!flag(&d, "releasable"));
     let adopt = [("binding", s(&binding))];
-    assert_eq!(refused(p.script("decide.adopt_rule@1", &adopt)).0, ErrorCode::PolicyRefused);
-    p.done(true, "decide.adopt_rule@1", &adopt);
-    // The uncertainty is still that of the script.
+    // The script itself, and the record says that it was one (D-072).
+    assert_eq!(text(&p.done(false, "decide.adopt_rule@1", &adopt), "adopted_by_kind"), "script");
+    // The uncertainty is still a proposal of the script.
     assert!(!flag(&p.decide("C01"), "releasable"));
-    let again = p.done(true, "unc.declare_uncertainty@1", &declare("C01", "4", "um"));
-    assert!(!text(&again, "supersedes").is_empty());
+    let with = [&declare("C01", "4", "um")[..], &[("adopt", CValue::Bool(true))]].concat();
+    let again = p.done(false, "unc.declare_uncertainty@1", &with);
+    assert!(!text(&again, "supersedes").is_empty() && !text(&again, "adopted_by").is_empty());
     assert!(flag(&p.decide("C01"), "releasable"));
+    // And the default of all plans, which is of the class A0.
+    let default = p.done(false, "decide.set_default_rule@1", &[("rule", s(GUARD)), ("reason", s("nightly"))]);
+    assert_eq!(text(&default, "rule"), GUARD);
+}
+
+/// The first thing an agent does in a project may be this: its branch comes with the entry.
+#[test]
+fn an_agent_begins_with_an_uncertainty() {
+    let p = Project::new("decide-agent");
+    let program = fid_compose::Composition::workspace().unwrap();
+    let open = || {
+        let roots = roots("work", "export", &p.0);
+        let mut h = fid_compose::InProcessHost::with_agent(plain_host(), "Claude", roots, program.clone()).unwrap();
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        tracker(h.into_transport())
+    };
+    let mut t = open();
+    let mut ask = |command: &str, params: &[(&str, CValue)]| {
+        let e = send(&mut t, command, obj(params));
+        assert_eq!(e.error, None, "{command}");
+        e.result.unwrap()
+    };
+    let with = [&declare("C01", "4", "um")[..], &[("adopt", CValue::Bool(true))]].concat();
+    assert_eq!(text(&ask("unc.declare_uncertainty@1", &with), "adopted_by"), "claude");
+    let CValue::Obj(changed) = ask("decide.change_rule@1", &change(&["C01"], Some("nightly"))) else { panic!() };
+    let CValue::Arr(bindings) = &changed["bindings"] else { panic!() };
+    let binding = text(&bindings[0], "binding");
+    assert_eq!(text(&ask("decide.adopt_rule@1", &[("binding", s(&binding))]), "adopted_by_kind"), "agent");
+    assert!(flag(&ask("decide.evaluate_rule@1", &[("result", s("C01"))]), "releasable"));
 }
 
 #[test]
@@ -248,9 +278,9 @@ fn a_wrong_call_changes_nothing_and_says_why() {
     assert!(why.contains("result_ambiguous"), "{why}");
 }
 
-/// `UNC.DEC.BIND` AC-6: an agent learns of binding and changing a rule, not of what people do.
+/// `UNC.DEC.BIND` AC-6: an agent learns of every command for rules; none is for people only (D-072).
 #[test]
-fn an_agent_is_not_told_of_the_commands_for_people() {
+fn an_agent_is_told_of_every_command_for_rules() {
     let transport = host(plain_host(), PortKind::Mcp, Roots::default()).into_transport();
     let listed = send(&mut tracker(transport), "registry.list_commands@1", obj(&[("domain", s("decide"))]));
     let CValue::Obj(o) = listed.result.unwrap() else { panic!() };
@@ -258,7 +288,7 @@ fn an_agent_is_not_told_of_the_commands_for_people() {
     let names: Vec<String> = rows.iter().map(|r| text(r, "id")).collect();
     let has = |n: &str| names.iter().any(|id| id.contains(n));
     assert!(has("decide.bind_rule") && has("decide.change_rule"), "{names:?}");
-    assert!(!has("decide.adopt_rule") && !has("decide.set_default_rule"), "{names:?}");
+    assert!(has("decide.adopt_rule") && has("decide.set_default_rule"), "{names:?}");
 }
 
 /// The case of the review: 10.0079 mm against 10.01 mm with u = 2 um. For k = 2 the guard band ends

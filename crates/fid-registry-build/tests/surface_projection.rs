@@ -259,9 +259,8 @@ fn only_motion_signatures_and_the_administrator_are_closed_to_an_agent() {
         assert_ne!(sp.mcp_projection, McpProjection::RequestOnly, "{id}");
         let closed = matches!(d.side_effect, C::M1 | C::S1) || is_reserved_command(&d.id, d.major);
         assert!(!(closed && seen), "{id} is open to an agent");
-        if id == "settings.set_admin_value@1" {
-            assert!(is_root_config(&sp), "{id} is offered to a script");
-        }
+        // Neither the command line nor MCP offers what is reserved, and hides nothing else.
+        assert_eq!(is_root_config(&sp), is_reserved_command(&d.id, d.major), "{id}");
         if d.mcp_projection == Declared::Never {
             never.push(id);
         }
@@ -271,7 +270,7 @@ fn only_motion_signatures_and_the_administrator_are_closed_to_an_agent() {
     let stays_closed: Vec<String> = RESERVED_COMMANDS.iter().map(|(id, major)| format!("{id}@{major}")).collect();
     let stays_closed: Vec<&str> = stays_closed.iter().map(String::as_str).collect();
     // They were reserved for a person, D-072 opens them, and the change of their handlers does it.
-    let to_be_opened = ["decide.adopt_rule@1", "decide.set_default_rule@1", "sign.set_profile@1", "unc.adopt_model@1"];
+    let to_be_opened = ["sign.set_profile@1"];
     // Not for want of trust: the session holds one project, the bus or a run writes them itself, or
     // they work on a catalogue outside of any project.
     let no_use_on_mcp = [

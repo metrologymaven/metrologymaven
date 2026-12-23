@@ -367,7 +367,8 @@ pub(crate) fn branch<'a>(ctx: &'a HandlerCtx, working: &'a str, dry_run: bool) -
     if ctx.principal().kind() != PrincipalKind::Agent {
         return Ok(working);
     }
-    match ctx.review_branch() {
+    // The branch of the commit is there also when this call is the first of the agent and makes it.
+    match ctx.commit_branch().or(ctx.review_branch()) {
         Some(branch) => Ok(branch),
         None if dry_run => Ok(DRY_RUN_BRANCH),
         None => Err(not_now("the agent has no branch in this project yet")),

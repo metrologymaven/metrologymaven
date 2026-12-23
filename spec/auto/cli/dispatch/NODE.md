@@ -18,7 +18,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-15
+updated: 2026-12-23
 ---
 
 # AUTO.CLI.DISPATCH: Registry command dispatch onto the bus
@@ -42,7 +42,7 @@ The step between "the tree resolved `fid <domain> <verb-object>` to a command ma
 **Out:**
 - Command paths, majors, `--major` and help text (`AUTO.CLI.TREE`)
 - Parsing one value token into a typed value, quantities and reading the `--params` document (`AUTO.CLI.ARGS`)
-- Dry-run handling, M1, S1 and A0 refusals and the raw-path gate (`AUTO.CLI.GATE`, `AUTO.SURF.ROOTS`)
+- Dry-run handling, M1, S1 and administrator refusals and the raw-path gate (`AUTO.CLI.GATE`, `AUTO.SURF.ROOTS`)
 - Envelope rendering and the exit-code table (`AUTO.CLI.OUT`)
 - Progress display and interrupt-to-cancel (`AUTO.CLI.JOB`)
 - Target choice, project open and lock, the `--confirm-human` upgrade and the transports themselves (`AUTO.CLI.TARGET.SELECT`, `AUTO.CLI.TARGET.HEADLESS`, `AUTO.CLI.TARGET.APP`)
@@ -84,7 +84,7 @@ The step between "the tree resolved `fid <domain> <verb-object>` to a command ma
 - **AC-15** Given a command with a parameter `major` (or `version`), when `--major 1` (`--version`) is given without the parameter, then exit 2 with a message that names the parameter and `--params`, and nothing is sent; with the parameter in the document the command is sent. Given one with a parameter `project`, when `--project true` is refused as a raw path, then the message names the parameter and `--params` too.
 - **AC-5** (error path) Given `fid demo set-offset --ofset 1mm`, then exit 2 with `usage_error` naming `--ofset` and suggesting `--offset`; given `fid demo set-offset --label a`, then exit 2 naming the missing `--offset`; given `fid demo set-offset --offset 1mm --label a --label b`, then exit 2 naming `--label`; given `fid demo set-offset --offset 1mm stray`, then exit 2 naming `stray`; in every case the fake bus receives nothing.
 - **AC-6** (error path) Given fixture `fixtures/manifest/cli-dispatch-collision.json`, where `demo.twin_flags@1` has properties `a_b` and `a-b`, when the flag table is built, then it fails with `flag_collision` naming the command major and the property; and given the workspace registry manifest, the flag table builds with no collision.
-- **AC-7** Given `fixtures/manifest/min-classes.json`, when every visible major is invoked with the smallest argv that satisfies its required properties, then each one not of class M1, S1 or A0 reaches the fake bus exactly once, no M1, S1 or A0 major reaches it, and no output contains the text `AUTO.CLI.DISPATCH`.
+- **AC-7** Given `fixtures/manifest/min-classes.json`, when every visible major is invoked with the smallest argv that satisfies its required properties, then each one not of class M1 or S1 reaches the fake bus exactly once, no M1 or S1 major reaches it, and no output contains the text `AUTO.CLI.DISPATCH`.
 - **AC-8** Given principal kind `human` (a test `TargetTransport` that reports an upgraded session; see Open questions on reaching `HumanPresence`), when `fid project set-import-root --json` runs against `fixtures/manifest/roots-config.json` (its params schema has no properties), then the fake bus receives one invocation of `project.set_import_root@1`.
 - **AC-9** Given `fid demo place-label --anchor '{"x":"1","y":"2"}'`, then the parameter document holds `anchor` as that object; given an `--anchor` value of 2 MiB, then exit 2 with `params_too_large` and the fake bus receives nothing.
 

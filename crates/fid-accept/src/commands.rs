@@ -51,14 +51,7 @@ impl Project<'_> {
             }
             crate::study::records::IMPORT if fields.len() == 1 => {
                 let handle = fields.get("source").and_then(text).ok_or("invalid_params")?;
-                if actor.kind() != fid_types::PrincipalKind::Human {
-                    return Err("human_only".into());
-                }
-                StudyStore::open(self.history)?.import_timing(
-                    actor.kind(),
-                    &Approved { actor, roots: self.imports },
-                    handle,
-                )?
+                StudyStore::open(self.history)?.import_timing(&Approved { actor, roots: self.imports }, handle)?
             }
             crate::study::records::SHOW => {
                 if fields.iter().any(|(k, v)| !matches!(k.as_str(), "job" | "release") || text(v).is_none()) {

@@ -577,7 +577,6 @@ fn dec_error(e: &DecError) -> BusError {
     match e {
         DecError::Project(p) => project_error(p),
         DecError::PolicyRefused { reason } => policy(reason, e),
-        DecError::PrincipalNotHuman => policy("human_only", e),
         DecError::BadParams { .. } | DecError::Rule(_) | DecError::ReasonRequired => invalid(e),
         DecError::BindingNotFound | DecError::PlanNotFound => unknown(e),
         DecError::ResultsExist { .. }
@@ -801,7 +800,6 @@ fn bind_error(e: &BindError) -> BusError {
     match e {
         BindError::Project(p) => project_error(p),
         BindError::PolicyRefused { reason } => policy(reason, e),
-        BindError::PrincipalNotHuman => policy("human_only", e),
         BindError::ModelNotValid(_) => unknown(e),
         BindError::DigestMismatch => differs(e),
         BindError::BadParams { .. }

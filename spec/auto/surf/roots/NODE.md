@@ -19,7 +19,7 @@ determinism: D1
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-23
 ---
 
 # AUTO.SURF.ROOTS: Root handles and raw-path refusal
@@ -49,7 +49,7 @@ How automation names files. A `RootHandle` is a root ID plus a relative path; it
 - **REQ-AUTO.SURF.ROOTS-003** After opening a file through a handle, the module shall compare the opened file's final path with the root, and shall close the file and fail with `root_escape` if it lies outside.
 - **REQ-AUTO.SURF.ROOTS-004** A write handle shall resolve only against write roots, and a read handle only against read roots.
 - **REQ-AUTO.SURF.ROOTS-005** If a principal of kind `agent`, `script`, `service` or `device` supplies a raw path for a `path_like` parameter, then the gate shall refuse the call with `raw_path_refused` before it reaches the bus.
-- **REQ-AUTO.SURF.ROOTS-006** `is_root_config(command)` shall return true for every command whose declared effects change read or write roots, and surfaces shall not list or invoke such commands for any principal other than `human`.
+- **REQ-AUTO.SURF.ROOTS-006** `is_root_config(command)` shall return true for every command whose declared effects change read or write roots and for the reserved commands of CONSTITUTION §3, and for no other: the class A0 alone closes nothing (D-072). Surfaces shall not list or invoke such commands for any principal other than `human`.
 
 ## Acceptance criteria
 

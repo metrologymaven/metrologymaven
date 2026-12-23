@@ -6,8 +6,9 @@
 //! committed (`stale_statement`).
 //!
 //! **Who answers.** The statement that is stored names who attached it, so its digest is another one; the event has
-//! both. What an agent or a script attaches is a proposal, which a person takes over by attaching the same.
-//! Until then it does not push aside what a person attached or declared.
+//! both. What an agent or a script attaches is a proposal, unless they attach it with `adopt`; the statement then
+//! names them as who adopted it (D-072). A proposal is taken over by attaching the same as a person or with `adopt`.
+//! Until then it does not push aside what somebody answers for.
 //!
 //! **How long it holds.** A host gives it to its result while the result, and every other result whose value the
 //! model took, is stored as it was ([`Attached::of`]). A later binding changes nothing: the statement names its own.
@@ -160,6 +161,7 @@ impl CommitEvent {
                 principal: None,
                 principal_kind: None,
                 proposal: false,
+                adopted_by: None,
                 supersedes: None,
                 ..made.provenance().clone()
             },
@@ -169,7 +171,8 @@ impl CommitEvent {
         {
             return Err(bad("the statement is not the one that was calculated"));
         }
-        if *made.provenance() != signed(made.provenance(), &event.by, event.author_kind, made.provenance().supersedes) {
+        let author = (event.author_kind, made.provenance().adopted_by.is_some());
+        if *made.provenance() != signed(made.provenance(), &event.by, author, made.provenance().supersedes) {
             return Err(bad("the statement names another principal"));
         }
         let from = Evaluation {
@@ -199,8 +202,8 @@ fn with(statement: &UncertaintyStatement, provenance: Provenance) -> Result<Unce
     UncertaintyStatement::new(parts).map_err(|e| PropagateError::Statement(fid_kunc::uec::AssignError::Statement(e)))
 }
 
-/// `rules` of a statement, attached by `by`.
-fn signed(rules: &Provenance, by: &str, kind: AuthorKind, supersedes: Option<Digest>) -> Provenance {
+/// `rules` of a statement, attached by `by`, who is of this kind and answers for it or not.
+fn signed(rules: &Provenance, by: &str, (kind, adopt): (AuthorKind, bool), supersedes: Option<Digest>) -> Provenance {
     Provenance {
         rule_sets: rules.rule_sets.clone(),
         principal: Some(token("", by)),
@@ -210,7 +213,7 @@ fn signed(rules: &Provenance, by: &str, kind: AuthorKind, supersedes: Option<Dig
             AuthorKind::Script => PrincipalKind::Script,
         }),
         proposal: kind != AuthorKind::Human,
-        adopted_by: None,
+        adopted_by: (adopt && kind != AuthorKind::Human).then(|| token("", by)),
         supersedes,
     }
 }
@@ -241,7 +244,7 @@ impl Attached {
         self.unreadable.insert((result.to_owned(), measurement.to_owned()), why);
     }
 
-    /// The statement attached to `result` of `measurement`: the last one that a person answers for, else the last
+    /// The statement attached to `result` of `measurement`: the last one that somebody answers for, else the last
     /// proposal, or why it cannot be read. `is_stored` says whether a result of that measurement is
     /// stored with this digest; if one of those that were used is not, the statement is of something else.
     pub fn of(
@@ -281,6 +284,10 @@ pub struct CommitParams {
     pub kind: Option<String>,
     #[fid(description = "The statement_digest that command gave.", pattern = Digest::PATTERN)]
     pub statement: String,
+    #[fid(
+        description = "For an agent or a script: true answers for it at once, so that results under it can be released. Without it, it is a proposal. Anybody may answer, and the record names who did. A person always does."
+    )]
+    pub adopt: Option<bool>,
 }
 
 /// Result of `unc.propagate_commit@1`.
@@ -300,12 +307,16 @@ pub struct CommitResult {
         description = "The statement that is attached now. Its digest is another one, because it names who attached it."
     )]
     pub attached: InForceRow,
-    #[fid(description = "True when no person attached it, so a person has to attach the same before a release.")]
+    #[fid(description = "True when an agent or a script attached it.")]
     pub proposal: bool,
+    #[fid(
+        description = "Who answered for the proposal at once (adopt). While it is missing for a proposal, no release can rest on it: attach the same with adopt."
+    )]
+    pub adopted_by: Option<String>,
     #[fid(description = "Everything else that keeps a release from resting on this uncertainty.")]
     pub held_back_by: Vec<String>,
     #[fid(
-        description = "False when another uncertainty goes before it: one that a person answers for before a proposal, and a declared one before that of a version that is not released."
+        description = "False when another uncertainty goes before it: one that somebody answers for before a proposal, and a declared one before that of a version that is not released."
     )]
     pub in_force: bool,
     #[fid(description = "That other uncertainty.")]
@@ -319,7 +330,12 @@ impl CommitResult {
     pub fn to_value(&self) -> CValue {
         let mut out = object(
             &[("result", &self.result), ("characteristic", &self.characteristic)],
-            &[("notice", &self.notice), ("unit", &self.unit), ("supersedes", &self.supersedes)],
+            &[
+                ("adopted_by", &self.adopted_by),
+                ("notice", &self.notice),
+                ("unit", &self.unit),
+                ("supersedes", &self.supersedes),
+            ],
         );
         out.insert("attached".to_owned(), self.attached.to_value());
         out.insert("proposal".to_owned(), CValue::Bool(self.proposal));
@@ -336,13 +352,13 @@ fn event(
     seed: u32,
     kind: Kind,
     by: &str,
-    author_kind: AuthorKind,
+    (author_kind, adopt): (AuthorKind, bool),
     branch: &str,
 ) -> Result<CommitEvent, PropagateError> {
-    // A proposal takes the place of nothing that a person answers for. What was not evaluated is no uncertainty.
+    let answers = adopt || author_kind == AuthorKind::Human;
+    // A proposal takes the place of nothing that somebody answers for. What was not evaluated is no uncertainty.
     let before = made.prepared.attached.as_ref();
-    let before =
-        before.filter(|s| s.class() != EvidenceClass::Uec0 && (author_kind == AuthorKind::Human || is_open(s)));
+    let before = before.filter(|s| s.class() != EvidenceClass::Uec0 && (answers || is_open(s)));
     let before = before.map(UncertaintyStatement::digest);
     let inputs = &made.prepared.inputs;
     Ok(CommitEvent {
@@ -356,7 +372,7 @@ fn event(
         seed,
         kind,
         calculated: made.statement.digest(),
-        statement: with(&made.statement, signed(made.statement.provenance(), by, author_kind, before))?,
+        statement: with(&made.statement, signed(made.statement.provenance(), by, (author_kind, adopt), before))?,
         author_kind,
         by: by.to_owned(),
         branch: branch.to_owned(),
@@ -367,7 +383,7 @@ fn event(
     id = "unc.propagate_commit",
     major = 1,
     title = "Attach uncertainty",
-    description = "Attaches the statement that unc.propagate_auto or unc.compare_methods calculated to its result, so that explanations and decisions use it. Give the same result and seed and the digest of the statement: it is calculated again, and refused as stale_statement if anything has changed. What an agent or a script attaches is a proposal until a person attaches the same. An earlier statement is superseded, not removed.",
+    description = "Attaches the statement that unc.propagate_auto or unc.compare_methods calculated to its result, so that explanations and decisions use it. Give the same result and seed and the digest of the statement: it is calculated again, and refused as stale_statement if anything has changed. What an agent or a script attaches is a proposal, unless it is attached with adopt. An earlier statement is superseded, not removed.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D2,
@@ -398,8 +414,9 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
     if now.as_str() != params.statement {
         return Err(PropagateError::StaleStatement { now });
     }
+    let adopt = params.adopt.unwrap_or(false);
     if let Some(attached) = &made.prepared.attached {
-        let taken_over = is_open(attached) && author_kind == AuthorKind::Human;
+        let taken_over = is_open(attached) && (adopt || author_kind == AuthorKind::Human);
         // Only an evaluated one of this program can be the same.
         let same = attached.class() == EvidenceClass::Uec1
             && with(attached, made.statement.provenance().clone())?.digest() == now;
@@ -407,7 +424,7 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
             return Err(PropagateError::AlreadyAttached);
         }
     }
-    let event = event(&made, params.seed, kind, ctx.principal.id().as_str(), author_kind, ctx.branch)?;
+    let event = event(&made, params.seed, kind, ctx.principal.id().as_str(), (author_kind, adopt), ctx.branch)?;
     let bytes = event.to_canonical_bytes()?;
     // What could not be read back would take the uncertainty of this result away.
     CommitEvent::from_canonical_bytes(&bytes)?;
@@ -429,6 +446,7 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
         unit: statement.unit().map(str::to_owned),
         attached,
         proposal: statement.provenance().proposal,
+        adopted_by: statement.provenance().adopted_by.clone(),
         held_back_by: made.held_back_by(),
         in_force: before.is_none(),
         goes_before: before.map(InForceRow::of),
@@ -444,12 +462,18 @@ pub(super) fn command_defs() -> Vec<CommandDef> {
 
 /// The parameters of a call.
 pub(super) fn params(o: &BTreeMap<String, CValue>) -> Result<CommitParams, PropagateError> {
-    only(o, &["kind", "result", "seed", "statement"])?;
+    only(o, &["adopt", "kind", "result", "seed", "statement"])?;
     let Some(statement) = super::text_of(o, "statement")? else { return bad("the digest of the statement is needed") };
     if Digest::parse(&statement).is_err() {
         return bad("statement is a digest, sha256: and 64 digits");
     }
-    Ok(CommitParams { result: super::result_of(o)?, seed: seed_of(o)?, kind: super::text_of(o, "kind")?, statement })
+    let adopt = match o.get("adopt") {
+        None => None,
+        Some(CValue::Bool(b)) => Some(*b),
+        Some(_) => return bad("adopt is true or false"),
+    };
+    let kind = super::text_of(o, "kind")?;
+    Ok(CommitParams { result: super::result_of(o)?, seed: seed_of(o)?, kind, statement, adopt })
 }
 
 /// Exact replay of a recorded event with the state before it in `ctx`: the statement is calculated again, and the
@@ -459,7 +483,8 @@ pub fn replay(ctx: &PropagateCtx<'_>, bytes: &[u8]) -> ReplayOutcome {
     let Ok(made) = select(ctx, &recorded.result, recorded.seed, recorded.kind) else {
         return ReplayOutcome::NotReplayable;
     };
-    let again = event(&made, recorded.seed, recorded.kind, &recorded.by, recorded.author_kind, &recorded.branch);
+    let author = (recorded.author_kind, recorded.statement.provenance().adopted_by.is_some());
+    let again = event(&made, recorded.seed, recorded.kind, &recorded.by, author, &recorded.branch);
     match again.and_then(|e| e.to_canonical_bytes()) {
         Ok(again) if again == bytes => ReplayOutcome::Identical,
         _ => ReplayOutcome::Divergent,

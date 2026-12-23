@@ -19,8 +19,8 @@
 //! uncertainty was declared for. Where that cannot be known, a guard band is INDETERMINATE.
 //!
 //! **Who chose the rule.** A binding made by an agent or a script is a proposal. Results are
-//! decided under it, but every decision says so and is not releasable until a person adopts the
-//! binding.
+//! decided under it, but every decision says so and is not releasable until somebody adopts the
+//! binding: a person, an agent or a script (D-072), and the event says which.
 //!
 //! **Results of other programs.** A transcribed result keeps the status its program gave as a
 //! label (`dr:as-reported-by-source@1`, `NOT_DECIDABLE(label_only)`). That stands in for the
@@ -53,8 +53,6 @@ pub enum DecError {
     BadParams { detail: &'static str },
     /// The class, author-kind or branch rule refuses the caller.
     PolicyRefused { reason: &'static str },
-    /// Only a person can do this.
-    PrincipalNotHuman,
     /// The project does not have the characteristic or result, or its value or limits cannot be read.
     Project(ResultsError),
     /// The rule is no catalog rule, or a guard band without its factor.
@@ -89,7 +87,6 @@ impl DecError {
         match self {
             DecError::BadParams { .. } => "bad_params",
             DecError::PolicyRefused { .. } => "policy_refused",
-            DecError::PrincipalNotHuman => "principal_not_human",
             DecError::Project(e) => e.code(),
             DecError::Rule(RuleError::NotInCatalog) => "rule_not_found",
             DecError::Rule(e) => e.code(),

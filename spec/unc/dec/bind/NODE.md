@@ -17,14 +17,14 @@ determinism: D0
 cli: [fid decide bind-rule, fid decide change-rule, fid decide adopt-rule, fid decide set-default-rule]
 mcp: [decide_bind_rule, decide_change_rule]
 journal: [decide.bind_rule@1, decide.change_rule@1, decide.adopt_rule@1, decide.set_default_rule@1]
-updated: 2026-11-16
+updated: 2026-12-23
 ---
 
 # UNC.DEC.BIND: Rule binding, change audit and adoption
 
 ## Purpose
 
-The write path for decision rules. Binding a rule to characteristics or a plan is part of the plan; changing a bound rule after results exist creates a conspicuous journal event that marks every affected result "rule changed after measurement", which deters rule shopping. Agent-chosen rules are proposals until a human adopts them. Tenant defaults are administrative configuration.
+The write path for decision rules. Binding a rule to characteristics or a plan is part of the plan; changing a bound rule after results exist creates a conspicuous journal event that marks every affected result "rule changed after measurement", which deters rule shopping. Rules that an agent or a script chose are proposals until somebody adopts them: a person, an agent or a script, whom the record names (D-072). Tenant defaults are administrative configuration.
 
 ## Scope
 
@@ -32,7 +32,7 @@ The write path for decision rules. Binding a rule to characteristics or a plan i
 - `decide.bind_rule@1` (W2): bind a rule to characteristics or as the plan default, only while no results exist under the previous resolution
 - `decide.change_rule@1` (W2): change a binding when results exist; mark affected results
 - `decide.adopt_rule@1` (W2, human only, not on MCP): adopt an agent-proposed binding
-- `decide.set_default_rule@1` (A0, never on MCP): set the tenant default rule
+- `decide.set_default_rule@1` (A0): set the tenant default rule
 - The `rule_changed_after_measurement` mark on results and its reason text (untrusted)
 
 **Out:**
@@ -45,8 +45,8 @@ The write path for decision rules. Binding a rule to characteristics or a plan i
 - **REQ-UNC.DEC.BIND-001** When `decide.bind_rule@1` runs on characteristics with no existing results under their current resolution, the system shall store the binding with rule ID and version and commit one journal event.
 - **REQ-UNC.DEC.BIND-002** If any affected characteristic already has a result, then `decide.bind_rule@1` shall fail with `results_exist_use_change_rule` and commit nothing.
 - **REQ-UNC.DEC.BIND-003** When `decide.change_rule@1` runs, the system shall require a reason, store the new binding, mark every existing result under the old resolution with `rule_changed_after_measurement` (old rule, new rule, reason, principal, journal time) and commit all of it as one journal event.
-- **REQ-UNC.DEC.BIND-004** When an agent principal binds or changes a rule, the system shall mark the binding `agent_proposal`, and results evaluated under it shall not be releasable until a human runs `decide.adopt_rule@1` on that binding.
-- **REQ-UNC.DEC.BIND-005** If `decide.adopt_rule@1` or `decide.set_default_rule@1` is called by an agent principal, then it shall fail with `principal_not_human`; neither shall be projected to MCP.
+- **REQ-UNC.DEC.BIND-004** When an agent principal binds or changes a rule, the system shall mark the binding `agent_proposal`, and results evaluated under it shall not be releasable until `decide.adopt_rule@1` is run on that binding.
+- **REQ-UNC.DEC.BIND-005** When an agent or a script runs `decide.adopt_rule@1` or `decide.set_default_rule@1`, the system shall record its kind in the event (D-072). An event without a kind is of a person, because nobody else could run them before.
 - **REQ-UNC.DEC.BIND-006** The `decide.set_default_rule@1` command shall be side-effect class A0 and shall be journaled with the previous and new tenant default.
 
 ## Acceptance criteria
@@ -55,16 +55,16 @@ The write path for decision rules. Binding a rule to characteristics or a plan i
 - **AC-2** (error path) Given C-1 now has a result, when `bind-rule` runs again on C-1, then it fails with `results_exist_use_change_rule` and the journal head is unchanged.
 - **AC-3** (change) Given C-1 and C-2 each with a result, when `fid decide change-rule --chars C-1,C-2 --rule dr:guard-band(r=1)@1 --reason "customer request"` runs, then both results carry `rule_changed_after_measurement` with old and new rule, and exactly one `decide.change_rule@1` event is journaled.
 - **AC-4** (error path) Given `change-rule` without `--reason`, then it fails with `reason_required`.
-- **AC-5** (agent) Given an MCP `decide_bind_rule` call by an agent, then the binding is `agent_proposal` on the agent branch; the release check reports not releasable until a human runs `fid decide adopt-rule --binding <id>`.
+- **AC-5** (agent) Given an MCP `decide_bind_rule` call by an agent, then the binding is `agent_proposal` on the agent branch; the release check reports not releasable until somebody runs `fid decide adopt-rule --binding <id>`.
 - **AC-6** (MCP surface) Given the generated MCP tool list, then it contains `decide_bind_rule` and `decide_change_rule` and contains neither `decide_adopt_rule` nor `decide_set_default_rule`.
 - **AC-7** (replay) Given the journal from AC-1..3, when replayed in exact mode, then the outcome is `IDENTICAL`.
 
 ## Design
 
-- **Registry command(s):** `decide.bind_rule@1` (W2; `chars: Vec<EntityId> | plan_default`, `rule: RuleRef`), `decide.change_rule@1` (W2; same plus `reason: UntrustedString(≤2000)`), `decide.adopt_rule@1` (W2, registry flag `human_only`; `binding_id`), `decide.set_default_rule@1` (A0; `rule: RuleRef`).
+- **Registry command(s):** `decide.bind_rule@1` (W2; `chars: Vec<EntityId> | plan_default`, `rule: RuleRef`), `decide.change_rule@1` (W2; same plus `reason: UntrustedString(≤2000)`), `decide.adopt_rule@1` (W2; `binding_id`), `decide.set_default_rule@1` (A0; `rule: RuleRef`).
 - **Data structures:** `RuleBinding { binding_id (UUIDv7), target, rule, provenance { author_kind, adopted_by } }`; `RuleChangeMark { old_rule, new_rule, reason, principal, at }` stored on results.
 - **Algorithm:** validate rule against the catalog; query results under the target's current resolution in stable ID order; build all marks; commit atomically through the bus.
-- **Errors:** `rule_not_found`, `char_not_found`, `results_exist_use_change_rule`, `reason_required`, `principal_not_human`.
+- **Errors:** `rule_not_found`, `char_not_found`, `results_exist_use_change_rule`, `reason_required`.
 - **Determinism:** D0.
 - **Performance budget:** change-rule marking 10,000 results in under 200 ms excluding fsync [unverified until measured].
 - **Crate:** `fid-dec`.
@@ -81,7 +81,7 @@ The write path for decision rules. Binding a rule to characteristics or a plan i
 
 ## Open questions
 
-- **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; keep it `human_only`.
+- **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; D-072 opened it to agents and scripts.
 - Classing `decide.set_default_rule@1` as A0 (admin configuration) follows CONSTITUTION §3; if the steering group prefers W3, only the class changes.
 - **Replay cannot tell whether a change marked every result.** A `decide.change_rule@1` or `decide.set_default_rule@1` entry lists the results it marked, but nothing in it says which results existed at that head, so an entry with a mark left out replays as `IDENTICAL`. Recording, for each affected characteristic, the number of its results and a SHA-256 over their sorted project-wide IDs at the parent head would make it checkable, if replay also gets the project state at that head.
 - **The host does not see who wrote an entry.** The rules are rebuilt from the committed events, and the state view gives neither the principal kind nor the branch of an entry. `fid_dec::replay` compares them; the host cannot until the view carries them.

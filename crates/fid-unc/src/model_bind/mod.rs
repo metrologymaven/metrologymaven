@@ -3,8 +3,9 @@
 //!
 //! - `unc.bind_model@1` (W2) binds a stored model to characteristics. A stored model was validated
 //!   when it was created, and its bytes are verified again here.
-//! - `unc.adopt_model@1` (W2, people only) adopts one exact digest. A model that an agent or a script
-//!   made is a proposal, and [`ModelBindings::releasable`] says no until a person adopts it.
+//! - `unc.adopt_model@1` (W2) adopts one exact digest. A model that an agent or a script
+//!   made is a proposal, and [`ModelBindings::releasable`] says no until somebody adopts it. A person, an agent or a
+//!   script may (D-072), and the event says which.
 //!
 //! **The map** says where each input of the model gets its value, and leaves none out
 //! (`input_unmapped`):
@@ -27,8 +28,8 @@
 //!
 //! - **No uncertainty is attached to a result yet.** `unc.propagate_lpu@1` shows what a binding gives, and
 //!   compares the units again; `UNC.PROP.SELECT` will attach it.
-//! - **Who answers for the map.** Adoption is of a model. A binding by an agent or a script says so
-//!   (`proposal`), but no command adopts it; a person binds again instead.
+//! - **Who answers for the map.** Adoption is of a model. A binding by an agent or a script is a proposal of
+//!   its own; whoever binds the same with `adopt` (a person: without it) answers for the map.
 //! - **Agents.** They write to their agent branch, and the host does not hold the state of such a
 //!   branch or bring one to the working branch yet. So AC-3 is met by these functions and not through
 //!   the program.
@@ -56,8 +57,6 @@ pub enum BindError {
     BadParams { detail: &'static str },
     /// The class, author-kind or branch rule refuses the caller.
     PolicyRefused { reason: &'static str },
-    /// Only a person can do this.
-    PrincipalNotHuman,
     /// No stored, that is validated, model has this reference.
     ModelNotValid(String),
     /// The reference has another digest than the stored model, or no digest where one is needed.
@@ -78,7 +77,7 @@ pub enum BindError {
     OutputUnclear { characteristic: String },
     /// The characteristics have exactly this binding already.
     BindingUnchanged,
-    /// The model needs no adoption: a person made it or has adopted it.
+    /// The model needs no adoption: a person made it or somebody has adopted it.
     NotAProposal,
     /// The journal did not take the event.
     Journal(String),
@@ -94,7 +93,6 @@ impl BindError {
         match self {
             BindError::BadParams { .. } => "bad_params",
             BindError::PolicyRefused { .. } => "policy_refused",
-            BindError::PrincipalNotHuman => "principal_not_human",
             BindError::ModelNotValid(_) => "model_not_valid",
             BindError::DigestMismatch => "digest_mismatch",
             BindError::Project(e) => e.code(),

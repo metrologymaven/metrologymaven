@@ -614,7 +614,7 @@ fn an_uncertainty_of_an_unreleased_program_decides_nothing() {
 }
 
 #[test]
-fn bind_ac5_a_rule_an_agent_or_a_script_bound_waits_for_a_person() {
+fn bind_ac5_a_rule_an_agent_or_a_script_bound_waits_for_its_adoption() {
     for kind in [PrincipalKind::Agent, PrincipalKind::Script] {
         let mut w = World::default();
         let params = format!(r#"{{"chars":["F-1"],"rule":"{SIMPLE}","reason":"proposal"}}"#);
@@ -623,27 +623,35 @@ fn bind_ac5_a_rule_an_agent_or_a_script_bound_waits_for_a_person() {
         assert_eq!(text(&d, "outcome"), "CONFORMS");
         assert!(!yes(&d, "releasable"));
         let adopt = r#"{"binding":"binding-1"}"#;
-        assert_eq!(w.run(kind, ADOPT_RULE, adopt).unwrap_err().code(), "principal_not_human");
-        assert_eq!(
-            w.run(kind, SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}"}}"#)).unwrap_err().code(),
-            "principal_not_human"
-        );
         assert_eq!(w.person(ADOPT_RULE, r#"{"binding":"b"}"#).unwrap_err().code(), "binding_not_found");
-        w.person(ADOPT_RULE, adopt).unwrap();
+        // Whoever bound it may adopt it, and is named (D-072).
+        let adopted = w.run(kind, ADOPT_RULE, adopt).unwrap();
+        assert_eq!(text(&adopted, "adopted_by_kind"), kind.as_str());
         assert!(yes(&w.decide("F-1"), "releasable"));
         assert_eq!(w.person(ADOPT_RULE, adopt).unwrap_err().code(), "not_a_proposal");
         assert_eq!(w.journal.events.len(), 2);
+        w.run(kind, SET_DEFAULT_RULE, &format!(r#"{{"rule":"{GUARD}","reason":"r"}}"#)).unwrap();
+        // The events name the kind, and one that says another is not replayed.
+        let named = format!(r#""author_kind":"{}""#, kind.as_str());
+        for event in &w.journal.events {
+            assert!(String::from_utf8(event.event.clone()).unwrap().contains(&named));
+        }
+        let (outcome, rules) = replay(&Rules::default(), &book(), &w.journal.events);
+        assert_eq!((outcome, &rules), (ReplayOutcome::Identical, &w.rules));
+        let mut events = w.journal.events.clone();
+        let text = String::from_utf8(events[1].event.clone()).unwrap();
+        events[1].event = text.replace(&format!("{named},"), "").into_bytes();
+        assert_eq!(replay(&Rules::default(), &book(), &events).0, ReplayOutcome::Divergent);
     }
 }
 
 #[test]
-fn bind_ac6_people_only_commands_are_not_on_mcp() {
+fn bind_ac6_every_command_is_on_mcp_and_none_is_for_people_only() {
     for def in command_defs() {
         let id = format!("{}@{}", def.id, def.major);
-        let never = [ADOPT_RULE, SET_DEFAULT_RULE].contains(&id.as_str());
-        assert_eq!(def.mcp_projection == Projection::Never, never, "{id}");
+        assert_eq!(def.mcp_projection, Projection::Exposed, "{id}");
         assert_eq!(def.side_effect == SideEffect::A0, id == SET_DEFAULT_RULE, "{id}");
-        assert_eq!(def.human_only, id == ADOPT_RULE, "{id}");
+        assert!(!def.human_only, "{id}");
     }
 }
 

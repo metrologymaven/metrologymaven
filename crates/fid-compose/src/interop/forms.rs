@@ -10,14 +10,14 @@ use fid_types::Digest;
 fn refused(e: templ::Error) -> BusError {
     bad(format!("{} {}", e.code, e.binding))
 }
-/// The author of a form version. An agent is named with its session, which is recorded.
+/// Who makes or adopts a form version. An agent is named with its session, which is recorded.
 fn actor(ctx: &HandlerCtx) -> Result<Actor, BusError> {
     let id = ctx.principal().id().as_str().to_string();
-    if ctx.principal().kind() == PrincipalKind::Human {
-        Ok(Actor::Human { user: id })
-    } else {
-        Ok(Actor::Agent { agent: id, session: observe::session_number(ctx)? })
-    }
+    Ok(match ctx.principal().kind() {
+        PrincipalKind::Human => Actor::Human { user: id },
+        PrincipalKind::Agent => Actor::Agent { agent: id, session: observe::session_number(ctx)? },
+        _ => Actor::Script { user: id },
+    })
 }
 fn save(store: &Store, v: &Version, id: &str, report: Option<map::ImportReport>) -> Reply {
     let snapshot = store.snapshot(v).map_err(refused)?;

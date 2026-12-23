@@ -85,6 +85,7 @@ fn read(roots: &RootSet, source: &str, max: u64) -> Result<Vec<u8>> {
 pub enum Actor {
     Human { user: String },
     Agent { agent: String, session: String },
+    Script { user: String },
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Branch {
@@ -166,7 +167,7 @@ impl Store {
     }
     fn save(&mut self, d: Draft, cmd: &str) -> Result<Version> {
         let branch = match &d.provenance {
-            Provenance::Proposed { agent, .. } => Branch::Agent(agent.clone()),
+            Provenance::Proposed { by, .. } => Branch::Agent(by.clone()),
             _ => Branch::Working,
         };
         let bytes = d.template_bytes()?;

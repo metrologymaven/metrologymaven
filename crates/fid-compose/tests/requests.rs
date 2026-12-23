@@ -100,6 +100,36 @@ fn a_request_is_read_and_answered_by_anybody() {
         .all(|h| text_at(h, &["command", "id"]).as_deref() != Some("project.create_group")));
 }
 
+/// Whoever approves sees what a plain number counts: 25.4 is metres here, however large that is.
+#[test]
+fn a_plain_number_is_told_with_its_unit() {
+    let base = temp_dir("requests-units");
+    new_project(&base);
+    let mut t = agent(&base);
+    let row = |x: f64| CValue::Arr(vec![CValue::Num(x), CValue::Num(0.0), CValue::Num(0.0)]);
+    for points in [vec![row(25.4)], vec![row(1.0); 30]] {
+        let call = obj(&[("name", s("= 3 mm")), ("points", CValue::Arr(points))]);
+        assert_eq!(send(&mut t, FILE_REQUEST, asked("geo.create_point_set@1", call)).outcome, Outcome::RequestFiled);
+    }
+    file(&mut t, "no numbers");
+    let told = |r: &CValue| match r {
+        CValue::Obj(o) => match o.get("quantities") {
+            Some(CValue::Arr(all)) => all.clone(),
+            None => Vec::new(),
+            other => panic!("{other:?}"),
+        },
+        _ => panic!(),
+    };
+    let rows = list(&mut t, &[]);
+    assert_eq!(told(&rows[0]), ["points[0][0] = 25.4 m", "points[0][1] = 0 m", "points[0][2] = 0 m"].map(s));
+    // Many are cut, and it says so.
+    let many = told(&rows[1]);
+    assert_eq!((many.len(), &many[60]), (61, &s("and 30 more, in the same units")));
+    assert!(told(&rows[2]).is_empty());
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// A request that could not be carried out is refused, and one that nobody knows is not answered.
 #[test]
 fn only_what_could_run_is_filed() {

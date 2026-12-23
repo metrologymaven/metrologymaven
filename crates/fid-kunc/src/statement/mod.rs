@@ -355,9 +355,9 @@ pub struct Provenance {
     pub principal: Option<String>,
     /// Kind of that principal; set exactly when `principal` is set.
     pub principal_kind: Option<PrincipalKind>,
-    /// True when the statement is a proposal that needs human adoption.
+    /// True when an agent or a script made the statement: a proposal until somebody adopts it.
     pub proposal: bool,
-    /// The person who adopted a proposal.
+    /// Who adopted a proposal.
     pub adopted_by: Option<String>,
     /// Digest of the statement this one supersedes.
     pub supersedes: Option<Digest>,

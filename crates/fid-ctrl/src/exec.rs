@@ -36,7 +36,7 @@ use fid_surface::jobs::{
     SendError, State, SystemKeySource, Tracker, MAX_WAIT,
 };
 use fid_surface::roots::{admit, is_root_config, PrincipalKind as RootsPrincipal};
-use fid_surface::{Envelope, ErrorCode, Projection, SurfaceProjection};
+use fid_surface::{Envelope, ErrorCode, McpProjection, Projection, SurfaceProjection};
 use fid_types::{CommandId, PrincipalKind, SideEffect};
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, VecDeque};
@@ -251,7 +251,9 @@ fn never(command: &SurfaceProjection) -> Option<DisabledReason> {
     let class = command.side_effect;
     let reason = |code: &str, detail: &str| Some(DisabledReason { code: code.into(), detail: detail.into() });
     match class {
-        SideEffect::M1 | SideEffect::S1 | SideEffect::A0 => reason("class_not_allowed", class.as_str()),
+        SideEffect::M1 | SideEffect::S1 => reason("class_not_allowed", class.as_str()),
+        // The class alone closes nothing (D-072), but a definition may keep such a command from every agent.
+        SideEffect::A0 if command.mcp_projection == McpProjection::None => reason("class_not_allowed", class.as_str()),
         _ if is_root_config(command) => reason("not_offered", "changes the file roots"),
         _ => None,
     }

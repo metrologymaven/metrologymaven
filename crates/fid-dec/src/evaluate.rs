@@ -66,7 +66,7 @@ pub struct DecisionView {
     pub resolved_from: Option<String>,
     #[fid(description = "True when the call named the rule to try it. Such a decision is never stored.")]
     pub what_if: bool,
-    #[fid(description = "False while no person has adopted the rule or the uncertainty.")]
+    #[fid(description = "False while nobody has adopted a rule or an uncertainty that an agent or a script made.")]
     pub releasable: bool,
     #[fid(description = NUMBER)]
     pub value: Option<String>,
@@ -109,7 +109,7 @@ pub struct DecisionView {
     )]
     pub notice: Option<String>,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that was declared by a person or adopted before a proposal."
     )]
     pub calculated_not_used: Option<InForceRow>,
     #[fid(
@@ -481,7 +481,7 @@ pub fn evaluate(
 }
 
 const KERNEL_UNRELEASED: &str = "kernel_unreleased";
-/// What a person has to know before declaring an uncertainty next to a calculated one of an unreleased program.
+/// What everybody has to know before declaring an uncertainty next to a calculated one of an unreleased program.
 const OTHER_SOURCE: &str = "a declared uncertainty has to come from another source than the calculated one that is shown here, such as a certificate or a comparison, and has to name that source; if it is not larger than the calculated one, the result cannot be released";
 /// The flag of a probability from a normal distribution that nothing has confirmed. `unc.compare_methods@1` does.
 pub const NORMAL_ASSUMED: &str = "normal_assumed";

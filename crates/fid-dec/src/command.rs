@@ -221,7 +221,7 @@ pub struct BindResult {
     #[fid(description = "The rule.")]
     pub rule: String,
     #[fid(
-        description = "True when the author is no person: decisions under it are not releasable until a person adopts it."
+        description = "True when an agent or a script bound it: decisions under it are not releasable until decide.adopt_rule@1 adopts it."
     )]
     pub proposal: bool,
     #[fid(description = "The results marked rule_changed_after_measurement.")]
@@ -235,6 +235,10 @@ pub struct AdoptResult {
     pub binding: String,
     #[fid(description = "The rule.")]
     pub rule: String,
+    #[fid(description = "Who adopted it.")]
+    pub adopted_by: String,
+    #[fid(description = "What they are: human, agent or script.")]
+    pub adopted_by_kind: String,
 }
 
 /// Result of `decide.set_default_rule@1`.
@@ -364,7 +368,7 @@ fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
     id = "decide.bind_rule",
     major = 1,
     title = "Bind decision rule",
-    description = "Binds a decision rule to characteristics, or as the default of the plan, before there is any result. Once a characteristic has a result, decide.change_rule@1 changes its rule. What an agent or a script binds is a proposal that a person adopts.",
+    description = "Binds a decision rule to characteristics, or as the default of the plan, before there is any result. Once a characteristic has a result, decide.change_rule@1 changes its rule. What an agent or a script binds is a proposal until decide.adopt_rule@1 adopts it.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,
@@ -423,9 +427,9 @@ pub fn change_rule(ctx: &mut DecCtx<'_>, params: ChangeParams) -> Result<BindRes
     id = "decide.adopt_rule",
     major = 1,
     title = "Adopt decision rule",
-    description = "A person adopts the rule an agent or a script bound. Decisions under it can be released from then on.",
+    description = "Adopts the rule that an agent or a script bound. Decisions under it can be released from then on. A person, an agent or a script may adopt, and the record names who did.",
     side_effect = W2,
-    mcp_projection = Never,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -433,20 +437,18 @@ pub fn change_rule(ctx: &mut DecCtx<'_>, params: ChangeParams) -> Result<BindRes
     preconditions = [],
     effects = [ADOPT_RULE],
     algorithms = [],
-    exposure = [Cli, Gui],
-    human_only = true,
+    exposure = [Cli, Gui, Mcp],
     lifecycle(state = "active", since = "2026-12-22"),
     web = Available,
 )]
 pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResult, DecError> {
-    if AuthorKind::of(ctx.principal.kind()) != Some(AuthorKind::Human) {
-        return Err(DecError::PrincipalNotHuman);
-    }
     authorise(ctx.principal, &__fid_command_adopt_rule().def)?;
     let event = bind::adopt(ctx.rules, &params.binding, ctx.author()?)?;
     ctx.commit(&event)?;
     let rule = ctx.rules.binding(&params.binding).ok_or(DecError::BindingNotFound)?.rule.to_string();
-    Ok(AdoptResult { binding: params.binding, rule })
+    let DecEvent::Adopt { author_kind, by, .. } = event else { return Err(DecError::Internal("not an adoption")) };
+    let adopted_by_kind = author_kind.as_str().to_owned();
+    Ok(AdoptResult { binding: params.binding, rule, adopted_by: by, adopted_by_kind })
 }
 
 #[fid_command(
@@ -455,7 +457,7 @@ pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResu
     title = "Set default decision rule",
     description = "Sets the decision rule of the tenant for every characteristic without a rule of its own or of its plan. Results it decides otherwise are marked rule_changed_after_measurement, which needs a reason. The journal keeps the default before and since.",
     side_effect = A0,
-    mcp_projection = Never,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -463,14 +465,11 @@ pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResu
     preconditions = [],
     effects = [SET_DEFAULT_RULE],
     algorithms = [],
-    exposure = [Cli, Gui],
+    exposure = [Cli, Gui, Mcp],
     lifecycle(state = "active", since = "2026-12-22"),
     web = Available,
 )]
 pub fn set_default_rule(ctx: &mut DecCtx<'_>, params: SetDefaultParams) -> Result<SetDefaultResult, DecError> {
-    if AuthorKind::of(ctx.principal.kind()) != Some(AuthorKind::Human) {
-        return Err(DecError::PrincipalNotHuman);
-    }
     authorise(ctx.principal, &__fid_command_set_default_rule().def)?;
     let author = ctx.author()?;
     let event = bind::set_default(ctx.rules, ctx.book, ctx.results, &params.rule, params.reason.as_deref(), author)?;
@@ -622,7 +621,12 @@ pub fn dispatch(ctx: &mut DecCtx<'_>, command: &str, params: &CValue) -> Result<
         ADOPT_RULE => {
             let a = Args::of(params, &["binding"])?;
             let r = adopt_rule(ctx, AdoptParams { binding: a.req("binding")? })?;
-            Ok(obj([("binding", Some(text(&r.binding))), ("rule", Some(text(&r.rule)))]))
+            Ok(obj([
+                ("adopted_by", Some(text(&r.adopted_by))),
+                ("adopted_by_kind", Some(text(&r.adopted_by_kind))),
+                ("binding", Some(text(&r.binding))),
+                ("rule", Some(text(&r.rule))),
+            ]))
         }
         SET_DEFAULT_RULE => {
             let a = Args::of(params, &["reason", "rule"])?;

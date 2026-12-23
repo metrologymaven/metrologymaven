@@ -47,7 +47,9 @@ pub struct MethodFacts {
     pub method: String,
     #[fid(description = "True for a claim, which was not evaluated here.")]
     pub claimed: bool,
-    #[fid(description = "True when no person has answered for the statement yet.")]
+    #[fid(
+        description = "True while nobody answers for the statement: an agent or a script made it and nobody has adopted it."
+    )]
     pub proposal: bool,
     #[fid(description = "The unit code of the numbers.")]
     pub unit: String,
@@ -107,7 +109,7 @@ pub struct Explanation {
     )]
     pub contributors_not_stated: bool,
     #[fid(
-        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that was declared by a person or adopted before a proposal."
     )]
     pub calculated_not_used: Option<InForceRow>,
     #[fid(

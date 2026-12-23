@@ -84,7 +84,7 @@ pub(super) fn statement(
     quantity: Option<Quantity>,
     catalogue: &dyn QuantityCatalogue,
     by: &str,
-    kind: AuthorKind,
+    (kind, adopt): (AuthorKind, bool),
     supersedes: Option<Digest>,
 ) -> Result<UncertaintyStatement, UecError> {
     if a.source.chars().count() > MAX_SOURCE_CHARS {
@@ -143,7 +143,7 @@ pub(super) fn statement(
             AuthorKind::Script => PrincipalKind::Script,
         }),
         proposal: kind != AuthorKind::Human,
-        adopted_by: None,
+        adopted_by: (adopt && kind != AuthorKind::Human).then(|| token("", by)),
         supersedes,
     };
     // Only a value out of the range of the type is left to refuse here.
@@ -266,7 +266,7 @@ pub(crate) fn is_open(statement: &UncertaintyStatement) -> bool {
 /// The declarations of one branch, rebuilt from its committed events.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Declarations {
-    /// The last declaration that a person answers for, or the last one if there is none.
+    /// The last declaration that somebody answers for, or the last one if there is none.
     by_characteristic: BTreeMap<String, Declared>,
     /// The last proposal since then.
     proposed: BTreeMap<String, UncertaintyStatement>,
@@ -275,18 +275,18 @@ pub struct Declarations {
 }
 
 impl Declarations {
-    /// The last proposal for `characteristic` since a person declared something.
+    /// The last proposal for `characteristic` since somebody answered for a declaration.
     pub fn proposed(&self, characteristic: &str) -> Option<&UncertaintyStatement> {
         self.proposed.get(characteristic)
     }
 
     /// Whether a declaration like `new` takes the place of the one in force: a proposal does not take that of one
-    /// that a person answers for.
+    /// that somebody answers for.
     pub(super) fn replaces(&self, characteristic: &str, open: bool) -> bool {
         !open || self.get(characteristic).is_none_or(|d| is_open(&d.statement))
     }
 
-    /// The declaration in force for `characteristic`: a proposal only if no person has declared anything.
+    /// The declaration in force for `characteristic`: a proposal only if nobody answers for any.
     pub fn get(&self, characteristic: &str) -> Option<&Declared> {
         self.by_characteristic.get(characteristic)
     }
@@ -319,7 +319,7 @@ impl Declarations {
     }
 
     /// The statement of `result`: its own evaluated one, unless that is a proposal or of a program that is not
-    /// released and a person declared another one, else the declaration for its characteristic, else its own claimed one, else UEC-0 with the reason of the project.
+    /// released and somebody answers for another declared one, else the declaration for its characteristic, else its own claimed one, else UEC-0 with the reason of the project.
     pub fn statement_of(&self, result: &ResultFacts) -> Result<UncertaintyStatement, UecError> {
         self.in_force(result).map(|f| f.statement)
     }
@@ -334,11 +334,11 @@ impl Declarations {
             proposed: self.proposed(&result.characteristic.id).cloned(),
         };
         // What a program that is not released calculated decides nothing, so it is no reason to pass over what a
-        // person states (D-108 rule 4).
+        // person states or somebody answers for (D-108 rule 4).
         let evaluated = |s: &UncertaintyStatement| {
             s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !s.marks().contains(&Mark::KernelUnreleased)
         };
-        // Nobody answers for a proposal yet, so it does not push aside what a person states.
+        // Nobody answers for a proposal yet, so it does not push aside what somebody states.
         let declared = self.get(&result.characteristic.id);
         let stated = declared.is_some_and(|d| !is_open(&d.statement));
         if let Some(own) = result.statement.as_ref().filter(|s| evaluated(s) && !(stated && is_open(s))) {
@@ -400,7 +400,8 @@ pub fn replay(
         };
         // Which one it can name is checked when it is taken over.
         let before = event.statement.provenance().supersedes;
-        let again = statement(&event.authored, None, catalogue, &event.by, event.author_kind, before);
+        let author = (event.author_kind, event.statement.provenance().adopted_by.is_some());
+        let again = statement(&event.authored, None, catalogue, &event.by, author, before);
         if again.as_ref() != Ok(&event.statement) || state.restore(&event).is_err() {
             return (ReplayOutcome::Divergent, state);
         }

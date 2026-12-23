@@ -41,7 +41,7 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Held back because no person answers for the model or for the binding.
+/// Held back because nobody answers for the model or for the binding.
 pub const NOT_ANSWERED_FOR: &str = "model_not_answered_for";
 /// What the commands get.
 pub struct PropagateCtx<'a> {
@@ -124,7 +124,7 @@ pub enum PropagateError {
         /// The one that comes out.
         now: Digest,
     },
-    /// The result has this statement already, and a person answers for it.
+    /// The result has this statement already, and the call would change nothing.
     AlreadyAttached,
     /// The journal did not take the event.
     Journal(String),
@@ -208,7 +208,7 @@ impl fmt::Display for PropagateError {
                 "{code}: with what the project has now, this seed and this kind the statement is {now}; look at it again before it is attached"
             ),
             PropagateError::AlreadyAttached => {
-                write!(f, "{code}: the result has this uncertainty, and a person answers for it")
+                write!(f, "{code}: the result has this uncertainty already")
             }
             PropagateError::Journal(e) => write!(f, "{code}: {e}"),
             PropagateError::Cancelled => f.write_str(code),

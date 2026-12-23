@@ -12,7 +12,7 @@ use fid_cli::{
     gate::PreSend,
     target, ExitCode,
 };
-use fid_compose::{workspace_tree, HostConnector, ProjectRef};
+use fid_compose::{workspace_tree, Composition, HostConnector, InProcessHost, ProjectRef};
 use fid_store::OpenMode;
 use fid_surface::{
     jobs::{InstantClock, SystemKeySource},
@@ -941,56 +941,80 @@ fn a_comparison_is_made_in_the_active_alignment() {
     }
 }
 
-/// ALN.MODEL.ADOPT as typed: what a script made waits for a person. A call from an agent changes nothing.
+/// ALN.MODEL.ADOPT as typed: what a script made is a proposal of the script, and a script, an agent or a person adopts
+/// it. The record says which of them it was, both times (D-072).
 #[test]
-fn a_person_adopts_what_a_script_proposed() {
+fn whoever_adopts_what_a_script_proposed_is_named() {
     let base = temp_dir("align-adopt");
-    let dir = new_project(&base);
+    new_project(&base);
     let argv = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
     let more = ["--direction", "data_to_reference", "--matrix", "1,0,0,5,0,1,0,0,0,0,1,0,0,0,0,1"];
-    let made = ran(&base, &[&argv[..], &more].concat());
-    let id = text_at(&made, &["alignment"]).unwrap();
-    let custody = || {
+    let made = || text_at(&ran(&base, &[&argv[..], &more].concat()), &["alignment"]).unwrap();
+    let shown = |id: &str| {
+        let read = done(&base, "align.get_alignment@1", &[("id", s(id))]);
+        let row = |r: &&V| text_at(r, &["id"]).as_deref() == Some(id);
         let listed = ran(&base, &["align", "list-alignments"]);
-        let row = &arr(&listed)[0];
-        let read = done(&base, "align.get_alignment@1", &[("id", s(&id))]);
-        assert_eq!(at(row, &["custody"]), at(&read, &["custody"]));
-        (at(row, &["custody"]).clone(), text_at(row, &["digest"]).unwrap())
+        assert_eq!(at(arr(&listed).iter().find(row).unwrap(), &["custody"]), at(&read, &["custody"]));
+        (at(&read, &["custody"]).clone(), text_at(&read, &["digest"]).unwrap())
     };
-    let (before, digest) = custody();
-    assert_eq!(text_at(&before, &["state"]).as_deref(), Some("proposed"));
-    assert!(text_at(&before, &["session"]).is_some());
+    let is = |custody: &V, key: &str| text_at(custody, &[key]).unwrap_or_default();
+    let id = made();
+    let (before, digest) = shown(&id);
+    assert_eq!((is(&before, "state"), is(&before, "kind")), ("proposed".into(), "script".into()), "{before:?}");
+    assert_eq!(text_at(&before, &["session"]), None, "a script has no session as an agent has one");
 
-    let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
-    let headers = journal_headers(&dir).len();
-    let (exit, env) = typed(&base, &adopt);
-    assert_eq!(exit, ExitCode::PolicyRefused, "{env:?}");
-    assert_eq!(journal_headers(&dir).len(), headers);
-
-    // An agent has no identity to write with in this host yet, so that not even a request is filed.
-    close();
-    let mut agent = host(plain_host(), PortKind::Mcp, both(&base));
-    agent.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-    let mut agent = tracker(agent.into_transport());
-    let asked =
-        send(&mut agent, "align.adopt_alignment@1", obj(&[("alignment", s(&id)), ("expected_digest", s(&digest))]));
-    assert_eq!((asked.outcome, asked.result), (Outcome::Failed, None));
-    drop(agent);
-    assert_eq!(custody(), (before, digest.clone()));
-
-    close();
     let stale =
         ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &format!("sha256:{}", "0".repeat(64))];
-    let (exit, shown) = typed_by_person(&base, &stale);
-    assert!(exit != ExitCode::Success && format!("{shown:?}").contains("digest_mismatch"), "{shown:?}");
-    let (exit, shown) = typed_by_person(&base, &adopt);
-    assert_eq!(exit, ExitCode::Success, "{shown:?}");
-    let (after, same) = custody();
-    assert_eq!((text_at(&after, &["state"]).as_deref(), same), (Some("adopted"), digest));
-    assert!(text_at(&after, &["adopted_at"]).unwrap().ends_with('Z'));
-    // The first command of class W3 protects the main branch. A script can go on working there.
-    ran(&base, &[&argv[..], &more].concat());
+    let (exit, answer) = typed(&base, &stale);
+    assert!(exit != ExitCode::Success && format!("{answer:?}").contains("digest_mismatch"), "{answer:?}");
+    // The script itself, without anybody to confirm anything.
+    let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
+    let (exit, answer) = typed(&base, &adopt);
+    assert_eq!(exit, ExitCode::Success, "{answer:?}");
+    let (after, same) = shown(&id);
+    assert_eq!((is(&after, "state"), is(&after, "adopted_by_kind"), same), ("adopted".into(), "script".into(), digest));
+    assert!(is(&after, "adopted_at").ends_with('Z'));
+
+    // A person. The first command of class W3 protects the main branch, and a script goes on working there.
+    let id = made();
+    let digest = shown(&id).1;
     close();
+    let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
+    let (exit, answer) = typed_by_person(&base, &adopt);
+    assert_eq!(exit, ExitCode::Success, "{answer:?}");
+    assert_eq!(is(&shown(&id).0, "adopted_by_kind"), "human");
+
+    // An agent, on its own branch: also what it made itself.
+    close();
+    let program = Composition::workspace().unwrap();
+    let mut agent = InProcessHost::with_agent(plain_host(), "Claude", both(&base), program).unwrap();
+    agent.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut agent = tracker(agent.into_transport());
+    let mut ask = |command: &str, params: &[(&str, V)]| {
+        let e = send(&mut agent, command, obj(params));
+        assert_eq!(e.error, None, "{command}");
+        e.result.unwrap()
+    };
+    let row = ["1", "0", "0", "5", "0", "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1"].map(s);
+    let made = ask(
+        "align.set_matrix@1",
+        &[
+            ("form", s("matrix4")),
+            ("order", s("row_major")),
+            ("length_unit", s("mm")),
+            ("direction", s("data_to_reference")),
+            ("matrix", V::Arr(row.to_vec())),
+        ],
+    );
+    let id = text_at(&made, &["alignment"]).unwrap();
+    let before = ask("align.get_alignment@1", &[("id", s(&id))]);
+    assert_eq!(text_at(&before, &["custody", "kind"]).as_deref(), Some("agent"));
+    assert!(text_at(&before, &["custody", "session"]).is_some());
+    let digest = text_at(&before, &["digest"]).unwrap();
+    ask("align.adopt_alignment@1", &[("alignment", s(&id)), ("expected_digest", s(&digest))]);
+    let after = ask("align.get_alignment@1", &[("id", s(&id))]);
+    assert_eq!(text_at(&after, &["custody", "adopted_by_kind"]).as_deref(), Some("agent"), "{after:?}");
+    drop(agent);
     std::fs::remove_dir_all(base).unwrap();
 }
 

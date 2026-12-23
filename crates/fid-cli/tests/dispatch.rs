@@ -505,9 +505,9 @@ fn ac6_flag_collisions_name_the_major_and_the_property() {
     }
 }
 
-/// AC-7: every visible major not of class M1, S1 or A0 reaches the bus exactly once.
+/// AC-7: every visible major not of class M1 or S1 reaches the bus exactly once.
 #[test]
-fn ac7_min_classes_reach_the_bus_except_m1_s1_a0() {
+fn ac7_min_classes_reach_the_bus_except_m1_s1() {
     let tree = tree_of("fixtures/manifest/min-classes.json");
     let mut reached = Vec::new();
     let mut checked = 0;
@@ -524,7 +524,7 @@ fn ac7_min_classes_reach_the_bus_except_m1_s1_a0() {
                 let r = run_on(&tree, &a, &mut bus);
                 assert!(!format!("{}{}", r.stdout, r.stderr).contains("AUTO.CLI.DISPATCH"));
                 let n = bus.submits().len();
-                let refused = matches!(m.side_effect, SideEffect::M1 | SideEffect::S1 | SideEffect::A0);
+                let refused = matches!(m.side_effect, SideEffect::M1 | SideEffect::S1);
                 assert_eq!(n, usize::from(!refused), "{}: {r:?}", m.command_id.as_str());
                 if n == 1 {
                     assert_eq!(bus.submits()[0].command, m.command_id);
@@ -535,7 +535,7 @@ fn ac7_min_classes_reach_the_bus_except_m1_s1_a0() {
         }
     }
     assert_eq!(checked, 13);
-    assert_eq!(reached.len(), 10, "{reached:?}");
+    assert_eq!(reached.len(), 11, "{reached:?}");
 }
 
 /// AC-8: an upgraded (`human`) session sees and invokes the root-configuration command; a

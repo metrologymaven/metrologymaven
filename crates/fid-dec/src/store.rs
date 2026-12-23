@@ -37,12 +37,12 @@ pub struct Binding {
     pub rule: RuleRef,
     /// Who made it.
     pub author_kind: AuthorKind,
-    /// The person who adopted it.
-    pub adopted_by: Option<String>,
+    /// Who adopted it, and what they are.
+    pub adopted_by: Option<(AuthorKind, String)>,
 }
 
 impl Binding {
-    /// Whether no person has answered for it.
+    /// Whether nobody has answered for it: an agent or a script made it, and it was not adopted.
     pub fn is_proposal(&self) -> bool {
         self.author_kind != AuthorKind::Human && self.adopted_by.is_none()
     }
@@ -100,7 +100,17 @@ pub enum DecEvent {
         branch: String,
     },
     /// `decide.adopt_rule@1`.
-    Adopt { binding: String, by: String, branch: String },
+    Adopt {
+        /// The binding.
+        binding: String,
+        /// The adopter's principal kind. The bytes name it unless it is a person: until D-072 nobody else could
+        /// adopt, and events from then have no such key.
+        author_kind: AuthorKind,
+        /// The bus-derived principal identity.
+        by: String,
+        /// The branch.
+        branch: String,
+    },
     /// `decide.set_default_rule@1`.
     Default {
         /// The default before.
@@ -109,11 +119,26 @@ pub enum DecEvent {
         rule: RuleRef,
         /// The reason, and the marks of the results it decides otherwise.
         change: Option<(String, Vec<Marked>)>,
+        /// The author principal kind, written as in an adoption.
+        author_kind: AuthorKind,
         /// The bus-derived principal identity.
         by: String,
         /// The branch.
         branch: String,
     },
+}
+
+/// The key `author_kind` of an event that only people could make at first.
+fn named_kind(kind: AuthorKind) -> Option<(String, CValue)> {
+    (kind != AuthorKind::Human).then(|| ("author_kind".to_owned(), text(kind.as_str())))
+}
+
+/// The kind that [`named_kind`] wrote.
+fn kind_of(o: &Fields) -> Result<AuthorKind, DecError> {
+    if !o.contains_key("author_kind") {
+        return Ok(AuthorKind::Human);
+    }
+    AuthorKind::parse(&string(o, "author_kind")?).ok_or(DecError::BadEvent("bad author_kind"))
 }
 
 fn text(s: &str) -> CValue {
@@ -236,10 +261,18 @@ impl DecEvent {
                     }
                 }
             }
-            DecEvent::Adopt { binding, by, branch } => {
-                obj([("binding", text(binding)), ("branch", text(branch)), ("by", text(by)), command])
+            DecEvent::Adopt { binding, author_kind, by, branch } => {
+                let (name, id) = command;
+                let mut o = Fields::from([
+                    ("binding".to_owned(), text(binding)),
+                    ("branch".to_owned(), text(branch)),
+                    ("by".to_owned(), text(by)),
+                    (name.to_owned(), id),
+                ]);
+                o.extend(named_kind(*author_kind));
+                CValue::Obj(o)
             }
-            DecEvent::Default { previous, rule, change, by, branch } => {
+            DecEvent::Default { previous, rule, change, author_kind, by, branch } => {
                 let (name, id) = command;
                 let mut o = Fields::from([
                     ("branch".to_owned(), text(branch)),
@@ -252,6 +285,7 @@ impl DecEvent {
                     o.insert("marks".to_owned(), marks_value(marks));
                     o.insert("reason".to_owned(), text(reason));
                 }
+                o.extend(named_kind(*author_kind));
                 CValue::Obj(o)
             }
         }
@@ -291,11 +325,12 @@ impl DecEvent {
                     branch,
                 }
             }
-            ADOPT_RULE => DecEvent::Adopt { binding: string(o, "binding")?, by, branch },
+            ADOPT_RULE => DecEvent::Adopt { binding: string(o, "binding")?, author_kind: kind_of(o)?, by, branch },
             SET_DEFAULT_RULE => DecEvent::Default {
                 previous: optional_rule(o, "previous")?,
                 rule: rule_of(o, "rule")?,
                 change: if o.contains_key("marks") { Some(change_of(o)?) } else { None },
+                author_kind: kind_of(o)?,
                 by,
                 branch,
             },
@@ -411,13 +446,13 @@ impl Rules {
                 }
                 self.mark(change, rule, by);
             }
-            DecEvent::Adopt { binding, by, .. } => {
+            DecEvent::Adopt { binding, author_kind, by, .. } => {
                 let found = self.bindings.values_mut().find(|b| b.id == *binding);
                 let found = found.ok_or(DecError::BindingNotFound)?;
                 if !found.is_proposal() {
                     return Err(DecError::NotAProposal);
                 }
-                found.adopted_by = Some(by.clone());
+                found.adopted_by = Some((*author_kind, by.clone()));
             }
             DecEvent::Default { previous, rule, change, by, .. } => {
                 if *previous != self.tenant {
@@ -449,9 +484,9 @@ pub fn replay(start: &Rules, book: &RuleBook, entries: &[RecordedEntry]) -> (Rep
             return (ReplayOutcome::NotReplayable, state);
         };
         let (says, branch) = match &event {
-            DecEvent::Bind { author_kind, branch, .. } => (*author_kind, branch),
-            // People only.
-            DecEvent::Adopt { branch, .. } | DecEvent::Default { branch, .. } => (AuthorKind::Human, branch),
+            DecEvent::Bind { author_kind, branch, .. }
+            | DecEvent::Adopt { author_kind, branch, .. }
+            | DecEvent::Default { author_kind, branch, .. } => (*author_kind, branch),
         };
         let agent = says == AuthorKind::Agent;
         if AuthorKind::of(entry.principal_kind) != Some(says) || agent != is_agent_branch(branch) {
