@@ -48,7 +48,7 @@ updated: 2026-11-17
 - **REQ-IO.RES.AQDEF.OUT-002** Every export report shall state `not Q-DAS certified`, and the file shall carry the same statement in a free-text field when the profile has one.
 - **REQ-IO.RES.AQDEF.OUT-003** When the profile has a free-text field at characteristic or value level, the exporter shall write the record status, evaluation basis and, for transcribed results, the source software there.
 - **REQ-IO.RES.AQDEF.OUT-004** Values shall be written from their authored decimal text, and if a K-field's maximum length would cut a value or text, then the value shall be truncated only for text fields, reported as `kfield_truncated`, and a decimal value that does not fit shall fail the export with `kfield_value_too_long`.
-- **REQ-IO.RES.AQDEF.OUT-006** If two characteristic IDs would be the same in the file after they were cut to the length of their field, then the exporter shall give each a different text that ends with `~` and a number, and shall leave IDs that fit as they are.
+- **REQ-IO.RES.AQDEF.OUT-006** If two characteristic IDs would be the same in the file after they were cut to the length of their field, then the exporter shall give each a different text that ends with `~` and a number, and shall leave IDs that fit as they are. The number follows from the IDs of this file, so that it can be another one in the next export.
 - **REQ-IO.RES.AQDEF.OUT-007** The warning `kfield_truncated` shall name the field with its index, the first 120 characters of the text and what was written.
 - **REQ-IO.RES.AQDEF.OUT-005** Exporting the same records with the same profile twice shall give byte-identical files.
 

@@ -53,7 +53,7 @@ updated: 2026-11-17
 - **REQ-IO.RES.CSV.IN-009** Each refusal shall say what the person can do next, with the parameter or the change of the table.
 - **REQ-IO.RES.CSV.IN-010** The words of a status column shall count as the claim of the source if they are among the known ones for passed and failed; any other word shall be kept and decide nothing, and the answer shall name it (`status_not_known`).
 - **REQ-IO.RES.CSV.IN-011** When neither a column map nor a reading is given, the command shall store nothing and shall answer with the reading that it recognised as a text (`reading`), with the first three rows and the row that deviates most as they would be stored, and with the complete command that stores exactly that.
-- **REQ-IO.RES.CSV.IN-012** When a reading is given, the command shall read the table by it alone, without recognising anything, and the journal event shall hold the text of the reading.
+- **REQ-IO.RES.CSV.IN-012** When a reading is given, the command shall read the table by it alone, without recognising anything but allowed deviations (REQ-029), and the journal event shall hold the text of the reading.
 - **REQ-IO.RES.CSV.IN-013** If a reading was made for a file with other bytes, or the table has no row with its headings, then the import shall fail with `reading_of_another_file` or `reading_headings_missing` and store nothing.
 - **REQ-IO.RES.CSV.IN-014** When a person runs the command at a terminal without a map and without a reading, the program shall show the reading and ask once whether to store it; any answer but yes, any key typed before the question, and any caller that is not at a terminal, shall store nothing.
 - **REQ-IO.RES.CSV.IN-015** When the project holds an earlier import by a reading of a table with the same headings, the command shall offer the columns of that reading in place of the recognised ones and say so; it shall judge the unit, the decimal mark and whether limits are limits by the new table, and name the columns of limits that the earlier reading does not have, or why the table would be refused without it.
@@ -69,6 +69,7 @@ updated: 2026-11-17
 - **REQ-IO.RES.CSV.IN-026** If the results have several units, then the answer shall count the results of each of the first 15 units in one line, say how many more units there are, and show the first result of each.
 - **REQ-IO.RES.CSV.IN-027** If results have no unit because their names are those of angles, then the answer shall name them.
 - **REQ-IO.RES.CSV.IN-028** Without a map, a number with a unit behind it, as the reports of this program write it, shall be read if the unit is that of its row, and refused if it is not; a word such as `none` below a nominal or a limit shall count as an empty cell.
+- **REQ-IO.RES.CSV.IN-029** If the numbers below the limits are allowed deviations by the values of their rows, then an import by a reading shall fail with `limits_are_deviations`, also by one without `file`; an import by a map shall say so. Limits of rows without a nominal that can be either shall be named with the first line.
 - **REQ-IO.RES.CSV.IN-019** Without a nominal, only rows with both limits shall decide whether the limits are allowed deviations; limits on both sides of zero whose values lie outside shall not be taken as limits.
 
 ## Acceptance criteria
