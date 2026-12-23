@@ -164,7 +164,7 @@
 //!   NURBS surface that ends in points or in itself) only the direction of the loops says which side is the
 //!   face. A line of constant `p` through each loop must enter and leave the material by turns, and the
 //!   count must say the same of a point between two crossings; otherwise the face is refused
-//!   ([`Undecidable::LoopsDisagree`]).
+//!   ([`Undecidable::LoopsDisagree`]). Crossings too close together to have an order are not compared.
 //! - A face whose loops hold nothing but seams and slits is the whole closed surface, and so is a
 //!   sphere face without loops; a NURBS face without loops is its whole surface. Nothing is counted then: the joints of a torus's two seams
 //!   are gaps of a few ulps, not curves.
@@ -1447,8 +1447,12 @@ impl TrimIndex {
         let closed = self
             .reached(&asm.cycle, asm.rule)?
             .map_or(true, |(p, ..)| side::ends(&self.look(s, &asm.cycle), p, true).iter().all(Option::is_some));
+        if !closed {
+            // The material has an end, so the count alone decides.
+            return Ok(());
+        }
         match self.agree(s, asm) {
-            Err(side::Fault::Disagree(j)) if closed => {
+            Err(side::Fault::Disagree(j)) => {
                 Err(self.loop_ids.get(j).map_or(Undecidable::FarEnd, |&l| Undecidable::LoopsDisagree { r#loop: l }))
             }
             _ => Ok(()),
@@ -1457,12 +1461,16 @@ impl TrimIndex {
 
     /// Whether the material is on its side of each loop, along a line through the loop and by the count.
     fn agree(&self, s: Surf<'_>, asm: &Asm) -> Result<(), side::Fault> {
-        for (j, uv, inside) in side::loops_agree(&self.look(s, &asm.cycle))? {
-            let Some(c) = count(self, asm, uv).map_err(|_| side::Fault::Unclear)? else {
-                return Err(side::Fault::Unclear);
+        for b in side::loops_agree(&self.look(s, &asm.cycle))? {
+            let same = match (asm.rule, b.top) {
+                (Rule::Column { far_end, .. }, Some(top)) => far_end == top,
+                _ => {
+                    let c = count(self, asm, b.uv).map_err(|_| side::Fault::Unclear)?.ok_or(side::Fault::Unclear)?;
+                    decide(self, asm, b.uv, &c).map_err(|_| side::Fault::Unclear)? == b.inside
+                }
             };
-            if decide(self, asm, uv, &c).map_err(|_| side::Fault::Unclear)? != inside {
-                return Err(side::Fault::Disagree(j));
+            if !same {
+                return Err(side::Fault::Disagree(b.place));
             }
         }
         Ok(())
