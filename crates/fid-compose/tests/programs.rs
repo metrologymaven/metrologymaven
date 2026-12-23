@@ -4475,7 +4475,8 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
             "This is a trial",
             "Features, distances and angles|",
             "|face||plane|",
-            "Not measured on this part.",
+            // The run was given files, and one of them could hold just these values.
+            "written into the program, or given to the run as an input.",
             run,
             "Bracket",
         ] {
@@ -4484,12 +4485,12 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
         assert!(shown.contains(&format!("Serial: {serial}")), "{shown}");
         // What is made from typed values alone was not measured, also after a choice, and so is the scan.
         for (name, remark) in [
-            ("half||plane", "Follows from values written into the program."),
+            ("half||plane", "Follows from values that are also outside this run: written into the program"),
             ("tilt||angle||45.0000 deg||Asked for: nominal 44 deg. Not compared.", "Follows from values"),
             ("above||plane", "No point of this part is in it."),
-            ("corner||point", "Follows from values written into the program."),
+            ("corner||point", "Follows from values that are also outside this run: written into the program"),
             ("Remark on the scan||Follows", " from values"),
-            ("Remark on the scan||Calculated from a scan of which this holds:", "Not measured on this part."),
+            ("Remark on the scan||Calculated from a scan of which this holds:", "also outside this run"),
         ] {
             let row = shown.split_once(name).unwrap_or_else(|| panic!("{name}: {shown}")).1;
             assert!(row.chars().take(200).collect::<String>().contains(remark), "{name}: {row}");
@@ -4625,7 +4626,9 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
             "Measured in this run",
             "measured in this run (distance",
             "|Top||plane|",
-            "Follows from values written into the program.",
+            // The floor was given to the run, and the recorded part has the same one.
+            "Follows from values that are also outside this run: written into the program, or given to the run as an \
+             input.",
         ] {
             assert!(shown.contains(expected), "{expected}: {shown}");
         }

@@ -9,6 +9,8 @@ use fid_bus::handler::StateView;
 use fid_canon::CValue;
 use fid_fit::contract::FittedFeature;
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
+use fid_program::interp::links::is_identity;
+use fid_program::{Binding, BoundValue};
 use fid_project::{Tree, Uuid};
 use fid_run::play::results::{Made, Origin};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +39,8 @@ pub(super) struct RunPart {
     pub of_run: OfRun,
     /// The characteristics that another part has a value of and the run has none, if it has any.
     missing: Vec<String>,
+    /// Whether the run was given values, such as coordinates, and not only elements that it names.
+    given: bool,
 }
 
 impl RunPart {
@@ -46,7 +50,8 @@ impl RunPart {
         let earlier = view.project_events().get(..run.before).unwrap_or_default();
         let earlier = earlier.iter().flat_map(|(_, event)| crate::scan::outputs(event.body()));
         let mut remarks: BTreeMap<Uuid, String> = earlier.map(|id| (id, BEFORE.to_owned())).collect();
-        let said = features.iter().map(|e| (Uuid::parse(&e.element), origin(e)));
+        let given = given_values(run.record.binding());
+        let said = features.iter().map(|e| (Uuid::parse(&e.element), origin(e, given)));
         remarks.extend(said.filter_map(|(id, remark)| Some((id.ok()?, remark?.to_owned()))));
         // What a step of the run calculated from such a scan is no more of this part than the scan.
         for (_, event) in view.project_events().get(run.before..).unwrap_or_default() {
@@ -57,7 +62,12 @@ impl RunPart {
         }
         let missing = missing(tree, view, &run.stage)?;
         let (of_run, features) = shared_out(run.stage, features);
-        Ok(RunPart { run, features: listed(features), remarks, of_run, missing })
+        Ok(RunPart { run, features: listed(features), remarks, of_run, missing, given })
+    }
+
+    /// One feature in the words of [`HEADER`].
+    pub(super) fn row(&self, e: &Made) -> Result<[String; 5], BusError> {
+        row(e, self.given)
     }
 
     /// Why the points of `scan` were perhaps not measured on this part.
@@ -86,18 +96,15 @@ impl RunPart {
             );
         }
         if !self.missing.is_empty() {
-            const NAMES: usize = 5;
-            let names = self.missing.iter().take(NAMES).map(|name| super::about::claim(name)).collect::<Vec<_>>();
-            let more = self.missing.len().saturating_sub(NAMES);
-            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            /// They are named nowhere else in the report.
+            const NAMES: usize = 100;
+            let rows = self.missing.iter().map(|name| (Some(name.as_str()), None));
+            let names = super::about::listed(rows, self.missing.len(), "of this name", NAMES);
             let (n, have) = match self.missing.len() {
                 1 => ("1 characteristic".to_owned(), "has"),
                 n => (format!("{n} characteristics"), "have"),
             };
-            lines.push(format!(
-                "{n} {have} a value for another part in this project, but none in this run: {}{more}.",
-                names.join(", ")
-            ));
+            lines.push(format!("{n} {have} a value for another part in this project, but none in this run: {names}."));
         }
         let missing = self.features.iter().filter(|e| !e.current).count();
         if missing > 0 {
@@ -170,7 +177,7 @@ fn shared_out(stage: Uuid, all: Vec<Made>) -> (OfRun, Vec<Made>) {
             features.push(e);
             continue;
         };
-        if relation && e.current && e.value.is_some() && origin(&e).is_none() {
+        if relation && e.current && e.value.is_some() && origin(&e, false).is_none() {
             of_run.relations.insert(id);
             continue;
         }
@@ -193,6 +200,10 @@ fn listed(mut all: Vec<Made>) -> Vec<Made> {
 
 /// How the remark ends of what is certainly not of this part.
 const NOT_MEASURED: &str = "Not measured on this part.";
+/// Of an element with just the value of something outside the run, where the run was given values too. They can be those
+/// of this part: then nothing here tells whether the element was measured on it.
+const OUTSIDE_TOO: &str =
+    "Follows from values that are also outside this run: written into the program, or given to the run as an input.";
 /// How the remark on what was calculated from a scan begins.
 const FROM: &str = "Calculated from a scan of which this holds: ";
 /// Of what the caller chose.
@@ -204,7 +215,7 @@ const BEFORE: &str = "In the project before the run. It is of this part only if 
 /// gives them in the order of its scans; else the one that says most against it holds for all.
 fn handed_on(of: &[Option<String>], made: &[Uuid]) -> Vec<(Uuid, String)> {
     let worst = of.iter().flatten().max_by_key(|remark| {
-        if remark.contains(NOT_MEASURED) {
+        if remark.contains(NOT_MEASURED) || remark.contains(OUTSIDE_TOO) {
             3
         } else if remark.contains(BEFORE) {
             2
@@ -229,11 +240,17 @@ fn calculated(remark: &str) -> String {
     }
 }
 
-/// What the reader has to know of where an element comes from.
-fn origin(e: &Made) -> Option<&'static str> {
+/// Whether a program was given a value or a file with some: more than the ID of an element.
+fn given_values(binding: &Binding) -> bool {
+    binding.values().any(|value| !matches!(value, BoundValue::Text(id) if is_identity(id)))
+}
+
+/// What the reader has to know of where an element comes from. `given` says whether the run was given values.
+fn origin(e: &Made, given: bool) -> Option<&'static str> {
     match e.origin {
         Origin::Program => Some("Part of the program, such as a nominal. Not measured on this part."),
         Origin::Caller => Some(NAMED),
+        Origin::Run if e.same_outside && given => Some(OUTSIDE_TOO),
         Origin::Run if e.same_outside => {
             Some("Follows from values written into the program. Not measured on this part.")
         }
@@ -247,13 +264,12 @@ fn origin(e: &Made) -> Option<&'static str> {
 /// The columns of the features.
 pub(super) const HEADER: [&str; 5] = ["Name", "Feature", "Size", "Position", "Remark"];
 
-/// One feature in the words of [`HEADER`].
-pub(super) fn row(e: &Made) -> Result<[String; 5], BusError> {
+fn row(e: &Made, given: bool) -> Result<[String; 5], BusError> {
     let what = match e.kind.as_str() {
         "relation.length" => "distance".to_owned(),
         kind => kind.split_once('.').map_or(kind, |(_, what)| what).replace('_', " "),
     };
-    let mut remarks: Vec<&str> = origin(e).into_iter().collect();
+    let mut remarks: Vec<&str> = origin(e, given).into_iter().collect();
     let shown = e.value.as_ref().filter(|_| e.current);
     if shown.is_none() {
         remarks.insert(0, "No valid value: a step failed, or something it depends on changed.");
@@ -337,6 +353,41 @@ mod tests {
         assert!(handed_on(&[None, None], &[a]).is_empty() && handed_on(&[], &[a]).is_empty());
     }
 
+    /// Coordinates that a run was given are perhaps in the project already, for example if the recorded part is
+    /// measured again. Then nobody can say that they are not of this part.
+    #[test]
+    fn a_value_that_the_run_was_given_is_not_called_one_of_the_program() {
+        let id = "0190d000-0000-7000-8000-000000000001";
+        let with = |values: &[BoundValue]| {
+            given_values(&values.iter().enumerate().map(|(n, v)| (format!("p{n}"), v.clone())).collect())
+        };
+        let [element, points] = [id, "0 0 20.012; 1 1 20.012"].map(|s| BoundValue::Text(s.to_owned()));
+        assert!(!with(&[]) && !with(std::slice::from_ref(&element)));
+        assert!(with(&[element, points]) && with(&[BoundValue::Number(20.0)]));
+        let made = |same_outside, origin| Made {
+            element: id.to_owned(),
+            name: "Top".to_owned(),
+            kind: "feature.plane".to_owned(),
+            origin,
+            same_outside,
+            number_given: false,
+            current: true,
+            value: None,
+        };
+        let same = made(true, Origin::Run);
+        assert!(origin(&same, false).unwrap().ends_with(NOT_MEASURED));
+        assert_eq!(origin(&same, true), Some(OUTSIDE_TOO));
+        assert!(!OUTSIDE_TOO.contains(NOT_MEASURED));
+        for given in [false, true] {
+            assert_eq!(origin(&made(false, Origin::Run), given), None);
+            assert!(origin(&made(true, Origin::Program), given).unwrap().ends_with(NOT_MEASURED));
+        }
+        // What was calculated from such a scan says so rather than that another one was named.
+        let both = [Some(NAMED.to_owned()), Some(OUTSIDE_TOO.to_owned())];
+        let made = Uuid::from_u128(1);
+        assert_eq!(handed_on(&both, &[made]), [(made, calculated(OUTSIDE_TOO))]);
+    }
+
     /// An element without a valid value comes before all others, has no number, not even an old one, and the
     /// first lines count it. No command of this version leaves one, so no run can show it.
     #[test]
@@ -371,8 +422,9 @@ mod tests {
             remarks: BTreeMap::new(),
             of_run: shared_out(Uuid::from_u128(1), vec![]).0,
             missing: vec![],
+            given: false,
         };
-        let rows: Vec<_> = part.features.iter().map(|e| row(e).unwrap()).collect();
+        let rows: Vec<_> = part.features.iter().map(|e| part.row(e).unwrap()).collect();
         let lost = "No valid value: a step failed, or something it depends on changed.";
         assert_eq!(rows[0], ["lost points", "point set", "", "", lost]);
         assert_eq!(rows[1], ["z", "sphere", "", "", lost]);
