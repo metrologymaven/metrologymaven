@@ -116,7 +116,7 @@
           "items": {
             "type": "string"
           },
-          "description": "What else is doubtful: weakly_held, covers_part or fit_not_checked."
+          "description": "What else is doubtful or good to know, by code, the warnings first."
         },
         "warnings": {
           "type": "array",

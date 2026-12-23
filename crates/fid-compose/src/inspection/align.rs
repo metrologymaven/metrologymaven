@@ -299,6 +299,11 @@ pub(crate) struct Behind {
     /// Its place comes from a 3-2-1 of a version that could put the origin elsewhere
     /// ([`fid_align::OLD_321_ORIGIN`]). What was recorded with a result of that version does not say so.
     pub old_origin: bool,
+    /// What is good to know about it and no reason to act, in words with figures: that a fit left the place where it had
+    /// settled first, how far and why, for example.
+    pub notes: Vec<String>,
+    /// What was found about its place, by code, with the figures and what to do.
+    pub said: BTreeMap<&'static str, String>,
 }
 
 /// How a person says what `command` makes.
@@ -365,7 +370,9 @@ impl Poses {
             let poor = doubt.poor_fit.then_some(runs::POOR_FIT);
             let twice = ws.fits_another_way(id).then_some(fid_align::FITS_ANOTHER_WAY);
             let old = doubt.old_origin.then_some(fid_align::OLD_321_ORIGIN);
-            let more = fid_align::doubts::CARRIED.into_iter().filter(|c| ws.has_doubt(id, c));
+            let more = fid_align::doubts::CARRIED
+                .into_iter()
+                .filter(|c| fid_align::doubts::goes_first(c) && ws.has_doubt(id, c));
             (pose, None, rough.into_iter().chain(poor).chain(twice).chain(old).chain(more).collect())
         } else {
             return Ok(None);
@@ -421,7 +428,12 @@ impl Poses {
             let (made_by, changed_by) = (ws.made_by(on).as_ref().map(named), ws.changed_by(on).map(named));
             let current = !deleted && ws.place_state(result) == Some("current");
             let old_origin = ws.had_old_origin(on);
-            out.insert(result, Behind { kind, recalled, from, made_by, changed_by, current, deleted, old_origin });
+            let notes = ws.notes(on);
+            let codes = fid_align::doubts::CARRIED.into_iter().filter(|c| fid_align::doubts::goes_first(c));
+            let said = codes.filter_map(|c| Some((c, ws.said(on, c)?))).collect();
+            let behind =
+                Behind { kind, recalled, from, made_by, changed_by, current, deleted, old_origin, notes, said };
+            out.insert(result, behind);
         }
         Ok(out)
     }

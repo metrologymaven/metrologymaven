@@ -148,8 +148,10 @@ pub fn words(code: &str) -> Option<&'static str> {
              larger `--max-corr-distance`"
         }
         "unobservable_step" | "singular_step" => {
-            "the points that take part leave the part free to slide or to turn, as on a plane or a cylinder. Scan or \
-             select places that hold it, or lock the free directions with `--dof-locks`"
+            "the points that take part leave the part free to slide or to turn, as on a plane or a cylinder. That also \
+             happens when the scan lies far from its reference: then bring it near first, with `fid align run-prealign`, \
+             `fid align run-pick-pairs` or a rough move, and name that alignment as `--parent`. Else scan or select places \
+             that hold it, or lock the free directions with `--dof-locks`"
         }
         "stale_selection" | "index_selection" => {
             "a selection by number belongs to one state of one element. Select again on the element as it is now"

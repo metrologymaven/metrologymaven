@@ -5,7 +5,10 @@
 mod common;
 
 use fid_align::{
-    doubts::{COVERS_PART, NOT_CHECKED, WEAKLY_HELD},
+    doubts::{
+        is_note, COVERS_PART, FEW_DIRECTIONS, HELD_BY_LOCK, LOCK_BESIDE, LOCK_UNSEEN, NOT_CHECKED, NOT_TRIED,
+        SYMMETRIC, WEAKLY_HELD,
+    },
     rps_run::{Actor, Cloud, Sources, Surface},
     runs::{BESTFIT_CMD, POOR_FIT, PREALIGN_CMD},
     workspace::Workspace,
@@ -171,19 +174,19 @@ fn a_fit_that_settles_in_the_wrong_place_says_so_and_so_does_all_that_follows() 
     let V::Num(was) = get(&list(&made, "replaced")[0], "rms_m") else { panic!() };
     assert!(*rms < 1e-5 && *was > 1e-3, "{rms} {was}");
     let said = string(&list(&made, "doubts")[0], "text");
-    assert!(said.contains("turned by 180 degrees") && said.contains("--stay"), "{said}");
+    assert!(said.contains("180 degrees from the place") && said.contains("--stay"), "{said}");
 
     let mut w = Workspace::default();
     let made = run(&mut w, BESTFIT_CMD, 0x10, STAY, &s);
-    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![POOR_FIT, "better_place"]));
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["better_place"]));
     let said = string(&list(&made, "doubts")[0], "text");
-    assert!(said.contains("wrong place") && said.contains("fid align run-prealign"), "{said}");
-    assert!(w.is_poor_fit(key(0x10)) && w.stamp(key(0x10)).unwrap().warnings().contains(&POOR_FIT));
+    assert!(said.contains("made differently") && said.contains("--stay false"), "{said}");
+    assert!(w.has_doubt(key(0x10), "better_place") && w.stamp(key(0x10)).unwrap().warnings().contains(&"better_place"));
     // The next step finds the place; the fit from there is good, and the search was not from here.
     let place = run(&mut w, PREALIGN_CMD, 0x11, "", &s);
     assert_eq!((string(&place, "status"), codes(&place)), ("ok", vec![]));
     let good = run(&mut w, BESTFIT_CMD, 0x12, &format!(r#","parent":"{}""#, key(0x11)), &s);
-    assert_eq!((codes(&good), w.is_poor_fit(key(0x12))), (vec![], false));
+    assert_eq!((codes(&good), w.has_doubt(key(0x12), "better_place")), (vec![], false));
     // A place given by numbers on top of the wrong one keeps the doubt, and so does a fit on top of that.
     let unit = "[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]";
     let p = format!(
@@ -191,16 +194,16 @@ fn a_fit_that_settles_in_the_wrong_place_says_so_and_so_does_all_that_follows() 
         key(0x10)
     );
     w.run_solver(SET_MATRIX, Some(key(0x13)), &parse(p.as_bytes()).unwrap(), &s, ACTOR).unwrap();
-    assert!(w.is_poor_fit(key(0x13)));
+    assert!(w.has_doubt(key(0x13), "better_place"));
     let again = run(&mut w, BESTFIT_CMD, 0x14, &format!(r#"{STAY},"parent":"{}""#, key(0x13)), &s);
-    assert_eq!(codes(&again), [POOR_FIT, "better_place"]);
+    assert_eq!(codes(&again), ["better_place"]);
     // What it says later is what it said at once, with the run it comes from.
     let shown = w.statement(key(0x13));
     let warnings = list(&shown, "warnings");
     let of = |c: &str| {
         warnings.iter().filter(|w| string(w, "code") == c).map(|w| string(w, "alignment")).collect::<Vec<_>>()
     };
-    assert_eq!(of(POOR_FIT), [key(0x10).to_string()]);
+    assert_eq!(of("better_place"), [key(0x10).to_string()]);
 
     // An event of a version that did not judge is solved again to the same bytes, and has no doubts.
     // It says that it passed a better position, too, which this version keeps for when it was better by 1 %.
@@ -209,15 +212,15 @@ fn a_fit_that_settles_in_the_wrong_place_says_so_and_so_does_all_that_follows() 
     let mut then = Workspace::default();
     then.replay_run(&old, &s).unwrap();
     assert_eq!(then.journal(), std::slice::from_ref(&old));
-    assert!(!then.is_poor_fit(key(0x10)));
+    assert!(!then.has_doubt(key(0x10), "better_place"));
     // One of this version is refused when the doubt was taken out of it.
     let mut then = Workspace::default();
-    let forged = String::from_utf8(w.journal()[0].clone()).unwrap().replace("\"poor_fit\"", "\"fine\"");
+    let forged = String::from_utf8(w.journal()[0].clone()).unwrap().replace("\"better_place\"", "\"fine\"");
     assert_eq!(then.replay_run(forged.as_bytes(), &s).unwrap_err().code, "replay_mismatch");
     for e in w.journal() {
         then.restore_run(e).unwrap();
     }
-    assert!(then.is_poor_fit(key(0x13)) && !then.is_poor_fit(key(0x12)));
+    assert!(then.has_doubt(key(0x13), "better_place") && !then.has_doubt(key(0x12), "better_place"));
     assert_eq!(then.journal(), w.journal());
 }
 
@@ -237,7 +240,11 @@ fn a_dent_a_hole_and_a_warp_are_no_doubt() {
     for (name, points) in cases {
         let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(part(), &points));
         // A dent is named, and is no doubt about the place.
-        let said = if name == "dent" { vec!["far_points"] } else { vec![] };
+        let said = match name {
+            "dent" => vec!["far_points"],
+            "from above" => vec!["part_not_scanned"],
+            _ => vec![],
+        };
         assert_eq!((string(&made, "status"), codes(&made)), ("ok", said), "{name}: {made:?}");
         assert!(list(&made, "warnings").is_empty(), "{name}: {made:?}");
     }
@@ -250,7 +257,7 @@ fn a_shaft_that_can_turn_says_which_lock_it_needs() {
     let s = project(shaft(180), &points);
     let mut w = Workspace::default();
     let made = run(&mut w, BESTFIT_CMD, 0x10, "", &s);
-    assert_eq!(codes(&made), [WEAKLY_HELD]);
+    assert_eq!(codes(&made)[0], WEAKLY_HELD);
     let doubt = &list(&made, "doubts")[0];
     assert_eq!(string(doubt, "lock"), "rx");
     assert!(string(doubt, "text").contains("--dof-locks rx"), "{doubt:?}");
@@ -258,8 +265,51 @@ fn a_shaft_that_can_turn_says_which_lock_it_needs() {
     assert_eq!(string(&cut, "status"), "not_converged");
     let why = w.why_unusable(key(0x11)).unwrap();
     assert!(why.contains("--dof-locks rx"), "{why}");
+    // The lock settles it, and a note says that no point shows whether its value is right.
     let locked = run(&mut w, BESTFIT_CMD, 0x12, r#","dof_locks":["rx"]"#, &s);
-    assert_eq!((string(&locked, "status"), codes(&locked)), ("ok", vec![]));
+    assert_eq!((string(&locked, "status"), codes(&locked)), ("ok", vec![HELD_BY_LOCK]));
+    assert_eq!(string(&list(&locked, "doubts")[0], "level"), "note");
+}
+
+/// A lock that holds a value that is wrong by little: the points say so, with how far they lie beside it. One that holds
+/// the right value is no doubt, also where the part has a dent.
+#[test]
+fn a_lock_that_holds_a_wrong_value_is_named() {
+    let seen = scan(&step(), 6000, 21, 1e-5);
+    let fit = |by: P3, dent: bool, lock: &str| {
+        let deep = |p: &P3| 5e-4 * (1.0 - (((p[0] - 0.02).powi(2) + (p[1] - 0.02).powi(2)) / 1e-4)).max(0.0);
+        let points: Vec<P3> = seen
+            .iter()
+            .map(|p| [p[0] + by[0], p[1] + by[1], p[2] + by[2] - if dent { deep(p) } else { 0.0 }])
+            .collect();
+        run(
+            &mut Workspace::default(),
+            BESTFIT_CMD,
+            0x10,
+            &format!(r#","dof_locks":["{lock}"]"#),
+            &project(step(), &points),
+        )
+    };
+    let size = {
+        let b = step().mesh.aabb().unwrap();
+        (0..3).map(|k| (b.max()[k] - b.min()[k]).powi(2)).sum::<f64>().sqrt()
+    };
+    for (k, lock) in ["tx", "ty", "tz"].iter().enumerate() {
+        let mut by = [1e-4; 3];
+        by[k] = 0.007 * size;
+        let made = fit(by, false, lock);
+        assert_eq!((string(&made, "status"), list(&made, "warnings").len()), ("ok", 0));
+        assert_eq!(codes(&made).first(), Some(&LOCK_BESIDE), "{lock}: {made:?}");
+        let doubt = &list(&made, "doubts")[0];
+        let V::Num(moved) = get(doubt, "moved_m") else { panic!() };
+        assert!((0.9..1.5).contains(&(moved / by[k])), "{lock}: {moved} for {}", by[k]);
+        assert!(string(doubt, "text").contains("Check the value that is locked"), "{doubt:?}");
+        by[k] = 0.0;
+        for dent in [false, true] {
+            let made = fit(by, dent, lock);
+            assert!(!codes(&made).contains(&LOCK_BESIDE), "{lock}, dent {dent}: {made:?}");
+        }
+    }
 }
 
 /// A piece of a part can fit perfectly in a wrong place, which no distance shows. So the piece itself is the doubt, and
@@ -282,7 +332,13 @@ fn what_nobody_checked_is_said() {
     let points = scan(&part(), 60, 5, 0.0);
     let mut s = project(part(), &points);
     let mut w = Workspace::default();
-    assert_eq!(codes(&run(&mut w, BESTFIT_CMD, 0x10, "", &s)), [NOT_CHECKED]);
+    let made = run(&mut w, BESTFIT_CMD, 0x10, "", &s);
+    assert_eq!((codes(&made), string(&list(&made, "doubts")[0], "level")), (vec![FEW_DIRECTIONS], "note"));
+    // It clears nothing that came before it.
+    let far: Vec<P3> = points.iter().map(half_turn).collect();
+    let mut w = Workspace::default();
+    let made = run(&mut w, BESTFIT_CMD, 0x10, STAY, &project(part(), &far));
+    assert!(!is_note(codes(&made)[0]), "{made:?}");
 
     let points = scan(&part(), 4000, 6, 1e-5);
     s = project(part(), &points);
@@ -365,7 +421,7 @@ fn a_thin_plate_is_no_poor_fit_and_says_when_it_can_slide() {
     let said = string(&list(&made, "doubts")[0], "text");
     assert!(said.contains("shift along (") && said.contains("fits about as well"), "{said}");
     let locked = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["tx","ty"]"#, &s);
-    assert_eq!(codes(&locked), Vec::<&str>::new());
+    assert!(codes(&locked).iter().all(|c| is_note(c)), "{locked:?}");
 }
 
 /// Scans in lines, as of a touch probe that is drawn over the part: the points of one line show no direction, and those
@@ -384,8 +440,9 @@ fn a_scan_in_lines_is_no_poor_fit() {
             points.push([x, off, 0.0119 * f64::from(line) / 60.0]);
         }
     }
+    // Four of the faces have lines.
     let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(step(), &points));
-    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{made:?}");
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["part_not_scanned"]), "{made:?}");
 }
 
 /// A fit to some faces takes the points that belong to them, and is judged by those. All the others pulled it away.
@@ -410,7 +467,7 @@ fn a_fit_to_some_faces_takes_their_points() {
         let s = project(step(), &moved);
         let mut w = Workspace::default();
         let made = run(&mut w, BESTFIT_CMD, 0x10, &format!(r#"{chosen},"metric":"{metric}""#), &s);
-        assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{by} {metric}: {made:?}");
+        assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![NOT_TRIED]), "{by} {metric}: {made:?}");
         assert_eq!(string(&made, "algorithm"), format!("align.bestfit.{metric}@1.2.0"));
         let pose = w.model.get(&key(0x10)).unwrap().transform();
         for (p, q) in points.iter().zip(&moved) {
@@ -471,21 +528,21 @@ fn a_doubt_follows_the_place_and_nothing_else() {
         None,
         format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(0x31), key(0x32)),
     );
-    assert!(!turned.is_poor_fit(key(0x31)));
+    assert!(!turned.has_doubt(key(0x31), "better_place"));
     edit(
         &mut turned,
         "align.set_parent@1",
         None,
         format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(0x31), key(0x10)),
     );
-    assert!(turned.is_poor_fit(key(0x31)));
+    assert!(turned.has_doubt(key(0x31), "better_place"));
     edit(
         &mut turned,
         "align.delete_alignment@1",
         None,
         format!(r#"{{"alignment":"{}","mode":"re_parent"}}"#, key(0x10)),
     );
-    assert!(turned.is_poor_fit(key(0x31)));
+    assert!(turned.has_doubt(key(0x31), "better_place"));
 }
 
 /// A plain block fits after half a turn about each axis, which no distance shows. The answer says it without a search, and
@@ -516,10 +573,20 @@ fn a_part_that_fits_in_several_ways_says_so() {
     let s = project(block(), &points);
     let mut w = Workspace::default();
     let made = run(&mut w, BESTFIT_CMD, 0x10, "", &s);
-    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["fits_another_way"]));
-    let said = string(&list(&made, "doubts")[0], "text");
-    assert!(said.contains("other ways") && said.contains("cannot be told from its shape"), "{said}");
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["fits_another_way", "part_not_scanned"]));
+    // A quarter turn puts the corner onto another one, where the block does not look the same.
+    let doubt = &list(&made, "doubts")[0];
+    assert!(string(doubt, "text").contains("other ways") && string(doubt, "level") == "warning", "{doubt:?}");
     assert!(w.fits_another_way(key(0x10)) && w.stamp(key(0x10)).unwrap().warnings().contains(&"fits_another_way"));
+    let made = run(&mut w, BESTFIT_CMD, 0x10 + 1, "", &project(block(), &scan(&block(), 6000, 13, 1e-5)));
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![SYMMETRIC]));
+    // The whole block looks the same there, so that is no reason to act.
+    let said = string(&list(&made, "doubts")[0], "text");
+    assert!(said.contains("other positions, to 0.1 % of its size"), "{said}");
+    assert!(!w.fits_another_way(key(0x11)) && w.stamp(key(0x11)).unwrap().notes().contains(&SYMMETRIC));
+    let shown = w.statement(key(0x11));
+    assert_eq!((list(&shown, "warnings").len(), string(&list(&shown, "notes")[0], "code")), (0, SYMMETRIC));
+    assert_eq!(string(get(&shown, "other_poses"), "state"), "tried");
     // A plate with a shallow groove off its middle: turned round, few points show it, and the way back does.
     let groove = || {
         let p = [
@@ -551,7 +618,7 @@ fn a_part_that_fits_in_several_ways_says_so() {
     assert_eq!(codes(&made), Vec::<&str>::new());
     let s = project(shaft(64), &scan(&shaft(64), 4000, 14, 1e-5));
     let locked = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["rx"]"#, &s);
-    assert_eq!(codes(&locked), Vec::<&str>::new());
+    assert_eq!(codes(&locked), [HELD_BY_LOCK]);
 }
 
 /// A round bar of 20 mm with a flat, `m` facets around it: only the flat holds the turn.
@@ -587,14 +654,218 @@ fn a_turn_that_rests_on_few_points_is_said() {
     assert_eq!(string(&list(&round, "doubts")[0], "lock"), "rx");
     let narrow = fit(&|| bar(90, 0.3));
     // It can stand on either end, too.
-    let both = vec!["few_points_hold", "fits_another_way"];
+    let both = vec!["few_points_hold", SYMMETRIC];
     assert_eq!((string(&narrow, "status"), codes(&narrow)), ("ok", both), "{narrow:?}");
     let said = &list(&narrow, "doubts")[0];
     let V::Num(n) = get(said, "held_by") else { panic!() };
     assert!((20.0..300.0).contains(n), "{n}");
     assert!(
-        string(said, "text").contains("rotation about y") && string(said, "text").contains("can be right"),
+        string(said, "text").contains("rotation about y") && string(said, "text").contains("rests on some"),
         "{said:?}"
     );
-    assert_eq!(codes(&fit(&|| bar(90, 0.8))), ["fits_another_way"]);
+    assert_eq!(codes(&fit(&|| bar(90, 0.8))), [SYMMETRIC]);
+}
+
+/// An extruded profile in x, from 0 to `long`, of the corners `p` in y and z, that is convex.
+fn bar_of(p: &[[f64; 2]], long: f64) -> Surface {
+    let n = p.len() as u64;
+    let v: Vec<P3> = [0.0, long].iter().flat_map(|x| p.iter().map(|q| [*x, q[0], q[1]])).collect();
+    let mut f: Vec<[u64; 3]> = (1..n - 1).flat_map(|i| [[0, i + 1, i], [n, n + i, n + i + 1]]).collect();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        f.extend([[i, j, j + n], [i, j + n, i + n]]);
+    }
+    surface(&v, &f)
+}
+
+/// A sheet of `t` with a square hole of 10 mm off its middle.
+fn sheet_with_hole(t: f64) -> Surface {
+    let (x, y) = ([0.0, 0.06, 0.07, 0.2], [0.0, 0.03, 0.04, 0.12]);
+    let at = |i: usize, j: usize, k: usize| (16 * k + 4 * j + i) as u64;
+    let v: Vec<P3> = (0..32).map(|n| [x[n % 4], y[n / 4 % 4], if n > 15 { t } else { 0.0 }]).collect();
+    let mut f = Vec::new();
+    for (i, j) in (0..9).map(|n| (n % 3, n / 3)).filter(|c| *c != (1, 1)) {
+        let [a, b, c, d] = [at(i, j, 1), at(i + 1, j, 1), at(i + 1, j + 1, 1), at(i, j + 1, 1)];
+        f.extend([[a, b, c], [a, c, d], [a - 16, c - 16, b - 16], [a - 16, d - 16, c - 16]]);
+    }
+    let mut wall = |(i, j): (usize, usize), (k, l): (usize, usize)| {
+        let (a, b) = (at(i, j, 0), at(k, l, 0));
+        f.extend([[a, b, b + 16], [a, b + 16, a + 16]]);
+    };
+    for k in 0..3 {
+        wall((k, 0), (k + 1, 0));
+        wall((k + 1, 3), (k, 3));
+        wall((3, k), (3, k + 1));
+        wall((0, k + 1), (0, k));
+    }
+    for (a, b) in [((1, 1), (1, 2)), ((1, 2), (2, 2)), ((2, 2), (2, 1)), ((2, 1), (1, 1))] {
+        wall(a, b);
+    }
+    surface(&v, &f)
+}
+
+/// What the scan does not show is no property of the part: a hole in a thin sheet, and the ends of a bar.
+#[test]
+fn a_part_looks_the_same_only_when_all_of_it_does() {
+    // Nothing of the scan is near the hole or where it would be after half a turn.
+    let sheet = || sheet_with_hole(5e-4);
+    let near = |p: &P3, x: f64, y: f64| (p[0] - x).abs() < 0.02 && (p[1] - y).abs() < 0.02;
+    let seen = scan(&sheet(), 9000, 31, 1e-6).into_iter();
+    let seen: Vec<P3> = seen.filter(|p| !near(p, 0.065, 0.035) && !near(p, 0.135, 0.085)).collect();
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(sheet(), &seen));
+    assert!(codes(&made).contains(&"fits_another_way") && !codes(&made).contains(&SYMMETRIC), "{made:?}");
+    // The whole scan shows it.
+    let made =
+        run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(sheet(), &scan(&sheet(), 9000, 32, 1e-6)));
+    assert!(!codes(&made).contains(&SYMMETRIC), "{made:?}");
+
+    // A bar without its ends, with a lock along it.
+    let bar = || bar_of(&[[0.0, 0.0], [0.04, 0.0], [0.03, 0.03], [0.0, 0.03]], 0.2);
+    let seen: Vec<P3> = scan(&bar(), 9000, 33, 1e-5).into_iter().filter(|p| (0.008..0.192).contains(&p[0])).collect();
+    for by in [0.0, 5e-3] {
+        let off: Vec<P3> = seen.iter().map(|p| [p[0] + by, p[1], p[2]]).collect();
+        let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["tx"]"#, &project(bar(), &off));
+        assert!(codes(&made).contains(&LOCK_UNSEEN) && !codes(&made).contains(&SYMMETRIC), "{by}: {made:?}");
+    }
+}
+
+/// The lock that is judged is the one that was given: a shaft that is locked along its axis is held there by its ends, and
+/// its turn is not.
+#[test]
+fn each_lock_is_judged_by_itself() {
+    let s = project(shaft(32), &scan(&shaft(32), 6000, 34, 1e-5));
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["tx"]"#, &s);
+    assert_eq!(codes(&made), [WEAKLY_HELD], "{made:?}");
+    assert_eq!(string(&list(&made, "doubts")[0], "lock"), "rx");
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["rx"]"#, &s);
+    assert_eq!(codes(&made), [HELD_BY_LOCK], "{made:?}");
+    // A small error of a lock on a part that is measured well.
+    let off: Vec<P3> = scan(&step(), 6000, 35, 2e-6).iter().map(|p| [p[0], p[1], p[2] + 1e-4]).collect();
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["tz"]"#, &project(step(), &off));
+    assert!(codes(&made).contains(&LOCK_BESIDE), "{made:?}");
+}
+
+/// A fit that did not look for other places does not take back what one that did has found.
+#[test]
+fn a_better_place_stays_known_until_a_fit_looks_again() {
+    let points: Vec<P3> = scan(&part(), 4000, 36, 1e-5).iter().map(half_turn).collect();
+    let s = project(part(), &points);
+    let mut w = Workspace::default();
+    run(&mut w, BESTFIT_CMD, 0x10, STAY, &s);
+    let faces: Vec<String> = (0..part().mesh.triangle_count()).map(|i| i.to_string()).collect();
+    let more = format!(r#","reference_selection":[{}],"parent":"{}""#, faces.join(","), key(0x10));
+    run(&mut w, BESTFIT_CMD, 0x11, &more, &s);
+    assert!(w.has_doubt(key(0x11), "better_place"));
+    // One that looks again, and starts there, leaves it. That it was far from the given place is said.
+    let made = run(&mut w, BESTFIT_CMD, 0x12, &format!(r#","parent":"{}""#, key(0x11)), &s);
+    assert_eq!(codes(&made), ["moved_to_better_place"]);
+    assert!(!w.has_doubt(key(0x12), "better_place"));
+}
+
+/// A block with grooves across it: the cells between the lines `x` whose number is in `low` are lower by `deep`.
+fn grooved(x: &[f64], low: &[(usize, f64)]) -> Surface {
+    // The heights of all grooves are lines, too, so that the faces meet corner to corner.
+    let mut z: Vec<f64> = low.iter().map(|(_, d)| 0.02 - d).chain([0.0, 0.02]).collect();
+    z.sort_by(f64::total_cmp);
+    z.dedup();
+    let y = [0.0, 0.04];
+    let (nx, nz) = (x.len(), z.len());
+    let v: Vec<P3> = (0..nx * 2 * nz).map(|n| [x[n % nx], y[n / nx % 2], z[n / nx / 2]]).collect();
+    let full = |i: i64, k: i64| {
+        let (Ok(i), Ok(k)) = (usize::try_from(i), usize::try_from(k)) else { return false };
+        i + 1 < nx && k + 1 < nz && z[k] < 0.02 - low.iter().find(|l| l.0 == i).map_or(0.0, |l| l.1) - 1e-9
+    };
+    let at = |i: usize, j: usize, k: usize| (i + nx * (j + 2 * k)) as u64;
+    let mut f: Vec<[u64; 3]> = Vec::new();
+    let mut quad = |q: [u64; 4]| f.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+    for (i, k) in (0..nx - 1).flat_map(|i| (0..nz - 1).map(move |k| (i, k))) {
+        let (a, b) = (i as i64, k as i64);
+        if !full(a, b) {
+            continue;
+        }
+        let (l, h) = (k, k + 1);
+        quad([at(i, 0, l), at(i + 1, 0, l), at(i + 1, 0, h), at(i, 0, h)]);
+        quad([at(i, 1, l), at(i, 1, h), at(i + 1, 1, h), at(i + 1, 1, l)]);
+        if !full(a, b - 1) {
+            quad([at(i, 0, l), at(i, 1, l), at(i + 1, 1, l), at(i + 1, 0, l)]);
+        }
+        if !full(a, b + 1) {
+            quad([at(i, 0, h), at(i + 1, 0, h), at(i + 1, 1, h), at(i, 1, h)]);
+        }
+        if !full(a - 1, b) {
+            quad([at(i, 0, l), at(i, 0, h), at(i, 1, h), at(i, 1, l)]);
+        }
+        if !full(a + 1, b) {
+            quad([at(i + 1, 0, l), at(i + 1, 1, l), at(i + 1, 1, h), at(i + 1, 0, h)]);
+        }
+    }
+    surface(&v, &f)
+}
+
+/// The groove of a part is on the wrong side, and a shallow mark shows which way round it lies. Whoever picked the place is
+/// right, and the fit must not turn the part round and hide the fault.
+#[test]
+fn a_fault_of_the_part_is_not_hidden_when_somebody_chose_the_place() {
+    let x = [0.0, 0.012, 0.017, 0.043, 0.048, 0.0515, 0.0535, 0.06];
+    for mark in [1e-4, 3e-4, 8e-4] {
+        let nominal = || grooved(&x, &[(1, 2e-3), (5, mark)]);
+        let seen = scan(&grooved(&x, &[(3, 2e-3), (5, mark)]), 12000, 41, 1e-5);
+        let s = project(nominal(), &seen);
+        let mut w = Workspace::default();
+        let place = r#"{"form":"matrix4","order":"row_major","direction":"data_to_reference","length_unit":"mm","matrix":[1,0,0,0.1,0,1,0,-0.1,0,0,1,0.1,0,0,0,1]}"#;
+        w.run_solver(SET_MATRIX, Some(key(0x20)), &parse(place.as_bytes()).unwrap(), &s, ACTOR).unwrap();
+        let from = |k: u8| format!(r#","parent":"{}""#, key(k));
+        let made = run(&mut w, BESTFIT_CMD, 0x21, &from(0x20), &s);
+        assert_eq!((string(&made, "start"), codes(&made)[0]), ("chosen", "better_place"), "{mark}: {made:?}");
+        let V::Num(most) = get(&made, "max_abs_m") else { panic!() };
+        assert!(*most > 1.5e-3, "{mark}: the fault shows, {most}");
+        // Both readings, and where: at one of the two places of the groove.
+        let doubt = &list(&made, "doubts")[0];
+        let said = string(doubt, "text");
+        assert!(said.contains("180 degrees") && said.contains("made differently"), "{said}");
+        let (V::Num(low), V::Num(high)) = (&list(doubt, "low_m")[0], &list(doubt, "high_m")[0]) else { panic!() };
+        let is = |a: f64, b: f64| *low > a - 2e-3 && *high < b + 2e-3;
+        assert!(is(0.012, 0.017) || is(0.043, 0.048), "{low} {high}");
+        // A fit from there stays as well, also after the project was opened, and another place is a word away.
+        let mut opened = Workspace::default();
+        for e in w.journal() {
+            opened.restore_run(e).unwrap();
+        }
+        let again = run(&mut opened, BESTFIT_CMD, 0x22, &from(0x21), &s);
+        assert_eq!((string(&again, "start"), codes(&again)[0]), ("chosen", "better_place"));
+        let other = run(&mut opened, BESTFIT_CMD, 0x23, &format!(r#"{},"stay":false"#, from(0x20)), &s);
+        assert!(codes(&other).contains(&"moved_to_better_place"), "{other:?}");
+        // From a start that nobody chose it goes, and a comparison has to say so.
+        let open = run(&mut opened, BESTFIT_CMD, 0x24, "", &s);
+        assert!(string(&open, "start") == "open" && codes(&open).contains(&"moved_to_better_place"), "{open:?}");
+        assert!(opened.stamp(key(0x24)).unwrap().warnings().contains(&"moved_to_better_place"));
+    }
+}
+
+/// Two files in different units come together in no fit. The refusal, or the doubt, says so.
+#[test]
+fn a_scan_in_another_unit_is_named() {
+    let seen: Vec<P3> = scan(&part(), 4000, 42, 1e-5).iter().map(|p| p.map(|x| x / 25.4)).collect();
+    let s = project(part(), &seen);
+    for command in [BESTFIT_CMD, PREALIGN_CMD] {
+        let p = parse(format!(r#"{{"measured":"{}","reference":"{}"}}"#, key(1), key(2)).as_bytes()).unwrap();
+        let said = match Workspace::default().run_solver(command, Some(key(0x10)), &p, &s, ACTOR) {
+            Ok(made) => {
+                let all: Vec<_> = list(&made, "doubts").iter().map(|d| string(d, "text").to_owned()).collect();
+                all.join(" ")
+            }
+            Err(e) => format!("{:?}", e.detail),
+        };
+        assert!(said.contains("25.4 times smaller") && said.contains("inches"), "{command}: {said}");
+    }
+}
+
+/// A scan of another part lies badly everywhere, and no other place explains it.
+#[test]
+fn a_scan_of_another_part_is_a_poor_fit() {
+    let s = project(part(), &scan(&step(), 6000, 43, 1e-5));
+    let mut w = Workspace::default();
+    let made = run(&mut w, BESTFIT_CMD, 0x10, "", &s);
+    assert!(codes(&made).contains(&POOR_FIT) && w.is_poor_fit(key(0x10)), "{made:?}");
+    assert!(w.stamp(key(0x10)).unwrap().warnings().contains(&POOR_FIT));
 }

@@ -38,7 +38,7 @@ pub(crate) fn schema() -> [(&'static str, V); 5] {
         ("doubts", obj([
             ("type", text("array")),
             ("items", obj([("type", text("string"))])),
-            ("description", text("What else is doubtful: weakly_held, covers_part or fit_not_checked. get-alignment says what each means.")),
+            ("description", text("What else is doubtful or good to know, by code, the warnings first. get-alignment says what each means, under warnings and notes.")),
         ])),
         (OLD_321_ORIGIN, obj([("type", text("string")), ("description", text("Only there when it applies: the origin of a 3-2-1 of version 1.0.0 can be wrong, and what to do."))])),
     ]
@@ -77,7 +77,12 @@ impl Workspace {
             (doubt.old_origin, OLD_321_ORIGIN),
         ]
         .into_iter()
-        .chain(crate::doubts::CARRIED.map(|c| (self.has_doubt(key, c), c)));
+        .chain(
+            crate::doubts::CARRIED
+                .into_iter()
+                .filter(|c| crate::doubts::goes_first(c))
+                .map(|c| (self.has_doubt(key, c), c)),
+        );
         let mut out = self.marks(key);
         out.insert("digest".into(), self.frame_digest(key).map_or(V::Null, |d| text(d.as_str())));
         out.insert("custody".into(), self.shown_custody(key));

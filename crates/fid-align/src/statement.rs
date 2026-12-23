@@ -10,7 +10,7 @@ use crate::{
     doubts,
     element::{id_value, obj},
     rps_run::{ITERATIVE, VECTOR},
-    runs::PREALIGN_CMD,
+    runs::{self, PREALIGN_CMD},
     runs::{BESTFIT_CMD, COARSE_WARNING, ELEMENTS_CMD, FEATURES_CMD, POOR_FIT},
     workspace::{optional, text, vector, Fields, Workspace},
 };
@@ -29,6 +29,11 @@ pub const NOBODY_LOOKED: &str =
     "Nobody looked whether the part also fits in another way. `fid align run-prealign` does, \
                                  with a mesh as the reference; a best-fit with that alignment as its `--parent` takes \
                                  over what it finds";
+
+/// What `tried` means.
+pub const TRIED: &str =
+    "The fit tried turns and moves of the part and names what fits as well or better among its warnings and notes. That is \
+     no search from any position: `fid align run-prealign` is one";
 
 /// One run, kept when its alignment is deleted.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +54,10 @@ pub(crate) struct Past {
     doubts: Option<Vec<V>>,
     /// A best-fit or a search that has none, because its version did not look.
     unjudged: bool,
+    /// The scan and the reference of a best-fit or a search.
+    on: Option<[Uuid; 2]>,
+    /// A best-fit of a version that tries other places.
+    places: bool,
     /// See [`Workspace::has_old_origin`], as it was when this was last placed.
     old_origin: bool,
 }
@@ -86,6 +95,8 @@ pub enum OtherPoses {
         /// The others that it found, the best first; empty when there was none.
         others: Vec<OtherPose>,
     },
+    /// A best-fit tried other places of the part and names those that fit as well among its doubts.
+    Tried,
     /// Nobody looked: the fit began where somebody or something put the part.
     NotSearched,
     /// The project does not know how the alignment was made.
@@ -97,14 +108,27 @@ impl Past {
     fn all(&self) -> impl Iterator<Item = &Uuid> {
         self.follows.iter().chain(&self.placed).chain(&self.below)
     }
+    /// Whether it is a search that found another way, one in which the reference does not look the same.
+    fn another(&self) -> bool {
+        let same = self.doubts.iter().flatten().any(|d| doubts::code(d) == doubts::SYMMETRIC);
+        !same && self.search.as_ref().is_some_and(|s| s.as_ref().is_some_and(Search::another))
+    }
+    /// Whether it looked for other places: a search, or a best-fit that says nothing else.
+    fn tried(&self) -> bool {
+        let again = |d: &V| matches!(d, V::Obj(o) if o.contains_key("solved_again"));
+        let is = |d: &V| doubts::code(d) == doubts::NOT_TRIED || again(d);
+        self.search.is_some() || self.places && !self.doubts.iter().flatten().any(is)
+    }
     /// Whether the doubt `code` of what it follows does not hold for it.
     fn clears(&self, code: &str) -> bool {
         let Some(own) = self.doubts.as_ref().filter(|_| self.search.is_none()) else { return false };
-        let checked = !own.iter().any(|d| doubts::code(d) == doubts::NOT_CHECKED);
+        let checked = !own.iter().any(|d| [doubts::NOT_CHECKED, doubts::FEW_DIRECTIONS].contains(&doubts::code(d)));
         match code {
             POOR_FIT | doubts::NOT_CHECKED => checked,
-            doubts::COVERS_PART | FITS_ANOTHER_WAY => false,
+            doubts::COVERS_PART | FITS_ANOTHER_WAY | doubts::SYMMETRIC => false,
             // A fit that found all of its place itself does not hang on them any more.
+            // Only one that looked itself knows that no other place is better.
+            doubts::BETTER_PLACE | doubts::NOT_JUDGED => checked && !self.keeps && self.tried(),
             _ => checked && !self.keeps,
         }
     }
@@ -228,7 +252,16 @@ impl Workspace {
         let (placed, below) = self.past.get(&key).map_or_else(Default::default, |p| (p.placed.clone(), p.below));
         let (keeps, doubts) = (self.keeps_its_parent(key), self.judged.get(&key).cloned());
         let unjudged = doubts.is_none() && [BESTFIT_CMD, PREALIGN_CMD].contains(&command.as_str());
-        self.past.insert(key, Past { follows, placed, below, keeps, search, warnings, doubts, unjudged, old_origin });
+        // A best-fit of 1.1.0 can have doubts, and did not look for other places.
+        let old = command == BESTFIT_CMD && !runs::looks_around(&a.algorithm().to_string());
+        let unjudged = unjudged || old;
+        let named = |k: &str| optional(params.get(k)).ok().flatten();
+        let on = named("measured").zip(named("reference")).map(|(a, b)| [a, b]);
+        let places = command == BESTFIT_CMD && doubts.is_some() && runs::looks_around(&a.algorithm().to_string());
+        self.past.insert(
+            key,
+            Past { follows, placed, below, keeps, search, warnings, doubts, unjudged, places, on, old_origin },
+        );
     }
 
     /// The same for a frame that was taken from or hangs on `follows`.
@@ -244,6 +277,8 @@ impl Workspace {
             warnings: Vec::new(),
             doubts: None,
             unjudged: false,
+            places: false,
+            on: None,
             old_origin,
         };
         self.past.insert(key, past);
@@ -293,6 +328,14 @@ impl Workspace {
     /// was looked at. One that is held well clears a weak one, unless a lock took that direction over from it.
     /// Nothing clears the others.
     pub fn has_doubt(&self, key: Uuid, code: &str) -> bool {
+        // One that looked, or one behind it, is enough.
+        if code == doubts::NOT_TRIED {
+            let behind = self.runs_behind(key);
+            let not = |d: &V| doubts::code(d) == doubts::NOT_TRIED;
+            let said = behind.iter().filter(|(_, p)| p.doubts.iter().flatten().any(not));
+            // But for the same scan and the same reference.
+            return said.into_iter().any(|(_, p)| !behind.iter().any(|(_, q)| q.tried() && q.on == p.on));
+        }
         let (mut next, mut seen) = (vec![key], BTreeSet::new());
         while let Some(k) = next.pop() {
             let Some(past) = self.past.get(&k).filter(|_| seen.insert(k)) else { continue };
@@ -309,10 +352,32 @@ impl Workspace {
         false
     }
 
+    /// Whether a run among `behind` tried other places, and none that did not is left without one that did.
+    fn tried_for(&self, behind: &[(Uuid, &Past)]) -> bool {
+        let first = behind.first().is_some_and(|(k, _)| self.has_doubt(*k, doubts::NOT_TRIED));
+        !first && behind.iter().any(|(_, p)| p.tried())
+    }
+
+    /// The notes on `key`, in words with their figures.
+    pub fn notes(&self, key: Uuid) -> Vec<String> {
+        doubts::CARRIED.iter().filter(|c| !doubts::goes_first(c)).filter_map(|c| self.said(key, c)).collect()
+    }
+
+    /// The doubt `code` of `key`, or of what is behind it, in words with its figures.
+    pub fn said(&self, key: Uuid, code: &str) -> Option<String> {
+        if !self.has_doubt(key, code) {
+            return None;
+        }
+        let behind = self.runs_behind(key);
+        let mut all = behind.iter().flat_map(|(_, p)| p.doubts.iter().flatten());
+        all.find(|d| doubts::code(d) == code).and_then(|d| if let V::Obj(d) = d { doubts::words(d) } else { None })
+    }
+
     /// The search that says most about `behind`: one that found another way before others.
     fn search_in<'a>(behind: &[(Uuid, &'a Past)]) -> Option<(Uuid, Option<&'a Search>)> {
-        let all = || behind.iter().filter_map(|(k, p)| Some((*k, p.search.as_ref()?.as_ref())));
-        all().find(|(_, s)| s.is_some_and(Search::another)).or_else(|| all().next())
+        let all = || behind.iter().filter(|(_, p)| p.search.is_some());
+        let one = all().find(|(_, p)| p.another()).or_else(|| all().next());
+        one.and_then(|(k, p)| Some((*k, p.search.as_ref()?.as_ref())))
     }
 
     /// Other positions in which the part fits, as far as anybody looked, for an alignment or a frame.
@@ -322,13 +387,14 @@ impl Workspace {
             Some((search, Some(found))) => OtherPoses::Searched { search, others: found.others.clone() },
             Some((_, None)) => OtherPoses::NotStated,
             None if behind.is_empty() => OtherPoses::NotStated,
+            None if self.tried_for(&behind) => OtherPoses::Tried,
             None => OtherPoses::NotSearched,
         }
     }
 
     /// Whether the part is known to fit in another way about as well, for an alignment or a frame.
     pub fn fits_another_way(&self, key: Uuid) -> bool {
-        let searched = matches!(Self::search_in(&self.runs_behind(key)), Some((_, Some(found))) if found.another());
+        let searched = self.runs_behind(key).iter().any(|(_, p)| p.another());
         searched || self.has_doubt(key, FITS_ANOTHER_WAY)
     }
 
@@ -339,7 +405,7 @@ impl Workspace {
         }
     }
 
-    /// What `key` says about itself, for every reader: `{state, other_poses, uncertainty, warnings}`. What is not
+    /// What `key` says about itself, for every reader: `{state, other_poses, uncertainty, warnings, notes}`. What is not
     /// known is said to be so and never left out.
     pub fn statement(&self, key: Uuid) -> V {
         let behind = self.runs_behind(key);
@@ -355,6 +421,7 @@ impl Workspace {
                 ("others", V::Arr(s.others.iter().map(OtherPose::to_value).collect())),
             ]),
             (Some((_, None)), _) | (None, true) => obj([("state", text("not_stated"))]),
+            (None, false) if self.tried_for(&behind) => obj([("state", text("tried")), ("text", text(TRIED))]),
             (None, false) => not_searched(),
         };
         let old = self.has_old_origin(key).then_some((crate::OLD_321_ORIGIN, key));
@@ -368,7 +435,7 @@ impl Workspace {
         let said = said.filter(|(code, _)| *code != COARSE_WARNING || self.is_coarse(key));
         let unjudged = behind.iter().filter(|(_, p)| p.unjudged).map(|(k, _)| (doubts::NOT_JUDGED, *k));
         let unjudged = unjudged.filter(|_| self.has_doubt(key, doubts::NOT_JUDGED));
-        let another = found.filter(|(_, s)| s.is_some_and(Search::another)).map(|(k, _)| (FITS_ANOTHER_WAY, k));
+        let another = behind.iter().find(|(_, p)| p.another()).map(|(k, _)| (FITS_ANOTHER_WAY, *k));
         let doubts = behind.iter().flat_map(|(k, p)| p.doubts.iter().flatten().map(move |d| (d, *k)));
         // A poor start that a better fit has left behind is no doubt any more.
         // What a search found says more than a try of some turns.
@@ -384,18 +451,20 @@ impl Workspace {
             obj([
                 ("code", text(code)),
                 ("alignment", id_value(&by)),
+                ("level", text("warning")),
                 ("text", crate::words::warning(code).map_or(V::Null, text)),
             ])
         };
+        // What to do something about comes first and alone; the rest is good to know.
+        let all = another.into_iter().chain(old).chain(unjudged).chain(said).map(warning).chain(doubts);
+        let (notes, warnings) = all.partition::<Vec<_>, _>(|w| doubts::is_note(doubts::code(w)));
         obj([
             ("state", self.model.get(&key).map_or(V::Null, |a| text(a.status().as_str()))),
             ("other_poses", other_poses),
             // No method of this version states one, and the residuals of a fit are none.
             ("uncertainty", obj([("state", text("not_stated"))])),
-            (
-                "warnings",
-                V::Arr(another.into_iter().chain(old).chain(unjudged).chain(said).map(warning).chain(doubts).collect()),
-            ),
+            ("warnings", V::Arr(warnings)),
+            ("notes", V::Arr(notes)),
         ])
     }
 }

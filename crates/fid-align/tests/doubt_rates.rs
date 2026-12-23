@@ -65,6 +65,8 @@ fn part(path: &Path) -> Surface {
 struct Scan {
     truth: Vec<Option<P3>>,
     seen: Vec<P3>,
+    /// The corners of the part and the middles of its triangles, where the part was when it was seen.
+    corners: Vec<P3>,
     size: f64,
     noise: f64,
 }
@@ -176,7 +178,34 @@ fn scan(part: &Surface, kind: &str, start: &str, i: u64, seed: u64) -> Scan {
         let (w, along) = (cross(d, q), (0..3).map(|k| q[k] * d[k]).sum::<f64>());
         from_fn(|k| cos * q[k] + sin * w[k] + (1.0 - cos) * along * d[k] + middle[k] + shift[k])
     };
-    Scan { seen: points.iter().map(put).collect(), truth, size, noise }
+    // The corners of a hole that goes through lie on the faces, and the middles of its wall do not.
+    let middles =
+        part.mesh.triangles().map(|t| t.map(corner)).map(|t| from_fn(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0));
+    let corners = (0..part.mesh.vertices().len()).map(corner).chain(middles).map(|p| put(&p)).collect();
+    Scan { seen: points.iter().map(put).collect(), corners, truth, size, noise }
+}
+
+/// The distance of `p` from a triangle.
+fn beside(p: P3, [a, b, c]: [P3; 3]) -> f64 {
+    let dot = |a: P3, b: P3| (0..3).map(|k| a[k] * b[k]).sum::<f64>();
+    let up = cross(sub(b, a), sub(c, a));
+    let l = length(up);
+    if l > 0.0 && [(a, b), (b, c), (c, a)].iter().all(|(a, b)| dot(cross(sub(*b, *a), sub(p, *a)), up) >= 0.0) {
+        return (dot(sub(p, a), up) / l).abs();
+    }
+    let edge = |(a, b): (P3, P3)| {
+        let d = sub(b, a);
+        let s = (dot(sub(p, a), d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
+        length(sub(p, from_fn(|k| a[k] + s * d[k])))
+    };
+    edge((a, b)).min(edge((b, c))).min(edge((c, a)))
+}
+
+/// Whether the part lies on itself when its corners are at `at`: then nobody can tell that place from the true one.
+fn alike(part: &Surface, at: &[P3], limit: f64) -> bool {
+    let corner = |v: u64| part.mesh.vertices().point(v).unwrap();
+    let faces: Vec<_> = part.mesh.triangles().map(|t| t.map(corner)).collect();
+    at.iter().all(|p| faces.iter().any(|t| beside(*p, *t) <= limit))
 }
 
 #[test]
@@ -253,17 +282,28 @@ fn one(part: &Surface, kind: &str, start: &str, i: u64, seed: u64) -> (Vec<Strin
     let off =
         scan.truth.iter().zip(&scan.seen).filter_map(|(t, p)| Some(length(sub(pose.apply_point(p).unwrap(), (*t)?))));
     let off = off.fold(0.0, f64::max);
-    let place = if off <= 0.012 * scan.size + 6.0 * scan.noise { "right" } else { "wrong" };
+    let at: Vec<P3> = scan.corners.iter().map(|p| pose.apply_point(p).unwrap()).collect();
+    let place = match off <= 0.012 * scan.size + 6.0 * scan.noise {
+        true => "right",
+        false if alike(part, &at, 3e-3 * scan.size + 6.0 * scan.noise) => "wrong, but the part looks the same there",
+        false => "wrong",
+    };
     let mut found = vec![place.to_string()];
-    // That another place was left, or that few points hold something, is no doubt about the place.
-    let about = |d: &&String| !["moved_to_better_place", "few_points_hold"].contains(&d.as_str());
-    found.push(format!("{place}, {}", if doubts.iter().any(|d| about(&d)) { "with a doubt" } else { "silent" }));
-    found.extend(doubts.iter().map(|d| format!("{place}, {d}")));
+    let warned = doubts.iter().any(|d| !fid_align::doubts::is_note(d));
+    let level = if warned {
+        "a warning"
+    } else if doubts.is_empty() {
+        "nothing"
+    } else {
+        "notes only"
+    };
+    found.push(format!("{place}: {level}"));
+    found.extend(doubts.iter().map(|d| format!("{place}: {d}")));
     let rms = if let V::Num(x) = made["rms_m"] { x } else { f64::NAN };
     (
         found,
         format!(
-            "{place} off {:.3} mm rms {:.4} noise {:.3} {}",
+            "{place} | off {:.3} mm rms {:.4} noise {:.3} | {}",
             off * 1e3,
             rms * 1e3,
             scan.noise * 1e3,

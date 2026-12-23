@@ -13,8 +13,10 @@
 
 use super::{
     count,
-    fitted::{look, Fitted},
-    number, relative, value_digest, Call, Solved,
+    fitted::{look, Fitted, Held},
+    number,
+    places::{looks_the_same, Motion},
+    relative, value_digest, Call, Solved,
 };
 use crate::{
     element::{id_value, obj},
@@ -117,6 +119,8 @@ pub struct CandidateSet {
     /// How the scan lies at that pose, and the part of the reference that it covers.
     pub fitted: Fitted,
     pub covered: f64,
+    /// In how many other poses that fit as well the whole reference looks the same; 0 when it does not in one of them.
+    pub alike: usize,
 }
 
 impl CandidateSet {
@@ -276,9 +280,17 @@ pub fn prealign(
     if rms > POOR_RMS * a.voxel_size() {
         warnings.push(POOR_FIT);
     }
-    let fitted = look((points, None), (target, reference.frame, None), &taken.candidate.pose, cancel)?;
+    let fitted = look((points, None), (target, reference.frame, None), (&taken.candidate.pose, &Held::free()), cancel)?;
     let covered = covered(&a, &b, &taken.candidate.pose)?;
     let samples = (a.samples().len(), b.samples().len());
+    // The best one and those that fit as well, seen from the one that was taken.
+    let motion = |p: &Rigid| Motion { r: p.r(), t: p.t() };
+    let back = motion(&taken.candidate.pose).back();
+    let ranks = [0].into_iter().chain(outcome.contenders().iter().copied());
+    let others = ranks.filter_map(|r| outcome.ranked().get(r)).filter(|r| r.index != taken.index);
+    let others: Vec<Motion> = others.map(|r| motion(&r.candidate.pose).after(&back)).collect();
+    let alike = looks_the_same((target, reference.frame), &others, (threads, cancel))?;
+    let alike = if alike { others.len() } else { 0 };
     let (voxel_size_m, inlier_radius_m) = (a.voxel_size(), inlier_factor * a.voxel_size());
     Ok(CandidateSet {
         scored,
@@ -292,6 +304,7 @@ pub fn prealign(
         report,
         fitted,
         covered,
+        alike,
     })
 }
 
@@ -387,7 +400,11 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         voxel_size: number(p, "voxel_size")?,
         threads: std::thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS),
     };
-    let set = prealign(&cloud.points, surface, &params, call.sources.stop_flag())?;
+    let unit = super::bestfit::other_unit(&cloud.points, &surface.mesh).filter(|_| call.judged);
+    let set = prealign(&cloud.points, surface, &params, call.sources.stop_flag()).map_err(|e| match unit {
+        Some((times, smaller)) if e.code != "cancelled" => EditError::said(&e.code, &super::unit_words(times, smaller)),
+        _ => e,
+    })?;
     let taken = *set.taken().ok_or_else(|| EditError::new("no_candidate"))?;
     let outcome = &set.outcome;
     let listed = outcome.ranked().iter().enumerate();
@@ -431,7 +448,12 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     ]);
     let mut result = result;
     if call.judged {
-        let doubts = [crate::doubts::of_fit(&set.fitted, "search"), crate::doubts::of_cover(set.covered)];
+        let doubts = [
+            crate::doubts::of_fit(&set.fitted, "search", None),
+            crate::doubts::of_cover(set.covered),
+            unit.map(|(times, smaller)| crate::doubts::of_unit(times, smaller)),
+            crate::doubts::of_symmetry(set.alike),
+        ];
         result.insert("doubts".into(), V::Arr(doubts.into_iter().flatten().collect()));
     }
     let status = match outcome.kind() {

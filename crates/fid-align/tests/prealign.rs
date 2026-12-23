@@ -352,6 +352,7 @@ fn the_command_records_the_search() {
 /// opened from its journal. Where nobody searched, that is what it says.
 #[test]
 fn an_alignment_says_where_else_the_part_fits() {
+    let twin = |w: &Workspace, n: u8| w.has_doubt(key(n), "symmetric_part") && !w.fits_another_way(key(n));
     let there = pose(POSES[1].0, POSES[1].1);
     let points: Vec<P3> = scan(&block(), 6000, 9, 0.0).iter().map(|p| apply(&there, *p)).collect();
     let block = sources(&points, block());
@@ -364,7 +365,7 @@ fn an_alignment_says_where_else_the_part_fits() {
         // The answer says it at once when nobody looked, and the event does not.
         let V::Obj(o) = &made else { panic!() };
         let hint = o.get("other_poses").map(|v| format!("{v:?}"));
-        assert_eq!(hint.is_some_and(|h| h.contains("fid align run-prealign")), n == 0x15);
+        assert!(!hint.is_some_and(|h| h.contains("fid align run-prealign")));
         assert!(!String::from_utf8_lossy(w.journal().last().unwrap()).contains("not_searched"));
         assert_eq!(w.model.get(&key(n)).unwrap().status(), AlignmentStatus::Ok);
     };
@@ -390,10 +391,13 @@ fn an_alignment_says_where_else_the_part_fits() {
             assert_eq!(at(o, "trimmed_rms_m"), at(&list[c], "trimmed_rms_m"));
         }
         let V::Arr(warnings) = at(&said, "warnings") else { panic!() };
-        assert_eq!(at(&warnings[0], "code"), &s("fits_another_way"));
-        assert!(warnings.iter().all(|w| matches!(at(w, "text"), V::Str(t) if t.len() > 40)), "{warnings:?}");
-        assert!(w.stamp(key(0x13)).unwrap().warnings().contains(&"fits_another_way"));
-        assert!(w.fits_another_way(key(0x20)));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // The whole block looks the same in them, so that is a note.
+        let V::Arr(notes) = at(&said, "notes") else { panic!() };
+        assert_eq!(at(&notes[0], "code"), &s("symmetric_part"));
+        assert!(notes.iter().all(|w| matches!(at(w, "text"), V::Str(t) if t.len() > 40)), "{notes:?}");
+        assert!(w.stamp(key(0x13)).unwrap().notes().contains(&"symmetric_part"));
+        assert!(twin(w, 0x20));
     };
     checked(&w);
     let mut opened = Workspace::default();
@@ -407,7 +411,7 @@ fn an_alignment_says_where_else_the_part_fits() {
     let gone = format!(r#"{{"alignment":"{}","mode":"re_parent"}}"#, key(0x12));
     w.execute_by("align.delete_alignment@1", None, &parse(gone.as_bytes()).unwrap(), Some(&ACTOR), &Default::default())
         .unwrap();
-    assert!(w.fits_another_way(key(0x13)) && w.fits_another_way(key(0x20)));
+    assert!(twin(&w, 0x13) && twin(&w, 0x20));
 
     // Started from numbers that somebody gave, near the place.
     let back = undo(&there);
@@ -422,9 +426,9 @@ fn an_alignment_says_where_else_the_part_fits() {
     let given = parse(given.as_bytes()).unwrap();
     w.run_solver(fid_align::SET_MATRIX, Some(key(0x14)), &given, &Sources::default(), ACTOR).unwrap();
     fit(&mut w, 0x15, &format!(r#","parent":"{}""#, key(0x14)));
-    assert_eq!(at(at(&w.statement(key(0x15)), "other_poses"), "state"), &s("not_searched"));
+    assert_eq!(at(at(&w.statement(key(0x15)), "other_poses"), "state"), &s("tried"));
     // Nobody searched, and a try of half a turn shows it all the same (D-131).
-    assert!(w.fits_another_way(key(0x15)));
+    assert!(twin(&w, 0x15));
     // One of which only the search of a part with one place is behind.
     let one = sources(&scan(&bracket(), 6000, 9, 0.0), bracket());
     w.run_solver(PREALIGN_CMD, Some(key(0x16)), &call(""), &one, ACTOR).unwrap();
@@ -455,13 +459,13 @@ fn the_mark_follows_the_place() {
         let p = json(&format!(r#"{{"pairs":[{pairs}],"parent":"{}"{lock}}}"#, key(0x12)));
         w.run_solver(fid_align::RUN_POINT_PAIRS, Some(key(n)), &p, &block, ACTOR).unwrap();
     }
-    assert_eq!((w.fits_another_way(key(0x13)), w.fits_another_way(key(0x14))), (false, true));
+    assert_eq!((w.has_doubt(key(0x13), "symmetric_part"), w.has_doubt(key(0x14), "symmetric_part")), (false, true));
     // One that is moved below the search later.
     w.run_solver(fid_align::SET_MATRIX, Some(key(0x15)), &json(matrix), &block, ACTOR).unwrap();
-    assert!(!w.fits_another_way(key(0x15)));
+    assert!(!w.has_doubt(key(0x15), "symmetric_part"));
     let below = format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(0x15), key(0x12));
     edit(&mut w, fid_align::SET_PARENT, None, below);
-    assert!(w.fits_another_way(key(0x15)));
+    assert!(w.has_doubt(key(0x15), "symmetric_part"));
     assert_eq!(at(at(&w.statement(key(0x15)), "other_poses"), "state"), &s("searched"));
     // A frame that hangs on it, and one in that frame.
     let nested = |more: String| format!(r#"{{"mode":"nested",{more}}}"#);
@@ -473,12 +477,12 @@ fn the_mark_follows_the_place() {
     );
     edit(&mut w, "align.create_frame@1", Some(0x21), nested(format!(r#""name":"b","parent_frame":"{}""#, key(0x20))));
     edit(&mut w, "align.create_frame@1", Some(0x22), nested(r#""name":"c""#.into()));
-    let marked = |w: &Workspace| [0x20, 0x21, 0x22].map(|n| w.fits_another_way(key(n)));
+    let marked = |w: &Workspace| [0x20, 0x21, 0x22].map(|n| w.has_doubt(key(n), "symmetric_part"));
     assert_eq!(marked(&w), [true, true, false]);
     let gone = format!(r#"{{"alignment":"{}","mode":"re_parent"}}"#, key(0x12));
     edit(&mut w, "align.delete_alignment@1", None, gone);
     assert_eq!(marked(&w), [true, true, false]);
-    assert!(w.fits_another_way(key(0x14)) && !w.fits_another_way(key(0x13)));
+    assert!(w.has_doubt(key(0x14), "symmetric_part") && !w.has_doubt(key(0x13), "symmetric_part"));
 
     // Nobody chose where there was one pose only, and what an older scan gave is not said of a newer one.
     let mut w = Workspace::default();

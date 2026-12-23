@@ -153,7 +153,7 @@ fn exact_replay_restore_and_reports_on_demand() {
     let written: Vec<u8> = live.journal().iter().flat_map(|e| common::unnamed(e)).collect();
     assert_eq!(
         fid_canon::digest_bytes(&written).to_string(),
-        "sha256:96744a8e15e56591ad2d06d6493b87efae12fbf14b1aa7d71ac58d577f9cfcff"
+        "sha256:0ce45ad4d8f5df7c622b13d77e05d6324e1d3cc2e06c1bcabe1c94370dcffa54"
     );
     assert_eq!(restored.journal(), live.journal());
     assert!(restored.reports.is_empty());

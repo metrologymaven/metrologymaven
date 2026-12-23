@@ -23,7 +23,7 @@ mod pick;
 pub mod places;
 mod prealign;
 
-pub(crate) use bestfit::looks_around;
+pub(crate) use bestfit::{looks_around, unit_words};
 pub use bestfit::{BESTFIT_CMD, POLICY_FRACTION};
 pub use elements::ELEMENTS_CMD;
 pub use features::FEATURES_CMD;
@@ -87,6 +87,8 @@ pub(crate) struct Call<'a> {
     pub judged: bool,
     /// Whether a best-fit does what is new in version 1.2.0, see [`bestfit::looks_around`].
     pub looks_around: bool,
+    /// Whether somebody chose the place that a best-fit starts from, see [`Workspace::start_is_chosen`].
+    pub chosen: bool,
 }
 
 /// Where a run stands in the frames of the project. It is recorded with the run: a frame that moves
@@ -341,9 +343,34 @@ pub(crate) struct Recipe {
     pub command: String,
     pub params: Fields,
     pub place: Place,
+    /// See [`Call::chosen`].
+    pub chosen: bool,
+}
+
+/// What the result of a best-fit says of its start.
+fn said_chosen(result: &V) -> bool {
+    matches!(result, V::Obj(o) if o.get("start") == Some(&text("chosen")))
 }
 
 impl Workspace {
+    /// Whether somebody, a person or an agent, chose where `parent` puts the scan: by picked points, known elements,
+    /// numbers, or by taking one of the positions that a search found. A search that found one position alone, and a fit
+    /// from there or from where the scan lay, did not.
+    fn start_is_chosen(&self, parent: Option<Uuid>) -> bool {
+        let Some(key) = parent else { return false };
+        let Some((command, _, result)) = self.runs.get(&key) else { return true };
+        match command.as_str() {
+            BESTFIT_CMD => match self.recipes.get(&key) {
+                Some(r) if bestfit::looks_around(&self.algorithm_of(key)) => r.chosen,
+                _ => self.start_is_chosen(self.model.get(&key).and_then(|a| a.parent().map(|p| p.id))),
+            },
+            PREALIGN_CMD => matches!(result, V::Obj(o) if o.get("outcome") == Some(&text("chosen_by_user"))),
+            _ => true,
+        }
+    }
+    fn algorithm_of(&self, key: Uuid) -> String {
+        self.model.get(&key).map(|a| a.algorithm().to_string()).unwrap_or_default()
+    }
     fn composed(&self, key: Option<Uuid>) -> R<Option<Transform>> {
         key.map(|k| crate::compose_to_root(&self.model, k)).transpose().map_err(|e| EditError::new(e.code()))
     }
@@ -406,8 +433,9 @@ impl Workspace {
         let place = Place { parent: self.composed(above)?, lock: lock.map(|l| l.1) };
         let lock = lock.map(|l| l.0);
         let doubt = self.lock_frame_doubt(lock)?;
-        let solved =
-            solve(command, &Call { p, sources, place, judged: recorded.judged, looks_around: recorded.looks_around })?;
+        let (judged, looks_around) = (recorded.judged, recorded.looks_around);
+        let chosen = command == BESTFIT_CMD && looks_around && self.start_is_chosen(above);
+        let solved = solve(command, &Call { p, sources, place, judged, looks_around, chosen })?;
         let report = report_reference(&solved.report, solved.diagnostics.as_ref());
         let mut result = solved.result;
         // Beside the result in the event, as the name is.
@@ -488,7 +516,7 @@ impl Workspace {
         }
         stage.states.insert(key, ElementState::Current);
         stage.custody.insert(key, crate::Custody { session: actor.session, ..Default::default() });
-        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
+        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place, chosen });
         stage.runs.insert(key, (command.into(), p.clone(), result.clone()));
         stage.takes_name(key, &event, command)?;
         stage.judged.extend(doubts.clone().map(|d| (key, d)));
@@ -540,7 +568,8 @@ impl Workspace {
         stage
             .custody
             .insert(key, crate::Custody { session: crate::adopt::recorded(&o)?.session, ..Default::default() });
-        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
+        let chosen = said_chosen(field(&o, "result")?);
+        stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place, chosen });
         stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
         stage.takes_name(key, &o, command)?;
         if let Some(d) = o.get("doubts") {
@@ -838,6 +867,7 @@ impl Workspace {
                 place: recipe.place,
                 judged: false,
                 looks_around: bestfit::looks_around(&made),
+                chosen: recipe.chosen,
             },
         )?;
         if report_reference(&solved.report, solved.diagnostics.as_ref()) != report {
@@ -900,7 +930,7 @@ impl Workspace {
             stage.states.insert(item.id, state);
             // The figures of the first run are not those of this one. What it was stays.
             if let Some((_, _, V::Obj(result))) = stage.runs.get_mut(&item.id) {
-                result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings"));
+                result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings" | "start"));
             }
             // Nobody has looked at the new place.
             if stage.runs.get(&item.id).is_some_and(|r| r.0 == BESTFIT_CMD || r.0 == PREALIGN_CMD) {
@@ -979,6 +1009,7 @@ impl AlignmentSolver for Recipes {
             },
             judged: false,
             looks_around: bestfit::looks_around(&self.algorithm.to_string()),
+            chosen: recipe.chosen,
         };
         let solved = solve(&recipe.command, &call).map_err(|e| SolverError::from_run(&e.code))?;
         if solved.inputs != inputs || solved.params != *params {

@@ -27,6 +27,10 @@ pub const NOT_JUDGED: &str = "not_judged";
 pub const NOT_JUDGED_WORDS: &str =
     "An earlier version of the program made this fit and did not look whether the part also lies elsewhere, or whether the \
      scan lies on the right faces. Run it again to know";
+/// What [`NOT_TRIED`] means.
+pub const NOT_TRIED_WORDS: &str =
+    "Other places of the part were not tried, because that is done only for a settled fit to a whole mesh so far: a wrong \
+     place that fits well, or a wrong value of a lock, does not show here";
 /// Another place that was found fits clearly better, and the fit could not go there.
 pub const BETTER_PLACE: &str = "better_place";
 /// The fit went to a better place than the one where it settled first.
@@ -35,26 +39,66 @@ pub const MOVED: &str = "moved_to_better_place";
 pub const FAR_POINTS: &str = "far_points";
 /// One motion rests on few of the points. That is no fault, and worth knowing.
 pub const FEW_POINTS: &str = "few_points_hold";
+/// The part fits another way, and its whole reference looks the same there: the comparison shows the same deviations.
+pub const SYMMETRIC: &str = "symmetric_part";
+/// Without the lock the points would lie clearly better beside this place.
+pub const LOCK_BESIDE: &str = "lock_holds_beside";
+/// What a lock holds is held by no point.
+pub const HELD_BY_LOCK: &str = "held_by_lock";
+/// The same where the reference has something that would show it, and that was not scanned.
+pub const LOCK_UNSEEN: &str = "lock_not_shown";
+/// The sizes of the scan and the reference differ like two units do.
+pub const OTHER_UNIT: &str = "other_unit";
+/// A CAD body has no answer for points that could change the fit.
+pub const NO_ANSWER: &str = "points_without_answer";
+/// A part of the reference has no points of the scan.
+pub const PART_NOT_SCANNED: &str = "part_not_scanned";
+/// Too few points show a direction, but their distances and the tries of other places say nothing against the place.
+pub const FEW_DIRECTIONS: &str = "few_directions";
+/// Nobody tried whether another place fits better: the reference is a CAD body, or faces or points were chosen.
+pub const NOT_TRIED: &str = "other_places_not_tried";
 /// Below this part of the points a motion rests on few of them, and below that one on none: what is left is the facets of a
 /// mesh and single points. `[unverified]`
 const FEW: f64 = 0.05;
 const NONE: f64 = 0.002;
 
 /// The doubts that a frame and a comparison show besides `poor_fit`.
-pub const CARRIED: [&str; 12] = [
-    FACES_NOT_SCANNED,
+pub const CARRIED: [&str; 21] = [
     BETTER_PLACE,
-    MOVED,
+    LOCK_BESIDE,
+    LOCK_UNSEEN,
+    OTHER_UNIT,
+    NO_ANSWER,
     FAR_POINTS,
-    WEAKLY_HELD,
-    FEW_POINTS,
+    FACES_NOT_SCANNED,
     COVERS_PART,
+    WEAKLY_HELD,
     NOT_CHECKED,
     NOT_JUDGED,
     UNSURE_ORIGIN,
     UNSURE_DIRECTION,
     PLACE_IGNORED,
+    // The notes, see [`is_note`].
+    MOVED,
+    PART_NOT_SCANNED,
+    NOT_TRIED,
+    SYMMETRIC,
+    FEW_POINTS,
+    HELD_BY_LOCK,
+    FEW_DIRECTIONS,
 ];
+
+/// Whether `code` is a note: true and worth a line, and by itself no reason to act. All others are warnings: the part
+/// probably lies wrong, or nobody can tell, and there is something to do about it.
+pub fn is_note(code: &str) -> bool {
+    [MOVED, PART_NOT_SCANNED, NOT_JUDGED, NOT_TRIED, SYMMETRIC, FEW_POINTS, HELD_BY_LOCK, FEW_DIRECTIONS]
+        .contains(&code)
+}
+/// Whether a comparison says it before its figures: a warning, and that the fit left the place where it settled first,
+/// because a fault of the part can then look like none.
+pub fn goes_first(code: &str) -> bool {
+    !is_note(code) || code == MOVED
+}
 
 /// The origin of a 3-2-1 hangs on elements that hardly fix it: nearly parallel ones, or a line that misses the others.
 pub const UNSURE_ORIGIN: &str = "unsure_origin";
@@ -86,11 +130,15 @@ const WEAK: f64 = 50.0;
 /// A scan that covers less than this of its reference.
 const PART: f64 = 0.6;
 
-/// The doubt about how a scan lies on its reference, if there is one.
-pub(crate) fn of_fit(f: &Fitted, by: &str) -> Option<V> {
+/// The doubt about how a scan lies on its reference, if there is one. `tried` are the other places, when they were tried.
+pub(crate) fn of_fit(f: &Fitted, by: &str, tried: Option<&Places>) -> Option<V> {
+    /// More points than this far off say something against the place.
+    const SOME: f64 = 0.02;
+    let fine = tried.is_some_and(|p| p.better().is_none() && p.beside.is_none());
     let code = match f.poor() {
         Some(false) => return None,
         Some(true) => POOR_FIT,
+        None if fine && f.far <= SOME && f.cluster.is_none() => FEW_DIRECTIONS,
         None => NOT_CHECKED,
     };
     Some(obj([
@@ -148,17 +196,63 @@ pub(crate) fn of_slide(f: &Fitted) -> Option<V> {
 }
 
 /// What is known of the other places of the scan.
-pub(crate) fn of_places(found: &Places, locked: bool) -> Option<V> {
-    if let Some(p) = found.better() {
-        return Some(obj([
+pub(crate) fn of_places(found: &Places, locked: bool, stay: bool) -> Vec<V> {
+    let corner = |k: usize| found.differ.map_or(V::Null, |b| V::Arr(b[k].iter().map(|x| V::Num(*x)).collect()));
+    // Next to this one it is the same as what the points do without the lock.
+    let better = found.better().filter(|_| found.beside.is_none() || !found.better_near).map(|p| {
+        obj([
             ("code", text(BETTER_PLACE)),
             ("here_m", V::Num(found.here_m)),
             ("there_m", V::Num(p.rms_m)),
+            ("turned_rad", V::Num(found.better_by.0)),
+            ("moved_m", V::Num(found.better_by.1)),
+            ("low_m", corner(0)),
+            ("high_m", corner(1)),
             ("locked", V::Bool(locked)),
-        ]));
-    }
+            ("stay", V::Bool(stay)),
+        ])
+    });
     let ways = found.others.len();
-    (ways > 0).then(|| obj([("code", text(crate::FITS_ANOTHER_WAY)), ("ways", V::Num(ways as f64))]))
+    let as_well = match (found.better().is_none() && ways > 0, found.alike) {
+        (false, _) => None,
+        (true, true) => of_symmetry(ways),
+        (true, false) => Some(obj([("code", text(crate::FITS_ANOTHER_WAY)), ("ways", V::Num(ways as f64))])),
+    };
+    // That another place is better says that the lock is wrong, too.
+    let beside = found.beside.as_ref().filter(|_| better.is_none()).map(|p| {
+        obj([
+            ("code", text(LOCK_BESIDE)),
+            ("here_m", V::Num(p.here_m)),
+            ("there_m", V::Num(p.there_m)),
+            ("moved_m", V::Num(p.moved_m)),
+        ])
+    });
+    [better, beside, as_well].into_iter().flatten().collect()
+}
+/// The note that the part fits in `ways` other ways, in which its whole reference looks the same.
+pub(crate) fn of_symmetry(ways: usize) -> Option<V> {
+    (ways > 0).then(|| obj([("code", text(SYMMETRIC)), ("ways", V::Num(ways as f64))]))
+}
+/// That only the lock holds something, when the part `held` of the points holds the motion held worst. `unseen` is
+/// whether the reference has something that would show it.
+pub(crate) fn of_lock(held: f64, unseen: bool) -> Option<V> {
+    let code = if unseen { LOCK_UNSEEN } else { HELD_BY_LOCK };
+    (held < NONE).then(|| obj([("code", text(code)), ("holding_part", V::Num(held))]))
+}
+pub(crate) fn of_unit(times: f64, smaller: bool) -> V {
+    obj([("code", text(OTHER_UNIT)), ("times", V::Num(times)), ("smaller", V::Bool(smaller))])
+}
+/// The doubt about `n` points without an answer, when they can matter.
+pub(crate) fn of_lost(n: usize, matter: bool) -> Option<V> {
+    (n > 0 && matter).then(|| obj([("code", text(NO_ANSWER)), ("points", V::Num(n as f64))]))
+}
+/// The note that a scan has points on the part `covered` of its reference.
+pub(crate) fn of_rest(covered: f64) -> Option<V> {
+    const NEARLY_ALL: f64 = 0.9;
+    (covered < NEARLY_ALL).then(|| obj([("code", text(PART_NOT_SCANNED)), ("covered_part", V::Num(covered))]))
+}
+pub(crate) fn not_tried() -> V {
+    obj([("code", text(NOT_TRIED))])
 }
 /// The doubt about chosen faces of which the scan has the part `part`.
 pub(crate) fn of_scanned(part: f64) -> Option<V> {
@@ -282,27 +376,73 @@ pub fn words(doubt: &Fields) -> Option<String> {
                 "below a primary axis the secondary one gives a direction, not a place"
             }
         ),
-        BETTER_PLACE => format!(
-            "Another place fits clearly better: the distances are {:.3} mm there and {:.3} mm here (RMS), so this is most \
-             likely the wrong one. {}",
-            1e3 * num("there_m"),
-            1e3 * num("here_m"),
-            if doubt.get("locked") == Some(&V::Bool(true)) {
-                "A lock keeps the part here. If the locked direction has a meaning for this part, a groove or a hole for \
-                 example, run the fit without the lock"
+        BETTER_PLACE => {
+            let by = format!(
+                "Turned by {:.0} degrees and moved by {:.1} mm the scan would fit better: {:.3} mm instead of {:.3} mm (RMS)",
+                num("turned_rad").to_degrees(),
+                1e3 * num("moved_m"),
+                1e3 * num("there_m"),
+                1e3 * num("here_m")
+            );
+            let at = match (doubt.get("low_m"), doubt.get("high_m")) {
+                (Some(V::Arr(a)), Some(V::Arr(b))) => {
+                    let range = |(name, (a, b)): (&str, (&V, &V))| match (a, b) {
+                        (V::Num(a), V::Num(b)) => format!("{name} {:.1} to {:.1}", 1e3 * a, 1e3 * b),
+                        _ => String::new(),
+                    };
+                    let all: Vec<_> = ["x", "y", "z"].into_iter().zip(a.iter().zip(b)).map(range).collect();
+                    format!(". Here the two places differ most at {} mm", all.join(", "))
+                }
+                _ => String::new(),
+            };
+            let what = if doubt.get("locked") == Some(&V::Bool(true)) {
+                "A lock keeps the part here. Either the lock or the start is wrong, or the part is made differently at that \
+                 place. If you want the other place, run the fit without the lock"
+            } else if doubt.get("stay") == Some(&V::Bool(true)) {
+                "Either the start was chosen the wrong way round, or the part is made differently at that place. If you want \
+                 the other place, run the fit again with `--stay false`"
             } else {
-                "The fit was told to stay (`--stay`). Leave that out, and it goes there"
-            }
-        ),
+                "The fit could not settle there. Start from picked points with `fid align run-pick-pairs`"
+            };
+            format!("{by}{at}. {what}")
+        }
         MOVED => format!(
-            "The fit settled in one place first ({:.3} mm, RMS) and then went to another that fits clearly better \
-             ({:.3} mm), turned by {:.0} degrees and moved by {:.1} mm from it. The first one is in `replaced`. If it was \
-             the right one, because the part itself differs from its reference, give `--stay`",
-            1e3 * num("here_m"),
-            1e3 * num("there_m"),
+            "Moved by {:.1} mm and {:.0} degrees from the place where the fit settled first, because the distances are \
+             {:.3} mm here and were {:.3} mm there (RMS). That place is in `replaced`, and `--stay` keeps it",
+            1e3 * num("moved_m"),
             num("turned_rad").to_degrees(),
-            1e3 * num("moved_m")
+            1e3 * num("there_m"),
+            1e3 * num("here_m")
         ),
+        OTHER_UNIT => crate::runs::unit_words(num("times"), doubt.get("smaller") == Some(&V::Bool(true))),
+        NO_ANSWER => format!(
+            "The reference has no answer for {:.0} of the points, which lie together or could hold what few others do. They \
+             were left out, and with them the part could lie elsewhere. Compare with a fit to a mesh of the part",
+            num("points")
+        ),
+        PART_NOT_SCANNED => format!(
+            "The scan has points on some {} of the reference; about the rest it says nothing",
+            part("covered_part")
+        ),
+        LOCK_BESIDE => format!(
+            "The points lie up to {:.2} mm beside the place where a lock holds them: without it the distances would be {:.3} mm \
+             instead of {:.3} mm (RMS). Check the value that is locked, or run the fit without the lock",
+            1e3 * num("moved_m"),
+            1e3 * num("there_m"),
+            1e3 * num("here_m")
+        ),
+        HELD_BY_LOCK => "Hardly any point shows whether the value of the lock is right".to_string(),
+        LOCK_UNSEEN => "No point shows whether the value of the lock is right. The reference has something that would show \
+                        it, a hole or a groove for example, and that was not scanned. Scan it, or check the locked value"
+            .to_string(),
+        SYMMETRIC => format!(
+            "The part looks the same in {:.0} other {}, to 0.1 % of its size",
+            num("ways"),
+            if num("ways") == 1.0 { "position" } else { "positions" }
+        ),
+        FEW_DIRECTIONS => "Too few points to compare directions of faces; distances and other places say nothing against it"
+            .to_string(),
+        NOT_TRIED => NOT_TRIED_WORDS.to_string(),
         FACES_NOT_SCANNED => format!(
             "One of the chosen faces, or one side of them, was scanned only to some {:.0} %. What it should hold rests on the \
              others: scan it, or choose faces that were scanned",
@@ -329,8 +469,7 @@ pub fn words(doubt: &Fields) -> Option<String> {
             if num("ways") == 1.0 { "way" } else { "ways" }
         ),
         FEW_POINTS => format!(
-            "One motion, the {}, rests on some {:.0} of the points only, for example on the walls of one groove. That can \
-             be right, but an error of these few goes fully into it: look at them in the comparison, or measure more there",
+            "The {} rests on some {:.0} of the points only, for example on the walls of one groove",
             said("weakest").unwrap_or("weakest one"),
             num("held_by")
         ),
@@ -350,6 +489,7 @@ pub(crate) fn shown(doubts: &[V]) -> V {
         let V::Obj(o) = d else { return d.clone() };
         let mut o = o.clone();
         o.extend(words(&o).map(|w| ("text".to_string(), V::Str(w))));
+        o.insert("level".to_string(), text(if is_note(code(d)) { "note" } else { "warning" }));
         V::Obj(o)
     };
     V::Arr(doubts.iter().map(one).collect())

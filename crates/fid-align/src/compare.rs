@@ -112,7 +112,12 @@ impl Workspace {
             (crate::OLD_321_ORIGIN, self.has_old_origin(ka) || self.has_old_origin(kb)),
         ]
         .into_iter()
-        .chain(crate::doubts::CARRIED.map(|c| (c, self.has_doubt(ka, c) || self.has_doubt(kb, c))));
+        .chain(
+            crate::doubts::CARRIED
+                .into_iter()
+                .filter(|c| crate::doubts::goes_first(c))
+                .map(|c| (c, self.has_doubt(ka, c) || self.has_doubt(kb, c))),
+        );
         let warnings = marks.filter(|m| m.1).map(|m| text(m.0)).collect();
         let point = |v: [f64; 3]| V::Arr(v.into_iter().map(V::Num).collect());
         Ok(obj([

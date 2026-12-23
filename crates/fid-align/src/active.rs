@@ -59,8 +59,15 @@ impl AlignmentStamp {
         if self.old_origin {
             out.push(crate::OLD_321_ORIGIN);
         }
-        out.extend(doubts::CARRIED.iter().enumerate().filter(|(k, _)| self.doubts >> k & 1 == 1).map(|(_, c)| *c));
+        out.extend(self.carried().filter(|c| doubts::goes_first(c)));
         out
+    }
+    /// What is good to know, and no reason to act.
+    pub fn notes(&self) -> Vec<&'static str> {
+        self.carried().filter(|c| !doubts::goes_first(c)).collect()
+    }
+    fn carried(&self) -> impl Iterator<Item = &'static str> + '_ {
+        doubts::CARRIED.iter().enumerate().filter(|(k, _)| self.doubts >> k & 1 == 1).map(|(_, c)| *c)
     }
     pub fn to_value(&self) -> V {
         obj([

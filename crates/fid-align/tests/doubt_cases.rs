@@ -136,8 +136,10 @@ fn no_case_of_the_review_is_wrong_without_a_word() {
             doubts.iter().filter_map(|d| if let V::Obj(o) = d { Some(&o["code"]) } else { None }).collect();
         println!("{seed} {} off {:.3} mm {:?} {codes:?}", c.part, 1e3 * off, made["status"]);
         let right = off < 2e-3;
-        // That the fit went on is no doubt about where it ended.
-        let said = codes.iter().any(|c| **c != V::Str("moved_to_better_place".into()));
+        // The flange has one hole more, which goes through: it does not look the same after a sixth of a turn.
+        assert!(c.part != "a-flange" || !codes.contains(&&V::Str("symmetric_part".into())), "{codes:?}");
+        // A note is no doubt about where it ended.
+        let said = codes.iter().any(|c| matches!(c, V::Str(c) if !fid_align::doubts::is_note(c)));
         assert!(right || said && !c.whole, "{seed} {}: off by {:.3} mm, {codes:?}", c.part, 1e3 * off);
     }
 }

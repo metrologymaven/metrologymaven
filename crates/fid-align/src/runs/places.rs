@@ -29,17 +29,40 @@ const STEPS: usize = 12;
 /// After that so many are fitted with all points, those that are no further off than so many times the distances here.
 const LAST: usize = 16;
 const NEAR: f64 = 3.0;
+/// Or than this part of the size: on a sheet few of the points tried hold it sideways, so that a place can be off by some
+/// tenths of a millimetre there before all points are fitted.
+const ROUGH: f64 = 5e-4;
 /// A point that is further off than this part of the size of the scan counts as if it were just that far: things that are
 /// no part of the part must not decide.
 const CAP: f64 = 0.05;
-/// Two places are one when no point differs by more than this part of the size.
+/// Two places that fit alike are one when no point differs by more than this part of the size. For one that fits clearly
+/// better this many metres are enough, or three times the distances.
 const SAME: f64 = 0.01;
+const LEAST_M: f64 = 5e-5;
 /// Another place fits as well when its distances (RMS) are at most this much larger, and clearly better when they are less
 /// than that part of those here.
 const AS_WELL: f64 = 1.1;
 const BETTER: f64 = 0.6;
 /// The rounding of a scan without noise, as a part of the size.
 const NOTHING: f64 = 1e-6;
+/// Points of the reference with which it is asked whether it looks the same in another place, and how far one may be off
+/// then, as a part of the size: the facets of a round hole seldom fall onto each other. `[unverified]`
+const LOOKED_AT: u64 = 4000;
+const ALIKE: f64 = 1e-3;
+/// So many once more when none of the first shows a difference.
+const ALL_LOOKED_AT: u64 = 200_000;
+/// A face looks the same way to 30 degrees: the facets of a round hole can fall between each other.
+const SAME_WAY: f64 = 0.866_025_403_784_438_6;
+/// How far the fit of the reference onto itself may go, and how far off a point may be then, as parts of the size: from
+/// another place, and from any turn about an axis, where the facets are elsewhere.
+const LITTLE: (f64, f64) = (0.5 * SAME, ALIKE);
+const FACETS: (f64, f64) = (0.1, 5e-3);
+/// A place that the points take without the locks counts when a point moves by more than this part of the size and the
+/// mean squared distance here is so many times that there. `[unverified]`
+const BESIDE: f64 = 2e-3;
+const CLEARLY: f64 = 1.1;
+/// Or by more than [`LEAST_M`], when it is so many times: then nothing but the lock holds the points off.
+const PLAINLY: f64 = 4.0;
 
 /// A turn and a move of the points where they lie now.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,6 +78,16 @@ pub struct Place {
     pub rms_m: f64,
 }
 
+/// Where the points go from here when the locks are left out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Beside {
+    /// The distances (RMS) here and there, of which no one counts more than 0.4 % of the size.
+    pub here_m: f64,
+    pub there_m: f64,
+    /// The way of the point that moves most.
+    pub moved_m: f64,
+}
+
 /// What was found.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Places {
@@ -63,6 +96,19 @@ pub struct Places {
     /// The other places that fit as well or better, the best first. A turn about an axis about which every turn fits is
     /// none: that is a direction that nothing holds.
     pub others: Vec<Place>,
+    /// Whether the whole reference looks the same in all of them, not only what was scanned of it.
+    pub alike: bool,
+    /// The turn and the way of the middle of the part from here to the better place, and the box, low and high, around the
+    /// points that lie worse here and better there, at the largest group of them.
+    pub better_by: (f64, f64),
+    /// Whether the better place lies next to this one.
+    pub better_near: bool,
+    pub differ: Option<[P3; 2]>,
+    /// With locks only: the place next to this one that fits better without them.
+    pub beside: Option<Beside>,
+    /// With locks only: the scan fits after every turn about an axis, and the whole reference does not, because it has a
+    /// hole or a groove that was not scanned.
+    pub unseen: bool,
 }
 
 impl Places {
@@ -166,7 +212,7 @@ impl Try<'_, '_, '_, '_> {
     }
     /// The distance (RMS) of `points` after each motion.
     fn scores(&self, points: &[P3], motions: &[Motion]) -> R<Vec<f64>> {
-        if points.is_empty() {
+        if points.is_empty() || motions.is_empty() {
             return Ok(vec![f64::INFINITY; motions.len()]);
         }
         let moved: Vec<P3> = motions.iter().flat_map(|m| points.iter().map(|p| m.of(*p))).collect();
@@ -182,15 +228,120 @@ impl Try<'_, '_, '_, '_> {
             })
             .collect())
     }
+    /// Whether the whole reference looks the same after each of `motions`. They come from a scan with errors, so the
+    /// reference is first fitted onto itself from there, by at most the part `slack` of its size, and no point
+    /// may be further off then than the part `off`: a fit that slides back
+    /// to where it began says nothing.
+    fn alike(&self, shape: &Shape, motions: &[Motion], (slack, off): (f64, f64)) -> R<bool> {
+        let size = shape.size();
+        // What an open mesh has no face for cannot be missed by a point.
+        if !shape.closed || motions.is_empty() {
+            return Ok(false);
+        }
+        fn some<T: Copy>(all: &[T], most: u64) -> Vec<T> {
+            super::fitted::spread_of(all.len() as u64, most).filter_map(|i| all.get(i as usize).copied()).collect()
+        }
+        // The corners of a hole that goes through lie on the faces at its ends, where a turn can leave them. So the
+        // middles of the triangles are asked, too, and which way each looks: on a sheet even that of the wall of a hole is
+        // near a face, but not one that looks its way.
+        let mut points = some(&shape.corners, LOOKED_AT);
+        points.extend(some(&shape.middles, LOOKED_AT).iter().map(|m| m.0));
+        let mut turned = motions.to_vec();
+        self.fit(&points, &mut turned)?;
+        for (m, from) in turned.iter().zip(motions) {
+            let way = |p: &P3| {
+                let d = sub(m.of(*p), from.of(*p));
+                root(dot(d, d))
+            };
+            if points.iter().map(way).fold(0.0, f64::max) > slack * size {
+                return Ok(false);
+            }
+            // Few first, which is enough for most; then so many that a small hole of a fine mesh is among them.
+            for most in [LOOKED_AT, ALL_LOOKED_AT] {
+                let corners = some(&shape.corners, most);
+                let middles = some(&shape.middles, most);
+                let moved: Vec<P3> = corners.iter().chain(middles.iter().map(|x| &x.0)).map(|p| m.of(*p)).collect();
+                let feet = self.feet(&moved)?;
+                let near = |(d, r): (&f64, &CorrReason)| seen(r) && d.abs() <= off * size;
+                let looks = middles.iter().map(|x| Motion { t: [0.0; 3], ..*m }.of(x.1));
+                let feet_of_middles = feet.normal.iter().zip(&feet.reason).skip(corners.len());
+                let same =
+                    looks.zip(feet_of_middles).all(|(a, (b, r))| *r != CorrReason::Hit || dot(a, *b).abs() > SAME_WAY);
+                if !same || !feet.dist.iter().zip(&feet.reason).all(near) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+    /// The box around the largest group of `points` that lie further off here than after the motion `m`.
+    fn differ(&self, points: &[P3], m: &Motion) -> R<Option<[P3; 2]>> {
+        let (here, there) = (self.feet(points)?, self.feet(&points.iter().map(|p| m.of(*p)).collect::<Vec<_>>())?);
+        let of = |c: &Correspondences, i: usize| match (c.reason.get(i), c.dist.get(i)) {
+            (Some(r), Some(d)) if seen(r) => d.abs().min(self.cap),
+            _ => self.cap,
+        };
+        let gain: Vec<f64> = (0..points.len()).map(|i| of(&here, i) - of(&there, i)).collect();
+        let (first, most) = gain.iter().enumerate().fold((0, 0.0), |m, (i, g)| if *g > m.1 { (i, *g) } else { m });
+        let Some(first) = points.get(first).filter(|_| most > 0.0) else { return Ok(None) };
+        // From the worst point on to all that hang together with it.
+        let near = self.cap * self.cap;
+        let mut left: Vec<P3> = points.iter().zip(&gain).filter(|(_, g)| **g > 0.3 * most).map(|(p, _)| *p).collect();
+        let (mut next, mut low, mut high) = (vec![*first], *first, *first);
+        while let Some(p) = next.pop() {
+            for k in 0..3 {
+                low[k] = low[k].min(p[k]);
+                high[k] = high[k].max(p[k]);
+            }
+            left.retain(|q| {
+                let d = sub(*q, p);
+                let is = dot(d, d) <= near;
+                if is {
+                    next.push(*q);
+                }
+                !is
+            });
+        }
+        Ok(Some([low, high]))
+    }
+    /// Where `points`, a scan of this size, go from here without the locks, when they lie clearly better there.
+    fn beside(&self, points: &[P3], size: f64) -> R<Option<Beside>> {
+        let mut free = [Motion::NONE];
+        self.fit(points, &mut free)?;
+        let way = |p: &P3| {
+            let d = sub(free[0].of(*p), *p);
+            root(dot(d, d))
+        };
+        let by = points.iter().map(way).fold(0.0, f64::max);
+        // Some stray points far off must not hide what the others say.
+        let near = Try { cap: 2.0 * BESIDE * size, ..*self };
+        let scores = near.scores(points, &[Motion::NONE, free[0]])?;
+        let [here, there] = scores[..] else { return Ok(None) };
+        let times = |n: f64| here * here > n * there * there && here > NOTHING * size;
+        let is = by > BESIDE * size && times(CLEARLY) || by > LEAST_M.max(3.0 * there) && times(PLAINLY);
+        Ok(is.then_some(Beside { here_m: here, there_m: there, moved_m: by }))
+    }
     /// Some steps of a fit along the normals from each motion.
     fn fit(&self, points: &[P3], motions: &mut [Motion]) -> R<()> {
+        if points.is_empty() || motions.is_empty() {
+            return Ok(());
+        }
+        /// A step that moves no point by more than this part of [`Self::cap`] was the last one.
+        const LAST: f64 = 1e-4;
+        let n = points.len();
+        let mut going: Vec<usize> = (0..motions.len()).collect();
         for _ in 0..STEPS {
-            let moved: Vec<P3> = motions.iter().flat_map(|m| points.iter().map(|p| m.of(*p))).collect();
+            let moved: Vec<P3> =
+                going.iter().filter_map(|k| motions.get(*k)).flat_map(|m| points.iter().map(|p| m.of(*p))).collect();
+            if moved.is_empty() {
+                break;
+            }
             let feet = self.feet(&moved)?;
-            let n = points.len();
-            for (k, m) in motions.iter_mut().enumerate() {
-                let at = k * n..(k + 1) * n;
-                let (Some(p), Some(q), Some(d), Some(l), Some(r)) = (
+            let mut next = Vec::with_capacity(going.len());
+            for (place, k) in going.into_iter().enumerate() {
+                let at = place * n..(place + 1) * n;
+                let (Some(m), Some(p), Some(q), Some(d), Some(l), Some(r)) = (
+                    motions.get_mut(k),
                     moved.get(at.clone()),
                     feet.foot.get(at.clone()),
                     feet.normal.get(at.clone()),
@@ -205,11 +356,30 @@ impl Try<'_, '_, '_, '_> {
                     continue;
                 };
                 *m = step.after(m);
+                let way = |p: &P3| {
+                    let by = sub(step.of(*p), *p);
+                    dot(by, by)
+                };
+                if p.iter().map(way).fold(0.0, f64::max) > (LAST * self.cap) * (LAST * self.cap) {
+                    next.push(k);
+                }
             }
+            going = next;
         }
         Ok(())
     }
 }
+/// For each of `motions` whether the mesh `target` looks the same after it, for poses that a search found.
+pub fn looks_the_same(
+    (target, frame): (Reference<'_, '_, '_>, FrameRef),
+    motions: &[Motion],
+    (threads, stop): (usize, &AtomicBool),
+) -> R<bool> {
+    let Some(shape) = Shape::of(target) else { return Ok(false) };
+    let on = Try { target, frame, stop, threads, cap: CAP * shape.size() };
+    on.alike(&shape, motions, LITTLE)
+}
+
 fn seen(r: &CorrReason) -> bool {
     matches!(r, CorrReason::Hit | CorrReason::NormalUndefined(_))
 }
@@ -271,22 +441,32 @@ struct Shape {
     frame: [P3; 3],
     axes: Vec<P3>,
     corners: Vec<P3>,
+    /// The middle of each triangle, and which way it looks.
+    middles: Vec<(P3, P3)>,
+    /// No edge is a border.
+    closed: bool,
 }
 impl Shape {
+    /// The diagonal of the box around it.
+    fn size(&self) -> f64 {
+        let each = reach(self.corners.iter().copied(), &self.frame).map(|(a, b)| b - a);
+        root(dot(each, each))
+    }
     fn of(target: Reference<'_, '_, '_>) -> Option<Shape> {
         /// Faces within 2 degrees count as one, and those below a twentieth of the surface are not asked.
         const ONE: f64 = 0.999_390_827_019_095_7;
         const LEAST: f64 = 0.05;
         const MOST: usize = 9;
         let (middle, main) = main_axes(target)?;
-        let Reference::Mesh(t) = target else { return None };
-        let mesh = t.target().mesh();
+        let Reference::Mesh(surface) = target else { return None };
+        let mesh = surface.target().mesh();
         let mut sides: Vec<(f64, P3)> = Vec::new();
-        let mut total = 0.0;
+        let (mut total, mut middles) = (0.0, Vec::new());
         for t in mesh.triangles() {
             let [Some(a), Some(b), Some(c)] = t.map(|v| mesh.vertices().point(v)) else { continue };
             let n = cross(sub(b, a), sub(c, a));
             let (area, Some(d)) = (root(dot(n, n)), unit(n)) else { continue };
+            middles.push(([0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0), d));
             total += area;
             let known = sides.iter().position(|(_, s)| dot(*s, d).abs() > ONE);
             if let Some(s) = known.and_then(|k| sides.get_mut(k)) {
@@ -311,7 +491,8 @@ impl Shape {
             }
         }
         let corners = (0..mesh.vertices().len()).filter_map(|i| mesh.vertices().point(i)).collect();
-        Some(Shape { middle, frame, axes, corners })
+        let closed = surface.normals().edges().iter().all(|e| e.feature.status.is_none());
+        Some(Shape { middle, frame, axes, corners, middles, closed })
     }
 }
 
@@ -367,8 +548,8 @@ fn dips(scores: &[f64], round: bool) -> Vec<usize> {
 pub fn others(
     points: &[P3],
     (target, frame): (Reference<'_, '_, '_>, FrameRef),
-    threads: usize,
-    stop: &AtomicBool,
+    locked: bool,
+    (threads, stop): (usize, &AtomicBool),
 ) -> R<Option<Places>> {
     let Some(shape) = Shape::of(target) else { return Ok(None) };
     let world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -461,13 +642,19 @@ pub fn others(
         }
     }
 
+    // Two places are one when no point moves by more than what a comparison would show.
+    let least = LEAST_M.max(3.0 * here).min(SAME * size);
     // Most have come to one of a few places by now, or to none.
     let scores = on.scores(&more, &found)?;
-    let mut order: Vec<(f64, Motion)> = scores.into_iter().zip(found).filter(|(rms, _)| *rms <= NEAR * here).collect();
+    let mut order: Vec<(f64, Motion)> =
+        scores.into_iter().zip(found).filter(|(rms, _)| *rms <= (NEAR * here).max(ROUGH * size)).collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut found: Vec<Motion> = Vec::new();
     for (_, m) in order {
-        if found.len() < LAST && found.iter().all(|f| apart(f, &m) >= 0.1 * SAME * size) {
+        if found.len() < LAST
+            && apart(&Motion::NONE, &m) >= least
+            && found.iter().all(|f| apart(f, &m) >= 0.5 * SAME * size)
+        {
             found.push(m);
         }
     }
@@ -480,11 +667,31 @@ pub fn others(
         let same = |o: &Motion| {
             let between = p.motion.after(&o.back());
             let about = |d: &P3| between.axis().is_some_and(|a| dot(a, *d).abs() > 0.99);
-            apart(o, &p.motion) < SAME * size || round.iter().any(about)
+            // A place near by that fits as well is this one, slid where few points hold it. One that fits clearly better is
+            // another: a tooth or a rib further on.
+            let near = if p.rms_m < BETTER * here { least } else { SAME * size };
+            apart(o, &p.motion) < near || round.iter().any(about)
         };
         if !same(&Motion::NONE) && !others.iter().any(|o| same(&o.motion)) {
             others.push(p);
         }
     }
-    Ok(Some(Places { here_m: here, others }))
+    // A turn of the scan takes the reference onto itself, or only the part of it that was scanned.
+    let motions: Vec<Motion> = others.iter().map(|p| p.motion).collect();
+    // Of a place that is left for a better one nobody asks.
+    let alike = others.first().is_none_or(|p| p.rms_m >= BETTER * here) && on.alike(&shape, &motions, LITTLE)?;
+    let beside = if locked { on.beside(&more, size)? } else { None };
+    let mut unseen = false;
+    if locked && !round.is_empty() {
+        let turns: Vec<Motion> = (shape.axes.iter().enumerate())
+            .filter(|(_, d)| round.iter().any(|r| dot(*r, **d).abs() > 0.99))
+            .flat_map(|(k, _)| first.iter().skip(k * odd.len()).take(2).copied())
+            .collect();
+        unseen = !on.alike(&shape, &turns, FACETS)?;
+    }
+    let better = others.first().filter(|p| p.rms_m < BETTER * here);
+    let better_by = better.map_or((0.0, 0.0), |p| p.motion.size(shape.middle));
+    let better_near = better.is_some_and(|p| apart(&Motion::NONE, &p.motion) < SAME * size);
+    let differ = better.map(|p| on.differ(&more, &p.motion)).transpose()?.flatten();
+    Ok(Some(Places { here_m: here, others, alike, better_by, better_near, differ, beside, unseen }))
 }

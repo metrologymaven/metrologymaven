@@ -182,6 +182,13 @@ pub(crate) const ALGORITHMS: [&str; 2] = ["align.bestfit.point_to_plane@1.2.0", 
 pub(crate) fn looks_around(algorithm: &str) -> bool {
     algorithm.ends_with("@1.2.0")
 }
+/// Whether the fit stays where it settles: when that was said, or when somebody chose the place it starts from.
+fn stays(call: &Call<'_>) -> bool {
+    match call.p.get("stay") {
+        Some(V::Bool(stay)) => *stay,
+        _ => call.chosen,
+    }
+}
 /// How often a fit goes on to a better place.
 const PLACES: usize = 3;
 /// The points are looked up again after each fit, until they stay the same. From a rough start that takes some rounds.
@@ -215,13 +222,14 @@ fn own_points(
 }
 
 /// The least part of the chosen faces that look one way that has points of the scan, given as `mine` and lying with
-/// `pose`: a side that holds the part can be a small one. For a body, the part of the faces that have points.
+/// `pose`: a side that holds the part can be a small one. And the part of all these faces. For a body, the part of the
+/// faces that have points.
 fn scanned_part(
     cloud: &PointSet,
     (target, on, feet): (Reference<'_, '_, '_>, &[u64], &BTreeSet<u64>),
     mine: &[u64],
     pose: &Rigid,
-) -> R<f64> {
+) -> R<(f64, f64)> {
     /// Places on the faces that are looked at, and how much further than the next point of the scan is from a point the
     /// scan may be from one.
     const PLACES: usize = 1000;
@@ -229,7 +237,8 @@ fn scanned_part(
     let bad = |e: String| refused("not_judged", &e);
     let Reference::Mesh(t) = target else {
         let with = on.iter().filter(|f| feet.contains(f)).count();
-        return Ok(with as f64 / on.len().max(1) as f64);
+        let part = with as f64 / on.len().max(1) as f64;
+        return Ok((part, part));
     };
     let mesh = t.target().mesh();
     let mut points = Vec::with_capacity(mine.len());
@@ -244,6 +253,19 @@ fn scanned_part(
         apart.extend(near.last().map(|n| n.dist2));
     }
     apart.sort_by(f64::total_cmp);
+    // Between the lines of a scan in lines the part was scanned, too: there the fortieth point next to one tells how wide
+    // apart they are.
+    let mut far = Vec::new();
+    for p in points.iter().step_by(points.len().div_ceil(PLACES).max(1)) {
+        let near = index.knn(*p, 40).map_err(|e| bad(e.to_string()))?;
+        far.extend(near.last().map(|n| n.dist2));
+    }
+    far.sort_by(f64::total_cmp);
+    let far = 1.5 * 1.5 * far.get(far.len() * 9 / 10).copied().unwrap_or(0.0);
+    // And nobody calls a gap of less than this part of the size not scanned.
+    const GAP: f64 = 0.04;
+    let gap = GAP * diagonal((0..mesh.vertices().len()).filter_map(|i| mesh.vertices().point(i)));
+    let far = far.max(gap * gap);
     let wide = WIDE * WIDE * apart.get(apart.len() * 9 / 10).copied().unwrap_or(0.0);
     let corner = |v: u64| mesh.vertices().point(v);
     let faces: Vec<[[f64; 3]; 3]> = on
@@ -256,7 +278,7 @@ fn scanned_part(
     const SAME_WAY: f64 = 0.906;
     const FEWEST: usize = 10;
     let mut sides: Vec<([f64; 3], usize, usize)> = Vec::new();
-    let (mut sum, mut next) = (0.0, 0usize);
+    let (mut sum, mut next, mut near_one) = (0.0, 0usize, 0usize);
     for [a, b, c] in faces {
         sum += super::fitted::weight(a, b, c);
         let Some(up) = super::fitted::normal(a, b, c) else { continue };
@@ -273,13 +295,54 @@ fn scanned_part(
             let near = index.knn([at(0), at(1), at(2)], 1).map_err(|e| bad(e.to_string()))?;
             if let Some((_, all, seen)) = sides.get_mut(side) {
                 *all += 1;
+                near_one += usize::from(near.first().is_some_and(|n| n.dist2 <= far.max(wide)));
                 *seen += usize::from(near.first().is_some_and(|n| n.dist2 <= wide));
             }
             next += 1;
         }
     }
     let parts = sides.iter().filter(|(_, all, _)| *all >= FEWEST).map(|(_, all, seen)| *seen as f64 / *all as f64);
-    Ok(parts.fold(1.0, f64::min))
+    Ok((parts.fold(1.0, f64::min), near_one as f64 / next.max(1) as f64))
+}
+
+/// Of the whole mesh `target` the part that has points of the scan.
+fn covered(cloud: &PointSet, target: Reference<'_, '_, '_>, pose: &Rigid) -> R<Option<f64>> {
+    /// So many points of the scan tell it.
+    const ENOUGH: u64 = 20_000;
+    let Reference::Mesh(t) = target else { return Ok(None) };
+    let some: Vec<u64> = super::fitted::spread_of(cloud.len(), ENOUGH).collect();
+    let all: Vec<u64> = (0..t.target().mesh().triangle_count()).collect();
+    Ok(Some(scanned_part(cloud, (target, &all, &BTreeSet::new()), &some, pose)?.1))
+}
+
+/// The diagonal of the box around points.
+fn diagonal(points: impl Iterator<Item = [f64; 3]>) -> f64 {
+    let (low, high) = points.fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(a, b), p| {
+        ([0, 1, 2].map(|k| p[k].min(a[k])), [0, 1, 2].map(|k| p[k].max(b[k])))
+    });
+    let d = [0, 1, 2].map(|k| high[k] - low[k]);
+    fid_num::f::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).unwrap_or(0.0)
+}
+/// Between which units the sizes of a scan and a mesh differ, when they do by a factor that units have.
+pub(super) fn other_unit(scan: &PointSet, mesh: &fid_geo_types::Mesh) -> Option<(f64, bool)> {
+    const FACTORS: [f64; 4] = [25.4, 1000.0, 304.8, 10.0];
+    let (a, b) = (
+        diagonal((0..scan.len()).filter_map(|i| scan.point(i))),
+        diagonal((0..mesh.vertices().len()).filter_map(|i| mesh.vertices().point(i))),
+    );
+    let (times, smaller) = if a < b { (b / a, true) } else { (a / b, false) };
+    // A turned box has another diagonal, and a scan lacks something. A piece of a part can be a tenth of it.
+    let is = |f: &&f64| (0.8 * **f..=1.25 * **f).contains(&times) && !(smaller && **f == 10.0);
+    FACTORS.iter().find(is).map(|f| (*f, smaller))
+}
+/// What a person hears of it.
+pub(crate) fn unit_words(times: f64, smaller: bool) -> String {
+    format!(
+        "The scan is about {times} times {} than the reference. One of the two was probably read in the wrong unit{}: \
+         import it again with the right one",
+        if smaller { "smaller" } else { "larger" },
+        if times == 25.4 { ", inches for millimetres or the other way round" } else { "" }
+    )
 }
 
 /// Points of the whole cloud, spread irregularly, where `pose` puts them.
@@ -392,7 +455,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     .map_err(|e| refused(e.code(), &e.to_string()))?;
     let max_corr_distance = number(p, "max_corr_distance")?;
     let workers = std::thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS);
-    let (out, pose, looked, (rounds, places, moves)) = with_reference(call.sources, reference, |target, frame| {
+    let fitted = with_reference(call.sources, reference, |target, frame| {
         let asked = call.sources.stop_flag();
         let fit_from = |scope: Scope<'_>, constraints: &fid_align_solve::ConstraintSet| -> R<(BestfitOutput, Rigid)> {
             let params = BestfitParams {
@@ -428,7 +491,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
                     // Points on an edge can go to and fro. What has been there comes again.
                     let settled = seen.contains(&now);
                     if settled || seen.len() == ROUNDS {
-                        let part = scanned_part(&cloud.points, (target, on, &faces), &now, &pose)?;
+                        let (part, _) = scanned_part(&cloud.points, (target, on, &faces), &now, &pose)?;
                         rounds = Some((seen.len(), settled, part));
                         break (out, pose);
                     }
@@ -437,12 +500,13 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         };
         // Settled is not the same as right.
         let locked = locks != fid_align_solve::DofLocks::NONE;
-        let stay = matches!(p.get("stay"), Some(V::Bool(true)));
+        // Who chose the place knows what the points do not show: a part can be made differently.
+        let stay = stays(call);
         let (mut places, mut moves) = (None, Vec::new());
         // A run that was cut short is in no place yet.
         while call.looks_around && scope.is_global() && out.status() == FitStatus::Ok {
             let sample = spread_out(&cloud.points, &pose)?;
-            let found = places::others(&sample, (target, frame), workers, asked)?;
+            let found = places::others(&sample, (target, frame), locked, (workers, asked))?;
             let better = found.as_ref().and_then(Places::better).filter(|_| !locked && !stay).copied();
             places = found;
             let (Some(better), true) = (better, moves.len() < PLACES) else { break };
@@ -459,11 +523,25 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
             moves.push((pose, here, better.rms_m, better.motion.size(middle)));
             (out, pose) = (new, at);
         }
+        let mut names = [false; 6];
+        for d in fid_align_solve::Dof::ALL {
+            names[d.index()] = locks.bits() >> d.index() & 1 == 1;
+        }
+        let held = super::fitted::Held::by(&constraints.lock_frame(), &names);
         let looked = call.judged.then(|| {
             let (of, on) = (scope.measured_indices(), scope.reference_patches());
-            super::fitted::look((&cloud.points, of), (target, frame, on), &pose, asked)
+            super::fitted::look((&cloud.points, of), (target, frame, on), (&pose, &held), asked)
         });
-        Ok((out, pose, looked.transpose()?, (rounds, places, moves)))
+        let whole = call.looks_around && scope.is_global() && out.status() == FitStatus::Ok;
+        let part = if whole { covered(&cloud.points, target, &pose)? } else { None };
+        Ok((out, pose, looked.transpose()?, (rounds, places, moves, part)))
+    });
+    // Two files in different units come together in no fit, and what the solver says then helps nobody.
+    let surface = call.sources.surfaces.as_ref().and_then(|s| s.get(&reference)).filter(|_| call.looks_around);
+    let unit = surface.and_then(|s| other_unit(&cloud.points, &s.mesh));
+    let (out, pose, looked, (rounds, places, moves, covered)) = fitted.map_err(|e| match unit {
+        Some((times, smaller)) if e.code != "cancelled" => EditError::said(&e.code, &unit_words(times, smaller)),
+        _ => e,
     })?;
     let digests = [text(constraints.locks_digest().as_str()), text(constraints.weights_digest().as_str())];
     let record = record(call, &scope, &stop, &out, digests);
@@ -490,6 +568,16 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("provisional".into(), V::Arr(provisional)),
     ]);
     result.extend(super::nearness(out.rest(), out.advice()));
+    let lost = |r: Option<&str>| matches!(r, Some("no_hit" | "normal_undefined"));
+    let on_body = call.looks_around && call.sources.bodies.contains_key(&reference);
+    let all = if on_body { out.report().len() } else { 0 };
+    let without = out.report().entries(0, all).filter(|e| lost(e.reason)).count();
+    if on_body {
+        result.insert("n_without_answer".into(), V::Num(without as f64));
+    }
+    if call.looks_around {
+        result.insert("start".into(), text(if call.chosen { "chosen" } else { "open" }));
+    }
     let unsettled = matches!(rounds, Some((_, false, _)));
     if let Some((n, ..)) = rounds {
         result.insert("rounds".into(), V::Num(n as f64));
@@ -507,10 +595,13 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         result.insert("replaced".into(), V::Arr(moves.iter().map(was).collect()));
     }
     if let Some(looked) = looked {
-        let mut doubts: Vec<V> = crate::doubts::of_fit(&looked, "fit").into_iter().collect();
+        let mut doubts: Vec<V> = crate::doubts::of_fit(&looked, "fit", places.as_ref()).into_iter().collect();
         let free = !matches!(call.p.get("dof_locks"), Some(V::Arr(l)) if !l.is_empty());
         let used = out.report().stats().n_used() as f64;
-        let held = looked.holding.filter(|_| free && looked.poor() != Some(true)).map(|part| (used, part));
+        let held = looked
+            .holding
+            .filter(|_| (free || call.looks_around) && looked.poor() != Some(true))
+            .map(|part| (used, part));
         let hold = crate::doubts::of_hold(out.diagnostics(), held);
         // A shift that is locked needs no points, and in the wrong place nothing can be said about one.
         let locked = |kind: char| {
@@ -522,12 +613,33 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         // That a place beside fits as well says more than that few points hold it.
         let slide = crate::doubts::of_slide(&looked).filter(|_| asked && !weak);
         doubts.extend(slide.or(hold));
-        doubts.extend(
-            places.as_ref().and_then(|f| crate::doubts::of_places(f, locks != fid_align_solve::DofLocks::NONE)),
-        );
+        // What a lock holds needs no points, and then the lock decides what they do not tell. A part always has ends that
+        // show a shift; whether it has something that shows a turn, the tries tell.
+        let alone = looked.locked.filter(|_| call.looks_around && looked.poor() != Some(true));
+        let unseen = locked('t') || places.as_ref().is_some_and(|p| p.unseen);
+        doubts.extend(alone.and_then(|part| crate::doubts::of_lock(part, unseen)));
+        let stay = stays(call);
+        match &places {
+            Some(f) => doubts.extend(crate::doubts::of_places(f, !free, stay)),
+            None if call.looks_around => doubts.push(crate::doubts::not_tried()),
+            None => {}
+        }
         doubts.extend(moves.iter().map(|(_, here, there, by)| crate::doubts::of_move(*here, *there, *by)));
         doubts.extend(crate::doubts::of_cluster(&looked));
         doubts.extend(rounds.and_then(|(_, _, part)| crate::doubts::of_scanned(part)));
+        doubts.extend(covered.and_then(crate::doubts::of_rest));
+        doubts.extend(unit.map(|(times, smaller)| crate::doubts::of_unit(times, smaller)));
+        if call.looks_around {
+            // Where the other place explains it, a poor fit says nothing more.
+            let other = doubts.iter().any(|d| crate::doubts::code(d) == crate::doubts::BETTER_PLACE);
+            doubts.retain(|d| !other || crate::doubts::code(d) != super::POOR_FIT);
+            doubts.extend(crate::doubts::of_lost(without, looked.lost || looked.holding.is_some_and(|h| h < 0.05)));
+        }
+        // A lock that holds a wrong value explains the rest.
+        let order = |c: &str| (crate::doubts::is_note(c), c != crate::doubts::LOCK_BESIDE);
+        if call.looks_around {
+            doubts.sort_by_key(|d| order(crate::doubts::code(d)));
+        }
         result.insert("doubts".into(), V::Arr(doubts));
     }
     Ok(Solved {

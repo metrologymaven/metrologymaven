@@ -10,6 +10,7 @@
 
 use crate::workspace::{text, EditError, R};
 use fid_align_solve::{correspond, CorrOptions, CorrReason, Reference};
+use fid_geo_dist::SignUndefined;
 use fid_geo_frame::{Rigid, Transform};
 use fid_geo_index::PointIndex;
 use fid_geo_types::{FrameRef, PointSet};
@@ -99,8 +100,12 @@ pub struct Fitted {
     pub noise_m: f64,
     /// The direction that is held worst of those that few points hold.
     pub loose: Option<Loose>,
-    /// The part of the points that hold the motion that is held worst; see [`holding`].
+    /// The part of the points that hold the free motion that is held worst, and the same of the locked ones; see
+    /// [`holding`].
     pub holding: Option<f64>,
+    pub locked: Option<f64>,
+    /// Whether points for which a body has no answer lie together.
+    pub lost: bool,
     /// Points that are far off together, when they are not so many that the whole fit is poor.
     pub cluster: Option<Cluster>,
 }
@@ -108,7 +113,11 @@ pub struct Fitted {
 /// At most [`LOOKED_AT`] of `n` indexes: one of every so many, and not always the same one, because a scan can go round the
 /// faces in that rhythm.
 pub(super) fn spread_indices(n: u64) -> impl Iterator<Item = u64> {
-    let step = n.div_ceil(LOOKED_AT).max(1);
+    spread_of(n, LOOKED_AT)
+}
+/// The same for at most `most` of them.
+pub(super) fn spread_of(n: u64, most: u64) -> impl Iterator<Item = u64> {
+    let step = n.div_ceil(most).max(1);
     let at = move |k: u64| k * step + (k.wrapping_mul(SCATTER) >> 32) % step;
     (0..n.div_ceil(step)).map(at).filter(move |i| *i < n)
 }
@@ -118,7 +127,7 @@ pub(super) fn spread_indices(n: u64) -> impl Iterator<Item = u64> {
 pub fn look(
     (cloud, of): (&PointSet, Option<&[u64]>),
     (target, frame, patches): (Reference<'_, '_, '_>, FrameRef, Option<&[u64]>),
-    pose: &Rigid,
+    (pose, held_by_lock): (&Rigid, &Held),
     stop: &AtomicBool,
 ) -> R<Fitted> {
     let failed = |e: String| refused("not_judged", &e);
@@ -175,6 +184,12 @@ pub fn look(
     let mut off: Vec<(f64, [f64; 3])> = Vec::new();
     let (mut seen, mut far, mut with, mut sum) = (0usize, 0usize, 0usize, 0.0);
     let mut elsewhere = Vec::new();
+    // On a mesh those are the points beyond an open border, which are left out on purpose.
+    let gone = |r: &CorrReason| match target {
+        Reference::Cad(_) => matches!(r, CorrReason::NoHit | CorrReason::NormalUndefined(SignUndefined::Degenerate)),
+        _ => false,
+    };
+    let lost: Vec<_> = points.iter().zip(&c.reason).filter(|(_, r)| gone(r)).map(|(p, _)| (1.0, *p)).collect();
     // How much of the points looks along each direction.
     let mut held = [0.0; 6];
     let mut held_by = Vec::new();
@@ -247,6 +262,7 @@ pub fn look(
             }
         }
     }
+    let holds = holding(&held_by, held_by_lock);
     Ok(Fitted {
         points: seen,
         directed: with,
@@ -255,8 +271,10 @@ pub fn look(
         rms_m: fid_num::f::sqrt(sum / seen.max(1) as f64).unwrap_or(0.0),
         size_m,
         loose,
-        holding: holding(&held_by),
+        holding: holds.map(|h| h.0),
+        locked: holds.and_then(|h| h.1),
         noise_m,
+        lost: cluster(&lost, points.len(), size_m).is_some(),
         cluster: cluster(&off, seen, size_m),
     })
 }
@@ -389,41 +407,113 @@ fn side(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
     [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
 }
 
-/// Of the motion that the faces, given as a point and its normal each, hold worst: the part of the points that do hold it.
-/// A round part with one groove can turn but for the walls of that.
-fn holding(faces: &[([f64; 3], [f64; 3])]) -> Option<f64> {
+/// The motions that a fit may make and those that its locks hold.
+#[derive(Debug, Clone, Default)]
+pub struct Held {
+    /// Shifts along these directions, and turns about these directions through `at`.
+    pub free: Vec<Dof>,
+    pub locked: Vec<Dof>,
+    pub at: [f64; 3],
+}
+impl Held {
+    /// All of the six motions, or those that `locks` leaves, along the axes of `frame` and about its origin.
+    pub fn by(frame: &Rigid, locks: &[bool; 6]) -> Held {
+        let mut held = Held { at: frame.t(), ..Held::default() };
+        let r = frame.r();
+        for (k, locked) in locks.iter().enumerate() {
+            let dof = Dof { turn: k > 2, along: r.map(|row| row[k % 3]) };
+            if *locked { &mut held.locked } else { &mut held.free }.push(dof);
+        }
+        held
+    }
+    pub fn free() -> Held {
+        Held::by(&Rigid::IDENTITY, &[false; 6])
+    }
+}
+/// A shift along a direction, or a turn about it.
+#[derive(Debug, Clone, Copy)]
+pub struct Dof {
+    pub turn: bool,
+    pub along: [f64; 3],
+}
+
+/// Of the motions that are free, the part of the `faces`, given as a point and its normal each, that holds the one held
+/// worst: a round part with one groove can turn but for the walls of that. And of the locked ones the part that would hold
+/// the one held worst, if the free ones could follow it.
+fn holding(faces: &[([f64; 3], [f64; 3])], held: &Held) -> Option<(f64, Option<f64>)> {
     let n = faces.len() as f64;
     let sum = faces.iter().fold([0.0; 3], |c, (p, _)| [c[0] + p[0], c[1] + p[1], c[2] + p[2]]);
-    let from = |p: &[f64; 3]| [p[0] - sum[0] / n, p[1] - sum[1] / n, p[2] - sum[2] / n];
-    let wide = fid_num::f::sqrt(faces.iter().map(|(p, _)| from(p).iter().map(|x| x * x).sum::<f64>()).sum::<f64>() / n);
-    let wide = wide.ok().filter(|w| *w > 0.0)?;
+    let middle = sum.map(|x| x / n);
+    let from = |p: &[f64; 3], o: &[f64; 3]| [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+    let wide = faces.iter().map(|(p, _)| length(from(p, &middle)).powi(2)).sum::<f64>() / n;
+    let wide = fid_num::f::sqrt(wide).ok().filter(|w| *w > 0.0)?;
     let cross =
         |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-    // A turn counts by the way of a point at the mean distance.
-    let row = |(p, d): &([f64; 3], [f64; 3])| {
-        let t = cross(from(p), *d);
-        [d[0], d[1], d[2], t[0] / wide, t[1] / wide, t[2] / wide]
+    // With all shifts free it is the same where the turns are about, and the middle is the best place to count.
+    let at = if held.free.iter().filter(|d| !d.turn).count() == 3 { middle } else { held.at };
+    // The way of a point; that of a turn counts at the mean distance.
+    let way = |d: &Dof, p: &[f64; 3]| {
+        if d.turn {
+            cross(d.along, from(p, &at)).map(|x| x / wide)
+        } else {
+            d.along
+        }
     };
-    let mut m = vec![0.0; 36];
-    for r in faces.iter().map(row) {
-        for (h, v) in m.iter_mut().zip(r.iter().flat_map(|a| r.iter().map(move |b| a * b))) {
+    let into = |d: &Dof, (p, up): &([f64; 3], [f64; 3])| {
+        let g = way(d, p);
+        g[0] * up[0] + g[1] * up[1] + g[2] * up[2]
+    };
+    let k = held.free.len();
+    let mut m = vec![0.0; k * k];
+    let mut b = vec![vec![0.0; k]; held.locked.len()];
+    for f in faces {
+        let row: Vec<f64> = held.free.iter().map(|d| into(d, f)).collect();
+        for (h, v) in m.iter_mut().zip(row.iter().flat_map(|a| row.iter().map(move |b| a * b))) {
             *h += v;
         }
+        for (b, d) in b.iter_mut().zip(&held.locked) {
+            let e = into(d, f);
+            for (h, v) in b.iter_mut().zip(&row) {
+                *h -= v * e;
+            }
+        }
     }
-    let eig = sym_eig(&Mat::new(6, 6, m).ok()?, 1e-15).ok()?;
-    let v = eig.vectors();
-    let mut way = [0.0; 6];
-    for (k, w) in way.iter_mut().enumerate() {
-        *w = v.get(k, 0).ok()?;
-    }
-    let [x, y, z, a, b, c] = way;
-    let holds = |f: &&([f64; 3], [f64; 3])| {
-        let turn = cross([a / wide, b / wide, c / wide], from(&f.0));
-        let go = [x + turn[0], y + turn[1], z + turn[2]];
-        let into = go[0] * f.1[0] + go[1] * f.1[1] + go[2] * f.1[2];
-        into.abs() > HOLDS * length(go)
+    let share = |dofs: &[(Dof, f64)]| {
+        let holds = |f: &&([f64; 3], [f64; 3])| {
+            let mut go = [0.0; 3];
+            for (d, by) in dofs {
+                let g = way(d, &f.0);
+                go = [go[0] + by * g[0], go[1] + by * g[1], go[2] + by * g[2]];
+            }
+            (go[0] * f.1[0] + go[1] * f.1[1] + go[2] * f.1[2]).abs() > HOLDS * length(go)
+        };
+        faces.iter().filter(holds).count() as f64 / n
     };
-    Some(faces.iter().filter(holds).count() as f64 / n)
+    let eig = sym_eig(&Mat::new(k, k, m).ok()?, 1e-15).ok()?;
+    let v = eig.vectors();
+    let mut worst = Vec::new();
+    for (i, d) in held.free.iter().enumerate() {
+        worst.push((*d, v.get(i, 0).ok()?));
+    }
+    let free = share(&worst);
+    let most = eig.values().iter().fold(0.0f64, |a, x| a.max(*x));
+    let mut locked: Option<f64> = None;
+    for (d, b) in held.locked.iter().zip(&b) {
+        let mut all: Vec<(Dof, f64)> = held.free.iter().map(|d| (*d, 0.0)).collect();
+        for (c, value) in eig.values().iter().enumerate().filter(|(_, x)| **x > 1e-6 * most) {
+            let mut along = 0.0;
+            for (i, b) in b.iter().enumerate() {
+                along += v.get(i, c).ok()? * b;
+            }
+            for (i, x) in all.iter_mut().enumerate() {
+                x.1 += v.get(i, c).ok()? * along / value;
+            }
+        }
+        all.push((*d, 1.0));
+        let part = share(&all);
+        locked = Some(locked.map_or(part, |l| l.min(part)));
+    }
+    Some((free, locked))
 }
 
 /// The group of the points `off`, of `seen` ones, about the one that is furthest off.

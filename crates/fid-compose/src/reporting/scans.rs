@@ -38,13 +38,25 @@ pub(super) enum Open {
     Outdated,
     /// The scan does not lie on the reference as one of the part would, or another place fits better.
     WrongPlace,
+    /// Another place fits better, and the start was chosen or locked: either that is wrong or the part.
+    OtherPlace,
+    /// The fit went to a better place than its first one, and a fault of the part can be the reason.
+    Moved,
     /// Its 3-2-1 is of a version that could put the origin elsewhere.
     OldOrigin,
     Unfollowed,
 }
 
 impl Open {
-    const ALL: [Self; 5] = [Self::Deleted, Self::Outdated, Self::WrongPlace, Self::OldOrigin, Self::Unfollowed];
+    const ALL: [Self; 7] = [
+        Self::Deleted,
+        Self::Outdated,
+        Self::WrongPlace,
+        Self::OtherPlace,
+        Self::Moved,
+        Self::OldOrigin,
+        Self::Unfollowed,
+    ];
 
     /// All that is open about a comparison in the alignment `id`. "identity" stands for none.
     fn of(id: &str, behind: Option<&Behind>) -> Vec<Self> {
@@ -82,6 +94,17 @@ impl Open {
                  better elsewhere. Do not use the deviations; align and compare again.",
                 if one { "" } else { "s" },
                 if one { "was" } else { "were" },
+            ),
+            (Self::OtherPlace, one) => format!(
+                "In scan comparison{} {of} the scan would fit better turned or moved. Either it was started or locked the \
+                 wrong way round, or the part is made differently: look at the largest deviations before you decide.",
+                if one { "" } else { "s" },
+            ),
+            (Self::Moved, one) => format!(
+                "For scan comparison{} {of} the program chose the place itself: the fit left the one where it settled \
+                 first, because another fits better. If the part is made differently, on the wrong side for example, that \
+                 hides it. Check that the scan lies the right way round.",
+                if one { "" } else { "s" },
             ),
             (Self::OldOrigin, one) => format!(
                 "The origin of {} of scan comparison{} {of} can be wrong by centimetres: an earlier version of the \
@@ -124,14 +147,21 @@ fn doubt(code: &str) -> String {
     match code {
         "coarse_alignment" => "It is only a rough one.".to_owned(),
         "poor_fit" => "The parts fit badly in it.".to_owned(),
-        fid_align::doubts::BETTER_PLACE => {
-            "ANOTHER PLACE FITS CLEARLY BETTER, so this one is most likely wrong.".to_owned()
+        fid_align::doubts::BETTER_PLACE => "Turned or moved the scan would fit better.".to_owned(),
+        fid_align::doubts::MOVED => "The fit left the place where it settled first.".to_owned(),
+        fid_align::doubts::OTHER_UNIT => "The scan and the reference differ in size as two units do.".to_owned(),
+        fid_align::doubts::NO_ANSWER => {
+            "The reference has no answer for some of the points, which could change the position.".to_owned()
+        }
+        fid_align::doubts::LOCK_BESIDE => {
+            "THE POINTS LIE BESIDE THE PLACE WHERE A LOCK HOLDS THEM: check the value that is locked.".to_owned()
+        }
+        fid_align::doubts::LOCK_UNSEEN => {
+            "No point shows whether the value of its lock is right, because what would show it was not scanned."
+                .to_owned()
         }
         fid_align::doubts::FACES_NOT_SCANNED => {
             "Some of the faces that were chosen for it have no points of the scan.".to_owned()
-        }
-        fid_align::doubts::MOVED => {
-            "The fit left the place where it settled first for one that fits clearly better.".to_owned()
         }
         fid_align::doubts::FAR_POINTS => {
             "A group of points is far off: a defect, something that lies on the part, or a wrong place.".to_owned()
@@ -153,7 +183,6 @@ fn doubt(code: &str) -> String {
         fid_align::doubts::PLACE_IGNORED => {
             "Its origin is beside one of its elements, which gives a direction only.".to_owned()
         }
-        fid_align::doubts::FEW_POINTS => "One direction of its position rests on few of the points.".to_owned(),
         fid_align::doubts::COVERS_PART => {
             "The scan covers a small part of the reference, which can fit in several places.".to_owned()
         }
@@ -207,7 +236,11 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
     said.extend(behind.changed_by.as_ref().map(|who| format!(" Last changed {}.", by(who))));
     for code in doubts {
         said.push(' ');
-        said.push_str(&doubt(code));
+        // With its figures, where the project has them still.
+        said.push_str(&behind.said.get(code.as_str()).map_or_else(|| doubt(code), |text| format!("{text}.")));
+    }
+    if !behind.notes.is_empty() {
+        said.push_str(&format!(" Good to know: {}.", behind.notes.join(". ")));
     }
     said.push_str(" This report did not check how good this alignment is.");
     said
@@ -337,9 +370,14 @@ pub(super) fn read(
         }
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
-        let wrong = [fid_align::runs::POOR_FIT, fid_align::doubts::BETTER_PLACE];
-        let wrong = applied.doubts.iter().any(|d| wrong.contains(&d.as_str())).then_some(Open::WrongPlace);
-        out.open.extend(open.into_iter().chain(wrong).map(|open| (open, out.all.len())));
+        let has = |codes: &[&str]| applied.doubts.iter().any(|d| codes.contains(&d.as_str()));
+        let found = [
+            (has(&[fid_align::runs::POOR_FIT, fid_align::doubts::LOCK_BESIDE]), Open::WrongPlace),
+            (has(&[fid_align::doubts::BETTER_PLACE]), Open::OtherPlace),
+            (has(&[fid_align::doubts::MOVED]), Open::Moved),
+        ];
+        let found = found.into_iter().filter(|(is, _)| *is).map(|(_, open)| open);
+        out.open.extend(open.into_iter().chain(found).map(|open| (open, out.all.len())));
     }
     Ok(out)
 }
@@ -367,6 +405,8 @@ mod tests {
             current,
             deleted: false,
             old_origin: false,
+            notes: vec![],
+            said: BTreeMap::new(),
         };
         let from = ["scan", "a", "b", "c", "d"].map(str::to_owned);
         assert_eq!(
@@ -376,6 +416,11 @@ mod tests {
                  This report did not check how good this alignment is."
             )
         );
+        // Notes come last, and the place that a fit has left is named with its figures.
+        let notes = ["Moved by 4.0 mm", "The part looks the same"].map(str::to_owned).to_vec();
+        let shown = alignment(ID, Some(&Behind { notes, ..behind(true, false) }), &[], &["poor_fit".to_owned()]);
+        let end = "fit badly in it. Good to know: Moved by 4.0 mm. The part looks the same. This report did not check how good this alignment is.";
+        assert!(shown.ends_with(end), "{shown}");
         let codes = ["coarse_alignment", "poor_fit", "actual_not_an_input", "alignment_without_inputs", "new_doubt"];
         let shown = alignment(ID, Some(&behind(false, true)), &from[..1], &codes.map(str::to_owned));
         assert!(shown.starts_with("OUTDATED: "), "{shown}");
@@ -414,6 +459,8 @@ mod tests {
             current,
             deleted,
             old_origin: false,
+            notes: vec![],
+            said: BTreeMap::new(),
         };
         assert_eq!(Open::of("identity", None), []);
         assert_eq!(Open::of(ID, None), [Open::Unfollowed]);

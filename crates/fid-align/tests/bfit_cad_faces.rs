@@ -86,7 +86,10 @@ fn a_fit_to_three_faces_of_a_body_is_not_pulled_by_the_others() {
     let made = w.run_solver(BESTFIT_CMD, Some(key(9)), &parse(p.as_bytes()).unwrap(), &s, actor).unwrap();
     let V::Obj(made) = made else { panic!() };
     assert_eq!(made["status"], V::Str("ok".into()));
-    assert_eq!(made["doubts"], V::Arr(vec![]), "{made:?}");
+    // On a body no other places are tried yet, and that is said.
+    let V::Arr(doubts) = &made["doubts"] else { panic!() };
+    assert_eq!(doubts.len(), 1, "{doubts:?}");
+    assert!(w.has_doubt(key(9), fid_align::doubts::NOT_TRIED));
     let pose = w.model.get(&key(9)).unwrap().transform();
     for (p, q) in truth.iter().zip(&seen) {
         let r = pose.apply_point(q).unwrap();
