@@ -52,6 +52,8 @@ fid-types = { path = "../fid-types" }
 fid-uuid = { path = "../fid-uuid" }
 
 [dev-dependencies]
+# The solids of the tests of `fid-geo-cad`.
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 # Test-support only: result schemas are checked with the bus's schema evaluator
 # (`fid_bus::validate::Compiled`). Layer engine, the same layer as this crate.
 fid-bus = { path = "../fid-bus" }

@@ -126,6 +126,8 @@ impl Past {
         match code {
             POOR_FIT | doubts::NOT_CHECKED => checked,
             doubts::COVERS_PART | FITS_ANOTHER_WAY | doubts::SYMMETRIC => false,
+            // A fit from there begins where the program has put the scan, and finds nothing better.
+            doubts::MOVED => false,
             // A fit that found all of its place itself does not hang on them any more.
             // Only one that looked itself knows that no other place is better.
             doubts::BETTER_PLACE | doubts::NOT_JUDGED => checked && !self.keeps && self.tried(),
@@ -369,6 +371,9 @@ impl Workspace {
             return None;
         }
         let behind = self.runs_behind(key);
+        if code == doubts::NOT_JUDGED {
+            return Some(doubts::NOT_JUDGED_WORDS.to_string());
+        }
         let mut all = behind.iter().flat_map(|(_, p)| p.doubts.iter().flatten());
         all.find(|d| doubts::code(d) == code).and_then(|d| if let V::Obj(d) = d { doubts::words(d) } else { None })
     }
@@ -451,7 +456,7 @@ impl Workspace {
             obj([
                 ("code", text(code)),
                 ("alignment", id_value(&by)),
-                ("level", text("warning")),
+                ("level", text(if doubts::is_note(code) { "note" } else { "warning" })),
                 ("text", crate::words::warning(code).map_or(V::Null, text)),
             ])
         };

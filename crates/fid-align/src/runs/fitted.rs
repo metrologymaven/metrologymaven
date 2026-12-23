@@ -21,6 +21,8 @@ pub(super) fn refused(code: &str, message: &str) -> EditError {
     EditError::with(code, text(message))
 }
 
+/// Metres that no part reaches.
+const NOWHERE: f64 = 1e9;
 /// Points that are looked at.
 const LOOKED_AT: u64 = 2_000;
 /// The golden ratio as a 64-bit fraction: its multiples are spread evenly and repeat no rhythm.
@@ -108,7 +110,7 @@ pub struct Fitted {
     /// The part of the points that hold the free motion that is held worst, and the same of the locked ones; see
     /// [`holding`].
     pub holding: Option<f64>,
-    pub locked: Option<f64>,
+    pub locked: [Option<f64>; 2],
     /// Whether points for which a body has no answer lie together.
     pub lost: bool,
     /// Points that are far off together, when they are not so many that the whole fit is poor.
@@ -169,7 +171,9 @@ pub fn look(
         high = [high[0].max(p[0]), high[1].max(p[1]), high[2].max(p[2])];
     }
     let size_m = length([high[0] - low[0], high[1] - low[1], high[2] - low[2]]);
-    let options = CorrOptions { max_distance: None, patches: None, threads: 1 };
+    // With a limit, however wide, a body may leave out as many of these few points as it has to: the fit itself has
+    // looked at all of them.
+    let options = CorrOptions { max_distance: Some(NOWHERE), patches: None, threads: 1 };
     let feet = |points: &[[f64; 3]]| {
         let set = PointSet::from_points(frame, points).map_err(|e| failed(e.to_string()))?;
         correspond(&set, target, &options, stop).map_err(|e| refused(e.code(), &e.to_string()))
@@ -191,8 +195,10 @@ pub fn look(
     let mut elsewhere = Vec::new();
     // On a mesh those are the points beyond an open border, which are left out on purpose.
     let gone = |r: &CorrReason| match target {
-        Reference::Cad(_) => matches!(r, CorrReason::NoHit | CorrReason::NormalUndefined(SignUndefined::Degenerate)),
-        _ => *r == CorrReason::NoHit,
+        // Beyond a limit that nothing reaches is nowhere.
+        _ if matches!(r, CorrReason::NoHit | CorrReason::BeyondMaxDistance) => true,
+        Reference::Cad(_) => *r == CorrReason::NormalUndefined(SignUndefined::Degenerate),
+        _ => false,
     };
     let lost: Vec<_> = points.iter().zip(&c.reason).filter(|(_, r)| gone(r)).map(|(p, _)| (1.0, *p)).collect();
     // How much of the points looks along each direction.
@@ -239,28 +245,47 @@ pub fn look(
         let near = near.map(|p| Transform::Rigid(*pose).apply_point(p).map_err(|e| failed(e.to_string())));
         let around = feet(&near.collect::<R<Vec<_>>>()?)?;
         asked += 1;
-        turned += usize::from(match shape_of(&around.correspondences().foot) {
+        let around = around.correspondences();
+        let known = |(p, r): (&[f64; 3], &CorrReason)| {
+            matches!(r, CorrReason::Hit | CorrReason::NormalUndefined(_)).then_some(*p)
+        };
+        let known: Vec<_> = around.foot.iter().zip(&around.reason).filter_map(known).collect();
+        turned += usize::from(match shape_of(&known) {
             Shape::Plane(d, _) => across(own, &d),
             // The feet lie on an edge or in a corner, and the points in a plane beside it.
             Shape::Line | Shape::Neither => true,
         });
     }
+    // Some points far off, a dent, must not hide what the others hold.
+    let cap = 2.0 * FAR * size_m;
     let mean = |c: &fid_align_solve::Correspondences| {
         let (mut n, mut sum) = (0usize, 0.0);
         for (reason, d) in c.reason.iter().zip(&c.dist) {
             if matches!(reason, CorrReason::Hit | CorrReason::NormalUndefined(_)) {
                 n += 1;
-                sum += d * d;
+                sum += d.abs().min(cap) * d.abs().min(cap);
             }
         }
         sum / n.max(1) as f64
     };
     let turned = part(turned, asked) * part(elsewhere.len(), with);
     let mut loose: Option<Loose> = None;
-    let here = sum / seen.max(1) as f64;
+    let here = if on.is_empty() { 0.0 } else { mean(feet(&on)?.correspondences()) };
     let holds = holding(&held_by, held_by_lock);
     // The three shifts, and the motion that is held worst, which can be a turn or both together.
-    let shifts = ways(held, seen).into_iter().map(|(share, d)| (share, d, Motion::shift(d)));
+    let shifts = match held_by_lock.locked.iter().any(|d| !d.turn) {
+        false => ways(held, seen),
+        // With a shift locked, those that are left.
+        true => {
+            let share = |d: &Dof| {
+                let into = |(_, n): &([f64; 3], [f64; 3])| d.along[0] * n[0] + d.along[1] * n[1] + d.along[2] * n[2];
+                let sum = held_by.iter().map(|f| into(f) * into(f)).sum::<f64>();
+                (sum / seen.max(1) as f64, d.along)
+            };
+            held_by_lock.free.iter().filter(|d| !d.turn).map(share).collect()
+        }
+    };
+    let shifts = shifts.into_iter().map(|(share, d)| (share, d, Motion::shift(d)));
     let worst = holds.iter().map(|h| (h.free, [0.0; 3], h.worst));
     for (share, direction, motion) in shifts.chain(worst).filter(|w| w.0 < LITTLE) {
         // A shift is easier to understand, so the other one is asked only where no shift says anything.
@@ -307,7 +332,7 @@ pub fn look(
         size_m,
         loose,
         holding: holds.map(|h| h.free),
-        locked: holds.and_then(|h| h.locked),
+        locked: holds.map_or([None; 2], |h| h.locked),
         noise_m,
         lost: cluster(&lost, points.len(), size_m).is_some(),
         cluster: cluster(&off, seen, size_m),
@@ -497,7 +522,8 @@ impl Motion {
 #[derive(Debug, Clone, Copy)]
 struct Holding {
     free: f64,
-    locked: Option<f64>,
+    /// Of the shifts, and of the turns.
+    locked: [Option<f64>; 2],
     worst: Motion,
 }
 
@@ -568,7 +594,7 @@ fn holding(faces: &[([f64; 3], [f64; 3])], held: &Held) -> Option<Holding> {
         }
     }
     let most = eig.values().iter().fold(0.0f64, |a, x| a.max(*x));
-    let mut locked: Option<f64> = None;
+    let mut locked = [None; 2];
     for (d, b) in held.locked.iter().zip(&b) {
         let mut all: Vec<(Dof, f64)> = held.free.iter().map(|d| (*d, 0.0)).collect();
         for (c, value) in eig.values().iter().enumerate().filter(|(_, x)| **x > 1e-6 * most) {
@@ -582,16 +608,20 @@ fn holding(faces: &[([f64; 3], [f64; 3])], held: &Held) -> Option<Holding> {
         }
         all.push((*d, 1.0));
         let part = share(&all);
-        locked = Some(locked.map_or(part, |l| l.min(part)));
+        let [shift, turn] = &mut locked;
+        let least: &mut Option<f64> = if d.turn { turn } else { shift };
+        *least = Some(least.map_or(part, |l| l.min(part)));
     }
     Some(Holding { free, locked, worst: motion })
 }
 
-/// The group of the points `off`, of `seen` ones, about the one that is furthest off.
+/// The group of the points `off`, of `seen` ones, about the one that is furthest off and not alone.
 fn cluster(off: &[(f64, [f64; 3])], seen: usize, size: f64) -> Option<Cluster> {
-    let (largest_m, at) = off.iter().copied().fold((0.0, [0.0; 3]), |m, p| if p.0 > m.0 { p } else { m });
-    let near = |p: &&(f64, [f64; 3])| length([p.1[0] - at[0], p.1[1] - at[1], p.1[2] - at[2]]) < 0.1 * size;
-    (off.iter().filter(near).count() >= GROUP).then(|| Cluster { part: part(off.len(), seen), largest_m, at })
+    let mut all: Vec<&(f64, [f64; 3])> = off.iter().collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let near = |a: &[f64; 3], b: &[f64; 3]| length([a[0] - b[0], a[1] - b[1], a[2] - b[2]]) < 0.1 * size;
+    let (largest_m, at) = all.into_iter().find(|p| off.iter().filter(|q| near(&p.1, &q.1)).count() >= GROUP)?;
+    Some(Cluster { part: part(off.len(), seen), largest_m: *largest_m, at: *at })
 }
 
 #[cfg(test)]

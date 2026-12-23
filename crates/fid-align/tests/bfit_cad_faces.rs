@@ -16,6 +16,9 @@ use fid_num::rng::{Address, Cursor};
 use fid_uuid::Uuid;
 use std::{array::from_fn, sync::Arc};
 
+#[path = "../../fid-geo-cad/tests/common/solids.rs"]
+mod solids;
+
 type P3 = [f64; 3];
 const HALF: P3 = [0.03, 0.02, 0.01];
 
@@ -95,4 +98,47 @@ fn a_fit_to_three_faces_of_a_body_is_not_pulled_by_the_others() {
         let r = pose.apply_point(q).unwrap();
         assert!((0..3).all(|k| (r[k] - p[k]).abs() < 5e-6), "{r:?} {p:?}");
     }
+}
+
+/// 380 points on a dome and 20 on its axis below it, which have no nearest place on it: every way to it is as long. Moved a
+/// little beside the axis they have one, and turn the part. So a fit that leaves them out has to say so.
+#[test]
+fn points_without_a_nearest_place_are_named() {
+    let key = |n: u8| Uuid::parse(&format!("0190a3b2-0000-7000-8000-0000000000{n:02x}")).unwrap();
+    use solids::{metres, Shape, IDENTITY};
+    let fit = |beside: f64| {
+        let mut points: Vec<P3> = (0..380)
+            .map(|i| {
+                let r = 10.5 * ((f64::from(i) + 0.5) / 380.0).sqrt();
+                let (sin, cos) = (f64::from(i) * 2.399_963_229_728_653).sin_cos();
+                metres([r * cos, r * sin, 18.0 - 0.03 * r * r])
+            })
+            .collect();
+        points.extend([metres([beside, 0.0, -1.0]); 20]);
+        let world = FrameRef::from_bytes([0; 16]);
+        let set = PointSet::from_points(world, &points).unwrap();
+        let mut s = Sources::default();
+        s.points.insert(key(1), Arc::new(Cloud { digest: digest_point_set(&set).into(), points: set }));
+        let body = Shape::Dome(11.0, 18.0, 0.03, 16.0).body(IDENTITY).unwrap().body;
+        let dome = body.faces().iter().position(|f| f.surface().as_nurbs().is_some()).unwrap();
+        let body = CadSource { digest: fid_types::Digest::from([3; 32]), body: Box::new(body), frame: world };
+        s.bodies.insert(key(2), Arc::new(body));
+        let all: Vec<String> = (0..400).map(|i| i.to_string()).collect();
+        let p = format!(
+            r#"{{"measured":"{}","reference":"{}","metric":"point_to_point","reference_selection":[{dome}],"measured_selection":[{}]}}"#,
+            key(1),
+            key(2),
+            all.join(",")
+        );
+        let actor = Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
+        let mut w = Workspace::default();
+        let made = w.run_solver(BESTFIT_CMD, Some(key(9)), &parse(p.as_bytes()).unwrap(), &s, actor);
+        (made, w.has_doubt(key(9), fid_align::doubts::NO_ANSWER))
+    };
+    let of = |made: Result<V, fid_align::workspace::EditError>| match made.unwrap() {
+        V::Obj(made) => made["n_without_answer"].clone(),
+        _ => panic!(),
+    };
+    let ((left_out, named), (beside, not)) = (fit(0.0), fit(0.05));
+    assert_eq!((of(left_out), named, of(beside), not), (V::Num(20.0), true, V::Num(0.0), false));
 }

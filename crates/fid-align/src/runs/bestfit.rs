@@ -517,10 +517,13 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
             let from = validate(locks, lock_frame, &context, &start, &weights, n);
             let next = fit_from(scope.bestfit_scope(), &from.map_err(|e| refused(e.code(), &e.to_string()))?);
             // A place that the fit itself cannot hold is none.
-            let Ok((new, at)) = next else { break };
+            let (new, at) = match next {
+                Ok(next) if next.0.status() == FitStatus::Ok => next,
+                Err(e) if e.code == "cancelled" => return Err(e),
+                _ => break,
+            };
             let here = places.as_ref().map_or(0.0, |f: &Places| f.here_m);
-            let middle = sample.get(sample.len() / 2).copied().unwrap_or([0.0; 3]);
-            moves.push((pose, here, better.rms_m, better.motion.size(middle)));
+            moves.push((pose, here, better.rms_m));
             (out, pose) = (new, at);
         }
         let mut names = [false; 6];
@@ -540,7 +543,11 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     let surface = call.sources.surfaces.as_ref().and_then(|s| s.get(&reference)).filter(|_| call.looks_around);
     let unit = surface.and_then(|s| other_unit(&cloud.points, &s.mesh));
     let (out, pose, looked, (rounds, places, moves, covered)) = fitted.map_err(|e| match unit {
-        Some((times, smaller)) if e.code != "cancelled" => EditError::said(&e.code, &unit_words(times, smaller)),
+        Some((times, smaller)) if e.code != "cancelled" && scope.is_global() => {
+            let more =
+                crate::words::words(&e.code).map_or_else(String::new, |w| format!(". If the units are right: {w}"));
+            EditError::said(&e.code, &format!("{}{more}", unit_words(times, smaller)))
+        }
         _ => e,
     })?;
     let digests = [text(constraints.locks_digest().as_str()), text(constraints.weights_digest().as_str())];
@@ -589,7 +596,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         result.insert("advice".into(), text(why));
     }
     if !moves.is_empty() {
-        let was = |(pose, rms, ..): &(Rigid, f64, f64, (f64, f64))| {
+        let was = |(pose, rms, ..): &(Rigid, f64, f64)| {
             obj([("root_transform", transform_value(&Transform::Rigid(*pose))), ("rms_m", V::Num(*rms))])
         };
         result.insert("replaced".into(), V::Arr(moves.iter().map(was).collect()));
@@ -608,7 +615,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
             let is = |v: &V| matches!(v, V::Str(s) if s.starts_with(kind));
             matches!(call.p.get("dof_locks"), Some(V::Arr(l)) if l.iter().any(is))
         };
-        let asked = !locked('t') && looked.poor() != Some(true);
+        let asked = looked.poor() != Some(true) && (call.looks_around || !locked('t'));
         let weak = hold.as_ref().is_some_and(|d| crate::doubts::code(d) == crate::doubts::WEAKLY_HELD);
         // That a place beside fits as well says more than that few points hold it.
         let slide = crate::doubts::of_slide(&looked).filter(|_| asked && !weak);
@@ -617,19 +624,31 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         doubts.extend(slide.or(little).or(hold));
         // What a lock holds needs no points, and then the lock decides what they do not tell. A part always has ends that
         // show a shift; whether it has something that shows a turn, the tries tell.
-        let alone = looked.locked.filter(|_| call.looks_around && looked.poor() != Some(true));
-        let unseen = locked('t') || places.as_ref().is_some_and(|p| p.unseen);
-        doubts.extend(alone.and_then(|part| crate::doubts::of_lock(part, unseen)));
+        if call.looks_around && looked.poor() != Some(true) {
+            let [shift, turn] = looked.locked;
+            let unseen = places.as_ref().is_some_and(|p| p.unseen);
+            let shift = shift.and_then(|part| crate::doubts::of_lock(part, true));
+            doubts.extend(shift.or_else(|| turn.and_then(|part| crate::doubts::of_lock(part, unseen))));
+        }
         let stay = stays(call);
         match &places {
             Some(f) => doubts.extend(crate::doubts::of_places(f, !free, stay)),
             None if call.looks_around => doubts.push(crate::doubts::not_tried()),
             None => {}
         }
-        doubts.extend(moves.iter().map(|(_, here, there, by)| crate::doubts::of_move(*here, *there, *by)));
+        if let (Some((first, here, _)), Some((.., there))) = (moves.first(), moves.last()) {
+            // From the first place to this one, however many were in between.
+            let motion = |p: &Rigid| Motion { r: p.r(), t: p.t() };
+            let all = motion(&pose).after(&motion(first).back());
+            let middle = spread_out(&cloud.points, first)?;
+            let middle = middle.get(middle.len() / 2).copied().unwrap_or([0.0; 3]);
+            doubts.push(crate::doubts::of_move(*here, *there, all.size(middle)));
+        }
         doubts.extend(crate::doubts::of_cluster(&looked));
         doubts.extend(rounds.and_then(|(_, _, part)| crate::doubts::of_scanned(part)));
         doubts.extend(covered.and_then(crate::doubts::of_rest));
+        // A scan of a small place on a large part lies well there, and one in another unit does not.
+        let unit = unit.filter(|_| scope.is_global() && looked.poor() != Some(false));
         doubts.extend(unit.map(|(times, smaller)| crate::doubts::of_unit(times, smaller)));
         if call.looks_around {
             // Where the other place explains it, a poor fit says nothing more.

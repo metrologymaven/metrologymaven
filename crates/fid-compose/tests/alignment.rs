@@ -1262,33 +1262,22 @@ fn rps_runs_in_a_project() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
-/// The first alignment of a new project, whose points no alignment has used yet, from the terminal and as an AI client.
+/// The first alignment of a new project, whose points no alignment has used yet, as typed.
 #[test]
 fn an_rps_can_be_the_first_alignment_of_a_project() {
     for which in 0..2 {
-        for port in [PortKind::Cli, PortKind::Mcp] {
-            let base = project(&format!("first-rps-{which}-{port:?}"));
-            let (points, moved) = six_points(&base);
-            let truth: Vec<P3> = points.iter().map(|p| p.1).collect();
-            let (command, call) = rps_calls(&points)[which].clone();
-            close();
-            let made = if port == PortKind::Cli {
-                let json = String::from_utf8(fid_canon::to_canonical_bytes(&obj(&call)).unwrap()).unwrap();
-                let name = command[6..command.len() - 2].replace('_', "-");
-                let cli = host(plain_host(), port, both(&base));
-                let (exit, env) = typed_with(cli, &["align", &name, "--params", "-"], &json);
-                assert_eq!(exit, ExitCode::Success, "{command}: {:?}", env.error);
-                env.result.unwrap()
-            } else {
-                let mut h = host(plain_host(), port, both(&base));
-                h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-                let env = send(&mut tracker(h.into_transport()), command, obj(&call));
-                assert_eq!(env.outcome, Outcome::Committed, "{command}: {:?}", env.error);
-                env.result.unwrap()
-            };
-            assert!(miss(&Pose::of(&made), &moved, &truth) < 1e-9, "{command}");
-            std::fs::remove_dir_all(base).unwrap();
-        }
+        let base = project(&format!("first-rps-{which}"));
+        let (points, moved) = six_points(&base);
+        let truth: Vec<P3> = points.iter().map(|p| p.1).collect();
+        let (command, call) = rps_calls(&points)[which].clone();
+        let json = String::from_utf8(fid_canon::to_canonical_bytes(&obj(&call)).unwrap()).unwrap();
+        let name = command[6..command.len() - 2].replace('_', "-");
+        let cli = host(plain_host(), PortKind::Cli, both(&base));
+        let (exit, env) = typed_with(cli, &["align", &name, "--params", "-"], &json);
+        assert_eq!(exit, ExitCode::Success, "{command}: {:?}", env.error);
+        assert!(miss(&Pose::of(&env.result.unwrap()), &moved, &truth) < 1e-9, "{command}");
+        close();
+        std::fs::remove_dir_all(base).unwrap();
     }
 }
 

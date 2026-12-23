@@ -452,7 +452,8 @@ pub fn words(doubt: &Fields) -> Option<String> {
         ),
         LOCK_BESIDE => format!(
             "The points lie up to {:.2} mm beside the place where a lock holds them: without it the distances would be {:.3} mm \
-             instead of {:.3} mm (RMS). Check the value that is locked, or run the fit without the lock",
+             instead of {:.3} mm (RMS). Check the value that is locked. If it is right, the part is made differently there, and the deviations show \
+             it; else run the fit without the lock",
             1e3 * num("moved_m"),
             1e3 * num("there_m"),
             1e3 * num("here_m")

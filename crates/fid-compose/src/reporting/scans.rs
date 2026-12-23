@@ -90,14 +90,14 @@ impl Open {
                  Do not use the deviations; compare again."
             ),
             (Self::WrongPlace, one) => format!(
-                "Scan comparison{} {of} {} most likely made in a wrong place of the part: the alignment fits badly, or \
-                 better elsewhere. Do not use the deviations; align and compare again.",
+                "Scan comparison{} {of} {} most likely made in a wrong place of the part: the alignment fits badly. \
+                 Do not use the deviations; align and compare again.",
                 if one { "" } else { "s" },
                 if one { "was" } else { "were" },
             ),
             (Self::OtherPlace, one) => format!(
-                "In scan comparison{} {of} the scan would fit better turned or moved. Either it was started or locked the \
-                 wrong way round, or the part is made differently: look at the largest deviations before you decide.",
+                "In scan comparison{} {of} the scan would fit better turned or moved. Either it lies or is locked in the wrong \
+                 place, or the part is made differently: look at the largest deviations before you decide.",
                 if one { "" } else { "s" },
             ),
             (Self::Moved, one) => format!(
@@ -154,7 +154,7 @@ fn doubt(code: &str) -> String {
             "The reference has no answer for some of the points, which could change the position.".to_owned()
         }
         fid_align::doubts::LOCK_BESIDE => {
-            "THE POINTS LIE BESIDE THE PLACE WHERE A LOCK HOLDS THEM: check the value that is locked.".to_owned()
+            "The points lie beside the place where a lock holds them: check the value that is locked.".to_owned()
         }
         fid_align::doubts::LOCK_UNSEEN => {
             "No point shows whether the value of its lock is right, because what would show it was not scanned."
@@ -372,8 +372,8 @@ pub(super) fn read(
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
         let has = |codes: &[&str]| applied.doubts.iter().any(|d| codes.contains(&d.as_str()));
         let found = [
-            (has(&[fid_align::runs::POOR_FIT, fid_align::doubts::LOCK_BESIDE]), Open::WrongPlace),
-            (has(&[fid_align::doubts::BETTER_PLACE]), Open::OtherPlace),
+            (has(&[fid_align::runs::POOR_FIT]), Open::WrongPlace),
+            (has(&[fid_align::doubts::BETTER_PLACE, fid_align::doubts::LOCK_BESIDE]), Open::OtherPlace),
             (has(&[fid_align::doubts::MOVED]), Open::Moved),
         ];
         let found = found.into_iter().filter(|(is, _)| *is).map(|(_, open)| open);

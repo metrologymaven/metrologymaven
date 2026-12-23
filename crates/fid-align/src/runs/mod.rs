@@ -358,13 +358,21 @@ impl Workspace {
     /// from there or from where the scan lay, did not.
     fn start_is_chosen(&self, parent: Option<Uuid>) -> bool {
         let Some(key) = parent else { return false };
-        let Some((command, _, result)) = self.runs.get(&key) else { return true };
+        let Some((command, params, result)) = self.runs.get(&key) else { return true };
         match command.as_str() {
             BESTFIT_CMD => match self.recipes.get(&key) {
-                Some(r) if bestfit::looks_around(&self.algorithm_of(key)) => r.chosen,
+                // Whoever told a fit to stay has chosen its place.
+                Some(r) if bestfit::looks_around(&self.algorithm_of(key)) => match r.params.get("stay") {
+                    Some(V::Bool(stay)) => *stay,
+                    _ => r.chosen,
+                },
                 _ => self.start_is_chosen(self.model.get(&key).and_then(|a| a.parent().map(|p| p.id))),
             },
-            PREALIGN_CMD => matches!(result, V::Obj(o) if o.get("outcome") == Some(&text("chosen_by_user"))),
+            // Or a search which way is up.
+            PREALIGN_CMD => {
+                let said = ["up", "allowed_axes"].iter().any(|k| params.contains_key(*k));
+                said || matches!(result, V::Obj(o) if o.get("outcome") == Some(&text("chosen_by_user")))
+            }
             _ => true,
         }
     }
@@ -930,7 +938,7 @@ impl Workspace {
             stage.states.insert(item.id, state);
             // The figures of the first run are not those of this one. What it was stays.
             if let Some((_, _, V::Obj(result))) = stage.runs.get_mut(&item.id) {
-                result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings" | "start"));
+                result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings" | "start" | "outcome"));
             }
             // Nobody has looked at the new place.
             if stage.runs.get(&item.id).is_some_and(|r| r.0 == BESTFIT_CMD || r.0 == PREALIGN_CMD) {

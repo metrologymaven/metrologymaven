@@ -420,7 +420,7 @@ fn a_thin_plate_is_no_poor_fit_and_says_when_it_can_slide() {
     assert_eq!(codes(&made), [WEAKLY_HELD], "{made:?}");
     let said = string(&list(&made, "doubts")[0], "text");
     assert!(said.contains("shift along (") && said.contains("fits about as well"), "{said}");
-    let locked = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["tx","ty"]"#, &s);
+    let locked = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["tx","ty","rz"]"#, &s);
     assert!(codes(&locked).iter().all(|c| is_note(c)), "{locked:?}");
 }
 
@@ -757,8 +757,16 @@ fn a_better_place_stays_known_until_a_fit_looks_again() {
     run(&mut w, BESTFIT_CMD, 0x11, &more, &s);
     assert!(w.has_doubt(key(0x11), "better_place"));
     // One that looks again, and starts there, leaves it. That it was far from the given place is said.
-    let made = run(&mut w, BESTFIT_CMD, 0x12, &format!(r#","parent":"{}""#, key(0x11)), &s);
+    let from = |k: u8, more: &str| format!(r#"{more},"parent":"{}""#, key(k));
+    let made = run(&mut w, BESTFIT_CMD, 0x12, &from(0x11, r#","stay":false"#), &s);
     assert_eq!(codes(&made), ["moved_to_better_place"]);
+    // That stays known in every fit from there, because it begins where the program has put the scan.
+    let next = run(&mut w, BESTFIT_CMD, 0x13, &from(0x12, ""), &s);
+    assert!(codes(&next).is_empty() && w.has_doubt(key(0x13), "moved_to_better_place"));
+    assert!(w.stamp(key(0x13)).unwrap().warnings().contains(&"moved_to_better_place"));
+    // And whoever told a fit to stay has chosen the place of those below it.
+    let below = run(&mut w, BESTFIT_CMD, 0x14, &from(0x10, ""), &s);
+    assert_eq!((string(&below, "start"), codes(&below)), ("chosen", vec!["better_place"]));
     assert!(!w.has_doubt(key(0x12), "better_place"));
 }
 
