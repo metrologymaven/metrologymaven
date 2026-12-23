@@ -377,6 +377,50 @@ fn a_limit_in_another_unit_is_no_limit_of_the_row() {
     }
     let batch = read(BARE, "widgets", false).unwrap();
     assert_eq!(batch.transcription.results()[0].reason().unwrap().as_str(), "unit_unknown");
+    // Not every bracket is a unit, and not every unit stands at the end.
+    let limits = |low: &str, high: &str| format!("Name;Actual;Unit;{low};{high};Status");
+    for (low, high) in [
+        ("LSL (min)", "USL (max)"),
+        ("LSL [spec]", "USL [3s]"),
+        ("LSL (L)", "USL (C)"),
+        ("Limit [DIN 7168]", "Limit [T1]"),
+        ("LSL", "USL [mm]"),
+        ("[mm] LSL", "USL mm abs"),
+    ] {
+        assert_eq!(said(&limits(low, high), "mm"), "CONFORMS INSIDE", "{low}, {high}");
+    }
+    for high in [
+        "USL [\u{b5}m] ISO",
+        "USL \u{b5}m abs",
+        "[\u{b5}m] USL",
+        "\u{3bc}m USL",
+        "USL in \u{b5}m",
+        "USL [in inch]",
+        "USL [Hundertstel]",
+        "USL (1/100 mm)",
+    ] {
+        assert!(said(&limits("LSL", high), "mm").starts_with("unit_not_of_heading"), "{high}");
+    }
+    // Only a heading with a length is for rows in other units too.
+    for (high, unit) in [
+        ("USL [\u{b0}]", "mm"),
+        ("USL [N]", "mm"),
+        ("USL [%]", "mm"),
+        ("USL [Nm]", "nm"),
+        ("USL [kN]", "N"),
+        ("USL [deg]", "arcmin"),
+    ] {
+        assert!(said(&limits("LSL", high), unit).starts_with("unit_not_of_heading"), "{high} {unit}");
+    }
+    for (high, unit) in [
+        ("USL [Nm]", "N\u{b7}m"),
+        ("USL [mm2]", "mm\u{b2}"),
+        ("USL [mm^2]", "mm2"),
+        ("USL [deg]", "\u{b0}"),
+        ("USL [N]", "n"),
+    ] {
+        assert_eq!(said(&limits("LSL", high), unit), "CONFORMS INSIDE", "{high} {unit}");
+    }
     let two = said("Name;Actual [in];Unit;Lower limit [mm];Upper limit [mm];Status", "");
     assert!(two.starts_with("units_contradict") && two.contains("in and mm"), "{two}");
 }

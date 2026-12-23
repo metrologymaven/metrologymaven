@@ -137,38 +137,74 @@ pub fn is_known_unit(text: &str) -> bool {
     says_none(text) || of(text).is_some()
 }
 
-fn same(a: &str, b: &str) -> bool {
-    let name = |unit: &str| match canonical(bare(unit)) {
-        (word, false) if is_one_of(&word, "deg|degs|degree|degrees|\u{b0}") => ("deg".to_owned(), false),
-        name => name,
+/// One spelling: `N·m`, `N*m` and `Nm`, `mm²` and `mm2`.
+fn plain(unit: &str) -> String {
+    let sign = |c| match c {
+        '\u{b2}' => Some('2'),
+        '\u{b3}' => Some('3'),
+        '\u{2074}' => Some('4'),
+        '\u{3bc}' => Some('\u{b5}'),
+        '\u{b7}' | '*' | '.' | '^' | ' ' => None,
+        c => Some(c),
     };
-    name(a) == name(b)
+    bare(unit).to_lowercase().chars().filter_map(sign).collect()
+}
+
+fn same(a: &str, b: &str) -> bool {
+    match (canonical(bare(a)), canonical(bare(b))) {
+        ((a, true), (b, true)) => a == b,
+        ((_, false), (_, false)) => {
+            let name = |unit: &str| match plain(unit) {
+                word if is_one_of(&word, "deg|degs|degree|degrees|\u{b0}") => "deg".to_owned(),
+                word => word,
+            };
+            name(a) == name(b)
+        }
+        _ => false,
+    }
 }
 
 /// Whether a number under a heading with the first unit cannot stand in a row with the second one. A row in degrees
-/// or newtons below `Actual [mm]` has a unit of its own: the heading is for the lengths of the table.
+/// or newtons below `Actual [mm]` has a unit of its own, because such a heading is for the lengths of the table. No
+/// other heading is for more than its own unit.
 fn apart(heading: &str, row: &str) -> bool {
     if same(heading, row) {
         return false;
     }
-    match (of(heading), of(row)) {
-        (Some(a), Some(b)) => a == b,
-        _ => true,
-    }
+    let of_lengths = of(heading) == Some(Of::Length);
+    !(of_lengths && matches!(of(row), Some(Of::Angle | Of::Else)))
 }
 
-/// The unit that a heading names: a known one in brackets behind it, any word in square brackets, or one behind the
-/// name as in `Actual mm`. `in` alone is a word too.
+/// Words for a part of a length that no table of units has. In brackets behind a limit they say how it is counted.
+const PARTS: &str =
+    "hundertstel|1/100|1/100 mm|0.01 mm|0,01 mm|tausendstel|1/1000|1/1000 mm|zehntel|1/10|1/10 mm|hundredths|\
+                     thousandths|tenths|\u{b5}|my|m\u{fc}|10^-3 mm|e-3 mm";
+
+/// The unit that a heading names: a known one in brackets anywhere in it, or as a word of its own as in `Actual mm` or
+/// `USL \u{b5}m abs`. A bracket can also say something else, as in `Limit (min)` or `Actual [Channel 1]`.
 fn of_heading(heading: &str) -> Option<String> {
+    // They are no units there, or so short that a round bracket with them is more often something else.
+    const NEVER: &str = "min|1|count";
+    const IN_ROUND: &str = "a|c|g|h|j|k|l|ma|ms|mv|s|sec|st|t|v|w|pc|ea";
     let text = heading.trim().replace('_', " ");
-    let inside = |open, close| Some(text.strip_suffix(close)?.rsplit_once(open)?.1.trim().to_owned());
-    let square = inside('[', ']').filter(|unit| !says_none(unit));
-    let round = || inside('(', ')').filter(|unit| of(unit).is_some() && unit != "1");
-    let last = || {
-        let (_, last) = text.rsplit_once(' ')?;
-        (is_unit(last) && last.to_lowercase() != "in").then(|| last.to_owned())
-    };
-    square.or_else(round).or_else(last)
+    for (open, close) in [('[', ']'), ('(', ')')] {
+        for inside in
+            text.split(open).skip(1).filter_map(|rest| rest.split_once(close)).map(|(inside, _)| inside.trim())
+        {
+            let inside = inside.strip_prefix("in ").unwrap_or(inside);
+            let word = inside.to_lowercase();
+            let other = is_one_of(&word, NEVER) || open == '(' && is_one_of(&word, IN_ROUND);
+            if is_one_of(&word, PARTS) || of(inside).is_some() && !other {
+                return Some(inside.to_owned());
+            }
+        }
+    }
+    const WORDS: &str = "mm|\u{b5}m|\u{3bc}m|cm|inch|inches|zoll|micron|microns|millimeter|millimetre|millimeters|\
+                         millimetres|mikrometer|micrometer|micrometre";
+    let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || "/,;:()[]".contains(c)).collect();
+    let last = words.last().filter(|_| words.len() > 1).filter(|w| is_unit(w) && w.to_lowercase() != "in");
+    let word = words.iter().find(|w| words.len() > 1 && is_one_of(&w.to_lowercase(), WORDS));
+    word.or(last).map(|w| (*w).to_owned())
 }
 
 /// The units that the headings of the numbers name, each with its heading.
@@ -182,9 +218,9 @@ impl Named {
     /// Of the columns that are read as numbers.
     pub(super) fn new<'a>(columns: impl Iterator<Item = (Field, &'a str)>) -> Named {
         let shown = |heading: &str| heading.trim().chars().take(60).collect::<String>();
-        let named = columns.filter_map(|(field, h)| Some((field, shown(h), of_heading(h)?)));
-        // `Actual [Channel 1]` says where the value is from.
-        Named(named.filter(|(field, _, unit)| *field != Field::Actual || of(unit).is_some()).collect())
+        // A deviation is read and not kept, so its unit is that of nothing.
+        let kept = columns.filter(|(field, _)| *field != Field::Deviation);
+        Named(kept.filter_map(|(field, h)| Some((field, shown(h), of_heading(h)?))).collect())
     }
 
     /// Two headings with different units.
