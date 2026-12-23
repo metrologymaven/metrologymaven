@@ -33,7 +33,6 @@ fn obj<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
 fn pixels(description: &str) -> CValue {
     obj([
         ("type", text("integer")),
-        ("x-quantity", text("dimensionless")),
         ("minimum", CValue::Num(1.)),
         ("maximum", CValue::Num(8192.)),
         ("description", text(description)),
@@ -160,7 +159,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let count = |what: &str| {
         obj([
             ("type", text("integer")),
-            ("x-quantity", text("dimensionless")),
             ("minimum", CValue::Num(0.)),
             ("maximum", CValue::Num(10_000.)),
             ("description", text(what)),

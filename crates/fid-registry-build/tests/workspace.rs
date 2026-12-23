@@ -124,6 +124,7 @@ fn geo_frame_alone_still_refuses_the_domain_kinds() {
         unknown("job.wait_job", "/params_schema/properties/timeout/x-quantity"),
         unknown("job.wait_job", "/result_schema/properties/progress/x-quantity"),
         unknown("unc.derive_circle_model", "/result_schema/properties/factor/x-quantity"),
+        unknown("view.edit_label", "/params_schema/properties/at/items/x-quantity"),
         unknown("view.pick_point", "/result_schema/properties/uv/items/x-quantity"),
         unknown("view.resolve_lasso", "/params_schema/properties/polygon/items/items/x-quantity"),
         unknown("view.resolve_lasso", "/params_schema/properties/radius/x-quantity"),

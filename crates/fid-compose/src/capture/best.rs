@@ -103,7 +103,7 @@ impl Cover {
         let size = [view.viewport.width_px, view.viewport.height_px].map(f64::from);
         // Four points in a cell if they filled the picture, and about eight as they do not.
         let along = ((count as f64).sqrt() / 2.).clamp(8., f64::from(SIDE_PX));
-        let cell_px = (size[0].max(size[1]) / along).max(1.);
+        let cell_px = (size[0].min(size[1]) / along).max(1.);
         let cells = size.map(|v| (v / cell_px).ceil().max(1.) as usize);
         let mut out = Self { nearest: vec![f64::INFINITY; cells[0] * cells[1]], cells, cell_px };
         let is_cut = |p: Point| view.clips.iter().any(|c| dot(c.normal, p) < c.offset_m);
@@ -119,7 +119,8 @@ impl Cover {
         let is_inside = at.iter().zip(self.cells).all(|(v, n)| *v >= 0. && *v < n as f64);
         is_inside.then(|| at.map(|v| v as usize))
     }
-    /// Whether points in the cell of `p`, or in most of those around it, are nearer than its surface.
+    /// Whether points in the cell of `p` and in most of those around it are nearer than its surface. One loose point
+    /// hides nothing.
     fn hides(&self, view: &ViewState, p: Point) -> bool {
         let Some([x, y]) = self.cell(view, p) else { return false };
         let far = depth(view, p);
@@ -133,7 +134,7 @@ impl Cover {
             x < self.cells[0] && self.nearest.get(y * self.cells[0] + x).is_some_and(|near| *near < far - same)
         };
         let around = (y.saturating_sub(1)..=y + 1).flat_map(|y| (x.saturating_sub(1)..=x + 1).map(move |x| (x, y)));
-        is_nearer(x, y) || around.filter(|(x, y)| is_nearer(*x, *y)).count() > 4
+        is_nearer(x, y) && around.filter(|(x, y)| is_nearer(*x, *y)).count() > 4
     }
 }
 /// How far a point is before the camera.
@@ -496,11 +497,16 @@ mod tests {
         for count in [3_000, 100_000, 1_000_000] {
             // Two plates, one half a part's width above the other.
             let plate = |z: f64, seed| scattered(count, seed).map(move |[x, y, _]| [x, y, z]);
-            let two = cloud(plate(0., 1).chain(plate(0.5, 2)));
+            let mut two = cloud(plate(0., 1).chain(plate(0.5, 2)));
             let points: Vec<_> = two.points[0].1.iter().map(|s| s.position).collect();
             let c = &mut view.camera;
             (c.eye_m, c.target_m, c.up) = ([1., 1., 1.], [0.; 3], Z);
             *c = fit_camera(c, BoundingSphere::from_points(&points).unwrap(), view.viewport);
+            // A loose point stands exactly before the second place, and hides nothing alone.
+            let (at, eye_m) = ([0.9, 0.9, 0.], view.camera.eye_m);
+            let position = std::array::from_fn(|k| at[k] + 0.3 * (eye_m[k] - at[k]));
+            let loose = Sprite { id: [2, 2 * count], position, colour: [0.5; 3], size_px: 5 };
+            two.points[0].1.push(loose);
             let eye = Eye::new(&view, &two);
             let sight = |at| eye.sight(&Place { at, outward: Some(Z) });
             // The line of sight from the first one goes through the upper plate, from the second beside it.

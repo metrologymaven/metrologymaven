@@ -246,7 +246,7 @@ struct Subject {
     mapped: bool,
     /// Said in the answer of the command and not in the picture.
     hints: Vec<String>,
-    /// The comparisons whose colours it shows.
+    /// The comparison that was asked for by name.
     fields: Vec<Uuid>,
     /// What `fit:best` found, where it was asked for.
     corner: Option<best::Corner>,
@@ -451,6 +451,10 @@ impl Subject {
     ) -> Result<Option<best::Facing>, HandlerError> {
         if view.strip_prefix("fit:") != Some(best::NAME) {
             return Ok(None);
+        }
+        if self.mapped && self.fields.is_empty() {
+            // It shows each element where it was measured, and the reference is asked where the comparison placed it.
+            return Err(bad("fit:best needs field where a comparison is shown: name the comparison").into());
         }
         let facing = match read {
             Some(s) => best::Facing::of(&s.project, &self.fields, &self.scene, cancelled),
@@ -1024,7 +1028,6 @@ impl Shared {
         let mapped = colours.iter().any(|c| shown(&c));
         let (mut notes, mut hints) = (None, Vec::new());
         let (mut metal, mut metal_words) = (BTreeMap::new(), Vec::new());
-        let mut fields = Vec::new();
         let mut below = BTreeMap::new();
         if let (Some(host), true) = (&self.scan, mapped) {
             let snapshot = host.snapshot(state, ctx.cancel())?;
@@ -1044,7 +1047,6 @@ impl Shared {
                 facts.push((id, name_of(id, state), counted, map.input().display_unit));
                 let of = Metal::of(&shading, surface);
                 metal.insert(*id, of);
-                fields.push(*field);
                 below.insert(*id, Below::of(&shading, surface));
                 words.push(legend::metal_line(of, map, &shading).map_err(Refusal::from)?);
             }
@@ -1067,7 +1069,6 @@ impl Shared {
             }
             let facts = legend::fact_lines(&named).map_err(Refusal::from)?;
             notes = Some(Notes { said, facts, pen });
-            *read = Some(snapshot);
         }
         let mut subject = Subject {
             scene,
@@ -1081,7 +1082,7 @@ impl Shared {
             about,
             mapped,
             hints: Vec::new(),
-            fields,
+            fields: vec![],
             corner: None,
             labels: None,
         };

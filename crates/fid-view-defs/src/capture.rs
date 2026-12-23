@@ -332,7 +332,7 @@ fn screenshot() -> Spec {
                         "string",
                         "Viewport, named view or fit:<standard view>. fit:best looks from the one of eight corners that \
                          shows the largest deviations above and below nominal and most of the front; the answer says \
-                         which one. Default main.",
+                         which one. Where a comparison is shown it needs field. Default main.",
                     ),
                 ),
                 ("width", count(1., 65536., "Image width in pixels, 16 to 8192.")),
