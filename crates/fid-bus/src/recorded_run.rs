@@ -7,7 +7,8 @@
 //! What keeps that from being mistaken for a person is what the type cannot do. It has a journal that
 //! keeps the finished entry to itself and appends nothing, no permit for a network, no port and no
 //! session that anybody else could use. It returns events, outputs and decisions, but no context, no
-//! principal, no draft and no salts. The handlers that it is made with do get a context, as on any bus;
+//! principal and no salts. [`RecordedRun::draft`] gives a draft, for a promotion only (D-126), which the
+//! commit stage takes as part of one or not at all. The handlers that it is made with do get a context, as on any bus;
 //! nothing takes one back. Files that a command has prepared are discarded.
 //!
 //! This protects against our own mistakes. It stops nobody who has these crates: a journal takes a
@@ -46,6 +47,7 @@ use fid_journal::branch::{BranchName, Owner};
 use fid_journal::stream::Streams;
 use fid_journal::{
     build, DraftBody, EntryDraft, EntryTime, Field, HeaderBody, Manifests, OutputDigest, ReplayRecord, VerifiedEntry,
+    R1_RESULT_TAG,
 };
 use fid_registry::{FsEffect, PredContext};
 use fid_types::{CommandId, PrincipalKind, SideEffect};
@@ -242,17 +244,15 @@ impl RecordedRun {
         Ok(RecordedRun { bus, table, state, capture, env, sessions, key, router })
     }
 
-    /// Runs the command of `entry`. `cancel` is the token of the replay.
-    pub fn command(&self, entry: &VerifiedEntry, cancel: &CancelToken) -> Result<Rerun, NotRun> {
-        let HeaderBody::Command(recorded) = &entry.header().body else {
-            return Err(NotRun::Never("the entry holds no command".to_string()));
-        };
-        let command = CommandId::parse(&format!("{}@{}", recorded.id, recorded.major))
-            .map_err(|e| NotRun::Never(e.to_string()))?;
-        let args = entry.payload().values.get(&Field::Args);
-        let args = args.ok_or_else(|| NotRun::Never("the arguments are not in the project".to_string()))?;
-        self.env.seed.store(recorded.seed, Ordering::SeqCst);
-        let mut draft = self.run(entry, command, args.clone(), cancel)?;
+    /// Runs the command of `entry`. `cancel` is the token of the replay. `made_on` is the branch on which the
+    /// command ran first, for a promoted copy; it says which agent an agent was.
+    pub fn command(
+        &self,
+        entry: &VerifiedEntry,
+        made_on: Option<&BranchName>,
+        cancel: &CancelToken,
+    ) -> Result<Rerun, NotRun> {
+        let mut draft = self.made(entry, made_on, Vec::new(), cancel)?;
         let DraftBody::Command(made) = &mut draft.body else { return Err(NotRun::NoEntry) };
         let decisions = made.replay.as_ref().map(|r| r.decisions.clone()).unwrap_or_default();
         made.replay = match entry.payload().values.get(&Field::Replay) {
@@ -265,6 +265,48 @@ impl RecordedRun {
         let events = canonical(&made.events).map_err(NotRun::Failed)?;
         let outputs = made.outputs.clone();
         Ok(Rerun { events, outputs, decisions, differs: differs(draft, entry)? })
+    }
+
+    /// Runs the command of `entry` on another state, for a promotion (D-126), and gives the entry that it would
+    /// make there. It names whoever `entry` names, with the readings that it says were consulted and the
+    /// reason, and has no place in a journal yet: a draft grants nothing. Its record has what the command decided
+    /// and no observations, which the caller has to add.
+    pub fn draft(
+        &self,
+        entry: &VerifiedEntry,
+        made_on: Option<&BranchName>,
+        cancel: &CancelToken,
+    ) -> Result<EntryDraft, NotRun> {
+        let readings = match &entry.header().body {
+            HeaderBody::Command(c) => c.inputs.iter().filter(|i| i.tag == R1_RESULT_TAG).map(|i| i.digest).collect(),
+            _ => Vec::new(),
+        };
+        let mut draft = self.made(entry, made_on, readings, cancel)?;
+        if let Some(CValue::Str(reason)) = entry.payload().values.get(&Field::Reason) {
+            draft.reason = Some(reason.clone());
+        }
+        let DraftBody::Command(made) = &mut draft.body else { return Err(NotRun::NoEntry) };
+        made.events = canonical(&made.events).map_err(NotRun::Failed)?;
+        Ok(draft)
+    }
+
+    fn made(
+        &self,
+        entry: &VerifiedEntry,
+        made_on: Option<&BranchName>,
+        readings: Vec<Digest>,
+        cancel: &CancelToken,
+    ) -> Result<EntryDraft, NotRun> {
+        let HeaderBody::Command(recorded) = &entry.header().body else {
+            return Err(NotRun::Never("the entry holds no command".to_string()));
+        };
+        let command = CommandId::parse(&format!("{}@{}", recorded.id, recorded.major))
+            .map_err(|e| NotRun::Never(e.to_string()))?;
+        let args = entry.payload().values.get(&Field::Args);
+        let args = args.ok_or_else(|| NotRun::Never("the arguments are not in the project".to_string()))?;
+        self.env.seed.store(recorded.seed, Ordering::SeqCst);
+        let call = Invocation { consumed_r1: readings, ..Invocation::new(command, args.clone()) };
+        self.run(entry, made_on, call, cancel)
     }
 
     /// Runs `command`, an undo or a redo, for the head move `entry`, and names the members of the header
@@ -281,7 +323,7 @@ impl RecordedRun {
         if !known || !matches!(entry.header().body, HeaderBody::HeadMove(_)) {
             return Err(NotRun::Never("the entry is no undo or redo".to_string()));
         }
-        let draft = self.run(entry, command.clone(), params, cancel)?;
+        let draft = self.run(entry, None, Invocation::new(command.clone(), params), cancel)?;
         differs(draft, entry)
     }
 
@@ -301,7 +343,7 @@ impl RecordedRun {
     /// Whether the kind of principal that `entry` names may run `command`, by the registry and the matrix of
     /// rights. Runs nothing.
     pub fn may(&self, entry: &VerifiedEntry, command: &CommandId) -> Result<(), NotRun> {
-        let caller = caller(entry)?;
+        let caller = caller(entry, None)?;
         let never = CancelToken::never();
         let principal = self.sessions.derive_principal(&self.channel(caller, &never)).map_err(NotRun::Failed)?;
         let resolved = self.table.resolve_id(command, &principal).map_err(NotRun::Failed)?;
@@ -311,18 +353,18 @@ impl RecordedRun {
     fn run(
         &self,
         entry: &VerifiedEntry,
-        command: CommandId,
-        params: CValue,
+        made_on: Option<&BranchName>,
+        call_for: Invocation,
         cancel: &CancelToken,
     ) -> Result<EntryDraft, NotRun> {
-        let caller = caller(entry)?;
+        let caller = caller(entry, made_on)?;
         let person = caller.kind == ChannelKind::Gui;
         if let Some((_, branch)) = &caller.agent {
             self.router.assume_agent_branch(&self.key, branch.clone()).map_err(NotRun::Failed)?;
         }
         let channel = self.channel(caller, cancel);
         let principal = self.sessions.derive_principal(&channel).map_err(NotRun::Failed)?;
-        let resolved = self.table.resolve_id(&command, &principal).map_err(NotRun::Failed)?;
+        let resolved = self.table.resolve_id(&call_for.command, &principal).map_err(NotRun::Failed)?;
         let def = resolved.def();
         // Before anything of the command runs.
         if !matches!(def.side_effect, SideEffect::W1 | SideEffect::W2) {
@@ -338,7 +380,7 @@ impl RecordedRun {
         self.env.asked.store(false, Ordering::SeqCst);
         let (view, roots) = self.state.inputs().map_err(NotRun::Failed)?;
         let call = Call { sessions: &self.sessions, channel: &channel, view: &*view, roots: &*roots };
-        let done = self.bus.execute_staged(&call, &Invocation::new(command, params));
+        let done = self.bus.execute_staged(&call, &call_for);
         if self.env.asked.load(Ordering::SeqCst) {
             return Err(NotRun::NotAllowed("the command could only have been filed as a request".to_string()));
         }
@@ -364,7 +406,7 @@ struct Caller {
     named: Option<PrincipalId>,
 }
 
-fn caller(entry: &VerifiedEntry) -> Result<Caller, NotRun> {
+fn caller(entry: &VerifiedEntry, made_on: Option<&BranchName>) -> Result<Caller, NotRun> {
     let Some(CValue::Str(identity)) = entry.payload().values.get(&Field::Identity) else {
         return Err(NotRun::Never("who recorded the entry is not in the project".to_string()));
     };
@@ -373,7 +415,7 @@ fn caller(entry: &VerifiedEntry) -> Result<Caller, NotRun> {
         PrincipalKind::Human => Ok(Caller { user, kind: ChannelKind::Gui, agent: None, named: None }),
         PrincipalKind::Script => Ok(Caller { user, kind: ChannelKind::Cli, agent: None, named: None }),
         PrincipalKind::Agent => {
-            let branch = &entry.header().branch;
+            let branch = made_on.map_or(entry.header().branch.as_str(), BranchName::as_str);
             let bad = |why: &str| NotRun::Never(format!("an agent on the branch {branch}: {why}"));
             // Such a session had a permission of a person that names it, and this one is another.
             let parsed = BranchName::parse(branch).ok().filter(|b| b.owner() == Owner::Agent);
@@ -418,6 +460,11 @@ pub fn differs(mut draft: EntryDraft, entry: &VerifiedEntry) -> Result<Vec<Strin
     draft.manifests = header.manifests;
     // The commit stage puts it in, and not the command.
     draft.promoted = header.promoted;
+    if header.promoted.is_some() {
+        // So does it with its place: the command ran on the branch that it comes from.
+        draft.branch.clone_from(&header.branch);
+        draft.logical_parent = header.logical_parent;
+    }
     let mut salts = entry.payload().recorded_salts();
     let built = build(&draft, header.seq, header.prev, &mut salts)
         .map_err(|e| NotRun::Failed(invariant(&format!("the entry cannot be built again: {e}"))))?;

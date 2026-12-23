@@ -50,6 +50,10 @@ use fid_store::Value;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+// Its callers come with the interface of `fid_journal::promote` (D-126), and until then only its tests are some.
+#[cfg_attr(not(test), allow(dead_code))]
+mod rebase;
+
 /// Most entries of one replay. A longer branch is replayed in parts, with `from_seq` and `to_seq`.
 const MAX_ENTRIES: u64 = 10_000;
 /// How many sequence numbers are read at a time: their entries are held in memory.
@@ -472,8 +476,7 @@ impl<'a> Replay<'a> {
             id != fid_project::lifecycle::CREATE_PROJECT
                 && defs.get(&format!("{id}@{major}")).is_some_and(|d| d.undo == Undo::HeadMove)
         };
-        let entry = fid_journal::undo::UndoEntry::from_header(&header, undoable);
-        self.tree.lock().map_err(|_| poisoned())?.apply(&entry).map_err(|e| undo_bus_error(&e))?;
+        self.tree.lock().map_err(|_| poisoned())?.apply_header(&header, undoable).map_err(|e| undo_bus_error(&e))?;
         Ok(())
     }
 
@@ -513,12 +516,54 @@ impl<'a> Replay<'a> {
         // An agent works on its own branch, which begins as the working branch is then.
         let branch = &entry.header().branch;
         let own = if branch == WORKING_BRANCH { None } else { self.then.branch_head(branch).map_err(cannot)? };
-        let own = own.map(|head| self.state_at(steps, head)).transpose()?;
+        let own = own.map(|head| self.state_at(steps, head)).transpose()?.map(|held| (branch.clone(), held));
+        // A copy of what an agent did is on the target, and the agent finds there what the target has.
+        let own = match self.made_on(entry.header())? {
+            Some(on) => Some((on.as_str().to_string(), held.clone())),
+            None => own,
+        };
+        self.place(steps, (held, head), own)?;
+        let (given, read) = crate::observe::replay(record, &entry.payload().recorded_salts(), Some(outside), run);
+        self.said(steps, entry, record, writes, given, read)
+    }
+
+    /// The branch of the agent whose command the entry with `header` is a promoted copy of, if it is one of an
+    /// agent. A copy can be a copy of a copy.
+    fn made_on(&self, header: &EntryHeader) -> Result<Option<BranchName>, BusStepError> {
+        if header.promoted.is_none() || header.principal.kind != fid_types::PrincipalKind::Agent {
+            return Ok(None);
+        }
+        let mut at = header.promoted;
+        // Each is older than the one before, so this ends.
+        while let Some(promoted) = at {
+            let sql = "SELECT header FROM entries WHERE hash = ?1 AND stream = ?2";
+            let key = (promoted.entry.to_string(), RECORD_STREAM);
+            let bytes: Vec<u8> = self
+                .past
+                .store
+                .read(|conn| conn.query_row(sql, key, |r| r.get(0)))
+                .map_err(|e| cannot(format!("the entry that this one is a copy of: {e}")))?;
+            let value = parse_with_limits(&bytes, fid_journal::MAX_HEADER_BYTES, MAX_DEPTH).map_err(cannot)?;
+            let from = EntryHeader::from_value(&value).map_err(cannot)?;
+            if from.hash != promoted.entry {
+                return Err(cannot("damaged: the entry that this one is a copy of is another one"));
+            }
+            at = from.promoted;
+            if at.is_none() {
+                return BranchName::parse(&from.branch).map(Some).map_err(|e| cannot(format!("{e:?}")));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Puts the scratch project into the state `main` at the entry beside it, and the branch of an agent into
+    /// its own.
+    fn place(&self, steps: &mut Steps, main: (Held, Digest), own: Option<(String, Held)>) -> Result<(), BusStepError> {
         {
             let mut cell = self.then.state.cell.lock().map_err(|_| cannot("a lock of the replay is poisoned"))?;
-            (cell.held, cell.at, cell.pending) = (held, head, 0);
-            cell.agents = own.into_iter().map(|held| (branch.clone(), held)).collect();
-            let agent = if cell.agents.is_empty() { None } else { Some(branch.clone()) };
+            (cell.held, cell.at, cell.pending) = (main.0, main.1, 0);
+            let agent = own.as_ref().map(|(branch, _)| branch.clone());
+            cell.agents = own.into_iter().collect();
             *self.then.agent.lock().map_err(|_| cannot("a lock of the replay is poisoned"))? = agent;
         }
         if steps.branched {
@@ -532,7 +577,19 @@ impl<'a> Replay<'a> {
             self.table.replace(table).map_err(cannot)?;
             steps.branched = false;
         }
-        let (given, read) = crate::observe::replay(record, &entry.payload().recorded_salts(), Some(outside), run);
+        Ok(())
+    }
+
+    /// What the run of a command says of its `entry`.
+    fn said<T>(
+        &self,
+        steps: &mut Steps,
+        entry: &VerifiedEntry,
+        record: &ReplayRecord,
+        writes: bool,
+        given: Result<T, NotRun>,
+        read: Result<(), crate::observe::Mismatch>,
+    ) -> Result<T, BusStepError> {
         let failed = |e: &BusError| format!("the command fails: {e}");
         // A handler may have made something else of it, or nothing.
         if let Some(why) = steps.no_room() {
@@ -676,7 +733,9 @@ impl<'a> Replay<'a> {
         let version = session_of(&self.sessions, seq).and_then(|session| session.version.clone());
         let outside = Outside { files, roots: self.roots(steps, def, &ctx.call.args)?, version };
         let writes = def.fs_effect == fid_registry::FsEffect::WriteRoot;
-        let made = self.again(steps, &entry, &record, outside, writes, || self.run.command(&entry, self.cancel))?;
+        let on = self.made_on(entry.header())?;
+        let run = || self.run.command(&entry, on.as_ref(), self.cancel);
+        let made = self.again(steps, &entry, &record, outside, writes, run)?;
         let same = made.outputs == recorded.outputs
             && made.decisions == record.decisions
             && entry.payload().values.get(&Field::Events) == Some(&CValue::Arr(made.events.clone()));

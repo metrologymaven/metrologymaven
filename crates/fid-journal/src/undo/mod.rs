@@ -331,6 +331,10 @@ pub struct UndoTree {
     heads: BTreeMap<String, Digest>,
     /// The last sequence at which each branch came to a state. Two branches can go to the same one.
     visits: BTreeMap<String, BTreeMap<Digest, u64>>,
+    /// The commands that are promoted copies, with the source head that each names (D-126).
+    copies: BTreeMap<Digest, Digest>,
+    /// Those of them that a promotion after them has ended. They are one step with it.
+    within: BTreeSet<Digest>,
     /// The state that each entry without a state of its own stands for, because the next command
     /// names the newest entry of its branch as its `logical_parent`: for a `head_move` its `to`,
     /// for a session header or a principal upgrade the head of the branch, `None` before the first
@@ -371,6 +375,38 @@ impl UndoTree {
     /// Whether two entries are or stand for the same state, such as a command and an undo back to it.
     pub fn same_state(&self, a: Digest, b: Digest) -> bool {
         a == b || self.resolve_entry(a).is_some_and(|state| self.resolve_entry(b) == Some(state))
+    }
+
+    /// [`UndoTree::apply`] for a header, which also says whether the entry is a promoted copy.
+    pub fn apply_header<F>(&mut self, header: &EntryHeader, is_undoable: F) -> Result<(), UndoError>
+    where
+        F: Fn(&str, u32) -> bool,
+    {
+        let entry = UndoEntry::from_header(header, is_undoable);
+        self.apply(&entry)?;
+        if let Some(promoted) = &header.promoted {
+            self.copies.insert(entry.hash, Digest::from_bytes(promoted.from.0));
+        }
+        Ok(())
+    }
+
+    /// The copies directly before the promotion `command` on `branch`, the last one first, which are one step
+    /// with it: those that name the same source head, without another command between (`REQ-013`).
+    fn copies_of(&self, branch: &str, command: &str) -> Vec<Digest> {
+        let mut out = Vec::new();
+        let Some(last) = self.head(branch).filter(|_| [PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH].contains(&command))
+        else {
+            return out;
+        };
+        let Some(from) = self.copies.get(&last) else { return out };
+        let mut at = Some(last);
+        while let Some(state) = at.filter(|state| self.copies.get(state) == Some(from) && !self.within.contains(state))
+        {
+            let Some(node) = self.nodes.get(&state).filter(|node| node.branch == branch) else { break };
+            out.push(state);
+            at = node.parent;
+        }
+        out
     }
 
     /// Folds one verified entry in sequence order.
@@ -417,7 +453,12 @@ impl UndoTree {
                         pnode.children.push(entry.hash);
                     }
                 }
-                let came_from = self.head(&entry.branch).filter(|head| Some(*head) != parent);
+                let copies = self.copies_of(&entry.branch, command);
+                let came_from = match copies.last() {
+                    Some(first) => self.nodes.get(first).and_then(|node| node.parent),
+                    None => self.head(&entry.branch).filter(|head| Some(*head) != parent),
+                };
+                self.within.extend(copies);
                 if let Some(before) = came_from.and_then(|head| self.nodes.get_mut(&head)) {
                     before.promotions.push(entry.hash);
                 }
@@ -621,7 +662,8 @@ impl UndoTree {
         match child {
             Some(want) => {
                 let named = self.nodes.get(&want).ok_or(UndoError::UnknownState(want))?;
-                let follows = named.came_from.or(named.parent).is_some_and(|before| bases.contains(&before));
+                let follows = named.came_from.or(named.parent).is_some_and(|before| bases.contains(&before))
+                    && !self.within.contains(&want);
                 if bases.contains(&want) || !follows || !self.is_of(&want, branch) {
                     return Err(UndoError::NothingToRedo(format!(
                         "state {want} is not a child of current head {start} on branch {branch}"
@@ -667,9 +709,10 @@ impl UndoTree {
     }
 
     /// The states that a branch went on to from `node`. A promotion follows from the state that its branch had,
-    /// and not from the one that it brought.
+    /// and not from the one that it brought; its copies are no steps of their own.
     fn after<'a>(&'a self, node: &'a UndoNode) -> impl Iterator<Item = &'a Digest> {
-        node.children.iter().filter(|ch| !self.is_promotion(ch)).chain(&node.promotions)
+        let step = |ch: &&Digest| !self.is_promotion(ch) && !self.within.contains(*ch);
+        node.children.iter().filter(step).chain(&node.promotions)
     }
 
     /// The child of `state`, other than `not`, that `branch` came to last and that leads on.
@@ -832,6 +875,10 @@ where
 
         let entry = UndoEntry { seq, hash: Digest::from_bytes(hash.0), branch, logical_parent, kind };
         tree.apply(&entry)?;
+        if let Some(CValue::Str(from)) = o.get("promoted_from") {
+            let from = parse_digest(from).ok_or_else(|| UndoError::Tampered("bad promoted_from".into()))?;
+            tree.copies.insert(entry.hash, Digest::from_bytes(from.0));
+        }
         prev = hash;
         seq = seq.checked_add(1).ok_or_else(|| UndoError::Tampered("sequence overflow".into()))?;
     }

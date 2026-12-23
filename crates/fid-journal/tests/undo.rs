@@ -908,3 +908,61 @@ fn a_request_does_not_stop_the_undo_of_a_promotion() {
     let refused = UndoTree::fold(&first).unwrap().plan_undo("main", 1).unwrap_err();
     assert_eq!(refused.bus_code(), ("precondition", "false"));
 }
+
+/// AC-10, REQ-013: the copies of a rebased promotion and its entry are one step, for a tree that reads the rows of
+/// a real journal and for one that takes its headers.
+#[test]
+fn ac10_a_rebased_promotion_is_one_step() {
+    for class in [SideEffect::W2, SideEffect::W3] {
+        let (_dir, root, journal) = new_journal(&format!("rebased-{class}"));
+        let mut seq = 0;
+        let mut push = |mut draft: EntryDraft, copy: Option<(CanonDigest, CanonDigest)>| {
+            if let Some((from, entry)) = copy {
+                draft.promoted = Some(fid_journal::Promoted { from, entry });
+                let DraftBody::Command(c) = &mut draft.body else { panic!() };
+                c.replay = Some(Box::default());
+            }
+            seq += 1;
+            draft.time.utc = format!("2026-11-23T00:00:{seq:02}Z");
+            journal.append(AppendRequest::new(draft)).unwrap()
+        };
+        let w2 = SideEffect::W2;
+        let (own, promote) = ("agent/a/1", "journal.promote_branch");
+        let base = push(cmd_draft("main", None, "t.write", w2, 0), None);
+        let a1 = push(cmd_draft(own, Some(base), "t.write", class, 0), None);
+        let a2 = push(cmd_draft(own, Some(a1), "t.write", w2, 0), None);
+        let later = push(cmd_draft("main", Some(base), "t.write", w2, 0), None);
+        let c1 = push(cmd_draft("main", Some(later), "t.write", class, 0), Some((a2, a1)));
+        let c2 = push(cmd_draft("main", Some(c1), "t.write", w2, 0), Some((a2, a2)));
+        let done = push(cmd_draft("main", Some(c2), promote, w2, 0), None);
+        let after = push(cmd_draft("main", Some(done), "t.write", w2, 0), None);
+        drop(journal);
+
+        let store = Store::open(&root, OpenMode::Read).unwrap();
+        let rows = undo_store_upto(&store, STREAM, 100, is_undoable_policy).unwrap();
+        let mut headers = UndoTree::new();
+        Journal::visit_verified_store(&store, STREAM, |e| headers.apply_header(e.header(), is_undoable_policy))
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows, headers);
+        let at = |d: CanonDigest| Digest::from_bytes(d.0);
+        assert_eq!(rows.path(&at(after)).unwrap(), [base, later, c1, c2, done, after].map(at), "the state has them");
+        assert_eq!(rows.plan_undo("main", 1).unwrap().to, at(done));
+        if class == SideEffect::W3 {
+            assert_eq!(rows.plan_undo("main", 2).unwrap_err().bus_code(), ("precondition", "released_record"));
+            continue;
+        }
+        assert_eq!(rows.plan_undo("main", 2).unwrap().to, at(later));
+        assert_eq!(rows.plan_undo("main", 3).unwrap().to, at(base));
+        let mut back = rows;
+        let kind = UndoEntryKind::HeadMove { from: at(after), to: at(later) };
+        let hash = Digest::from_bytes([9; 32]);
+        let moved = UndoEntry { seq: 9, hash, branch: "main".into(), logical_parent: Some(at(later)), kind };
+        back.apply(&moved).unwrap();
+        assert_eq!(back.plan_redo("main", None, 1).unwrap().to, at(done));
+        assert_eq!(back.plan_redo("main", None, 2).unwrap().to, at(after));
+        assert_eq!(back.plan_redo("main", Some(at(done)), 1).unwrap().to, at(done));
+        let inside = back.plan_redo("main", Some(at(c1)), 1).unwrap_err();
+        assert_eq!(inside.bus_code(), ("precondition", "nothing_to_redo"));
+    }
+}

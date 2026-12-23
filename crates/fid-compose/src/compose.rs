@@ -534,6 +534,11 @@ impl Composition {
     }
 
     /// The inputs of every handler that this composition's host supplied and no entry holds.
+    /// What every record of this program says of the project and its rules.
+    fn replay_context(&self, namespace: Uuid) -> BTreeMap<String, String> {
+        [("namespace".to_string(), namespace.to_string()), (POLICY.to_string(), policy_rules())].into()
+    }
+
     fn host_gaps(&self) -> Vec<&'static str> {
         [
             (self.geometry_loader.is_some(), crate::observe::HOST_GEOMETRY),
@@ -777,8 +782,7 @@ impl Composition {
         for (id, _) in self.defs.iter().filter(|(_, def)| def.side_effect == SideEffect::W3) {
             bus.check_before_filing(CommandId::parse(id).map_err(|e| invariant(&e.to_string()))?)?;
         }
-        let context = [("namespace".to_string(), open.namespace.to_string()), (POLICY.to_string(), policy_rules())];
-        bus.set_replay_context(context.into());
+        bus.set_replay_context(self.replay_context(open.namespace));
         if let Some(opening) = &open.opening {
             bus.set_session_start(Arc::clone(opening) as Arc<dyn SessionStart>);
         }

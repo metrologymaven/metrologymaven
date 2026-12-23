@@ -21,7 +21,7 @@ use fid_canon::{CValue, Digest as EntryDigest};
 use fid_journal::branch::{
     BranchEvent, BranchName, Branches, EntryOrigin, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET,
 };
-use fid_journal::undo::{undo_store, UndoEntry, UndoTree, MAX_TREE_ENTRIES};
+use fid_journal::undo::{undo_store, UndoTree, MAX_TREE_ENTRIES};
 use fid_journal::{Field, HeaderBody, Journal, JournalError, VerifiedEntry, GENESIS_PREV};
 use fid_program::interp::links::identities;
 use fid_program::Uuid7;
@@ -205,8 +205,8 @@ impl Read {
         }
         let tree = self.tree.take().filter(|_| e.header().seq <= MAX_TREE_ENTRIES);
         self.tree = tree.and_then(|mut tree| {
-            let entry = UndoEntry::from_header(e.header(), |id, major| undoable.contains(&format!("{id}@{major}")));
-            tree.apply(&entry).ok().map(|()| tree)
+            let undoable = |id: &str, major| undoable.contains(&format!("{id}@{major}"));
+            tree.apply_header(e.header(), undoable).ok().map(|()| tree)
         });
         let branches = self.branches.take();
         self.branches = branches.and_then(|table| with_entry(table, e));

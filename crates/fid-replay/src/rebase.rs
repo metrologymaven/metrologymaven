@@ -15,7 +15,7 @@
 use crate::classify::ReplayOutcome;
 use crate::run::CancelCheck;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
-use fid_journal::undo::{UndoEntry, UndoTree};
+use fid_journal::undo::UndoTree;
 use fid_journal::{
     CommandDraft, CommandHeader, DraftBody, EntryDraft, EntryHeader, EventSource, Field, HeaderBody, OutputDigest,
     RecordedCall, ReplayRecord, TaggedDigest, VerifiedEntry, R1_RESULT_TAG,
@@ -74,7 +74,7 @@ impl History {
             self.origins.insert(types(&header.hash), self.origin(&copied));
         }
         let before = self.tree.head(&header.branch);
-        self.tree.apply(&UndoEntry::from_header(header, |_, _| false)).map_err(|e| damaged(e.detail()))?;
+        self.tree.apply_header(header, |_, _| false).map_err(|e| damaged(e.detail()))?;
         if matches!(header.body, HeaderBody::HeadMove(_)) {
             let seq = |d: &Digest| self.tree.node(d).map_or(0, |n| n.seq);
             let to = self.tree.head(&header.branch).map_or(0, |d| seq(&d));
@@ -95,7 +95,7 @@ impl History {
     }
 
     /// The commands that lead to `head`, oldest first.
-    fn path(&self, head: Option<&Digest>) -> Result<Vec<Digest>, RebaseError> {
+    pub fn path(&self, head: Option<&Digest>) -> Result<Vec<Digest>, RebaseError> {
         let Some(head) = head else { return Ok(Vec::new()) };
         self.tree.entry_path(*head).map_err(|e| RebaseError::Damaged(e.detail()))
     }
@@ -242,9 +242,15 @@ impl RebaseResult {
             || self.conflict.is_some()
     }
 
-    /// The digest of everything here but the drafts, whose result each step names. The confirmation of a
-    /// person names it, so that it holds for this list only.
+    /// The digest of [`RebaseResult::to_value`]. Whoever confirms a promotion names it, so that the
+    /// confirmation holds for this list only.
     pub fn digest(&self) -> Result<Digest, RebaseError> {
+        digest_of(&self.to_value())
+    }
+
+    /// Everything here but the drafts, whose result each step names: what a surface shows before somebody
+    /// confirms.
+    pub fn to_value(&self) -> CValue {
         let steps = self.steps.iter().map(|s| {
             object(vec![
                 ("after", hash(&s.after)),
@@ -280,7 +286,7 @@ impl RebaseResult {
             ])
         });
         let head = |d: &Option<Digest>| d.as_ref().map_or(CValue::Null, hash);
-        digest_of(&object(vec![
+        object(vec![
             ("ancestor", head(&self.ancestor)),
             ("conflict", conflict),
             ("kept", CValue::Arr(kept.collect())),
@@ -289,7 +295,7 @@ impl RebaseResult {
             ("steps", CValue::Arr(steps.collect())),
             ("taken", CValue::Arr(taken.collect())),
             ("target", head(&self.target)),
-        ]))
+        ])
     }
 }
 
@@ -364,7 +370,8 @@ fn digest_of(value: &CValue) -> Result<Digest, RebaseError> {
 struct Did<'a> {
     determinism: Determinism,
     events: &'a [CValue],
-    /// Empty if the handler made every event.
+    /// Empty if the handler made every event. The events of [`EventSource::BusRoute`] are left out: they made
+    /// the branch of an agent with its first command, and are nothing that the command did (D-126, 10).
     sources: &'a [EventSource],
     inputs: Vec<&'a TaggedDigest>,
     outputs: &'a [OutputDigest],
@@ -382,7 +389,10 @@ impl Did<'_> {
         });
         let inputs =
             self.inputs.iter().map(|i| object(vec![("digest", hash(&types(&i.digest))), ("tag", text(&i.tag))]));
-        let sources = if self.sources.iter().all(|s| *s == EventSource::Handler) { &[] } else { self.sources };
+        let routed = |n: usize| self.sources.get(n) == Some(&EventSource::BusRoute);
+        let events = self.events.iter().enumerate().filter(|(n, _)| !routed(*n)).map(|(_, e)| e.clone()).collect();
+        let sources: Vec<_> = self.sources.iter().filter(|s| **s != EventSource::BusRoute).collect();
+        let sources = if sources.iter().all(|s| **s == EventSource::Handler) { Vec::new() } else { sources };
         // Decisions and values; what it read is compared on its own.
         let given = ReplayRecord {
             decisions: self.record.decisions.clone(),
@@ -394,7 +404,7 @@ impl Did<'_> {
             ("algorithms", CValue::Arr(self.algorithms.iter().map(|a| text(a)).collect())),
             ("determinism", text(self.determinism.as_str())),
             ("event_sources", CValue::Arr(sources.iter().map(|s| text(s.as_str())).collect())),
-            ("events", CValue::Arr(self.events.to_vec())),
+            ("events", CValue::Arr(events)),
             ("given", given),
             ("inputs", CValue::Arr(inputs.collect())),
             ("outputs", CValue::Arr(outputs.collect())),
@@ -537,6 +547,8 @@ fn made<'a>(
         ("agent_coedited", draft.agent_coedited == header.agent_coedited),
         // Both come from the commit stage, and only for a promotion that a person has confirmed.
         ("human_assertion", draft.human_assertion.is_none()),
+        // The target is there, and an agent has its branch.
+        ("route", !new.event_sources.contains(&EventSource::BusRoute)),
         ("promoted", draft.promoted.is_none()),
     ];
     if let Some((what, _)) = checks.iter().find(|(_, fits)| !fits) {
