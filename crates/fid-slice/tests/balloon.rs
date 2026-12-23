@@ -33,8 +33,8 @@ const CALLOUTS: [(&str, bool); 15] = [
 
 const TABLE: &str = "\
 Balloon,Sheet,Zone,Characteristic,Type,Nominal,Lower limit,Upper limit,Limits are,Tolerance,Unit,Also required,Standards,Result,Result unit,Decision,Notes\r
-3,1,,,Diameter,12.00,-0.05,+0.05,deviation,,mm,,,,,not_evaluated,\r
-5,1,,,Length,45.00,-0.01,+0.02,deviation,,mm,,,,,not_evaluated,\r
+3,1,,,Diameter,12.00,-0.05,+0.05,deviation,,mm,,ASME (edition not stated),,,not_evaluated,\r
+5,1,,,Length,45.00,-0.01,+0.02,deviation,,mm,,ASME (edition not stated),,,not_evaluated,\r
 ";
 
 fn bracket() -> PathBuf {
