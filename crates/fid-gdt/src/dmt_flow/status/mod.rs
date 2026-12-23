@@ -48,8 +48,8 @@ mod register;
 mod verify;
 
 pub use command::{
-    command_def, export_rule_status, invoke_cli, invoke_mcp, replay_export, ExportContext, ExportEvent, Exported,
-    EXPORT_CLI, EXPORT_COMMAND, EXPORT_MCP,
+    command_def, export_for_project, export_rule_status, invoke_cli, invoke_mcp, prepare_rule_status, replay_export,
+    ExportContext, ExportEvent, Exported, EXPORT_CLI, EXPORT_COMMAND, EXPORT_MCP,
 };
 pub use inputs::{
     CoiInputs, JournalEntry, JournalExtract, Published, PublishedEntry, ReviewerCoi, TrustedRosters, Utc,

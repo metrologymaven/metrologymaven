@@ -90,6 +90,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = rules::command_defs()?;
     defs.extend(chars::spec::plan::command_defs()?);
     defs.extend(chars::cmds::command_defs()?);
+    defs.extend(chars::dprof::command::command_defs()?);
     defs.extend(resolve::command_defs()?);
     defs.extend([
         chars::list::command_def()?,

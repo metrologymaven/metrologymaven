@@ -20,6 +20,7 @@
 //!
 //! Nothing here panics; every failure is a [`DprofError`] with a stable code.
 
+pub mod command;
 pub mod event;
 pub mod ident;
 pub mod profile;

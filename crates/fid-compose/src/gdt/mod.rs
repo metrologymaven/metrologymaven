@@ -11,17 +11,20 @@ mod history;
 mod results;
 mod state;
 
-use crate::sources::ProjectParts;
+use crate::interop;
+use crate::sources::{ProjectParts, RevisionSource};
 use check::{readable, Check};
 use elements::{flat, Element};
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{
     Event, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
+use fid_bus::policy::fs::Roots;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_gdt::chars::cmds::{self, CreateEnv, GdtState, PlanIndex};
+use fid_gdt::chars::dprof::command::PUBLISHED_BY;
 use fid_gdt::chars::dprof::store::parse_principal;
-use fid_gdt::chars::dprof::{Branch, CharId, ProfileRef};
+use fid_gdt::chars::dprof::{self, Branch, CharId, DprofError, DprofEvent, PUBLISH_COMMAND, REPOINT_COMMAND};
 use fid_gdt::chars::list::LIST_CHARACTERISTICS_COMMAND;
 use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::qpid::QpidAssigner;
@@ -29,7 +32,8 @@ use fid_gdt::chars::record::decided::{self, RECORD_DECISION_COMMAND};
 use fid_gdt::chars::record::list::{self, LIST_RESULTS_COMMAND};
 use fid_gdt::chars::record::{self, ResultStore, GET_RESULT_COMMAND, GET_RESULT_MCP};
 use fid_gdt::chars::spec::{plan, PlanId, SetRequest, SET_COMMAND};
-use fid_gdt::decide::{decide, DecideRequest, DECIDE_COMMAND, MAX_BASIS_BYTES};
+use fid_gdt::decide::{decide, DecideRequest, DECIDE_COMMAND, MAX_BASIS_BYTES, RULE_FROM};
+use fid_gdt::dmt_flow::status::{self, EXPORT_COMMAND};
 use fid_gdt::drf::build::{self, BuildInputs, FeaturePoints, BUILD_COMMAND, GET_COMMAND};
 use fid_gdt::drf::datum::{self, active_label_pattern, FeatureType, DEFINE_COMMAND};
 use fid_gdt::evidence::{Evidence, JUDGED_ON, STATED_BY};
@@ -41,6 +45,7 @@ use fid_inbox::EntrySource;
 use fid_io_reg::Principal;
 use fid_project::{uuid_v7, Container, ContainerKind, Hierarchy, IdIndex, StageListing, Uuid};
 use fid_project_cmd::{BusView, SharedSource};
+use fid_registry::CommandDef;
 use fid_types::Digest;
 use history::{char_name, datum_name, times};
 use results::Placement;
@@ -53,8 +58,8 @@ pub(crate) use results::{catalog_row, checks_of, decided_on, has_record, is_deci
 pub use results::{project_result, project_results, ProjectResult, ProjectResults};
 pub(crate) use state::{is_check, EVENTS};
 
-/// The commands of `fid-gdt` that the project has no input for yet.
-pub(crate) const UNWIRED: [&str; 2] = ["check.eval_minmax@1", "gdt.export_rule_status@1"];
+/// The command of `fid-gdt` that the project has no input for yet.
+pub(crate) const UNWIRED: [&str; 1] = ["check.eval_minmax@1"];
 
 fn text(s: &str) -> CValue {
     CValue::Str(s.to_owned())
@@ -187,15 +192,22 @@ fn is_container(view: &BusView<'_>, id: &str, kind: ContainerKind) -> bool {
 /// ID alone is that of one characteristic of the project, so no plan has to be guessed without one.
 fn without_plan(view: &dyn StateView, params: &BTreeMap<String, CValue>) -> Result<Option<CValue>, BusError> {
     let Some(CValue::Str(given)) = params.get("char") else { return Ok(None) };
-    let Some((plan, char)) = given.split_once('/') else { return Ok(None) };
-    let state = State::read(view)?;
+    if !given.contains('/') {
+        return Ok(None);
+    }
+    Ok(Some(text(char_of(&State::read(view)?, given)?)))
+}
+
+/// The ID in `<plan>/<ID>`, which has to be in that plan, or the ID alone as it is.
+fn char_of<'a>(state: &State, given: &'a str) -> Result<&'a str, BusError> {
+    let Some((plan, char)) = given.split_once('/') else { return Ok(given) };
     let id = CharId::parse(char).ok_or_else(|| refuse("bad_params", "char"))?;
     let stored = state.gdt.get(Branch::Working, &id).ok_or_else(|| refuse("not_found", given))?;
     if stored.plan().as_str() != plan {
         let m = format!("characteristic {char} is of plan {}, not of plan {plan}", stored.plan().as_str());
         return Err(refuse("characteristic_of_another_plan", &m));
     }
-    Ok(Some(text(char)))
+    Ok(char)
 }
 
 /// The run that `active` stands for: that of the active stage.
@@ -211,6 +223,16 @@ fn active_run(
     let found = stages.stages.iter().find(|s| s.id() == stages.active_stage);
     let run = found.ok_or_else(|| refuse("run_not_found", "no stage of a run is active; name the run"))?.run();
     Ok(Some(text(&run.to_string())))
+}
+
+/// The profile `given` with its digest, if the project has that version and `given` leaves the digest out.
+fn with_digest(state: &State, given: &str) -> String {
+    let mut held = state.gdt.dprof.profiles();
+    let same = |p: &&_| {
+        let p: &fid_gdt::chars::dprof::StoredProfile = p;
+        p.selectable_on(Branch::Working) && p.doc().profile().id().to_string() == given
+    };
+    held.find(same).map_or_else(|| given.to_owned(), |p| p.reference().to_string())
 }
 
 /// Who makes a call, in words. The name of an assistant is what its program says of itself, and only
@@ -237,6 +259,11 @@ struct Call<'a> {
     ids: &'a SharedSource,
     entries: &'a dyn EntrySource,
     tree: Option<&'a crate::TreeSnapshot>,
+    /// For the commands that read or write a file: the approved folders, and what their rules need.
+    roots: &'a Roots,
+    revisions: Option<&'a dyn RevisionSource>,
+    def: &'a CommandDef,
+    ctx: &'a HandlerCtx,
 }
 
 type Reply = Result<(Vec<Event>, CValue), BusError>;
@@ -295,6 +322,9 @@ struct Adapter {
     entries: Arc<dyn EntrySource>,
     /// The tree of the project; absent only when checking coverage.
     tree: Option<crate::TreeSnapshot>,
+    roots: Arc<Roots>,
+    revisions: Option<Arc<dyn RevisionSource>>,
+    def: CommandDef,
 }
 
 impl Adapter {
@@ -321,7 +351,23 @@ impl Adapter {
         }
         let (ids, entries, tree) = (&self.ids, &*self.entries, self.tree.as_ref());
         let who = who(c.principal(), principal);
-        let call = Call { view, params, principal, who, dry_run, namespace: self.namespace, ids, entries, tree };
+        let (namespace, roots, def) = (self.namespace, &*self.roots, &self.def);
+        let revisions = self.revisions.as_deref();
+        let call = Call {
+            view,
+            params,
+            principal,
+            who,
+            dry_run,
+            namespace,
+            ids,
+            entries,
+            tree,
+            roots,
+            revisions,
+            def,
+            ctx: c,
+        };
         let (events, result) = call.run(&self.command)?;
         Ok(HandlerOutcome::with_result(events, Some(wire(&result)?)))
     }
@@ -358,7 +404,10 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
             continue;
         }
         let (ids, entries, tree) = (Arc::clone(&parts.ids), Arc::clone(&parts.entries), parts.tree.clone());
-        set.register(def, Box::new(Adapter { command, namespace: parts.namespace, ids, entries, tree }))?;
+        let (namespace, roots) = (parts.namespace, Arc::clone(&parts.free.roots));
+        let revisions = parts.revisions.clone();
+        let adapter = Adapter { command, namespace, ids, entries, tree, roots, revisions, def: def.clone() };
+        set.register(def, Box::new(adapter))?;
     }
     Ok(())
 }
@@ -370,6 +419,9 @@ impl Call<'_> {
             rules::ADOPT_COMMAND => self.adopt_rules(),
             SET_COMMAND => self.set_spec(false),
             plan::SET_PLAN_COMMAND => self.set_spec(true),
+            PUBLISH_COMMAND => self.publish_profile(),
+            REPOINT_COMMAND => self.repoint_profile(),
+            EXPORT_COMMAND => self.export_rules(),
             cmds::CREATE_COMMAND => self.create(),
             cmds::EDIT_COMMAND => self.edit(),
             LIST_CHARACTERISTICS_COMMAND => self.list_characteristics(),
@@ -484,17 +536,7 @@ impl Call<'_> {
         // An edition is written `y14.5-2018` in a profile and `y14.5:2018` in the name of a standard.
         let usual = of_rules.profile().edition().as_str().replacen('-', ":", 1);
         let usual = format!("std:asme:{usual}");
-        let full = match ProfileRef::parse(given) {
-            Some(_) => given.to_owned(),
-            None => {
-                let mut held = state.gdt.dprof.profiles();
-                let found = held.find(|p| {
-                    p.selectable_on(Branch::for_principal(self.principal))
-                        && p.doc().profile().id().to_string() == given
-                });
-                found.map_or_else(|| given.to_owned(), |p| p.reference().to_string())
-            }
-        };
+        let full = with_digest(&state, given);
         let standards: Vec<&str> = match self.params.get("standards") {
             Some(CValue::Arr(a)) => {
                 a.iter().filter_map(|s| if let CValue::Str(s) = s { Some(s.as_str()) } else { None }).collect()
@@ -534,6 +576,135 @@ impl Call<'_> {
         ]);
         events.push(self.journaled(command, &event, obj([]))?);
         Ok((events, result))
+    }
+
+    /// `gdt.publish_defaults_profile@1`. The journal keeps the profile itself, so the file is read only now.
+    fn publish_profile(&self) -> Reply {
+        let mut state = State::read(self.view)?;
+        state.need_rules()?;
+        let before = state.gdt.dprof.clone();
+        let file = interop::file(self.roots, self.ctx, self.def, "file", self.str("file")?)?;
+        let roots = interop::root_set(self.roots)?;
+        let refused = |e: DprofError| refuse(e.code(), &e);
+        let vocabulary = state.rules.vocabulary();
+        let done =
+            dprof::publish_defaults_profile(&mut state.gdt.dprof, &roots, self.principal, &file, vocabulary, false)
+                .map_err(refused)?;
+        let reference = done.reference().clone();
+        // The same profile can have come from somebody else, or with the rules.
+        let there = before.resolve(Branch::Working, &reference).is_ok();
+        let mut events = Vec::new();
+        if let (Some(DprofEvent::Publish(event)), false) = (done.event(), there) {
+            // One version never has two contents, whoever comes with the second.
+            state.offer(event).map_err(|e| refuse("profile_immutable", &e))?;
+            let doc = state.gdt.dprof.resolve(Branch::Working, &reference).map_err(refused)?;
+            let context = obj([(state::PROFILE, parsed(doc.doc().canonical())?)]);
+            let record = DprofEvent::Publish(event.clone()).canonical_bytes().map_err(refused)?;
+            events.push(self.journaled(PUBLISH_COMMAND, &record, context)?);
+        }
+        // Whoever published it first did, and what no event published came with the rules.
+        let mut by = there.then(|| state.rules_by.clone()).flatten().unwrap_or_else(|| self.who.clone());
+        let name = reference.to_string();
+        for (_, event) in self.view.project_events().iter().filter(|_| there) {
+            if event.type_id().as_str() == PUBLISH_COMMAND {
+                let (record, context) = unwrap(event.body())?;
+                if text_of(record, "ref") == Some(name.as_str()) {
+                    let kind = text_of(record, "principal").and_then(parse_principal);
+                    by = state::who_did(context, kind.unwrap_or(Principal::Script));
+                    break;
+                }
+            }
+        }
+        let result = obj([
+            ("defaults_profile", text(&name)),
+            ("dry_run", CValue::Bool(self.dry_run)),
+            ("interpretation", text("provisional")),
+            (PUBLISHED_BY, text(&by)),
+            ("status", text(if there { "existing" } else { "created" })),
+        ]);
+        Ok((events, result))
+    }
+
+    fn repoint_profile(&self) -> Reply {
+        let mut state = State::read(self.view)?;
+        let Some(CValue::Arr(given)) = self.params.get("chars") else {
+            return Err(refuse("bad_params", "chars must be a list"));
+        };
+        let mut chars = Vec::with_capacity(given.len());
+        for char in given {
+            let CValue::Str(char) = char else { return Err(refuse("bad_params", "chars must be a list of texts")) };
+            chars.push(char_of(&state, char)?);
+        }
+        let to = with_digest(&state, self.str("to")?);
+        let gdt = &mut state.gdt;
+        let done = gdt
+            .specs
+            .repoint_defaults_profile(&mut gdt.dprof, self.principal, &chars, &to, false)
+            .map_err(|e| refuse(e.code(), &e))?;
+        let event = done.event().ok_or_else(|| failed("event", "none"))?;
+        let event = event.canonical_bytes().map_err(|e| failed("event", &e))?;
+        let result = obj([
+            ("changes", CValue::Arr(done.changes().iter().map(dprof::Change::to_cvalue).collect())),
+            ("defaults_profile", text(&to)),
+            ("dry_run", CValue::Bool(self.dry_run)),
+        ]);
+        Ok((vec![self.journaled(REPOINT_COMMAND, &event, obj([]))?], result))
+    }
+
+    /// `gdt.export_rule_status@1`: the rules and profiles that came into the project, up to an entry of its journal.
+    fn export_rules(&self) -> Reply {
+        let (head, then) = match self.params.get("at") {
+            Some(CValue::Str(at)) => {
+                let missing = || refuse("not_found", &format!("the project has no journal entry {at}"));
+                let head = Digest::parse(at).map_err(|_| missing())?;
+                if times([head].into(), self.entries)?.is_empty() {
+                    return Err(missing());
+                }
+                let source = self.revisions.ok_or_else(|| failed("journal", "no project history"))?;
+                (head, Some(source.revision(head)?))
+            }
+            _ => (Digest::from_bytes(self.view.head().0), None),
+        };
+        let view: &dyn StateView = match &then {
+            Some(then) => &*then.view,
+            None => self.view,
+        };
+        State::read(view)?.need_rules()?;
+        let mut taken = Vec::new();
+        for (hash, event) in view.project_events() {
+            let command = event.type_id().as_str();
+            if [rules::ADOPT_COMMAND, PUBLISH_COMMAND].contains(&command) {
+                taken.push((Digest::from_bytes(hash.0), command, unwrap(event.body())?.0.clone()));
+            }
+        }
+        // The file says up to which entry the project was read.
+        if taken.last().is_none_or(|(hash, ..)| *hash != head) {
+            taken.push((head, "project", obj([])));
+        }
+        let when = times(taken.iter().map(|(hash, ..)| *hash).collect(), self.entries)?;
+        // The clock of a computer can go back, and what is later in the journal is later.
+        let mut last = "";
+        let mut entries = Vec::new();
+        for (hash, command, record) in &taken {
+            let utc = when.get(hash).ok_or_else(|| failed("journal", "an entry without its time"))?;
+            // Whole seconds are what the file has.
+            let utc = utc.get(..19).ok_or_else(|| failed("journal", "an entry with a time of another form"))?;
+            last = if utc > last { utc } else { last };
+            let by = text_of(record, "principal").unwrap_or("script");
+            entries.push(obj([
+                ("command", text(command)),
+                ("hash", text(hash.as_str())),
+                ("principal", obj([("id", text(by)), ("kind", text(by))])),
+                ("record", record.clone()),
+                ("utc", text(&format!("{last}Z"))),
+            ]));
+        }
+        let out = interop::file(self.roots, self.ctx, self.def, "out", self.str("out")?)?;
+        let done =
+            status::export_for_project(&interop::root_set(self.roots)?, self.principal, &out, entries, self.dry_run)
+                .map_err(|e| refuse(e.code(), &e))?;
+        let record = done.event.canonical_bytes().map_err(|e| failed("event", &e))?;
+        Ok((vec![self.journaled(EXPORT_COMMAND, &record, obj([]))?], done.result()))
     }
 
     fn create(&self) -> Reply {
@@ -1030,17 +1201,30 @@ impl Call<'_> {
         if changed {
             notice.push("the tolerance was changed after the check; the decision is made with the new one".to_owned());
         }
-        if self.view.project_events().iter().any(|(_, e)| e.type_id().as_str().starts_with("decide.")) {
-            notice.push(
-                "this project has rules that were bound with the decide commands; they were not compared with the rule named here"
-                    .to_owned(),
-            );
-        }
+        let bound = crate::decisions::rule_in_force(self.view, &char_name(stored.plan().as_str(), id.as_str()))?;
+        let named = self.params.contains_key("rule").then(|| self.str("rule")).transpose()?;
+        let (rule, rule_from) = match (named, bound) {
+            (None, Some((rule, from))) => (rule, from),
+            (None, None) => {
+                let m = "no decision rule was chosen for this characteristic, its plan or the project; name one in rule, for example dr:guard-band(r=1)@1";
+                return Err(refuse("rule_missing", m));
+            }
+            (Some(named), bound) => {
+                let from = "named with the decision".to_owned();
+                match bound {
+                    Some((rule, given)) if rule != named => notice.push(format!(
+                        "the decision was made with {named}, which was named with it; the rule of this characteristic is {rule} ({given})"
+                    )),
+                    _ => {}
+                }
+                (named.to_owned(), from)
+            }
+        };
         let (result, proof, _) = self.again(&found)?;
         let (value, _) = fid_gdt::value_of(&result).ok_or_else(|| failed("result", "no value"))?;
         let bonus = fid_gdt::loc::bonus_of(&result);
         let req = DecideRequest {
-            rule: self.str("rule")?,
+            rule: &rule,
             expanded_uncertainty: self.quantity("expanded_uncertainty")?,
             coverage_factor: self.number("coverage_factor")?,
             basis: self.str("basis")?,
@@ -1066,6 +1250,7 @@ impl Call<'_> {
             }
             o.insert(rules::ACCEPTED_BY.to_owned(), accepted_by(&state));
             o.insert("point_error_basis".to_owned(), basis.map_or(CValue::Null, text));
+            o.insert(RULE_FROM.to_owned(), text(&rule_from));
             o.insert("stage".to_owned(), text(&found.stage));
         }
         let piece = results::stage_label(self.view, &found.stage);

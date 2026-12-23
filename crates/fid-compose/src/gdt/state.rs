@@ -13,11 +13,14 @@ use fid_bus::handler::{Event, EventType, StateView};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_gdt::chars::cmds::{self, GdtState};
 use fid_gdt::chars::dprof::store::parse_principal;
-use fid_gdt::chars::dprof::{Branch, CharId, ProfileContent};
+use fid_gdt::chars::dprof::{
+    Branch, CharId, DprofError, DprofEvent, ProfileContent, PublishEvent, PUBLISH_COMMAND, REPOINT_COMMAND,
+};
 use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::record::{ResultStore, RunId};
 use fid_gdt::chars::spec::{plan, SET_COMMAND};
 use fid_gdt::conform::Who;
+use fid_gdt::dmt_flow::status::EXPORT_COMMAND;
 use fid_gdt::drf::build::{DrfEvent, DrfStore, BUILD_COMMAND};
 use fid_gdt::drf::datum::{self, DatumModel, DEFINE_COMMAND};
 use fid_gdt::rules::{self, RuleSet};
@@ -48,9 +51,15 @@ pub(crate) const EVENTS: &[&str] = &[
     "gdt.create_characteristic@1",
     "gdt.define_datum@1",
     "gdt.edit_characteristic@1",
+    "gdt.export_rule_status@1",
+    "gdt.publish_defaults_profile@1",
+    "gdt.repoint_defaults_profile@1",
     "gdt.set_governing_spec@1",
     "gdt.set_plan_spec@1",
 ];
+
+/// Where the context of a published profile has the profile.
+pub(super) const PROFILE: &str = "profile";
 
 /// Those that change what a check asks for.
 const CHANGES: [&str; 4] = [cmds::CREATE_COMMAND, cmds::EDIT_COMMAND, SET_COMMAND, DEFINE_COMMAND];
@@ -78,7 +87,19 @@ pub(super) struct State {
     theirs: BTreeMap<String, String>,
 }
 
-/// Profiles come into a project only with the rules, never by an event of their own.
+/// The profile that comes with the event that published it, under the keys of the rules of that time.
+struct OneProfile {
+    content: Vec<u8>,
+    vocabulary: Digest,
+}
+impl ProfileContent for OneProfile {
+    fn content(&self, digest: &Digest) -> Option<(&[u8], &Digest)> {
+        let same = fid_canon::digest_bytes(&self.content).0 == digest.to_bytes();
+        same.then_some((self.content.as_slice(), &self.vocabulary))
+    }
+}
+
+/// No other event needs a profile that the project does not have.
 struct NoProfiles;
 impl ProfileContent for NoProfiles {
     fn content(&self, _: &Digest) -> Option<(&[u8], &Digest)> {
@@ -117,6 +138,31 @@ pub(super) fn feature_type_of(record: &CValue) -> Option<(&str, &str, Vec<&str>)
 }
 
 impl State {
+    /// Takes a published profile in, so that everybody can use it at once, whoever published it (D-072). The
+    /// record of it says who.
+    fn published(&mut self, record: &CValue, profile: &CValue) -> Result<(), BusError> {
+        let wrong = |e: &dyn std::fmt::Display| failed(PUBLISH_COMMAND, e);
+        let content = to_canonical_bytes(profile).map_err(|e| wrong(&e))?;
+        let vocabulary = self.rules.vocabulary();
+        let given = OneProfile { content, vocabulary: *vocabulary.digest() };
+        let bytes = to_canonical_bytes(record).map_err(|e| wrong(&e))?;
+        if cmds::step(&mut self.gdt, &bytes, &given, vocabulary) != fid_replay::ReplayOutcome::Identical {
+            return Err(wrong(&"the journal does not give this event again"));
+        }
+        let DprofEvent::Publish(event) = DprofEvent::from_canonical_bytes(&bytes).map_err(|e| wrong(&e))? else {
+            return Err(wrong(&"not a published profile"));
+        };
+        self.offer(&event).map_err(|e| wrong(&e))
+    }
+
+    /// Lets the characteristics of the project use the profile of `event`.
+    pub fn offer(&mut self, event: &PublishEvent) -> Result<(), DprofError> {
+        if event.branch() == Branch::Working {
+            return Ok(());
+        }
+        self.gdt.dprof.adopt(event.reference())
+    }
+
     /// The state after every event of `view`.
     pub fn read(view: &dyn StateView) -> Result<State, BusError> {
         State::until(view, view.project_events().len())
@@ -158,7 +204,14 @@ impl State {
     }
 
     fn apply(&mut self, kind: &str, body: &CValue, entry: Digest) -> Result<(), BusError> {
+        // It changes nothing in the project.
+        if kind == EXPORT_COMMAND {
+            return Ok(());
+        }
         let (record, context) = unwrap(body)?;
+        if kind == PUBLISH_COMMAND {
+            return self.published(record, part(context, PROFILE)?);
+        }
         let (mut record, layered) = one_layer(record);
         if layered && CHANGES.contains(&kind) {
             self.history.hidden += 1;
@@ -217,6 +270,22 @@ impl State {
                 let after = new.characteristic();
                 self.history.note(name.clone(), author, whole, old.as_ref(), &after.to_value());
                 self.history.compare(&name, after);
+                Ok(())
+            }
+            REPOINT_COMMAND => {
+                identical(cmds::step(&mut self.gdt, &bytes, &NoProfiles, self.rules.vocabulary()))?;
+                let CValue::Arr(changes) = part(record, "changes")? else {
+                    return Err(failed(kind, &"no changes"));
+                };
+                for change in changes {
+                    let id = text_of(change, "char").and_then(CharId::parse);
+                    let id = id.ok_or_else(|| failed(kind, &"no ID"))?;
+                    let Some(of) = self.gdt.get(Branch::Working, &id) else { continue };
+                    let name = char_name(of.plan().as_str(), id.as_str());
+                    let under = |v: &CValue| obj([("rules", obj([("defaults_profile", v.clone())]))]);
+                    let (old, new) = (under(part(change, "old")?), under(part(change, "new")?));
+                    self.history.note(name, author.clone(), false, Some(&old), &new);
+                }
                 Ok(())
             }
             SET_COMMAND => {

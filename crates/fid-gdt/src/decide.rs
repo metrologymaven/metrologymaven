@@ -437,9 +437,12 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
     ])
 }
 
-/// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label`, `run`, `stage`, its
-/// label and `point_error_basis`, and whether the decision is `stored`.
-const RESULT: [(&str, &[&str]); 29] = [
+/// Where the rule of a decision comes from, in words.
+pub const RULE_FROM: &str = "rule_from";
+
+/// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label`, `rule_from`, `run`, `stage`,
+/// its label and `point_error_basis`, and whether the decision is `stored`.
+const RESULT: [(&str, &[&str]); 30] = [
     ("advice", &["string", "null"]),
     ("basis", &["string"]),
     ("char", &["string"]),
@@ -462,6 +465,7 @@ const RESULT: [(&str, &[&str]); 29] = [
     ("probability_conforming", &["number", "null"]),
     ("reason", &["string", "null"]),
     ("rule", &["string"]),
+    (RULE_FROM, &["string"]),
     ("run", &["string"]),
     ("stored", &["boolean"]),
     ("stored_note", &["string"]),
@@ -505,7 +509,7 @@ fn shaped(
             schema
         }),
         ("point_error_basis", words(MAX_BASIS_BYTES, "Where the error of a point comes from, for example the test certificate of the machine and the temperature during the measurement. A recorded decision needs it.")),
-        ("rule", words(128, "The decision rule: dr:simple-acceptance@1 or dr:guard-band(r=1)@1. A rule on a probability gets no answer from a stated uncertainty.")),
+        ("rule", words(128, "The decision rule: dr:simple-acceptance@1 or dr:guard-band(r=1)@1. Without it, the one that the plan or the project has from decide.bind_rule (with plan_default) or decide.set_default_rule. A rule on a probability gets no answer from a stated uncertainty.")),
         ("run", words(128, "The inspection run.")),
         ("stage", words(128, "The stage whose result it is, which is one piece. It can be left out when one piece has a result, or for the active stage.")),
         (
@@ -546,7 +550,7 @@ fn shaped(
         id,
         title,
         description,
-        params: object(strs(&["basis", "char", "coverage_factor", "expanded_uncertainty", "rule", "run"]), params),
+        params: object(strs(&["basis", "char", "coverage_factor", "expanded_uncertainty", "run"]), params),
         result: object(
             CValue::Arr(
                 RESULT.iter().map(|(k, _)| *k).chain(crate::piece_schemas().map(|(k, _)| k)).map(text).collect(),

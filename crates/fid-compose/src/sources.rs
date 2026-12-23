@@ -268,7 +268,6 @@ pub const HANDLER_SOURCES: [HandlerSource; 46] = [
 pub const UNWIRED: &[(&str, &str)] = &[
     ("check.eval_minmax@1", "no value set adapter yet"),
     ("device.show_devices@1", "no handler in fid-hal-runtime"),
-    ("gdt.export_rule_status@1", "no rule review journal adapter yet"),
     ("geo.apply_transform@1", "no handler in fid-geo-cmd"),
     ("geo.build_index@1", "no handler in fid-geo-cmd"),
     ("geo.combine_selection@1", "no handler in fid-geo-cmd"),

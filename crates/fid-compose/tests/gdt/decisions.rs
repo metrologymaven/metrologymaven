@@ -186,3 +186,39 @@ fn a_script_records_under_its_own_name() {
     assert_eq!(id(one, "one_setup_stated_by"), "script");
     assert!(marks(row).contains(&"one_setup_by_script".to_owned()));
 }
+
+/// Without a rule in the call, the default of the plan counts, and the answer says so and who gave it.
+#[test]
+fn the_default_rule_of_the_plan_counts_where_none_is_named() {
+    let c = case("gdt-dec-bound");
+    let mut t = open(&c.base, false);
+    let open_rule: Vec<_> = deciding(&c.char, &c.run).into_iter().filter(|(k, _)| *k != "rule").collect();
+    // The commands for rules know a plan as soon as one of its runs has a stage.
+    ok(&mut t, "project.add_stage@1", &[("run", s(&c.run)), ("label", s("1"))]);
+    ok(&mut t, "decide.bind_rule@1", &[("plan", s(&c.plan)), ("plan_default", CValue::Bool(true)), ("rule", s(GUARD))]);
+    drop(t);
+    let mut t = open(&c.base, true);
+    c.check(&mut t);
+    let kept = ok(&mut t, RECORD, &open_rule);
+    assert_eq!(id(&kept, "rule"), GUARD);
+    let from = id(&kept, "rule_from");
+    assert!(from.starts_with("the default of the plan, by a script"), "{from}");
+    // The same limits as with the rule named, and no word about another one.
+    let named = ok(&mut t, "check.decide_result@1", &under(&c, GUARD));
+    assert_eq!(id(&named, "rule_from"), "named with the decision");
+    let about = |v: &CValue| array(v, "notice").iter().filter(|l| format!("{l:?}").contains("rule")).count();
+    for k in ["outcome", "upper_limit", "expanded_uncertainty"] {
+        assert_eq!(member(&kept, &[k]), member(&named, &[k]), "{k}");
+    }
+    assert_eq!((about(&kept), about(&named)), (0, 0));
+    // Another rule can be named, and the answer says that it is another one.
+    let other = ok(&mut t, "check.decide_result@1", &under(&c, "dr:simple-acceptance@1"));
+    assert_eq!((id(&other, "rule"), about(&other)), ("dr:simple-acceptance@1".into(), 1));
+
+    // Where nobody gave one, the answer says what to do.
+    let c = case("gdt-dec-unbound");
+    let mut t = open(&c.base, true);
+    c.check(&mut t);
+    let open_rule: Vec<_> = deciding(&c.char, &c.run).into_iter().filter(|(k, _)| *k != "rule").collect();
+    refused(&mut t, RECORD, &open_rule, "rule_missing");
+}

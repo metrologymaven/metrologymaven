@@ -6,9 +6,11 @@ use super::{Reason, Status, StatusError, PROPOSE_COMMAND, REVIEW_COMMAND};
 use crate::chars::dprof::{Branch, DprofEvent, ProfileRef, PUBLISH_COMMAND};
 use crate::dmt_flow::roster::{ReviewerId, Roster};
 use crate::dmt_flow::state::{replay, replay_review, Decision, FlowError, Provenance, RecordedFlow, RowRevision};
+use crate::rules::{adopted as adopted_rules, ADOPT_COMMAND};
 use fid_bus::principal::PrincipalKind;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_gps::dmt::row::row_from_value;
+use fid_gps::dmt::row_content_digest;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -247,8 +249,11 @@ fn recorded(e: &JournalEntry) -> RecordedFlow {
 ///   `replay`, one entry at a time; an entry replay refuses, one naming a revision not yet
 ///   proposed, or one whose record date is not its entry's date is not applied and so never
 ///   counts.
-/// - `gdt.publish_defaults_profile@1` entries on the working branch add profiles; other
-///   commands are ignored.
+/// - `gdt.publish_defaults_profile@1` entries on the working branch add profiles. In a project they do whoever
+///   published them, and `author_kind` says who.
+/// - `gdt.adopt_rules@1` entries of a project add the rows of the adopted table, which an agent wrote and nobody
+///   reviewed, and their profile. A row that a later adoption changed gets another revision.
+/// - Other commands are ignored.
 ///
 /// `current` is the roster the register records as its own (`built_from.roster_digest`); each
 /// review is checked against the roster its record names, which must be in `trusted`.
@@ -272,7 +277,8 @@ pub fn build_register(
     };
 
     let mut rows: BTreeMap<&str, Vec<Group<'_>>> = BTreeMap::new();
-    let mut profiles: BTreeMap<String, (ProfileRef, &JournalEntry)> = BTreeMap::new();
+    let mut profiles: BTreeMap<String, (ProfileRef, &JournalEntry, PrincipalKind)> = BTreeMap::new();
+    let mut adopted: BTreeMap<String, Vec<(Digest, &JournalEntry)>> = BTreeMap::new();
     for e in entries {
         match e.command() {
             PROPOSE_COMMAND => {
@@ -293,7 +299,19 @@ pub fn build_register(
                     g.reviews.push(e);
                 }
             }
-            PUBLISH_COMMAND => add_profile(&mut profiles, e)?,
+            PUBLISH_COMMAND => add_profile(&mut profiles, e, !adopted.is_empty())?,
+            ADOPT_COMMAND => {
+                let set = adopted_rules(e.record()).map_err(|_| journal("bad_adoption"))?;
+                for (key, row) in set.table().rows() {
+                    let digest = row_content_digest(row).map_err(|_| journal("bad_row"))?;
+                    let of_key = adopted.entry(key.as_str().to_owned()).or_default();
+                    if of_key.last().is_none_or(|(d, _)| *d != digest) {
+                        of_key.push((digest, e));
+                    }
+                }
+                let profile = set.profile().reference();
+                profiles.entry(profile.id().to_string()).or_insert((profile, e, PrincipalKind::Agent));
+            }
             _ => {}
         }
     }
@@ -308,14 +326,35 @@ pub fn build_register(
             prev = Some(rev);
         }
     }
-    for (id, (r, e)) in profiles {
+    for (key, revisions) in adopted {
+        // The rows of a project are either adopted or proposed in it.
+        if rows.contains_key(key.as_str()) {
+            return Err(journal("adopted_and_proposed"));
+        }
+        for (i, (digest, e)) in revisions.iter().enumerate() {
+            let latest = i + 1 == revisions.len();
+            out.push(RuleStatusEntry {
+                rule: key.clone(),
+                kind: RuleKind::DmtRow,
+                revision: u32::try_from(i + 1).map_err(|_| journal("too_many_entries"))?,
+                revised_at: e.utc().clone(),
+                content_digest: *digest,
+                author_kind: PrincipalKind::Agent,
+                // The project evaluates with them, so they are no draft, and nobody reviewed them.
+                status: Status::Provisional,
+                reason: Some(if latest { Reason::AwaitingReview } else { Reason::Superseded }),
+                approvals: Vec::new(),
+            });
+        }
+    }
+    for (id, (r, e, author_kind)) in profiles {
         out.push(RuleStatusEntry {
             rule: id,
             kind: RuleKind::Profile,
             revision: 1,
             revised_at: e.utc().clone(),
             content_digest: *r.digest(),
-            author_kind: e.principal_kind(),
+            author_kind,
             status: Status::Provisional,
             reason: Some(Reason::NoSignoffPath),
             approvals: Vec::new(),
@@ -326,8 +365,9 @@ pub fn build_register(
 }
 
 fn add_profile<'a>(
-    profiles: &mut BTreeMap<String, (ProfileRef, &'a JournalEntry)>,
+    profiles: &mut BTreeMap<String, (ProfileRef, &'a JournalEntry, PrincipalKind)>,
     e: &'a JournalEntry,
+    project: bool,
 ) -> Result<(), StatusError> {
     let bytes = to_canonical_bytes(e.record()).map_err(|_| journal("bad_profile_event"))?;
     let DprofEvent::Publish(p) = DprofEvent::from_canonical_bytes(&bytes).map_err(|_| journal("bad_profile_event"))?
@@ -337,15 +377,16 @@ fn add_profile<'a>(
     if p.principal().as_str() != e.principal_kind().as_str() {
         return Err(journal("principal_kind"));
     }
-    if p.branch() != Branch::Working {
+    // A project adopts what an agent or a script publishes in the same step.
+    if p.branch() != Branch::Working && !project {
         return Ok(());
     }
     let id = p.reference().id().to_string();
     match profiles.get(&id) {
-        Some((r, _)) if r != p.reference() => Err(journal("profile_changed")),
+        Some((r, ..)) if r != p.reference() => Err(journal("profile_changed")),
         Some(_) => Ok(()),
         None => {
-            profiles.insert(id, (p.reference().clone(), e));
+            profiles.insert(id, (p.reference().clone(), e, e.principal_kind()));
             Ok(())
         }
     }

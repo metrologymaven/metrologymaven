@@ -20,6 +20,8 @@ mod doubt;
 mod one_state;
 #[path = "gdt/pieces.rs"]
 mod pieces;
+#[path = "gdt/profiles.rs"]
+mod profiles;
 
 use common::*;
 use fid_bus_api::PortKind;

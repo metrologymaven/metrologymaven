@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 112] = [
+const NEVER: [&str; 115] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -73,8 +73,11 @@ const NEVER: [&str; 112] = [
     "doctor.show_report",
     "gdt.adopt_rules",
     "gdt.edit_characteristic",
+    "gdt.export_rule_status",
     "gdt.list_characteristics",
     "gdt.list_results",
+    "gdt.publish_defaults_profile",
+    "gdt.repoint_defaults_profile",
     "gdt.set_governing_spec",
     "gdt.set_plan_spec",
     "mesh.check_defects",

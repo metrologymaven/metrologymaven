@@ -6,10 +6,10 @@
 //! [--json]` and MCP `gdt_export_rule_status` build the same parameters and call
 //! [`export_rule_status`].
 
-use super::inputs::{CoiInputs, JournalExtract, TrustedRosters};
+use super::inputs::{CoiInputs, JournalExtract, Published, TrustedRosters, JOURNAL_SCHEMA, PUBLISHED_SCHEMA};
 use super::register::{build_register, digest_of, RuleStatusRegister};
 use super::StatusError;
-use crate::dmt_flow::roster::Roster;
+use crate::dmt_flow::roster::{self, Roster};
 use fid_canon::{to_canonical_bytes, CValue, CanonError};
 use fid_io_reg::{AtomicWriter, Principal, RootSet, WriteOptions};
 use fid_registry::{CommandDef, DefError};
@@ -152,12 +152,8 @@ pub fn export_rule_status(
     out: &str,
     at: Option<Digest>,
 ) -> Result<Exported, StatusError> {
-    if out.len() > MAX_OUT_LEN || !is_json_name(out) {
-        return Err(bad("bad_out"));
-    }
-    let register = build_register(ctx.journal, at, ctx.current, ctx.trusted, ctx.coi)?;
-    let bytes = register.canonical_bytes()?;
-    let digest = digest_of(&bytes);
+    let made = prepare_rule_status(ctx, out, at)?;
+    let (bytes, digest) = (&made.bytes, made.event.register_digest);
     let denied = |e: fid_io_reg::IoError| StatusError::ExportRootDenied { reason: e.code() };
     let target = ctx.roots.resolve_export(principal, out).map_err(denied)?;
     let digest_target = ctx.roots.resolve_export(principal, &format!("{out}{DIGEST_SUFFIX}")).map_err(denied)?;
@@ -166,12 +162,23 @@ pub fn export_rule_status(
     let opts = WriteOptions::overwrite(false);
     let mut register_writer = AtomicWriter::create(target, opts).map_err(denied)?;
     let mut digest_writer = AtomicWriter::create(digest_target, opts).map_err(denied)?;
-    register_writer.write_bytes(&bytes).map_err(denied)?;
+    register_writer.write_bytes(bytes).map_err(denied)?;
     digest_writer.write_bytes(format!("{}\n", digest.as_str()).as_bytes()).map_err(denied)?;
     // The digest file is committed first: if the register's commit then fails, what is left
     // is a digest without a register, which no reader takes for a register.
     digest_writer.commit().map_err(denied)?;
     register_writer.commit().map_err(denied)?;
+    Ok(made)
+}
+
+/// What [`export_rule_status`] writes and journals, without writing anything.
+pub fn prepare_rule_status(ctx: &ExportContext<'_>, out: &str, at: Option<Digest>) -> Result<Exported, StatusError> {
+    if out.len() > MAX_OUT_LEN || !is_json_name(out) {
+        return Err(bad("bad_out"));
+    }
+    let register = build_register(ctx.journal, at, ctx.current, ctx.trusted, ctx.coi)?;
+    let bytes = register.canonical_bytes()?;
+    let digest = digest_of(&bytes);
     let built = register.built_from();
     let event = ExportEvent {
         journal_head: built.journal_head,
@@ -181,6 +188,31 @@ pub fn export_rule_status(
         out: out.to_owned(),
     };
     Ok(Exported { register, bytes, event })
+}
+
+/// [`export_rule_status`] for a project, whose rules were adopted and not reviewed in it. `entries` are those of
+/// `gdt-rowflow-journal/v1`. No reviewer is known to a project, so no rule can count as reviewed. A dry run writes
+/// nothing.
+pub fn export_for_project(
+    roots: &RootSet,
+    principal: Principal,
+    out: &str,
+    entries: Vec<CValue>,
+    dry_run: bool,
+) -> Result<Exported, StatusError> {
+    let bytes = |v: CValue| to_canonical_bytes(&v).map_err(|e| StatusError::RegisterUnreadable { reason: e.code() });
+    let journal = bytes(obj([("entries", CValue::Arr(entries)), ("schema", s(JOURNAL_SCHEMA))]))?;
+    let journal = JournalExtract::load(&journal)?;
+    let nobody = bytes(obj([("entries", CValue::Arr(Vec::new())), ("version", s(roster::FORMAT))]))?;
+    let nobody = Roster::load(&nobody).map_err(|e| StatusError::RosterUnreadable { reason: e.code() })?;
+    let published = bytes(obj([("entries", CValue::Arr(Vec::new())), ("schema", s(PUBLISHED_SCHEMA))]))?;
+    let trusted = Published::load(&published)?.trusted_rosters(Vec::new())?;
+    let ctx = ExportContext { roots, journal: &journal, current: &nobody, trusted: &trusted, coi: &CoiInputs::none() };
+    if dry_run {
+        prepare_rule_status(&ctx, out, None)
+    } else {
+        export_rule_status(&ctx, principal, out, None)
+    }
 }
 
 /// Exact replay of a recorded export event (D0): rebuilds the register at the event's journal
@@ -323,8 +355,9 @@ pub fn command_def() -> Result<CommandDef, DefError> {
         ("title", s("Export rule status")),
         (
             "description",
-            s("Builds the interpretation status register from the DMT workflow journal and writes it, with its \
-               digest, to an approved export root. Publishes facts; changes no status."),
+            s("Writes which evaluation rules and defaults profiles the project uses, each with its digest, who wrote \
+               it, since when, and whether an expert reviewed it, as a JSON file with a file of its digest beside it, \
+               to an approved folder. It changes nothing."),
         ),
         (
             "params_schema",
@@ -335,14 +368,20 @@ pub fn command_def() -> Result<CommandDef, DefError> {
                 (
                     "properties",
                     obj([
-                        ("at", digest_schema("Journal entry to build the register at; default the journal head.")),
+                        (
+                            "at",
+                            digest_schema("The journal entry up to which the project is read; without it, all of it."),
+                        ),
                         (
                             "out",
                             obj([
                                 ("type", s("string")),
                                 ("path_like", CValue::Bool(true)),
                                 ("x-extensions", strs(&["json"])),
-                                ("description", s("Export handle of the register file (a .json file).")),
+                                (
+                                    "description",
+                                    s("The file to write, which must not be there yet, such as root:work/rules.json."),
+                                ),
                             ]),
                         ),
                     ]),

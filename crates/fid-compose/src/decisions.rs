@@ -28,6 +28,7 @@ use fid_bus::handler::{
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_dec::resolve::RuleBook;
 use fid_dec::{DecCtx, DecError, DecEvent, DecJournal, Rules};
+use fid_kdec::rule::RuleRef;
 use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_project::{uuid_v7, Container, ObservationSource as _, SystemSource, Uuid};
 use fid_registry::{Catalogue, CommandDef};
@@ -35,7 +36,7 @@ use fid_replay::ReplayOutcome;
 use fid_types::Digest;
 use fid_unc::inputs::InputsError;
 use fid_unc::model_bind::{self, BindCtx, BindError, BindingEvent, ModelBindJournal, ModelBindings};
-use fid_unc::model_store::ModelStore;
+use fid_unc::model_store::{AuthorKind, ModelStore};
 use fid_unc::propagate::{self, Attached, CommitEvent, CommitJournal, PropagateCtx, PropagateError, PROPAGATE_COMMIT};
 use fid_unc::results::{
     split_plan, to_si, Basis, Characteristic, Quantity, Removed, ResultFacts, Results, ResultsError, Si,
@@ -784,6 +785,33 @@ fn rules(view: &dyn StateView) -> Result<Rules, BusError> {
         out.restore(&event).map_err(failed)?;
     }
     Ok(out)
+}
+
+/// The decision rule in force for the characteristic `id` of the plan, and in words who gave it to what. None is
+/// taken from the standard, because nobody has chosen that one.
+pub(crate) fn rule_in_force(view: &dyn StateView, id: &str) -> Result<Option<(String, String)>, BusError> {
+    let rules = rules(view)?;
+    let words = |rule: &RuleRef, what: &str, kind: AuthorKind, by: &str| {
+        let by = if by.is_empty() || by == kind.as_str() { String::new() } else { format!(" ({by})") };
+        let who = match kind {
+            AuthorKind::Human => "a person",
+            AuthorKind::Agent => "an assistant",
+            AuthorKind::Script => "a script",
+        };
+        (rule.to_string(), format!("{what}, by {who}{by}"))
+    };
+    for (bound, what) in [
+        (rules.of_characteristic(id), "bound to the characteristic"),
+        (rules.plan_default(id), "the default of the plan"),
+    ] {
+        if let Some(b) = bound {
+            return Ok(Some(words(&b.rule, what, b.author_kind, &b.by)));
+        }
+    }
+    Ok(rules
+        .tenant_default()
+        .zip(rules.tenant_author())
+        .map(|(rule, (kind, by))| words(rule, "the default of the project", *kind, by)))
 }
 
 /// The events of one call. The bus appends them after the handler, whole or not at all.
