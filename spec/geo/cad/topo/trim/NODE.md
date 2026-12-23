@@ -92,7 +92,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 ## Test fixtures
 
 - `plate_with_hole.json`, `cylinder_window.json`, `trim_polygons.json`, `sphere_seam_closed.json`, `sphere_cap.json` (with PCURVE's `cylinder_band.json` and `cylinder_capped.json`): analytic faces with exact-rational or closed-form answers from `make_trim_fixtures.py`. CC-BY-4.0.
-- `sides.json` from `make_side_fixtures.py`: 33 own shapes with faces on balls, tori, cylinders and cones, cut and measured by an independent program (Open CASCADE, a tool, never linked). `tests/topo_side.rs` holds the areas that TRIM gives against its areas. This is the check that does not rest on TRIM: a distance, a mesh or a section asks TRIM itself, so its agreement with TRIM proves nothing about the side. CC-BY-4.0.
+- `sides.json` from `make_side_fixtures.py`: 33 own shapes with faces on balls, tori, cylinders and cones, and the seven tori of `tools/real-parts/tori`, cut and measured by an independent program (Open CASCADE, a tool, never linked). `tests/topo_side.rs` holds the areas that TRIM gives against its areas. `tests/topo_trim_notch.rs` holds TRIM against the closed form of a torus with a notch over its seams, and `tools/cad-xcheck` does so for distances too. These are the checks that do not rest on TRIM: a distance, a mesh or a section asks TRIM itself, so its agreement with TRIM proves nothing about the side. CC-BY-4.0.
 
 ## Build prompt
 
