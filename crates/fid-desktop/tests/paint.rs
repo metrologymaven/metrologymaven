@@ -41,6 +41,7 @@ fn paint(size: [u32; 2], scale: f32, theme: ThemeId, dock: &DockTree, panels: &[
         whole: false,
         names: &[],
         originals: &BTreeMap::new(),
+        rest: None,
     };
     paint_window(
         &mut Fonts::bundled().unwrap(),

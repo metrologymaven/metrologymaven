@@ -151,6 +151,8 @@ pub struct Look<'a> {
     /// For the hint under the pointer: the technical words behind the plain ones, by what is shown, and what else
     /// there is to say about a control, by its ID.
     pub originals: &'a BTreeMap<String, String>,
+    /// What is at the place of the 3D view on which the pointer rests, in the pixels of the view.
+    pub rest: Option<(&'a str, [f32; 2])>,
 }
 
 /// What a window shows, from the bottom up.
@@ -472,9 +474,22 @@ impl Painter<'_> {
         let more = self.look.hover.and_then(|id| self.look.originals.get(id));
         let cut = self.cut.iter().rfind(|(r, _)| within(r)).map(|(_, text)| text);
         let Some(text) = more.or(cut).cloned() else { return };
+        self.hint(&text, at, window);
+    }
+
+    /// The words about the place on which the pointer rests, clear of the pointer.
+    fn rest(&mut self, window: Rect) {
+        let Some(((said, [x, y]), slot)) = self.look.rest.zip(self.viewports.first().map(|v| v.rect)) else { return };
+        let reach = (16. * self.dims.unit).round();
+        let at = Rect::new(slot.x + x + reach, slot.y + y - reach / 2., 1., reach * 1.5);
+        self.hint(said, at, window);
+    }
+
+    /// A text in a box below something, or above it where there is no room.
+    fn hint(&mut self, text: &str, at: Rect, window: Rect) {
         let d = self.dims;
         let most = (window.w - 4. * d.pad).max(0.);
-        let lines = self.fonts.lines(Face::Regular, d.font, &text, most);
+        let lines = self.fonts.lines(Face::Regular, d.font, text, most);
         let wide = lines.iter().map(|l| self.fonts.width(Face::Regular, d.font, l)).fold(0., f32::max).min(most);
         let (w, h) = (wide + 2. * d.pad, lines.len() as f32 * d.line + d.pad);
         let x = at.x.min(window.right() - w - d.pad).max(d.pad).round();
@@ -588,6 +603,7 @@ pub fn paint_window(
         p.canvas.frame(rect.inset(2. * dims.unit), dims.unit.max(1.), apart, window);
     }
     p.tip(window);
+    p.rest(window);
     if let Some((id, content, near, stands)) = notice {
         p.notice(id, content, near, stands, window);
     }

@@ -81,6 +81,10 @@ impl Person {
         self.event(xproto::BUTTON_RELEASE_EVENT, 1, [0, 0]);
         self.settle();
     }
+    /// Lets the pointer rest somewhere.
+    fn point(&self, x: i16, y: i16) {
+        self.event(xproto::MOTION_NOTIFY_EVENT, 0, [x, y]);
+    }
     fn code(&self, sym: u32) -> (u8, bool) {
         let key = self.keys.iter().find(|(s, _, _)| *s == sym).unwrap_or_else(|| panic!("no key for {sym:#x}"));
         (key.1, key.2)
@@ -297,6 +301,12 @@ fn ac22_from_an_empty_project_to_colours_and_back_again() {
     // And back to the whole part.
     person.click(690, 102);
     let whole = person.see("whole part", |s| shows_colours(s) && shows_key(s));
+
+    // Resting on the part is enough to read a value there.
+    person.point(middle[0] as i16 + 40, middle[1] as i16 + 40);
+    person.see("value under the pointer", |s| part(s, VIEW) != part(&whole, VIEW));
+    person.point(700, 20);
+    person.see("no value any more", |s| part(s, VIEW) == part(&whole, VIEW));
 
     // Whoever asks for it to be saved is told that it is.
     person.hold(Some(CONTROL), u32::from('s'));

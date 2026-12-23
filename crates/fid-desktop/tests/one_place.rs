@@ -751,3 +751,50 @@ fn the_part_stands_beside_the_key() {
         assert!(turned || f64::from(slot.x) + left >= f64::from(key.right()), "{left} {key:?}");
     }
 }
+
+/// Where the pointer rests on the part, a hint has the value or, without a comparison, the place. It selects
+/// nothing, writes nothing, and goes with the next move.
+#[test]
+fn the_place_under_a_resting_pointer_is_read() {
+    use fid_desktop::pointer::Pointer;
+    let (project, mut session, [target, a]) = opened("one-place-rest", ["block", "a"], |f| {
+        block(&f.join("block.3mf"), None);
+        block(&f.join("a.3mf"), Some(0.2));
+    });
+    let mut view = View3d::cpu();
+    let mut pointer = Pointer::default();
+    // The pointer goes to the middle of the view and stays there.
+    let mut rest = |session: &mut Session, name: &str| {
+        let shown = still(session, &mut view, [1280, 800]);
+        let slot = shown.frame.viewports[0].rect;
+        let at = [slot.x + slot.w * 0.7, slot.y + slot.h / 2.].map(f64::from);
+        pointer.moved([at[0] - 5., at[1]], Default::default(), session, &shown.frame);
+        assert_eq!(session.rest_said(), None);
+        pointer.moved(at, Default::default(), session, &shown.frame);
+        let start = std::time::Instant::now();
+        pointer.rested(session, &mut view, &shown.frame).unwrap();
+        println!("{name}: read in {:?}", start.elapsed());
+        let said = session.rest_said().map(str::to_string);
+        keep(name, &still(session, &mut view, [1280, 800]));
+        said
+    };
+    let before = (project.entries(), session.selection().clone());
+    let said = rest(&mut session, "one-place-rest-plain").unwrap();
+    assert!(said.contains(".3mf: x ") && said.ends_with(" mm"), "{said}");
+    assert_eq!((project.entries(), session.selection().clone()), before);
+
+    let by = fit(&mut session, &a, &target);
+    compare(&mut session, &a, &target, &by);
+    let before = (project.entries(), session.selection().clone());
+    let said = rest(&mut session, "one-place-rest").unwrap();
+    assert!(said.ends_with(" mm at the nearest measured point") && !said.contains("a.3mf"), "{said}");
+    assert_eq!((project.entries(), session.selection().clone()), before);
+    // The next place of the same part needs nothing to be read from the project again.
+    rest(&mut session, "one-place-rest-again").unwrap();
+    // A key ends it, and under a form nothing is read.
+    session.key(Key::Char('f'), Default::default());
+    assert_eq!(session.rest_said(), None);
+    session.settle();
+    session.open_form(&CommandId::parse(FIT).unwrap(), &BTreeMap::new());
+    assert_eq!(rest(&mut session, "one-place-rest-form"), None);
+}

@@ -9,6 +9,8 @@ use fid_shell::SelectMode;
 
 /// A pointer that moved less than this between press and release did not drag, in pixels.
 const CLICK_SLOP: f64 = 3.;
+/// How long a pointer stands still before the place under it is read, in milliseconds.
+pub const REST_MS: u64 = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -68,11 +70,19 @@ impl Pointer {
             session.drag(if pan { Drag::Pan } else { Drag::Orbit }, dx, dy);
             return if session.end_notice() { Redraw::All } else { Redraw::View };
         }
-        if session.set_hover(frame.hit(to[0] as f32, to[1] as f32)) {
+        if session.end_rest() | session.set_hover(frame.hit(to[0] as f32, to[1] as f32)) {
             Redraw::All
         } else {
             Redraw::Nothing
         }
+    }
+
+    /// The pointer has stood still for [`REST_MS`]: what is under it in the 3D view is read.
+    pub fn rested(&self, session: &mut Session, view: &mut View3d, frame: &Frame) -> Result<Redraw, DesktopError> {
+        if let (None, Some(at)) = (&self.press, self.in_view(session, frame)) {
+            session.rest(view, at)?;
+        }
+        Ok(if session.rest_said().is_some() { Redraw::All } else { Redraw::Nothing })
     }
 
     pub fn pressed(&mut self, button: Button, session: &Session, frame: &Frame) {
@@ -89,6 +99,7 @@ impl Pointer {
         frame: &Frame,
     ) -> Result<Redraw, DesktopError> {
         let Some(press) = self.press.take_if(|p| p.button == button) else { return Ok(Redraw::Nothing) };
+        session.end_rest();
         let far = (press.at[0] - self.at[0]).hypot(press.at[1] - self.at[1]) > CLICK_SLOP;
         // The next action ends what was said about the last one.
         let ended = session.end_notice();
@@ -121,7 +132,7 @@ impl Pointer {
     pub fn wheel(&mut self, lines: [f32; 2], mods: Mods, scale: f32, session: &mut Session, frame: &Frame) -> Redraw {
         if let Some(at) = self.in_view(session, frame) {
             session.zoom(f64::from(lines[1]), Some(at));
-            return Redraw::View;
+            return if session.end_rest() { Redraw::All } else { Redraw::View };
         }
         let [x, y] = self.at.map(|v| v as f32);
         let lines = if mods.shift { [lines[1], 0.] } else { lines.map(|v| v * 3.) };

@@ -42,6 +42,7 @@ impl Session {
     /// Acts on a key. Returns whether anything may have changed.
     pub fn key(&mut self, key: Key, mods: Mods) -> bool {
         // The next action ends what was said about the last one.
+        self.end_rest();
         let ended = self.end_notice();
         // Escape is meant for what lies on top, and not for the form under it.
         if ended && key == Key::Escape {

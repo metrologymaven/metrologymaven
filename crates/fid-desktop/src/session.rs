@@ -223,6 +223,8 @@ pub(crate) enum What {
     Create,
     /// A place was clicked, and its deviation is read.
     Place,
+    /// The pointer rests on a place.
+    Rest,
 }
 
 /// Other lines took the place of those that were pressed.
@@ -495,6 +497,9 @@ pub struct Session {
     mark: Option<Point>,
     /// The place that was clicked last, as it was read.
     clicked: Option<Read>,
+    /// Where in the 3D view the pointer rests, and what is said of that place.
+    resting: Option<[f64; 2]>,
+    rest: Option<(String, [f32; 2])>,
     /// The keys have asked for the place in the middle of the view.
     aimed: bool,
     /// The mapped elements that were left out of the last highlight.
@@ -776,6 +781,8 @@ impl Session {
             unseen: false,
             mark: None,
             clicked: None,
+            resting: None,
+            rest: None,
             aimed: false,
             search: None,
             wake: None,
@@ -1540,6 +1547,7 @@ impl Session {
         chrome.alone = !chrome.empty && listed == 1;
         self.revision += 1;
         drop(chrome);
+        self.end_rest();
         self.name_keys();
         self.extent = self.measure();
     }
@@ -1837,7 +1845,7 @@ impl Session {
             What::Command => true,
             What::View => w.since.elapsed().as_millis() > 400,
             // The start screen says it itself.
-            What::Look | What::Create | What::Place => false,
+            What::Look | What::Create | What::Place | What::Rest => false,
         });
         let shown = shown.map(|w| {
             let name = if w.what == What::View {
@@ -1886,6 +1894,7 @@ impl Session {
                 What::Look => any |= self.compare_head(&reply),
                 What::Create => self.created(&reply),
                 What::Place => self.placed(&reply),
+                What::Rest => self.rested(&reply),
                 What::Command => {
                     lock(&self.chrome).wait = false;
                     self.answered(&waited, &reply);
@@ -2185,7 +2194,7 @@ impl Session {
         // The place of the last click is not the one of this.
         self.unmark();
         if let Some((entity, id)) = hit.filter(|_| mode == SelectMode::Replace) {
-            self.read_place(entity, id, at);
+            self.read_place(entity, id, at, What::Place);
         }
         match hit.map(|(entity, _)| entity.to_string()) {
             // A range of rows has no meaning between points of a picture: Shift adds.
@@ -2220,8 +2229,44 @@ impl Session {
         Ok(true)
     }
 
-    /// Asks what is at a place that was clicked.
-    fn read_place(&mut self, entity: Uuid, id: Id, at: [f64; 2]) {
+    /// Reads the place on which the pointer rests, for a hint beside it. Nothing is selected and nothing is said.
+    /// It gives way to everything that someone asked for.
+    pub fn rest(&mut self, view: &mut View3d, at: [f64; 2]) -> Result<(), DesktopError> {
+        let gives_way = |w: &Waiting| matches!(w.what, What::Command | What::Place | What::Rest);
+        if self.dialog.is_some() || self.camera.anim.is_some() || self.waiting.iter().any(gives_way) {
+            return Ok(());
+        }
+        if let Some((entity, id)) = self.hit_at(view, at)? {
+            self.resting = Some(at);
+            self.read_place(entity, id, at, What::Rest);
+        }
+        Ok(())
+    }
+    /// The pointer went on, or the view did. Returns whether a hint was on show.
+    pub fn end_rest(&mut self) -> bool {
+        self.resting = None;
+        self.rest.take().is_some()
+    }
+    /// The hint at the place on which the pointer rests.
+    pub fn rest_said(&self) -> Option<&str> {
+        self.rest.as_ref().map(|(said, _)| said.as_str())
+    }
+    /// Takes what was read where the pointer rests. A fault is no news to whoever only moved the pointer.
+    fn rested(&mut self, reply: &Envelope) {
+        let Some(at) = self.resting else { return };
+        let Some(read) = reply.result.as_ref().and_then(Read::of) else { return };
+        let say = |id: &str, args: &Args| names::say(self.text.as_ref(), id, args);
+        let said = self.place_words(&read, true).unwrap_or_else(|| {
+            let name = names::path(&lock(&self.tree), &read.entity).unwrap_or_default();
+            let [x, y, z] = &read.coords;
+            let args = Args::new().with_text("x", x.as_str()).with_text("y", y.as_str()).with_text("z", z.as_str());
+            say("desktop.place.rest", &args.with_text("name", name).with_text("unit", read.unit.as_str()))
+        });
+        self.rest = Some((said, at.map(|v| v as f32)));
+    }
+
+    /// Asks what is at a place that was clicked, or on which the pointer rests.
+    fn read_place(&mut self, entity: Uuid, id: Id, at: [f64; 2], what: What) {
         let size = self.viewport.map(f64::from);
         let Some(hit) = place::hit(&self.scene, &self.camera.live, id, at, size) else { return };
         let mut args = BTreeMap::from([("entity".to_string(), CValue::Str(entity.to_string()))]);
@@ -2246,7 +2291,8 @@ impl Session {
         let reply = self.bus.submit(command.clone(), CValue::Obj(args));
         self.worker.later(false);
         match Worker::ticket(&reply) {
-            Some(ticket) => self.wait_for(ticket, command.as_str(), What::Place, false),
+            Some(ticket) => self.wait_for(ticket, command.as_str(), what, false),
+            None if what == What::Rest => self.rested(&reply),
             None => self.placed(&reply),
         }
     }
@@ -2277,7 +2323,7 @@ impl Session {
             let name = names::path(&lock(&self.tree), &read.entity).unwrap_or_default();
             names::say(self.text.as_ref(), "desktop.place.not_compared", &Args::new().with_text("name", name))
         };
-        if let Some(said) = self.place_words(&read).or_else(|| by_key.then(plain)) {
+        if let Some(said) = self.place_words(&read, false).or_else(|| by_key.then(plain)) {
             self.say(&said);
             let size = self.viewport.map(f64::from);
             let at = crate::worst::pixel(&self.camera.live, still, size);
@@ -2287,8 +2333,9 @@ impl Session {
         self.content += 1;
     }
 
-    /// The deviation at a place in a sentence; none without one.
-    fn place_words(&self, read: &Read) -> Option<String> {
+    /// The deviation at a place in a sentence; none without one. The `short` one is for a hint, which must not cover
+    /// much of the part: without the name, and with a tolerance only where there is one.
+    fn place_words(&self, read: &Read, short: bool) -> Option<String> {
         let deviation = read.deviation.as_ref()?;
         let say = |id: &str, args: &Args| names::say(self.text.as_ref(), id, args);
         let name = names::path(&lock(&self.tree), &read.entity).unwrap_or_default();
@@ -2298,13 +2345,19 @@ impl Session {
             return Some(say(id, &args));
         };
         let args = args.with_text("value", place::signed(value));
-        let id = if read.nearest { "desktop.place.nearest" } else { "desktop.place.here" };
+        let id = match (read.nearest, short) {
+            (true, false) => "desktop.place.nearest",
+            (false, false) => "desktop.place.here",
+            (true, true) => "desktop.place.short_nearest",
+            (false, true) => "desktop.place.short_here",
+        };
         let or = |side: &Option<String>| side.clone().unwrap_or_else(|| "...".into());
         let [lower, upper] = &deviation.limits;
         let limits = Args::new().with_text("lower", or(lower)).with_text("upper", or(upper));
         let limits = match deviation.inside {
             Some(true) => say("desktop.place.inside", &limits),
             Some(false) => say("desktop.place.outside", &limits),
+            None if short => return Some(say(id, &args)),
             None => say("desktop.key.no_limits", &Args::new()),
         };
         Some([say(id, &args), limits].join(". "))
@@ -2801,7 +2854,8 @@ impl Session {
             originals.extend(self.dialogs.originals(self.text.as_ref()));
         }
         let (hover, names) = (self.hover.as_deref(), &self.names);
-        let look = Look { tokens, scale, focus, hover, whole: self.whole, names, originals: &originals };
+        let rest = self.rest.as_ref().filter(|_| self.dialog.is_none()).map(|(said, at)| (said.as_str(), *at));
+        let look = Look { tokens, scale, focus, hover, whole: self.whole, names, originals: &originals, rest };
         let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
         let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
         let (near, stands) = {

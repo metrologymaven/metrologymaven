@@ -30,7 +30,7 @@ use fid_view::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::Instant,
 };
 
@@ -62,6 +62,7 @@ pub(crate) struct Interactive {
     poses: Arc<Poses>,
     nominal: Arc<nominal::Found>,
     imported: Arc<points::Imported>,
+    place: Mutex<Option<LastPlace>>,
 }
 pub(crate) fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
     let CValue::Obj(o) = p else { return Err(invalid("InvalidParams")) };
@@ -184,6 +185,9 @@ fn shown(
     }
     Ok(targets)
 }
+/// What the last readout was made from: the head of the history with the entries that name an element, and the element.
+type LastPlace = ((fid_canon::Digest, [Option<CValue>; 3]), Arc<fid_pick::Session>);
+
 impl Interactive {
     pub(crate) fn new(parts: &ProjectParts, tool: String, poses: Arc<Poses>) -> Self {
         Interactive {
@@ -198,6 +202,7 @@ impl Interactive {
             poses,
             nominal: Arc::default(),
             imported: Arc::default(),
+            place: Mutex::default(),
         }
     }
 
@@ -216,6 +221,27 @@ impl Interactive {
             .or_else(|| Digest::parse(source).ok())
             .map(Some)
             .ok_or_else(|| invalid("UnknownBranch"))
+    }
+
+    /// The same as [`Self::at_place`], kept for the next readout: a pointer that goes over a part asks for one place
+    /// after the other, and only a change of the project or another element makes it anew.
+    fn last_place(
+        &self,
+        state: &dyn StateView,
+        ctx: &HandlerCtx,
+        args: &BTreeMap<String, CValue>,
+    ) -> Result<Arc<fid_pick::Session>, HandlerError> {
+        let of = (state.head(), ["entity", "frame", "field"].map(|name| args.get(name).cloned()));
+        let kept = |place: &Mutex<Option<LastPlace>>| {
+            let place = place.lock().unwrap_or_else(PoisonError::into_inner);
+            place.as_ref().filter(|(was, _)| *was == of).map(|(_, session)| Arc::clone(session))
+        };
+        if let Some(session) = kept(&self.place) {
+            return Ok(session);
+        }
+        let session = Arc::new(self.at_place(state, ctx, args)?);
+        *self.place.lock().unwrap_or_else(PoisonError::into_inner) = Some((of, Arc::clone(&session)));
+        Ok(session)
     }
 
     /// What a readout of one element needs: its geometry, its name, the frame and its deviations.
@@ -544,7 +570,7 @@ impl Handler for Interactive {
             }
             "view_get_readout" => {
                 let CValue::Obj(args) = p.value() else { return Err(invalid("InvalidParams").into()) };
-                let session = self.at_place(state, c, args)?;
+                let session = self.last_place(state, c, args)?;
                 let value = session.invoke_mcp(&self.tool, p.value()).map_err(|e| invalid(&format!("{e:?}")))?;
                 Ok((vec![], Some(value)))
             }

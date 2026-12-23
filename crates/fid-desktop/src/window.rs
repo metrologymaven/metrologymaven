@@ -1,7 +1,7 @@
 //! The OS window and its event loop (REQ-VIZ.SHELL.DOCK.WINDOW-002, -004 .. -006, -008).
 use crate::input::{Key, Mods};
 use crate::paint::{Fonts, Frame};
-use crate::pointer::{Button, Pointer, Redraw};
+use crate::pointer::{Button, Pointer, Redraw, REST_MS};
 use crate::present::{CpuPresenter, GpuPresenter};
 use crate::session::{pixels, Session};
 use crate::still;
@@ -95,6 +95,8 @@ struct App {
     follows: bool,
     mods: Mods,
     pointer: Pointer,
+    /// When the pointer moved last, until what is under it was read.
+    moved_at: Option<Instant>,
     ticked: Instant,
     started: Instant,
     proxy: EventLoopProxy<Wake>,
@@ -141,6 +143,7 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
         follows: false,
         mods: Mods::default(),
         pointer: Pointer::default(),
+        moved_at: None,
         ticked: now,
         started: now,
         proxy: events.create_proxy(),
@@ -375,11 +378,32 @@ impl App {
     fn moved(&mut self, to: [f64; 2]) {
         let Some(frame) = &self.frame else { return };
         let what = self.pointer.moved(to, self.mods, &mut self.session, frame);
+        self.moved_at = Some(Instant::now());
         if let Some(shown) = &self.shown {
             let icon = if self.pointer.over_widget(frame) { CursorIcon::Pointer } else { CursorIcon::Default };
             shown.window.set_cursor(icon);
         }
         self.follow(what);
+    }
+
+    /// Reads what is under a pointer that stands still. Returns how long it has to stand still yet.
+    fn rest(&mut self) -> Option<Duration> {
+        let since = self.moved_at?;
+        let left = Duration::from_millis(REST_MS).saturating_sub(since.elapsed());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        // A picture that is not drawn yet is not what the person points at.
+        if self.dirty || self.follows || self.session.camera().anim.is_some() {
+            return Some(TICK);
+        }
+        self.moved_at = None;
+        let frame = self.frame.as_ref()?;
+        match self.pointer.rested(&mut self.session, &mut self.view, frame) {
+            Ok(what) => self.follow(what),
+            Err(e) => self.session.fail(e.code(), &e.to_string()),
+        }
+        None
     }
 
     fn button(&mut self, button: MouseButton, state: ElementState) -> Result<(), DesktopError> {
@@ -390,6 +414,8 @@ impl App {
             return Ok(());
         }
         let what = self.pointer.released(button, self.mods, &mut self.session, &mut self.view, frame)?;
+        // What the press has said stands where the hint would.
+        self.moved_at = None;
         self.follow(what);
         Ok(())
     }
@@ -438,7 +464,8 @@ impl App {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.touch(),
             WindowEvent::CursorMoved { position, .. } => self.moved([position.x, position.y]),
             WindowEvent::CursorLeft { .. } => {
-                if self.session.set_hover(None) {
+                self.moved_at = None;
+                if self.session.end_rest() | self.session.set_hover(None) {
                     self.touch();
                 }
             }
@@ -587,6 +614,7 @@ impl ApplicationHandler<Wake> for App {
             (_, true) => LOOK,
             _ => IDLE,
         };
+        let next = self.rest().map_or(next, |left| next.min(left));
         events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + next));
     }
 }
