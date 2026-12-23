@@ -41,7 +41,7 @@ The project's own `mpe-map/v1` table `mpe-map/cmm-tactile@0.1.0`: which terms of
 
 ## Acceptance criteria
 
-- **AC-1** Given the shipped program, when `unc.derive_instrument_model@1` runs dry with the table and a datasheet with invented values, then it gives a model that says `draft_map`; without the dry run it is refused with `map_not_reviewed`.
+- **AC-1** Given the shipped program, when `unc.derive_instrument_model@1` runs dry with the table and a datasheet with invented values, then it succeeds and the derived model is marked as one of a draft; without the dry run it is refused with `map_not_reviewed`.
 - **AC-2** Given the table, then the lint finds nothing and its terms are those that `UNC.INST.MPE.CMM.MODEL` names in its answer, with the same clauses.
 
 ## Design
@@ -62,6 +62,7 @@ Invented values in the tests.
 
 ## Open questions
 
+- A dry run on the bus answers with its events and without the result, so a person cannot see the scratch model of a draft table. `unc.derive_cmm_model@1` is the way to use these terms until the table is reviewed.
 - Whether a rectangular assumption is right for E0, which most machines stay well inside, needs an expert.
 
 ## Children
