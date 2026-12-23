@@ -62,6 +62,7 @@ Builds GEO CAD bodies from STEP topology: one body per solid or shell, with face
 - **REQ-IO.CAD.STEP.BREP-014** If the bounds of faces on spheres and tori in a closed shell run against those of all their neighbours, and running them the other way round makes a body that meets every rule about sides and has no orientation defect, and each of these faces by itself, by its own seam or by the end of its tube, cannot be the part of its surface that the file names, then the builder shall run the bounds the other way round and record the adjustment `bounds_turned` for each face.
 - **REQ-IO.CAD.STEP.BREP-015** If two faces of a body on the same sphere or the same torus have a part of it in common that is wider than an edge may lie aside (2.5e-4 m to each side), then the builder shall name both as `turned`, since no solid has such faces: a ball that is cut into two faces whose senses are both wrong names twice what is not there.
 - **REQ-IO.CAD.STEP.BREP-016** If the surface of a face could only be replaced by one that is more than 2e-6 m off [unverified: a choice of this program], then the builder shall name the face as one that nothing can be compared with, with the reason `approximated_too_far`.
+- **REQ-IO.CAD.STEP.BREP-018** If the surface of a face is an offset that is turned over against its basis surface on the part that the face uses, then the builder shall name the face as one that nothing can be compared with, with the reason `offset_folds`.
 
 ## Acceptance criteria
 
