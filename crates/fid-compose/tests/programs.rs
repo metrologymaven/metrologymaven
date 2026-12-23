@@ -4631,7 +4631,8 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
     let read = |name: &str| std::fs::read(base.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
     // Nobody can tell whether such a height was measured on this part. The first page says that it is not among the
     // values, and above all that it is outside its limits.
-    for (run, height) in runs[2..].iter().zip(["Height.", "Height (outside its limits)."]) {
+    let rows = [("Height.", "Not compared."), ("Height (outside its limits).", "Outside its limits.")];
+    for (run, (height, judged)) in runs[2..].iter().zip(rows) {
         let shown = words_of(&read(&format!("block-{run}.html")));
         let line = format!(
             "1 distance or angle is not among the values, because this report cannot say that it was measured on this \
@@ -4639,7 +4640,7 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
         );
         let at = shown.find(&line);
         assert!(at.is_some() && at < shown.find("Features, distances and angles|"), "{line}: {shown}");
-        assert!(shown.contains("Not compared."), "{shown}");
+        assert!(shown.contains(&format!("to 0.05 mm. {judged}")), "{judged}: {shown}");
     }
     for (run, (serial, own, off, other)) in runs
         .iter()
