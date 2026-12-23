@@ -324,6 +324,15 @@ fn places_that_are_evaluated_differently_now_are_named() {
         );
         assert!(why.contains("Run it for them again: the new results take the place"), "{why}");
     }
+    // The first page names them as well.
+    let made = ["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Older"];
+    let report = text(&pc.done(PROJECT, &made).1, "report_id");
+    let to = ["--root", "root:work", "--name", "places.html"];
+    pc.done(PROJECT, &[&["report", "export-html", "--resolved", &report], &to[..]].concat());
+    let html = std::fs::read_to_string(pc.base.join("work/places.html")).unwrap();
+    let mut words = String::new();
+    html.split('<').filter_map(|part| part.split_once('>')).for_each(|(_, text)| words.push_str(text));
+    assert!(words.contains("cannot be read and are not in this report: ") && words.contains("P1 ("), "{words}");
     run(&pc, &of(&all, "compare.point_evaluate@1"));
     assert!(lost(&pc).iter().all(|r| r[0] != "compare.point_evaluate@1"), "{:?}", lost(&pc));
 }

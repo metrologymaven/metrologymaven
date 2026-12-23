@@ -31,6 +31,9 @@
 //! 3. [`NoMatchReason::OffEdge`], method `normal` only: `f` lies on an **open boundary** of the
 //!    nominal. That is an edge with one face, a vertex touching such an edge, or, for a set of
 //!    some faces of a body, an edge or vertex that also touches a face outside the set.
+//!    Of a measured mesh ([`NominalRef::ActualMesh`]) the rim itself still counts: a point right above it, to
+//!    [`UNSURE_MAX_M`], has a value. A measured cloud has no border; there `a` must not be further beside its
+//!    nearest neighbour than that neighbour is from its own fourth [unverified on real scans].
 //! 4. [`NoMatchReason::Angle`]: the actual point has a normal and it makes an angle greater
 //!    than `max_angle` with `n_f`. Where `n_f` is not defined (an open boundary, method
 //!    `shortest`) the normal of the hit triangle or face is used.
@@ -145,24 +148,36 @@ impl Method {
     }
 
     /// The algorithm ID a field computed with this method records. Its version goes up with
-    /// every change that can change a value (1.0.1: the side of a CAD face on a torus whose seam is
+    /// every change that can change a value (1.0.7: no value beyond the rim of a measured mesh or cloud; 1.0.1: the side of a CAD face on a torus whose seam is
     /// cut away in part, GEO.CAD.TOPO.TRIM; 1.0.2: the side of a point beside an edge that lies off its
     /// faces, GEO.DIST.FACE.INCID; 1.0.3: the distance beyond the end of a seam on a closed spline face,
     /// GEO.DIST.FACE.ONE).
     pub fn algorithm(self) -> &'static str {
         match self {
-            Method::Normal => "scan.cmp_dev.normal@1.0.3",
-            Method::Shortest => "scan.cmp_dev.shortest@1.0.3",
+            Method::Normal => "scan.cmp_dev.normal@1.0.7",
+            Method::Shortest => "scan.cmp_dev.shortest@1.0.7",
         }
     }
 
     /// The IDs that fields of earlier versions carry. Most of their values are the same.
-    pub fn earlier(self) -> [&'static str; 3] {
+    pub fn earlier(self) -> [&'static str; 6] {
         match self {
-            Method::Normal => ["scan.cmp_dev.normal@1.0.0", "scan.cmp_dev.normal@1.0.1", "scan.cmp_dev.normal@1.0.2"],
-            Method::Shortest => {
-                ["scan.cmp_dev.shortest@1.0.0", "scan.cmp_dev.shortest@1.0.1", "scan.cmp_dev.shortest@1.0.2"]
-            }
+            Method::Normal => [
+                "scan.cmp_dev.normal@1.0.0",
+                "scan.cmp_dev.normal@1.0.1",
+                "scan.cmp_dev.normal@1.0.2",
+                "scan.cmp_dev.normal@1.0.3",
+                "scan.cmp_dev.normal@1.0.5",
+                "scan.cmp_dev.normal@1.0.6",
+            ],
+            Method::Shortest => [
+                "scan.cmp_dev.shortest@1.0.0",
+                "scan.cmp_dev.shortest@1.0.1",
+                "scan.cmp_dev.shortest@1.0.2",
+                "scan.cmp_dev.shortest@1.0.3",
+                "scan.cmp_dev.shortest@1.0.5",
+                "scan.cmp_dev.shortest@1.0.6",
+            ],
         }
     }
 }
@@ -509,9 +524,14 @@ fn evaluate_at(
             // boundary. A solid inside/outside classifier has no side there.
             let mut boundary_sign = None;
             if let (NominalRef::ActualMesh(_), Side::Border(n)) = (nominal, &side) {
-                boundary_sign =
-                    Some(if dot(&sub(p, &hit.foot), n) < 0. { SignStatus::Inside } else { SignStatus::Outside });
-                side = Side::Normal(*n);
+                let off = sub(p, &hit.foot);
+                let height = dot(&off, n);
+                boundary_sign = Some(if height < 0. { SignStatus::Inside } else { SignStatus::Outside });
+                let beside = sub(&off, &n.map(|x| height * x));
+                // Beyond the rim there is nothing to compare with, and the plane of the last triangle says nothing.
+                if params.method == Method::Shortest || dot(&beside, &beside) <= UNSURE_MAX_M * UNSURE_MAX_M {
+                    side = Side::Normal(*n);
+                }
             }
             let foot = Foot { point: hit.foot, distance: hit.dist, side };
             at_foot(p, normal, &foot, params, || match boundary_sign {
@@ -638,7 +658,7 @@ pub fn deviation_vector(
         return Err(DevError::InvalidParameter { name: "method" });
     }
     check_point(point, Some(direction))?;
-    // As an actual a mesh would be continued beyond its border.
+    // A point exactly above the rim of an actual has a deviation; the value of a place needs more around it.
     let actual = match actual {
         NominalRef::ActualMesh(m) => NominalRef::Mesh(m),
         other => other,
@@ -646,11 +666,6 @@ pub fn deviation_vector(
     let (value, side, _) =
         evaluate_at(&point, Some(&direction), &actual, params).map_err(|error| DevError::of_point(0, error))?;
     let at = (value, side);
-    if let (NominalRef::OrientedCloud(c), (DevResult::Valid(v), _)) = (&actual, &at) {
-        if c.is_beside(&point, *v).map_err(|error| DevError::of_point(0, error))? {
-            return Ok(Err(NoMatchReason::OffEdge));
-        }
-    }
     match at {
         (DevResult::Valid(v), Some(n)) => {
             let facing = (n[0] * direction[0] + n[1] * direction[1]) + n[2] * direction[2];

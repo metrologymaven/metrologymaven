@@ -111,6 +111,8 @@ pub struct Snapshot {
     /// Results that are left out, because computed again they are not what the project recorded, each with a
     /// sentence that names the command. Running the command again replaces them.
     pub unread: BTreeMap<Uuid, String>,
+    /// How a person knows them, for places on scans: by their names.
+    pub called: BTreeMap<Uuid, String>,
 }
 
 impl rebin::Command for Snapshot {
@@ -178,6 +180,7 @@ impl Host {
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
         let state = self.project(view, cancel, None)?;
+        let called = state.unread.keys().map(|i| (*i, state.called(&[*i]))).collect();
         if let Some(observer) = &self.inputs.chunk_observer {
             state.unread.iter().for_each(|(id, why)| observer.unread(*id, why));
         }
@@ -188,6 +191,7 @@ impl Host {
             unjudged: state.unjudged,
             chunks: state.chunks.versions,
             unread: state.unread,
+            called,
         })
     }
 
@@ -319,7 +323,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.37";
+const REPORTS: &str = "2026-12-23.61";
 
 /// Whether an event is one of the scan commands.
 fn of_scans(e: &&Event) -> bool {

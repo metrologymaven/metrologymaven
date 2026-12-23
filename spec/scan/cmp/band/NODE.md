@@ -94,6 +94,9 @@ Assigns every value of a deviation field (or thickness field) to a band from a s
 - VIZ.OVERLAY owns ColorMapSpec; this node assumes the mapping ColorMapSpec → `BandSet` lives in VIZ and that VIZ requests binning through this command (VIZ.OVERLAY open question on who owns kernel-side binning is answered here: SCAN for fields).
 - As built: `summary_only` (default true) leaves `bins` out of the result: people and reports need only the shares, and a real scan has millions of points. `summary_only` false adds `bins` for a field of up to 1 000 000 points and is refused with `scan.cmp.too_many_points` above, because a result on the bus holds about a million values. The viewer gets the bins of any field through the typed call and not as a result document. The summary is the same with and without them.
 - GD&T zone colouring at characteristic level stays with GDT.
+- Open (2026-12-23): the limits (REQ-007 to 011) are built and tested on `claude/mm-scan` (43dca1a91), read by nobody yet, and not in a shared version. Where elements are deleted at their place in the history (39c5442c1), `Project::forget` has to drop their limits too; that line and its test are in 3f815bff2.
+- Open: a replay does not run the commands of the domain compare yet, so IDENTICAL is not shown for a comparison with limits. The colour map does not take the limits, and the first page does not name the points outside.
+- Open: a warning when scan and nominal differ in size by about 25.4 or 1000 is not built. It must say "may", and nothing for a small scan that fits.
 
 ## Children
 
