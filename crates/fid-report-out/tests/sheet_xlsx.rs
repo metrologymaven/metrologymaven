@@ -3,12 +3,16 @@
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
+use fid_project::uuid_v5;
 use fid_report::bind::ResolvedReport;
+use fid_report::doc::BlockKindId;
 use fid_report_out::sheet::cell::{Cell, HeaderCell, SafeText, SheetTable};
 use fid_report_out::sheet::xlsx::{
     check, prepare, render, workbook, XlsxRequest, MAX_COLUMNS, MAX_ROWS, MAX_TABLES, MAX_TEXT,
 };
 use fid_report_out::ExportSink;
+use fid_report_pdf::picture::{Pictures, NO_PICTURES};
+use fid_types::Digest;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -56,7 +60,7 @@ fn bracket() -> ResolvedReport {
 }
 
 fn request(report: &ResolvedReport, overwrite: bool) -> XlsxRequest<'_> {
-    XlsxRequest { report, root: "root://exports", name: "bracket.xlsx", overwrite, si: false }
+    XlsxRequest { report, pictures: &NO_PICTURES, root: "root://exports", name: "bracket.xlsx", overwrite, si: false }
 }
 
 fn table(columns: usize, rows: Vec<Vec<Cell>>) -> SheetTable {
@@ -304,7 +308,7 @@ fn refusals_have_the_code_of_the_step() {
 /// The metadata record is the last sheet, and names this renderer.
 #[test]
 fn the_last_sheet_is_the_metadata_record() {
-    let book = workbook(&bracket(), false).unwrap();
+    let book = workbook(&bracket(), false, &NO_PICTURES).unwrap();
     let names = part(&book, "xl/workbook.xml");
     let sheets: Vec<&str> = names.split("<sheet name=\"").skip(1).map(|s| s.split_once('"').unwrap().0).collect();
     assert_eq!(sheets, ["T01", "T02", "meta"]);
@@ -328,7 +332,8 @@ fn a_table_without_notes_of_its_rows_stays_as_it_was() {
         [{"kind":"text","text":"Bore"},{"kind":"value","value":{"canonical":"8.031","display":"8.031","formatter":"fmt.length@1","labels":["interpretation: provisional"],"markers":[],"side":"above","unit":"mm"}},{"kind":"missing","text":"not provided"}],
         [{"kind":"text","text":"Depth"},{"kind":"value","value":{"canonical":"12.5","display":"12.5","formatter":"fmt.length@1","labels":[],"markers":[],"side":"not_applicable","unit":"mm"}},{"kind":"text","text":""}]]}"#;
     block.payload = parse(plain.as_bytes()).unwrap();
-    let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(&workbook(&report, false).unwrap()).0);
+    let digest =
+        fid_types::Digest::from_bytes(fid_canon::digest_bytes(&workbook(&report, false, &NO_PICTURES).unwrap()).0);
     assert_eq!(digest.as_str(), "sha256:ca158b24106a2e305ba6e112d032848f06285189049d57b2f725fc05a14f06ac");
 }
 
@@ -346,9 +351,58 @@ fn what_is_missing_is_on_a_sheet_that_says_so() {
     ];
     block.payload = CValue::Obj(payload.map(|(k, v)| (k.to_owned(), v)).into());
     report.pages[0].blocks.push(block);
-    let book = workbook(&report, false).unwrap();
+    let book = workbook(&report, false, &NO_PICTURES).unwrap();
     let names = part(&book, "xl/workbook.xml");
     let sheets: Vec<&str> = names.split("<sheet name=\"").skip(1).map(|s| s.split_once('"').unwrap().0).collect();
     assert_eq!(sheets, ["T01", "T02", "Not in this report", "meta"]);
     assert!(part(&book, "xl/worksheets/sheet3.xml").contains("1 mesh is not in this report: Scan."));
+}
+
+/// A PNG in RGB of 2 by 1, without its pixels: an export does not look at them.
+fn small_png() -> Vec<u8> {
+    let chunk = |kind: &[u8], data: &[u8]| [&(data.len() as u32).to_be_bytes()[..], kind, data, &[0; 4]].concat();
+    let header = [0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 0];
+    [b"\x89PNG\r\n\x1a\n".to_vec(), chunk(b"IHDR", &header), chunk(b"IDAT", b"pixels"), chunk(b"IEND", b"")].concat()
+}
+
+/// The report with a picture before its first table, and the file of it.
+fn with_picture() -> (ResolvedReport, Pictures) {
+    let file = small_png();
+    let digest = Digest::from_bytes(fid_canon::digest_bytes(&file).0);
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let blocks = &mut pages[0].blocks;
+    let at = blocks.iter().position(|b| b.kind.as_str() == "table").unwrap();
+    let mut picture = blocks[at].clone();
+    picture.id = uuid_v5(&picture.id, b"picture");
+    picture.kind = BlockKindId::new("picture").unwrap();
+    let payload = format!(
+        r#"{{"alt":"The scan \"a<b\"","digest":"{}","height":"1","key":"k","lines":["Seen from +x & +y."],"schema":"resolved_picture@1","width":"2"}}"#,
+        digest.as_str()
+    );
+    picture.payload = fid_canon::parse(payload.as_bytes()).unwrap();
+    blocks.insert(at, picture);
+    (ResolvedReport::finalize(provenance, pages, warnings).unwrap(), Pictures::from([(digest, file.into())]))
+}
+
+/// `RPT.MODEL.BLOCKS.CMPVIEW`: a picture is on the sheet of the table that follows it, below the rows.
+#[test]
+fn a_picture_is_below_its_table() {
+    let (report, files) = with_picture();
+    let book = workbook(&report, false, &files).unwrap();
+    let file = small_png();
+    assert!(book.windows(file.len()).any(|w| w == file));
+    let sheet = part(&book, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains("Seen from +x &amp; +y.") && sheet.contains("<drawing r:id=\"rId1\"/>"), "{sheet}");
+    let rows = |sheet: &str| sheet.matches("<row ").count();
+    let before = rows(&part(&workbook(&bracket(), false, &files).unwrap(), "xl/worksheets/sheet1.xml"));
+    // An empty row, the line, and the picture below it. Rows are counted from 0 there.
+    assert!(sheet.contains(&format!("<row r=\"{}\"", before + 2)), "{sheet}");
+    let drawing = part(&book, "xl/drawings/drawing1.xml");
+    assert!(drawing.contains(&format!("<xdr:row>{}</xdr:row>", before + 2)), "{drawing}");
+    assert!(drawing.contains("descr=\"The scan &quot;a&lt;b&quot;\""), "{drawing}");
+    assert!(part(&book, "xl/drawings/_rels/drawing1.xml.rels").contains("../media/image1.png"));
+    assert!(part(&book, "[Content_Types].xml").contains("Extension=\"png\""));
+    let lost = workbook(&report, false, &NO_PICTURES).unwrap();
+    assert!(part(&lost, "xl/worksheets/sheet1.xml").contains("The picture is missing here"));
+    assert!(!part(&lost, "[Content_Types].xml").contains("png"));
 }

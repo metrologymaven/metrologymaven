@@ -4,7 +4,7 @@
 use crate::html::EXPORT_HTML;
 use crate::pdf::EXPORT_PDF;
 use crate::sheet::registry::{
-    closed, left_out, name, obj, pattern, receipt, resolved, strings, text, wire_id, ROOT_PARAM,
+    closed, left_out, name, obj, pattern, pictures, receipt, resolved, strings, text, wire_id, ROOT_PARAM,
 };
 use crate::MAX_EXPORT_NAME_BYTES;
 use fid_canon::CValue;
@@ -46,8 +46,9 @@ fn params(extension: &str) -> CValue {
             ("name", file),
             ("overwrite", flag("Replace the file if there is one.")),
             ("preview", flag("Check everything and return the size and SHA-256. Writes no file and no journal entry.")),
+            ("pictures", pictures()),
         ]),
-        &["overwrite", "preview"],
+        &["overwrite", "pictures", "preview"],
     )
 }
 
@@ -98,7 +99,8 @@ fn export(id: &str, title: &str, description: &str, extension: &str) -> Result<C
         ("result_schema", result()),
         ("side_effect", text("W1")),
         ("mcp_projection", text("exposed")),
-        ("determinism", text("D0")),
+        // Another graphics adapter can draw a picture of the report with other bytes (D-138).
+        ("determinism", text("D1")),
         ("idempotency", text("none")),
         ("fs_effect", text("write_root")),
         ("undo", text("head_move")),

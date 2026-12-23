@@ -6,6 +6,7 @@ use fid_canon::{parse, CValue};
 use fid_report_pdf::layout::{
     lay_out, Item, LaidBox, LaidPage, Layout, LayoutError, LayoutWarning, PageSetup, Rect, Setup, Tone, MAX_PAGES,
 };
+use fid_report_pdf::picture::NO_PICTURES;
 use fid_report_pdf::text::{DefaultStyle, FontSet};
 
 const BRACKET: &str = include_str!("../../../fixtures/rpt/model/golden/bracket_3stage.resolved.json");
@@ -15,7 +16,7 @@ const GOLDEN: &str = include_str!("../../../fixtures/rpt/output/layout/bracket_3
 const BODY: Rect = Rect { x: 20_000, y: 20_000, width: 170_000, height: 257_000 };
 
 fn laid(report: &str, setup: &Setup) -> Result<Layout, LayoutError> {
-    lay_out(&parse(report.as_bytes()).unwrap(), setup, &FontSet::bundled().unwrap())
+    lay_out(&parse(report.as_bytes()).unwrap(), setup, &FontSet::bundled().unwrap(), &NO_PICTURES)
 }
 
 fn lay(report: &str) -> Layout {

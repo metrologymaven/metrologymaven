@@ -76,6 +76,21 @@ impl DecimalMark {
             DecimalMark::Comma => canonical.replace('.', ","),
         }
     }
+
+    /// `text` with the decimal points of its numbers written this way.
+    fn quantities(self, text: &str) -> String {
+        if self == DecimalMark::Point {
+            return text.to_owned();
+        }
+        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            let point = c == '.' && digit(out.chars().next_back()) && digit(chars.peek().copied());
+            out.push(if point { ',' } else { c });
+        }
+        out
+    }
 }
 
 /// What to export and where to.
@@ -160,6 +175,7 @@ fn render_table(table: &SheetTable, allow_plus: bool, mark: DecimalMark) -> Stri
             Cell::Number { canonical, decimals } if numeric(canonical, *decimals) => mark.number(canonical),
             Cell::Number { canonical, .. } => field(&format!("'{canonical}"), mark),
             Cell::Text(text) => field(text.safe(), mark),
+            Cell::Quantities(text) => field(&mark.quantities(text.safe()), mark),
             Cell::Empty => String::new(),
         }));
         line(&mut out, &row, mark);

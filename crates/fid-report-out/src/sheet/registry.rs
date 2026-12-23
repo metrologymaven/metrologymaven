@@ -63,6 +63,13 @@ pub(crate) fn receipt() -> CValue {
         &[],
     )
 }
+/// Whether a report that is filled in now gets a picture of every scan comparison.
+pub(crate) fn pictures() -> CValue {
+    let what =
+        "Whether every scan comparison gets a picture in the colours of its deviations. A report that is named by \
+                its digest has the pictures that it has.";
+    obj([("type", text("boolean")), ("default", CValue::Bool(true)), ("description", text(what))])
+}
 fn params(workbook: bool) -> CValue {
     let overwrite = obj([("type", text("boolean")), ("default", CValue::Bool(false))]);
     let root = obj([
@@ -82,6 +89,7 @@ fn params(workbook: bool) -> CValue {
     ]);
     let mut fields =
         BTreeMap::from([("root", root), ("resolved", resolved), ("overwrite", overwrite), ("preview", preview)]);
+    fields.insert("pictures", pictures());
     if workbook {
         fields.insert(
             "name",
@@ -107,7 +115,7 @@ fn params(workbook: bool) -> CValue {
             ]),
         );
     }
-    closed(fields, &["decimal_mark", "overwrite", "preview", "units"])
+    closed(fields, &["decimal_mark", "overwrite", "pictures", "preview", "units"])
 }
 fn result(workbook: bool) -> CValue {
     let max = if workbook { 1 } else { csv::MAX_TABLES + 1 };
@@ -181,7 +189,8 @@ fn export(workbook: bool) -> Result<CommandDef, DefError> {
         ("result_schema", result(workbook)),
         ("side_effect", text("W1")),
         ("mcp_projection", text("exposed")),
-        ("determinism", text("D0")),
+        // Another graphics adapter can draw a picture of the report with other bytes (D-138).
+        ("determinism", text("D1")),
         ("idempotency", text("none")),
         ("fs_effect", text("write_root")),
         ("undo", text("head_move")),

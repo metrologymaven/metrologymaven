@@ -50,6 +50,10 @@ impl Computer {
     }
 
     fn fid(&self, args: &[&str]) -> (i32, Envelope) {
+        self.fid_with(args, &[])
+    }
+
+    fn fid_with(&self, args: &[&str], more: &[(&str, &str)]) -> (i32, Envelope) {
         let out = Command::new("unshare")
             .args(self.unshare)
             .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
@@ -60,6 +64,7 @@ impl Computer {
             .env_remove("XDG_CONFIG_HOME")
             .env("HOME", self.base.join("home"))
             .env("FID_PROJECT", "root:work/p")
+            .envs(more.iter().copied())
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -709,6 +714,23 @@ fn a_scan_comparison_is_in_the_report() {
     }
 }
 
+/// Without anything that can draw, the report says so in the place of the picture and is written all the same.
+#[test]
+fn a_computer_that_cannot_draw_still_gets_its_report() {
+    let pc = Computer::new("undrawn-report");
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    pc.done(&["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"]);
+    let id = new_report(&pc);
+    let none = [("VK_DRIVER_FILES", "/nowhere.json"), ("VK_ICD_FILENAMES", "/nowhere.json")];
+    let export = ["report", "export-html", "--resolved", &id, "--root", "root:out", "--name", "a.html"];
+    let (code, envelope) = pc.fid_with(&export, &none);
+    assert_eq!(code, 0, "{:?}", envelope.error);
+    let shown = html_texts(&std::fs::read_to_string(pc.base.join("out/a.html")).unwrap()).join(" ");
+    let why = "No picture of this comparison: this computer has nothing that can draw it, not even in software.";
+    assert!(shown.contains(why) && shown.contains("Largest deviation"), "{shown}");
+}
+
 /// A typed length in millimetres, as a picked point has three of them.
 fn picked(p: [f64; 3]) -> String {
     let [x, y, z] = p.map(|v| format!(r#"{{"value":"{v:.3}","unit":"mm"}}"#));
@@ -808,6 +830,34 @@ fn wedge(pc: &Computer) -> String {
         }
     }
     element(pc, &["geo", "create-point-set", "--name", "scan", "--unit", "mm", "--coordinates", &on.join("; ")])
+}
+
+/// The IDs of everything in the project.
+fn elements(pc: &Computer) -> Vec<String> {
+    let CValue::Obj(list) = pc.done(&["project", "list-elements"]) else { panic!() };
+    let CValue::Arr(all) = &list["elements"] else { panic!() };
+    all.iter().map(|e| text(e, &["id"])).collect()
+}
+
+/// Two files of the same shop give their part the same name. The report says which file each one came from, and when.
+#[test]
+fn parts_with_the_same_name_are_told_apart_by_their_file() {
+    let pc = Computer::new("same-name");
+    let scan = wedge(&pc);
+    std::fs::copy(pc.base.join("in/wedge.3mf"), pc.base.join("in/second wedge.3mf")).unwrap();
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    pc.done(&["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"]);
+    let id = new_report(&pc);
+    let [_, (_, alone), _, _] = all_formats(&pc, &id, "alone");
+    assert!(!alone.contains("3mf-1-0 ("), "{alone}");
+    pc.done(&["import", "mesh-3mf", "--source", "root:in/second wedge.3mf"]);
+    let missing = left_out(&pc.done(&["report", "generate-report", "--report", &id])).join(" ");
+    assert!(missing.contains("3mf-1-0 (second wedge.3mf, imported 20"), "{missing}");
+    for (format, shown) in all_formats(&pc, &id, "both") {
+        for file in ["3mf-1-0 (wedge.3mf, imported 20", "3mf-1-0 (second wedge.3mf, imported 20"] {
+            assert!(shown.contains(file), "{format}: {file}: {shown}");
+        }
+    }
 }
 
 const FIT: [&str; 8] =
@@ -967,10 +1017,7 @@ fn made(pc: &Computer, args: &[&str]) -> String {
 fn what_was_made_from_a_scan_is_named_by_its_kind() {
     let pc = Computer::new("scan-kinds");
     let scan = wedge(&pc);
-    let list = pc.done(&["project", "list-elements"]);
-    let CValue::Obj(list) = list else { panic!() };
-    let CValue::Arr(all) = &list["elements"] else { panic!() };
-    let mesh = all.iter().map(|e| text(e, &["id"])).find(|id| *id != scan).unwrap();
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
     let fields = ["1 mm", "2 mm"].map(|d| made(&pc, &[&compare[..], &["--max-distance", d]].concat()));
     let missing = |pc: &Computer| left_out(&pc.done(&["report", "generate-report", "--report", &new_report(pc)]));
@@ -1028,10 +1075,7 @@ fn a_comparison_belongs_to_the_stage_of_its_scan() {
         ["Op 10", "Op 20"].map(|label| id("stage", &["project", "add-stage", "--run", &run, "--label", label]));
     pc.done(&["project", "set-active-stage", "--stage", &stages[0]]);
     let scan = wedge(&pc);
-    let list = pc.done(&["project", "list-elements"]);
-    let CValue::Obj(list) = list else { panic!() };
-    let CValue::Arr(all) = &list["elements"] else { panic!() };
-    let mesh = all.iter().map(|e| text(e, &["id"])).find(|id| *id != scan).unwrap();
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
     let fit = text(&pc.done(&FIT), &["alignment"]);
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &mesh, "--method", "normal"];
     let compared = pc.done(&[&compare[..], &["--max-distance", "1 mm", "--alignment", &fit]].concat());

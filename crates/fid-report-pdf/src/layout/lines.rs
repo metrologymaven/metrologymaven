@@ -2,6 +2,7 @@
 
 use super::content::{identifiers, unbroken};
 use super::LayoutError;
+use crate::picture::Pictures;
 use crate::text::{break_opportunities, DefaultStyle, FontId, FontSet, Shaped, ShapedRun, TextError, TextWarning};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -29,6 +30,8 @@ const MAX_WORK: usize = 100_000_000;
 /// The fonts, and the characters that none of them has.
 pub(super) struct Shaper<'a> {
     fonts: &'a FontSet,
+    /// The files of the pictures that a block may name.
+    pub pictures: &'a Pictures,
     /// Each with the block in which it is first used.
     pub missing: BTreeMap<u32, String>,
     /// The block whose texts are set now.
@@ -61,8 +64,8 @@ struct Char {
 }
 
 impl<'a> Shaper<'a> {
-    pub fn new(fonts: &'a FontSet) -> Shaper<'a> {
-        Shaper { fonts, missing: BTreeMap::new(), block: String::new(), work: 0 }
+    pub fn new(fonts: &'a FontSet, pictures: &'a Pictures) -> Shaper<'a> {
+        Shaper { fonts, pictures, missing: BTreeMap::new(), block: String::new(), work: 0 }
     }
 
     pub fn refused(&self, reason: impl Into<Cow<'static, str>>) -> LayoutError {

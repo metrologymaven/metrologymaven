@@ -80,7 +80,8 @@ pub(super) fn place(
                 let top = y - (size - size / 5);
                 (top < bottom.min(sheet.height) && y + size / 5 > 0 && x < sheet.width && end > 0).then_some(item)
             }
-            Item::Tone(_) => Some(item),
+            // The clip cuts off what of a picture is outside.
+            Item::Tone(_) | Item::Picture { .. } => Some(item),
             Item::Rule(mut r) => {
                 r.height = r.height.min(bottom - r.y);
                 (r.height > 0).then_some(Item::Rule(r))
@@ -97,7 +98,7 @@ pub(super) fn place(
         {
             Some("the text has a value and does not fit into its designer frame")
         }
-        content::Content::Text { .. } => None,
+        content::Content::Text { .. } | content::Content::Picture(_) => None,
     };
     if let Some(reason) = refused.filter(|_| lost) {
         return Err(LayoutError::UnsupportedBlock { block: block.id.clone(), reason: reason.into() });

@@ -475,7 +475,10 @@ fn corner(path: &Path, side: usize, lift: impl Fn(f64, f64) -> f64, moved: [f64;
     patch(side, side, &|u, v| [0.04 * u, 0.04 * v, lift(0.04 * u, 0.04 * v)]);
     patch(side, 5, &|u, v| [0.04 * u, 0., 0.01 * (v - 1.)]);
     patch(5, side, &|u, v| [0., 0.04 * v, 0.01 * (u - 1.)]);
-    let mesh = Mesh::from_points(FrameRef::from_bytes([0; 16]), &points, &faces).unwrap();
+    write_mesh(path, &points, &faces);
+}
+fn write_mesh(path: &Path, points: &[[f64; 3]], faces: &[[u64; 3]]) {
+    let mesh = Mesh::from_points(FrameRef::from_bytes([0; 16]), points, faces).unwrap();
     // Through the project's own writer and reader.
     let seed =
         std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/component.3mf")).unwrap();
@@ -491,12 +494,22 @@ fn files(base: &Path) -> Track {
     tracker(files_host(base).into_transport())
 }
 fn files_host(base: &Path) -> InProcessHost {
+    files_under(base, None)
+}
+fn files_under(base: &Path, policy: Option<Policy>) -> InProcessHost {
     let root = |id: &str, kind: &str, path: PathBuf| {
         obj(&[("id", text(id)), ("kind", text(kind)), ("path", text(path.to_str().unwrap()))])
     };
-    let roots = V::Arr(vec![root("work", "export", base.into()), root("in", "import", base.join("in"))]);
-    let roots = fid_bus::policy::fs::Roots::from_value(&roots).unwrap();
-    let mut h = host(plain_host(), PortKind::Cli, roots);
+    let mut roots = vec![root("work", "export", base.into()), root("in", "import", base.join("in"))];
+    if base.join("out").is_dir() {
+        roots.push(root("out", "export", base.join("out")));
+    }
+    let roots = fid_bus::policy::fs::Roots::from_value(&V::Arr(roots)).unwrap();
+    let mut composition = Composition::workspace().unwrap();
+    if let Some(p) = policy {
+        composition = composition.with_capture_policy(RecordingPolicy::from_policy(p));
+    }
+    let mut h = InProcessHost::with_host(plain_host(), PortKind::Cli, roots, composition).unwrap();
     h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
     h
 }
@@ -1196,5 +1209,210 @@ fn the_map_that_was_set_last_is_the_one_that_is_shown() {
         assert!(largest.contains(&format!(" {unit}")), "{i}: {facts:?}");
         assert_eq!(find(&m, "alignments").map(|a| format!("{a:?}").contains(&fields[i].0)), Some(true), "{i}: {m:?}");
     }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+// ------------------------------------------------------------------ the picture of a comparison in a report
+
+/// All six sides of a 40 by 40 by 10 mm block, each with `side * side` points. The top is moved up by `top` metres at
+/// each of them and the underside down by `under`.
+fn block(path: &Path, side: usize, top: impl Fn(f64, f64) -> f64, under: impl Fn(f64, f64) -> f64) {
+    let mut points: Vec<[f64; 3]> = vec![];
+    let mut faces = vec![];
+    let mut patch = |at: &dyn Fn(f64, f64) -> [f64; 3]| {
+        let first = points.len();
+        for j in 0..side {
+            points.extend((0..side).map(|i| at(i as f64 / (side - 1) as f64, j as f64 / (side - 1) as f64)));
+        }
+        for j in 0..side - 1 {
+            for i in 0..side - 1 {
+                let a = (first + j * side + i) as u64;
+                let up = a + side as u64;
+                faces.extend([[a, a + 1, up + 1], [a, up + 1, up]]);
+            }
+        }
+    };
+    const W: f64 = 0.04;
+    const H: f64 = 0.01;
+    patch(&|u, v| [W * u, W * v, top(W * u, W * v)]);
+    patch(&|u, v| [W * v, W * u, -H - under(W * v, W * u)]);
+    patch(&|u, v| [W * u, 0., H * (v - 1.)]);
+    patch(&|u, v| [W * v, W, H * (u - 1.)]);
+    patch(&|u, v| [0., W * v, H * (u - 1.)]);
+    patch(&|u, v| [W, W * u, H * (v - 1.)]);
+    write_mesh(path, &points, &faces);
+}
+
+/// A block whose scan has a dent of 0.1 mm on the top and a bump of 0.2 mm in the middle of the underside, compared
+/// with the one without them, and a report. The project has no colour map.
+fn bumpy_report(base: &Path, side: usize) -> String {
+    for folder in ["in", "out"] {
+        std::fs::create_dir(base.join(folder)).unwrap();
+    }
+    let near = |x: f64, y: f64, at: f64| (x - at).abs() < 0.003 && (y - at).abs() < 0.003;
+    block(&base.join("in/nominal.3mf"), 5, |_, _| 0., |_, _| 0.);
+    let dent = |x, y| if near(x, y, 0.03) { -0.0001 } else { 0. };
+    block(&base.join("in/scan.3mf"), side, dent, |x, y| if near(x, y, 0.02) { 0.0002 } else { 0. });
+    let nominal = import(base, "nominal.3mf");
+    let scan = import(base, "scan.3mf");
+    let unit = V::Arr((0..16).map(|i| text(if i % 5 == 0 { "1" } else { "0" })).collect());
+    let as_it_lies = obj(&[
+        ("form", text("matrix4")),
+        ("order", text("row_major")),
+        ("direction", text("data_to_reference")),
+        ("matrix", unit),
+        ("length_unit", text("mm")),
+    ]);
+    let alignment = text_at(&done(base, "align.set_matrix@1", as_it_lies), &["alignment"]).unwrap();
+    let compare = [
+        ("actual", text(&scan)),
+        ("nominal", text(&nominal)),
+        ("alignment", text(&alignment)),
+        ("method", text("shortest")),
+        ("max_distance", n(0.002)),
+        ("max_angle", n(1.)),
+    ];
+    done(base, "compare.surface_cad@1", obj(&compare));
+    let report = [("template", text("tmpl:char-table")), ("title", text("Block"))];
+    text_at(&done(base, "report.apply_template@1", obj(&report)), &["report_id"]).unwrap()
+}
+
+/// Exports `report` as `name` with the command `report.export_<what>@1` in a session that `policy` holds for.
+fn export_under(base: &Path, policy: Option<Policy>, report: &str, what: &str, name: &str, more: &[(&str, V)]) -> V {
+    let called = if what == "csv" { "base" } else { "name" };
+    let mut params = vec![("resolved", text(report)), ("root", text("root:out")), (called, text(name))];
+    params.extend(more.iter().cloned());
+    let mut session = tracker(files_under(base, policy).into_transport());
+    let e = send(&mut session, &format!("report.export_{what}@1"), obj(&params));
+    assert_eq!(e.outcome, Outcome::Committed, "{what}: {e:?}");
+    e.result.unwrap()
+}
+
+/// The pictures in an HTML file.
+fn images_of(html: &str) -> Vec<Vec<u8>> {
+    use base64::Engine as _;
+    let sources = html.split("src=\"data:image/png;base64,").skip(1).map(|rest| rest.split_once('"').unwrap().0);
+    sources.map(|data| base64::engine::general_purpose::STANDARD.decode(data).unwrap()).collect()
+}
+
+/// The data of the image in a PNG file, which a PDF has as it is.
+fn image_data(png: &[u8]) -> Vec<u8> {
+    let mut at = 8;
+    let mut data = vec![];
+    while let Some(head) = png.get(at..at + 8) {
+        let len = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
+        if &head[4..] == b"IDAT" {
+            data.extend_from_slice(&png[at + 8..at + 8 + len]);
+        }
+        at += 12 + len;
+    }
+    data
+}
+fn holds(file: &[u8], part: &[u8]) -> bool {
+    file.windows(part.len()).any(|w| w == part)
+}
+
+/// `RPT.MODEL.BLOCKS.CMPVIEW` AC-1 and AC-3 to AC-6: a report shows both sides of the part, since the largest deviation
+/// is on the underside. Every format has the same bytes, which the project keeps, and a lost one never stops an export.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_report_has_pictures_of_its_comparison() {
+    let base = temp_dir("report-pictures");
+    let dir = new_project(&base);
+    let report = bumpy_report(&base, 21);
+    let export = |of: &str, what: &str, name: &str| export_under(&base, None, of, what, name, &[]);
+    let read = |name: &str| std::fs::read(base.join("out").join(name)).unwrap();
+
+    let first = export(&report, "html", "a.html");
+    let html = String::from_utf8(read("a.html")).unwrap();
+    let images = images_of(&html);
+    assert_eq!(images.len(), 2);
+    let digests: Vec<String> =
+        images.iter().map(|i| Digest::from_bytes(fid_canon::digest_bytes(i).0).as_str().to_owned()).collect();
+    for (image, digest) in images.iter().zip(&digests) {
+        assert_eq!(&object(&dir, digest), image);
+        assert_eq!(image[16..24], [1400_u32.to_be_bytes(), 1000_u32.to_be_bytes()].concat());
+    }
+    for said in [
+        "Isometric view, seen from +x, +y and +z. A is the largest deviation, B the smallest one.",
+        "This report chose the scale of the colours from the deviations. It is no tolerance: no colour says whether the part is good.",
+        "A lies on a side that is hidden here; the next picture shows it from another side.",
+        "The same seen from -x, -y and -z, to show A.",
+        "Largest deviation (A in the picture)",
+        "Smallest deviation (B in the picture)",
+    ] {
+        assert!(html.contains(said), "{said}: {html}");
+    }
+    let places = [html.find("<figure"), html.find("Largest deviation (A")];
+    assert!(places[0] < places[1], "{places:?}");
+
+    // The other formats have the bytes of the first export.
+    export(&report, "pdf", "a.pdf");
+    export(&report, "spreadsheet", "a.xlsx");
+    export(&report, "csv", "a");
+    let tables: String =
+        (1..9).filter_map(|n| std::fs::read_to_string(base.join(format!("out/a-{n:02}.csv"))).ok()).collect();
+    for (image, digest) in images.iter().zip(&digests) {
+        assert!(holds(&read("a.pdf"), &image_data(image)));
+        assert!(holds(&read("a.xlsx"), image));
+        assert!(tables.contains(&format!("SHA-256 of the picture,{digest}")), "{tables}");
+    }
+    export(&report, "html", "b.html");
+    assert_eq!(images_of(&String::from_utf8(read("b.html")).unwrap()), images);
+
+    // A report of the project as it is now draws a lost picture anew. One that is there already says that it is missing.
+    let resolved = text_at(&first, &["report"]).unwrap();
+    let lost = digests[0].strip_prefix("sha256:").unwrap().to_owned();
+    let remove = || {
+        let mut found = 0;
+        let mut folders = vec![dir.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+                if entry.is_dir() {
+                    folders.push(entry);
+                } else if entry.to_str().unwrap().replace('/', "").contains(&lost) {
+                    std::fs::remove_file(entry).unwrap();
+                    found += 1;
+                }
+            }
+        }
+        assert_eq!(found, 1);
+    };
+    remove();
+    export(&resolved, "html", "c.html");
+    let html = String::from_utf8(read("c.html")).unwrap();
+    assert_eq!(images_of(&html), images[1..]);
+    assert!(html.contains("The picture is missing here"), "{html}");
+    export(&report, "html", "d.html");
+    assert_eq!(images_of(&String::from_utf8(read("d.html")).unwrap()), images);
+    assert_eq!(object(&dir, &digests[0]), images[0]);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// AC-5 and AC-8: where pictures are forbidden the report says so in its place, and one that is made without
+/// pictures says nothing about them.
+#[test]
+fn a_report_without_a_picture_says_why() {
+    let base = temp_dir("report-no-pictures");
+    new_project(&base);
+    let report = bumpy_report(&base, 5);
+    let forbidden = Policy {
+        recording: Some(Recording::Allowed),
+        window_capture: Some(Permission::Allowed),
+        screenshots: Some(Permission::Forbidden),
+        retention_days: Some(0),
+    };
+    let html = |name: &str, more: &[(&str, V)]| {
+        export_under(&base, Some(forbidden), &report, "html", name, more);
+        std::fs::read_to_string(base.join("out").join(name)).unwrap()
+    };
+    let told = html("a.html", &[]);
+    assert!(
+        told.contains("No picture of this comparison: the settings of this computer do not allow pictures."),
+        "{told}"
+    );
+    assert!(images_of(&told).is_empty() && told.contains("Largest deviation"), "{told}");
+    let without = html("b.html", &[("pictures", V::Bool(false))]);
+    assert!(!without.contains("picture") && without.contains("Largest deviation"), "{without}");
     std::fs::remove_dir_all(base).unwrap();
 }

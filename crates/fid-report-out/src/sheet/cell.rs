@@ -107,6 +107,8 @@ pub enum Cell {
         decimals: usize,
     },
     Text(SafeText),
+    /// A text of nothing but quantities, such as `min 19.95 mm, max 20.05 mm`.
+    Quantities(SafeText),
     Empty,
 }
 
@@ -192,6 +194,8 @@ enum Raw {
         unit: &'static str,
     },
     Text(String),
+    /// A text of nothing but quantities.
+    Quantities(String),
     Empty,
 }
 
@@ -256,7 +260,7 @@ impl Grid {
                     }
                 }
             }
-            let texts = column.iter().any(|raw| matches!(raw, Raw::Text(_)));
+            let texts = column.iter().any(|raw| matches!(raw, Raw::Text(_) | Raw::Quantities(_)));
             if units.is_empty() || (units.len() > 1 && texts && !units.contains(&"")) {
                 units.push("");
             }
@@ -274,6 +278,7 @@ impl Grid {
                             Cell::Number { canonical: canonical.clone(), decimals }
                         }
                         Raw::Text(text) if only || unit.is_empty() => Cell::Text(SafeText::new(text)),
+                        Raw::Quantities(text) if only || unit.is_empty() => Cell::Quantities(SafeText::new(text)),
                         _ => Cell::Empty,
                     });
                 }
@@ -444,6 +449,7 @@ fn repeated_number(v: &CValue) -> Option<Raw> {
 fn cell(v: &CValue, notes: &mut Notes) -> Result<Raw, Refusal> {
     let o = object(v)?;
     match text(o, "kind")? {
+        "text" if o.get("quantities") == Some(&CValue::Bool(true)) => Ok(Raw::Quantities(text(o, "text")?.to_owned())),
         "text" | "source_value" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => {
             Ok(Raw::Text(text(o, "text")?.to_owned()))
         }

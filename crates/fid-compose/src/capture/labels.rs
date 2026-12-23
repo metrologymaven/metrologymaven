@@ -24,6 +24,15 @@ pub(super) struct Labels {
     contents: Vec<Content>,
     pen: Pen,
     placed: Option<Placed>,
+    /// Whether a point of a cloud hides what lies behind it.
+    solid_points: bool,
+}
+
+/// A place of a field that a report names by a letter.
+pub(super) struct Mark {
+    pub letter: String,
+    pub at: Point,
+    pub deviation: f64,
 }
 
 /// A limit as it was typed: the shortest decimal that is this f64.
@@ -95,7 +104,35 @@ impl Labels {
             let template = Template::new(vec![number]).map_err(|_| legend::Error::Stale)?;
             contents.push(resolve(&source, &template, unit, &pen)?);
         }
-        Ok(Self { contents, pen, placed: None })
+        Ok(Self { contents, pen, placed: None, solid_points: false })
+    }
+
+    /// The letters of `marks` with the deviation at each. `digest` is that of the field they are read from.
+    pub fn marks(marks: &[Mark], digest: fid_types::Digest, unit: LengthUnit) -> Result<Self, Refusal> {
+        let pen = Pen::new()?;
+        let template = Template::new(vec![Field::Name, Field::Deviation]).map_err(|_| legend::Error::Stale)?;
+        let content = |(id, mark): (u128, &Mark)| {
+            let deviation = Some(Quantity { metres: mark.deviation, from: Provenance::Computed });
+            let source = Source {
+                id: Uuid::from_u128(MARK_ID + id),
+                digest,
+                name: Some(mark.letter.clone()),
+                anchor_m: mark.at,
+                reading: Reading::Values(Values { deviation, ..Values::default() }),
+                state: None,
+                evidence: Evidence::default(),
+                interpretation: None,
+                note: None,
+            };
+            resolve(&source, &template, unit, &pen)
+        };
+        let contents = (0..).zip(marks).map(content).collect::<Result<_, _>>()?;
+        Ok(Self { contents, pen, placed: None, solid_points: true })
+    }
+
+    /// Which labels, by their place in the list, have their point behind something in the view that they were placed in.
+    pub fn behind(&self) -> Vec<bool> {
+        self.contents.iter().map(|c| c.behind).collect()
     }
     fn size(view: &ViewState) -> f64 {
         legend::text_px(view) * 0.8
@@ -138,7 +175,8 @@ impl Labels {
     ) -> Result<Option<String>, Refusal> {
         for c in &mut self.contents {
             c.remarks.retain(|r| r != FAR);
-            c.behind = behind(c.anchor_m, view, &scene.meshes);
+            c.behind =
+                behind(c.anchor_m, view, &scene.meshes) || (self.solid_points && covered(c.anchor_m, view, scene));
             if c.behind {
                 c.remarks.push(FAR.to_owned());
             }
@@ -195,10 +233,35 @@ impl Labels {
         V::Arr(self.contents.iter().map(one).collect())
     }
 }
+/// Of the first mark. It names no project entity.
+const MARK_ID: u128 = 0x4d61_726b_0000_8000_8000_0000_0000_0001;
 const LABELS_ID: Uuid = Uuid::from_u128(0x4c61_6265_6c73_8000_8000_0000_0000_0001);
 const FAR: &str = "behind the surface";
 /// The key of the open mark.
 pub(super) const OPEN_MARK: &str = "Open mark: point behind the surface";
+
+/// Whether something that is drawn hides the point at `p` in this view.
+pub(super) fn hidden(p: Point, view: &ViewState, scene: &Scene) -> bool {
+    behind(p, view, &scene.meshes) || covered(p, view, scene)
+}
+
+/// Whether a point of a cloud is drawn over the one at `p`. A cloud has no surface: what lies nearer to the viewer by
+/// more than a fiftieth of the depth of all points, and at the same place of the picture, belongs to another side.
+fn covered(p: Point, view: &ViewState, scene: &Scene) -> bool {
+    let c = &view.camera;
+    let ahead = unit(sub(c.target_m, c.eye_m));
+    let depth = |p: Point| dot(sub(p, c.eye_m), ahead);
+    let Some([x, y]) = project(view, p) else { return false };
+    let all = || scene.points.iter().flat_map(|(_, sprites)| sprites);
+    let (near, far) = all()
+        .map(|s| depth(s.position))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(near, far), d| (near.min(d), far.max(d)));
+    let before = depth(p) - (far - near) / 50.;
+    all().filter(|s| depth(s.position) < before).any(|s| {
+        let half = f64::from(s.size_px) / 2.;
+        project(view, s.position).is_some_and(|[u, v]| (u - x).abs() <= half && (v - y).abs() <= half)
+    })
+}
 
 /// Whether a surface that is drawn lies between the sample at `p` and the viewer (Möller and Trumbore). The
 /// triangles that touch the sample are its own surface: their plane meets the line of sight only there, so they

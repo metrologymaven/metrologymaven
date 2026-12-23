@@ -1,12 +1,13 @@
 //! Writes laid-out pages as a PDF file. Spec node `RPT.OUTPUT.PDF.WRITE`.
 //!
 //! The same pages, digest and record give the same bytes: the objects have a fixed order, streams are not
-//! compressed, and there is no time, host or user in the file. The order is the catalog, the page tree, the
-//! information dictionary, five objects for each font in the order of their IDs, and for each page the page
-//! and its content.
+//! compressed here (the rows of a picture are in the file as its PNG has them), and there is no time, host or user in the file. The order is the catalog, the page tree, the
+//! information dictionary, five objects for each font in the order of their IDs, one for each picture in the order
+//! of their digests, and for each page the page and its content.
 
-use crate::draw::{content, Fonts};
+use crate::draw::{content, Fonts, Names};
 use crate::layout::{Item, Layout};
+use crate::picture::Png;
 use crate::text::pdf::{escape_literal, fmt_milli, milli_points, Doc, MAX_COORD_UM};
 use crate::text::{FontSet, ShapedRun, SubsetBuilder, TextError};
 use fid_types::Digest;
@@ -47,7 +48,9 @@ fn write_within(
     }
 
     const FONTS: usize = 4;
-    let pages = FONTS + 5 * subsets.len();
+    let pictures = pictures(layout);
+    let images = FONTS + 5 * subsets.len();
+    let pages = images + pictures.len();
     let mut doc = Doc::new();
     doc.obj(b"<< /Type /Catalog /Pages 2 0 R >>");
     let kids: Vec<String> = (0..layout.pages.len()).map(|i| format!("{} 0 R", pages + 2 * i)).collect();
@@ -63,15 +66,33 @@ fn write_within(
     }
     let of_font = |(i, (name, _)): (usize, &(String, _))| format!("/{name} {} 0 R", FONTS + 5 * i);
     let resources: Vec<String> = subsets.values().enumerate().map(of_font).collect();
-    let resources = resources.join(" ");
+    let mut resources = format!("/Font << {} >>", resources.join(" "));
+    let mut names = Names::new();
+    for (i, (digest, png)) in pictures.into_iter().enumerate() {
+        let name = format!("P{}", i + 1);
+        let start = if i == 0 { " /XObject <<" } else { "" };
+        resources.push_str(&format!("{start} /{name} {} 0 R", images + i));
+        names.insert(digest, name);
+        // Each row of a PNG says which of its filters it has, which any predictor from 10 on allows.
+        let of_png = format!(
+            " /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns {w} >>",
+            w = png.width,
+            h = png.height
+        );
+        doc.stream(&of_png, png.rows());
+        checked(doc.len())?;
+    }
+    if !names.is_empty() {
+        resources.push_str(" >>");
+    }
     for page in &layout.pages {
         let [width, height] = [page.width, page.height].map(|n| fmt_milli(milli_points(n)));
         let contents = doc.next() + 1;
         let object = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /Font << {resources} >> >> /Contents {contents} 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << {resources} >> /Contents {contents} 0 R >>"
         );
         doc.obj(object.as_bytes());
-        doc.stream("", &content(page, &subsets)?);
+        doc.stream("", &content(page, &subsets, &names)?);
         checked(doc.len())?;
     }
     let id: String = report.hex().chars().take(32).collect();
@@ -84,8 +105,18 @@ fn runs(layout: &Layout) -> impl Iterator<Item = &ShapedRun> {
     let items = layout.pages.iter().flat_map(|p| &p.boxes).flat_map(|b| &b.items);
     items.flat_map(|item| match item {
         Item::Line { runs, .. } => runs.as_slice(),
-        Item::Rule(_) | Item::Tone(_) => &[],
+        Item::Rule(_) | Item::Tone(_) | Item::Picture { .. } => &[],
     })
+}
+
+/// Each picture once, however often the pages show it.
+fn pictures(layout: &Layout) -> BTreeMap<Digest, &Png> {
+    let items = layout.pages.iter().flat_map(|p| &p.boxes).flat_map(|b| &b.items);
+    let placed = items.filter_map(|item| match item {
+        Item::Picture { png, .. } => Some((png.digest, &png.png)),
+        _ => None,
+    });
+    placed.collect()
 }
 
 /// A text as PDF 32000-1 §7.9.2.2 has it: as it is if it is ASCII, else in UTF-16.

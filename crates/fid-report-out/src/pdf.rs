@@ -8,6 +8,7 @@ use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
 use fid_report_pdf::layout::{lay_out, LayoutError, LayoutWarning, PageSetup, Setup};
+use fid_report_pdf::picture::Pictures;
 use fid_report_pdf::text::{FontSet, TextError};
 use fid_report_pdf::write::write;
 use fid_types::Digest;
@@ -67,6 +68,8 @@ impl From<ExportError> for PdfExportError {
 #[derive(Debug, Clone, Copy)]
 pub struct PdfRequest<'a> {
     pub report: &'a ResolvedReport,
+    /// The files of the pictures that the report names. A sentence stands in the place of one that is missing.
+    pub pictures: &'a Pictures,
     /// Every page that it names has to be in the report.
     pub setup: &'a Setup,
     /// `root://<root-id>`.
@@ -77,7 +80,11 @@ pub struct PdfRequest<'a> {
 }
 
 /// The PDF of `report`, and what its pages do not show as it is.
-pub fn pdf(report: &ResolvedReport, setup: &Setup) -> Result<(Vec<u8>, Vec<LayoutWarning>), PdfExportError> {
+pub fn pdf(
+    report: &ResolvedReport,
+    setup: &Setup,
+    pictures: &Pictures,
+) -> Result<(Vec<u8>, Vec<LayoutWarning>), PdfExportError> {
     if !setup.pages.keys().all(|id| report.pages.iter().any(|page| page.id.to_string() == *id)) {
         return Err(LayoutError::Invalid {
             field: "pages",
@@ -86,7 +93,7 @@ pub fn pdf(report: &ResolvedReport, setup: &Setup) -> Result<(Vec<u8>, Vec<Layou
         .into());
     }
     let fonts = FontSet::bundled()?;
-    let layout = lay_out(&report.to_value(), setup, &fonts)?;
+    let layout = lay_out(&report.to_value(), setup, &fonts, pictures)?;
     let meta = ExportMeta::new(report, RendererVersion::new(RENDERER.0, RENDERER.1)?);
     let meta = String::from_utf8(meta.to_canonical_bytes()?).map_err(|_| ExportError::Io { kind: "canonical_json" })?;
     Ok((write(&layout, &fonts, &report.digest, &meta)?, layout.warnings))
@@ -94,7 +101,7 @@ pub fn pdf(report: &ResolvedReport, setup: &Setup) -> Result<(Vec<u8>, Vec<Layou
 
 fn bytes(request: &PdfRequest<'_>) -> Result<(Vec<u8>, Vec<LayoutWarning>), PdfExportError> {
     ExportName::ending(request.name, ".pdf")?;
-    pdf(request.report, request.setup)
+    pdf(request.report, request.setup, request.pictures)
 }
 
 /// A dry run: the receipt that the export would give, and its warnings. Nothing is created or changed.

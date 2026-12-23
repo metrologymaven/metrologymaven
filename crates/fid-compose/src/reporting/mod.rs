@@ -16,6 +16,7 @@ mod refusals;
 mod run;
 mod scans;
 
+use crate::capture::report::{Drawer, Picture};
 use crate::inspection::align::Poses;
 use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeSnapshot};
 use crate::ProjectParts;
@@ -29,6 +30,8 @@ use fid_bus::{
     policy::fs::{self, Roots},
 };
 use fid_canon::CValue::{self, Arr, Bool, Null, Obj, Str};
+use fid_capture::rec::policy::RecordingPolicy;
+use fid_geo_ooc::ChunkStore as _;
 use fid_io_reg::{Principal, RootId};
 use fid_journal_cmd::UndoSource;
 use fid_project::Uuid;
@@ -40,7 +43,9 @@ use fid_report::doc::{show_report, ShowReport};
 use fid_report::fmt::{Catalog, DefaultDecimals};
 use fid_report_out::sheet::{command::ExportResult, csv, xlsx, SheetExportError};
 use fid_report_out::{commands, html, pdf, ExportError, ExportName, ExportReceipt, ExportSink, ExportedFile};
+use fid_report_pdf::layout::content::{read as read_block, Content};
 use fid_report_pdf::layout::{LayoutWarning, Setup};
+use fid_report_pdf::picture::Pictures;
 use fid_store::Store;
 use fid_types::Digest;
 use refusals::refused;
@@ -51,6 +56,8 @@ use std::sync::Arc;
 const OUTPUT: &str = "report_output";
 /// Most bytes of a filled-in report in the journal, below the 16 MiB of a command payload.
 const MAX_REPORT_BYTES: usize = 12 << 20;
+/// Largest picture that is read back from the store.
+const MAX_PICTURE_BYTES: u64 = 16 << 20;
 /// The version of the program, as `fid --version` gives it.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -96,6 +103,16 @@ struct Request<'a> {
     si: bool,
     /// Only for an export of CSV files.
     mark: csv::DecimalMark,
+    pictures: &'a Pictures,
+}
+
+/// A filled-in report.
+struct Made {
+    report: ResolvedReport,
+    /// What an export has to put into the journal of it.
+    content: CValue,
+    /// Those of a report that was filled in now. The store may not have them yet.
+    drawn: Vec<Picture>,
 }
 
 /// The files of an export, and unless it is a dry run its journal event and the step that gives them their
@@ -117,6 +134,8 @@ struct Host {
     tree: Option<TreeSnapshot>,
     scan: Option<Arc<crate::scan::Host>>,
     poses: Arc<Poses>,
+    /// Whether pictures may be drawn on this computer.
+    policy: RecordingPolicy,
     namespace: Uuid,
     project: Uuid,
     undo: Arc<dyn UndoSource>,
@@ -172,6 +191,11 @@ fn placed<T: Send + 'static, E: std::fmt::Display + 'static>(
     Box::new(Placed(file, place))
 }
 
+/// What `pictures` says, if it is there.
+fn wants_pictures(args: &Fields) -> Option<bool> {
+    args.get("pictures").map(|v| *v == Bool(true))
+}
+
 /// Parameters of `report.generate_report@1`, whose schema the bus has checked.
 fn generate_params(args: &Fields) -> Result<GenerateReportParams, BusError> {
     let one = |key: &str| match args.get(key) {
@@ -197,7 +221,28 @@ fn generate_params(args: &Fields) -> Result<GenerateReportParams, BusError> {
         units: one("units"),
         stages: many("stages")?,
         runs: many("runs")?,
+        pictures: wants_pictures(args),
     })
+}
+
+/// The pictures that earlier exports of this project stored, by what they were drawn from. The first one counts: every
+/// report that shows it names it.
+fn earlier_pictures(view: &dyn StateView) -> BTreeMap<Digest, Digest> {
+    let mut found = BTreeMap::new();
+    for (_, event) in view.project_events().iter().rev() {
+        let Some(body) = fields(event.body()).ok().filter(|b| b.get("inspection") == Some(&Str(OUTPUT.to_owned())))
+        else {
+            continue;
+        };
+        let Some(Arr(pictures)) = body.get("data").and_then(|d| fields(d).ok()?.get("pictures")) else { continue };
+        for picture in pictures {
+            let digest = |key| Digest::parse(text(fields(picture).ok()?, key).ok()?).ok();
+            if let (Some(from), Some(digest)) = (digest("drawn_from"), digest("digest")) {
+                found.insert(from, digest);
+            }
+        }
+    }
+    found
 }
 
 /// When the entry `hash` was made, as the journal has it.
@@ -239,7 +284,7 @@ impl Host {
         view: &dyn StateView,
         ctx: &HandlerCtx,
         params: &GenerateReportParams,
-    ) -> Result<ResolvedReport, BusError> {
+    ) -> Result<(ResolvedReport, Vec<Picture>), BusError> {
         let at = self.state(view)?;
         let now = Digest::from_bytes(view.head().0);
         if params.head.as_deref().is_some_and(|head| head != at.head.as_str() && head != now.as_str()) {
@@ -251,12 +296,30 @@ impl Host {
         let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
         let own = crate::run_stage::own_run(view, self.namespace)?;
         let own = own.map(|run| run::RunPart::read(run, state.tree(), view)).transpose()?;
-        let comparisons = match &self.scan {
+        let mut comparisons = match &self.scan {
             Some(host) => {
+                let known = earlier_pictures(view);
+                let blobs = host.store().blobs();
+                let stored = |key: &Digest| {
+                    let digest = *known.get(key)?;
+                    // The store checks the bytes against the digest. A lost one is drawn anew.
+                    Some((digest, blobs.read_object(&digest, MAX_PICTURE_BYTES).ok()?.into()))
+                };
+                let drawer = Drawer { policy: self.policy, poses: &self.poses, stored: &stored, renderer: None };
+                let drawer = (params.pictures != Some(false)).then_some(drawer);
                 let only = own.as_ref().map(|own| own.compared(view));
                 let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
                 let of_reference = |scan: &Uuid| own.as_ref()?.of_reference(scan).map(str::to_owned);
-                scans::read(host, &self.poses, view, ctx, state.tree(), only.as_ref(), [&remark, &of_reference])?
+                scans::read(
+                    host,
+                    &self.poses,
+                    view,
+                    ctx,
+                    state.tree(),
+                    only.as_ref(),
+                    [&remark, &of_reference],
+                    drawer,
+                )?
             }
             None => scans::Comparisons::default(),
         };
@@ -296,7 +359,45 @@ impl Host {
             }
             _ => None,
         };
-        about::add(report, of, &data, &comparisons, own.as_ref(), view, &at, self.namespace)
+        let report = about::add(report, of, &data, &comparisons, own.as_ref(), view, &at, self.namespace)?;
+        let drawn = std::mem::take(&mut comparisons.pictures).into_values().filter_map(Result::ok).flatten();
+        Ok((report, drawn.collect()))
+    }
+
+    /// The files of the pictures that `report` names, from `drawn` or from the store. One that neither has is left out,
+    /// and every export says so in its place.
+    fn pictures(&self, report: &ResolvedReport, drawn: &[Picture]) -> Pictures {
+        let mut found: Pictures = drawn.iter().map(|p| (p.digest, Arc::clone(&p.file))).collect();
+        let blocks = report.pages.iter().flat_map(|p| &p.blocks).filter(|b| b.kind.as_str() == "picture");
+        for block in blocks {
+            let read = read_block(&block.id.to_string(), "picture", &block.payload, report.digest.as_str());
+            let (Ok(Content::Picture(picture)), Some(host)) = (read, &self.scan) else { continue };
+            if !found.contains_key(&picture.digest) {
+                let file = host.store().blobs().read_object(&picture.digest, MAX_PICTURE_BYTES);
+                found.extend(file.ok().map(|file| (picture.digest, file.into())));
+            }
+        }
+        found
+    }
+
+    /// Puts the pictures into the store. Gives what the journal keeps: the references of the entry to all pictures of
+    /// the report, and each one that was `drawn` with what it was drawn from, so that a later report finds it.
+    fn keep(&self, drawn: &[Picture], all: &Pictures) -> Result<Option<(CValue, CValue)>, BusError> {
+        let Some(host) = self.scan.as_ref().filter(|_| !all.is_empty()) else { return Ok(None) };
+        let blobs = host.store().blobs();
+        let mut kept = Vec::new();
+        for picture in drawn {
+            let put = blobs.put_blob(&picture.file).map(Digest::from_bytes);
+            if put.ok() != Some(picture.digest) {
+                return Err(BusError::Internal(InternalReason::Storage, Detail::new("a picture cannot be stored")));
+            }
+            kept.push(obj([
+                ("drawn_from", Str(picture.key.as_str().to_owned())),
+                ("digest", Str(picture.digest.as_str().to_owned())),
+            ]));
+        }
+        let digests: Vec<Digest> = all.keys().copied().collect();
+        Ok(Some((crate::capture::references(&digests, blobs)?, Arr(kept))))
     }
 
     /// The report that `resolved` names, and its content if the journal does not have it yet.
@@ -305,16 +406,18 @@ impl Host {
         view: &dyn StateView,
         ctx: &HandlerCtx,
         resolved: &str,
-    ) -> Result<(ResolvedReport, CValue), BusError> {
+        pictures: Option<bool>,
+    ) -> Result<Made, BusError> {
         if Digest::parse(resolved).is_err() {
-            let params = GenerateReportParams { report: Some(resolved.to_owned()), ..Default::default() };
-            let report = self.generate(view, ctx, &params)?;
+            let params = GenerateReportParams { report: Some(resolved.to_owned()), pictures, ..Default::default() };
+            let (report, drawn) = self.generate(view, ctx, &params)?;
             // The journal keeps the content of a report once.
             let known = self.stored(view, report.digest.as_str())?.is_some();
             let content = if known { Null } else { report.to_content_value() };
-            return Ok((report, content));
+            return Ok(Made { report, content, drawn });
         }
-        self.stored(view, resolved)?.map(|report| (report, Null)).ok_or_else(|| {
+        let found = self.stored(view, resolved)?;
+        found.map(|report| Made { report, content: Null, drawn: vec![] }).ok_or_else(|| {
             BusError::Precondition(
                 PreconditionReason::False,
                 Detail::new(
@@ -347,7 +450,8 @@ impl Host {
     }
 
     fn export(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
-        let (report, content) = self.resolve(view, ctx, text(args, "resolved")?)?;
+        let Made { report, content, drawn } = self.resolve(view, ctx, text(args, "resolved")?, wants_pictures(args))?;
+        let pictures = self.pictures(&report, &drawn);
         let given = text(args, "root")?;
         let id = given.trim_start_matches("root:").trim_start_matches('/');
         let (root, overwrite) = (format!("root://{id}"), flag(args, "overwrite"));
@@ -376,7 +480,7 @@ impl Host {
         let sink = ExportSink::new(&roots, &local);
         let si = args.get("units") == Some(&si());
         let mark = text(args, "decimal_mark").ok().and_then(csv::DecimalMark::parse).unwrap_or_default();
-        let request = Request { report: &report, root: &root, name, overwrite, si, mark };
+        let request = Request { report: &report, root: &root, name, overwrite, si, mark, pictures: &pictures };
         // The answer to `--dry-run` has the events only, and that to `preview` the result only.
         let tried = dry;
         let dry = dry || flag(args, "preview");
@@ -391,21 +495,28 @@ impl Host {
         let earlier = exports.flat_map(|export| csv::files_of(export, &root)).collect();
         let written = self.write(&request, &sink, who(ctx), dry, earlier)?;
         let result = self.result(&report, &written, dry)?;
-        let journaled = |content, export| {
+        let journaled = |content, export, kept: Option<(CValue, CValue)>| {
             let report = Str(report.digest.as_str().to_owned());
-            let data = obj([("report", report), ("content", content), ("export", export)]);
+            let mut data = Fields::from([
+                ("report".to_owned(), report),
+                ("content".to_owned(), content),
+                ("export".to_owned(), export),
+            ]);
+            let mut body = Fields::from([("inspection".to_owned(), Str(OUTPUT.to_owned()))]);
+            if let Some((references, pictures)) = kept {
+                body.insert("blob_refs".to_owned(), references);
+                data.insert("pictures".to_owned(), pictures);
+            }
+            body.insert("data".to_owned(), Obj(data));
             let kind = format!("{}@{}", self.def.id, self.def.major);
-            Ok::<_, BusError>(Event::new(
-                EventType::new(&kind)?,
-                obj([("inspection", Str(OUTPUT.to_owned())), ("data", data)]),
-            ))
+            Ok::<_, BusError>(Event::new(EventType::new(&kind)?, Obj(body)))
         };
         let Some((event, file)) = written.prepared else {
             let planned = written.planned.filter(|_| tried);
-            let events = planned.map(|event| journaled(Null, event)).transpose()?.into_iter().collect();
+            let events = planned.map(|event| journaled(Null, event, None)).transpose()?.into_iter().collect();
             return Ok(HandlerOutcome::with_result(events, Some(result)));
         };
-        let event = journaled(content, event)?;
+        let event = journaled(content, event, self.keep(&drawn, &pictures)?)?;
         let mut outcome = HandlerOutcome::with_result(vec![event], Some(result));
         outcome.prepared.push(file);
         Ok(outcome)
@@ -421,12 +532,12 @@ impl Host {
         dry: bool,
         earlier: Vec<ExportedFile>,
     ) -> Result<Written, BusError> {
-        let Request { report, root, name, overwrite, si, mark } = *to;
+        let Request { report, root, name, overwrite, si, mark, pictures } = *to;
         let setup = Setup::default();
         let plan = |(receipt, warnings)| Written { files: vec![receipt], warnings, ..Default::default() };
         let id = self.def.id.as_str();
         if id == trimmed(pdf::EXPORT_PDF) {
-            let request = pdf::PdfRequest { report, setup: &setup, root, name, overwrite };
+            let request = pdf::PdfRequest { report, pictures, setup: &setup, root, name, overwrite };
             if dry {
                 return pdf::check(&request, sink, who).map(plan).map_err(|e| refused(report, e));
             }
@@ -437,7 +548,7 @@ impl Host {
             return Ok(Written { files, warnings, prepared, ..Default::default() });
         }
         if id == trimmed(html::EXPORT_HTML) {
-            let request = html::HtmlRequest { report, root, name, overwrite };
+            let request = html::HtmlRequest { report, pictures, root, name, overwrite };
             if dry {
                 return html::check(&request, sink, who).map(plan).map_err(|e| refused(report, e));
             }
@@ -460,7 +571,7 @@ impl Host {
             let prepared = Some((event, placed(staged, |f| f.place().map(drop))));
             return Ok(Written { files, leftovers: Some(leftovers), prepared, ..Default::default() });
         }
-        let request = xlsx::XlsxRequest { report, root, name, overwrite, si };
+        let request = xlsx::XlsxRequest { report, pictures, root, name, overwrite, si };
         let files = vec![xlsx::check(&request, sink, who).map_err(|e| refused(report, e))?];
         if dry {
             return Ok(Written { files, ..Default::default() });
@@ -494,7 +605,7 @@ impl Host {
         if self.def.id != "report.generate_report" {
             return self.export(view, ctx, args, dry);
         }
-        let report = self.generate(view, ctx, &generate_params(args)?)?;
+        let (report, _) = self.generate(view, ctx, &generate_params(args)?)?;
         let from = &report.provenance;
         let result = obj([
             ("digest", Str(report.digest.as_str().to_owned())),
@@ -527,7 +638,8 @@ impl Handler for Host {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Host::run(self, view, ctx, fields(params.value())?, caps.dry_run()).map_err(HandlerError::Refused)
+        let done = Host::run(self, view, ctx, fields(params.value())?, caps.dry_run());
+        done.map_err(|e| if ctx.cancel().is_cancelled() { HandlerError::Cancelled } else { HandlerError::Refused(e) })
     }
 }
 
@@ -544,6 +656,7 @@ fn register(
             tree: parts.tree.clone(),
             scan: parts.scan.clone(),
             poses: Arc::clone(&poses),
+            policy: parts.free.capture_policy,
             namespace: parts.namespace,
             project: parts.project,
             undo: Arc::clone(&parts.undo),

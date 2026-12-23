@@ -4,6 +4,7 @@
 
 use fid_canon::parse;
 use fid_report_pdf::layout::{lay_out, Item, LaidBox, LaidPage, Layout, LayoutWarning, Rect, Setup};
+use fid_report_pdf::picture::NO_PICTURES;
 use fid_report_pdf::text::{FontSet, TextError};
 use fid_report_pdf::write::write;
 use fid_types::Digest;
@@ -26,7 +27,7 @@ fn find(file: &[u8], part: &str) -> usize {
 #[test]
 fn ac1_the_bracket_report_gives_the_recorded_file() {
     let fonts = FontSet::bundled().unwrap();
-    let layout = lay_out(&parse(BRACKET.as_bytes()).unwrap(), &Setup::default(), &fonts).unwrap();
+    let layout = lay_out(&parse(BRACKET.as_bytes()).unwrap(), &Setup::default(), &fonts, &NO_PICTURES).unwrap();
     const CSV: &str = r#""id":"csv","version":"1.4.0""#;
     assert_eq!(META.matches(CSV).count(), 1);
     // Only an export of several files names them.

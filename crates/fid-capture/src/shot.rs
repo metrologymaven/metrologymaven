@@ -186,6 +186,24 @@ pub fn png(still: &Still) -> Result<Vec<u8>, ShotError> {
     Ok(out)
 }
 
+/// A PNG without transparency, whose pixels are the same as those of [`png`] on a ground that hides everything behind it.
+/// It is made for a document that keeps it, so it is smaller and takes longer. A PDF can take its rows as they are.
+pub fn opaque_png(still: &Still) -> Result<Vec<u8>, ShotError> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, still.width, still.height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::RelativeColorimetric);
+    encoder.set_compression(png::Compression::Balanced);
+    encoder.set_filter(png::Filter::Adaptive);
+    let failed = |e: png::EncodingError| ShotError::Encode(e.to_string());
+    let rgb: Vec<u8> = still.rgba.chunks_exact(4).flat_map(|p| p.iter().take(3).copied()).collect();
+    let mut writer = encoder.write_header().map_err(failed)?;
+    writer.write_image_data(&rgb).map_err(failed)?;
+    writer.finish().map_err(failed)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

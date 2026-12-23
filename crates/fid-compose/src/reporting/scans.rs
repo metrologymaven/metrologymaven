@@ -1,6 +1,7 @@
 //! The scan comparisons of a project, as the facts that a report shows of each.
 
 use super::left_out::{LeftOut, Why};
+use crate::capture::report::{Drawer, Picture, Pictures, Unpictured};
 use crate::inspection::align::{Behind, Poses};
 use crate::interop::bad;
 use fid_bus::error::BusError;
@@ -105,6 +106,9 @@ pub(super) struct Comparisons {
     pub elements: BTreeSet<Uuid>,
     /// What the project has of scans and the report does not show.
     pub left_out: Vec<LeftOut>,
+    /// The pictures of the comparisons in `all` by their place there, or why there are none. A comparison that has no
+    /// compared point, or whose picture nobody wants, is not here.
+    pub pictures: BTreeMap<usize, Result<Vec<Picture>, String>>,
 }
 
 impl Comparisons {
@@ -172,6 +176,74 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
     said
 }
 
+/// The names of the elements of a project, as a report writes them.
+struct Names<'a> {
+    tree: &'a Tree,
+    elements: &'a BTreeMap<Uuid, Element>,
+    /// What stands behind the name of a scan or a model that another one has too.
+    behind: BTreeMap<Uuid, String>,
+}
+
+impl<'a> Names<'a> {
+    /// `origin` gives the name of the file that an element was imported from, and when.
+    fn new(
+        tree: &'a Tree,
+        elements: &'a BTreeMap<Uuid, Element>,
+        origin: &dyn Fn(&Uuid) -> Option<(String, Option<String>)>,
+    ) -> Self {
+        let mut same: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+        for (id, element) in elements {
+            if matches!(kind(element), Some((Why::Scan, _))) {
+                same.entry(name(tree, id, Some(element))).or_default().push(*id);
+            }
+        }
+        let mut behind = BTreeMap::new();
+        for ids in same.into_values().filter(|ids| ids.len() > 1) {
+            let from = |id: &Uuid| {
+                origin(id).map(|(file, at)| match at {
+                    Some(at) => format!("{file}, imported {}", super::about::time(&at)),
+                    None => file,
+                })
+            };
+            let from: Vec<Option<String>> = ids.iter().map(from).collect();
+            for (id, own) in ids.iter().zip(&from) {
+                // One file can have two parts of the same name.
+                let alone = own.is_some() && from.iter().filter(|other| *other == own).count() == 1;
+                let end = format!("ID ending {}", super::data::end_of(id, &ids));
+                let said = match own {
+                    Some(own) if alone => own.clone(),
+                    Some(own) => format!("{own}, {end}"),
+                    None => end,
+                };
+                behind.insert(*id, said);
+            }
+        }
+        Self { tree, elements, behind }
+    }
+
+    fn of(&self, id: &Uuid) -> String {
+        let name = name(self.tree, id, self.elements.get(id));
+        match self.behind.get(id) {
+            Some(behind) => format!("{name} ({behind})"),
+            None => name,
+        }
+    }
+}
+
+/// The file that each element was imported from, without its folder, and the journal entry of the import.
+fn files(view: &dyn StateView) -> BTreeMap<Uuid, (String, fid_canon::Digest)> {
+    let mut found = BTreeMap::new();
+    for (entry, event) in view.project_events() {
+        let Obj(body) = event.body() else { continue };
+        let Some(Obj(record)) = body.get("record") else { continue };
+        let (Some(Str(source)), Some(Arr(made))) = (record.get("source"), record.get("entities")) else { continue };
+        let file = source.rsplit(['/', '\\', ':']).next().unwrap_or(source);
+        let ids = made.iter().filter_map(|id| if let Str(id) = id { Uuid::parse(id).ok() } else { None });
+        found.extend(ids.map(|id| (id, (file.to_owned(), *entry))));
+    }
+    found
+}
+
 /// The name that a person gave the element. What was calculated has none: then what it is, with the start of
 /// its ID to tell it from others.
 fn name(tree: &Tree, id: &Uuid, element: Option<&Element>) -> String {
@@ -230,12 +302,12 @@ fn kind_of_record(kind: &str) -> Option<(Why, &'static str)> {
 }
 
 /// What the report leaves out of an element that no comparison used.
-fn unused(tree: &Tree, id: &Uuid, element: &Element) -> Option<LeftOut> {
+fn unused(names: &Names<'_>, id: &Uuid, element: &Element) -> Option<LeftOut> {
     let (why, what) = kind(element)?;
     if why == Why::Scan {
-        return Some(LeftOut::new(why, name(tree, id, Some(element))));
+        return Some(LeftOut::new(why, names.of(id)));
     }
-    let named = tree.element(id).map(|e| e.name().as_untrusted_str().trim()).filter(|name| !name.is_empty());
+    let named = names.tree.element(id).map(|e| e.name().as_untrusted_str().trim()).filter(|name| !name.is_empty());
     let mut left = LeftOut::new(why, named.map_or_else(|| what.to_owned(), |name| format!("{what} {name}")));
     if let Element::Record(record) = element {
         // A comparison point has limits of its own.
@@ -275,38 +347,49 @@ struct Applied {
 fn facts(
     actual: &Uuid,
     field: &DeviationField,
-    elements: &BTreeMap<Uuid, Element>,
-    tree: &Tree,
+    names: &Names<'_>,
     applied: &Applied,
+    pictures: Option<&Pictures>,
 ) -> Result<Facts, BusError> {
     let stats = field.stats().map_err(|_| bad("the deviations cannot be summed up"))?;
     let from = field.provenance();
-    let reference = elements.iter().find(|(_, element)| element.digest() == from.nominal_digest);
-    let reference = reference
-        .map_or_else(|| "not in the project any more".to_owned(), |(id, element)| name(tree, id, Some(element)));
+    let reference = names.elements.iter().find(|(_, element)| element.digest() == from.nominal_digest);
+    let reference = reference.map_or_else(|| "not in the project any more".to_owned(), |(id, _)| names.of(id));
     let made_from = applied.behind.iter().flat_map(|b| &b.from);
-    let made_from: Vec<String> = made_from.map(|id| name(tree, id, elements.get(id))).collect();
+    let made_from: Vec<String> = made_from.map(|id| names.of(id)).collect();
+    let lettered = |what: &str, letter: fn(&Pictures) -> &String| match pictures {
+        Some(pictures) => format!("{what} ({} in the picture)", letter(pictures)),
+        None => what.to_owned(),
+    };
+    let (smallest, largest) =
+        (lettered("Smallest deviation", |p| &p.smallest), lettered("Largest deviation", |p| &p.largest));
     let what = [
-        ("Scan", name(tree, actual, elements.get(actual))),
+        ("Scan", names.of(actual)),
         ("Reference", reference),
         ("Points compared", stats.valid.to_string()),
         ("Points without a match", stats.no_match.to_string()),
         ("Points left out", stats.excluded.to_string()),
-        ("Smallest deviation", millimetres(stats.min)?),
-        ("Largest deviation", millimetres(stats.max)?),
+        (&smallest, millimetres(stats.min)?),
+        (&largest, millimetres(stats.max)?),
         ("Mean deviation", millimetres(stats.mean)?),
         ("Uncertainty", "not evaluated".to_owned()),
         ("Alignment", alignment(&from.alignment_id, applied.behind.as_ref(), &made_from, &applied.doubts)),
         ("Method", from.algorithm_id.to_string()),
         ("Search distance", millimetres(Some(from.max_distance_m))?),
     ];
-    Ok(what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect())
+    let mut facts: Facts = what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect();
+    // A table that stands alone, as in a CSV file, says which pictures belong to it.
+    let all = pictures.into_iter().flat_map(|pictures| &pictures.all);
+    facts.extend(all.map(|picture| ("SHA-256 of the picture".to_owned(), picture.digest.as_str().to_owned())));
+    Ok(facts)
 }
 
 /// What the report of a run says of a scan.
 type Remark<'a> = &'a dyn Fn(&Uuid) -> Option<String>;
 
-/// Every comparison at the head of `view`, in the order of their IDs, or those among `only`.
+/// Every comparison at the head of `view`, in the order of their IDs, or those among `only`. `drawer` draws a picture of
+/// each. One that cannot be drawn never stops the report.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read(
     host: &crate::scan::Host,
     poses: &Poses,
@@ -315,6 +398,7 @@ pub(super) fn read(
     tree: &Tree,
     only: Option<&BTreeSet<Uuid>>,
     [remark, of_reference]: [Remark<'_>; 2],
+    mut drawer: Option<Drawer<'_>>,
 ) -> Result<Comparisons, BusError> {
     let told = |e: HandlerError| match e {
         HandlerError::Refused(e) => e,
@@ -336,10 +420,16 @@ pub(super) fn read(
         false => BTreeMap::new(),
     };
     let mut out = Comparisons::default();
+    let files = files(view);
+    let origin = |id: &Uuid| {
+        let (file, entry) = files.get(id)?;
+        Some((file.clone(), super::entry_time(host.store(), &fid_types::Digest::from_bytes(entry.0)).ok().flatten()))
+    };
+    let names = Names::new(tree, elements, &origin);
     for (id, actual, field) in fields() {
         // Its values are not in the report either. The stage of a run is never removed while it runs.
         if let Some(stage) = removed(view, tree, id).filter(|_| only.is_none()) {
-            let scan = name(tree, actual, elements.get(actual));
+            let scan = names.of(actual);
             out.left_out.push(LeftOut { stage, ..LeftOut::new(Why::RemovedComparison, scan) });
             continue;
         }
@@ -349,7 +439,19 @@ pub(super) fn read(
         };
         let doubts = doubts.into_iter().flatten().filter_map(|w| if let Str(w) = w { Some(w.clone()) } else { None });
         let applied = Applied { behind: behind.remove(id), doubts: doubts.collect() };
-        let mut said = facts(actual, field, elements, tree, &applied)?;
+        let drawn = drawer.as_mut().map(|drawer| drawer.of(*id, &names.of(actual), &state, view, ctx));
+        let drawn = match drawn.transpose() {
+            Ok(drawn) => drawn.flatten(),
+            Err(Unpictured::Cancelled) => return Err(told(HandlerError::Cancelled)),
+            Err(Unpictured::Because(why)) => {
+                out.pictures.insert(out.all.len(), Err(why));
+                None
+            }
+        };
+        let mut said = facts(actual, field, &names, &applied, drawn.as_ref())?;
+        if let Some(drawn) = drawn {
+            out.pictures.insert(out.all.len(), Ok(drawn.all));
+        }
         // Right below the name of the scan, before any number.
         if let Some(what) = remark(actual) {
             said.insert(said.len().min(1), ("Remark on the scan".to_owned(), what));
@@ -378,7 +480,7 @@ pub(super) fn read(
             continue;
         }
         if !used.contains(id) {
-            not_shown.extend(unused(tree, id, element));
+            not_shown.extend(unused(&names, id, element));
         }
     }
     // Their IDs have no order that a person sees.

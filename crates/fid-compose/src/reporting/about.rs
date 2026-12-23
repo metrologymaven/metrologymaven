@@ -6,6 +6,7 @@ use super::left_out;
 use super::run::{self, RunPart};
 use super::scans::Comparisons;
 use super::{bad, obj, State, VERSION};
+use crate::capture::report::Picture;
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue::{self, Arr, Str};
@@ -65,6 +66,14 @@ fn verdict(text: &str) -> CValue {
     number(text)
 }
 
+/// The limits of a value. In a file with decimal commas these numbers have them too.
+fn limits(text: &str) -> CValue {
+    if text.is_empty() {
+        return cell("none");
+    }
+    obj([("kind", string("text")), ("text", string(text)), ("quantities", CValue::Bool(true))])
+}
+
 /// The same in bold type.
 fn strong(cell: CValue) -> CValue {
     let CValue::Obj(mut cell) = cell else { return cell };
@@ -73,7 +82,7 @@ fn strong(cell: CValue) -> CValue {
 }
 
 /// `2026-12-22 08:14:05 UTC` of a time in RFC 3339.
-fn time(utc: &str) -> String {
+pub(super) fn time(utc: &str) -> String {
     let seconds = utc.trim_end_matches('Z').split('.').next().unwrap_or(utc);
     format!("{} UTC", seconds.replace('T', " "))
 }
@@ -125,6 +134,22 @@ impl Blocks {
 
     fn add_text(&mut self, name: &str, text: &str) -> Result<(), BusError> {
         let block = self.text(name, text)?;
+        self.made.push(block);
+        Ok(())
+    }
+
+    /// The picture by its digest. Whoever writes a file needs the bytes too.
+    fn add_picture(&mut self, name: &str, picture: &Picture) -> Result<(), BusError> {
+        let payload = obj([
+            ("schema", string("resolved_picture@1")),
+            ("key", Str(format!("rpt.about.{name}"))),
+            ("digest", string(picture.digest.as_str())),
+            ("width", Str(picture.width.to_string())),
+            ("height", Str(picture.height.to_string())),
+            ("alt", string(&picture.alt)),
+            ("lines", Arr(picture.lines.iter().map(|line| string(line)).collect())),
+        ]);
+        let block = self.block(name, "picture", payload)?;
         self.made.push(block);
         Ok(())
     }
@@ -280,7 +305,7 @@ fn source_table<'a>(
             let deviation = i.deviation.as_deref().map_or_else(|| cell(unknown), number);
             row.extend([i.nominal.as_deref().map_or_else(|| cell("none"), number), deviation]);
         }
-        row.extend([cell(if i.limits.is_empty() { "none" } else { &i.limits }), bold(verdict(i.compared()))]);
+        row.extend([limits(&i.limits), bold(verdict(i.compared()))]);
         row.extend(status.then(|| if i.imported() { bold(verdict(said(&i.status))) } else { cell("no file") }));
         row.extend(uncertainty.then(|| cell(said(&i.uncertainty))));
         row.extend(measured.then(|| cell(said(&i.measured))));
@@ -779,6 +804,17 @@ pub(super) fn add(
     for (i, facts) in comparisons.all.iter().enumerate() {
         let title = format!("Scan comparison {} of {}", i + 1, comparisons.all.len());
         blocks.add_text(&format!("scan.{i}.heading"), &title)?;
+        match comparisons.pictures.get(&i) {
+            Some(Ok(pictures)) => {
+                for (n, picture) in pictures.iter().enumerate() {
+                    blocks.add_picture(&format!("scan.{i}.picture.{n}"), picture)?;
+                }
+            }
+            Some(Err(why)) => {
+                blocks.add_text(&format!("scan.{i}.picture"), &format!("No picture of this comparison: {why}."))?;
+            }
+            None => {}
+        }
         blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
     }
     let left_out = left_out::lines(&data.left_out, false);

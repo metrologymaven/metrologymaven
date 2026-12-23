@@ -9,11 +9,14 @@ use crate::pdf::PdfExportError;
 use crate::sheet::cell::turns_text;
 use crate::sheet::event;
 use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
-use fid_report_pdf::layout::content::{identifiers, read, unbroken, Content, Look, Part, Shown, Table};
+use fid_report_pdf::layout::content::{identifiers, read, unbroken, Content, Look, Part, Picture, Shown, Table};
 use fid_report_pdf::layout::{on_paper, LayoutError, LayoutWarning, OnPaper};
+use fid_report_pdf::picture::Pictures;
 use fid_report_pdf::text::FontSet;
 use fid_types::Digest;
 use std::ops::Range;
@@ -43,10 +46,16 @@ border:1px solid #555;border-bottom:0;padding:.25em .6em}.l,.f caption,.f thead 
 .g{color:#595959;font-weight:normal}.m{background:#e6e6e6;font-weight:bold;outline:2px solid #111;outline-offset:-2px}\
 .f td.n{margin:0}";
 
+/// The style of pictures, only in a file that has one.
+const PICTURE_STYLE: &str = "\
+figure{margin:1em 0;break-inside:avoid}figure img{display:block;width:100%;height:auto}h1{break-after:avoid}";
+
 /// What to export and where to.
 #[derive(Debug, Clone, Copy)]
 pub struct HtmlRequest<'a> {
     pub report: &'a ResolvedReport,
+    /// The files of the pictures that the report names. A sentence stands in the place of one that is missing.
+    pub pictures: &'a Pictures,
     /// `root://<root-id>`.
     pub root: &'a str,
     /// The file name, a valid [`ExportName`](crate::sink::ExportName) that ends with `.html`.
@@ -135,6 +144,19 @@ fn notes(out: &mut String, notes: &[String]) {
     }
 }
 
+/// The picture itself is in the file, so that the file needs no other one.
+fn picture(out: &mut String, picture: &Picture, file: &[u8]) {
+    let Picture { width, height, alt, .. } = picture;
+    let alt = escaped(alt);
+    out.push_str(&format!(
+        "<figure>\n<img width=\"{width}\" height=\"{height}\" alt=\"{alt}\" src=\"data:image/png;base64,"
+    ));
+    STANDARD.encode_string(file, out);
+    out.push_str("\">\n");
+    notes(out, &picture.lines);
+    out.push_str("</figure>\n");
+}
+
 /// The rows of a group are one `tbody`. The name at its head spans the rows that leave theirs empty.
 fn table(out: &mut String, table: &Table, longest: usize) {
     let Some(form) = &table.form else {
@@ -214,11 +236,11 @@ fn rows(out: &mut String, table: &Table, longest: usize) {
 /// The HTML of `report`, and what it does not show as it is.
 ///
 /// Every page of the report is a section, and a page number is the number of its section.
-pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), HtmlExportError> {
+pub fn html(report: &ResolvedReport, pictures: &Pictures) -> Result<(Vec<u8>, Vec<LayoutWarning>), HtmlExportError> {
     let mut body = String::new();
     let mut title = None;
     let mut warnings = Vec::new();
-    let mut form_style = "";
+    let (mut form_style, mut picture_style, mut images) = ("", "", "");
     let fonts = FontSet::bundled()?;
     for (i, page) in report.pages.iter().enumerate() {
         body.push_str("<section>\n");
@@ -243,6 +265,13 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
                         title = Some(text);
                     }
                 }
+                Content::Picture(of_block) => match of_block.file(pictures) {
+                    Some(png) => {
+                        picture(&mut body, &of_block, &png.file);
+                        (picture_style, images) = (PICTURE_STYLE, " img-src data:;");
+                    }
+                    None => body.push_str(&format!("<p>{}</p>\n", marked_up(&of_block.absent(), None, false))),
+                },
                 Content::Table(of_block) => {
                     let extra = if has_row_notes(&of_block) { ROW_NOTES } else { 0 };
                     let longest = match on_paper(&id, &of_block, extra, &fonts)? {
@@ -275,9 +304,9 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
     let meta = String::from_utf8(meta.to_canonical_bytes()?).map_err(|_| ExportError::Io { kind: "canonical_json" })?;
     let file = format!(
         "<!DOCTYPE html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';{images} style-src 'unsafe-inline'\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n<meta name=\"export-meta\" content=\"{}\">\n\
-         <title>{}</title>\n<style>{STYLE}{form_style}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
+         <title>{}</title>\n<style>{STYLE}{form_style}{picture_style}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
         escaped(&report.provenance.locale),
         escaped(&meta),
         escaped(title.as_deref().unwrap_or("Report")),
@@ -287,7 +316,7 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
 
 fn bytes(request: &HtmlRequest<'_>) -> Result<(Vec<u8>, Vec<LayoutWarning>), HtmlExportError> {
     ExportName::ending(request.name, ".html")?;
-    html(request.report)
+    html(request.report, request.pictures)
 }
 
 /// A dry run: the receipt that the export would give, and its warnings. Nothing is created or changed.

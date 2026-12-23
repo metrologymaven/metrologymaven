@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# The pictures of the HTML export are in the file itself.
+base64 = "0.23"
 fid-canon = { path = "../fid-canon" }
 fid-io-reg = { path = "../fid-io-reg" }
 fid-num = { path = "../fid-num" }
