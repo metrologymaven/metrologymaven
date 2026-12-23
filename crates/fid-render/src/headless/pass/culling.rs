@@ -1,7 +1,8 @@
-//! Issue indirect indexed draws for visible 64-128 triangle meshlets.
+//! Issue indirect indexed draws for visible 64-128 triangle meshlets. Which way they face does not count: a scan of
+//! one side, a cut part or triangles that are turned inwards have surfaces that are seen from behind.
 use super::*;
 use bytemuck::{Pod, Zeroable};
-use fid_view_state::draw::{cross, dot, sub, unit, Point};
+use fid_view_state::draw::{dot, sub, Point};
 use std::{cell::RefCell, rc::Rc};
 
 pub(in crate::headless) type Visibility = Rc<RefCell<Vec<(g::Buffer, Vec<u32>)>>>;
@@ -10,7 +11,6 @@ pub(in crate::headless) type Visibility = Rc<RefCell<Vec<(g::Buffer, Vec<u32>)>>
 #[derive(Copy, Clone, Pod, Zeroable)]
 struct Cluster {
     sphere: [f32; 4],
-    cone: [f32; 4],
     draw: [u32; 4],
 }
 fn bound(vertices: &[GpuVertex], first: usize) -> Cluster {
@@ -24,19 +24,8 @@ fn bound(vertices: &[GpuVertex], first: usize) -> Cluster {
             dot(d, d).sqrt() + f64::from((v.pos[3] * (v.normal[3] - 1.)).abs())
         })
         .fold(0., f64::max);
-    let normals: Vec<_> = vertices
-        .chunks_exact(3)
-        .map(|tri| {
-            let p = position(&tri[0]);
-            unit(cross(sub(position(&tri[1]), p), sub(position(&tri[2]), p)))
-        })
-        .collect();
-    let axis = unit(std::array::from_fn(|k| normals.iter().map(|n| n[k]).sum()));
-    let cos = normals.iter().map(|&n| dot(n, axis)).fold(1., f64::min).clamp(0., 1.);
-    let sine = if vertices.iter().any(|v| v.normal[3] > 1.) { 1. } else { (1. - cos * cos).sqrt() };
     Cluster {
         sphere: [centre[0] as f32, centre[1] as f32, centre[2] as f32, radius as f32 + 1e-6],
-        cone: [axis[0] as f32, axis[1] as f32, axis[2] as f32, sine as f32 + 1e-6],
         draw: [first as u32, vertices.len() as u32, vertices[0].meta[0], 0],
     }
 }

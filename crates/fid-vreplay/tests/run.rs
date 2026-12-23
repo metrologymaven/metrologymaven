@@ -100,7 +100,8 @@ fn ac1_the_results_come_out_as_packaged() {
 fn the_kernel_can_come_from_a_folder() {
     let r = as_labelled("no-kernel");
     assert_eq!((r.kernel, r.calls), (None, 0));
-    let dir = std::env::temp_dir().join(format!("fid-vreplay-run-{}", std::process::id()));
+    // WebAssembly has no temporary folder and no process number.
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("fid-vreplay-run");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(fixture("replay/run/kernel-run.wasm"), dir.join(artifact_filename(&kernel_digest()))).unwrap();
     let rep1 = Rep1::embedded().unwrap();
