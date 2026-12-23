@@ -930,12 +930,20 @@ fn command_definitions_match_the_design() {
         ("request.withdraw_request@1".into(), "W1", "exposed", false, vec!["cli", "mcp"]),
         ("request.reject_request@1".into(), "W1", "exposed", false, vec!["cli", "mcp", "gui"]),
         ("request.file_request@1".into(), "W1", "exposed", false, vec!["cli", "mcp"]),
+        ("request.approve_request@1".into(), "W3", "exposed", false, vec!["cli", "mcp", "gui"]),
     ];
     assert_eq!(got, want);
     let effects: Vec<Vec<String>> = defs.iter().map(|d| d.effects.clone()).collect();
     assert_eq!(
         effects,
-        [vec![], vec!["RequestWithdrawn".to_string()], vec!["RequestRejected".into()], vec!["RequestFiled".into()]]
+        [
+            vec![],
+            vec!["RequestWithdrawn".to_string()],
+            vec!["RequestRejected".into()],
+            vec!["RequestFiled".into()],
+            // The bus adds `RequestApproved` to the entry of the command that ran.
+            vec![],
+        ]
     );
     assert!(defs.iter().all(|d| d.determinism == Determinism::D0));
     let catalogue = Catalogue::geo_frame().unwrap();
