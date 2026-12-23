@@ -315,7 +315,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.12";
+const REPORTS: &str = "2026-12-23.14";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -633,9 +633,9 @@ impl Projection<'_> {
             |e: &&Event| e.type_id().as_str() == OPERATION && string(e.body(), "domain").ok() == Some(DOMAIN);
         let events: Vec<&V> =
             view.project_events().iter().map(|(_, e)| e.as_ref()).filter(of_scans).map(Event::body).collect();
-        let needed = call.map(|call| needed::events(events.iter().copied(), &call.names));
+        let needed = call.map(|call| needed::events(events.iter().copied(), &call.names, &call.replaces));
         for (k, body) in events.into_iter().enumerate() {
-            if needed.as_ref().is_some_and(|n| n.get(k) != Some(&true)) {
+            if needed.as_ref().is_some_and(|(events, _)| events.get(k) != Some(&true)) {
                 continue;
             }
             // Before `again` changes it: an event of a copied store has the namespace of its own command.
@@ -670,9 +670,11 @@ impl Projection<'_> {
                 }
             }
         }
-        if let Some(call) = call {
-            // What the call makes anew does not have to be read.
-            let why = self.unread.iter().find(|(i, _)| !call.replaces.contains(i)).map(|(_, why)| why);
+        if let (Some(call), Some((_, wanted))) = (call, needed) {
+            // What the call makes anew, or what was only made together with something it needs, does not have to
+            // be read.
+            let stops = |i: &Uuid| wanted.contains(i) && !call.replaces.contains(i);
+            let why = self.unread.iter().find(|(i, _)| stops(i)).map(|(_, why)| why);
             if let Some(why) = why {
                 return Err(refused(why));
             }

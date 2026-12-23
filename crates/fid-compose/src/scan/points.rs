@@ -27,10 +27,14 @@ pub(super) fn places(command: &str, params: &V) -> bool {
     command.strip_suffix("@1") == Some(EVALUATE.id) && member(params, "actual").is_some()
 }
 
+/// Whether a command evaluates points.
+pub(super) fn evaluates(command: &str) -> bool {
+    command.strip_suffix("@1") == Some(EVALUATE.id)
+}
+
 /// The points whose latest result an evaluation makes anew.
 pub(super) fn evaluated_by(command: &str, params: &V) -> BTreeSet<Uuid> {
-    let Some(V::Arr(points)) = member(params, "points").filter(|_| command.strip_suffix("@1") == Some(EVALUATE.id))
-    else {
+    let Some(V::Arr(points)) = member(params, "points").filter(|_| evaluates(command)) else {
         return BTreeSet::new();
     };
     points.iter().filter_map(|p| if let V::Str(p) = p { Uuid::parse(p).ok() } else { None }).collect()

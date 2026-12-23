@@ -60,14 +60,14 @@ impl Along {
             Along::Axis(k, _) => AXES.get(k).copied().unwrap_or("axis"),
         }
     }
-    /// The unit vector for a point with nominal direction `direction` in `frame`.
-    pub(crate) fn vector(self, p: &Project, frame: FrameRef, direction: [f64; 3]) -> Result<[f64; 3]> {
+    /// The unit vector of the axis for a point in `frame`; `None` along the normal.
+    pub(crate) fn axis(self, p: &Project, frame: FrameRef) -> Result<Option<[f64; 3]>> {
         match self {
-            Along::Normal => Ok(direction),
-            Along::Axis(k, None) => Ok(std::array::from_fn(|i| if i == k { 1. } else { 0. })),
+            Along::Normal => Ok(None),
+            Along::Axis(k, None) => Ok(Some(std::array::from_fn(|i| if i == k { 1. } else { 0. }))),
             Along::Axis(k, Some((id, digest))) => match p.elements.get(&id) {
                 Some(e @ Element::Alignment { to, pose, .. }) if *to == frame && e.digest() == digest => {
-                    Ok(pose.r().map(|row| row.get(k).copied().unwrap_or(0.)))
+                    Ok(Some(pose.r().map(|row| row.get(k).copied().unwrap_or(0.))))
                 }
                 _ => Err(Error::Stale(id.to_string())),
             },

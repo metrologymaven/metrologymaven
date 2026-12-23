@@ -60,10 +60,8 @@ fn a_shared_index_changes_no_answer() {
     let part = [[0., 0., 0.], [0.02, 0., 0.], [0.02, 0.02, 0.], [0., 0.02, 0.]];
     let nominal = mesh(fid_geo_types::Mesh::from_points(FRAME, &part, &[[0, 1, 2], [0, 2, 3]]).unwrap());
     let ask = |p: &Project| {
-        let allowed: Vec<_> = probes
-            .iter()
-            .map(|q| (*q, fid_scan_cmd::Allowed { lower: -2e-5, upper: 2e-5, along: q.direction }))
-            .collect();
+        let allowed: Vec<_> =
+            probes.iter().map(|q| (*q, fid_scan_cmd::Allowed { lower: -2e-5, upper: 2e-5, along: None })).collect();
         let read = p.read_probes(id(2), None, FRAME, &probes).unwrap();
         let bits: Vec<_> = read.iter().map(|v| v.map(|v| v.map(f64::to_bits))).collect();
         (bits, p.around(id(2), None, id(1), &allowed, &[]).unwrap())

@@ -276,7 +276,7 @@ fn chain(id: &CharId, characteristic: &str) -> Result<CharacteristicRef> {
 /// A place to look from and what is allowed there.
 type Look = (fid_scan_cmd::Probe, Allowed);
 /// A place on the surface, by its index among the points asked for, and the direction of its value.
-type Probed = (usize, fid_scan_cmd::Probe, [f64; 3]);
+type Probed = (usize, fid_scan_cmd::Probe, Option<[f64; 3]>);
 /// A value with its algorithm and what it was read from.
 struct Value {
     value: Option<f64>,
@@ -310,8 +310,8 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                 if let Along::Axis(_, Some(named)) = along {
                     inputs.push(*named);
                 }
-                let along = along.vector(p, *frame, probe.direction)?;
-                probes.entry(frame.to_bytes()).or_default().push((i, *probe, along));
+                let axis = along.axis(p, *frame)?;
+                probes.entry(frame.to_bytes()).or_default().push((i, *probe, axis));
                 Value {
                     value: None,
                     algorithm: Project::probe_algorithm().to_owned(),
@@ -415,8 +415,9 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
             }
         }
         let displaced = p.displaced_at_probes(actual, alignment, &list, &found)?;
-        for (((i, _, along), v), displaced) in group.into_iter().zip(found).zip(displaced) {
+        for (((i, probe, axis), v), displaced) in group.into_iter().zip(found).zip(displaced) {
             if let Some(slot) = out.get_mut(i) {
+                let along = axis.unwrap_or(probe.direction);
                 slot.value = v.map(|v| (v[0] * along[0] + v[1] * along[1]) + v[2] * along[2] + 0.);
                 slot.digests.extend(read.iter().map(|r| r.1));
                 slot.sources.extend(read.iter().map(|r| r.0));
