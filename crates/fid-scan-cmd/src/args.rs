@@ -13,7 +13,7 @@ pub struct Spec {
 impl Spec {
     /// Whether the command only reads (side-effect class R1).
     pub fn reads(&self) -> bool {
-        matches!(self.id, "compare.surface_bin" | "mesh.check_defects")
+        matches!(self.id, "compare.surface_bin" | "compare.show_limits" | "mesh.check_defects")
     }
     pub fn definition(&self) -> std::result::Result<CommandDef, DefError> {
         let read = self.reads();
@@ -31,6 +31,10 @@ impl Spec {
             quantities::result_schema(self.id, read),
         )?;
         def.description = help::help(self).to_owned();
+        if limits::SPECS.iter().any(|s| s.id == self.id) {
+            let id = limits::ALGORITHM;
+            def.algorithms = vec![fid_kci::AlgorithmId::parse(id).map_err(|_| DefError::BadAlgorithm(id.into()))?];
+        }
         Ok(def)
     }
     fn kind(&self, key: &str) -> Result<&str> {

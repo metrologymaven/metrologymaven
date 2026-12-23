@@ -97,6 +97,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("min", "The smallest value."),
     ("mesh.clip_box min", "The corner of the box with the smallest x, y and z."),
     ("mesh.select_curvature min", "The smallest mean curvature in 1/m."),
+    ("lower", "The smallest deviation that is within the limits, with its unit. Without it there is no lower limit."),
     ("min_area", "Pieces with less area, in square metres, are removed."),
     ("min_count", "With radius, how many neighbours a point needs."),
     ("min_overlap", "The share of a scan that must overlap another, 0 to 1. Default: 0.1."),
@@ -163,6 +164,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("threshold", "How far a vertex must stand out to be pressed back."),
     ("translation", "The shift x, y, z."),
     ("translation_tol", "It has settled when a step moves by less."),
+    ("upper", "The largest deviation that is within the limits, with its unit. Without it there is no upper limit."),
     ("weld_tolerance", "Vertices closer than this become one. Default: 0, only equal ones."),
 ];
 

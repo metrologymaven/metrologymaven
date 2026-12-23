@@ -30,6 +30,8 @@ pub const SPECS: &[Spec] = &[
             ("max_angle", "number"),
             ("actual_selection?", "id"),
             ("nominal_selection?", "id"),
+            ("lower?", "number"),
+            ("upper?", "number"),
         ],
     },
     Spec {
@@ -44,6 +46,8 @@ pub const SPECS: &[Spec] = &[
             ("max_angle?", "number"),
             ("actual_selection?", "id"),
             ("min_valid_normal_fraction?", "number"),
+            ("lower?", "number"),
+            ("upper?", "number"),
         ],
     },
     Spec {

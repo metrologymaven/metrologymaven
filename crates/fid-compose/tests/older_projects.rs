@@ -304,3 +304,38 @@ fn places_that_are_evaluated_differently_now_are_named() {
     run(&pc, &of(&all, "compare.point_evaluate@1"));
     assert!(lost(&pc).iter().all(|r| r[0] != "compare.point_evaluate@1"), "{:?}", lost(&pc));
 }
+
+/// Limits as a person types them, with a space before the unit and without, on the comparison of an older project
+/// (SCAN.CMP.BAND). A bare number is refused: nobody can know its unit.
+#[test]
+fn limits_are_typed_with_their_unit() {
+    let (_, version) = versions().into_iter().find(|v| v.0 == "468a48c95").unwrap();
+    let (pc, _) = opened("older-limits", &version);
+    let made = all_readable(&pc, "before");
+    let field = text(made.iter().find(|r| text(r, "made_by") == "compare.surface_cad@1").unwrap(), "id");
+    let set = |lower: &str, upper: &str| {
+        let line = ["compare", "set-limits", "--field", &field, "--lower", lower, "--upper", upper];
+        pc.fid(PROJECT, &line)
+    };
+    let (code, close) = set("-0.1mm", "0.1mm");
+    assert_eq!(code, 0, "{:?}", close.error);
+    let (code, apart) = set("-0.1 mm", "0.1 mm");
+    assert_eq!(code, 0, "{:?}", apart.error);
+    assert_eq!(close.result, apart.result);
+    let told = close.result.unwrap();
+    assert!(text(&told, "text").contains(" lie outside -0.1 to +0.1 mm: "), "{told:?}");
+    for bare in ["0.1", "1e-4"] {
+        assert_ne!(set("-0.1mm", bare).0, 0, "{bare} was taken");
+    }
+    // The bump of 0.25 mm is in the report, and nothing that an earlier version made has changed.
+    let made = ["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Older"];
+    let report = text(&pc.done(PROJECT, &made).1, "report_id");
+    let to = ["--root", "root:work", "--name", "limits.html"];
+    pc.done(PROJECT, &[&["report", "export-html", "--resolved", &report], &to[..]].concat());
+    let html = std::fs::read_to_string(pc.base.join("work/limits.html")).unwrap();
+    assert!(html.contains("-0.1 to +0.1 mm") && html.contains("Points outside the limits"), "{html}");
+    let after = all_readable(&pc, "with limits");
+    assert!(after.iter().all(|r| text(r, "readable") == "yes"));
+    let shown = pc.done(PROJECT, &["compare", "show-limits", "--field", &field]).1;
+    assert_eq!(text(&shown, "text"), text(&told, "text"));
+}

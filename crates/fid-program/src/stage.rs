@@ -161,7 +161,7 @@ pub const CONDITIONAL: [&str; 22] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 162] = [
+pub const ALLOWED: [&str; 165] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -187,6 +187,9 @@ pub const ALLOWED: [&str; 162] = [
     "cloud.subsample_curvature@1",
     "cloud.subsample_grid@1",
     "cloud.subsample_random@1",
+    "compare.remove_limits@1",
+    "compare.set_limits@1",
+    "compare.show_limits@1",
     "compare.surface_actual@1",
     "compare.surface_bin@1",
     "compare.surface_preview@1",
