@@ -1,0 +1,275 @@
+# Datums, targets and datum systems that this program reads from the files of NIST (README.md).
+== nist_ctc_01_asme1_ap242-e1.stp sha256:85a5752da05f53c456ca3a9e038c90358e1d5a3141d1f0d6e5f0970f2356e821
+#37 datum A 34:[861]
+#38 datum B 35:[853, 854]
+#39 datum C 36:[839, 840]
+#51 system A
+#52 system A|B|C
+== nist_ctc_02_asme1_ap242-e2.stp sha256:99a0a2079ddeb64d05c2432cbe931fa17c89da60d8b0bcb0b11bd0ed94fa2e68
+#125 datum A
+#102 target A1 point at 0/705.443908691406/-330 on [] ?target_without_face
+#103 target A2 point at 180/75.4438858032227/-330 on [] ?target_without_face
+#104 target A3 point at -180/75.4438858032227/-330 on [] ?target_without_face
+#126 datum B
+#106 target B1 point at 166.96652171211/643.260437011719/-230.048718994811 on [] ?target_without_face
+#107 target B2 point at 240.220483237524/75.4438858032227/-280.048718994791 on [] ?target_without_face
+#108 target B3 point at -166.966521234375/643.260437011719/-230.048732675346 on [] ?target_without_face
+#109 target B4 point at -240.220482806649/75.4438858032227/-280.048731333421 on [] ?target_without_face
+#127 datum C
+#105 target C1 point at 0/9.777815458/-280 on [] ?target_without_face
+#128 datum D 79:[] itself:[2514]
+#129 datum E 75:[3145, 3146]
+#130 datum F 76:[3133, 3134]
+#131 datum G 80:[2550, 2552, 2554, 2555]
+#132 datum H 77:[2580, 2581]
+#133 datum J 78:[3006, 3007]
+#134 datum K
+#110 target K1 circle target diameter 85 mm at 0/812/-140 on [3148]
+#169 system A|B|C
+#170 system D
+#171 system D|E
+#172 system G
+#173 system G|H
+#174 system G|H|J(LEAST_MATERIAL_REQUIREMENT)
+#175 system G|H(LEAST_MATERIAL_REQUIREMENT)|J
+#176 system G|H|J
+#177 system D|E(MAXIMUM_MATERIAL_REQUIREMENT)|F(MAXIMUM_MATERIAL_REQUIREMENT)
+#178 system D|E|F(MAXIMUM_MATERIAL_REQUIREMENT)
+#179 system D|E|F
+#180 system D|E(MAXIMUM_MATERIAL_REQUIREMENT)|F
+#181 system K
+#182 system G|H(LEAST_MATERIAL_REQUIREMENT)|J(LEAST_MATERIAL_REQUIREMENT)
+== nist_ctc_03_asme1_ap242-e2.stp sha256:196b665776e759282f80fc8fb27d7bceb995df77cf78b7ce48347535a4d6cb5f
+#85 datum B 91:[1342, 1343]
+#86 datum A 94:[1419, 1426]
+#87 datum C 92:[1340, 1341]
+#88 datum D 95:[] itself:[1399]
+#89 datum E 93:[] itself:[1441]
+#90 datum F 96:[1378, 1379]
+#73 system A
+#74 system A|B
+#75 system A|B(MAXIMUM_MATERIAL_REQUIREMENT)|C(MAXIMUM_MATERIAL_REQUIREMENT)
+#76 system D|B|C
+#77 system A|B|C
+#78 system E
+== nist_ctc_04_asme1_ap242-e1.stp sha256:20b43b54ce25d4ed17cff794084c406e831c687f5b62471d3371eef33669e355
+#18301 datum A 18302:[12933]
+#18340 datum B 18341:[8194, 8212]
+#18381 datum C 18382:[832, 856]
+#18422 datum D 18423:[17160]
+#18456 datum E 18457:[10909]
+#18490 datum F 18491:[10990]
+#18524 datum G 18525:[10528]
+#18558 datum H 18559:[10556]
+#18606 system A|B|C
+#18713 system D|E|F
+#18728 system D|E
+#18779 system D|G|H
+#18791 system D
+== nist_ctc_05_asme1_ap242-e1.stp sha256:59bbc09a34621c03106e4c1b2a5bc909fdb67463117c16c4965ee7a6fe5c1521
+#1161 datum A 1159:[1383]
+#1162 datum B 1160:[1348]
+#1163 datum C
+#1103 target C1 rectangle target length 2 in target width 1.25 in at 10.375/0/1.175 on [] ?target_without_face
+#1164 datum D
+#1104 target D1 rectangle target length 2 in target width 1.25 in at -10.375/0/1.175 on [] ?target_without_face
+#964 system A
+#965 system B
+#967 system C
+#968 system D
+#969 system A-B
+== nist_ftc_06_asme1_ap242-e2.stp sha256:b87afb7f25adc0d44d12e182209d50f0b085b533c0742fb8ffd58f4c87403447
+#288 datum D 141:[] itself:[3184]
+#289 datum B 143:[3197, 3282]
+#290 datum C 144:[] itself:[3220]
+#291 datum A 140:[] itself:[3221]
+#292 datum E 145:[] itself:[3356]
+#293 datum F 142:[3339, 3340, 3345, 3346, 3351, 3352, 3358, 3359]
+#294 datum H ?target_unsupported
+#295 datum G ?target_unsupported
+#296 datum J
+#74 target J1 line target length 1.250000000005 in at 68.503800000274/82.5445541619559/-16.5100000001268 on [] ?target_without_face
+#75 target J2 line target length 1.250000000005 in at 96.5962000003864/82.544554161956/-16.5100000001268 on [] ?target_without_face
+#297 datum K
+#73 target K2 line target length 1.250000000005 in at -96.5962000003864/82.5445541619559/-16.5100000001268 on [] ?target_without_face
+#76 target K1 line target length 1.250000000005 in at -68.503800000274/82.5445541619559/-16.5100000001268 on [] ?target_without_face
+#325 system D|B|C
+#326 system D
+#327 system A|B|C
+#328 system E|A|B
+#329 system C|A|B
+#330 system F
+#331 system A
+#332 system A|B
+#333 system D|H
+#334 system D|G
+#335 system D|C|J
+#336 system D|C|K
+#71 datum_target unsupported target_form_unknown
+#72 datum_target unsupported target_form_unknown
+== nist_ftc_07_asme1_ap242-e2.stp sha256:aa8115c12e12a99cc439477cbfd222916f9ec629fbb3c9002b18e0c264c9a892
+#13680 datum A 13681:[3338, 9659]
+#13725 datum B 13726:[8379, 8414]
+#13766 datum C 13767:[8547, 8582]
+#13807 datum D 13808:[1210, 8892, 9979, 10681]
+#13857 datum E 13858:[179, 12476, 12520, 12564]
+#13915 system A|B|C
+#13982 system A
+#14023 system A|B
+#14216 system D|B|C
+#14707 system E|B|C
+== nist_ftc_08_asme1_ap242-e1-tg.stp sha256:841a9ac51a32fe25b872f283b0b8770c77fee4e34adc8499f88a6e1bafd8e578
+== nist_ftc_08_asme1_ap242-e2.stp sha256:7b9283b4288d152fd181d76c39285d7c79fbba34fda1e14a41ac4a983f6d68b3
+#432 datum A 109:[5858]
+#433 datum B 107:[5872]
+#434 datum D 112:[5856]
+#435 datum C 108:[5871]
+#436 datum F 110:[5911]
+#437 datum E 111:[5916]
+#438 datum G 113:[5921, 5922]
+#439 datum K 116:[5925]
+#440 datum L 115:[5927]
+#441 datum J 114:[5928]
+#442 datum H 117:[5926]
+#462 system A
+#463 system D
+#464 system A|B|C
+#465 system A|B
+#466 system D|E-F
+#467 system D|B|C
+#468 system D|G(MAXIMUM_MATERIAL_REQUIREMENT)
+#469 system D|K(MAXIMUM_MATERIAL_REQUIREMENT)|L(MAXIMUM_MATERIAL_REQUIREMENT)
+#470 system D|H(MAXIMUM_MATERIAL_REQUIREMENT)-J(MAXIMUM_MATERIAL_REQUIREMENT)
+== nist_ftc_09_asme1_ap242-e1.stp sha256:f1215fe15a78085a9fa78dd81714caf774b59071be92580b04ebfdc19f52a1bd
+#8180 datum A 8179:[5088]
+#8207 datum B 8206:[885, 912]
+#8242 datum C 8241:[1033, 1060]
+#8278 datum D 8277:[3157, 3184]
+#8314 datum E 8313:[3009, 3036, 3083, 3110]
+#8364 datum F 8363:[1699, 1726, 1773, 1800, 1847, 1874, 2143, 2170]
+#8438 datum G 8437:[3340]
+#8466 datum H 8465:[3303, 3375]
+#9732 system A
+#9770 system A|B
+#9813 system A|B|C
+#10105 system A|F(MAXIMUM_MATERIAL_REQUIREMENT)
+#10272 system A|G|B
+#10340 system A|G|H
+#10612 system A|D|B
+#10658 system A|D(MAXIMUM_MATERIAL_REQUIREMENT)|E(MAXIMUM_MATERIAL_REQUIREMENT)
+== nist_ftc_10_asme1_ap242-e2.stp sha256:9d7711f48e81831c5d1838fdac5c11c0de1aa9b61f3c1d67930a7638b3b25e69
+#18089 datum A 18090:[11986]
+#18108 datum B 18109:[10359, 10377]
+#18134 datum C 18135:[10259, 10277]
+#18160 datum D 18161:[404, 633, 792]
+#18191 datum E 18192:[13511, 13526]
+#18218 datum F 18219:[13551, 13566]
+#18245 datum G 18246:[13727, 13742]
+#18272 datum H 18273:[5213]
+#18292 datum J 18293:[10989, 11175]
+#18319 datum K 18320:[10885, 17612]
+#18373 target K1 area on [17450]
+#18405 target K2 area on [17481]
+#18346 datum L 18347:[10919, 17679]
+#18437 target L1 area on [17559]
+#18469 target L2 area on [17528]
+#18509 system A|B|C
+#18544 system A
+#18566 system A|B
+#18871 system A|J
+#18936 system H
+#19101 system D|B|C
+#19123 system D
+#19246 system D|E(MAXIMUM_MATERIAL_REQUIREMENT)-F(MAXIMUM_MATERIAL_REQUIREMENT)-G(MAXIMUM_MATERIAL_REQUIREMENT)
+#19370 system H|K|L
+#19578 system D|E|B
+#19615 system D|F|B
+#19652 system D|G|B
+== nist_ftc_11_asme1_ap242-e2.stp sha256:20a92edf514ae0989d556f9c7b9f065aed741cfbb361b7fe4cb7938a1eb5c232
+#73 datum A 55:[1193]
+#74 datum B 54:[1197]
+#77 system A|B
+== nist_stc_06_asme1_ap242-e3.stp sha256:71777c28da76da0e8a667e4cbe792d5f72c09b5c56440c9744d3d50ca96ecc8d
+#8179 datum D 8180:[671]
+#8248 datum A 8249:[1330]
+#8312 datum B 8313:[1536, 1571]
+#8386 datum C 8387:[1479]
+#8452 datum E 8453:[850]
+#8518 datum F 8519:[2212, 2503, 2555, 2607]
+#9759 system D|B|C
+#9771 system D
+#9935 system C|A|B
+#10066 system A|B|C
+#10244 system A
+#10305 system A|B
+#10734 system E|A|B
+#10957 system B|C
+#11133 system F
+== nist_stc_07_asme1_ap242-e3.stp sha256:2dddf9b8894bc241f7ffddf3dc4502baa3d49c374e8784039d14b86473d54832
+#14513 datum A 14026:[2945, 7838]
+#14530 datum B 14028:[6737, 6761]
+#14547 datum C 14030:[6847, 6871]
+#14564 datum D 14032:[1090, 7162, 8141, 8812]
+#14581 datum E 14034:[360, 10305, 10344, 10383]
+#14598 system A
+#14607 system A|B
+#14618 system A|B|C
+#14631 system D|B|C
+#14644 system E|B|C
+== nist_stc_08_asme1_ap242-e3.stp sha256:64f24b914910ce8e20c9e4bd59637b4fd155715c7c7b51689466534ed7db1442
+#235 datum A 446:[] itself:[3022]
+#236 datum B 447:[3058, 3059]
+#237 datum C 448:[3056, 3057]
+#238 datum D 449:[] itself:[2926]
+#239 datum E 450:[3082, 3083, 3084, 3085, 3086, 3087, 3088, 3089, 3090, 3091, 3092, 3093, 3094, 3095, 3096, 3097, 3098, 3099, 3100, 3101]
+#240 datum G 451:[3102, 3103, 3104, 3105]
+#241 datum J 453:[3110, 3111, 3112, 3113]
+#242 datum H 452:[3106, 3107, 3108, 3109]
+#214 system A|B|C
+#215 system D
+#216 system A
+#217 system A|B
+#218 system D|B|C
+#219 system D|E
+#220 system D|G(MAXIMUM_MATERIAL_REQUIREMENT)
+#221 system D|J|H
+#222 system D|H(MAXIMUM_MATERIAL_REQUIREMENT)-J(MAXIMUM_MATERIAL_REQUIREMENT)
+== nist_stc_09_asme1_ap242-e3.stp sha256:737423afcb223b87d92a4ea7646a97d8d55fb21cc24ba2fb72b952336bcf1fad
+#7394 datum F 7393:[2863, 2881, 2899, 2917]
+#7444 datum H 7443:[3288, 3305]
+#7483 datum A 7482:[2435]
+#7515 datum G 7514:[3317]
+#7547 datum D 7546:[3195]
+#7578 datum C 7577:[2684]
+#7609 datum B 7608:[2614]
+#7641 datum E 7640:[3159, 3177]
+#8715 system A|F(MAXIMUM_MATERIAL_REQUIREMENT)
+#8757 system A|B|C
+#8930 system A|G|B
+#9018 system A
+#9103 system A|G|H
+#9225 system A|D|B
+#9302 system A|B
+#9409 system A|D(MAXIMUM_MATERIAL_REQUIREMENT)|E(MAXIMUM_MATERIAL_REQUIREMENT)
+== nist_stc_10_asme1_ap242-e2.stp sha256:fba4f46cab1ce1402362038036884631b4a41afe1c9efc5681d358c39db7ed5f
+#492 datum A 113:[6993]
+#493 datum B 115:[7230]
+#494 datum C 114:[7009]
+#495 datum D 116:[6987, 6990, 7032]
+#496 datum E 119:[7071]
+#497 datum F 118:[7070]
+#498 datum G 120:[7048]
+#499 datum H 121:[7022]
+#500 datum J 117:[7023, 7027]
+#528 system A|B|C
+#529 system A
+#530 system A|B
+#531 system D|E(MAXIMUM_MATERIAL_REQUIREMENT)-F(MAXIMUM_MATERIAL_REQUIREMENT)-G(MAXIMUM_MATERIAL_REQUIREMENT)
+#532 system H
+#533 system A|J
+#534 system D|B|C
+#535 system D
+#536 system D|E|F
+#537 system D|G|B
+#538 system D|F|B
+#539 system D|E|B

@@ -69,7 +69,27 @@ The first version tried half and quarter turns about the centre of the surface, 
 
 ## Measured
 
-FIGURES
+With `crates/fid-align/tests/doubt_rates.rs` on the twenty parts of `fixtures/aln/parts`, 720 scans of each set, made up: whole, from above, a third, a corner, in lines, with a dent, bent, with a hole, with something foreign on them; 800 to 15,000 points, 5 to 50 µm of noise; every fourth with point to point. "Wrong" is a point further from its true place than 1.2 % of the size of the scan and 6 times the noise. **The limits were chosen with set a. Set b was made before and looked at only after they stood.** Nothing was changed after that but the time it takes.
+
+| | Set a | Set b |
+|---|---|---|
+| Right | 584 | 608 |
+| of these `poor_fit`, a false alarm | 17, all with something foreign on the part | 13, of these 11 with something foreign, 2 in lines |
+| of these with any doubt | 265 | 269 |
+| Wrong | 87 | 65 |
+| **of these without a doubt** | **0** | **0** |
+| Not settled, refused, or nothing scanned | 49 | 47 |
+
+By the start, for both sets together:
+
+| Start | Right | Wrong |
+|---|---|---|
+| near: up to 1.5 degrees and 0.4 % of the size | 344 | 9 |
+| rough: up to 8 degrees and 4 % | 332 | 14 |
+| turned by 45 to 180 degrees about a direction of the part | 245 | 72 |
+| any turn | 271 | 57 |
+
+The wrong ones that started near all have something foreign on them. **Nearly half of the right fits have a doubt,** most often that the part fits another way or that few points hold a motion. That is true of these parts and scans, but it is a lot to read. A shaft, a sheet from above or a piece of a box is meant to have one.
 
 **Fits to chosen faces,** 240 made-up cases: noise of 5 to 50 µm, an error of 0.1 to 0.5 mm on a face that is not chosen, sheets of 1 to 3 mm, a chosen face that was not scanned or only to a fifth, starts of up to 10 mm and 5 degrees. 234 are right and 6 were refused because nothing holds the part. None is wrong. All 21 fits with a face that was not scanned say so, and 7 of 24 with a fifth of it. Another 240 with random faces: 226 right, 14 refused.
 
