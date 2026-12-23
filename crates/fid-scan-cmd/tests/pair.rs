@@ -184,7 +184,8 @@ fn the_fixture_scan_returns_to_its_place() {
     let line = format!("cloud register-pair --moving {} --fixed {}", id(2), id(1));
     let (made, report) = cli(&mut p, &line).unwrap();
     assert!(errors(&p, made[0], &truth, off).0 > 0.001);
-    assert_eq!(field(&report, "warnings"), &weak);
+    let both = ["weak_pose", "border_pairs"].map(|w| fid_canon::CValue::Str(w.into()));
+    assert_eq!(field(&report, "warnings"), &fid_canon::CValue::Arr(both.into()));
     replays(&p, start);
 }
 
@@ -217,8 +218,10 @@ fn one_command_registers_two_noisy_scans() {
     // From the point spacing: three times about 0.23 mm. The first run looked further.
     assert!((0.0006..0.0008).contains(&num(field(&report, "overlap_distance"))), "{report:?}");
     assert_eq!(num(field(&report, "max_corr_distance")), 0.005);
-    assert_eq!(field(&report, "warnings"), &fid_canon::CValue::Arr(Vec::new()));
-    assert_eq!(field(&report, "weakness"), &fid_canon::CValue::Null);
+    // The scans share about a third of their area.
+    let doubt = vec![fid_canon::CValue::Str("border_pairs".into())];
+    assert_eq!(field(&report, "warnings"), &fid_canon::CValue::Arr(doubt));
+    assert!(string(field(&report, "weakness")).contains("just outside the fixed one"));
     assert!(num(field(&report, "condition_number")) < 100.);
     let registration = field(&report, "registration");
     assert_eq!(string(field(registration, "algorithm_id")), "align.bestfit.point_to_plane@1.0.0");

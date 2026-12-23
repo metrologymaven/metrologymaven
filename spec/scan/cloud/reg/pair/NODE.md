@@ -50,6 +50,8 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 - **REQ-SCAN.CLOUD.REG.PAIR-007** The command shall be determinism class D0, inheriting ALN's D0 declaration.
 - **REQ-SCAN.CLOUD.REG.PAIR-008** The result shall state the predicted standard deviation in metres of the point of the moving scan that the pose places worst, and shall warn `weak_pose` when it exceeds the RMS residual or cannot be computed. The warnings, the condition number and this uncertainty shall be kept with both registered versions, and merging and meshing registered scans shall repeat the warnings.
 
+- **REQ-SCAN.CLOUD.REG.PAIR-009** When more than 0.2 % [unverified: a choice of this program] of the pairs join a point outside the area of the fixed scan with a point on its border, the result shall warn `border_pairs`, state how many they are, and keep the warning with both registered versions.
+
 ## Acceptance criteria
 
 - **AC-1** Given fixture `two_scans_relief` (two scans of one part whose surface fixes all six motions, seed 71, σ = 10 µm), when `fid cloud register-pair --moving <s1> --fixed <s0> --metric point_to_plane --json` runs, then the pose error meets REQ-006, registered versions of both scans are created with the marker of one group, and the inputs are unchanged. Given `fixtures/scan/reg/three_scans_known` without noise and with `--max-corr-distance 3mm --overlap-distance 1mm`, the pose comes back within 1e-9 m and rad.
@@ -57,7 +59,7 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 - **AC-3** Given `--max-iterations 1` from a 5° start, then status is `not_converged`, no element is created, and the report is returned.
 - **AC-4** (error path) Given scans in two unrelated frames and no initial pose, the command fails with `geo.frame.mismatch` and journals nothing.
 - **AC-5** (replay) Given the journal of AC-1, replay in exact mode gives `IDENTICAL`.
-- **AC-6** Given `three_scans_known`, the result warns `weak_pose`, also with the default distances, with which the pose of so sparse a scan is wrong; merging the two versions and meshing them repeats the warning. Given `two_scans_relief`, there is no warning.
+- **AC-6** Given `three_scans_known`, the result warns `weak_pose`, also with the default distances, with which the pose of so sparse a scan is wrong; merging the two versions and meshing them repeats the warning. Given `two_scans_relief`, there is no warning but `border_pairs`.
 
 ## Design
 
@@ -87,6 +89,7 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 - As built: a weak pose is also said in words (`weakness`) with the direction and the place where the moving scan is held worst; the words go with both versions and into every later `registration_warnings`. A motion that the first, wider run found hardly fixed stays among the warnings; what that run says of its iterations is apart in `first_run_warnings`. A comparison point on such data is `NOT_DECIDABLE` (SCAN.CMP.CPT).
 - As built: on `three_scans_known`, whose surface is shallow and quadratic, a shift is made up for by a tilt: with 10 µm noise the standard deviation of the in-plane position is above 0.3 m. ALN does not warn (condition number 1.3e6, unverified default threshold 1e8), so the command reports `condition_number` and warns `weak_pose` by a measure of its own (the limit of one RMS residual is [unverified]). With the default distances the pose on this fixture is 22 mm off, although it converges: its points are 4 mm apart, so the overlap distance is 12 mm.
 - As built: `pose_uncertainty_at_least`, the leverage times the RMS residual, is a lower bound and no uncertainty: in good registrations the largest error of a point was 3 to 9 times as large, because the residuals of neighbouring points are not independent. When `max_samples` leaves points out and those used that face one direction count for fewer than 100, the result warns `few_points_hold` and names the direction; the number 100 is [unverified].
+- As built: a point of the moving scan just outside the fixed one is paired with the border of it and pulls on the pose. Two scans of 60 mm by 30 mm with 0.3 mm between points that shared 20 to 80 % of their area ended up to 3 times the stated `pose_uncertainty_at_least` from the truth, thin plates up to 15 times (0.6 mm, with 50 µm of noise). `border_pairs` says so (`reg/border.rs`). A point lies on the border when the mean of its 13 nearest neighbours is more than 0.9 of the local point distance away from it; on a sharp edge between two scanned faces it is 0.6.
 - As built: the command returns the moving version first and the fixed one second. The performance budget was not measured.
 
 ## Children
