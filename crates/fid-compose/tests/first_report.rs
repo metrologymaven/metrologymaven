@@ -1138,8 +1138,11 @@ fn a_place_on_a_wall_goes_with_the_stage_of_its_scan() {
     let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
     let fine = made(&pc, &["mesh", "refine", "--mesh", &mesh, "--max-edge", "10mm"]);
     let wall = made(&pc, &["compare", "thickness-wall", "--source", &fine, "--max-thickness", "200mm"]);
-    let on = ["compare", "thickness-create-points", "--field", &wall, "--indices", "0", "--indices", "1"];
-    let CValue::Obj(done) = pc.done(&[&on[..], &["--lower", "1000mm", "--upper", "1001mm"]].concat()) else { panic!() };
+    let on = ["compare", "thickness-create-points", "--field", &wall, "--snap", "10mm"];
+    // Two places on the lower face. A place in a corner has no value.
+    let at = ["60mm", "35mm", "0mm", "90mm", "35mm", "0mm"].map(|at| ["--at", at]).concat();
+    let limits = ["--lower", "1000mm", "--upper", "1001mm"];
+    let CValue::Obj(done) = pc.done(&[&on[..], &at, &limits].concat()) else { panic!() };
     let CValue::Arr(outputs) = &done["outputs"] else { panic!("{done:?}") };
     let [CValue::Str(first), CValue::Str(second)] = outputs.as_slice() else { panic!("{done:?}") };
     pc.done(&["compare", "point-evaluate", "--points", first, "--points", second]);
