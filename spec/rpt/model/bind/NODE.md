@@ -12,10 +12,10 @@ claimed_by:
 satisfies: [REQ-RPT.MODEL-002, REQ-RPT.MODEL-003, REQ-RPT.MODEL-004, REQ-RPT.MODEL-013]
 covers: [GOM.RPT.07]
 depends_on: [RPT.MODEL.TMPL, RPT.MODEL.FMT, CORE.JRN, GDT.CHAR]
-cli: [fid report generate-report, fid report bind-block, fid report save-report]
-mcp: [report_generate_report, report_bind_block, report_save_report]
-journal: [report.bind_block@1, report.save_report@1]
-updated: 2026-11-17
+cli: [fid report generate-report, fid report bind-block, fid report save-report, fid report exclude-result, fid report include-result]
+mcp: [report_generate_report, report_bind_block, report_save_report, report_exclude_result, report_include_result]
+journal: [report.bind_block@1, report.save_report@1, report.exclude_result@1, report.include_result@1]
+updated: 2026-12-23
 ---
 
 # RPT.MODEL.BIND: Binding resolution and report generation
@@ -52,6 +52,7 @@ The engine that turns a report or template plus a journal head into a `ResolvedR
 - **REQ-RPT.MODEL.BIND-008** Generation into scratch shall be side-effect class R1 and journal nothing; storing a resolved report in the project shall be the separate W2 command `report.save_report@1`.
 - **REQ-RPT.MODEL.BIND-009** Generation of a 500-characteristic, three-stage report shall complete in under 2 s on reference hardware [unverified].
 - **REQ-RPT.MODEL.BIND-010** When generation resolves a `value_binding@1`, the system shall read the bound record and its fid-kunc uncertainty statement from the project store, recompute both SHA-256 digests, and fail with error `report.binding_digest_mismatch` naming the binding if either differs from `record_digest` or `statement_digest`; it shall fail with error `report.binding_field_not_value` if `field` does not point at one of the record's value fields (a nominal, limit, tolerance, text or any other non-value field is refused), and with `report.binding_digest_mismatch` if `statement_digest` is not the digest of the statement the record itself references for that field; values and labels shall come only from the stored record and statement, never from the block or the caller.
+- **REQ-RPT.MODEL.BIND-011** When a caller leaves a result out of the reports, the reports shall not show it, shall say on the first page what was left out, by whom and why, and shall show it again once it is put back.
 
 ## Interfaces
 
@@ -66,6 +67,7 @@ RESOLVE (binding lookup against a journal head), EXPAND (repetition and multi-st
 
 - Should a resolved report embed snapshot images or reference them by digest only? Assumed by digest, with `RPT.OUTPUT` fetching bytes.
 - **Applied at split (2026-11-17):** snapshots are referenced by digest only (`RPT.MODEL.BIND.GEN` REQ-006). Block kinds plug in through the `BlockResolver` trait of `RPT.MODEL.BIND.RESOLVE`; form data plugs in through the `FieldSource` trait of `RPT.MODEL.BIND.RESOLVE`. Saved views and chart series are resolved by their block kinds, so this module needs no code edge to VIZ (L3) or RPT.STATS.
+- **OMIT added (2026-12-23):** a wrong comparison could be taken out of a report only by an undo, which takes back later work too.
 
 ## Children
 
@@ -74,3 +76,4 @@ RESOLVE (binding lookup against a journal head), EXPAND (repetition and multi-st
 | RPT.MODEL.BIND.RESOLVE | Block binding and resolution of stable IDs against a journal head (leaf) | 001 004 005 010 | GOM.RPT.07 |
 | RPT.MODEL.BIND.EXPAND | Slot, repetition and multi-stage expansion (leaf) | 006 | GOM.RPT.07 |
 | RPT.MODEL.BIND.GEN | Report generation, resolved document, provenance and digest (leaf) | 002 003 007 008 009 | none |
+| RPT.MODEL.BIND.OMIT | Leaving a result out of the reports (leaf) | 011 | none |
