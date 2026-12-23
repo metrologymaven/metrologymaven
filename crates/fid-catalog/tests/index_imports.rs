@@ -47,7 +47,7 @@ fn at_stage(command: &str, stage: Uuid) -> (V, Value) {
     let mut values = BTreeMap::new();
     let mut tree = Vec::new();
     for (i, doc) in std::iter::once(&source["record"]).chain(source["results"].as_array().unwrap()).enumerate() {
-        let id = import::entity_id(project(), &input, &stage, i as u64).unwrap();
+        let id = import::entity_id(project(), &input, &stage, i as u64, None).unwrap();
         let kind = if i == 0 { "results.transcription_record" } else { "results.transcribed_result" };
         let value = canon(doc);
         let hash = sha(&value);
@@ -66,6 +66,8 @@ fn at_stage(command: &str, stage: Uuid) -> (V, Value) {
         format: FormatId::new(if command == CSV { "results-csv" } else { "results-aqdef" }).unwrap(),
         format_named: true,
         unit: None,
+        name: None,
+        kept_source: None,
         stage,
         options: V::Obj(BTreeMap::new()),
         provenance_sha256: sha(&provenance),
