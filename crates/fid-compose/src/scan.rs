@@ -1472,9 +1472,8 @@ impl Command {
                     Some(V::Obj(report)) => report,
                     _ => o,
                 };
-                match place.entry("attention".into()).or_insert_with(|| V::Arr(Vec::new())) {
-                    V::Arr(said) => said.insert(0, text(&sentence)),
-                    _ => {}
+                if let V::Arr(said) = place.entry("attention".into()).or_insert_with(|| V::Arr(Vec::new())) {
+                    said.insert(0, text(&sentence));
                 }
             }
         }
