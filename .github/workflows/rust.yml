@@ -68,6 +68,13 @@ jobs:
       # info is likely the largest part of target/ (the step "Disk space left" shows it).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
+      - name: Room for the build
+        # The whole workspace with its tests does not fit beside what GitHub installs on the machine (run
+        # 51255411809, "No space left on device"). Nothing here uses these.
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift
+          df -h /
       - uses: actions/checkout@v4
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
