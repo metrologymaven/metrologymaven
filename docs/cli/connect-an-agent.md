@@ -29,7 +29,7 @@ Most clients have a settings file with a list of MCP servers. The name of the fi
 
 Replace `my-assistant` by the name of your assistant, in small letters. The project records under that name what the assistant did, and its branches carry it.
 
-The client then offers the commands for projects, the folders they are in, the journal, alignments and views, and those with which an agent attaches a summary to what it proposes. For a whole inspection, from import to report, with geometry, fits and results, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
+The client then offers the commands for projects, the folders they are in, the import of files (meshes, point clouds, STEP parts and results), the journal, alignments and views, and those with which an agent attaches a summary to what it proposes. For a whole inspection, up to the report, with geometry, fits and results, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
 
 If the client does not find `fid`, write the full path of the program in `command`. Restart the client after the change.
 

@@ -8,6 +8,7 @@ domains = [
   "agent",
   "project",
   "program",
+  "import",
   "journal",
   "align",
   "view",

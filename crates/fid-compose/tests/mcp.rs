@@ -533,6 +533,24 @@ fn a_plain_number_is_explained_to_the_assistant() {
     assert!(refused.contains("/z") && !refused.contains("was read as"), "{refused}");
 }
 
+/// An assistant that was connected without further options can load a scan and the part that it is compared with.
+#[test]
+fn the_default_profile_has_the_imports() {
+    let served = served_surface().unwrap();
+    let ids = ids_in(&served, fid_mcp::DEFAULT_PROFILE);
+    for id in [
+        "import.file@1",
+        "import.list_files@1",
+        "import.mesh_stl@1",
+        "import.mesh_3mf@1",
+        "import.cloud_e57@1",
+        "import.cloud_ascii@1",
+        "import.cad_step@1",
+    ] {
+        assert!(ids.iter().any(|served| served == id), "{id}");
+    }
+}
+
 fn ids_in(s: &fid_mcp::modes::EmbeddedSurface, profile: &str) -> Vec<String> {
     s.profile(Some(profile)).unwrap().served.iter().map(|c| c.to_string()).collect()
 }
