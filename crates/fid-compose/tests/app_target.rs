@@ -210,7 +210,16 @@ fn ac3_a_dropped_connection_is_reported_as_it_is() {
             let base = base.clone();
             std::thread::spawn(move || run(Some(&base), &["project", "create-group", "--name", "g", "--app"]))
         };
-        assert_eq!(seen.recv_timeout(Duration::from_secs(20)).unwrap(), "command.execute");
+        // The program is started for this, and how long that takes on a busy computer says nothing. Either the command
+        // arrives or the program ends without having sent it.
+        let command = loop {
+            match seen.recv_timeout(Duration::from_millis(100)) {
+                Ok(command) => break command,
+                Err(_) if asked.is_finished() => panic!("nothing was sent: {:?}", asked.join().unwrap()),
+                Err(_) => {}
+            }
+        };
+        assert_eq!(command, "command.execute");
         server.stop().unwrap();
         let (exit, e) = asked.join().unwrap();
         assert_eq!((exit, e.outcome.clone()), (code, outcome), "{e:?}");
