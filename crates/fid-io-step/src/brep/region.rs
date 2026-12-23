@@ -10,6 +10,10 @@
 //! - **A smooth edge.** Two faces that go on in one direction there become, with one of them turned, a fold:
 //!   both lie on the same side of their edge. A solid has no edge of that kind, except as a knife.
 //!
+//! And one thing shows it of several faces together: two faces of one solid never lie on the same place of the
+//! same surface. When a ball is cut into two faces and both have the wrong sense, each of them is the other
+//! part of the ball, and the two overlap.
+//!
 //! A face with none of them is `open`. The smaller part is taken for what is meant: with the flag of such a face
 //! turned it would be the larger one, and no comparison is made with that. (A true larger part with a wrong
 //! flag is then read as the smaller one: a hollow in the place of a knob.) Of two halves nothing can be
@@ -23,7 +27,7 @@ use fid_geo_cad::{
 };
 use fid_geo_nurbs::{AnalyticSurface, Curve, Surface};
 
-use crate::geom::place::{cross, dot};
+use crate::geom::place::{cross, dot, sub};
 
 /// Two faces fold, or go on smoothly, when the angle between their directions away from the edge is within
 /// about 2 degrees of 0, or of 180 [unverified: a choice of this program].
@@ -38,6 +42,10 @@ const NEAR_END: f64 = 0.2;
 const GRID: [usize; 2] = [24, 16];
 /// How far from half a part is still told as half.
 const HALF: f64 = 0.03;
+/// Two surfaces no further apart than this, in metres, are one, and faces on it with so many points of the grid
+/// in common overlap. One point can lie between two bounds that do not quite meet.
+const SAME_M: f64 = 1e-7;
+const SHARED: usize = 2;
 
 /// What is known of the endless faces of a body.
 #[derive(Debug, Default)]
@@ -263,6 +271,65 @@ fn part_of(body: &Body, index: &TrimIndex, face: FaceIx) -> Option<f64> {
     Some(mine / whole).filter(|x| x.is_finite())
 }
 
+/// Whether two surfaces without an end are the same, up to the digits of a file.
+fn same_surface(a: &AnalyticSurface, b: &AnalyticSurface) -> bool {
+    let near = |a: [f64; 3], b: [f64; 3], by: f64| {
+        let d = sub(a, b);
+        dot(d, d) <= by * by
+    };
+    match (a, b) {
+        (AnalyticSurface::Sphere(a), AnalyticSurface::Sphere(b)) => {
+            near(a.placement().origin(), b.placement().origin(), SAME_M) && (a.radius() - b.radius()).abs() <= SAME_M
+        }
+        (AnalyticSurface::Torus(a), AnalyticSurface::Torus(b)) => {
+            let ((r, t), (s, w)) = (a.radii(), b.radii());
+            let (x, y) = (a.placement().axis(), b.placement().axis());
+            near(a.placement().origin(), b.placement().origin(), SAME_M)
+                && (near(x, y, 1e-6) || near(x, y.map(|c| -c), 1e-6))
+                && (r - s).abs() <= SAME_M
+                && (t - w).abs() <= SAME_M
+        }
+        _ => false,
+    }
+}
+
+/// The faces on balls and rings that share a part of their surface with another face.
+fn overlapping(body: &Body, indexes: &BTreeMap<FaceIx, &TrimIndex>) -> BTreeSet<FaceIx> {
+    let surface = |f: FaceIx| body.face(f)?.surface().as_analytic();
+    let round = |f: FaceIx| surface(f).filter(|a| matches!(a, AnalyticSurface::Sphere(_) | AnalyticSurface::Torus(_)));
+    let all: Vec<(FaceIx, &TrimIndex, &AnalyticSurface)> =
+        indexes.iter().filter_map(|(&f, &i)| Some((f, i, round(f)?))).collect();
+    let mut out = BTreeSet::new();
+    for (k, &(f, index, s)) in all.iter().enumerate() {
+        let others: Vec<_> = all.iter().skip(k + 1).filter(|o| same_surface(s, o.2)).collect();
+        if others.is_empty() {
+            continue;
+        }
+        let mut shared = vec![0usize; others.len()];
+        let (v0, v1) = match s {
+            AnalyticSurface::Sphere(_) => (-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+            _ => (0.0, std::f64::consts::TAU),
+        };
+        let [across, up] = GRID;
+        for at in 0..across * up {
+            let u = std::f64::consts::TAU * ((at % across) as f64 + 0.47) / across as f64;
+            let v = v0 + (v1 - v0) * ((at / across) as f64 + 0.53) / up as f64;
+            if !matches!(classify_uv(index, u, v, DEFAULT_TOL_M), Ok(TrimClass::Inside)) {
+                continue;
+            }
+            let Ok(p) = s.eval(u, v, 0).map(|d| d.p) else { continue };
+            for (&&(_, theirs, o), n) in others.iter().zip(&mut shared) {
+                let Ok(foot) = o.invert(p) else { continue };
+                *n += usize::from(matches!(classify_uv(theirs, foot.u, foot.v, DEFAULT_TOL_M), Ok(TrimClass::Inside)));
+            }
+        }
+        for (o, _) in others.iter().zip(&shared).filter(|(_, n)| **n >= SHARED) {
+            out.extend([f, o.0]);
+        }
+    }
+    out
+}
+
 /// Looks at every endless face of `body`. `indexes` has the trimming of the faces that can be decided, and
 /// `known` the faces that are turned for another reason: nothing is concluded from an edge with one of them.
 /// `off` is how far the edges lie from their faces at most, in metres.
@@ -322,6 +389,7 @@ pub(super) fn regions(
         }
     }
     out.proven = out.turned.clone();
+    out.turned.extend(overlapping(body, indexes));
     for (&f, with) in fold.iter().filter(|(f, _)| asked(**f)) {
         // Of two endless faces that fold, the one that goes on smoothly elsewhere is right.
         let doubted = |g: &FaceIx| !asked(*g) || sound.contains(g);
