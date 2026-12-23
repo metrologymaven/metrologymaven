@@ -9,6 +9,7 @@ use fid_render_oracle::raster;
 use fid_shell::Rgb8;
 use fid_view::draw::{Id, Scene};
 use fid_view::state::ViewState;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How far from the pointer a click still finds an element, in physical pixels.
@@ -50,6 +51,10 @@ pub struct View3d {
     /// [`crate::Session::content`] of the last picture.
     content: Option<u64>,
     look: Look,
+    /// The scene of the realistic look. It is drawn in that look only: the measuring one has the scene of the caller.
+    dressed: Option<Arc<Scene>>,
+    /// Why the last picture has the measuring look although the realistic one was asked for.
+    instead: Option<Instead>,
 }
 
 /// What takes longer than this is felt as a wait.
@@ -90,12 +95,16 @@ impl View3d {
             took: Duration::ZERO,
             content: None,
             look: Look::Measuring,
+            dressed: None,
+            instead: None,
         }
     }
 
-    /// How the next pictures look (D-135). The CPU knows only the measuring look.
-    pub fn set_look(&mut self, look: Look) {
-        self.look = if self.is_cpu() { Look::Measuring } else { look };
+    /// How the next pictures look (D-135): in the realistic look where there is a scene for it. The CPU knows only
+    /// the measuring look.
+    pub fn set_look(&mut self, dressed: Option<Arc<Scene>>) {
+        self.dressed = dressed.filter(|_| !self.is_cpu());
+        self.look = if self.dressed.is_some() { Look::Realistic } else { Look::Measuring };
     }
     /// Whether the last picture gets better when it is drawn again: the realistic look adds up light.
     pub fn is_refining(&self) -> bool {
@@ -106,10 +115,7 @@ impl View3d {
     }
     /// Why the last picture has the measuring look although the realistic one was asked for.
     pub fn instead(&self) -> Option<Instead> {
-        match &self.engine {
-            Engine::Gpu(r) if self.look == Look::Realistic => r.instead(),
-            _ => None,
-        }
+        self.instead.filter(|_| self.look == Look::Realistic)
     }
     /// Whether a frame of the realistic look takes so long that turning the part would feel slow.
     pub fn is_look_slow(&self) -> bool {
@@ -118,11 +124,11 @@ impl View3d {
             Engine::Cpu => false,
         }
     }
-    fn options(&self) -> Options {
+    fn options(look: Look) -> Options {
         Options {
             quality: Quality::REPORT,
             read_ids: false,
-            look: self.look,
+            look,
             hollows: fid_overlay::cmap::hollow::HOLLOWS,
             ..Options::default()
         }
@@ -143,7 +149,7 @@ impl View3d {
         let last = if self.is_cpu() { self.image.as_ref().map(|(key, _)| key) } else { self.drawn.as_ref() };
         last.is_some_and(|k| {
             let same = self.content == Some(session.content()) && k.size == size && k.clear == clear.to_array();
-            same && (k.view != *view || k.revision != session.scene().1) && self.took > FELT
+            same && (k.view != *view || k.revision != session.scene().1 || k.look != self.look) && self.took > FELT
         })
     }
     /// Whether the last picture was taken by the camera of a view: what lies over it is then in its place.
@@ -192,14 +198,15 @@ impl View3d {
         size: [u32; 2],
         clear: Rgb8,
     ) -> Result<Option<&FrameTargets>, DesktopError> {
-        let (opts, refines) = (self.options(), self.is_refining());
+        let refines = self.is_refining();
         let key = Key { revision, view: view.clone(), size, clear: clear.to_array(), look: self.look };
         let Engine::Gpu(renderer) = &mut self.engine else { return Ok(None) };
         if refines || self.drawn.as_ref() != Some(&key) {
             let [r, g, b] = key.clear.map(linear);
             self.drawn = None;
-            renderer.follow_scene(Some(revision));
-            renderer.draw(scene, view, size, opts, wgpu::Color { r, g, b, a: 1. }).map_err(render)?;
+            let clear = wgpu::Color { r, g, b, a: 1. };
+            let draw = |r: &mut Renderer, scene: &Scene, look| r.draw(scene, view, size, Self::options(look), clear);
+            self.instead = either(renderer, (scene, revision), (self.dressed.as_deref(), view), draw)?.1;
             self.metrics.passes += 1;
             self.drawn = Some(key);
         }
@@ -261,7 +268,6 @@ impl View3d {
         size: [u32; 2],
         clear: Rgb8,
     ) -> Result<&[u8], DesktopError> {
-        let opts = self.options();
         let key = Key { revision, view: view.clone(), size, clear: clear.to_array(), look: self.look };
         if self.image.as_ref().is_none_or(|(k, _)| *k != key) {
             let started = std::time::Instant::now();
@@ -269,10 +275,12 @@ impl View3d {
                 Engine::Gpu(renderer) => {
                     let [r, g, b] = key.clear.map(linear);
                     self.drawn = None;
-                    renderer.follow_scene(Some(revision));
-                    let image = renderer
-                        .render_over(scene, view, size, opts, wgpu::Color { r, g, b, a: 1. })
-                        .map_err(render)?;
+                    let clear = wgpu::Color { r, g, b, a: 1. };
+                    let draw = |r: &mut Renderer, scene: &Scene, look| {
+                        r.render_over(scene, view, size, Self::options(look), clear)
+                    };
+                    let (image, instead) = either(renderer, (scene, revision), (self.dressed.as_deref(), view), draw)?;
+                    self.instead = instead;
                     self.metrics.readbacks += 1;
                     image.rgba.concat()
                 }
@@ -289,6 +297,27 @@ impl View3d {
         }
         Ok(self.image.as_ref().map(|(_, rgba)| rgba.as_slice()).unwrap_or_default())
     }
+}
+
+/// Draws the realistic look where there is a scene for it and the renderer can. Otherwise the measuring look is drawn,
+/// of its own scene: the colours of the other one are made for metal. Returns why, if it is drawn instead.
+fn either<T>(
+    renderer: &mut Renderer,
+    (scene, revision): (&Scene, u64),
+    (dressed, view): (Option<&Scene>, &ViewState),
+    mut draw: impl FnMut(&mut Renderer, &Scene, Look) -> Result<T, HeadlessError>,
+) -> Result<(T, Option<Instead>), DesktopError> {
+    let mut instead = dressed.and_then(|d| Instead::of(d, view));
+    if let Some(dressed) = dressed.filter(|_| instead.is_none()) {
+        renderer.follow_scene(Some(2 * revision + 1));
+        let drawn = draw(renderer, dressed, Look::Realistic);
+        instead = renderer.instead();
+        if instead.is_none() {
+            return Ok((drawn.map_err(render)?, None));
+        }
+    }
+    renderer.follow_scene(Some(2 * revision));
+    Ok((draw(renderer, scene, Look::Measuring).map_err(render)?, instead))
 }
 
 fn render(e: HeadlessError) -> DesktopError {

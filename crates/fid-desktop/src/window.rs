@@ -239,9 +239,12 @@ impl App {
         let millis = u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
         self.dirty |= self.session.set_renderer(&self.view, millis);
         let (scale, passes) = (self.scale(), self.view.metrics().passes);
-        self.look_waits = self.session.choose_look(&mut self.view);
+        let waits = self.session.choose_look(&mut self.view);
+        // The key speaks of the picture that is drawn, so both change together.
+        let other_look = std::mem::replace(&mut self.look_waits, waits) != waits;
+        self.dirty |= other_look;
         let mut drawing = now;
-        let soon = self.dirty && !self.follows;
+        let soon = self.dirty && !self.follows && !other_look;
         self.follows = false;
         let Some(shown) = &mut self.shown else { return Ok(()) };
         match &mut shown.output {
