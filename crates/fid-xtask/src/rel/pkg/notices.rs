@@ -38,6 +38,7 @@ const PROGRAMS: [&str; 3] = ["fid", "fid-desktop", "fid-verify"];
 const TARGETS: [(&str, &str); 3] =
     [("linux", "x86_64-unknown-linux-gnu"), ("macos", "aarch64-apple-darwin"), ("windows", "x86_64-pc-windows-msvc")];
 const LIST: &str = "ci/licence-texts.txt";
+const LICENCE_FOLDERS: [&str; 4] = ["license", "licenses", "licence", "licences"];
 const MAX_TEXT: u64 = 1 << 20;
 const MAX_LIBRARY: u64 = 16 << 20;
 const MAX_DEPTH: usize = 12;
@@ -125,6 +126,15 @@ fn sources(json: &[u8], base: &Path) -> Result<BTreeMap<Key, Source>, String> {
     Ok(out)
 }
 
+/// The shortest text that can be a licence. ISC, one of the shortest, has about 700 characters; a file that only
+/// points to the texts has fewer than this.
+const MIN_LICENCE: usize = 400;
+
+/// How many licences hold at the same time: `(MIT OR Apache-2.0) AND Unicode-3.0` are two.
+fn together(expression: &str) -> usize {
+    expression.split(" AND ").count()
+}
+
 /// Whether a file holds a licence text (`Some(true)`) or another notice (`Some(false)`).
 fn kind(name: &str, in_licence_folder: bool) -> Option<bool> {
     let name = name.to_ascii_lowercase();
@@ -157,7 +167,7 @@ fn texts(source: &Source) -> Result<BTreeMap<String, (String, bool)>, String> {
             let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             let kind_of_file = item.file_type().map_err(io)?;
             if kind_of_file.is_dir() {
-                let own = ["license", "licenses", "licence", "licences"].contains(&name.to_ascii_lowercase().as_str());
+                let own = LICENCE_FOLDERS.contains(&name.to_ascii_lowercase().as_str());
                 stack.push((item.path(), path, depth + 1, licences || own));
             } else if kind_of_file.is_file() {
                 if let Some(licence) = kind(&name, licences) {
@@ -180,6 +190,19 @@ fn read(path: &Path) -> Result<String, String> {
     let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
     let lines: Vec<&str> = text.trim_start_matches('\u{feff}').lines().map(str::trim_end).collect();
     Ok(lines.join("\n").trim_matches('\n').to_string())
+}
+
+/// How many different licence texts are those of the crate itself: at its top, in its folder of licences, or the
+/// `file` that its manifest names. One further down is that of something in it.
+fn whole_texts(own: &BTreeMap<String, (String, bool)>, file: Option<&str>) -> usize {
+    let is_own = |path: &str| match path.split_once('/') {
+        None => true,
+        Some((first, rest)) => !rest.contains('/') && LICENCE_FOLDERS.contains(&first.to_ascii_lowercase().as_str()),
+    };
+    let whole = own.iter().filter(|(path, (text, is_licence))| {
+        *is_licence && text.len() >= MIN_LICENCE && (is_own(path) || file == Some(path.as_str()))
+    });
+    whole.map(|(_, (text, _))| text).collect::<BTreeSet<_>>().len()
 }
 
 /// The licence of [`STANDARD`] that `expression` lets us choose.
@@ -250,7 +273,7 @@ fn third_party(json: &[u8], base: &Path, workspace: &Path, entry: &Entry) -> Res
             let _ = writeln!(list, "    source: {link}");
         }
         let mut own = texts(source)?;
-        if !own.values().any(|(_, is_licence)| *is_licence) {
+        if whole_texts(&own, source.file.as_deref()) < together(licence) {
             let instead = standard(licence).filter(|_| source.link.is_some());
             without.push(Without {
                 krate: p.name.clone(),
@@ -404,10 +427,11 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("fid-notices-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         // The folders of the crates are named from where the metadata is.
-        let base = repo().join("fixtures/rel/notices").canonicalize().map_err(io)?;
+        // With `/` on Windows too: a `\` would need another before it in JSON.
+        let base = repo().join("fixtures/rel/notices").display().to_string().replace('\\', "/");
         let json = change(fs::read_to_string(repo().join(METADATA)).map_err(io)?);
-        let json = json.replace("\"manifest_path\":\"", &format!("\"manifest_path\":\"{}/", base.display()));
-        let json = json.replace("\"manifest_path\": \"", &format!("\"manifest_path\": \"{}/", base.display()));
+        let json = json.replace("\"manifest_path\":\"", &format!("\"manifest_path\":\"{}/", base));
+        let json = json.replace("\"manifest_path\": \"", &format!("\"manifest_path\": \"{}/", base));
         fs::create_dir_all(&folder).map_err(io)?;
         fs::write(folder.join("metadata.json"), json).map_err(io)?;
         let plan = super::super::Plan { version: "1.0.0".into(), commit_time: None, entries: vec![entry("fid")] };
@@ -457,6 +481,30 @@ mod tests {
         assert!(!packed("complete", |j| j, false)?.contains_key(NOT_FOR_RELEASE));
         assert!(fixture(|j| j, "other").is_err());
         Ok(())
+    }
+
+    /// Only a whole text of the crate itself counts, and `AND` needs one for each.
+    #[test]
+    fn a_text_of_something_else_is_none() {
+        let long = "x".repeat(MIN_LICENCE);
+        let count = |files: &[(&str, &str, bool)], file: Option<&str>| {
+            let own = files.iter().map(|(p, t, l)| (p.to_string(), (t.to_string(), *l))).collect();
+            whole_texts(&own, file)
+        };
+        assert_eq!(count(&[("LICENSE", &long, true)], None), 1);
+        assert_eq!(count(&[("LICENSES/MIT.txt", &long, true)], None), 1);
+        assert_eq!(count(&[("LICENSE", "see LICENSE-MIT", true), ("NOTICE", &long, false)], None), 0);
+        assert_eq!(count(&[("vendored/LICENSE", &long, true), ("licenses/other/MIT", &long, true)], None), 0);
+        assert_eq!(count(&[("doc/terms.txt", &long, true)], Some("doc/terms.txt")), 1);
+        // Twice the same text is one.
+        let other = format!("{long}y");
+        assert_eq!(count(&[("LICENSE-A", &long, true), ("LICENSE-B", &long, true)], None), 1);
+        assert_eq!(count(&[("LICENSE-A", &long, true), ("LICENSE-B", &other, true)], None), 2);
+        assert_eq!((together("MIT"), together("(MIT OR Apache-2.0) AND Unicode-3.0")), (1, 2));
+        let numbers = r#""license":"MIT","license_file":null,"manifest_path":"crates/numbers/"#;
+        let both = numbers.replace("MIT", "MIT AND Zlib");
+        let e = packed("both", |j| j.replace(numbers, &both), false).err().unwrap_or_default();
+        assert!(e.contains("numbers 2.3.4 (MIT AND Zlib)"), "{e}");
     }
 
     /// A package for a test can be made all the same, and says of itself what it lacks.

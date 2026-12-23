@@ -13,7 +13,7 @@ updated: 2026-12-22
 **Status: ACCEPTED 2026-12-22** under [D-052](D-052-autonomous-zero-human-bottlenecks.md), after two independent reviews. The second one moved the Windows file from `ProgramData` to `Program Files`; the reason is in the context.
 
 - **Linux and macOS: built** (point 7).
-- **Windows: built and switched off** (points 1 to 5). `fid` still refuses there with a plain sentence, so nobody can use a project folder on Windows. The constant `READ_ON_WINDOWS` in `crates/fid-store/src/settings/machine.rs` turns it on. It may be turned on after the tests have passed on a real Windows, as administrator and with nothing skipped.
+- **Windows: built, and on since 2026-12-23** (points 1 to 5). The tests of `crates/fid-store/tests/windows_machine_settings.rs` passed on Windows Server 2022 and 2025, as administrator and with nothing skipped. The constant `READ_ON_WINDOWS` in `crates/fid-store/src/settings/machine.rs` turns it off again.
 
 ## Question
 

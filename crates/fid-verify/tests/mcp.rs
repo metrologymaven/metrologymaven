@@ -399,7 +399,6 @@ fn trust_files_are_whole_paths_outside_the_folders() {
         assert!(code == 65 && out.is_empty() && err.contains(why), "{code} {err}");
     };
     refused(program(&["mcp", "--root", root, "--trust-root", "deep/trust.json"]), "give the whole path");
-    let inside = theirs.to_str().unwrap();
     for option in ["--trust-root", "--revoked", "--keys"] {
         let file = folder.0.join(option);
         let from = match option {
@@ -417,7 +416,7 @@ fn trust_files_are_whole_paths_outside_the_folders() {
     {
         let other = Folder::new();
         let link = other.0.join("trust.json");
-        std::os::unix::fs::symlink(inside, &link).unwrap();
+        std::os::unix::fs::symlink(&theirs, &link).unwrap();
         refused(
             program(&["mcp", "--root", root, "--trust-root", link.to_str().unwrap()]),
             "could change whom you trust",
