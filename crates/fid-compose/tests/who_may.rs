@@ -242,7 +242,8 @@ const EGRESS: &str = "sending data out of the computer: open under D-072, to be 
 const PATH: &str = "a path outside of the approved folders; anybody names a file by its folder";
 const SERVICE: &str = "refuses a service, a device and the system, and nobody else";
 const SCREEN: &str = "buttons of the app, whose session is that of the person in front of it; the commands are open";
-const OF_PROGRAMS: &str = "programs and runs, which their own work opens";
+const OF_PROGRAMS: &str =
+    "what the record says of who wrote or adopted a step, and the refusal of a service or a device";
 const NOT_REACHED: &str = "no command of `fid` gets there yet: whoever wires it has to open it";
 
 /// Every place that decides by whether somebody is a person: file, number of lines, and why that is right or still so.
@@ -284,14 +285,11 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-mig/src/parallel/pair.rs", 1, NOT_REACHED),
     ("fid-mig/src/templ/adopt.rs", 1, "not to name the kind of an adopter who is a person, as before D-072"),
     ("fid-profile-cmd/src/lib.rs", 3, NOT_REACHED),
-    ("fid-program-rec/src/adopt/command.rs", 1, OF_PROGRAMS),
+    ("fid-program-rec/src/adopt/event.rs", 1, "an entry names a person as entries did before D-072"),
     ("fid-program-rec/src/adopt/mod.rs", 4, OF_PROGRAMS),
-    ("fid-program-rec/src/adopt/replay.rs", 1, OF_PROGRAMS),
     ("fid-program-rec/src/bus.rs", 7, OF_PROGRAMS),
     ("fid-program-rec/src/edit.rs", 2, OF_PROGRAMS),
-    ("fid-program-rec/src/life/command.rs", 3, OF_PROGRAMS),
-    ("fid-program-rec/src/life/replay.rs", 1, OF_PROGRAMS),
-    ("fid-program-rec/src/state.rs", 1, OF_PROGRAMS),
+    ("fid-program-rec/src/life/command.rs", 2, OF_PROGRAMS),
     ("fid-qual/src/golden.rs", 2, NOT_REACHED),
     ("fid-registry/src/manifest.rs", 1, "which commands a list is for: a person sees also those without a tool"),
     ("fid-registry/src/query.rs", 1, "which commands a list is for: a person sees also those without a tool"),
@@ -299,9 +297,6 @@ const PLACES: &[(&str, usize, &str)] = &[
     ("fid-report/src/balloon/entry/command.rs", 2, NOT_REACHED),
     ("fid-report/src/balloon/entry/series.rs", 1, NOT_REACHED),
     ("fid-report/src/bind/command.rs", 1, "a person does not write on the branch of an agent"),
-    ("fid-run/src/exec/cmd.rs", 2, OF_PROGRAMS),
-    ("fid-run/src/lib.rs", 1, OF_PROGRAMS),
-    ("fid-run/src/prepare.rs", 1, OF_PROGRAMS),
     ("fid-shell/src/tree/problems.rs", 2, SCREEN),
     ("fid-store/src/privacy.rs", 2, "the two reserved commands"),
     ("fid-store/src/settings/commands.rs", 1, "the two reserved commands"),

@@ -45,9 +45,7 @@ pub use exec::branch::{
     finalise, open_run_target, step_allowed, ExecError, FinalOutcome, RunBus, RunTarget, SetupCause, SetupStage,
     UnrecordedFile, CREATE_BRANCH_COMMAND, CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND,
 };
-pub use exec::cmd::{
-    execute_run, Progress, RunCtx, RunHost, RunOutcome, HUMAN_REQUIRED, MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE,
-};
+pub use exec::cmd::{execute_run, Progress, RunCtx, RunHost, RunOutcome, MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE};
 pub use exec::retarget::{
     GateDecision, NotRetargetable, RetargetGuard, StepGate, StepInfo, StepKey, StepResult, NOT_RETARGETABLE,
 };

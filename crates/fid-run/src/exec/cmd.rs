@@ -74,9 +74,6 @@ pub const MOTION_UNAVAILABLE: &str = "motion_unavailable";
 /// The stop code of an operator step on a host without an operator.
 pub const OPERATOR_UNAVAILABLE: &str = "operator_unavailable";
 
-/// The stop code of an operator step in a run of an older build that was not a person's.
-pub const HUMAN_REQUIRED: &str = "human_required";
-
 /// Where a step is in the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
