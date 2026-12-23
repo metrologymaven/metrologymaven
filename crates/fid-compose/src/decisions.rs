@@ -705,7 +705,10 @@ fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
     let events = committed(view, |kind| kind == DECLARE_UNCERTAINTY)?;
     match fid_unc::uec::replay(&Declarations::default(), catalogue()?, &events) {
         (ReplayOutcome::Identical, out) => Ok(out),
-        _ => Err(failed("a stored declaration does not follow from its own values")),
+        _ => Err(failed(
+            "a stored uncertainty does not follow from its own values: it is damaged, or a development version of the \
+             program wrote it in a form that no release has; the project is left as it is",
+        )),
     }
 }
 
