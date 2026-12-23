@@ -74,6 +74,16 @@ fn words(heading: &str) -> (String, Option<String>) {
     (plain, unit)
 }
 
+/// The unit that a heading names: one that [`words`] sees, or any known one in brackets behind it. In square brackets
+/// every other word is one too, though nobody knows which.
+pub(super) fn heading_unit(heading: &str) -> Option<String> {
+    let text = heading.trim();
+    let inside = |open, close| Some(text.strip_suffix(close)?.rsplit_once(open)?.1.trim());
+    let bracket = inside('[', ']').filter(|unit| matches!(unit_word(unit), UnitWord::Known(_) | UnitWord::Kept(_)));
+    let bracket = bracket.or_else(|| inside('(', ')').filter(|unit| unit_as_read(unit).is_some_and(|u| u != "1")));
+    words(&heading.replace('_', " ")).1.or_else(|| bracket.map(str::to_owned))
+}
+
 /// What each heading can say, in English, German, French, Spanish and Italian.
 const NAMES: [(Name, &str); 21] = [
     (
@@ -299,7 +309,7 @@ fn field_text(field: Field) -> &'static str {
 
 /// One name for the units that people write in several ways, and whether it is one of length.
 pub(super) fn canonical(unit: &str) -> (String, bool) {
-    const LENGTHS: [(&str, &str); 7] = [
+    const LENGTHS: [(&str, &str); 10] = [
         ("mm", "millimeter|millimetre|millimeters|millimetres"),
         ("in", "inch|inches|zoll|\"|''"),
         ("um", "\u{b5}m|\u{3bc}m|micron|microns|micrometer|micrometre|micrometers|micrometres|mikrometer"),
@@ -307,8 +317,16 @@ pub(super) fn canonical(unit: &str) -> (String, bool) {
         ("m", "meter|metre|meters|metres"),
         ("ft", "foot|feet"),
         ("mil", "mils|thou"),
+        ("dm", "decimeter|decimetre|dezimeter"),
+        ("km", "kilometer|kilometre"),
+        ("uin", "\u{b5}in|\u{3bc}in|microinch|microinches|\u{b5}inch|\u{3bc}inch"),
     ];
-    let unit = unit.trim().trim_end_matches('.').to_lowercase();
+    let unit = unit.trim().trim_end_matches('.');
+    // `Nm` is a torque.
+    if unit == "nm" {
+        return (unit.to_owned(), true);
+    }
+    let unit = unit.to_lowercase();
     match LENGTHS.iter().find(|(name, others)| unit == *name || is_one_of(&unit, others)) {
         Some((name, _)) => ((*name).to_owned(), true),
         None => (unit, false),
@@ -735,6 +753,7 @@ pub(super) fn recognise(
     let above = above
         .or_else(|| unit_above(rows.get(..before).unwrap_or_default()))
         .map(|u| (u, "the lines above the table".to_owned()));
+    let stated = above.is_some() || actual.is_some_and(|h| h.unit.is_some());
     for (found, place) in of_headings.chain(above) {
         if let Some((known, first)) = &unit {
             if canonical(known) != canonical(&found) {
@@ -768,6 +787,9 @@ pub(super) fn recognise(
             )));
         }
     }
+
+    // That of a limit alone is not the one of a value whose row names none.
+    let unit = unit.filter(|_| stated);
 
     let mut whole = None;
     // `Bore,10,01` below Characteristic, Part and Actual: the part can be the whole number.

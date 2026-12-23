@@ -7,7 +7,7 @@ use crate::{
         map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
         out,
         reading::{file_mark, headings_mark, Reading, FIRST_ROWS},
-        xlsx,
+        units, xlsx,
     },
     exchange::*,
     trans::model::{SkippedRow, SourceText},
@@ -522,12 +522,20 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let found = reading.map(|reading| reading.found(&rows)).transpose()?;
     let map = map.or(found.as_ref().map(|f| &f.map)).ok_or("colmap_required")?;
     let before = found.as_ref().map_or(0, |f| f.before);
+    if let (Some(reading), Some(found)) = (reading, &found) {
+        if let Some(why) =
+            units::above(rows.get(..before).unwrap_or_default(), found.unit.as_deref(), reading.file.is_some())
+        {
+            return Err(Error { code: "headings_unclear", at: String::new(), column: why });
+        }
+    }
     // A table without a map may have empty rows, as spreadsheets write them.
     let empty = |row: &Row| row.cells.values().all(|cell| cell.trim().is_empty());
     let guessed = found.is_some();
     let mut rows = rows.into_iter().skip(before).filter(|row| !guessed || !empty(row));
     let feature = found.as_ref().and_then(|f| f.feature);
     let unit_of_headings = found.as_ref().and_then(|f| f.unit.clone());
+    let unit_of_headings = unit_of_headings.map(|u| headings::unit_as_read(&u).unwrap_or(u));
     let mut headers = vec![];
     let mut heading_row =
         Row { line: 0, width: 0, cells: BTreeMap::new(), kinds: BTreeMap::new(), more: BTreeMap::new() };
@@ -565,6 +573,11 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let read = |i: usize| feature == Some(i) || slots.iter().any(|(_, pos)| *pos == i);
     let header = |i: usize| hdr.get(i).copied().filter(|h| !h.trim().is_empty());
     let shown = |i: usize| header(i).map_or_else(|| format!("column {}", i + 1), |h| h.chars().take(100).collect());
+    let of_numbers = slots.iter().filter(|(c, _)| c.field.field_type() == FieldType::Decimal);
+    let units_named = units::Named::new(of_numbers.filter_map(|(c, i)| Some((c.field, header(*i)?))));
+    if let Some(column) = units_named.contradiction(input.unit.filter(|_| !guessed)) {
+        return Err(Error { code: "headings_unclear", at: heading_row.line.to_string(), column });
+    }
     let mut rows: Vec<Row> = rows.collect();
     if guessed {
         let column = |f: Field| slots.iter().find(|(c, _)| c.field == f).map(|(_, i)| *i);
@@ -917,7 +930,12 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 software = Some(name.clone())
             }
             let source_line = u32::try_from(row.line).ok();
-            Ok((SourceRow { source_line, angle: turned, ..source_row(&fields, char_id) }, of_table))
+            let result = SourceRow { source_line, angle: turned, ..source_row(&fields, char_id) };
+            let unit = result.unit.as_deref().or_else(|| input.unit_for(&result));
+            if let Some(column) = unit.and_then(|unit| units_named.against(unit, |f| fields.contains_key(&f))) {
+                return Err(Error { code: "unit_not_of_heading", at: row.line.to_string(), column });
+            }
+            Ok((result, of_table))
         };
         match parse() {
             Ok((r, of_table)) => {

@@ -613,7 +613,7 @@ fn a_table_never_says_more_than_it_does() {
     assert!(why("Feature;Actual [mm];Unit\nD;1;inch\n").contains("mm, and the column \"Unit\" has inch"));
     assert_eq!(first("Feature;Actual [mm];Unit\nD;1;\n"), "D - 1 mm - - - NOT_DECIDABLE");
     let (rows, said) = of("Report 7\nUnits;inch\n\nFeature;Actual\nD;1\n");
-    assert_eq!(rows, ["D - 1 inch - - - NOT_DECIDABLE"]);
+    assert_eq!(rows, ["D - 1 in - - - NOT_DECIDABLE"]);
     assert!(said.contains("the unit inch from the lines above") && said.contains("lines_not_read: 2 above"), "{said}");
     assert!(why("Units: inch\nFeature;Actual [mm]\nD;1\n").contains("different units"));
     assert_eq!(first("Feature;Istwert [mm];Abweichung [\u{b5}m]\nD;1;5\n"), "D - 1 mm - - - NOT_DECIDABLE");
@@ -700,7 +700,7 @@ fn a_table_is_read_as_a_whole() {
     }
     // Units above the table, those of angles, and one unit in two spellings.
     for above in ["Units (inch)", "Units = inch", "Dimensions in inch", "Units;inch"] {
-        assert!(first(&format!("{above}\nFeature;Actual\nD;1\n")).starts_with("D - 1 inch"), "{above}");
+        assert!(first(&format!("{above}\nFeature;Actual\nD;1\n")).starts_with("D - 1 in "), "{above}");
     }
     let (rows, _) = of("Units: mm\nFeature;Actual\nD;1\nAngle 1;90.1\n");
     assert!(rows[0].contains("1 mm") && rows[1].contains("90.1 - "), "{rows:?}");
@@ -902,7 +902,7 @@ fn an_earlier_reading_does_not_speak_for_another_table() {
     let earlier = [shown(first.as_bytes()).unwrap().reading];
     let of = |text: &str| csv::read(text.as_bytes(), csv::How::Show(&earlier), None, false, &req);
     let inch = of(&format!("Units: inch\n{head}\nBore;0.390;0.396;0.394\n")).unwrap().shown.unwrap();
-    assert!(inch.reading.to_string().ends_with("all=inch") && inch.rows[0].contains("0.394 inch"), "{inch:?}");
+    assert!(inch.reading.to_string().ends_with("all=inch") && inch.rows[0].contains("0.394 in,"), "{inch:?}");
     let none = of(&format!("{head}\nBore;9.95;10.05;10.01\n")).unwrap().shown.unwrap();
     assert!(none.reading.all.is_none() && none.rows[0].contains("without a unit"), "{none:?}");
     let comma = of(&format!("Units: mm\n{head}\nBore;9,95;10,05;10,01\n")).unwrap().shown.unwrap();
@@ -1491,4 +1491,89 @@ fn what_is_in_doubt_is_never_kept_without_a_word() {
     let table = format!("{S}\nMean;Bore;-0.05;0.05;10.01\n");
     let said = csv::import(table.as_bytes(), Some(&map), None, false, &shop()).unwrap();
     assert!(notes(&said, "limits_unclear")[0].contains("in line 2 can be allowed deviations"), "{:?}", said.warnings);
+}
+
+/// A value is never compared with a limit in another unit, however the table is read.
+#[test]
+fn a_limit_in_another_unit_is_no_limit_of_the_row() {
+    let why = |text: &str| match csv::import(text.as_bytes(), None, None, false, &shop()) {
+        Ok(batch) => format!("stored: {:?}", batch.shown.unwrap().rows),
+        Err(e) => format!("{} {}", e.code, e.column),
+    };
+    let own = "Characteristic;Part;Actual;Unit;Lower limit [mm];Upper limit [mm];Status\nBore;1;5.1;UNIT;1;10;OK\n";
+    let value = "Characteristic;Actual [mm];Unit;Lower limit;Upper limit\nBore;5.1;UNIT;1;10\n";
+    let nominal = "Characteristic;Nominal [mm];Actual;Unit\nBore;5;5.1;UNIT\n";
+    for table in [own, value, nominal] {
+        for unit in ["dm", "nm", "km", "uin", "\u{b5}in", "um", "in", "cm", "Hundertstel", "widgets"] {
+            let said = why(&table.replace("UNIT", unit));
+            assert!(said.contains("names the unit mm"), "{unit}: {said}");
+        }
+        for unit in ["mm", "MM", "Millimeter", "deg", "N", "Nm", "%", "\u{b5}m\u{b2}", "-", ""] {
+            let said = why(&table.replace("UNIT", unit));
+            assert!(said.starts_with("stored"), "{unit}: {said}");
+        }
+    }
+    // Angles, and forces that only a map or a reading reads.
+    let angle = "Characteristic;Actual;Unit;Lower limit [deg];Upper limit [deg]\nAngle;5.1;UNIT;1;10\n";
+    assert!(why(&angle.replace("UNIT", "arcmin")).contains("names the unit deg"));
+    assert!(why(&angle.replace("UNIT", "\u{b0}")).starts_with("stored"));
+    // The unit of a limit is not that of a value that names none.
+    assert!(why(&own.replace("UNIT", "")).contains("5.1 without a unit"), "{}", why(&own.replace("UNIT", "")));
+    // With bad rows left out such a row is named, and the others stay.
+    let two = format!("{}Pin;1;5;mm;1;10;OK\n", own.replace("UNIT", "Hundertstel"));
+    let batch = csv::import(two.as_bytes(), None, None, true, &shop()).unwrap();
+    assert_eq!((batch.transcription.results().len(), batch.transcription.record().skipped_count()), (1, 1));
+}
+
+/// A reading for every table with these headings does not hold for one that names another unit above them.
+#[test]
+fn a_reading_does_not_overrule_the_unit_of_the_file() {
+    let head = "Feature;LSL;USL;Actual";
+    let table = |above: &str| format!("{above}{head}\nBore;0.390;0.396;0.394\n");
+    let mm = shown(table("Units: mm\n").as_bytes()).unwrap().reading;
+    let none = shown(table("").as_bytes()).unwrap().reading;
+    let of = |reading: &fid_io_res::csv::reading::Reading, text: &str| {
+        let any = fid_io_res::csv::reading::Reading { file: None, ..reading.clone() };
+        csv::read(text.as_bytes(), csv::How::Reading(&any), None, false, &shop())
+    };
+    for above in ["Units: inch\n", "Report;1\nUnits;in\n", "Units: dm\n", "All dimensions in inches unless noted\n"] {
+        for reading in [&mm, &none] {
+            let e = of(reading, &table(above)).unwrap_err();
+            assert!(e.code == "headings_unclear" && e.column.contains("names the unit"), "{above}: {e:?}");
+        }
+    }
+    for above in ["Units: mm\n", "Units: Millimeter\n", "Units: deg\nUnits: mm\n", "Report;1\n", ""] {
+        assert_eq!(of(&mm, &table(above)).unwrap().transcription.results().len(), 1, "{above}");
+    }
+    of(&none, &table("Report;1\n")).unwrap();
+}
+
+/// A map says which column is what. The units in the headings say what they say.
+#[test]
+fn a_map_does_not_overrule_the_unit_of_a_heading() {
+    let map = |unit: bool| {
+        let mut columns = vec![("characteristic_name", 0, true), ("actual", 1, true), ("lower_limit", 2, false)];
+        columns.extend(unit.then_some(("unit", 3, false)));
+        let columns: Vec<String> =
+            columns.iter().map(|(f, i, r)| format!(r#"{{"field":"{f}","index":{i},"required":{r}}}"#)).collect();
+        let text = format!(
+            r#"{{"schema":"colmap@1","id":"m","version":"1.0.0","layout":"long","dialect":{{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"}},"columns":[{}]}}"#,
+            columns.join(",")
+        );
+        load_user_map_bytes(text.as_bytes()).unwrap()
+    };
+    let of = |text: &str, unit: Option<&'static str>, column: bool| {
+        let input = Input { unit, ..shop() };
+        csv::import(text.as_bytes(), Some(&map(column)), None, false, &input).map(|_| ()).map_err(|e| e.code)
+    };
+    let refused = Err("headings_unclear");
+    assert_eq!(of("Name;Actual [in];LSL\nBore;0.5;0.4\n", Some("mm"), false), refused);
+    assert_eq!(of("Name;Actual;LSL [in]\nBore;0.5;0.4\n", Some("mm"), false), refused);
+    assert_eq!(of("Name;Actual [in];LSL [mm]\nBore;0.5;0.4\n", None, false), refused);
+    assert_eq!(of("Name;Actual [in];LSL [inch]\nBore;0.5;0.4\n", Some("in"), false), Ok(()));
+    let row =
+        |heading: &str, unit: &str| of(&format!("Name;Actual;LSL [{heading}];Unit\nBore;0.5;0.4;{unit}\n"), None, true);
+    assert_eq!(row("N", "kN"), Err("unit_not_of_heading"));
+    assert_eq!(row("Hundertstel", "mm"), Err("unit_not_of_heading"));
+    assert_eq!((row("kN", "kN"), row("mm", "MM"), row("mm", "N")), (Ok(()), Ok(()), Ok(())));
 }

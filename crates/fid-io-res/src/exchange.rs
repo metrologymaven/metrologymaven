@@ -71,6 +71,9 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
         "limits_are_deviations" => {
             "take lower= and upper= out of the reading, or write the limits themselves into the table"
         }
+        "unit_not_of_heading" => {
+            "nothing is converted: write the values, the nominals and the limits in one unit, or take the wrong one away"
+        }
         "unit_in_cell" => "write one unit for the row, in the heading or in a column Unit",
         "unit_in_format" => "give the row the unit that the sheet shows, or the cell the format of a plain number",
         "limits_reversed" => "correct the row, or leave such rows out with --skip-bad-rows",
