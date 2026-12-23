@@ -126,7 +126,7 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
 
 /// Refuses a commit that would answer a request twice. Two sessions may have looked at the same
 /// moment, each on a branch of its own, and the second must not get into the journal.
-pub(crate) struct Answers(pub(crate) Arc<dyn EntrySource>);
+pub(crate) struct Answers(pub(crate) Arc<crate::seen::Seen>);
 
 struct Stage(RequestBook);
 
@@ -140,7 +140,7 @@ impl CommitHook for Answers {
     }
 
     fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
-        Ok(Box::new(Stage(Requests::read(self.0.as_ref())?.book)))
+        Ok(Box::new(Stage(self.0.requests()?.as_ref().clone())))
     }
 }
 

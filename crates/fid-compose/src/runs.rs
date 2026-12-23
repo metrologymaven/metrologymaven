@@ -44,13 +44,12 @@ use fid_program::stage::{is_known, NOT_STAGE_BOUND};
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_registry::CommandRef;
-use fid_run::batch::{
-    batch_with_runs, cannot_be_compared, Batch, Entry, State, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH,
-};
+use fid_run::batch::{batch_with_runs, Batch, Entry, State, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
-use fid_run::play::live::{noted, BatchNow};
+use fid_run::play::live::{noted, BatchNow, RowNow};
 use fid_run::play::said::{refusal, said};
+use fid_run::play::state::{warnings, INTERRUPTED};
 use fid_run::{
     execute_run, open_run_target, run_params, run_stage, BatchPlace, FinalOutcome, Live, Progress, RunBus, RunCtx,
     RunHost, RunOutcome, RunPlan, RunRecord, UnrecordedFile,
@@ -175,6 +174,10 @@ impl RunBus for Session<'_> {
                     self.pins.wrote(file, report);
                 }
             }
+            // An export of a report names each of its files, in the folder that the call gave.
+            for (file, digest) in receipts(result) {
+                self.pins.wrote(&file, digest);
+            }
         }
         match reply {
             ApiReply::Committed { entry, result } => {
@@ -229,6 +232,23 @@ impl RunHost for Quiet {
 impl RunDesk for Quiet {
     fn control(&mut self) -> RunControl {
         RunControl::new()
+    }
+}
+
+/// The files that the answer of a report export lists: `file` or `files`, each with root, name and digest.
+fn receipts(result: Option<&CValue>) -> Vec<(String, Option<fid_types::Digest>)> {
+    let Some(CValue::Obj(o)) = result else { return Vec::new() };
+    let one = |v: &CValue| {
+        let CValue::Obj(o) = v else { return None };
+        let text = |key: &str| if let Some(CValue::Str(s)) = o.get(key) { Some(s.as_str()) } else { None };
+        let root = text("root")?.strip_prefix("root://")?;
+        let digest = text("sha256").and_then(|d| fid_types::Digest::parse(d).ok());
+        Some((format!("root:{root}/{}", text("name")?), digest))
+    };
+    match (o.get("files"), o.get("file")) {
+        (Some(CValue::Arr(files)), _) => files.iter().filter_map(one).collect(),
+        (_, Some(file)) => one(file).into_iter().collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -361,15 +381,21 @@ fn batch(
     desk.show(Live::Batch(now.clone()));
     if let Err(e) = rows(place, port, desk, (&batch, entries), &mut now) {
         // What the journal says of the row that ran, if it can still be read: its run may have ended.
+        let ran = now.current;
         if let Ok((batch, runs)) = read() {
             now = BatchNow::new(&batch, &batch.entries(&runs), &runs);
+        }
+        // A run whose outcome could not be written has none, but it is this error that ended it.
+        let cut = |r: &&RowNow| Some(r.row) == ran && r.why.as_ref().is_some_and(|w| w.code == INTERRUPTED);
+        if let Some((row, run)) = now.rows.iter().find(cut).map(|r| (r.row, r.run_id)) {
+            now.set(row, State::Failed, run, Some(refusal(&e)));
         }
         now.broke(refusal(&e));
         desk.show(Live::Batch(now));
         return Err(e);
     }
     let (batch, runs) = read()?;
-    Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs)) })
+    Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs, true)) })
 }
 
 /// Runs the open `entries` of `batch` in order, and keeps `now` and the screen up to date.
@@ -430,6 +456,7 @@ fn rows(
                 };
                 let why = out.error.as_ref().map(|(code, detail)| said(code, detail));
                 now.set(row, state, Some(out.run_id), why);
+                now.remark(row, &out);
                 out.outcome
             }
             Err(why) => {
@@ -523,12 +550,6 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
     let obj = |pairs: Vec<(&str, CValue)>| {
         CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<BTreeMap<_, _>>())
     };
-    let warning = |code: &str, message: String| obj(vec![("code", text(code)), ("message", CValue::Str(message))]);
-    let uncompared = o.steps_missing.as_deref().map(|why| warning("steps_missing", cannot_be_compared(why)));
-    let unnamed = (!o.unrecorded_files.is_empty()).then(|| {
-        let what = format!("the run read {} files that the program does not name", o.unrecorded_files.len());
-        warning("unrecorded_files", what)
-    });
     let error = o.error.as_ref().map(|(code, detail)| {
         let why = said(code, detail);
         let advice = why.advice.as_deref().map_or(CValue::Null, text);
@@ -546,6 +567,6 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
         ("steps_missing", o.steps_missing.as_deref().map_or(CValue::Null, text)),
         ("steps_run", CValue::Num(o.steps_run as f64)),
         ("unrecorded_files", CValue::Arr(o.unrecorded_files.iter().map(UnrecordedFile::to_value).collect())),
-        ("warnings", CValue::Arr(uncompared.into_iter().chain(unnamed).collect())),
+        ("warnings", warnings(o.steps_missing.as_deref(), o.unrecorded_files.len())),
     ])
 }

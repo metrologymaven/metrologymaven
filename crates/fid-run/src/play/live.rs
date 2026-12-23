@@ -23,7 +23,7 @@
 //! Nothing here says how long a step usually takes: the journal keeps no times that a run could read.
 
 use super::said::Said;
-use super::state::INTERRUPTED;
+use super::state::{remarks, standing, INTERRUPTED};
 use crate::batch::{Batch, Entry, Runs, State};
 use crate::record::RunRecord;
 use fid_canon::CValue;
@@ -68,8 +68,16 @@ pub struct RowNow {
     pub serial: Option<String>,
     pub state: State,
     pub run_id: Option<Uuid7>,
-    /// Why it failed.
+    /// Why it failed or was cancelled.
     pub why: Option<Said>,
+    /// What a person has to know of it all the same, also if it succeeded: that the run cannot be compared,
+    /// or read files that the program does not name.
+    pub remarks: Vec<String>,
+}
+
+/// The sentences of [`remarks`].
+fn told(steps_missing: Option<&str>, unrecorded_files: usize) -> Vec<String> {
+    remarks(steps_missing, unrecorded_files).into_iter().map(|(_, text)| text).collect()
 }
 
 impl BatchNow {
@@ -77,11 +85,11 @@ impl BatchNow {
     /// off with its process has failed; it stays so until it is run again.
     pub fn new(batch: &Batch, entries: &[Entry], runs: &Runs) -> BatchNow {
         let row = |e: &Entry| {
-            let failure = e.run_id.and_then(|r| runs.get(&r)).and_then(RunRecord::failure);
-            let (state, why) = match (e.state, &e.error, failure) {
+            let run = e.run_id.and_then(|r| runs.get(&r));
+            let (state, why) = match (e.state, &e.error, run) {
                 (State::Running, ..) => (State::Failed, Some(super::said::said(INTERRUPTED, &CValue::Null))),
                 (state, Some(error), _) => (state, Some(noted(error))),
-                (state, None, Some(f)) => (state, Some(f.said())),
+                (state, None, Some(run)) => (state, standing(run, true).why),
                 (state, None, None) => (state, None),
             };
             RowNow {
@@ -90,6 +98,7 @@ impl BatchNow {
                 state,
                 run_id: e.run_id,
                 why,
+                remarks: run.map(|r| told(r.steps_missing(), r.unrecorded().len())).unwrap_or_default(),
             }
         };
         BatchNow { batch_id: batch.id, current: None, broken: None, rows: entries.iter().map(row).collect() }
@@ -105,6 +114,14 @@ impl BatchNow {
         self.current = (state == State::Running).then_some(row);
         if let Some(r) = self.rows.iter_mut().find(|r| r.row == row) {
             (r.state, r.run_id, r.why) = (state, run_id, why);
+            r.remarks.clear();
+        }
+    }
+
+    /// Adds what a person has to know of the run of row `row` besides its state.
+    pub fn remark(&mut self, row: usize, out: &crate::RunOutcome) {
+        if let Some(r) = self.rows.iter_mut().find(|r| r.row == row) {
+            r.remarks = told(out.steps_missing.as_deref(), out.unrecorded_files.len());
         }
     }
 
@@ -213,7 +230,10 @@ pub struct PlanStep {
     pub group: Option<Arc<str>>,
     /// It asks a person.
     pub person: bool,
-    /// It moves a machine. The program has no words of its own for that, and no field for a warning.
+    /// The author's warning of an operator step. Untrusted text, whole.
+    pub warning: Option<String>,
+    /// It moves a machine. The program has no words of its own for that: the author warns in the operator
+    /// step before it.
     pub moves: bool,
 }
 
@@ -237,7 +257,7 @@ pub fn plan_steps(program: &Program, manifest: &Manifest) -> Vec<PlanStep> {
 fn list(steps: &[Step], group: Option<&Arc<str>>, manifest: &Manifest, out: &mut Vec<PlanStep>) {
     let mut group = group.cloned();
     for step in steps {
-        let (mut command, mut text, mut moves) = (None, None, false);
+        let (mut command, mut text, mut warning, mut moves) = (None, None, None, false);
         match &step.kind {
             StepKind::Comment { text: t } => {
                 if t.starts_with("##") {
@@ -247,6 +267,7 @@ fn list(steps: &[Step], group: Option<&Arc<str>>, manifest: &Manifest, out: &mut
             }
             StepKind::Operator { descriptor } => {
                 text = crate::bus::text(descriptor.get("prompt")).map(cut);
+                warning = crate::bus::text(descriptor.get("warning")).map(str::to_owned);
             }
             StepKind::Invoke { command: c, major, args, .. } => {
                 let def = manifest.commands.get(&CommandRef { id: c.clone(), major: *major });
@@ -267,6 +288,7 @@ fn list(steps: &[Step], group: Option<&Arc<str>>, manifest: &Manifest, out: &mut
             title: step_title(&step.kind, manifest),
             text,
             group: group.clone(),
+            warning,
             person: matches!(step.kind, StepKind::Operator { .. }),
             moves,
         });
@@ -570,7 +592,7 @@ mod tests {
     }
 
     fn ask(n: usize) -> String {
-        let d = r#"{"format":"operator-v1","prompt":"Turn it.","fields":[]}"#;
+        let d = r#"{"format":"operator-v1","prompt":"Turn it.","warning":"It is hot.","fields":[]}"#;
         format!(r#"{{"kind":"operator","step_id":"{}","descriptor":{d}}}"#, id(n))
     }
 
@@ -621,6 +643,7 @@ mod tests {
         let steps = plan_steps(&p, &manifest());
         assert_eq!(steps[0].group, None);
         assert!(steps[1..].iter().all(|s| s.group.as_deref() == Some("Datum")));
+        assert_eq!((steps[5].warning.as_deref(), steps[4].warning.as_deref()), (Some("It is hot."), None));
         assert_eq!((steps[5].text.as_deref(), steps[5].person, steps[4].person), (Some("Turn it."), true, false));
     }
 

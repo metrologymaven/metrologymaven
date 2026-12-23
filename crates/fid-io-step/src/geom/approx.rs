@@ -304,11 +304,7 @@ fn initial_axis(base: &SurfaceRef, dir_u: bool, lo: f64, hi: f64, curved: bool) 
 /// `E(u, v) = S(u, v) + d N(u, v)`.
 fn exact(base: &dyn Surface, d: f64, u: f64, v: f64) -> Result<[f64; 3], Fail> {
     let e = base.eval(u, v, 1).map_err(|_| Fail::Fit)?;
-    let (su, sv) = match (e.su, e.sv) {
-        (Some(su), Some(sv)) => (su, sv),
-        _ => return Err(Fail::Fit),
-    };
-    let nrm = fid_geo_nurbs::surface_normal(su, sv).map_err(|_| Fail::Fit)?.ok_or(Fail::DegenerateNormal)?;
+    let nrm = e.normal().map_err(|_| Fail::Fit)?.ok_or(Fail::DegenerateNormal)?;
     Ok(axpy(e.p, d, nrm))
 }
 

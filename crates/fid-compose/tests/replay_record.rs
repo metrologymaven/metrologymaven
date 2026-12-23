@@ -1225,6 +1225,10 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("cloud.register_pair@1", NOBODY_LOOKED),
     ("compare.edge_trim@1", NOBODY_LOOKED),
     ("unc.propagate_commit@1", NOBODY_LOOKED),
+    ("request.file_request@1", NOBODY_LOOKED),
+    ("request.withdraw_request@1", NOBODY_LOOKED),
+    ("request.reject_request@1", NOBODY_LOOKED),
+    ("sign.export_package@1", NOBODY_LOOKED),
 ];
 const CHECKED: &str = "it appends its own entry: a replay checks that and runs nothing (tests/replay_life.rs)";
 const NOT_AUDITED: &str =

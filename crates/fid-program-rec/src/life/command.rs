@@ -711,7 +711,7 @@ fn run(
     id = "program.register",
     major = 1,
     title = "Register program",
-    description = "Freezes the draft program, assigns the next version number of its lineage and identifies it by the SHA-256 of its canonical bytes. Agents register on their agent branch.",
+    description = "Freezes the draft program, assigns the next version number of its lineage and identifies it by the SHA-256 of its canonical bytes. Agents register on their agent branch. In this version an agent cannot run a program nor try it out: a person starts the run, with fid program run.",
     side_effect = W2,
     mcp_projection = Exposed,
     determinism = D0,

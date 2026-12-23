@@ -209,7 +209,7 @@ fn own_catalog(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, dry_run
     }
     results::dispatch(a, v, args, c, dry_run)
 }
-/// How many solved alignments the project has at the head of `view`, of every kind.
-pub(crate) fn alignments(view: &dyn StateView) -> usize {
-    align::entities(view.project_events()).len()
+/// How many solved alignments of every kind these events of the project leave.
+pub(crate) fn alignments(events: &[(fid_canon::Digest, std::sync::Arc<Event>)]) -> usize {
+    align::entities(events).len()
 }

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fid_geo_cad::Sense;
-use fid_geo_frame::{FrameId, FrameTree, LengthUnit};
+use fid_geo_frame::{FrameId, FrameTree};
 use fid_geo_nurbs::{AnalyticCurve, AnalyticSurface};
 use fid_io_cad_export::{
     stepw::{render, Options, Selected, Unit},
@@ -328,16 +328,11 @@ pub fn from_springrep(r: &mut Report, part: &Part) -> Res<()> {
     measure_against(r, "2 springrep's own construction", part, &b, Some(want), "");
     let (text, order) = step::write_faces(&b, "part").map_err(err)?;
     let file = parse(text.as_bytes()).map_err(err)?;
-    let header = match resolve_header(&file, &HeaderOptions::default()) {
-        Ok(h) => h,
-        Err(e) => {
-            r.yes("2 springrep's STEP: our header reader finds the file's units [O3]", Who::Ours, false, || {
-                format!("{label}: {e:?}")
-            });
-            let unit = Some(LengthUnit::Mm);
-            resolve_header(&file, &HeaderOptions { unit, ..HeaderOptions::default() }).map_err(err)?
-        }
-    };
+    let header = resolve_header(&file, &HeaderOptions::default());
+    r.yes("2 springrep's STEP: our header reader finds the file's units", Who::Ours, header.is_ok(), || {
+        format!("{label}: {header:?}")
+    });
+    let header = header.map_err(err)?;
     let map = map_geometry(&file, &header, &GeomOptions::default()).map_err(err)?;
     r.yes("2 springrep's STEP parsed and mapped by us, nothing skipped", Who::Ours, map.skipped.is_empty(), || {
         format!("{label}: {:?}", map.skipped)

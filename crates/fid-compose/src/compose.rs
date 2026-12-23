@@ -761,8 +761,7 @@ impl Composition {
             namespace: open.namespace,
         }));
         if open.journal.is_some() {
-            let entries = Arc::clone(&open.history) as Arc<dyn fid_inbox::EntrySource>;
-            bus.register_hook(Arc::new(crate::requests::Answers(entries)));
+            bus.register_hook(Arc::new(crate::requests::Answers(Arc::clone(&open.history.folds))));
         }
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         // An agent that asks for one of these files a request, and a person should not find some that cannot work.
@@ -2026,9 +2025,9 @@ impl crate::sources::RevisionSource for ProjectState {
         };
         let history = fold(&past.store, payloads_of(&past.store, &path)?)?;
         let held = history.held(past.namespace, Arc::clone(&past.base))?;
-        let geometry = Arc::clone(&held.geometry);
+        let (geometry, tree) = (Arc::clone(&held.geometry), Arc::clone(&held.tree));
         let view = Box::new(ProjectView::new(held, Digest(head.to_bytes())));
-        Ok(crate::sources::Revision { view, geometry })
+        Ok(crate::sources::Revision { view, tree, geometry })
     }
 }
 

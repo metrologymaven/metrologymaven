@@ -179,3 +179,7 @@ If that computer no longer exists, if it is this one under an older name, or if 
 | `schema_invalid` | `fid` read the database, and it is damaged, was changed by another program or was not copied completely. | Copy the whole project again, or use an earlier copy. |
 
 The empty folders `tmp` and `kernels` may be missing after a copy. `fid` makes them again when it opens the project for writing. It says so for `kernels`: this version puts nothing there, but if a later version did, those files are missing after the copy.
+
+## 8. Next
+
+[first-program.md](first-program.md) records the steps of a measurement and runs them on the next part.

@@ -42,6 +42,18 @@
 //! by `R`'s; if `A` differs from `L` a second vertex `A` with the same `t` is emitted (a
 //! zero-length 3-D step along the degenerate line), so the polyline stays continuous in uv.
 //!
+//! **Curves through a pole or an apex.** Bisection only approaches the parameter at which a curve
+//! passes a pole between two samples, and just beside it the azimuth turns by half a period
+//! within one chord. So for each pole of a sphere and the apex of a cone that the edge curve
+//! passes within `tol_m`, at the curve parameter closest to it, that parameter is a sample at the
+//! pole's own `v`, singular in `u`, among the initial ones; initial samples within `tol_m` of the
+//! pole that are not singular give way to it. (A NURBS edge curve is searched only when the pole
+//! is no farther from a sample than two neighbouring samples are from each other.) An end of the
+//! curve within `tol_m` of the apex, whose inversion is `NonUnique` because rounding put it on the
+//! axis, is the apex. A curve that passes a pole farther than `tol_m` away is bisected towards it:
+//! its azimuth turns by nearly half a period within a few times the distance at which it passes,
+//! which can be a millionth of the curve and takes many levels but few segments.
+//!
 //! **Unwrapping.** On a periodic direction with period `P` a sample's coordinate `c` is moved
 //! to `c + P * floor((r - c) / P + 0.5)` with the reference `r` the left neighbour's coordinate,
 //! so consecutive vertices differ by at most half a period (exact ties go up). When the left
@@ -49,13 +61,20 @@
 //! reference is the coedge's first vertex instead. The first vertex of a coedge is unwrapped
 //! against the end of the previous coedge of its loop (see loops below), if any.
 //!
+//! A curve through a pole can turn half a period either way there, and rounding may decide which.
+//! So that the two uses of an edge agree, a coedge whose curve leaves a singular vertex between its
+//! ends is always the forward polyline of the curve (from its own first vertex, no reference),
+//! walked back for a `Reversed` use, and moved as a whole by the periods that bring its first
+//! vertex nearest the reference.
+//!
 //! **Refinement.** Segments are processed left to right from a stack. A segment `(L, R)` is
 //! accepted when the surface image of its uv midpoint `(A + R) * 0.5` lies within `tol_m` of
 //! `C((t_L + t_R) * 0.5)`; otherwise the midpoint parameter is sampled, inverted and the two
-//! halves are processed, left first. Bisection stops at depth [`MAX_DEPTH`] = 12 below the
-//! 16 initial segments, so a polyline has at most 16 x 2^12 = [`MAX_SEGMENTS`] = 2^16
-//! segments; a segment that still fails there fails the coedge ([`FailReason::Tolerance`],
-//! REQ-003) with `best_deviation_m` the largest distance measured so far.
+//! halves are processed, left first. Bisection stops at depth [`MAX_DEPTH`] = 32 below the
+//! 16 initial segments, or earlier when the midpoint parameter is one of the ends. A segment that
+//! still fails there, or one beyond the [`MAX_SEGMENTS`] = 2^16 of a polyline, fails the coedge
+//! ([`FailReason::Tolerance`], REQ-003) with `best_deviation_m` the largest distance measured so
+//! far.
 //!
 //! **Loops and charts.** Coedges of a loop are processed from the first coedge with an
 //! imported pcurve (else the first coedge) cyclically, so derived coedges continue the chart
@@ -85,11 +104,12 @@
 //! only inside GEO.NURBS. Fixed sample order, a left-to-right stack with a fixed depth limit,
 //! vectors only, every loop bounded. Nothing panics.
 
+use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
 
 use fid_geo_nurbs::{
-    invert_surface, AnalyticSurface, Curve, EvalError, Inversion, InvertError, NurbsSurface, Reason, Status, Surface,
-    Uniqueness,
+    invert_curve, invert_surface, AnalyticCurve, AnalyticSurface, Curve, EvalError, Inversion, InvertError,
+    NurbsSurface, Reason, Status, Surface, Uniqueness,
 };
 
 use super::geom::{Curve2, CurveDef, SurfaceDef};
@@ -100,8 +120,8 @@ pub const DEFAULT_TOL_M: f64 = 1e-8;
 /// Uniform samples of the edge range before refinement.
 pub const INITIAL_SAMPLES: usize = 17;
 /// Bisection depth below the 16 initial segments.
-pub const MAX_DEPTH: u32 = 12;
-/// REQ-003: most segments of a derived polyline (16 x 2^MAX_DEPTH).
+pub const MAX_DEPTH: u32 = 32;
+/// REQ-003: most segments of a derived polyline.
 pub const MAX_SEGMENTS: usize = 65_536;
 /// REQ-005: parameters at which an imported pcurve is compared with its edge curve.
 pub const DISAGREEMENT_SAMPLES: usize = 33;
@@ -390,6 +410,20 @@ impl<'a> Surf<'a> {
         Ok([a2 <= SING2 * b2, b2 <= SING2 * a2])
     }
 
+    /// Points at which a whole line of constant `v` is one point: the poles of a sphere, the apex
+    /// of a cone; each with its `(0, v)`.
+    pub(crate) fn poles(&self) -> Vec<([f64; DIM], [f64; 3])> {
+        let vs = match self {
+            Surf::A(AnalyticSurface::Sphere(_)) => vec![FRAC_PI_2, -FRAC_PI_2],
+            Surf::A(AnalyticSurface::Cone(c)) => match fid_num::f::tan(c.half_angle()) {
+                Ok(t) => vec![-(c.radius() / t)],
+                Err(_) => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        vs.into_iter().filter_map(|v| Some(([0.0, v], self.point([0.0, v]).ok()?))).collect()
+    }
+
     /// `[|Su|, |Sv|]` at `uv`, `None` when the surface or a length cannot be evaluated.
     pub(crate) fn speeds(&self, uv: [f64; DIM]) -> Option<[f64; DIM]> {
         let [u, v] = self.param(uv);
@@ -492,11 +526,79 @@ struct Raw {
 }
 
 /// Samples `t`: the curve point, the accepted inversion and its singular directions.
-fn sample(s: Surf<'_>, c: &CurveDef, t: f64, depth: u32) -> Result<Raw, (FailReason, Option<f64>)> {
+fn sample(s: Surf<'_>, c: &CurveDef, t: f64, depth: u32, tol: f64) -> Result<Raw, (FailReason, Option<f64>)> {
     let q = curve_point(c, t).map_err(|_| (FailReason::CurveEval, None))?;
-    let (uv, dist) = s.invert(q).map_err(|(f, d)| (FailReason::Inversion(f), d))?;
+    let (uv, dist) = match s.invert(q) {
+        Ok(f) => f,
+        Err((f, d)) => {
+            if f == InversionFault::NonUnique {
+                for (uv, at) in s.poles() {
+                    if let Some(dist) = dist3(q, at).filter(|&d| d <= tol) {
+                        return Ok(Raw { t, q, uv, dist, sing: [true, false], depth });
+                    }
+                }
+            }
+            return Err((FailReason::Inversion(f), d));
+        }
+    };
     let sing = s.singular(uv).map_err(|_| (FailReason::SurfaceEval, Some(dist)))?;
     Ok(Raw { t, q, uv, dist, sing, depth })
+}
+
+/// The parameter of `c` closest to `p` and its distance, `None` when it is not known or not
+/// strictly inside `range`. `init` are the samples made so far, in sweep order.
+fn passing(c: &CurveDef, p: [f64; 3], range: [f64; 2], init: &[Raw]) -> Option<(f64, f64)> {
+    let (mut t, d) = if let Some(a) = c.as_analytic() {
+        let f = a.invert(p).ok()?;
+        (f.t, f.distance)
+    } else {
+        let (mut near, mut gap) = (f64::INFINITY, 0.0);
+        let mut last: Option<[f64; 3]> = None;
+        for r in init {
+            let d = dist3(r.q, p)?;
+            if d < near {
+                near = d;
+            }
+            if let Some(l) = last {
+                gap = larger(gap, dist3(l, r.q)?);
+            }
+            last = Some(r.q);
+        }
+        if near > gap {
+            return None;
+        }
+        let f = invert_curve(c.as_nurbs()?, p).ok()?;
+        (f.t, f.distance)
+    };
+    if matches!(c.as_analytic(), Some(AnalyticCurve::Circle(_) | AnalyticCurve::Ellipse(_))) {
+        t -= TAU * floor((t - range[0]) / TAU);
+    }
+    (t > range[0] && t < range[1]).then_some((t, d))
+}
+
+/// Puts a sample at every pole or apex the curve passes within `tol` (module docs).
+fn through_poles(s: Surf<'_>, c: &CurveDef, range: [f64; 2], reversed: bool, tol: f64, init: &mut Vec<Raw>) {
+    for (uv, at) in s.poles() {
+        let near = |r: &Raw| dist3(r.q, at).is_some_and(|d| d <= tol);
+        if init.iter().any(|r| r.sing[0] && near(r)) {
+            continue;
+        }
+        // An end this close to the pole is the pole; it keeps its parameter.
+        let last = init.len().saturating_sub(1);
+        if let Some((_, r)) = init.iter_mut().enumerate().find(|(i, r)| (*i == 0 || *i == last) && near(r)) {
+            (r.uv, r.sing) = (uv, [true, false]);
+            continue;
+        }
+        let Some((t, d)) = passing(c, at, range, init) else { continue };
+        let Ok(q) = curve_point(c, t) else { continue };
+        let Some(dist) = dist3(q, at) else { continue };
+        if d > tol || dist > tol {
+            continue;
+        }
+        init.retain(|r| !near(r));
+        let place = init.iter().position(|r| (r.t > t) != reversed).unwrap_or(init.len());
+        init.insert(place, Raw { t, q, uv, dist, sing: [true, false], depth: 0 });
+    }
 }
 
 struct Out {
@@ -534,6 +636,44 @@ fn derive(
     tol: f64,
     reference: Option<[f64; DIM]>,
 ) -> Result<TrimCurve, Fail> {
+    let (mut out, turned) = sweep(s, c, range, reversed, tol, reference)?;
+    if turned && (reversed || reference.is_some()) {
+        // Every way across a pole is valid and the choice can hang on the last bit, so both uses
+        // of an edge take it from the same computation.
+        out = sweep(s, c, range, false, tol, None)?.0;
+        if reversed {
+            out.uv.reverse();
+            out.t.reverse();
+        }
+        let mut turns = [0.0; DIM];
+        if let (Some(r), Some(f)) = (reference, out.uv.first()) {
+            for (i, k) in turns.iter_mut().enumerate() {
+                if let Some(p) = s.periods()[i] {
+                    *k = floor((r[i] - f[i]) / p + 0.5) * p;
+                }
+            }
+        }
+        for q in out.uv.iter_mut() {
+            for (x, k) in q.iter_mut().zip(turns) {
+                if k != 0.0 {
+                    *x += k;
+                }
+            }
+        }
+    }
+    Ok(TrimCurve::Derived { uv: out.uv, t: out.t, max_dev_m: out.max_dev })
+}
+
+/// The polyline in the sweep direction, and whether it leaves a singular vertex inside the curve
+/// in a periodic direction (a pole or an apex).
+fn sweep(
+    s: Surf<'_>,
+    c: &CurveDef,
+    range: [f64; 2],
+    reversed: bool,
+    tol: f64,
+    reference: Option<[f64; DIM]>,
+) -> Result<(Out, bool), Fail> {
     let periods = s.periods();
     // 1. The 17 initial samples, all of them, so a failure reports the worst distance.
     let mut init: Vec<Raw> = Vec::with_capacity(INITIAL_SAMPLES);
@@ -542,7 +682,7 @@ fn derive(
     let mut fault: Option<FailReason> = None;
     for k in 0..INITIAL_SAMPLES {
         let j = if reversed { INITIAL_SAMPLES - 1 - k } else { k };
-        match sample(s, c, grid(range[0], range[1], j, INITIAL_SAMPLES - 1), 0) {
+        match sample(s, c, grid(range[0], range[1], j, INITIAL_SAMPLES - 1), 0, tol) {
             Ok(r) => {
                 worst = larger(worst, r.dist);
                 init.push(r);
@@ -564,6 +704,7 @@ fn derive(
     if worst > tol {
         return Err(Fail { reason: FailReason::Tolerance, best: worst });
     }
+    through_poles(s, c, range, reversed, tol, &mut init);
 
     // 2. The first vertex: singular coordinates from the first non-singular initial sample,
     //    periodic coordinates nearest the reference.
@@ -600,6 +741,7 @@ fn derive(
     }
 
     // 3. Left-to-right refinement.
+    let mut turned = false;
     while let Some(r) = stack.pop() {
         let mut r_uv = r.uv;
         for i in 0..DIM {
@@ -630,13 +772,18 @@ fn derive(
             l_q = r.q;
             l_uv = r_uv;
             l_sing = r.sing;
+            turned |= !stack.is_empty() && (0..DIM).any(|i| l_sing[i] && periods[i].is_some());
             continue;
         }
         let best = larger(out.max_dev, dm);
+        // The accepted segments and those still to come.
+        if out.t.len() + stack.len() >= MAX_SEGMENTS {
+            return Err(Fail { reason: FailReason::Tolerance, best });
+        }
         if r.depth >= MAX_DEPTH || tm == l_t || tm == r.t {
             return Err(Fail { reason: FailReason::Tolerance, best });
         }
-        let m = sample(s, c, tm, r.depth + 1).map_err(|(reason, d)| Fail {
+        let m = sample(s, c, tm, r.depth + 1, tol).map_err(|(reason, d)| Fail {
             reason,
             best: match d {
                 Some(d) => larger(best, d),
@@ -649,7 +796,7 @@ fn derive(
         stack.push(Raw { depth: r.depth + 1, ..r });
         stack.push(m);
     }
-    Ok(TrimCurve::Derived { uv: out.uv, t: out.t, max_dev_m: out.max_dev })
+    Ok((out, turned))
 }
 
 /// Derives the pcurve of one coedge in its own chart (no loop context), ignoring any imported
@@ -933,7 +1080,7 @@ mod tests {
         assert_eq!(reduce(-p, p), 0.0);
         assert_eq!(grid(0.0, 1.0, 16, 16), 1.0);
         assert_eq!(grid(0.0, 1.0, 8, 16), 0.5);
-        assert_eq!(MAX_SEGMENTS, 16 << MAX_DEPTH);
+        assert_eq!(MAX_SEGMENTS, 1 << 16);
         assert_eq!(SING2, 2f64.powi(-80));
     }
 }
