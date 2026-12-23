@@ -1090,9 +1090,17 @@ impl<'b> FaceSetTarget<'b> {
         Ok(self.search(p, opts, true)?.and_then(|(m, h)| self.members.get(m).map(|mm| (mm.ix, h))))
     }
 
-    fn signed_hit(&self, p: V3, m: usize, hit: FaceHit) -> Result<Projection, BodyError> {
+    fn signed_hit(
+        &self,
+        p: V3,
+        m: usize,
+        hit: FaceHit,
+        opts: &ProjectionOptions<'_, '_>,
+    ) -> Result<Projection, BodyError> {
         let mm = self.members.get(m).ok_or(BodyError::Inconsistent)?;
-        let s = self.incid.signed(p, &hit).map_err(BodyError::Incid)?;
+        // The faces that were searched.
+        let held = |f| self.members.binary_search_by(|m| m.ix.cmp(&f)).is_ok_and(|m| self.allowed(m, opts));
+        let s = self.incid.signed_among(p, &hit, &held).map_err(BodyError::Incid)?;
         let d = hit.distance;
         let signed = match s.status {
             SignStatus::Outside => d,
@@ -1112,7 +1120,7 @@ impl<'b> FaceSetTarget<'b> {
     fn project_impl(&self, p: V3, opts: &ProjectionOptions<'_, '_>, brute: bool) -> Result<Projection, BodyError> {
         match self.search(p, opts, brute)? {
             None => Ok(Projection::NoHit),
-            Some((m, hit)) => self.signed_hit(p, m, hit),
+            Some((m, hit)) => self.signed_hit(p, m, hit, opts),
         }
     }
 

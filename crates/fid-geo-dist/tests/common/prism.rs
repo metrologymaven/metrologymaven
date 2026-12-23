@@ -78,18 +78,28 @@ impl Part {
                 let s = if (k == 0) == bulge { 1.0 } else { -1.0 };
                 [-s * c[1] / r, s * c[0] / r]
             }
+            Side::Spline(h) => {
+                let mid = parabola(a, b, h)[1];
+                dir([0.0, 0.0], mid).0
+            }
             _ if k == 0 => dir(b, a).0,
             _ => dir(a, b).0,
         }
     }
 
     pub fn outside(&self, p: [f64; 3]) -> bool {
+        self.outside_at(p, H)
+    }
+
+    /// [`Part::outside`] of the prism of height `h`.
+    pub fn outside_at(&self, p: [f64; 3], h: f64) -> bool {
         let q = [p[0], p[1]];
-        // Behind the tip a side that bends into the material goes on straight; its circle would close there.
+        // Behind the tip a side goes on straight; the circle of one that bends away from the other would close there.
         let (u, v) = (self.leaving(0), self.leaving(1));
         let behind = q[0] * (u[0] + v[0]) + q[1] * (u[1] + v[1]) < 0.0;
         let past = |k: usize| match self.sides[k] {
-            Side::Arc(_, false) if k < 2 && behind => {
+            Side::Arc(_, true) if !self.notch => self.beyond(k, q) > 0.0,
+            Side::Arc(..) | Side::Spline(_) if k < 2 && behind => {
                 let s = if k == 0 { 1.0 } else { -1.0 };
                 let d = self.leaving(k);
                 s * (d[0] * q[1] - d[1] * q[0]) > self.off[k]
@@ -97,13 +107,18 @@ impl Part {
             _ => self.beyond(k, q) > 0.0,
         };
         let open = if self.notch { past(0) && past(1) } else { past(0) || past(1) };
-        open || (2..self.corners.len()).any(past) || p[2] > H + self.cap || p[2] < -self.cap
+        open || (2..self.corners.len()).any(past) || p[2] > h + self.cap || p[2] < -self.cap
     }
 
     pub fn body(&self) -> Body {
+        self.body_at(H)
+    }
+
+    /// [`Part::body`] with another height.
+    pub fn body_at(&self, height: f64) -> Body {
         let n = self.corners.len();
         let mut b = BodyBuilder::new([5; 16]);
-        for z in [0.0, H] {
+        for z in [0.0, height] {
             for c in &self.corners {
                 b.add_vertex([c[0], c[1], z], None);
             }
@@ -111,11 +126,11 @@ impl Part {
         let (x, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
         for (k, c) in self.corners.iter().enumerate() {
             let frame = Frame { origin: [c[0], c[1], 0.0], axis: x, ref_dir: up };
-            b.add_edge(Some(CurveDef::analytic(CurveParams::Line { frame }).unwrap()), k, k + n, [0.0, H], None);
+            b.add_edge(Some(CurveDef::analytic(CurveParams::Line { frame }).unwrap()), k, k + n, [0.0, height], None);
         }
         // Edges of the bottom, then of the top; the parameter range of each.
         let mut ends = vec![0.0; n];
-        for (level, z) in [0.0, H].into_iter().enumerate() {
+        for (level, z) in [0.0, height].into_iter().enumerate() {
             for k in 0..n {
                 let (p, q) = (self.corners[k], self.corners[(k + 1) % n]);
                 let (d, len) = dir(p, q);
@@ -167,7 +182,7 @@ impl Part {
                 Side::Spline(h) => {
                     let mut ctrl = Vec::new();
                     for c in parabola(p, q, h) {
-                        ctrl.extend([0.0, H].map(|z| [c[0] + d[1] * off, c[1] - d[0] * off, z]));
+                        ctrl.extend([0.0, height].map(|z| [c[0] + d[1] * off, c[1] - d[0] * off, z]));
                     }
                     let parts = NurbsSurfaceParts {
                         degree_u: 2,
@@ -181,12 +196,12 @@ impl Part {
                         periodic_u: false,
                         periodic_v: false,
                     };
-                    (SurfaceDef::nurbs(NurbsSurface::new(parts).unwrap()), Sense::Same, 1.0, 1.0 / H)
+                    (SurfaceDef::nurbs(NurbsSurface::new(parts).unwrap()), Sense::Same, 1.0, 1.0 / height)
                 }
             };
             let first = b.add_coedge(n + k, Sense::Same, line([0.0, 0.0], [u, 0.0]), None);
             b.add_coedge((k + 1) % n, Sense::Same, line([u * ends[k], 0.0], [0.0, v]), None);
-            b.add_coedge(2 * n + k, Sense::Reversed, line([0.0, v * H], [u, 0.0]), None);
+            b.add_coedge(2 * n + k, Sense::Reversed, line([0.0, v * height], [u, 0.0]), None);
             b.add_coedge(k, Sense::Reversed, line([0.0, 0.0], [0.0, v]), None);
             let lp = b.add_loop((first..first + 4).collect(), true, None);
             faces.push(b.add_face(surface.unwrap(), sense, vec![lp], None));
@@ -202,7 +217,7 @@ impl Part {
                 let (edge, sense) = if top { (2 * n + k, Sense::Same) } else { (n + k, Sense::Reversed) };
                 cs.push(b.add_coedge(edge, sense, pc, None));
             }
-            let z = if top { H + self.cap } else { -self.cap };
+            let z = if top { height + self.cap } else { -self.cap };
             let frame = Frame { origin: [0.0, 0.0, z], axis: [0.0, 0.0, s], ref_dir: x };
             let lp = b.add_loop(cs, true, None);
             faces.push(b.add_face(

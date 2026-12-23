@@ -27,7 +27,9 @@
 //! 1. [`NoMatchReason::BeyondDistance`]: nothing of the nominal lies within `max_distance`.
 //! 2. [`NoMatchReason::NoSide`]: the nominal has no outward side at `f` for another reason than
 //!    an open boundary (a non-manifold or misoriented mesh, a degenerate triangle, a cone
-//!    apex). A point there gets no value; a guessed sign would be a wrong value of record.
+//!    apex). A point there gets no value; a guessed sign would be a wrong value of record. With method
+//!    `normal` also: `f` lies on a knife, an edge of a body where two faces meet at angle 0, and `a` ahead of it.
+//!    The side is known there and method `shortest` gives it, but no direction is the outward one.
 //! 3. [`NoMatchReason::OffEdge`], method `normal` only: `f` lies on an **open boundary** of the
 //!    nominal. That is an edge with one face, a vertex touching such an edge, or, for a set of
 //!    some faces of a body, an edge or vertex that also touches a face outside the set.
@@ -36,7 +38,8 @@
 //!    nearest neighbour than that neighbour is from its own fourth [unverified on real scans].
 //! 4. [`NoMatchReason::Angle`]: the actual point has a normal and it makes an angle greater
 //!    than `max_angle` with `n_f`. Where `n_f` is not defined (an open boundary, method
-//!    `shortest`) the normal of the hit triangle or face is used.
+//!    `shortest`) the normal of the hit triangle or face is used, and ahead of a knife that of either
+//!    face there, whichever is nearer.
 //! 5. [`NoMatchReason::NoSide`], method `shortest` only: the sign query at the point finds no
 //!    side. Either rounding could change the sign and the distance is more than
 //!    [`UNSURE_MAX_M`] (below that the sign of `(a - f) . n_f` is used, which is wrong by at
@@ -99,8 +102,9 @@ use core::sync::atomic::AtomicBool;
 use fid_geo_dist::batch::{map_indexed, BatchConfig, MapError, BLOCK_QUANTUM, MAX_BLOCK};
 use fid_geo_dist::mesh::COORD_LIMIT;
 use fid_geo_dist::{
-    cad_sign, FaceFeature, FaceHit, FaceSetTarget, Feature, MeshHit, MeshProjection, MeshQuery, ProjectionOptions,
-    ProjectionTarget, SignStatus, SignTarget, SignUndefined, Unanswered, Undefined, FOOT_ERROR_M, MAP_TOL_M,
+    cad_sign, FaceFeature, FaceHit, FaceSetTarget, Feature, FootSide, Incident, MeshHit, MeshProjection, MeshQuery,
+    ProjectionOptions, ProjectionTarget, SignStatus, SignTarget, SignUndefined, Unanswered, Undefined, FOOT_ERROR_M,
+    MAP_TOL_M,
 };
 use fid_geo_frame::require_same_frame_ref;
 use fid_geo_index::RayShear;
@@ -151,7 +155,8 @@ impl Method {
     /// every change that can change a value (1.0.1: the side of a CAD face on a torus whose seam is
     /// cut away in part, GEO.CAD.TOPO.TRIM; 1.0.2: the side of a point beside an edge that lies off its
     /// faces, GEO.DIST.FACE.INCID; 1.0.3: the distance beyond the end of a seam on a closed spline face,
-    /// GEO.DIST.FACE.ONE; 1.0.5: the side at an edge of a mesh whose file splits its surface, GEO.DIST.SIGN;
+    /// GEO.DIST.FACE.ONE; 1.0.4: the side at an edge whose two faces meet at angle 0, and at a corner on the seam of a
+    /// spline face, GEO.DIST.FACE.INCID; 1.0.5: the side at an edge of a mesh whose file splits its surface, GEO.DIST.SIGN;
     /// 1.0.7: no value beyond the rim of a measured mesh or cloud).
     pub fn algorithm(self) -> &'static str {
         match self {
@@ -339,6 +344,9 @@ enum Side {
     Normal(V3),
     /// An open boundary; the unit normal of the hit triangle or face.
     Border(V3),
+    /// The side alone: the nominal runs out in a knife there and has no outward normal ([`FootSide::Known`]). The
+    /// faces are those at the foot.
+    Known { outside: bool, faces: Incidents },
     /// No side.
     None,
 }
@@ -413,28 +421,44 @@ fn touches_other_face(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<bool, Poin
     Ok(false)
 }
 
-/// The side of `p` at its foot `hit`: the incident faces that tell it, which at an edge off its faces depends on
+fn pairs(list: &[Incident]) -> Incidents {
+    list.iter().map(|i| (i.normal, i.angle)).collect()
+}
+
+/// The side of `p` at its foot `hit`, with the incident faces that tell it: at an edge off its faces both depend on
 /// where the point is ([`fid_geo_dist::Incid::incident_from`]).
 fn cad_side(c: &FaceSetTarget<'_>, p: &V3, hit: &FaceHit) -> Result<(Side, Incidents, f64), PointError> {
     let incid = c.incidence();
     let border = touches_other_face(c, hit)?;
     let mut gap = 0.0;
-    let mut list = |h: &FaceHit| -> Result<Result<Incidents, SignUndefined>, PointError> {
-        match if border { incid.incident_at(h) } else { incid.incident_from(*p, h) } {
-            Ok(v) => {
+    let mut ask = |h: &FaceHit| -> Result<Result<FootSide, SignUndefined>, PointError> {
+        match if border {
+            incid.incident_at(h).map(FootSide::Normals)
+        } else {
+            incid.incident_among(*p, h, &|f| c.holds(f))
+        } {
+            Ok(told) => {
+                let (FootSide::Normals(v) | FootSide::Known { faces: v, .. }) = &told;
                 gap = v.iter().fold(gap, |g, i| if i.gap_m > g { i.gap_m } else { g });
-                Ok(Ok(v.iter().map(|i| (i.normal, i.angle)).collect()))
+                Ok(Ok(told))
             }
             Err(Undefined::Sign { reason, .. }) => Ok(Err(reason)),
             Err(Undefined::Error(e)) => Err(PointError::Incid(e)),
         }
     };
-    match list(hit)? {
-        Ok(v) if !border => Ok((weighted(&v).map_or(Side::None, Side::Normal), v, gap)),
+    match ask(hit)? {
+        Ok(FootSide::Known { outside, faces }) => Ok((Side::Known { outside, faces: pairs(&faces) }, Vec::new(), gap)),
+        Ok(FootSide::Normals(v)) if !border => {
+            let v = pairs(&v);
+            Ok((weighted(&v).map_or(Side::None, Side::Normal), v, gap))
+        }
         Ok(_) | Err(SignUndefined::Boundary) => {
             // The hit face's own normal at the foot: the same query for an interior foot.
             let inner = FaceHit { feature: FaceFeature::Interior, ..hit.clone() };
-            let face = list(&inner)?.ok().and_then(|v| weighted(&v));
+            let face = ask(&inner)?.ok().and_then(|told| match told {
+                FootSide::Normals(v) => weighted(&pairs(&v)),
+                FootSide::Known { .. } => None,
+            });
             Ok((face.map_or(Side::None, Side::Border), Vec::new(), gap))
         }
         Err(_) => Ok((Side::None, Vec::new(), gap)),
@@ -467,21 +491,35 @@ fn at_foot(
     params: &DevParams,
     sign: impl FnOnce() -> Result<SignStatus, PointError>,
 ) -> Result<AtFoot, PointError> {
+    // Whether the point's own normal is within the angle of `n_f`.
+    let agrees = |n_f: &V3| -> Result<bool, PointError> {
+        let Some(n) = normal else { return Ok(true) };
+        // The type of the point set allows a small error of the length, the angle must not.
+        let n = unit(n).ok_or(PointError::Inconsistent)?;
+        let c = fid_num::f::total_clamp(dot(&n, n_f), -1.0, 1.0).map_err(|_| PointError::Inconsistent)?;
+        Ok(fid_num::f::acos(c).map_err(|_| PointError::Inconsistent)? <= params.max_angle)
+    };
     let (n_f, border) = match &foot.side {
         Side::Normal(n) => (n, false),
         Side::Border(n) => (n, true),
+        Side::Known { .. } if params.method == Method::Normal => {
+            return Ok((DevResult::NoMatch(NoMatchReason::NoSide), None))
+        }
+        Side::Known { outside, faces } => {
+            let mut any = false;
+            for (n, _) in faces {
+                any |= agrees(n)?;
+            }
+            let d = if *outside { foot.distance } else { 0.0 - foot.distance };
+            return Ok((if any { DevResult::Valid(d) } else { DevResult::NoMatch(NoMatchReason::Angle) }, None));
+        }
         Side::None => return Ok((DevResult::NoMatch(NoMatchReason::NoSide), None)),
     };
     if border && params.method == Method::Normal {
         return Ok((DevResult::NoMatch(NoMatchReason::OffEdge), Some(*n_f)));
     }
-    if let Some(n) = normal {
-        // The type of the point set allows a small error of the length, the angle must not.
-        let n = unit(n).ok_or(PointError::Inconsistent)?;
-        let c = fid_num::f::total_clamp(dot(&n, n_f), -1.0, 1.0).map_err(|_| PointError::Inconsistent)?;
-        if fid_num::f::acos(c).map_err(|_| PointError::Inconsistent)? > params.max_angle {
-            return Ok((DevResult::NoMatch(NoMatchReason::Angle), Some(*n_f)));
-        }
+    if !agrees(n_f)? {
+        return Ok((DevResult::NoMatch(NoMatchReason::Angle), Some(*n_f)));
     }
     let off = sub(p, &foot.point);
     let result = match params.method {

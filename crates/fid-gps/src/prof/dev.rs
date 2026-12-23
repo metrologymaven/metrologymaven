@@ -459,7 +459,10 @@ fn project_one(faces: &FaceSet<'_>, index: u32, q: V3, hit: FaceHit, ix: FaceIx)
             on_boundary,
         });
     }
-    let signed = faces.incid.signed(q, &hit).map_err(|error| DevError::Sign { index, error })?;
+    let signed = faces
+        .incid
+        .signed_among(q, &hit, &|f| faces.target.holds(f))
+        .map_err(|error| DevError::Sign { index, error })?;
     let normal = match faces.incid.incident_at(&hit) {
         Ok(list) => foot_normal(&list),
         Err(Undefined::Sign { .. }) => None,
