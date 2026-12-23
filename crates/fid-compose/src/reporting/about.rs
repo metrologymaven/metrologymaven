@@ -822,11 +822,10 @@ pub(super) fn add(
     let title = title.unwrap_or_else(|| "Measurement report".to_owned());
     let footer = format!("{title}, {}", state.label);
     let title = blocks.text("title.heading", &title)?;
-    // The first page gets what the report is about, and the last one its sources. Any other page without anything of
-    // its own would come out blank.
-    let chrome = |b: &GeneratedBlock| matches!(b.kind.as_str(), "header" | "footer");
+    // The first page gets what the report is about, and the last one its sources. Any other page that nobody put
+    // anything on, not even a header or a footer, would come out blank.
     let mut first = true;
-    pages.retain(|page| std::mem::take(&mut first) || !page.blocks.iter().all(chrome));
+    pages.retain(|page| std::mem::take(&mut first) || !page.blocks.is_empty());
     for page in &mut pages {
         if !page.blocks.iter().any(|b| b.kind.as_str() == "footer") {
             page.blocks.push(blocks.footer(&page.id.to_string(), &footer)?);
@@ -834,6 +833,7 @@ pub(super) fn add(
     }
     let page = pages.first_mut().ok_or_else(|| bad("the report has no page; add one or apply a template"))?;
     // The headings of the template stay with its tables.
+    let chrome = |b: &GeneratedBlock| matches!(b.kind.as_str(), "header" | "footer");
     let at = page.blocks.iter().take_while(|b| chrome(b)).count();
     page.blocks.splice(at..at, std::iter::once(title).chain(above));
     if let Some(page) = pages.last_mut() {

@@ -605,6 +605,50 @@ fn what_the_pdf_cannot_show_is_said_on_the_page() {
     }
 }
 
+/// What a person wrote above or below a page is not left out because nothing else is on it. A refusal calls a page by the
+/// number that `show-report` gives it, also when a page before it is left out.
+#[test]
+fn a_page_with_only_a_header_or_a_footer_stays() {
+    let pc = Computer::new("headers");
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let add = |id: &str, blocks: &[(&str, &str)]| {
+        let page = text(&pc.done(&["report", "add-page", "--report", id]), &["page_id"]);
+        for (kind, payload) in blocks {
+            pc.done(&["report", "add-block", "--report", id, "--page", &page, "--kind", kind, "--payload", payload]);
+        }
+    };
+    let id = new_report(&pc);
+    let runs = |kind: &str, text: &str| {
+        let run = format!(r#"{{"kind":"literal","text":{{"text":"{text}","untrusted":true}}}}"#);
+        format!(r#"{{"runs":[{run}],"schema":"{kind}_block@1"}}"#)
+    };
+    let (header, footer) = (&*runs("header", "Customer ACME, order 4711"), &*runs("footer", "Checked by: ____"));
+    add(&id, &[("header", header)]);
+    add(&id, &[]);
+    add(&id, &[("footer", footer)]);
+    add(&id, &[("header", header), ("footer", footer)]);
+    add(&id, &[]);
+    for (format, shown) in all_formats(&pc, &id, "written").into_iter().take(2) {
+        assert_eq!(shown.matches("Customer ACME, order 4711").count(), 2, "{format}: {shown}");
+        assert_eq!(shown.matches("Checked by: ____").count(), 2, "{format}: {shown}");
+    }
+    // The first page and these three, but not the two that nobody put anything on.
+    let pages = pdf_pages(&std::fs::read(pc.base.join("out/written.pdf")).unwrap());
+    assert_eq!(pages.len(), 4, "{pages:?}");
+
+    let id = new_report(&pc);
+    let image = format!(
+        r#"{{"caption":null,"digest":"sha256:{}","height_px":"10","mime":"image/png","schema":"image_block@1","width_px":"10"}}"#,
+        "0".repeat(64)
+    );
+    add(&id, &[]);
+    add(&id, &[]);
+    add(&id, &[("image", &image)]);
+    let refusal = pc.refused(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "i.pdf"]);
+    assert!(refusal.contains("on page 4 of the report cannot be written"), "{refusal}");
+}
+
 /// A report of a project without anything to show says what to do.
 #[test]
 fn a_report_of_nothing_says_what_to_do() {

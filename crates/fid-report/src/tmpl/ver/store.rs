@@ -133,6 +133,11 @@ impl MemoryTemplateBackend {
         &self.objects
     }
 
+    /// Every stored report.
+    pub fn reports(&self) -> impl Iterator<Item = (&ReportId, &StoredReport)> {
+        self.docs.iter()
+    }
+
     pub fn stored(&self, id: &ReportId) -> Option<&StoredReport> {
         self.docs.get(id)
     }
