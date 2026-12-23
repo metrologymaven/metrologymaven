@@ -961,8 +961,7 @@ impl<K: KeySource> KeySource for Lent<&mut K> {
     }
 }
 
-/// The command of the step whose arguments the call changes, if it does. None too for a step that the program does
-/// not have, which the call itself is refused for.
+/// The command of the step whose arguments the call changes, if it does; none for a step that runs no command.
 fn step_command<C: MonotonicClock, K: KeySource>(
     target: &mut dyn TargetTransport,
     call: &Invocation,
@@ -991,7 +990,11 @@ fn step_command<C: MonotonicClock, K: KeySource>(
             Some(next) if params.get("cursor") != Some(next) => {
                 params.insert("cursor".to_string(), next.clone());
             }
-            _ => return Ok(None),
+            // What a number in the change means is not known then, so it is not sent.
+            _ => {
+                let why = format!("the program has no step {}; nothing was run", crate::args::escaped(step, 60));
+                return Err(Box::new(Envelope::failed(SHOW, ErrorCode::NotFound, &why, None)));
+            }
         }
     }
 }
