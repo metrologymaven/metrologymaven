@@ -53,6 +53,8 @@ use fid_store::Value;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+mod members;
+
 /// Most entries of one replay. A longer branch is replayed in parts, with `from_seq` and `to_seq`.
 const MAX_ENTRIES: u64 = 10_000;
 /// How many sequence numbers are read at a time: their entries are held in memory.
@@ -239,6 +241,8 @@ struct Steps {
     whole: BTreeSet<u64>,
     /// The entries without a replay record that ran again, with the number of new IDs taken from their events.
     from_events: BTreeMap<u64, usize>,
+    /// What the events of an entry have otherwise, in words, by its sequence.
+    members: BTreeMap<u64, String>,
     /// The entry that the replay was at when it was cancelled.
     stopped: Option<u64>,
     /// The entries since the branch table was read may have changed it.
@@ -465,6 +469,7 @@ impl<'a> Replay<'a> {
                 states: VecDeque::new(),
                 whole: BTreeSet::new(),
                 from_events: BTreeMap::new(),
+                members: BTreeMap::new(),
                 stopped: None,
                 branched: true,
                 refolded: 0,
@@ -806,6 +811,10 @@ impl<'a> Replay<'a> {
             }
             steps.from_events.insert(seq, taken);
         }
+        if !same {
+            let said = members::differing(entry.payload().values.get(&Field::Events), &made.events);
+            steps.members.insert(seq, said);
+        }
         if !made.differs.is_empty() && (same || made.differs.iter().any(|name| name != "command")) {
             return Err(header_differs(&made.differs));
         }
@@ -1013,6 +1022,8 @@ fn run_error(e: &RunError) -> BusError {
 struct Findings {
     /// See [`Steps::from_events`].
     from_events: BTreeMap<u64, usize>,
+    /// See [`Steps::members`].
+    members: BTreeMap<u64, String>,
     /// The entries that another version of the program recorded.
     of_others: BTreeSet<u64>,
     /// By sequence: the outcome and the item of the report.
@@ -1184,6 +1195,9 @@ impl Findings {
         }
         if outcome != ReplayOutcome::Identical {
             let mut why = why.unwrap_or_else(|| reason(step));
+            if let Some(said) = self.members.get(&step.seq).filter(|_| step.events_differ) {
+                why.push_str(said);
+            }
             if outcome == ReplayOutcome::Divergent && self.of_others.contains(&step.seq) {
                 // It may compute otherwise since, with nobody at fault.
                 why.push_str(OTHER_PROGRAM);
@@ -1630,6 +1644,7 @@ impl Replayer {
                 run.classify_all(&exact, Some(&observations)).map_err(|e| invariant(&format!("replay: {e}")))?;
             let whole = std::mem::take(&mut bus.steps.borrow_mut().whole);
             found.from_events.append(&mut bus.steps.borrow_mut().from_events);
+            found.members.append(&mut bus.steps.borrow_mut().members);
             // A command that was stopped is no finding, and nor is one after it.
             let stopped = bus.steps.borrow().stopped.unwrap_or(u64::MAX);
             for (step, result) in run.steps.iter().zip(&outcomes).filter(|(s, _)| s.seq < stopped) {

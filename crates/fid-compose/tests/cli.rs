@@ -638,6 +638,8 @@ fn an_older_project_is_calculated_again() {
         assert_eq!(outcomes, expected);
         let why = text_at(&entries[1], &["reason"]).unwrap();
         assert!(why.contains("Another version of the program recorded the entry"), "{why}");
+        assert!(why.contains(". Only the replay has: `value.optimum`. All "), "{why}");
+        assert!(why.contains(" numbers that both hold are the same") && !why.contains("Different: "), "{why}");
     }
     assert_eq!(listing(&base), before);
 
