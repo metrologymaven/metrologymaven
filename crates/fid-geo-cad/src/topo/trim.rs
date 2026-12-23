@@ -1112,6 +1112,21 @@ impl TrimIndex {
         Ok(idx)
     }
 
+    /// The same index without the shortcut over runs of segments: slower, with the same answers. Only for
+    /// tests that compare the two.
+    #[doc(hidden)]
+    pub fn without_runs(mut self) -> TrimIndex {
+        if let Ok(asm) = &mut self.asm {
+            for run in &mut asm.runs {
+                run.reach = f64::INFINITY;
+            }
+            for b in &mut asm.boxes {
+                (b.lo, b.hi) = ([f64::NEG_INFINITY; DIM], [f64::INFINITY; DIM]);
+            }
+        }
+        self
+    }
+
     fn sources(&self, body: &Body, pcurves: &Pcurves) -> Result<Vec<LoopSrc>, Undecidable> {
         let f = body.face(self.face).ok_or(Undecidable::NoSurface)?;
         let mut out = Vec::with_capacity(f.loops().len());
@@ -1653,7 +1668,7 @@ fn widest(mut xs: Vec<f64>, period: f64) -> Option<(f64, f64)> {
 
 /// Whether the path from `q` to the reference crosses the cycle an odd number of times; `None`
 /// when a corner of it lies on the cycle.
-fn path(
+fn crosses_odd(
     index: &TrimIndex,
     asm: &Asm,
     q: [f64; DIM],
@@ -1841,7 +1856,7 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
         Rule::Reference { p, n, at, inside } => {
             let mut odd = None;
             for r in at {
-                odd = path(index, asm, q, r, p, n)?;
+                odd = crosses_odd(index, asm, q, r, p, n)?;
                 if odd.is_some() {
                     break;
                 }
@@ -2110,66 +2125,6 @@ mod tests {
         assert_eq!(DRIFT_REL, 2f64.powi(-51));
         // binary64 TAU is within 2^-51 of 2 pi (TAU - 2 pi = -2.449e-16): checked at compile time.
         const _: () = assert!(2.449_293_598_294_706_4e-16 < DRIFT_REL);
-    }
-
-    /// Leaving out whole runs of segments changes no answer: the same as with runs that rule out
-    /// nothing, at random places and beside, on and beyond the boundary by less than the band.
-    #[test]
-    fn runs_only_save_time() {
-        use crate::solids::{Shape, IDENTITY, SKEW};
-        let mut state = 0x9e37_79b9_7f4a_7c15u64;
-        let mut random = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 11) as f64 / (1u64 << 53) as f64
-        };
-        let shapes = [
-            Shape::Cone(5.0, 0.0, 13.0),
-            Shape::Torus(20.0, 6.0),
-            Shape::Plate(50.0, 30.0, 10.0, 20.0, 12.0, 4.0),
-            Shape::Fillet4(50.0, 30.0, 12.0, 4.0, true),
-            Shape::Dome(10.0, 12.0, 0.01, 15.0),
-            Shape::Ball(10.0, 0.5, 0.3),
-        ];
-        let (mut asked, mut spared) = (0, 0);
-        for shape in shapes {
-            for at in [IDENTITY, SKEW] {
-                let body = shape.body(at).unwrap().body;
-                let pcurves = super::super::pcurve::derive_pcurves(&body, 1e-8).unwrap();
-                for f in 0..body.faces().len() {
-                    let index = TrimIndex::build(&body, &pcurves, FaceIx::at(f)).unwrap();
-                    let mut slow = index.clone();
-                    let Ok(asm) = &mut slow.asm else { continue };
-                    for run in &mut asm.runs {
-                        run.reach = f64::INFINITY;
-                    }
-                    for b in &mut asm.boxes {
-                        (b.lo, b.hi) = ([-f64::INFINITY; DIM], [f64::INFINITY; DIM]);
-                    }
-                    let (lo, hi, segments) = (asm.lo, asm.hi, asm.segments.clone());
-                    for k in 0..400 {
-                        let mut uv = [0, 1].map(|i| lo[i] + (hi[i] - lo[i]) * (1.2 * random() - 0.1));
-                        if k % 2 == 0 {
-                            let seg = &segments[(random() * segments.len() as f64) as usize];
-                            let past = [0.0, 1e-9, 1e-6][k / 2 % 3] * (random() - 0.5);
-                            uv = at_chart(seg, random(), past);
-                        }
-                        let tol = [1e-9, 1e-7, 1e-4][k % 3];
-                        let got = classify_uv(&index, uv[0], uv[1], tol);
-                        assert_eq!(got, classify_uv(&slow, uv[0], uv[1], tol), "{shape:?} face {f} {uv:?} {tol}");
-                        asked += 1;
-                    }
-                    spared += usize::from(segments.len() > 4 * RUN);
-                }
-            }
-        }
-        assert!(asked > 10_000 && spared > 10, "{asked} questions, {spared} faces with several runs");
-    }
-
-    /// A chart point of a segment, `past` beside it in both coordinates.
-    fn at_chart(seg: &TrimSeg, x: f64, past: f64) -> [f64; DIM] {
-        [0, 1].map(|i| (seg.a[i] + x * (seg.b[i] - seg.a[i])) + past)
     }
 
     #[test]
