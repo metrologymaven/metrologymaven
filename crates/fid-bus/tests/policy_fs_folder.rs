@@ -353,6 +353,59 @@ fn ac7_open_project_needs_a_format_file() {
     assert_eq!(reason(&e), "precondition/false");
 }
 
+/// The cause is named: nothing there, a part that was not copied, a `format` file that was changed, and
+/// what the system does not let the user read. Root may read everything, so root runs it as another user.
+#[test]
+fn ac7_open_project_names_the_cause() {
+    #[cfg(unix)]
+    if std::fs::metadata("/proc/self").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0) {
+        use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+        let t = Tree::new();
+        std::fs::set_permissions(&t.0, PermissionsExt::from_mode(0o777)).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "ac7_open_project_names_the_cause"]).env("TMPDIR", &t.0).uid(65534).gid(65534);
+        let out = child.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        return;
+    }
+    let t = Tree::new();
+    for name in ["no_format", "changed", "secret", "locked"] {
+        project(&t.p(&format!("work/{name}")));
+    }
+    std::fs::remove_file(t.p("work/no_format/format")).unwrap();
+    std::fs::write(t.p("work/changed/format"), b"not-a-layout\n").unwrap();
+    std::fs::create_dir(t.p("work/empty")).unwrap();
+    let cases = [
+        ("empty", "not_a_project: "),
+        ("no_format", "part_missing: the file `format`"),
+        ("changed", "format_invalid: "),
+    ];
+    let told = |name: &str| {
+        let agent = principal(PrincipalKind::Agent);
+        let target = resolve_folder(&agent, &open_def(), "target", &format!("root:work/{name}"), &t.roots()).unwrap();
+        let e = target.open_project().unwrap_err();
+        assert_eq!(reason(&e), "precondition/false", "{name}");
+        e.detail().as_untrusted_str().to_owned()
+    };
+    for (name, start) in cases {
+        assert!(told(name).starts_with(start), "{name}: {}", told(name));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let deny = |path: &str| std::fs::set_permissions(t.p(path), PermissionsExt::from_mode(0o000)).unwrap();
+        deny("work/secret/format");
+        deny("work/locked");
+        // Root may read everything.
+        if std::fs::read(t.p("work/secret/format")).is_err() {
+            let may_not = "not_permitted: the operating system does not permit this user to read";
+            assert!(told("secret").starts_with(&format!("{may_not} the file `format`")), "{}", told("secret"));
+            assert!(told("locked").starts_with(&format!("{may_not} the project folder")), "{}", told("locked"));
+        }
+        std::fs::set_permissions(t.p("work/locked"), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+}
+
 /// AC-8: a project in an import root opens read-only and nothing in it changes; a write
 /// command on that root is `bad_root`.
 #[test]

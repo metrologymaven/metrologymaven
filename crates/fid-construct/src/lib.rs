@@ -10,6 +10,7 @@ pub mod auto_pair;
 pub mod compound;
 pub mod contract;
 pub mod deriv_edge;
+pub mod deriv_sect;
 pub mod deriv_spt;
 pub mod deriv_sys;
 pub mod elem_fitc;

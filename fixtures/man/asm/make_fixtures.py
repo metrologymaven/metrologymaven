@@ -272,6 +272,11 @@ OPERATORS = [
     ("stylus", "unc.contrib.stylus_radius@1.0.0",
      {"coverage_factor": bits(2), "form_range": bits(6e-7), "orientation": bits(-2), "u_fit": bits(1e-7),
       "u_ref_expanded": bits(4e-7)}, [7.5e-7]),
+    ("product", "unc.op.product@1.0.0",
+     {"factor": bits(-2), "terms": [{"port": "length", "power": "1", "unit": "si:m"},
+                                    {"port": "alpha", "power": "2", "unit": "si:1"},
+                                    {"port": "n", "power": "-1", "unit": "si:1"}], "unit": "si:m"},
+     [0.1, 0.3, 7.0]),
     # Refused: a value is missing, and it is not read as zero.
     ("linear-one-missing", "unc.op.linear@1.0.0",
      {"terms": [{"factor": bits(1), "port": "a", "unit": "si:m"},
@@ -285,6 +290,12 @@ def answer_of(name, params, x):
     if name == "linear":
         exact = sum(Q(number(t["factor"])) * Q(v) for t, v in zip(params["terms"], x))
         return exact.numerator / exact.denominator
+    if name == "product":
+        above, below = number(params["factor"]), 1.0
+        for t, v in zip(params["terms"], x):
+            for _ in range(abs(int(t["power"]))):
+                above, below = (above * v, below) if int(t["power"]) > 0 else (above, below * v)
+        return above / below
     if name.startswith("thermal"):
         r = x[0] * (x[1] - T0)
         if len(x) == 4:

@@ -87,6 +87,8 @@ code_enum!(
         /// The edge or face has no geometry of its own to extract (for example an edge without a
         /// curve in space, or a face without a boundary).
         NoCurve => "no_curve",
+        /// The cutting plane does not meet the surface.
+        PlaneMissesSurface => "plane_misses_surface",
     }
 );
 

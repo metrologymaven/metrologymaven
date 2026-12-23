@@ -408,7 +408,8 @@ fn condition_check_semantics_are_pinned() {
             "not_parallel",
             "unknown_face",
             "unknown_edge",
-            "no_curve"
+            "no_curve",
+            "plane_misses_surface",
         ]
     );
 }

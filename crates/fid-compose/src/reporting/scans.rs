@@ -173,7 +173,17 @@ fn name(tree: &Tree, id: &Uuid, element: Option<&Element>) -> String {
         Some(Element::Cloud(_)) => "points calculated in this project",
         Some(Element::Mesh(_) | Element::DerivedMesh(_)) => "mesh calculated in this project",
         Some(Element::Cad { .. }) => "CAD model without a name",
-        Some(Element::Field { .. } | Element::Alignment { .. }) => "element without a name",
+        // None of these is the scan or the reference of a comparison.
+        Some(
+            Element::Field { .. }
+            | Element::Alignment { .. }
+            | Element::Section(_)
+            | Element::SectionComparison { .. }
+            | Element::Slice(_)
+            | Element::Thickness { .. }
+            | Element::Record(_)
+            | Element::Region(_),
+        ) => "element without a name",
         None if tree.element(id).is_some() => "element without a name",
         None => "not in the project any more",
     };

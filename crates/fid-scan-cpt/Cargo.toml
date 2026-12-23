@@ -1,0 +1,31 @@
+[package]
+name = "fid-scan-cpt"
+description = "Comparison points on scan data as toleranced characteristics with ResultRecords (SCAN.CMP.CPT)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-gdt = { path = "../fid-gdt" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-gps = { path = "../fid-gps" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-kdec = { path = "../fid-kdec" }
+fid-kunc = { path = "../fid-kunc" }
+fid-num = { path = "../fid-num" }
+fid-project = { path = "../fid-project" }
+fid-registry = { path = "../fid-registry" }
+fid-replay = { path = "../fid-replay" }
+fid-scan-cmd = { path = "../fid-scan-cmd" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+
+[dev-dependencies]
+fid-geo-cad = { path = "../fid-geo-cad" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+
+[lints]
+workspace = true

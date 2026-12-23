@@ -63,6 +63,7 @@ PRIM (the primitive and its sign and cutoff rules, with exhaustive edge and vert
 
 - The exact meaning of method `normal` (projection along the nominal normal at the foot point versus a ray along the actual normal) must be fixed by PRIM and documented against incumbent behaviour [unverified].
 - Whether nominal meshes (STL nominals) are compared through the same command or a separate `compare.surface_mesh@1`; proposed: same command, nominal type inferred.
+- As built: the result of `compare.surface_cad@1` and `compare.surface_actual@1` gives the smallest, largest and mean value beside the counts, so that the first answer already says how far off the part is. An element that the project does not have, and one that is compared with itself, are refused by name.
 - **Resolved at split (2026-11-17):** `SCAN.CMP.DEV.PRIM` fixes `normal` as (a − f)·n_f at the closest-point foot f, with off-edge feet giving `NO_MATCH`; STL nominals go through `compare.surface_cad@1` with the kind inferred (`SCAN.CMP.DEV.SURFCAD`).
 
 ## Children
