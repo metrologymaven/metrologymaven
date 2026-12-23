@@ -39,6 +39,8 @@ fn invalid() -> Error {
     Error::new("scan.cmp.invalid_parameter")
 }
 
+const NO_ANSWER: &str = "the search for the nearest point of the nominal has no answer at the position";
+
 impl Project {
     /// The algorithm ID of [`Project::read_probes`].
     pub fn probe_algorithm() -> &'static str {
@@ -81,6 +83,7 @@ impl Project {
         compare::run_target(self, nominal, None, false, compare::MIN_NORMALS, |surface| {
             let distance = |q: V3| match deviation(q, None, surface, &near(Method::Shortest, std::f64::consts::PI)) {
                 Ok(DevResult::Valid(d)) => Ok(d.abs()),
+                Ok(DevResult::NoMatch(NoMatchReason::NotJudged(_))) => Err(off(NO_ANSWER)),
                 Ok(_) => Err(off(&format!("the position is more than {max_offset} m off the nominal"))),
                 Err(e) => Err(failed(e)),
             };
@@ -97,6 +100,7 @@ impl Project {
                                 NoMatchReason::OffEdge => "the position is beside the rim of the nominal",
                                 NoMatchReason::NoSide => "the nominal has no normal there",
                                 NoMatchReason::BeyondDistance => "the position moves away from the nominal",
+                                NoMatchReason::NotJudged(_) => NO_ANSWER,
                             })
                         })?;
                     moved = std::array::from_fn(|k| moved[k] + step[k]);

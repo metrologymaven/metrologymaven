@@ -64,7 +64,8 @@ pub const NOISE: f64 = 1.0 / 70_368_744_177_664.0;
 /// line search cannot resolve the last digits of `|S - q|^2`.
 pub const STEP_REL: f64 = 1.0 / 1_073_741_824.0;
 /// A full Newton step (positive definite Hessian) is taken when it does not raise
-/// `|S - q|^2` by more than this relative amount (rounding, `2^-48`).
+/// `|S - q|^2` by more than this relative amount (rounding, `2^-48`) and what an error of
+/// [`NOISE`] in the foot makes of it: near the surface that is the larger part.
 pub const FLAT_REL: f64 = 1.0 / 281_474_976_710_656.0;
 /// Bernstein sign margin, times the magnitude polynomial (`2^-36`).
 pub const GAMMA: f64 = 1.0 / 68_719_476_736.0;
@@ -777,7 +778,8 @@ pub(super) fn newton(
             let pn = ev(xn, 0)?.p;
             let rn = sub3(pn, q);
             let fnew = dot3(rn, rn);
-            if fnew < f0 || (newton_pd && lam == 1.0 && fnew <= f0 + FLAT_REL * f0) {
+            let flat = FLAT_REL * f0 + (2.0 * dist) * (NOISE * m);
+            if fnew < f0 || (newton_pd && lam == 1.0 && fnew <= f0 + flat) {
                 next = Some(xn);
                 break;
             }

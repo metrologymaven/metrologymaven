@@ -70,6 +70,8 @@ pub struct Around {
     pub elsewhere: u64,
     /// Points of a scan whose registration to the others did not settle or is too uncertain for the limits.
     pub unplaced: u64,
+    /// Points for which the search for the nearest point of the nominal had no answer.
+    pub no_answer: u64,
     /// Points of this face that were left out by name, those of them outside the limits, and the worst.
     pub left_out: u64,
     pub left_out_outside: u64,
@@ -298,7 +300,11 @@ impl Source<'_> {
             // Several neighbours: the nearest one alone is nearest because it scatters the same way.
             let near = self.index.knn(self.points, at, 5).map_err(|e| Error::new(e.code()))?;
             let at = self.place(i)?;
-            let Some(n) = nearest(at, surface, ANYWHERE).map_err(cmp)?.and_then(|n| n.normal) else { continue };
+            let n = match nearest(at, surface, ANYWHERE) {
+                Err(e) if e.of_the_point().is_some() => continue,
+                n => n.map_err(cmp)?.and_then(|n| n.normal),
+            };
+            let Some(n) = n else { continue };
             for h in near.iter().filter(|h| h.index != i) {
                 let other = self.place(h.index)?;
                 apart.push(dot([0, 1, 2].map(|k| at[k] - other[k]), n).abs());
@@ -401,13 +407,16 @@ impl<'a> Site<'a> {
             Crossing::Unknown => false,
         })
     }
-    /// How thick the part is behind a point of the face, where it is thinner than `reach`.
-    fn thickness(&self, at: V3, reach: f64) -> Result<Option<f64>> {
+    /// The next face behind a point of the face, no further than `reach`.
+    fn behind(&self, at: V3, reach: f64) -> Result<Crossing> {
         let back = self.probe.direction.map(|x| 0. - x);
         let from = 2. * TOGETHER;
         // Only a surface that faces the other way is the back of the part, not a side wall that the line grazes.
-        let found = crossing(at, back, self.surface, [from, reach], BACK).map_err(cmp)?;
-        Ok(if let Crossing::At(t) = found { Some(t) } else { None })
+        crossing(at, back, self.surface, [from, reach], BACK).map_err(cmp)
+    }
+    /// How thick the part is behind a point of the face, where it is thinner than `reach`.
+    fn thickness(&self, at: V3, reach: f64) -> Result<Option<f64>> {
+        Ok(if let Crossing::At(t) = self.behind(at, reach)? { Some(t) } else { None })
     }
     fn facing(&self, normal: Option<(V3, bool)>) -> Facing {
         match normal.map(|(n, guessed)| (dot(n, self.probe.direction), guessed)) {
@@ -421,13 +430,17 @@ impl<'a> Site<'a> {
     /// says.
     fn may_be_behind(&self, foot: V3, d: f64, noise: f64) -> Result<bool> {
         let most = CLEAR * noise + 2. * if d < 0. { 0. - d } else { 0. };
-        Ok(self.thickness(foot, most)?.is_some())
+        // Where the search has no answer, it may be one.
+        Ok(!matches!(self.behind(foot, most)?, Crossing::Nothing))
     }
     /// What a measured point belongs to: the face of the place only when its nearest nominal point is one of that
     /// face. With the place that it counts for. `near` is the most that a point of another face may be off it.
     fn of(&self, at: V3, normal: Option<(V3, bool)>, near: f64) -> Result<(V3, Of)> {
-        let Some(n) = nearest(at, self.surface, ANYWHERE).map_err(cmp)? else {
-            return Ok((at, Of::Nothing(f64::INFINITY)));
+        let n = match nearest(at, self.surface, ANYWHERE) {
+            Ok(Some(n)) => n,
+            Ok(None) => return Ok((at, Of::Nothing(f64::INFINITY))),
+            Err(e) if e.of_the_point().is_some() => return Ok((at, Of::NoAnswer)),
+            Err(e) => return Err(cmp(e)),
         };
         let facing = self.facing(normal);
         let (d, off) = (n.distance, n.distance.abs());
@@ -491,7 +504,12 @@ impl<'a> Site<'a> {
             let v = match up {
                 None => None,
                 Some(t) => {
-                    thin = thin || self.thickness(self.place(beside, t), through)?.is_some();
+                    match self.behind(self.place(beside, t), through)? {
+                        Crossing::At(_) => thin = true,
+                        Crossing::Nothing => {}
+                        // Nobody knows how thick it is there.
+                        Crossing::Unknown => lost = true,
+                    }
                     let near = tree.knn(&feet, self.place(beside, t), 1).map_err(|e| Error::new(e.code()))?;
                     near.first().map(|n| fid_num::f::sqrt(n.dist2)).transpose().map_err(|_| invalid())?
                 }
@@ -556,6 +574,8 @@ enum Of {
     Behind(f64),
     /// Nobody can say, with its distance from the nominal.
     Nothing(f64),
+    /// The search for the nearest point of the nominal had no answer.
+    NoAnswer,
 }
 
 /// Two unit vectors across `d` and across each other.
@@ -827,6 +847,9 @@ impl Project {
                             Of::Face(d, _) if site.may_be_behind(foot, d, noise)? => Of::Nothing(d.abs()),
                             of => of,
                         };
+                        if matches!(of, Of::NoAnswer) && !left_out(i) {
+                            seen.doubt(&site, foot, usual);
+                        }
                         let id = (*root, i);
                         let share = if let Of::Face(_, n) = of { Site::share(allowed, n) } else { 1. };
                         let placed = !fits.is_empty();
@@ -1033,7 +1056,8 @@ impl Seen {
                 t.unclear_farthest = farther(t.unclear_farthest, d);
                 name(&mut t.unclear_points, (root, index, d));
             }
-            Of::Nothing(_) => t.left_out += 1,
+            Of::NoAnswer if !left_out => t.no_answer += 1,
+            Of::Nothing(_) | Of::NoAnswer => t.left_out += 1,
         }
         false
     }

@@ -2,6 +2,8 @@
 //! counts, in what nobody can attribute, or in the size of a defect that could have been missed, and never does
 //! the program say that a place is good.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "../../fid-geo-cad/tests/common/solids.rs"]
+mod solids;
 #[path = "../../fid-scan-cmd/tests/synth/mod.rs"]
 mod synth;
 mod world;
@@ -841,4 +843,41 @@ fn a_steep_flank_is_followed_to_the_search_radius() {
         let r = row(&report, &point);
         assert!(could_miss(r) >= 2. && could_miss(r) < 2.6, "{r:?}");
     }
+}
+
+/// Below the middle of the dome of a CAD body a whole circle of it is equally near, and the search has no answer. A
+/// point there, as on the bottom of a deep hole, is told as not judged, and no missed defect gets smaller by it.
+#[test]
+fn a_point_without_an_answer_is_told_as_not_judged() {
+    let top = |x: f64, y: f64| 0.018 - 100. * (x * x + y * y);
+    let run = |deep: Option<f64>| {
+        let (mut points, mut normals) = (Vec::new(), Vec::new());
+        for i in 0..169 {
+            let (x, y) = ((f64::from(i % 13) - 6.) * 5e-4, (f64::from(i / 13) - 6.) * 5e-4);
+            points.push(match deep {
+                Some(z) if i == 84 => [0., 0., z],
+                _ => [x, y, top(x, y)],
+            });
+            let slope = (200. * x, 200. * y);
+            let long = 1f64.hypot(slope.0).hypot(slope.1);
+            normals.push([slope.0 / long, slope.1 / long, 1. / long]);
+        }
+        let mut p = Project::default();
+        let body = solids::Shape::Dome(8., 18., 0.1, 12.).body(solids::IDENTITY).unwrap().body;
+        p.elements.insert(id(1), Element::Cad { body: Box::new(body), frame: FRAME });
+        p.elements.insert(id(2), oriented(&points, &normals));
+        let (mut w, point) = world(p, |q| if q[2] == 0. { [0., 0., 0.018] } else { q }, TOLERANCE);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        row(&report, &point).clone()
+    };
+    let whole = run(None);
+    assert_eq!(count(&whole, "not_judged", "no_answer"), 0., "{whole:?}");
+    assert!(!words(&whole).contains("no answer"), "{}", words(&whole));
+    let lost = run(Some(0.012));
+    assert_eq!(count(&lost, "not_judged", "no_answer"), 1., "{lost:?}");
+    let sentence = "1 point was not judged: the search for the nearest point of the nominal had no answer there.";
+    assert!(words(&lost).contains(sentence), "{}", words(&lost));
+    assert!(against(&lost).contains(&"points_not_judged".to_owned()), "{lost:?}");
+    // The hole it leaves is 1 mm wide.
+    assert!(could_miss(&lost) >= 0.99 && could_miss(&lost) > could_miss(&whole), "{lost:?} {whole:?}");
 }

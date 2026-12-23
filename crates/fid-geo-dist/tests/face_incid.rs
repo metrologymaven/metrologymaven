@@ -21,7 +21,7 @@ use fid_geo_cad::{
 };
 use fid_geo_dist::{
     FaceFeature, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions, Incid, IncidError, SignStatus,
-    SignUndefined, Undefined, FACE_TIE_WINDOW_M,
+    SignUndefined, Unanswered, Undefined, FACE_TIE_WINDOW_M,
 };
 use fid_geo_nurbs::{AnalyticCurve, NurbsCurve, NurbsCurveParts, NurbsSurface, NurbsSurfaceParts};
 use fid_kci::kci::{to_hex, Sha256};
@@ -84,6 +84,8 @@ fn line_frame(j: &Json, off: V3) -> Frame {
 thread_local! {
     /// Read `cube_labelled.json` lines as written (along `ref_dir`), for the fail-closed test.
     static RAW_LINES: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// Moves the surface of face `#54` along y, not its edges.
+    static LIFT: core::cell::Cell<f64> = const { core::cell::Cell::new(0.0) };
 }
 
 fn nurbs_curve(j: &Json) -> NurbsCurve {
@@ -178,7 +180,8 @@ fn load_body(rel: &str, off: V3) -> Body {
     }
     for f in j.get("faces").arr() {
         let ls = f.get("loops").arr().iter().map(|x| x.num() as usize).collect();
-        b.add_face(surface(f.get("surface"), off), sense(f.get("sense")), ls, label(f));
+        let lift = if f.get("label").str() == "#54" { LIFT.with(|l| l.get()) } else { 0.0 };
+        b.add_face(surface(f.get("surface"), add(off, [0.0, lift, 0.0])), sense(f.get("sense")), ls, label(f));
     }
     for s in j.get("shells").arr() {
         b.add_shell(s.get("faces").arr().iter().map(|x| x.num() as usize).collect(), s.get("closed").truthy());
@@ -774,6 +777,55 @@ fn bad_hits_are_refused() {
     let b = incid.signed([1.5, 0.5, 0.5], &good).unwrap();
     assert_eq!(a.distance.to_bits(), b.distance.to_bits());
     assert_eq!(a.bound.to_bits(), b.bound.to_bits());
+}
+
+/// Edges of an imported body can lie some micrometres off a face. Up to 1e-4 of the size of the body the
+/// answer says by how much, beyond it there is none.
+#[test]
+fn an_edge_off_its_face() {
+    let lifted = |by: f64| {
+        LIFT.with(|l| l.set(by));
+        let body = load_body("geo/cad/topo/cube_labelled.json", [0.0; 3]);
+        LIFT.with(|l| l.set(0.0));
+        body
+    };
+    let edge = FaceHit {
+        foot: [1.0, 1.0, 0.5],
+        distance: 0.0,
+        face: tid("#52"),
+        uv: [1.0, 0.5],
+        feature: FaceFeature::Edge(tid("#20")),
+    };
+    let corner = FaceHit { foot: [1.0; 3], uv: [1.0, 1.0], feature: FaceFeature::Vertex(tid("#8")), ..edge.clone() };
+    for by in [0.0, 5e-7, 3e-6, -1.7e-4, 1.8e-4, 1e-3] {
+        let body = lifted(by);
+        let incid = Incid::new(&body).unwrap();
+        assert!((incid.gap_limit_m() - 1e-4 * 3f64.sqrt()).abs() < 1e-15);
+        let (gap, id) = incid.largest_gap().unwrap();
+        assert!((gap - by.abs()).abs() < 1e-12, "{by}: {gap:e} at {id}");
+        for hit in [&edge, &corner] {
+            match incid.incident_at(hit) {
+                Ok(v) if by.abs() < incid.gap_limit_m() => {
+                    let gaps: Vec<f64> = v.iter().map(|i| i.gap_m).collect();
+                    let most = gaps.iter().fold(0.0, |a: f64, b| a.max(*b));
+                    assert!((most - by.abs()).abs() < 1e-12, "{by}: {gaps:?}");
+                    assert_eq!(gaps.iter().filter(|g| **g > 1e-12).count(), usize::from(by != 0.0), "{by}: {gaps:?}");
+                }
+                Err(Undefined::Error(e)) if by.abs() > incid.gap_limit_m() => {
+                    assert_eq!(e.of_the_point(), Some(Unanswered::EdgeOffFace), "{by}: {e}");
+                }
+                x => panic!("{by}: {x:?}"),
+            }
+        }
+        // A caller that asks for the surface normal alone gets the same distance.
+        let inner = FaceHit { foot: [0.5, 1.0, 0.5], face: tid("#54"), uv: [0.5, 0.5], ..edge.clone() };
+        let inner = FaceHit { feature: FaceFeature::Interior, ..inner };
+        match incid.incident_at(&inner) {
+            Ok(v) if by.abs() < incid.gap_limit_m() => assert!((v[0].gap_m - by.abs()).abs() < 1e-12, "{by}: {v:?}"),
+            Err(_) if by.abs() > incid.gap_limit_m() => {}
+            x => panic!("{by}: {x:?}"),
+        }
+    }
 }
 
 /// `cube_labelled.json` read literally: its lines run along `ref_dir`, perpendicular to their

@@ -53,16 +53,20 @@ pub enum CorrReason {
     /// degenerate surface point (`ALN.BFIT.ICP.CORR`). The foot, entity and distance are the
     /// real projection; the normal is a placeholder; the point is not valid.
     NormalUndefined(fid_geo_dist::SignUndefined),
+    /// The search for the closest point ended without an answer (`not_judged`,
+    /// [`fid_geo_dist::BodyError::of_the_point`]), and why. Every field but this one is a placeholder.
+    NotJudged(fid_geo_dist::Unanswered),
 }
 
 impl CorrReason {
-    /// Stable code: `hit`, `no_hit`, `beyond_max_distance`, `normal_undefined`.
+    /// Stable code: `hit`, `no_hit`, `beyond_max_distance`, `normal_undefined`, `not_judged`.
     pub const fn code(self) -> &'static str {
         match self {
             CorrReason::Hit => "hit",
             CorrReason::NoHit => "no_hit",
             CorrReason::BeyondMaxDistance => "beyond_max_distance",
             CorrReason::NormalUndefined(_) => "normal_undefined",
+            CorrReason::NotJudged(_) => "not_judged",
         }
     }
 

@@ -57,7 +57,10 @@
 //! can neither be the minimum nor tie with it (REQ-002). Every other face is projected with
 //! [`FaceProjector::project`] (with the query's `max_distance`), and any error of such a face
 //! is returned (fail closed: a face that might hold the answer and cannot be projected makes
-//! the query fail, never a silently wrong answer).
+//! the query fail, never a silently wrong answer). A face whose search did not converge
+//! ([`FaceError::NonConvergence`]) is projected once more after all others, with the bound
+//! above as its maximum distance: what stayed open may lie farther than the answer. Only an
+//! error of that second search, or of the first when no face gave a distance, is returned.
 //!
 //! **Choice (REQ-003):** with `dmin` the smallest distance over the projected faces, the
 //! answer is the face of lowest [`TopologyId`] among those with `distance <= dmin + 1e-15`.
@@ -126,7 +129,7 @@ use fid_geo_index::{BvhError, PrimitiveBvh};
 use fid_geo_nurbs::{AnalyticCurve, AnalyticSurface, Curve, Placement};
 use fid_geo_types::{Aabb, FrameRef};
 
-use super::incid::{Incid, IncidError};
+use super::incid::{Incid, IncidError, Unanswered};
 use super::one::{cone_nappe, FaceError, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions};
 use crate::batch::{HitSign, ProjectError, Projection, ProjectionHit, ProjectionOptions, ProjectionTarget};
 use crate::mesh::COORD_LIMIT;
@@ -220,6 +223,26 @@ pub enum BodyError {
 }
 
 impl BodyError {
+    /// A face search that ended without an answer, which a nearer bound may give.
+    fn unconverged(&self) -> bool {
+        matches!(self, BodyError::Face { error, .. } if matches!(**error, FaceError::NonConvergence { .. }))
+    }
+
+    /// The reason, when only this point has no answer. Every other error is one of the target or of the
+    /// query, and other points meet it too. A job over many points can go on without such a point, if it
+    /// says so.
+    pub fn of_the_point(&self) -> Option<Unanswered> {
+        match self {
+            BodyError::Incid(e) => e.of_the_point(),
+            BodyError::Face { error, .. } => match **error {
+                FaceError::NonConvergence { .. } => Some(Unanswered::Search),
+                FaceError::Side => Some(Unanswered::Narrow),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A stable machine-readable code.
     pub fn code(&self) -> &'static str {
         match self {
@@ -987,10 +1010,15 @@ impl<'b> FaceSetTarget<'b> {
         let fopts = FaceQueryOptions { max_distance: max, topo_tol_m: self.tol };
         let mut hits: Hits = Vec::new();
         let mut best = f64::INFINITY;
+        // Faces whose search did not converge, with their errors.
+        let mut open: Vec<(usize, BodyError)> = Vec::new();
         if brute {
             for m in 0..self.members.len() {
                 if self.allowed(m, opts) {
-                    self.eval(m, p, fopts, &mut hits, &mut best)?;
+                    match self.eval(m, p, fopts, &mut hits, &mut best) {
+                        Err(e) if e.unconverged() => open.push((m, e)),
+                        r => r?,
+                    }
                 }
             }
         } else {
@@ -1017,9 +1045,13 @@ impl<'b> FaceSetTarget<'b> {
                     if lb > threshold(best, max) {
                         continue;
                     }
-                    if let Err(e) = self.eval(m, p, fopts, &mut hits, &mut best) {
-                        fail = Some(e);
-                        return ControlFlow::Break(());
+                    match self.eval(m, p, fopts, &mut hits, &mut best) {
+                        Ok(()) => {}
+                        Err(e) if e.unconverged() => open.push((m, e)),
+                        Err(e) => {
+                            fail = Some(e);
+                            return ControlFlow::Break(());
+                        }
                     }
                 }
                 ControlFlow::Continue(())
@@ -1027,6 +1059,15 @@ impl<'b> FaceSetTarget<'b> {
             if let Some(e) = fail {
                 return Err(e);
             }
+        }
+        // Another face may be near enough to rule out what was left open.
+        open.sort_by_key(|x| x.0);
+        for (m, e) in open {
+            if !best.is_finite() {
+                return Err(e);
+            }
+            let fopts = FaceQueryOptions { max_distance: Some(threshold(best, max)), ..fopts };
+            self.eval(m, p, fopts, &mut hits, &mut best)?;
         }
         Ok(self.choose(hits))
     }
