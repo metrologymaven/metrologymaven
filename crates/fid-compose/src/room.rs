@@ -37,6 +37,10 @@ pub(crate) enum Saved {
 /// What to add to `detail`, the text of an error of the storage, if one of the `places` (what it is, and
 /// its folder) has no room.
 fn advice(detail: &str, places: &[(String, &Path)], saved: Saved) -> Option<String> {
+    // The journal says itself what to do and what became of the step. A second sentence could say the opposite.
+    if ["not saved", "not certain"].iter().any(|word| detail.contains(word)) {
+        return None;
+    }
     let place = places.iter().find(|(_, folder)| is_full(folder)).map(|(what, _)| what.as_str());
     let said = ["StorageFull", "disk is full"].iter().any(|word| detail.contains(word));
     let place = place.or(said.then_some("the project"))?;
@@ -90,6 +94,13 @@ mod tests {
         let unknown = of("journal_unavailable", "append_failed: database or disk is full");
         assert!(unknown.contains("make room") && unknown.contains("not certain"), "{unknown}");
         assert_eq!(of("storage", "sqlite: disk I/O error"), "sqlite: disk I/O error");
+        // Three things that the journal can know: it has said the first two itself, and of the third says nothing.
+        for told in ["this step was not saved. Make room", "it is not certain whether this step was saved. Make room"] {
+            let detail = format!("{told} (commit: database or disk is full)");
+            assert_eq!(of("journal_unavailable", &detail), detail);
+        }
+        let silent = of("journal_unavailable", "commit: database or disk is full");
+        assert_eq!(silent.matches("certain").count(), 1, "{silent}");
         // This disk has room.
         let places = [("the project".to_owned(), Path::new("/"))];
         let error = error("storage", "sqlite: disk I/O error");
