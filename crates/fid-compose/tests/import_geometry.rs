@@ -776,9 +776,9 @@ fn an_alignment_keeps_its_scan_when_another_stage_is_active() {
     fs::remove_dir_all(base).unwrap();
 }
 
-/// A file that is in the way stays as it is: the bus writes new files only.
+/// A file that is in the way stays as it is, unless the caller says `overwrite`.
 #[test]
-fn an_export_never_replaces_an_ordinary_file() {
+fn an_export_replaces_a_file_only_when_asked() {
     let base = start("export-over");
     let (points, triangles) = block(SIZE, 1);
     fs::write(base.join("in/part.stl"), stl(&points, &triangles)).unwrap();
@@ -787,10 +787,11 @@ fn an_export_never_replaces_an_ordinary_file() {
     fs::write(&there, "my own notes\n").unwrap();
     let refused = refusal(call(&base, "export.mesh_obj@1", &in_mm(&id, "mine.obj")));
     assert!(refused.contains("already exists") && refused.contains("another name"), "{refused}");
-    // Nor can it be asked for.
-    let over = [in_mm(&id, "mine.obj").to_vec(), vec![("overwrite", V::Bool(true))]].concat();
-    refusal(call(&base, "export.mesh_obj@1", &over));
+    assert!(refused.contains("overwrite"), "{refused}");
     assert_eq!(fs::read_to_string(&there).unwrap(), "my own notes\n");
+    let over = [in_mm(&id, "mine.obj").to_vec(), vec![("overwrite", V::Bool(true))]].concat();
+    commit(&base, "export.mesh_obj@1", &over);
+    assert!(fs::read_to_string(&there).unwrap().contains("\nv "));
     commit(&base, "export.mesh_obj@1", &in_mm(&id, "new.obj"));
     let left = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
     assert!(!left.into_iter().any(|n| n.contains("tmp") || n.contains("part")), "a temporary file is left");

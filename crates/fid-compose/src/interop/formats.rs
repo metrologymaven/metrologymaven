@@ -231,7 +231,8 @@ fn export(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
     if dry {
         params.insert("dry_run".into(), Bool(true));
     }
-    let target = file(&host.roots, ctx, &host.def, "target", text(&params, "target")?)?;
+    let overwrite = params.get("overwrite") == Some(&Bool(true));
+    let target = target(&host.roots, ctx, &host.def, text(&params, "target")?, overwrite)?;
     params.insert("target".into(), Str(target));
     let params = ExportParams::from_value(&Obj(params), false).map_err(bad)?;
     let id = match &params.source {

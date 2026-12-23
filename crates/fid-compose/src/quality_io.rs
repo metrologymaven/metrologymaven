@@ -1,6 +1,7 @@
 //! STEP, 3MF and the offline fidelity read. Inputs are selected against the
 //! bus snapshot. IO.REG prepares writes and the commit hook publishes them.
 mod features;
+use crate::interop::target;
 use crate::{
     assets::reference,
     interop::{bad, file, formats, register, root_set, staged_export, who, Fields, Host, Reply},
@@ -88,8 +89,13 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         params.insert("dry_run".into(), Bool(true));
     }
     let key = if host.id == tmf::IMPORT { "source" } else { "target" };
+    let overwrite = params.get("overwrite") == Some(&Bool(true));
     let Some(Str(path)) = params.get_mut(key) else { return Err(bad("missing file handle")) };
-    *path = file(&host.roots, ctx, &host.def, key, path)?;
+    *path = if key == "target" {
+        target(&host.roots, ctx, &host.def, path, overwrite)?
+    } else {
+        file(&host.roots, ctx, &host.def, key, path)?
+    };
     let value = Obj(params);
     if host.id == stepw::COMMAND {
         stepw::register(&mut reg).map_err(|e| bad(e.code))?;

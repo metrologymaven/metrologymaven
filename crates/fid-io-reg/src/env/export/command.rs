@@ -127,12 +127,11 @@ pub fn params_schema(reg: &Registry, with_format: bool) -> Result<CValue, Export
             ("description", text("Writer options, checked against the format's options schema.")),
         ]),
     );
+    props.insert("overwrite".into(), flag("Replace an existing regular file at the target."));
     props.insert(
         "force_extension".into(),
         flag("Write even if the target extension names another format. Human principals only."),
     );
-    // No `overwrite`: the bus never writes over a file (CORE.BUS.POL.FS-005), so a caller cannot ask
-    // for it. `ExportParams::overwrite` stays for callers that write without the bus.
     props.insert("dry_run".into(), flag("Serialise and report only; create no file."));
     let ext = exts.first().map_or("", String::as_str);
     let mut example = BTreeMap::from([
