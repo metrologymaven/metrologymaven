@@ -118,6 +118,7 @@ The pure-data report document: a report is an ordered list of pages, and each pa
 
 ## Open questions
 
+- **Refusals of `report.add_block` (2026-12-23).** An assistant tried it 21 times without success: `wrong_schema` and `unknown_block_kind` name neither the expected schema nor the kinds. The help and the refusal should list the kinds with one line each, the help should have an example for each kind that a test runs, and the refusal should name the wrong member and what was expected. The other `report.*` and `stats.*` commands need the same look.
 - Page commands (`*-page`) extend the parent's original `*-report|*-template|*-block` patterns; the parent's patterns were widened accordingly.
 
 ## Change log

@@ -79,6 +79,7 @@ Hand-written DFQ files under `fixtures/io/res/aqdef/in/` from the public format 
 
 ## Open questions
 
+- **Allowances (2026-12-23).** K2112 and K2113 are the allowances from the nominal, and only K2110 and K2111 are read. A file that has the allowances alone gives results without limits. Its limits should be K2101 with each of them added (`as_reported.limits_are` = `deviations`, as a table has it).
 - Reading separate DFD/DFX pairs needs a two-file source handle; deferred until a user needs it [unverified need] (carried from IO.RES.AQDEF).
 
 ## Children

@@ -111,6 +111,9 @@ The one definition of how a third-party result becomes a platform record. A `Tra
 
 ## Open questions
 
+- **Older catalogs (2026-12-23).** A catalog that an earlier version indexed keeps the outcome `CONFORMS` of a result of REQ-015 in its column, so the filter `decision_outcome` finds it under that word, although the answer says `NOT_DECIDABLE`. Raising the number of the content (`index::CONTENT`, with catalog schema 4) reads such projects again.
+- **Two limits, one of them near the nominal (2026-12-23).** `lower_deviation` 4 and `upper_deviation` 12 for a nominal of 10 are taken as deviations, although they are more likely limits. The middle of both, as `fid_types::kinds` judges it, would refuse them. The answer names the calculated limits.
+- **Units of forms (2026-12-23).** A row without a unit is held against 10 mm to be a form, also if the caller gives inches.
 - `compute-limits`, `freeze-limits` and `build-chart` do not count the values whose unit was given (REQ-014). The digest of the limits is a guard that users pass on, and the chart series is a fixed contract, so both would need a new version. They name the data set, whose own answer has the number.
 - **Revise for D-035 (accepted 2026-11-17):** use the L0 ResultRecord schema crate instead of defining a local transcribed variant.
 - **Cross-domain:** the ResultRecord type is owned by `GDT.CHAR.RECORD`, a later L2 domain than IO, so IO may not depend on it. This leaf defines the transcribed variant in IO and only reads GDT's published canonical JSON as an artifact. A shared ResultRecord schema in CORE (L1) would remove the duplication; GDT should publish `result-record` as a versioned schema file.
