@@ -160,7 +160,9 @@ module = "surface"
 mode = "shaded"
 size = [640, 480]
 tol_rgba = [2, 2, 2, 0]
-exclude = []
+# Column 276, row 359: its centre is 0.0004 px from the edge between a face (105) and the cap (107), and 0.0002 px
+# up or down. Adapters place corners on a grid of 1/256 px, so either is right. WARP on Windows shows the cap.
+exclude = [230036]
 
 [[path]]
 id = "cube-data"
