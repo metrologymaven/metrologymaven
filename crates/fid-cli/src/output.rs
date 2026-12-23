@@ -164,10 +164,17 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 ///
 /// Lines: `<command_id>: <outcome>`, then `journal entry: <hash>` when committed,
 /// `error[<code>]: <message>` when failed, `job:` / `request:` when present, one line for each
-/// project that the result is about, and the result as canonical JSON. What a person must not miss in
-/// the result follows on lines of its own ([`notices`]). Control characters in text from the bus are
+/// project that the result is about, and the result as canonical JSON. What a command made for a person
+/// to read follows ([`printout`]), then what nobody must miss in the result ([`notices`]), on lines of their own. Control characters in text from the bus are
 /// replaced.
+///
+/// A result that says `printout_only` is its lines and nothing else, for a file or another program.
 pub fn render_human(env: &Envelope) -> String {
+    if let (None, Some(CValue::Obj(o))) = (&env.error, &env.result) {
+        if let Some(lines) = printed_only(o) {
+            return lines;
+        }
+    }
     let mut s = format!("{}: {}\n", sanitize(&env.command_id), sanitize(env.outcome.as_str()));
     if let Some(h) = &env.journal_entry_hash {
         s.push_str(&format!("journal entry: {}\n", sanitize(h)));
@@ -188,9 +195,32 @@ pub fn render_human(env: &Envelope) -> String {
         if let Ok(b) = to_canonical_bytes(r) {
             s.push_str(&format!("result: {}\n", sanitize(&String::from_utf8_lossy(&b))));
         }
+        printout(r, &mut s);
         notices(r, &mut s);
     }
     s
+}
+
+/// The lines that a command made for a person to read, such as a table (`UNC.UEC.BUDGET`): the member
+/// `printout`, if it is a list of texts.
+pub(crate) fn printout(result: &CValue, s: &mut String) {
+    let CValue::Obj(o) = result else { return };
+    let Some(CValue::Arr(lines)) = o.get("printout") else { return };
+    let text = |v: &CValue| if let CValue::Str(t) = v { Some(sanitize(t)) } else { None };
+    for line in lines.iter().map_while(text) {
+        s.push_str(&line);
+        s.push('\n');
+    }
+}
+
+/// The printout of a result that is nothing else.
+pub(crate) fn printed_only(result: &std::collections::BTreeMap<String, CValue>) -> Option<String> {
+    let only = result.get("printout_only") == Some(&CValue::Bool(true));
+    only.then(|| {
+        let mut lines = String::new();
+        printout(&CValue::Obj(result.clone()), &mut lines);
+        lines
+    })
 }
 
 /// The ID, folder and name of the project in a result, or of each one in its list of `projects`. The ID is
@@ -216,7 +246,8 @@ const MAX_WARNINGS: usize = 20;
 /// The parts of a result that say something is wrong although the command itself went well:
 /// `outcome: <word>` where a result has one, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
 /// `warning: <text>` for each of its `warnings`, for an answer that may not be the best one and for points
-/// that were left out ([`quiet`]).
+/// that were left out ([`quiet`]), `doubt: <text>` for each of its `doubts` and `advice: <text>` for each entry of
+/// a list `advice`. None of these lines stands twice.
 pub(crate) fn notices(result: &CValue, s: &mut String) {
     let CValue::Obj(o) = result else { return };
     let text = |v: Option<&CValue>| match v {
@@ -252,24 +283,38 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
             s.push_str(&format!("advice: {advice}\n"));
         }
     }
-    let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };
-    for w in warnings.iter().take(MAX_WARNINGS) {
-        let said = match w {
-            CValue::Obj(w) => {
-                let detail = match w.get("detail") {
-                    Some(CValue::Obj(d)) => text(d.get("text")),
-                    d => text(d),
-                };
-                let coded = |d: String| text(w.get("code")).map_or(d.clone(), |c| format!("{c}: {d}"));
-                text(w.get("message")).or_else(|| detail.map(coded)).or_else(|| text(w.get("code")))
+    for (label, key) in [("warning", "warnings"), ("doubt", "doubts"), ("advice", "advice")] {
+        let Some(CValue::Arr(all)) = o.get(key) else { continue };
+        // A printout that has it already says it once.
+        let printed = |t: &str| match o.get("printout") {
+            Some(CValue::Arr(lines)) => {
+                lines.iter().any(|l| matches!(l, CValue::Str(l) if sanitize(l).ends_with(t) && !t.is_empty()))
             }
-            w => text(Some(w)),
+            _ => false,
         };
-        let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();
-        s.push_str(&format!("warning: {}\n", said.unwrap_or_else(raw)));
-    }
-    if let Some(more @ 1..) = warnings.len().checked_sub(MAX_WARNINGS) {
-        s.push_str(&format!("warning: and {more} more, in the result\n"));
+        for w in all.iter().take(MAX_WARNINGS) {
+            let said = match w {
+                CValue::Obj(w) => {
+                    let detail = match w.get("detail") {
+                        Some(CValue::Obj(d)) => text(d.get("text")),
+                        d => text(d),
+                    };
+                    let coded = |d: String| text(w.get("code")).map_or(d.clone(), |c| format!("{c}: {d}"));
+                    text(w.get("message")).or_else(|| detail.map(coded)).or_else(|| text(w.get("code")))
+                }
+                w => text(Some(w)),
+            };
+            let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();
+            let said = said.unwrap_or_else(raw);
+            let line = format!("{label}: {said}");
+            if !printed(&said) && !s.lines().any(|before| before == line) {
+                s.push_str(&line);
+                s.push('\n');
+            }
+        }
+        if let Some(more @ 1..) = all.len().checked_sub(MAX_WARNINGS) {
+            s.push_str(&format!("{label}: and {more} more, in the result\n"));
+        }
     }
 }
 

@@ -206,6 +206,14 @@ pub(super) fn command_defs() -> Vec<CommandDef> {
     declarations().into_iter().map(|d| d.def).collect()
 }
 
+/// Degrees of freedom as a text.
+pub(super) fn dof(nu: Dof) -> String {
+    match nu {
+        Dof::Infinite => "infinite".to_owned(),
+        Dof::Finite(nu) => shortest(nu),
+    }
+}
+
 pub(super) fn report(
     prepared: &Prepared,
     lpu: &LpuResult,
@@ -234,10 +242,7 @@ pub(super) fn report(
         u_c: shortest(out.u_c),
         k: shortest(out.k),
         u: shortest(out.u_expanded),
-        nu_eff: out.nu_eff.map(|nu| match nu {
-            Dof::Infinite => "infinite".to_owned(),
-            Dof::Finite(nu) => shortest(nu),
-        }),
+        nu_eff: out.nu_eff.map(dof),
         reportable,
         linearity: linear.verdict.wire().to_owned(),
         linearity_ratio: linear.ratio.map(shortest),
@@ -245,9 +250,9 @@ pub(super) fn report(
         flags: flags.into_iter().filter(|(_, on)| *on).map(|(flag, _)| flag.to_owned()).collect(),
         marks: prepared.marks(out.y).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by,
-        advice: inputs.advice(),
-        in_force: prepared.in_force.clone(),
-        calculated_not_used: prepared.not_used.clone(),
+        advice: prepared.advice(out.y, out.u_expanded),
+        in_force: prepared.shown.in_force.clone(),
+        calculated_not_used: prepared.shown.calculated_not_used.clone(),
         uncertainty_in_file: prepared.reported,
         inputs: rows(prepared, Some(&out.sensitivities))?,
         correlation_not_declared: pairs(inputs),

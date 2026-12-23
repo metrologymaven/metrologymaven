@@ -352,6 +352,26 @@ fn an_instrument_model_is_derived_from_a_datasheet() {
     assert_eq!(scratch.outcome, Outcome::DryRun, "{scratch:?}");
     assert_eq!(journal_headers(&base.join("p")).len(), before);
 
+    // UNC.INST.MPE.CMM.TABLE: the table that the program ships is a draft, so it gives a scratch model and no other.
+    let sheet = r#"{"device_class":"cmm","model":"im:invented@1.0.0","schema":"mpe-values/v1","source":"Invented","terms":{
+        "E0,MPE":{"a":"1.5","divisor":"333","length_unit":"mm","unit":"um"},
+        "P_Form.SS,MPE":{"a":"1.8","unit":"um"},"P_Size.SS,MPE":{"a":"1.9","unit":"um"}}}"#;
+    std::fs::write(base.join("in/sheet.json"), sheet).unwrap();
+    let shipped = obj(&[
+        ("map", CValue::Str("mpe-map/cmm-tactile@0.1.0".into())),
+        ("values", CValue::Str("root:in/sheet.json".into())),
+    ]);
+    let (_, why) = refused(send(&mut t, "unc.derive_instrument_model@1", shipped.clone()));
+    assert!(why.contains("map_not_reviewed"), "{why}");
+    let command = fid_types::CommandId::parse("unc.derive_instrument_model@1").unwrap();
+    let id = t.submit_dry_run(command, shipped, std::time::Duration::from_secs(60));
+    t.pump(&mut ());
+    assert_eq!(t.take(id.unwrap()).unwrap().envelope.outcome, Outcome::DryRun);
+    let map = fid_unc_inst::mpe::shipped("mpe-map/cmm-tactile@0.1.0").unwrap();
+    let map = fid_unc_inst::mpe::MpeMap::parse(map.as_bytes()).unwrap();
+    assert!(fid_unc_inst::mpe::derive(&map, sheet.as_bytes()).unwrap().draft);
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+
     let made = done(derive(&mut t, "example", "datasheet_example.json"), &Outcome::Committed);
     assert_eq!((text(&made, "model"), text(&made, "outcome")), ("im:example-device@1.0.0".into(), "stored".into()));
     drop(t);

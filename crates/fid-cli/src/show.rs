@@ -19,7 +19,7 @@ use fid_types::SideEffect;
 
 use crate::dispatch::{flag_of, has_flag};
 use crate::help::quoted;
-use crate::output::{notices, sanitize};
+use crate::output::{notices, printed_only, printout, sanitize};
 use crate::tree::{CliMajor, CliTree};
 
 /// How a person sees a result.
@@ -61,8 +61,16 @@ type Obj = BTreeMap<String, CValue>;
 
 /// The answer `env`, whose result is `result` in the units of the person.
 pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -> String {
+    if let (None, Some(CValue::Obj(o))) = (&env.error, result) {
+        if let Some(lines) = printed_only(o) {
+            return lines;
+        }
+    }
     let mut out = String::new();
     let member = |key: &str| if let Some(CValue::Obj(o)) = result { o.get(key) } else { None };
+    // What the command itself made for a person to read.
+    let mut printed = String::new();
+    result.into_iter().for_each(|result| printout(result, &mut printed));
     // Some commands take the dry run as a parameter and answer as if it were done.
     let tried = env.outcome == Outcome::DryRun
         || people.tried
@@ -98,6 +106,10 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
     match result {
         None | Some(CValue::Null) if env.outcome == Outcome::Computed => out.push_str("Nothing found.\n"),
         None | Some(CValue::Null) => {}
+        Some(_) if !printed.is_empty() => {
+            out.push_str(&printed);
+            out.push_str("This is a summary for reading. The whole result: the same command with --json\n");
+        }
         Some(CValue::Obj(o)) if written(o).is_none() => {
             let mut o = o.clone();
             more = next_page(&mut o, &people.takes);

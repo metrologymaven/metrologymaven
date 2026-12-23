@@ -459,3 +459,17 @@ fn a_frame_in_a_frame_says_whose_units_these_are() {
     let said = shown(&computed(matrix), 120, false, None);
     assert!(said.contains("Numbers: a length without a unit is in units of the frame"), "{said}");
 }
+
+/// What a command made for a person to read is shown as it is, and the rest is where `--json` has it. A printout for
+/// a file is that and nothing else, also at a terminal.
+#[test]
+fn a_printout_is_the_answer_at_a_terminal() {
+    let table = r#"{"printout":["a | b","1 | 2"],"rows":[{"a":1,"b":2}],"advice":["do x"],"doubts":["why"]}"#;
+    let text = shown(&computed(table), 80, false, None);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[..2], ["a | b", "1 | 2"], "{text}");
+    assert!(lines[2].contains("--json") && !text.contains("Rows"), "{text}");
+    assert!(text.contains("do x") && text.contains("why"), "{text}");
+    let file = r#"{"printout":["a,b","1,2"],"printout_only":true,"doubts":["why"]}"#;
+    assert_eq!(shown(&computed(file), 80, false, None), "a,b\n1,2\n");
+}

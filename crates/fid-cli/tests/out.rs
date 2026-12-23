@@ -417,6 +417,8 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     assert!(render_human(&env).ends_with("outcome: failed\nreason: The run\u{fffd}stopped.\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"cancelled"}"#).unwrap());
     assert!(render_human(&env).ends_with("\noutcome: cancelled\n"));
+    env.result = Some(parse(br#"{"advice":["a"],"doubts":["not\u001b parallel"],"warnings":["w"]}"#).unwrap());
+    assert!(render_human(&env).ends_with("\nwarning: w\ndoubt: not\u{fffd} parallel\nadvice: a\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
     assert!(render_human(&env).ends_with("\noutcome: succeeded\n"));
     let coded = br#"{"warnings":[{"code":"notice","detail":{"text":"not certified","truncated":false}}]}"#;
@@ -446,4 +448,27 @@ fn an_answer_that_may_not_be_the_best_and_points_left_out_are_said() {
     let list: Vec<String> = (0..100).map(|n| n.to_string()).collect();
     let many = format!(r#"{{"rejection":{{"excluded":[{}],"excluded_count":250}}}}"#, list.join(","));
     assert_eq!(said(&many), ["250 points were left out: 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, ..."]);
+}
+
+/// Lines that a command made for a person stand on lines of their own, and forge no others.
+#[test]
+fn a_printout_has_its_own_lines() {
+    let result = r#"{"printout":["a | b","1 | 2\nerror[x]: y",""],"u":"1"}"#;
+    let env = Envelope::computed("demo.show_thing@1", fid_canon::parse(result.as_bytes()).unwrap());
+    let text = render_human(&env);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[2..], ["a | b", "1 | 2\u{fffd}error[x]: y", ""], "{text}");
+    let twice = r#"{"advice":["do x","do y"],"printout":["t","advice: do x"]}"#;
+    let twice = render_human(&Envelope::computed("demo.show_thing@1", fid_canon::parse(twice.as_bytes()).unwrap()));
+    assert!(twice.ends_with("t\nadvice: do x\nadvice: do y\n"), "{twice}");
+    let alone = r#"{"printout":["a,b","1,2"],"printout_only":true,"warnings":["w"]}"#;
+    let mut env = Envelope::computed("demo.show_thing@1", fid_canon::parse(alone.as_bytes()).unwrap());
+    assert_eq!(render_human(&env), "a,b\n1,2\n");
+    // Never instead of an error.
+    env.error = Envelope::failed("demo.show_thing@1", ErrorCode::NotFound, "none", None).error;
+    assert!(render_human(&env).contains("error[not_found]"));
+    for result in [r#"{"printout":"a"}"#, r#"{"printout":[1]}"#, r#"{"u":"1"}"#] {
+        let env = Envelope::computed("demo.show_thing@1", fid_canon::parse(result.as_bytes()).unwrap());
+        assert_eq!(render_human(&env).lines().count(), 2, "{result}");
+    }
 }

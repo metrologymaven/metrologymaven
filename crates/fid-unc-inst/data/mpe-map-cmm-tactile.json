@@ -1,0 +1,86 @@
+{
+ "map_id": "mpe-map/cmm-tactile@0.1.0",
+ "review": {
+  "authors": [
+   "metrology_maven"
+  ],
+  "edition_held": false,
+  "reviewers": [],
+  "status": "draft"
+ },
+ "schema": "mpe-map/v1",
+ "standard": {
+  "designator": "ISO_10360",
+  "edition": "2_2009.5_2020"
+ },
+ "terms": [
+  {
+   "applicability": {
+    "max_length": {
+     "unit": "m",
+     "value": "10"
+    },
+    "task_kinds": [
+     "length",
+     "size"
+    ]
+   },
+   "clause": "2_2009.3.6",
+   "contributor_id": "uc:cmm-length-error@0.1.0",
+   "distribution": {
+    "kind": "rectangular"
+   },
+   "formula": {
+    "kind": "constant_plus_length",
+    "length_unit": "mm",
+    "unit": "um"
+   },
+   "note": "Length error with the stylus tip at the ram axis. Contains the repeatability, so R0,MPL (3.7) is no term of this table.",
+   "symbol": "E0,MPE"
+  },
+  {
+   "applicability": {
+    "max_length": {
+     "unit": "m",
+     "value": "10"
+    },
+    "task_kinds": [
+     "size"
+    ]
+   },
+   "clause": "5_2020.3.24",
+   "contributor_id": "uc:cmm-probe-size@0.1.0",
+   "distribution": {
+    "kind": "rectangular"
+   },
+   "formula": {
+    "kind": "constant",
+    "unit": "um"
+   },
+   "note": "Single stylus, 25 points on a sphere. For diameters; added to the length error, which is on the safe side.",
+   "symbol": "P_Size.SS,MPE"
+  },
+  {
+   "applicability": {
+    "max_length": {
+     "unit": "m",
+     "value": "10"
+    },
+    "task_kinds": [
+     "form"
+    ]
+   },
+   "clause": "5_2020.3.23",
+   "contributor_id": "uc:cmm-probe-form@0.1.0",
+   "distribution": {
+    "kind": "rectangular"
+   },
+   "formula": {
+    "kind": "constant",
+    "unit": "um"
+   },
+   "note": "Single stylus, 25 points on a sphere. For form results only.",
+   "symbol": "P_Form.SS,MPE"
+  }
+ ]
+}
