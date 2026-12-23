@@ -224,6 +224,8 @@ pub(crate) fn replay<T>(
 struct Observed {
     handler: Arc<dyn Handler>,
     gaps: Arc<[&'static str]>,
+    /// The command writes nothing.
+    reads: bool,
 }
 
 impl Observed {
@@ -297,7 +299,7 @@ impl Handler for Observed {
         caps: &ExecCaps<'_, '_>,
     ) -> Result<HandlerOutcome, HandlerError> {
         let commits = |out: &HandlerOutcome| !out.result.as_ref().is_some_and(|result| self.handler.unchanged(result));
-        self.call(ctx, !caps.dry_run(), commits, |h| h.run_extended(view, params, ctx, caps))
+        self.call(ctx, !self.reads && !caps.dry_run(), commits, |h| h.run_extended(view, params, ctx, caps))
     }
 }
 
@@ -306,12 +308,15 @@ impl Handler for Observed {
 ///
 /// A command that is not [audited](AUDITED) has the gap [`UNAUDITED`] as well: nobody has checked
 /// that its handler reads nothing by itself.
-pub(crate) fn watch(set: &mut HandlerSet, gaps: &[&'static str]) {
+///
+/// `reads` says which commands only read. Such a one leaves nothing in the project, also no copy of a file that it
+/// was given: it may run without the lock, and on a project that nobody can write to.
+pub(crate) fn watch(set: &mut HandlerSet, gaps: &[&'static str], reads: &dyn Fn(&str) -> bool) {
     let audited: Arc<[&'static str]> = gaps.into();
     let unaudited: Arc<[&'static str]> = gaps.iter().copied().chain([UNAUDITED]).collect();
     set.wrap(&|id, handler| {
         let gaps = if AUDITED.binary_search(&id).is_ok() { &audited } else { &unaudited };
-        Arc::new(Observed { handler, gaps: Arc::clone(gaps) })
+        Arc::new(Observed { handler, gaps: Arc::clone(gaps), reads: reads(id) })
     });
 }
 

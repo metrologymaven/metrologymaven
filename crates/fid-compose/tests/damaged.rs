@@ -8,7 +8,7 @@ use common::*;
 use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
-use fid_compose::{InProcessHost, ProjectRef};
+use fid_compose::{Composition, InProcessHost, ProjectRef};
 use fid_store::schema::open_write;
 use fid_store::{OpenMode, ProjectLocation, Store};
 use fid_surface::{Envelope, Outcome};
@@ -399,8 +399,12 @@ fn a_list_of_a_damaged_history_does_not_look_whole() {
         let (listed, warned) = list(name, params);
         assert_eq!(listed.outcome, Outcome::Computed, "{name}: {listed:?}");
         assert!(warned.contains("may not be all of its history") && warned.contains("verify-chain"), "{warned}");
+        // An agent sees no warning, so the answer says it as well.
+        assert!(text(listed.result.as_ref().unwrap(), &["incomplete"]).contains("may be missing"), "{name}");
     }
-    assert_eq!(list("p", obj(&[])).1, "");
+    let (whole, warned) = list("p", obj(&[]));
+    assert_eq!(warned, "");
+    assert!(!matches!(whole.result, Some(CValue::Obj(o)) if o.contains_key("incomplete")));
 }
 
 /// AC-12: a row that names an entry which was never there.
@@ -963,4 +967,98 @@ fn somebody_goes_on_without_the_lost_entries() {
     let mut h = new_host(&lab.base);
     h.accepting_a_loss();
     assert!(h.open_project(handle("both"), OpenMode::Write).is_err());
+}
+
+/// D-134, 15: a head that names an entry which is not there can be all that tells of a lost one. Whatever somebody
+/// tries, on whichever branch the row is, it stays until the loss is accepted, and then an entry holds it.
+#[test]
+fn the_trace_of_a_lost_entry_survives_every_writing() {
+    let lab = Lab::new("damaged-trace");
+    let agent = |name: &str, mode: OpenMode| {
+        let row = obj(&[("id", s("work")), ("kind", s("export")), ("path", s(lab.base.to_str().unwrap()))]);
+        let roots = Roots::from_value(&CValue::Arr(vec![row])).unwrap();
+        let mut h =
+            InProcessHost::with_agent(plain_host(), "Claude", roots, Composition::workspace().unwrap()).unwrap();
+        h.open_project(handle(name), mode).map(|()| tracker(h.into_transport()))
+    };
+    let mut t = agent("p", OpenMode::Write).unwrap();
+    run(&mut t, "project.create_group@1", &[("name", s("of the agent"))]);
+    drop(t);
+    let mut t = session(&lab.base, Some(("p", OpenMode::Write)));
+    let from =
+        rows(&lab.base.join("p"), "SELECT seq, hash FROM entries WHERE branch = 'main' ORDER BY seq DESC LIMIT 1");
+    run(&mut t, "journal.create_branch@1", &[("name", s("trial/a")), ("from", s(&from[0].1))]);
+    drop(t);
+    let lost = format!("sha256:{}", "7".repeat(64));
+    // With entries, of an agent, without entries, and one that the project does not know.
+    for (name, branch) in [("main", "main"), ("agent", "agent/claude/1"), ("new", "trial/a"), ("other", "gone/x")] {
+        let root = lab.changed(name, |p| {
+            sql(p, &format!("DELETE FROM heads WHERE branch = '{branch}'"));
+            sql(p, &format!("INSERT INTO heads VALUES ('{branch}', '{lost}')"));
+        });
+        let kept = |after: &str| {
+            let query = format!("SELECT 1, entry_hash FROM heads WHERE branch = '{branch}'");
+            assert_eq!(rows(&root, &query), [(1, lost.clone())], "{name}: gone after {after}");
+        };
+        // A stray row beside it brings the deletion of those on.
+        sql(&root, "INSERT INTO heads SELECT 'stray', hash FROM entries WHERE seq = 2");
+        let last = rows(&root, "SELECT max(seq), '' FROM entries")[0].0;
+        for _ in 0..2 {
+            assert!(new_host(&lab.base).open_project(handle(name), OpenMode::Write).is_err(), "{name}");
+            kept("an opening for writing");
+            assert!(agent(name, OpenMode::Write).is_err(), "{name}");
+            kept("an opening of an agent");
+            assert!(new_host(&lab.base).open_project(handle(name), OpenMode::Read).is_err(), "{name}");
+            kept("an opening for reading");
+            let opened = [("source", s(&format!("root:work/{name}")))];
+            let mut free = tracker(new_host(&lab.base).into_transport());
+            assert_eq!(send(&mut free, "project.open_project@1", obj(&opened)).outcome, Outcome::Failed, "{name}");
+            kept("project.open_project");
+            let catalog = new_host(&lab.base).with_catalog_settings(lab.base.join("settings"));
+            let project = [("project", s(&format!("root://work/{name}")))];
+            send(&mut tracker(catalog.into_transport()), "stats.register_catalog@1", obj(&project));
+            kept("the catalog");
+            // What an agent and the command line do with a damaged project.
+            let mut read = session(&lab.base, Some((name, OpenMode::Read)));
+            for command in ["project.create_group@1", "journal.undo@1", "project.close_project@1"] {
+                send(&mut read, command, obj(&[("name", s("x"))]));
+            }
+            drop(read);
+            kept("commands on a project open for reading");
+            let (mut left, _) = rest(&lab.base, name);
+            elements(&mut left);
+            drop(left);
+            kept("reading what is left");
+            // The only command that opens it for writing, with another loss than the one there is.
+            let mut h = new_host(&lab.base);
+            h.accepting_a_loss();
+            h.open_project(handle(name), OpenMode::Write).unwrap();
+            let mut t = tracker(h.into_transport());
+            let other = obj(&[("last_entry", s(&(last + 1).to_string()))]);
+            assert_eq!(send(&mut t, "journal.accept_loss@1", other).outcome, Outcome::Failed, "{name}");
+            for command in ["project.create_group@1", "journal.undo@1", "project.close_project@1"] {
+                let params = if command.contains("group") { obj(&[("name", s("x"))]) } else { obj(&[]) };
+                let done = send(&mut t, command, params);
+                assert_ne!(done.outcome, Outcome::Committed, "{name}: {command} covers the loss");
+            }
+            drop(t);
+            kept("a session that accepts a loss");
+        }
+        // A confirmation is an entry too.
+        let mut h = host(confirming_host(), PortKind::Cli, roots("work", "export", &lab.base));
+        h.confirm_human().unwrap();
+        h.accepting_a_loss();
+        assert!(h.open_project(handle(name), OpenMode::Write).is_err(), "{name}");
+        kept("a confirmation");
+        let mut h = new_host(&lab.base);
+        h.accepting_a_loss();
+        h.open_project(handle(name), OpenMode::Write).unwrap();
+        let mut t = tracker(h.into_transport());
+        run(&mut t, "journal.accept_loss@1", &[("last_entry", s(&last.to_string()))]);
+        drop(t);
+        // The entry that accepts the loss holds what the row said.
+        run(&mut session(&lab.base, Some((name, OpenMode::Write))), "project.create_group@1", &[("name", s("on"))]);
+        let v = verify(&lab.base, name);
+        assert_eq!(numbers(&v, &["damage", "accepted", "first"]).len(), 1, "{name}: {v:?}");
+    }
 }

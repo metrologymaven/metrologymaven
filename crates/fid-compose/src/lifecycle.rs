@@ -98,6 +98,8 @@ struct Found {
     drives: Option<PathBuf>,
     /// Whether the last commits of a project are lost with its log.
     log_lost: bool,
+    /// Whether a project was opened of which only the history can be read.
+    unreadable: bool,
 }
 
 impl Warnings {
@@ -127,6 +129,16 @@ impl Warnings {
     /// Adds what is damaged in the project that is open.
     pub fn damaged(&self, said: String) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.push((said, None));
+    }
+
+    /// Notes that only the history of a project can be read.
+    pub fn unreadable(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).unreadable = true;
+    }
+
+    /// Whether [`Warnings::unreadable`] was noted.
+    pub fn is_unreadable(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).unreadable
     }
 
     /// Whether a project was opened whose last commits are lost with its log.

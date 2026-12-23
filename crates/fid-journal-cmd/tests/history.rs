@@ -95,7 +95,7 @@ impl HistorySource for Asked {
 
     fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError> {
         self.list.lock().unwrap().push(query.clone());
-        Ok(ListPage { headers: Vec::new(), next: Some("token".into()) })
+        Ok(ListPage { headers: Vec::new(), next: Some("token".into()), incomplete: None })
     }
 
     fn lost_end(&self) -> Result<Option<LostEnd>, ReadError> {

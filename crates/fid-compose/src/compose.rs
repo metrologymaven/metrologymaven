@@ -333,6 +333,11 @@ enum Damage {
 }
 
 impl Composition {
+    /// Whether the command `id` (`name@major`) only reads. One that is not known does not count as such.
+    pub(crate) fn only_reads(&self, id: &str) -> bool {
+        self.defs.get(id).is_some_and(|d| matches!(d.side_effect, SideEffect::R0 | SideEffect::R1))
+    }
+
     /// What the user has to know, of every project that this process opens.
     pub(crate) fn warnings(&self) -> &crate::lifecycle::Warnings {
         &self.free.life.warnings
@@ -604,7 +609,7 @@ impl Composition {
                 self.defs.get(id).ok_or_else(|| invariant(&format!("UNWIRED names {id}, not in the manifest")))?;
             set.register(def.clone(), Box::new(Unwired(id.clone())))?;
         }
-        crate::observe::watch(&mut set, &self.host_gaps());
+        crate::observe::watch(&mut set, &self.host_gaps(), &|id| self.only_reads(id));
         Ok(set)
     }
 
@@ -617,7 +622,7 @@ impl Composition {
                 set.register(def.clone(), Box::new(NoProject))?;
             }
         }
-        crate::observe::watch(&mut set, &[]);
+        crate::observe::watch(&mut set, &[], &|id| self.only_reads(id));
         Ok(set)
     }
 
@@ -823,6 +828,7 @@ impl Composition {
             working: OnceLock::new(),
             replays: again.is_some(),
             left,
+            end_lost: damage == Damage::EndLost,
         });
         Ok(Composed { open, held, at, hold })
     }
@@ -855,6 +861,9 @@ impl Composition {
         let mut handlers = handlers;
         if let Some(left) = &open.left {
             damaged::on_the_rest(&mut handlers, left);
+        }
+        if open.end_lost {
+            damaged::only_accepts_the_loss(&mut handlers, &|id| self.only_reads(id));
         }
         let mut bus = self.bus(handlers, Arc::clone(&open.record), open.table.clone(), router, activity)?;
         bus.register_hook(Arc::new(StateHook {
@@ -1033,6 +1042,8 @@ pub(crate) struct OpenProject {
     replays: bool,
     /// What is left of a damaged project, if that is what is open.
     left: Option<Arc<damaged::Left>>,
+    /// It is open only to accept that its last entries are lost.
+    end_lost: bool,
 }
 
 impl OpenProject {
@@ -1761,7 +1772,7 @@ impl HistorySource for History {
             Err(ReadError::UnknownBranch(name)) => {
                 let exists = query.branch.as_ref().is_some_and(|b| self.branches().is_ok_and(|t| t.get(b).is_some()));
                 if exists {
-                    Ok(ListPage { headers: Vec::new(), next: None })
+                    Ok(ListPage { headers: Vec::new(), next: None, incomplete: None })
                 } else {
                     Err(ReadError::UnknownBranch(name))
                 }

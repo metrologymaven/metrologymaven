@@ -126,7 +126,6 @@ impl HeadlessHost for AgentHost {
     fn open(self, project: Option<&str>, agent: &str) -> Result<Opened<HostTransport>, ModeFailure> {
         let AgentHost(mut host) = self;
         let mut access = Access::Bus;
-        let mut damaged = false;
         if let Some(name) = project {
             let failure = |e: &HostError| not_opened(e, name);
             let handle = ProjectRef::Handle(name.to_string());
@@ -145,7 +144,6 @@ impl HeadlessHost for AgentHost {
                 Err(e) if e.code() == "internal" || e.code() == "chain_invalid" => {
                     host.open_project(handle, OpenMode::Read).map_err(|_| failure(&e))?;
                     access = Access::ReadOnly { reason: e.to_string() };
-                    damaged = true;
                 }
                 Err(e) => return Err(failure(&e)),
             }
@@ -157,7 +155,8 @@ impl HeadlessHost for AgentHost {
             (Access::Bus, Err(e)) => return Err(failure(&e)),
         };
         let transport = host.into_transport();
-        let notice = match damaged {
+        // However it was opened: also below a root for reading, or while somebody else has it open.
+        let notice = match transport.is_unreadable() {
             true => Some(DAMAGED),
             false => transport.log_lost().then_some(LOG_LOST),
         };
