@@ -45,10 +45,44 @@ pub(crate) fn words(value: &Members) -> CValue {
     text(claim(value).map_or(NOT_PROVEN, |c| fid_fit::proof::words(&c)))
 }
 
+/// What a proof can leave open without a warning, as a part of the form \[unverified\]: the hundredth to which the coarse
+/// proofs of `fid-fit` go, with room for rounding.
+const MINOR: f64 = 0.010_1;
+
 /// The words for the value of a fit that is not proven to be the best one, for whatever is made from its feature; `None`
-/// for any other.
+/// for any other. A least-squares fit is left out: that of a circle or a cylinder never has a proof, and one that has a
+/// reason for doubt gives no answer, so the words would stand beside every hole and nobody would read them. So is one that
+/// is proven to [`MINOR`] of the form: a minimum-zone cylinder mostly is.
 pub fn not_proven(value: &Members) -> Option<&'static str> {
-    (words(value) == text(NOT_PROVEN)).then_some(NOT_PROVEN)
+    let minor = claim(value).is_some_and(|c| c.method == "ls" || c.gap.is_some_and(|gap| gap <= MINOR * c.spread));
+    let flagged = value.get("local_optimum_only") == Some(&CValue::Bool(true));
+    ((!minor || flagged) && words(value) == text(NOT_PROVEN)).then_some(NOT_PROVEN)
+}
+
+/// What a person must not miss in the value of a fit ([`not_proven`]), for the member `warnings` of a result.
+pub fn warning(value: &Members) -> Option<String> {
+    not_proven(value)?;
+    let gap = member(value, "certificate").and_then(|c| number(c, "gap"));
+    let far = gap.map_or(String::new(), |gap| format!(", and can be up to {} mm from it", rounded(gap * 1000.0)));
+    Some(format!("this fit is not proven to be the best one{far}; measure more points, or do not decide on it alone"))
+}
+
+/// Up to two digits that count, rounded up.
+fn rounded(x: f64) -> f64 {
+    if !(x > 0.0 && x.is_finite()) {
+        return x;
+    }
+    let scale = 10_f64.powf(x.log10().floor() - 1.0);
+    let up = (x / scale - 1e-9).ceil() * scale;
+    // Without the digits that the powers of ten bring in.
+    format!("{up:.1e}").parse().unwrap_or(up)
+}
+
+/// The schema of the member `warnings`, which a result has only when there is something to say.
+pub fn warnings_schema() -> (&'static str, CValue) {
+    let items = obj([("type", text("string"))]);
+    let d = "What must not be missed, in words. Only there when there is something: pass it on with the result.";
+    ("warnings", obj([("description", text(d)), ("items", items), ("type", text("array"))]))
 }
 
 /// What the rule looks at; `None` for a value that lacks a part.
@@ -119,5 +153,30 @@ mod tests {
             assert_eq!(said("fit.plane.tan_l2@1.0.0", vec![("tangent", obj([("optimality", text(o))]))]), want);
         }
         assert!(words(&Members::new()) == text(NOT_PROVEN));
+    }
+
+    /// A warning is for what matters: not for a circle by least squares and not for the last hundredth of the form.
+    #[test]
+    fn only_doubts_that_matter_are_warned_of() {
+        let value = |algorithm: &str, gap: f64, flag: bool| {
+            let stats = obj([("max", num(1e-5)), ("min", num(-1e-5))]);
+            let certificate = obj([("gap", num(gap))]);
+            Members::from(
+                [
+                    ("algorithm", text(algorithm)),
+                    ("stats", stats),
+                    ("certificate", certificate),
+                    ("local_optimum_only", CValue::Bool(flag)),
+                ]
+                .map(|(k, v)| (k.to_string(), v)),
+            )
+        };
+        assert_eq!(warning(&value("fit.circle3.ls@1.0.0", 1.0, false)), None);
+        assert_eq!(warning(&value("fit.cylinder.mz@1.0.0", 1.9e-7, false)), None);
+        assert_eq!(warning(&value("fit.cylinder.mc@1.0.0", 1e-9, false)), None);
+        let says = warning(&value("fit.cylinder.mi@1.0.0", 1.234_56e-3, true)).unwrap();
+        assert!(says.contains("not proven to be the best one, and can be up to 1.3 mm from it"), "{says}");
+        assert!(warning(&value("fit.cylinder.mz@1.0.0", 3e-7, false)).unwrap().contains("up to 0.0003 mm"));
+        assert_eq!([0.012_01, 5.0, 123.4, 1e-6].map(rounded), [0.013, 5.0, 130.0, 1e-6]);
     }
 }

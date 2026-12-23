@@ -39,9 +39,25 @@ pub const MAX_INPUTS: usize = 3;
 /// What an input says that is itself made from a feature without a proof.
 pub(crate) const FROM_NOT_PROVEN: &str = "made from a feature that is not proven to be the best one";
 
+/// Says in the member `warnings` of a result which of its inputs are not proven to be the best ones.
+pub(crate) fn warn(out: &mut Members) {
+    let Some(CValue::Arr(inputs)) = out.get("inputs") else { return };
+    let mut warnings = Vec::new();
+    for i in inputs {
+        let CValue::Obj(i) = i else { continue };
+        if let (Some(CValue::Str(says)), Some(CValue::Str(element))) = (i.get(OPTIMUM), i.get("element")) {
+            warnings
+                .push(CValue::Str(format!("the input {element} is {says}; this result would move with a better one")));
+        }
+    }
+    if !warnings.is_empty() {
+        out.insert("warnings".to_string(), CValue::Arr(warnings));
+    }
+}
+
 /// The words that go on with a feature of the value `value`, when it is a fit that is not proven to be the best one or
 /// was made from such a feature; `None` for any other.
-pub(crate) fn doubt(value: &CValue) -> Option<&'static str> {
+pub fn doubt(value: &CValue) -> Option<&'static str> {
     let CValue::Obj(o) = value else { return None };
     if o.get("algorithm").is_some_and(|a| matches!(a, CValue::Str(a) if a.starts_with("fit."))) {
         return fid_fit_cmd::proof::not_proven(o);

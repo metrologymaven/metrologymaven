@@ -674,6 +674,7 @@ fn result_of(makes: Primitive, body: &CValue) -> Result<CValue, BusError> {
     out.remove("params_digest");
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), body.get("id").cloned().unwrap_or(CValue::Null));
+    crate::shape::warn(&mut out);
     Ok(CValue::Obj(out))
 }
 
@@ -851,6 +852,7 @@ fn result_schema(makes: Primitive) -> CValue {
         members.push(("diagnostics", shapes::diagnostics_schema(makes)));
     }
     let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
+    members.push(fid_fit_cmd::proof::warnings_schema());
     object(&required, members)
 }
 

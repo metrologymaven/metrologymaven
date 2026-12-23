@@ -655,6 +655,9 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
         out.insert("rejection".to_string(), reject::shown(r));
     }
     out.insert("optimum".to_string(), proof::words(value));
+    if let Some(w) = proof::warning(value) {
+        out.insert("warnings".to_string(), CValue::Arr(vec![text(&w)]));
+    }
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), get(body, "id"));
     Ok(CValue::Obj(out))

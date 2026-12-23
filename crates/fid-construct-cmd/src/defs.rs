@@ -284,7 +284,7 @@ fn result_schema() -> CValue {
         ],
     );
     let measured = "What was measured on the features as they were given. Only what this algorithm measures is there.";
-    let members = vec![
+    let mut members = vec![
         ("algorithm", described("string", "The algorithm ID.")),
         ("diagnostics", saying(object(&[], diagnostics), measured)),
         ("digest", digest("The digest of the stored value, parameters included.")),
@@ -303,6 +303,7 @@ fn result_schema() -> CValue {
         ("swapped", described("boolean", "Whether that is the other order than in the call.")),
     ];
     let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
+    members.push(fid_fit_cmd::proof::warnings_schema());
     object(&required, members)
 }
 

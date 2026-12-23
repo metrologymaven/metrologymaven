@@ -280,6 +280,7 @@ fn result_schema(c: &FitCommand) -> CValue {
         ("output_digest", digest("The digest of the exact result of the kernel.")),
         ("stats", stats),
         proof::schema(),
+        proof::warnings_schema(),
     ];
     if c.plane || c.may_plane() {
         let frame = vec![
@@ -297,7 +298,7 @@ fn result_schema(c: &FitCommand) -> CValue {
     let required: Vec<&str> = members
         .iter()
         .map(|(k, _)| *k)
-        .filter(|k| *k != "axis_bound" && !(c.may_plane() && matches!(*k, "frame" | "off_plane")))
+        .filter(|k| !matches!(*k, "axis_bound" | "warnings") && !(c.may_plane() && matches!(*k, "frame" | "off_plane")))
         .collect();
     object(&required, members)
 }

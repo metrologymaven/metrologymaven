@@ -571,6 +571,7 @@ fn result_of(op: Op, body: &CValue) -> Result<CValue, BusError> {
     out.remove("params_digest");
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), body.get("id").cloned().unwrap_or(CValue::Null));
+    crate::shape::warn(&mut out);
     Ok(CValue::Obj(out))
 }
 
@@ -613,6 +614,27 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
 mod tests {
     use super::*;
     use fid_construct::contract::{Agreement, Condition, InputKind, Measure, Mismatch, UndefinedReason};
+
+    /// A result says in words which of its inputs is not proven, and nothing when all of them are.
+    #[test]
+    fn a_doubt_is_a_warning() {
+        let input = |element: &str, says: Option<&str>| {
+            let mut i = BTreeMap::from([("element".to_string(), text(element))]);
+            i.extend(says.map(|t| (shape::OPTIMUM.to_string(), text(t))));
+            CValue::Obj(i)
+        };
+        let warned = |inputs: Vec<CValue>| {
+            let mut out = BTreeMap::from([("inputs".to_string(), CValue::Arr(inputs))]);
+            shape::warn(&mut out);
+            out.remove("warnings")
+        };
+        assert_eq!(warned(vec![input("a", None), input("b", None)]), None);
+        let Some(CValue::Arr(w)) = warned(vec![input("a", None), input("b", Some(shape::FROM_NOT_PROVEN))]) else {
+            panic!()
+        };
+        let [CValue::Str(says)] = &w[..] else { panic!("{w:?}") };
+        assert!(says.starts_with("the input b is made from a feature that is not proven"), "{says}");
+    }
 
     /// REQ-005: whose fault a refusal is.
     #[test]
