@@ -376,26 +376,43 @@ fn a_scan_in_lines_is_no_poor_fit() {
     assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{made:?}");
 }
 
-/// A fit to some faces is judged by the points that lie on them.
+/// A fit to some faces takes the points that belong to them, and is judged by those. All the others pulled it away.
 #[test]
-fn a_fit_to_some_faces_is_not_judged_by_the_others() {
-    let part = part();
-    let points = scan(&part, 6000, 12, 1e-5);
-    let top: Vec<String> = (0..part.mesh.triangle_count())
-        .filter(|t| {
-            part.mesh
-                .triangles()
-                .nth(*t as usize)
-                .unwrap()
-                .iter()
-                .all(|v| part.mesh.vertices().point(*v).unwrap()[2] > 1e-3)
-        })
-        .map(|t| t.to_string())
+fn a_fit_to_some_faces_takes_their_points() {
+    let points = scan(&step(), 6000, 12, 1e-5);
+    let normal = |s: &Surface, t: [u64; 3]| {
+        let [a, b, c] = t.map(|v| s.mesh.vertices().point(v).unwrap());
+        let (u, v): (P3, P3) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+        [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    };
+    // What looks up, to one end and to one side.
+    let part = step();
+    let chosen: Vec<String> = (0u64..)
+        .zip(part.mesh.triangles().map(|t| normal(&part, t)))
+        .filter(|(_, n)| n[2] > 1e-9 || n[0] > 1e-9 || n[1] < -1e-9)
+        .map(|(i, _)| i.to_string())
         .collect();
-    let s = project(part, &points);
-    let more = format!(r#","scope":"local","reference_selection":[{}],"max_corr_distance":0.0005"#, top.join(","));
-    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, &more, &s);
-    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{made:?}");
+    let chosen = format!(r#","reference_selection":[{}]"#, chosen.join(","));
+    for (by, metric) in [(3e-4, "point_to_plane"), (3e-4, "point_to_point"), (3e-3, "point_to_plane")] {
+        let moved: Vec<P3> = points.iter().map(|p| [p[0] + by, p[1] - by, p[2] + 0.5 * by]).collect();
+        let s = project(step(), &moved);
+        let mut w = Workspace::default();
+        let made = run(&mut w, BESTFIT_CMD, 0x10, &format!(r#"{chosen},"metric":"{metric}""#), &s);
+        assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{by} {metric}: {made:?}");
+        assert_eq!(string(&made, "algorithm"), format!("align.bestfit.faces_{metric}@1.0.0"));
+        let pose = w.model.get(&key(0x10)).unwrap().transform();
+        for (p, q) in points.iter().zip(&moved) {
+            let r = pose.apply_point(q).unwrap();
+            assert!((0..3).all(|k| (r[k] - p[k]).abs() < 2e-6), "{by} {metric}: {r:?} {p:?}");
+        }
+        let mut again = Workspace::default();
+        again.replay_run(&w.journal()[0], &s).unwrap();
+        assert_eq!(again.journal(), w.journal());
+        // The report of a project that was opened comes back.
+        let mut opened = Workspace::default();
+        opened.restore_run(&w.journal()[0]).unwrap();
+        opened.rehydrate(key(0x10), &s).unwrap();
+    }
 }
 
 /// What a doubt goes along to does not depend on which of the alignments are still in the project.

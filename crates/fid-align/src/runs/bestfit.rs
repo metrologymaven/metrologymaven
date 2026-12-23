@@ -15,17 +15,18 @@ use crate::{
     AlignmentStatus, ElementRef, ParamSet,
 };
 use fid_align_solve::{
-    bestfit, validate, BestfitOutput, BestfitParams, CadReference, FitStatus, FrameContext, LoopWarning, Metric,
-    Reference, StopCriteria, Threshold, WeightSpec,
+    bestfit, correspond, validate, BestfitOutput, BestfitParams, CadReference, CorrOptions, CorrReason, FitStatus,
+    FrameContext, LoopWarning, Metric, Reference, Scope, StopCriteria, Threshold, WeightSpec,
 };
 use fid_canon::CValue as V;
 use fid_filter::policy::{OutlierPolicy, PolicySpec, ScaleEstimator, Side, DEFAULT_MAX_EXCLUDED_FRACTION};
 use fid_fit::contract::Primitive;
 use fid_geo_dist::{FaceSetTarget, MeshTarget, SignTarget};
-use fid_geo_frame::FrameId;
+use fid_geo_frame::{FrameId, Rigid, Transform};
 use fid_geo_sel::{Domain, Selection};
-use fid_geo_types::{FrameRef, GeometryElement};
+use fid_geo_types::{FrameRef, GeometryElement, PointSet};
 use fid_uuid::Uuid;
+use std::sync::atomic::AtomicBool;
 
 /// Registry command ID of the surface best-fit.
 pub const BESTFIT_CMD: &str = "align.run_bestfit@1";
@@ -168,6 +169,42 @@ fn outlier(p: &Fields) -> R<Option<PolicySpec>> {
 /// The part of the objective by which a position has to be better than the last one to be worth a warning.
 const PASSED_BETTER: f64 = 0.01;
 
+/// The best-fit to some faces of a part. It finds out itself which points of the scan belong to them: those that lie nearer
+/// to them than to all other faces. The others would pull on the edges of the chosen ones.
+pub(crate) const FACES_ALGORITHMS: [&str; 2] =
+    ["align.bestfit.faces_point_to_plane@1.0.0", "align.bestfit.faces_point_to_point@1.0.0"];
+/// Whether a run under the ID `algorithm` finds out the points of the faces. One of an earlier version took all.
+pub(crate) fn takes_own_points(algorithm: &str) -> bool {
+    !algorithm.starts_with("align.bestfit.point_to_")
+}
+/// The points are looked up again after each fit, until they stay the same. From a rough start that takes some rounds.
+const ROUNDS: usize = 12;
+
+/// The points of the scan that lie nearest to one of the faces `on` when `pose` places it.
+fn own_points(
+    cloud: &PointSet,
+    (target, frame, on): (Reference<'_, '_, '_>, FrameRef, &[u64]),
+    pose: &Rigid,
+    (threads, stop): (usize, &AtomicBool),
+) -> R<Vec<u64>> {
+    let bad = |e: fid_geo_frame::XformError| refused("nan_input", &e.to_string());
+    let mut moved = Vec::with_capacity(cloud.len() as usize);
+    for i in 0..cloud.len() {
+        let p = cloud.point(i).ok_or_else(invalid)?;
+        moved.push(Transform::Rigid(*pose).apply_point(&p).map_err(bad)?);
+    }
+    let moved = PointSet::from_points(frame, &moved).map_err(|e| refused("nan_input", &e.to_string()))?;
+    let options = CorrOptions { max_distance: None, patches: None, threads };
+    let found = correspond(&moved, target, &options, stop).map_err(|e| refused(e.code(), &e.to_string()))?;
+    let c = found.correspondences();
+    let mine = c
+        .reason
+        .iter()
+        .zip(&c.entity)
+        .map(|(r, e)| matches!(r, CorrReason::Hit | CorrReason::NormalUndefined(_)) && on.binary_search(e).is_ok());
+    Ok((0u64..).zip(mine).filter(|(_, mine)| *mine).map(|(i, _)| i).collect())
+}
+
 fn with_reference<T>(sources: &Sources, key: Uuid, run: impl FnOnce(Reference<'_, '_, '_>, FrameRef) -> R<T>) -> R<T> {
     if let Some(cad) = sources.bodies.get(&key) {
         let faces: Vec<_> = cad
@@ -268,27 +305,52 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     .map_err(|e| refused(e.code(), &e.to_string()))?;
     let max_corr_distance = number(p, "max_corr_distance")?;
     let workers = std::thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS);
-    let (out, pose, looked) = with_reference(call.sources, reference, |target, frame| {
-        let params = BestfitParams {
-            frame,
-            scope: scope.bestfit_scope(),
-            metric,
-            constraints: &constraints,
-            outlier,
-            stop,
-            max_corr_distance,
-            threads: workers,
-            cond_threshold: Threshold::default(),
+    let (out, pose, looked, rounds) = with_reference(call.sources, reference, |target, frame| {
+        let asked = call.sources.stop_flag();
+        let fit = |scope: Scope<'_>| -> R<(BestfitOutput, Rigid)> {
+            let params = BestfitParams {
+                frame,
+                scope,
+                metric,
+                constraints: &constraints,
+                outlier,
+                stop,
+                max_corr_distance,
+                threads: workers,
+                cond_threshold: Threshold::default(),
+            };
+            let out = bestfit(&cloud.points, target, &params, asked);
+            let out = out.map_err(|e| refused(e.code(), &e.to_string()))?;
+            let pose = out.final_pose().or_else(|| out.not_converged_pose()).ok_or_else(invalid)?.pose();
+            Ok((out, pose))
         };
-        let stop = call.sources.stop_flag();
-        let out = bestfit(&cloud.points, target, &params, stop).map_err(|e| refused(e.code(), &e.to_string()))?;
-        let pose = out.final_pose().or_else(|| out.not_converged_pose()).ok_or_else(invalid)?.pose();
+        // Whoever names the points as well has said which ones belong to the faces.
+        let faces = scope.reference_patches().filter(|_| call.own_points && !p.contains_key("measured_selection"));
+        let mut rounds = None;
+        let (out, pose) = match faces {
+            None => fit(scope.bestfit_scope())?,
+            Some(on) => {
+                let mine = |pose: &Rigid| own_points(&cloud.points, (target, frame, on), pose, (workers, asked));
+                let (mut seen, mut now) = (Vec::new(), mine(&start)?);
+                loop {
+                    let (out, pose) = fit(Scope { measured: Some(&now), patches: Some(on) })?;
+                    seen.push(now);
+                    now = mine(&pose)?;
+                    // Points on an edge can go to and fro. What has been there comes again.
+                    let settled = seen.contains(&now);
+                    if settled || seen.len() == ROUNDS {
+                        rounds = Some((seen.len(), settled));
+                        break (out, pose);
+                    }
+                }
+            }
+        };
         // Settled is not the same as right.
         let looked = call.judged.then(|| {
             let (of, on) = (scope.measured_indices(), scope.reference_patches());
-            super::fitted::look((&cloud.points, of), (target, frame, on), &pose, stop)
+            super::fitted::look((&cloud.points, of), (target, frame, on), &pose, asked)
         });
-        Ok((out, pose, looked.transpose()?))
+        Ok((out, pose, looked.transpose()?, rounds))
     })?;
     let digests = [text(constraints.locks_digest().as_str()), text(constraints.weights_digest().as_str())];
     let record = record(call, &scope, &stop, &out, digests);
@@ -315,6 +377,16 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("provisional".into(), V::Arr(provisional)),
     ]);
     result.extend(super::nearness(out.rest(), out.advice()));
+    let unsettled = matches!(rounds, Some((_, false)));
+    if let Some((n, _)) = rounds {
+        result.insert("rounds".into(), V::Num(n as f64));
+    }
+    if unsettled {
+        let why =
+            "the points that belong to the chosen faces changed with every fit. Align roughly first, and name that \
+                   alignment as `--parent`, or choose the points with `--measured-selection`";
+        result.insert("advice".into(), text(why));
+    }
     if let Some(looked) = looked {
         let mut doubts: Vec<V> = crate::doubts::of_fit(&looked, "fit").into_iter().collect();
         let hold = crate::doubts::of_hold(out.diagnostics());
@@ -331,11 +403,19 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         result.insert("doubts".into(), V::Arr(doubts));
     }
     Ok(Solved {
-        algorithm: out.algorithm_id(),
+        algorithm: match (rounds, metric) {
+            (None, _) => out.algorithm_id(),
+            (Some(_), Metric::PointToPlane) => FACES_ALGORITHMS[0],
+            (Some(_), Metric::PointToPoint) => FACES_ALGORITHMS[1],
+        },
         inputs: vec![ElementRef { id: measured, digest: cloud.digest }, ElementRef { id: reference, digest: known }],
         params: ParamSet::new(),
         local: relative(call.place.parent.as_ref(), pose)?,
-        status: if out.status() == FitStatus::Ok { AlignmentStatus::Ok } else { AlignmentStatus::NotConverged },
+        status: if out.status() == FitStatus::Ok && !unsettled {
+            AlignmentStatus::Ok
+        } else {
+            AlignmentStatus::NotConverged
+        },
         report: out.report().clone(),
         diagnostics: Some(out.diagnostics().clone()),
         result,

@@ -230,6 +230,8 @@
    "title": "Fit a scan to its reference surface",
    "description": "Surface best-fit of measured points to a mesh or a CAD body, over all points or over a selection. Iterates from the parent alignment, so bring a scan near its reference first. A run that does not converge is kept with status not_converged.",
    "algorithms": [
+    "align.bestfit.faces_point_to_plane@1.0.0",
+    "align.bestfit.faces_point_to_point@1.0.0",
     "align.bestfit.point_to_plane@1.1.0",
     "align.bestfit.point_to_point@1.1.0"
    ],
@@ -268,7 +270,7 @@
       "type": "integer",
       "minimum": 0
      },
-     "description": "Indexes of the reference triangles or faces to use."
+     "description": "Indexes of the reference triangles or faces to use. The points of the scan that lie nearer to other faces are left out by themselves."
     },
     "dof_locks": {
      "type": "array",
@@ -478,6 +480,11 @@
       "type": "object"
      },
      "description": "What is doubtful although the status can be ok, each with code, figures and text: poor_fit (the scan does not lie on its reference as a scan of the part would), weakly_held (a motion that the points hardly hold, with the lock for it), covers_part (a scan of a small part of the reference), fit_not_checked (too few points to tell). Empty when nothing was found."
+    },
+    "rounds": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "With reference_selection: how often the points that belong to these faces were looked up and fitted."
     }
    }
   },
