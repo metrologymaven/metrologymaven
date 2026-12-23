@@ -717,6 +717,17 @@ fn ac8_a_promotion_is_undone_in_one_step() {
     tree.apply(&moved(9, 1, 6)).unwrap();
     assert_eq!(tree.plan_undo("main", 1).unwrap().to, hash(2));
 
+    // Another agent begins where the undo went back to. Redo on main still finds the promotion, and on the branch of
+    // that agent its own step.
+    let other = "agent/b/1";
+    let mut two = UndoTree::fold(&entries("request.file_request", w2)).unwrap();
+    two.apply(&moved(7, 6, 2)).unwrap();
+    two.apply(&entry(8, other, Some(7), "t.write", w2, true)).unwrap();
+    assert_eq!(two.plan_redo("main", None, 1).unwrap().to, hash(6));
+    two.apply(&UndoEntry { branch: other.into(), ..moved(9, 8, 2) }).unwrap();
+    assert_eq!(two.plan_redo(other, None, 1).unwrap().to, hash(8));
+    assert_eq!(two.plan_redo("main", None, 1).unwrap().to, hash(6));
+
     let released = UndoTree::fold(&entries("sign.release", SideEffect::W3)).unwrap();
     let refused = released.plan_undo("main", 1).unwrap_err();
     assert_eq!(refused.bus_code(), ("precondition", "released_record"));

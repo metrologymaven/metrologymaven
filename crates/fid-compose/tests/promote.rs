@@ -376,3 +376,45 @@ fn an_agent_rejects_a_proposal() {
     assert_eq!(state_of(&mut t, "agent/claude/3"), "open");
     assert_eq!(rename(&mut t, &more), Outcome::Failed, "on another branch");
 }
+
+/// Between the undo of a promotion and its redo another agent works on: redo brings back the promotion and not what
+/// nobody approved. Work that was begun on top of the promotion does not bring it back either.
+#[test]
+fn others_do_not_change_what_an_undo_and_a_redo_do() {
+    let base = temp_dir("promote-others");
+    let (_, first) = proposal(&base);
+    let mut t = script(&base, OpenMode::Write);
+    let params = binding(&mut t, BRANCH);
+    committed(send(&mut t, PROMOTE, params));
+    drop(t);
+    let on_top = group(&mut agent(&base), "on top");
+    let mut t = script(&base, OpenMode::Write);
+    let (promoted, before) = moves(&mut t, "journal.undo@1");
+    let params = binding(&mut t, "agent/claude/2");
+    assert_eq!(reason(&send(&mut t, PROMOTE, params)), "capability_missing");
+    assert_eq!(rename(&mut t, &first), Outcome::Failed);
+    drop(t);
+    let own = group(&mut agent(&base), "unapproved");
+    let mut t = script(&base, OpenMode::Write);
+    assert_eq!(moves(&mut t, "journal.redo@1"), (before, promoted));
+    assert_eq!((rename(&mut t, &own), rename(&mut t, &on_top)), (Outcome::Failed, Outcome::Failed));
+    assert_eq!(rename(&mut t, &first), Outcome::Committed);
+}
+
+/// A rejection is a step like any other: it can be undone, and then the proposal is open again.
+#[test]
+fn a_rejection_is_undone() {
+    let base = temp_dir("reject-undone");
+    proposal(&base);
+    let mut t = script(&base, OpenMode::Write);
+    let listed = send(&mut t, "view.list_proposals@1", obj(&[]));
+    let Some(CValue::Arr(rows)) = &listed.result else { panic!("{listed:?}") };
+    let part = |key: &str| s(&text_at(&rows[0], &[key]).unwrap());
+    let params = obj(&[("id", part("id")), ("head", part("head")), ("reason", s("wrong part"))]);
+    committed(send(&mut t, "view.reject_proposal@1", params));
+    assert_eq!(state_of(&mut t, BRANCH), "rejected");
+    moves(&mut t, "journal.undo@1");
+    assert_eq!(state_of(&mut t, BRANCH), "open");
+    moves(&mut t, "journal.redo@1");
+    assert_eq!(state_of(&mut t, BRANCH), "rejected");
+}

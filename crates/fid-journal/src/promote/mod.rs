@@ -38,7 +38,7 @@
 //!   `precondition/capability_missing`, not confirmed over the pre-image
 //!   `policy/no_assertion`); then fast-forward or rebase.
 //! - **Fast-forward** when the target is in the state of the diff's ancestor, by itself or because
-//!   what it had more was undone: mode `fast_forward`, no entries, the [`Rebaser`] is not called. **Otherwise** the Rebaser (none wired:
+//!   what it had more was undone and the source has none of that: mode `fast_forward`, no entries, the [`Rebaser`] is not called. **Otherwise** the Rebaser (none wired:
 //!   `precondition/capability_missing`): no steps `precondition/false`, more than
 //!   [`MAX_STEPS`] `validation/input_limit`, the first step not `IDENTICAL` or `EQUIVALENT`
 //!   `precondition/divergent_step` naming it (1-based); else mode `rebased` with every step.
@@ -664,7 +664,7 @@ pub fn plan(
         }
     }
     let protected = op == PromoteOp::Protected;
-    if d.target_at_ancestor {
+    if d.fast_forward {
         return Ok(PromoEvent::Promoted(Promotion {
             protected,
             binding,

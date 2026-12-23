@@ -604,7 +604,7 @@ impl UndoTree {
             }
             None => {
                 for base in bases {
-                    if self.most_recent_child(&base)?.is_some() {
+                    if self.most_recent_child(branch, &base)?.is_some() {
                         cur = base;
                         break;
                     }
@@ -613,7 +613,7 @@ impl UndoTree {
         }
         while left > 0 {
             cur = self
-                .most_recent_child(&cur)?
+                .most_recent_child(branch, &cur)?
                 .ok_or_else(|| UndoError::NothingToRedo(format!("state {cur} has no child states")))?;
             left -= u32::from(!self.nodes.get(&cur).is_some_and(|n| n.passed_over));
         }
@@ -632,10 +632,15 @@ impl UndoTree {
         false
     }
 
-    fn most_recent_child(&self, state: &Digest) -> Result<Option<Digest>, UndoError> {
+    /// The state that a redo on `branch` goes to from `state`. A promotion is one only for its own branch, and where
+    /// that branch has one, what others began at the same state is none.
+    fn most_recent_child(&self, branch: &str, state: &Digest) -> Result<Option<Digest>, UndoError> {
         let mut best: Option<&UndoNode> = None;
         let node = self.nodes.get(state).ok_or(UndoError::UnknownState(*state))?;
-        for ch in node.children.iter().chain(&node.promotions) {
+        let is_own = |ch: &Digest| self.nodes.get(ch).is_some_and(|n| n.branch == branch);
+        let promoted = node.promotions.iter().any(is_own);
+        let own = node.promotions.iter().filter(|ch| is_own(ch));
+        for ch in node.children.iter().filter(|ch| !promoted || is_own(ch)).chain(own) {
             let cn = self.nodes.get(ch).ok_or(UndoError::UnknownState(*ch))?;
             let better = best.is_none_or(|b| {
                 (cn.visited_at, cn.seq) > (b.visited_at, b.seq)

@@ -302,7 +302,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             "description",
             text(
                 "Moves the branch head backwards by 1..100 logical steps by appending a head_move entry \
-                 without deleting history; refuses all-or-nothing if any W3 or not_undoable barrier is crossed.",
+                 without deleting history; refuses all-or-nothing if any W3 or not_undoable barrier is crossed. \
+                 A promotion is one step; only a W3 step that came in with it stops its undo.",
             ),
         ),
         ("params_schema", object(&[], obj([("branch", branch_prop()), ("steps", steps_prop())]))),

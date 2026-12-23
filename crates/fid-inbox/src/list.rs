@@ -13,7 +13,7 @@ use fid_journal::{
     EventSource, Field, HeaderBody, VerifiedEntry,
 };
 use fid_types::{Digest, PrincipalKind, SideEffect};
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The host streams verified payload openings, never fabricated events from a command's arguments.
 /// By default a span tag comes from a committed command's optional `span_id` metadata.
@@ -198,24 +198,26 @@ impl Reviews {
 
     /// What was promoted and what was rejected, without the reviews that somebody undid.
     fn standing(self, tree: &UndoTree, target: &str) -> Result<Standing, BusError> {
-        let way_to = |branch: &str| -> Result<BTreeSet<Digest>, BusError> {
-            let Some(head) = tree.head(branch) else { return Ok(BTreeSet::new()) };
-            Ok(tree.path(&head).map_err(|_| journal_error())?.into_iter().collect())
+        let in_target: BTreeSet<Digest> = match tree.head(target) {
+            Some(head) => tree.path(&head).map_err(|_| journal_error())?.into_iter().collect(),
+            None => BTreeSet::new(),
         };
-        let in_target = way_to(target)?;
         let applied = self.applied.into_iter().filter(|(entry, _)| in_target.contains(entry)).map(|(_, what)| what);
-        let mut ways = BTreeMap::new();
+        let mut by_branch = BTreeMap::<String, BTreeMap<Digest, Rejection>>::new();
         let mut rejected = Vec::new();
         for (branch, entry, rejection) in self.rejected {
-            let way = match ways.entry(branch) {
-                Entry::Vacant(free) => {
-                    let way = way_to(free.key())?;
-                    free.insert(way)
-                }
-                Entry::Occupied(known) => known.into_mut(),
-            };
-            if way.contains(&entry) || in_target.contains(&entry) {
+            if in_target.contains(&entry) {
                 rejected.push(rejection);
+            } else {
+                by_branch.entry(branch).or_default().insert(entry, rejection);
+            }
+        }
+        // From the head of each branch only as far back as its first rejection.
+        for (branch, mut open) in by_branch {
+            let mut at = tree.head(&branch);
+            while let Some(node) = at.filter(|_| !open.is_empty()).and_then(|state| tree.node(&state)) {
+                rejected.extend(open.remove(&node.state));
+                at = node.parent;
             }
         }
         Ok((applied.collect(), rejected))
@@ -345,6 +347,7 @@ pub fn snapshot(
         head
     };
     let (applied, rejected) = reviews.standing(&tree, target_name)?;
+    let applied: BTreeSet<_> = applied.into_iter().map(|(source, head)| (source, work_at(head))).collect();
     let rejected: BTreeSet<_> = rejected.into_iter().map(|r| r.at(work_at)).collect();
     let mut proposals = Vec::with_capacity(rows.len());
     for mut p in rows.into_values() {
@@ -353,8 +356,9 @@ pub fn snapshot(
         }
         p.same_state = tree.same_state(p.base_head, p.target_head).then_some((p.base_head, p.target_head));
         p.stale = crate::stale::is_stale(&p, p.target_head);
-        if applied.contains(&(p.branch.to_string(), p.head))
-            || applied.contains(&(format!("review/{}", p.id), p.head))
+        let work = work_at(p.head);
+        if applied.contains(&(p.branch.to_string(), work))
+            || applied.contains(&(format!("review/{}", p.id), work))
             || target.head == p.head
         {
             p.state = State::Applied;

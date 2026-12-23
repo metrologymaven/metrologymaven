@@ -48,7 +48,7 @@ impl Port {
             BranchSide { branch: name.to_owned(), head: Some(b.head), owner: b.owner() }
         };
         BranchDiff {
-            target_at_ancestor: true,
+            fast_forward: true,
             source: side(source),
             target: side(target),
             ancestor: Some(j.main()),

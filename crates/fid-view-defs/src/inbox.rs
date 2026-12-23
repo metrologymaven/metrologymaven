@@ -150,7 +150,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             ("determinism", s("D0")),
             ("idempotency", s("none")),
             ("fs_effect", s("none")),
-            ("undo", s("not_undoable")),
+            ("undo", s(if writes { "head_move" } else { "not_undoable" })),
             ("preconditions", strings([])),
             ("effects", if writes { strings(["ProposalRejected"]) } else { strings([]) }),
             ("algorithms", strings([])),

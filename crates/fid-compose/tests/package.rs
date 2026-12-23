@@ -49,7 +49,7 @@ impl Project {
     }
 
     /// The same project with an agent at work.
-    fn as_agent(mut self) -> Project {
+    fn into_agent(mut self) -> Project {
         drop(self.t);
         let roots = export_roots(&self.base);
         let mut h =
@@ -188,7 +188,7 @@ fn ac9_the_package_does_not_say_who_measured() {
 fn ac11_a_promoted_value_of_an_agent_is_exported() {
     let mut p = Project::new("package-agent");
     let (points, mine) = p.bore("Bore A");
-    let mut p = p.as_agent();
+    let mut p = p.into_agent();
     let (_, theirs) = p.bore("Bore B");
     let mixed = p.done("fit.ls_cylinder@1", &[("element", s(&points)), ("name", s("Bore A again"))]);
     let mixed = text_at(&mixed, &["element"]).unwrap();
