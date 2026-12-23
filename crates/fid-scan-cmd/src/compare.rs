@@ -256,7 +256,9 @@ pub(super) fn run_target<T>(
             };
             let ids = (0..mesh.triangle_count()).collect::<Vec<_>>();
             let bvh = PrimitiveBvh::build(mesh, &ids, 1).map_err(|_| invalid())?;
-            let target = SignTarget::new(MeshTarget::new(mesh, &bvh).map_err(|_| invalid())?).map_err(|_| invalid())?;
+            let target = MeshTarget::new(mesh, &bvh).map_err(|_| invalid())?;
+            let target = if p.pieces { SignTarget::new(target) } else { SignTarget::of_surface(target) };
+            let target = target.map_err(|_| invalid())?;
             run(if actual { NominalRef::ActualMesh(&target) } else { NominalRef::Mesh(&target) })
         }
     }

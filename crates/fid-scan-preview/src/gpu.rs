@@ -52,7 +52,7 @@ fn pack_tree(input: &Input<'_>, limit: usize) -> Result<Tree> {
         nodes.extend_from_slice(&u32::from(node.count()).to_le_bytes());
     }
     let borders = (mesh.facts().boundary_edges > 0)
-        .then(|| PseudoNormals::build(mesh))
+        .then(|| PseudoNormals::of_surface(mesh))
         .transpose()
         .map_err(|_| Error::InvalidInput)?;
     let mut tris = Vec::with_capacity(b.prim_order().len() * 48);

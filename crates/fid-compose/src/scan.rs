@@ -292,6 +292,10 @@ fn named(params: &V) -> Vec<&V> {
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
 const REPORTS: &str = "2026-12-22.7";
 
+/// Says in an event that the pieces of a split surface were joined to tell inside from outside. An event without it
+/// was computed without that, and is computed again so: the project keeps the values it has.
+const SURFACES: &str = "surfaces";
+
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
 fn same_result(body: &V, result: &V) -> Result<(), HandlerError> {
@@ -540,8 +544,10 @@ impl Projection<'_> {
                 self.project.namespace = id(body, "namespace")?;
             }
             self.bind(view, member(body, "bindings").ok_or_else(mismatch)?)?;
+            self.project.pieces = member(body, SURFACES).is_none();
             let result =
                 self.apply(command, member(body, "params").ok_or_else(mismatch)?, false, member(body, "manifest"))?;
+            self.project.pieces = false;
             self.project.namespace = current;
             same_result(body, &result)?;
             self.keep_unjudged(&result);
@@ -1055,6 +1061,7 @@ impl Command {
                 ("bindings", bindings),
                 ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
                 ("reports", text(REPORTS)),
+                (SURFACES, text("joined")),
                 ("result_digest", digest(&result)?),
             ]);
             events.push(Event::new(EventType::new(OPERATION)?, body));
