@@ -196,8 +196,8 @@ pub(crate) fn warnings(rows: &[super::SourceRow], table: bool) -> Vec<(&'static 
         said.push((
             "limits_not_comparable",
             format!(
-                "{} not compared with the limits of the file: {}. For {first}, {}. They are neither inside nor outside, and no \
-                 statistics use them. {what}",
+                "{} not compared with the limits of the file: {}. For {first}, {}. They are neither inside nor \
+                 outside. {what}",
                 results(apart.len()),
                 all(&names),
                 words(*why)

@@ -952,6 +952,8 @@ impl JournalReads for Data {
 
 #[cfg(test)]
 mod tests {
+    use fid_canon::CValue;
+
     /// A size that an earlier version compared with deviations.
     #[test]
     fn a_stored_size_beside_deviations_is_not_inside() {

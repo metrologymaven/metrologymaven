@@ -535,7 +535,7 @@ fn a_size_beside_deviations_is_not_judged() {
             for fact in [
                 "3 of 4 values cannot be compared with their limits, because one is a size and the other a deviation \
                  from the nominal, or nothing shows which it is: Bad, Delta, Good.",
-                "write the limits themselves and the measured values into the file, with the nominals, and import it again.",
+                "write the limits themselves and the measured values into the file, with the nominals, undo the import, or use another stage, and import it again.",
                 "1 value is inside its limits.",
             ] {
                 assert!(shown.contains(fact), "{format}: {fact}: {shown}");

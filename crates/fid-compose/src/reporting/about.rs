@@ -218,6 +218,7 @@ fn said(text: &Option<String>) -> &str {
 pub(super) fn reason(i: &Value) -> Option<String> {
     match i.place {
         Place::Above | Place::Below => Some("outside its limits".to_owned()),
+        Place::OtherKind(_) => Some("not comparable with its limits".to_owned()),
         _ if not_ok(i) => says(i.status.as_deref()),
         _ => None,
     }
@@ -450,7 +451,7 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
             1 => ["its limits", "it", "It is only in the tables of the source file and not counted as an outcome"],
             _ => ["their limits", "them", "They are only in the tables of the source file and not counted as outcomes"],
         };
-        let names = names(apart.iter().map(|i| (Some(i.name.as_str()), bad(i))), apart.len());
+        let names = names(apart.iter().map(|i| (Some(i.name.as_str()), bad(i))), apart.len(), "values");
         lines.push(format!(
             "{} cannot be compared with {has}, because one is a size and the other a deviation from the nominal, or \
              nothing shows which it is: {names}.",
@@ -458,7 +459,7 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
         ));
         lines.push(format!(
             "{are}. To compare {them}, write the limits themselves and the measured values into \
-             the file, with the nominals, and import it again."
+             the file, with the nominals, undo the import, or use another stage, and import it again."
         ));
     }
     let unconfirmed = all.iter().filter(|i| i.unconfirmed).count();
