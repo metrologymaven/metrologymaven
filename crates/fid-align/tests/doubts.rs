@@ -965,3 +965,30 @@ fn the_panel_that_slid_in_the_review_is_a_warning() {
     assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["can_slide"]), "{made:?}");
     assert_eq!(w.stamp(key(0x10)).unwrap().warnings(), ["can_slide"]);
 }
+
+/// A new doubt cannot be forgotten: every code of the source is among those that need words, and a stamp can carry it.
+#[test]
+fn every_doubt_is_listed() {
+    let every: Vec<_> = fid_align::doubts::every().collect();
+    let source = include_str!("../src/doubts.rs");
+    let codes =
+        source.lines().filter_map(|l| l.strip_prefix("pub const ")?.split_once(": &str = \"")?.1.split('"').next());
+    let codes: Vec<_> = codes.collect();
+    assert!(codes.len() >= 22 && codes.iter().all(|c| every.contains(c)), "{codes:?}");
+    let stamp = fid_align::AlignmentStamp {
+        alignment: key(1),
+        digest: fid_types::Digest::from_bytes([3; 32]),
+        status: fid_align::AlignmentStatus::Ok,
+        root_transform_digest: fid_types::Digest::from_bytes([3; 32]),
+        coarse: true,
+        poor_fit: true,
+        fits_another_way: true,
+        old_origin: true,
+        doubts: u32::MAX,
+    };
+    let mut carried = [stamp.warnings(), stamp.notes()].concat();
+    let mut every = every;
+    every.sort_unstable();
+    carried.sort_unstable();
+    assert_eq!(carried, every);
+}

@@ -73,7 +73,8 @@ pub struct Loose {
     pub direction: [f64; 3],
     /// The part of the points that hold it.
     pub share: f64,
-    /// The mean squared distance beside the place, by [`FAR`] of the size of the scan, over that in the place.
+    /// The mean squared distance beside the place, by [`FAR`] of the size of the scan, over that in the place. For a motion
+    /// that is a turn as well, that of the points that hold it where it says more.
     pub gain: f64,
     /// How far it can slide and lie about as well.
     pub free_m: f64,

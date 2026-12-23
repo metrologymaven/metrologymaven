@@ -91,6 +91,12 @@ pub const CARRIED: [&str; 22] = [
     FEW_DIRECTIONS,
 ];
 
+/// Every doubt that an alignment can give to a comparison: each needs a sentence wherever they are shown.
+pub fn every() -> impl Iterator<Item = &'static str> {
+    let others = [crate::runs::COARSE_WARNING, crate::runs::POOR_FIT, crate::FITS_ANOTHER_WAY, crate::OLD_321_ORIGIN];
+    others.into_iter().chain(CARRIED)
+}
+
 /// Whether `code` is a note: true and worth a line, and by itself no reason to act. All others are warnings: the part
 /// probably lies wrong, or nobody can tell, and there is something to do about it.
 pub fn is_note(code: &str) -> bool {
@@ -438,17 +444,23 @@ pub fn words(doubt: &Fields) -> Option<String> {
             num("points")
         ),
         CAN_SLIDE => {
-            let what = match said("weakest").and_then(|w| w.strip_prefix("shift along ")) {
-                Some(way) => format!(
-                    "The scan does not fix where the part lies along {way}: shifted that way it fits about as well. Do not \
-                     judge edges or holes in that direction"
+            let (what, lock) = match said("weakest").and_then(|w| w.strip_prefix("shift along ")) {
+                Some(way) => (
+                    format!(
+                        "The scan does not fix where the part lies along {way}: shifted that way it fits about as well. Do not \
+                         judge edges or holes in that direction"
+                    ),
+                    "or lock the direction",
                 ),
-                None => "The scan does not fix a turn of the part together with a shift: moved that way it fits about as well. \
-                         Do not judge edges or holes that this moves"
-                    .to_string(),
+                None => (
+                    "The scan does not fix a turn of the part together with a shift: moved that way it fits about as well. \
+                     Do not judge edges or holes that this moves"
+                        .to_string(),
+                    "or lock the shifts and turns that have no meaning for this part",
+                ),
             };
             format!(
-                "{what}. Scan a place that stops it (an edge, a hole, a step), or lock the direction with `--dof-locks`"
+                "{what}. Scan a place that stops it (an edge, a hole, a step), {lock} with `--dof-locks` in a fit that does not start from this one"
             )
         }
         PART_NOT_SCANNED => format!(

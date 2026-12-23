@@ -37,5 +37,9 @@ fid-geo-ooc = { path = "../fid-geo-ooc", default-features = false }
 # in Cargo.lock. The kernel only sees an abstract block store.
 tempfile = "3"
 
+[dev-dependencies]
+# Every doubt that an alignment can have needs a sentence here.
+fid-align = { path = "../fid-align" }
+
 [lints]
 workspace = true

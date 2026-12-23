@@ -190,7 +190,8 @@ fn doubt(code: &str) -> String {
             "The scan has too few points to tell whether it lies on the right faces of the part.".to_owned()
         }
         fid_align::doubts::CAN_SLIDE => {
-            "The scan can slide on the part in one direction, so its position along it is not determined.".to_owned()
+            "The scan can move along the part and fit about as well, so its position that way is not determined."
+                .to_owned()
         }
         fid_align::doubts::WEAKLY_HELD => {
             "The points hardly hold the part in one direction, so its position in that direction says little."
@@ -207,6 +208,24 @@ fn doubt(code: &str) -> String {
         }
         fid_align::doubts::COVERS_PART => {
             "The scan covers a small part of the reference, which can fit in several places.".to_owned()
+        }
+        fid_align::doubts::PART_NOT_SCANNED => {
+            "Some of the reference has no points of the scan: it was not scanned, or is missing on the part.".to_owned()
+        }
+        fid_align::doubts::NOT_TRIED => {
+            "Nobody tried whether the part also lies elsewhere, so a wrong place that fits well does not show."
+                .to_owned()
+        }
+        fid_align::doubts::SYMMETRIC => {
+            "The part looks the same in another place, so the scan cannot tell which way round it lies.".to_owned()
+        }
+        fid_align::doubts::FEW_POINTS => "Its position in one direction rests on few of the points.".to_owned(),
+        fid_align::doubts::HELD_BY_LOCK => {
+            "Only a lock holds the part in one direction, and no point of the scan does.".to_owned()
+        }
+        fid_align::doubts::FEW_DIRECTIONS => {
+            "Too few of the points show which way the faces look, so only their distances speak for the place."
+                .to_owned()
         }
         "fits_another_way" => {
             "The part fits in another way about as well, so good distances do not show that this one is right."
@@ -715,6 +734,15 @@ mod tests {
         ];
         assert_eq!(all.len(), starts.len());
         assert!(all.iter().zip(starts).all(|(said, start)| said.starts_with(start)), "{all:?}");
+    }
+
+    #[test]
+    fn every_doubt_about_an_alignment_has_words() {
+        for code in fid_align::doubts::every().chain(["actual_not_an_input", "alignment_without_inputs"]) {
+            let said = doubt(code);
+            assert!(!said.contains(code) && !said.contains("does not know") && said.ends_with('.'), "{code}: {said}");
+        }
+        assert!(doubt("new").contains("does not know: new"));
     }
 
     #[test]

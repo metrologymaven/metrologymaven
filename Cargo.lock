@@ -3223,6 +3223,7 @@ dependencies = [
 name = "fid-scan-cmd"
 version = "0.0.1"
 dependencies = [
+ "fid-align",
  "fid-canon",
  "fid-dep",
  "fid-fit-cmd",
