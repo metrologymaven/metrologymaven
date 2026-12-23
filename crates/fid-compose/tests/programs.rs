@@ -32,7 +32,13 @@ fn both_roots(base: &Path) -> Roots {
     let row = |id: &str, kind: &str, path: &Path| {
         obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
     };
-    Roots::from_value(&CValue::Arr(vec![row("work", "export", base), row("in", "import", &input)])).unwrap()
+    let mut all = vec![row("work", "export", base), row("in", "import", &input)];
+    // A disk of its own, in the tests that have one.
+    let small = base.join("small");
+    if small.is_dir() {
+        all.push(row("small", "export", &small));
+    }
+    Roots::from_value(&CValue::Arr(all)).unwrap()
 }
 
 /// A session on the project: a person's when `human`, else a script's.
@@ -268,9 +274,13 @@ fn uuids(v: &CValue, out: &mut Vec<String>) {
 
 /// The IDs of the mesh elements of the project, in order.
 fn meshes(t: &mut Track) -> Vec<String> {
+    of_type(t, "geo.mesh")
+}
+
+fn of_type(t: &mut Track, kind: &str) -> Vec<String> {
     let CValue::Obj(tree) = done(send(t, "project.list_elements@1", obj(&[]))) else { panic!() };
     let CValue::Arr(all) = &tree["elements"] else { panic!() };
-    all.iter().filter(|e| text(e, "type") == "geo.mesh").map(|e| text(e, "id")).collect()
+    all.iter().filter(|e| text(e, "type") == kind).map(|e| text(e, "id")).collect()
 }
 
 /// The review's case: the recording imports a mesh, works on it and exports it. A run on a second
@@ -4367,6 +4377,91 @@ fn a_name_that_a_parameter_gives_follows_the_rules_of_a_resume() {
     std::fs::rename(base.join("B.html"), base.join("B-of-somebody.html")).unwrap();
     assert_eq!(states(&resume(&base)), ["succeeded", "succeeded"]);
     assert!(words_of(&std::fs::read(base.join("B.html")).unwrap()).contains("0.0345"));
+}
+
+/// A disk of 64 KiB at `at`, for as long as it is held. `None` where this user may not make one.
+#[cfg(target_os = "linux")]
+struct SmallDisk(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl SmallDisk {
+    fn sudo(args: &[&str]) -> bool {
+        let run = |c: &mut std::process::Command| c.output().is_ok_and(|o| o.status.success());
+        run(std::process::Command::new(args[0]).args(&args[1..]))
+            || run(std::process::Command::new("sudo").arg("-n").args(args))
+    }
+
+    fn at(at: std::path::PathBuf) -> Option<SmallDisk> {
+        std::fs::create_dir_all(&at).unwrap();
+        let place = at.to_str().unwrap();
+        SmallDisk::sudo(&["mount", "-t", "tmpfs", "-o", "size=64k,mode=777", "tmpfs", place]).then_some(SmallDisk(at))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        SmallDisk::sudo(&["umount", self.0.to_str().unwrap()]);
+    }
+}
+
+/// D-125, 15: every export that a program can have says `internal/storage` on a full disk, by which a batch that is
+/// resumed measures the part again, and leaves nothing behind. With space it writes.
+#[cfg(target_os = "linux")]
+#[test]
+fn every_export_says_that_the_disk_is_full() {
+    let base = two_parts("programs-small-disk");
+    let Some(small) = SmallDisk::at(base.join("small")) else {
+        assert!(std::env::var_os("FID_NEEDS_SMALL_DISK").is_none(), "this user may not mount a disk");
+        eprintln!("NOT TRIED: this user may not mount a disk");
+        return;
+    };
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+    let mut t = open(&base, true);
+    let project = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
+    let things = shared_things(&mut t, &[("$PROJ".to_string(), project)]);
+    std::fs::write(
+        base.join("in/k.dfq"),
+        "K0100 1\nK1001 BRACKET\nK1900 source_software=C 1\nK2001/1 A\nK2142/1 mm\nK0001/1/1 1,5\n",
+    )
+    .unwrap();
+    let part = [("create_missing", CValue::Bool(true)), ("source", s("root:in/k.dfq"))];
+    go(&mut t, "import.results_aqdef@1", &part);
+    let qif = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/qif/json/cmd/ok.json");
+    std::fs::copy(qif, base.join("in/qif.json")).unwrap();
+    go(&mut t, "import.qif_json@1", &[("source", s("root:in/qif.json"))]);
+    let document = of_type(&mut t, "qif.document").remove(0);
+    let files = || all_files(&small.0).len();
+    let exports = ARGUMENTS.iter().filter(|(c, _)| c.starts_with("export.") || c.starts_with("report.export_"));
+    let mut tried = 0;
+    for (name, args) in exports {
+        // The full disk is a root of its own, whose names have no placeholder outside of a run.
+        let args = args.replace("root:work", "root:small").replace("{run}", "x");
+        let args = if *name == "export.qif_json" { args.replace("$E", &document) } else { args };
+        let ask = given(&args, &things);
+        // This one writes into a folder that has to be there.
+        if *name == "export.results_piweb" {
+            std::fs::create_dir(small.0.join("x")).unwrap();
+        }
+        std::fs::write(small.0.join("fill"), vec![1; 64 << 10]).unwrap();
+        let e = send(&mut t, &format!("{name}@1"), ask.clone());
+        let why = (detail(&e, "bus_code"), detail(&e, "bus_reason"));
+        assert_eq!(why, (Some("internal".into()), Some("storage".into())), "{name}: {e:?}");
+        assert_eq!(files(), 1, "{name}");
+        std::fs::remove_file(small.0.join("fill")).unwrap();
+        done(send(&mut t, &format!("{name}@1"), ask));
+        assert!(files() > 0, "{name}");
+        for file in std::fs::read_dir(&small.0).unwrap().map(|e| e.unwrap().path()) {
+            if file.is_dir() {
+                std::fs::remove_dir_all(file).unwrap()
+            } else {
+                std::fs::remove_file(file).unwrap()
+            }
+        }
+        tried += 1;
+    }
+    assert!(tried >= 9, "{tried}");
 }
 
 /// D-125, 13: the commands that need no word about their calculation are commands of a program whose registry row
