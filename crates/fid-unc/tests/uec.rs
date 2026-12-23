@@ -451,7 +451,11 @@ fn a_declaration_counts_the_same_whoever_makes_it() {
     assert!(!warned(&first));
     // An uncertainty typed as um that was meant as mm.
     let slipped = format!("{:?}", at(&w.declare(&of("C-R2", "0.005")).unwrap(), "warnings"));
-    assert!(slipped.contains("0.000005 mm is smaller than length measuring machines reach"), "{slipped}");
+    assert!(
+        slipped
+            .contains("0.000005 mm is smaller than length measuring machines reach. That is right for a gauge block"),
+        "{slipped}"
+    );
     let second = script(&mut w, "C-R0", "0.1");
     assert_eq!(text(&second, "supersedes"), text(&first, "statement_digest"));
     let e = w.read(EXPLAIN_RESULT, r#"{"result":"R0"}"#).unwrap();

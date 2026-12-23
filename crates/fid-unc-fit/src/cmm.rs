@@ -30,6 +30,8 @@ pub const LENGTH_TERM: [&str; 3] = ["E0,MPE", "2_2009.3.6", "ISO 10360-2:2009, 3
 /// The size error of the single-stylus test.
 pub const SIZE_TERM: [&str; 3] = ["P_Size.SS,MPE", "5_2020.3.24", "ISO 10360-5:2020, 3.24"];
 
+/// The second length that the limit is shown for, in metres.
+const FAR: f64 = 1.0;
 const INDICATION: &str = "indication";
 /// The kind of the indication: a value below zero is refused for it (`fid_unc::inputs::UNSIGNED_LENGTH`), because the
 /// limit would shrink.
@@ -49,6 +51,11 @@ const LEAST: f64 = 0.1;
 /// Smallest limit at [`SHOWN_AT`] and smallest size error, in metres, that raise no doubt [unverified].
 const BEST: f64 = 3e-7;
 const LEAST_SIZE: f64 = 2e-7;
+/// Smallest growth, in metres for each metre, that raises no doubt: a part of the expansion of a scale for one hundredth
+/// of a degree [unverified].
+const LEAST_GROWTH: f64 = 1e-7;
+/// Largest repeatability and size error, in metres, that raise no doubt [unverified].
+const POOR: f64 = 5e-5;
 
 const CLAIM: &str = "The limits are those of the datasheet and the machine is taken to keep them. That is a claim of the maker and no measurement; a report of the last check of this machine says more.";
 const EVEN: &str =
@@ -117,6 +124,13 @@ impl LengthError {
             return Err("write a decimal point and no comma");
         }
         let s = ["(Linmm)", ",Linmm"].iter().find_map(|remark| s.strip_suffix(remark)).unwrap_or(s);
+        // Said before a missing unit, which would be the wrong cause.
+        if s.ends_with("Linm)") || s.ends_with(",Linm") || s.ends_with("/m") {
+            return Err("give the growth for L in mm: 3 um for each metre are L/333, or 3L/1000");
+        }
+        if s.ends_with("UM") || s.ends_with("MM") {
+            return Err("write the unit in small letters, um or mm");
+        }
         let (s, behind) = unit_behind(s);
         let s = ["\u{b1}", "+-", "+/-"].iter().find_map(|sign| s.strip_prefix(sign)).unwrap_or(s);
         let s = s.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(s);
@@ -303,11 +317,14 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
         format!("{symbol} ({clause}) = {limit}: rectangular within the limit, provisional")
     };
     let at = e0.at(SHOWN_AT);
+    let far = if e0.slope > 0.0 { format!(" and at {} +-{}", mm(FAR), mm(e0.at(FAR))) } else { String::new() };
     let mut terms = vec![
-        format!("at {} the length error is +-{}; compare that with the datasheet", mm(SHOWN_AT), mm(at)),
+        format!("at {} the length error is +-{}{}; compare that with the datasheet", mm(SHOWN_AT), mm(at), far),
         term(LENGTH_TERM, &e0.to_string()),
     ];
     terms.extend(size.map(|p| term(SIZE_TERM, &mm(p))));
+
+    terms.push(format!("repeatability: a standard uncertainty of {} as stated", mm(u_repeat)));
 
     let semver = said("semver")?.unwrap_or(DEFAULT_SEMVER);
     let source = obj([
@@ -344,6 +361,20 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
             doubts.push(format!(
                 "A {what} of {} is smaller than all but the best machines in a laboratory have. Check the unit of the datasheet, mm or um",
                 mm(limit)
+            ));
+        }
+    }
+    if e0.slope > 0.0 && e0.slope < LEAST_GROWTH {
+        doubts.push(format!(
+            "The length error grows by only {} for each metre, which no such machine reaches. Check the L part of the datasheet: L is in mm, so L/333 are 0.003 mm for each metre",
+            mm(e0.slope)
+        ));
+    }
+    for (what, u) in [("repeatability", Some(u_repeat)), ("size error", size)] {
+        if let Some(u) = u.filter(|u| *u > POOR) {
+            doubts.push(format!(
+                "A {what} of {} is a lot for a coordinate measuring machine. Check its unit: a number without one is in metres",
+                mm(u)
             ));
         }
     }
@@ -430,6 +461,9 @@ mod tests {
             ("1.5 + L/333", "the unit is missing"),
             ("1.5 + L/333 (L in mm)", "the unit is missing"),
             ("0.5 um + L/333 mm", "two units"),
+            ("1.5 + L/333 um (L in m)", "for L in mm"),
+            ("1.5 um + 3 um/m", "for L in mm"),
+            ("1.5 + L/333 UM", "small letters"),
         ] {
             assert!(LengthError::parse(s).unwrap_err().contains(why), "{s}");
         }

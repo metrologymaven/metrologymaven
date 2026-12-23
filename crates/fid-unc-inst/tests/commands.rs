@@ -101,6 +101,7 @@ fn too_good(handle: &str) -> Option<Vec<u8>> {
     let (name, params) = match handle {
         "slipped.json" => ("slipped", slipped),
         "noise.json" => ("noise", noise),
+        "coarse.json" => ("coarse", r#"{"name":"mpe_e_a","unit":"mm","value":"1500"}"#),
         _ => return None,
     };
     let head = r#"{"device_class":"cmm","kind":"spec_derived","schema":"instrument-model/v1","source":"invented""#;
@@ -768,7 +769,13 @@ fn derive_stores_the_model_and_replays_identically() {
     let mut w = World::new();
     let done = w.derive(&a, false, DERIVE).unwrap();
     assert_eq!((done.model.as_str(), done.outcome.as_str(), done.draft_map), (EXAMPLE, "stored", false));
-    assert_eq!(done.lengths, ["mpe_ex_l: at 100 mm the limit is +-0.0018 mm", "mpe_ex_p: the limit is +-0.0019 mm"]);
+    assert_eq!(
+        done.lengths,
+        [
+            "mpe_ex_l: at 100 mm the limit is +-0.0018 mm and at 1000 mm +-0.004503 mm",
+            "mpe_ex_p: the limit is +-0.0019 mm"
+        ]
+    );
     assert!(done.doubts.is_empty());
     assert_eq!(w.journal.entries.len(), 1);
     assert_eq!(w.derive(&a, false, DERIVE).unwrap().outcome.as_str(), "already_stored");
@@ -831,6 +838,8 @@ fn a_model_that_is_too_good_says_so() {
     let mut w = World::new();
     for (file, line, doubt) in [
         ("slipped.json", "mpe_e: at 100 mm the limit is +-0.000022 mm", "a limit of 0.000022 mm is smaller"),
+        ("slipped.json", "at 1000 mm", "a growth of less than 0.0001 mm for each metre"),
+        ("coarse.json", "mpe_e: the limit is +-1500 mm", "a limit of 1500 mm is more than"),
         ("noise.json", "noise: 0 mm with a standard uncertainty of 0.0000015 mm", "0.000003 mm is smaller"),
     ] {
         let told = text(&w.import(&a, file).unwrap());

@@ -27,7 +27,7 @@ const MAP: &str = r#"{"schema":"colmap@1","id":"example.results","version":"1.0.
 {"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false},{"field":"nominal","header":"nominal","required":false}]}"#;
 
 /// A coordinate, and two deviations from a nominal length.
-const FILE: &str = "characteristic_id;actual;unit;lsl;usl;nominal\nX1;-300.001;mm;-301;-299;-300\nX2;0.004;mm;-0.005;0.005;\nX3;0.004;mm;0.001;0.005;300\nX4;0.004;mm;-0.005;;\nX5;300.001;mm;-0.01;0.01;300\nX6;20000.001;mm;19999;20001;20000\n";
+const FILE: &str = "characteristic_id;actual;unit;lsl;usl;nominal\nX1;-300.001;mm;-301;-299;-300\nX2;0.004;mm;-0.005;0.005;\nX3;0.004;mm;0.001;0.005;300\nX4;0.004;mm;-0.005;;\nX5;300.001;mm;-0.01;0.01;300\nX6;20000.001;mm;19999;20001;20000\nX7;300.001;mm;-0.01;0.01;\n";
 
 fn s(t: &str) -> CValue {
     CValue::Str(t.into())
@@ -855,8 +855,13 @@ fn from_a_datasheet_to_the_uncertainty_of_a_length() {
     near(number(&made, &["limit"]), limit(300.0), 1e-12);
     near(number(&made, &["u"]), u(300.0), 1e-12);
     let terms = texts(&made, "terms");
-    assert!(terms.len() == 2 && terms[1].contains("ISO 10360-2:2009, 3.6") && terms[1].contains("provisional"));
-    assert!(terms[0].contains("at 100 mm the length error is +-0.0018 mm"), "{terms:?}");
+    assert!(
+        terms.len() == 3
+            && terms[2].contains("a standard uncertainty of 0.0002 mm")
+            && terms[1].contains("ISO 10360-2:2009, 3.6")
+            && terms[1].contains("provisional")
+    );
+    assert!(terms[0].contains("at 100 mm the length error is +-0.0018 mm and at 1000 mm +-0.004503 mm"), "{terms:?}");
     assert!(texts(&made, "doubts").is_empty());
 
     std::fs::write(p.0.join("map.json"), MAP).unwrap();
@@ -905,6 +910,15 @@ fn a_datasheet_that_says_too_little_is_refused() {
     let coarse = p.done(false, CMM, &datasheet("0.02 + L/50000 mm", "length", &[]));
     assert!(texts(&coarse, "terms")[0].contains("at 100 mm the length error is +-0.022 mm"), "{coarse:?}");
     assert!(texts(&coarse, "doubts").is_empty());
+    // The growth alone in the wrong unit is hardly seen at 100 mm, and a repeatability in mm not at all.
+    let doubts = |e0: &str, repeat: f64| {
+        let mut ask = datasheet(e0, "length", &[]);
+        ask.iter_mut().filter(|(k, _)| *k == "u_repeat").for_each(|(_, v)| *v = n(repeat));
+        texts(&p.done(false, CMM, &ask), "doubts").join(" ")
+    };
+    assert!(doubts("1.5 + L/333000 um", 2e-7).contains("grows by only 0.000003003 mm for each metre"));
+    assert!(doubts("1.5 + L/333 um", 2e-4).contains("A repeatability of 0.2 mm is a lot"));
+    assert_eq!(doubts("1.5 + L/333 um", 2e-7), "");
     let fine = p.done(false, CMM, &datasheet("0.2 + L/50000 um", "diameter", &[("p_size", n(1.9e-9))]));
     let doubts = texts(&fine, "doubts").join(" ");
     assert!(doubts.contains("A length error of 0.0002") && doubts.contains("A size error of 0.0000019 mm"), "{doubts}");
@@ -933,7 +947,7 @@ fn a_datasheet_that_says_too_little_is_refused() {
     p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
     let bind = [
         ("model", member("reference")),
-        ("chars", CValue::Arr(["X1", "X2", "X3", "X4", "X5"].map(s).to_vec())),
+        ("chars", CValue::Arr(["X1", "X2", "X3", "X4", "X5", "X7"].map(s).to_vec())),
         ("map", member("map")),
     ];
     p.done(true, "unc.bind_model@1", &bind);
@@ -944,6 +958,8 @@ fn a_datasheet_that_says_too_little_is_refused() {
     }
     // The whole length, with its tolerances as deviations. Every answer says what the value is taken for.
     assert!(texts(&made, "assumptions").iter().any(|a| a.contains("the whole length")));
+    // Without a nominal value the limits are known for deviations because the value is far outside them.
+    p.done(false, "unc.propagate_auto@1", &[("result", s("X7")), ("seed", n(7.0))]);
     let got = p.done(false, "unc.propagate_auto@1", &[("result", s("X5")), ("seed", n(7.0))]);
     let u = |a: f64| ((a * a + 1.9 * 1.9) / 3.0 + 0.04).sqrt() * 1e-6;
     near(number(&got, &["uncertainty", "u_std"]), ((1.5 + 300.0 / 333.0_f64).powi(2) / 3.0 + 0.04).sqrt() * 1e-6, 0.01);
