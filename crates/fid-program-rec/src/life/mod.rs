@@ -26,17 +26,14 @@
 //!   [`LifeStore::frozen_bytes`] into the project draft.
 //! - [`command`]: the ten commands `program.{register,unregister,release,deprecate,open_draft}@1`
 //!   and `script.{...}@1`, with their CLI and MCP entry points. `register`, `unregister` and
-//!   `open_draft` are W2; `release` and `deprecate` are W3, `human_only` and request-only on
-//!   MCP.
+//!   `open_draft` are W2; `release` and `deprecate` are W3.
 //! - [`event`]: the journal event of a transition; [`mod@replay`]: exact replay.
 //! - [`bundle`]: the canonical form of a script bundle.
 //!
 //! **Who may do what.** The principal is the bus-derived [`fid_bus::principal::Principal`];
-//! no parameter names or changes its kind. `release` and `deprecate` run only for a `human`
-//! principal (the bus class check for W3, then the kind itself). A person writes lifecycle
-//! state only off agent branches; every non-human principal (agent, script, service, device,
-//! system) writes it only on an agent branch `agent/<client>/<n>`. Every refusal commits
-//! nothing.
+//! no parameter names or changes its kind. A person, an agent and a script may do every step (decision
+//! D-072), each on the branch where the bus lets it write; the event and the entry name who did it. Every
+//! refusal commits nothing.
 //!
 //! **Durable content.** A `register` event carries the frozen canonical bytes themselves
 //! ([`LifeEvent::content`]), so the journal holds every version's bytes and [`replay()`]
@@ -63,8 +60,8 @@ pub mod replay;
 
 pub use bundle::ScriptBundle;
 pub use command::{
-    cli_params, declarations, invoke_cli, invoke_mcp, mcp_params, Drafts, LifeCall, LifeCtx, LifeJournal, LifeRequest,
-    LifeRequests, LifeResult, McpReply, ProgramLifeParams, ScriptLifeParams, Verb,
+    cli_params, declarations, invoke_cli, invoke_mcp, mcp_params, Drafts, LifeCall, LifeCtx, LifeJournal, LifeResult,
+    ProgramLifeParams, ScriptLifeParams, Verb,
 };
 pub use event::LifeEvent;
 pub use replay::{replay, LifeReplayed, ReplayedLifecycle};
@@ -120,9 +117,9 @@ pub enum LifeState {
     Draft,
     /// Frozen and identified by its digest; usable, not yet released.
     Registered,
-    /// Released by a person; immutable.
+    /// Released; immutable.
     Released,
-    /// Deprecated by a person; bytes and run records unchanged.
+    /// Deprecated; bytes and run records unchanged.
     Deprecated,
 }
 
@@ -228,7 +225,7 @@ pub enum RunGate {
         /// `registered` or `released`.
         state: LifeState,
     },
-    /// A deprecated version: new runs are refused unless a person overrides (REQ-AUTO.REC-009,
+    /// A deprecated version: new runs are refused unless the caller overrides (REQ-AUTO.REC-009,
     /// enforced by `AUTO.RUN.BIND`).
     Deprecated {
         /// The version number.
@@ -248,10 +245,9 @@ pub enum LifeError {
         /// Static reason.
         reason: &'static str,
     },
-    /// `policy_refused{reason}`: the principal or the branch may not run this command.
+    /// `policy_refused{reason}`: this principal may not run the command.
     PolicyRefused {
-        /// Bus policy reason (`class_forbidden`, `human_only`) or `agent_branch` (a person on
-        /// an agent branch) or `not_agent_branch` (a non-human off its agent branch).
+        /// Bus policy reason (`class_forbidden`).
         reason: &'static str,
     },
     /// `artifact_not_found{artifact}`.
@@ -300,11 +296,6 @@ pub enum LifeError {
         /// Display-safe reason from the journal seam.
         reason: String,
     },
-    /// `request_failed{reason}`: an MCP request could not be filed.
-    RequestFailed {
-        /// Display-safe reason from the request seam.
-        reason: String,
-    },
     /// `internal{reason}`.
     Internal {
         /// Static reason.
@@ -330,7 +321,6 @@ impl LifeError {
             LifeError::UnadoptedVersion { .. } => "unadopted_version",
             LifeError::Conflict { .. } => "conflict",
             LifeError::Journal { .. } => "journal",
-            LifeError::RequestFailed { .. } => "request_failed",
             LifeError::Internal { .. } => "internal",
         }
     }
@@ -362,7 +352,6 @@ impl fmt::Display for LifeError {
             LifeError::UnadoptedVersion { version } => write!(f, "unadopted_version: {version}"),
             LifeError::Conflict { detail } => write!(f, "conflict: {detail}"),
             LifeError::Journal { reason } => write!(f, "journal: {reason}"),
-            LifeError::RequestFailed { reason } => write!(f, "request_failed: {reason}"),
             LifeError::Internal { reason } => write!(f, "internal: {reason}"),
         }
     }

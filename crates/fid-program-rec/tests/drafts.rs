@@ -346,7 +346,7 @@ fn the_fold_keeps_authors_and_refuses_forged_entries() {
     let late = event(IMPORT_DRAFT, late.to_value().unwrap());
     assert!(fold(&twice, &[(20, good.clone()), (21, late)]).unwrap_err().contains("another state"));
 
-    // A release that no registration came before, a script's release, and a person's on another
+    // A release that no registration came before, a service's release, and a person's on another
     // branch than the entry's.
     let release = |branch: &str| {
         let digest = draft.after.as_str();
@@ -365,7 +365,7 @@ fn the_fold_keeps_authors_and_refuses_forged_entries() {
     };
     let run = |kind, branch| fold(&by_kind(kind), &[(20, good.clone()), (21, release(branch))]).unwrap_err();
     assert!(run(PrincipalKind::Human, "main").contains("illegal_transition"));
-    assert!(run(PrincipalKind::Script, "main").contains("may not make this change"));
+    assert!(run(PrincipalKind::Service, "main").contains("may not make this change"));
     assert!(run(PrincipalKind::Human, "other").contains("may not make this change"));
 }
 

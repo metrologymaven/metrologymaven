@@ -1,21 +1,17 @@
-//! `program.adopt_steps@1` and `script.adopt_version@1` (W2, `human_only: true`, D-031),
+//! `program.adopt_steps@1` and `script.adopt_version@1` (W2, D-072),
 //! declared with the registry macros, with their CLI and MCP entry points.
 //!
 //! CLI: `fid program adopt-steps --program <P> (--steps <S1>[,<S2>..] | --all-unadopted)
 //! --reviewed-digest <sha256:..> [--json]` and `fid script adopt-version --script <X>
 //! --version-digest <sha256:..> [--json]`.
 //!
-//! MCP tools `program_adopt_steps` and `script_adopt_version` are **request-only**: an agent may
-//! ask a person to adopt, and the tool never adopts. [`invoke_mcp`] reads the parameters
-//! strictly (`bad_params` on any unknown key, such as a `kind` or `principal` field), then
-//! always returns `policy_refused`: `human_only` for a non-human principal, `request_only` for
-//! a person, who adopts through the CLI or the GUI.
+//! MCP tools `program_adopt_steps` and `script_adopt_version`: [`invoke_mcp`] reads the parameters strictly
+//! (`bad_params` on any unknown key, such as a `kind` or `principal` field) and adopts.
 //!
-//! Every handler checks the caller before anything else: the bus class check
-//! ([`fid_bus::policy::class::authorise_class`]) against the command's own declared
-//! definition, and then, independently, that the bus-derived principal kind is `human`. Any
-//! other kind (agent, script, service, device, system) is `policy_refused`. The kind is read
-//! from the [`Principal`] in the context; no parameter can name or change it.
+//! Every handler first runs the bus class check ([`fid_bus::policy::class::authorise_class`]) against the
+//! command's own declared definition, and then lets a person, an agent and a script pass: a service, a device
+//! and the system review nothing (`policy_refused`). The event names who adopted, as the bus derived it ([`Principal`]); no parameter
+//! can name or change that.
 //!
 //! A refused or failing command changes nothing: all checks run on a read-only view of the
 //! store, then the event is committed to the journal, and only after a successful commit are
@@ -23,10 +19,10 @@
 
 use super::event::AdoptEvent;
 use super::{
-    is_person, step_contents, AdoptError, ProvenanceStore, ScriptId, Target, ADOPT_STEPS_COMMAND,
+    may_adopt, step_contents, AdoptError, ProvenanceStore, ScriptId, Target, ADOPT_STEPS_COMMAND,
     ADOPT_VERSION_COMMAND, UUID7_PATTERN,
 };
-use fid_bus::principal::Principal;
+use fid_bus::principal::{Principal, PrincipalRef};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_program::{Program, Uuid7, MAX_STEPS};
 use fid_registry::{fid_command, fid_commands, CommandDef, FidSchema};
@@ -225,7 +221,7 @@ pub(crate) struct Prepared {
 pub(crate) fn prepare_steps(
     store: &ProvenanceStore,
     programs: &dyn Programs,
-    human: &str,
+    by: &PrincipalRef,
     program: &str,
     selection: Selection<'_>,
     reviewed_digest: &str,
@@ -279,14 +275,14 @@ pub(crate) fn prepare_steps(
         .map(|s| contents.get(s).map(|c| (target(*s), *c)))
         .collect::<Option<Vec<_>>>()
         .ok_or(AdoptError::Internal { reason: "step without content" })?;
-    let event = AdoptEvent::Steps { human: human.to_owned(), program: id, steps, program_digest: current };
+    let event = AdoptEvent::Steps { by: by.clone(), program: id, steps, program_digest: current };
     Ok(Prepared { event, contents, digest: current })
 }
 
 /// Runs every check of a script version adoption against a read-only store.
 pub(crate) fn prepare_version(
     store: &ProvenanceStore,
-    human: &str,
+    by: &PrincipalRef,
     script: &str,
     version_digest: &str,
 ) -> Result<Prepared, AdoptError> {
@@ -299,32 +295,27 @@ pub(crate) fn prepare_version(
     if !store.is_unadopted(&target, &version) {
         return Err(AdoptError::NothingToAdopt { target: target.to_string() });
     }
-    let event = AdoptEvent::Version { human: human.to_owned(), script, version_digest: version };
+    let event = AdoptEvent::Version { by: by.clone(), script, version_digest: version };
     Ok(Prepared { event, contents: vec![(target, version)], digest: version })
 }
 
 /// Appends the adoptions of a prepared event, in journal entry `entry`. Only after a
 /// successful journal commit, or inside replay's comparison-only copy.
 pub(crate) fn apply(store: &mut ProvenanceStore, prepared: &Prepared, entry: u64) {
-    let human = prepared.event.human();
+    let by = prepared.event.by();
     for (target, content) in &prepared.contents {
-        store.record_adoption(target.clone(), *content, human, prepared.digest, entry);
+        store.record_adoption(target.clone(), *content, by, prepared.digest, entry);
     }
 }
 
-/// The caller check: the bus class rule for `def` (D-031 `human_only`), then the principal
-/// kind itself. Both must allow; anything that is not a `human` principal is refused.
-fn require_person(principal: &Principal, def: &CommandDef) -> Result<(), AdoptError> {
-    if !def.human_only {
-        // The declarations below set it; a definition without it is a bug, fail closed.
-        return Err(AdoptError::PolicyRefused { reason: "human_only" });
-    }
+/// The caller check: the bus class rule for `def`. A person, an agent and a script may adopt (decision D-072).
+fn authorise(principal: &Principal, def: &CommandDef) -> Result<(), AdoptError> {
     fid_bus::policy::class::authorise_class(principal, def)
         .map_err(|e| AdoptError::PolicyRefused { reason: e.reason() })?;
-    if is_person(principal.kind()) {
+    if may_adopt(principal.kind()) {
         Ok(())
     } else {
-        Err(AdoptError::PolicyRefused { reason: "human_only" })
+        Err(AdoptError::PolicyRefused { reason: "class_forbidden" })
     }
 }
 
@@ -341,9 +332,9 @@ fn commit(ctx: &mut AdoptCtx<'_>, prepared: &Prepared) -> Result<(), AdoptError>
     id = "program.adopt_steps",
     major = 1,
     title = "Adopt program steps",
-    description = "A person adopts agent-authored steps of a draft program after reviewing it, so the program can be released. Human principals only; agents may request it.",
+    description = "Vouches for steps of a draft program that nobody has vouched for yet, after a review, so the program can be released. The record names who did.",
     side_effect = W2,
-    mcp_projection = RequestOnly,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -353,14 +344,13 @@ fn commit(ctx: &mut AdoptCtx<'_>, prepared: &Prepared) -> Result<(), AdoptError>
     algorithms = [],
     exposure = [Cli, Mcp, Gui],
     lifecycle(state = "active", since = "2026-11-19"),
-    human_only = true,
     web = Available,
 )]
 pub fn adopt_steps(ctx: &mut AdoptCtx<'_>, params: AdoptStepsParams) -> Result<AdoptStepsResult, AdoptError> {
-    require_person(ctx.principal, &__fid_command_adopt_steps().def)?;
+    authorise(ctx.principal, &__fid_command_adopt_steps().def)?;
     let selection = selection(&params)?;
-    let human = ctx.principal.id().as_str().to_owned();
-    let prepared = prepare_steps(ctx.store, ctx.programs, &human, &params.program, selection, &params.reviewed_digest)?;
+    let by = ctx.principal.reference();
+    let prepared = prepare_steps(ctx.store, ctx.programs, &by, &params.program, selection, &params.reviewed_digest)?;
     commit(ctx, &prepared)?;
     let adopted = match &prepared.event {
         AdoptEvent::Steps { steps, .. } => steps.iter().map(Uuid7::to_string).collect(),
@@ -373,9 +363,9 @@ pub fn adopt_steps(ctx: &mut AdoptCtx<'_>, params: AdoptStepsParams) -> Result<A
     id = "script.adopt_version",
     major = 1,
     title = "Adopt script version",
-    description = "A person adopts an agent-authored script version as a whole, so it can be released. Human principals only; agents may request it.",
+    description = "Vouches for a script version as a whole after a review, so it can be released. The record names who did.",
     side_effect = W2,
-    mcp_projection = RequestOnly,
+    mcp_projection = Exposed,
     determinism = D0,
     idempotency = None,
     fs_effect = None,
@@ -385,13 +375,12 @@ pub fn adopt_steps(ctx: &mut AdoptCtx<'_>, params: AdoptStepsParams) -> Result<A
     algorithms = [],
     exposure = [Cli, Mcp, Gui],
     lifecycle(state = "active", since = "2026-11-19"),
-    human_only = true,
     web = Available,
 )]
 pub fn adopt_version(ctx: &mut AdoptCtx<'_>, params: AdoptVersionParams) -> Result<AdoptVersionResult, AdoptError> {
-    require_person(ctx.principal, &__fid_command_adopt_version().def)?;
-    let human = ctx.principal.id().as_str().to_owned();
-    let prepared = prepare_version(ctx.store, &human, &params.script, &params.version_digest)?;
+    authorise(ctx.principal, &__fid_command_adopt_version().def)?;
+    let by = ctx.principal.reference();
+    let prepared = prepare_version(ctx.store, &by, &params.script, &params.version_digest)?;
     commit(ctx, &prepared)?;
     Ok(AdoptVersionResult { adopted: true })
 }
@@ -417,20 +406,20 @@ pub(crate) fn plan(
     params: &CValue,
 ) -> Result<(AdoptEvent, CValue), AdoptError> {
     let CValue::Obj(o) = params else { return Err(AdoptError::bad("params is not an object")) };
-    let human = principal.id().as_str();
+    let by = &principal.reference();
     if command == ADOPT_STEPS_COMMAND {
-        require_person(principal, &__fid_command_adopt_steps().def)?;
+        authorise(principal, &__fid_command_adopt_steps().def)?;
         let p = steps_params(o)?;
-        let prepared = prepare_steps(store, programs, human, &p.program, selection(&p)?, &p.reviewed_digest)?;
+        let prepared = prepare_steps(store, programs, by, &p.program, selection(&p)?, &p.reviewed_digest)?;
         let adopted = match &prepared.event {
             AdoptEvent::Steps { steps, .. } => steps.iter().map(Uuid7::to_string).collect(),
             AdoptEvent::Version { .. } => Vec::new(),
         };
         return Ok((prepared.event, AdoptStepsResult { adopted }.to_value()));
     }
-    require_person(principal, &__fid_command_adopt_version().def)?;
+    authorise(principal, &__fid_command_adopt_version().def)?;
     let p = version_params(o)?;
-    let prepared = prepare_version(store, human, &p.script, &p.version_digest)?;
+    let prepared = prepare_version(store, by, &p.script, &p.version_digest)?;
     Ok((prepared.event, AdoptVersionResult { adopted: true }.to_value()))
 }
 
@@ -549,24 +538,20 @@ pub fn cli_params(args: &[&str]) -> Result<AdoptCall, AdoptError> {
 
 // ------------------------------------------------------------------ surfaces
 
-/// The MCP tools. Request-only: the parameters are read strictly (`bad_params` first, so a
-/// spoofed `kind` or `principal` field is refused as such), and then the call is always
-/// `policy_refused`. A non-human principal gets `human_only` (the class check); a person gets
-/// `request_only` and adopts through the CLI or the GUI. Nothing is journaled or adopted.
+/// The MCP tools: the parameters are read strictly (`bad_params` first, so a spoofed `kind` or `principal`
+/// field is refused as such), then the command runs.
 pub fn invoke_mcp(ctx: &mut AdoptCtx<'_>, tool: &str, raw: &[u8]) -> Result<Vec<u8>, AdoptError> {
-    let call = mcp_params(tool, raw)?;
-    let def = match call {
-        AdoptCall::Steps(_) => __fid_command_adopt_steps().def,
-        AdoptCall::Version(_) => __fid_command_adopt_version().def,
-    };
-    require_person(ctx.principal, &def)?;
-    Err(AdoptError::PolicyRefused { reason: "request_only" })
+    called(ctx, mcp_params(tool, raw)?)
+}
+
+fn called(ctx: &mut AdoptCtx<'_>, call: AdoptCall) -> Result<Vec<u8>, AdoptError> {
+    match call {
+        AdoptCall::Steps(p) => adopt_steps(ctx, p).map(|r| r.to_canonical_bytes()),
+        AdoptCall::Version(p) => adopt_version(ctx, p).map(|r| r.to_canonical_bytes()),
+    }
 }
 
 /// Runs `fid <args>` (see [`cli_params`]). Output is the canonical result JSON either way.
 pub fn invoke_cli(ctx: &mut AdoptCtx<'_>, args: &[&str]) -> Result<Vec<u8>, AdoptError> {
-    match cli_params(args)? {
-        AdoptCall::Steps(p) => adopt_steps(ctx, p).map(|r| r.to_canonical_bytes()),
-        AdoptCall::Version(p) => adopt_version(ctx, p).map(|r| r.to_canonical_bytes()),
-    }
+    called(ctx, cli_params(args)?)
 }

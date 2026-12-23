@@ -137,8 +137,8 @@ impl ProgramState {
         let bytes = to_canonical_bytes(event.body()).map_err(|_| refuse(meta, "no canonical form"))?;
         if adopt::is_adopt_command(kind) {
             let e = AdoptEvent::from_canonical_bytes(&bytes).map_err(|e| refuse(meta, e.0))?;
-            if meta.kind != PrincipalKind::Human || e.command() != kind {
-                return Err(refuse(meta, "an adoption is a person's"));
+            if meta.kind != e.by().kind || !adopt::may_adopt(meta.kind) || e.command() != kind {
+                return Err(refuse(meta, "the adoption names somebody else"));
             }
             let ProgramState { drafts, provenance, .. } = self;
             adopt::reapply(provenance, &InMap(drafts), &e, meta.seq).map_err(|e| refuse(meta, e))?;

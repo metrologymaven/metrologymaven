@@ -19,11 +19,11 @@ use fid_program_rec::adopt::{
     self, step_contents, AdoptCtx, AdoptEvent, AdoptJournal, Programs, ProvenanceStore, RecordedEntry, ScriptId,
     Target, SCRIPT_ID_PATTERN, UUID7_PATTERN,
 };
-use fid_program_rec::life::command::{context_types, is_agent_branch};
+use fid_program_rec::life::command::context_types;
 use fid_program_rec::life::{
     cli_params, declarations, invoke_cli, invoke_mcp, mcp_params, replay, transition_allowed, ArtifactId, CheckVerdict,
-    CheckerUnavailable, Drafts, LifeCtx, LifeError, LifeEvent, LifeJournal, LifeRequest, LifeRequests, LifeState,
-    LifeStore, McpReply, ProgramChecker, RunGate, ScriptBundle, Verb,
+    CheckerUnavailable, Drafts, LifeCtx, LifeError, LifeEvent, LifeJournal, LifeState, LifeStore, ProgramChecker,
+    RunGate, ScriptBundle, Verb,
 };
 use fid_registry::def::Projection;
 use fid_replay::ReplayOutcome;
@@ -180,16 +180,6 @@ impl AdoptJournal for Log {
     }
 }
 
-#[derive(Default)]
-struct Inbox(Vec<LifeRequest>);
-
-impl LifeRequests for Inbox {
-    fn file(&mut self, request: &LifeRequest) -> Result<String, String> {
-        self.0.push(request.clone());
-        Ok(format!("req-{}", self.0.len()))
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Checker {
     Pass,
@@ -213,7 +203,6 @@ struct World {
     prov: ProvenanceStore,
     project: Project,
     log: Log,
-    inbox: Inbox,
     checker: Checker,
 }
 
@@ -230,14 +219,7 @@ impl World {
         for p in &project.programs {
             wrote(&mut prov, p, p.program_id, &principal_as(&mut SessionTable::new(), PrincipalKind::Human, "bob"), 0);
         }
-        World {
-            store: LifeStore::new(),
-            prov,
-            project,
-            log: Log::default(),
-            inbox: Inbox::default(),
-            checker: Checker::Pass,
-        }
+        World { store: LifeStore::new(), prov, project, log: Log::default(), checker: Checker::Pass }
     }
 
     fn cli(&mut self, p: &Principal, branch: &str, args: &[&str]) -> Result<Vec<u8>, LifeError> {
@@ -249,12 +231,11 @@ impl World {
             provenance: &mut self.prov,
             checker: &self.checker,
             journal: &mut self.log,
-            requests: &mut self.inbox,
         };
         invoke_cli(&mut ctx, args)
     }
 
-    fn mcp(&mut self, p: &Principal, branch: &str, tool: &str, raw: &str) -> Result<McpReply, LifeError> {
+    fn mcp(&mut self, p: &Principal, branch: &str, tool: &str, raw: &str) -> Result<Vec<u8>, LifeError> {
         let mut ctx = LifeCtx {
             principal: p,
             branch,
@@ -263,7 +244,6 @@ impl World {
             provenance: &mut self.prov,
             checker: &self.checker,
             journal: &mut self.log,
-            requests: &mut self.inbox,
         };
         invoke_mcp(&mut ctx, tool, raw.as_bytes())
     }
@@ -568,11 +548,6 @@ fn deprecation_cannot_be_undone_by_reregistering_the_same_bytes() {
     assert_eq!(e.code(), "conflict");
     assert_eq!(a.store.run_gate(&id, &dg), RunGate::Deprecated { version: 1 });
     assert_eq!(a.store.versions(&id).len(), 1);
-    // Opening a draft is itself journaled and follows the branch rule.
-    assert_eq!(
-        a.mcp(&agent, MAIN, "program_open_draft", &raw).unwrap_err(),
-        LifeError::PolicyRefused { reason: "not_agent_branch" }
-    );
 }
 
 #[test]
@@ -591,46 +566,33 @@ fn conflict_on_a_wrong_expected_digest() {
 
 // ------------------------------------------------------------------ AC-3 and the caller rules
 
+/// D-072: an agent and a script register, release and withdraw like a person, and each event names who did.
 #[test]
-fn ac3_mcp_release_files_a_request_and_changes_nothing() {
+fn ac3_an_agent_and_a_script_release_under_their_own_name() {
     let ex = Expected::load();
     let mut table = SessionTable::new();
-    let mut w = World::new(Project { programs: vec![minimal()], scripts: Vec::new() });
-    let alice = cli_session(&mut table, "alice", true);
+    let agent = principal_as(&mut table, PrincipalKind::Agent, "claude-client");
+    let script = cli_session(&mut table, "carol", false);
     let (p, d) = (ex.s("program"), ex.s("minimal_digest"));
     let id = ArtifactId::Program(Uuid7::parse(&p).unwrap());
-    w.cli(&alice, MAIN, &args("program", "register", &p, &d)).unwrap();
-    let before = w.store.clone();
-
-    let agent = principal_as(&mut table, PrincipalKind::Agent, "claude-client");
     let raw = format!(r#"{{"expected_digest":"{d}","program":"{p}"}}"#);
-    let reply = w.mcp(&agent, AGENT_BRANCH, "program_release", &raw).unwrap();
-    assert_eq!(reply, McpReply::RequestFiled { request_id: "req-1".into() });
-    assert_eq!(reply.outcome(), "request_filed");
-    assert_eq!(w.store.lifecycle(&id, 1).unwrap().state, LifeState::Registered);
-    assert_eq!(w.store, before);
-    assert_eq!(w.log.entries.len(), 1);
-    let req = &w.inbox.0[0];
-    assert_eq!(req.command, "program.release@1");
-    assert_eq!(
-        req.requester,
-        PrincipalRef { kind: PrincipalKind::Agent, id: PrincipalId::new("claude-client").unwrap() }
-    );
-    assert_eq!(req.params, raw.into_bytes());
-
-    // Deprecate is request-only too, and so is a person's MCP call.
-    let raw = format!(r#"{{"expected_digest":"{d}","program":"{p}"}}"#);
-    let human = principal_as(&mut table, PrincipalKind::Human, "bob");
-    assert_eq!(w.mcp(&human, MAIN, "program_release", &raw).unwrap().outcome(), "request_filed");
-    assert_eq!(w.mcp(&agent, AGENT_BRANCH, "program_deprecate", &raw).unwrap().outcome(), "request_filed");
-    assert_eq!(w.store, before);
-    assert_eq!(w.inbox.0.len(), 3);
+    for (who, branch) in [(&agent, AGENT_BRANCH), (&script, MAIN)] {
+        let mut w = World::new(Project { programs: vec![minimal()], scripts: Vec::new() });
+        assert_eq!(w.mcp(who, branch, "program_register", &raw).unwrap(), ex.b("ac1_register_result"));
+        w.mcp(who, branch, "program_release", &raw).unwrap();
+        assert_eq!(w.store.lifecycle(&id, 1).unwrap().state, LifeState::Released);
+        w.mcp(who, branch, "program_deprecate", &raw).unwrap();
+        assert_eq!(w.store.lifecycle(&id, 1).unwrap().state, LifeState::Deprecated);
+        for event in w.log.events() {
+            let e = LifeEvent::from_canonical_bytes(&event).unwrap();
+            assert_eq!((e.branch.as_str(), e.by.as_str()), (branch, who.id().as_str()));
+        }
+    }
 }
 
-/// Only a person performs release and deprecate; every other principal kind is refused, on
-/// every branch, and nothing is journaled.
+/// A service, a device and the system release and withdraw nothing, and nothing is journaled.
 #[test]
-fn every_non_human_kind_is_refused_w3() {
+fn no_machine_principal_releases() {
     let ex = Expected::load();
     let mut table = SessionTable::new();
     let mut w = World::new(Project { programs: vec![minimal()], scripts: Vec::new() });
@@ -638,62 +600,17 @@ fn every_non_human_kind_is_refused_w3() {
     let (p, d) = (ex.s("program"), ex.s("minimal_digest"));
     w.cli(&alice, MAIN, &args("program", "register", &p, &d)).unwrap();
     let before = w.store.clone();
-    let mut kinds: Vec<Principal> = PrincipalKind::ALL
-        .iter()
-        .filter(|k| **k != PrincipalKind::Human)
-        .map(|k| principal_as(&mut table, *k, &format!("p-{}", k.as_str())))
-        .collect();
-    kinds.push(cli_session(&mut table, "carol", false));
-    for who in &kinds {
+    for kind in [PrincipalKind::Service, PrincipalKind::Device, PrincipalKind::System] {
+        let who = principal_as(&mut table, kind, &format!("p-{}", kind.as_str()));
         for branch in [MAIN, AGENT_BRANCH] {
             for verb in ["release", "deprecate"] {
-                let e = w.cli(who, branch, &args("program", verb, &p, &d)).unwrap_err();
-                assert_eq!(e.code(), "policy_refused", "{:?} {verb} on {branch}", who.kind());
+                let e = w.cli(&who, branch, &args("program", verb, &p, &d)).unwrap_err();
+                assert_eq!(e.code(), "policy_refused", "{kind:?} {verb} on {branch}");
             }
         }
     }
     assert_eq!(w.store, before);
     assert_eq!(w.log.entries.len(), 1);
-}
-
-/// Agents work only on agent branches; a person never writes lifecycle state on one.
-#[test]
-fn branch_rule_for_register() {
-    let ex = Expected::load();
-    let mut table = SessionTable::new();
-    let mut w = World::new(Project { programs: vec![minimal()], scripts: Vec::new() });
-    let agent = principal_as(&mut table, PrincipalKind::Agent, "claude-client");
-    let alice = cli_session(&mut table, "alice", true);
-    let (p, d) = (ex.s("program"), ex.s("minimal_digest"));
-    let raw = format!(r#"{{"expected_digest":"{d}","program":"{p}"}}"#);
-
-    let e = w.mcp(&agent, MAIN, "program_register", &raw).unwrap_err();
-    assert_eq!(e, LifeError::PolicyRefused { reason: "not_agent_branch" });
-    let e = w.cli(&alice, AGENT_BRANCH, &args("program", "register", &p, &d)).unwrap_err();
-    assert_eq!(e, LifeError::PolicyRefused { reason: "agent_branch" });
-    assert!(w.log.entries.is_empty());
-
-    let reply = w.mcp(&agent, AGENT_BRANCH, "program_register", &raw).unwrap();
-    assert_eq!(reply, McpReply::Committed(ex.b("ac1_register_result")));
-    let e = LifeEvent::from_canonical_bytes(&w.log.events()[0]).unwrap();
-    assert_eq!((e.branch.as_str(), e.by.as_str()), (AGENT_BRANCH, "claude-client"));
-    // A person may not release on the agent branch either.
-    let e = w.cli(&alice, AGENT_BRANCH, &args("program", "release", &p, &d)).unwrap_err();
-    assert_eq!(e, LifeError::PolicyRefused { reason: "agent_branch" });
-
-    for (b, ok) in [
-        ("agent/claude-client/1", true),
-        ("agent/a/12", true),
-        ("agent/Claude/1", false),
-        ("agent/x/0", false),
-        ("agent/x/01", false),
-        ("agent/x", false),
-        ("agent/x/1/y", false),
-        ("main", false),
-        ("agents/x/1", false),
-    ] {
-        assert_eq!(is_agent_branch(b), ok, "{b}");
-    }
 }
 
 /// A spoofed principal kind or branch in the parameters is refused as an unknown parameter.
@@ -714,7 +631,6 @@ fn spoofed_kind_or_branch_in_params_is_bad_params() {
     assert_eq!(w.mcp(&agent, AGENT_BRANCH, "program_register", &dup).unwrap_err().code(), "bad_params");
     assert_eq!(w.mcp(&agent, AGENT_BRANCH, "program_publish", "{}").unwrap_err().code(), "bad_params");
     assert!(w.log.entries.is_empty());
-    assert!(w.inbox.0.is_empty());
 }
 
 /// Review of #309: a request-only call is validated fully before a request is filed.
@@ -737,7 +653,6 @@ fn mcp_w3_params_are_validated_before_filing() {
     }
     let raw = r#"{"expected_digest":"sha256:XYZ","script":"hello"}"#;
     assert_eq!(w.mcp(&agent, AGENT_BRANCH, "script_release", raw).unwrap_err().code(), "bad_params");
-    assert!(w.inbox.0.is_empty());
     assert!(w.log.entries.is_empty());
 }
 
@@ -873,17 +788,12 @@ fn ac6_script_commands_behave_identically() {
     let e = w.cli(&alice, MAIN, &args("script", "register", "hello", &d)).unwrap_err();
     assert_eq!(e.code(), "illegal_transition");
     assert_eq!(w.store.guard_edit(&id).unwrap_err().code(), "immutable");
-    let agent = principal_as(&mut table, PrincipalKind::Agent, "claude-client");
-    let raw = format!(r#"{{"expected_digest":"{d}","script":"hello"}}"#);
-    assert_eq!(w.mcp(&agent, AGENT_BRANCH, "script_deprecate", &raw).unwrap().outcome(), "request_filed");
-    assert_eq!(w.store.lifecycle(&id, 1).unwrap().state, LifeState::Released);
     let out = w.cli(&alice, MAIN, &args("script", "deprecate", "hello", &d)).unwrap();
     assert_eq!(out, ex.b("ac6_deprecate_result"));
     assert_eq!(w.store.run_gate(&id, &Digest::parse(&d).unwrap()), RunGate::Deprecated { version: 1 });
 }
 
-/// A script version an agent registered on its branch cannot be released until a person
-/// adopts it as a whole.
+/// A script version an agent registered on its branch cannot be released until somebody adopts it as a whole.
 #[test]
 fn agent_registered_script_needs_adoption() {
     let ex = Expected::load();
@@ -892,7 +802,7 @@ fn agent_registered_script_needs_adoption() {
     let agent = principal_as(&mut table, PrincipalKind::Agent, "claude-client");
     let d = ex.s("script_digest");
     let raw = format!(r#"{{"expected_digest":"{d}","script":"hello"}}"#);
-    assert_eq!(w.mcp(&agent, AGENT_BRANCH, "script_register", &raw).unwrap().outcome(), "committed");
+    w.mcp(&agent, AGENT_BRANCH, "script_register", &raw).unwrap();
     assert!(w.prov.unadopted_script(&script_id(), &Digest::parse(&d).unwrap()));
 
     // The branch is promoted (CORE.JRN.BR.PROMO, not modelled here): the same state on main.
@@ -950,7 +860,7 @@ fn lifecycle_and_adoption_share_one_journal_sequence() {
         let other = if shared { Rc::clone(&one) } else { Rc::new(RefCell::new(Seq::default())) };
         let mut life = LifeHandle(Rc::clone(&one));
         let mut adoption = AdoptHandle(other);
-        let (mut store, mut prov, mut inbox) = (LifeStore::new(), ProvenanceStore::new(), Inbox::default());
+        let (mut store, mut prov) = (LifeStore::new(), ProvenanceStore::new());
         {
             let mut c = LifeCtx {
                 principal: &agent,
@@ -960,7 +870,6 @@ fn lifecycle_and_adoption_share_one_journal_sequence() {
                 provenance: &mut prov,
                 checker: &Checker::Pass,
                 journal: &mut life,
-                requests: &mut inbox,
             };
             invoke_mcp(&mut c, "script_register", raw.as_bytes()).unwrap();
         }
@@ -977,7 +886,6 @@ fn lifecycle_and_adoption_share_one_journal_sequence() {
                 provenance: &mut prov,
                 checker: &Checker::Pass,
                 journal: &mut life,
-                requests: &mut inbox,
             };
             invoke_cli(&mut c, &release)
         };
@@ -1063,8 +971,8 @@ fn ac7_replay_identical() {
     let id = ArtifactId::Program(Uuid7::parse(&ex.s("program")).unwrap());
     assert_eq!(r.lifecycle.lifecycle(&id, 1).unwrap().state, LifeState::Released);
 
-    // The release entry under any non-human envelope does not replay.
-    for kind in PrincipalKind::ALL.iter().filter(|k| **k != PrincipalKind::Human) {
+    // The release entry under the envelope of a service, a device or the system does not replay.
+    for kind in &[PrincipalKind::Service, PrincipalKind::Device, PrincipalKind::System] {
         let mut entries = w.log.recorded(PrincipalKind::Human);
         entries[1].principal_kind = *kind;
         let r = replay(&start, &w.prov, &Checker::Pass, &entries);
@@ -1193,13 +1101,13 @@ fn declarations_classes_and_projection() {
         vec![
             want("program.register", "W2", false, Projection::Exposed),
             want("program.unregister", "W2", false, Projection::Exposed),
-            want("program.release", "W3", true, Projection::RequestOnly),
-            want("program.deprecate", "W3", true, Projection::RequestOnly),
+            want("program.release", "W3", false, Projection::Exposed),
+            want("program.deprecate", "W3", false, Projection::Exposed),
             want("program.open_draft", "W2", false, Projection::Exposed),
             want("script.register", "W2", false, Projection::Exposed),
             want("script.unregister", "W2", false, Projection::Exposed),
-            want("script.release", "W3", true, Projection::RequestOnly),
-            want("script.deprecate", "W3", true, Projection::RequestOnly),
+            want("script.release", "W3", false, Projection::Exposed),
+            want("script.deprecate", "W3", false, Projection::Exposed),
             want("script.open_draft", "W2", false, Projection::Exposed),
         ]
     );
