@@ -69,9 +69,10 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **AC-4** Given a run that emits warnings and progress under `--json`, then stdout still contains exactly one line.
 - **AC-5** Given `cargo xtask gen-surfaces`, then `docs/cli/exit-codes.md` is generated and equals the table in code.
 - **AC-6** Given results with lengths, areas and angles that are known by their schema, by `{"unit", "value"}` and by a name that ends with `_m`, `_m2` or `_rad`, then the readable text has them in mm, mm^2 and deg, and one line of `--json` is unchanged SI.
-- **AC-7** Given numbers of unknown kind, texts that somebody wrote with a unit, and keys of a map that end with `_m`, then the readable text has them unchanged.
+- **AC-7** Given numbers of unknown kind, texts that somebody wrote with a unit and of which the schema does not say that they are quantities, and keys of a map that end with `_m`, then the readable text has them unchanged.
 - **AC-8** Given the `fid` program and a point set typed in mm, then the readable text of its value has the typed numbers with mm, and with `--si` metres.
 - **AC-9** Given a list of two named elements, when it is shown at a terminal, then it is a table with the names first, lengths in mm and no ID, and the last line names `--show-ids`; with `--show-ids` the IDs are whole.
+- **AC-10** Given a user of inches and a measured distance with a nominal and a deviation typed in mm, then the readable text has the value, the nominal and the deviations in inches, each typed text of another unit in brackets behind its number; with `--json` the texts are as they were typed.
 - **AC-10** Given the same list at a narrow terminal, then the column with one value for all is said once below, and at a narrower one each element is a block.
 - **AC-11** Given the `fid` program at a terminal, when a part is created, then its ID is whole and the last line is `fid project create-revision --part <that ID> --label <label>`; when a revision is created, the part is not proposed again; in a pipe the result is one line of JSON.
 - **AC-12** (error path) Given a name with a line break, an escape sequence, a mark that turns the text, one that does not show, or a row of blanks, then none of them reaches the terminal as such; given a text of three lines, each has the mark.
