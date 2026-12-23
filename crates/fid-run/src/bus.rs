@@ -22,7 +22,7 @@ use crate::ledger::{run_started, RunEntry, RunLedger, RUN_STARTED};
 use crate::prepare::{
     prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
 };
-use crate::record::{run_branch, run_stage, Outcome, RunRecord};
+use crate::record::{run_branch, run_stage, Outcome, RunRecord, SameFile};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
 use fid_bus::error::{PreconditionReason, ValidationReason};
 use fid_bus::handler::{
@@ -93,6 +93,7 @@ const FINALISE_DEF: &str = r#"{
  "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
   "failure":{"type":"object","additionalProperties":false,"required":["code","step","text"],"description":"Why the run failed and at which step; none if it failed before its first step or at its end.","properties":{"code":{"type":"string","minLength":1,"maxLength":200},"step":{"type":["string","null"]},"text":{"type":"string","minLength":1,"maxLength":500}}},
+  "notes":{"type":"array","maxItems":50,"description":"What a person has to know of the run all the same: what an import warned of, or that a file names another part than the serial.","items":{"type":"object","additionalProperties":false,"required":["code","text"],"properties":{"code":{"enum":["import_warning","other_part"]},"text":{"type":"string","minLength":1,"maxLength":500}}}},
   "outcome":{"enum":["succeeded","failed","cancelled"],"description":"How the run ended."},
   "steps":{"type":"array","maxItems":20000,"description":"The steps the run sent, in that order: the entry each wrote or, if it wrote none, the digest of its result. They are compared with the entries of the branch.","items":{"type":"object","additionalProperties":false,"required":["entry","iteration_path","result","step"],"properties":{"entry":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"iteration_path":{"type":"array","maxItems":64,"items":{"type":"integer","minimum":0}},"result":{"type":["string","null"],"pattern":"^sha256:[0-9a-f]{64}$"},"step":{"type":"string"}}}},
   "steps_missing":{"type":"string","maxLength":500,"description":"Why there is no list of steps. Such a run cannot be compared."},
@@ -140,6 +141,10 @@ pub trait RunProject: ProgramHost {
     fn namespace(&self) -> fid_project::Uuid;
     /// Whether this process has the project open for writing, which only one can have.
     fn is_writable(&self) -> bool;
+    /// The content of every file that was imported outside of a run. The default knows none.
+    fn imported(&self) -> Result<Arc<BTreeSet<Digest>>, BusError> {
+        Ok(Arc::default())
+    }
     /// Every run of the project, on whichever branch, with its outcome: [`fold_run`] over the
     /// verified journal.
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError>;
@@ -631,6 +636,10 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         record.unrecorded =
             files.iter().map(handle).collect::<Option<_>>().ok_or_else(|| refuse("a file has no handle"))?;
     }
+    if let Some(CValue::Arr(notes)) = body.get("notes") {
+        let notes = notes.iter().map(crate::record::Note::read).collect::<Option<_>>();
+        record.notes = notes.ok_or_else(|| refuse("a note does not read"))?;
+    }
     if let Some(CValue::Arr(rows)) = body.get("steps") {
         let wrote = |r: &&CValue| matches!(r, CValue::Obj(r) if matches!(r.get("entry"), Some(CValue::Str(_))));
         record.last_row = rows.iter().rfind(wrote).cloned();
@@ -656,6 +665,35 @@ fn run_of(branch: &str) -> Option<Uuid7> {
 /// request that the bus files in place of a step.
 pub(crate) const NO_STEP: [&str; 3] = [PROGRAM_RUN, crate::play::answer::ANSWER_STEP, "request.file_request@1"];
 
+/// The files of `record` that a run for another serial has read and finished with, or that an import before the
+/// run has read: at most one of each for a file. A trial counts for trials only: a part is measured after the
+/// program was tried out on it.
+fn same_files(record: &RunRecord, runs: &BTreeMap<Uuid7, RunRecord>, imported: &BTreeSet<Digest>) -> Vec<SameFile> {
+    let files: BTreeMap<Digest, &String> = record
+        .step_files
+        .iter()
+        .map(|(file, digest)| (*digest, file))
+        .chain(record.inputs().values().map(|i| (i.sha256, &i.handle)))
+        .collect();
+    let mut out = Vec::new();
+    for (digest, file) in &files {
+        let read = |run: &&RunRecord| {
+            run.outcome() == Outcome::Succeeded
+                && run.trial() == record.trial()
+                && run.serial() != record.serial()
+                && (run.inputs().values().any(|i| i.sha256 == *digest) || run.step_files.values().any(|d| d == digest))
+        };
+        out.extend(runs.values().rev().find(read).map(|run| SameFile {
+            file: (*file).clone(),
+            run: Some(run.run_id()),
+            serial: run.serial().map(str::to_owned),
+        }));
+    }
+    let imported = files.iter().filter(|(digest, _)| imported.contains(digest));
+    out.extend(imported.map(|(_, file)| SameFile { file: (*file).clone(), run: None, serial: None }));
+    out
+}
+
 struct Start(Arc<dyn RunProject>);
 
 impl Start {
@@ -680,7 +718,8 @@ impl Start {
         let request = Request::read(params)?;
         let state = state_at(project, view)?;
         let record = plan(project, &state, ctx.principal(), &request, run_id, &Known::default())?.record;
-        let record = if own.is_some() { record.with_branch(branch) } else { record };
+        let mut record = if own.is_some() { record.with_branch(branch) } else { record };
+        record.same_files = same_files(&record, &*project.runs()?, &*project.imported()?);
         let event = run_started(&record)?;
         let stage = project.open_stage(view, &record, &kept_by(&state, &record)?)?;
         if own.is_some() {
@@ -757,6 +796,7 @@ impl Finalise {
         result.remove("steps");
         result.remove("steps_missing");
         result.remove("failure");
+        result.remove("notes");
         Ok((Event::new(EventType::new(RUN_FINISHED)?, params.clone()), CValue::Obj(result)))
     }
 

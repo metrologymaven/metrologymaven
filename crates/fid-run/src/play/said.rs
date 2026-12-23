@@ -59,6 +59,10 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
             "The program that ran it ended before the run did. What its steps recorded until then is kept.",
             Some("An interrupted run cannot be continued: start the part again."),
         ),
+        "malformed" => (
+            "Something in the file cannot be read, or is empty where a value has to be.",
+            Some("Correct the file, then start the part again."),
+        ),
         "motion_unavailable" => (
             "The step would move a machine, and nothing here can approve and watch a motion.",
             Some("Run the program where the machine is connected."),
@@ -73,7 +77,10 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
         "not_shareable" => ("The program shares a file that belongs to one part.", None),
         "not_stage_bound" => ("The step cannot run in a program as it is written.", None),
         "operator_unavailable" => ("The step asks a person, and nobody can answer here.", None),
-        "output_unusable" => ("A file that the program writes cannot be written.", None),
+        "output_unusable" => (
+            "A file that the program writes cannot be written.",
+            Some("If a file of that name is there already, move it to another folder. Then start the part again."),
+        ),
         "paused" => ("The run is paused before its next step.", None),
         "placeholder_input" => ("A file of the part is named with a placeholder.", None),
         "program_changed" => ("The program was changed in between.", None),
@@ -92,6 +99,10 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
         ),
         "stage_read_only" => ("A step may write only into the results of its own run.", None),
         "unbound_variable" => ("The step uses a variable that has no value yet.", None),
+        "unit_required" => (
+            "The file gives no unit. A file without any row of values has none either.",
+            Some("Look whether the file has values and a unit, then start the part again."),
+        ),
         "unpinned_file" => ("The program does not say what a shared file has to hold.", None),
         _ => return None,
     })
@@ -144,11 +155,22 @@ fn facts(detail: &CValue) -> String {
     o.iter().filter_map(one).collect::<Vec<_>>().join(", ")
 }
 
+/// Where a file does not read: `malformed at byte 44 (line 3) 3 actual` is `line 3, actual`.
+fn place(message: &str) -> Option<String> {
+    let at = message.strip_prefix("malformed at ")?;
+    let (line, what) = at.split_once(" (")?.1.split_once(") ")?;
+    // The line comes again before the name of the column.
+    let what = what.split_once(' ').filter(|(n, _)| line.ends_with(n)).map_or(what, |(_, what)| what);
+    Some(format!("{line}, {what}"))
+}
+
 /// The reason `code` in words, with what `detail` adds: its `message` or `detail`, and its `advice`.
 pub fn said(code: &str, detail: &CValue) -> Said {
     let message = member(detail, "message").or_else(|| member(detail, "detail"));
     let facts = facts(detail);
     let message = message.unwrap_or(&facts);
+    let at = place(message).map(|at| format!("malformed: {at}"));
+    let message = at.as_deref().unwrap_or(message);
     // The bus wraps the code of a command: `precondition/false`, and in the text `output_unusable: ..`.
     let (own, rest) = match message.split_once(": ") {
         Some((inner, rest)) if known(inner).is_some() => (inner, rest),
@@ -219,6 +241,9 @@ mod tests {
     fn a_code_nobody_wrote_a_sentence_for_is_still_said() {
         let author = said("validation/schema", &detail(&[("detail", "radius: is negative")]));
         assert_eq!((author.code.as_str(), author.text.as_str()), ("validation/schema", "radius: is negative"));
+        let line = said("validation/schema", &detail(&[("detail", "malformed at byte 44 (line 3) 3 actual")]));
+        assert!(line.text.ends_with("(line 3, actual)") && line.advice.is_some(), "{line:?}");
+        assert_eq!(line.code, "validation/schema: malformed");
         let nothing = said("new_code", &CValue::Null);
         assert_eq!(nothing.text, "The run stopped, without a reason in words (new_code).");
         // What the interpreter gives has no message, but facts.

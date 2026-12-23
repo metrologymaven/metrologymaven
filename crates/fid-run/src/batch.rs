@@ -18,8 +18,8 @@
 
 use crate::bus::{invariant, plan, schema, text, Known, Request, RunProject};
 use crate::exec::cmd::INPUT_CHANGED;
-use crate::play::state::{standing, Standing};
-use crate::record::{Outcome, RunRecord};
+use crate::play::state::{remarks, standing, Standing};
+use crate::record::{Outcome, RunRecord, SameFile};
 use crate::table::{bindings_with_catalogue, results_table, take_serials, CellError, ResultRow, Table};
 use fid_bus::error::ValidationReason;
 use fid_bus::error::{BusError, ConflictReason, Detail, NotFoundReason, PolicyReason, PreconditionReason};
@@ -60,7 +60,7 @@ pub(crate) const RESULT: &str = r#"{"type":"object","additionalProperties":false
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
    "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"],"description":"Why the row failed or could not start; null for a failed run of an older build, which did not note it."},"index":{"type":"integer","minimum":0},
    "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}},
-  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. Rows whose runs read files that the program does not name. And rows whose runs cannot be compared with another.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["same_content","same_file","steps_missing","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
+  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. Rows whose runs read files that the program does not name. Rows whose runs cannot be compared with another. What the runs themselves warn of. And files of an interrupted run that were given another name when the batch was resumed.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["import_warning","other_part","same_content","same_file","set_aside","steps_missing","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
 
 struct Row {
     id: &'static str,
@@ -360,7 +360,26 @@ impl Batch {
                 ])
             })
         });
-        let unnamed: Vec<CValue> = unnamed.chain(uncompared).collect();
+        // Two rows of this batch with one file are told above.
+        let here: BTreeSet<Uuid7> = entries.iter().flat_map(|e| e.attempts.iter().chain(&e.run_id)).copied().collect();
+        let noted = entries.iter().flat_map(|e| {
+            let row = e.index.saturating_add(1);
+            let run = e.run_id.and_then(|r| runs.get(&r));
+            let same: Vec<SameFile> = run.map(RunRecord::same_files).unwrap_or_default().to_vec();
+            let same: Vec<SameFile> = same.into_iter().filter(|f| f.run.is_none_or(|r| !here.contains(&r))).collect();
+            let notes = run.map(RunRecord::notes).unwrap_or_default();
+            let files: Vec<CValue> = same.iter().take(SHOWN).map(|f| s(&f.file)).collect();
+            remarks((&same, notes), None, 0).into_iter().map(move |(code, text)| {
+                let files = if code == "same_file" { files.clone() } else { Vec::new() };
+                obj([
+                    ("code", s(code)),
+                    ("files", CValue::Arr(files)),
+                    ("message", s(&format!("row {row}: {text}"))),
+                    ("rows", CValue::Arr(vec![CValue::Num(row as f64)])),
+                ])
+            })
+        });
+        let unnamed: Vec<CValue> = unnamed.chain(uncompared).chain(noted).collect();
         let serial = |index: usize| self.bindings.get(index).and_then(|b| b.serial.as_deref());
         // A column of its own once a part has a serial.
         let column = "serial".to_owned();
@@ -883,7 +902,7 @@ mod tests {
         assert_eq!(now.rows[0].state, State::Succeeded);
         assert!(now.rows[0].remarks[0].contains(why), "{now:?}");
         let run = &runs[&run];
-        let told = crate::play::state::warnings(run.steps_missing(), run.unrecorded().len());
+        let told = CValue::Arr(crate::play::state::warnings_of(crate::play::state::remarks_of(run)));
         assert!(matches!(&told, CValue::Arr(w) if w.len() == 1), "{told:?}");
     }
 }

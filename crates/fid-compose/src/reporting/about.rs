@@ -545,7 +545,8 @@ pub(super) fn add(
 
     blocks.add_text("subject", &subject(data, run, state))?;
     let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
-    let mut first = run.map(RunPart::first).unwrap_or_default();
+    let parts = data.imported.iter().filter_map(|i| i.part.as_deref()).collect();
+    let mut first = run.map(|run| run.first(&parts)).unwrap_or_default();
     first.extend(comparisons.first());
     first.extend(first_facts(&data.imported, &data.files));
     let undecided =

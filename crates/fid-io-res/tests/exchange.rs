@@ -76,6 +76,18 @@ fn result_tables() {
         parse("cmm_export.csv", None, false).unwrap().transcription.to_canonical_json()
     );
 }
+/// Two columns with one name do not say which is meant, and a column that nobody mapped is named.
+#[test]
+fn a_column_is_neither_guessed_nor_passed_over() {
+    let map = load_user_map_bytes(&data("csv/in/user_map.json")).unwrap();
+    let mut req = input();
+    req.software = Some("VendorC 2");
+    let read = |text: &str| csv::import(text.as_bytes(), Some(&map), None, false, &req);
+    let e = read("characteristic_id;actual;unit;actual\nA;1,0;mm;2,0\n").unwrap_err();
+    assert_eq!((e.code, e.at.as_str(), e.column.as_str()), ("malformed", "1", "actual: two columns have this name"));
+    let one = read("characteristic_id;actual;unit;upper;\nA;1,0;mm;2,0;\n").unwrap();
+    assert_eq!(one.warnings, [("column_unmapped", "upper".to_owned())]);
+}
 #[test]
 fn history() {
     let read = |name: &str| dfq::import(&data(&format!("aqdef/in/{name}.dfq")), &input());

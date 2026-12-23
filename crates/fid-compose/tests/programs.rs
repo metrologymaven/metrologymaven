@@ -1583,6 +1583,8 @@ struct Script {
     replace_at: Option<(usize, std::path::PathBuf)>,
     /// At the start of this step, delete the file.
     gone_at: Option<(usize, std::path::PathBuf)>,
+    /// The process dies at the start of this step.
+    die_at: Option<usize>,
     /// Cancel instead of answering.
     cancel_at_operator: bool,
     /// What a screen beside the runs was told.
@@ -1612,6 +1614,10 @@ impl RunHost for Desk {
         }
         if let Some((_, file)) = s.gone_at.as_ref().filter(|c| c.0 == p.index) {
             std::fs::remove_file(file).unwrap();
+        }
+        if s.die_at == Some(p.index) {
+            drop(s);
+            panic!("the process died");
         }
         if s.pause_at == Some(p.index) {
             assert!(self.1.pause());
@@ -2763,8 +2769,8 @@ fn an_operator_names_no_other_stage_and_a_caller_no_recorded_result() {
     assert!(format!("{ran:?}").contains("is a stage the program does not share"), "{ran:?}");
 }
 
-/// Decision D-082: an entry cut off after it wrote its file is refused while the file is there, the
-/// others run, and once the file is gone the batch goes on with that entry.
+/// Decisions D-082 and D-125: an entry cut off after it wrote its file is refused while a file is there that is not
+/// what it wrote, the others run, and once the file is gone the batch goes on with that entry.
 #[test]
 fn a_file_in_the_way_holds_up_one_entry() {
     let base = two_parts("programs-batch-in-the-way");
@@ -2783,6 +2789,7 @@ fn a_file_in_the_way_holds_up_one_entry() {
     assert_eq!(states(&first), ["cancelled", "pending", "pending"]);
     assert!(base.join("A.dfq").exists());
     drop(t);
+    std::fs::write(base.join("A.dfq"), "edited by somebody").unwrap();
     let mut t = open(&base, false);
     let second = done(send(&mut t, "program.resume_batch@1", obj(&[])));
     assert_eq!(states(&second), ["failed", "succeeded", "succeeded"]);
@@ -3709,6 +3716,134 @@ fn a_run_writes_no_file_twice() {
     let digest = written(&mut t, &base, &doc);
     let (_, why) = refused(try_out(&mut t, &digest, &[input("part2")]));
     assert!(why.starts_with("output_unusable") && why.contains("two steps write it"), "{why}");
+}
+
+/// A batch whose process died, or was cancelled, after a run had written its first file goes on: the file of that
+/// run gets another name. A file that no run has written stays, and the refusal says what to do.
+#[test]
+fn what_an_interrupted_run_wrote_does_not_stop_the_resume() {
+    for killed in [true, false] {
+        let base = two_parts("programs-interrupted");
+        let mut t = open(&base, true);
+        let main = [
+            importing(1, INPUT_1),
+            exporting_to(2, "root:work/{serial}.dfq"),
+            exporting_to(3, "root:work/{serial}-again.dfq"),
+        ];
+        let param = file_param("input_1", "part1");
+        let main = main.join(",");
+        let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let digest = written(&mut t, &base, &doc);
+        done(life(&mut t, "register", WRITTEN, &digest));
+        done(life(&mut t, "release", WRITTEN, &digest));
+        drop(t);
+        // The step that is told of has begun when a cancellation comes.
+        let (die_at, cancel_at) = (killed.then_some(3), (!killed).then_some(2));
+        let (mut t, _) = open_desk(&base, false, Script { die_at, cancel_at, ..Script::default() });
+        let row = |n: &str| obj(&[input("part2"), ("serial", s(n))]);
+        let ask = obj(&[("bindings", CValue::Arr(vec![row("A"), row("B")])), ("program", s(WRITTEN))]);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let answer = send(&mut t, "program.run_batch@1", ask);
+            drop(t);
+            answer
+        }));
+        assert_eq!(ran.is_err(), killed);
+        let first = std::fs::read(base.join("A.dfq")).unwrap();
+        assert!(!base.join("A-again.dfq").exists());
+        std::fs::write(base.join("B.dfq"), "somebody's").unwrap();
+
+        let mut t = open(&base, false);
+        let resumed = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+        assert_eq!(states(&resumed), ["succeeded", "failed"], "{resumed:?}");
+        let codes = text_in(&resumed, "warnings", "code");
+        assert!(codes.contains(&"set_aside".to_owned()), "{resumed:?}");
+        let names: Vec<String> =
+            std::fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let aside: Vec<&String> = names.iter().filter(|n| n.starts_with("A-interrupted-")).collect();
+        assert_eq!(aside.len(), 1, "{names:?}");
+        assert_eq!(std::fs::read(base.join(aside[0])).unwrap(), first);
+        assert!(base.join("A.dfq").exists() && base.join("A-again.dfq").exists());
+        assert_eq!(std::fs::read(base.join("B.dfq")).unwrap(), b"somebody's");
+        let Some(CValue::Arr(runs)) = field(&resumed, "runs") else { panic!() };
+        let error = text(&runs[1], "error");
+        assert!(error.contains("B.dfq"), "{error}");
+        std::fs::remove_file(base.join("B.dfq")).unwrap();
+        let last = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+        assert_eq!(states(&last), ["succeeded", "succeeded"]);
+    }
+}
+
+/// One file under two serials, the file of the recorded part, and a file that names another part than the serial:
+/// the answer, the list of runs and the report say so, and what the import warned of.
+#[test]
+fn a_run_says_what_speaks_against_its_file() {
+    let base = two_parts("programs-same-file");
+    let mut t = open(&base, true);
+    let part = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("C")),
+    ];
+    go(&mut t, "import.results_csv@1", &part);
+    let param = file_param("input_1", "part1");
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(2, OUT));
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    std::fs::copy(base.join("in/part2.csv"), base.join("in/copy.csv")).unwrap();
+    for (file, serial, said) in [
+        ("part1", "SN-7", Some("was imported into the project without a run before")),
+        ("part2", "SN-8", None),
+        ("part2", "SN-8", None),
+        ("copy", "SN-9", Some("root:in/copy.csv was read before for serial SN-8")),
+    ] {
+        let ran = done(try_out(&mut t, &digest, &[input(file), ("serial", s(serial))]));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        let told = text_in(&ran, "warnings", "message");
+        assert_eq!(told.len(), usize::from(said.is_some()), "{serial}: {told:?}");
+        assert!(told.iter().all(|t| t.contains(said.unwrap())), "{told:?}");
+        let state = go(&mut t, "program.get_run_state@1", &[("run", s(&text(&ran, "run_id")))]).1;
+        assert_eq!(field(&state, "warnings"), field(&ran, "warnings"));
+    }
+
+    // A file that says itself which part it is of, with a field that the import does not know.
+    let rows = "K0100 1\nK1001 SN-3\nK1900 source_software=C 1\nK2001/1 A\nK2142/1 mm\nK0001/1/1 1,010\nK0014/1/1 X7\n";
+    std::fs::write(base.join("in/k.dfq"), rows).unwrap();
+    let step = |n: u32, command: &str, args: &str| {
+        let id = written_step(n);
+        format!(
+            r#"{{"args":{{{args}}},"bind":"b{n}","command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        )
+    };
+    let main = [
+        step(1, "import.results_aqdef", r#""create_missing":{"literal":true},"source":{"expr":"input_1"}"#),
+        step(
+            2,
+            "report.apply_template",
+            r#""template":{"literal":"tmpl:char-table"},"title":{"literal":"T"},"version":{"literal":"1"}"#,
+        ),
+        step(
+            3,
+            "report.export_html",
+            r#""name":{"literal":"r-{run}.html"},"resolved":{"expr":"b2.report_id"},"root":{"literal":"root:work"}"#,
+        ),
+    ];
+    let param = r#"{"name":"input_1","required":true,"type":"data_handle"}"#;
+    let main = main.join(",");
+    let doc = format!(r#""meta":{{}},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{doc}}}"#);
+    std::fs::write(base.join("in/prog.json"), file).unwrap();
+    let again = [("expected_digest", s(&digest)), ("source", s("root:in/prog.json"))];
+    let digest = text(&go(&mut t, "program.import_draft@1", &again).1, "draft_digest");
+    let own = ("inputs", obj(&[("input_1", s("root:in/k.dfq"))]));
+    let ran = done(try_out(&mut t, &digest, &[own, ("serial", s("SN-2"))]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    assert_eq!(text_in(&ran, "warnings", "code"), ["other_part", "import_warning"], "{ran:?}");
+    let told = text_in(&ran, "warnings", "message");
+    assert!(told[0].contains("names the part SN-3") && told[1].contains("kfield_unmapped (K0014"), "{told:?}");
+    let shown = words_of(&std::fs::read(base.join(format!("r-{}.html", text(&ran, "run_id")))).unwrap());
+    let warned = shown.find("names another part, SN-3").unwrap_or_else(|| panic!("{shown}"));
+    assert!(warned < shown.find("1 value").or(shown.find("The only value")).unwrap(), "{shown}");
 }
 
 /// Without an ID, a resume takes the batch that was cut off, not a later one that ended with a

@@ -36,4 +36,4 @@ Where is the state of a batch kept, so that a batch cut off with its process can
 
 - An entry whose start was refused is `failed` with its reason and has no run. A resume tries it again, because the reason may be gone.
 - Batches run one after the other in the caller's process. The CORE job form and `fid job cancel-job` wait for a job scheduler that serves `fid` processes.
-- An entry that was cut off after it wrote a file named by its serial cannot write it again. Resuming refuses that entry with `output_unusable` and runs the others, or stops there with `stop_on_failure`. Once the file is moved, another resume runs it.
+- An entry that was cut off after it wrote a file named by its serial writes it again: a resume first gives the file of the cut-off run another name ([D-125](D-125-the-report-of-a-program-run.md), 11). If a file of that name is there that this run did not write, or that somebody changed since, the entry is refused with `output_unusable` and the others run, or the batch stops there with `stop_on_failure`. Once the file is moved, another resume runs it.

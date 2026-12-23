@@ -64,7 +64,7 @@
 use crate::exec::retarget::StepKey;
 use crate::play::said::Said;
 use crate::prepare::RunPlan;
-use crate::record::{run_branch, Outcome, RunRecord};
+use crate::record::{run_branch, Note, Outcome, RunRecord, MAX_NOTES};
 use crate::steps::SentStep;
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason};
 use fid_bus::handler::EntityId;
@@ -119,6 +119,11 @@ pub trait RunBus {
 
     /// The files that steps of the run read although its record does not name them. The default knows none.
     fn unrecorded_files(&self) -> Vec<UnrecordedFile> {
+        Vec::new()
+    }
+
+    /// What a person has to know of what the steps did, asked once when they are done. The default knows nothing.
+    fn notes(&self) -> Vec<Note> {
         Vec::new()
     }
 
@@ -487,6 +492,11 @@ pub(crate) fn finalise_with(
     if !files.is_empty() {
         let files = files.iter().map(UnrecordedFile::to_value).collect();
         params.insert("unrecorded_files".to_owned(), CValue::Arr(files));
+    }
+    let notes = bus.notes();
+    if !notes.is_empty() {
+        let notes = notes.iter().take(MAX_NOTES).map(Note::to_value).collect();
+        params.insert("notes".to_owned(), CValue::Arr(notes));
     }
     if let Some((why, step)) = failure {
         // A code with its reason has at most 200 characters; what the interpreter gives is shorter.
