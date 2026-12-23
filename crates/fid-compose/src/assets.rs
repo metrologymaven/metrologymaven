@@ -29,8 +29,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub(crate) const WORLD: FrameRef = FrameRef::from_bytes([0; 16]);
 /// Entity kind of a stored payload: `{"bytes"}`, keyed by its address.
 pub(crate) const BLOB: &str = "ImportedBlob";
-/// Entity kind of the provenance of an import, keyed by its digest.
-pub(crate) const PROVENANCE: &str = "ImportedProvenance";
 /// Decoded elements are kept up to this many bytes, and a cloud larger than this is refused.
 const CACHE_BYTES: u64 = 2 << 30;
 
@@ -190,7 +188,8 @@ impl ChunkStore for Chunks<'_> {
 /// The provenance of the import that made an element.
 pub(crate) fn provenance<'a>(view: &'a dyn StateView, element: &CValue) -> Result<Option<&'a CValue>, BusError> {
     let Some(digest) = word(element, &["meta", "provenance", "provenance_sha256"]) else { return Ok(None) };
-    Ok(view.entity(&EntityId::new(digest)?).filter(|p| p.kind == PROVENANCE).map(|p| p.body))
+    let record = view.entity(&EntityId::new(digest)?).filter(|p| p.kind == crate::interop::IMPORT_RECORD);
+    Ok(record.and_then(|r| member(r.body, &["provenance"])))
 }
 
 /// Reads and keeps the imported geometry of one open project.

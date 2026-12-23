@@ -2011,6 +2011,30 @@ impl PanelUi {
         });
     }
 
+    /// Emits a `TreeItem` that carries its own status chips and actions, scoped under `key`
+    /// (`VIZ.SHELL.TREE.ELTREE`). `position.level` is its depth, from 1.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_tree_row(
+        &mut self,
+        key: &str,
+        name: impl Into<UiLabel>,
+        selected: bool,
+        expanded: Option<bool>,
+        entity_id: &str,
+        position: AxPositionMeta,
+        state: &str,
+        body: impl FnOnce(&mut PanelUi),
+    ) {
+        // The same item as `ax_tree_item` gives, as a container.
+        self.ax_tree_item(key, name, selected, expanded, Some(entity_id), state);
+        let list = self.stack.last_mut().map_or(&mut self.roots, |parent| &mut parent.children);
+        let Some(mut item) = list.pop() else { return };
+        item.ax.position = Some(position);
+        self.push_scope(key);
+        self.with_container(item, body);
+        self.pop_scope();
+    }
+
     /// Emits a `Row` container inside a [`Self::table`], scoping child cells under `key`.
     pub fn ax_table_row(
         &mut self,

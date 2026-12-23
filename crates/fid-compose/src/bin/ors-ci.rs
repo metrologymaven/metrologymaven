@@ -2,7 +2,7 @@
 
 use fid_compose::suites::{load_dir, BusSuites};
 use fid_compose::Composition;
-use fid_ors::run::{run, RunError, RunRecord, WithBudget, MAX_RECORD_BYTES};
+use fid_ors::run::{run, CaseOutcome, RunError, RunRecord, Verdict, WithBudget, MAX_RECORD_BYTES};
 use fid_types::Digest;
 use std::path::Path;
 use std::process::ExitCode;
@@ -11,14 +11,15 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "\
 usage: ors-ci run --suite <dir> ... [--dmt <file> ...] [--shard <i>/<n>] [--budget-seconds <s>]
                   [--kernel-manifest-digest <sha256:...>] --record <file> [--stats <file>]
-       ors-ci merge --record <file> [--stats <file>] <shard record> ...
+       ors-ci merge [--one-build] --record <file> [--stats <file>] <shard record> ...
 
 run    runs the suites in the directories with the commands of this program and writes the record.
        A case that rests on a decision table needs that table.
        It stops with budget_exceeded after 600 seconds, or the number given.
        This program does not know the release manifest of its kernel. Without its digest the record names
        no kernel, and the shards of different builds cannot be told apart.
-merge  puts the records of all shards together. The result is that of one run.
+merge  puts the records of all shards together. The result is that of one run. Shards that name no
+       kernel are refused, unless --one-build says that one build made them all.
 Both print the statistics of each suite, made from the record, and write them to --stats. An older
 file of these names is removed first. The program returns 0 if the suites pass, 1 if not or if there
 is no record, and 2 for a wrong command line. A shard passes if none of its cases fails.";
@@ -49,7 +50,12 @@ fn work(args: &[String]) -> Result<bool, Failure> {
         (Vec::new(), Vec::new(), None, 600, None, Vec::new());
     let (mut kernel, mut stats) = (None, None);
     let mut rest = rest.iter();
+    let mut one_build = false;
     while let Some(arg) = rest.next() {
+        if arg == "--one-build" && step == "merge" {
+            one_build = true;
+            continue;
+        }
         if !arg.starts_with("--") && step == "merge" {
             records.push(arg);
             continue;
@@ -128,6 +134,7 @@ fn work(args: &[String]) -> Result<bool, Failure> {
             let budget = Duration::from_secs(budget);
             run(&WithBudget { host: &host, elapsed: &|| start.elapsed(), budget }, &store, None, part)?
         }
+        _ if one_build => RunRecord::merge_of_one_build(&shards?)?,
         _ => RunRecord::merge(&shards?)?,
     };
     std::fs::write(out, record.to_canonical_bytes()?).map_err(|e| Failure::Work(format!("{out}: {e}")))?;
@@ -137,12 +144,21 @@ fn work(args: &[String]) -> Result<bool, Failure> {
         std::fs::write(file, bytes).map_err(|e| Failure::Work(format!("{file}: {e}")))?;
     }
     if record.kernel_manifest_digest.is_none() {
-        println!("the record names no kernel");
+        println!("{}", fid_rdl::selftest::NOT_RELEASED);
     }
     for (suite, s) in record.stats() {
         println!(
             "{suite}: {} cases, {} passed, {} failed, {} errors, {} not applicable",
             s.cases, s.passed, s.failed, s.errors, s.not_applicable
+        );
+    }
+    let missing = |c: &&CaseOutcome| matches!(&c.verdict, Verdict::Error(e) if e == "input_missing");
+    for case in record.cases.iter().filter(missing) {
+        // Large inputs are not in the repository.
+        println!(
+            "{} {}: its input is not in the directory of the suite; for the alignment suites \
+             `ors-gen aln-best suite` or `ors-gen aln-constr suite` writes all of them",
+            case.suite, case.case
         );
     }
     // A shard can be without a case that passes; the merged record is what counts.

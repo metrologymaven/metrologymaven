@@ -1,7 +1,9 @@
 //! The seven commands, their parameters and the one entry that runs a call.
 
 use crate::bind::{self, Author, Named, MAX_REASON_CHARS};
-use crate::evaluate::{evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, PROVISIONAL};
+use crate::evaluate::{
+    evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, ModelAnswered, PROVISIONAL,
+};
 use crate::resolve::RuleBook;
 use crate::store::{DecEvent, Rules, Target, MAX_EVENT_BYTES, MAX_TARGETS};
 use crate::DecError;
@@ -50,9 +52,8 @@ pub struct DecCtx<'a> {
     pub results: &'a dyn Results,
     /// The declared uncertainties of that branch.
     pub declarations: &'a Declarations,
-    /// Whether people answer for the model with this digest and for what connected it to the
-    /// characteristic (`fid_unc::model_bind::ModelBindings::answers_for`).
-    pub model_answered: &'a dyn Fn(&str, &fid_types::Digest) -> bool,
+    /// Whether people answer for a model and for what connected it to a characteristic (`fid_unc::model_bind::ModelBindings::answers_for`).
+    pub model_answered: &'a ModelAnswered<'a>,
     /// The rules there are.
     pub book: &'a RuleBook,
     /// The rules chosen on that branch.
@@ -157,7 +158,7 @@ pub struct ChangeParams {
     pub plan: Option<String>,
     #[fid(description = RULE_DOC, min_length = 1, max_length = MAX_RULE_BYTES)]
     pub rule: String,
-    #[fid(description = "Why the rule changes. Needed; it is kept with every result the change concerns.", max_length = MAX_REASON_CHARS, untrusted = true)]
+    #[fid(description = "Why the rule changes. Needed; it is kept with every result the change concerns. Whoever reads the decision sees this text, agents included.", max_length = MAX_REASON_CHARS, untrusted = true)]
     pub reason: Option<String>,
 }
 
@@ -173,7 +174,7 @@ pub struct AdoptParams {
 pub struct SetDefaultParams {
     #[fid(description = RULE_DOC, min_length = 1, max_length = MAX_RULE_BYTES)]
     pub rule: String,
-    #[fid(description = "Why the default changes. Needed as soon as results are decided otherwise because of it; it is kept with each.", max_length = MAX_REASON_CHARS, untrusted = true)]
+    #[fid(description = "Why the default changes. Needed as soon as results are decided otherwise because of it; it is kept with each. Whoever reads the decision sees this text, agents included.", max_length = MAX_REASON_CHARS, untrusted = true)]
     pub reason: Option<String>,
 }
 
@@ -355,7 +356,7 @@ fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
         bindings: rows.collect(),
         rule: rule.to_string(),
         proposal: *author_kind != AuthorKind::Human,
-        marked_results: change.iter().flat_map(|(_, marks)| marks).map(|(_, r, _)| r.clone()).collect(),
+        marked_results: change.iter().flat_map(|(_, marks)| marks).map(|m| m.result.clone()).collect(),
     })
 }
 
@@ -480,7 +481,7 @@ pub fn set_default_rule(ctx: &mut DecCtx<'_>, params: SetDefaultParams) -> Resul
     Ok(SetDefaultResult {
         previous: previous.map(|r| r.to_string()),
         rule: rule.to_string(),
-        marked_results: change.into_iter().flat_map(|(_, marks)| marks).map(|(_, r, _)| r).collect(),
+        marked_results: change.into_iter().flat_map(|(_, marks)| marks).map(|m| m.result).collect(),
     })
 }
 

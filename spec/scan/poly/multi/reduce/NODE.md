@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-scan-poly]
 satisfies: [REQ-SCAN.POLY.MULTI-002, REQ-SCAN.POLY.MULTI-003, REQ-SCAN.POLY.MULTI-004]
 covers: []
 depends_on: [SCAN.POLY.MULTI.OVLP, SCAN.CLOUD.MGMT, KRN.NUM.LA.EIG]
@@ -72,6 +73,8 @@ Decides, region by region, which scan's points represent the surface where scans
 ## Open questions
 
 - Which rule should be the default needs user input (parent question); until then the rule is a required parameter and no default is invented.
+- As built: `reduce(scans, overlap, rule)` takes `d` from the overlap map and each scan with its sensor origin; a missing rule is refused by `Rule::named`.
+- As built: `local_noise` needs four points of a scan in a cell that are not on one line. A scan that cannot be scored in a cell comes after those that can; if none can, the lowest scan is kept and the cell is counted in `unscored_cells`. With `d` near the point spacing that is most cells, so `d` should be several point spacings for this rule.
 
 ## Children
 

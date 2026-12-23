@@ -6,9 +6,10 @@
 //! Supports multi-part column groups (`max_columns_per_group = 6` by default, repeating
 //! `balloon`, `spec`, and `outcome`) and multi-page continuation headers. Zero floats.
 
+use crate::layout::fai::{cell_name, NOT_PROVIDED};
 use crate::layout::fai::{register_fai_templates, validate_footer_citations};
 use crate::layout::map::{
-    resolve_form_field_block, FieldMap, FormFieldPayload, FormKind, FormLayoutInfo, FormLayoutRegistry,
+    printed, resolve_form_field_block, FieldMap, FormFieldPayload, FormKind, FormLayoutInfo, FormLayoutRegistry,
     FormNumericFormatter, FormTemplateEntry, LayoutError, ResolvedFormFieldValue, FORM_FIELD_KIND,
 };
 use fid_canon::{digest_bytes as canon_sha256, parse_with_limits, to_canonical_bytes, CValue};
@@ -130,6 +131,7 @@ pub struct ResolvedPpapReport {
     pub fields: BTreeMap<String, String>,
     pub column_groups: Vec<PpapColumnGroup>,
     pub pages: Vec<PpapPage>,
+    /// The fields and cells (`ppap_rows[0].spec`) that show [`NOT_PROVIDED`].
     pub warnings: Vec<String>,
     pub canonical_digest: Digest,
 }
@@ -151,6 +153,7 @@ pub fn resolve_ppap_form(
     }
     let (template, field_map) = load_ppap_template()?;
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
+    let mut warnings: Vec<String> = Vec::new();
     let mut table_meta: Option<(BlockId, u8, Option<BlockId>)> = None;
 
     for page in template.pages() {
@@ -162,8 +165,11 @@ pub fn resolve_ppap_form(
                     let rf = resolve_form_field_block(block.id(), &payload, &field_map, sources, formatter)?;
                     let val = match rf.value {
                         ResolvedFormFieldValue::Text(t) => t.untrusted_value().as_str().to_string(),
-                        ResolvedFormFieldValue::Formatted(vt) => vt.text().canonical.to_string(),
-                        ResolvedFormFieldValue::Missing => String::new(),
+                        ResolvedFormFieldValue::Formatted(vt) => printed(&vt),
+                        ResolvedFormFieldValue::Missing => {
+                            warnings.push(rf.field_id.as_str().to_string());
+                            NOT_PROVIDED.to_string()
+                        }
                     };
                     fields.insert(rf.field_id.as_str().to_string(), val);
                 }
@@ -197,7 +203,7 @@ pub fn resolve_ppap_form(
         for (fid, fv) in row {
             let text = match fv {
                 FieldValue::Text(t) => t.untrusted_value().as_str().to_string(),
-                FieldValue::Result(id) => formatter.format_result(&id)?.text().canonical.to_string(),
+                FieldValue::Result(id) => printed(&formatter.format_result(&id)?),
             };
             out_row.insert(fid.as_str().to_string(), text);
         }
@@ -225,10 +231,17 @@ pub fn resolve_ppap_form(
         columns.push("outcome".to_string());
 
         let mut group_rows = Vec::with_capacity(all_rows.len());
-        for row in &all_rows {
+        for (index, row) in all_rows.iter().enumerate() {
             let mut gr = BTreeMap::new();
             for col in &columns {
-                gr.insert(col.clone(), row.get(col).cloned().unwrap_or_default());
+                let cell = row.get(col).cloned().unwrap_or_else(|| {
+                    // The first columns and the outcome stand in every group.
+                    if gidx == 0 || chunk.contains(col) {
+                        warnings.push(cell_name("ppap_rows", index, col));
+                    }
+                    NOT_PROVIDED.to_string()
+                });
+                gr.insert(col.clone(), cell);
             }
             group_rows.push(gr);
         }
@@ -277,7 +290,7 @@ pub fn resolve_ppap_form(
         fields,
         column_groups,
         pages,
-        warnings: Vec::new(),
+        warnings,
         canonical_digest,
     })
 }

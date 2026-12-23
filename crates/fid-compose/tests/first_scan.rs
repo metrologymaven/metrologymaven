@@ -1,0 +1,174 @@
+//! The first scan of a new user, from the files to the label on the worst place, with nothing but the
+//! `fid` program. Run it on every new base; `docs/cli/first-project.md` describes the same steps.
+//!
+//! The part is a box of 60 x 40 x 20 mm with a bump of 0.3 mm, scanned turned and moved, with a scatter of
+//! 5 um. Not here yet: the walk is to end with a report that has the largest deviation, its uncertainty
+//! and its decision. That needs the comparison points of `SCAN.CMP.CPT` as commands of the program.
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+mod computer;
+
+use computer::*;
+use fid_canon::CValue as V;
+use fid_geo_types::{FrameRef, Mesh};
+use fid_io_mesh::builder::{BuiltMesh, MeshImportCounts, SourcePrecision};
+use fid_io_mesh::tmf;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+type V3 = [f64; 3];
+const SIZE: V3 = [0.06, 0.04, 0.02];
+/// Where the bump is on the top of the nominal, its height and its radius.
+const BUMP: ([f64; 2], f64, f64) = ([0.04, 0.025], 0.0003, 0.005);
+const SCATTER: f64 = 5e-6;
+
+/// The box with the edges of its cells about `cell` long; `put` moves its points.
+fn boxed(cell: f64, put: impl Fn(V3) -> V3) -> Vec<u8> {
+    let n = SIZE.map(|s| (s / cell).round().max(1.) as u64);
+    let (mut ids, mut points, mut triangles) = (BTreeMap::new(), Vec::new(), Vec::new());
+    for (a, b, c) in [(0, 1, 2), (1, 2, 0), (2, 0, 1)] {
+        for (i, j, top) in (0..n[a]).flat_map(|i| (0..n[b]).flat_map(move |j| [(i, j, false), (i, j, true)])) {
+            let corner = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(i, j)| {
+                let mut at = [0; 3];
+                (at[a], at[b], at[c]) = (i, j, if top { n[c] } else { 0 });
+                *ids.entry(at).or_insert_with(|| {
+                    points.push(put(std::array::from_fn(|k| SIZE[k] * at[k] as f64 / n[k] as f64)));
+                    points.len() as u64 - 1
+                })
+            });
+            let [p, q, r, s] = corner;
+            triangles.extend(if top { [[p, q, r], [p, r, s]] } else { [[p, r, q], [p, s, r]] });
+        }
+    }
+    let mesh = Mesh::from_points(FrameRef::from_bytes([1; 16]), &points, &triangles).unwrap();
+    let counts = MeshImportCounts {
+        vertices: mesh.vertex_count(),
+        faces: mesh.triangle_count(),
+        degenerate_faces: 0,
+        non_manifold_edges: 0,
+        unreferenced_vertices: 0,
+    };
+    let geometry = BuiltMesh { mesh, source_precision: SourcePrecision::F64, counts, custom_attrs: BTreeMap::new() };
+    tmf::write(
+        &[tmf::Item { object: 1, name: "".into(), geometry: Arc::new(geometry), frames: vec![tmf::IDENTITY] }],
+        None,
+    )
+    .unwrap()
+}
+
+/// Where the scanner saw a place of the part.
+fn seen([x, y, z]: V3) -> V3 {
+    let ((sa, ca), (sb, cb)) = (4f64.to_radians().sin_cos(), (-3f64).to_radians().sin_cos());
+    let (x, y) = (x * ca - y * sa, x * sa + y * ca);
+    let (y, z) = (y * cb - z * sb, y * sb + z * cb);
+    [x + 0.0015, y - 0.0008, z + 0.0006]
+}
+
+/// The place with its bump and its scatter, a fixed one of -1 to 1 for each place.
+fn measured(p: V3) -> V3 {
+    let key = p.iter().fold(7u64, |k, x| k.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (x * 1e7).round() as u64);
+    let part = |k: u64| (key.wrapping_mul(0xd134_2543_de82_ef95 + 2 * k) >> 40) as f64 / (1u64 << 23) as f64 - 1.;
+    let mut q: V3 = std::array::from_fn(|k| p[k] + SCATTER * part(k as u64));
+    let ([x, y], high, radius) = BUMP;
+    let far = (p[0] - x).hypot(p[1] - y) / radius;
+    if p[2] == SIZE[2] && far < 1. {
+        q[2] += high * (far * std::f64::consts::FRAC_PI_2).cos().powi(2);
+    }
+    seen(q)
+}
+
+fn number(v: &V, key: &str) -> f64 {
+    let V::Obj(o) = v else { panic!("{v:?}") };
+    let Some(V::Num(x)) = o.get(key) else { panic!("{key}: {v:?}") };
+    *x
+}
+fn inner<'a>(v: &'a V, key: &str) -> &'a V {
+    let V::Obj(o) = v else { panic!("{v:?}") };
+    &o[key]
+}
+
+#[test]
+fn a_first_scan_with_only_the_program() {
+    let pc = Computer::new("first-scan");
+    let (work, scans) = (pc.base.join("work"), pc.base.join("in"));
+    pc.approve(&[("work", "export", &work), ("scans", "import", &scans)]);
+    std::fs::write(scans.join("nominal.3mf"), boxed(1., |p| p)).unwrap();
+    std::fs::write(scans.join("scan.3mf"), boxed(0.001, measured)).unwrap();
+
+    pc.done(None, &["project", "create-project", "--target", "root:work/first", "--label", "First"]);
+    let project = Some("root:work/first");
+    let run = |args: &[&str]| pc.done(project, args).1;
+    // An import does not say what it made: the new one in the list is it.
+    let mut known: Vec<String> = Vec::new();
+    let mut import = |file: &str| {
+        run(&["import", "mesh-3mf", "--source", file]);
+        let list = run(&["project", "list-elements"]);
+        let all: Vec<String> = items(&list, "elements").iter().map(|e| text(e, "id")).collect();
+        let new: Vec<String> = all.iter().filter(|id| !known.contains(id)).cloned().collect();
+        known = all;
+        assert_eq!(new.len(), 1);
+        new[0].clone()
+    };
+    let nominal = import("root:scans/nominal.3mf");
+    let scan = import("root:scans/scan.3mf");
+
+    // A box fits in more than one way, and the program asks which one is meant.
+    let pair = ["--measured", scan.as_str(), "--reference", nominal.as_str()];
+    let near = run(&[&["align", "run-prealign"], &pair[..]].concat());
+    assert!(items(&near, "candidates").len() > 1);
+    let compare = ["compare", "surface-cad", "--actual", scan.as_str(), "--nominal", nominal.as_str()];
+    let how = ["--max-distance", "2mm", "--max-angle", "45deg", "--method", "normal"];
+    let compare = [&compare[..], &how[..]].concat();
+    let start = text(&near, "alignment");
+    run(&["align", "set-active", "--alignment", &start]);
+    let (_, why) = pc.refused(project, &compare);
+    assert!(why.contains("ambiguous"), "{why}");
+    // The scan was turned little, so its corner is near that of the part in the right one.
+    let rank = items(&near, "candidates").iter().find(|c| {
+        let t = inner(c, "transform");
+        let turned = items(t, "r").iter().enumerate().all(|(i, row)| {
+            let V::Arr(row) = row else { panic!() };
+            matches!(row[i], V::Num(x) if x > 0.99)
+        });
+        turned && number(c, "score") > 0.9
+    });
+    let rank = number(rank.unwrap(), "rank").to_string();
+    let near = run(&[&["align", "run-prealign"], &pair[..], &["--candidate-index", &rank]].concat());
+    let start = text(&near, "alignment");
+    let fit = ["--parent", start.as_str(), "--metric", "point_to_plane"];
+    let fit = run(&[&["align", "run-bestfit"], &pair[..], &fit[..]].concat());
+    run(&["align", "set-active", "--alignment", &text(&fit, "alignment")]);
+
+    // The refusal of a wrong word says which words there are.
+    let mut wrong = compare.clone();
+    *wrong.last_mut().unwrap() = "nomal";
+    let (_, why) = pc.refused(project, &wrong);
+    assert!(why.contains(r#""normal", "shortest"; did you mean "normal"?"#), "{why}");
+
+    let compared = run(&compare);
+    let report = inner(&compared, "report");
+    let (high, loose) = (BUMP.1, 4. * SCATTER);
+    assert!((number(report, "max") - high).abs() < loose, "{report:?}");
+    assert!(number(report, "min") > -loose && number(report, "mean").abs() < loose, "{report:?}");
+    assert_eq!(number(report, "no_match"), 0.);
+    let field = text(&items(&compared, "outputs")[0], "element");
+
+    let bands = ["--field", field.as_str(), "--bands", "-0.1mm,0.1mm", "--summary-only", "true"];
+    let bands = run(&[&["compare", "surface-bin"], &bands[..]].concat());
+    let counts: Vec<f64> = items(&bands, "summary").iter().map(|b| number(b, "count")).collect();
+    assert!(counts.len() == 3 && counts[0] == 0. && counts[2] > 10. && counts[1] > 50. * counts[2], "{counts:?}");
+
+    let worst = ["--field", field.as_str(), "--count", "1", "--separation", "5mm"];
+    let worst = run(&[&["compare", "extreme-search"], &worst[..]].concat());
+    let found = text(&items(&worst, "outputs")[0], "element");
+    let labels = run(&["compare", "point-add-labels-extremes", "--extremes", &found]);
+    let placed = items(inner(&labels, "report"), "placed");
+    assert!((number(&placed[0], "value") - high).abs() < loose);
+    let top = seen([BUMP.0[0], BUMP.0[1], SIZE[2] + high]);
+    for (at, want) in items(&placed[0], "anchor").iter().zip(top) {
+        assert!(matches!(at, V::Num(x) if (x - want).abs() < 2. * loose), "{placed:?} {top:?}");
+    }
+    run(&["journal", "verify-chain"]);
+}

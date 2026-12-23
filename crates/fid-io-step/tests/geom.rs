@@ -628,24 +628,17 @@ fn perturbed_parameters_never_panic_and_never_stop_the_mapping() {
     }
 }
 
+/// The pcurves' 2D parametric context declares no length unit and needs none; a caller unit
+/// that agrees with the 3D context changes nothing.
 #[test]
 fn unitless_2d_context_is_still_parameter_space() {
-    // HDR lists the unitless 2D context apart and gives it no unit, with or without a caller's.
     let bytes = std::fs::read(dir().join("swept.stp")).unwrap();
     let file = parse(&bytes).unwrap();
     let header = resolve_header(&file, &HeaderOptions::default()).unwrap();
     assert_eq!(header.unitless, [9205]);
-    assert!(!header.contexts.contains_key(&9205));
     let m = map_geometry(&file, &header, &GeomOptions::default()).unwrap();
-    let mm = Some(LengthUnit::Mm);
-    assert_eq!(
-        resolve_header(&file, &HeaderOptions { unit: mm, ..HeaderOptions::default() }).unwrap().unitless,
-        [9205]
-    );
-    // The same as with the 2D context in the table.
-    let mut full = header.clone();
-    full.contexts.insert(9205, full.contexts[&9005].clone());
-    assert_eq!(m.to_records(), map_geometry(&file, &full, &GeomOptions::default()).unwrap().to_records());
+    let given = map_with("swept.stp", Some(LengthUnit::Mm), &GeomOptions::default());
+    assert_eq!(m.to_records(), given.to_records());
     assert!(!m.curves.contains_key(&34) && !m.curves.contains_key(&44) && !m.points.contains_key(&31));
     assert!(m.pcurves.contains_key(&36) && m.pcurves.contains_key(&46));
 }

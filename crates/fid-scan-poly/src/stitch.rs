@@ -70,7 +70,12 @@
 //!    Because one removed triangle also leaves its other two edges, the pass can leave an edge
 //!    with fewer than two triangles (a boundary edge, reported in the mesh facts) where a
 //!    removed triangle was the edge's second.
-//! 7. **Output.** The surviving triangles, wound as in step 2, in ascending triple order. No
+//! 7. **Winding.** Where the normals contradict each other, two triangles can run along their common
+//!    edge in the same direction, one of them with its inside out. The edges of the triangles that are
+//!    left, in ascending order, one pass: of such a pair the second in the order of step 6 is removed
+//!    ([`RejectReason::Winding`] names the edge), so that its place is an open hole and not a surface
+//!    that faces the wrong way (REQ-SCAN.POLY.SURF.STITCH-006).
+//! 8. **Output.** The surviving triangles, wound as in step 2, in ascending triple order. No
 //!    surviving triangle is [`PolyError::EmptyMesh`] (`scan.poly.empty_mesh`).
 //!
 //! # Nothing is dropped silently
@@ -111,6 +116,11 @@ pub enum RejectReason {
         /// The edge, as two vertex sources in ascending order.
         edge: [u64; 2],
     },
+    /// Removed from an edge along which two accepted triangles are wound the same way (step 7).
+    Winding {
+        /// The edge, as two vertex sources in ascending order.
+        edge: [u64; 2],
+    },
 }
 
 impl RejectReason {
@@ -121,6 +131,7 @@ impl RejectReason {
             RejectReason::Unorientable => "unorientable",
             RejectReason::EdgeFull { .. } => "edge_full",
             RejectReason::NonManifold { .. } => "non_manifold",
+            RejectReason::Winding { .. } => "winding",
         }
     }
 }
@@ -545,9 +556,31 @@ fn assemble(v: Verts, fan_status: Vec<FanStatus>, cands: Vec<Cand>, frame: Frame
             *fate.get_mut(k).ok_or(PolyError::Inconsistent)? = Some(RejectReason::NonManifold { edge });
         }
     }
+
+    // Step 7: winding, one pass over the edges in ascending order.
+    for group in half.chunk_by(|a, b| a.0 == b.0) {
+        let mut two: Vec<(f64, [u64; 3], usize, bool)> = Vec::new();
+        for &(e, k) in group {
+            let c = cands.get(k).ok_or(PolyError::Inconsistent)?;
+            if fate.get(k).ok_or(PolyError::Inconsistent)?.is_none() {
+                let (flip, key) = c.orient.ok_or(PolyError::Inconsistent)?;
+                // (a, b, c) runs up along its edges [a, b] and [b, c] and down along [a, c].
+                let down = e == [c.tri[0], c.tri[2]];
+                two.try_reserve(1).map_err(|_| PolyError::Allocation)?;
+                two.push((key, c.tri, k, down != flip));
+            }
+        }
+        two.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        if let [first, second] = two.as_slice() {
+            if first.3 == second.3 {
+                let edge = source_edge(&v, group.first().ok_or(PolyError::Inconsistent)?.0)?;
+                *fate.get_mut(second.2).ok_or(PolyError::Inconsistent)? = Some(RejectReason::Winding { edge });
+            }
+        }
+    }
     drop(half);
 
-    // Step 7: output.
+    // Step 8: output.
     let n = v.sources.len();
     let mut used = Vec::new();
     used.try_reserve_exact(n).map_err(|_| PolyError::Allocation)?;
@@ -608,7 +641,8 @@ fn assemble(v: Verts, fan_status: Vec<FanStatus>, cands: Vec<Cand>, frame: Frame
     let [x, y, z, nx, ny, nz] = cols;
     let attrs = AttributeSet { normal: Some([nx, ny, nz]), ..AttributeSet::default() };
     let mesh = Mesh::new(frame, PointBuffer::new(x, y, z), attrs, tris).map_err(mesh_error)?;
-    if mesh.facts().nonmanifold_edges != 0 || mesh.facts().degenerate != 0 {
+    let facts = mesh.facts();
+    if facts.nonmanifold_edges != 0 || facts.degenerate != 0 || !facts.oriented {
         return Err(PolyError::Inconsistent);
     }
     let moved_vertices = to_u64(v.status.iter().filter(|s| s.moved()).count())?;

@@ -5,7 +5,8 @@ Builds four fixture trees under `fixtures/surfaces/` from `fixtures/manifest/min
 `fixtures/mcp/min-classes.tools.json` and the completion scripts of
 `fixtures/cli/completions/min-classes/` (AUTO.CLI.COMP):
 - `complete/`: complete `cli`, `mcp`, `py`, `docs` surface indexes + exact `mcp/mcp-tools.json`,
-  and the `completions` surface with its four scripts under the `#` header
+  the `completions` surface with its four scripts under the `#` header, and the `skills` index
+  (AUTO.MCP.SKILLS), which lists nothing because this manifest has no task guides
 - `missing-py/`: identical to `complete/`, with `align.run_bestfit@1` removed from `py/surface-index.json`
 - `orphan/`: identical to `complete/`, with `demo.ghost_cmd@1` added to `cli/surface-index.json`
 - `m1-listed/`: identical to `complete/`, with M1 command `motion.move_axis@1` added to `mcp/surface-index.json`
@@ -104,6 +105,7 @@ def build_trees() -> dict[Path, bytes]:
         for name, data in completion_files.items():
             tree[base / "completions" / name] = data
         tree[base / "completions" / "surface-index.json"] = index_bytes(manifest_digest, "completions", all_cmds)
+        tree[base / "skills" / "surface-index.json"] = index_bytes(manifest_digest, "skills", [])
         return tree
 
     files: dict[Path, bytes] = {}

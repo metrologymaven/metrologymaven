@@ -3,6 +3,7 @@
 //! binary64.
 
 use super::{InForce, UecError};
+use crate::propagate::InForceRow;
 use crate::results::shortest;
 use fid_canon::CValue;
 use fid_kunc::{EvidenceClass, Uec0Reason};
@@ -70,6 +71,16 @@ pub struct MethodFacts {
     pub lpu_validated_by_mc: Option<bool>,
     #[fid(description = "The verdict on the linearity of the model.")]
     pub nonlinearity: Option<String>,
+    #[fid(
+        description = "The disclosed bias of a value near zero: how much the mean of the Monte Carlo trials is above the value. It is not corrected."
+    )]
+    pub bias: Option<String>,
+    #[fid(description = "What is doubtful about the inputs. All but reaches_below_zero hold back a release.")]
+    pub marks: Vec<String>,
+    #[fid(
+        description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
+    )]
+    pub notice: Option<String>,
 }
 
 /// The answer of `unc.explain_result@1`.
@@ -91,6 +102,18 @@ pub struct Explanation {
     pub method: Option<MethodFacts>,
     #[fid(description = "UEC-1 and above: the largest contributors first.")]
     pub contributors: Vec<ContributorRow>,
+    #[fid(
+        description = "True when the uncertainty was evaluated and states no contributors: after a Monte Carlo run, or if the shares of correlated inputs are not between 0 and 1. unc.propagate_lpu shows the sensitivities."
+    )]
+    pub contributors_not_stated: bool,
+    #[fid(
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
+    )]
+    pub calculated_not_used: Option<InForceRow>,
+    #[fid(
+        description = "An uncertainty that an agent or a script declared and nobody answers for. It is not used while there is another one."
+    )]
+    pub proposed: Option<InForceRow>,
 }
 
 fn text(s: &str) -> CValue {
@@ -108,15 +131,18 @@ impl MethodFacts {
         let mut o = BTreeMap::from([
             ("claimed".to_owned(), CValue::Bool(self.claimed)),
             ("k_assumed".to_owned(), CValue::Bool(self.k_assumed)),
+            ("marks".to_owned(), CValue::Arr(self.marks.iter().map(|m| text(m)).collect())),
             ("method".to_owned(), text(&self.method)),
             ("model".to_owned(), text(&self.model)),
             ("proposal".to_owned(), CValue::Bool(self.proposal)),
             ("unit".to_owned(), text(&self.unit)),
         ]);
         put(&mut o, "U", &self.u);
+        put(&mut o, "notice", &self.notice);
         put(&mut o, "k", &self.k);
         put(&mut o, "u_std", &self.u_std);
         put(&mut o, "nonlinearity", &self.nonlinearity);
+        put(&mut o, "bias", &self.bias);
         if let Some(i) = &self.interval {
             o.insert("interval".to_owned(), CValue::Arr(i.iter().map(|x| text(x)).collect()));
         }
@@ -141,6 +167,7 @@ impl Explanation {
             ("class".to_owned(), text(&self.class)),
             ("class_meaning".to_owned(), text(&self.class_meaning)),
             ("contributors".to_owned(), CValue::Arr(contributors.collect())),
+            ("contributors_not_stated".to_owned(), CValue::Bool(self.contributors_not_stated)),
             ("fixes".to_owned(), CValue::Arr(fixes.collect())),
             ("label".to_owned(), text(&self.label)),
             ("result".to_owned(), text(&self.result)),
@@ -149,17 +176,22 @@ impl Explanation {
         if let Some(m) = &self.method {
             o.insert("method".to_owned(), m.to_value());
         }
+        if let Some(c) = &self.calculated_not_used {
+            o.insert("calculated_not_used".to_owned(), c.to_value());
+        }
+        if let Some(p) = &self.proposed {
+            o.insert("proposed".to_owned(), p.to_value());
+        }
         CValue::Obj(o)
     }
 }
 
 /// The commands that help against each reason. `uec-fix@1` (REQ-UNC.UEC.EXPL-004) names more, which do
-/// not help yet: `unc.list_profile@1` and `unc.propagate_auto@1` are not built, and nothing evaluates
-/// what `unc.bind_model@1` binds.
+/// not help yet: `unc.list_profile@1` is not built.
 pub fn fix_commands(reason: Uec0Reason) -> &'static [&'static str] {
     match reason {
-        Uec0Reason::ModelMissing => &["unc.declare_uncertainty@1"],
-        Uec0Reason::UMissing => &["unc.declare_uncertainty@1"],
+        Uec0Reason::ModelMissing => &["unc.bind_model@1", "unc.declare_uncertainty@1"],
+        Uec0Reason::UMissing => &["unc.propagate_auto@1", "unc.declare_uncertainty@1"],
         Uec0Reason::InstrumentMissing => &["unc.bind_instrument_model@1"],
     }
 }
@@ -189,6 +221,11 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
         fixes: Vec::new(),
         method: None,
         contributors: Vec::new(),
+        contributors_not_stated: class != EvidenceClass::Uec0
+            && !statement.is_claimed()
+            && statement.contributors().is_empty(),
+        calculated_not_used: in_force.not_used.as_ref().map(InForceRow::of),
+        proposed: in_force.proposed.as_ref().map(InForceRow::of),
     };
     if class == EvidenceClass::Uec0 {
         let reason = statement.uec0_reason().ok_or(UecError::Internal("UEC-0 without a reason"))?;
@@ -219,6 +256,9 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
         model: format!("{}@{}#{}", model.id, model.semver, model.digest),
         lpu_validated_by_mc: statement.lpu_validated_by_mc(),
         nonlinearity: statement.nonlinearity().map(|n| n.verdict.wire().to_owned()),
+        bias: statement.bias().map(shortest),
+        marks: statement.marks().iter().map(|m| m.wire().to_owned()).collect(),
+        notice: crate::propagate::notice_of(statement),
     });
     let mut rows: Vec<_> = statement.contributors().iter().collect();
     // Shares are finite and not below zero, so every pair has an order.

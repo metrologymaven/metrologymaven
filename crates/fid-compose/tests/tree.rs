@@ -68,3 +68,35 @@ fn ac1_help_json_lists_exact_projection_paths_and_host_subcommands() {
     assert!(vout.contains(env!("CARGO_PKG_VERSION")), "{vout}");
     assert!(vout.contains(proj.manifest_digest.as_str()), "{vout}");
 }
+
+/// A command without a handler says so wherever help shows it, and the counts name them.
+#[test]
+fn help_marks_the_commands_that_cannot_work_yet() {
+    let unwired: BTreeSet<String> = fid_compose::unwired_list().into_iter().map(|(id, _)| id).collect();
+    let (_, json, _) = run_fid(&["--help", "--json"]);
+    let CValue::Obj(root) = parse(json.as_bytes()).unwrap() else { panic!() };
+    let CValue::Arr(commands) = &root["commands"] else { panic!() };
+    let mut domains: std::collections::BTreeMap<String, usize> = Default::default();
+    for c in commands {
+        let CValue::Obj(c) = c else { panic!() };
+        let (CValue::Str(id), CValue::Arr(path)) = (&c["command_id"], &c["path"]) else { panic!() };
+        let missing = unwired.iter().any(|u| u.split('@').next() == Some(id.split('@').next().unwrap()));
+        assert_eq!(c.get("available"), missing.then_some(&CValue::Bool(false)), "{id}");
+        let words: Vec<&str> =
+            path.iter().filter_map(|p| if let CValue::Str(p) = p { Some(p.as_str()) } else { None }).collect();
+        *domains.entry(words[words.len() - 2].to_string()).or_default() += usize::from(missing);
+        if missing && domains[words[words.len() - 2]] == 1 {
+            let (_, text, _) = run_fid(&[words[words.len() - 2], words[words.len() - 1], "--help"]);
+            assert!(text.contains("Not available yet") || text.is_empty(), "{id}: {text}");
+        }
+    }
+    for (domain, missing) in domains {
+        let (_, text, _) = run_fid(&[&domain, "--help"]);
+        let marked = text.matches("(not available yet)").count();
+        // A few commands are absent for anybody but a person.
+        assert!(
+            marked <= missing && (missing == 0) == (marked == 0) || text.is_empty(),
+            "{domain}: {marked} {missing}"
+        );
+    }
+}

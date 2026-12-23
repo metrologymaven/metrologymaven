@@ -363,6 +363,8 @@ pub enum Reason {
     DuplicateRecordId,
     /// Class N is not classified.
     ClassN,
+    /// A step gave another output than its journal entry has (TRUST.REPLAY.RUN).
+    OutputChanged,
     /// Not replayable, with SELECT's reason code.
     NotReplayable(String),
 }
@@ -378,6 +380,7 @@ impl Reason {
             Reason::NanInput => "NAN_INPUT".to_string(),
             Reason::DuplicateRecordId => "DUPLICATE_RECORD_ID".to_string(),
             Reason::ClassN => "CLASS_N".to_string(),
+            Reason::OutputChanged => "OUTPUT_CHANGED".to_string(),
             Reason::NotReplayable(code) => format!("NOT_REPLAYABLE:{code}"),
         }
     }

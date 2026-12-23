@@ -6,10 +6,14 @@
 //! Commits go to a real `fid_journal::Journal`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
-use fid_bus::handler::{EntityId, EntityRef, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet};
+use fid_bus::error::{
+    BusError, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason, ValidationReason,
+};
+use fid_bus::handler::{
+    EntityId, EntityRef, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
+};
 use fid_bus::handler::{SettingKey, StateView, ValidParams};
-use fid_bus::pipeline::{AppendFailure, AppendOutcome};
+use fid_bus::pipeline::{AppendFailure, AppendOutcome, DecisionState};
 use fid_bus::pipeline::{
     Bus, BusEnv, BusParts, Call, CommandResult, CommitHook, CommitRecord, Invocation, OutputSource, RecordJournal,
     Router, Stage, StageProbe, StagedFold, SystemCall, Watch,
@@ -213,6 +217,17 @@ impl BusEnv for Env {
     }
 }
 
+/// The head of the state that a person decides on, where a test gives one.
+const DECISION_HEAD: Digest = Digest([7; 32]);
+
+struct OnMain;
+
+impl DecisionState for OnMain {
+    fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        Ok(Box::new(View { head: DECISION_HEAD }))
+    }
+}
+
 /// The probe handler: behaviour chosen by `target` (see the reference script).
 struct ProbeHandler {
     calls: Arc<AtomicUsize>,
@@ -224,7 +239,26 @@ fn event(t: &str, body: CValue) -> Event {
 }
 
 impl Handler for ProbeHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    /// A target that begins with `dry` stands for what may only be looked at.
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        let dry = matches!(obj(params.value()).get("target"), Some(CValue::Str(s)) if s.starts_with("dry"));
+        if dry && !(caps.dry_run() && ctx.before_request()) {
+            return Err(HandlerError::Refused(BusError::Validation(
+                ValidationReason::Schema,
+                Detail::new("this is no look before a request"),
+            )));
+        }
+        let (events, result) = self.run_with_result(view, params, ctx)?;
+        Ok(HandlerOutcome::with_result(events, result))
+    }
+
+    fn run(&self, view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if !self.emits {
             return Ok(Vec::new());
@@ -239,6 +273,17 @@ impl Handler for ProbeHandler {
                 PreconditionReason::False,
                 Detail::new("probe handler refuses"),
             ))),
+            Some("gone") => {
+                Err(HandlerError::Refused(BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("nowhere"))))
+            }
+            Some("forbidden") => {
+                Err(HandlerError::Refused(BusError::Policy(PolicyReason::HumanOnly, Detail::new("not for you"))))
+            }
+            Some("on-main") if view.head() != DECISION_HEAD => Err(HandlerError::Refused(BusError::NotFound(
+                NotFoundReason::UnknownEntity,
+                Detail::new("not on this branch"),
+            ))),
+            Some("cancelled") => Err(HandlerError::Cancelled),
             Some("undeclared") => Ok(vec![event("TestOther", CValue::Obj(body))]),
             _ => Ok(vec![event("TestWritten", CValue::Obj(body))]),
         }
@@ -784,6 +829,53 @@ fn ac3_request_only_files_one_request() {
     assert_eq!(folds[0].events[0].type_id().as_str(), REQUEST_FILED);
     assert_eq!(folds[0].header.principal.kind, PrincipalKind::Agent);
     assert_eq!(folds[0].header.ai_assistance, AiAssistance::Executed);
+}
+
+/// Only for a command that the program names, a dry run of the handler decides whether the parameters of a request rule
+/// it out. Then it is refused with the reason of the handler, and nothing is written.
+#[test]
+fn a_request_that_cannot_work_is_not_filed() {
+    let request =
+        |target: &str| Invocation::new(cid("test.request@1"), json(&format!(r#"{{"target":"{target}","count":1}}"#)));
+    let named = |name: &str| {
+        let mut h = harness(name);
+        h.bus.check_before_filing(cid("test.request@1")).unwrap();
+        h
+    };
+    // Not named: filed without a look, as before.
+    let h = harness("cannot");
+    let filed = h.run("mcp", &request("gone")).unwrap();
+    assert!(matches!(filed, CommandResult::Pending { .. }), "{filed:?}");
+    assert_eq!((h.calls.load(Ordering::SeqCst), h.tail().unwrap().0), (0, 1));
+
+    let mut h = named("cannot-named");
+    let mut dry = request("gone");
+    dry.dry_run = true;
+    for refused in [request("gone"), dry, request("on-main")] {
+        assert_err(h.run("mcp", &refused), "not_found", "unknown_entity");
+    }
+    assert_err(h.run("mcp", &request("cancelled")), "cancelled", "requested");
+    assert_eq!(h.tail(), None);
+    // What only the state of the working branch has can be asked for; what neither has cannot.
+    h.bus.set_decision_state(Arc::new(OnMain));
+    assert_err(h.run("mcp", &request("gone")), "not_found", "unknown_entity");
+    assert_eq!(h.tail(), None);
+    let filed = h.run("mcp", &request("on-main")).unwrap();
+    assert!(matches!(filed, CommandResult::Pending { .. }), "{filed:?}");
+    assert_eq!(h.tail().unwrap().0, 1);
+
+    // One that can work; one that waits for something a person can do; one that only a person may make; and one whose
+    // handler complains unless the bus only looks.
+    for (i, target) in ["a", "refuse", "forbidden", "dry-run"].into_iter().enumerate() {
+        let h = named(&format!("cannot-{i}"));
+        let filed = h.run("mcp", &request(target)).unwrap();
+        assert!(matches!(filed, CommandResult::Pending { .. }), "{target}: {filed:?}");
+        assert_eq!((h.calls.load(Ordering::SeqCst), h.tail().unwrap().0), (1, 1), "{target}");
+    }
+    // The same words outside of a request.
+    assert_err(harness("not-dry").run("gui", &write("dry-run", 1)), "validation", "schema");
+    let unknown = named("cannot-unknown").bus.check_before_filing(cid("test.nothing@1")).unwrap_err();
+    assert_eq!((unknown.code().as_str(), unknown.reason()), ("internal", "invariant_violated"));
 }
 
 /// REQ-003 with CORE.BUS.POL.PROJ: a person approves the filed request; the commit carries the
@@ -2531,6 +2623,38 @@ fn network_permits_egress_invariants_and_system_hardening() {
     );
     assert_eq!(dialog_prompts.load(Ordering::SeqCst), 1, "bad destination must refuse before prompting");
 
+    // 6b. If the destinations cannot be read, the refusal gives the reason (D-101), for a send and for its
+    //     preview, and still prompts nobody.
+    struct RefusedDests;
+    impl fid_bus::DestinationsSource for RefusedDests {
+        fn load(&self) -> Result<fid_bus::Destinations, fid_bus::DestinationsError> {
+            Err(fid_bus::Destinations::from_value(&json("7")).unwrap_err())
+        }
+    }
+    let why = fid_bus::DestinationsSource::load(&RefusedDests).unwrap_err().to_string();
+    let prompts = Arc::new(AtomicUsize::new(0));
+    bus.set_egress(fid_bus::EgressConfig {
+        store: Arc::clone(&store),
+        destinations: Arc::new(RefusedDests),
+        transports: fid_bus::OwnedTransports {
+            network_root: Some(Arc::new(CountingTransport(Arc::clone(&transport_calls)))),
+            https: None,
+        },
+        approval_dialog: Some(Arc::new(CountingDialog {
+            prompts: Arc::clone(&prompts),
+            os_user: OsUser::new("alice").unwrap(),
+        })),
+    });
+    for dry_run in [false, true] {
+        let mut send = send_inv.clone();
+        send.dry_run = dry_run;
+        let call = Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots };
+        let e = bus.execute(&call, &send).unwrap_err();
+        assert_eq!((e.code().to_string().as_str(), e.reason()), ("policy", "bad_destination"));
+        assert!(e.detail().as_untrusted_str().contains(&why), "{e:?}");
+    }
+    assert_eq!((prompts.load(Ordering::SeqCst), transport_calls.load(Ordering::SeqCst)), (0, 0));
+
     // 7. Pre-supplied EgressApproval via `execute_with_egress` works on dry_run (0 transport calls)
     //    and real send (1 transport call), and passing EgressApproval to a non-X1 command refuses.
     struct StaticDests(fid_bus::Destinations);
@@ -3061,6 +3185,53 @@ fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedite
     assert_eq!(branch_hook.branches().unwrap(), live_before, "failed rebuild must leave live BranchHook untouched");
 }
 
+/// A channel whose user asks to stop when the commit stage begins.
+struct StopsAtCommit<'a> {
+    channel: &'a TestChannel,
+    source: Arc<fid_bus::CancelSource>,
+}
+
+impl Channel for StopsAtCommit<'_> {
+    fn kind(&self) -> ChannelKind {
+        self.channel.kind()
+    }
+    fn authenticated_identity(&self) -> Option<Identity> {
+        self.channel.authenticated_identity()
+    }
+    fn session(&self) -> &SessionKey {
+        self.channel.session()
+    }
+    fn cancel(&self) -> fid_bus::CancelToken {
+        self.source.token()
+    }
+}
+
+struct AtCommit(Arc<fid_bus::CancelSource>);
+
+impl StageProbe for AtCommit {
+    fn enter(&self, stage: Stage) -> Result<(), BusError> {
+        if stage == Stage::Commit {
+            self.0.cancel();
+        }
+        Ok(())
+    }
+}
+
+/// A request to stop that comes after the handler still stops a project write. (What was already
+/// sent is recorded all the same: `egress_send_cancelled_outcome_commits_as_done`.)
+#[test]
+fn a_cancel_after_the_handler_commits_nothing() {
+    let mut h = harness("late-cancel");
+    let source = Arc::new(fid_bus::CancelSource::new());
+    h.bus.set_probe(Arc::new(AtCommit(Arc::clone(&source))));
+    let channel = StopsAtCommit { channel: &h.gui, source };
+    let view = View { head: h.head() };
+    let call = Call { sessions: &h.sessions, channel: &channel, view: &view, roots: &NoRoots };
+    assert_err(h.bus.execute(&call, &write("a", 1)), "cancelled", "requested");
+    assert_eq!(h.calls.load(Ordering::SeqCst), 1, "the handler ran");
+    assert_eq!(h.tail(), None);
+}
+
 struct CancellingTransport(Arc<AtomicUsize>);
 
 impl fid_bus::Transport for CancellingTransport {
@@ -3132,7 +3303,11 @@ fn egress_send_cancelled_outcome_commits_as_done() {
     });
 
     let mut sessions = SessionTable::new();
+    // A stop that comes after the send does not lose its record.
+    let source = Arc::new(fid_bus::CancelSource::new());
+    bus.set_probe(Arc::new(AtCommit(Arc::clone(&source))));
     let gui = channel(&mut sessions, "gui", "alice");
+    let gui = StopsAtCommit { channel: &gui, source };
     let dlg = CountingDialog { prompts: Arc::new(AtomicUsize::new(0)), os_user: OsUser::new("alice").unwrap() };
     let approval =
         fid_bus::EgressApproval::ask(&sessions, &gui, &dlg, &mut OneClock, art_digest, dests.lookup("share").unwrap())

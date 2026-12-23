@@ -20,6 +20,31 @@ pub struct Item {
     /// Build transform and outward-to-inward component transforms, translations in m.
     pub frames: Vec<Transform>,
 }
+impl Item {
+    /// The mesh where its build transform and components put it. A frame that mirrors also turns the
+    /// triangles, so that they still face out of the part.
+    pub fn placed(&self) -> TmfResult<fid_geo_types::Mesh> {
+        let local = &self.geometry.mesh;
+        let mut points = Vec::new();
+        points.try_reserve_exact(local.vertex_count() as usize).map_err(|_| "allocation_failed")?;
+        for v in 0..local.vertex_count() {
+            let mut p = local.vertex(v).ok_or("malformed")?;
+            for m in self.frames.iter().rev() {
+                // Rows of the matrix, and the translation in the last one.
+                p = std::array::from_fn(|k| (p[0] * m[k] + p[1] * m[3 + k]) + p[2] * m[6 + k] + m[9 + k]);
+            }
+            points.push(p);
+        }
+        let mirrors = |m: &Transform| {
+            let [a, b, c, d, e, f, g, h, i, ..] = *m;
+            (a * (e * i - f * h) - b * (d * i - f * g)) + c * (d * h - e * g) < 0.
+        };
+        let turned = self.frames.iter().filter(|m| mirrors(m)).count() % 2 == 1;
+        let triangles: Vec<[u64; 3]> =
+            local.triangles().map(|[a, b, c]| if turned { [a, c, b] } else { [a, b, c] }).collect();
+        fid_geo_types::Mesh::from_points(local.frame(), &points, &triangles).map_err(|_| "malformed".into())
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Model {
     pub declared: LengthUnit,

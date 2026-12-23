@@ -1,0 +1,97 @@
+//! The `fid-desktop` executable: a project in a window, or one frame of it as an image.
+#![forbid(unsafe_code)]
+
+use fid_desktop::paint::Fonts;
+use fid_desktop::view3d::View3d;
+use fid_desktop::{still, window, DesktopError, Session};
+use fid_render::frame::graph::WgpuSource;
+use fid_shell::ThemeId;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: fid-desktop <root:ID/PROJECT> [--write] [--theme light|dark|hc|floor] \
+[--scale PERCENT] [--size WIDTHxHEIGHT] [--cpu] [--headless FILE.png]\n\
+On macOS the 3D view is drawn on the CPU: this version has no Metal renderer.";
+
+struct Args {
+    project: String,
+    write: bool,
+    theme: ThemeId,
+    /// Percent, 75 to 200.
+    scale: u16,
+    size: [u32; 2],
+    cpu: bool,
+    headless: Option<PathBuf>,
+}
+
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, DesktopError> {
+    let wrong = |what: &str| DesktopError::Usage(format!("{what}\n{USAGE}"));
+    let mut out = Args {
+        project: String::new(),
+        write: false,
+        theme: ThemeId::Light,
+        scale: 100,
+        size: [1440, 900],
+        cpu: false,
+        headless: None,
+    };
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or_else(|| wrong(&format!("{arg} needs a value")));
+        match arg.as_str() {
+            "--write" => out.write = true,
+            "--cpu" => out.cpu = true,
+            "--headless" => out.headless = Some(value()?.into()),
+            "--theme" => out.theme = ThemeId::parse_any(&value()?).ok_or_else(|| wrong("unknown theme"))?,
+            "--scale" => {
+                let n = value()?.parse().ok().filter(|n| (75..=200).contains(n));
+                out.scale = n.ok_or_else(|| wrong("the scale is 75 to 200 percent"))?;
+            }
+            "--size" => {
+                let text = value()?;
+                let side = |s: &str| s.parse::<u32>().ok().filter(|n| (320..=8192).contains(n));
+                let size = text.split_once('x').and_then(|(w, h)| Some([side(w)?, side(h)?]));
+                out.size = size.ok_or_else(|| wrong("a size is WIDTHxHEIGHT, each 320 to 8192"))?;
+            }
+            "--help" => return Err(DesktopError::Usage(USAGE.into())),
+            other if other.starts_with("--") => return Err(wrong(&format!("unknown option {other}"))),
+            _ if out.project.is_empty() => out.project = arg,
+            _ => return Err(wrong("one project only")),
+        }
+    }
+    if out.project.is_empty() {
+        return Err(wrong("no project"));
+    }
+    Ok(out)
+}
+
+fn run(args: Args) -> Result<(), DesktopError> {
+    let mut session = Session::open(&args.project, args.write)?;
+    session.set_theme(args.theme);
+    let scale = f32::from(args.scale) / 100.;
+    let Some(path) = args.headless else {
+        return window::run(session, window::Options { size: args.size, scale, cpu: args.cpu });
+    };
+    let mut view = if args.cpu { View3d::cpu() } else { View3d::new(&WgpuSource::new()) };
+    let mut fonts = Fonts::bundled()?;
+    // The first frame gives the view its size; the second shows the counts of the first.
+    session.set_renderer(&view, 0);
+    still::compose(&mut session, &mut view, &mut fonts, args.size, scale)?;
+    session.settle();
+    session.set_renderer(&view, 1000);
+    let frame = still::compose(&mut session, &mut view, &mut fonts, args.size, scale)?;
+    still::write_png(&path, &frame)
+}
+
+fn main() -> ExitCode {
+    match parse(std::env::args().skip(1)).and_then(run) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e @ DesktopError::Usage(_)) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+        Err(e) => {
+            eprintln!("fid-desktop: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

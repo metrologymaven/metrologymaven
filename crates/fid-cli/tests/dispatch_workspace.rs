@@ -74,26 +74,27 @@ fn workspace_manifest_has_no_collision_and_only_the_known_properties_without_a_f
     assert_eq!(got, want, "the properties without a flag changed; rename a new one or update KNOWN");
 }
 
-/// Whoever looks for the model commands finds out there why they refuse, before writing a model.
+/// Whoever looks for the model commands finds out there what their numbers are good for.
 #[test]
-fn the_help_of_unc_says_when_models_can_be_stored() {
+fn the_help_of_unc_says_what_a_version_that_is_not_released_does() {
     let export = build_workspace(&workspace_catalogue().unwrap()).unwrap();
     let tree = parse_tree(&emit(&project(&export.bytes).unwrap()).unwrap().bytes).unwrap();
     let help = tree.render_domain_help("unc").unwrap();
     let note = help.split("\nNOTE:\n").nth(1).unwrap();
     for part in [
         "create-model",
-        "validate-model",
-        "kernel_manifest_unset",
+        "propagate-lpu",
+        "propagate-mcm",
+        "kernel_unreleased",
+        "NOT_DECIDABLE",
         "reviewed reference data",
-        "nothing is stored",
+        "calculates it again",
         "bind-model",
-        "adopt-model",
     ] {
         assert!(note.contains(part), "{part}: {note}");
     }
     // It names commands that exist.
-    for verb in ["create-model", "validate-model", "bind-model", "adopt-model", "declare-uncertainty"] {
+    for verb in ["create-model", "bind-model", "propagate-lpu", "propagate-mcm", "declare-uncertainty"] {
         assert!(note.contains(verb), "{verb}");
         assert!(tree.find("unc", verb).is_some(), "{verb}");
     }

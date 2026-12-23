@@ -110,11 +110,7 @@ pub(crate) fn values(kind: &str, body: &CValue) -> Result<Vec<(EntityId, &'stati
         return Err(failure("import command mismatch"));
     }
     if held_in(o) == "payloads" {
-        let mut out = vec![(
-            EntityId::new(text(record, "provenance_sha256")?)?,
-            assets::PROVENANCE,
-            get(record, "provenance")?.clone(),
-        )];
+        let mut out = Vec::new();
         for (digest, size) in fields(get(o, "payloads")?)? {
             out.push((EntityId::new(digest)?, assets::BLOB, obj([("bytes", size.clone())])));
         }
@@ -132,9 +128,15 @@ pub(crate) fn values(kind: &str, body: &CValue) -> Result<Vec<(EntityId, &'stati
             if computed.as_str() != key {
                 return Err(failure("import payload mismatch"));
             }
-            Ok((EntityId::new(key)?, "ImportedValue", v.clone()))
+            Ok((EntityId::new(key)?, IMPORTED_VALUE, v.clone()))
         })
         .collect()
+}
+
+/// The record in the event of an import, by the digest of its provenance.
+pub(crate) fn import_record(body: &CValue) -> Result<(EntityId, &CValue), BusError> {
+    let record = get(fields(body)?, "record")?;
+    Ok((EntityId::new(text(fields(record)?, "provenance_sha256")?)?, record))
 }
 
 pub(crate) fn mesh_blob(v: &CValue) -> Result<Vec<u8>, BusError> {

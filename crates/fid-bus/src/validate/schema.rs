@@ -160,16 +160,6 @@ impl Fail {
     }
 }
 
-/// The values of an `enum` in its message, when they are few. They come from the schema.
-fn not_allowed(allowed: &[Vec<u8>]) -> String {
-    let values: Vec<_> = allowed.iter().map(|v| String::from_utf8_lossy(v)).collect();
-    let values = values.join(", ");
-    match values.len() <= 200 {
-        true => format!("value is not one of {values}"),
-        false => "value is not one of the allowed values".into(),
-    }
-}
-
 fn note(best: &mut Option<Fail>, f: Fail) {
     match best {
         Some(b) if !f.before(b) => {}
@@ -991,7 +981,7 @@ impl Eval<'_> {
                 note(best, Fail::schema(ptr, "const", "value differs from the constant"));
             }
             if let Some(allowed) = o.enumeration.as_ref().filter(|e| !e.contains(&c)) {
-                note(best, Fail::schema(ptr, "enum", &not_allowed(allowed)));
+                note(best, Fail::schema(ptr, "enum", &super::allowed::message(allowed, &c)));
             }
         }
         if let CValue::Num(x) = inst {
@@ -1070,8 +1060,12 @@ impl Eval<'_> {
             if o.min_properties.is_some_and(|x| n < x) {
                 note(best, Fail::schema(ptr, "minProperties", "object has too few members"));
             }
-            if o.required.iter().any(|r| !m.contains_key(r)) {
-                note(best, Fail::schema(ptr, "required", "a required member is missing"));
+            // All of them, so that nobody needs one call for each.
+            let missing: Vec<&str> = o.required.iter().filter(|r| !m.contains_key(*r)).map(String::as_str).collect();
+            if let Some(more) = missing.len().checked_sub(1) {
+                let what = if more == 0 { "a required member is missing" } else { "required members are missing" };
+                // The name is that of the schema, not of the instance.
+                note(best, Fail::schema(ptr, "required", &format!("{what}: `{}`", missing.join("`, `"))));
             }
             let dep_missing = o
                 .dependent_required

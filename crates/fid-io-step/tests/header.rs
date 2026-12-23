@@ -169,7 +169,7 @@ fn every_oracle_case_matches() {
             blocks.last_mut().unwrap().1.push(line.to_string());
         }
     }
-    assert_eq!(blocks.len(), 40);
+    assert_eq!(blocks.len(), 48);
     for (head, want) in &blocks {
         let mut it = head.split(' ');
         let name = it.next().unwrap();
@@ -675,7 +675,7 @@ fn fuzz_mutations_of_every_fixture_never_panic() {
         .filter(|n| n.ends_with(".stp"))
         .collect();
     names.sort();
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 32);
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut resolved = 0;
     for name in &names {

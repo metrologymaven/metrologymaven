@@ -1,0 +1,24 @@
+[package]
+name = "fid-scan-thk"
+description = "Metrology Maven wall and material thickness: the ThicknessField element and its statistics, ray-cast and inscribed-sphere wall thickness, and material thickness to a nominal opposite side (spec node SCAN.THK)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Kernel crate (KNP-1): no third-party dependencies. fid-geo-types (meshes, clouds), fid-geo-index
+# (triangle and point trees), fid-geo-dist (point to triangle, the thread-invariant block loop),
+# fid-scan-cmp (the one deviation primitive, for material thickness), fid-kci (canonical JSON and
+# SHA-256), fid-num (square root, acos, fixed-order sums) and fid-types (digests).
+[dependencies]
+fid-geo-dist = { path = "../fid-geo-dist" }
+fid-geo-index = { path = "../fid-geo-index" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-kci = { path = "../fid-kci" }
+fid-num = { path = "../fid-num" }
+fid-scan-cmp = { path = "../fid-scan-cmp" }
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true

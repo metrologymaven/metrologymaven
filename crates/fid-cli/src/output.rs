@@ -7,6 +7,7 @@
 use crate::exit::ExitCode;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_surface::{valid_command_id, Envelope, ErrorCode};
+use std::collections::BTreeMap;
 use std::io::Write;
 
 /// Command ID used for envelopes the CLI writes itself when no registered command applies
@@ -121,9 +122,10 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 /// Human-readable rendering of an envelope (REQ-AUTO.CLI.OUT-004). Deterministic (D0).
 ///
 /// Lines: `<command_id>: <outcome>`, then `journal entry: <hash>` when committed,
-/// `error[<code>]: <message>` when failed, `job:` / `request:` when present, what the report of
-/// an import or export says, one thing on a line, and the result as canonical JSON. Characters
-/// that are not seen are written as escapes.
+/// `error[<code>]: <message>` when failed, `job:` / `request:` when present, one line for each
+/// project that the result is about, what the report of an import or export says, one thing on a
+/// line, and the result as canonical JSON. What a person must not miss in the result follows on lines
+/// of its own ([`notices`]). Characters that are not seen are written as escapes.
 pub fn render_human(env: &Envelope) -> String {
     let mut s = format!("{}: {}\n", sanitize(&env.command_id), sanitize(env.outcome.as_str()));
     if let Some(h) = &env.journal_entry_hash {
@@ -139,27 +141,38 @@ pub fn render_human(env: &Envelope) -> String {
         s.push_str(&format!("request: {}\n", sanitize(r)));
     }
     if let Some(r) = env.result.as_ref().filter(|r| !file_lines(r, &mut s)) {
+        for line in project_lines(r) {
+            s.push_str(&format!("{}\n", sanitize(&line)));
+        }
         report_lines(r, &mut s);
         if let Ok(b) = to_canonical_bytes(r) {
             s.push_str(&format!("result: {}\n", visible_json(&String::from_utf8_lossy(&b))));
         }
+        notices(r, &mut s);
     }
     s
+}
+
+/// Whether a result is the report of an import or export (`IO.REG.REPORT`).
+fn is_report(result: &BTreeMap<String, CValue>) -> bool {
+    result.contains_key("created") || result.contains_key("warnings_total")
 }
 
 /// The lines of an import or export report (`IO.REG.REPORT`): the totals, what was left out and the
 /// warnings. Another result has none of these fields.
 fn report_lines(result: &CValue, out: &mut String) {
     let CValue::Obj(report) = result else { return };
+    // A comparison has its warnings in its own report.
+    let report = match report.get("report") {
+        Some(CValue::Obj(inner)) if !is_report(report) => inner,
+        _ if !is_report(report) => return,
+        _ => report,
+    };
     let text = |v: Option<&CValue>| match v {
         Some(CValue::Str(s)) => untrusted(s),
         Some(CValue::U64(n)) => n.to_string(),
         _ => String::new(),
     };
-    // A comparison has its warnings in its own report.
-    if let (Some(inner @ CValue::Obj(_)), None) = (report.get("report"), report.get("created")) {
-        report_lines(inner, out);
-    }
     if let Some(CValue::Arr(made)) = report.get("created") {
         created_lines(made, out);
     }
@@ -422,4 +435,74 @@ fn visible_json(s: &str) -> String {
         }
     }
     out
+}
+
+/// The ID, folder and name of the project in a result, or of each one in its list of `projects`. The ID is
+/// first, because the name is any text.
+fn project_lines(result: &CValue) -> Vec<String> {
+    let line = |v: &CValue| {
+        let CValue::Obj(o) = v else { return None };
+        let field = |k: &str| if let Some(CValue::Str(s)) = o.get(k) { Some(s.as_str()) } else { None };
+        Some(format!("project {} in {}: {}", field("project")?, field("handle")?, field("label")?))
+    };
+    match result {
+        CValue::Obj(o) => match o.get("projects") {
+            Some(CValue::Arr(rows)) => rows.iter().filter_map(line).collect(),
+            _ => line(result).into_iter().collect(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// The most `warning:` lines; the result has them all.
+const MAX_WARNINGS: usize = 20;
+
+/// The parts of a result that say something is wrong although the command itself went well:
+/// `outcome: <word>` where a result has one, `reason: <text>` and `advice: <text>` for a run that did not succeed, and
+/// `warning: <text>` for each of its `warnings`.
+fn notices(result: &CValue, s: &mut String) {
+    let CValue::Obj(o) = result else { return };
+    let text = |v: Option<&CValue>| match v {
+        Some(CValue::Str(t)) => Some(sanitize(t)),
+        _ => None,
+    };
+    let outcome = text(o.get("outcome"));
+    let error = o.get("error").filter(|e| matches!(e, CValue::Obj(_)));
+    if let Some(outcome) = outcome {
+        s.push_str(&format!("outcome: {outcome}\n"));
+    }
+    if let Some(CValue::Obj(e)) = error {
+        for (label, key) in [("reason", "text"), ("advice", "advice")] {
+            if let Some(t) = text(e.get(key)) {
+                s.push_str(&format!("{label}: {t}\n"));
+            }
+        }
+    }
+    // How something stands that a read shows, such as an old run, with the reason if it did not go well.
+    if let (Some(state), Some(why)) = (text(o.get("state")), text(o.get("why"))) {
+        s.push_str(&format!("state: {state}\nreason: {why}\n"));
+        if let Some(advice) = text(o.get("advice")) {
+            s.push_str(&format!("advice: {advice}\n"));
+        }
+    }
+    // Those of an import or export are with the rest of its report.
+    let Some(CValue::Arr(warnings)) = o.get("warnings").filter(|_| !is_report(o)) else { return };
+    for w in warnings.iter().take(MAX_WARNINGS) {
+        let said = match w {
+            CValue::Obj(w) => {
+                let detail = match w.get("detail") {
+                    Some(CValue::Obj(d)) => text(d.get("text")),
+                    d => text(d),
+                };
+                let coded = |d: String| text(w.get("code")).map_or(d.clone(), |c| format!("{c}: {d}"));
+                text(w.get("message")).or_else(|| detail.map(coded)).or_else(|| text(w.get("code")))
+            }
+            w => text(Some(w)),
+        };
+        let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();
+        s.push_str(&format!("warning: {}\n", said.unwrap_or_else(raw)));
+    }
+    if let Some(more @ 1..) = warnings.len().checked_sub(MAX_WARNINGS) {
+        s.push_str(&format!("warning: and {more} more, in the result\n"));
+    }
 }

@@ -154,9 +154,31 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
     Ok(obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
+        ("examples", CValue::Arr(vec![example(format, &exts)])),
         ("required", strs(["source"])),
         ("properties", CValue::Obj(props)),
     ]))
+}
+
+/// Formats of points and meshes whose files do not say their unit.
+const WITHOUT_UNIT: [&str; 4] = ["cloud-ascii", "mesh-obj", "mesh-ply", "mesh-stl"];
+
+/// What a call looks like: a scan in millimetres where the points can be one, else a part.
+fn example(format: Option<&FormatId>, exts: &[String]) -> CValue {
+    let ext = exts.first().map_or("", String::as_str);
+    let mut call = BTreeMap::new();
+    let Some(format) = format else {
+        return obj([("source", text("root:in/part.step"))]);
+    };
+    let name = if super::takes_role(format) { "scan" } else { "part" };
+    call.insert("source".to_string(), text(&format!("root:in/{name}.{ext}")));
+    if super::takes_role(format) {
+        call.insert("role".to_string(), text("actual"));
+    }
+    if WITHOUT_UNIT.contains(&format.as_str()) {
+        call.insert("unit".to_string(), text("mm"));
+    }
+    CValue::Obj(call)
 }
 
 /// The result schema: the import report JSON, and the IDs of the new elements for the commands that

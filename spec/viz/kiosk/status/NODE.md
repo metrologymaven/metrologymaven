@@ -68,6 +68,7 @@ The big conformance indicator an operator reads from a distance with gloves on: 
 ## Open questions
 
 - The overall-state precedence is a display convention; confirm with GDT/UNC that it never conflicts with a program-declared part-level decision rule.
+- Partial build (2026-12-22): `fid-kiosk` modules `status` (worst state wins; no characteristic means not evaluated) and `size`. AC-2 and the size arithmetic of AC-1 have passing tests. Open: everything drawn (AC-1, AC-3, AC-4, AC-5).
 
 ## Children
 

@@ -4,7 +4,7 @@
 //!
 //! Both are W1 with `fs_effect: write_root` (CONSTITUTION §3.1), `exposed` on MCP (the
 //! loosest projection W1 allows), D0, `idempotency: none` (a second identical run fails
-//! `target_exists`) and `not_undoable` (the file is outside the project). `target` is
+//! `target_exists`) and undo `head_move`: the file is outside the project, so an undo passes over it. `target` is
 //! `path_like`, so the bus's root guard (CORE.BUS.POL.FS) applies; its `x-extensions` list is
 //! every extension the registry's export descriptors declare, so a human's
 //! `force_extension` to another format's extension can still pass the guard. The result is
@@ -134,10 +134,21 @@ pub fn params_schema(reg: &Registry, with_format: bool) -> Result<CValue, Export
     // No `overwrite`: the bus never writes over a file (CORE.BUS.POL.FS-005), so a caller cannot ask
     // for it. `ExportParams::overwrite` stays for callers that write without the bus.
     props.insert("dry_run".into(), flag("Serialise and report only; create no file."));
+    let ext = exts.first().map_or("", String::as_str);
+    let mut example = BTreeMap::from([
+        ("source".to_string(), text("ELEMENT_ID")),
+        ("target".to_string(), text(&format!("root:out/part.{ext}"))),
+    ]);
+    if with_format {
+        let descriptors = reg.list(Direction::Export, OriginFilter::Any);
+        let of = descriptors.iter().find(|d| d.extensions().iter().any(|e| e == ext));
+        example.extend(of.map(|d| ("format".to_string(), text(d.id().as_str()))));
+    }
     let required: &[&str] = if with_format { &["format", "source", "target"] } else { &["source", "target"] };
     Ok(obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
+        ("examples", CValue::Arr(vec![CValue::Obj(example)])),
         ("required", strs(required)),
         ("properties", CValue::Obj(props)),
     ]))
@@ -234,7 +245,7 @@ fn def_value(id: &str, title: &str, description: &str, params: CValue) -> CValue
         ("determinism", text("D0")),
         ("idempotency", text("none")),
         ("fs_effect", text("write_root")),
-        ("undo", text("not_undoable")),
+        ("undo", text("head_move")),
         ("preconditions", CValue::Arr(Vec::new())),
         ("effects", strs([id])),
         ("algorithms", CValue::Arr(Vec::new())),

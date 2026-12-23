@@ -202,6 +202,7 @@ pub fn list_def_value(direction: Direction) -> CValue {
             obj(vec![
                 ("type", s("object")),
                 ("additionalProperties", CValue::Bool(false)),
+                ("examples", CValue::Arr(vec![obj(Vec::new())])),
                 ("properties", obj(vec![("origin", filter)])),
             ]),
         ),

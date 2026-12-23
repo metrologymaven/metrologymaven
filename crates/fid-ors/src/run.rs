@@ -24,6 +24,7 @@ use crate::command::SuiteStore;
 use crate::suite::{parse_handle, Suite};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_gps::dmt::row::RowStatus;
+use fid_rdl::selftest::noted;
 use fid_rdl::{BlobRef, HexF64, Kind, RdlDataset};
 use fid_registry::{fid_command, fid_commands, FidSchema};
 use fid_types::{CommandId, Digest};
@@ -244,13 +245,14 @@ impl RunRecord {
     /// record by its digest.
     pub fn stats_document(&self) -> Result<CValue, RunError> {
         let record = Digest::from_bytes(digest_bytes(&self.to_canonical_bytes()?).0);
-        Ok(obj([
+        let stats = obj([
             ("kernel_manifest_digest", self.kernel_manifest_digest.map_or(CValue::Null, |d| text(d.as_str()))),
             ("passed", CValue::Bool(self.passed())),
             ("record_digest", text(record.as_str())),
             ("schema", text(STATS_SCHEMA)),
             ("suites", self.stats_value()),
-        ]))
+        ]);
+        Ok(noted(stats, self.kernel_manifest_digest.as_ref()))
     }
 
     /// Whether this is a record that a run can write.
@@ -355,7 +357,7 @@ impl RunRecord {
         let shard = self.shard.map_or(CValue::Null, |(index, count)| {
             obj([("count", CValue::Num(f64::from(count))), ("index", CValue::Num(f64::from(index)))])
         });
-        obj([
+        let record = obj([
             ("cases", CValue::Arr(cases.collect())),
             ("kernel_manifest_digest", self.kernel_manifest_digest.map_or(CValue::Null, |d| text(d.as_str()))),
             ("passed", CValue::Bool(self.passed())),
@@ -363,7 +365,8 @@ impl RunRecord {
             ("shard", shard),
             ("stats", self.stats_value()),
             ("suites", CValue::Arr(suites.collect())),
-        ])
+        ]);
+        noted(record, self.kernel_manifest_digest.as_ref())
     }
 
     /// Canonical JSON bytes: what the journal holds.
@@ -385,8 +388,16 @@ impl RunRecord {
     }
 
     /// Puts the shards of one run together. All have to be there, once each, of the same suites and the
-    /// same kernel.
+    /// same kernel, which each has to name.
     pub fn merge(shards: &[RunRecord]) -> Result<RunRecord, RunError> {
+        if shards.iter().any(|s| s.kernel_manifest_digest.is_none()) {
+            return Err(RunError::ShardsDiffer("a shard names no kernel, so it could be of another build"));
+        }
+        RunRecord::merge_of_one_build(shards)
+    }
+
+    /// [`Self::merge`] of shards that name no kernel. The caller answers for them being of one build.
+    pub fn merge_of_one_build(shards: &[RunRecord]) -> Result<RunRecord, RunError> {
         let differ = RunError::ShardsDiffer;
         let first = shards.first().ok_or(differ("no record"))?;
         let mut seen = BTreeSet::new();
@@ -606,7 +617,8 @@ fn compare(case: &CValue, record: &RdlDataset, answer: &Answer) -> (Verdict, Opt
     (if pass { Verdict::Passed } else { Verdict::Failed }, worst)
 }
 
-/// Whether the aim of a data set names the command `id@major`: it is the ID, or the ID and more parts.
+/// Whether the aim of a data set names the command `id@major`: it is the ID, or the ID and more parts. The
+/// major is not compared, because an aim has none; the input names it and is pinned by its digest.
 fn is_for(aim: &str, command: &str) -> bool {
     let Some((id, _)) = command.split_once('@') else { return false };
     aim.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))

@@ -194,15 +194,27 @@ fn ac4_shards_do_not_change_the_record() {
         shards.reverse();
         let read = |r: &RunRecord| RunRecord::from_canonical_bytes(&r.to_canonical_bytes().unwrap()).unwrap();
         let shards: Vec<RunRecord> = shards.iter().map(read).collect();
-        assert_eq!(RunRecord::merge(&shards).unwrap().to_canonical_bytes(), whole.to_canonical_bytes());
-        assert_eq!(RunRecord::merge(&shards[..shards.len() - 1]).unwrap_err().code(), "shards_differ");
+        assert_eq!(RunRecord::merge_of_one_build(&shards).unwrap().to_canonical_bytes(), whole.to_canonical_bytes());
+        assert_eq!(RunRecord::merge_of_one_build(&shards[..shards.len() - 1]).unwrap_err().code(), "shards_differ");
     }
+    // Two builds could have made them, unless each names its kernel.
+    let mut shards: Vec<RunRecord> = (0..2).map(|i| run(&host, &store, None, Some((i, 2))).unwrap()).collect();
+    for name in [None, Some(0), Some(1)] {
+        shards
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, s)| s.kernel_manifest_digest = (name == Some(i)).then(|| digest("a")));
+        assert!(RunRecord::merge(&shards).unwrap_err().to_string().contains("names no kernel"));
+    }
+    shards.iter_mut().for_each(|s| s.kernel_manifest_digest = Some(digest("a")));
+    let named = RunRecord { kernel_manifest_digest: Some(digest("a")), ..whole.clone() };
+    assert_eq!(RunRecord::merge(&shards).unwrap(), named);
     let CValue::Obj(rule) = get(&expected(), "shard_of_3").clone() else { panic!() };
     for (case, shard) in rule {
         assert_eq!(CValue::Num(f64::from(fid_ors::run::shard_of(&case, 3))), shard, "{case}");
     }
     assert_eq!(run(&host, &store, None, Some((3, 3))).unwrap_err(), RunError::BadShard);
-    assert!(RunRecord::merge(&[whole]).is_err());
+    assert!(RunRecord::merge_of_one_build(&[whole]).is_err());
 }
 
 /// AC-5: a run that takes longer than its budget has no record.
@@ -244,6 +256,11 @@ fn the_ci_program_fails_what_it_cannot_run() {
         let v = record.cases.iter().find(|c| c.suite.starts_with(suite)).unwrap().verdict.clone();
         format!("{v:?}")
     };
+    // Two inputs of the published best fits are too large for the repository, and nobody has to guess that.
+    let best = fixtures("aln/best/suite");
+    let (_, out, _) = ci(&["run", "--suite", best.to_str().unwrap(), "--record", &file("best.json")]);
+    let named: Vec<&str> = out.lines().filter(|l| l.contains("ors-gen aln-best suite")).collect();
+    assert!(named.len() == 2 && named.iter().all(|l| l.contains(".large:")), "{out}");
     assert!(detail("ors-aln").contains("input_not_supported") && detail("ors-mini-c").contains("command_unknown"));
 
     let mut merge = vec!["merge".to_owned(), "--record".to_owned(), file("merged.json")];
@@ -252,7 +269,11 @@ fn the_ci_program_fails_what_it_cannot_run() {
         ci(&["run", "--suite", aln, "--suite", mini_c, "--shard", &shard, "--record", &name]);
         merge.push(name);
     }
-    assert_eq!(ci(&merge.iter().map(String::as_str).collect::<Vec<_>>()).0, 1);
+    let (code, _, err) = ci(&merge.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!((code, err.contains("names no kernel")), (1, true), "{err}");
+    assert!(!Path::new(&file("merged.json")).exists());
+    merge.push("--one-build".to_owned());
+    assert_eq!(ci(&merge.iter().map(String::as_str).collect::<Vec<_>>()).0, 1, "no case passes");
     assert_eq!(std::fs::read(file("merged.json")).unwrap(), all);
 
     let (code, _, err) = ci(&["run", "--suite", aln, "--budget-seconds", "0", "--record", &file("late.json")]);
@@ -360,11 +381,28 @@ fn a_changed_record_is_refused() {
     let bytes = fid_canon::to_canonical_bytes(&value).unwrap();
     assert!(RunRecord::from_canonical_bytes(&bytes).unwrap_err().to_string().contains("not the form"));
 
+    // A record says in words that no release was tested, or names the kernel, and nobody can swap the two.
+    let note = |v: &CValue| match v {
+        CValue::Obj(o) => o.get("kernel_note").cloned(),
+        _ => panic!(),
+    };
+    let said = Some(CValue::Str("no released version was tested: this record names no kernel manifest".into()));
+    assert_eq!((note(&whole.to_value()), note(&whole.stats_document().unwrap())), (said.clone(), said));
+    let mut named = whole.clone();
+    named.kernel_manifest_digest = Some(digest("a"));
+    assert_eq!((note(&named.to_value()), note(&named.stats_document().unwrap())), (None, None));
+    assert_eq!(read(&named).unwrap(), named);
+    let mut value = whole.to_value();
+    let CValue::Obj(o) = &mut value else { panic!() };
+    o.remove("kernel_note");
+    let bytes = fid_canon::to_canonical_bytes(&value).unwrap();
+    assert!(RunRecord::from_canonical_bytes(&bytes).unwrap_err().to_string().contains("not the form"));
+
     let shards: Vec<RunRecord> = (0..3).map(|i| run(&with_sim(), &mini(), None, Some((i, 3))).unwrap()).collect();
     let merged = |change: &dyn Fn(&mut RunRecord, usize)| {
         let mut all = shards.clone();
         all.iter_mut().enumerate().for_each(|(i, s)| change(s, i));
-        RunRecord::merge(&all).map_err(|e| e.to_string())
+        RunRecord::merge_of_one_build(&all).map_err(|e| e.to_string())
     };
     assert_eq!(merged(&|_, _| ()).unwrap(), whole);
     // Without the failed cases each shard is a record that can be read, but the list is not complete.

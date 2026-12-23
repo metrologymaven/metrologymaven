@@ -370,6 +370,24 @@ fn a_report_has_a_line_for_each_thing() {
     assert!(lines.len() == 9 && lines[8].starts_with("result: {"), "{text}");
 }
 
+/// The ID of a project is needed as a parameter, so a person does not have to look for it in the JSON.
+#[test]
+fn the_projects_of_a_result_have_a_line_of_their_own() {
+    let row = r#"{"handle":"root:work/p","label":"P\nproject\u202e x","project":"01a2"}"#;
+    let line = "project 01a2 in root:work/p: P\\u{a}project\\u{202e} x";
+    for (result, lines) in [
+        (row.to_owned(), 1),
+        (format!(r#"{{"projects":[{row},{row}]}}"#), 2),
+        (r#"{"projects":[]}"#.to_owned(), 0),
+        (r#"{"project":"01a2"}"#.to_owned(), 0),
+    ] {
+        let env = Envelope::computed("demo.show_thing@1", fid_canon::parse(result.as_bytes()).unwrap());
+        let text = render_human(&env);
+        assert_eq!(text.lines().filter(|l| *l == line).count(), lines, "{text}");
+        assert_eq!(text.lines().count(), 2 + lines, "{text}");
+    }
+}
+
 #[test]
 fn guided_fixes_preserve_diagnostics_and_use_the_check_status() {
     struct CheckBus(&'static str, &'static str);
@@ -580,4 +598,57 @@ fn files_to_import_are_a_table() {
          next: fid import KIND --source FILE\n"
     );
     assert_eq!(answer(vec![], vec![], "There are no files."), "import.list_files@1: computed\nThere are no files.\n");
+}
+
+/// Decision D-081: a program run commits whatever its outcome is, so the exit code reads the
+/// outcome; one it cannot read is no success.
+#[test]
+fn a_run_that_did_not_succeed_has_a_failure_code() {
+    let code = |command: &str, result: &str| {
+        let text =
+            format!(r#"{{"command_id":"{command}","envelope_version":1,"outcome":"committed","result":{result}}}"#);
+        ExitCode::from_envelope(&Envelope::decode(text.as_bytes()).unwrap())
+    };
+    for (outcome, want) in
+        [("succeeded", ExitCode::Success), ("failed", ExitCode::Failed), ("cancelled", ExitCode::Cancelled)]
+    {
+        assert_eq!(code("program.run@1", &format!(r#"{{"outcome":"{outcome}"}}"#)), want);
+    }
+    assert_eq!(code("program.run@1", "{}"), ExitCode::Failed);
+    assert_eq!(code("demo.other@1", r#"{"outcome":"failed"}"#), ExitCode::Success);
+    for command in ["program.run_batch@1", "program.resume_batch@1"] {
+        for (states, want) in [
+            (vec!["succeeded", "succeeded"], ExitCode::Success),
+            (vec!["succeeded", "failed", "cancelled"], ExitCode::Failed),
+            (vec!["succeeded", "not_run"], ExitCode::Failed),
+            (vec!["succeeded", "cancelled", "not_run"], ExitCode::Cancelled),
+        ] {
+            let runs: Vec<_> = states.iter().map(|s| format!(r#"{{"state":"{s}"}}"#)).collect();
+            assert_eq!(code(command, &format!(r#"{{"runs":[{}]}}"#, runs.join(","))), want, "{states:?}");
+        }
+        assert_eq!(code(command, "{}"), ExitCode::Failed);
+    }
+}
+
+/// What is wrong in a result that was committed all the same stands on lines of its own.
+#[test]
+fn warnings_and_a_failed_run_have_lines_of_their_own() {
+    let mut env = Envelope::computed("program.run_batch@1", CValue::Null);
+    let many: Vec<String> =
+        (0..22).map(|n| format!(r#"{{"code":"same_file","message":"rows {n}\u001b[2K"}}"#)).collect();
+    env.result = Some(parse(format!(r#"{{"warnings":["plain",{}]}}"#, many.join(",")).as_bytes()).unwrap());
+    let text = render_human(&env);
+    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("warning: ")).collect();
+    assert_eq!((lines.len(), lines[0], lines[1]), (21, "warning: plain", "warning: rows 0\\u{1b}[2K"));
+    assert_eq!(lines[20], "warning: and 3 more, in the result");
+    let failed = r#"{"error":{"advice":null,"code":"x","text":"The run\nstopped."},"outcome":"failed"}"#;
+    env.result = Some(parse(failed.as_bytes()).unwrap());
+    assert!(render_human(&env).ends_with("outcome: failed\nreason: The run\\u{a}stopped.\n"));
+    env.result = Some(parse(br#"{"error":null,"outcome":"cancelled"}"#).unwrap());
+    assert!(render_human(&env).ends_with("\noutcome: cancelled\n"));
+    env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
+    assert!(render_human(&env).ends_with("\noutcome: succeeded\n"));
+    let coded = br#"{"warnings":[{"code":"notice","detail":{"text":"not certified","truncated":false}}]}"#;
+    env.result = Some(parse(coded).unwrap());
+    assert!(render_human(&env).ends_with("\nwarning: notice: not certified\n"));
 }

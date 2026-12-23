@@ -14,12 +14,12 @@ use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_dec::coverage::{guard_uncertainty, GuardU};
 use fid_dec::resolve::RuleBook;
 use fid_dec::*;
-use fid_kunc::{Expanded, Uec0Reason, UncertaintyStatement};
+use fid_kunc::{Expanded, Mark, Uec0Reason, UncertaintyStatement};
 use fid_registry::{Catalogue, Projection, SideEffect};
 use fid_replay::ReplayOutcome;
 use fid_unc::model_store::RecordedEntry;
 use fid_unc::results::{to_si, Basis, Characteristic, Dialect, Quantity, ResultFacts, Results, ResultsError};
-use fid_unc::uec::Declarations;
+use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, DECLARE_UNCERTAINTY};
 use std::path::Path;
 
 const ISO: &str = "dr:iso14253-1:2017/default@1";
@@ -27,6 +27,9 @@ const SIMPLE: &str = "dr:simple-acceptance@1";
 const GUARD: &str = "dr:guard-band(r=1)@1";
 const MAIN: &str = "main";
 const AGENT_BRANCH: &str = "agent/claude-client/1";
+
+/// The binding of `uec1_lpu_marks.json`, which people answer for.
+const ANSWERED: &str = "0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b";
 
 struct TestChannel(ChannelKind, Identity, SessionKey);
 
@@ -66,16 +69,27 @@ fn stored(name: &str) -> UncertaintyStatement {
     UncertaintyStatement::parse_canonical(std::fs::read(file).unwrap().trim_ascii_end()).unwrap()
 }
 
+/// `uec1_lpu_marks.json` with another binding and other marks.
+fn marked(binding: &str, marks: Vec<Mark>) -> UncertaintyStatement {
+    let mut parts = stored("uec1_lpu_marks.json").to_parts();
+    parts.binding = Some(binding.into());
+    parts.marks = marks;
+    UncertaintyStatement::new(parts).unwrap()
+}
+
 /// F-1 (ISO GPS), P-1 (ASME), X-1 (no dialect), N-1 (ISO GPS, without uncertainty) and D-1 (ISO
 /// GPS, declared uncertainty) have a result with their own ID; T-1 is transcribed with the status
-/// "OK"; E-1, E-2 and E-3 have no result; L-1 is F-1 with files that give other limits, and is in no list; B-1 has a value that is no number.
+/// "OK"; E-1, E-2 and E-3 have no result; L-1 is F-1 with files that give other limits, and is in no list; neither are M-1 to M-4, whose statements ([`marked`]) name marks or a binding; B-1 has a value that is no number.
 struct Project;
 
-const IDS: [&str; 11] = ["B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "N-1", "P-1", "T-1", "X-1"];
+const IDS: [&str; 17] = [
+    "B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "M-1", "M-2", "M-3", "M-4", "M-5", "M-6", "N-1", "P-1", "T-1",
+    "X-1",
+];
 
 impl Results for Project {
     fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
-        Ok(IDS.iter().filter(|id| **id != "L-1").map(|id| (*id).to_owned()).collect())
+        Ok(IDS.iter().filter(|id| **id != "L-1" && !id.starts_with('M')).map(|id| (*id).to_owned()).collect())
     }
 
     fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError> {
@@ -98,6 +112,10 @@ impl Results for Project {
         })
     }
 
+    fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        self.result(characteristic)
+    }
+
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
         let characteristic = self.characteristic(id).map_err(|_| ResultsError::ResultNotFound)?;
         if characteristic.results.is_empty() {
@@ -111,6 +129,11 @@ impl Results for Project {
         };
         Ok(ResultFacts {
             id: id.to_owned(),
+            digest: fid_types::Digest::from_bytes([0; 32]),
+            known_as: vec![fid_types::Digest::from_bytes([0; 32])],
+            part: String::new(),
+            measurement: String::new(),
+            uncertainty_reported: false,
             characteristic,
             value: mm(if id == "B-1" { "n/a" } else { "0.009" }),
             quantity: Some(Quantity::Length),
@@ -118,6 +141,12 @@ impl Results for Project {
             statement: match id {
                 "N-1" | "T-1" => None,
                 "D-1" => Some(stored("uec1_declared.json")),
+                "M-1" => Some(stored("uec1_lpu_marks.json")),
+                "M-2" => Some(marked(ANSWERED, vec![Mark::ReachesBelowZero])),
+                "M-3" => Some(marked("another-binding", vec![])),
+                "M-5" => Some(by_trials()),
+                "M-6" => Some(not_compared()),
+                "M-4" => Some(marked(ANSWERED, vec![Mark::KernelUnreleased])),
                 _ => Some(stored("uec2_lpu.json")),
             },
             missing: Uec0Reason::UMissing,
@@ -151,13 +180,40 @@ struct World {
     journal: Journal,
     ids: u32,
     unanswered: bool,
+    declarations: Declarations,
 }
 
 fn book() -> RuleBook {
     RuleBook::new(vec![]).unwrap()
 }
 
+struct NoJournal;
+
+impl DeclareJournal for NoJournal {
+    fn commit(&mut self, _: &DeclareEvent) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 impl World {
+    /// Declares an uncertainty of `u` um for `id`.
+    fn declare(&mut self, id: &str, u: &str) {
+        self.declare_k(id, u, "2");
+    }
+
+    fn declare_k(&mut self, id: &str, u: &str, k: &str) {
+        let mut ctx = UecCtx {
+            principal: &principal(PrincipalKind::Human),
+            branch: MAIN,
+            results: &Project,
+            catalogue: &Catalogue::geo_frame().unwrap(),
+            declarations: &mut self.declarations,
+            journal: &mut NoJournal,
+        };
+        let params = format!(r#"{{"char":"{id}","U":"{u}","k":"{k}","unit":"um","source":"s"}}"#);
+        fid_unc::uec::dispatch(&mut ctx, DECLARE_UNCERTAINTY, &parse(params.as_bytes()).unwrap()).unwrap();
+    }
+
     fn run(&mut self, kind: PrincipalKind, command: &str, params: &str) -> Result<CValue, DecError> {
         self.journal.kind = Some(kind);
         let ids = &mut self.ids;
@@ -168,11 +224,11 @@ impl World {
         let branch = if kind == PrincipalKind::Agent { AGENT_BRANCH } else { MAIN };
         let unanswered = self.unanswered;
         let mut ctx = DecCtx {
-            model_answered: &|_, _| !unanswered,
+            model_answered: &|_, _, binding| !unanswered && binding.is_none_or(|b| b == ANSWERED),
             principal: &principal(kind),
             branch,
             results: &Project,
-            declarations: &Declarations::default(),
+            declarations: &self.declarations,
             book: &book(),
             rules: &mut self.rules,
             new_id: &mut new_id,
@@ -271,7 +327,7 @@ fn default_ac4_an_undecided_result_names_the_fix() {
     assert!(commands(&e).contains(&BIND_RULE.to_owned()));
     let e = explain(&mut w, "N-1");
     assert_eq!(text(at(&e, "decision").unwrap(), "reason"), "u_missing");
-    assert_eq!(commands(&e), ["unc.declare_uncertainty@1"]);
+    assert_eq!(commands(&e), ["unc.propagate_auto@1", "unc.declare_uncertainty@1"]);
     // A decided one: what the rule asks, what it read and the risk 1 - p of accepting.
     let e = explain(&mut w, "F-1");
     assert!(commands(&e).is_empty());
@@ -402,8 +458,17 @@ fn bind_ac3_a_change_marks_every_result_in_one_event() {
             (text(change, "old_rule"), text(change, "new_rule"), text(change, "reason")),
             (old, GUARD, "customer request")
         );
-        assert_eq!(w.rules.marks(result)[0].by, "alice");
+        let digest = fid_types::Digest::from_bytes([0; 32]);
+        assert_eq!(w.rules.marks(result, &[digest]).next().unwrap().by, "alice");
+        assert_eq!(w.rules.marks(result, &[fid_types::Digest::from_bytes([1; 32])]).count(), 0, "another value");
     }
+    // An event from before the digests were recorded still warns, whatever is stored now.
+    let old = String::from_utf8(w.journal.events[0].event.clone()).unwrap();
+    let digest = format!(r#""digests":["sha256:{}"],"#, "0".repeat(64));
+    assert!(old.contains(&digest));
+    let mut rules = Rules::default();
+    rules.restore(&DecEvent::from_canonical_bytes(old.replace(&digest, "").as_bytes()).unwrap()).unwrap();
+    assert_eq!(rules.marks("F-1", &[fid_types::Digest::from_bytes([1; 32])]).count(), 1);
     assert_eq!(w.person(CHANGE_RULE, &params).unwrap_err().code(), "rule_unchanged");
 }
 
@@ -432,6 +497,120 @@ fn what_nobody_answers_for_is_flagged_and_not_released() {
     );
     // A declared uncertainty has no model.
     assert!(flags(&w.decide_as("D-1", SIMPLE)).is_empty());
+}
+
+/// D-089: what is doubtful about the inputs of an uncertainty is shown with the decision and holds back its
+/// release, except values below zero. The binding that the statement names is the one that is asked for.
+#[test]
+fn marks_of_the_uncertainty_hold_back_a_release() {
+    let mut w = World::default();
+    let of = |w: &mut World, id: &str| {
+        let d = w.decide(id);
+        let flags: Vec<String> =
+            arr(&d, "flags").iter().map(|f| if let CValue::Str(f) = f { f.clone() } else { panic!() }).collect();
+        let known = |f: &String| Mark::from_wire(f).is_some() || f == "model_not_answered_for";
+        (text(&d, "outcome").to_owned(), yes(&d, "releasable"), flags.into_iter().filter(known).collect::<Vec<_>>())
+    };
+    w.person(CHANGE_RULE, &format!(r#"{{"chars":["M-1","M-2","M-3"],"rule":"{SIMPLE}","reason":"x"}}"#)).unwrap();
+    let conforms = || "CONFORMS".to_owned();
+    let all = ["correlation_not_declared", "reaches_below_zero", "value_uncertainty_unknown"];
+    assert_eq!(of(&mut w, "M-1"), (conforms(), false, all.map(str::to_owned).to_vec()));
+    assert_eq!(of(&mut w, "M-2"), (conforms(), true, vec!["reaches_below_zero".to_owned()]));
+    assert_eq!(of(&mut w, "M-3"), (conforms(), false, vec!["model_not_answered_for".to_owned()]));
+}
+
+/// A Monte Carlo statement for 9 um: the interval from 8.2 um to 9.6 um covers 95 %.
+fn by_trials() -> UncertaintyStatement {
+    let mut parts = stored("uec1_mcm_bias.json").to_parts();
+    parts.interval = parts.interval.map(|i| fid_kunc::CoverageInterval { low: 8.2e-6, high: 9.6e-6, ..i });
+    UncertaintyStatement::new(parts).unwrap()
+}
+
+/// Linear propagation that nobody compared with trials.
+fn not_compared() -> UncertaintyStatement {
+    let mut parts = stored("uec1_lpu.json").to_parts();
+    parts.binding = Some(ANSWERED.to_owned());
+    (parts.u_std, parts.expanded) = (Some(4e-7), Some(Expanded { value: 8e-7, k: 2.0 }));
+    UncertaintyStatement::new(parts).unwrap()
+}
+
+/// A straight line says nothing about the shape of the distribution, so a probability from a normal one is shown
+/// with a flag and releases nothing until the comparison confirms it. The other rules do not need it.
+#[test]
+fn a_probability_from_an_assumed_shape_releases_nothing() {
+    let mut w = World::default();
+    let mut of = |rule: &str, result: &str| {
+        w.person(CHANGE_RULE, &format!(r#"{{"chars":["{result}"],"rule":"{rule}","reason":"x"}}"#)).unwrap();
+        let d = w.decide(result);
+        let CValue::Arr(flags) = at(&d, "flags").unwrap() else { panic!() };
+        assert!(at(&d, "p").is_some());
+        (flags.contains(&CValue::Str("normal_assumed".into())), yes(&d, "releasable"))
+    };
+    assert_eq!(of(ISO, "M-6"), (true, false));
+    assert_eq!(of(SIMPLE, "M-6"), (true, true));
+    assert!(!of(SIMPLE, "F-1").0, "this one was compared");
+}
+
+/// A guard band takes the farther end of the interval as U: 0.8 um, so 9 um is below 10 um - 0.8 um. A probability
+/// still needs the trials.
+#[test]
+fn a_guard_band_works_after_a_monte_carlo_run() {
+    let mut w = World::default();
+    let d = w.decide_as("M-5", GUARD);
+    assert_eq!(text(&d, "outcome"), "CONFORMS");
+    assert!((text(&d, "u_used").parse::<f64>().unwrap() - 0.8e-6).abs() < 1e-20);
+    let CValue::Arr(flags) = at(&d, "flags").unwrap() else { panic!() };
+    assert!(flags.contains(&CValue::Str("u_from_interval".into())), "{flags:?}");
+    assert_eq!(text(&w.decide_as("M-5", "dr:guard-band(r=1)@1"), "outcome"), "CONFORMS");
+    assert_eq!(text(&w.decide_as("M-5", ISO), "reason"), "pdf_unavailable");
+}
+
+/// D-108: the uncertainty of a program that has not been released decides nothing under any rule, also not under one
+/// that does not look at it. The numbers are there with the sentence, and no word or risk stands for a verdict.
+#[test]
+fn an_uncertainty_of_an_unreleased_program_decides_nothing() {
+    let mut w = World::default();
+    let asked = |w: &mut World, rule: &str| {
+        let params = format!(r#"{{"result":"M-4","rule":"{rule}","risk":true}}"#);
+        w.run(PrincipalKind::Script, EVALUATE_RULE, &params).unwrap()
+    };
+    for rule in [SIMPLE, GUARD, ISO] {
+        let d = asked(&mut w, rule);
+        assert_eq!((text(&d, "outcome"), text(&d, "reason")), ("NOT_DECIDABLE", "kernel_unreleased"), "{rule}");
+        assert_eq!(text(&d, "notice"), "calculated by a version that has not been released");
+        assert_eq!((text(&d, "U"), text(&d, "value"), text(&d, "upper_limit")), ("3e-6", "9e-6", "1e-5"));
+        assert!(at(&d, "risk").is_none() && at(&d, "p").is_none() && !yes(&d, "releasable"));
+        let all = String::from_utf8(to_canonical_bytes(&d).unwrap()).unwrap();
+        assert!(!all.contains("CONFORMS") && !all.contains("INDETERMINATE"), "{all}");
+    }
+    // What helps is said, and does help: a declaration goes before such an uncertainty.
+    let params = format!(r#"{{"chars":["M-4"],"rule":"{SIMPLE}","reason":"x"}}"#);
+    w.person(CHANGE_RULE, &params).unwrap();
+    let e = w.run(PrincipalKind::Script, EXPLAIN_DECISION, r#"{"result":"M-4"}"#).unwrap();
+    let [fix] = arr(&e, "fixes") else { panic!("{e:?}") };
+    assert_eq!(text(fix, "command"), "unc.declare_uncertainty@1");
+    assert!(text(fix, "note").contains("another source"), "{fix:?}");
+    w.declare("M-4", "0.2");
+    let d = asked(&mut w, SIMPLE);
+    assert_eq!((text(&d, "outcome"), text(&d, "U")), ("CONFORMS", "2e-7"));
+    // The one that was not used is there with its value, so the smaller number is not taken without a word.
+    let other = at(&d, "calculated_not_used").unwrap();
+    assert_eq!((text(other, "U"), text(other, "k")), ("3e-6", "2.0"));
+    assert_eq!(text(other, "notice"), "calculated by a version that has not been released");
+    let CValue::Arr(flags) = at(&d, "flags").unwrap() else { panic!() };
+    assert!(flags.contains(&CValue::Str("calculated_not_used".into())), "{flags:?}");
+    // Typing in the calculated 3 um or less is no way to a release, and neither is a larger U with a k that makes the
+    // standard uncertainty smaller. Only one that says more is.
+    for (u, k, may) in [("0.2", "2", false), ("3", "2", false), ("4", "10", false), ("3.1", "2", true)] {
+        w.declare_k("M-4", u, k);
+        let d = w.decide("M-4");
+        let CValue::Arr(flags) = at(&d, "flags").unwrap() else { panic!() };
+        let told = flags.contains(&CValue::Str("declared_not_above_calculated".into()));
+        assert_eq!((text(&d, "outcome"), yes(&d, "releasable"), told), ("CONFORMS", may, !may), "{u} {k}");
+    }
+    // Any other statement has no notice, and passes over nothing.
+    assert!(at(&w.decide_as("M-2", SIMPLE), "calculated_not_used").is_none());
+    assert!(at(&w.decide_as("M-2", SIMPLE), "notice").is_none());
 }
 
 #[test]
@@ -502,7 +681,8 @@ fn bind_ac7_the_journal_replays_to_the_same_rules() {
     // A mark on a result of another plan than its characteristic.
     let other = r#""result":"11111111-1111-4111-8111-111111111111/F-1""#;
     assert_eq!(with(1, r#""result":"F-1""#, other), ReplayOutcome::Divergent);
-    let mark = |c: &str| format!(r#""characteristic":"{c}","old_rule":"{ISO}""#);
+    let digests = format!(r#""digests":["sha256:{}"]"#, "0".repeat(64));
+    let mark = |c: &str| format!(r#""characteristic":"{c}",{digests},"old_rule":"{ISO}""#);
     assert_eq!(with(1, &mark("F-1"), &mark("X-1")), ReplayOutcome::Divergent);
     let mut w = World::default();
     w.person(SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}","reason":"r"}}"#)).unwrap();
@@ -545,6 +725,10 @@ fn a_change_too_large_for_one_event_is_refused() {
             c.results = (0..60_000).map(|i| format!("{i:0>250}")).collect();
             Ok(c)
         }
+        fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+            self.result(characteristic)
+        }
+
         fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
             Project.result("F-1")
         }
@@ -554,7 +738,7 @@ fn a_change_too_large_for_one_event_is_refused() {
     }
     let (mut rules, mut journal) = (Rules::default(), Journal::default());
     let mut ctx = DecCtx {
-        model_answered: &|_, _| true,
+        model_answered: &|_, _, _| true,
         principal: &principal(PrincipalKind::Human),
         branch: MAIN,
         results: &Many,
@@ -582,7 +766,7 @@ fn declared(value: f64, k: f64) -> UncertaintyStatement {
 /// u = 2 um throughout, so U for k = 2 is 4 um.
 #[test]
 fn u_is_taken_for_k_2_where_the_declaration_allows_it() {
-    let used = |k: f64, p: Option<f64>| match guard_uncertainty(&declared(2e-6 * k, k), p).unwrap() {
+    let used = |k: f64, p: Option<f64>| match guard_uncertainty(&declared(2e-6 * k, k), p, None).unwrap() {
         GuardU::Known { statement, decimal } => {
             let u = statement.expanded().unwrap().value;
             assert_eq!(decimal.unwrap().to_f64().unwrap(), u);
@@ -622,7 +806,7 @@ fn no_way_to_state_u_makes_the_guard_band_narrower() {
     for i in 1..400_u32 {
         let k = f64::from(i) / 40.0;
         for p in [None, Some(0.68), Some(0.90), Some(0.95), Some(0.99), Some(0.997)] {
-            if let GuardU::Known { statement, .. } = guard_uncertainty(&declared(2e-6 * k, k), p).unwrap() {
+            if let GuardU::Known { statement, .. } = guard_uncertainty(&declared(2e-6 * k, k), p, None).unwrap() {
                 let used = statement.expanded().unwrap().value;
                 assert!(used >= 4e-6 * (1.0 - 1e-14), "k = {k}, p = {p:?}: {used}");
             }
@@ -640,7 +824,7 @@ fn an_agent_chooses_rules_on_its_own_branch_only() {
     ] {
         let (mut rules, mut journal) = (Rules::default(), Journal::default());
         let mut ctx = DecCtx {
-            model_answered: &|_, _| true,
+            model_answered: &|_, _, _| true,
             principal: &principal(kind),
             branch,
             results: &Project,

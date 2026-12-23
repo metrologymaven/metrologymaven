@@ -64,10 +64,11 @@ Data sets and dashboards refer to a query by ID and version rather than repeatin
 
 ## Build prompt
 
-> In crate `fid-catalog`, module `saved`, implement `stats.save_query_catalog@1` (W2, `--json`; CLI `fid stats save-query-catalog`; MCP name derived): validate the `CatalogQuery` (no cursor allowed), assign a UUIDv7 ID on first save and increment the version on each later save, keep every version, store canonical JSON plus SHA-256 under the user-scope setting `stats.saved_queries`, journal one event in the user settings journal. Provide `resolve(id, version)`. Name is untrusted text ≤ 128 bytes. Tests AC-1 to AC-4. CONSTITUTION §8 applies. Spec: `spec/rpt/catalog/query/save/NODE.md`.
+> In crate `fid-catalog`, module `saved`, implement `stats.save_query_catalog@1` (W2, `--json`; CLI `fid stats save-query-catalog`; not offered to agents and not on MCP (D-083, item 12)): validate the `CatalogQuery` (no cursor allowed), assign a UUIDv7 ID on first save and increment the version on each later save, keep every version, store canonical JSON plus SHA-256 under the user-scope setting `stats.saved_queries`, journal one event in the user settings journal. Provide `resolve(id, version)`. Name is untrusted text ≤ 128 bytes. Tests AC-1 to AC-4. CONSTITUTION §8 applies. Spec: `spec/rpt/catalog/query/save/NODE.md`.
 
 ## Open questions
 
+- 2026-12-22 (D-083, item 12): the catalog covers every project that the user registered, so no agent has these commands. The `mcp` list still has the reserved name, because `tools/scope.py` wants one for every feature leaf (CONSTITUTION C3 and C4); no such tool exists.
 - Saved queries live in the user's settings, also when a shared catalog is attached; queries published by a shared catalog's owner are not offered yet.
 
 ## Children

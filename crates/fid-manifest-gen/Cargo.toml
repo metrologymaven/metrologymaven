@@ -31,5 +31,9 @@ fid-rdl = { path = "../fid-rdl" }
 # it rejects duplicate keys.
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
+[dev-dependencies]
+# The registrations of the release configuration are those of the table (D-090).
+fid-kernel = { path = "../fid-kernel" }
+
 [lints]
 workspace = true

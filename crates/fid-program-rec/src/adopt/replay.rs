@@ -73,7 +73,22 @@ fn step(store: &mut ProvenanceStore, programs: &dyn Programs, recorded: &Recorde
     if recorded.principal_kind != PrincipalKind::Human {
         return ReplayOutcome::Divergent;
     }
-    let derived = match &e {
+    match reapply(store, programs, &e, recorded.journal_entry) {
+        Ok(()) => ReplayOutcome::Identical,
+        Err(_) => ReplayOutcome::Divergent,
+    }
+}
+
+/// Derives `e` again from the store and the programs before it, with the checks of the live
+/// command, and applies it as journal entry `entry`; `Err` (nothing applied) when the command now
+/// fails or gives another event. The caller has checked the entry's principal.
+pub(crate) fn reapply(
+    store: &mut ProvenanceStore,
+    programs: &dyn Programs,
+    e: &AdoptEvent,
+    entry: u64,
+) -> Result<(), &'static str> {
+    let derived = match e {
         AdoptEvent::Steps { human, program, steps, program_digest } => {
             let named: Vec<String> = steps.iter().map(ToString::to_string).collect();
             prepare_steps(store, programs, human, &program.to_string(), Selection::Ids(&named), program_digest.as_str())
@@ -83,11 +98,11 @@ fn step(store: &mut ProvenanceStore, programs: &dyn Programs, recorded: &Recorde
         }
     };
     match derived {
-        Ok(d) if d.event.to_canonical_bytes() == recorded.event => {
-            apply(store, &d, recorded.journal_entry);
-            ReplayOutcome::Identical
+        Ok(d) if d.event == *e => {
+            apply(store, &d, entry);
+            Ok(())
         }
-        _ => ReplayOutcome::Divergent,
+        _ => Err("the adoption does not follow from the state before it"),
     }
 }
 

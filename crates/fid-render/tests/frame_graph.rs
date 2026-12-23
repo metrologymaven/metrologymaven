@@ -547,7 +547,7 @@ fn ac1_golden_cube_ids_and_depth() {
     let mut graph = match FrameGraph::start(&source, no_row.clone(), None, None) {
         Ok(g) => g,
         Err(GraphError::NoAdapter { tried }) if !cfg!(windows) && tried.iter().all(|a| absent(&a.reason)) => {
-            eprintln!("AC-1 not run on this host (no software adapter): {tried:?}");
+            fid_render_oracle::gate::unchecked(&format!("VIZ.RENDER.FRAME.GRAPH AC-1 {tried:?}")).unwrap();
             return;
         }
         Err(e) => panic!("AC-1 needs the software adapter (WARP on Windows): {e}"),

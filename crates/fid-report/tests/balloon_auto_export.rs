@@ -2,13 +2,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
-use fid_kdec::{NotDecidableReason, Outcome};
 use fid_project::Uuid;
 use fid_report::balloon::auto_export::ballooned_pdf;
 use fid_report::balloon::auto_text::{extract_pdf_page, ExtractedPage, SheetRect, SheetSegment};
 use fid_report::balloon::block::{BlockPoint, DrawingContent, Glyph, GlyphStyle, OutcomeMark, Transform};
 use fid_report::balloon::sheet::SheetId;
 use fid_report::fmt::Catalog;
+use fid_report::tmpl::slot::Outcome;
 
 fn sheet_id() -> SheetId {
     SheetId::new(Uuid::from_bytes([0x01, 0x90, 0, 0, 0, 0x09, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1])).unwrap()
@@ -50,7 +50,7 @@ fn balloons() -> Vec<Glyph> {
         Some(Some(Outcome::Conforms)),
         Some(Some(Outcome::Nonconforms)),
         Some(Some(Outcome::Indeterminate)),
-        Some(Some(Outcome::NotDecidable(NotDecidableReason::LabelOnly))),
+        Some(Some(Outcome::NotDecidable)),
         Some(None),
         None,
     ];
@@ -140,7 +140,7 @@ fn decisions_differ_without_colour() {
         ("conforms", Some(Outcome::Conforms)),
         ("nonconforms", Some(Outcome::Nonconforms)),
         ("indeterminate", Some(Outcome::Indeterminate)),
-        ("not-decidable", Some(Outcome::NotDecidable(NotDecidableReason::LabelOnly))),
+        ("not-decidable", Some(Outcome::NotDecidable)),
         ("not-evaluated", None),
     ] {
         // The colour is that of the design tokens, to 1/1000.

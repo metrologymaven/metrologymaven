@@ -233,7 +233,9 @@ fn flattened<'a>(cmd: &str, p: &'a Fields) -> R<Vec<(&'static str, &'a Fields)>>
 fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Prepared> {
     let iterative = cmd == ITERATIVE;
     let Transform::Rigid(start) = parent else { return Err(EditError::new("non_rigid_parent")) };
-    let unit = p.get("unit").map(string).transpose()?.unwrap_or("m");
+    let rows = flattened(cmd, p)?;
+    let nominals = rows.iter().filter_map(|(_, row)| row.get("nominal")).filter_map(|v| w::arr(v).ok()).flatten();
+    let unit = w::unit_for(p, nominals.chain(p.get("threshold")).chain(p.get("search_length")))?;
     let mut conversions = Vec::new();
     let mut params = ParamSet::new();
     let mut quantity = |k: &str, default: &str| -> R<f64> {

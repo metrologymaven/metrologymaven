@@ -1,7 +1,9 @@
 //! Checks 3 (whole bodies: signed distance and rays) and 4 (tessellation).
 
+use std::f64::consts::{FRAC_PI_2, PI};
+
 use fid_geo_cad::{
-    derive_pcurves, mesh_face, tessellate_edges, validate, Body, EdgeTessParams, FaceMeshParams, VertexRef,
+    derive_pcurves, mesh_face, tessellate_edges, validate, Body, EdgeTessParams, FaceMeshParams, Sense, VertexRef,
     DEFAULT_TOL_M,
 };
 use fid_geo_dist::{BodyTarget, HitSign, Projection, ProjectionHit, ProjectionOptions, ProjectionTarget, SignStatus};
@@ -17,7 +19,11 @@ use springrep::{
 
 use crate::{
     err,
-    parts::{metres, v3, Part, Shape, IDENTITY, P3, SKEW},
+    parts::{
+        metres,
+        torus::{holds, torus_face, Rect},
+        turns, v3, Part, Shape, IDENTITY, P3, SKEW,
+    },
     report::{dist, Report, Rng, Who, T_FACE, T_LIN},
     stepx::{compose, Refer},
     Res,
@@ -59,7 +65,6 @@ fn read_back(part: &Part, o: &crate::parts::Ours) -> Res<(Brep, Vec<FaceId>)> {
 }
 
 pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
-    let tag = part.tag();
     let o = part.body()?;
     let t = target(&o.body)?;
     let own = part.springrep()?;
@@ -104,8 +109,7 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
         match project(&t, p, None) {
             Ok(Some(h)) => {
                 // Our trim tolerance is 1e-8 m; nearer than that to the skin is a finding of its own.
-                let near = x.abs() < 1e-5 && tag.is_empty();
-                let tag = if near { " within 1e-5 mm of it [O6]" } else { tag };
+                let tag = if x.abs() < 1e-5 { " within 1e-5 mm of it" } else { "" };
                 let id = format!("3 body: distance to the boundary{tag}");
                 r.diff(&id, Who::Ours, h.distance * 1e3 - x.abs(), T_FACE, "mm", here);
                 let sign = match h.sign {
@@ -129,9 +133,9 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
             }
             other => {
                 let tag = match part.shape {
-                    Shape::Round(..) if x.abs() < 1e-5 && tag.is_empty() => " beside a sphere's pole [O8]",
+                    Shape::Round(..) if x.abs() < 1e-5 => " beside a sphere's pole",
                     Shape::Dome(..) => " beside a trimmed B-spline [O9]",
-                    _ => tag,
+                    _ => "",
                 };
                 let id = format!("3 body: distance to the boundary{tag}");
                 r.refused(&id, Who::Ours, T_FACE, "mm", || format!("{} {:?}", here(), other.as_ref().err()));
@@ -157,7 +161,6 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
 /// Seeded rays: every springrep crossing on the exact boundary, an even number of them, and the
 /// nearest one where our directional projection puts it.
 pub fn rays(r: &mut Report, part: &Part) -> Res<()> {
-    let tag = part.tag();
     let o = part.body()?;
     let t = target(&o.body)?;
     let own = part.springrep()?;
@@ -183,25 +186,16 @@ pub fn rays(r: &mut Report, part: &Part) -> Res<()> {
         match project(&t, p, Some(d)) {
             Ok(Some(h)) => {
                 let on = part.sdf(part.at.local_dd(mm(h.foot)).map(|x| x.hi));
-                r.diff(&format!("3 rays: crossings on the exact boundary{tag}"), Who::Ours, on, T_FACE, "mm", here);
+                r.diff("3 rays: crossings on the exact boundary", Who::Ours, on, T_FACE, "mm", here);
                 // A slanting crossing moves along the ray by the offset over the sine of incidence;
                 // 1e-2 is shallower than any of these seeded rays meets.
-                r.diff(
-                    &format!("3 rays: nearest crossing{tag}"),
-                    Who::Between,
-                    h.distance * 1e3 - first,
-                    T_FACE * 1e2,
-                    "mm",
-                    here,
-                );
+                r.diff("3 rays: nearest crossing", Who::Between, h.distance * 1e3 - first, T_FACE * 1e2, "mm", here);
             }
-            Ok(None) => r.yes(&format!("3 rays: both hit or both miss{tag}"), Who::Between, hits.is_empty(), here),
+            Ok(None) => r.yes("3 rays: both hit or both miss", Who::Between, hits.is_empty(), here),
             Err(e) if e == "along_unsupported" => refused += 1,
-            Err(e) => {
-                r.refused(&format!("3 rays: our projection along a direction answers{tag}"), Who::Ours, 0.0, "", || {
-                    format!("{} {e}", here())
-                })
-            }
+            Err(e) => r.refused("3 rays: our projection along a direction answers", Who::Ours, 0.0, "", || {
+                format!("{} {e}", here())
+            }),
         }
     }
     if refused > 0 {
@@ -250,7 +244,7 @@ pub fn turned_bodies(r: &mut Report) -> Res<()> {
             let part = Part { name, shape, at: crate::parts::Place::turned(q) };
             let o = part.body()?;
             let v = validate(&o.body, 1e-9, None).map_err(err)?;
-            r.yes("1 our validator finds no defect in a sound body [O5]", Who::Ours, v.defects.is_empty(), || {
+            r.yes("1 our validator finds no defect in a sound body", Who::Ours, v.defects.is_empty(), || {
                 format!("{name} turned by {q:?}: {:?}", v.defects.first())
             });
             let t = target(&o.body)?;
@@ -265,6 +259,149 @@ pub fn turned_bodies(r: &mut Report) -> Res<()> {
                     Ok(Some(h)) => r.diff(id, Who::Ours, h.distance * 1e3 - x.abs(), T_FACE, "mm", here),
                     e => r.refused(id, Who::Ours, T_FACE, "mm", || format!("{} {:?}", here(), e.as_ref().err())),
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Pointed cones down to a tenth of a degree, whose other nappe is as near as the apex to a query
+/// above it, and pins whose ball end has a surface axis of its own, so that its seam is no
+/// meridian of it. Half of the queries lie on the part's axis.
+pub fn flat_cones_and_ball_ends(r: &mut Report) -> Res<()> {
+    let mut rng = Rng::new("flat cones and ball ends");
+    for k in 0..72i32 {
+        let shape = match k % 4 {
+            0 => Shape::Cone(10.0, 0.0, 10.0 * [0.1f64, 1.0, 5.0][k as usize / 4 % 3].to_radians().tan()),
+            // The ball's poles on its rim.
+            1 => Shape::Pin(5.0, 12.0, FRAC_PI_2, rng.within(0.0, 6.0)),
+            _ => Shape::Pin(5.0, 12.0, rng.within(0.1, 3.0), rng.within(0.0, 6.0)),
+        };
+        let part =
+            Part { name: "part", shape, at: crate::parts::Place::turned([k % 5, 1 + k % 3, k % 7 - 3, 1 + k / 6]) };
+        let top = part.local_box()[1][2];
+        let mut points = Vec::new();
+        for i in 0..30 {
+            points.push(if i % 3 == 0 {
+                // From 0.1 um to 10 mm above the tip, and as far below it as the part goes.
+                let by = 10f64.powf(rng.within(-4.0, 1.0));
+                [0.0, 0.0, if i % 6 == 0 || by > 0.9 * top { top + by } else { top - by }]
+            } else if i % 3 == 1 {
+                // In the half plane of the seam, about the tip: the foot lies on the seam.
+                [rng.within(0.0, 8.0), 0.0, top + rng.within(-5.0, 5.0)]
+            } else {
+                rng.point(part.local_box(), 5.0)
+            });
+        }
+        beside_springrep(r, &part, "flat cones and ball ends", &points)?;
+    }
+    Ok(())
+}
+
+/// Our distance and side and springrep's at points of the part's own frame, against the exact ones.
+fn beside_springrep(r: &mut Report, part: &Part, name: &str, points: &[P3]) -> Res<()> {
+    let o = part.body()?;
+    let t = target(&o.body)?;
+    let own = part.springrep()?;
+    let (near, rays) = (Nearest::boundary(&own).map_err(err)?, Rays::new(&own).map_err(err)?);
+    let (dist_id, side_id) = (format!("3 {name}: distance"), format!("3 {name}: inside or outside, where stated"));
+    for &l in points {
+        let (p, x) = (part.at.point(l), part.sdf(l));
+        let here = || format!("{:?}, {:?}, query local {l:?}, exact {x}", part.shape, part.at);
+        match project(&t, p, None) {
+            Ok(Some(h)) => {
+                r.diff(&dist_id, Who::Ours, h.distance * 1e3 - x.abs(), T_FACE, "mm", here);
+                let sign = match h.sign {
+                    HitSign::Cad(SignStatus::Outside) => Some(false),
+                    HitSign::Cad(SignStatus::Inside) => Some(true),
+                    _ => None,
+                };
+                if let (Some(inside), true) = (sign, x.abs() > T_FACE) {
+                    r.yes(&side_id, Who::Ours, inside == (x < 0.0), here);
+                }
+            }
+            e => r.refused(&dist_id, Who::Ours, T_FACE, "mm", || format!("{} {:?}", here(), e.as_ref().err())),
+        }
+        match near.to(v3(p)) {
+            Ok(c) => r.diff(&dist_id, Who::Springrep, c.distance - x.abs(), T_FACE, "mm", here),
+            Err(e) => r.diff(&dist_id, Who::Springrep, f64::NAN, T_FACE, "mm", || format!("{} {e}", here())),
+        }
+        if x.abs() > T_FACE {
+            let want = if x < 0.0 { Side::Inside } else { Side::Outside };
+            r.yes(&side_id, Who::Springrep, rays.side(v3(p)) == want, here);
+        }
+    }
+    Ok(())
+}
+
+/// Balls, ball ends and half cones whose edges run through the poles of their surfaces or end
+/// there, unturned and with round angles, as CAD systems write them. Random placements miss the
+/// exact ties that these have.
+pub fn special_positions(r: &mut Report) -> Res<()> {
+    let angles = [0.0, PI / 6.0, FRAC_PI_2, PI];
+    let mut shapes = vec![
+        Shape::HalfCone(5.0, 9.0),
+        Shape::Slit(17.0, -1.0, 2.0),
+        // Through both poles.
+        Shape::Slit(17.0, -2.0, 2.0),
+        Shape::Slit(17.0, -PI, FRAC_PI_2),
+        Shape::Pin(530.0, 600.0, PI / 6.0, 0.0),
+    ];
+    // Cut beside a pole: a circle 1e-4 mm from it and more, and one round it.
+    for miss in [0.0, 1e-4, 1e-2] {
+        shapes.push(Shape::Cut(17.0, miss, FRAC_PI_2, 0.0));
+        shapes.push(Shape::Cut(17.0, 17.0 * (PI / 6.0).cos() + miss, PI / 6.0, 0.0));
+    }
+    shapes.push(Shape::Cut(17.0, 16.99, 0.0, 0.0));
+    for tilt in angles {
+        for lean in angles {
+            shapes.extend([Shape::Ball(17.0, tilt, lean), Shape::Pin(5.0, 12.0, tilt, lean)]);
+        }
+    }
+    let mut rng = Rng::new("special positions");
+    for shape in shapes {
+        // Turned, too: rounding then decides the ties.
+        for at in [IDENTITY, SKEW].into_iter().chain(turns(4)) {
+            let part = Part { name: "part", shape, at };
+            let mut points = vec![[-0.811, 0.743, 8.9325]];
+            for i in 0..15 {
+                let l = rng.point(part.local_box(), 5.0);
+                // Every third one in the plane of the edges.
+                points.push(if i % 3 == 0 { [l[0], 0.0, l[2]] } else { l });
+            }
+            beside_springrep(r, &part, "special positions", &points)?;
+        }
+    }
+    Ok(())
+}
+
+/// A torus face with a window and no seam. Where the nearest point of the whole torus is not in the
+/// window, it is also the nearest point of the face.
+pub fn torus_window(r: &mut Report) -> Res<()> {
+    let id = "3 torus with a window: distance to the face";
+    let window = [Rect::new([0.5, 0.9], [-0.4, 0.4], true)];
+    let mut rng = Rng::new("window");
+    for at in [IDENTITY, SKEW] {
+        let whole = Part { name: "torus", shape: Shape::Torus(30.0, 10.0), at };
+        let own = whole.springrep()?;
+        let near = Nearest::boundary(&own).map_err(err)?;
+        for sense in [Sense::Same, Sense::Reversed] {
+            let body = torus_face(at, 30.0, 10.0, sense, &window, false)?;
+            let t = target(&body)?;
+            for i in 0..100 {
+                let l = if i == 0 { [-45.0, 0.0, 0.0] } else { rng.point(whole.local_box(), 5.0) };
+                let uv = [l[1].atan2(l[0]), l[2].atan2(l[0].hypot(l[1]) - 30.0)];
+                if !holds(&window, uv) {
+                    continue;
+                }
+                let (p, x) = (at.point(l), whole.sdf(l).abs());
+                let here = || format!("{sense:?} query local {l:?}, exact {x}");
+                match project(&t, p, None) {
+                    Ok(Some(h)) => r.diff(id, Who::Ours, h.distance * 1e3 - x, T_FACE, "mm", here),
+                    e => r.refused(id, Who::Ours, T_FACE, "mm", || format!("{} {:?}", here(), e.as_ref().err())),
+                }
+                let c = near.to(v3(p)).map_err(err)?;
+                r.diff(id, Who::Springrep, c.distance - x, T_FACE, "mm", here);
             }
         }
     }
@@ -316,8 +453,8 @@ pub fn grazing(r: &mut Report) -> Res<()> {
                                 h.map(|h| h.distance * 1e3)
                             }
                             Err(x) => {
-                                let id = format!("3 rays: our projection along a direction answers{}", part.tag());
-                                r.refused(&id, Who::Ours, 0.0, "", || format!("{}: {x}", here()));
+                                let id = "3 rays: our projection along a direction answers";
+                                r.refused(id, Who::Ours, 0.0, "", || format!("{}: {x}", here()));
                                 None
                             }
                         };
@@ -364,6 +501,23 @@ fn samples(t: [P3; 3]) -> Vec<P3> {
 fn six_volumes(t: [P3; 3]) -> f64 {
     let [a, b, c] = t;
     a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+}
+
+/// Meshes of solids with faces that no polygon of the parameter chart bounds.
+pub fn cut_open(r: &mut Report) -> Res<()> {
+    let shapes = [
+        Shape::Cut(17.0, 9.0, 0.2, 0.4),
+        Shape::Cut(17.0, -12.0, FRAC_PI_2, 0.0),
+        Shape::Cut(17.0, 0.0, FRAC_PI_2, 0.0),
+        Shape::HalfCone(9.0, 14.0),
+        Shape::Pin(5.0, 12.0, 0.3, 0.0),
+    ];
+    for shape in shapes {
+        for at in [IDENTITY, SKEW] {
+            tessellation(r, &Part { name: "part", shape, at })?;
+        }
+    }
+    Ok(())
 }
 
 pub fn tessellation(r: &mut Report, part: &Part) -> Res<()> {
@@ -447,20 +601,26 @@ pub fn tessellation(r: &mut Report, part: &Part) -> Res<()> {
             }
         }
     }
-    let tag = match part.shape {
-        Shape::Cone(_, 0.0, _) => " of a pointed cone [O10]",
-        _ => part.tag(),
-    };
     if missing.is_empty() {
-        r.yes(&format!("4 our mesher meshes every face{tag}"), Who::Ours, true, || label.clone());
+        r.yes("4 our mesher meshes every face", Who::Ours, true, || label.clone());
         let open = sides.values().filter(|&&n| n != 0).count();
         r.yes("4 our face meshes close along every edge", Who::Ours, open == 0, || {
             format!("{label}: {open} open sides")
         });
-        let rel = volume / part.exact().volume - 1.0;
+        // Seeds a chord's length apart each way leave the diagonals at most two chords deep.
+        let exact = part.exact();
+        r.diff(
+            "4 our mesh encloses the volume",
+            Who::Ours,
+            (volume - exact.volume).abs() / exact.area,
+            2.0 * CHORD,
+            "mm",
+            || label.clone(),
+        );
+        let rel = volume / exact.volume - 1.0;
         r.note(format!("{label}: our mesh at chord {CHORD} mm deviates {worst:.2e} mm inside faces (no bound promised), volume off by {rel:.1e}"));
     } else {
-        r.refused(&format!("4 our mesher meshes every face{tag}"), Who::Ours, 0.0, "", || {
+        r.refused("4 our mesher meshes every face", Who::Ours, 0.0, "", || {
             format!("{label}: refused {} of {}: {missing:?}", missing.len(), faces.len())
         });
     }

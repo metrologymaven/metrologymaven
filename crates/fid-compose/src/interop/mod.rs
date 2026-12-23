@@ -37,7 +37,11 @@ use fid_project::{Tree, Uuid};
 use fid_project_cmd::tree::TreeState;
 use fid_qif::json::cmd;
 use fid_registry::CommandDef;
-pub(crate) use imports::{register_types, values, IMPORTS};
+pub(crate) use imports::{import_record, register_types, values, IMPORTS};
+/// The kind of a value that a file import brings.
+pub(crate) const IMPORTED_VALUE: &str = "ImportedValue";
+/// The kind of the record of a file import, found by the digest of its provenance.
+pub(crate) const IMPORT_RECORD: &str = "ImportRecord";
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -59,17 +63,17 @@ fn missing(text: &str) -> BusError {
 fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     Obj(pairs.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
-fn fields(v: &CValue) -> Result<&Fields, BusError> {
+pub(crate) fn fields(v: &CValue) -> Result<&Fields, BusError> {
     if let Obj(o) = v {
         Ok(o)
     } else {
         Err(bad("object required"))
     }
 }
-fn get<'a>(o: &'a Fields, k: &str) -> Result<&'a CValue, BusError> {
+pub(crate) fn get<'a>(o: &'a Fields, k: &str) -> Result<&'a CValue, BusError> {
     o.get(k).ok_or_else(|| bad(format!("missing {k}")))
 }
-fn text<'a>(o: &'a Fields, k: &str) -> Result<&'a str, BusError> {
+pub(crate) fn text<'a>(o: &'a Fields, k: &str) -> Result<&'a str, BusError> {
     if let Str(s) = get(o, k)? {
         Ok(s)
     } else {
@@ -96,6 +100,11 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
         };
         io.insert(RootId::new(r.id().as_str()).ok_or_else(|| bad("invalid root ID"))?, access, r.path());
     }
+    if let Some(guard) = roots.guard().cloned() {
+        let told = guard.clone();
+        io.guard_reads(move |handle, file| guard.pass(&handle.replacen("root://", "root:", 1), file));
+        io.tell_lost_reads(move |handle, why| told.lost(&handle.replacen("root://", "root:", 1), why));
+    }
     Ok(io)
 }
 /// Direct IO.REG uses root://id/..., while policy::fs uses root:id/....
@@ -106,7 +115,7 @@ pub(crate) fn file(roots: &Roots, ctx: &HandlerCtx, def: &CommandDef, k: &str, p
 }
 pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> Result<&'a CValue, BusError> {
     view.entity(&EntityId::new(key.as_str())?)
-        .filter(|v| v.kind == "ImportedValue")
+        .filter(|v| v.kind == IMPORTED_VALUE)
         .map(|v| v.body)
         .ok_or_else(|| missing("import payload unavailable"))
 }
@@ -251,7 +260,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     } else {
         let input = records::rows(tree, view)?;
         let range = text(args, "stages")?;
-        let (stages, run) = records::stages(tree, &input, range)?;
+        let (stages, run) = records::stages(host.namespace, tree, &input, range)?;
         let (writer, params, rows) = command::export_plan(&host.id, &Obj(values), &run, &stages)
             .map_err(|e| bad(format!("{} {} {}", e.code, e.at, e.column)))?;
         // PiWeb names a directory. Authorize the exact, derived DFQ against

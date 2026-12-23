@@ -133,6 +133,12 @@ impl ListParams {
 /// Executes `project.list_elements@1` directly over `&Tree` using its cached pre-order index
 /// (REQ-001, REQ-003).
 pub fn list_elements_tree(tree: &Tree, head: Digest, params: &CValue) -> Result<CValue, TreeError> {
+    list_elements_counted(tree, head, params).map(|(page, _)| page)
+}
+
+/// [`list_elements_tree`], and how many elements it looked at for the page: the work of a listing, which
+/// unlike its time does not depend on the computer.
+pub fn list_elements_counted(tree: &Tree, head: Digest, params: &CValue) -> Result<(CValue, usize), TreeError> {
     let p = ListParams::from_value(params)?;
     let start_offset = validate_token(p.page_token, head, tree.tree_order().len())?;
 
@@ -159,8 +165,10 @@ pub fn list_elements_tree(tree: &Tree, head: Digest, params: &CValue) -> Result<
     let stage_str = resolved_stage.to_string();
     let mut elements = Vec::with_capacity(p.page_size.min(order.len().saturating_sub(start_offset)));
     let mut next_offset: Option<usize> = None;
+    let mut looked_at = 0usize;
 
     for (idx, eid) in order.iter().enumerate().skip(start_offset) {
+        looked_at += 1;
         let Some(elem) = tree.element(eid) else {
             continue;
         };
@@ -188,7 +196,7 @@ pub fn list_elements_tree(tree: &Tree, head: Digest, params: &CValue) -> Result<
         Some(offset) => CValue::Str(PageToken { head, offset }.encode()),
         None => CValue::Null,
     };
-    Ok(obj([("elements", CValue::Arr(elements)), ("next", next)]))
+    Ok((obj([("elements", CValue::Arr(elements)), ("next", next)]), looked_at))
 }
 
 fn matches_tree_element(tree: &Tree, elem: &Element, p: &ListParams, stage: Uuid) -> bool {

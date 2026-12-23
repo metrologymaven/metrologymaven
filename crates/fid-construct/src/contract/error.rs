@@ -80,6 +80,8 @@ code_enum!(
         NotSupported => "not_supported",
         /// Inputs that must be parallel are not (for example for the distance between two planes).
         NotParallel => "not_parallel",
+        /// The cutting plane does not meet the surface.
+        PlaneMissesSurface => "plane_misses_surface",
     }
 );
 

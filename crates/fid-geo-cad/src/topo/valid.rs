@@ -35,11 +35,26 @@
 //!   (least rounded `u`, segment index); two segments whose (margin-widened) boxes overlap are
 //!   tested with the exact orientation predicates of [`exact`]. Two segments that follow each
 //!   other in a loop and share their joining point only meet there unless they are collinear
-//!   and fold back; any other common point is an intersection. Every loop that takes part in
+//!   and fold back; any other common point is an intersection, except at a corner (below). Every loop that takes part in
 //!   an intersection (with itself or with another loop of the face) is reported once. A face
 //!   whose boundary TRIM cannot assemble cannot be swept: it is unchecked (entity the face,
 //!   reason the [`Undecidable`] code), except when TRIM's reason is a failed pcurve or a
 //!   doubly periodic winding, which are reported as PcurveFailed and SeamWinding defects.
+//!   *Corners.* A derived pcurve is only known to `tol_m`, so where two edges share a vertex
+//!   their pcurves miss it by different rounding errors: they stop short of each other or
+//!   cross, and the connector between them can run back over either. That is no property of
+//!   the body, and turning the body changes it. So a common point of two segments of one loop
+//!   does not count when the piece of boundary it cuts off (between the two segments, their
+//!   ends up to the common point included) lies within `tol_m` of the vertex in space. It is
+//!   decided without computing the common point: each segment is cut back to the tolerance
+//!   and the exact predicates are asked again. A crossing that cuts off anything longer, a
+//!   retraced side made of two edges, and any contact of two loops are still reported.
+//!   *Slits.* An edge that a loop runs out and back along (a sphere's seam through a pole, a
+//!   cut into a face) touches itself all along: contacts of its two uses do not count, and
+//!   where such an edge ends, neither does a contact of two segments that reach coedge ends joined
+//!   there (the loop goes from one to the other, or they are the same end of a slit, step by
+//!   step) and, cut back to the tolerance, no longer touch. Another edge that passes there, or a
+//!   second visit of the loop to the vertex, is still reported.
 //! - **DanglingEdge** (REQ-003). A body is *declared solid* when at least one of its shells is
 //!   declared closed. In a solid body an edge with fewer than two coedges is dangling; `uses`
 //!   is its coedge count. (Such an edge lies in an open shell of the body: the builder refuses
@@ -77,9 +92,10 @@
 //!   3-D curve is unchecked (`NoEdgeCurve`).
 //! - **PcurveFailed**, passed through from [`derive_pcurves`] at `tol_m`: the coedge, the
 //!   [`FailReason`] and the best deviation measured (infinite when none was).
-//! - **SeamWinding**, passed through from [`derive_pcurves`] for a loop on a surface periodic
-//!   in both directions (a torus or a doubly periodic NURBS), where TRIM cannot use a winding
-//!   loop, and for a loop that winds more than one period in either direction. On a surface
+//! - **SeamWinding**, passed through from [`derive_pcurves`] for a winding loop on a surface
+//!   periodic in both directions (a torus or a doubly periodic NURBS) when the windings of the
+//!   face's loops do not add up to zero, so that they bound nothing, and for a loop that winds
+//!   more than one period in either direction. On a surface
 //!   periodic in one direction a loop winding once is a valid band or cap
 //!   (GEO.CAD.TOPO.PCURVE REQ-004) and is not a defect.
 //!
@@ -101,7 +117,7 @@
 
 use core::cmp::Ordering;
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fid_geo_nurbs::{invert_surface, InvertError};
 
@@ -175,7 +191,7 @@ pub enum Defect {
     PcurveMismatch { coedge: TopologyId, deviation_m: f64 },
     /// GEO.CAD.TOPO.PCURVE REQ-003: no trimming curve for the coedge.
     PcurveFailed { coedge: TopologyId, reason: FailReason, best_deviation_m: f64 },
-    /// GEO.CAD.TOPO.PCURVE REQ-004 on a doubly periodic surface.
+    /// GEO.CAD.TOPO.PCURVE REQ-004: a winding loop that cannot bound its face (module docs).
     SeamWinding { r#loop: TopologyId, periods: [i64; 2] },
 }
 
@@ -332,12 +348,12 @@ pub fn validate(body: &Body, tol_m: f64, cap: Option<u64>) -> Result<ValidationR
     }
     let mut acc = Acc::default();
     open_loops(body, tol_m, &mut acc);
-    self_intersections(body, &indexes, &mut acc);
+    self_intersections(body, &indexes, tol_m, &mut acc);
     edge_uses(body, &mut acc);
     orientation(body, &indexes, &mut acc);
     off_surface(body, tol_m, &mut acc);
     mismatches(body, tol_m, &mut acc);
-    pcurve_reports(body, &pcurves, &mut acc);
+    pcurve_reports(body, &pcurves, &indexes, &mut acc);
     let Acc { mut defects, mut unchecked } = acc;
     defects.sort_by(|a, b| a.order(b));
     unchecked.sort_by(|a, b| a.order(b));
@@ -419,6 +435,7 @@ struct Seg {
     hi: [f64; 2],
     margin: f64,
     loop_pos: usize,
+    coedge: CoedgeIx,
 }
 
 fn exact_point(x: [f64; 2], k: [i64; 2], periods: [Option<f64>; 2]) -> P2 {
@@ -447,6 +464,7 @@ fn seg_of(g: &TrimSeg, periods: [Option<f64>; 2]) -> Seg {
         hi,
         margin,
         loop_pos: g.loop_ix,
+        coedge: g.coedge_ix,
     }
 }
 
@@ -493,8 +511,175 @@ fn folds_back(a: &P2, b: &P2, d: &P2) -> bool {
     false
 }
 
+/// Steps per segment when its extent in space is sampled.
+const EXTENT_STEPS: usize = 8;
+
+/// Halvings when a segment is cut back to the tolerance (from a chart length to an ulp of it).
+const CUT_HALVINGS: usize = 64;
+
+/// Lengths in space on a face's surface, against the tolerance.
+struct Metric<'a> {
+    surf: Surf<'a>,
+    tol: f64,
+}
+
+fn rounded(p: &P2) -> [f64; 2] {
+    p.map(|c| c.x + c.k as f64 * c.p)
+}
+
+impl Metric<'_> {
+    /// Whether the chart segment `a b` stays within the tolerance of `centre` (at its ends and
+    /// the steps between them).
+    fn close(&self, centre: [f64; 3], a: &P2, b: &P2) -> bool {
+        let (a, b) = (rounded(a), rounded(b));
+        (0..=EXTENT_STEPS).all(|k| {
+            let uv = core::array::from_fn(|i| grid(a[i], b[i], k, EXTENT_STEPS));
+            self.surf.point(uv).ok().and_then(|q| dist3(q, centre)).is_some_and(|d| d <= self.tol)
+        })
+    }
+
+    /// The segment from `far` to `near` without its end next to `near`: a point within the
+    /// tolerance of `centre`, and no nearer to it than half of what the tolerance allows.
+    /// `None` when all of the segment is that close.
+    fn cut(&self, centre: [f64; 3], far: &P2, near: &P2) -> Option<P2> {
+        if self.close(centre, far, near) {
+            return None;
+        }
+        let (f, n) = (rounded(far), rounded(near));
+        let mut s = 1.0;
+        for _ in 0..CUT_HALVINGS {
+            s *= 0.5;
+            let m = core::array::from_fn(|i| Shifted { x: near[i].x + (f[i] - n[i]) * s, ..near[i] });
+            if self.close(centre, &m, near) {
+                return Some(m);
+            }
+        }
+        Some(*near)
+    }
+
+    /// Whether segments `i` and `j` of one loop meet only in cutting off the boundary between
+    /// them, from the end of `i` to the start of `j`, and all of that, meeting point included,
+    /// is within the tolerance: a corner (module docs, REQ-002).
+    fn corner(&self, segs: &[Seg], next: &[usize], i: usize, j: usize) -> bool {
+        let (Some(g), Some(h)) = (segs.get(i), segs.get(j)) else { return false };
+        if g.loop_pos != h.loop_pos {
+            return false;
+        }
+        let Ok(centre) = self.surf.point(rounded(&g.b)) else { return false };
+        let mut at = next.get(i).copied();
+        for _ in 0..segs.len() {
+            match at.and_then(|k| segs.get(k).map(|s| (k, s))) {
+                Some((k, _)) if k == j => break,
+                Some((k, s)) if self.close(centre, &s.a, &s.b) => at = next.get(k).copied(),
+                _ => return false,
+            }
+        }
+        if at != Some(j) || !self.close(centre, &h.a, &h.a) {
+            return false;
+        }
+        // What is left of each segment beyond the corner must not meet the other one.
+        let beyond_i = self.cut(centre, &g.a, &g.b).is_some_and(|m| segments_meet(&g.a, &m, &h.a, &h.b));
+        let beyond_j = self.cut(centre, &h.b, &h.a).is_some_and(|m| segments_meet(&g.a, &g.b, &m, &h.b));
+        !(beyond_i || beyond_j)
+    }
+
+    /// Whether segments `i` and `j` reach the given ends of their coedges, which lie at `vertex`,
+    /// and meet nowhere farther from it than the tolerance.
+    fn only_at(&self, vertex: [f64; 3], segs: &[Seg], i: (usize, bool), j: (usize, bool)) -> bool {
+        let (Some(g), Some(h)) = (segs.get(i.0), segs.get(j.0)) else { return false };
+        // The part of a segment beyond the vertex, or no such end.
+        let beyond = |(k, end): (usize, bool), s: &Seg| {
+            let (far, near) = if end { (&s.a, &s.b) } else { (&s.b, &s.a) };
+            let rest: &mut dyn Iterator<Item = &Seg> =
+                if end { &mut segs.iter().skip(k + 1) } else { &mut segs.iter().take(k).rev() };
+            let reaches = self.close(vertex, near, near)
+                && rest.take_while(|t| t.coedge == s.coedge).all(|t| self.close(vertex, &t.a, &t.b));
+            reaches.then(|| self.cut(vertex, far, near).map(|m| (*far, m)))
+        };
+        let (Some(x), Some(y)) = (beyond(i, g), beyond(j, h)) else { return false };
+        !(x.is_some_and(|(p, q)| segments_meet(&p, &q, &h.a, &h.b))
+            || y.is_some_and(|(p, q)| segments_meet(&g.a, &g.b, &p, &q)))
+    }
+}
+
+/// The edges that a loop of the face uses twice, and what joins at their ends.
+#[derive(Default)]
+struct Slits {
+    /// The two coedges, smaller first.
+    uses: BTreeSet<(CoedgeIx, CoedgeIx)>,
+    /// The coedge ends (`true`: the end) that join at an end of such an edge, by the joint: the
+    /// loop goes from one to the next, or both are the same end of a slit.
+    ends: BTreeMap<(CoedgeIx, bool), usize>,
+    /// Where each joint lies.
+    at: Vec<[f64; 3]>,
+}
+
+impl Slits {
+    fn of(body: &Body, loops: &[LoopIx]) -> Slits {
+        let mut out = Slits::default();
+        for l in loops {
+            let cs = body.r#loop(*l).map_or(&[][..], |l| l.coedges());
+            // The other use of the edge at each position.
+            let mut twin: Vec<Option<usize>> = vec![None; cs.len()];
+            let mut first: BTreeMap<EdgeIx, usize> = BTreeMap::new();
+            for (k, &c) in cs.iter().enumerate() {
+                let Some(e) = body.coedge(c).map(|c| c.edge()) else { continue };
+                let Some(o) = first.insert(e, k) else { continue };
+                if let (Some(&d), Some(x)) = (cs.get(o), twin.get_mut(o)) {
+                    *x = Some(k);
+                    out.uses.insert(if d < c { (d, c) } else { (c, d) });
+                }
+                if let Some(x) = twin.get_mut(k) {
+                    *x = Some(o);
+                }
+            }
+            let sense = |k: usize| cs.get(k).and_then(|&c| body.coedge(c)).map(|c| c.sense());
+            for (k, &c) in cs.iter().enumerate() {
+                if twin.get(k).copied().flatten().is_none() {
+                    continue;
+                }
+                for end in [false, true] {
+                    if out.ends.contains_key(&(c, end)) {
+                        continue;
+                    }
+                    let Some(at) = coedge_point(body, c, end) else { continue };
+                    // Everything that hangs together here.
+                    let mut todo = vec![(k, end)];
+                    while let Some((k, end)) = todo.pop() {
+                        let Some(&c) = cs.get(k) else { continue };
+                        if out.ends.insert((c, end), out.at.len()).is_some() {
+                            continue;
+                        }
+                        let n = cs.len();
+                        todo.push(if end { ((k + 1) % n, false) } else { ((k + n - 1) % n, true) });
+                        if let Some(t) = twin.get(k).copied().flatten() {
+                            todo.push((t, end == (sense(t) == sense(k))));
+                        }
+                    }
+                    out.at.push(at);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether a contact of segments `i` and `j` is a slit's own (module docs).
+    fn allow(&self, m: &Metric<'_>, segs: &[Seg], i: usize, j: usize) -> bool {
+        let (Some(g), Some(h)) = (segs.get(i), segs.get(j)) else { return false };
+        let pair = if g.coedge < h.coedge { (g.coedge, h.coedge) } else { (h.coedge, g.coedge) };
+        let ends = |c: CoedgeIx| [false, true].map(|end| self.ends.get(&(c, end)).map(|&at| (at, end)));
+        self.uses.contains(&pair)
+            || ends(g.coedge).iter().flatten().any(|&(at, x)| {
+                ends(h.coedge)
+                    .iter()
+                    .flatten()
+                    .any(|&(b, y)| at == b && self.at.get(at).is_some_and(|&p| m.only_at(p, segs, (i, x), (j, y))))
+            })
+    }
+}
+
 /// Loop positions of the face that take part in an intersection.
-fn face_intersections(ix: &TrimIndex) -> BTreeSet<usize> {
+fn face_intersections(ix: &TrimIndex, metric: Option<&Metric<'_>>, slits: &Slits) -> BTreeSet<usize> {
     let chart = ix.chart();
     let periods = [chart.period_u, chart.period_v];
     let segs: Vec<Seg> = ix.segments().iter().map(|g| seg_of(g, periods)).collect();
@@ -541,7 +726,8 @@ fn face_intersections(ix: &TrimIndex) -> BTreeSet<usize> {
             } else {
                 segments_meet(&g.a, &g.b, &s.a, &s.b)
             };
-            if meet {
+            let corner = |m: &Metric<'_>| m.corner(&segs, &next, i, j) || m.corner(&segs, &next, j, i);
+            if meet && !metric.is_some_and(|m| corner(m) || slits.allow(m, &segs, i, j)) {
                 hit.insert(g.loop_pos);
                 hit.insert(s.loop_pos);
             }
@@ -551,7 +737,7 @@ fn face_intersections(ix: &TrimIndex) -> BTreeSet<usize> {
     hit
 }
 
-fn self_intersections(body: &Body, indexes: &[TrimIndex], acc: &mut Acc) {
+fn self_intersections(body: &Body, indexes: &[TrimIndex], tol: f64, acc: &mut Acc) {
     for (fi, ix) in indexes.iter().enumerate() {
         let Some(face) = body.face(FaceIx::at(fi)) else { continue };
         if let Some(u) = ix.undecidable() {
@@ -561,7 +747,8 @@ fn self_intersections(body: &Body, indexes: &[TrimIndex], acc: &mut Acc) {
             }
             continue;
         }
-        for pos in face_intersections(ix) {
+        let metric = Surf::of(face.surface()).map(|surf| Metric { surf, tol });
+        for pos in face_intersections(ix, metric.as_ref(), &Slits::of(body, face.loops())) {
             if let Some(id) = face.loops().get(pos).and_then(|&l| loop_id(body, l)) {
                 acc.defect(Defect::SelfIntersectingLoop { r#loop: id });
             }
@@ -615,7 +802,7 @@ fn flipped(body: &Body, fi: usize, ix: &TrimIndex) -> Result<bool, &'static str>
     if ix.undecidable().is_some() {
         return Err("NoBoundary");
     }
-    if !(0..face.loops().len()).all(|j| ix.closes(j)) {
+    if !(0..face.loops().len()).all(|j| ix.turns(j) == [0, 0]) {
         return Err("LoopWinds");
     }
     // Signed area per loop, each relative to its first vertex.
@@ -805,7 +992,7 @@ fn mismatches(body: &Body, tol: f64, acc: &mut Acc) {
 
 // ---------------------------------------------------------------- PCURVE pass-through
 
-fn pcurve_reports(body: &Body, pcurves: &Pcurves, acc: &mut Acc) {
+fn pcurve_reports(body: &Body, pcurves: &Pcurves, indexes: &[TrimIndex], acc: &mut Acc) {
     for r in &pcurves.curves {
         if let Err(PcurveError::PcurveFailed { coedge, best_deviation_m, reason }) = r {
             if let Some(id) = coedge_id(body, *coedge) {
@@ -817,8 +1004,21 @@ fn pcurve_reports(body: &Body, pcurves: &Pcurves, acc: &mut Acc) {
         let PcurveError::SeamWinding { r#loop, periods } = w else { continue };
         let Some(face) = body.r#loop(*r#loop).map(|l| l.face()) else { continue };
         let doubly = pcurves.charts.get(face.index()).is_some_and(|c| c.period_u.is_some() && c.period_v.is_some());
-        let more_than_once = periods.iter().any(|p| p.unsigned_abs() > 1);
-        if doubly || more_than_once {
+        let twice = |x: &[i64; 2]| x.iter().any(|p| p.unsigned_abs() > 1);
+        // TRIM knows which way a half turn at a pole goes; a pcurve's rounding may have it otherwise.
+        let own = indexes.get(face.index()).filter(|ix| !doubly && ix.undecidable().is_none());
+        let place = || body.face(face)?.loops().iter().position(|l| l == r#loop);
+        let more_than_once = twice(periods) && own.zip(place()).is_none_or(|(ix, j)| twice(&ix.turns(j)));
+        // The other loops of the face have a report of their own when they wind.
+        let mut total = [0i64; 2];
+        for x in &pcurves.windings {
+            if let PcurveError::SeamWinding { r#loop: l, periods } = x {
+                if body.r#loop(*l).map(|l| l.face()) == Some(face) {
+                    total = [total[0] + periods[0], total[1] + periods[1]];
+                }
+            }
+        }
+        if (doubly && total != [0, 0]) || more_than_once {
             if let Some(id) = loop_id(body, *r#loop) {
                 acc.defect(Defect::SeamWinding { r#loop: id, periods: *periods });
             }

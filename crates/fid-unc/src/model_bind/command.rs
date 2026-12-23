@@ -2,12 +2,12 @@
 
 use super::event::check_map;
 use super::event::{
-    foreign, mixes, name_of, output_for, used_twice, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES,
+    foreign, mixes, name_of, output_index, used_twice, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES,
 };
 use super::BindError;
 use crate::model_store::command::branch_allowed;
 use crate::model_store::{read_back, AuthorKind, ModelBlobs, ModelSelector, ModelStore, StoredModel};
-use crate::results::{local_id, Characteristic, Quantity, Results, MAX_ID_BYTES};
+use crate::results::{Characteristic, Quantity, Results, MAX_ID_BYTES};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
 use fid_kunc::dist::UnitCode;
@@ -102,6 +102,10 @@ pub struct BindResult {
     pub proposal: bool,
     #[fid(description = "The kernel manifest the model was validated against when it was stored. A newer kernel may refuse the model.", pattern = Digest::PATTERN)]
     pub kernel_manifest_digest: String,
+    #[fid(
+        description = "True, and otherwise missing, when the model was validated by a version that has not been released. A released version checks it again before it uses it."
+    )]
+    pub kernel_unreleased: Option<bool>,
     #[fid(
         description = "The characteristics whose quantity the project does not say, or says in two ways. Nobody has checked that the units of the model fit them."
     )]
@@ -203,7 +207,7 @@ fn check_units(
         }
     }
     for c in own {
-        let at = output_for(model.outputs().iter().map(|o| o.characteristic.as_deref()), local_id(&c.id))?;
+        let at = output_index(model, &c.id)?;
         let output = model.outputs().get(at).ok_or(BindError::Internal("output"))?;
         if differs(c, output.unit) {
             return Err(BindError::QuantityMismatch { node: output.id.clone() });
@@ -265,6 +269,10 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
     if let Some(input) = used_twice(&map, &chars) {
         return Err(BindError::ValueUsedTwice { input });
     }
+    let moved = |i: &&fid_kunc::model::InputNode| map.get(&i.id).is_some_and(|p| *p != Path::Model);
+    if let Some(input) = model.inputs().iter().filter(moved).find(|i| i.distribution.ends_at_zero()) {
+        return Err(BindError::OneSidedMapped { input: input.id.clone() });
+    }
     let unknown = own.iter().chain(others.values()).filter(|c| c.quantity.is_none()).map(|c| c.id.clone());
     let units_unchecked: BTreeSet<String> = unknown.collect();
     let same = |b: &Bound| b.model == stored.model_ref && *b.map == map;
@@ -297,6 +305,7 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
         model_releasable: ctx.bindings.releasable(ctx.models, &model.digest),
         proposal: author_kind != AuthorKind::Human,
         kernel_manifest_digest: stored.kernel_manifest_digest.as_str().to_owned(),
+        kernel_unreleased: stored.kernel_unreleased.then_some(true),
         units_unchecked: units_unchecked.into_iter().collect(),
     })
 }
@@ -380,7 +389,7 @@ pub fn dispatch(ctx: &mut BindCtx<'_>, command: &str, params: &CValue) -> Result
                 let row = row.into_iter().chain(b.replaces.iter().map(|r| ("replaces", r)));
                 CValue::Obj(row.map(|(k, v)| (k.to_owned(), text(v))).collect())
             });
-            Ok(CValue::Obj(BTreeMap::from([
+            let mut out = BTreeMap::from([
                 ("bindings".to_owned(), CValue::Arr(rows.collect())),
                 ("kernel_manifest_digest".to_owned(), text(&r.kernel_manifest_digest)),
                 ("proposal".to_owned(), CValue::Bool(r.proposal)),
@@ -388,7 +397,9 @@ pub fn dispatch(ctx: &mut BindCtx<'_>, command: &str, params: &CValue) -> Result
                 ("model".to_owned(), text(&r.model)),
                 ("model_digest".to_owned(), text(&r.model_digest)),
                 ("model_releasable".to_owned(), CValue::Bool(r.model_releasable)),
-            ])))
+            ]);
+            out.extend(r.kernel_unreleased.map(|u| ("kernel_unreleased".to_owned(), CValue::Bool(u))));
+            Ok(CValue::Obj(out))
         }
         ADOPT_MODEL => {
             known(&["model"])?;

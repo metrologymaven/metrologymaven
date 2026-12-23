@@ -1048,6 +1048,13 @@ pub(crate) fn brief_schema_with(wrap: fn(CValue) -> CValue) -> CValue {
 
 /// The registry definition of `agent.attach_brief@1` (W1, D0, `fs_effect: none`, undo `head_move`).
 pub fn attach_brief_command_def() -> Result<CommandDef, DefError> {
+    // The members stand in the text, because the tool of a client shows an object in the parameters without them.
+    let description = format!(
+        "Attaches an untrusted agent-authored proposal brief to an agent branch, recording bound_head immediately \
+         before append. `branch` is yours, under agent/; journal.list_branches shows it. `brief` is an object with all \
+         of these members: {}. Refuses non-agent branches and reports every invalid field at once.",
+        BRIEF_KEYS.join(", ")
+    );
     let params_schema = obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
@@ -1060,7 +1067,10 @@ pub fn attach_brief_command_def() -> Result<CommandDef, DefError> {
                     obj([
                         ("type", text("string")),
                         ("pattern", text(NAME_PATTERN)),
-                        ("description", text("The target agent branch name (must be under agent/).")),
+                        (
+                            "description",
+                            text("The agent branch to describe, under agent/. journal.list_branches shows yours."),
+                        ),
                     ]),
                 ),
                 ("brief", brief_schema()),
@@ -1097,13 +1107,7 @@ pub fn attach_brief_command_def() -> Result<CommandDef, DefError> {
         ("id", text(ATTACH_BRIEF_NAME)),
         ("major", CValue::Num(1.0)),
         ("title", text("Attach proposal brief")),
-        (
-            "description",
-            text(
-                "Attaches an untrusted agent-authored proposal brief to an agent branch, recording bound_head \
-                 immediately before append. Refuses non-agent branches and reports every invalid field at once.",
-            ),
-        ),
+        ("description", text(&description)),
         ("params_schema", params_schema),
         ("result_schema", result_schema),
         ("side_effect", text("W1")),

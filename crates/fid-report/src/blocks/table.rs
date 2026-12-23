@@ -21,6 +21,7 @@ use crate::fmt::{
     self as rpt_fmt, Characteristic, FmtContext, FmtError, Label, OutcomeText, UncertaintyText, ValueRecord, ValueText,
 };
 use crate::tmpl::slot::Outcome;
+use crate::tmpl::starter::is_starter_payload;
 use fid_canon::CValue;
 use fid_gdt::chars::record::EvaluationBasis;
 use fid_kdec::Outcome as DecOutcome;
@@ -634,6 +635,9 @@ impl BlockKind for TableBlockKind {
     }
 
     fn validate(&self, payload: &CanonicalJson) -> Result<(), PayloadError> {
+        if is_starter_payload(TABLE_KIND_ID, payload.value()) {
+            return Ok(());
+        }
         TablePayload::from_value(payload.value()).map(|_| ()).map_err(|e| match e {
             TableError::InvalidBlockPayload(p) => p,
             TableError::ColumnUnknown(_) => PayloadError::new("/columns", "column_unknown"),
@@ -875,7 +879,7 @@ pub fn resolve_table_cells(
     let header: Vec<String> = payload.columns.iter().map(|c| c.effective_header().to_string()).collect();
     let mut out_rows = Vec::new();
     for row in rows {
-        let outcome = row.result.map(|rec| filter_outcome_of(rec.decision.outcome()));
+        let outcome = row.result.map(|rec| rec.decision.outcome().map_or(Outcome::NotDecidable, filter_outcome_of));
         if !payload.filter.matches(outcome, row.tags) {
             continue;
         }

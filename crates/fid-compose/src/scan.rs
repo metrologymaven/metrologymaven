@@ -15,6 +15,7 @@ use fid_bus::handler::{
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_geo_cmd::{
+    cad_topo::load_body,
     geometry::bus::GeometryState,
     given::{points_of, POINT_SET_TYPE, POINT_SET_VALUE_KIND},
     ooc_cmds::{self, Clouds, Job, Version, BUILD_LOD, CONVERT, VERIFY},
@@ -24,6 +25,10 @@ use fid_geo_cmd::{
 use fid_geo_frame::Rigid;
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
+use fid_io_reg::env::{
+    export::{ExportEvent, SourceRef},
+    import::ImportEvent,
+};
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
@@ -40,7 +45,7 @@ use std::{
 };
 use std::{sync::Mutex, time::Duration};
 
-const DOMAIN: &str = "scan@1";
+pub(crate) const DOMAIN: &str = "scan@1";
 const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
 const SURFACE_CAD: &str = "compare.surface_cad@1";
@@ -94,6 +99,8 @@ pub struct Snapshot {
     pub project: Project,
     /// Latest committed colour map per deviation field.
     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
+    /// The mapped fields in the order in which their maps were set, the last one last.
+    pub map_order: Vec<Uuid>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
 }
@@ -122,11 +129,9 @@ impl Snapshot {
         jobs: &Jobs<Binned>,
         opts: JobOpts,
     ) -> Result<Option<(JobId, rebin::Request)>, HandlerError> {
-        let Some(Element::Field { field: value, .. }) = self.project.elements.get(&field) else {
-            return Err(refused("unknown_field"));
-        };
+        let value = self.project.scalar(field).ok_or_else(|| refused("unknown_field"))?;
         let spec = self.color_maps.get(&field).ok_or_else(|| refused("unknown_color_map"))?;
-        let Some(token) = viewport.change(value.digest(), spec).map_err(|_| refused("scan.cmp.bad_band_set"))? else {
+        let Some(token) = viewport.change(value.digest, spec).map_err(|_| refused("scan.cmp.bad_band_set"))? else {
             return Ok(None);
         };
         let snapshot = self.clone();
@@ -150,6 +155,10 @@ impl Snapshot {
 }
 
 impl Host {
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
     /// Last resident presentation at this exact working head. Never supply a
     /// stale overlay to a restored revision or a different branch.
     pub fn display(&self, view: &dyn StateView) -> Option<Arc<fid_scan_preview::display::Resident>> {
@@ -161,7 +170,12 @@ impl Host {
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
         let state = self.project(view, cancel)?;
-        Ok(Snapshot { project: state.project, color_maps: state.maps, chunks: state.chunks.versions })
+        Ok(Snapshot {
+            project: state.project,
+            color_maps: state.maps,
+            map_order: state.map_order,
+            chunks: state.chunks.versions,
+        })
     }
 
     fn project<'a>(&'a self, view: &dyn StateView, cancel: &'a CancelToken) -> Result<Projection<'a>, HandlerError> {
@@ -176,6 +190,7 @@ impl Host {
             principal: PrincipalKind::Script,
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
+            map_order: Vec::new(),
             poses: BTreeMap::new(),
         };
         state.restore(view)?;
@@ -268,14 +283,37 @@ fn digest(value: &V) -> Result<V, HandlerError> {
     Ok(text(Digest::from_bytes(digest_bytes(&encoded(value)?).0).as_str()))
 }
 
-/// The parameters of a command that name geometry.
-fn operands(params: &V) -> Vec<&V> {
-    let named = ["cloud", "element", "actual", "reference", "nominal", "mesh"];
-    let mut found: Vec<&V> = named.iter().filter_map(|key| member(params, key)).collect();
-    if let Some(V::Arr(scans)) = member(params, "scans") {
-        found.extend(scans);
+/// Every parameter that can name an element another command brought into the project.
+fn named(params: &V) -> Vec<&V> {
+    let one = ["cloud", "element", "actual", "reference", "nominal", "mesh", "source", "moving", "fixed"];
+    let mut out: Vec<&V> = one.iter().filter_map(|key| member(params, key)).collect();
+    for key in ["scans", "clouds", "meshes"] {
+        if let Some(V::Arr(ids)) = member(params, key) {
+            out.extend(ids);
+        }
     }
-    found
+    out
+}
+
+/// Names the members that the reports of the scan commands have. Before the first release it changes
+/// whenever a member is added or changed; from then on such a change needs a new major of the command or
+/// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
+const REPORTS: &str = "2026-12-23.1";
+
+/// Whether a command run again gave what the project recorded. An event of an earlier development version
+/// can differ although nothing is damaged.
+fn same_result(body: &V, result: &V) -> Result<(), HandlerError> {
+    let outputs = member(body, "project_outputs").is_none_or(|saved| saved == &output_rows(result));
+    if outputs && member(body, "result_digest") == Some(&digest(result)?) {
+        return Ok(());
+    }
+    if string(body, "reports").ok() == Some(REPORTS) {
+        return Err(mismatch());
+    }
+    Err(refused(
+        "scan.earlier_version: an earlier development version made this project and its scan commands reported \
+         differently; the project is not damaged, but this version cannot open it",
+    ))
 }
 
 struct Projection<'a> {
@@ -286,6 +324,7 @@ struct Projection<'a> {
     principal: PrincipalKind,
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
+    map_order: Vec<Uuid>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
 }
@@ -330,7 +369,7 @@ impl Projection<'_> {
     // during replay. Persist the digest of the slot resolved at call time.
     fn bindings(&self, view: &dyn StateView, params: &V) -> Result<V, HandlerError> {
         let mut bindings = BTreeMap::new();
-        for value in operands(params) {
+        for value in named(params) {
             let V::Str(s) = value else { return Err(invalid()) };
             let handle = Uuid::parse(s).map_err(|_| invalid())?;
             let Some(kind) = view.entity(&EntityId::new(s)?).map(|e| e.kind) else { continue };
@@ -341,7 +380,11 @@ impl Projection<'_> {
                 let (key, _) = valued::current_value(view, &handle, POINT_SET_TYPE, &stage)?;
                 bindings.insert(s.clone(), text(key.as_str()));
             } else if let Some(found) = assets::reference(view, &handle, Some(&stage))? {
-                bindings.insert(s.clone(), found.to_value());
+                let mut bound = found.to_value();
+                if let (V::Obj(bound), Some(ids)) = (&mut bound, Self::written_from(view, &handle)) {
+                    bound.insert("written_from".into(), ids);
+                }
+                bindings.insert(s.clone(), bound);
             }
         }
         Ok(V::Obj(bindings))
@@ -349,14 +392,16 @@ impl Projection<'_> {
 
     fn bind(&mut self, view: &dyn StateView, bindings: &V) -> Result<(), HandlerError> {
         let V::Obj(bindings) = bindings else { return Err(mismatch()) };
+        let mut copies = Vec::new();
         for (handle, key) in bindings {
             let handle = Uuid::parse(handle).map_err(|_| mismatch())?;
             if let V::Arr(_) = key {
                 self.poses.insert(handle, scan_mesh::pose_of(key).ok_or_else(mismatch)?);
                 continue;
             }
-            let V::Str(key) = key else {
-                let found = Reference::from_value(key).ok_or_else(mismatch)?;
+            // What was exported later must not change what this call saw, so it is recorded with it.
+            let written_from = member(key, "written_from");
+            if let Some(found) = Reference::from_value(key) {
                 let element = match self.host.assets.load(view, &found, self.cancel)? {
                     Asset::Mesh(mesh) => Element::Mesh(Box::new((*mesh).clone())),
                     Asset::Cloud(data) => Element::Cloud(Box::new(Cloud { data, sparse: None, registration: None })),
@@ -364,11 +409,15 @@ impl Projection<'_> {
                 };
                 self.project.elements.insert(handle, element);
                 self.chunks.versions.remove(&handle);
+                copies.extend(self.origin(view, handle, written_from));
                 continue;
-            };
+            }
             // How an earlier version bound an imported mesh.
+            let key = if written_from.is_some() { member(key, "digest").ok_or_else(mismatch)? } else { key };
+            let V::Str(key) = key else { return Err(mismatch()) };
             if view.entity(&EntityId::new(key)?).is_some_and(|e| e.kind == scan_mesh::VALUE_KIND) {
                 self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
+                copies.extend(self.origin(view, handle, written_from));
                 continue;
             }
             let entity =
@@ -377,7 +426,14 @@ impl Projection<'_> {
             let rows = points_of(entity.body).map_err(|_| mismatch())?;
             let cloud = PointCloud::from_points(frame, &rows).map_err(|_| mismatch())?;
             self.project.elements.insert(handle, Element::Cloud(Box::new(Cloud::new(cloud))));
+            self.project.origins.entry(handle).or_insert_with(|| "entered as points in this project".into());
             self.chunks.versions.remove(&handle);
+        }
+        for (handle, of) in copies {
+            let known = |id: &Uuid| *id != handle && self.project.elements.contains_key(id);
+            if !of.is_empty() && of.iter().all(known) {
+                self.project.copies.insert(handle, of);
+            }
         }
         Ok(())
     }
@@ -385,7 +441,7 @@ impl Projection<'_> {
     // Share the approved geometry importer's immutable base. Materialize
     // only assets referred to by the call or the replayed operation.
     fn imported(&mut self, params: &V) -> Result<(), HandlerError> {
-        for value in operands(params) {
+        for value in named(params) {
             let V::Str(s) = value else { return Err(invalid()) };
             let key = Uuid::parse(s).map_err(|_| invalid())?;
             if self.project.elements.contains_key(&key) {
@@ -400,11 +456,57 @@ impl Projection<'_> {
                     Element::Cloud(Box::new(Cloud::new(cloud)))
                 }
                 GeometryElement::Mesh(mesh) => Element::Mesh(Box::new(mesh.clone())),
-                GeometryElement::CadBody(_) => continue,
+                GeometryElement::CadBody(_) => {
+                    let geometry = &self.host.geometry;
+                    let (reference, body) = load_body(&geometry.tree, geometry.source.as_ref(), key)
+                        .map_err(|e| refused(&format!("{} {}", e.code, e.detail)))?;
+                    Element::Cad { body: Box::new(body), frame: reference.frame() }
+                }
             };
             self.project.elements.insert(key, element);
         }
         Ok(())
+    }
+
+    /// Notes where an imported element comes from. When this project wrote its file itself, the answer has
+    /// the elements it was written from: it keeps their history.
+    fn origin(&mut self, view: &dyn StateView, handle: Uuid, written_from: Option<&V>) -> Option<(Uuid, Vec<Uuid>)> {
+        let file = Self::file_of(view, &handle)?;
+        let Some(V::Arr(ids)) = written_from else {
+            self.project.origins.insert(handle, format!("imported from {file}, earlier processing unknown"));
+            return None;
+        };
+        let words = "which this project itself wrote: it is no new measurement";
+        self.project.origins.insert(handle, format!("imported from {file}, {words}"));
+        let read = |v: &V| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None };
+        Some((handle, ids.iter().filter_map(read).collect()))
+    }
+
+    /// The import that brought an element, by the record that its provenance names.
+    fn import_of(view: &dyn StateView, handle: &Uuid) -> Option<ImportEvent> {
+        let entity = view.entity(&EntityId::new(&handle.to_string()).ok()?)?;
+        let named = string(member(member(entity.body, "meta")?, "provenance")?, "provenance_sha256").ok()?;
+        let record = view.entity(&EntityId::new(named).ok()?).filter(|e| e.kind == crate::interop::IMPORT_RECORD)?;
+        ImportEvent::from_value(record.body).ok()
+    }
+    /// The name of the file it came from. A path would say more of the computer than of the part.
+    fn file_of(view: &dyn StateView, handle: &Uuid) -> Option<String> {
+        let source = Self::import_of(view, handle)?.source.to_string();
+        source.rsplit(['/', '\\', ':']).next().map(str::to_owned)
+    }
+    /// The elements that an export of this project wrote into the file that `handle` was read from.
+    fn written_from(view: &dyn StateView, handle: &Uuid) -> Option<V> {
+        let import = Self::import_of(view, handle)?;
+        let sha256 = member(&import.provenance, "sha256")?;
+        let exports = view.project_events().iter().filter(|(_, e)| e.type_id().as_str().starts_with("export."));
+        let same = |e: &Event| {
+            let read = to_canonical_bytes(e.body()).ok().and_then(|b| ExportEvent::from_json(&b).ok());
+            read.filter(|e| *sha256 == text(e.sha256.as_str()))
+        };
+        exports.filter_map(|(_, e)| same(e)).next().map(|e| match e.source {
+            SourceRef::One(id) => V::Arr(vec![text(&id)]),
+            SourceRef::Selection(ids) => V::Arr(ids.iter().map(|id| text(id)).collect()),
+        })
     }
 
     /// A bound pose maps the frame of the actual to that of the nominal, the two this call names.
@@ -447,12 +549,7 @@ impl Projection<'_> {
             let result =
                 self.apply(command, member(body, "params").ok_or_else(mismatch)?, false, member(body, "manifest"))?;
             self.project.namespace = current;
-            if member(body, "project_outputs").is_some_and(|saved| saved != &output_rows(&result)) {
-                return Err(mismatch());
-            }
-            if member(body, "result_digest") != Some(&digest(&result)?) {
-                return Err(mismatch());
-            }
+            same_result(body, &result)?;
         }
         // At the end, because an event before the deletion may use what it deleted.
         for (_, event) in view.project_events() {
@@ -524,6 +621,8 @@ impl Projection<'_> {
     fn apply(&mut self, command: &str, params: &V, publish: bool, manifest: Option<&V>) -> Result<V, HandlerError> {
         self.poll()?;
         self.imported(params)?;
+        let asked = self.cancel.clone();
+        self.project.cancel = fid_scan_cmd::Cancel::when(move || asked.is_cancelled());
         self.placed(params)?;
         let name = command.strip_suffix("@1").ok_or_else(invalid)?;
         let tool = name.replace('.', "_");
@@ -617,6 +716,7 @@ impl Projection<'_> {
             if self.project.elements.insert(output, Element::Cloud(Box::new(cloud))).is_some() {
                 return Err(refused("scan.id_collision"));
             }
+            self.project.copies.insert(output, vec![source]);
         }
         Ok(result)
     }
@@ -732,7 +832,7 @@ impl Projection<'_> {
 
     fn colormap(&mut self, params: &V, raw: &[u8]) -> Result<V, HandlerError> {
         let key = id(params, "field")?;
-        if !matches!(self.project.elements.get(&key), Some(Element::Field { .. })) {
+        if self.project.scalar(key).is_none() {
             return Err(refused("unknown_field"));
         }
         let edges = member(params, "spec").and_then(|s| member(s, "edges_m"));
@@ -741,6 +841,8 @@ impl Projection<'_> {
         let catalogue = Catalogue::shipped(resolution).map_err(|_| refused("unknown_palette"))?;
         let mut maps = Maps::new(self.project.namespace, BTreeSet::from([key.to_string()]), catalogue);
         let entry = maps.invoke_mcp("view_set_colormap", raw).map_err(|e| refused(&format!("{e:?}")))?;
+        self.map_order.retain(|f| *f != key);
+        self.map_order.push(key);
         self.maps.insert(key, maps.get(&entry.field).ok_or_else(mismatch)?.clone());
         Ok(obj([("spec_id", text(&entry.spec_id.to_string())), ("digest", text(entry.digest.as_str()))]))
     }
@@ -763,8 +865,28 @@ pub(crate) fn made(event: &Event) -> Option<(&V, Vec<Uuid>)> {
     if event.type_id().as_str() != OPERATION || string(body, "domain").ok() != Some(DOMAIN) {
         return None;
     }
-    let Some(V::Arr(outputs)) = member(body, "project_outputs") else { return None };
-    Some((member(body, "params")?, outputs.iter().filter_map(|o| id(o, "element").ok()).collect()))
+    Some((member(body, "params")?, outputs(body)))
+}
+
+/// The elements that a scan event made.
+pub(crate) fn outputs(body: &V) -> Vec<Uuid> {
+    let rows = member(body, "project_outputs").filter(|_| string(body, "domain").ok() == Some(DOMAIN));
+    let Some(V::Arr(rows)) = rows else { return Vec::new() };
+    rows.iter().filter_map(|o| id(o, "element").ok()).collect()
+}
+
+/// The scans that a scan event worked on: not what it compared them with.
+pub(crate) fn worked_on(body: &V) -> Vec<Uuid> {
+    let Some(params) = member(body, "params").filter(|_| string(body, "domain").ok() == Some(DOMAIN)) else {
+        return Vec::new();
+    };
+    let one = ["cloud", "element", "actual", "mesh"].iter().filter_map(|key| id(params, key).ok());
+    let many = match member(params, "scans") {
+        Some(V::Arr(scans)) => scans.as_slice(),
+        _ => &[],
+    };
+    let many = many.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
+    one.chain(many).collect()
 }
 
 /// The results of a scan event and the alignment or frame of the project they were evaluated in.
@@ -776,6 +898,15 @@ pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
     let on = id(record, "alignment").or_else(|_| id(record, "frame"));
     let (Ok(on), Some(V::Arr(outputs))) = (on, member(body, "project_outputs")) else { return Vec::new() };
     outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
+}
+
+/// What each result says about the alignment that it was evaluated in, as it was recorded.
+pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
+    let of = |body: &V| {
+        let record = member(body, "alignment").cloned();
+        evaluated_in(body).into_iter().filter_map(move |(result, _)| Some((result, record.clone()?)))
+    };
+    view.project_events().iter().flat_map(|(_, e)| of(e.body()).collect::<Vec<_>>()).collect()
 }
 
 /// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
@@ -868,6 +999,7 @@ impl Command {
                 principal: PrincipalKind::Script,
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
+                map_order: Vec::new(),
                 poses: BTreeMap::new(),
             }
         } else {
@@ -950,6 +1082,7 @@ impl Command {
                 ("params", params.clone()),
                 ("bindings", bindings),
                 ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
+                ("reports", text(REPORTS)),
                 ("result_digest", digest(&result)?),
                 (
                     role::KEY,
@@ -1009,5 +1142,32 @@ impl Handler for Command {
     ) -> Result<HandlerOutcome, HandlerError> {
         let (events, result) = self.dispatch(view, params.value(), ctx, caps.dry_run())?;
         Ok(HandlerOutcome::with_result(events, result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    #[test]
+    fn a_project_of_an_earlier_version_is_not_called_damaged() {
+        let result = |more: f64| obj([("outputs", V::Arr(Vec::new())), ("report", obj([("points", V::Num(more))]))]);
+        let event = |reports: Option<&str>| {
+            let mut body =
+                obj([("project_outputs", output_rows(&result(1.))), ("result_digest", digest(&result(1.)).unwrap())]);
+            if let (V::Obj(b), Some(r)) = (&mut body, reports) {
+                b.insert("reports".into(), text(r));
+            }
+            body
+        };
+        for reports in [None, Some("2026-01-01"), Some(REPORTS)] {
+            assert!(same_result(&event(reports), &result(1.)).is_ok());
+            let refusal = format!("{:?}", same_result(&event(reports), &result(2.)).unwrap_err());
+            let earlier = reports != Some(REPORTS);
+            assert_eq!(refusal.contains("scan.earlier_version"), earlier, "{refusal}");
+            assert_eq!(refusal.contains("not damaged"), earlier);
+            assert_eq!(refusal.contains("scan.replay_mismatch"), !earlier);
+        }
     }
 }

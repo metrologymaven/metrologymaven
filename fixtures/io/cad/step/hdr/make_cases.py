@@ -12,7 +12,9 @@ rules (spec/io/cad/step/hdr/NODE.md, including its "Pinned at build" section):
   upper-casing ASCII, it is accepted when it starts with one of the table prefixes and the
   next character is the end, a space, '{' or '_'.
 - A context is every data instance with a GEOMETRIC_REPRESENTATION_CONTEXT part. It owns
-  geometry when another instance refers to it.
+  geometry when another instance refers to it. One with a PARAMETRIC_REPRESENTATION_CONTEXT
+  part, dimension 2 and no length unit is a parameter space: unitless whoever refers to it,
+  and a caller unit is not applied to it.
 - Length units: SI metre with prefix none/centi/milli/micro/nano; conversion-based over an SI
   length unit, read by value * base factor. A known name (inch, foot, the metric ones, any
   ASCII case) must agree within 1e-6 relative; an unknown name is read as the unit with that
@@ -135,6 +137,32 @@ FIXTURES["no_unit.stp"] = step_file("no_unit.stp", "AC-4: a context owning geome
                                     one(SCHEMA_242), [
     POINT, RAD, SR, ctx(14, [11, 12]), shape(20, 14),
 ])
+
+PARAMETRIC = "#{}=(GEOMETRIC_REPRESENTATION_CONTEXT({})PARAMETRIC_REPRESENTATION_CONTEXT()" \
+             "REPRESENTATION_CONTEXT('2D SPACE','synthetic'));"
+
+FIXTURES["parametric.stp"] = step_file("parametric.stp", "A pcurve's 2D parametric context has no unit; the 3D one has.",
+                                       one(SCHEMA_214), [
+    POINT, MM, RAD, SR, ctx(14, [10, 11, 12]), shape(20, 14),
+    PARAMETRIC.format(15, 2), "#21=DEFINITIONAL_REPRESENTATION('',(),#15);",
+])
+
+FIXTURES["parametric_no_unit.stp"] = step_file(
+    "parametric_no_unit.stp", "The parametric context does not excuse the 3D one from a unit.", one(SCHEMA_214), [
+        POINT, RAD, SR, ctx(14, [11, 12]), shape(20, 14),
+        PARAMETRIC.format(15, 2), "#21=DEFINITIONAL_REPRESENTATION('',(),#15);",
+    ])
+
+FIXTURES["parametric_3d.stp"] = step_file(
+    "parametric_3d.stp", "A context called parametric but with three dimensions still needs a unit.",
+    one(SCHEMA_214), [POINT, MM, RAD, SR, PARAMETRIC.format(14, 3), shape(20, 14)])
+
+FIXTURES["flat_no_unit.stp"] = step_file(
+    "flat_no_unit.stp", "A 2D context that is not parametric holds lengths and needs a unit.", one(SCHEMA_214), [
+        POINT, MM, RAD, SR, ctx(14, [10, 11, 12]), shape(20, 14),
+        "#15=(GEOMETRIC_REPRESENTATION_CONTEXT(2)REPRESENTATION_CONTEXT('2D SPACE','synthetic'));",
+        "#21=DEFINITIONAL_REPRESENTATION('',(),#15);",
+    ])
 
 FIXTURES["ap203_cm_deg.stp"] = step_file("ap203_cm_deg.stp", "AP203 first edition, centimetre, simple-form SI units.",
                                          "('  config_control_design  ')", [
@@ -345,6 +373,14 @@ CASES = [
     ("no_unit.stp", None, False),
     ("no_unit.stp", "mm", False),
     ("no_unit.stp", None, True),
+    ("parametric.stp", None, False),
+    ("parametric.stp", "mm", False),
+    ("parametric.stp", "in", True),
+    ("parametric_no_unit.stp", None, False),
+    ("parametric_no_unit.stp", "mm", False),
+    ("parametric_3d.stp", None, False),
+    ("flat_no_unit.stp", None, False),
+    ("flat_no_unit.stp", "mm", False),
     ("ap203_cm_deg.stp", None, False),
     ("ap203_cm_deg.stp", "mm", True),
     ("ap203e2_foot_warn.stp", None, False),
@@ -758,6 +794,10 @@ def resolve(text, given, override):
                 unc = (lexeme, value, k[1])
                 break
         geometry = c in owned
+        dimension = part(parts, "GEOMETRIC_REPRESENTATION_CONTEXT", c)
+        if length is None and dimension == [("int", 2)] and part(parts, "PARAMETRIC_REPRESENTATION_CONTEXT", c) is not None:
+            unitless.append(c)
+            continue
         if length is None and given is None:
             if geometry:
                 raise Bad("unit_required", c)

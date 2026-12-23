@@ -50,7 +50,7 @@ OTHER_DIGEST = "sha256:" + "12" * 32
 
 RECORD_KEYS = sorted([
     "binding", "branch", "inputs", "lifecycle_state", "outcome", "override_deprecated", "principal",
-    "program_digest", "program_id", "program_version", "run_id", "trial", "variant",
+    "program_digest", "program_id", "program_version", "run_id", "serial", "shared_files", "step_files", "trial", "use_recorded_inputs", "variant",
 ])
 B120 = {"hole_spacing": {"unit": "mm", "value": "120"}, "scan": SCAN_HANDLE}
 
@@ -137,7 +137,11 @@ def record(program_digest, scan_digest, rid, principal, state, trial, override, 
         "program_id": PROGRAM_ID,
         "program_version": 1,
         "run_id": rid,
+        "serial": None,
+        "shared_files": {},
+        "step_files": {},
         "trial": trial,
+        "use_recorded_inputs": False,
         "variant": "B-120",
     }
 
@@ -154,7 +158,9 @@ def run_params(r):
         "override_deprecated": r["override_deprecated"],
         "program": r["program_id"],
         "program_digest": r["program_digest"],
+        "serial": r["serial"],
         "trial": r["trial"],
+        "use_recorded_inputs": r["use_recorded_inputs"],
         "variant": r["variant"],
     }
 
@@ -277,7 +283,9 @@ def policy_ok(r):
 
 
 def well_formed(r):
-    if not isinstance(r, dict) or sorted(r) != RECORD_KEYS:
+    # Records of older builds lack these; nothing else may be missing or added.
+    later = {"serial", "shared_files", "step_files", "use_recorded_inputs"}
+    if not isinstance(r, dict) or not set(RECORD_KEYS) - later <= set(r) <= set(RECORD_KEYS):
         return False
     p = r["principal"]
     if not isinstance(p, dict) or sorted(p) != ["id", "kind"]:

@@ -6,12 +6,18 @@
 //! Implemented: `UNC.MODEL.CONTRIB.STYLUS` (the effective stylus tip radius uncertainty from a
 //! probe qualification, `unc.contrib.stylus_radius@1.0.0`, see [`stylus`]) and
 //! `UNC.MODEL.CONTRIB.THERM` (the length deviation of a part and a scale away from 20 °C,
-//! `unc.contrib.thermal@1.0.0`, see [`thermal`]). The contributor data files and their
+//! `unc.contrib.thermal@1.0.0`, see [`thermal`]) and `UNC.MODEL.CONTRIB.LIN` (the weighted sum that joins a
+//! budget, `unc.op.linear@1.0.0`, see [`linear`]) and `UNC.MODEL.CONTRIB.PROD` (products and quotients,
+//! `unc.op.product@1.0.0`, see [`product`]). [`operators`] makes them algorithms of the kernel table and
+//! says what a propagation has to know about each. The contributor data files and their
 //! expansion live in `fid-unc` (module `contrib`).
 //!
 //! The inputs are values from certificates, qualification records, data sheets and readings
 //! (claimed data). A result of these operators is derived from those claims; it is never a measured
 //! uncertainty, and the caller keeps the source references (D-045).
 
+pub mod linear;
+pub mod operators;
+pub mod product;
 pub mod stylus;
 pub mod thermal;

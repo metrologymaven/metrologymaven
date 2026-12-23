@@ -45,7 +45,7 @@ pub fn list_files_def() -> Result<CommandDef, DefError> {
     if let CValue::Obj(o) = &mut off {
         o.insert("default".into(), CValue::Bool(false));
     }
-    let params = closed(
+    let mut params = closed(
         &[],
         [
             (
@@ -77,6 +77,9 @@ pub fn list_files_def() -> Result<CommandDef, DefError> {
             ("recursive", off),
         ],
     );
+    if let CValue::Obj(schema) = &mut params {
+        schema.insert("examples".into(), CValue::Arr(vec![obj([("folder", s("root:in"))])]));
+    }
     let decimal = |about| obj([("type", s("string")), ("pattern", s("^(0|[1-9][0-9]*)$")), ("description", s(about))]);
     let file = closed(
         &["folder", "kind", "name"],

@@ -1,7 +1,7 @@
 # Installable packages of `fid` and `fid-verify` for the Tier 1 platforms, built and smoke-tested
 # (spec nodes ECO.REL.PKG.LINUX, ECO.REL.PKG.WIN, ECO.REL.PKG.MAC). Nothing is signed or published
-# here. A person who starts the workflow by hand gets the packages as workflow artifacts; other
-# runs keep nothing.
+# here. A person who starts the workflow by hand gets the packages as workflow artifacts. Every run
+# keeps the unsigned packages that its later jobs test on Windows Server 2022 and macOS 26, for one day.
 #
 # Each job first packages the stub programs of fixtures/rel/pkg*/, among them an app, and then the
 # real programs.
@@ -13,6 +13,13 @@ on:
       - "crates/fid-xtask/src/rel/pkg/**"
       - "crates/fid-xtask/src/rel/pkg_*"
       - "crates/fid-xtask/src/rel/pkg_*/**"
+      - "crates/fid-xtask/src/rel/same/**"
+      - "crates/fid-xtask/src/rel/ossign.rs"
+      - "crates/fid-xtask/src/page_run.rs"
+      - "crates/fid-xtask/src/plat_deploy_silent*.rs"
+      - "platform/silent-contract.toml"
+      - "fixtures/plat/deploy/silent/**"
+      - "docs/cli/first-report.md"
       - "crates/fid-install/**"
       - "Cargo.lock"
       - "fixtures/rel/pkg*/**"
@@ -56,7 +63,7 @@ jobs:
         # they are checked again below as they are shipped.
         run: |
           shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
-          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
@@ -89,6 +96,17 @@ jobs:
             packaging/linux/smoke.sh "$image" dist fid fid --version
             packaging/linux/smoke.sh "$image" dist fid-verify fid-verify --version
           done
+      - name: Install and remove with nobody there to answer
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do
+            packaging/linux/unattended.sh "$image" stub target/debug/fid-xtask report
+            packaging/linux/unattended.sh "$image" dist target/debug/fid-xtask fid fid-verify
+          done
+      - name: Follow the page for the first report with the installed program
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do packaging/linux/page.sh "$image" dist target/debug/fid-xtask; done
       - name: Build the same commit as the next version
         run: &next packaging/next-version.sh dist-next
       - name: Upgrade the real programs to the next version
@@ -161,9 +179,47 @@ jobs:
           Copy-Item -Recurse stub-bin stub-bin-signed
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Test only' -CertStoreLocation Cert:\CurrentUser\My
           Set-AuthenticodeSignature -FilePath stub-bin-signed\fid.exe -Certificate $cert | Out-Null
-          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
           if (-not (Get-AuthenticodeSignature stub-bin-signed\fid.exe).SignerCertificate) { throw 'the stub was not signed' }
           if ((Package stub-bin-signed) -ne 0) { throw 'a signed program was refused' }
+          # Nothing but signatures differs from what was built before: in the program, in the packages made
+          # from it, and in the signed installer. With another program more does.
+          function Same($Before, $After) {
+            cargo xtask rel same $Before $After | Out-Host
+            $LASTEXITCODE
+          }
+          $names = @(Get-ChildItem stub-signed -File | Where-Object { $_.Name -match '^metrologymaven-fid-\d.*\.(msi|zip)$' } | ForEach-Object Name)
+          if ($names.Count -ne 2) { throw "expected an .msi and a .zip: $names" }
+          if ((Same stub-bin\fid.exe stub-bin-signed\fid.exe) -ne 0) { throw 'the signed program is another one' }
+          $msi = $names | Where-Object { $_ -like '*.msi' }
+          Copy-Item "stub-signed\$msi" "stub-signed\not-signed.msi"
+          if ((Same "stub\$($names | Where-Object { $_ -like '*.zip' })" "stub-signed\$($names | Where-Object { $_ -like '*.zip' })") -ne 0) { throw 'the .zip is another one' }
+          Set-AuthenticodeSignature -FilePath "stub-signed\$msi" -Certificate $cert | Out-Null
+          if (-not (Get-AuthenticodeSignature "stub-signed\$msi").SignerCertificate) { throw 'the .msi was not signed' }
+          if ((Same "stub\$msi" 'stub-signed\not-signed.msi') -ne 0) { throw 'the .msi is another one' }
+          if ((Same "stub\$msi" "stub-signed\$msi") -ne 0) { throw 'the signed .msi is another one' }
+          # What Windows itself says of them: not trusted at first, then trusted for a moment on this machine.
+          @{ artefacts = @($names | ForEach-Object { @{ name = $_; os = 'windows' } }) } | ConvertTo-Json -Depth 4 | Set-Content signed.json
+          function Check($Folder, $Out) {
+            cargo xtask rel os-check --system windows --manifest signed.json --artefacts $Folder --mode test --publisher 'CN=Test only' --out $Out | Out-Host
+            $LASTEXITCODE
+          }
+          if ((Check stub-signed checks-untrusted) -ne 1) { throw 'an unknown certificate was accepted' }
+          Export-Certificate -Cert $cert -FilePath test.cer | Out-Null
+          Import-Certificate -FilePath test.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          try {
+            if ((Check stub-signed checks) -ne 0) { throw 'the test certificate was not accepted' }
+            if ((Check stub checks-unsigned) -ne 1) { throw 'packages without a signature were accepted' }
+          } finally { Remove-Item "Cert:\LocalMachine\Root\$($cert.Thumbprint)" }
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
+          $bytes = [IO.File]::ReadAllBytes("$PWD\stub-bin\fid.exe"); $bytes[2000] = $bytes[2000] -bxor 1
+          New-Item -ItemType Directory stub-bin-other | Out-Null
+          [IO.File]::WriteAllBytes("$PWD\stub-bin-other\fid.exe", $bytes)
+          cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin stub-bin-other --package fid `
+            --registration fixtures/rel/pkgwin/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub-other | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'the other program was not packaged' }
+          foreach ($n in $names) {
+            if ((Same "stub\$n" "stub-other\$n") -ne 1) { throw "$n with another program was taken for the same" }
+          }
           exit 0
       - name: Package two later versions of a stub program
         run: |
@@ -183,6 +239,9 @@ jobs:
         run: |
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid -Program fid -Check --version
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid-verify -Program fid-verify -Check --version
+      - name: Follow the page for the first report with the installed program
+        shell: pwsh
+        run: ./packaging/windows/page.ps1 -Dist dist -Xtask target/debug/fid-xtask.exe
       - name: Build the same commit as the next version
         run: *next
       - name: Upgrade the real programs to the next version
@@ -192,12 +251,53 @@ jobs:
           ./packaging/windows/smoke.ps1 -Dist dist -Next dist-next -Package fid-verify -Program fid-verify -Check --version
           ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid
           ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid-verify
+      - name: Collect what the test without anybody there needs
+        run: |
+          set -euo pipefail
+          mkdir -p silent/old silent/new silent/apps
+          cp dist/*.msi silent/old
+          cp dist-next/*.msi silent/new
+          cp stub/metrologymaven-report-*.msi silent/apps
+          cargo xtask plat-deploy silent-contract --msi-json > silent/contract.json
+      - name: Install and remove with nobody there to answer
+        shell: pwsh
+        run: &silent ./packaging/windows/silent.ps1 -Contract silent/contract.json -Old silent/old -New silent/new -Apps silent/apps
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: for-windows-2022
+          path: silent
+          retention-days: 1
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: metrologymaven-windows
           path: dist
           if-no-files-found: error
+
+  windows-2022:
+    name: packages (windows 2022)
+    # Stands in for Windows 10 (platform/ci-runners.toml), with the packages built on the newest.
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Get the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --name for-windows-2022 --dir silent
+      - name: Install, run and remove as a standard user and as an administrator
+        shell: pwsh
+        run: |
+          ./packaging/windows/smoke.ps1 -Dist silent/old -Next silent/new -Package fid -Program fid -Check --version
+          ./packaging/windows/smoke.ps1 -Dist silent/old -Next silent/new -Package fid-verify -Program fid-verify -Check --version
+      - name: Install and remove with nobody there to answer
+        shell: pwsh
+        run: *silent
 
   macos:
     name: packages (macos)
@@ -220,6 +320,39 @@ jobs:
           for f in $(jq -r '.artefacts[].file_name' fixtures/rel/pkgmac/plan.json); do test -f "stub/$f"; done
       - name: Build and package the real programs
         run: *build
+      - name: Only signatures differ in what is signed
+        # With an ad-hoc signature, which needs no certificate.
+        run: |
+          set -euo pipefail
+          mkdir signed other
+          cp target/release/fid target/release/fid-verify signed
+          codesign --force --options runtime --sign - signed/fid signed/fid-verify
+          for p in fid fid-verify; do
+            ! cmp -s "target/release/$p" "signed/$p"
+            cargo xtask rel same "target/release/$p" "signed/$p"
+          done
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-signed
+          for f in dist/*.tar.gz; do cargo xtask rel same "$f" "dist-signed/$(basename "$f")"; done
+          # One byte of the program, signed as well.
+          cp target/release/fid target/release/fid-verify other
+          printf 'X' | dd of=other/fid-verify bs=1 seek=100000 conv=notrunc 2> /dev/null
+          codesign --force --options runtime --sign - other/fid-verify
+          if cargo xtask rel same target/release/fid-verify other/fid-verify; then exit 1; fi
+          # Entitlements could switch off protections of the system; ours have none.
+          cp target/release/fid target/release/fid-verify other
+          key=com.apple.security.cs.disable-library-validation
+          printf '<plist version="1.0"><dict><key>%s</key><true/></dict></plist>' "$key" > more.plist
+          codesign --force --options runtime --entitlements more.plist --sign - other/fid-verify
+          codesign -d --entitlements - --xml other/fid-verify | grep -q "$key"
+          if cargo xtask rel same target/release/fid-verify other/fid-verify; then exit 1; fi
+          # The tool of macOS accepts them, and not one without a signature or changed afterwards.
+          jq -n '{artefacts: [$ARGS.positional[] | {name: ., os: "macos"}]}' --args $(cd dist-signed && ls *.tar.gz) > signed.json
+          check() { cargo xtask rel os-check --system macos --manifest signed.json --artefacts "$1" --mode test --publisher adhoc --out "$2"; }
+          check dist-signed checks
+          printf 'X' | dd of=signed/fid-verify bs=1 seek=100000 conv=notrunc 2> /dev/null
+          cargo xtask rel pkg-mac --plan plan.json --bin signed --out dist-changed
+          if check dist-changed checks-changed; then exit 1; fi
+          grep -q 'fid-verify.*"signature":"bad"' checks-changed/os-check-macos.json
       - name: Install, run and remove as a user who is not an administrator
         run: |
           set -euo pipefail
@@ -233,9 +366,69 @@ jobs:
           smoke "$share/stub" fid-verify fid-verify --self-check
           smoke "$share/dist" fid fid --version
           smoke "$share/dist" fid-verify fid-verify --version
+      - name: Follow the page for the first report with the installed program
+        run: |
+          set -euo pipefail
+          share=$(mktemp -d /tmp/mm-page.XXXXXX)
+          cp -R dist packaging docs target/debug/fid-xtask "$share"
+          chmod -R a+rX "$share"
+          page="$share/docs/cli/first-report.md" folder=/Users/mmsmoke/metrology
+          sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
+          cd /tmp
+          sudo -u mmsmoke -H "$share/packaging/macos/page.sh" "$share/dist" "$share/fid-xtask" "$page" "$folder"
+      - name: Install and remove with nobody there to answer
+        run: |
+          set -euo pipefail
+          share=$(mktemp -d /tmp/mm-silent.XXXXXX)
+          mkdir "$share/work"
+          cp -R stub dist packaging platform target/debug/fid-xtask "$share/work"
+          chmod -R a+rX "$share"
+          cd "$share/work"
+          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg
+          tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" -C "$share" work
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: for-macos-26
+          path: macos-next.tar.gz
+          retention-days: 1
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: metrologymaven-macos
           path: dist
           if-no-files-found: error
+
+  macos-newest:
+    name: packages (macos 26)
+    # The newest Tier 1 version, with the packages built on the oldest.
+    needs: macos
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      actions: read
+    steps:
+      - name: Get the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name for-macos-26
+          share=$(mktemp -d /tmp/mm-silent.XXXXXX)
+          tar -xzf macos-next.tar.gz -C "$share"
+          chmod -R a+rX "$share"
+          echo "WORK=$share/work" >> "$GITHUB_ENV"
+      - name: Install, run and remove as a user who is not an administrator
+        run: |
+          set -euo pipefail
+          sudo sysadminctl -addUser mmsmoke -password "$(uuidgen)" -home /Users/mmsmoke
+          sudo createhomedir -c -u mmsmoke > /dev/null
+          cd /tmp
+          for p in fid fid-verify; do
+            sudo -u mmsmoke -H "$WORK/packaging/macos/smoke.sh" "$WORK/dist" "$p" "$p" --version
+          done
+      - name: Install and remove with nobody there to answer
+        run: |
+          set -euo pipefail
+          cd "$WORK"
+          packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz stub/*.tar.gz stub/*.dmg

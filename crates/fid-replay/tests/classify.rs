@@ -133,7 +133,7 @@ fn ac5_aggregate() {
     assert_eq!(aggregate(&[Identical, Equivalent, NotReplayable, Divergent]), Divergent);
     assert_eq!(aggregate(&[Identical, Equivalent]), Equivalent);
     assert_eq!(aggregate(&[Identical]), Identical);
-    assert_eq!(aggregate(&[]), Identical);
+    assert_eq!(aggregate(&[]), NotReplayable, "nothing was compared");
 }
 
 #[test]

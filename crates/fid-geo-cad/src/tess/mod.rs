@@ -12,6 +12,7 @@
 //! Refinement (`GEO.CAD.TESS.REFINE`), the body driver (`GEO.CAD.TESS.BODY`) and the commands
 //! (`GEO.CAD.TESS.CMD`) are other leaves.
 
+mod cut;
 pub mod edge;
 pub mod face;
 pub mod predicates;

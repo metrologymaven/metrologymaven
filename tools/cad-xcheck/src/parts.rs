@@ -15,6 +15,8 @@ use springrep::{
 
 #[path = "../../../crates/fid-geo-cad/tests/common/solids.rs"]
 mod solids;
+#[path = "../../../crates/fid-geo-cad/tests/common/torus.rs"]
+pub mod torus;
 
 pub use solids::*;
 
@@ -72,14 +74,6 @@ impl Part {
         format!("{}{}", self.name, if self.at.den == 1.0 { "" } else { ", skewed" })
     }
 
-    /// The known finding that breaks our kernel on this part, as a suffix for check names.
-    pub fn tag(&self) -> &'static str {
-        match self.shape {
-            Shape::Torus(..) => " [O7]",
-            _ => "",
-        }
-    }
-
     /// Whether the apex of a pointed cone is the nearest point to `l`.
     pub fn beyond_apex(&self, l: P3) -> bool {
         match self.shape {
@@ -98,7 +92,17 @@ impl Part {
                 let a = PI * (r + q) * (h * h + (r - q) * (r - q)).sqrt() + PI * (r * r + q * q);
                 ex(v, a, if q == 0.0 { [2, 2, 2] } else { [3, 3, 2] })
             }
-            Shape::Sphere(r) => ex(4.0 * PI * r * r * r / 3.0, 4.0 * PI * r * r, [1, 1, 2]),
+            Shape::HalfCone(r, h) => {
+                let a = PI * r * r / 2.0 + r * h + PI * r * r.hypot(h) / 2.0;
+                ex(PI * r * r * h / 6.0, a, [3, 4, 3])
+            }
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) | Shape::Slit(r, ..) => {
+                ex(4.0 * PI * r * r * r / 3.0, 4.0 * PI * r * r, [1, 1, 2])
+            }
+            Shape::Cut(r, h, ..) => {
+                let (c, v) = (r - h, 4.0 * PI * r * r * r / 3.0);
+                ex(v - PI * c * c * (3.0 * r - c) / 3.0, TAU * r * (r + h) + PI * (r * r - h * h), [2, 1, 1])
+            }
             Shape::Torus(m, r) => ex(2.0 * PI * PI * m * r * r, 4.0 * PI * PI * m * r, [1, 2, 1]),
             Shape::Plate(a, b, c, _, _, r) => {
                 ex((a * b - PI * r * r) * c, 2.0 * (a * b - PI * r * r) + 2.0 * (a + b) * c + TAU * r * c, [7, 15, 10])
@@ -116,6 +120,14 @@ impl Part {
                     2.0 * f + TAU * e * r + 4.0 * PI * r * r,
                     [26, 48, 24],
                 )
+            }
+            Shape::SlitCone(r, h, ..) => ex(PI * r * r * h / 3.0, PI * r * r.hypot(h) + PI * r * r, [2, 3, 3]),
+            Shape::SlitPin(r, h, _, _, one) => {
+                let counts = if one { [3, 4, 3] } else { [3, 5, 4] };
+                ex(PI * r * r * h + TAU * r * r * r / 3.0, PI * r * r + TAU * r * h + TAU * r * r, counts)
+            }
+            Shape::Pin(r, h, ..) => {
+                ex(PI * r * r * h + TAU * r * r * r / 3.0, PI * r * r + TAU * r * h + TAU * r * r, [3, 4, 3])
             }
             Shape::Dome(r, h, k, _) => {
                 let cap = PI / (6.0 * k * k) * ((1.0 + 4.0 * k * k * r * r).powf(1.5) - 1.0);
@@ -157,7 +169,22 @@ impl Part {
             Shape::Box(a, b, c) => primitive::block(&f, Vec3::new(a, b, c), "p"),
             Shape::Cylinder(r, h) => primitive::cylinder(&f, r, h, "p"),
             Shape::Cone(r, t, h) => primitive::cone(&f, r, t, h, "p"),
-            Shape::Sphere(r) => primitive::sphere(&f, r, "p"),
+            Shape::SlitCone(r, h, ..) => primitive::cone(&f, r, 0.0, h, "p"),
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) | Shape::Slit(r, ..) => {
+                primitive::sphere(&f, r, "p")
+            }
+            Shape::HalfCone(r, h) => {
+                let cone = primitive::cone(&f, r, 0.0, h, "p").map_err(err)?;
+                let g = f.translated(f.dir_to_world(Vec3::new(-2.0 * r, -2.0 * r, -h)));
+                let cut = primitive::block(&g, Vec3::new(4.0 * r, 2.0 * r, 3.0 * h), "h").map_err(err)?;
+                boolean::difference(&cone, &cut)
+            }
+            Shape::Cut(r, h, ..) => {
+                let ball = primitive::sphere(&f, r, "p").map_err(err)?;
+                let g = f.translated(f.dir_to_world(Vec3::new(-2.0 * r, -2.0 * r, h)));
+                let cut = primitive::block(&g, Vec3::new(4.0 * r, 4.0 * r, 2.0 * r), "h").map_err(err)?;
+                boolean::difference(&ball, &cut)
+            }
             Shape::Torus(m, r) => primitive::torus(&f, m, r, "p"),
             Shape::Plate(a, b, c, cx, cy, r) => {
                 let plate = primitive::block(&f, Vec3::new(a, b, c), "p").map_err(err)?;
@@ -182,6 +209,11 @@ impl Part {
                 let block = primitive::block(&g, Vec3::new(2.0 * x, 2.0 * y, 2.0 * z), "p").map_err(err)?;
                 let all: Vec<_> = block.edge_ids().collect();
                 blend::fillet_edges(&block, &all, r, "r")
+            }
+            Shape::Pin(r, h, ..) | Shape::SlitPin(r, h, ..) => {
+                let c = f.translated(f.dir_to_world(Vec3::new(0.0, 0.0, h)));
+                let post = primitive::cylinder(&f, r, h, "p").map_err(err)?;
+                boolean::union(&post, &primitive::sphere(&c, r, "b").map_err(err)?)
             }
             Shape::Dome(r, h, k, _) => {
                 let named = |segment, n: &str| NamedSegment::new(segment, n);

@@ -24,11 +24,13 @@ use fid_kunc::model::{
     validate, CorrelationGroup, Edge, Endpoint, InPort, InputNode, InputSourceKind, ModelParts, OperatorNode, OutPort,
     OutputNode, SourceRef, UncertaintyModel, ValidModel,
 };
+use fid_kunc::prop::lpu::comb::CombError;
 use fid_kunc::prop::lpu::tan::{
     Kink, OperatorTangent, ProviderError, SamplePoint, ScalarView, TangentOut, TangentTable,
 };
 use fid_kunc::prop::lpu::{combine, Dof, KMode, LpuProfile, LpuResult, ALGORITHM_ID};
-use fid_kunc::prop::{propagate_lpu, Engine, LpuError};
+use fid_kunc::prop::{assess_nonlinearity, propagate_lpu, propagate_lpu_at, Engine, Estimates, LpuError};
+use fid_kunc::NlinVerdict;
 use fid_num::la::Mat;
 use fid_types::Digest;
 
@@ -983,4 +985,121 @@ fn many_inputs() {
 fn the_card() {
     let card = parse_card(include_str!("../cards/unc.prop.lpu@1.0.0.toml")).unwrap();
     assert_eq!(card.id.to_string(), ALGORITHM_ID);
+}
+
+// ------------------------------------------------------------------ given estimates
+
+fn run_at(k: &Kernel, m: &ValidModel, estimates: &Estimates) -> Result<LpuResult, LpuError> {
+    let engine = Engine { manifest: &k.manifest, kernel: &k.table, tangents: &k.tangents };
+    propagate_lpu_at(m, &engine, estimates, &[], &LpuProfile::DEFAULT)
+}
+
+/// Without a mapped input no bit of a result changes, and it does not name estimates. An input that is mapped
+/// to a value equal to its expectation gives the same numbers, and the result names the estimates.
+#[test]
+fn estimates_equal_to_the_means_change_nothing() {
+    for m in [
+        fixture("gauge_block.json"),
+        fixture("network.json"),
+        one(vec![normal("a", 3.0, 0.1), normal("b", 2.0, 0.2)], PRODUCT, nothing(), &[]),
+        sum(vec![normal("a", 0.0, 1.0), student("b", 1.0, 5.0)], &[1.0, 2.0], &[]),
+    ] {
+        let k = Kernel::new("");
+        let before = k.run(&m, &[], &LpuProfile::DEFAULT).unwrap();
+        let means = Estimates::of_means(&m).unwrap();
+        assert!(!means.is_mapped());
+        for e in [means.clone(), Estimates::new(&m, &vec![None; means.values().len()]).unwrap()] {
+            let at = run_at(&k, &m, &e).unwrap();
+            assert_eq!((at.estimates.clone(), at.canonical_json().unwrap()), (None, before.canonical_json().unwrap()));
+        }
+        // The first input whose distribution can be mapped.
+        let first = m.model().inputs().iter().position(|i| !i.distribution.ends_at_zero()).unwrap();
+        let mut some = vec![None; means.values().len()];
+        some[first] = Some(if means.values()[first] == 0.0 { -0.0 } else { means.values()[first] });
+        let at = run_at(&k, &m, &Estimates::new(&m, &some).unwrap()).unwrap();
+        assert_eq!((at.outputs.clone(), at.kinks.clone()), (before.outputs.clone(), before.kinks.clone()));
+        assert_eq!(at.estimates.unwrap(), means.values());
+    }
+}
+
+/// At other estimates a model gives what the model with these means gives, and it stays the stored one.
+#[test]
+fn other_estimates_are_like_other_means() {
+    let k = Kernel::new("");
+    let rho: &[&[f64]] = &[&[1.0, 0.5], &[0.5, 1.0]];
+    let product = |a: f64, b: f64| one(vec![normal("a", a, 0.1), normal("b", b, 0.2)], PRODUCT, nothing(), rho);
+    let both = |m: &ValidModel, a: f64, b: f64| Estimates::new(m, &[Some(a), Some(b)]).unwrap();
+    let (stored, moved) = (product(0.0, 0.0), product(0.1, 7.3));
+    let at = run_at(&k, &stored, &both(&stored, 0.1, 7.3)).unwrap();
+    let want = k.run(&moved, &[], &LpuProfile::DEFAULT).unwrap();
+    assert_eq!(at.outputs, want.outputs);
+    assert_eq!(at.outputs[0].sensitivities, [7.3, 0.1]);
+    let near_zero = k.run(&stored, &[], &LpuProfile::DEFAULT).unwrap();
+    assert_eq!((at.model_digest, at.covariance_digest), (stored.model().digest(), near_zero.covariance_digest));
+    assert_eq!(at.estimates.as_deref(), Some(&[0.1, 7.3][..]));
+    let doc = String::from_utf8(at.canonical_json().unwrap()).unwrap();
+    assert!(doc.contains(r#""estimates":["3fb999999999999a","401d333333333333"]"#), "{doc}");
+    // Only one of them is mapped: all are named.
+    let one_mapped = run_at(&k, &moved, &Estimates::new(&moved, &[None, Some(7.0)]).unwrap()).unwrap();
+    assert_eq!(one_mapped.estimates.as_deref(), Some(&[0.1, 7.0][..]));
+
+    // The nonlinearity is assessed at the same point: a product at zero is no straight line, and far from
+    // zero it is one.
+    let engine = Engine { manifest: &k.manifest, kernel: &k.table, tangents: &k.tangents };
+    let assess = |m: &ValidModel, r: &LpuResult| assess_nonlinearity(m, &engine, r).unwrap().remove(0);
+    let (a, b) = (assess(&stored, &at), assess(&moved, &want));
+    assert_eq!((a.verdict, a.v1), (b.verdict, b.v1));
+    near(a.v2, b.v2, 1e-12);
+    let far = run_at(&k, &stored, &both(&stored, 100.0, 200.0)).unwrap();
+    assert_eq!(assess(&stored, &far).verdict, NlinVerdict::LinearAdequate);
+    assert_eq!(assess(&stored, &near_zero).verdict, NlinVerdict::UseMcm);
+    // The other way round: a model that is fine where it was made is not where it is used.
+    let made_far = product(100.0, 200.0);
+    let used_at_zero = run_at(&k, &made_far, &both(&made_far, 0.0, 0.0)).unwrap();
+    assert_eq!(assess(&made_far, &used_at_zero).verdict, NlinVerdict::UseMcm);
+
+    // A distribution that is no normal one moves as a whole, also one that leans.
+    let shape = |by: f64| {
+        let tri = Distribution::tri(q(1.0 + by), q(4.0 + by), q(2.0 + by)).unwrap();
+        one(vec![input("a", InputSourceKind::Declared, tri), normal("b", 2.0, 0.5)], PRODUCT, nothing(), &[])
+    };
+    let (stored, moved) = (shape(0.0), shape(8.0));
+    let x = Estimates::of_means(&moved).unwrap().values()[0];
+    let at = run_at(&k, &stored, &Estimates::new(&stored, &[Some(x), None]).unwrap()).unwrap();
+    let want = k.run(&moved, &[], &LpuProfile::DEFAULT).unwrap();
+    near(at.outputs[0].u_c, want.outputs[0].u_c, 1e-15);
+    let (a, b) = (assess(&stored, &at), assess(&moved, &want));
+    assert_eq!(a.verdict, b.verdict);
+    near(a.sampled, b.sampled, 1e-12);
+}
+
+#[test]
+fn estimates_that_are_refused() {
+    let m = sum(vec![normal("a", 0.0, 1.0), normal("b", 0.0, 1.0)], &[1.0, 1.0], &[]);
+    let code = |m: &ValidModel, x: &[Option<f64>]| Estimates::new(m, x).unwrap_err().code();
+    assert_eq!((code(&m, &[None]), code(&m, &[None; 3])), ("estimate_count", "estimate_count"));
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert_eq!(code(&m, &[None, Some(bad)]), "estimate_not_finite");
+    }
+    let other = sum(vec![normal("a", 0.0, 2.0), normal("b", 0.0, 1.0)], &[1.0, 1.0], &[]);
+    let e = run_at(&Kernel::new(""), &m, &Estimates::of_means(&other).unwrap()).unwrap_err();
+    assert_eq!(e, LpuError::Comb(CombError::Values));
+
+    // D-089 rule 5: an effect in one direction only. Not mapped, or with both ends off zero, it is fine.
+    let one_unit = |x| Quantity::new(x, UnitCode::One);
+    for (d, one_sided) in [
+        (Distribution::rect(q(0.0), q(2.0)), true),
+        (Distribution::rect(q(-2.0), q(0.0)), true),
+        (Distribution::tri(q(0.0), q(2.0), q(0.5)), true),
+        (Distribution::arcsine(q(0.0), q(2.0)), true),
+        (Distribution::trap(q(-1.0), q(0.0), one_unit(0.5)), true),
+        (Distribution::rect(q(-1.0), q(2.0)), false),
+        (Distribution::rect(q(1e-300), q(2.0)), false),
+        (Distribution::normal(q(0.0), q(2.0)), false),
+    ] {
+        let m = sum(vec![input("a", InputSourceKind::Declared, d.unwrap()), normal("b", 0.0, 1.0)], &[1.0, 1.0], &[]);
+        assert!(Estimates::new(&m, &[None, Some(1.0)]).is_ok());
+        let found = Estimates::new(&m, &[Some(1.0), None]).map_err(|e| e.code());
+        assert_eq!(found.err(), one_sided.then_some("one_sided_distribution_mapped"));
+    }
 }

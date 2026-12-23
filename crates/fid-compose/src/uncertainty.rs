@@ -12,9 +12,9 @@
 //!   [`MAX_DOCUMENT_BYTES`] is refused.
 //! - **Files.** Only a `root:` handle of an approved import root to a `.json` file, for people
 //!   too; the checks are those of the bus ([`fid_bus::policy::fs::resolve`]).
-//! - **The kernel** ([`Inputs`]). Without a release build and its manifest a model can be neither
-//!   validated nor stored (`kernel_manifest_unset`, `UNC.MODEL.GRAPH.STORE` AC-6). The default is
-//!   the kernel of this program, which is no release build yet, so those two commands say that.
+//! - **The kernel** ([`Inputs`]). The default is the kernel of this program, which is no release build. Models
+//!   are checked against what the build says of it, and everything that comes from it is marked
+//!   ([`crate::unreleased`], D-108).
 //!
 //! An agent's commit goes to its own branch. The branch is known here once the agent has one; a
 //! dry run does not need it.
@@ -29,7 +29,7 @@ use fid_bus::handler::{
 use fid_bus::policy::fs::{is_handle, resolve, Roots};
 use fid_bus::principal::Principal;
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, MAX_DEPTH};
-use fid_kci::{KernelCall, KernelError, KernelResult};
+use fid_kci::{AlgorithmTable, KernelCall, KernelError, KernelResult};
 use fid_ors::{CheckParams, OrsError, SuiteStore, CHECK_SUITE, LIST_SUITE};
 use fid_registry::CommandDef;
 use fid_types::{Digest, PrincipalKind};
@@ -86,8 +86,20 @@ impl fmt::Debug for Inputs {
 
 impl Inputs {
     /// The kernel of the host, or the one in this program.
-    pub(crate) fn running_kernel(&self) -> &dyn RunningKernel {
-        self.kernel.as_deref().map_or(&OwnKernel as &dyn RunningKernel, |k| k)
+    pub(crate) fn running_kernel(&self) -> &(dyn RunningKernel + Sync) {
+        self.kernel.as_deref().map_or(&OwnKernel as &(dyn RunningKernel + Sync), |k| k)
+    }
+
+    /// The kernel for uncertainty models, with the manifest it is checked against. If the host gives neither, it
+    /// is the kernel of this program with what its build says of it, which counts as not released (D-108).
+    /// Reference data and self-tests do not use this one.
+    pub(crate) fn model_kernel(&self) -> (&(dyn RunningKernel + Sync), &dyn ReleaseManifestSource) {
+        let given = self.kernel.is_some() || self.release_manifest.is_some();
+        if !given && crate::unreleased::is_unreleased(&OwnKernel) {
+            (&crate::unreleased::Own, &crate::unreleased::Own)
+        } else {
+            (self.running_kernel(), self.manifest_source())
+        }
     }
 
     /// Where its release manifest comes from.
@@ -112,6 +124,11 @@ impl RunningKernel for OwnKernel {
             Ok(table) => fid_kci::evaluate(&table, call),
             Err(_) => Err(KernelError::ManifestCoreDigestUnset),
         }
+    }
+
+    fn with_table(&self, run: &mut dyn FnMut(&AlgorithmTable)) -> Result<(), KernelError> {
+        run(&fid_kernel::table().map_err(|_| KernelError::ManifestCoreDigestUnset)?);
+        Ok(())
     }
 }
 
@@ -160,7 +177,7 @@ pub(crate) fn differs(e: impl fmt::Display) -> BusError {
     BusError::Conflict(ConflictReason::ExpectedDigestMismatch, Detail::new(&e.to_string()))
 }
 
-fn store_error(e: &StoreError) -> BusError {
+pub(crate) fn store_error(e: &StoreError) -> BusError {
     match e {
         StoreError::BadParams { .. } => invalid(e),
         StoreError::PolicyRefused { reason } => policy(reason, e),
@@ -452,14 +469,15 @@ fn model(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx, d
     let files = a.files(ctx);
     let mut journal = Pending { next: view.project_events().len() as u64, events: Vec::new() };
     let writes = !a.def.effects.is_empty();
+    let (kernel, release_manifest) = inputs.model_kernel();
     let mut call = UncCtx {
         principal: ctx.principal(),
         branch: if writes { branch(ctx, &a.working, dry_run)? } else { &a.working },
         store: &mut store,
         blobs: &blobs,
         files: &files,
-        kernel: inputs.running_kernel(),
-        release_manifest: inputs.manifest_source(),
+        kernel,
+        release_manifest,
         journal: &mut journal,
     };
     let (tool, raw) = a.call(params)?;

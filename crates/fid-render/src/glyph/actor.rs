@@ -90,7 +90,12 @@ fn project(node: &Node<'_>, pose: &Transform, id: u32, screen: &Screen) -> Optio
             let angle = f64::from(i) * std::f64::consts::TAU / f64::from(sides);
             let r = radius * if i % 2 == 0 { 1. } else { inner };
             mesh.vertices.push(Vertex::at(screen.shift(p, [angle.cos() * r, angle.sin() * r]), normal));
-            mesh.triangles.push(Triangle { id: [id, 0], corners: [0, 1 + i, 1 + (i + 1) % sides], colour });
+            mesh.triangles.push(Triangle {
+                id: [id, 0],
+                corners: [0, 1 + i, 1 + (i + 1) % sides],
+                colour,
+                paint: Default::default(),
+            });
         }
     }
     if node.axes && screen.visible(p) {

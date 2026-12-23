@@ -177,6 +177,8 @@ impl Highlights {
                         t.id[0] = rid;
                     }
                     t.colour = colour;
+                    // A highlight is no data of the element.
+                    t.paint = Paint::Lit;
                     ids.insert(t.id[0]);
                 }
             }
