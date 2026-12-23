@@ -64,10 +64,10 @@ use fid_scan_cmd::Element;
 use fid_store::settings::FileStore;
 use fid_types::{CommandId, Digest};
 use fid_view::{
-    draw::{dot, opacity, sub, unit, Point, Scene},
+    draw::{dot, opacity, sub, unit, Mesh, Point, Scene, Sprite, Triangle},
     named::Store,
     nav::{fit_camera, BoundingSphere, StdView},
-    state::{default_view_state, LegendLayoutRef, ViewState},
+    state::{default_view_state, LegendLayoutRef, Projection, ViewState},
 };
 use fid_view_defs::capture::{
     ATTACH_SEGMENT, ATTACH_TRACK, EXPORT_MEDIA, GET_RECORDING_STATUS, RENDER_ANIMATION, START_RECORDING,
@@ -303,49 +303,81 @@ impl Subject {
 
     /// Refuses pictures without anything to see, and names the first of several `views`. Where the legend stands on
     /// all that is shown there is nothing to see either. In a film `first` is the number of the first view.
-    fn has_to_be_seen(&self, views: &[ViewState], first: Option<usize>) -> Result<(), Refusal> {
+    /// What is only seen from its edge has no pixel: that is known when the picture is drawn.
+    fn has_to_be_seen(
+        &self,
+        views: &[ViewState],
+        first: Option<usize>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), HandlerError> {
+        // What was seen in one frame is mostly seen in the next one, so that not all is looked at again.
+        let mut last = Vec::new();
         for (i, view) in views.iter().enumerate() {
-            let Some(why) = self.unseen(view)? else { continue };
+            if cancelled() {
+                return Err(HandlerError::Cancelled);
+            }
+            let Some(why) = self.unseen(view, &mut last)? else { continue };
             let place = first.map_or(String::new(), |first| format!(" in frame {}", first + i));
-            return Err(Refusal(missing(&format!("nothing to show{place}: {why}"))));
+            return Err(missing(&format!("nothing to show{place}: {why}")).into());
         }
         Ok(())
     }
-    fn unseen(&self, view: &ViewState) -> Result<Option<&'static str>, Refusal> {
+    fn unseen<'a>(&'a self, view: &ViewState, last: &mut Vec<Part<'a>>) -> Result<Option<&'static str>, Refusal> {
         /// Less than this many pixels across is no picture of a part.
         const LEAST_PX: f64 = 2.;
-        let is_shown = |id| opacity(view, id) > 0.;
+        // Less than one step of a colour is nothing to see.
+        let is_shown = |id| opacity(view, id) > 1. / 255.;
         let meshes = self.scene.meshes.iter().filter(|m| is_shown(m.entity) && !m.triangles.is_empty());
         let points = self.scene.points.iter().filter(|p| is_shown(p.0) && !p.1.is_empty());
         if meshes.clone().next().is_none() && points.clone().next().is_none() {
             return Ok(Some(HIDDEN));
         }
         let planes = planes(view);
-        let picture = [0., 0., f64::from(view.viewport.width_px), f64::from(view.viewport.height_px)];
+        let [w, h] = [view.viewport.width_px, view.viewport.height_px].map(f64::from);
         let panel = self.panel(view)?;
+        // The picture without the panel, as areas that may lie over each other.
+        let free = match panel {
+            None => vec![[0., 0., w, h]],
+            Some([l, t, pw, ph]) => {
+                let (r, b) = (l + pw, t + ph);
+                vec![[0., 0., l, h], [r, 0., w - r, h], [0., 0., w, t], [0., b, w, h - b]]
+            }
+        };
         let mut seen: Option<[f64; 4]> = None;
         let mut is_covered = false;
-        // The part of a shape that is in the picture; true when enough was seen.
-        let mut look = |shape: &[Point], room: f64| {
-            let at: Vec<_> = framing::cut(shape, &planes).iter().filter_map(|p| project(view, *p)).collect();
-            let inside = framing::within(picture, &at);
-            for [x, y] in inside {
-                if panel.is_some_and(|[l, t, w, h]| (l..=l + w).contains(&x) && (t..=t + h).contains(&y)) {
-                    is_covered = true;
-                    continue;
-                }
+        let mut enough = Vec::new();
+        // Adds what of a shape can be seen; true when enough was.
+        let mut look = |part: Part<'a>| {
+            let (shape, room) = match part {
+                Part::Triangle(mesh, t) => match mesh.triangle(t) {
+                    Some(corners) => (corners.map(|v| v.position).to_vec(), 0.),
+                    None => return false,
+                },
+                // A point is a square in the picture, however far away it is.
+                Part::Point(_, p) => (vec![p.position], f64::from(p.size_px) / 2.),
+            };
+            let cut = framing::cut(&shape, &planes);
+            let mut at: Vec<[f64; 2]> = cut.iter().filter_map(|p| project(view, *p)).collect();
+            if let (true, Some(&[x, y])) = (room > 0., at.first()) {
+                at = vec![[x - room, y - room], [x + room, y - room], [x + room, y + room], [x - room, y + room]];
+            }
+            let before = seen;
+            for [x, y] in free.iter().flat_map(|area| framing::within(*area, &at)) {
                 let [a, b, c, d] = seen.unwrap_or([x, y, x, y]);
-                seen = Some([a.min(x - room), b.min(y - room), c.max(x + room), d.max(y + room)]);
+                seen = Some([a.min(x), b.min(y), c.max(x), d.max(y)]);
+            }
+            is_covered |= panel.is_some_and(|p| at.len() > 2 && framing::meets(p, &at));
+            if seen != before {
+                enough.push(part);
             }
             seen.is_some_and(|[a, b, c, d]| (c - a).max(d - b) >= LEAST_PX)
         };
-        let mut triangles = meshes.flat_map(|m| m.triangles.iter().filter_map(|t| m.triangle(t)));
-        if triangles.any(|t| look(&t.map(|v| v.position), 0.)) {
-            return Ok(None);
-        }
-        // A point is a square in the picture, however far away it is.
-        let mut points = points.flat_map(|(_, all)| all);
-        if points.any(|p| look(&[p.position], f64::from(p.size_px) / 2.)) {
+        let again = std::mem::take(last);
+        let triangles = meshes.flat_map(|m| m.triangles.iter().map(move |t| Part::Triangle(m, t)));
+        let points = points.flat_map(|(id, all)| all.iter().map(move |p| Part::Point(*id, p)));
+        let is_seen = again.into_iter().filter(|p| is_shown(p.entity())).chain(triangles).chain(points).any(&mut look);
+        if is_seen {
+            *last = enough;
             return Ok(None);
         }
         Ok(Some(match (seen, is_covered) {
@@ -666,6 +698,23 @@ fn notes_of<'a>(parts: impl IntoIterator<Item = &'a Subject>) -> V {
     V::Arr(all.into_iter().map(|n| text(n)).collect())
 }
 
+/// Something that can be seen in a picture.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    Triangle(&'a Mesh, &'a Triangle),
+    Point(Uuid, &'a Sprite),
+}
+impl Part<'_> {
+    fn entity(&self) -> Uuid {
+        match self {
+            Self::Triangle(mesh, _) => mesh.entity,
+            Self::Point(id, _) => *id,
+        }
+    }
+}
+
+const EDGE: &str =
+    "everything is seen from its edge or is finer than a pixel; turn the view or make the picture larger";
 const NOTHING: &str = "the project has nothing that a picture can show; import a scan or a part, or make one visible";
 const HIDDEN: &str = "the view hides everything; make something visible or use a view that begins with fit:";
 const OUTSIDE: &str = "everything is outside of this view or cut away; move the view or use one that begins with fit:";
@@ -674,13 +723,14 @@ const SMALL: &str =
 const COVERED: &str =
     "the text covers all that is in this view; make the picture larger or use a view that begins with fit:";
 
-/// What a view leaves of a shape: the sides of its clips, and what lies between the near and the far plane.
+/// What a view leaves of a shape: the sides of its clips, what lies before the near plane, and without perspective behind the far one.
 fn planes(view: &ViewState) -> Vec<(Point, f64)> {
     let c = &view.camera;
     let ahead = unit(sub(c.target_m, c.eye_m));
     let at = dot(c.eye_m, ahead);
-    let ends = [(ahead, at + c.near_m), (ahead.map(|x| -x), -(at + c.far_m))];
-    view.clips.iter().map(|c| (c.normal, c.offset_m)).chain(ends).collect()
+    // The renderer has no far end in perspective.
+    let far = matches!(c.projection, Projection::Ortho { .. }).then(|| (ahead.map(|x| -x), -(at + c.far_m)));
+    view.clips.iter().map(|c| (c.normal, c.offset_m)).chain([(ahead, at + c.near_m)]).chain(far).collect()
 }
 
 /// What the manifest says about the light of a picture in the realistic look.
@@ -1049,7 +1099,8 @@ impl Animation {
         }
         for (i, part) in parts.iter().enumerate() {
             let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
-            part.has_to_be_seen(cameras.get(begin(i)..end).unwrap_or_default(), Some(begin(i)))?;
+            let views = cameras.get(begin(i)..end).unwrap_or_default();
+            part.has_to_be_seen(views, Some(begin(i)), &|| ctx.cancel().is_cancelled())?;
         }
         for (part, view) in parts.iter().flat_map(|p| cameras.first().map(|v| (p, v))) {
             format.supersample = format.supersample.max(part.supersample(view, format.look)?);
@@ -1089,6 +1140,8 @@ impl Animation {
         let mut renderer = Renderer::new(false).map_err(|e| Refusal::from(ShotError::Render(e)))?;
         let mut frames = Vec::with_capacity(cameras.len());
         let mut base: Option<shot::Still> = None;
+        // A flat part that turns has a frame in which only its edge is seen. That is no fault of the film.
+        let mut empty = Vec::new();
         for (i, mut view) in cameras.into_iter().enumerate() {
             if ctx.cancel().is_cancelled() {
                 return Err(HandlerError::Cancelled);
@@ -1100,6 +1153,9 @@ impl Animation {
             subject.draw_legend(&view)?;
             let still = shot::still(&mut renderer, &subject.scene, fixed, &view, format).map_err(Refusal::from)?;
             subject.scene.meshes.truncate(fixed);
+            if !still.shows_parts {
+                empty.push(i);
+            }
             let image = put(&shot::png(&still).map_err(Refusal::from)?)?;
             frames.push(Frame { image, render: still.render.image_sha256, view });
             if let Some((fps, writer)) = &mut video {
@@ -1118,6 +1174,15 @@ impl Animation {
             }
         }
         let first = base.ok_or_else(|| bad("NoFrames"))?;
+        if empty.len() == frames.len() {
+            return Err(missing(&format!("nothing to show: {EDGE}")).into());
+        }
+        let mut notes = notes;
+        if let (Some(i), V::Arr(said)) = (empty.first(), &mut notes) {
+            let said_of =
+                format!("{} of {} frames show nothing, the first is frame {i}: {EDGE}", empty.len(), frames.len());
+            said.push(text(&said_of));
+        }
         let light = lit(&first);
         let first = first.render;
         let scenes = parts.iter().map(|p| p.scene.digest()).collect::<Vec<_>>();
@@ -1372,6 +1437,115 @@ mod tests {
     use fid_geo_types::{FrameRef, GeometryElement, Mesh};
     use fid_overlay::cmap::shade::Class;
     use fid_view::draw::Paint;
+
+    /// A part of these triangles or points, with a line of notes or without.
+    fn shown(corners: &[[Point; 3]], points: &[Point], with_text: bool) -> Subject {
+        use fid_view::draw::{MeshDisplayMode, Vertex};
+        let id = Uuid::from_u128(7);
+        let triangle = |i: u32| Triangle {
+            id: [1, i],
+            corners: [3 * i, 3 * i + 1, 3 * i + 2],
+            colour: [0.5; 3],
+            paint: Paint::Lit,
+        };
+        let mesh = fid_view::draw::Mesh {
+            entity: id,
+            vertices: corners.iter().flatten().map(|p| Vertex::at(*p, [0., 0., 1.])).collect(),
+            triangles: (0..corners.len() as u32).map(triangle).collect(),
+            mode: MeshDisplayMode::Shaded,
+            cap_id: None,
+            exaggeration: 1,
+        };
+        let sprite = |(i, p): (u32, &Point)| Sprite { id: [2, i], position: *p, colour: [0.5; 3], size_px: 5 };
+        let notes =
+            with_text.then(|| Notes { said: vec!["not aligned".into()], facts: vec![], pen: Pen::new().unwrap() });
+        Subject {
+            scene: Scene {
+                meshes: vec![mesh],
+                points: vec![(Uuid::from_u128(8), (0..).zip(points).map(sprite).collect())],
+            },
+            ids: IdTable::new(),
+            colormap: None,
+            legend: None,
+            notes,
+            metal: BTreeMap::new(),
+            metal_words: vec![],
+            about: BTreeMap::new(),
+            mapped: false,
+            hints: vec![],
+            labels: None,
+        }
+    }
+    /// Looks down at the plane z = 0 from `up` metres.
+    fn from_above(up: f64, projection: Projection) -> ViewState {
+        let mut view = default_view_state(800, 600);
+        (view.camera.eye_m, view.camera.target_m, view.camera.up) = ([0., 0., up], [0.; 3], [0., 1., 0.]);
+        (view.camera.near_m, view.camera.far_m, view.camera.projection) = (0.01, 100., projection);
+        view
+    }
+
+    /// What the renderer would draw is not refused, and what it would not is.
+    #[test]
+    fn what_can_be_seen_is_known_before_it_is_drawn() {
+        let lens = Projection::Perspective { fov_y_rad: 0.8 };
+        let ortho = |height_m| Projection::Ortho { height_m };
+        let why = |s: &Subject, v: &ViewState| s.unseen(v, &mut Vec::new()).unwrap();
+        let one = |h: f64| [[-h, -h, 0.], [h, -h, 0.], [0., h, 0.]];
+        // In perspective there is no far end; without it there is one.
+        let wide = shown(&[one(30.)], &[], false);
+        assert_eq!(why(&wide, &from_above(150., lens)), None);
+        assert_eq!(why(&wide, &from_above(150., ortho(100.))), Some(OUTSIDE));
+        assert_eq!(why(&wide, &from_above(50., ortho(100.))), None);
+        // One triangle larger than the picture, none of whose corners is in it; one behind the camera.
+        for with_text in [false, true] {
+            assert_eq!(why(&shown(&[one(500.)], &[], with_text), &from_above(2., lens)), None);
+        }
+        let behind = [[[-1., -1., 5.], [1., -1., 5.], [0., 1., 5.]]];
+        assert_eq!(why(&shown(&behind, &[], false), &from_above(2., lens)), Some(OUTSIDE));
+        // Too small, and nothing at all to see through.
+        assert_eq!(why(&shown(&[one(0.001)], &[], false), &from_above(10., lens)), Some(SMALL));
+        let mut faint = from_above(50., ortho(100.));
+        let alpha = |alpha| fid_view::state::TransparencyEntry { entity: Uuid::from_u128(7), alpha };
+        faint.transparency = vec![alpha(0.001)];
+        assert_eq!(why(&wide, &faint), Some(HIDDEN));
+        faint.transparency = vec![alpha(0.02)];
+        assert_eq!(why(&wide, &faint), None);
+
+        // One metre has 100 pixels here. The text is at the lower left; a large triangle that has two corners under
+        // it and one beside it can be seen, one that has all corners under it cannot.
+        let flat = from_above(5., ortho(6.));
+        let text = shown(&[], &[], true).panel(&flat).unwrap().unwrap();
+        let place = |[x, y]: [f64; 2]| [(x - 400.) / 100., (300. - y) / 100., 0.];
+        let [l, t, w, h] = text;
+        let under = [[l + 2., t + 2.], [l + w - 2., t + 2.], [l + 2., t + h - 2.]].map(place);
+        assert_eq!(why(&shown(&[under], &[], true), &flat), Some(COVERED));
+        assert_eq!(why(&shown(&[under], &[], false), &flat), None);
+        let out = [under[0], place([l + w + 200., t + h / 2.]), under[2]];
+        assert_eq!(why(&shown(&[out], &[], true), &flat), None);
+
+        // Points are squares of five pixels, also where their centre is just outside of the picture.
+        let point = |x: f64, text| why(&shown(&[], &[place([x, 300.])], text), &flat);
+        assert_eq!((point(400., false), point(-1., false), point(-3., false)), (None, None, Some(OUTSIDE)));
+        let centre = shown(&[], &[place([l + w / 2., t + h / 2.])], true);
+        assert_eq!(why(&centre, &flat), Some(COVERED));
+    }
+
+    /// Each frame of a film is looked at, whatever was seen in the one before, and its number is that of the film.
+    #[test]
+    fn the_empty_frame_of_a_film_is_named() {
+        let part = shown(&[[[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]], &[], false);
+        let lens = Projection::Perspective { fov_y_rad: 0.8 };
+        let mut views = vec![from_above(5., lens); 5];
+        let go = |views: &[ViewState], first| part.has_to_be_seen(views, first, &|| false);
+        assert!(go(&views, Some(40)).is_ok());
+        views[3].camera.target_m = [0., 0., 10.];
+        let said = format!("{:?}", go(&views, Some(40)).unwrap_err());
+        assert!(said.contains("nothing to show in frame 43: everything is outside"), "{said}");
+        views[2].transparency = vec![fid_view::state::TransparencyEntry { entity: Uuid::from_u128(7), alpha: 0. }];
+        let said = format!("{:?}", go(&views, Some(40)).unwrap_err());
+        assert!(said.contains("in frame 42: the view hides everything"), "{said}");
+        assert!(matches!(part.has_to_be_seen(&views, None, &|| true), Err(HandlerError::Cancelled)));
+    }
 
     /// A flat square of `side * side` points, compared with itself.
     fn compared(side: usize) -> (Snapshot, Uuid) {

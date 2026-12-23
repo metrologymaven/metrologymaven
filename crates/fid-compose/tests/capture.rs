@@ -475,7 +475,10 @@ fn corner(path: &Path, side: usize, lift: impl Fn(f64, f64) -> f64, moved: [f64;
     patch(side, side, &|u, v| [0.04 * u, 0.04 * v, lift(0.04 * u, 0.04 * v)]);
     patch(side, 5, &|u, v| [0.04 * u, 0., 0.01 * (v - 1.)]);
     patch(5, side, &|u, v| [0., 0.04 * v, 0.01 * (u - 1.)]);
-    let mesh = Mesh::from_points(FrameRef::from_bytes([0; 16]), &points, &faces).unwrap();
+    save(path, &points, &faces);
+}
+fn save(path: &Path, points: &[[f64; 3]], faces: &[[u64; 3]]) {
+    let mesh = Mesh::from_points(FrameRef::from_bytes([0; 16]), points, faces).unwrap();
     // Through the project's own writer and reader.
     let seed =
         std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/component.3mf")).unwrap();
@@ -961,6 +964,54 @@ fn an_empty_picture_is_never_a_success() {
     refused(&base, SHOT, shot(&[main]), hidden);
     refused(&base, RENDER, turntable(3., &[from_main]), hidden);
     std::fs::remove_dir_all(base).unwrap();
+}
+/// What is only seen from its edge has no pixel. That is known when it is drawn, and then nothing is stored. In a film
+/// such a frame is said.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_flat_part_seen_from_its_edge_is_no_picture() {
+    let base = temp_dir("capture-edge");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    sheet(&base.join("in/nominal.3mf"), 0.04);
+    sheet(&base.join("in/scan.3mf"), 0.039);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    let shot = |view: &str, look: &str| {
+        let mut all = picture(Some(&field), true);
+        let V::Obj(p) = &mut all else { panic!() };
+        p.extend([("view".to_owned(), text(view)), ("look".to_owned(), text(look))]);
+        send(&mut files(&base), SHOT, all)
+    };
+    let entries = journal_headers(&dir).len();
+    for look in ["measuring", "realistic"] {
+        let said = format!("{:?}", shot("fit:front", look));
+        assert!(said.contains("nothing to show: everything is seen from its edge"), "{said}");
+    }
+    assert_eq!(journal_headers(&dir).len(), entries);
+    assert_eq!(shot("fit:top", "measuring").outcome, Outcome::Committed);
+    // Half a turn about the x axis, from above: the second of these frames sees the edge.
+    let turn = [("axis", text("0.02,0.02,0:1,0,0")), ("angle", text("360")), ("start_view", text("fit:top"))];
+    let turn = [&turn[..], &[("field", text(&field))]].concat();
+    let mut film = turntable(4., &turn);
+    let e = send(&mut files(&base), RENDER, film.clone());
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let said = format!("{:?}", e.result);
+    assert!(said.contains("2 of 4 frames show nothing, the first is frame 1"), "{said}");
+    // A film that sees nothing else is refused.
+    let V::Obj(p) = &mut film else { panic!() };
+    p.extend([("axis".to_owned(), text("0.02,0.02,0:0,0,1")), ("start_view".to_owned(), text("fit:front"))]);
+    let said = format!("{:?}", send(&mut files(&base), RENDER, film));
+    assert!(said.contains("nothing to show: everything is seen from its edge"), "{said}");
+    std::fs::remove_dir_all(base).unwrap();
+}
+/// A flat square with a corner at the origin.
+fn sheet(path: &Path, side: f64) {
+    let points: Vec<[f64; 3]> =
+        (0..121).map(|i| [f64::from(i % 11) * side / 10., f64::from(i / 11) * side / 10., 0.]).collect();
+    let cells = (0..10u64).flat_map(|j| (0..10u64).map(move |i| j * 11 + i));
+    let faces: Vec<_> = cells.flat_map(|a| [[a, a + 1, a + 12], [a, a + 12, a + 11]]).collect();
+    save(path, &points, &faces);
 }
 /// What the help shows as a first call of a picture command is one that this build accepts as it stands.
 #[test]
