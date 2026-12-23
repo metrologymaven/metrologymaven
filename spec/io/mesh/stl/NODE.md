@@ -47,6 +47,11 @@ Imports ASCII and binary STL into GEO triangle meshes and exports meshes back to
 - **REQ-IO.MESH.STL-003** The reader shall store f32 coordinates widened exactly to f64 before unit conversion and shall record source precision `f32`.
 - **REQ-IO.MESH.STL-004** When a mesh is exported, the writer shall produce binary STL by default and ASCII when `encoding=ascii`, and the export report shall include the f32 precision report.
 - **REQ-IO.MESH.STL-005** The importer shall read a 10-million-triangle binary STL in under 5 s on the reference hardware [unverified until measured].
+- **REQ-IO.MESH.STL-006** When every shell of an imported mesh is closed and the mesh as a whole encloses a negative volume, the reader shall turn all its triangles round, keep its vertices and their numbers, and warn `mesh_turned`; it shall turn nothing in any other case unless the caller sets `flip`.
+- **REQ-IO.MESH.STL-007** If a shell that is closed, or whose gaps are at most 5 % of its area, faces inwards and does not lie as a whole in the material of another, then the import shall fail with `mesh_inside_out`, naming the shell, its place and its gaps, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
+- **REQ-IO.MESH.STL-008** If it cannot be told which way a shell faces, then the reader shall warn `facing_not_checked`, unless the role is `actual` or the caller sets `flip`.
+- **REQ-IO.MESH.STL-009** When the caller sets `flip`, the reader shall turn the whole mesh round if it is true and leave it as it is in the file if it is false, and the record shall keep the choice.
+- **REQ-IO.MESH.STL-010** If a shell cannot be judged and the normals of more than 1 % of the triangles that have one point against the order of their corners, then the import shall fail with `normals_contradict`, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
 
 ## Acceptance criteria
 
@@ -58,6 +63,8 @@ Imports ASCII and binary STL into GEO triangle meshes and exports meshes back to
 - **AC-6** Given the mesh from AC-1, when exported to binary STL and re-imported, then all coordinates are bit-identical.
 - **AC-7** Given a seeded 10^7-triangle binary STL generated at test time, when imported on reference hardware, then wall time < 5 s (benchmark, not a unit test gate until hardware is fixed).
 - **AC-8** (replay) Given the journal of AC-1 and the same source file, when replayed exactly, then the outcome is `IDENTICAL`.
+- **AC-9** Given a closed block written inside out and a scan whose top is 0.05 mm high, when the scan is compared with the imported block, then the top is at +0.05 mm, as with the block written the right way round, and the import warns `mesh_turned`. A point 0.05 mm inside the material over the edge between two triangles is at -0.05 mm with both.
+- **AC-10** (error path) Given one open triangle whose normal points against the order of its corners, or a block inside out with one triangle missing, when it is imported without a role or as the nominal, then the import fails `normals_contradict` or `mesh_inside_out`; with the role `actual`, or with `flip` true or false, it succeeds.
 
 ## Design
 
@@ -80,6 +87,8 @@ Synthetic cubes and broken variants under `fixtures/io/mesh/stl/` (CC-BY-4.0, ge
 ## Open questions
 
 - Build: corners with equal coordinates (0 and -0 are equal, no tolerance, nothing moves) become one vertex, numbered by its first use, while the file is read. Holes, connected parts and edge normals need shared vertices, and the stored mesh is a third of the size. The effective options of the import say so (`equal_corners`: `joined`). The reader is version 1.1.0 since then. Version 1.0.0 had no such option and stored three vertices per face: a replay reads them so (`Reader::recorded_options`), and `staged::decode`, through which every command reads imported geometry, joins their corners in the same way. One number for corners at one place does not say that their triangles are neighbours: two bodies that touch along an edge or with a side have such corners too, and a comparison that takes them for one surface finds no value on either (as before this change; the repair is not part of this leaf). So the payload has its own magic (`FIDSTL02`), and `staged::decode_as_in_file` gives three vertices of its own to each triangle, as in the file.
+- Build: an edge at which more than two triangles meet by place does not say which of them are neighbours. Then `staged::decode` takes the corners as they are in the file and makes surfaces of them (`fid_geo_dist::surface`): vertices at one place become one where that joins two loose edges, so bodies that touch along an edge or at a corner stay apart. Where they touch with a whole side it cannot be told; those edges stay loose, a comparison finds no value over them, and the import warns `bodies_touch`. A mesh of any format whose triangles share vertices keeps the numbers of its file, also where a seam splits its surface: comparisons join the pieces for the question of the side only (`GEO.DIST.SIGN`).
+- Build: whether an imported mesh is inside out is looked at in every import, because the reader does not know the role. For 10 million triangles that share no corner by number this took 4.4 s in a release build on a shared cloud machine, on top of the reading that REQ-005 is about. The normals of PLY and OBJ files are not compared with the order of the corners.
 
 ## Children
 

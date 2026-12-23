@@ -394,7 +394,9 @@ fn a_dry_run_changes_nothing() {
     drop(prepared);
     assert!(root.files().is_empty());
     root.put("bracket-01.csv", b"older");
-    assert_eq!(check(&request(&report, true), &root.sink(), Principal::Agent).unwrap(), dry);
+    let mut over = check(&request(&report, true), &root.sink(), Principal::Agent).unwrap();
+    assert_eq!(over.iter_mut().filter_map(|r| r.replaced.take()).map(|old| old.bytes).collect::<Vec<_>>(), [5]);
+    assert_eq!(over, dry);
     assert_eq!(root.files(), [("bracket-01.csv".to_owned(), b"older".to_vec())]);
 }
 

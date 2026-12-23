@@ -108,6 +108,21 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
             ]),
         );
     }
+    if format.is_none_or(super::takes_flip) {
+        props.insert(
+            "flip".into(),
+            obj([
+                ("type", text("boolean")),
+                (
+                    "description",
+                    text(
+                        "Turns a mesh round as a whole (true) or leaves it as it is in the file (false). Without it, \
+                         a closed mesh that is inside out is turned, and a nominal in doubt is refused.",
+                    ),
+                ),
+            ]),
+        );
+    }
     props.insert(
         "name".into(),
         obj([

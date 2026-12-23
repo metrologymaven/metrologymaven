@@ -614,7 +614,7 @@ impl Reader for ObjReader {
         }
 
         let frame = FrameRef::from_bytes([0u8; 16]);
-        let decoded = read_obj_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
+        let mut decoded = read_obj_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
         // Comments are not read otherwise. A unit is named at the top, if at all.
         for line in raw.split(|b| *b == b'\n').take(COMMENT_LINES) {
             if let Some(at) = line.iter().position(|b| *b == b'#') {
@@ -686,6 +686,16 @@ impl Reader for ObjReader {
             }
         }
 
+        if let Some(turned) = crate::outward::outward(
+            &decoded.built.mesh,
+            Default::default(),
+            "",
+            crate::outward::Asked::of(sink),
+            sink,
+            report,
+        )? {
+            decoded.built.mesh = turned;
+        }
         let entity_name = decoded.object_names.first().cloned().unwrap_or_else(|| UntrustedText::new(""));
         let payload = encode_staged_mesh_payload(&decoded.built.mesh);
         sink.add_entity(STL_ELEMENT_TYPE, &entity_name, &payload, Position::byte(0), report)?;

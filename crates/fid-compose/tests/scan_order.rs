@@ -166,6 +166,8 @@ impl Shop {
         let rows = |key: &str| if let Some(V::Arr(rows)) = o.get(key) { rows.clone() } else { vec![] };
         let points = if args[1] == "point-evaluate" { rows("points") } else { vec![] };
         let mut made: Vec<String> = rows("outputs").iter().map(id).collect();
+        // Of a colour map.
+        made.extend(o.get("spec_id").map(id));
         for point in &points {
             let V::Obj(p) = point else { panic!() };
             let value = if let Some(V::Num(x)) = p.get("value") { Some(x * 1e3) } else { None };
@@ -486,7 +488,7 @@ fn random(seed: u64, steps: u64) {
         let mesh = if dice.below(2) == 0 { newest } else { dice.of(&shop.meshes) };
         let other = dice.of(&shop.meshes);
         let (x, y) = (format!("{}mm", 10 + dice.below(80)), format!("{}mm", 10 + dice.below(80)));
-        match dice.below(17) {
+        match dice.below(20) {
             0 => {
                 let by = ["0.01mm", "0.03mm"][dice.below(2)];
                 let made = shop.run(&["mesh", "smooth", "--mesh", &mesh, "--max-displacement", by]);
@@ -567,6 +569,18 @@ fn random(seed: u64, steps: u64) {
                 if dice.below(3) > 0 {
                     shop.run(&["journal", "redo"]);
                 }
+            }
+            17..=19 if !fields.is_empty() => {
+                let field = dice.of(&fields);
+                let spec = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
+                let map = format!(r#"{{"field":"{field}","spec":{spec}}}"#);
+                std::fs::write(shop.pc.base.join("in/map.json"), map).unwrap();
+                let made = shop.made(&["view", "set-colormap", "--params", "root:scans/map.json"]);
+                if let Some(made) = made.filter(|_| dice.below(2) == 0) {
+                    shop.differ(&made, Other::Digest);
+                }
+                let how = ["--count", "2", "--separation", "5mm"];
+                extremes.extend(shop.run(&[&["compare", "extreme-search", "--field", &field], &how[..]].concat()));
             }
             _ => continue,
         }

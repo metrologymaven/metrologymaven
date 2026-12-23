@@ -8,7 +8,7 @@ pub(crate) mod imports;
 pub(crate) mod records;
 use crate::ProjectParts;
 use fid_bus::{
-    error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason},
+    error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, ValidationReason},
     handler::{
         EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
         PreparedFile, StateView, ValidParams,
@@ -22,10 +22,10 @@ use fid_canon::{
 };
 use fid_io_reg::{
     env::{
-        export::{ExportEnv, ExportParams, ExportRun, PreparedExport, SourceRef},
+        export::{check_writable, ExportEnv, ExportError, ExportParams, ExportRun, PreparedExport, SourceRef},
         import::{ImportEnv, ImportParams, ImportRun, MemoryBlobs},
     },
-    Principal, RootAccess, RootId, RootSet,
+    IoError, Principal, RootAccess, RootId, RootSet,
 };
 use fid_io_res::{
     aqdef,
@@ -44,6 +44,7 @@ pub(crate) const IMPORTED_VALUE: &str = "ImportedValue";
 pub(crate) const IMPORT_RECORD: &str = "ImportRecord";
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::Arc,
 };
 
@@ -111,7 +112,72 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
 pub(crate) fn file(roots: &Roots, ctx: &HandlerCtx, def: &CommandDef, k: &str, path: &str) -> Result<String, BusError> {
     let path = path.replacen("root://", "root:", 1);
     fs::resolve(ctx.principal(), def, k, &path, roots)?;
-    Ok(if path.starts_with("root:") { path.replacen("root:", "root://", 1) } else { path })
+    Ok(slashed(&path))
+}
+/// The file that an export writes, given in the parameter `key`: every export asks for it before it computes
+/// anything. The policy knows no `overwrite`, which the caller asks for by name (D-136). With it an ordinary file
+/// in an approved folder is replaced, but no link, no folder, no read-only file and nothing in a project. IO.REG
+/// checks the file again when it is written.
+pub(crate) fn target(
+    roots: &Roots,
+    ctx: &HandlerCtx,
+    def: &CommandDef,
+    (key, path): (&str, &str),
+    overwrite: bool,
+    dry: bool,
+) -> Result<String, BusError> {
+    let target = match file(roots, ctx, def, key, path) {
+        Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) if overwrite => {
+            replaceable(roots, path)?;
+            slashed(path)
+        }
+        Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => return Err(in_the_way()),
+        checked => checked?,
+    };
+    check_writable(&root_set(roots)?, who(ctx), &target, overwrite, dry).map_err(|e| {
+        let (code, reason) = e.bus_code();
+        let told = match e {
+            ExportError::TargetProtected(_) => "only an ordinary file that is not read-only can be replaced".to_owned(),
+            ExportError::Io(IoError::TargetExists) => return in_the_way(),
+            e => format!("the target cannot be written: {e}"),
+        };
+        BusError::from_wire(code, reason, &told).unwrap_or_else(|| bad(told))
+    })?;
+    Ok(target)
+}
+fn in_the_way() -> BusError {
+    let told = "the target already exists: give another name, or --overwrite to replace it";
+    BusError::Policy(PolicyReason::WouldOverwrite, Detail::new(told))
+}
+/// Refuses to replace a file outside the approved folders for exports, and any file of a project.
+fn replaceable(roots: &Roots, path: &str) -> Result<(), BusError> {
+    let refused = |why| BusError::Policy(PolicyReason::TargetProtected, Detail::new(why));
+    let unknown = |_| refused("the folder of the file to replace cannot be read");
+    let exports = || roots.iter().filter(|r| r.kind() == RootKind::Export);
+    let place = if fs::is_handle(path) {
+        let handle = fs::FileHandle::parse(&path.replacen("root://", "root:", 1))?;
+        let root = roots.get(&handle.root).ok_or_else(|| refused("the root of the file is not approved"))?;
+        handle.rel.segments().iter().fold(root.path().to_owned(), |at, name| at.join(name))
+    } else {
+        path.into()
+    };
+    let folder = place.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let folder = folder.canonicalize().map_err(unknown)?;
+    if !exports().any(|r| r.path().canonicalize().is_ok_and(|root| folder.starts_with(root))) {
+        return Err(refused("a file is replaced only in an approved folder for exports"));
+    }
+    if folder.ancestors().any(|at| at.join(fid_store::layout::DB_FILE).symlink_metadata().is_ok()) {
+        return Err(refused("the file lies in the folder of a project; no export replaces a file there"));
+    }
+    Ok(())
+}
+/// A handle in the form of IO.REG.
+fn slashed(path: &str) -> String {
+    if path.starts_with("root:") && !path.starts_with("root://") {
+        path.replacen("root:", "root://", 1)
+    } else {
+        path.into()
+    }
 }
 pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> Result<&'a CValue, BusError> {
     view.entity(&EntityId::new(key.as_str())?)
@@ -240,7 +306,8 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     let env = ExportEnv::new(&reg, &roots, who(ctx));
     let plan = if host.id == cmd::EXPORT {
         let mut params = ExportParams::from_value(&Obj(values), false).map_err(bad)?;
-        params.target = file(&host.roots, ctx, &host.def, "target", &params.target)?;
+        let given = ("target", params.target.as_str());
+        params.target = target(&host.roots, ctx, &host.def, given, params.overwrite, params.dry_run)?;
         let SourceRef::One(id) = &params.source else { return Err(bad("one QIF document required")) };
         let id = Uuid::parse(id).map_err(|_| bad("bad document ID"))?;
         let element = tree
@@ -255,6 +322,12 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let model = fid_qif::json::proj::from_json(payload(view, &digest)?).map_err(|e| bad(e.code))?;
         cmd::export_command().map_err(|e| bad(e.code))?.prepare(&env, &params, &model).map_err(bad)?
     } else {
+        let overwrite = values.get("overwrite") == Some(&Bool(true));
+        let dry = values.get("dry_run") == Some(&Bool(true));
+        // PiWeb's folder gives no name yet: that has the run and the time of the results in it.
+        if let Some(Str(path)) = values.get("target") {
+            target(&host.roots, ctx, &host.def, ("target", path), overwrite, dry)?;
+        }
         let input = records::rows(tree, view)?;
         let range = text(args, "stages")?;
         let (stages, run) = records::stages(host.namespace, tree, &input, range)?;
@@ -262,16 +335,14 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             .map_err(|e| bad(format!("{} {} {}", e.code, e.at, e.column)))?;
         // PiWeb names a directory. Authorize the exact, derived DFQ against
         // the shared DFQ target extension policy and the root's own whitelist.
-        let def = if host.id == piweb::COMMAND {
-            exchange::command_defs()
+        if host.id == piweb::COMMAND {
+            let def = exchange::command_defs()
                 .map_err(failure)?
                 .into_iter()
                 .find(|d| d.id == "export.results_aqdef")
-                .ok_or_else(|| failure("DFQ not registered"))?
-        } else {
-            host.def.clone()
-        };
-        file(&host.roots, ctx, &def, "target", &params.target)?;
+                .ok_or_else(|| failure("DFQ not registered"))?;
+            target(&host.roots, ctx, &def, ("target", &params.target), params.overwrite, params.dry_run)?;
+        }
         writer.prepare(&env, &params, &rows).map_err(bad)?
     };
     staged_export(plan)

@@ -147,19 +147,30 @@ impl Method {
     /// The algorithm ID a field computed with this method records. Its version goes up with
     /// every change that can change a value (1.0.1: the side of a CAD face on a torus whose seam is
     /// cut away in part, GEO.CAD.TOPO.TRIM; 1.0.2: the side of a point beside an edge that lies off its
-    /// faces, GEO.DIST.FACE.INCID).
+    /// faces, GEO.DIST.FACE.INCID; 1.0.3: the distance beyond the end of a seam on a closed spline face,
+    /// GEO.DIST.FACE.ONE; 1.0.5: the side at an edge of a mesh whose file splits its surface, GEO.DIST.SIGN).
     pub fn algorithm(self) -> &'static str {
         match self {
-            Method::Normal => "scan.cmp_dev.normal@1.0.2",
-            Method::Shortest => "scan.cmp_dev.shortest@1.0.2",
+            Method::Normal => "scan.cmp_dev.normal@1.0.5",
+            Method::Shortest => "scan.cmp_dev.shortest@1.0.5",
         }
     }
 
     /// The IDs that fields of earlier versions carry. Most of their values are the same.
-    pub fn earlier(self) -> [&'static str; 2] {
+    pub fn earlier(self) -> [&'static str; 4] {
         match self {
-            Method::Normal => ["scan.cmp_dev.normal@1.0.0", "scan.cmp_dev.normal@1.0.1"],
-            Method::Shortest => ["scan.cmp_dev.shortest@1.0.0", "scan.cmp_dev.shortest@1.0.1"],
+            Method::Normal => [
+                "scan.cmp_dev.normal@1.0.0",
+                "scan.cmp_dev.normal@1.0.1",
+                "scan.cmp_dev.normal@1.0.2",
+                "scan.cmp_dev.normal@1.0.3",
+            ],
+            Method::Shortest => [
+                "scan.cmp_dev.shortest@1.0.0",
+                "scan.cmp_dev.shortest@1.0.1",
+                "scan.cmp_dev.shortest@1.0.2",
+                "scan.cmp_dev.shortest@1.0.3",
+            ],
         }
     }
 }

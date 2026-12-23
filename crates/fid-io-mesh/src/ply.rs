@@ -1805,7 +1805,7 @@ impl Reader for PlyReader {
         }
 
         let frame = FrameRef::from_bytes([0u8; 16]);
-        let decoded = read_ply_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
+        let mut decoded = read_ply_bytes(&raw, LengthUnit::M, frame, sink.source().budget_mut())?;
         drop(raw);
 
         if let Ok(ver) = VersionToken::new("1.0") {
@@ -1816,6 +1816,18 @@ impl Reader for PlyReader {
             sink.free_text(said);
         }
 
+        if let BuiltGeometry::Mesh(bm) = &mut decoded.geometry {
+            if let Some(turned) = crate::outward::outward(
+                &bm.mesh,
+                Default::default(),
+                "",
+                crate::outward::Asked::of(sink),
+                sink,
+                report,
+            )? {
+                bm.mesh = turned;
+            }
+        }
         let size = match &decoded.geometry {
             BuiltGeometry::Mesh(bm) => crate::staged::mesh_size(&bm.mesh),
             BuiltGeometry::PointSet(bp) => {

@@ -79,7 +79,7 @@ pub(crate) fn event(
     let renderer = [("id", renderer.0), ("version", renderer.1)];
     let renderer = renderer.map(|(key, value)| (key.to_owned(), CValue::Str(value.to_owned())));
     let members = [
-        ("files", CValue::Arr(files.iter().map(ExportReceipt::to_value).collect())),
+        ("files", CValue::Arr(files.iter().map(ExportReceipt::to_record).collect())),
         ("overwrite", CValue::Bool(overwrite)),
         ("renderer", CValue::Obj(renderer.into())),
         ("report", CValue::Str(report.as_str().to_owned())),

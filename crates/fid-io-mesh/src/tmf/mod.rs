@@ -41,6 +41,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         "override_unit".into(),
         Obj(BTreeMap::from([("type".into(), Str("boolean".into())), ("default".into(), Bool(false))])),
     );
+    let flip =
+        "Turns the mesh round as a whole (true) or leaves it as it is in the file (false). Without it, a closed \
+                mesh that is inside out is turned, and one in doubt is refused.";
+    props.insert(
+        "flip".into(),
+        Obj(BTreeMap::from([("type".into(), Str("boolean".into())), ("description".into(), Str(flip.into()))])),
+    );
     let Obj(schema) = &mut write.params_schema else { return Err(err()) };
     let Some(Obj(props)) = schema.get_mut("properties") else { return Err(err()) };
     let mut source = props.remove("source").ok_or_else(err)?;
@@ -62,6 +69,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ])),
     );
     schema.insert("required".into(), Arr(vec![Str("meshes".into()), Str("target".into())]));
+    let call = [("meshes", Arr(vec![Str("MESH_ID".into())])), ("target", Str("root:out/part.3mf".into()))];
+    export::command::set_example(schema, call);
     Ok(vec![read, write])
 }
 
@@ -157,7 +166,7 @@ impl import::Reader for Codec {
     }
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let Obj(map) = given else { return Err("bad_options") };
-        if map.iter().any(|(k, v)| k != "override_unit" || !matches!(v, Bool(_))) {
+        if map.iter().any(|(k, v)| !["flip", "override_unit"].contains(&k.as_str()) || !matches!(v, Bool(_))) {
             return Err("bad_options");
         }
         Ok(given.clone())
@@ -197,7 +206,21 @@ impl import::Reader for Codec {
         if model.ignored_extensions > 0 {
             report.count(&TypeName::new("mesh.ignored_extension").map_err(|_| bad("type"))?, model.ignored_extensions);
         }
+        // Of each object once, however often it is placed.
+        let mut looked: std::collections::BTreeMap<*const _, Option<fid_geo_types::Mesh>> = Default::default();
         for (item, name) in model.items.iter().zip(names(&model.items)) {
+            let key = std::sync::Arc::as_ptr(&item.geometry);
+            let turned = match looked.entry(key) {
+                std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
+                std::collections::btree_map::Entry::Vacant(new) => new.insert(crate::outward::outward(
+                    &item.geometry.mesh,
+                    Default::default(),
+                    &format!(" m in object {}", item.object),
+                    crate::outward::Asked::of(sink),
+                    sink,
+                    report,
+                )?),
+            };
             let name = UntrustedText::new(&name);
             // Each occurrence owns a frame chain. The payload embeds the
             // untransformed object mesh in metres, not a world-space copy.
@@ -214,7 +237,7 @@ impl import::Reader for Codec {
                     bytes.extend(n.to_le_bytes());
                 }
             }
-            bytes.extend(crate::stl::encode_staged_mesh_payload(&item.geometry.mesh));
+            bytes.extend(crate::stl::encode_staged_mesh_payload(turned.as_ref().unwrap_or(&item.geometry.mesh)));
             report.count(&TypeName::new("mesh.vertex").map_err(|_| bad("type"))?, item.geometry.counts.vertices);
             report.count(&TypeName::new("mesh.face").map_err(|_| bad("type"))?, item.geometry.counts.faces);
             crate::staged::warn_of_faults(&item.geometry.counts, report);
@@ -290,11 +313,12 @@ pub fn prepare(
 ) -> TmfResult<import::PreparedImport> {
     use import::ImportRun;
     let Obj(mut params) = value.clone() else { return Err("bad_params".into()) };
-    if let Some(v) = params.remove("override_unit") {
+    for key in ["override_unit", "flip"] {
+        let Some(v) = params.remove(key) else { continue };
         let Obj(options) = params.entry("options".into()).or_insert_with(|| Obj(BTreeMap::new())) else {
             return Err("bad_options".into());
         };
-        if options.insert("override_unit".into(), v).is_some() {
+        if options.insert(key.into(), v).is_some() {
             return Err("bad_options".into());
         }
     }
@@ -317,7 +341,8 @@ pub fn prepare(
                     "namespaces",
                 ])
                 .find(|key| details.first().is_some_and(|d| d.text() == &UntrustedText::new(key)));
-            let text = details.first().filter(|_| limit.is_none()).map(|d| d.text().as_display().to_string());
+            let all: Vec<String> = details.iter().map(|d| d.text().as_display().to_string()).collect();
+            let text = (limit.is_none() && !all.is_empty()).then(|| all.join(" "));
             Error { code, limit, text }
         }
         import::ImportError::Reader(error) | import::ImportError::Io(error) => error.clone().into(),

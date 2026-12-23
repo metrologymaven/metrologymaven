@@ -1014,8 +1014,10 @@ fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<
                 p.elements.insert(id(20 + k as u128), oriented(&at, &normals));
             }
             let settled = if dice.chance(0.5) { "" } else { " --accept-not-converged" };
+            // Few, so that a long search ends. `HUNT_SAMPLES=200000` is what the command takes by itself.
+            let samples = chosen("HUNT_SAMPLES", 2000);
             let line = format!("cloud register-pair --moving {} --fixed {}", id(21), id(20));
-            let made = run(&mut p, format!("{line} --metric point_to_plane --max-samples 2000{settled}"));
+            let made = run(&mut p, format!("{line} --metric point_to_plane --max-samples {samples}{settled}"));
             if std::env::var("HUNT_ONE").is_ok() {
                 println!("{made:?}");
             }
@@ -1024,6 +1026,9 @@ fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<
             };
             if made.len() < 2 {
                 return Tally::default();
+            }
+            if std::env::var("HUNT_ONE").is_ok() {
+                say_fit(&p, &made, &scans, (&m, shift), &metres);
             }
             let both = merge(&mut p, &made);
             if set.form % 2 == 0 {
@@ -1542,13 +1547,49 @@ fn search_for_hidden_defects() {
     assert_eq!((t.small, t.silent, t.map_small), (0, 0, 0), "{t:?}");
 }
 
-/// One part again: `HUNT_ONE=kind,form,seed`, as a long run names it.
+/// How far a scan of [`REGISTERED`] is from where it belongs, which this world knows. `HUNT_FILES=folder` writes both
+/// scans as the command gets them (x y z of the point and of the normal, in metres) and the true place of every
+/// point of the moving one.
+fn say_fit(p: &Project, made: &[Uuid], scans: &[Vec<Hit>; 2], (m, shift): (&[V3; 3], V3), metres: &dyn Fn(V3) -> V3) {
+    let fits = made.iter().filter_map(|i| Some((p.cloud(*i).ok()?, p.cloud(*i).ok()?.registration.clone()?)));
+    for (cloud, fit) in fits.filter(|(_, r)| r.marker.pose() != Rigid::IDENTITY) {
+        let mut worst = [0.; 3];
+        for (i, h) in scans[1].iter().enumerate() {
+            let off = add(cloud.data.point(i as u64).unwrap(), metres(h.at), -1.).map(|x| x / MM);
+            if dot(off, off) > dot(worst, worst) {
+                worst = off;
+            }
+        }
+        let stated = fit.fit.as_ref().map(|f| (f.pose_uncertainty_at_least.map(|u| u / MM), f.warnings.clone()));
+        println!("largest error of a point {:.4} mm, as {worst:.4?}; stated: {stated:?}", dot(worst, worst).sqrt());
+    }
+    println!("true motion that was applied to the moving scan: {m:?}, then {shift:?} (mm)");
+    let Ok(folder) = std::env::var("HUNT_FILES") else { return };
+    for (k, name) in [(20, "fixed"), (21, "moving")] {
+        let cloud = p.cloud(id(k)).unwrap();
+        let normals = cloud.data.attributes().normal.as_ref().unwrap();
+        let row = |i: u64| {
+            let (q, n) = (cloud.data.point(i).unwrap(), normals.each_ref().map(|c| c[i as usize]));
+            format!("{} {} {} {} {} {}\n", q[0], q[1], q[2], n[0], n[1], n[2])
+        };
+        std::fs::write(format!("{folder}/{name}.xyz"), (0..cloud.data.len()).map(row).collect::<String>()).unwrap();
+    }
+    let truth = scans[1].iter().map(|h| metres(h.at)).map(|q| format!("{} {} {}\n", q[0], q[1], q[2]));
+    std::fs::write(format!("{folder}/moving_true.xyz"), truth.collect::<String>()).unwrap();
+}
+
+/// One part again: `HUNT_ONE=kind,form,seed`, as a long run names it; with `HUNT_GOOD=1` the part without defects.
 #[test]
 #[ignore = "looks at one part"]
 fn one_part_again() {
     let Ok(one) = std::env::var("HUNT_ONE") else { return };
     let v: Vec<u64> = one.split(',').map(|x| x.parse().unwrap()).collect();
-    let set = Setting { kind: v[0] as usize, good: false, form: v[1] as usize, lay: lay_of(v[2]) };
+    let set = Setting {
+        kind: v[0] as usize,
+        good: std::env::var("HUNT_GOOD").is_ok(),
+        form: v[1] as usize,
+        lay: lay_of(v[2]),
+    };
     println!("{:?}", trial(&set, v[2], true, &mut BTreeMap::new()));
 }
 

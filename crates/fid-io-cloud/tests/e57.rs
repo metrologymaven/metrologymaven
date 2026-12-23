@@ -396,7 +396,7 @@ fn hostile_files_are_refused() {
 #[test]
 fn a_scan_without_its_data_says_what_to_do() {
     let command = import_command().unwrap();
-    let mut bench = Bench::new("one", &[&command]);
+    let mut bench = Bench::new("no-data", &[&command]);
     let same = FieldKind::Integer { minimum: Some(5), maximum: Some(5) };
     let fields = vec![("cartesianX", same), ("cartesianY", same), ("cartesianZ", same)];
     let columns = (0..3).map(|_| FieldColumn::I64(vec![5; 10])).collect();

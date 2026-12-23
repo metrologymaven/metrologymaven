@@ -33,6 +33,10 @@
 //!    then fails `io`. After the move, the folder is synced on POSIX (best effort, as the
 //!    spec says). On Windows the rename is std's (no `MOVEFILE_WRITE_THROUGH`) and there
 //!    is no folder sync: durability of the new entry is best effort, which the spec allows.
+//!    A file that is replaced leaves its digest and size in the receipt ([`Replaced`]). They are taken when
+//!    the new bytes are complete; if the entry is another one at the move, or has changed, the commit fails
+//!    `target_exists` and nothing is replaced. The new file gets the rights of the old one, before its first
+//!    byte, so that nobody can read it who could not read the old one.
 //! 5. **Cleanup**: on any error, on [`AtomicWriter::cancel`] and on drop before commit,
 //!    the temp file is closed and removed; the target is never touched before the final
 //!    move (REQ-IO.REG.WRITE-002, -003).
@@ -44,13 +48,14 @@ use crate::error::{IoError, Position};
 use crate::limits::{LimitKind, DEFAULT_BYTES};
 use crate::roots::ExportTarget;
 use cap_std::fs::{Dir, Metadata};
+use fid_canon::CValue;
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -105,6 +110,110 @@ pub struct WriteReceipt {
     pub sha256: Digest,
     /// Its size in bytes.
     pub bytes: u64,
+    /// The file that was at the target before, if there was one.
+    pub replaced: Option<Replaced>,
+}
+
+/// A file that an export replaces, so that the journal can say what was there (D-136).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Replaced {
+    /// SHA-256 of its bytes.
+    pub sha256: Digest,
+    /// Its size in bytes.
+    pub bytes: u64,
+}
+
+impl Replaced {
+    /// The member `replaced` of a journal event.
+    pub fn to_value(&self) -> CValue {
+        let members = [("bytes", CValue::U64(self.bytes)), ("sha256", CValue::Str(self.sha256.as_str().to_owned()))];
+        CValue::Obj(members.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    }
+}
+
+/// An existing target as it was looked at: what is in it, and what changes when somebody writes to it.
+struct Old {
+    replaced: Replaced,
+    seen: Seen,
+}
+
+/// Size, time of the last change and identity of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    len: u64,
+    modified: Option<SystemTime>,
+    id: (u64, u64),
+}
+
+impl Seen {
+    fn of(m: &Metadata) -> Seen {
+        Seen { len: m.len(), modified: m.modified().ok().map(|t| t.into_std()), id: file_id(m) }
+    }
+}
+
+#[cfg(unix)]
+fn file_id(m: &Metadata) -> (u64, u64) {
+    use cap_std::fs::MetadataExt;
+    (m.dev(), m.ino())
+}
+
+#[cfg(not(unix))]
+fn file_id(_m: &Metadata) -> (u64, u64) {
+    (0, 0)
+}
+
+/// The file at the target, or `None` if there is none.
+fn look(dir: &Dir, name: &OsStr) -> Result<Option<Metadata>, IoError> {
+    match dir.symlink_metadata(name) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_err(&e)),
+    }
+}
+
+/// Reads the file that an overwrite will replace. Fails `target_exists` if it is written to meanwhile.
+fn read_old(dir: &Dir, name: &OsStr) -> Result<Option<Old>, IoError> {
+    check_target(dir, name, true)?;
+    let Some(before) = look(dir, name)?.map(|m| Seen::of(&m)) else { return Ok(None) };
+    let file = dir.open(name).map_err(|e| io_err(&e))?;
+    let opened = file.metadata().map_err(|e| io_err(&e))?;
+    if !opened.is_file() || Seen::of(&opened) != before {
+        return Err(IoError::TargetExists);
+    }
+    let (mut hasher, mut bytes, mut buf) = (Sha256::new(), 0u64, vec![0u8; BUF_CAP]);
+    let mut file = file.into_std();
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                hasher.update(buf.get(..n).unwrap_or_default());
+                bytes = bytes.saturating_add(n as u64);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(io_err(&e)),
+        }
+    }
+    let after = look(dir, name)?.map(|m| Seen::of(&m));
+    if after != Some(before) || bytes != before.len {
+        return Err(IoError::TargetExists);
+    }
+    let sha256 = Digest::from_bytes(hasher.finalize().into());
+    Ok(Some(Old { replaced: Replaced { sha256, bytes }, seen: before }))
+}
+
+/// Gives the temp file the rights of the file it will replace. On Windows a file that is not read-only has
+/// none of its own here.
+#[cfg(unix)]
+fn take_rights(dir: &Dir, name: &OsStr, file: &File) -> Result<(), IoError> {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(m) = look(dir, name)? else { return Ok(()) };
+    let mode = cap_std::fs::PermissionsExt::mode(&m.permissions()) & 0o777;
+    file.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(|e| io_err(&e))
+}
+
+#[cfg(not(unix))]
+fn take_rights(_dir: &Dir, _name: &OsStr, _file: &File) -> Result<(), IoError> {
+    Ok(())
 }
 
 /// The temp file under the write buffer. `fail_after` injects an I/O error once that many
@@ -151,6 +260,7 @@ pub struct AtomicWriter {
     failed: Option<IoError>,
     done: bool,
     sealed: Option<WriteReceipt>,
+    old: Option<Seen>,
     fail_hard_link: bool,
 }
 
@@ -180,8 +290,10 @@ impl AtomicWriter {
         check_target(&dir, &name, opts.overwrite)?;
         sweep_stale(&dir, SystemTime::now());
         let (file, tmp) = create_tmp(&dir)?;
+        let rights = if opts.overwrite { take_rights(&dir, &name, &file) } else { Ok(()) };
         let sink = Sink { file, written: 0, fail_after: None };
-        Ok(AtomicWriter {
+        // Dropping it on an error removes the temp file.
+        let writer = AtomicWriter {
             dir,
             target: name,
             tmp,
@@ -192,8 +304,15 @@ impl AtomicWriter {
             failed: None,
             done: false,
             sealed: None,
+            old: None,
             fail_hard_link: false,
-        })
+        };
+        rights.map(|()| writer)
+    }
+
+    /// The file that a write with `overwrite` would replace, for a dry run.
+    pub fn replaces(target: &ExportTarget) -> Result<Option<Replaced>, IoError> {
+        Ok(read_old(&target.dir, &target.name)?.map(|old| old.replaced))
     }
 
     /// Step 1 alone, for a dry run: the checks [`AtomicWriter::create`] makes on `target`
@@ -323,7 +442,10 @@ impl AtomicWriter {
         }
         drop(file);
         let sha256 = Digest::from_bytes(std::mem::take(&mut self.hasher).finalize().into());
-        let r = WriteReceipt { sha256, bytes: self.bytes };
+        let old = if self.opts.overwrite { read_old(&self.dir, &self.target) } else { Ok(None) };
+        let old = old.map_err(|e| self.fail(e))?;
+        self.old = old.as_ref().map(|old| old.seen);
+        let r = WriteReceipt { sha256, bytes: self.bytes, replaced: old.map(|old| old.replaced) };
         self.sealed = Some(r);
         Ok(r)
     }
@@ -345,6 +467,10 @@ impl AtomicWriter {
             // A link or folder put there since `create` is refused; a rename would replace
             // a link entry anyway, never write through it.
             check_target(&self.dir, &self.target, true)?;
+            // Only what the receipt names is replaced.
+            if look(&self.dir, &self.target)?.map(|m| Seen::of(&m)) != self.old {
+                return Err(IoError::TargetExists);
+            }
             return rename(&self.dir, &self.tmp, &self.target).map_err(|e| self.io_at(&e));
         }
         let linked = if self.fail_hard_link {

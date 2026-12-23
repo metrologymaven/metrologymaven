@@ -818,7 +818,7 @@ fn elements(pc: &Computer) -> Vec<String> {
 }
 
 const FIT: [&str; 8] =
-    ["align", "run-bestfit", "--measured", "scan", "--reference", "3mf-1-0", "--metric", "point_to_plane"];
+    ["align", "run-bestfit", "--measured", "scan", "--reference", "wedge", "--metric", "point_to_plane"];
 
 /// Imported values are in no alignment of the project, also when it has a best fit.
 #[test]

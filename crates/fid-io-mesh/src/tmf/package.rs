@@ -86,7 +86,11 @@ struct Entry<'a> {
     crc: u32,
     size: usize,
 }
-pub(super) struct Package<'a>(BTreeMap<&'a str, Entry<'a>>);
+pub(super) struct Package<'a> {
+    parts: BTreeMap<&'a str, Entry<'a>>,
+    /// What all parts together unpack to, as the directory states and [`Package::part`] checks.
+    pub unpacked: u64,
+}
 impl<'a> Package<'a> {
     pub fn open(data: &'a [u8], budget: &mut Budget) -> TmfResult<Self> {
         let end = data.len().checked_sub(22).ok_or("malformed")?;
@@ -163,10 +167,10 @@ impl<'a> Package<'a> {
         if offset != dir || spans.windows(2).any(|p| matches!(p,[a,b] if a.1>b.0)) {
             return Err("malformed".into());
         }
-        Ok(Self(map))
+        Ok(Self { parts: map, unpacked: total })
     }
     pub fn part(&self, name: &str, budget: &mut Budget) -> TmfResult<Vec<u8>> {
-        let e = self.0.get(name).ok_or("malformed")?;
+        let e = self.parts.get(name).ok_or("malformed")?;
         let mut out = vec![];
         if e.method == 0 {
             budget.charge_alloc(e.size as u64, Position::byte(0))?;

@@ -70,7 +70,7 @@ Exposes the doctor to users, IT departments, scripts and agents as two registry 
   - `doctor.run_check@1`: R0; params `include_identifying: bool` (CLI only; `mcp: false` on the parameter), `json: bool` (output mode, from AUTO's common `--json`); result `DoctorReport`; `cli_bare: true` so the generator also emits `fid doctor` (CONSTITUTION §3.1).
   - `doctor.show_report@1`: R0; param `report: DoctorReportDocument` (CLI: path or `-`; MCP: inline JSON object, never a path); result rendered text or normalised JSON.
 - **Data structures:** no new types beyond `fid-doctor`'s; `Outcome::exit_code()` from LOOKUP.
-- **Algorithm:** run PROBE with a 2 s per-probe and 8 s overall deadline; load installed `support-matrix.toml` and `hw-profiles.toml` from the install directory (errors become `indeterminate` reasons); `assess`; `redact` unless `include_identifying`; render; return. Phase is a build-time constant.
+- **Algorithm:** run PROBE with 2 s per probe, 8 s for the display and overall; load installed `support-matrix.toml` and `hw-profiles.toml` from the install directory (errors become `indeterminate` reasons); `assess`; `redact` unless `include_identifying`; render; return. Phase is a build-time constant.
 - **Errors:** `UsageError` (64), `Internal` (70); everything else is reported inside the report.
 - **Determinism:** N for `run_check` (observes the machine; D0 given a `FakeEnv`); D0 for `show_report`.
 - **Journal:** one event per command execution named by the command ID, with the result digest, if CORE's policy journals R0 commands.

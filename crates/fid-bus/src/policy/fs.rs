@@ -260,8 +260,9 @@ fn storage(e: &io::Error) -> BusError {
     BusError::Internal(InternalReason::Storage, Detail::new(&format!("file-system error: {:?}", e.kind())))
 }
 
-/// Why nothing is written over what is there, and what the caller can do.
-const IN_THE_WAY: &str = "the target already exists and is never replaced: give another name";
+/// Why nothing is written over what is there, and what the caller can do. An export that has `overwrite`
+/// goes past this refusal when it is given, and only for an ordinary file (D-136).
+const IN_THE_WAY: &str = "the target already exists: give another name";
 
 /// Maps a failed file-system call: a capability escape is `outside_root`, a missing file
 /// or one without permission `precondition/false`, an existing one `would_overwrite`, anything else

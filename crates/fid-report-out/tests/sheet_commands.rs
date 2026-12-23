@@ -122,6 +122,20 @@ fn field<'a>(object: &'a CValue, name: &str) -> &'a CValue {
     &fields[name]
 }
 
+/// The files of a result as the journal has them.
+fn recorded(files: &CValue, replaced: bool) -> CValue {
+    let CValue::Arr(files) = files else { panic!() };
+    let of = |file: &CValue| {
+        let CValue::Obj(mut file) = file.clone() else { panic!() };
+        if replaced {
+            let old = ["bytes", "sha256"].map(|k| (k.to_owned(), file[k].clone()));
+            file.insert("replaced".to_owned(), CValue::Obj(old.into()));
+        }
+        CValue::Obj(file)
+    };
+    CValue::Arr(files.iter().map(of).collect())
+}
+
 #[test]
 fn csv_by_saved_id_then_digest_has_the_same_golden_files_and_receipts() {
     let report = bracket();
@@ -159,9 +173,10 @@ fn csv_by_saved_id_then_digest_has_the_same_golden_files_and_receipts() {
     let second = CSV.replace("$id", report.digest.as_str()).replace('}', r#","overwrite":true}"#);
     assert_eq!(invoke_mcp(MCP_CSV, second.as_bytes(), &mut root.env(&store, &mut log)).unwrap(), actual);
     assert_eq!(log.events.len(), 2);
-    for event in &log.events {
+    for (n, event) in log.events.iter().enumerate() {
         assert_eq!(field(event, "type"), &CValue::Str("report.export_csv@1".into()));
-        assert_eq!(field(event, "files"), field(&result, "files"));
+        // The second one replaces the files of the first with the same bytes.
+        assert_eq!(field(event, "files"), &recorded(field(&result, "files"), n == 1));
         assert_eq!(field(event, "report"), field(&result, "report"));
     }
     assert_eq!(root.count(), 3);
@@ -238,9 +253,10 @@ fn spreadsheet_from_scratch_checks_units_and_overwrites_deterministically() {
     assert_eq!(log.events.len(), 2);
     let result = parse(&first).unwrap();
     assert_eq!(field(&result, "files"), field(&parse(&checked).unwrap(), "files"));
-    for event in &log.events {
+    for (n, event) in log.events.iter().enumerate() {
         assert_eq!(field(event, "type"), &CValue::Str("report.export_spreadsheet@1".into()));
-        assert_eq!(field(event, "files"), field(&result, "files"));
+        // The second one replaces the files of the first with the same bytes.
+        assert_eq!(field(event, "files"), &recorded(field(&result, "files"), n == 1));
     }
 }
 

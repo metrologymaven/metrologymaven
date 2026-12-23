@@ -249,9 +249,10 @@ impl Reader for AsciiReader {
             sink.ask(
                 "mapping_not_confirmed",
                 &format!(
-                    "nothing was imported yet. From their headings the columns would be read as `{shown}`, counted \
-                     from 0. If that is right, give the option `confirm_mapping`: true. If not, give the right one as \
-                     the option `map`"
+                    "nothing was imported yet. From the headings the columns, counted from 0, are `{shown}`. If that is \
+                     right, give the option `confirm_mapping`: true. If not, give the right ones as the option `map`. \
+                     Read: {}",
+                    map.in_words(headings.as_deref().unwrap_or_default())
                 ),
             );
             return Ok(());

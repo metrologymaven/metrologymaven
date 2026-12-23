@@ -39,6 +39,7 @@ const OPTIONS: Options = Options {
     read_ids: true,
     absolute_f32_control: false,
     background: [0., 0., 0., 1.],
+    ..Options::REPORT
 };
 #[test]
 fn headless_manifest_triangle_ids_and_exaggeration() {

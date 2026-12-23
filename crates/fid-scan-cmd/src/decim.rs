@@ -15,6 +15,9 @@ pub const SPECS: &[Spec] = &[
     },
 ];
 
+/// Most threads that measure a thinned mesh.
+const MAX_WORKERS: usize = 8;
+
 pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
     let handle = a.id("mesh")?;
     let view = p.mesh(handle)?;
@@ -29,7 +32,8 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
     let (out, report) = if id == "mesh.thin" {
         let target = if a.has("target_triangles") { Some(a.int("target_triangles")?) } else { None };
         let deviation = if a.has("max_deviation") { Some(a.num("max_deviation")?) } else { None };
-        let (out, r) = thin(input, target, deviation, selection)?;
+        let threads = std::thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS);
+        let (out, r) = thin(input, target, deviation, selection, threads)?;
         let report = obj([
             ("triangles_before", CValue::Num(r.before as f64)),
             ("triangles_after", CValue::Num(r.after as f64)),

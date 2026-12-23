@@ -2,11 +2,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::result_large_err)]
 
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
+use fid_io_reg::{Principal, Replaced, RootAccess, RootId, RootSet};
 use fid_report::bind::ResolvedReport;
 use fid_report::doc::BlockKindId;
 use fid_report_out::pdf::{check, prepare, PdfRequest};
-use fid_report_out::ExportSink;
+use fid_report_out::{ExportReceipt, ExportSink};
 use fid_report_pdf::layout::{PageSetup, Setup};
 use std::collections::BTreeSet;
 use std::fs;
@@ -68,9 +68,12 @@ fn ac1_the_export_writes_the_recorded_file() {
     for overwrite in [false, true] {
         let request = PdfRequest { overwrite, ..request(&report, &setup) };
         let prepared = prepare(&request, &root.sink(), Principal::Agent).unwrap();
+        // The second one replaces the first, and says so.
+        let replaced = overwrite.then(|| Replaced { sha256: dry.sha256, bytes: dry.bytes });
+        let dry = ExportReceipt { replaced, ..dry.clone() };
         assert_eq!((prepared.receipt(), prepared.warnings()), (&dry, &[][..]));
         let CValue::Obj(event) = prepared.event() else { panic!() };
-        assert_eq!(event["files"], CValue::Arr(vec![dry.to_value()]));
+        assert_eq!(event["files"], CValue::Arr(vec![dry.to_record()]));
         assert_eq!(event["report"], CValue::Str(report.digest.as_str().to_owned()));
         assert_eq!(event["type"], CValue::Str("report.export_pdf@1".into()));
         assert_eq!(event["overwrite"], CValue::Bool(overwrite));

@@ -143,6 +143,28 @@ fn scan(n: usize) -> (Vec<Point>, Vec<[usize; 3]>) {
     (points, triangles)
 }
 
+/// The least and the largest deviation of the scan from the nominal in `file`.
+fn off_from(base: &Path, file: &str, actual: &str, alignment: &str) -> (V, f64, f64) {
+    let mm = ("unit", s("mm"));
+    // Nothing in an OBJ file says what it is.
+    let command = if file.ends_with(".obj") { "import.mesh_obj@1" } else { "import.file@1" };
+    let made = commit(base, command, &[("source", s(&format!("root:src/{file}"))), mm]);
+    let compared = commit(
+        base,
+        "compare.surface_cad@1",
+        &[
+            ("actual", s(actual)),
+            ("nominal", s(&imported(&made))),
+            ("alignment", s(alignment)),
+            ("method", s("shortest")),
+            ("max_distance", V::Num(0.001)),
+            ("max_angle", V::Num(3.0)),
+        ],
+    );
+    let V::Obj(fields) = &compared else { panic!() };
+    (made, number(&fields["report"], "min"), number(&fields["report"], "max"))
+}
+
 /// 3-2-1 on the bottom, front and left side of the block, measured on the scan `mesh`.
 fn align(base: &Path, mesh: &str) -> String {
     let made = commit(base, "align.run_rps_vector@1", &six_points(mesh));
@@ -210,6 +232,131 @@ fn an_imported_scan_aligns_to_an_imported_nominal_and_shows_its_known_offset() {
     let field = output(&compared);
     let counts = bins(&base, &field, &[-0.0000001, 0.0000001, 0.0000499, 0.0000501]);
     assert_eq!(counts, [0., points.len() as f64 - 121., 0., 121., 0.]);
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// A deviation is positive outside of the nominal, whichever way round its triangles are written.
+#[test]
+fn a_nominal_that_is_inside_out_does_not_turn_the_sign() {
+    let base = start("inside-out");
+    let (points, triangles) = scan(10);
+    fs::write(base.join("in/scan.ply"), ply(&points, &triangles)).unwrap();
+    let source = [("source", s("root:src/scan.ply")), ("unit", s("mm"))];
+    let actual = imported(&commit(&base, "import.file@1", &source));
+    let alignment = align(&base, &actual);
+    let (points, right) = block(SIZE, 4);
+    let turned: Vec<_> = right.iter().map(|&[a, b, c]| [a, c, b]).collect();
+    for (name, triangles) in [("right", &right), ("turned", &turned)] {
+        fs::write(base.join(format!("in/{name}.stl")), stl(&points, triangles)).unwrap();
+        fs::write(base.join(format!("in/{name}.ply")), ply(&points, triangles)).unwrap();
+        let corners = points.iter().map(|[x, y, z]| format!("v {x} {y} {z}\n"));
+        let sides = triangles.iter().map(|[a, b, c]| format!("f {} {} {}\n", a + 1, b + 1, c + 1));
+        fs::write(base.join(format!("in/{name}.obj")), corners.chain(sides).collect::<String>()).unwrap();
+        for ending in ["stl", "ply", "obj"] {
+            let (made, low, high) = off_from(&base, &format!("{name}.{ending}"), &actual, &alignment);
+            assert!((high - HIGH / 1000.).abs() < 1e-7 && low.abs() < 1e-7, "{name}.{ending}: {low} {high}");
+            assert_eq!(format!("{made:?}").contains("mesh_turned"), name == "turned", "{made:?}");
+        }
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// What a point 0.05 mm inside the material shows, over the edge between two triangles of the nominal.
+#[test]
+fn a_turned_nominal_is_still_one_surface() {
+    let base = start("turned-surface");
+    let (points, right) = block(SIZE, 4);
+    let turned: Vec<_> = right.iter().map(|&[a, b, c]| [a, c, b]).collect();
+    fs::write(base.join("in/right.stl"), stl(&points, &right)).unwrap();
+    fs::write(base.join("in/turned.stl"), stl(&points, &turned)).unwrap();
+    fs::write(base.join("in/point.csv"), "x,y,z\n37.5,22.5,39.95\n50,30,39.95\n50,22.5,39.95\n").unwrap();
+    let options = obj(&[("confirm_mapping", V::Bool(true))]);
+    let source = [("source", s("root:src/point.csv")), ("unit", s("mm")), ("role", s("actual")), ("options", options)];
+    let actual = imported(&commit(&base, "import.cloud_ascii@1", &source));
+    for name in ["right.stl", "turned.stl"] {
+        let (_, low, high) = off_from(&base, name, &actual, "none");
+        assert!((low + 5e-5).abs() < 1e-8 && (high + 5e-5).abs() < 1e-8, "{name}: {low} {high}");
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// The sides of a part may have vertices of their own, as at the seams of a texture, or every triangle its own.
+#[test]
+fn a_nominal_with_split_vertices_is_one_surface() {
+    let base = start("seams");
+    let (points, triangles) = block(SIZE, 4);
+    fs::write(base.join("in/point.csv"), "x,y,z\n0.05,0.04,20\n0.05,0.04,0.045\n").unwrap();
+    let options = obj(&[("confirm_mapping", V::Bool(true))]);
+    let source = [("source", s("root:src/point.csv")), ("unit", s("mm")), ("role", s("actual")), ("options", options)];
+    let actual = imported(&commit(&base, "import.cloud_ascii@1", &source));
+    // Two triangles in every square and 16 squares on a side; `per` of them share vertices.
+    for per in [32, 2, 1] {
+        let (mut corners, mut sides) = (String::new(), String::new());
+        for (n, t) in triangles.iter().enumerate() {
+            for p in t.map(|v| points[v]) {
+                corners += &format!("v {} {} {}\n", p[0], p[1], p[2]);
+            }
+            // Within a group the first of the equal vertices is used.
+            let first = n / per * per;
+            let at = |v: usize| {
+                let k = triangles[first..=n].iter().flatten().position(|w| *w == v).unwrap();
+                3 * first + k + 1
+            };
+            sides += &format!("f {} {} {}\n", at(t[0]), at(t[1]), at(t[2]));
+        }
+        fs::write(base.join(format!("in/seam{per}.obj")), corners + &sides).unwrap();
+        let (_, low, high) = off_from(&base, &format!("seam{per}.obj"), &actual, "none");
+        // Both lie inside the material, 0.04 mm from a side, over an edge of the block.
+        assert!((low + 4e-5).abs() < 1e-8 && (high + 4e-5).abs() < 1e-8, "{per}: {low} {high}");
+    }
+    // A second body of its own that touches the first with a whole side takes no value away.
+    let mut text = String::new();
+    for x in [0., SIZE[0]] {
+        text.extend(points.iter().map(|p| format!("v {} {} {}\n", p[0] + x, p[1], p[2])));
+    }
+    for first in [1, 1 + points.len()] {
+        let side = |t: &[usize; 3]| format!("f {} {} {}\n", first + t[0], first + t[1], first + t[2]);
+        text.extend(triangles.iter().map(side));
+    }
+    fs::write(base.join("in/two.obj"), text).unwrap();
+    let (made, low, high) = off_from(&base, "two.obj", &actual, "none");
+    assert!((low + 4e-5).abs() < 1e-8 && (high + 4e-5).abs() < 1e-8, "{low} {high}");
+    assert!(!format!("{made:?}").contains("facing_not_checked"), "{made:?}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// What cannot be told is refused for a nominal, with the way on, and never for a scan.
+#[test]
+fn a_nominal_in_doubt_is_refused_until_the_caller_decides() {
+    let base = start("doubt");
+    let (points, right) = block(SIZE, 4);
+    let gap: Vec<_> = right.iter().skip(1).map(|&[a, b, c]| [a, c, b]).collect();
+    fs::write(base.join("in/gap.stl"), stl(&points, &gap)).unwrap();
+    // One open triangle whose normal points against the order of its corners.
+    let mut open = stl(&[[0., 0., 0.], [9., 0., 0.], [0., 9., 0.]], &[[0, 1, 2]]);
+    open.splice(84..96, [0f32, 0., -1.].iter().flat_map(|x| x.to_le_bytes()));
+    fs::write(base.join("in/open.stl"), open).unwrap();
+    let import = |name: &str, more: &[(&'static str, V)]| {
+        let args = [("source", s(&format!("root:src/{name}"))), ("unit", s("mm"))];
+        call(&base, "import.mesh_stl@1", &[&args[..], more].concat())
+    };
+    for (name, says) in [("gap.stl", "1 of 1 shells seem to be inside out"), ("open.stl", "contradicts itself")] {
+        for more in [vec![], vec![("role", s("nominal"))]] {
+            let said = refusal(import(name, &more));
+            assert!(said.contains(says) && said.contains("`flip`: false"), "{said}");
+        }
+        for more in [("role", s("actual")), ("flip", V::Bool(true)), ("flip", V::Bool(false))] {
+            // Another file with the same mesh, since a file is imported once.
+            let mut file = fs::read(base.join("in").join(name)).unwrap();
+            file[..name.len()].copy_from_slice(name.as_bytes());
+            file[20..20 + 40].copy_from_slice(format!("{more:?}{:40}", "").as_bytes()[..40].as_ref());
+            fs::write(base.join("in/again.stl"), file).unwrap();
+            let answer = import("again.stl", std::slice::from_ref(&more));
+            assert_eq!(answer.outcome, Outcome::Committed, "{name} {more:?}: {answer:?}");
+            let turned = format!("{answer:?}").contains("mesh_turned");
+            assert_eq!(turned, more == ("flip", V::Bool(true)), "{name} {more:?}: {answer:?}");
+        }
+    }
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -886,9 +1033,9 @@ fn an_alignment_keeps_its_scan_when_another_stage_is_active() {
     fs::remove_dir_all(base).unwrap();
 }
 
-/// A file that is in the way stays as it is: the bus writes new files only.
+/// A file that is in the way stays as it is, unless the caller says `overwrite`.
 #[test]
-fn an_export_never_replaces_an_ordinary_file() {
+fn an_export_replaces_a_file_only_when_asked() {
     let base = start("export-over");
     let (points, triangles) = block(SIZE, 1);
     fs::write(base.join("in/part.stl"), stl(&points, &triangles)).unwrap();
@@ -897,10 +1044,11 @@ fn an_export_never_replaces_an_ordinary_file() {
     fs::write(&there, "my own notes\n").unwrap();
     let refused = refusal(call(&base, "export.mesh_obj@1", &in_mm(&id, "mine.obj")));
     assert!(refused.contains("already exists") && refused.contains("another name"), "{refused}");
-    // Nor can it be asked for.
-    let over = [in_mm(&id, "mine.obj").to_vec(), vec![("overwrite", V::Bool(true))]].concat();
-    refusal(call(&base, "export.mesh_obj@1", &over));
+    assert!(refused.contains("overwrite"), "{refused}");
     assert_eq!(fs::read_to_string(&there).unwrap(), "my own notes\n");
+    let over = [in_mm(&id, "mine.obj").to_vec(), vec![("overwrite", V::Bool(true))]].concat();
+    commit(&base, "export.mesh_obj@1", &over);
+    assert!(fs::read_to_string(&there).unwrap().contains("\nv "));
     commit(&base, "export.mesh_obj@1", &in_mm(&id, "new.obj"));
     let left = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
     assert!(!left.into_iter().any(|n| n.contains("tmp") || n.contains("part")), "a temporary file is left");

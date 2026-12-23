@@ -156,6 +156,8 @@ fid-uuid = { path = "../fid-uuid" }
 fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
+# Starts a copied program in tests/doctor.rs.
+fid-testkit = { path = "../fid-testkit" }
 # Reads a stored frame back in tests/capture.rs.
 png = "0.18"
 

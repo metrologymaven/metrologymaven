@@ -121,6 +121,46 @@ fn is_tmp_v7(name: &str) -> bool {
         && matches!(u[19], b'8' | b'9' | b'a' | b'b')
 }
 
+/// D-136: what an export replaces is named, the new file has its rights, and nothing else is replaced.
+#[test]
+#[cfg(unix)]
+fn a_replaced_file_is_named_and_its_rights_are_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("fid-replaced-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let (file, s) = (dir.join("a.stl"), RootSet::new());
+    let start = |bytes: &[u8]| {
+        let mut w = AtomicWriter::create(human(&s, &file), WriteOptions::overwrite(true)).unwrap();
+        w.write_bytes(bytes).unwrap();
+        w
+    };
+    assert_eq!(start(b"first").commit().unwrap().replaced, None);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let w = start(b"second");
+    // Not even the temp file can be read by others.
+    let tmp = dir.join(w.tmp_name());
+    assert_eq!(fs::metadata(&tmp).unwrap().permissions().mode() & 0o777, 0o600);
+    let old = w.commit().unwrap().replaced.unwrap();
+    assert_eq!((old.bytes, old.sha256), (5, fid_types::Digest::from_bytes(fid_canon::digest_bytes(b"first").0)));
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // Written to, or put there, after the receipt was made.
+    let mut w = start(b"third");
+    w.prepare().unwrap();
+    fs::write(&file, "somebody else's").unwrap();
+    assert_eq!(w.commit().unwrap_err(), IoError::TargetExists);
+    assert_eq!(fs::read(&file).unwrap(), b"somebody else's");
+    fs::remove_file(&file).unwrap();
+    let mut w = start(b"fourth");
+    w.prepare().unwrap();
+    fs::write(&file, "new here").unwrap();
+    assert_eq!(w.commit().unwrap_err(), IoError::TargetExists);
+    assert_eq!(fs::read(&file).unwrap(), b"new here");
+    assert_eq!(temps(&dir), Vec::<String>::new());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Outside CI a link the platform refuses (Windows without the symlink privilege) skips
 /// the case; on CI it fails the test.
 fn symlink_file(target: &Path, link: &Path) -> bool {

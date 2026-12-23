@@ -9,7 +9,6 @@
 //! at an edge. Reading it back therefore joins the vertices with equal coordinates: no vertex moves
 //! and no triangle changes shape.
 
-use crate::corners::Corners;
 use crate::tmf::{self, Transform};
 use crate::{stl, BuiltGeometry, BuiltMesh, BuiltPointSet, MeshImportCounts, SourcePrecision};
 use fid_geo_frame::LengthUnit;
@@ -109,6 +108,13 @@ pub fn decode(bytes: &[u8], unit: LengthUnit, frame: FrameRef, budget: &mut Budg
     match bytes.get(..8) {
         Some(b"FIDSTL01" | b"FIDSTL02") => {
             let read = stl::decode_staged_geometry(bytes, unit, frame, SourcePrecision::F64, budget)?;
+            // Joined by place, bodies that touch are one, with more than two triangles at an edge.
+            if bytes.starts_with(stl::JOINED_BY_PLACE) && read.mesh.facts().nonmanifold_edges > 0 {
+                let Staged::Mesh(loose) = decode_as_in_file(bytes, unit, frame, budget)? else {
+                    return Err(malformed(0, "loose_mesh"));
+                };
+                return joined(loose, budget).map(Staged::Mesh);
+            }
             joined(read.mesh, budget).map(Staged::Mesh)
         }
         Some(b"FID3MF01") => {
@@ -151,27 +157,42 @@ pub fn decode_as_in_file(
     Mesh::from_points(frame, &points, &faces).map(Staged::Mesh).map_err(|_| malformed(0, "loose_mesh"))
 }
 
-/// A mesh of loose triangles with its equal vertices joined, in order of first use. Any other mesh
-/// is as it was.
+/// A mesh of loose triangles, as an STL file has them, with its equal vertices joined, in order of first use. Where
+/// more than two triangles would then meet at an edge, only those are joined that are one corner of a surface, so
+/// that bodies that touch keep vertices of their own. Any other mesh is as it was: its vertices have the numbers of
+/// its file, and whoever asks for the side of a point joins its pieces for that ([`fid_geo_dist::surface`]).
 fn joined(mesh: Mesh, budget: &mut Budget) -> Result<Mesh, IoError> {
-    let loose = mesh.triangles().zip(0u64..).all(|(t, i)| t == [3 * i, 3 * i + 1, 3 * i + 2]);
+    // One that was turned round has the corners of each triangle in another order.
+    let loose = mesh.triangles().zip(0u64..).all(|([a, b, c], i)| {
+        let own = 3 * i..3 * i + 3;
+        a != b && b != c && c != a && [a, b, c].iter().all(|v| own.contains(v))
+    });
     if !loose || mesh.vertex_count() != 3 * mesh.triangle_count() || mesh.vertex_attrs() != &AttributeSet::default() {
         return Ok(mesh);
     }
-    let at = Position::byte(0);
-    budget.charge_alloc(mesh.vertex_count().saturating_mul(32), at)?;
-    let (mut corners, mut kept) = (Corners::default(), Vec::<[f64; 3]>::new());
-    let mut place: Vec<u64> = Vec::with_capacity(usize::try_from(mesh.vertex_count()).unwrap_or(0));
-    for i in 0..mesh.vertex_count() {
-        let p = mesh.vertex(i).ok_or(malformed(0, "vertex_missing"))?;
-        let there = |i| usize::try_from(i).ok().and_then(|i| kept.get(i)).copied();
-        let n = kept.len() as u64;
-        place.push(corners.number(p, n, there, budget, at)?);
-        if place.last() == Some(&n) {
-            kept.push(p);
+    budget.charge_alloc(mesh.vertex_count().saturating_mul(96), Position::byte(0))?;
+    let too_many = || malformed(0, "too_many_vertices");
+    let by_place = merged(&mesh, &fid_geo_dist::surface::places(&mesh).ok_or_else(too_many)?)?;
+    if by_place.facts().nonmanifold_edges == 0 {
+        return Ok(by_place);
+    }
+    merged(&mesh, &fid_geo_dist::surface::joined(&mesh).ok_or_else(too_many)?.same)
+}
+
+/// The mesh with one vertex for all those that have the same `first`.
+fn merged(mesh: &Mesh, first: &[u32]) -> Result<Mesh, IoError> {
+    let mut kept = Vec::new();
+    let mut place: Vec<u64> = Vec::with_capacity(first.len());
+    for (start, i) in first.iter().zip(0u32..) {
+        if *start == i {
+            place.push(u64::try_from(kept.len()).unwrap_or(u64::MAX));
+            kept.push(mesh.vertex(u64::from(i)).ok_or(malformed(0, "vertex_missing"))?);
+        } else {
+            place.push(place.get(*start as usize).copied().ok_or(malformed(0, "vertex_missing"))?);
         }
     }
-    let faces: Vec<[u64; 3]> = place.chunks_exact(3).filter_map(|c| c.try_into().ok()).collect();
+    let to = |v: u64| usize::try_from(v).ok().and_then(|v| place.get(v)).copied();
+    let faces: Vec<[u64; 3]> = mesh.triangles().filter_map(|[a, b, c]| Some([to(a)?, to(b)?, to(c)?])).collect();
     Mesh::from_points(mesh.frame(), &kept, &faces).map_err(|_| malformed(0, "joined_mesh"))
 }
 
@@ -265,7 +286,7 @@ mod tests {
         let Staged::Mesh(back) = decode(&bytes, LengthUnit::M, WORLD, &mut budget()).unwrap() else { panic!() };
         assert_eq!(back.vertex_count(), 4);
         assert_eq!(back.triangles().collect::<Vec<_>>(), [[0, 1, 2], [1, 3, 2]]);
-        // An indexed mesh keeps two vertices at one place.
+        // A mesh whose triangles share vertices keeps two at one place, as at a seam.
         let mesh = Mesh::from_points(WORLD, &corners, &[[0, 1, 2], [3, 4, 5], [0, 1, 4]]).unwrap();
         let bytes = stl::encode_staged_mesh_payload(&mesh);
         let Staged::Mesh(back) = decode(&bytes, LengthUnit::M, WORLD, &mut budget()).unwrap() else { panic!() };

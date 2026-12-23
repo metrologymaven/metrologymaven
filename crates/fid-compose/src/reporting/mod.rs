@@ -18,7 +18,7 @@ mod run;
 mod scans;
 
 use crate::inspection::align::Poses;
-use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeSnapshot};
+use crate::interop::{bad, fields, get, root_set, target, text, who, Fields, Reply, TreeSnapshot};
 use crate::ProjectParts;
 use data::Data;
 use fid_bus::{
@@ -355,7 +355,30 @@ impl Host {
         Ok(None)
     }
 
+    /// Whether the file can be written, asked before the report is looked up and filled in, which can take minutes
+    /// (D-136). What is wrong with a name is said later, with the report.
+    fn ask_early(&self, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Result<(), BusError> {
+        let id = text(args, "root")?.trim_start_matches("root:").trim_start_matches('/');
+        let name = text(args, "name").or_else(|_| text(args, "base"))?;
+        let name = match self.def.id.as_str() {
+            "report.export_pdf" => ExportName::ending(name, ".pdf"),
+            "report.export_html" => ExportName::ending(name, ".html"),
+            "report.export_spreadsheet" => ExportName::ending(name, ".xlsx"),
+            _ => ExportName::parse(name),
+        };
+        let Some(name) = name.ok().filter(|n| not_for_every_computer(n.as_str()).is_none()) else { return Ok(()) };
+        let tables = self.def.id == trimmed(csv::EXPORT_CSV);
+        let first = if tables { format!("{}-meta.json", name.as_str()) } else { name.as_str().to_owned() };
+        let dry = dry || flag(args, "preview");
+        match target(&self.roots, ctx, &self.def, ("root", &format!("root:{id}/{first}")), flag(args, "overwrite"), dry)
+        {
+            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => Err(there_already(&first)),
+            checked => checked.map(drop),
+        }
+    }
+
     fn export(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
+        self.ask_early(ctx, args, dry)?;
         let (report, content) = self.resolve(view, ctx, text(args, "resolved")?)?;
         let given = text(args, "root")?;
         let id = given.trim_start_matches("root:").trim_start_matches('/');

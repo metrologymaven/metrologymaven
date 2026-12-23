@@ -107,6 +107,44 @@ fn zip64() {
         let _ = open(&good[..at]);
     }
 }
+/// A ZIP file with these parts, not compressed.
+fn zip(parts: &[(&str, &str)]) -> Vec<u8> {
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    for (name, text) in parts {
+        let offset = out.len() as u32;
+        let mut fields = [20u16, 0, 0, 0, 33].map(u16::to_le_bytes).concat();
+        let size = text.len() as u32;
+        fields.extend([crc32fast::hash(text.as_bytes()), size, size].map(u32::to_le_bytes).concat());
+        fields.extend([name.len() as u16, 0].map(u16::to_le_bytes).concat());
+        out.extend([b"PK\x03\x04", fields.as_slice(), name.as_bytes(), text.as_bytes()].concat());
+        central.extend(
+            [b"PK\x01\x02\x14\0", fields.as_slice(), &[0; 10], &offset.to_le_bytes(), name.as_bytes()].concat(),
+        );
+    }
+    let (at, count) = (out.len() as u32, parts.len() as u16);
+    out.extend(&central);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend([count, count].map(u16::to_le_bytes).concat());
+    out.extend([central.len() as u32, at].map(u32::to_le_bytes).concat());
+    out.extend([0, 0]);
+    out
+}
+/// A plate of n x n points, placed `times` times.
+fn plate(n: usize, times: usize) -> Vec<u8> {
+    let vertex = |i: usize| format!(r#"<vertex x="{}" y="{}" z="0"/>"#, i % n, i / n);
+    let vertices: String = (0..n * n).map(vertex).collect();
+    let cell = |a: usize| {
+        let (b, c, d) = (a + 1, a + n + 1, a + n);
+        format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"/><triangle v1="{a}" v2="{c}" v3="{d}"/>"#)
+    };
+    let triangles: String = (0..n * (n - 1)).filter(|a| a % n + 1 < n).map(cell).collect();
+    let items = r#"<item objectid="1"/>"#.repeat(times);
+    let model = format!(
+        r#"<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1"><mesh><vertices>{vertices}</vertices><triangles>{triangles}</triangles></mesh></object></resources><build>{items}</build></model>"#
+    );
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/a.model" Id="r" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#;
+    zip(&[("_rels/.rels", rels), ("3D/a.model", &model)])
+}
 #[test]
 fn registered() {
     let mut reg = Registry::new();
@@ -144,6 +182,58 @@ fn registered() {
     let error = reader.prepare(&env, &denied, None).unwrap_err();
     assert_eq!(error.code(), "limit_exceeded");
     assert!(error.to_string().contains("compression_ratio"));
+    // What the size of the file bounds: a payload may have more than one blob, but a small file that
+    // places its mesh again and again is refused.
+    fs::write(out.join("large.3mf"), plate(450, 1)).unwrap();
+    fs::write(out.join("again.3mf"), plate(100, 1000)).unwrap();
+    let mut made = RootSet::new();
+    made.insert(RootId::new("in").unwrap(), RootAccess::Import, &out);
+    let own = ImportEnv::new(&reg, &made, Principal::Agent, commitment, &tree, p);
+    let large = prepare(&own, &parse(r#"{"source":"root://in/large.3mf"}"#), None).unwrap();
+    assert_eq!(large.event().entities.len(), 1);
+    let again = prepare(&own, &parse(r#"{"source":"root://in/again.3mf"}"#), None).unwrap_err();
+    assert_eq!((again.code, again.limit), ("limit_exceeded", Some("alloc")));
+    // A cube that is inside out is turned round, and is then the same mesh.
+    let mut item = load("cube_mm").unwrap().items.remove(0);
+    fs::write(out.join("right.3mf"), write(std::slice::from_ref(&item), Some(LengthUnit::Mm)).unwrap()).unwrap();
+    let mut built = (*item.geometry).clone();
+    let faces = built.mesh.triangles().map(|[a, b, c]| [a, c, b]).collect::<Vec<_>>();
+    let (vertices, attrs) = (built.mesh.vertices().clone(), built.mesh.vertex_attrs().clone());
+    built.mesh = fid_geo_types::Mesh::new(built.mesh.frame(), vertices, attrs, faces).unwrap();
+    item.geometry = Arc::new(built);
+    fs::write(out.join("turned.3mf"), write(&[item], Some(LengthUnit::Mm)).unwrap()).unwrap();
+    let [right, turned] = ["right", "turned"].map(|name| {
+        let mut stored = fid_io_reg::env::import::MemoryBlobs::default();
+        let source = parse(&format!(r#"{{"source":"root://in/{name}.3mf"}}"#));
+        let plan = prepare(&own, &source, Some(&mut stored)).unwrap();
+        // The mesh is by far the largest of what is stored.
+        let mesh = stored.blobs.into_values().max_by_key(Vec::len).unwrap();
+        (format!("{:?}", plan.report().to_cvalue()).contains("mesh_turned"), mesh)
+    });
+    assert_eq!((right.0, turned.0), (false, true));
+    assert_eq!(right.1, turned.1);
+    // One in doubt is refused, with the way on.
+    let mut item = load("cube_mm").unwrap().items.remove(0);
+    let mut built = (*item.geometry).clone();
+    let mesh = &built.mesh;
+    let faces = mesh.triangles().map(|[a, b, c]| [a, c, b]).chain(mesh.triangles().map(|t| t.map(|v| v + 8))).collect();
+    let points: Vec<_> =
+        (0..16).map(|i| mesh.vertex(i % 8).unwrap().map(|x| if i < 8 { x } else { 3. * x + 1. })).collect();
+    let faces: Vec<_> = faces;
+    built.mesh = fid_geo_types::Mesh::from_points(mesh.frame(), &points, &faces).unwrap();
+    item.geometry = Arc::new(built);
+    fs::write(out.join("doubt.3mf"), write(&[item], Some(LengthUnit::Mm)).unwrap()).unwrap();
+    let e = prepare(&own, &parse(r#"{"source":"root://in/doubt.3mf"}"#), None).unwrap_err();
+    let text = e.text.unwrap();
+    assert!(e.code == "mesh_inside_out" && text.contains("1 of 2 shells") && text.contains("`flip`: false"), "{text}");
+    // The record keeps what the caller decided, so that a replay does the same.
+    for flip in [true, false] {
+        let source = parse(&format!(r#"{{"source":"root://in/turned.3mf","flip":{flip}}}"#));
+        let event = prepare(&own, &source, None).unwrap().event().to_json().unwrap();
+        assert!(String::from_utf8(event).unwrap().contains(&format!(r#""flip":{flip}"#)));
+    }
+    // 8 points and 12 triangles.
+    assert!(right.1.len() >= 8 * 24 + 12 * 12, "{}", right.1.len());
     let many = vec![load("cube_mm").unwrap().items.remove(0); 1001];
     fs::write(out.join("many.3mf"), write(&many, Some(LengthUnit::Mm)).unwrap()).unwrap();
     let many = fid_io_reg::env::import::ImportParams::from_value(&parse(r#"{"source":"root://made/many.3mf"}"#), false);

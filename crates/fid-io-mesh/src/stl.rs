@@ -91,6 +91,8 @@ pub struct StlImportResult {
     pub encoding: StlEncoding,
     /// Untrusted 80-byte binary header or ASCII solid name.
     pub header_text: UntrustedText,
+    /// Triangles whose normal in the file points as their corners say, and those where it points the other way.
+    pub normals: crate::Normals,
 }
 
 /// Export options for [`write_stl`].
@@ -226,15 +228,24 @@ struct Triangles {
     builder: MeshBuilder,
     corners: Option<Corners>,
     scale: f64,
+    /// The normals of the file against the corners of its triangles.
+    normals: crate::Normals,
 }
 
 impl Triangles {
     fn new(unit: LengthUnit, join: bool) -> Self {
         let (builder, corners) = (MeshBuilder::new(SourcePrecision::F32), join.then(Corners::default));
-        Triangles { builder, corners, scale: unit_scale_to_metres(unit) }
+        Triangles { builder, corners, scale: unit_scale_to_metres(unit), normals: Default::default() }
     }
 
-    fn push(&mut self, triangle: [[f32; 3]; 3], budget: &mut Budget, at: Position) -> Result<(), IoError> {
+    fn push(
+        &mut self,
+        normal: [f32; 3],
+        triangle: [[f32; 3]; 3],
+        budget: &mut Budget,
+        at: Position,
+    ) -> Result<(), IoError> {
+        self.normals.add(normal, triangle);
         let mut face = [0u64; 3];
         for (number, corner) in face.iter_mut().zip(triangle) {
             let p = corner.map(|c| f64::from(c) * self.scale);
@@ -262,7 +273,7 @@ impl Triangles {
                     read_le_f32(record, from + 8, at)?,
                 ])
             };
-            self.push([corner(12)?, corner(24)?, corner(36)?], budget, at)?;
+            self.push(corner(0)?, [corner(12)?, corner(24)?, corner(36)?], budget, at)?;
         }
         Ok(())
     }
@@ -303,8 +314,9 @@ fn parse_binary_body<R: Read>(
         triangles.records(buf, byte, budget)?;
         byte = byte.saturating_add(need as u64);
     }
+    let normals = triangles.normals;
     let built = triangles.build(frame, budget, Position::byte(byte))?;
-    Ok(StlImportResult { built, encoding: StlEncoding::Binary, header_text: decode_header_text(header80) })
+    Ok(StlImportResult { built, encoding: StlEncoding::Binary, header_text: decode_header_text(header80), normals })
 }
 
 /// The bytes of each chunk of a file with `n` triangles.
@@ -363,6 +375,7 @@ fn parse_ascii_bytes(
     let mut line_no: u32 = 0;
     let mut offset: usize = 0;
     let mut tri_verts: [[f32; 3]; 3] = [[0.0; 3]; 3];
+    let mut normal = [0.0f32; 3];
 
     while offset < bytes.len() {
         line_no = line_no.saturating_add(1);
@@ -409,8 +422,8 @@ fn parse_ascii_bytes(
                     if tokens.len() != 5 || !tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("normal")) {
                         return Err(IoError::Malformed { at, reason: "expected_facet_normal" });
                     }
-                    for &coord_tok in tokens.get(2..5).unwrap_or(&[]) {
-                        let _ = parse_ascii_f32(coord_tok, at)?;
+                    for (n, coord_tok) in normal.iter_mut().zip(tokens.get(2..5).unwrap_or(&[])) {
+                        *n = parse_ascii_f32(coord_tok, at)?;
                     }
                     state = AsciiState::InFacet;
                 } else if kw.eq_ignore_ascii_case("endsolid") {
@@ -445,7 +458,7 @@ fn parse_ascii_bytes(
                     }
                     state = AsciiState::InLoop(count + 1);
                 } else if tokens.len() == 1 && kw.eq_ignore_ascii_case("endloop") {
-                    triangles.push(tri_verts, budget, at)?;
+                    triangles.push(normal, tri_verts, budget, at)?;
                     state = AsciiState::AfterLoop;
                 } else {
                     return Err(IoError::Malformed { at, reason: "expected_endloop" });
@@ -466,8 +479,9 @@ fn parse_ascii_bytes(
         return Err(IoError::TruncatedFile { at: end_pos });
     }
 
+    let normals = triangles.normals;
     let built = triangles.build(frame, budget, end_pos)?;
-    Ok(StlImportResult { built, encoding: StlEncoding::Ascii, header_text: UntrustedText::new(&solid_name) })
+    Ok(StlImportResult { built, encoding: StlEncoding::Ascii, header_text: UntrustedText::new(&solid_name), normals })
 }
 
 // ------------------------------------------------------------------ public read entry points
@@ -987,9 +1001,10 @@ fn from_source(sink: &mut StageSink<'_, '_>, join: bool) -> Result<StlImportResu
         if sink.source().read_bounded(&mut [0u8; 1])? != 0 {
             return Err(IoError::Malformed { at: Position::byte(byte), reason: "stl_trailing_bytes" });
         }
+        let normals = triangles.normals;
         let built = triangles.build(frame, sink.source().budget_mut(), Position::byte(byte))?;
         let header_text = decode_header_text(raw.get(..BINARY_HEADER_LEN).unwrap_or_default());
-        return Ok(StlImportResult { built, encoding: StlEncoding::Binary, header_text });
+        return Ok(StlImportResult { built, encoding: StlEncoding::Binary, header_text, normals });
     }
     let mut scratch = vec![0u8; 64 * 1024];
     loop {
@@ -1062,7 +1077,7 @@ impl Reader for StlReader {
         // Exact f32 -> f64 widening (unit factor 1.0); the skeleton enforces unit_required (since STL
         // declares no unit) and records the resolved LengthUnit in SourceProvenance. Callers
         // materialize metres via decode_staged_mesh_payload.
-        let decoded = from_source(sink, joins(opts))?;
+        let mut decoded = from_source(sink, joins(opts))?;
 
         if let Ok(ver) = VersionToken::new("1.0") {
             sink.declare_format_version(ver);
@@ -1081,6 +1096,17 @@ impl Reader for StlReader {
             report.count(&tn, decoded.built.counts.vertices);
         }
         crate::staged::warn_of_faults(&decoded.built.counts, report);
+
+        if let Some(turned) = crate::outward::outward(
+            &decoded.built.mesh,
+            decoded.normals,
+            "",
+            crate::outward::Asked::of(sink),
+            sink,
+            report,
+        )? {
+            decoded.built.mesh = turned;
+        }
 
         // The header of a binary file says which program wrote it, not what the part is.
         let entity_name = match decoded.encoding {

@@ -49,6 +49,7 @@ Defines, once, which side of a surface a point is on: positive along the outward
 - **REQ-GEO.DIST.SIGN-004** When the computed distance is exactly zero and no possible foot feature is undefined (REQ-003), the result shall be `OnSurface` with signed distance +0.0 and a proven bound on the exact distance (which need not be zero); when a possible foot feature is undefined, the result shall be `SignUndefined` with distance +0.0.
 - **REQ-GEO.DIST.SIGN-005** The CAD form of the rule shall take incident unit normals and incident angles as input, so GEO.DIST.FACE produces signs by the same weighting.
 - **REQ-GEO.DIST.SIGN-006** Pseudo-normal precomputation shall be deterministic class D0 and use ordered (sorted) edge tables, not hash maps.
+- **REQ-GEO.DIST.SIGN-007** When a caller asks for the sign on the surface of a mesh whose file splits it, the system shall take vertices at exactly the same place as one where that joins two edges that one triangle each has, first across the whole mesh and then within each connected body, shall leave the mesh and its numbers as they are, and shall report an edge at which the pieces of several bodies meet undecided as non-manifold without its component.
 
 ## Acceptance criteria
 
@@ -57,6 +58,7 @@ Defines, once, which side of a surface a point is on: positive along the outward
 - **AC-3** Given fixture `fixtures/geo/types/mesh_open_flipped`, when a point projects onto a boundary edge or the flipped region, then the result carries `SignUndefined` and the correct unsigned distance.
 - **AC-4** Given a point exactly on the surface whose computed distance is zero, then the signed distance is +0.0 (bit pattern 0x0): `OnSurface` with a bound on the exact distance, or `SignUndefined` on an undefined feature (REQ-004).
 - **AC-5** Given a synthetic CAD-style input (two incident face normals at a convex edge with angles π), when the CAD rule is applied, then the sign matches the mesh rule for the same geometry.
+- **AC-6** Given a cube whose triangles share all their vertices, those of each side or none, then points inside have a negative and points outside a positive distance in all of them, over the middle of a triangle, an edge and a corner; and given loose triangles of two cubes that touch with a side, only points over the edges of the contact have no sign.
 
 ## Design
 
@@ -78,7 +80,7 @@ Defines, once, which side of a surface a point is on: positive along the outward
 
 ## Open questions
 
-- None.
+- Build: `SignTarget::of_surface` is the rule of REQ-007 (`crate::surface`); `SignTarget::new` takes the borders that the numbers of the vertices give, as before. The surface comparisons and `geo` distances ask for the surface. An edge that a file closes on both sides, and that lies at one place with that of another part once the ends are joined, is undecided too, and its parts keep their sides. Alignment to a mesh (`fid-align`) and the selection near an element (`fid-geo-sel`) still take the numbers.
 
 ## Children
 

@@ -592,7 +592,7 @@ fn stream_and_hash_only(reader: &mut dyn Read, expected: Digest) -> Result<Write
     if actual != expected {
         return Err(ReportExportError::DigestMismatch { expected: Box::new(expected), actual: Box::new(actual) });
     }
-    Ok(WriteReceipt { sha256: actual, bytes: total })
+    Ok(WriteReceipt { sha256: actual, bytes: total, replaced: None })
 }
 
 fn sha256_digest(bytes: &[u8]) -> Digest {

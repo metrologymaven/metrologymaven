@@ -127,14 +127,14 @@ pub fn params_schema(reg: &Registry, with_format: bool) -> Result<CValue, Export
             ("description", text("Writer options, checked against the format's options schema.")),
         ]),
     );
+    props.insert("overwrite".into(), flag("Replace an existing regular file at the target."));
     props.insert(
         "force_extension".into(),
         flag("Write even if the target extension names another format. Human principals only."),
     );
-    // No `overwrite`: the bus never writes over a file (CORE.BUS.POL.FS-005), so a caller cannot ask
-    // for it. `ExportParams::overwrite` stays for callers that write without the bus.
     props.insert("dry_run".into(), flag("Serialise and report only; create no file."));
     let ext = exts.first().map_or("", String::as_str);
+    // A command that takes other parameters than these gives an example of its own ([`set_example`]).
     let mut example = BTreeMap::from([
         ("source".to_string(), text("ELEMENT_ID")),
         ("target".to_string(), text(&format!("root:out/part.{ext}"))),
@@ -295,6 +295,11 @@ pub fn format_def_value(reg: &Registry, format: &FormatId, taken: &[&str]) -> Re
 pub fn format_def(reg: &Registry, format: &FormatId, taken: &[&str]) -> Result<CommandDef, ExportError> {
     CommandDef::from_value(format_def_value(reg, format, taken)?)
         .map_err(|_| ExportError::Internal("invalid command definition"))
+}
+
+/// Gives a command the one call that its help shows, for one that changed the parameters of the skeleton.
+pub fn set_example<const N: usize>(params_schema: &mut BTreeMap<String, CValue>, call: [(&str, CValue); N]) {
+    params_schema.insert("examples".into(), CValue::Arr(vec![obj(call)]));
 }
 
 /// The `source` of an export of one mesh or one cloud: one ID, so that a program can take it without

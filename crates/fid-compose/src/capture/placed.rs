@@ -5,6 +5,7 @@
 //! and written into the manifest: a picture travels without the project it was made from.
 use super::{missing, text};
 use crate::{
+    assets::reference,
     inspection::align::Poses,
     scan::Snapshot,
     scan_mesh::{active_stage, pose_of},
@@ -102,12 +103,18 @@ pub(super) fn is_current(field: Uuid, snapshot: &Snapshot, state: &dyn StateView
         open.extend(inputs(body));
         let Some(V::Obj(bindings)) = part(body, "bindings") else { continue };
         for (id, then) in bindings {
-            // An alignment is bound by its pose, which is not a text; `of` looks after that.
-            let V::Str(then) = then else { continue };
+            // An import is bound by its digest with its size and unit, everything else by its digest alone. An
+            // alignment is bound by its pose, a list; `of` looks after that.
+            let then = if let V::Obj(_) = then { part(then, "digest") } else { Some(then) };
+            let Some(V::Str(then)) = then else { continue };
             let entity = state.entity(&EntityId::new(id)?);
             let (Ok(id), Some(entity)) = (Uuid::parse(id), entity) else { return Ok(false) };
-            match current_value(state, &id, entity.kind, &stage) {
-                Ok((now, _)) if now.as_str() == then => {}
+            let now = match reference(state, &id, Some(&stage)) {
+                Ok(None) => current_value(state, &id, entity.kind, &stage).map(|(now, _)| now.as_str().to_owned()),
+                imported => imported.map(|of| of.map(|of| of.digest.to_string()).unwrap_or_default()),
+            };
+            match now {
+                Ok(now) if now == *then => {}
                 // Another value, or none in this stage.
                 Ok(_) | Err(BusError::Precondition(..)) => return Ok(false),
                 Err(e) => return Err(e),
