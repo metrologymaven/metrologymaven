@@ -36,3 +36,7 @@ opt-level = 2
 # Its random search over parts (tests/conform) takes many minutes without.
 [profile.dev.package.fid-gdt]
 opt-level = 2
+
+# The search for shells that are inside out takes up to 100 million looks at a triangle: 95 s in a plain debug build.
+[profile.dev.package.fid-io-mesh]
+opt-level = 2
