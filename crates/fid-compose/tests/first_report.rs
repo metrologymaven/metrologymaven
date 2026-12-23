@@ -769,6 +769,19 @@ fn a_scan_comparison_is_in_the_report() {
         for id in [&compared, &scan] {
             assert!(!shown.contains(id.as_str()), "{id}: {shown}");
         }
+        // Which scan, the largest deviations with their places, the picture, and then the rest. The template has no rows.
+        let order = [
+            "Scan: scan",
+            "Reference: points calculated in this project (",
+            "Largest deviation 0.0150 mm at x 1.2000 mm, y 1.3000 mm, z 0.0150 mm (A in the picture), smallest -0.0100 mm",
+            "Scan comparison 1 of 1",
+            "Isometric view, seen from",
+            "Points compared 3",
+            "About this report",
+        ];
+        let at = order.map(|part| shown.find(part).unwrap_or_else(|| panic!("{part}: {shown}")));
+        assert!(at.is_sorted(), "{at:?}: {shown}");
+        assert!(!shown.contains("Characteristic Table"), "{shown}");
         for decided in ["CONFORMS", "Pass", "PASS", "Fail", "FAIL"] {
             assert!(!shown.contains(decided), "{decided}: {shown}");
         }
@@ -912,7 +925,7 @@ fn elements(pc: &Computer) -> Vec<String> {
 }
 
 /// A program calls the first part of every file the same. The report names a scan by its file, also if it is the only
-/// one, and by the folder too if two files have one name.
+/// one. It names no folder, which can hold the name of a customer, also if two files have one name.
 #[test]
 fn scans_are_named_by_their_files() {
     let pc = Computer::new("same-name");
@@ -957,14 +970,36 @@ fn scans_are_named_by_their_files() {
     let second = import("second wedge.3mf");
     let missing = |pc: &Computer| left_out(&pc.done(&["report", "generate-report", "--report", &id])).join(" ");
     assert!(missing(&pc).contains("1 mesh is not in this report: second wedge.3mf."), "{}", missing(&pc));
-    import("tuesday/second wedge.3mf");
+    let third = import("tuesday/second wedge.3mf");
     let said = missing(&pc);
-    assert!(said.contains("second wedge.3mf (folder root:in)"), "{said}");
-    assert!(said.contains("second wedge.3mf (folder root:in/tuesday)"), "{said}");
+    // By the time of the import, or by the ID if both came in the same second.
+    let told: Vec<&str> = said.split("second wedge.3mf (").skip(1).filter_map(|s| s.split(')').next()).collect();
+    assert_eq!(told.len(), 2, "{said}");
+    assert_ne!(told[0], told[1], "{said}");
+    assert!(told.iter().all(|t| t.starts_with("imported 20") || t.starts_with("ID ending ")), "{said}");
+    pc.done(&[
+        "compare",
+        "surface-actual",
+        "--actual",
+        &third,
+        "--reference",
+        &mesh,
+        "--method",
+        "normal",
+        "--max-distance",
+        "1 mm",
+    ]);
+    for (format, shown) in all_formats(&pc, &id, "third") {
+        assert!(shown.contains("second wedge.3mf ("), "{format}: {shown}");
+        assert!(!shown.contains("tuesday") && !shown.contains("root:"), "{format}: {shown}");
+    }
     // What a person called it is its name.
     pc.done(&["project", "rename-element", "--id", &second, "--name", "Left half"]);
     let said = missing(&pc);
-    assert!(said.contains("Left half") && said.contains("second wedge.3mf") && !said.contains("folder"), "{said}");
+    assert!(said.contains("Left half") && !said.contains("wedge.3mf"), "{said}");
+    for (format, shown) in all_formats(&pc, &id, "renamed") {
+        assert!(shown.contains("second wedge.3mf") && !shown.contains("second wedge.3mf ("), "{format}: {shown}");
+    }
 }
 
 const FIT: [&str; 8] =

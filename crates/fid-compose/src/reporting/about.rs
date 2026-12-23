@@ -561,13 +561,14 @@ fn one_of(names: BTreeSet<&str>, plural: &str, none: &str) -> String {
 }
 
 /// What the report is about, and of when.
-fn subject(data: &Data, run: Option<&RunPart>, state: &State) -> String {
+fn subject(data: &Data, comparisons: &Comparisons, run: Option<&RunPart>, state: &State) -> String {
     let parts = data.values.iter().filter_map(|i| i.part.as_deref()).collect();
     let mut measured: Vec<&str> = data.values.iter().filter_map(|i| i.measured.as_deref()).collect();
     measured.sort_unstable();
     let mut lines = vec![format!("Project: {}", state.label)];
     lines.extend(run.map(RunPart::subject));
     lines.extend(data.stated.iter().cloned());
+    lines.extend(comparisons.subject());
     if !data.files.is_empty() {
         let parts: BTreeSet<&str> = parts;
         let other = parts.first().filter(|_| parts.len() == 1).and_then(|part| run?.named(part)).unwrap_or_default();
@@ -700,6 +701,47 @@ fn uncertain(values: &[Value]) -> Option<String> {
     Some(format!("The project has an uncertainty for {of} that this report does not use yet: {named}.{others}"))
 }
 
+/// Every scan comparison with its pictures and its numbers.
+fn add_comparisons(blocks: &mut Blocks, comparisons: &Comparisons) -> Result<(), BusError> {
+    for (i, facts) in comparisons.all.iter().enumerate() {
+        let title = format!("Scan comparison {} of {}", i + 1, comparisons.all.len());
+        blocks.add_text(&format!("scan.{i}.heading"), &title)?;
+        match comparisons.pictures.get(&i) {
+            Some(Ok(pictures)) => {
+                for (n, picture) in pictures.iter().enumerate() {
+                    blocks.add_picture(&format!("scan.{i}.picture.{n}"), picture)?;
+                }
+            }
+            Some(Err(why)) => {
+                blocks.add_text(&format!("scan.{i}.picture"), &format!("No picture of this comparison: {why}."))?;
+            }
+            None => {}
+        }
+        blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
+    }
+    Ok(())
+}
+
+/// Takes out the tables of a template that have no rows, each with its heading. A table that a person put in stays.
+fn without_empty_tables(blocks: Vec<GeneratedBlock>) -> Vec<GeneratedBlock> {
+    let member = |block: &GeneratedBlock, name: &str| match &block.payload {
+        CValue::Obj(o) => o.get(name).cloned(),
+        _ => None,
+    };
+    let is_heading = |block: &GeneratedBlock| matches!(member(block, "key"), Some(Str(key)) if key.starts_with("rpt.starter.") && key.ends_with("heading"));
+    let is_empty = |block: &GeneratedBlock| {
+        block.kind.as_str() == "table" && matches!(member(block, "rows"), Some(Arr(rows)) if rows.is_empty())
+    };
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut blocks = blocks.into_iter().peekable();
+    while let Some(block) = blocks.next() {
+        if !is_heading(&block) || blocks.next_if(|next| is_empty(next)).is_none() {
+            out.push(block);
+        }
+    }
+    out
+}
+
 /// `report` with what it is about and what stands out above the results, with its sources below them and with
 /// a footer on every page. The title that a person gave it is above all, if it was made from the report `of`.
 #[allow(clippy::too_many_arguments)]
@@ -743,7 +785,7 @@ pub(super) fn add(
     };
     for page in &mut pages {
         let sentence = blocks.text(&format!("undecided.{}", page.id), undecided)?;
-        page.blocks = without_decisions(std::mem::take(&mut page.blocks), &sentence);
+        page.blocks = without_empty_tables(without_decisions(std::mem::take(&mut page.blocks), &sentence));
     }
 
     let imported = data.values.iter().any(Value::imported);
@@ -753,9 +795,10 @@ pub(super) fn add(
         (true, false) => &format!("Measured in {}", data.here),
         (true, true) => "All values, and where they come from",
     };
-    blocks.add_text("subject", &subject(data, run, state))?;
+    blocks.add_text("subject", &subject(data, comparisons, run, state))?;
     let known = !data.values.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
     let mut first = run.map(RunPart::first).unwrap_or_default();
+    first.extend(comparisons.largest());
     first.extend(comparisons.first());
     first.extend(points.first());
     first.extend(omitted.iter().cloned());
@@ -801,6 +844,10 @@ pub(super) fn add(
         if left > 0 {
             blocks.add_text("skipped.more", &format!("{} not listed here.", count(left, "more row")))?;
         }
+    }
+    // Without other values the comparisons are what the report is about.
+    if data.values.is_empty() {
+        add_comparisons(&mut blocks, comparisons)?;
     }
     let above = std::mem::take(&mut blocks.made);
 
@@ -852,21 +899,8 @@ pub(super) fn add(
                     those points. Uncertainty was not evaluated.";
         blocks.add_text("features.note", note)?;
     }
-    for (i, facts) in comparisons.all.iter().enumerate() {
-        let title = format!("Scan comparison {} of {}", i + 1, comparisons.all.len());
-        blocks.add_text(&format!("scan.{i}.heading"), &title)?;
-        match comparisons.pictures.get(&i) {
-            Some(Ok(pictures)) => {
-                for (n, picture) in pictures.iter().enumerate() {
-                    blocks.add_picture(&format!("scan.{i}.picture.{n}"), picture)?;
-                }
-            }
-            Some(Err(why)) => {
-                blocks.add_text(&format!("scan.{i}.picture"), &format!("No picture of this comparison: {why}."))?;
-            }
-            None => {}
-        }
-        blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
+    if !data.values.is_empty() {
+        add_comparisons(&mut blocks, comparisons)?;
     }
     if !points.is_empty() {
         blocks.add_text("places.heading", "Places on scans")?;

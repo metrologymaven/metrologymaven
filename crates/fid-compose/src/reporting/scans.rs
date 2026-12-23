@@ -159,6 +159,8 @@ pub(super) struct Comparisons {
     pub all: Vec<Facts>,
     /// What is open about them, each with the number of the comparison, counted from 1.
     pub open: Vec<(Open, usize)>,
+    /// What the first page says of each in `all`.
+    about: Vec<About>,
     /// Those with points that are too far away to be judged.
     far: Vec<Far>,
     /// Those with points that have no answer, and how many.
@@ -178,7 +180,56 @@ pub(super) struct Comparisons {
     pub unread: Vec<Uuid>,
 }
 
+/// What the first page says of a comparison.
+struct About {
+    scan: String,
+    reference: String,
+    /// When the scan was imported.
+    imported: Option<String>,
+    /// The largest and the smallest deviation with their places.
+    largest: Option<String>,
+    /// How many points are outside the limits, such as `28 of 31,204 points outside +0.15/-0.15 mm.` Nothing is said
+    /// without limits, and no command gives a comparison any yet.
+    outside: Option<String>,
+}
+
 impl Comparisons {
+    /// More of them say nothing more on the first page.
+    const FIRST: usize = 5;
+
+    /// Which scans were compared with what.
+    pub fn subject(&self) -> Vec<String> {
+        let imported =
+            |about: &About| about.imported.as_ref().map_or_else(String::new, |at| format!(", imported {at}"));
+        if let [one] = self.about.as_slice() {
+            return vec![format!("Scan: {}{}", one.scan, imported(one)), format!("Reference: {}", one.reference)];
+        }
+        let line = |(n, about): (usize, &About)| {
+            format!("Scan of comparison {}: {}{}. Reference: {}", n + 1, about.scan, imported(about), about.reference)
+        };
+        let lines = self.about.iter().enumerate().take(Self::FIRST).map(line);
+        lines.chain(self.others()).collect()
+    }
+
+    fn others(&self) -> Option<String> {
+        let more = self.about.len().checked_sub(Self::FIRST).filter(|n| *n > 0)?;
+        let comparisons = if more == 1 { "comparison" } else { "comparisons" };
+        Some(format!("{more} more scan {comparisons}: see below."))
+    }
+
+    /// The largest deviations and where they are.
+    pub fn largest(&self) -> Vec<String> {
+        let line = |(n, about): (usize, &About)| {
+            let largest = about.largest.as_ref()?;
+            let outside = about.outside.as_ref().map_or_else(String::new, |outside| format!(" {outside}"));
+            let of = if self.about.len() == 1 { String::new() } else { format!("Scan comparison {}: ", n + 1) };
+            Some(format!("{of}{largest}{outside}"))
+        };
+        let mut lines: Vec<String> = self.about.iter().enumerate().take(Self::FIRST).filter_map(line).collect();
+        lines.extend(self.others());
+        lines
+    }
+
     /// What a person must know before looking at the numbers, the worst first.
     pub fn first(&self) -> Vec<String> {
         /// More names say nothing more.
@@ -264,14 +315,6 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
     said
 }
 
-/// Where an element was imported from.
-struct Import {
-    /// The name of the file, without its folder.
-    file: String,
-    /// The folder of the file, as the import names it.
-    folder: String,
-}
-
 /// The names of the elements of a project, as a report writes them.
 struct Names<'a> {
     tree: &'a Tree,
@@ -294,16 +337,15 @@ impl<'a> Names<'a> {
         let is_mesh = |id: &&Uuid| tree.element(id).is_some_and(|e| e.type_id() == crate::scan_mesh::MESH_TYPE);
         let ids: BTreeSet<Uuid> =
             scans.map(|(id, _)| *id).chain(tree.tree_order().iter().filter(is_mesh).copied()).collect();
-        let imports: BTreeMap<Uuid, Import> = ids
+        let files: BTreeMap<Uuid, String> = ids
             .iter()
-            .filter_map(|id| Some((*id, imported(&crate::scan::import_of(view, id)?.source.to_string()))))
+            .filter_map(|id| Some((*id, file_name(&crate::scan::import_of(view, id)?.source.to_string()))))
             .collect();
         let all = ids.iter().map(|id| {
             let object = name(tree, id, elements.get(id));
             // What a person called it, or its file. The name of an object in a file is often the same in every file.
-            let import = imports.get(id);
-            let first = import.filter(|_| !renamed(id)).map_or(&object, |import| &import.file);
-            (*id, (first.clone(), object.clone(), import))
+            let first = files.get(id).filter(|_| !renamed(id)).unwrap_or(&object).clone();
+            (*id, (first, object))
         });
         Self { tree, elements, of_scans: told_apart(all.collect(), time) }
     }
@@ -315,13 +357,11 @@ impl<'a> Names<'a> {
 }
 
 /// The names of `all`, each with the name of its object. Behind a name that several have stands the first of these
-/// that tells them apart: the object, the folder, the time of the import, the end of the ID.
-fn told_apart(
-    all: BTreeMap<Uuid, (String, String, Option<&Import>)>,
-    time: &dyn Fn(&Uuid) -> Option<String>,
-) -> BTreeMap<Uuid, String> {
+/// that tells them apart: the object, the time of the import, the end of the ID. Never the folder: it can hold the name
+/// of a customer or a person.
+fn told_apart(all: BTreeMap<Uuid, (String, String)>, time: &dyn Fn(&Uuid) -> Option<String>) -> BTreeMap<Uuid, String> {
     let mut same: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
-    for (id, (first, ..)) in &all {
+    for (id, (first, _)) in &all {
         same.entry(first).or_default().push(*id);
     }
     let mut out = BTreeMap::new();
@@ -330,16 +370,9 @@ fn told_apart(
             out.insert(*id, first.to_owned());
             continue;
         }
-        let of = |id: &Uuid| all.get(id);
-        let object = |id: &Uuid| of(id).map(|(_, object, _)| object.clone()).filter(|object| object != first);
-        let import = |id: &Uuid| of(id).and_then(|(.., import)| *import);
-        let folder = |id: &Uuid| {
-            import(id)
-                .map(|i| if i.folder.is_empty() { "no folder".to_owned() } else { format!("folder {}", i.folder) })
-        };
+        let object = |id: &Uuid| all.get(id).map(|(_, object)| object.clone()).filter(|object| object != first);
         let at = |id: &Uuid| time(id).map(|at| format!("imported {}", super::about::time(&at)));
-        let ways: [Vec<Option<String>>; 3] =
-            [ids.iter().map(object).collect(), ids.iter().map(folder).collect(), ids.iter().map(at).collect()];
+        let ways: [Vec<Option<String>>; 2] = [ids.iter().map(object).collect(), ids.iter().map(at).collect()];
         let told = ways.into_iter().find_map(|way| {
             let told: Vec<String> = way.into_iter().collect::<Option<_>>()?;
             (told.iter().collect::<BTreeSet<_>>().len() == ids.len()).then_some(told)
@@ -353,13 +386,9 @@ fn told_apart(
     out
 }
 
-/// The file and the folder in `source`, the location that an import has. An approved folder is written as a person types
-/// it, `root:in`.
-fn imported(source: &str) -> Import {
-    let source = source.replacen("root://", "root:", 1);
-    let at = source.rfind(['/', '\\', ':']).map_or(0, |at| at + 1);
-    let (folder, file) = source.split_at(at);
-    Import { file: file.to_owned(), folder: folder.trim_end_matches(['/', '\\', ':']).to_owned() }
+/// The name of the file in `source`, the location that an import has, without its folder.
+fn file_name(source: &str) -> String {
+    source.rsplit(['/', '\\', ':']).next().unwrap_or(source).to_owned()
 }
 
 /// The name that a person gave the element. What was calculated has none: then what it is, with the start of
@@ -536,10 +565,6 @@ fn facts(
     };
     let (smallest, largest) =
         (lettered("Smallest deviation", |p| &p.smallest), lettered("Largest deviation", |p| &p.largest));
-    let place = |at: Point| {
-        let [x, y, z] = at.map(length);
-        Ok::<_, BusError>(format!("x {}, y {}, z {}", x?, y?, z?))
-    };
     let values: Vec<f64> = field.valid_indexes().filter_map(|i| field.values().get(i).copied()).collect();
     let rms = match values.len() {
         0 => None,
@@ -576,6 +601,31 @@ fn facts(
     let all = pictures.into_iter().flat_map(|pictures| &pictures.all);
     facts.extend(all.map(|picture| ("SHA-256 of the picture".to_owned(), picture.digest.as_str().to_owned())));
     Ok(facts)
+}
+
+/// The sentence on the largest and the smallest deviation of a comparison, `None` without a compared point.
+fn largest(
+    field: &DeviationField,
+    pictures: Option<&Pictures>,
+    places: Option<[Point; 2]>,
+) -> Result<Option<String>, BusError> {
+    let stats = field.stats().map_err(|_| bad("the deviations cannot be summed up"))?;
+    let (Some(max), Some(min)) = (stats.max, stats.min) else { return Ok(None) };
+    let [high, low] = places.map_or([None; 2], |both| both.map(Some));
+    let said = |value: f64, at: Option<Point>, letter: Option<&String>| {
+        let at = at.map(place).transpose()?.map_or_else(String::new, |at| format!(" at {at}"));
+        let letter = letter.map_or_else(String::new, |letter| format!(" ({letter})"));
+        Ok::<_, BusError>(format!("{}{at}{letter}", length(value)?))
+    };
+    let high = said(max, high, pictures.map(|p| &p.largest))?;
+    let low = said(min, low, pictures.map(|p| &p.smallest))?;
+    Ok(Some(format!("Largest deviation {high}, smallest {low}.")))
+}
+
+/// In the coordinates of the reference.
+fn place(at: Point) -> Result<String, BusError> {
+    let [x, y, z] = at.map(length);
+    Ok(format!("x {}, y {}, z {}", x?, y?, z?))
 }
 
 /// What a person must know of points without an answer, and of deviations that the reference itself makes uncertain.
@@ -689,6 +739,13 @@ pub(super) fn read(
             Err(Unpictured::Because(_)) => None,
         };
         let mut said = facts(actual, field, &names, &applied, drawn.as_ref(), places)?;
+        out.about.push(About {
+            reference: reference.map_or_else(|| "not in the project any more".to_owned(), |id| names.of(id)),
+            imported: time(actual).map(|at| super::about::time(&at)),
+            largest: largest(field, drawn.as_ref(), places)?,
+            outside: None,
+            scan: names.of(actual),
+        });
         if let Some(drawn) = drawn {
             labels.extend(drawn.labels);
             out.pictures.insert(out.all.len(), Ok(drawn.all));
