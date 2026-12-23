@@ -40,6 +40,7 @@ pub struct EvidenceBasis {
     declared_input: bool,
     uncharacterized_input: bool,
     unreleased: bool,
+    sampled: bool,
     statement: Digest,
 }
 
@@ -74,6 +75,7 @@ impl EvidenceBasis {
             declared_input: stmt.rests_on_declared_input(),
             uncharacterized_input: stmt.rests_on_uncharacterized_input(),
             unreleased: stmt.marks().contains(&Mark::KernelUnreleased),
+            sampled: stmt.marks().contains(&Mark::SampledOnly),
             statement: stmt.digest(),
         })
     }
@@ -101,6 +103,10 @@ impl EvidenceBasis {
     /// A program that has not been released calculated the value. Nothing can be decided with it (D-108).
     pub fn is_unreleased(&self) -> bool {
         self.unreleased
+    }
+    /// The value is of one place of a scan. Nothing is decided about it (D-130).
+    pub fn is_sampled(&self) -> bool {
+        self.sampled
     }
     /// Digest of the statement.
     pub fn statement(&self) -> Digest {
@@ -151,7 +157,13 @@ impl Decision {
             return Err(DecError::InvalidRule { param: "r" });
         }
         // Both ways: also a decision that is rebuilt from a record cannot state a verdict here.
-        let unreleased = basis.as_ref().is_some_and(EvidenceBasis::is_unreleased);
+        // No release of a program makes a place of a scan decidable, so that reason goes first.
+        let sampled = basis.as_ref().is_some_and(EvidenceBasis::is_sampled);
+        // A project can know it from elsewhere than the statement, such as from the model that is bound, so this outcome
+        // needs no mark.
+        let is_sampled = outcome == Outcome::NotDecidable(NotDecidableReason::SampledOnly);
+        mismatch(!sampled || exempt || is_sampled, "sampled_only")?;
+        let unreleased = !is_sampled && basis.as_ref().is_some_and(EvidenceBasis::is_unreleased);
         mismatch(
             (unreleased && !exempt) == (outcome == Outcome::NotDecidable(NotDecidableReason::KernelUnreleased)),
             "kernel_unreleased",
@@ -164,7 +176,7 @@ impl Decision {
                     && rule.is_some_and(|r| r.pdf_source() != PdfSource::NotUsed),
                 "pdf_unavailable",
             )?,
-            Outcome::NotDecidable(NotDecidableReason::KernelUnreleased) => {}
+            Outcome::NotDecidable(NotDecidableReason::KernelUnreleased | NotDecidableReason::SampledOnly) => {}
             Outcome::NotDecidable(NotDecidableReason::RuleMissing | NotDecidableReason::LabelOnly) => {}
         }
         Ok(Decision { rule: rule.map(DecisionRule::rule_ref), outcome, basis })

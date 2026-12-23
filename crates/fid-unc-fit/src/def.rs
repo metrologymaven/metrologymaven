@@ -1,8 +1,8 @@
 //! The definitions of the commands.
 
 use fid_canon::CValue;
-use fid_fit_cmd::defs::{angle, described, digest, id, length, object, ratio, saying, strs, MAX_GIVEN};
-use fid_fit_cmd::{num, obj, text};
+use fid_fit_cmd::defs::{angle, described, digest, id, length, object, ratio, saying, strs, three, MAX_GIVEN};
+use fid_fit_cmd::{num, nums, obj, text};
 use fid_registry::{CommandDef, DefError};
 
 fn bounded(schema: CValue, [low, high]: [f64; 2]) -> CValue {
@@ -108,7 +108,12 @@ fn pair_result(own: Vec<(&'static str, CValue)>, required: &[&'static str]) -> C
         ("assumptions", list("What the model takes for granted. Read it before you use the model.")),
         ("doubts", list("What speaks against what was stated.")),
         ("interpretation", described("string", "provisional: no uncertainty expert has reviewed these rules.")),
-        ("map", list("What to give unc.bind_model@1 as map: the distance or the angle is the measured value.")),
+        (
+            "map",
+            list(
+                "What to give unc.bind_model@1 as map: the distance, the angle or the deviation is the measured value.",
+            ),
+        ),
         ("model", described("string", "The text of the model, for unc.create_model@1.")),
         ("model_digest", digest("SHA-256 of the model.")),
         ("reference", described("string", "What to give unc.bind_model@1 as model, once it is stored.")),
@@ -312,6 +317,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             cmm_result(),
         ),
         command(
+            "unc.derive_place_model",
+            "Make the uncertainty model of a deviation on a scan",
+            "Makes the Uncertainty Model of the deviation along the normal at one place of a scan from what somebody states: the noise there, the uncertainty of the alignment and of a registration, whose shift and turn it carries to the place, and the errors of scanner and surface. Refused if the alignment is not stated, or whether there was a registration, with where to find the numbers. Returns the text of the model and how to bind it. Nothing is stored. The model is for one scan and one alignment.",
+            place_params(),
+            place_result(),
+        ),
+        command(
             "unc.compute_stack",
             "Add up a chain of tolerances",
             "Adds up a chain of dimensions with their tolerances, for example the gap that is left between parts, by worst case, by root sum of squares and by random trials side by side, says what each of them assumes and which dimension matters most, and with limits how many of the sums lie outside. Nothing is stored.",
@@ -321,6 +333,50 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     ]
     .into_iter()
     .collect()
+}
+
+fn place_params() -> CValue {
+    let about = |d: &str| three(length(), d);
+    let turned = |d: &str| three(angle(), d);
+    let which = |d: &str| matching("^[^\\x00-\\x1f]{1,200}$", d);
+    let choice = |all: &[&str], d: &str| obj([("type", text("string")), ("enum", strs(all)), ("description", text(d))]);
+    object(
+        &["alignment", "name", "normal", "place", "scan"],
+        vec![
+            ("alignment", which("Which alignment placed the scan, as you call it. It is written down and not looked up. The model is for this one only.")),
+            ("centre", about("Where the shift and the turn of the alignment are independent, along the axes of the frame of the nominal geometry; for a best fit about the centre of the points that were aligned. A wrong centre gives a wrong uncertainty without a word.")),
+            ("name", matching("^[a-z0-9][a-z0-9-]{0,63}$", "The name of the new model, for example door-p17.")),
+            ("normal", three(ratio(), "The direction of the surface there, along which the deviation is. Any length but zero.")),
+            ("place", about("The place on the nominal geometry. The model is for this place only: a turn counts more the farther a place is from the centre.")),
+            // The handler says what is missing, that it is not zero and where a person finds it.
+            ("registration", choice(&["none", "stated"], "Whether the scan was put together from several views. none: it is one view. stated: with registration_centre, registration_shift and registration_turn, for one registration; add the squares of several one after the other first. It has to be said, because it is not zero.")),
+            ("registration_centre", about("The same as centre for the registration, also along the axes of the nominal geometry and not of the scanner.")),
+            ("registration_shift", about("The same as shift for the registration.")),
+            ("registration_turn", turned("The same as turn for the registration.")),
+            ("scan", which("Which scan, as you call it. It is written down and not looked up. The model is for this one only.")),
+            ("semver", matching("^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$", "The version of the new model, 1.0.0 if left out. A changed model needs a new one.")),
+            ("shift", about("The standard uncertainty of the position of the aligned scan along each axis, at centre. Without it there is no model, because it is not zero. Scan and align the same part again from the start, ten times or more, and take the standard deviations; with fewer the uncertainty is too small. Aligning the same scan again shows nothing, and the residual of a fit is no uncertainty.")),
+            ("turn", turned("The standard uncertainty of its direction about each axis.")),
+            ("u_noise", uncertainty("The standard uncertainty of the deviation at this place from the scan alone, for example the scatter of the points about a flat piece. Not divided by their number, unless their errors are independent. An error limit of a datasheet is no standard uncertainty: divide a plus-minus limit by 1.73; one with a length in it needs the length put in first.")),
+            ("u_scanner", uncertainty("The standard uncertainty of the scanner over its volume, which neighbouring points share. A datasheet has it as sphere spacing or length error, a limit that is divided by 1.73. If left out, the answer says that it is not in the model.")),
+            ("u_surface", uncertainty("The standard uncertainty from the surface, such as the thickness of a layer of spray. If left out, the answer says that it is not in the model.")),
+        ],
+    )
+}
+
+fn place_result() -> CValue {
+    let part = |d: &str| saying(length(), d);
+    let own = vec![
+        ("lever", part("How far the place is from the centre of the alignment.")),
+        ("registration_lever", part("How far it is from that of the registration. Missing without one.")),
+        ("u_alignment", part("The part of the alignment in the standard uncertainty of the deviation.")),
+        ("u_deviation", part("The standard uncertainty of the deviation from this model.")),
+        ("u_noise", part("The part of the noise.")),
+        ("u_registration", part("The part of the registration. Missing without one.")),
+        ("u_scanner", part("The part of the scanner, if it was given.")),
+        ("u_surface", part("The part of the surface, if it was given.")),
+    ];
+    pair_result(own, &["lever", "u_alignment", "u_deviation", "u_noise"])
 }
 
 /// A length or an angle with its unit, as a person types it.
@@ -351,6 +407,22 @@ fn example(id: &str) -> CValue {
                 ("tilt_second", typed("0.00001", "rad")),
             ],
         ),
+        "unc.derive_place_model" => {
+            let each = |value: &str, unit: &str| CValue::Arr(vec![typed(value, unit); 3]);
+            let at = |x: &str| CValue::Arr([x, "0", "0"].map(|v| typed(v, "mm")).to_vec());
+            obj([
+                ("alignment", text("best-fit-1")),
+                ("centre", at("0")),
+                ("name", text("door-p17")),
+                ("normal", nums(&[0.0, 0.0, 1.0])),
+                ("place", at("200")),
+                ("registration", text("none")),
+                ("scan", text("door-scan-3")),
+                ("shift", each("0.005", "mm")),
+                ("turn", each("0.003", "deg")),
+                ("u_noise", typed("0.01", "mm")),
+            ])
+        }
         "unc.compute_stack" => obj([
             ("chain", text("+ housing 50 +0.2 -0; - ring 20 +-0.1; - shaft 29.5 +-0.1")),
             ("lower", text("0.2")),

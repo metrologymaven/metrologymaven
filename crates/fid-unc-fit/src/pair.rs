@@ -241,7 +241,13 @@ impl Asked {
         let same = sides.0.points.is_some() && sides.0.points == sides.1.points;
         let doubts = if same && self.correlation == 0.0 { vec![SAME_POINTS.to_owned()] } else { Vec::new() };
         let map = parts.iter().map(|p| format!("{}:{}", p.id, if p.id == FIRST { "value" } else { "model" }));
-        Ok(Answer { map: map.collect(), model, assumptions: vec![linked, ONLY_FEATURES], doubts, numbers: Vec::new() })
+        Ok(Answer {
+            map: map.collect(),
+            model,
+            assumptions: vec![linked.to_owned(), ONLY_FEATURES.to_owned()],
+            doubts,
+            numbers: Vec::new(),
+        })
     }
 }
 
@@ -253,7 +259,7 @@ pub struct Answer {
     /// What each of its inputs gets.
     pub map: Vec<String>,
     /// What it takes for granted.
-    pub assumptions: Vec<&'static str>,
+    pub assumptions: Vec<String>,
     /// What speaks against what was stated.
     pub doubts: Vec<String>,
     /// The numbers of the answer by their names.
@@ -263,9 +269,8 @@ pub struct Answer {
 impl Answer {
     pub(crate) fn to_value(&self) -> Result<CValue, BusError> {
         let model = String::from_utf8(self.model.canonical_json().to_vec()).map_err(|_| internal("the model"))?;
-        let list = |items: &[&str]| CValue::Arr(items.iter().map(|t| text(t)).collect());
         let mut out = obj([
-            ("assumptions", list(&self.assumptions)),
+            ("assumptions", CValue::Arr(self.assumptions.iter().map(|a| text(a)).collect())),
             ("doubts", CValue::Arr(self.doubts.iter().map(|d| text(d)).collect())),
             ("interpretation", text("provisional")),
             ("map", CValue::Arr(self.map.iter().map(|m| text(m)).collect())),
@@ -338,9 +343,9 @@ pub fn derive_distance_model(
             )))
         }
     };
-    let part = |id, u, factor| Part { id, u, unit: UnitCode::Metre, factor };
+    let part = |id, u, factor| Part { id, kind: "length", u, unit: UnitCode::Metre, factor };
     let mut parts = vec![part(FIRST, u_first, 1.0), part(SECOND, u_second, -1.0)];
-    parts.extend(used.map(|u| Part { id: TILT, u, unit: UnitCode::Radian, factor: lever }));
+    parts.extend(used.map(|u| Part { id: TILT, kind: "angle", u, unit: UnitCode::Radian, factor: lever }));
     let u = spread(u_first, u_second, asked.correlation, lever * used.unwrap_or(0.0)).map_err(numeric)?;
     // Between points an error across the line counts once they are close. The distance from a plane has no such part.
     let loose = if to_plane { 0.0 } else { spread(u_first, u_second, 0.0, 0.0).map_err(numeric)? };
@@ -372,12 +377,12 @@ pub fn derive_distance_model(
     }
     let mut answer = asked.answer(DERIVE_DISTANCE_MODEL, author, (&first, &second), &parts, UnitCode::Metre)?;
     if used.is_some() {
-        answer.assumptions.push(CENTRE);
+        answer.assumptions.push(CENTRE.to_owned());
     } else if to_plane {
-        answer.assumptions.push(NO_TILT);
+        answer.assumptions.push(NO_TILT.to_owned());
     }
     if let Some(apart) = between_planes {
-        answer.assumptions.push(AT_FIRST);
+        answer.assumptions.push(AT_FIRST.to_owned());
         // Over the ten millimetres that the points of the next measurement may lie elsewhere, or between the two
         // places where the two planes were measured.
         let over = if lever > 0.01 { lever } else { 0.01 };
@@ -424,7 +429,7 @@ pub fn derive_angle_model(
             if mixed { "0 or 90 degrees between a line and a plane" } else { "0" }
         )));
     }
-    let part = |id, u, factor| Part { id, u, unit: UnitCode::Radian, factor };
+    let part = |id, u, factor| Part { id, kind: "angle", u, unit: UnitCode::Radian, factor };
     let parts = [part(FIRST, t_first, 1.0), part(SECOND, t_second, -1.0)];
     let mut answer = asked.answer(DERIVE_ANGLE_MODEL, author, (&first, &second), &parts, UnitCode::Radian)?;
     if square {

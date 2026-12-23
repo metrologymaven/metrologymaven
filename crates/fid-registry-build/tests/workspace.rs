@@ -158,6 +158,7 @@ fn geo_frame_alone_still_refuses_the_domain_kinds() {
         unknown("unc.derive_angle_model", "/params_schema/properties/correlation/x-quantity"),
         unknown("unc.derive_circle_model", "/result_schema/properties/factor/x-quantity"),
         unknown("unc.derive_distance_model", "/params_schema/properties/correlation/x-quantity"),
+        unknown("unc.derive_place_model", "/params_schema/properties/normal/items/x-quantity"),
         unknown("view.pick_point", "/result_schema/properties/uv/items/x-quantity"),
         unknown("view.resolve_lasso", "/params_schema/properties/polygon/items/items/x-quantity"),
         unknown("view.resolve_lasso", "/params_schema/properties/radius/x-quantity"),

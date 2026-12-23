@@ -259,11 +259,18 @@ pub struct InForce {
     /// attached to the result, and what the results file claims. The last one is not enough: a second small one after
     /// a small one would hide the large one before it.
     pub replaced: Option<UncertaintyStatement>,
+    /// This or any other uncertainty of the result was calculated for a place of a scan. It stays one, whatever
+    /// uncertainty is used (D-130).
+    pub of_place: bool,
 }
 
 /// The standard uncertainty that a statement gives or that its `U` and `k` stand for.
 fn standard(s: &UncertaintyStatement) -> Option<f64> {
     s.u_std().or_else(|| s.expanded().map(|e| e.value / e.k))
+}
+
+fn sampled(s: &UncertaintyStatement) -> bool {
+    s.marks().contains(&Mark::SampledOnly)
 }
 
 /// The largest of `others` in the unit of `now`, without `now` itself and without `shown`, which stand beside it anyway.
@@ -291,7 +298,16 @@ impl InForce {
     /// A statement beside `earlier`, the others of the same result or characteristic.
     pub(crate) fn attached(statement: UncertaintyStatement, earlier: &[UncertaintyStatement]) -> InForce {
         let replaced = largest(&statement, &[], earlier.iter());
-        InForce { statement, coverage_p: None, k_assumed: false, not_used: None, declared_not_used: None, replaced }
+        let of_place = earlier.iter().chain([&statement]).any(sampled);
+        InForce {
+            statement,
+            coverage_p: None,
+            k_assumed: false,
+            not_used: None,
+            declared_not_used: None,
+            replaced,
+            of_place,
+        }
     }
 
     /// Whether this uncertainty is less than half of one that it goes before: more than a new evaluation usually
@@ -302,15 +318,18 @@ impl InForce {
         standard(&self.statement).is_some_and(|u| others.any(|other| 2.0 * u < other))
     }
 
-    /// The sentence for [`Self::much_smaller`], and one for a length that no machine measures that well.
+    /// That it belongs to one place of one scan, the sentence for [`Self::much_smaller`], and one for a length that no machine measures that well.
     pub fn warnings(&self) -> Vec<String> {
         let smaller = self.much_smaller().then(|| MUCH_SMALLER_TEXT.to_owned());
         let expanded = self.statement.expanded().map(|e| e.value).or_else(|| self.statement.u_std().map(|u| 2.0 * u));
         let length = expanded.filter(|_| self.statement.unit() == Some(UnitCode::Metre.as_str()));
-        smaller.into_iter().chain(length.and_then(|u| fid_kunc::plain::too_small(u, None))).collect()
+        let place = self.of_place.then(|| ONE_PLACE.to_owned());
+        place.into_iter().chain(smaller).chain(length.and_then(|u| fid_kunc::plain::too_small(u, None))).collect()
     }
 }
 
+/// What [`InForce::warnings`] says of a place of a scan.
+const ONE_PLACE: &str = "This result is of a place of a scan: its uncertainty is of one place of one scan with one alignment. After a new scan or a new alignment it is out of date: make a new model and evaluate it again.";
 /// What [`InForce::warnings`] says.
 const MUCH_SMALLER_TEXT: &str = "This uncertainty is less than half of another one of the same result, which is shown with who stated it. Look at why before you rely on it.";
 
@@ -376,10 +395,12 @@ impl Declarations {
     /// one place that says so: who takes the statement alone leaves out what it replaced.
     pub fn in_force(&self, result: &ResultFacts) -> Result<InForce, UecError> {
         // What a program that is not released calculated decides nothing, so it is no reason to pass over what somebody
-        // states (D-108 rule 4).
-        let evaluated = |s: &UncertaintyStatement| {
-            s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !s.marks().contains(&Mark::KernelUnreleased)
+        // states (D-108 rule 4). That it is of a place of a scan stays true whatever is stated beside it (D-130).
+        let decides_nothing_yet = |s: &UncertaintyStatement| {
+            s.marks().contains(&Mark::KernelUnreleased) && !s.marks().contains(&Mark::SampledOnly)
         };
+        let evaluated =
+            |s: &UncertaintyStatement| s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !decides_nothing_yet(s);
         let declared = self.get(&result.characteristic.id);
         let own = result.statement.as_ref();
         let mut out = InForce {
@@ -392,6 +413,7 @@ impl Declarations {
             not_used: None,
             declared_not_used: None,
             replaced: None,
+            of_place: result.earlier.iter().chain(own).any(sampled),
         };
         if let Some(declared) = declared {
             if own.is_some_and(evaluated) {

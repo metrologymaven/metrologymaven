@@ -2,7 +2,8 @@
 
 use super::event::check_map;
 use super::event::{
-    foreign, mixes, name_of, output_index, used_twice, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES,
+    foreign, mixes, name_of, of_place, output_index, used_twice, BindingEvent, Bound, ModelBindings, Path,
+    MAX_EVENT_BYTES,
 };
 use super::BindError;
 use crate::model_store::command::branch_allowed;
@@ -275,6 +276,16 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
     }
     let unknown = own.iter().chain(others.values()).filter(|c| c.quantity.is_none()).map(|c| c.id.clone());
     let units_unchecked: BTreeSet<String> = unknown.collect();
+    if of_place(&model) {
+        let another = match own.as_slice() {
+            [one] => ctx.bindings.other_of(&stored.model_ref.digest, &one.id).map(|o| (one.id.clone(), o.to_owned())),
+            [one, two, ..] => Some((two.id.clone(), one.id.clone())),
+            [] => None,
+        };
+        if let Some((characteristic, other)) = another {
+            return Err(BindError::OnePlaceOnly { characteristic, other });
+        }
+    }
     let same = |b: &Bound| b.model == stored.model_ref && *b.map == map;
     if own.iter().all(|c| ctx.bindings.get(&c.id).is_some_and(same)) {
         return Err(BindError::BindingUnchanged);

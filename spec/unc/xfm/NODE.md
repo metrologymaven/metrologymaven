@@ -76,5 +76,6 @@ Alternatives considered:
 |---|---|---|---|
 | UNC.XFM.TCOV | Transform parameter covariance | 001 005 006 | SA.UNC.03 |
 | UNC.XFM.APPLY | Propagating transform covariance into transformed points and features (leaf) | 002 | SA.UNC.03 |
+| UNC.XFM.PLACE | Uncertainty Model of the deviation at one place of a scan (leaf) | 002 | none |
 | UNC.XFM.CHAIN | Covariance along chained transforms | 003 | SA.UNC.03 |
 | UNC.XFM.FIELD | Monte Carlo spatial uncertainty fields | 004 006 | SA.UNC.02 |

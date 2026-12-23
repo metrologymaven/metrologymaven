@@ -267,10 +267,13 @@ fn ac4_not_decidable_requires_a_reason_at_the_parse_boundary() {
     assert_eq!(Outcome::from_wire("CONFORMS", Some("u_missing")), Err(DecError::UnexpectedReason));
     assert_eq!(Outcome::from_wire("conforms", None), Err(DecError::UnknownOutcome));
     assert_eq!(Outcome::from_wire("PASS", None), Err(DecError::UnknownOutcome));
-    // REQ-002: exactly four values and five reasons, the last one by D-108.
+    // REQ-002: exactly four values and six reasons, the last two by D-108 and D-130.
     assert_eq!(Outcome::WIRE, ["CONFORMS", "NONCONFORMS", "INDETERMINATE", "NOT_DECIDABLE"]);
     let reasons: Vec<&str> = NotDecidableReason::ALL.iter().map(|r| r.wire()).collect();
-    assert_eq!(reasons, ["u_missing", "rule_missing", "pdf_unavailable", "label_only", "kernel_unreleased"]);
+    assert_eq!(
+        reasons,
+        ["u_missing", "rule_missing", "pdf_unavailable", "label_only", "kernel_unreleased", "sampled_only"]
+    );
     assert_eq!(Outcome::NotDecidable(NotDecidableReason::LabelOnly).to_string(), "NOT_DECIDABLE(label_only)");
     assert!(Outcome::Conforms.is_decided() && Outcome::Nonconforms.is_decided());
     assert!(!Outcome::Indeterminate.is_decided());
@@ -405,6 +408,23 @@ fn decision_outcomes_must_fit_rule_and_basis() {
     for basis in [Some(&u), Some(&u0), None] {
         assert_eq!(check(Some(simple), nd(NotDecidableReason::KernelUnreleased), basis), mismatch("kernel_unreleased"));
     }
+    // D-130: the same for a place of a scan, whether the program is released or not.
+    for marks in
+        [vec![fid_kunc::Mark::SampledOnly], vec![fid_kunc::Mark::KernelUnreleased, fid_kunc::Mark::SampledOnly]]
+    {
+        let mut parts = statement("uec1_lpu_marks").to_parts();
+        parts.marks = marks;
+        let place = EvidenceBasis::of(&UncertaintyStatement::new(parts).unwrap()).unwrap();
+        for o in [Outcome::Conforms, Outcome::Nonconforms, Outcome::Indeterminate] {
+            assert_eq!(check(Some(simple), o, Some(&place)), mismatch("sampled_only"), "{o}");
+        }
+        assert_eq!(check(Some(simple), nd(NotDecidableReason::SampledOnly), Some(&place)), None);
+        assert_eq!(check(Some(label), nd(NotDecidableReason::LabelOnly), Some(&place)), None);
+    }
+    // A project knows it also from the model that is bound to a characteristic.
+    assert_eq!(check(Some(simple), nd(NotDecidableReason::SampledOnly), Some(&u)), None);
+    assert_eq!(check(Some(simple), nd(NotDecidableReason::SampledOnly), Some(&marked)), None);
+    assert_eq!(check(Some(label), nd(NotDecidableReason::SampledOnly), Some(&u)), mismatch("label_only"));
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), Some(&u0)), None);
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), None), None);
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), Some(&u)), mismatch("u_missing"));

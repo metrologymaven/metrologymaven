@@ -27,7 +27,7 @@ const MAP: &str = r#"{"schema":"colmap@1","id":"example.results","version":"1.0.
 {"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false},{"field":"nominal","header":"nominal","required":false}]}"#;
 
 /// A coordinate, and two deviations from a nominal length.
-const FILE: &str = "characteristic_id;actual;unit;lsl;usl;nominal\nX1;-300.001;mm;-301;-299;-300\nX2;0.004;mm;-0.005;0.005;\nX3;0.004;mm;0.001;0.005;300\nX4;0.004;mm;-0.005;;\nX5;300.001;mm;-0.01;0.01;300\nX6;20000.001;mm;19999;20001;20000\n";
+const FILE: &str = "characteristic_id;actual;unit;lsl;usl;nominal\nX1;-300.001;mm;-301;-299;-300\nX2;0.004;mm;-0.005;0.005;\nX3;0.004;mm;0.001;0.005;300\nX4;0.004;mm;-0.005;;\nX5;300.001;mm;-0.01;0.01;300\nX6;20000.001;mm;19999;20001;20000\nX7;300.001;mm;-0.01;0.01;\n";
 
 fn s(t: &str) -> CValue {
     CValue::Str(t.into())
@@ -855,8 +855,13 @@ fn from_a_datasheet_to_the_uncertainty_of_a_length() {
     near(number(&made, &["limit"]), limit(300.0), 1e-12);
     near(number(&made, &["u"]), u(300.0), 1e-12);
     let terms = texts(&made, "terms");
-    assert!(terms.len() == 2 && terms[1].contains("ISO 10360-2:2009, 3.6") && terms[1].contains("provisional"));
-    assert!(terms[0].contains("at 100 mm the length error is +-0.0018 mm"), "{terms:?}");
+    assert!(
+        terms.len() == 3
+            && terms[2].contains("a standard uncertainty of 0.0002 mm")
+            && terms[1].contains("ISO 10360-2:2009, 3.6")
+            && terms[1].contains("provisional")
+    );
+    assert!(terms[0].contains("at 100 mm the length error is +-0.0018 mm and at 1000 mm +-0.004503 mm"), "{terms:?}");
     assert!(texts(&made, "doubts").is_empty());
 
     std::fs::write(p.0.join("map.json"), MAP).unwrap();
@@ -905,6 +910,15 @@ fn a_datasheet_that_says_too_little_is_refused() {
     let coarse = p.done(false, CMM, &datasheet("0.02 + L/50000 mm", "length", &[]));
     assert!(texts(&coarse, "terms")[0].contains("at 100 mm the length error is +-0.022 mm"), "{coarse:?}");
     assert!(texts(&coarse, "doubts").is_empty());
+    // The growth alone in the wrong unit is hardly seen at 100 mm, and a repeatability in mm not at all.
+    let doubts = |e0: &str, repeat: f64| {
+        let mut ask = datasheet(e0, "length", &[]);
+        ask.iter_mut().filter(|(k, _)| *k == "u_repeat").for_each(|(_, v)| *v = n(repeat));
+        texts(&p.done(false, CMM, &ask), "doubts").join(" ")
+    };
+    assert!(doubts("1.5 + L/333000 um", 2e-7).contains("grows by only 0.000003003 mm for each metre"));
+    assert!(doubts("1.5 + L/333 um", 2e-4).contains("A repeatability of 0.2 mm is a lot"));
+    assert_eq!(doubts("1.5 + L/333 um", 2e-7), "");
     let fine = p.done(false, CMM, &datasheet("0.2 + L/50000 um", "diameter", &[("p_size", n(1.9e-9))]));
     let doubts = texts(&fine, "doubts").join(" ");
     assert!(doubts.contains("A length error of 0.0002") && doubts.contains("A size error of 0.0000019 mm"), "{doubts}");
@@ -933,7 +947,7 @@ fn a_datasheet_that_says_too_little_is_refused() {
     p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
     let bind = [
         ("model", member("reference")),
-        ("chars", CValue::Arr(["X1", "X2", "X3", "X4", "X5"].map(s).to_vec())),
+        ("chars", CValue::Arr(["X1", "X2", "X3", "X4", "X5", "X7"].map(s).to_vec())),
         ("map", member("map")),
     ];
     p.done(true, "unc.bind_model@1", &bind);
@@ -944,6 +958,8 @@ fn a_datasheet_that_says_too_little_is_refused() {
     }
     // The whole length, with its tolerances as deviations. Every answer says what the value is taken for.
     assert!(texts(&made, "assumptions").iter().any(|a| a.contains("the whole length")));
+    // Without a nominal value the limits are known for deviations because the value is far outside them.
+    p.done(false, "unc.propagate_auto@1", &[("result", s("X7")), ("seed", n(7.0))]);
     let got = p.done(false, "unc.propagate_auto@1", &[("result", s("X5")), ("seed", n(7.0))]);
     let u = |a: f64| ((a * a + 1.9 * 1.9) / 3.0 + 0.04).sqrt() * 1e-6;
     near(number(&got, &["uncertainty", "u_std"]), ((1.5 + 300.0 / 333.0_f64).powi(2) / 3.0 + 0.04).sqrt() * 1e-6, 0.01);
@@ -1008,4 +1024,266 @@ fn a_stack_is_added_up_from_the_command_line() {
     let def = defs.iter().find(|d| d.id == "unc.compute_stack").unwrap();
     assert!(conforms(&def.result_schema, &made), "{made:?}");
     assert_eq!(journal_headers(&p.0.join("p")).len(), before);
+}
+
+// ------------------------------------------------------------------ one place of a scan (UNC.XFM.PLACE)
+
+const PLACE: &str = "unc.derive_place_model@1";
+const CENTRE: V3 = [0.5, -0.2, 0.1];
+
+type V3 = [f64; 3];
+type Asked = Vec<(&'static str, CValue)>;
+
+/// A place of a scan that is one view, with the shift and turn of its alignment.
+fn place(at: V3, normal: V3, shift: V3, turn: V3) -> Asked {
+    let mut out = vec![("name", s("door")), ("place", nums(&at)), ("normal", nums(&normal)), ("centre", nums(&CENTRE))];
+    out.extend([("shift", nums(&shift)), ("turn", nums(&turn)), ("u_noise", n(1e-5))]);
+    out.extend([("scan", s("scan-3")), ("alignment", s("fit-1")), ("registration", s("none"))]);
+    out
+}
+
+fn with(ask: Asked, more: &[(&'static str, CValue)]) -> Asked {
+    let mut out: Asked = ask.into_iter().filter(|(k, _)| more.iter().all(|(m, _)| m != k)).collect();
+    out.extend(more.iter().filter(|(_, v)| *v != CValue::Null).cloned());
+    out
+}
+
+fn registered(centre: V3, shift: V3, turn: V3) -> Asked {
+    vec![
+        ("registration", s("stated")),
+        ("registration_centre", nums(&centre)),
+        ("registration_shift", nums(&shift)),
+        ("registration_turn", nums(&turn)),
+    ]
+}
+
+/// AC-1.
+#[test]
+fn a_turn_counts_with_its_distance() {
+    let p = Project::new("place-chain");
+    let ask = place([0.7, -0.2, 0.1], [0.0, 0.0, 4.0], [5e-6; 3], [5e-5; 3]);
+    let made = p.done(false, PLACE, &ask);
+    near(number(&made, &["u_alignment"]), 125f64.sqrt() * 1e-6, 1e-9);
+    near(number(&made, &["u_deviation"]), 1.5e-5, 1e-9);
+    near(number(&made, &["lever"]), 0.2, 1e-12);
+    assert_eq!(texts(&made, "map"), ["noise:value", "shift_z:model", "turn_y:model"]);
+    assert!(texts(&made, "doubts").is_empty());
+    let said = texts(&made, "assumptions").join(" ");
+    for words in [
+        "for the place 700.000, -200.000, 100.000 mm with the normal 0.0000, 0.0000, 1.0000",
+        "scan scan-3 and the alignment fit-1 only",
+        "at this one place",
+        "fewer than ten repetitions",
+        "500.000, -200.000, 100.000 mm, 200.000 mm from the place",
+        "frame of the nominal geometry",
+        "one view",
+        "(u_scanner)",
+        "(u_surface)",
+    ] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+
+    std::fs::write(p.0.join("map.json"), MAP).unwrap();
+    std::fs::write(
+        p.0.join("one.csv"),
+        "characteristic_id;actual;unit;lsl;usl\nP17;0.12;mm;-0.5;0.5\nP18;0.12;mm;-0.5;0.5\n",
+    )
+    .unwrap();
+    let import = [
+        ("source", s("root:in/one.csv")),
+        ("map", s("root:in/map.json")),
+        ("source_software", s("Other scanner")),
+        ("source_version", s("1")),
+        ("create_missing", CValue::Bool(true)),
+    ];
+    p.done(false, "import.results_csv@1", &import);
+    let member = |k: &str| if let CValue::Obj(o) = &made { o[k].clone() } else { panic!() };
+    p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
+    let bind = |chars: &[&str]| {
+        let chars = CValue::Arr(chars.iter().map(|c| s(c)).collect());
+        [("model", member("reference")), ("chars", chars), ("map", member("map"))]
+    };
+    // REQ-008: the place farther out would get the uncertainty of this one.
+    let why = p.refused_by("unc.bind_model@1", &bind(&["P17", "P18"]));
+    assert!(why.contains("one_place_only") && why.contains("P18"), "{why}");
+    p.done(true, "unc.bind_model@1", &bind(&["P17"]));
+    let why = p.refused_by("unc.bind_model@1", &bind(&["P18"]));
+    assert!(why.contains("one_place_only") && why.contains("P18"), "{why}");
+    let got = p.done(false, "unc.propagate_auto@1", &[("result", s("P17")), ("seed", n(7.0))]);
+    near(number(&got, &["uncertainty", "U"]), 3e-5, 1e-9);
+    assert_eq!(number(&got, &["y"]), 1.2e-4);
+    assert!(texts(&got, "held_back_by").contains(&"sampled_only".to_owned()), "{got:?}");
+    // At the centre no turn reaches the place, and the evaluation says the same.
+    let entries = || journal_headers(&p.0.join("p")).len();
+    let before = entries();
+    let centre =
+        p.done(false, PLACE, &with(place(CENTRE, [0.0, 0.0, 1.0], [5e-6; 3], [5e-5; 3]), &[("name", s("mid"))]));
+    assert_eq!(entries(), before, "nothing is stored");
+    assert_eq!(texts(&centre, "map"), ["noise:value", "shift_z:model"]);
+    let own = |k: &str| if let CValue::Obj(o) = &centre { o[k].clone() } else { panic!() };
+    p.done(false, "unc.create_model@1", &[("inline", own("model"))]);
+    let of_p18 = [("model", own("reference")), ("chars", CValue::Arr(vec![s("P18")])), ("map", own("map"))];
+    p.done(true, "unc.bind_model@1", &of_p18);
+    // It has no turn in it, and is for one place all the same. The refusal names both and what to do after a mistake.
+    let of_p17 = [("model", own("reference")), ("chars", CValue::Arr(vec![s("P17")])), ("map", own("map"))];
+    let why = p.refused_by("unc.bind_model@1", &of_p17);
+    assert!(["one_place_only", "/P17 and for ", "/P18", "another semver"].iter().all(|w| why.contains(w)), "{why}");
+    let at_centre = p.done(false, "unc.propagate_auto@1", &[("result", s("P18")), ("seed", n(7.0))]);
+    assert!(texts(&at_centre, "advice").join(" ").contains("one scan at one place"), "{at_centre:?}");
+    // Every evaluation says that the model is of one scan and one alignment.
+    assert_eq!(fid_unc_fit::place::POSE_KINDS, fid_unc::inputs::POSE_KINDS);
+    let advice = texts(&got, "advice").join(" ");
+    assert!(advice.contains("um:door@1.0.0 has the uncertainty of one alignment of one scan at one place"), "{advice}");
+    assert!(!advice.contains("unc.op.product") && !advice.contains("an arm"), "{advice}");
+    let defs = fid_unc_fit::command_defs().unwrap();
+    let def = defs.iter().find(|d| d.id == "unc.derive_place_model").unwrap();
+    assert!(conforms(&def.result_schema, &made), "{made:?}");
+
+    // The registration has a centre of its own, and what else is stated adds up.
+    let more = [
+        registered([0.7, -0.2, 0.0], [0.0, 0.0, 8e-6], [3e-5; 3]),
+        vec![("u_scanner", n(1.2e-5)), ("u_surface", n(4e-6))],
+    ];
+    let whole = p.done(false, PLACE, &with(ask, &more.concat()));
+    near(number(&whole, &["registration_lever"]), 0.1, 1e-12);
+    near(number(&whole, &["u_registration"]), 8e-6, 1e-9);
+    near(number(&whole, &["u_deviation"]), (225.0 + 64.0 + 144.0 + 16.0_f64).sqrt() * 1e-6, 1e-9);
+    assert!(conforms(&def.result_schema, &whole), "{whole:?}");
+    let said = texts(&whole, "assumptions").join(" ");
+    assert!(!said.contains("one view") && !said.contains("Not stated"), "{said}");
+    assert!(
+        said.contains("the registration turns about 700.000, -200.000, 0.000 mm, 100.000 mm from the place"),
+        "{said}"
+    );
+    let [doubt] = texts(&whole, "doubts").try_into().unwrap();
+    assert!(doubt.starts_with("registration_shift_x, registration_shift_y: stated to be known exactly"), "{doubt}");
+    assert!(texts(
+        &p.done(false, "unc.validate_model@1", &[("inline", s(&text_at(&whole, &["model"]).unwrap()))]),
+        "findings"
+    )
+    .is_empty());
+}
+
+/// `q` turned about the vector `r` by its length and shifted by `t`.
+fn turned(q: V3, r: V3, t: V3) -> V3 {
+    let angle = dot(r, r).sqrt();
+    let a = r.map(|x| x / angle);
+    let across = [a[1] * q[2] - a[2] * q[1], a[2] * q[0] - a[0] * q[2], a[0] * q[1] - a[1] * q[0]];
+    let (sin, cos) = angle.sin_cos();
+    [0, 1, 2].map(|k| q[k] * cos + across[k] * sin + a[k] * dot(a, q) * (1.0 - cos) + t[k])
+}
+
+/// AC-2: the part is shifted and turned at random, first by the registration and then by the alignment, as whole
+/// rotations. The spread is that of the model, and the interval holds the true deviation as often as it says.
+#[test]
+fn the_interval_holds_the_true_deviation() {
+    const DRAWS: usize = 10_000;
+    let p = Project::new("place-trials");
+    let mut draws = Draws(11);
+    for (at, normal, view) in [
+        ([0.9, 0.3, -0.4], [2.0 / 3.0, -1.0 / 3.0, 2.0 / 3.0], [0.4, 0.4, 0.0]),
+        ([0.5, -0.2, 0.1], [0.0, 1.0, 0.0], [2.0, -0.2, 0.1]),
+    ] {
+        let (shift, turn) = ([5e-6, 2e-5, 1e-5], [3e-5, 1e-5, 6e-5]);
+        let (first_shift, first_turn) = ([1e-5, 1e-5, 3e-5], [2e-5, 4e-5, 1e-5]);
+        let ask = with(place(at, normal, shift, turn), &registered(view, first_shift, first_turn));
+        let u = number(&p.done(false, PLACE, &ask), &["u_deviation"]);
+        let mut errors = Vec::new();
+        for _ in 0..DRAWS {
+            let mut here = at;
+            for (centre, shift, turn) in [(view, first_shift, first_turn), (CENTRE, shift, turn)] {
+                let [r, t] = draws.two(1.0, 1.0, 0.0);
+                let q = [0, 1, 2].map(|k| here[k] - centre[k]);
+                let q = turned(q, [0, 1, 2].map(|k| r[k] * turn[k]), [0, 1, 2].map(|k| t[k] * shift[k]));
+                here = [0, 1, 2].map(|k| q[k] + centre[k]);
+            }
+            errors.push(1e-5 * draws.normal() + (0..3).map(|k| normal[k] * (here[k] - at[k])).sum::<f64>());
+        }
+        near(deviation(&errors), u, 0.03);
+        let held = errors.iter().filter(|e| e.abs() <= 2.0 * u).count() as f64 / DRAWS as f64;
+        // 95.45 % for a normal distribution, with four standard deviations of the count.
+        assert!((held - 0.9545).abs() < 0.0084, "{held}");
+    }
+}
+
+/// The turn of a place 1 m above the centre whose second order is this part of the limit, with a noise of 10 um alone.
+fn limit_turn(part: f64) -> f64 {
+    (part * 0.1 * 1e-5 * 2.0).sqrt()
+}
+
+fn limit(part: f64) -> Asked {
+    place([0.5, -0.2, 1.1], [0.0, 0.0, 1.0], [0.0, 0.0, 2e-7], [0.0, limit_turn(part), 0.0])
+}
+
+/// AC-3 to AC-5.
+#[test]
+fn what_nobody_stated_about_a_scan_is_not_zero() {
+    let p = Project::new("place-refused");
+    let (at, up) = ([0.7, -0.2, 0.1], [0.0, 0.0, 1.0]);
+    let full = || place(at, up, [5e-6; 3], [5e-5; 3]);
+    let none = CValue::Null;
+    let some = |k: &'static str| [("registration", s("stated")), (k, none.clone())];
+    for (without, code, helps) in [
+        (vec![("shift", none.clone())], "alignment_not_stated", "--turn 0.003deg"),
+        (vec![("turn", none.clone())], "alignment_not_stated", "not zero"),
+        (vec![("u_noise", none.clone())], "noise_not_stated", "--u-noise 0.01mm"),
+        (vec![("registration", none.clone())], "registration_not_stated", "one view"),
+        (some("registration_shift").to_vec(), "registration_not_stated", "--registration-turn 0.002deg"),
+        (vec![("centre", none.clone())], "centre_not_stated", "--centre 0mm"),
+        (vec![("shift", none.clone())], "alignment_not_stated", "scan and align the same part again"),
+    ] {
+        let why = p.refused_by(PLACE, &with(full(), &without));
+        assert!(why.contains(code) && why.contains(helps), "{why}");
+    }
+    let mut unclear = registered(CENTRE, [1e-6; 3], [1e-6; 3]);
+    unclear[0].1 = s("none");
+    for one in 1..4 {
+        let why = p.refused_by(PLACE, &with(full(), &[unclear[0].clone(), unclear[one].clone()]));
+        assert!(why.contains("registration_unclear"), "{why}");
+    }
+    for (ask, code) in [
+        (place(at, up, [0.0; 3], [0.0; 3]), "bad_uncertainty"),
+        (place(at, up, [5e-6, -5e-6, 0.0], [5e-5; 3]), "bad_uncertainty"),
+        (place(at, up, [5e-6, 0.05, 0.0], [5e-5; 3]), "more than 10 mm"),
+        (place(at, [0.0; 3], [5e-6; 3], [5e-5; 3]), "bad_normal"),
+        (place([0.5, -0.2, 0.3], up, [5e-6; 3], [0.0, 0.02, 0.0]), "not_linear"),
+        (with(full(), &registered([0.7, -0.2, 0.0], [5e-6; 3], [0.0, 0.03, 0.0])), "turns of the registration"),
+        (place(CENTRE, up, [5e-6; 3], [0.0, 0.0, 0.04]), "more than 2 degrees"),
+        (with(full(), &unclear), "registration_unclear"),
+        (with(full(), &[("u_noise", n(0.0))]), "bad_uncertainty"),
+        (with(full(), &[("u_scanner", n(20.0))]), "more than 10 mm"),
+        (with(full(), &[("scan", CValue::Null)]), "scan"),
+        (with(full(), &[("scan", s(" ?"))]), "scan must be given"),
+        // Exact in what counts here: nothing of it would be in the model, and nobody would hear of it again.
+        (place(at, up, [5e-6, 5e-6, 0.0], [0.0, 0.0, 5e-5]), "does_not_reach: the alignment"),
+        (place([0.5, -0.2, 0.3], up, [0.0; 3], [5e-5; 3]), "does_not_reach: the alignment"),
+        (with(full(), &registered(CENTRE, [5e-6, 0.0, 0.0], [0.0; 3])), "does_not_reach: the registration"),
+        (with(limit(1.01), &registered(CENTRE, [1e-6; 3], [0.0, 0.0, 1e-9])), "not_linear"),
+        (with(limit(0.72), &registered(CENTRE, [1e-9; 3], [0.0, limit_turn(0.72), 0.0])), "not_linear"),
+    ] {
+        let why = p.refused_by(PLACE, &ask);
+        assert!(why.contains(code), "{code}: {why}");
+    }
+    // Each of two steps may be within the limit and both together not.
+    assert!(texts(&p.done(false, PLACE, &limit(0.72)), "doubts").len() < 2);
+    let hardly = p.done(false, PLACE, &place(at, up, [1e-9; 3], [2e-9; 3]));
+    let [doubt] = texts(&hardly, "doubts").try_into().unwrap();
+    assert!(doubt.contains("The alignment adds only") && doubt.contains("scan the part anew each time"), "{doubt}");
+    let again = registered([0.7, -0.2, 0.0], [1e-9; 3], [1e-9; 3]);
+    let [doubt] = texts(&p.done(false, PLACE, &with(full(), &again)), "doubts").try_into().unwrap();
+    assert!(doubt.contains("The registration adds only 0.000001 mm"), "{doubt}");
+    let made = p.done(false, PLACE, &place(at, up, [5e-6, 5e-6, 0.0], [5e-5; 3]));
+    let [doubt] = texts(&made, "doubts").try_into().unwrap();
+    assert!(doubt.starts_with("shift_z: stated to be known exactly"), "{doubt}");
+    // Another scan or another alignment is another model.
+    let digest =
+        |more: &[(&'static str, CValue)]| text_at(&p.done(false, PLACE, &with(full(), more)), &["model_digest"]);
+    let own = digest(&[]);
+    assert!(own != digest(&[("scan", s("scan-4"))]) && own != digest(&[("alignment", s("fit-2"))]));
+    // So is a place farther along the normal, and so are other steps, although the numbers in the model are the same.
+    assert!(own != digest(&[("place", nums(&[0.7, -0.2, 0.15]))]));
+    assert!(
+        own != digest(&[("shift", nums(&[6e-6, 5e-6, 5e-6]))]) && own != digest(&[("turn", nums(&[5e-5, 5e-5, 6e-5]))])
+    );
+    assert_eq!(own, text_at(&p.done(false, PLACE, &full()), &["model_digest"]));
 }

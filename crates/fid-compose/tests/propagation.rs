@@ -1076,6 +1076,212 @@ fn what_a_script_connected_can_be_released() {
     assert!(!text(&d, "uncertainty_by").is_empty() && !text(&d, "rule_by").is_empty());
 }
 
+fn place_model(name: &str) -> Vec<(&'static str, CValue)> {
+    let three = |x: [f64; 3]| CValue::Arr(x.map(CValue::Num).to_vec());
+    vec![
+        ("name", s(name)),
+        ("scan", s("scan-3")),
+        ("alignment", s("fit-1")),
+        ("registration", s("none")),
+        ("place", three([0.2, 0.0, 0.0])),
+        ("normal", three([0.0, 0.0, 1.0])),
+        ("centre", three([0.0; 3])),
+        ("shift", three([5e-7; 3])),
+        ("turn", three([5e-6; 3])),
+        ("u_noise", CValue::Num(1e-6)),
+    ]
+}
+
+/// D-130 again, for every other way to a verdict: the uncertainty of the place was looked at and never attached, a second
+/// scan came in, another model was attached after it. A characteristic that gets the model of a probe is decided again.
+#[test]
+fn a_place_of_a_scan_stays_one_whatever_is_attached() {
+    let p = Project::empty("select-place-ways");
+    let run = p.run("P1");
+    p.stage(&run, "SN-1");
+    p.import("one", &[("C01", "10.004")]);
+    let made = p.done(false, "unc.derive_place_model@1", &place_model("p17"));
+    p.done(false, "unc.create_model@1", &[("inline", get(&made, "model").clone())]);
+    let chars = CValue::Arr(vec![s("C01")]);
+    // The rule of a result from a file decides nothing, and another one would not help this place either.
+    let fixes = || {
+        let why = p.done(false, "decide.explain_decision@1", &[("result", s("C01"))]);
+        (text(get(&why, "decision"), "reason"), rows(&why, "fixes").len())
+    };
+    assert_eq!(fixes(), ("label_only".into(), 1));
+    let bind =
+        [("model", get(&made, "reference").clone()), ("chars", chars.clone()), ("map", get(&made, "map").clone())];
+    p.done(false, "unc.bind_model@1", &bind);
+    assert_eq!(fixes(), ("label_only".into(), 0));
+    let cert =
+        [("char", s("C01")), ("U", s("0.0004")), ("unit", s("mm")), ("source", s("cert")), ("coverage_p", s("0.95"))];
+    p.done(false, "unc.declare_uncertainty@1", &cert);
+    let no_verdict = |when: &str| {
+        for rule in ["dr:simple-acceptance@1", "dr:guard-band(r=1)@1", "dr:iso14253-1:2017/default@1"] {
+            let ask = [("result", s("C01")), ("rule", s(rule)), ("risk", CValue::Bool(true))];
+            let what_if = p.done(false, "decide.evaluate_rule@1", &ask);
+            let set = [("chars", chars.clone()), ("rule", s(rule)), ("reason", s("drawing"))];
+            p.done(false, "decide.change_rule@1", &set);
+            let own = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01")), ("risk", CValue::Bool(true))]);
+            for d in [what_if, own] {
+                let said = (text(&d, "outcome"), text(&d, "reason"));
+                assert_eq!(said, ("NOT_DECIDABLE".into(), "sampled_only".into()), "{when} {rule} {d:?}");
+                let CValue::Obj(all) = &d else { panic!() };
+                assert!(!all.contains_key("p") && !all.contains_key("risk"), "{when} {rule} {d:?}");
+                assert_eq!(get(&d, "releasable"), &CValue::Bool(false));
+                assert!(texts(&d, "flags").contains(&"sampled_only".to_owned()));
+                assert!(texts(&d, "warnings").iter().any(|w| w.contains("place of a scan")), "{when} {d:?}");
+            }
+        }
+        let why = p.done(false, "decide.explain_decision@1", &[("result", s("C01"))]);
+        assert!(rows(&why, "fixes").is_empty(), "nothing makes it decidable: {why:?}");
+    };
+    no_verdict("never attached");
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    p.done(false, COMMIT, &attach("C01", &digest));
+    p.stage(&run, "SN-2");
+    p.import("two", &[("C01", "10.003")]);
+    no_verdict("a second scan");
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    p.done(false, COMMIT, &attach("C01", &digest));
+    // The model of a probe, attached to the same result.
+    let probe = budget("probe", "C01", &[(1.0, input("a", "length", normal(0.0, 1e-6, M)))], None);
+    p.bound(false, &p.store(probe), &["a:value"]);
+    no_verdict("another model bound");
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    p.done(false, COMMIT, &attach("C01", &digest));
+    no_verdict("another model attached");
+    let e = p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
+    assert!(texts(&e, "warnings").iter().any(|w| w.contains("place of a scan")), "{e:?}");
+    // Measured with that probe, it is another result, and no longer of a scan.
+    p.stage(&run, "SN-3");
+    p.import("three", &[("C01", "10.002")]);
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    p.done(false, COMMIT, &attach("C01", &digest));
+    let d = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01")), ("rule", s("dr:simple-acceptance@1"))]);
+    assert_eq!(text(&d, "outcome"), "CONFORMS", "{d:?}");
+}
+
+/// D-130: a characteristic that is measured with a probe and then scanned, or the other way round. Each result is what it
+/// was evaluated as, whatever model is bound afterwards, and one that nothing speaks for is not decided.
+#[test]
+fn a_probe_and_a_scan_of_one_characteristic_stay_apart() {
+    let p = Project::empty("select-place-probe");
+    let run = p.run("P1");
+    let chars = CValue::Arr(vec![s("C01")]);
+    let probe = p.store(budget("probe", "C01", &[(1.0, input("a", "length", normal(0.0, 1e-6, M)))], None));
+    let made = p.done(false, "unc.derive_place_model@1", &place_model("p17"));
+    p.done(false, "unc.create_model@1", &[("inline", get(&made, "model").clone())]);
+    let scan = |map: &CValue| {
+        let bind = [("model", get(&made, "reference").clone()), ("chars", chars.clone()), ("map", map.clone())];
+        p.done(false, "unc.bind_model@1", &bind);
+    };
+    let evaluate = || {
+        let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+        p.done(false, COMMIT, &attach("C01", &digest));
+    };
+    let decide = |result: &str| {
+        let ask = [("result", s(result)), ("rule", s("dr:guard-band(r=1)@1"))];
+        let d = p.done(false, "decide.evaluate_rule@1", &ask);
+        (text(&d, "result"), text(&d, "outcome"), d)
+    };
+    p.stage(&run, "SN-1");
+    p.import("one", &[("C01", "10.004"), ("C02", "10.003")]);
+    p.bound(false, &probe, &["a:value"]);
+    evaluate();
+    let (first, outcome, _) = decide("C01");
+    assert_eq!(outcome, "CONFORMS");
+    let cert = |c: &str| {
+        let cert = [("char", s(c)), ("U", s("0.0004")), ("unit", s("mm")), ("source", s("cert"))];
+        p.done(false, "unc.declare_uncertainty@1", &cert);
+    };
+    cert("C01");
+    // The scan is a new result, and its uncertainty is never attached.
+    p.stage(&run, "SN-2");
+    p.import("two", &[("C01", "10.005")]);
+    scan(get(&made, "map"));
+    let (second, outcome, d) = decide("C01");
+    assert!(second != first && outcome == "NOT_DECIDABLE" && text(&d, "reason") == "sampled_only", "{d:?}");
+    assert_eq!(decide(&first).1, "CONFORMS", "the binding came after it");
+    // The model of the probe is bound for the next part. The scan stays a scan.
+    p.bound(false, &probe, &["a:value"]);
+    let (_, outcome, d) = decide(&second);
+    assert!(outcome == "NOT_DECIDABLE" && texts(&d, "warnings")[0].contains("Never do that for a scan"), "{d:?}");
+    assert!(texts(&d, "warnings")[0].contains(&format!("by its ID {second} and not")), "{d:?}");
+    assert_eq!(get(&d, "releasable"), &CValue::Bool(false));
+    let (_, outcome, d) = decide(&first);
+    assert!(outcome == "CONFORMS" && texts(&d, "warnings")[0].contains("was scanned as well"), "{d:?}");
+    assert_eq!(get(&d, "releasable"), &CValue::Bool(false), "a what-if");
+    // Nothing says of the next result what it is, until it is evaluated with that model.
+    p.stage(&run, "SN-3");
+    p.import("three", &[("C01", "10.002"), ("C02", "10.003")]);
+    assert_eq!(decide("C01").1, "NOT_DECIDABLE");
+    evaluate();
+    assert_eq!(decide("C01").1, "CONFORMS");
+    // A place model can take the value of the scan from another characteristic, which is then of that scan too.
+    cert("C02");
+    assert_eq!(decide("C02").1, "CONFORMS");
+    let CValue::Arr(map) = get(&made, "map") else { panic!() };
+    let other = |m: &CValue| if *m == s("noise:value") { s("noise:C02.value") } else { m.clone() };
+    scan(&CValue::Arr(map.iter().map(other).collect()));
+    assert_eq!(decide("C02").1, "NOT_DECIDABLE");
+}
+
+/// D-130: a place of a scan gets its uncertainty and no verdict, under any rule, with a released program, and also when
+/// somebody declares another uncertainty beside it. Whoever reads the attached number hears what it belongs to.
+#[test]
+fn a_place_of_a_scan_is_described_and_not_decided() {
+    let p = Project::empty("select-place");
+    p.import("one", &[("C01", "10.004")]);
+    let ask = place_model("p17");
+    let made = p.done(false, "unc.derive_place_model@1", &ask);
+    p.done(false, "unc.create_model@1", &[("inline", get(&made, "model").clone())]);
+    let chars = CValue::Arr(vec![s("C01")]);
+    let bind =
+        [("model", get(&made, "reference").clone()), ("chars", chars.clone()), ("map", get(&made, "map").clone())];
+    p.done(false, "unc.bind_model@1", &bind);
+    let got = p.done(false, AUTO, &seeded("C01"));
+    assert_eq!(texts(&got, "held_back_by"), ["sampled_only"]);
+    let done = p.done(false, COMMIT, &attach("C01", &text(&got, "statement_digest")));
+    let explain = || p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
+    let told = |v: &CValue| texts(v, "warnings").iter().any(|w| w.contains("one place of one scan with one alignment"));
+    assert!(told(&done) && told(&explain()), "{done:?}");
+    for declared in [false, true] {
+        if declared {
+            let cert = [("char", s("C01")), ("U", s("0.02")), ("unit", s("mm")), ("source", s("cert"))];
+            p.done(false, "unc.declare_uncertainty@1", &cert);
+        }
+        for rule in ["dr:simple-acceptance@1", "dr:iso14253-1:2017/default@1", "dr:guard-band(r=1)@1"] {
+            let set = [("chars", chars.clone()), ("rule", s(rule)), ("reason", s("drawing"))];
+            p.done(false, "decide.change_rule@1", &set);
+            let ask = [("result", s("C01")), ("risk", CValue::Bool(true))];
+            let d = p.done(false, "decide.evaluate_rule@1", &ask);
+            assert_eq!(
+                (text(&d, "outcome"), text(&d, "reason")),
+                ("NOT_DECIDABLE".into(), "sampled_only".into()),
+                "{rule}"
+            );
+            assert_eq!(get(&d, "releasable"), &CValue::Bool(false));
+            let CValue::Obj(all) = &d else { panic!() };
+            assert!(!all.contains_key("p") && !all.contains_key("risk") && told(&d), "{d:?}");
+            assert!(number(&d, "U") < 1e-5, "that of the place and not the declared one: {d:?}");
+        }
+    }
+    let why = p.done(false, "decide.explain_decision@1", &[("result", s("C01"))]);
+    assert!(format!("{why:?}").contains("one place of one scan"), "{why:?}");
+    // The program as it is shipped: a declared uncertainty goes before what it calculates, but not for such a place.
+    let shipped = |command: &str, params: &[(&str, CValue)]| {
+        let e = p.call_with(uncertainty::Inputs::default(), false, command, params);
+        assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{command} {e:?}");
+        e.result.unwrap()
+    };
+    let digest = text(&shipped(AUTO, &seeded("C01")), "statement_digest");
+    let done = shipped(COMMIT, &attach("C01", &digest));
+    assert_eq!(texts(get(&done, "attached"), "marks"), ["kernel_unreleased", "sampled_only"]);
+    let d = shipped("decide.evaluate_rule@1", &[("result", s("C01"))]);
+    assert_eq!((text(&d, "outcome"), text(&d, "reason")), ("NOT_DECIDABLE".into(), "sampled_only".into()), "{d:?}");
+}
+
 /// `UNC.UEC.BUDGET` AC-6 with the command itself: the characteristic of a file may be called anything, and a reader of
 /// CSV gets the name back in its field.
 #[test]

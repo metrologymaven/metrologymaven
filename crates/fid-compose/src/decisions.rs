@@ -981,6 +981,7 @@ fn bind_error(e: &BindError) -> BusError {
         | BindError::ValueUsedTwice { .. }
         | BindError::OneSidedMapped { .. }
         | BindError::QuantityMismatch { .. }
+        | BindError::OnePlaceOnly { .. }
         | BindError::OutputUnclear { .. } => invalid(e),
         BindError::BindingUnchanged | BindError::NotAProposal => not_now(e),
         BindError::Journal(_) | BindError::BadEvent(_) | BindError::Internal(_) => failed(e),
@@ -1085,6 +1086,7 @@ fn decision(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<C
     let bindings = bindings(call, &models, &blobs)?;
     let mut ctx = DecCtx {
         model_connected: &|characteristic, model, binding| bindings.connects(&models, characteristic, model, binding),
+        was_place: &|characteristic| bindings.was_place(characteristic),
         principal: call.ctx.principal(),
         branch: call.branch,
         results: call.results,

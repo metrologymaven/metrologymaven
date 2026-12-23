@@ -1,10 +1,12 @@
 //! The events, and the bindings and adoptions of a branch.
 
 use super::{BindError, ADOPT_MODEL, BIND_MODEL, MAX_CHARS};
+use crate::inputs::POSE_KINDS;
 use crate::model_store::command::branch_allowed;
 use crate::model_store::{read_back, AuthorKind, ModelBlobs, ModelStore, RecordedEntry};
 use crate::results::{local_id, plan_of, MAX_ID_BYTES};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
+use fid_kunc::model::UncertaintyModel;
 use fid_kunc::ModelRef;
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
@@ -197,12 +199,19 @@ pub struct Bound {
     pub author_kind: AuthorKind,
 }
 
+/// Whether a model is made for one place of a scan.
+pub(super) fn of_place(model: &UncertaintyModel) -> bool {
+    model.inputs().iter().any(|i| POSE_KINDS.contains(&i.quantity_kind.as_str()))
+}
+
 /// What a binding has to fit, from the verified bytes of a model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Shape {
     inputs: BTreeSet<String>,
     /// The characteristic each output names.
     outputs: Vec<Option<String>>,
+    /// It is made for one place of a scan ([`crate::inputs::POSE_KINDS`]).
+    of_place: bool,
 }
 
 /// The bindings and adoptions of one branch, rebuilt from its committed events.
@@ -213,6 +222,8 @@ pub struct ModelBindings {
     adopted: BTreeMap<Digest, String>,
     /// The bound models, so that each is read and hashed once and not once for each event.
     shapes: BTreeMap<Digest, Arc<Shape>>,
+    /// The characteristics that a model for one place of a scan was ever bound to, or took the value of.
+    places: BTreeSet<String>,
 }
 
 impl ModelBindings {
@@ -224,6 +235,19 @@ impl ModelBindings {
     /// Every binding a characteristic had, oldest first.
     pub fn history(&self, characteristic: &str) -> &[Bound] {
         self.by_characteristic.get(characteristic).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether a model for one place of a scan was ever bound to a characteristic, or took its value. Then a result of it
+    /// that no other evaluation speaks for can be of a scan, and nothing is decided about it (D-130). The last binding
+    /// says nothing about the results before it.
+    pub fn was_place(&self, characteristic: &str) -> bool {
+        self.places.contains(characteristic)
+    }
+
+    /// A characteristic other than `own` that this model was ever bound to.
+    pub fn other_of(&self, model: &Digest, own: &str) -> Option<&str> {
+        let mut all = self.by_characteristic.iter().filter(|(id, _)| *id != own);
+        all.find(|(_, bound)| bound.iter().any(|b| b.model.digest == *model)).map(|(id, _)| id.as_str())
     }
 
     /// Who adopted the model with this digest.
@@ -271,6 +295,7 @@ impl ModelBindings {
                         let read = read_back(stored, blobs)?;
                         Arc::new(Shape {
                             inputs: read.inputs().iter().map(|i| i.id.clone()).collect(),
+                            of_place: of_place(&read),
                             outputs: read.outputs().iter().map(|o| o.characteristic.clone()).collect(),
                         })
                     }
@@ -278,6 +303,10 @@ impl ModelBindings {
                 check_map(&shape.inputs, map)?;
                 for characteristic in &characteristics {
                     output_for(shape.outputs.iter().map(|o| o.as_deref()), local_id(characteristic))?;
+                }
+                if shape.of_place {
+                    let taken = map.values().filter_map(|p| if let Path::Of(id) = p { Some(id) } else { None });
+                    self.places.extend(bindings.iter().map(|(id, _)| id).chain(taken).cloned());
                 }
                 self.shapes.insert(model.digest, shape);
                 let map = Arc::new(map.clone());

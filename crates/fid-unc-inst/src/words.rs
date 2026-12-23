@@ -6,6 +6,9 @@ use fid_kunc::plain::{mm, too_small, LEAST, SHOWN_AT};
 
 /// Most lines; a model can have hundreds of parameters.
 const MOST: usize = 40;
+/// Smallest growth, in metres for each metre, and largest limit, in metres, that raise no doubt [unverified].
+const LEAST_GROWTH: f64 = 1e-7;
+const MOST_LIMIT: f64 = 1e-3;
 
 /// The lines, and what speaks against the numbers.
 pub(crate) fn lengths(model: &InstrumentModel) -> (Vec<String>, Vec<String>) {
@@ -16,9 +19,23 @@ pub(crate) fn lengths(model: &InstrumentModel) -> (Vec<String>, Vec<String>) {
             let grows = model.param(&format!("{name}_divisor")).map(|d| d.value);
             let at = p.value + grows.map_or(0.0, |d| SHOWN_AT / d);
             lines.push(match grows {
-                Some(_) => format!("{name}: at {} the limit is +-{}", mm(SHOWN_AT), mm(at)),
+                Some(d) => format!(
+                    "{name}: at {} the limit is +-{} and at 1000 mm +-{}",
+                    mm(SHOWN_AT),
+                    mm(at),
+                    mm(p.value + 1.0 / d)
+                ),
                 None => format!("{name}: the limit is +-{}", mm(at)),
             });
+            if grows.is_some_and(|d| 1.0 / d < LEAST_GROWTH) {
+                doubts.push(format!("{name}: a growth of less than 0.0001 mm for each metre is smaller than length measuring machines have. Check the unit of the length in the datasheet"));
+            }
+            if at > MOST_LIMIT {
+                doubts.push(format!(
+                    "{name}: a limit of {} is more than length measuring machines have. Check its unit",
+                    mm(at)
+                ));
+            }
             if at < LEAST {
                 doubts.push(format!(
                     "{name}: a limit of {} is smaller than length measuring machines have. Check the unit, mm or um, of the datasheet",
