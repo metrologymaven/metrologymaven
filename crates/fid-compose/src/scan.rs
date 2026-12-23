@@ -831,17 +831,31 @@ pub(crate) fn outputs(body: &V) -> Vec<Uuid> {
     rows.iter().filter_map(|o| id(o, "element").ok()).collect()
 }
 
-/// The scans that a scan event worked on: not what it compared them with.
+/// The scans that a scan event worked on, or the results that it was made from: not what it compared them with.
 pub(crate) fn worked_on(body: &V) -> Vec<Uuid> {
+    const ONE: [&str; 12] = [
+        "cloud",
+        "element",
+        "actual",
+        "mesh",
+        "moving",
+        "fixed",
+        "source",
+        "field",
+        "section",
+        "slice",
+        "extremes",
+        "edge_comparison",
+    ];
     let Some(params) = member(body, "params").filter(|_| string(body, "domain").ok() == Some(DOMAIN)) else {
         return Vec::new();
     };
-    let one = ["cloud", "element", "actual", "mesh"].iter().filter_map(|key| id(params, key).ok());
-    let many = match member(params, "scans") {
-        Some(V::Arr(scans)) => scans.as_slice(),
-        _ => &[],
-    };
-    let many = many.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
+    let one = ONE.iter().filter_map(|key| id(params, key).ok());
+    // A place on a nominal is read on `actual`; one on a thickness or an edge has its value from there.
+    let points = member(params, "actual").is_none().then_some("points");
+    let many = ["scans", "clouds", "meshes"].into_iter().chain(points).filter_map(|key| member(params, key));
+    let many = many.flat_map(|v| if let V::Arr(list) = v { list.as_slice() } else { &[] });
+    let many = many.filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None });
     one.chain(many).collect()
 }
 

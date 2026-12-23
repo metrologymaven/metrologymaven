@@ -42,6 +42,8 @@ impl RunPart {
             let of: Vec<Option<String>> =
                 crate::scan::worked_on(event.body()).iter().map(|scan| remarks.get(scan).cloned()).collect();
             let made = crate::scan::outputs(event.body());
+            // A place of the program that the run has read on its own scan has a value of this part now.
+            made.iter().for_each(|id| drop(remarks.remove(id)));
             remarks.extend(handed_on(&of, &made));
         }
         let missing = missing(tree, view, &run.stage)?;

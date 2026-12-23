@@ -92,6 +92,10 @@ const STAGES: &[(&str, &str)] = &[("project.add_stage", "label")];
 ///
 /// `active` and the recorded stage `own` are the run's own stage and no name to look up.
 pub fn asked_names(command: &str, arg: &str, v: &CValue, own: Option<&RecordedStage>) -> Vec<Name> {
+    // There it is a name that the caller gives to the evaluation.
+    if (command, arg) == ("compare.point_evaluate", "run") {
+        return Vec::new();
+    }
     let here = |p: &str| p == arg || p.strip_suffix(arg).and_then(|c| c.strip_suffix('.')) == Some(command);
     let (Some((_, makers)), CValue::Str(s)) = (NAMED.iter().find(|(p, _)| here(p)), v) else { return Vec::new() };
     let Some((kind, _)) = makers.first() else { return Vec::new() };

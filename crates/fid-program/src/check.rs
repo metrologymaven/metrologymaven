@@ -192,12 +192,21 @@ pub const RECORDED_DATA: &str = "recorded_data";
 /// A step exports a report, and a later one can still fail ([`output::reports_not_last`]).
 pub const REPORT_NOT_LAST: &str = "report_not_last";
 
-/// The parameters that take coordinates as they are, by command.
-const DATA: [(&str, &[&str]); 7] = [
+/// The parameters that take coordinates as they are, by command. Of a scan command, those in the coordinates of
+/// the scan: they are the same place of another part only if it lay in the same way.
+const DATA: [(&str, &[&str]); 15] = [
     ("align.run_321", &["points"]),
     ("align.set_matrix", &["matrix", "rotation", "translation"]),
+    ("compare.point_add_label", &["at"]),
+    ("compare.section_slice_cloud", &["definition"]),
+    ("compare.thickness_create_points", &["at"]),
     ("construct.build_point", &["x", "y", "z"]),
     ("geo.create_point_set", &["coordinates", "points"]),
+    ("mesh.clip_box", &["min", "max", "translation"]),
+    ("mesh.clip_halfspace", &["point"]),
+    ("mesh.cut_curve", &["polyline"]),
+    ("mesh.cut_plane", &["point"]),
+    ("mesh.select_visible", &["eye"]),
     ("report.enter_reading", &["value"]),
     ("report.enter_series_reading", &["values"]),
     ("unc.declare_uncertainty", &["U"]),
@@ -740,6 +749,10 @@ impl Checker<'_> {
         }
         let data = DATA.iter().find(|(c, _)| *c == key.id).map_or(&[][..], |d| d.1);
         let typed = args.iter().filter(|(name, a)| match a {
+            // Without a nominal the planes are in the coordinates of the scan.
+            Arg::Literal(_) if key.id == "compare.section_create" => {
+                name.as_str() == "definition" && !args.contains_key("nominal")
+            }
             Arg::Literal(v) => data.contains(&name.as_str()) || measured_here(v),
             _ => false,
         });

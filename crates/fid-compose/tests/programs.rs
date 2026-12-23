@@ -2127,7 +2127,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear clouds colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome decision_rule def default_unit definition degenerate_area device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis excluded exclusion_reason expect expected_digest face faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix max measured members merge_angle merge_tolerance meshes method metric min min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference reference_direction regions release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -3903,7 +3903,35 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 110] = [
+const ARGUMENTS: [(&str, &str); 135] = [
+    ("decide.evaluate_rule", r#"{"result":"C01"}"#),
+    ("decide.explain_decision", r#"{"result":"C01"}"#),
+    ("unc.explain_result", r#"{"result":"C01"}"#),
+    ("unc.compare_methods", r#"{"result":"C01","seed":1}"#),
+    ("unc.propagate_auto", r#"{"result":"C01","seed":1}"#),
+    (
+        "unc.propagate_commit",
+        r#"{"result":"C01","seed":1,"statement":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+    ),
+    ("cloud.group_clouds", r#"{"clouds":["$E","$E2"],"name":"N"}"#),
+    ("cloud.merge_clouds", r#"{"clouds":["$E","$E2"]}"#),
+    ("cloud.register_pair", r#"{"fixed":"$E","moving":"$E2"}"#),
+    ("cloud.split_cloud", r#"{"by":"scan","cloud":"$E"}"#),
+    ("compare.section_create", r#"{"actual":"$M","definition":"single:z=5mm"}"#),
+    ("compare.section_slice_cloud", r#"{"cloud":"$E","definition":"single:z=0","thickness":0.001}"#),
+    ("compare.thickness_wall", r#"{"max_thickness":0.02,"source":"$M"}"#),
+    ("mesh.check_defects", r#"{"mesh":"$M"}"#),
+    ("mesh.clip_box", r#"{"max":[0.005,1,1],"mesh":"$M","min":[-1,-1,-1]}"#),
+    ("mesh.clip_halfspace", r#"{"mesh":"$M","normal":[1,0,0],"point":[0.005,0,0]}"#),
+    ("mesh.close", r#"{"mesh":"$M"}"#),
+    ("mesh.cut_plane", r#"{"mesh":"$M","normal":[1,0,0],"point":[0.005,0,0],"side":"both"}"#),
+    ("mesh.invert_normals", r#"{"mesh":"$M"}"#),
+    ("mesh.merge_meshes", r#"{"meshes":["$M"]}"#),
+    ("mesh.refine", r#"{"max_edge":0.005,"mesh":"$M"}"#),
+    ("mesh.repair", r#"{"mesh":"$M"}"#),
+    ("mesh.select_curvature", r#"{"max":"1","mesh":"$M","min":"-1"}"#),
+    ("mesh.select_on_surface", r#"{"distance":0.001,"mesh":"$M","reference":"$M"}"#),
+    ("mesh.thin", r#"{"mesh":"$M","target_triangles":4}"#),
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -4239,7 +4267,7 @@ fn every_command_inside_a_run(explicit: bool) {
     assert_eq!(not_sent, expected, "explicit {explicit}");
     assert_eq!(with_results, pairs(&REFUSED_WITH_RESULTS), "explicit {explicit}");
     // Of the others, most do their work and are not only refused for what they were given.
-    assert!(fine >= 70, "explicit {explicit}: {fine}");
+    assert!(fine >= 80, "explicit {explicit}: {fine}");
     println!("explicit {explicit}: {fine} succeeded");
 }
 

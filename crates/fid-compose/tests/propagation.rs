@@ -956,3 +956,59 @@ fn a_proposal_pushes_nothing_aside() {
     assert_eq!((get(&done, "in_force"), text_at(&done, &["supersedes"])), (&CValue::Bool(false), None));
     assert_eq!(decide(), person);
 }
+/// D-099: the uncertainty that was attached while recording is calculated again for every part. The digest that
+/// was typed is that of the recorded part, so the program has a step that finds the one of its own.
+#[test]
+fn a_recorded_uncertainty_is_attached_to_the_next_part() {
+    let p = Project::new("select-program");
+    p.bound(true, &p.store(diameter()), &DIAMETER);
+    p.stage(&p.run("Ring"), "first");
+    let row = |file: &str, value: &str| {
+        let text = format!("characteristic_id;actual;unit;lsl;usl\nC01;{value};mm;9.99;10.01\n");
+        std::fs::write(p.0.join(format!("in/{file}.csv")), text).unwrap();
+    };
+    row("first", "10.003");
+    row("next", "10.007");
+    let import = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/first.csv")),
+        ("source_software", s("Other CMM")),
+        ("source_version", s("1")),
+    ];
+    let from = p.call(false, "import.results_csv@1", &import).journal_entry_hash.unwrap();
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    let to = p.call(true, COMMIT, &attach("C01", &digest)).journal_entry_hash.unwrap();
+    let shared = CValue::Arr(vec![s("root:in/map.json")]);
+    let made = p.done(true, "program.from_journal@1", &[("from", s(&from)), ("shared", shared), ("to", s(&to))]);
+    let program = text(&made, "program_id");
+    let lift = [("expected_digest", s(&text(&made, "draft_digest"))), ("program", s(&program))];
+    let draft = text(&p.done(true, "program.lift_parameters@1", &lift), "draft_digest");
+    let checked = p.done(false, "program.check@1", &[("program_id", s(&program))]);
+    assert_eq!(get(&checked, "passed"), &CValue::Bool(true), "{checked:?}");
+    let ask = [
+        ("inputs", obj(&[("input_1", s("root:in/next.csv"))])),
+        ("program", s(&program)),
+        ("program_digest", s(&draft)),
+        ("trial", CValue::Bool(true)),
+    ];
+    let ran = p.done(true, "program.run@1", &ask);
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    // What each branch has attached: the value and the digest of the statement as it was calculated.
+    let store = fid_store::Store::open(&p.0.join("p"), OpenMode::Read).unwrap();
+    let mut attached = Vec::new();
+    fid_journal::Journal::visit_verified_store(&store, "record", |e| {
+        let command = matches!(&e.header.body, fid_journal::HeaderBody::Command(c) if c.id == "unc.propagate_commit");
+        if command {
+            let events = e.payload.values.get(&fid_journal::Field::Events);
+            attached.push((e.header.branch.clone(), format!("{events:?}")));
+        }
+        Ok::<(), fid_bus::error::BusError>(())
+    })
+    .unwrap()
+    .unwrap();
+    let [(main, first), (run, next)] = &attached[..] else { panic!("{attached:?}") };
+    assert_eq!((main.as_str(), run), ("main", &text(&ran, "branch")));
+    assert!(first.contains(&digest) && !next.contains(&digest));
+    assert!(next.contains("0.010007") && !next.contains("0.010003"), "{next}");
+}
