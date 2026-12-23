@@ -447,9 +447,10 @@ pub fn evaluate(
     // that the result can be of a scan: the binding of today may be for the next result.
     let evaluated = |s: &UncertaintyStatement| s.class() != fid_kunc::EvidenceClass::Uec0 && !s.is_claimed();
     let unspoken = !result.statement.as_ref().is_some_and(evaluated);
-    let of_place = now.of_place || unspoken && (inputs.was_place)(&result.characteristic.id);
-    if of_place && !now.of_place {
-        warnings.insert(0, PLACE_BOUND.to_owned());
+    let was_place = !now.of_place && (inputs.was_place)(&result.characteristic.id);
+    let of_place = now.of_place || unspoken && was_place;
+    if was_place {
+        warnings.insert(0, if unspoken { may_be_scan(&result.id) } else { SCANNED_TOO.to_owned() });
     }
     let InForce { statement, coverage_p, k_assumed, not_used, declared_not_used, replaced, .. } = now;
     let measured = result.value.as_ref().ok().map(|v| v.nearest);
@@ -594,8 +595,12 @@ pub fn evaluate(
     Ok((view, rule))
 }
 
+/// What stands beside a decision about a result of another measurement of a characteristic that was scanned as well.
+const SCANNED_TOO: &str = "This characteristic was scanned as well, and this result was evaluated with a model for another measurement, such as with a probe. That is right only if it was measured that way: a place of a scan is described and not decided. For a scan evaluate it with the model of its place and attach that uncertainty.";
 /// What stands beside a decision about a result that can be of a place of a scan.
-const PLACE_BOUND: &str = "A model for one place of a scan was bound to this characteristic, and nothing says that this result is of another measurement. A place of a scan is described and not decided, whatever uncertainty is stated. Only if this very result was measured in another way, such as with a probe: evaluate it with the model of that measurement and attach the uncertainty to it (unc.bind_model@1, unc.propagate_auto@1, unc.propagate_commit@1). Never do that for a scan.";
+fn may_be_scan(result: &str) -> String {
+    format!("A model for one place of a scan was bound to this characteristic, and nothing says that this result is of another measurement. A place of a scan is described and not decided, whatever uncertainty is stated. Only if this very result was measured in another way, such as with a probe: bind the model of that measurement (unc.bind_model@1; unc.derive_cmm_model@1 makes one from a datasheet), evaluate this result by its ID {result} and not by the name of the characteristic, and attach the uncertainty to it (unc.propagate_auto@1, unc.propagate_commit@1). Never do that for a scan. Bind the model of the place again before you evaluate the next scan.")
+}
 const KERNEL_UNRELEASED: &str = "kernel_unreleased";
 /// What a person has to know before declaring an uncertainty next to a calculated one of an unreleased program.
 const OTHER_SOURCE: &str = "a declared uncertainty has to come from another source than the calculated one that is shown here, such as a certificate or a comparison, and has to name that source; if it is not larger than the calculated one, the result cannot be released";

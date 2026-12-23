@@ -222,6 +222,8 @@ pub struct ModelBindings {
     adopted: BTreeMap<Digest, String>,
     /// The bound models, so that each is read and hashed once and not once for each event.
     shapes: BTreeMap<Digest, Arc<Shape>>,
+    /// The characteristics that a model for one place of a scan was ever bound to, or took the value of.
+    places: BTreeSet<String>,
 }
 
 impl ModelBindings {
@@ -239,11 +241,7 @@ impl ModelBindings {
     /// that no other evaluation speaks for can be of a scan, and nothing is decided about it (D-130). The last binding
     /// says nothing about the results before it.
     pub fn was_place(&self, characteristic: &str) -> bool {
-        let of_place = |b: &&Bound| self.shapes.get(&b.model.digest).is_some_and(|s| s.of_place);
-        let takes = |b: &Bound| b.map.values().any(|p| matches!(p, Path::Of(id) if id == characteristic));
-        self.by_characteristic
-            .iter()
-            .any(|(id, bound)| bound.iter().filter(of_place).any(|b| id == characteristic || takes(b)))
+        self.places.contains(characteristic)
     }
 
     /// A characteristic other than `own` that this model was ever bound to.
@@ -305,6 +303,10 @@ impl ModelBindings {
                 check_map(&shape.inputs, map)?;
                 for characteristic in &characteristics {
                     output_for(shape.outputs.iter().map(|o| o.as_deref()), local_id(characteristic))?;
+                }
+                if shape.of_place {
+                    let taken = map.values().filter_map(|p| if let Path::Of(id) = p { Some(id) } else { None });
+                    self.places.extend(bindings.iter().map(|(id, _)| id).chain(taken).cloned());
                 }
                 self.shapes.insert(model.digest, shape);
                 let map = Arc::new(map.clone());

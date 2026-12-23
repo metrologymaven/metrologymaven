@@ -1207,8 +1207,11 @@ fn a_probe_and_a_scan_of_one_characteristic_stay_apart() {
     p.bound(false, &probe, &["a:value"]);
     let (_, outcome, d) = decide(&second);
     assert!(outcome == "NOT_DECIDABLE" && texts(&d, "warnings")[0].contains("Never do that for a scan"), "{d:?}");
+    assert!(texts(&d, "warnings")[0].contains(&format!("by its ID {second} and not")), "{d:?}");
     assert_eq!(get(&d, "releasable"), &CValue::Bool(false));
-    assert_eq!(decide(&first).1, "CONFORMS");
+    let (_, outcome, d) = decide(&first);
+    assert!(outcome == "CONFORMS" && texts(&d, "warnings")[0].contains("was scanned as well"), "{d:?}");
+    assert_eq!(get(&d, "releasable"), &CValue::Bool(false), "a what-if");
     // Nothing says of the next result what it is, until it is evaluated with that model.
     p.stage(&run, "SN-3");
     p.import("three", &[("C01", "10.002"), ("C02", "10.003")]);
