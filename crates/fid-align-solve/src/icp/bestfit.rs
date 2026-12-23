@@ -649,10 +649,10 @@ impl BestfitOutput {
         self.advice
     }
 
-    /// The steps of a run that did not converge came to rest within the tolerances, and no step of Newton confirmed it: a
-    /// direction is open, or the part can tip to either side. [`BestfitOutput::not_converged_pose`] is that place then: it
-    /// is the best one of the run, and `false` is returned where that has other points than the last one.
-    pub fn rests_unconfirmed(&self) -> bool {
+    /// The steps of a run that did not converge came to rest within the tolerances, and only a direction that nothing holds
+    /// kept it from ending `ok`; not a place where the part can tip to either side. [`BestfitOutput::not_converged_pose`] is
+    /// the best place of the run, and `false` is returned where that has another number of points than the last one.
+    pub fn rests_where_open(&self) -> bool {
         let eligible = |k: u64| self.iterations.iter().find(|s| s.iteration == k).map(|s| s.eligible);
         let same = eligible(self.pose_iteration).is_some_and(|n| eligible(self.last_iteration) == Some(n));
         self.open && same && self.verdict == Verdict::Stopped(Stopped::Stalled)
@@ -1379,29 +1379,38 @@ const PULL_LEAST: f64 = 0.015_625;
 const PULL_FACTOR: f64 = 8.0;
 
 /// The step of Newton from the state `st` ([`crate::newton`]), with the curvature that every point adds there. The
-/// points that take part now do, whatever a limit or a policy would say of them a little to the side. `None` when
-/// nothing holds the part, or the step cannot be calculated.
-fn whole_step(ctx: &Ctx<'_, '_, '_, '_>, st: &State, finer: i32, cancel: &AtomicBool) -> Option<Vec<f64>> {
-    let locks = ctx.params.constraints.locks();
-    let valid = &st.corr.correspondences().valid;
-    let out = |s: &usize| st.excluded.binary_search(s).is_ok();
-    let used: Vec<usize> = (0..ctx.xs.len())
-        .filter(|s| valid.get(*s) == Some(&true) && ctx.weights.get(*s).is_some_and(|w| *w > 0.0) && !out(s))
-        .collect();
-    let (reach, _, _) = extent(&st.moved, &[0.0; 3]);
-    let least = if reach > 0.0 { reach } else { 1.0 };
-    let (corners, size) = newton::corners(used.iter().filter_map(|s| ctx.xs.get(*s).copied()), least)?;
-    let free: Vec<usize> = locks.free().map(|d| d as usize).collect();
-    let mut motion = Vec::with_capacity(24 * free.len());
-    for c in &corners {
-        for row in st.lin.jacobian_rows(c).ok()? {
-            motion.extend(free.iter().filter_map(|d| row.get(*d).copied()));
+/// points that take part now do, whatever a limit or a policy would say of them a little to the side. An
+/// error says why there is none.
+fn whole_step(
+    ctx: &Ctx<'_, '_, '_, '_>,
+    st: &State,
+    finer: i32,
+    cancel: &AtomicBool,
+) -> Result<Vec<f64>, newton::Lack> {
+    let known = || {
+        let locks = ctx.params.constraints.locks();
+        let valid = &st.corr.correspondences().valid;
+        let out = |s: &usize| st.excluded.binary_search(s).is_ok();
+        let used: Vec<usize> = (0..ctx.xs.len())
+            .filter(|s| valid.get(*s) == Some(&true) && ctx.weights.get(*s).is_some_and(|w| *w > 0.0) && !out(s))
+            .collect();
+        let (reach, _, _) = extent(&st.moved, &[0.0; 3]);
+        let least = if reach > 0.0 { reach } else { 1.0 };
+        let (corners, size) = newton::corners(used.iter().filter_map(|s| ctx.xs.get(*s).copied()), least)?;
+        let free: Vec<usize> = locks.free().map(|d| d as usize).collect();
+        let mut motion = Vec::with_capacity(24 * free.len());
+        for c in &corners {
+            for row in st.lin.jacobian_rows(c).ok()? {
+                motion.extend(free.iter().filter_map(|d| row.get(*d).copied()));
+            }
         }
-    }
-    let directions = newton::directions(motion, free.len())?;
-    let blur = STEP_ROUNDING * DISTANCE_ROUNDING * reach;
-    let (g, noise) =
-        curve::curvature(ctx, st, &used, &free, &directions, (curve::nudge(size, blur, finer), blur), cancel)?;
+        let directions = newton::directions(motion, free.len())?;
+        let blur = STEP_ROUNDING * DISTANCE_ROUNDING * reach;
+        let (g, noise) =
+            curve::curvature(ctx, st, &used, &free, &directions, (curve::nudge(size, blur, finer), blur), cancel)?;
+        Some((g, noise, directions))
+    };
+    let (g, noise, directions) = known().ok_or(newton::Lack::Unknown)?;
     newton::solve(&g, &(st.jp.clone(), st.r.clone()), &directions, noise)
 }
 
@@ -1608,6 +1617,8 @@ pub fn bestfit(
     let (mut slow, mut pull) = (false, 1.0f64);
     // How often a step of Newton did not hold what it promised.
     let mut finer = 0i32;
+    // Why the last iteration had no step of Newton.
+    let mut lack = None;
     let (mut whole, mut again, mut pause): (Option<Vec<f64>>, u64, u64) = (None, 0, 2);
     for k in 1..=params.stop.max_iterations {
         if cancel.load(Ordering::Acquire) {
@@ -1672,15 +1683,19 @@ pub fn bestfit(
         let (prev_best, _) = monitor.best();
         let mut onward: Option<Vec<f64>> = None;
         let newton = was_whole.then_some((dt, dr));
+        lack = None;
         verdict = monitor
             .update_with(k, dt, dr, st.objective, || {
                 let ends = dt <= params.stop.translation_tol && dr <= params.stop.rotation_tol;
                 if !ends && k < again {
                     return None;
                 }
-                let Some(step) = whole_step(&ctx, &st, finer, cancel) else {
-                    failed = true;
-                    return None;
+                let step = match whole_step(&ctx, &st, finer, cancel) {
+                    Ok(step) => step,
+                    Err(why) => {
+                        (failed, lack) = (true, Some(why));
+                        return None;
+                    }
                 };
                 let (to, _, dt, dr) = go(cs, &st.lin, &next, &step, k).ok()?;
                 let slow = |(t, r): (f64, f64)| dt > 0.5 * t && dr > 0.5 * r;
@@ -1783,7 +1798,7 @@ pub fn bestfit(
             (Metric::PointToPoint, Some(_)) if outcome.unsteady() => Some(ADVICE_PLANE),
             (_, advice) => advice,
         },
-        open: outcome.open(),
+        open: outcome.open() && lack == Some(newton::Lack::Open),
         held: fin.lin.params(),
         pose: fin.lin.certified().clone(),
         pose_iteration,

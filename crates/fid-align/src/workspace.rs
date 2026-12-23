@@ -195,6 +195,16 @@ fn same_but_for_zeros(a: &V, b: &V) -> bool {
     }
 }
 
+/// Refuses a name that no frame can have.
+pub(crate) fn fits_a_frame(name: &str) -> R<()> {
+    if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
+        let why =
+            format!("the name of a frame has 1 to {MAX_NAME_BYTES} bytes and no control character, such as a tab");
+        return Err(EditError::said("invalid_name", &why));
+    }
+    Ok(())
+}
+
 pub(crate) fn vector(v: &V) -> R<[f64; 3]> {
     let number = |v: &V| match v {
         V::Num(x) => Ok(*x),
@@ -544,11 +554,7 @@ impl Workspace {
     }
     fn create_frame(&mut self, key: Uuid, p: &Fields, actor: Option<&Actor<'_>>) -> R<V> {
         let name = string(field(p, "name")?)?;
-        if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
-            let why =
-                format!("the name of a frame has 1 to {MAX_NAME_BYTES} bytes and no control character, such as a tab");
-            return Err(EditError::said("invalid_name", &why));
-        }
+        fits_a_frame(name)?;
         let mut tree = self.tree()?;
         if tree.find_by_name(name).is_some() {
             return Err(EditError::new("frame_name_exists"));

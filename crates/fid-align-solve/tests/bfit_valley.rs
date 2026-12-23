@@ -149,6 +149,8 @@ fn a_saddle_is_no_end() {
         let out = fit(metric, 0.05, -5e-5, &shifted, 100).unwrap();
         assert_eq!(out.verdict(), Verdict::Stopped(Stopped::Stalled));
         assert!(out.advice().unwrap().starts_with("nothing holds the part"));
+        // To a caller that takes a place with an open direction it is none.
+        assert!(!out.rests_where_open());
         let rests = out.iterations().last().unwrap().objective;
         let t = out.not_converged_pose().unwrap().pose().t();
         let (s, c) = 1e-3f64.sin_cos();

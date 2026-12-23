@@ -196,9 +196,10 @@ pub const WEAK_POSE: &str = "weak_pose";
 /// The `leverage` from which it is given [unverified: a choice of this program].
 pub const MAX_LEVERAGE: f64 = 1.0;
 
-/// The `leverage` from which a direction counts as open [unverified: a choice of this program]. Good scans have less than
-/// 1, and the shallow surface of `three_scans_known` 144 and more.
-pub const OPEN_LEVERAGE: f64 = 100.0;
+/// The condition number from which the direction that is named counts as the open one [unverified: a choice of this
+/// program]. The solver takes a direction for open that is held 1e-9 times as well as the best one, or less than the
+/// rounding: a condition number of some 3e4. It does not depend on the number of points, as the leverage does.
+pub const OPEN_CONDITION: f64 = 1000.0;
 
 /// [`SPACING_FACTOR`] times the median nearest-neighbour distance of `c`; coincident points count.
 fn default_distance(c: &PointCloud) -> Result<f64, RegError> {
@@ -319,9 +320,17 @@ pub fn register_pair(
     let (leverage, weakest) = leverage(&rows, &pose, &target, limit, params)?;
     let weak = leverage.is_none_or(|l| l > MAX_LEVERAGE);
     // The steps came to rest and only an open direction is left: the scans lie on each other as well as they can, and a
-    // warning says which way they can move (AC-6). Where the points hold every direction the pose can still tip to a side:
-    // that is no registration.
-    let open = out.rests_unconfirmed() && leverage.is_none_or(|l| l > OPEN_LEVERAGE) && weakest.is_some();
+    // warning says which way they can move (AC-6). Where the scan can tip to either side the solver says so, and that is no
+    // registration.
+    let ill = out.diagnostics().condition_number().is_none_or(|c| c > OPEN_CONDITION);
+    eprintln!(
+        "PP {:?} {} {:?} {:?}",
+        out.verdict(),
+        out.rests_where_open(),
+        out.diagnostics().condition_number(),
+        leverage
+    );
+    let open = out.rests_where_open() && ill && weakest.is_some();
     let solver = SolverSummary {
         algorithm: AlgorithmId::parse(out.algorithm_id()).map_err(|_| RegError::Inconsistent)?,
         verdict: if open { Verdict::Converged(Converged::Objective) } else { out.verdict() },
@@ -344,7 +353,7 @@ pub fn register_pair(
         Err(e) => return Err(e.into()),
     };
     let seen = out.diagnostics();
-    if weak {
+    if weak || open {
         warnings.push(WEAK_POSE);
     }
     let few = if cloud.len() > params.max_samples { few_hold(&rows, &pose, &target, limit, params)? } else { None };
@@ -361,7 +370,7 @@ pub fn register_pair(
         condition_number: seen.condition_number(),
         leverage,
         pose_uncertainty_at_least: leverage.map(|l| l * residuals.rms_m),
-        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage, open)).or(few),
+        weakness: weakest.filter(|_| weak || open).map(|w| w.words(leverage, open)).or(few),
     })
 }
 
@@ -381,11 +390,12 @@ impl Weakest {
     fn words(&self, leverage: Option<f64>, open: bool) -> String {
         let list = |v: &[f64; 3], digits: usize| v.map(|x| format!("{:.digits$}", x + 0.)).join(", ");
         let how = match leverage {
+            _ if open => "is held by nothing".to_string(),
             Some(l) => format!("can be off by {l:.1} times the residual or more"),
             None => "is not held at all".to_string(),
         };
         let far = if open {
-            ". Nothing in the scans stops it that way, or says how far it can move. Scan a place that does, or lock the \
+            ". The scans do not say how far it can move that way. Scan a place that does, or lock the \
              shifts and turns that have no meaning with --dof-locks"
         } else {
             ""

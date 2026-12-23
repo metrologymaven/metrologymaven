@@ -17,7 +17,7 @@
 //!
 //! KNP-1: fixed order, no FMA, no hash containers; what goes wrong is `None`.
 
-use fid_num::la::{qr, solve_upper, Mat};
+use fid_num::la::{qr, solve_upper, sym_eig, Mat};
 use fid_num::red;
 
 use crate::constr::Jacobian;
@@ -86,18 +86,43 @@ pub(crate) fn step(
 ) -> Option<Vec<f64>> {
     MOVES.iter().find_map(|m| {
         let far = m * size;
-        solve(&curvature(directions, far, &mut rows_at)?, now, directions, blur / far)
+        solve(&curvature(directions, far, &mut rows_at)?, now, directions, blur / far).ok()
     })
 }
 
-/// The step of Newton with the known curvature `g` along the directions. `None` where that does not hold every
+/// Why there is no step of Newton.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lack {
+    /// Some direction is held by no more than the noise, and none pushes the part away.
+    Open,
+    /// The place is no minimum, a saddle for example: the fit gets better to both sides.
+    Tips,
+    /// It could not be calculated.
+    Unknown,
+}
+
+/// The step of Newton with the known curvature `g` along the directions, or why there is none: that does not hold every
 /// direction by more than `noise`, as a part of the best held one.
-pub(crate) fn solve(g: &[f64], now: &Rows, directions: &[Vec<f64>], noise: f64) -> Option<Vec<f64>> {
+pub(crate) fn solve(g: &[f64], now: &Rows, directions: &[Vec<f64>], noise: f64) -> Result<Vec<f64>, Lack> {
     let least = if noise > HELD { noise } else { HELD };
     if !holds(g, directions.len(), least) {
-        return None;
+        return Err(lack(g, directions.len(), least));
     }
-    way(g, &gradient(now, directions)?, directions)
+    gradient(now, directions).and_then(|slope| way(g, &slope, directions)).ok_or(Lack::Unknown)
+}
+
+/// Whether the symmetric `g`, which does not hold every direction, is open or falls to a side.
+fn lack(g: &[f64], n: usize, least: f64) -> Lack {
+    let ends = || {
+        let all = sym_eig(&Mat::new(n, n, g.to_vec()).ok()?, 1e-12).ok()?;
+        // They ascend.
+        Some((all.values().first().copied()?, all.values().last().copied()?))
+    };
+    match ends() {
+        Some((low, high)) if low >= 0.0 - least * high => Lack::Open,
+        Some((low, _)) if low < 0.0 => Lack::Tips,
+        _ => Lack::Unknown,
+    }
 }
 
 /// How the gradient changes along the directions, from places as far as `far` to both sides.
@@ -179,6 +204,13 @@ mod tests {
         let s = from([1.0 + 1e-6, 2.0 - 1e-6]).unwrap();
         assert!((s[0] + 1e-6).abs() < 1e-11 && (s[1] - 1e-6).abs() < 1e-11, "{s:?}");
         assert_eq!(from([1.0, 0.0]), None);
+        let known = |g: [f64; 4]| solve(&g, &rows(&[1.0, 2.0]).unwrap(), &unit, 1e-12);
+        assert!(known([1.0, 0.0, 0.0, 1.0]).is_ok());
+        assert_eq!(known([1.0, 0.0, 0.0, 1e-10]), Err(Lack::Open));
+        assert_eq!(known([1.0, 0.0, 0.0, -1e-10]), Err(Lack::Open));
+        assert_eq!(known([1.0, 0.0, 0.0, -1e-6]), Err(Lack::Tips));
+        assert_eq!(known([1.0, 0.1, 0.1, 0.0]), Err(Lack::Tips));
+        assert_eq!(known([1.0, 0.0, 0.0, f64::NAN]), Err(Lack::Unknown));
         let open = |_: &[f64]| Some((Jacobian::from_rows(2, vec![1.0, 0.0]).unwrap(), vec![0.0]));
         assert_eq!(step(&open(&[]).unwrap(), &unit, (1.0, 1e-15), open), None);
     }

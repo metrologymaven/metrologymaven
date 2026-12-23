@@ -70,8 +70,9 @@ impl Workspace {
         name.eq_ignore_ascii_case(WORLD_NAME) || all.any(|n| n.eq_ignore_ascii_case(name))
     }
 
-    /// Refuses a name for a new frame that an alignment has. A journal that has such a frame opens all the same.
+    /// Refuses a name that a frame cannot have, and one for a new frame that an alignment has. A journal that has such a frame opens all the same.
     pub fn free_for_a_frame(&self, name: &str) -> Result<(), EditError> {
+        crate::workspace::fits_a_frame(name)?;
         if self.names.values().any(|n| n.eq_ignore_ascii_case(name)) {
             return Err(EditError::with("frame_name_exists", text(name)));
         }
