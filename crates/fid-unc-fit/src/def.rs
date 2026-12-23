@@ -341,23 +341,23 @@ fn place_params() -> CValue {
     let which = |d: &str| matching("^[^\\x00-\\x1f]{1,200}$", d);
     let choice = |all: &[&str], d: &str| obj([("type", text("string")), ("enum", strs(all)), ("description", text(d))]);
     object(
-        &["alignment", "centre", "name", "normal", "place", "scan"],
+        &["alignment", "name", "normal", "place", "scan"],
         vec![
             ("alignment", which("Which alignment placed the scan: its name or ID. The statement is for this one only.")),
-            ("centre", about("Where the shift and the turn of the alignment are independent, for a best fit about the centre of the points that were aligned.")),
+            ("centre", about("Where the shift and the turn of the alignment are independent, along the axes of the frame of the nominal geometry; for a best fit about the centre of the points that were aligned. A wrong centre gives a wrong uncertainty without a word.")),
             ("name", matching("^[a-z0-9][a-z0-9-]{0,63}$", "The name of the new model, for example door-p17.")),
             ("normal", three(ratio(), "The direction of the surface there, along which the deviation is. Any length but zero.")),
             ("place", about("The place on the nominal geometry.")),
             // The handler says what is missing, that it is not zero and where a person finds it.
-            ("registration", choice(&["none", "stated"], "Whether the scan was put together from several views. none: it is one view. stated: with registration_centre, registration_shift and registration_turn. It has to be said, because it is not zero.")),
-            ("registration_centre", about("The same as centre for the registration.")),
+            ("registration", choice(&["none", "stated"], "Whether the scan was put together from several views. none: it is one view. stated: with registration_centre, registration_shift and registration_turn, for one registration; add the squares of several one after the other first. It has to be said, because it is not zero.")),
+            ("registration_centre", about("The same as centre for the registration, also along the axes of the nominal geometry and not of the scanner.")),
             ("registration_shift", about("The same as shift for the registration.")),
             ("registration_turn", turned("The same as turn for the registration.")),
             ("scan", which("Which scan: its name or ID. The statement is for this one only.")),
             ("semver", matching("^[0-9]{1,9}\\.[0-9]{1,9}\\.[0-9]{1,9}$", "The version of the new model, 1.0.0 if left out. A changed model needs a new one.")),
-            ("shift", about("The standard uncertainty of the position of the aligned scan along each axis, at centre. Without it there is no model, because it is not zero. Align the same part some times from the start and take the standard deviations; the residual of a fit is no uncertainty.")),
+            ("shift", about("The standard uncertainty of the position of the aligned scan along each axis, at centre. Without it there is no model, because it is not zero. Scan and align the same part again some times from the start and take the standard deviations; aligning the same scan again shows nothing, and the residual of a fit is no uncertainty.")),
             ("turn", turned("The standard uncertainty of its direction about each axis.")),
-            ("u_noise", uncertainty("The standard uncertainty of the deviation at this place from the scan alone, for example the scatter of the points about a flat piece. Not divided by their number, unless their errors are independent. An error limit of a datasheet is no standard uncertainty: divide it by 1.73.")),
+            ("u_noise", uncertainty("The standard uncertainty of the deviation at this place from the scan alone, for example the scatter of the points about a flat piece. Not divided by their number, unless their errors are independent. An error limit of a datasheet is no standard uncertainty: divide a plus-minus limit by 1.73; one with a length in it needs the length put in first.")),
             ("u_scanner", uncertainty("The standard uncertainty of the scanner over its volume, which neighbouring points share. A datasheet has it as sphere spacing or length error, a limit that is divided by 1.73. If left out, the answer says that it is not in the model.")),
             ("u_surface", uncertainty("The standard uncertainty from the surface, such as the thickness of a layer of spray. If left out, the answer says that it is not in the model.")),
         ],

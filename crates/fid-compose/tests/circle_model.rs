@@ -1001,7 +1001,14 @@ fn a_turn_counts_with_its_distance() {
     assert_eq!(texts(&made, "map"), ["noise:value", "shift_z:model", "turn_y:model"]);
     assert!(texts(&made, "doubts").is_empty());
     let said = texts(&made, "assumptions").join(" ");
-    for words in ["this scan and this alignment only", "one view", "(u_scanner)", "(u_surface)"] {
+    for words in [
+        "scan scan-3 and the alignment fit-1 only",
+        "500.000, -200.000, 100.000 mm, 200.000 mm from the place",
+        "frame of the nominal geometry",
+        "one view",
+        "(u_scanner)",
+        "(u_surface)",
+    ] {
         assert!(said.contains(words), "{words}: {said}");
     }
 
@@ -1024,7 +1031,9 @@ fn a_turn_counts_with_its_distance() {
     assert_eq!(number(&got, &["y"]), 1.2e-4);
     // Every evaluation says that the model is of one scan and one alignment.
     assert_eq!(fid_unc_fit::place::POSE_KINDS, fid_unc::inputs::POSE_KINDS);
-    assert!(texts(&got, "advice").iter().any(|a| a.contains("one alignment of one scan")), "{got:?}");
+    let advice = texts(&got, "advice").join(" ");
+    assert!(advice.contains("um:door@1.0.0 has the uncertainty of one alignment of one scan"), "{advice}");
+    assert!(!advice.contains("unc.op.product") && !advice.contains("an arm"), "{advice}");
     let defs = fid_unc_fit::command_defs().unwrap();
     let def = defs.iter().find(|d| d.id == "unc.derive_place_model").unwrap();
     assert!(conforms(&def.result_schema, &made), "{made:?}");
@@ -1090,6 +1099,15 @@ fn the_interval_holds_the_true_deviation() {
     }
 }
 
+/// The turn of a place 1 m above the centre whose second order is this part of the limit, with a noise of 10 um alone.
+fn limit_turn(part: f64) -> f64 {
+    (part * 0.1 * 1e-5 * 2.0).sqrt()
+}
+
+fn limit(part: f64) -> Asked {
+    place([0.5, -0.2, 1.1], [0.0, 0.0, 1.0], [0.0, 0.0, 2e-7], [0.0, limit_turn(part), 0.0])
+}
+
 /// AC-3 to AC-5.
 #[test]
 fn what_nobody_stated_about_a_scan_is_not_zero() {
@@ -1103,7 +1121,9 @@ fn what_nobody_stated_about_a_scan_is_not_zero() {
         (vec![("turn", none.clone())], "alignment_not_stated", "not zero"),
         (vec![("u_noise", none.clone())], "noise_not_stated", "--u-noise 0.01mm"),
         (vec![("registration", none.clone())], "registration_not_stated", "one view"),
-        (some("registration_shift").to_vec(), "registration_not_stated", "registration_turn"),
+        (some("registration_shift").to_vec(), "registration_not_stated", "--registration-turn 0.002deg"),
+        (vec![("centre", none.clone())], "centre_not_stated", "--centre 0mm"),
+        (vec![("shift", none.clone())], "alignment_not_stated", "scan and align the same part again"),
     ] {
         let why = p.refused_by(PLACE, &with(full(), &without));
         assert!(why.contains(code) && why.contains(helps), "{why}");
@@ -1121,10 +1141,22 @@ fn what_nobody_stated_about_a_scan_is_not_zero() {
         (with(full(), &[("u_noise", n(0.0))]), "bad_uncertainty"),
         (with(full(), &[("u_scanner", n(20.0))]), "more than 10 mm"),
         (with(full(), &[("scan", CValue::Null)]), "scan"),
+        (with(full(), &[("scan", s(" ?"))]), "scan must be given"),
+        // Exact in what counts here: nothing of it would be in the model, and nobody would hear of it again.
+        (place(at, up, [5e-6, 5e-6, 0.0], [0.0, 0.0, 5e-5]), "does_not_reach: the alignment"),
+        (place([0.5, -0.2, 0.3], up, [0.0; 3], [5e-5; 3]), "does_not_reach: the alignment"),
+        (with(full(), &registered(CENTRE, [5e-6, 0.0, 0.0], [0.0; 3])), "does_not_reach: the registration"),
+        (with(limit(1.01), &registered(CENTRE, [1e-6; 3], [0.0, 0.0, 1e-9])), "not_linear"),
+        (with(limit(0.72), &registered(CENTRE, [1e-9; 3], [0.0, limit_turn(0.72), 0.0])), "not_linear"),
     ] {
         let why = p.refused_by(PLACE, &ask);
         assert!(why.contains(code), "{code}: {why}");
     }
+    // Each of two steps may be within the limit and both together not.
+    assert!(texts(&p.done(false, PLACE, &limit(0.72)), "doubts").len() < 2);
+    let hardly = p.done(false, PLACE, &place(at, up, [1e-9; 3], [2e-9; 3]));
+    let [doubt] = texts(&hardly, "doubts").try_into().unwrap();
+    assert!(doubt.contains("scan the part anew each time"), "{doubt}");
     let made = p.done(false, PLACE, &place(at, up, [5e-6, 5e-6, 0.0], [5e-5; 3]));
     let [doubt] = texts(&made, "doubts").try_into().unwrap();
     assert!(doubt.starts_with("shift_z: stated to be known exactly"), "{doubt}");

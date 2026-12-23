@@ -101,6 +101,8 @@ pub struct Inputs {
     pub binding: String,
     /// The model.
     pub model: Digest,
+    /// Its ID with its version.
+    pub model_id: String,
     /// In the order of the model.
     pub inputs: Vec<Input>,
     /// Pairs of inputs that get the values of different characteristics and are in no correlation group
@@ -173,10 +175,10 @@ impl Inputs {
             )
         }));
         if self.has_pose {
-            out.push(
-                "The model has the uncertainty of one alignment of one scan in it. The project does not know whether this result is of that scan and that alignment: after a new one make a new model (unc.derive_place_model@1)"
-                    .to_owned(),
-            );
+            out.push(format!(
+                "The model {} has the uncertainty of one alignment of one scan in it. The project does not know whether this result is of that scan and that alignment: after a new one make a new model (unc.derive_place_model@1)",
+                self.model_id
+            ));
         }
         out.extend(self.whole_lengths.iter().map(|(id, characteristic)| {
             format!(
@@ -401,6 +403,7 @@ pub fn inputs_for(
         characteristic: evaluated,
         binding: bound.id.clone(),
         model: model.digest(),
+        model_id: model.id(),
         correlation_not_declared,
         part_unclear: part_unclear || parts.len() > 1,
         dof_unknown: model.inputs().iter().filter(|i| without_dof(i)).map(|i| i.id.clone()).collect(),

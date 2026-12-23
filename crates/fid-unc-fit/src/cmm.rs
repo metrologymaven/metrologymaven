@@ -272,6 +272,7 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     if e0.slope > 0.0 {
         assumptions.push(WHOLE);
     }
+    let assumptions = assumptions.into_iter().map(str::to_owned).collect();
     Ok((Answer { model, map, assumptions, doubts: Vec::new(), numbers }, terms))
 }
 

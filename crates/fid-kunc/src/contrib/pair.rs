@@ -72,10 +72,10 @@ pub fn reach(place: V3, centre: V3, normal: V3) -> Result<Option<Reach>, NumErro
     Ok(Some(Reach { normal, turns: cross(q, normal), lever: red::norm2(&q)? }))
 }
 
-/// Whether a deviation this far from the centre follows a turn in a straight line. The turn moves the place by about
-/// `lever turn^2 / 2` besides.
-pub fn turn_is_small(lever: f64, turn: f64, u: f64) -> bool {
-    lever * turn * turn / 2.0 <= SHIFT * u
+/// Whether a deviation follows the turns of some steps in a straight line, each with how far from its centre the place is.
+/// A turn moves the place by about `lever turn^2 / 2` besides, and what the steps move adds up.
+pub fn turns_are_small(steps: &[(f64, f64)], u: f64) -> bool {
+    steps.iter().fold(0.0, |all, (lever, turn)| all + lever * turn * turn / 2.0) <= SHIFT * u
 }
 
 /// The angle between two directions as lines, 0 to a right angle.
