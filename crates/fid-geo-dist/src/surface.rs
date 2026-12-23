@@ -49,7 +49,7 @@ fn sorted_places(mesh: &Mesh, n: u32) -> Option<Vec<u32>> {
 }
 
 /// The first vertex at the place of each, so that triangles that share no vertex by number are joined.
-fn places(mesh: &Mesh) -> Option<Vec<u32>> {
+pub fn places(mesh: &Mesh) -> Option<Vec<u32>> {
     let n = u32::try_from(mesh.vertex_count()).ok().filter(|n| *n < u32::MAX / 4)?;
     let size = (n as usize * 2).next_power_of_two().max(16);
     let mut slots = vec![u32::MAX; size];

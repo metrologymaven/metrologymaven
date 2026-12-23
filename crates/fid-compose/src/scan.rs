@@ -32,7 +32,7 @@ use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
 use fid_registry::{CommandDef, DefError};
 use fid_render::frame::graph::{Backend, FrameGraph, WgpuSource};
-use fid_scan_cmd::{Cloud, Element, Project, INSIDE_OUT};
+use fid_scan_cmd::{Cloud, Element, Project};
 use fid_store::{Cache, Store};
 use fid_types::Digest;
 use std::{
@@ -102,9 +102,9 @@ pub struct Snapshot {
     pub map_order: Vec<Uuid>,
     /// The points that a comparison did not judge, by its field. A field without any is not here.
     pub unjudged: BTreeMap<Uuid, Unjudged>,
-    /// Results with the sentence [`INSIDE_OUT`]: the mesh that they were compared with faces into what it encloses.
-    /// If it is a body, every sign is wrong. Also what was made from them.
-    pub reversed: BTreeSet<Uuid>,
+    /// What to say of results whose signs can be wrong, because the mesh that they were compared with faces into what
+    /// it encloses ([`fid_io_mesh::facing_inwards`]). Also of what was made from them.
+    pub reversed: BTreeMap<Uuid, Arc<str>>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
     /// Results that are left out, because computed again they are not what the project recorded, each with a
@@ -211,8 +211,9 @@ impl Host {
             maps: BTreeMap::new(),
             map_order: Vec::new(),
             unjudged: BTreeMap::new(),
-            reversed: BTreeSet::new(),
+            reversed: BTreeMap::new(),
             facing: BTreeMap::new(),
+            facing_decided: BTreeSet::new(),
             poses: BTreeMap::new(),
             points: GdtState::default(),
             unread: BTreeMap::new(),
@@ -305,6 +306,20 @@ fn digest(value: &V) -> Result<V, HandlerError> {
     Ok(text(Digest::from_bytes(digest_bytes(&encoded(value)?).0).as_str()))
 }
 
+/// Every ID that a parameter holds, alone or in a list.
+fn uuids(params: &V) -> impl Iterator<Item = Uuid> + '_ {
+    let all = if let V::Obj(all) = params { Some(all.values()) } else { None };
+    let ids = |v: &V| -> Vec<Uuid> {
+        let one = |v: &V| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None };
+        if let V::Arr(all) = v {
+            all.iter().filter_map(one).collect()
+        } else {
+            one(v).into_iter().collect()
+        }
+    };
+    all.into_iter().flatten().flat_map(ids)
+}
+
 /// Every parameter that can name an element another command brought into the project.
 fn named(params: &V) -> Vec<&V> {
     let one = ["cloud", "element", "actual", "reference", "nominal", "mesh", "source", "moving", "fixed"];
@@ -391,9 +406,11 @@ struct Projection<'a> {
     maps: BTreeMap<Uuid, ColorMapSpec>,
     map_order: Vec<Uuid>,
     unjudged: BTreeMap<Uuid, Unjudged>,
-    reversed: BTreeSet<Uuid>,
-    /// Whether a mesh is inside out, for each that was asked about.
-    facing: BTreeMap<Uuid, bool>,
+    reversed: BTreeMap<Uuid, Arc<str>>,
+    /// What is said of a mesh that faces inwards, for each that was asked about.
+    facing: BTreeMap<Uuid, Option<Arc<str>>>,
+    /// Meshes of which the caller decided at the import, with `flip`, which way they face, and what was made of them.
+    facing_decided: BTreeSet<Uuid>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
     /// The definitions of the comparison points.
@@ -493,7 +510,7 @@ impl Projection<'_> {
                 self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
                 let decided = |i: ImportEvent| member(&i.options, "flip").is_some();
                 if Self::import_of(view, &handle).is_some_and(decided) {
-                    self.project.facing_decided.insert(handle);
+                    self.facing_decided.insert(handle);
                 }
                 let Some(file) = Self::file_of(view, &handle) else { continue };
                 let Some(V::Arr(ids)) = written_from else {
@@ -611,24 +628,25 @@ impl Projection<'_> {
         Ok(())
     }
 
-    /// Whether what `command` makes gets the sentence [`INSIDE_OUT`]: it compares with a mesh that is inside out, or
-    /// it was made from such a result. A thickness has no sign. Each mesh is looked at once.
-    fn is_reversed(&mut self, command: &str, params: &V) -> bool {
+    /// What to say of what `command` makes: it compares with a mesh that faces inwards, or it was made from such a
+    /// result. A thickness has no sign. Each mesh is looked at once.
+    fn reversed_by(&mut self, command: &str, params: &V) -> Option<Arc<str>> {
         if !["compare.", "view."].iter().any(|start| command.starts_with(start)) {
-            return false;
+            return None;
         }
         // Whatever a parameter is called that names a result: field, extremes, element and others.
-        let of = |v: &V| matches!(v, V::Str(s) if Uuid::parse(s).is_ok_and(|i| self.reversed.contains(&i)));
-        let from = |v: &V| if let V::Arr(all) = v { all.iter().any(of) } else { of(v) };
-        if matches!(params, V::Obj(all) if all.values().any(from)) {
-            return true;
+        if let Some(said) = uuids(params).find_map(|i| self.reversed.get(&i)) {
+            return Some(Arc::clone(said));
         }
         if command.starts_with("compare.thickness") {
-            return false;
+            return None;
         }
-        ["nominal", "reference"].iter().filter_map(|key| id(params, key).ok()).any(|mesh| {
-            let project = &self.project;
-            *self.facing.entry(mesh).or_insert_with(|| project.inside_out(mesh))
+        ["nominal", "reference"].iter().filter_map(|key| id(params, key).ok()).find_map(|mesh| {
+            if self.facing_decided.contains(&mesh) {
+                return None;
+            }
+            let look = || self.project.mesh(mesh).ok().and_then(|m| fid_io_mesh::facing_inwards(m.mesh()));
+            self.facing.entry(mesh).or_insert_with(|| look().map(Arc::from)).clone()
         })
     }
 
@@ -743,13 +761,19 @@ impl Projection<'_> {
                 // A command that was run again replaces what could not be read.
                 Ok(()) => {
                     let command = string(body, "command")?;
-                    let reversed = member(body, "params").is_some_and(|params| self.is_reversed(command, params));
+                    let params = member(body, "params").unwrap_or(&V::Null);
+                    let said = self.reversed_by(command, params);
+                    // Turned round on purpose is not left as it was decided.
+                    let decided = command.starts_with("mesh.")
+                        && command != "mesh.invert_normals@1"
+                        && uuids(params).any(|i| self.facing_decided.contains(&i));
                     for i in &made {
                         self.unread.remove(i);
                         // Made again, it may be right now.
                         self.reversed.remove(i);
-                        if reversed {
-                            self.reversed.insert(*i);
+                        self.reversed.extend(said.iter().map(|said| (*i, Arc::clone(said))));
+                        if decided {
+                            self.facing_decided.insert(*i);
                         }
                     }
                 }
@@ -1098,7 +1122,7 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
         let now = host.snapshot(view, stop)?;
         (Some(now.unread), now.reversed)
     } else {
-        (None, BTreeSet::new())
+        (None, BTreeMap::new())
     };
     let mut rows: BTreeMap<Uuid, V> = BTreeMap::new();
     let mut order: Vec<Uuid> = Vec::new();
@@ -1122,8 +1146,8 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
             if let Some(why) = why {
                 row.insert("why".to_owned(), text(why));
             }
-            if reversed.contains(&made) {
-                row.insert("attention".to_owned(), text(INSIDE_OUT));
+            if let Some(said) = reversed.get(&made) {
+                row.insert("attention".to_owned(), text(said));
             }
             order.retain(|i| *i != made);
             order.push(made);
@@ -1318,8 +1342,9 @@ impl Command {
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
                 unjudged: BTreeMap::new(),
-                reversed: BTreeSet::new(),
+                reversed: BTreeMap::new(),
                 facing: BTreeMap::new(),
+                facing_decided: BTreeSet::new(),
                 poses: BTreeMap::new(),
                 points: GdtState::default(),
                 unread: BTreeMap::new(),
@@ -1426,14 +1451,14 @@ impl Command {
             };
         }
         // The same of a reference that is inside out: whoever reads a sign reads this beside it.
-        if state.is_reversed(&self.id, params) {
+        if let Some(sentence) = state.reversed_by(&self.id, params) {
             if let V::Obj(o) = &mut result {
                 let place = match o.get_mut("report") {
                     Some(V::Obj(report)) => report,
                     _ => o,
                 };
                 match place.entry("attention".into()).or_insert_with(|| V::Arr(Vec::new())) {
-                    V::Arr(said) if !said.contains(&text(INSIDE_OUT)) => said.insert(0, text(INSIDE_OUT)),
+                    V::Arr(said) => said.insert(0, text(&sentence)),
                     _ => {}
                 }
             }

@@ -132,12 +132,8 @@ impl Comparisons {
         let numbers = self.reversed.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
         let reversed = match self.reversed.len() {
             0 => None,
-            1 => Some(format!(
-                "Every sign of scan comparison {numbers} is wrong if its reference is a body and not a hollow."
-            )),
-            _ => Some(format!(
-                "Every sign of scan comparisons {numbers} is wrong if their references are bodies and not hollows."
-            )),
+            1 => Some(format!("Signs of scan comparison {numbers} can be wrong: its reference faces inwards.")),
+            _ => Some(format!("Signs of scan comparisons {numbers} can be wrong: their references face inwards.")),
         };
         reversed.into_iter().chain(missing).chain(open).collect()
     }
@@ -457,9 +453,9 @@ pub(super) fn read(
             let at = said.iter().position(|(what, _)| what == "Reference").map_or(said.len(), |at| at + 1);
             said.insert(at, ("Remark on the reference".to_owned(), what));
         }
-        if state.reversed.contains(id) {
+        if let Some(sentence) = state.reversed.get(id) {
             let at = said.iter().position(|(what, _)| what == "Reference").map_or(said.len(), |at| at + 1);
-            said.insert(at, ("Signs in doubt".to_owned(), format!("{}.", fid_scan_cmd::INSIDE_OUT)));
+            said.insert(at, ("Signs in doubt".to_owned(), format!("{sentence}.")));
             out.reversed.push(out.all.len() + 1);
         }
         out.all.push(said);

@@ -311,28 +311,6 @@ pub(super) fn run_target<T>(
     }
 }
 
-/// What stands beside every result of a comparison with such a mesh. An import turns a body round now, but the
-/// project can have it from before. A pocket alone faces this way too and is right, and the program cannot know which
-/// it is.
-pub const INSIDE_OUT: &str = "The triangles of the reference mesh face into what they enclose, as those of a hollow \
-                              do. If it is a body, it is inside out and every sign of this result is the opposite of \
-                              what it should be: then turn it round with `mesh invert-normals`, and compare again \
-                              with the mesh that this makes";
-impl Project {
-    /// Whether an element is a closed mesh whose triangles face into it and nobody decided that at its import. It
-    /// takes about as long as reading the mesh.
-    pub fn inside_out(&self, id: Uuid) -> bool {
-        if self.facing_decided.contains(&id) {
-            return false;
-        }
-        if matches!(self.elements.get(&id), None | Some(Element::Cloud(_) | Element::Cad { .. })) {
-            return false;
-        }
-        let normals = |m: &Mesh| fid_geo_dist::sign::PseudoNormals::of_surface(m).is_ok_and(|n| n.inside_out(m));
-        self.mesh(id).is_ok_and(|m| normals(m.mesh()))
-    }
-}
-
 /// An object of any number of entries.
 fn object(entries: Vec<(&str, CValue)>) -> CValue {
     CValue::Obj(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
@@ -539,7 +517,7 @@ pub(super) fn surface_field(
     };
     let method = if a.string("method")? == "normal" { Method::Normal } else { Method::Shortest };
     let aligned = alignment.transform;
-    let (field, far, edges_off, (inside_out, no_side, triangles)) = run_target(
+    let (field, far, edges_off, (no_side, triangles)) = run_target(
         p,
         nominal,
         target_sel,
@@ -580,9 +558,9 @@ pub(super) fn surface_field(
             let off = edges.filter(|_| told).and_then(|c| c.largest_gap()).map(|g| g.0);
             let of_mesh = match target {
                 NominalRef::Mesh(m) | NominalRef::ActualMesh(m) => {
-                    (m.inside_out(), m.without_side(), m.target().mesh().triangle_count())
+                    (m.without_side(), m.target().mesh().triangle_count())
                 }
-                _ => (false, 0, 0),
+                _ => (0, 0),
             };
             Ok((field, far, off, of_mesh))
         },
@@ -636,9 +614,6 @@ pub(super) fn surface_field(
     if let Some((text, told)) = loose_edges(&field, edges_off) {
         attention.push(text);
         entries.push(("loose_edges", told));
-    }
-    if inside_out && !p.facing_decided.contains(&nominal) {
-        attention.push(INSIDE_OUT.into());
     }
     if no_side > 0 {
         attention.push(format!(

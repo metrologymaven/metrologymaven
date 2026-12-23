@@ -13,6 +13,8 @@ const PROJECT: Option<&str> = Some("root:work/signs");
 /// The meshes of the older project.
 const POINT: &str = "6e7f711e-480c-51cb-9d47-33e7cfde0d1d";
 const LOOSE: &str = "207ffbba-0a7c-563a-a567-4b62ea4cae94";
+/// A colour map that the program brings with it.
+const MAP: &str = "cmap-5bin.json";
 const REVERSED: &str = "every sign of this result is the opposite of";
 const INSIDE_OUT: &str = "d52a4d3a-4315-517f-8105-cbfec49ba3a2";
 
@@ -89,6 +91,10 @@ fn a_wrong_sign_of_an_earlier_version_is_told_and_can_be_put_right() {
     let found = pc.done(PROJECT, &search).1;
     assert!(format!("{found:?}").contains(REVERSED), "{found:?}");
     let extremes = text(&items(&found, "outputs")[0], "element");
+    // The colours of such a result can be set as those of any other.
+    let colours = |field: &str| pc.done(PROJECT, &["view", "set-colormap", "--field", field, "--spec", MAP]).1;
+    let coloured = format!("{:?}", colours(&kept.0));
+    assert!(coloured.contains(REVERSED), "{coloured}");
     let labelled = pc.done(PROJECT, &["compare", "point-add-labels-extremes", "--extremes", &extremes]).1;
     assert!(format!("{labelled:?}").contains(REVERSED), "{labelled:?}");
     let made = ["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Signs"];
@@ -96,7 +102,7 @@ fn a_wrong_sign_of_an_earlier_version_is_told_and_can_be_put_right() {
     let to = ["--root", "root:work", "--name", "signs.html"];
     pc.done(PROJECT, &[&["report", "export-html", "--resolved", &report], &to[..]].concat());
     let page = std::fs::read_to_string(pc.base.join("work/signs.html")).unwrap();
-    assert!(page.contains(REVERSED) && page.contains("wrong if its reference is a body"), "{page}");
+    assert!(page.contains(REVERSED) && page.contains("be wrong: its reference faces inwards"), "{page}");
     // What the sentence says to do gives the right sign, and nothing is said of that.
     let made = pc.done(PROJECT, &["mesh", "invert-normals", "--mesh", INSIDE_OUT]).1;
     let turned = text(&items(&made, "outputs")[0], "element");
@@ -144,6 +150,11 @@ fn a_hollow_that_was_imported_as_one_is_not_called_wrong() {
     assert!(near(high, 50.) && low > 49. && attention.is_empty(), "{low} {high} {attention}");
     let list = pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;
     assert!(!format!("{list:?}").contains(REVERSED), "{list:?}");
+    // What is made of it is one too.
+    let finer = pc.done(PROJECT, &["mesh", "refine", "--mesh", &hollow, "--max-edge", "30mm"]).1;
+    let finer = text(&items(&finer, "outputs")[0], "element");
+    let (low, high, attention) = compare(&pc, &point, &finer, "shortest");
+    assert!(near(high, 50.) && low > 49. && attention.is_empty(), "{low} {high} {attention}");
     std::fs::remove_dir_all(&pc.base).unwrap();
 }
 

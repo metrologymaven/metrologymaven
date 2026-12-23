@@ -22,7 +22,7 @@ pub mod builder;
 pub mod error;
 pub mod obj;
 mod outward;
-pub use outward::Normals;
+pub use outward::{facing_inwards, Normals};
 pub mod ply;
 pub mod precision;
 pub mod stl;
