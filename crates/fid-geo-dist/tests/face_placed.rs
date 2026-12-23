@@ -583,3 +583,22 @@ fn balls_cut_beside_a_pole() {
         none(shape, &faults(shape, &places, &mut points));
     }
 }
+
+/// O9: a B-spline face whose own search did not converge refused queries that it answered
+/// rightly, and queries that other faces answer.
+#[test]
+fn a_domed_post() {
+    let shape = Shape::Dome(11.0, 18.0, 0.03, 16.0);
+    let mut rng = Rng::new("dist-dome");
+    let mut points = || {
+        let mut out = vec![
+            [-9.778913892086479, -7.6422292473085385, 10.957233221522054],
+            [15.349088623460204, -7.002548983477418, 19.95184361908741],
+            [0.0; 3],
+        ];
+        out.extend((0..10).map(|_| rng.point(shape.local_box(), 5.0)));
+        out
+    };
+    let places: Vec<Place> = [IDENTITY, SKEW].into_iter().chain(turns(1)).collect();
+    none(shape, &faults(shape, &places, &mut points));
+}

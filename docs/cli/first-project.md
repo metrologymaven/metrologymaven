@@ -12,7 +12,7 @@ Choose the folder that will hold your projects and a second one for the files th
 |---|---|
 | Linux | `/etc/fiducial/settings.json` |
 | macOS | `/Library/Application Support/fiducial/settings.json` |
-| Windows | not possible yet; it will be `C:\Program Files\Fiducial\settings.json` |
+| Windows | `C:\Program Files\Fiducial\settings.json` |
 
 ```json
 {
@@ -50,14 +50,23 @@ sudo nano /etc/fiducial/settings.json
 3. If `fid` still says it, set the permissions of the new ones: `sudo chmod 755 /etc/fiducial` and `sudo chmod 644 /etc/fiducial/settings.json`
 4. Delete the old folder: `sudo rm -r /etc/fiducial.old`
 
-**Windows: Project folders cannot be approved on Windows yet.** So `fid` cannot create or open a project there. The check that only an administrator can change the settings is built, but has not passed its tests on a real Windows. The place will be the `Program Files` folder. An administrator will create the file in a command window that was opened with "Run as administrator":
+**Windows:** the folder `Fiducial` and the file have to belong to the group Administrators, and nobody but administrators may change them. That is so for what an administrator makes in a command window or a PowerShell window that was opened with "Run as administrator":
 
 ```bat
 mkdir "C:\Program Files\Fiducial"
 notepad "C:\Program Files\Fiducial\settings.json"
 ```
 
+In the file, write a path with two backslashes: `"path": "C:\\Users\\ada\\metrology"`.
+
 Create the file there and do not move it there from another folder, because a moved file keeps the rights that it had. What was said above about making both anew holds on Windows too. A file in `C:\ProgramData` is not used, because ordinary users can put files there.
+
+If `fid` says that users who are not administrators can change a folder that you made yourself, it was made in another way, for example from Git Bash, and belongs to your account alone. If nobody else can have written there, correct it in a window that was opened with "Run as administrator":
+
+```bat
+icacls "C:\Program Files\Fiducial" /setowner *S-1-5-32-544 /T
+icacls "C:\Program Files\Fiducial" /reset /T
+```
 
 ## 2. Create the project
 
@@ -65,6 +74,8 @@ Create the file there and do not move it there from another folder, because a mo
 fid project create-project --target root:work/housing --label "Housing"
 export FID_PROJECT=root:work/housing
 ```
+
+In PowerShell on Windows the second line is `$env:FID_PROJECT = "root:work/housing"`.
 
 `FID_PROJECT` names the project for the commands that follow. You can also give `--project root:work/housing` with each command, which wins over the variable.
 

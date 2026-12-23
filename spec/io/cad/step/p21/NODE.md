@@ -20,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # IO.CAD.STEP.P21: Bounded ISO 10303-21 exchange-structure parser and printer
@@ -53,6 +53,7 @@ The clear-text encoding layer for every STEP file the platform touches: a bounde
 - **REQ-IO.CAD.STEP.P21-005** Real parameters shall be parsed to f64 with correct rounding and shall keep their authored lexeme, and the printer shall write the shortest decimal form that parses back to the identical f64 unless the caller supplies a lexeme.
 - **REQ-IO.CAD.STEP.P21-006** For every accepted file in the STEP corpus, parse → print → parse shall yield an identical header and instance map.
 - **REQ-IO.CAD.STEP.P21-007** String parameters shall be returned as untrusted text (CONSTITUTION C6).
+- **REQ-IO.CAD.STEP.P21-008** If a typed parameter of a type in a closed list has several parameters where the format allows one, then the parser shall read them as the one list they stand for and name the instance in the report; for any other type it shall fail with `malformed`.
 
 ## Acceptance criteria
 
@@ -62,12 +63,14 @@ The clear-text encoding layer for every STEP file the platform touches: a bounde
 - **AC-4** (error path) Given a generated file with 65 nested lists, then parsing fails `limit_exceeded{bound: depth}`.
 - **AC-5** Given every `accept` entry of `corpus/step.toml` (`IO.CORP.MANIF`), then parse → print → parse is identical.
 - **AC-6** Given the fuzz target run for its CI budget, then no panic occurs.
+- **AC-7** Given `fixtures/io/cad/pmi/occt/common_datum.stp`, in which an exporter wrote a common datum of two datums without the brackets of its list, then parsing succeeds, the parameter is that of the same file with the brackets, the report names the one instance, and parse, print and parse again is identical; the same mistake in another type is `malformed`.
 
 ## Design
 
 - **Registry commands:** none (library).
 - **Data structures:** `P21File { header: Vec<Instance>, data: BTreeMap<u64, Instance>, report: ParseReport }`; `Instance { number, parts: Vec<(EntityName, Vec<Param>)>, offset: u64 }`; `Param` enum (`Int(i64)`, `Real(f64, Lexeme)`, `Str(Untrusted)`, `Enum(Ident)`, `Bin(BitVec)`, `Ref(u64)`, `Typed(Ident, Box<Param>)`, `List(Vec<Param>)`, `Unset`, `Derived`); entity names upper-cased and interned in a sorted table.
 - **Algorithm:** single-pass byte lexer over a `BoundedSource`; recursive-descent parser with an explicit depth guard; no reference resolution during parsing (resolution is lazy through `P21File::get(n)`).
+- **Lists without brackets (REQ-008).** The closed list has one type, `COMMON_DATUM_LIST`, which can hold nothing but a list, so nothing is guessed. A single parameter that is no list stays as it is. `ParseReport.bare_lists` has the entity numbers. The printer writes the brackets.
 - **Errors:** `malformed{at, reason}`, `truncated_file`, `limit_exceeded{bound}`, `dangling_reference`, `step_feature_unsupported`.
 - **Determinism:** D0.
 - **Performance budget:** ≥ 100 MB/s parse on reference hardware [unverified until measured]; memory ≤ 3× file size.
