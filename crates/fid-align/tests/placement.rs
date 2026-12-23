@@ -577,3 +577,25 @@ fn entries_that_still_counted_a_released_result_are_read() {
         assert_eq!(read.replay(wrong.as_bytes()).unwrap_err().code, "replay_mismatch");
     }
 }
+
+/// The same where the alignment was taken away with its children moved up: that marked the result as well.
+#[test]
+fn a_released_result_is_marked_when_its_alignment_goes() {
+    let begin = || {
+        let mut w = Workspace::default();
+        (1..=3).for_each(|n| drop(matrix(&mut w, n, "\"5\"", None)));
+        w.add_result(key(0x70), key(1)).unwrap();
+        w
+    };
+    let mut then = begin();
+    then.execute_by("align.delete_alignment@1", None, &delete(1, "re_parent"), Some(&ACTOR), &Default::default())
+        .unwrap();
+    then.add_result(key(0x70), key(3)).unwrap();
+    let params = json(&format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(3), key(2)));
+    then.execute_by("align.set_parent@1", None, &params, Some(&ACTOR), &Default::default()).unwrap();
+    let mut read = begin();
+    read.release_result(key(0x70)).unwrap();
+    read.replay(&then.journal()[3]).unwrap();
+    read.add_result(key(0x70), key(3)).unwrap();
+    read.replay(&then.journal()[4]).unwrap();
+}
