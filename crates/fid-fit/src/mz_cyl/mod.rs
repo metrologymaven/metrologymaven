@@ -122,6 +122,8 @@ pub struct MzCylinder {
     pub certificate: Option<Certificate>,
     /// `width` and `lower_bound` differ by more than [`MAX_GAP`] of the width.
     pub local_optimum_only: bool,
+    /// As [`ls_cyl::CylinderFit::doubt`]: the zone is what it is, but its middle can be another cylinder's.
+    pub doubt: Option<[f64; 2]>,
     /// `None` for a perfect cylinder only.
     pub global: Option<GlobalCheck>,
     /// Angle about the axis the points cover (radians).
@@ -411,15 +413,20 @@ fn check_params(pts: &PointsView<'_>, params: &FitParams) -> Result<(), FitError
     Ok(())
 }
 
-/// Step 2: the least-squares axis in scaled units.
-fn start(pts: &PointsView<'_>, params: &FitParams, c: &Centred, seed: Option<u64>) -> Result<Axis, FitError> {
+/// Step 2: the least-squares axis in scaled units, and the doubt about its radius.
+fn start(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    c: &Centred,
+    seed: Option<u64>,
+) -> Result<(Axis, Option<[f64; 2]>), FitError> {
     let mut lp = FitParams::new(Method::LeastSquares);
     lp.thresholds = params.thresholds;
     // About where the axis points, if the caller knows it: few points can lie on several cylinders.
     lp.constraints.clone_from(&params.constraints);
     let ls = ls_cyl::fit_cylinder(pts, &lp, Some(seed.unwrap_or(ls_cyl::DEFAULT_SEED)))?;
     match ls.result.feature {
-        FittedFeature::Cylinder { p, d, .. } => Axis::new(c.xyz(), c.map().forward(p)?, d),
+        FittedFeature::Cylinder { p, d, .. } => Ok((Axis::new(c.xyz(), c.map().forward(p)?, d)?, ls.doubt)),
         _ => Err(FitError::InvalidParams { field: "start" }),
     }
 }
@@ -456,6 +463,7 @@ fn assemble(
         critical_points: Vec::new(),
         certificate: None,
         local_optimum_only: false,
+        doubt: None,
         global: None,
         coverage: 0.0,
         start_width: map.inverse_length(start_width)?,
@@ -497,7 +505,7 @@ fn fit_within(
     check_params(pts, params)?;
     let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
     let (q, need) = (c.xyz(), params.thresholds.min_coverage);
-    let mut axis = start(pts, params, &c, seed)?;
+    let (mut axis, doubt) = start(pts, params, &c, seed)?;
     let start_width = axis.spread();
     let (angle, along) = axis.places(q)?;
     let mut cell = cells(&angle, &along)?;
@@ -509,7 +517,7 @@ fn fit_within(
     }
     if start_width <= FORM_FLOOR {
         let mut m = assemble(&c, (axis.fr.p0, axis.fr.a), (axis.lo, axis.hi), start_width, start_width)?;
-        m.coverage = covered;
+        (m.coverage, m.doubt) = (covered, doubt);
         return Ok(m);
     }
     let default_cfg = seq_config();
@@ -552,7 +560,7 @@ fn fit_within(
         let mut m = assemble(&c, local.axis, (fitted.lo, fitted.hi), width, start_width)?;
         m.coverage = coverage(fitted.places(q)?.0, need)?;
         m.critical_points = local.contacts;
-        m.local_optimum_only = flagged;
+        (m.local_optimum_only, m.doubt) = (flagged, doubt);
         m.lower_bound = c.map().inverse_length(total_max(0.0, found.lower)?)?;
         m.global = Some(GlobalCheck { caps: check.caps, passes: check.passes, depth: check.depth, restarts });
         m.form_scale = local.k;
@@ -574,7 +582,23 @@ impl Fit for CylinderMz {
     }
 
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
-        to_fit_result(fit_mz_cylinder(pts, params, seed, None)?)
+        let m = fit_mz_cylinder(pts, params, seed, None)?;
+        if m.doubt.is_some() {
+            return Err(FitError::FlaggedFit { local_optimum_only: true, suspect_axis: true, rms_ratio: 1.0 });
+        }
+        to_fit_result(m)
+    }
+
+    /// [`Fit::fit`]; a radius that is somewhat in doubt is given with its flag.
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
+        let m = fit_mz_cylinder(pts, params, seed, None)?;
+        let flag = m.doubt.is_some();
+        to_fit_result(m).map(|r| (r, flag))
     }
 }
 
@@ -620,7 +644,9 @@ mod tests {
             x ^= x << 17;
             (x >> 11) as f64 / (1_u64 << 53) as f64
         };
-        let params = FitParams::new(Method::MinimumZone);
+        let mut params = FitParams::new(Method::MinimumZone);
+        // The points alone do not show the axis.
+        params.constraints.push(Constraint::NearAxisDirection([0.0, 0.0, 1.0]));
         let mut seen = 0;
         for _ in 0..500 {
             if seen == 2 {
@@ -634,7 +660,7 @@ mod tests {
             let pts = PointsView::new(&p, None).unwrap();
             let (c, _) = check_points(Primitive::Cylinder, &pts, &params.thresholds).unwrap();
             let q = c.xyz();
-            let axis = start(&pts, &params, &c, None).unwrap();
+            let (axis, _) = start(&pts, &params, &c, None).unwrap();
             let (angle, along) = axis.places(q).unwrap();
             let cell = cells(&angle, &along).unwrap();
             let Ok(local) = solve_local(q, &axis, &cell, &mut Vec::new(), &seq_config()) else { continue };
@@ -656,13 +682,15 @@ mod tests {
     /// is the fit where no start is left for it, without the contacts of the other one.
     #[test]
     fn the_last_better_axis_is_kept() {
-        let mut p = Vec::new();
+        let (mut p, mut normals) = (Vec::new(), Vec::new());
         for i in 0..48 {
             let t = f64::from(i % 24) * core::f64::consts::TAU / 24.0 + 0.001;
             let r = 0.02 / t.cos().abs().max(t.sin().abs());
+            // The points alone do not show the axis: as good a cylinder lies across the tube.
+            normals.extend([t.cos(), t.sin(), 0.0]);
             p.extend([r * t.cos(), r * t.sin(), 0.05 * f64::from(i / 24)]);
         }
-        let pts = PointsView::new(&p, None).unwrap();
+        let pts = PointsView::new(&p, Some(&normals)).unwrap();
         let params = FitParams::new(Method::MinimumZone);
         let fits = [0, 1, 2].map(|n| fit_within(&pts, &params, None, None, n).unwrap());
         for (n, m) in (0..).zip(&fits) {

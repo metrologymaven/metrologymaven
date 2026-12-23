@@ -323,6 +323,8 @@ struct Set<'a> {
     held: bool,
     /// The radius of the start, scaled.
     r: f64,
+    /// The points do not show that radius well ([`ls_cyl::CylinderFit::doubt`]).
+    doubt: bool,
 }
 
 impl<'a> Set<'a> {
@@ -331,7 +333,8 @@ impl<'a> Set<'a> {
         lp.thresholds = params.thresholds;
         lp.nlls = params.nlls;
         lp.constraints.extend(params.fixed_axis_direction().map(Constraint::FixedAxisDirection));
-        let FittedFeature::Cylinder { p, d, r } = ls_cyl::fit_cylinder(pts, &lp, seed)?.result.feature else {
+        let ls = ls_cyl::fit_cylinder(pts, &lp, seed)?;
+        let FittedFeature::Cylinder { p, d, r } = ls.result.feature else {
             return Err(num("start"));
         };
         let c = Centred::new(pts)?;
@@ -343,7 +346,7 @@ impl<'a> Set<'a> {
             // One section has no length; across a fixed direction the planes can be anywhere.
             cloud.h = total_max(cloud.h, r)?;
         }
-        Ok(Set { c, fr, cloud, held, r })
+        Ok(Set { c, fr, cloud, held, r, doubt: ls.doubt.is_some() })
     }
 
     /// The crossings of a fitted cylinder; `None` when it lies across the start axis.
@@ -614,7 +617,7 @@ pub fn fit_tan_cylinder(
         contacts,
         max_violation: map.inverse_length(axis.out)?,
         optimality: if proven { Optimality::Global } else { Optimality::StrictLocal },
-        local_optimum_only: !proven,
+        local_optimum_only: !proven || set.doubt,
         agreement: ended == starts.len() && found.iter().all(|(v, _)| v - value <= tp.rock_tol * value + nothing),
         starts: starts.len() as u32,
         ended: ended as u32,

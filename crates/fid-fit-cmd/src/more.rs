@@ -331,6 +331,8 @@ pub(crate) struct Found {
     pub search: Option<Search>,
     pub chain: Option<chain::Report>,
     pub spline: Option<spline::Report>,
+    /// [`crate::hold`].
+    pub hold: Vec<(&'static str, CValue)>,
 }
 
 impl Found {
@@ -346,6 +348,7 @@ impl Found {
             search: None,
             chain: None,
             spline: None,
+            hold: Vec::new(),
         }
     }
 }
@@ -475,7 +478,8 @@ impl FitCommand {
             }
             (Runner::Outline, _, None) => return Err(FitError::InvalidParams { field: "outline" }),
         };
-        Ok(Found { flag, ..Found::of(result) })
+        let hold = crate::hold::members(pts, params, &result, flag)?;
+        Ok(Found { flag, hold, ..Found::of(result) })
     }
 }
 

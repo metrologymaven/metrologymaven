@@ -156,7 +156,8 @@ fn nothing_beats_a_result() {
         open += u32::from(!global);
         assert_eq!(
             global,
-            held || v == TanVariant::ExternalMinimax && r.lower_bound.is_some() && !r.local_optimum_only
+            held || v == TanVariant::ExternalMinimax
+                && r.lower_bound.is_some_and(|low| r.objective - low <= fid_fit::tan_cyl::PROVEN * r.objective)
         );
         let FittedFeature::Cylinder { p: at, d, .. } = r.feature else { panic!() };
         let ends = [-0.02, 0.02].map(|z| [0, 1, 2].map(|j| at[j] + z * d[j]));

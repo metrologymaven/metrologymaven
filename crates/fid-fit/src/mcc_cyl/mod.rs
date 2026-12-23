@@ -471,12 +471,13 @@ pub fn fit_round_the_feature(
     near: Option<V3>,
     seed: Option<u64>,
 ) -> Result<(MccCylinder, bool), FitError> {
-    let (mut m, proven) = match near {
-        Some(_) => round(pts, params, near, false, seed)?,
+    let ((mut m, proven), doubt) = match near {
+        Some(_) => (round(pts, params, near, false, seed)?, None),
         // Whoever knows no direction hears that the points do not show one.
         None => ls_cyl::of_one_axis(pts, params, |(m, _)| axis(m), |near| round(pts, params, near, false, seed))?,
     };
     flagged(&mut m, proven);
+    m.local_optimum_only |= doubt.is_some();
     Ok((m, proven))
 }
 
@@ -931,7 +932,10 @@ impl Fit for MccCylinderFit {
 
     /// Rule 10: fails closed on a flagged fit ([`to_fit_result`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
-        to_fit_result(ls_cyl::of_one_axis(pts, params, axis, |near| near_mcc(pts, params, near, seed))?)
+        match ls_cyl::of_one_axis(pts, params, axis, |near| near_mcc(pts, params, near, seed))? {
+            (_, Some(doubt)) => Err(doubt),
+            (m, None) => to_fit_result(m),
+        }
     }
 
     /// Rule 14: an answer without a proof is given with its flag.

@@ -292,6 +292,13 @@ fn trait_refuses_flagged_fits() {
                 assert_eq!(t.unwrap_err().code(), "flagged_fit");
                 flagged += 1;
             }
+            // The trait takes no doubt about the radius either.
+            Ok(CylinderFit { doubt: Some(range), result, .. }) => {
+                assert!(range[0] < c.one("ref_r") && c.one("ref_r") < range[1], "{}", c.name);
+                let flagged = CylinderLs.fit_flagged(&pts, &params(c), Some(SEED)).unwrap();
+                assert_eq!(flagged, (result.clone(), true), "{}", c.name);
+                assert!(matches!(t, Err(FitError::AxisAmbiguous { radii, .. }) if radii == *range), "{}", c.name);
+            }
             Ok(f) => assert_eq!(t.as_ref(), Ok(&f.result), "{}", c.name),
             Err(e) => assert_eq!(t.as_ref(), Err(e), "{}", c.name),
         }
@@ -331,6 +338,11 @@ fn ac3_short_arcs_never_confidently_wrong() {
             }
             // Every start ran out of iterations along the flat valley: a typed refusal too.
             Err(FitError::MultiStartFailed { starts: 8, .. }) => counts[3] += 1,
+            // The points allow other cylinders, and the right one is in the range that the refusal names.
+            Err(FitError::AxisAmbiguous { radii, .. }) => {
+                assert!(radii[0] < c.one("ref_r") && c.one("ref_r") < radii[1], "{}", c.name);
+                counts[3] += 1;
+            }
             Err(e) => panic!("{}: {e:?}", c.name),
             Ok(f) if f.local_optimum_only => {
                 let distinct = f
@@ -553,7 +565,12 @@ fn starts_on_short_arcs_agree() {
             })
             .collect();
         let pts = PointsView::new(&xyz, None).unwrap();
-        let fit = fit_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(1)).unwrap();
+        // [`fit_cylinder`] refuses so short an arc for the other cylinders through it.
+        assert_eq!(
+            fit_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(1)).unwrap_err().code(),
+            "axis_ambiguous"
+        );
+        let fit = fit_any_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(1)).unwrap();
         refused += usize::from(fit.local_optimum_only || fit.suspect_axis);
     }
     assert!(refused <= copies / 4, "{refused} of {copies} refused");
@@ -679,7 +696,11 @@ fn the_search_leaves_a_good_fit_alone() {
 /// `arc-30-km` and `shortarc-1`, `-3`, `-6`, `-7`, `-9` and `-10` have other results. The radius was up to
 /// 1.2e-10 of itself from the Decimal reference, in `arc-30-km`, and is now within 7e-12. An undamped
 /// step before a start counts as converged (`starts_on_short_arcs_agree`) is in this value too.
-const OUTPUT_PIN: &str = "sha256:6cfb457901e6cf4160e764675229e1e3e3d9f4999e490e1b40f11f0019fd795d";
+///
+/// Re-recorded for the search of `ls_cyl::rivals` (previous value
+/// `sha256:6cfb457901e6cf4160e764675229e1e3e3d9f4999e490e1b40f11f0019fd795d`): short arcs that also lie on other
+/// cylinders are refused, and `local_optimum_only` is no longer set where that search finds no other one.
+const OUTPUT_PIN: &str = "sha256:09ef8e920b1ecfc6a62cf5b7887135ee5286f48d3cc414228e539d413bfe2115";
 
 #[test]
 fn ac3_output_bits_pinned() {

@@ -199,6 +199,7 @@ fn shafts_get_an_answer_with_its_words() {
 #[test]
 fn holes_get_an_answer_with_its_words() {
     let (mut proven, mut open, mut refused) = (0, 0, std::collections::BTreeMap::new());
+    let mut doubted = 0;
     for (k, part) in parts(216).iter().enumerate() {
         let xyz = part.points.concat();
         let pts = PointsView::new(&xyz, None).unwrap();
@@ -208,7 +209,12 @@ fn holes_get_an_answer_with_its_words() {
                 let FittedFeature::Cylinder { r: radius, .. } = r.feature else { panic!() };
                 let inside = r.residuals.iter().all(|x| *x >= -1e-12);
                 assert!(inside && radius > 0.0, "{k}");
-                if words == NOT_PROVEN {
+                // The largest cylinder is found, but the points allow the feature another diameter.
+                let ls = CylinderLs.fit_flagged(&pts, &FitParams::new(Method::LeastSquares), Some(1));
+                if words == NOT_PROVEN && matches!(ls, Ok((_, true))) {
+                    assert!(part.n < 40, "{k}");
+                    doubted += 1;
+                } else if words == NOT_PROVEN {
                     open += 1;
                 } else {
                     assert_eq!(words, PROVEN_NEAR);
@@ -224,7 +230,8 @@ fn holes_get_an_answer_with_its_words() {
     }
     // The unbounded ones have their axis at the end of the region: with few points the largest cylinder has no place.
     let known = |c: &str| ["unbounded_envelope", "axis_ambiguous"].contains(&c);
-    assert!(proven > 190 && refused.keys().all(|c| known(c)), "{proven} {open} {refused:?}");
+    assert!(proven + doubted > 190 && doubted < 30, "{proven} {doubted} {open} {refused:?}");
+    assert!(refused.keys().all(|c| known(c)), "{refused:?}");
 }
 
 /// Few points can lie on two cylinders. The refusal names both, a direction from the user or the normals of the points
@@ -232,7 +239,8 @@ fn holes_get_an_answer_with_its_words() {
 #[test]
 fn points_on_two_cylinders() {
     let mut u = Rng(88_172_645_463_325_252);
-    let (mut refused, mut across, mut own_was_right, mut made, mut unmade) = (0, 0, 0, 0, Vec::new());
+    let (mut refused, mut across, mut own_was_right, mut made, mut doubted) = (0, 0, 0, 0, 0);
+    let mut unmade = Vec::new();
     for k in 0..3000 {
         let r = 10_f64.powf(-3.0 + 1.7 * u.next());
         let len = r * 10_f64.powf(-1.0 + 2.3 * u.next());
@@ -272,12 +280,13 @@ fn points_on_two_cylinders() {
         assert!(says.contains("one more height") && says.contains("near = ["), "{says}");
 
         params.constraints.push(Constraint::NearAxisDirection([0.05, -0.05, -1.0]));
-        let given = CylinderLs.fit(&pts, &params, Some(0));
+        let given = CylinderLs.fit_flagged(&pts, &params, Some(0));
         let seen = PointsView::new(&xyz, Some(&normals)).unwrap();
-        let normal = CylinderLs.fit(&seen, &FitParams::new(Method::LeastSquares), Some(0));
+        let normal = CylinderLs.fit_flagged(&seen, &FitParams::new(Method::LeastSquares), Some(0));
         for fit in [given, normal] {
             match fit {
-                Ok(fit) => {
+                Ok((fit, doubt)) => {
+                    doubted += usize::from(doubt);
                     let (d, radius) = axis(&fit);
                     assert!(d[2].abs() > 0.9 && (radius / r - 1.0).abs() < 0.05, "{k}: {d:?} {radius} for {r}");
                     made += 1;
@@ -286,7 +295,10 @@ fn points_on_two_cylinders() {
             }
         }
     }
-    println!("{refused} refused, {across} across, {own_was_right} right; {made} made, {unmade:#?}");
+    println!(
+        "{refused} refused, {across} across, {own_was_right} right; {made} made, {doubted} with a doubt, {unmade:#?}"
+    );
+    assert!(50 * doubted < made, "{doubted} of {made}");
     assert!(across > 50 && own_was_right > 10, "{across} {own_was_right}");
     assert!(unmade.is_empty(), "{unmade:?}");
 }

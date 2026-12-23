@@ -17,7 +17,7 @@ use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
 use fid_types::Digest;
 
-use crate::{commands, more, num, nums, FitCommand};
+use crate::{commands, hold, more, num, nums, FitCommand};
 
 pub type Members = BTreeMap<String, CValue>;
 
@@ -323,7 +323,7 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         keys.retain(|k| *k != crate::search::KEY);
     }
     // These came later than the first values, or are there only when asked for.
-    for key in ["axis_bound", "optimum", "rejection", crate::rules::KEY] {
+    for key in ["axis_bound", "optimum", "rejection", crate::rules::KEY, hold::DEVIATION, hold::RANGE] {
         if all.contains_key(key) {
             keys.push(key);
         }
@@ -331,6 +331,7 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     let o = exactly(Some(value), "it", &keys)?;
 
     crate::rules::check(o, flat)?;
+    hold::check(o)?;
 
     let feature = feature_of(o.get("feature"))?;
     if flat {

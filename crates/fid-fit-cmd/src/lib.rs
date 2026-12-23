@@ -44,6 +44,7 @@ mod axis;
 mod chain;
 mod curve;
 pub mod defs;
+mod hold;
 pub mod more;
 mod outline;
 pub mod proof;
@@ -437,6 +438,7 @@ fn result_value(
                 .into_iter()
                 .chain(fit_members(r))
                 .chain(more::members(c, found).ok_or_else(no_form)?)
+                .chain(found.hold.iter().cloned())
                 .map(|(k, v)| (k.to_string(), v)),
         );
     }
@@ -631,7 +633,8 @@ impl fmt::Debug for FitHandler {
 /// What a person must not miss in the value of a fit: that it is not proven to be the best one, that its plane does not
 /// suit the points, and that an older version made it and did not look at something.
 pub fn warnings(value: &BTreeMap<String, CValue>) -> Vec<String> {
-    proof::warning(value).into_iter().chain(rules::remarks(value)).collect()
+    let doubt = hold::range(value).or_else(|| proof::warning(value));
+    doubt.into_iter().chain(hold::remarks(value)).chain(rules::remarks(value)).collect()
 }
 
 /// The result of the command: the value without the residuals and the parameters, which can be long

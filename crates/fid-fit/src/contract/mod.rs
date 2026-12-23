@@ -40,6 +40,7 @@ pub use degen::{
 };
 pub(crate) use degen::{shape_of_rows, tsqr};
 pub use encode::{encode, encode_feature};
+pub(crate) use error::FLAT;
 pub use error::{FitError, NotConvergedReason, Seen, NO_AXIS_NEAR};
 pub(crate) use normalise::{pow2, probe_scale_exp, reduce_centroid_opt};
 pub use normalise::{Centred, Normalisation};

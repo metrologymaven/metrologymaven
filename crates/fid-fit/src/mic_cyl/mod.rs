@@ -224,7 +224,9 @@ pub fn fit_mic_cylinder_flagged(
     mic: &MicParams,
     seed: Option<u64>,
 ) -> Result<MicCylinder, FitError> {
-    ls_cyl::of_one_axis(pts, params, axis, |near| fit(pts, params, (mic, true), near, seed))
+    let (mut m, doubt) = ls_cyl::of_one_axis(pts, params, axis, |near| fit(pts, params, (mic, true), near, seed))?;
+    m.local_optimum_only |= doubt.is_some();
+    Ok(m)
 }
 
 /// [`fit_mic_cylinder`] of a feature whose direction `near` is known, for example from the CAD model: the trust region
@@ -653,7 +655,10 @@ impl Fit for MicCylinderFit {
 
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         let one = |near| fit(pts, params, (&self.mic, false), near, seed);
-        to_fit_result(ls_cyl::of_one_axis(pts, params, axis, one)?)
+        match ls_cyl::of_one_axis(pts, params, axis, one)? {
+            (_, Some(doubt)) => Err(doubt),
+            (m, None) => to_fit_result(m),
+        }
     }
 
     /// An answer without a proof is given with its flag.

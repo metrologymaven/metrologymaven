@@ -23,16 +23,17 @@ impl Rng {
     }
 }
 
-fn fit(by: &dyn Fit, method: Method, mm: &[V3], near: Option<V3>) -> Result<(V3, f64), FitError> {
+/// Axis, diameter, and whether the answer carries a doubt.
+fn fit(by: &dyn Fit, method: Method, mm: &[V3], near: Option<V3>) -> Result<(V3, f64, bool), FitError> {
     let xyz: Vec<f64> = mm.iter().flatten().map(|x| x * 1e-3).collect();
     let mut params = FitParams::new(method);
     params.constraints.extend(near.map(Constraint::NearAxisDirection));
-    let (made, _) = by.fit_judged(&PointsView::new(&xyz, None).unwrap(), &params, Some(0))?;
+    let (made, doubt) = by.fit_flagged(&PointsView::new(&xyz, None).unwrap(), &params, Some(0))?;
     let FittedFeature::Cylinder { d, r, .. } = made.feature else { panic!() };
-    Ok((d, 2e3 * r))
+    Ok((d, 2e3 * r, doubt))
 }
 
-fn ls(mm: &[V3], near: Option<V3>) -> Result<(V3, f64), FitError> {
+fn ls(mm: &[V3], near: Option<V3>) -> Result<(V3, f64, bool), FitError> {
     fit(&CylinderLs, Method::LeastSquares, mm, near)
 }
 
@@ -83,7 +84,7 @@ fn a_stray_point_hides_nothing() {
             assert!(least < wrong + 0.1 && most > 49.8, "{method:?}: {e}");
             let says = e.to_string();
             assert!(says.contains("not proven") && says.contains("near = [0, 0, 1] if that is along z"), "{says}");
-            let (d, diameter) = match fit(by, method, &points, Some(Z)) {
+            let (d, diameter, _) = match fit(by, method, &points, Some(Z)) {
                 Ok(made) => made,
                 // Half a bore does not hold the largest cylinder inside of it.
                 Err(FitError::UnboundedEnvelope { .. }) if method == Method::MaximumInscribed => continue,
@@ -101,7 +102,15 @@ fn a_direction_hides_nothing() {
     let (a, b) = (12.5, 21.6506);
     let points = [[25.0, 0.0, 0.0], [-a, b, 0.0], [-a, -b, 0.0], [a, b, 5.0], [-25.0, 0.0, 5.0], [a, -b, 5.0]];
     for near in [None, Some(Z), Some([0.05, 0.05, 1.0])] {
-        let e = ls(&points, near).unwrap_err();
+        // Near the direction they are so alike that the answer is given with its doubt.
+        match ls(&points, near) {
+            Ok((_, diameter, doubt)) => assert!(near.is_some() && doubt && diameter > 48.3 && diameter < 50.01),
+            Err(_) => assert!(near.is_none()),
+        }
+        let xyz: Vec<f64> = points.iter().flatten().map(|x| x * 1e-3).collect();
+        let mut params = FitParams::new(Method::LeastSquares);
+        params.constraints.extend(near.map(Constraint::NearAxisDirection));
+        let e = CylinderLs.fit(&PointsView::new(&xyz, None).unwrap(), &params, Some(0)).unwrap_err();
         let [least, most] = range(&e);
         assert!(least < 48.4 && most > 49.99, "{e}");
         assert_eq!(e.to_string().contains("exact direction of the axis"), near.is_some(), "{e}");
@@ -124,7 +133,7 @@ fn seven_places_and_a_stray_one() {
             })
             .collect();
         match ls(&points, None) {
-            Ok((d, diameter)) => assert!(d[2].abs() > 0.8 && (diameter - 4.6).abs() < 2.0, "{diameter} {d:?}"),
+            Ok((d, diameter, _)) => assert!(d[2].abs() > 0.8 && (diameter - 4.6).abs() < 2.0, "{diameter} {d:?}"),
             Err(_) => refused += 1,
         }
     }
@@ -144,7 +153,7 @@ fn touches_are_not_places() {
         }
         let e = ls(&points, None).unwrap_err();
         assert!(range(&e)[0] < 17.4 && range(&e)[1] > 19.99, "{e}");
-        let (d, diameter) = ls(&points, Some(Z)).unwrap();
+        let (d, diameter, _) = ls(&points, Some(Z)).unwrap();
         assert!(d[2] > 0.999 && (diameter - 20.0).abs() < 0.002, "{diameter}");
     }
 }
@@ -158,7 +167,7 @@ fn holes(count: usize) {
         let mut u = Rng(88_172_645_463_325_252 + 7919 * (100 * levels + n) as u64);
         // Refused, and wrong, without a direction and with one; each without a stray point and with one.
         let (mut refused, mut wrong) = ([[0; 2]; 2], [[0; 2]; 2]);
-        let (mut why, mut reasons, mut other) = (Vec::new(), Vec::new(), 0);
+        let (mut why, mut reasons, mut other, mut doubted) = (Vec::new(), Vec::new(), 0, 0);
         for k in 0..count {
             let r = 10_f64.powf(0.3 + 1.4 * u.next());
             let length = 2.0 * r * 10_f64.powf(-1.0 + 1.5 * u.next());
@@ -189,7 +198,8 @@ fn holes(count: usize) {
                         refused[known][stray] += 1;
                         reasons.push(format!("D{:.3} x {length:.3}, {off:.3}: {e}", 2.0 * r));
                     }
-                    Ok((d, diameter)) => {
+                    Ok((.., true)) => doubted += 1,
+                    Ok((d, diameter, false)) => {
                         let most = 0.04 * r + 6.0 * (form + if stray == 1 { off.abs() } else { 0.0 });
                         // An axis within the 30 degrees of `lean`, whose cylinder has the size of the hole, is what was
                         // asked for.
@@ -203,7 +213,7 @@ fn holes(count: usize) {
         }
         let part = |x: [i32; 2]| x.map(|x| 200.0 * f64::from(x) / count as f64);
         println!(
-            "{levels}x{n}: refused {:.1?} % without a direction, {:.1?} % with, {other} for another reason; wrong {wrong:?}",
+            "{levels}x{n}: refused {:.1?} % without a direction, {:.1?} % with, {other} for another reason; {doubted} in doubt; wrong {wrong:?}",
             part(refused[0]),
             part(refused[1])
         );

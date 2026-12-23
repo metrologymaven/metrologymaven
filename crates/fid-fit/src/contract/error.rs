@@ -297,14 +297,18 @@ impl fmt::Display for FitError {
                 write!(f, "fit: residual RMS {rms:e} m is not below the bounding plane's {bound:e} m (not the global optimum, or none exists)")
             }
             FitError::AxisAmbiguous { own, others, radii: [least, most], near } => {
-                let mm = |r: f64| 2000.0 * r;
                 write!(
                     f,
-                    "fit: not proven, because the points also lie on other cylinders{}, with diameters from {:.3} to {:.3} mm, and do not show which one the feature is: {own}",
+                    "fit: not proven, because the points also lie on other cylinders{}, with diameters from {:.3} ",
                     if *near { " near the given direction" } else { "" },
-                    mm(*least),
-                    mm(*most)
+                    2000.0 * least,
                 )?;
+                if *most > FLAT {
+                    write!(f, "mm to a plane")?;
+                } else {
+                    write!(f, "to {:.3} mm", 2000.0 * most)?;
+                }
+                write!(f, ", and do not show which one the feature is: {own}")?;
                 for other in others.iter().flatten() {
                     write!(f, ", or {other}")?;
                 }
@@ -345,6 +349,9 @@ pub struct Seen {
     pub direction: V3,
 }
 
+/// Metres: a message calls a cylinder of a larger radius a plane.
+pub(crate) const FLAT: f64 = 5.0;
+
 /// To one decimal, without a sign for nothing.
 fn tenths(x: f64) -> f64 {
     let t = (x * 10.0).round() / 10.0;
@@ -357,6 +364,9 @@ fn tenths(x: f64) -> f64 {
 
 impl fmt::Display for Seen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.radius > FLAT {
+            return write!(f, "a plane");
+        }
         let [x, y, z] = self.direction.map(tenths);
         write!(f, "diameter {:.3} mm along [{x}, {y}, {z}]", self.radius * 2000.0)
     }
