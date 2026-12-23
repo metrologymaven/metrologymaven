@@ -1589,3 +1589,91 @@ fn the_map_that_was_set_last_is_the_one_that_is_shown() {
     }
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// `fit:best` looks from the corner that shows the largest deviations and most of the front, and says which it is.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn the_best_corner_shows_the_front() {
+    let base = temp_dir("capture-best");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    let hill = |x: f64, y: f64| 0.0008 * (x * 160.).sin() * (y * 110. + 0.6).cos() - 0.00005;
+    corner(&base.join("in/scan.3mf"), 61, hill, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.002).0;
+    let shot = |view: &str| {
+        let mut params = picture(Some(&field), true);
+        let V::Obj(p) = &mut params else { panic!() };
+        p.insert("view".to_owned(), text(view));
+        p.extend([("width".to_owned(), n(1280.)), ("height".to_owned(), n(720.))]);
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+        (manifest(&dir, &e), e.result.unwrap(), png)
+    };
+    let explains = |m: &BTreeMap<String, V>| {
+        find(&m["legend"], "remarks").is_some_and(|r| words(r).iter().any(|w| w.contains("back of a surface")))
+    };
+    // The block was scanned on its top, front and left.
+    let (m, result, png) = shot("fit:best");
+    let direction = find(&result, "direction").unwrap();
+    assert_eq!(text_at(direction, &["from"]).as_deref(), Some("-x-y+z"));
+    assert_eq!(&m["direction"], direction);
+    let V::Arr(places) = find(direction, "places").unwrap() else { panic!() };
+    let of = |p: &V| (matches!(find(p, "deviation_m"), Some(V::Num(v)) if *v > 0.), text_at(p, &["sight"]).unwrap());
+    assert_eq!(places.iter().map(of).collect::<Vec<_>>(), [(false, "seen".into()), (true, "seen".into())]);
+    // No back is seen from there, so the key does not explain one.
+    assert!(!explains(&m));
+    let (m, result, _) = shot("fit:isometric");
+    assert!(!m.contains_key("direction") && find(&result, "direction").is_none());
+    assert!(explains(&m));
+    // The same comparison as the window shows it.
+    let mut params = picture(None, false);
+    let V::Obj(p) = &mut params else { panic!() };
+    p.insert("view".to_owned(), text("fit:best"));
+    let e = send(&mut files(&base), SHOT, params);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let shown = e.result.unwrap();
+    let direction = find(&shown, "direction").unwrap();
+    assert_eq!(text_at(direction, &["from"]).as_deref(), Some("-x-y+z"));
+    // The nominal is in this picture too, and it lies over the dent.
+    let V::Arr(places) = find(direction, "places").unwrap() else { panic!() };
+    assert_eq!(places.iter().map(of).collect::<Vec<_>>(), [(false, "hidden".into()), (true, "seen".into())]);
+    if let Ok(to) = std::env::var("BEST_PNG") {
+        std::fs::write(format!("{to}.all.png"), object(&dir, &text_at(&shown, &["image_digest"]).unwrap())).unwrap();
+    }
+    if let Ok(to) = std::env::var("BEST_PNG") {
+        std::fs::write(to, png).unwrap();
+    }
+    // The same scan with its triangles the other way round: seen from the same side, and the picture says why it is grey.
+    let turned = done(&base, "mesh.invert_normals@1", obj(&[("mesh", text(&scan))]));
+    let V::Arr(made) = find(&turned, "outputs").unwrap() else { panic!() };
+    let inwards = text_at(&made[0], &["element"]).unwrap();
+    let field = field_in(&base, (&inwards, &nominal), "none", 0.002).0;
+    let mut params = picture(Some(&field), true);
+    let V::Obj(p) = &mut params else { panic!() };
+    p.insert("view".to_owned(), text("fit:best"));
+    p.extend([("width".to_owned(), n(1280.)), ("height".to_owned(), n(720.))]);
+    let e = send(&mut files(&base), SHOT, params);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let (m, result) = (manifest(&dir, &e), e.result.unwrap());
+    assert_eq!(text_at(&result, &["direction", "from"]).as_deref(), Some("-x-y+z"));
+    let said = words(find(&m["legend"], "remarks").unwrap());
+    assert!(
+        said.contains(&"The triangles of scan and reference face opposite ways".to_owned()) && explains(&m),
+        "{said:?}"
+    );
+    assert!(words(find(&result, "notes").unwrap()).iter().any(|w| w.contains("mesh invert-normals")));
+    // A film names its views.
+    let views = V::Arr(vec![text("fit:best"), text("fit:top")]);
+    let mut path = turntable(1., &[]);
+    let V::Obj(p) = &mut path else { panic!() };
+    p.retain(|k, _| ["width", "height"].contains(&k.as_str()));
+    p.extend([("views".to_owned(), views), ("frames_per_segment".to_owned(), n(2.))]);
+    for film in [turntable(2., &[("start_view", text("fit:best"))]), path] {
+        let e = send(&mut files(&base), RENDER, film);
+        assert!(format!("{e:?}").contains("fit:best is for one picture"), "{e:?}");
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}

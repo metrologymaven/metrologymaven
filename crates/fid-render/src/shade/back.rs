@@ -1,5 +1,6 @@
 //! The back of a surface: the side from which the corners of a triangle run with the clock. It is drawn duller than the
 //! front, and in a comparison grey and hatched, because the values belong to the front.
+use fid_uuid::Uuid;
 use fid_view_state::{
     draw::{cross, dot, opacity, sub, unit, Mesh, Point},
     state::{Projection, ViewState},
@@ -21,6 +22,45 @@ pub fn is_seen(
     covered: Option<[f64; 4]>,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<bool> {
+    let seen = look(parts, view, &|_| false, cancelled, &|x, y| {
+        covered.is_none_or(|[l, t, w, h]| !(x >= l && x <= l + w && y >= t && y <= t + h))
+    })?;
+    Some(seen.back > 0)
+}
+
+/// How much is seen of what, in pixels of a small picture of a view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub front: u64,
+    pub back: u64,
+}
+
+/// Counts what is seen of the surfaces of a scene from their front and from behind, what stands behind another surface left
+/// out. `is_reversed` says of an element that its corners run around the back. `None` when it was cancelled.
+pub fn count(
+    parts: &[Mesh],
+    view: &ViewState,
+    is_reversed: &dyn Fn(Uuid) -> bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Seen> {
+    look(parts, view, is_reversed, cancelled, &|_, _| true)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Nothing,
+    Front,
+    Back,
+}
+
+/// `counts` says of a place in the picture, in its pixels, whether a back counts there.
+fn look(
+    parts: &[Mesh],
+    view: &ViewState,
+    is_reversed: &dyn Fn(Uuid) -> bool,
+    cancelled: &dyn Fn() -> bool,
+    counts: &dyn Fn(f64, f64) -> bool,
+) -> Option<Seen> {
     let c = &view.camera;
     let dir = unit(sub(c.target_m, c.eye_m));
     let right = unit(cross(dir, c.up));
@@ -41,13 +81,9 @@ pub fn is_seen(
         };
         [w / 2. + dot(d, right) * px, h / 2. - dot(d, up) * px, near]
     };
-    let is_covered = |x: f64, y: f64| {
-        covered.is_some_and(|[l, t, pw, ph]| {
-            let (x, y) = (x * size[0] / w, y * size[1] / h);
-            x >= l && x <= l + pw && y >= t && y <= t + ph
-        })
-    };
-    let mut nearest = vec![(f64::NEG_INFINITY, false); w as usize * h as usize];
+    let counts = |x: f64, y: f64| counts(x * size[0] / w, y * size[1] / h);
+    let mut nearest = vec![(f64::NEG_INFINITY, Side::Nothing); w as usize * h as usize];
+    let mut through_backs = 0;
     // Corners and pixels that were looked at since it was last asked whether to go on.
     let mut looked = 0;
     // What is seen through hides nothing and comes last.
@@ -59,6 +95,7 @@ pub fn is_seen(
             }
             // Where a solid is cut its cut is filled.
             let is_filled = m.cap_id.is_some() && !view.clips.is_empty();
+            let is_reversed = is_reversed(m.entity);
             for v in m.triangles.iter().filter_map(|t| m.triangle(t)) {
                 looked += 1;
                 if looked > 1 << 20 {
@@ -85,7 +122,7 @@ pub fn is_seen(
                         continue;
                     }
                     // Rows count downwards, so the front runs the other way round.
-                    let turned = area > 0.;
+                    let turned = (area > 0.) != is_reversed;
                     let span = |k: usize, max: f64| {
                         let lo = (a[k].min(b[k]).min(c[k]) - 0.5).ceil().clamp(0., max);
                         let hi = (a[k].max(b[k]).max(c[k]) + 0.5).floor().clamp(0., max);
@@ -116,11 +153,11 @@ pub fn is_seen(
                             if near <= there.0 {
                                 continue;
                             }
-                            let is_back = turned && !is_filled && !is_covered(at[0], at[1]);
+                            let is_back = turned && !is_filled && counts(at[0], at[1]);
                             if !through {
-                                *there = (near, is_back);
+                                *there = (near, if is_back { Side::Back } else { Side::Front });
                             } else if is_back {
-                                return Some(true);
+                                through_backs += 1;
                             }
                         }
                     }
@@ -128,7 +165,8 @@ pub fn is_seen(
             }
         }
     }
-    Some(nearest.iter().any(|p| p.1))
+    let of = |side| nearest.iter().filter(|p| p.1 == side).count() as u64;
+    Some(Seen { front: of(Side::Front), back: of(Side::Back) + through_backs })
 }
 
 /// What of a convex shape is where `side` is not negative, its corners in the same order.

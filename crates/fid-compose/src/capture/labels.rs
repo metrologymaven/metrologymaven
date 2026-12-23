@@ -203,7 +203,7 @@ pub(super) const OPEN_MARK: &str = "Open mark: point behind the surface";
 /// Whether a surface that is drawn lies between the sample at `p` and the viewer (Möller and Trumbore). The
 /// triangles that touch the sample are its own surface: their plane meets the line of sight only there, so they
 /// can hide nothing. Every other one counts, however thin the wall is.
-fn behind(p: Point, view: &ViewState, meshes: &[Mesh]) -> bool {
+pub(super) fn behind(p: Point, view: &ViewState, meshes: &[Mesh]) -> bool {
     let c = &view.camera;
     let to_eye = sub(c.eye_m, p);
     let way = match c.projection {
