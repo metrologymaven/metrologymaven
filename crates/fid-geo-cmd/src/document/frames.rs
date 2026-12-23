@@ -132,7 +132,8 @@ impl Found {
         }
         let frame = Frame {
             id: frame_id(id),
-            name: format!("frame:{id}"),
+            // No frame can be given such a name (`is_a_name`).
+            name: id.to_string(),
             kind: FrameKind::User,
             parent: Some(FrameId::WORLD),
             to_parent: place,
@@ -165,9 +166,10 @@ fn named<'f>(
     }
     let all = match (aligned, own) {
         (Ok(all), _) => all,
-        // The alignments of the project cannot be read. That does not take away the frames of the geometry.
-        (Err(_), Some(_)) => return Ok(None),
-        (Err(why), None) => return Err(why.clone()),
+        (_, Some(_)) if replays => return Ok(None),
+        // The alignments of the project cannot be read, so nobody knows whether one of their frames has the name too.
+        // An ID was found above.
+        (Err(why), _) => return Err(why.clone()),
     };
     if let Some(one) = id.and_then(|id| all.iter().find(|f| f.id == id)) {
         return Ok(Some(one));
@@ -215,7 +217,7 @@ pub(super) fn found(
     if command == CREATE_FRAME && !replays {
         if let Some(CValue::Str(name)) = found.params.get("name") {
             let own = state.frames.frames().map(|f| f.name.as_str());
-            let others = aligned.iter().flatten().map(|f| f.name.as_str());
+            let others = aligned.as_ref().map_err(Clone::clone)?.iter().map(|f| f.name.as_str());
             if own.chain(others).any(|other| same(name, other)) {
                 return Err(refusal(&GeoCmdError::BadParams("duplicate frame name")));
             }

@@ -129,7 +129,7 @@ pub fn area(s: &str) -> Result<f64> {
         ("ft2", "0.09290304"),
         ("m2", "1"),
     ];
-    let s = s.trim();
+    let s = &s.trim().replace(['\u{b5}', '\u{3bc}'], "u").replace('\u{b2}', "2");
     if let Ok(x) = s.parse::<f64>() {
         return Ok(x);
     }
@@ -272,9 +272,15 @@ mod tests {
 
     #[test]
     fn an_area_has_its_unit_or_is_in_square_metres() {
-        for (text, metres) in
-            [("2mm2", 2e-6), ("2", 2.0), ("1e-6", 1e-6), (" 1 cm2 ", 1e-4), ("1in2", 0.00064516), ("3m2", 3.0)]
-        {
+        for (text, metres) in [
+            ("2mm2", 2e-6),
+            ("2", 2.0),
+            ("1e-6", 1e-6),
+            (" 1 cm2 ", 1e-4),
+            ("1in2", 0.00064516),
+            ("3m2", 3.0),
+            ("2mm\u{b2}", 2e-6),
+        ] {
             assert_eq!(area(text).unwrap(), metres, "{text}");
         }
         for bad in ["", "mm2", "2mm", "2 mm 2", "2deg", "2,5mm2", "x"] {

@@ -230,6 +230,16 @@ fn a_negative_zero_is_a_place_like_any_other() {
     assert!((at(&pc, "S") + 0.005).abs() < 1e-15);
     assert_eq!(at(&pc, "Z"), 0.0);
     pc.run(&["project", "list-elements"]);
+    // Typed in a document, where the sign gets through; whatever is made with it can be read again.
+    for (name, more) in [("T", r#""translate":[-0.0,0,0]"#), ("R", r#""rotation":[[0,-1,-0.0],[1,0,0],[0,0,1]]"#)] {
+        pc.read_with(&format!(r#"{{"name":"{name}","mode":"nested",{more}}}"#), &["align", "create-frame"]);
+        assert_eq!(at(&pc, name), 0.0);
+    }
+    pc.run(&["align", "list-frames"]);
+    // A frame of the geometry cannot stand in the way of one of the alignments by its name.
+    let id = text_at(&pc.run(&of(&align_frame("F", "2mm", &[]))), &["id"]).unwrap();
+    pc.run(&of(&geo_frame(&format!("frame:{id}"), "5mm")));
+    assert_eq!(at(&pc, "F"), 0.002);
 }
 
 /// A recording that uses a frame by its name: one that it makes itself, and one that was there before, which the

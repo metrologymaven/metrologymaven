@@ -503,6 +503,9 @@ impl<'s> Walk<'s> {
         let (x, quantity, shown) = match unit {
             "deg" => (value.parse::<f64>().ok()?.to_radians(), Quantity::Angle, Unit::Deg),
             "rad" => (value.parse().ok()?, Quantity::Angle, Unit::Rad),
+            "arcmin" => ((value.parse::<f64>().ok()? / 60.0).to_radians(), Quantity::Angle, Unit::One),
+            "arcsec" => ((value.parse::<f64>().ok()? / 3600.0).to_radians(), Quantity::Angle, Unit::One),
+            "gon" => ((value.parse::<f64>().ok()? * 0.9).to_radians(), Quantity::Angle, Unit::One),
             _ => {
                 let shown = [Unit::M, Unit::Mm, Unit::Um, Unit::In].into_iter().find(|u| u.symbol() == unit);
                 let metres = crate::written::in_metres(typed.trim()).ok()?.parse().ok()?;

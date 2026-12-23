@@ -177,3 +177,25 @@ fn a_length_with_a_unit_is_converted_once() {
     found.sort();
     assert_eq!(found, WITH_UNIT);
 }
+
+/// An older version kept the sign of a typed zero in the result and not in the parameters, so that it could not
+/// read its own entry again, and no alignment of the project after it.
+#[test]
+fn an_entry_with_the_sign_of_a_zero_can_be_read() {
+    let frame = |zero: f64| {
+        let row = |r: [f64; 3]| V::Arr(r.map(V::Num).to_vec());
+        let rotation = V::Arr(vec![row([0.0, -1.0, zero]), row([1.0, 0.0, 0.0]), row([0.0, 0.0, 1.0])]);
+        let V::Obj(mut o) = json(r#"{"mode":"nested","name":"f"}"#) else { panic!() };
+        o.insert("rotation".into(), rotation);
+        V::Obj(o)
+    };
+    let mut made = Workspace::default();
+    made.execute("align.create_frame@1", Some(key(1)), &frame(-0.0)).unwrap();
+    let entry = made.journal().last().unwrap().clone();
+    assert!(String::from_utf8_lossy(&entry).contains("0x8000000000000000"), "this test needs such an entry");
+    let mut again = Workspace::default();
+    again.replay(&entry).unwrap();
+    // Any other difference is still one.
+    let other = String::from_utf8_lossy(&entry).replace("0x3ff0000000000000", "0x3ff0000000000001");
+    assert!(Workspace::default().replay(other.as_bytes()).is_err());
+}

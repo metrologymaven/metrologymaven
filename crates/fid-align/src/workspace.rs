@@ -417,7 +417,9 @@ impl Workspace {
         } else {
             stage.execute_by(command, optional(o.get("entity"))?, params, actor.as_ref(), &outdated)?
         };
-        if stage.journal.last().map(Vec::as_slice) != Some(event) {
+        // An older version kept the sign of a typed zero in the result and not in the parameters.
+        let signless = |e: &[u8]| String::from_utf8_lossy(e).replace("0x8000000000000000", "0x0000000000000000");
+        if !stage.journal.last().is_some_and(|own| own == event || signless(own) == signless(event)) {
             return Err(EditError::new("replay_mismatch"));
         }
         *self = stage;

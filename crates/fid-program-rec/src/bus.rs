@@ -132,7 +132,7 @@ fn drafts() -> [Draft; 4] {
             description: "Reads a program file and makes it the open draft of its program ID. A file that is not in canonical form is canonicalised. Replacing an open draft needs its digest.",
             params: r#""expected_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The digest of the open draft to replace. Leave it out if the program has none."},"source":{"type":"string","minLength":1,"maxLength":4096,"path_like":true,"x-extensions":["json"],"description":"The program file, as a read-root handle."}"#,
             required: r#""source""#,
-            result: r#"COUNTS,"notes":{"type":"array","items":{"type":"string"},"description":"Numbers in the steps that have no unit, and what they are read as. Left out if there are none."}"#,
+            result: r#"COUNTS,"notes":{"type":"array","items":{"type":"string"},"description":"Numbers in the steps that have no unit, and what they are read as."}"#,
             fs_effect: "read_root",
             web_note: "The web build has no file-system roots for handles.",
             writes: true,
@@ -610,7 +610,7 @@ fn run_import(c: &Call<'_>) -> Reply {
     let steps = crate::edit::written(old, &program, None, state.provenance(), c.is_person())?;
     let notes = notes(&program, &*c.manifest()?);
     let (event, mut result) = c.written(program, before, steps)?;
-    result.extend(notes);
+    result.insert("notes".into(), notes.map_or_else(|| CValue::Arr(Vec::new()), |(_, all)| all));
     Ok((vec![event], Some(CValue::Obj(result))))
 }
 

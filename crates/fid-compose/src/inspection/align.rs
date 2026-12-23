@@ -140,6 +140,9 @@ impl Command {
     }
 
     fn execute(&self, view: &dyn StateView, params: &V, ctx: &HandlerCtx) -> Result<(Vec<Event>, V), HandlerError> {
+        // As the journal keeps them: a zero has no sign there, and a frame that was made with one could not be
+        // read again.
+        let params = &parse(&to_canonical_bytes(params).map_err(invalid)?).map_err(invalid)?;
         let mut ws = self.fold(view, ctx)?;
         let command = self.id.as_str();
         let refused = |e: EditError| refusal(&e);

@@ -974,14 +974,21 @@ impl<K: KeySource> KeySource for Lent<&mut K> {
 /// Most notes about numbers without a unit.
 const MOST_NOTES: usize = 10;
 
-/// The steps of `program` as `program.show` has them, and whether these are of an open draft.
+/// A version of a program as `program.show` has it: the open draft, else the newest one.
+struct Shown {
+    steps: Vec<CValue>,
+    state: String,
+    digest: String,
+}
+
+/// The steps of `program` as `program.show` has them.
 fn steps_of<C: MonotonicClock, K: KeySource>(
     target: &mut dyn TargetTransport,
     program: &str,
     clock: &C,
     keys: &mut K,
     timeout: Duration,
-) -> Result<(Vec<CValue>, bool), Box<Envelope>> {
+) -> Result<Shown, Box<Envelope>> {
     use crate::patches::{member, next, rows, text, SHOW};
     let broken = |why: &str| Box::new(Envelope::failed(SHOW, ErrorCode::InternalError, why, None));
     let Ok(command_id) = CommandId::parse(SHOW) else { return Err(broken("no such command")) };
@@ -1001,7 +1008,10 @@ fn steps_of<C: MonotonicClock, K: KeySource>(
             Some(next) if params.get("cursor") != Some(next) => {
                 params.insert("cursor".to_string(), next.clone());
             }
-            _ => return Ok((all, text(member(page, "state")) == Some("draft"))),
+            _ => {
+                let of = |key: &str| text(member(page, key)).unwrap_or_default().to_string();
+                return Ok(Shown { steps: all, state: of("state"), digest: of("program_digest") });
+            }
         }
     }
 }
@@ -1019,16 +1029,23 @@ fn by_program<C: MonotonicClock, K: KeySource>(
     let id = call.command_id.clone();
     let refused = |why: String| usage(&id, format!("{why}; nothing was run"));
     if let Some(program) = crate::bindings::asks(id.as_str(), typed, &call.params) {
-        let (rows, draft) = steps_of(target, &program, clock, keys, timeout)?;
-        let trial = crate::patches::member(&call.params, "trial") == Some(&CValue::Bool(true));
-        return crate::bindings::check(id.as_str(), typed, &rows, draft && !trial, schemas, &mut call.params)
+        let shown = steps_of(target, &program, clock, keys, timeout)?;
+        // Without a digest a trial runs the draft, and anything else the newest version that is released.
+        let member = |key: &str| crate::patches::member(&call.params, key);
+        let trial = member("trial") == Some(&CValue::Bool(true));
+        let seen = match crate::patches::text(member("program_digest")) {
+            Some(digest) => digest == shown.digest,
+            None if trial => shown.state == "draft",
+            None => shown.state == "released",
+        };
+        return crate::bindings::check(id.as_str(), typed, &shown.steps, !seen, schemas, &mut call.params)
             .map_err(|why| Box::new(refused(why)));
     }
     let command = match crate::patches::asks(id.as_str(), typed, &call.params) {
         None => None,
         Some((program, step)) => {
             let (program, step) = (program.to_string(), step.to_string());
-            let (rows, _) = steps_of(target, &program, clock, keys, timeout)?;
+            let rows = steps_of(target, &program, clock, keys, timeout)?.steps;
             // What a number in the change means is not known without the step, so it is not sent.
             crate::patches::command_of(&rows, &step).ok_or_else(|| {
                 let why = format!("the program has no step {}; nothing was run", crate::args::escaped(&step, 60));
