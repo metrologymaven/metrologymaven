@@ -71,6 +71,7 @@ Analytic tilted planes, bowed axes and line-element strips (CC0); ORS-GDT suite 
 ## Open questions
 
 - The axis sample count along the extent is a chain parameter; if rows prefer evaluating the axis endpoints only, that is a parameter value, not a code change.
+- Built (2026-12-23): the free rotation of a zone of two planes that leans to the axis of the frame (angularity to one datum plane). The size as a function of the turn is the greatest of sine curves, one for each pair of points. Stretches of the turn are halved until none can hold a size that is less by more than 1e-12 of the extent of the points; without that bound the zone is refused. It does not go through `solve_zone`, so AC-4 and AC-6 stay as they are. That a face at an angle to one datum may turn about it is `interpretation: provisional`.
 - **Planned, not built:** the orientation of a hole or shaft from its mating axis, with a proven bound. The plan is in the open questions of `GDT.LOC.POS.RFS`.
 
 ## Children
