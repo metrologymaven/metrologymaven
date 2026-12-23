@@ -17,7 +17,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # VIZ.SHELL.DOCK.WINDOW: Desktop window, viewport compositor and application executable
@@ -100,6 +100,12 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-073** Where a frame of the realistic look takes longer than a person waits, the measuring look shall be drawn while the part is turned, and the realistic one when it stands still.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-074** While a scan that points inwards has a comparison, the results and the problems shall say that its values can be wrong, and the message that finds it shall offer to turn it.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-075** A scan that was turned round shall take the place of the first one in the view and in the next forms, and that its fit was made with the first one shall be no doubt about its comparison.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-076** After an undo or a redo the window shall name the step where it was taken in this window, with the other direction as a button.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-077** The parts of a project without a comparison shall have colours that tell them apart, none of which is that of a selection or stands for a judgement.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-078** The step that makes a surface shall say that there is nothing to do where no scan is only points, and the table of characteristics shall be offered only when it has a row.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-079** Where a scan has less than a tenth of the triangles or points of its target and the two were not fitted before, the form shall ask whether they are the right way round.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-080** What was refused shall be listed as a warning until another step was taken.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-081** Entries of a form that belong together shall stand below their common name, each with its own name and in the width of the form.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-027** When the colour scale is to be changed, the form shall ask for its limit and its number of colours, filled in with those of the map on show, also where the project has others, and for nothing else.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-028** The key of a comparison shall say what plus and minus mean; where it would cover more than three tenths of the view, or several together more than 45 percent, it shall leave out counts and notes first, then the bands between the ends and the middle, then the names, and at last all but these bands and the number of points that are not judged. It shall say where the sign means nothing because what was compared with is an open surface, and that its scale is its own when another key on show has another scale. Whatever it leaves out, it shall name the band in which most samples lie, and say it where the parts were compared without an alignment.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-029** When an undo or a redo is done, the window shall take the colours of the view away until it has read the project again.
@@ -175,6 +181,9 @@ The application a person starts. It opens a project through the composition root
 - **AC-64** Given an empty project, when the report or undo is pressed, then a sentence says why nothing happens, without an identifier.
 - **AC-65** Given a comparison on a software adapter, when the realistic look is chosen, then the picture changes, the element under the pointer and the project do not, the colour of the highest band covers the same places, and the key names the metal; when another way to draw is chosen, then the view is the one from before, to the pixel.
 - **AC-66** Given a scan whose faces point inwards that was fitted, when the button in the message is pressed and the form run, then the turned scan alone is drawn, the next comparison is filled in with it and the same fit, and has no doubt about its alignment; given a comparison of the first one, then the results and the problems say so.
+- **AC-67** Given a fit, when it is undone, done again and undone by the buttons, then each message names it.
+- **AC-68** Given three parts that are surfaces, then they have three colours, the surface step opens no form and says why, and there is no table; given a part of twelve triangles as the scan of one of thousands, then the form asks, and the other way round it does not.
+- **AC-69** Given a command with nested entries, then every field on the screen is more than 300 pixels wide in a window of 1280 pixels.
 - **AC-24** Given a window of 1024 by 768, one of 1416 by 790, and an enlargement of 200 percent, then the key shows the ends and the middle of the scale and covers less than half of the view.
 
 ## Design
@@ -207,7 +216,19 @@ Projects created by the tests through the bus; `fixtures/viz/devfield-10k`.
 - **Tests in CI (proposal).** AC-3 and AC-22 run the example `demo`, which `cargo test` does not build: the steps are `cargo build -p fid-desktop --example demo` and then `cargo test -p fid-desktop`, on a system with `Xvfb`, `libxkbcommon-x11-0` and a software Vulkan driver.
 - **Package names.** The names of the packages in the sentence of REQ-017 were tried on Ubuntu 22.04 to 26.04, Debian 12 and Fedora 43, in empty containers. Those for Arch are not checked [unverified].
 - **Palette scope.** No command names `gui` in its `exposure` yet. The session's port is a command-line one, so the command palette (Ctrl+K) lists the commands declared for `cli`; the bus applies its own policy to each call.
-- Results reach the table only through commands that return them. No registry command lists the characteristics of a project yet, so the table is filled from what the bus offers and is empty otherwise.
+- Results reach the table only through commands that return them. No registry command lists the characteristics of a project yet, so the table is filled from what the bus offers and has no tab otherwise (REQ-078).
+- **Tolerances.** The colours are judged against the scale only. `compare.set_limits@1`, `compare.remove_limits@1` and `compare.show_limits@1` have no fields in the steps yet.
+- **Units.** The caution about a scan in inches compares sizes only; a part that is small in both units is not noticed.
+- **A further folder.** `settings.add_folder` has no "Choose a folder" button.
+- **A port of its own.** The window opens its host with `PortKind::Cli`. Another branch has a `Gui` kind, which the window should use once it is in the shared version; see "Principal".
+- **CAD.** The drawing of CAD bodies in the background was tried and is not in this version. Two files that the import refuses are therefore still refused in the window.
+- **Alignment.** The window judges the fit with a rule of its own on the RMS. The alignment commands get cautions of their own; the window should then show those before the figures and drop its rule.
+- **Labels and backs of surfaces.** The labels placed on the part, and the words of the key about the back of a surface, are in the pictures of `capture` and not yet in the window.
+- **Reports.** A result cannot be left out of a report from the window (`report.exclude_result`). A report on a scan whose surface was turned still says that the actual is not an imported element.
+- **Large scans.** A scan of 880,002 points was not tried in the window. Open are progress while the results are computed again at opening, a thinned mesh while the view turns, and the time that a long command still needs.
+- **Scroll bars** show the place and cannot be dragged.
+- **Found by a reader, not cured.** A second place on which the pointer rests is not read while the first is still being read, until the pointer moves. A comparison that could not be read again (`Snapshot::unread`) is missing without a word, and where the entry of its colour map is the one that cannot be read, the field gets no usual scale. A file chosen from a projects folder is named by its handle and misses the sentence about project folders. No command gives an `attention` yet.
+- **Not run.** Windows, macOS, a real graphics card, the file dialog of a real desktop and a screen reader.
 
 ## Children
 
