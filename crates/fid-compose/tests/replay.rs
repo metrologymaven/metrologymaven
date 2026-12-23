@@ -8,11 +8,9 @@ mod common;
 use common::*;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
-use fid_compose::{host_time, ProjectRef};
+use fid_compose::{host_time, Composition, InProcessHost, ProjectRef};
 use fid_journal::append::{AppendRequest, Journal};
-use fid_journal::{
-    AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, Manifests, PrincipalDraft, ReplayRecord,
-};
+use fid_journal::{CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, Manifests, PrincipalDraft, ReplayRecord};
 use fid_replay::run::{ReplayEntry, Span, SpanSource, StoreSpanSource};
 use fid_store::{OpenMode, ProjectLocation, Store};
 use fid_surface::{ErrorCode, Outcome};
@@ -235,37 +233,65 @@ fn a_replay_acts_for_whoever_recorded_the_change() {
 fn an_older_entry_of_an_agent_replays_as_the_account() {
     let base = temp_dir("replay-older");
     let dir = new_project(&base);
-    let mut t = open(&base, OpenMode::Write);
-    assert_eq!(send(&mut t, "project.create_part@1", obj(&[("label", s("P"))])).outcome, Outcome::Committed);
+    let branch = "agent/claude/1";
+    let roots = roots("work", "export", &base);
+    let mut agent =
+        InProcessHost::with_agent(plain_host(), "Claude", roots, Composition::workspace().unwrap()).unwrap();
+    agent.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(agent.into_transport());
+    // The first one makes the branch.
+    for label in ["P", "Q"] {
+        assert_eq!(send(&mut t, "project.create_part@1", obj(&[("label", s(label))])).outcome, Outcome::Committed);
+    }
     drop(t);
-    let like = entries(&dir, 1).pop().unwrap();
+    let store = Store::open(&dir, OpenMode::Read).unwrap();
+    let span = Span { branch: branch.to_string(), from_seq: 1, to_seq: journal_all(&dir) };
+    let mut like = StoreSpanSource::from_store(&store).entries(&span).unwrap().pop().unwrap();
+    // Each copy follows the last entry.
+    like.header.logical_parent = None;
+    drop(store);
+    let values = &like.payload.as_ref().unwrap().values;
     let made = {
-        let CValue::Arr(events) = &like.payload.as_ref().unwrap().values[&Field::Events] else { panic!() };
+        let CValue::Arr(events) = &values[&Field::Events] else { panic!() };
         let CValue::Obj(event) = &events[0] else { panic!() };
         text_at(&event["body"], &["id"]).unwrap()
     };
-    let account = text_at(&obj(&[("id", like.payload.as_ref().unwrap().values[&Field::Identity].clone())]), &["id"]);
-    let account = account.unwrap();
+    let account = text_at(&values[&Field::OnBehalfOf], &["id"]).unwrap();
     let old = || PrincipalDraft { kind: PrincipalKind::Agent, identity: s(&account), on_behalf_of: None };
-    let agent = format!(r#"{{"id":"{account}","kind":"agent"}}"#);
-    let script = format!(r#"{{"id":"{account}","kind":"script"}}"#);
-    forge_as(&dir, &like, old(), |events| {
-        edit(events, &made, "0190a3b2-0000-7000-8000-000000000001");
-        edit(events, &script, &agent);
-    });
-    forge_as(&dir, &like, old(), |events| {
-        edit(events, &made, "0190a3b2-0000-7000-8000-000000000002");
-        edit(events, &script, r#"{"id":"claude","kind":"agent"}"#);
-    });
-    let report = replay(&mut open(&base, OpenMode::Read), &[]);
-    // The copies carry the outputs of the first part, whose ID is not theirs, so only their events are looked at.
+    let CValue::Str(name) = &values[&Field::Identity] else { panic!() };
+    let (new, older) = (format!(r#""id":"{name}""#), format!(r#""id":"{account}""#));
+    let registry = like.header.manifests.registry;
+    // Of an element with an ID of its own, which the entry has drawn as well.
+    let forge = |n: u8, change: &dyn Fn(&mut CValue)| {
+        let id = format!("0190a3b2-0000-7000-8000-0000000000{n:02x}");
+        let observed = |kind: &str, value: &[(&str, CValue)]| obj(&[("kind", s(kind)), ("value", obj(value))]);
+        let drawn = vec![
+            observed("clock", &[("kind", s("now_ms")), ("value", s(&0x0190_a3b2_0000_u64.to_string()))]),
+            observed(
+                "random_bits",
+                &[("kind", s("random_bits")), ("value", s(&format!("{n:#x}"))), ("width", s("74"))],
+            ),
+        ];
+        let mut record = values[&Field::Replay].clone();
+        let CValue::Obj(fields) = &mut record else { panic!() };
+        assert!(matches!(&fields["observations"], CValue::Arr(all) if all.len() == drawn.len()), "{fields:?}");
+        fields.insert("observations".to_string(), CValue::Arr(drawn));
+        append_as(&dir, branch, &like, Some(&record), old(), registry, |events| {
+            edit(events, &made, &id);
+            change(events);
+        });
+    };
+    forge(1, &|events| edit(events, &new, &older));
+    forge(2, &|_| {});
+    let report = replay(&mut open(&base, OpenMode::Read), &[("branch", s(branch))]);
+    // The copies carry the outputs of the second part, whose ID is not theirs, so only their events are looked at.
     let differ = |e: &CValue| {
         let CValue::Obj(e) = e else { panic!() };
         assert_eq!(e["events_compared"], CValue::Bool(true), "{e:?}");
         e["events_differ"] == CValue::Bool(true)
     };
     let differ: Vec<bool> = list(&report, "entries").iter().map(differ).collect();
-    assert_eq!(differ, [false, false, true], "{report:?}");
+    assert_eq!(differ, [false, false, false, true], "{report:?}");
 }
 
 /// A conversion names its output in the event only, and the next one reads that event. The result
@@ -313,11 +339,6 @@ fn by(kind: PrincipalKind, like: &ReplayEntry) -> PrincipalDraft {
     PrincipalDraft { kind, identity, on_behalf_of: None }
 }
 
-fn forge_as(dir: &Path, like: &ReplayEntry, principal: PrincipalDraft, change: impl FnOnce(&mut CValue)) {
-    let record = like.payload.as_ref().unwrap().values.get(&Field::Replay);
-    append_as(dir, "main", like, record, principal, like.header.manifests.registry, change);
-}
-
 fn append_as(
     dir: &Path,
     branch: &str,
@@ -346,10 +367,10 @@ fn append_as(
         seed: c.seed,
         args: payload.values[&Field::Args].clone(),
         events,
-        inputs: vec![],
+        inputs: c.inputs.clone(),
         consumed_r1: vec![],
         outputs: c.outputs.clone(),
-        algorithms: vec![],
+        algorithms: c.algorithms.clone(),
         event_sources: vec![],
         replay: record.map(|r| Box::new(ReplayRecord::from_value(r).unwrap())),
     });
@@ -359,7 +380,7 @@ fn append_as(
         logical_parent,
         time: host_time(),
         principal,
-        ai_assistance: AiAssistance::None,
+        ai_assistance: like.header.ai_assistance,
         manifests: Manifests { registry, ..like.header.manifests },
         reason: None,
         human_assertion: None,
@@ -525,14 +546,16 @@ fn a_cloud_of_more_chunks_than_an_entry_names_replays() {
     assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{report:?}");
 }
 
-/// D-107, 5: an entry of a script for a command that only a person may run cannot have come about as it
-/// says. If it names another registry or another matrix of rights, the rules may have been others.
+/// D-107, 5: a replay runs a command as the kind of principal that its entry names. Until D-072 a script could not
+/// have made this entry, and the replay called it a difference. Now a script may do what a person may, so it is
+/// a match, whatever the rules were when it was made. No command that a replay runs is left that a script may
+/// not call. What it does not run is an entry of a principal that it cannot stand for.
 #[test]
-fn an_entry_that_its_principal_could_not_make_is_no_match() {
+fn an_entry_is_replayed_as_the_principal_that_it_names() {
     let base = temp_dir("replay-rights");
     let dir = new_project(&base);
     points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
-    let copies = ["same", "script", "older", "matrix"].map(|name| {
+    let copies = ["same", "script", "older", "matrix", "service"].map(|name| {
         std::fs::create_dir(base.join(name)).unwrap();
         let copy = base.join(name).join("p");
         copy_dir(&dir, &copy);
@@ -558,15 +581,16 @@ fn an_entry_that_its_principal_could_not_make_is_no_match() {
     let Some(CValue::Obj(context)) = fields.get_mut("context") else { panic!() };
     assert!(context.insert("policy".to_string(), s("other")).is_some());
     append_as(&copies[3], "main", &like, Some(&matrix), by(PrincipalKind::Script, &like), now, |_| {});
-    let cases =
-        [("same", "IDENTICAL"), ("script", "DIVERGENT"), ("older", "NOT_REPLAYABLE"), ("matrix", "NOT_REPLAYABLE")];
+    append_as(&copies[4], "main", &like, record, by(PrincipalKind::Service, &like), now, |_| {});
+    let same = ["same", "script", "older", "matrix"].map(|name| (name, "IDENTICAL"));
+    let cases = same.into_iter().chain([("service", "NOT_REPLAYABLE")]);
     for (name, outcome) in cases {
         let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
         let item = list(&report, "entries").last().unwrap();
         assert_eq!(at(item, &["outcome"]), outcome, "{name}: {report:?}");
         assert_eq!(at(&report, &["aggregate"]), outcome);
         if outcome != "IDENTICAL" {
-            assert!(at(item, &["reason"]).contains("a script principal cannot have made the entry"), "{item:?}");
+            assert!(at(item, &["reason"]).contains("a change of a service principal is not replayed"), "{item:?}");
         }
     }
 }
