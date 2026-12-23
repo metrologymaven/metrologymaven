@@ -320,9 +320,13 @@ impl Side {
         std::iter::once(first).chain(others).collect()
     }
 
+    fn opposite(&self) -> Self {
+        Self::along(self.dir.map(|d| -d), self.up)
+    }
+
     /// The other sides to look from, the opposite one first, then the other corners and the faces.
     fn others(&self) -> Vec<Self> {
-        let opposite = Self::along(self.dir.map(|d| -d), self.up);
+        let opposite = self.opposite();
         let known = [self.from.clone(), opposite.from.clone()];
         let faces = StdView::ALL.into_iter().filter(|v| *v != StdView::Isometric).map(StdView::local_dir_and_up);
         let faces = faces.map(|(dir, up)| Self::along(dir, up));
@@ -383,56 +387,67 @@ impl Drawer<'_> {
         let facing = Facing::of(field, *actual, &located, marks.len(), snapshot);
         let mut subject = self.subject(&what, placed()?, ctx)?;
         // Before anything else stands in the scene.
-        let mut wanted = None;
         let labelled: Vec<bool> =
             (0..marks.len()).map(|n| subject.labels.as_ref().is_some_and(|l| l.is_labelled(n))).collect();
         let mut labels = BTreeSet::new();
-        let first = {
-            let sphere = BoundingSphere::from_points(&subject.points()).ok_or_else(|| because("nothing to show"))?;
-            let shown = |n: usize, side: &Side| facing.shows(n, side) && in_sight(marks.get(n), side, sphere, &subject);
-            let side = facing.best(usize::from(high.1.abs() < low.1.abs()), &shown);
-            let view = fitted((side.dir, side.up), std::slice::from_ref(&subject), SIZE, false).map_err(Refusal)?;
-            subject.place_labels(&view)?;
-            labels.extend(subject.labels.iter().flat_map(Labels::readable));
-            let hidden = hidden_in(&marks, &subject, &facing, &side);
-            if !hidden.is_empty() {
-                let shown =
-                    |n: usize, side: &Side| facing.shows(n, side) && in_sight(marks.get(n), side, sphere, &subject);
-                wanted = Some((look_for(&hidden, &side, &shown), hidden.clone()));
-            }
-            let mut lines = vec![format!("Isometric view, seen from {}. {}", side.from, what.letters())];
-            if snapshot.project.labels().any(|(_, label)| label.source == id) {
-                lines.push(
-                    "The labels that the project has on this comparison are in the picture too, as far as there is room."
-                        .to_owned(),
-                );
-            }
-            lines.push(what.colours().to_owned());
-            if what.has_both_signs() {
-                lines.push("Printed in black and white, the colours above and below zero can look alike.".to_owned());
-            }
-            if !hidden.is_empty() {
-                let it = if hidden.len() == 1 { "it" } else { "them" };
-                let more = match wanted.as_ref().is_some_and(|(side, _)| side.is_some()) {
-                    true => format!("the next picture shows {it} from another side"),
-                    false => format!("none of the sides that this report tried shows {it}"),
-                };
-                lines.push(format!("{}; {more}.", unseen(&marks, &hidden, &facing, &side)));
-            }
-            self.draw(&what, subject, &side, view, lines, ctx)?
-        };
-        let mut all = vec![first];
-        if let Some((Some(side), hidden)) = wanted {
+        let sphere = BoundingSphere::from_points(&subject.points()).ok_or_else(|| because("nothing to show"))?;
+        let farther = usize::from(high.1.abs() < low.1.abs());
+        let shown = |n: usize, side: &Side| facing.shows(n, side) && in_sight(marks.get(n), side, sphere, &subject);
+        let side = facing.best(farther, &shown);
+        let view = fitted((side.dir, side.up), std::slice::from_ref(&subject), SIZE, false).map_err(Refusal)?;
+        subject.place_labels(&view)?;
+        let shown = |n: usize, side: &Side| facing.shows(n, side) && in_sight(marks.get(n), side, sphere, &subject);
+        labels.extend(subject.labels.iter().flat_map(Labels::readable));
+        let hidden = hidden_in(&marks, &subject, &facing, &side);
+        let here = unseen(&marks, &hidden, &subject, &side, &shown);
+        // What the second picture shows is known when its labels are placed, and the words of the first one say it.
+        let mut second = None;
+        if let Some(side) = look_for(&hidden, farther, &side, &shown) {
             let mut subject = self.subject(&what, placed()?, ctx)?;
             let view = fitted((side.dir, side.up), std::slice::from_ref(&subject), SIZE, false).map_err(Refusal)?;
             subject.place_labels(&view)?;
-            labels.extend(subject.labels.iter().flat_map(Labels::readable));
             let still = hidden_in(&marks, &subject, &facing, &side);
-            let to_show = letters(&marks, &hidden);
-            let mut lines = vec![format!("The same seen from {}, to show {}.", side.from, listed(&to_show))];
-            if !still.is_empty() {
-                lines.push(format!("{}.", unseen(&marks, &still, &facing, &side)));
+            let (never, found): (Vec<usize>, Vec<usize>) = hidden.iter().partition(|n| still.contains(n));
+            if !found.is_empty() {
+                labels.extend(subject.labels.iter().flat_map(Labels::readable));
+                let mut lines =
+                    vec![format!("The same seen from {}, to show {}.", side.from, listed(&letters(&marks, &found)))];
+                if !still.is_empty() {
+                    let why = unseen(&marks, &still, &subject, &side, &shown);
+                    let never = match never.is_empty() {
+                        true => String::new(),
+                        false => format!("; no picture shows {}", listed(&letters(&marks, &never))),
+                    };
+                    lines.push(format!("{why}{never}."));
+                }
+                second = Some((subject, side, view, lines, found, never));
             }
+        }
+        let mut lines = vec![format!("Isometric view, seen from {}. {}", side.from, what.letters())];
+        if snapshot.project.labels().any(|(_, label)| label.source == id) {
+            lines.push(
+                "The labels that the project has on this comparison are in the picture too, as far as there is room."
+                    .to_owned(),
+            );
+        }
+        lines.push(what.colours().to_owned());
+        if what.has_both_signs() {
+            lines.push("Printed in black and white, the colours above and below zero can look alike.".to_owned());
+        }
+        if !hidden.is_empty() {
+            let it = if hidden.len() == 1 { "it" } else { "them" };
+            let more = match &second {
+                None => format!("none of the sides that this report tried shows {it}"),
+                Some((.., never)) if never.is_empty() => format!("the next picture shows {it} from another side"),
+                Some((.., found, never)) => {
+                    let [found, never] = [found, never].map(|of| listed(&letters(&marks, of)));
+                    format!("the next picture shows {found} from another side, and no picture shows {never}")
+                }
+            };
+            lines.push(format!("{here}; {more}."));
+        }
+        let mut all = vec![self.draw(&what, subject, &side, view, lines, ctx)?];
+        if let Some((subject, side, view, lines, ..)) = second {
             all.push(self.draw(&what, subject, &side, view, lines, ctx)?);
         }
         // The same letter for both if there is one place.
@@ -539,13 +554,27 @@ fn hidden_in(marks: &[Mark], subject: &Subject, facing: &Facing, side: &Side) ->
     (0..marks.len()).filter(|n| behind.get(*n) == Some(&true) || !facing.shows(*n, side)).collect()
 }
 
-/// Why nobody sees the marks `hidden` from `side`.
-fn unseen(marks: &[Mark], hidden: &[usize], facing: &Facing, side: &Side) -> String {
-    let (before, behind): (Vec<usize>, Vec<usize>) = hidden.iter().partition(|n| facing.shows(**n, side));
-    let said = [(behind, "on the far side"), (before, "hidden by another part of the scan")];
-    let said = said.iter().filter(|(of, _)| !of.is_empty()).map(|(of, why)| {
+/// Why nobody sees the marks `hidden` from `side`, the one that `subject` was placed for. A place is on the far side if
+/// it is `shown` from there.
+fn unseen(
+    marks: &[Mark],
+    hidden: &[usize],
+    subject: &Subject,
+    side: &Side,
+    shown: &dyn Fn(usize, &Side) -> bool,
+) -> String {
+    let covered = subject.labels.as_ref().map(Labels::behind).unwrap_or_default();
+    let opposite = side.opposite();
+    let why = |n: usize| match (shown(n, &opposite), covered.get(n)) {
+        (true, _) => 0,
+        (_, Some(true)) => 1,
+        _ => 2,
+    };
+    let said = ["on the far side", "hidden by another part of the scan", "not seen from the front"];
+    let said = said.into_iter().enumerate().filter_map(|(reason, said)| {
+        let of: Vec<usize> = hidden.iter().copied().filter(|n| why(*n) == reason).collect();
         let are = if of.len() == 1 { "is" } else { "are" };
-        format!("{} {are} {why}", listed(&letters(marks, of)))
+        (!of.is_empty()).then(|| format!("{} {are} {said}", listed(&letters(marks, &of))))
     });
     said.collect::<Vec<_>>().join(", and ")
 }
@@ -554,21 +583,20 @@ fn letters<'a>(marks: &'a [Mark], of: &[usize]) -> Vec<&'a str> {
     of.iter().filter_map(|n| marks.get(*n)).map(|m| m.letter.as_str()).collect()
 }
 
-/// The first other side than `from` from which all of `hidden` can be seen, or else the first of them.
-fn look_for(hidden: &[usize], from: &Side, shown: &dyn Fn(usize, &Side) -> bool) -> Option<Side> {
-    let mut one = None;
-    for side in from.others() {
-        let seen: Vec<bool> = hidden.iter().map(|n| shown(*n, &side)).collect();
-        if seen.iter().all(|s| *s) {
-            return Some(side);
+/// The first other side than `from` from which all of `hidden` can be seen. If there is none, one that shows the mark
+/// `farther`, or else one that shows any of them.
+fn look_for(hidden: &[usize], farther: usize, from: &Side, shown: &dyn Fn(usize, &Side) -> bool) -> Option<Side> {
+    let rank = |side: &Side| {
+        let seen: Vec<usize> = hidden.iter().copied().filter(|n| shown(*n, side)).collect();
+        match (seen.len(), seen.contains(&farther)) {
+            (0, _) => None,
+            (all, _) if all == hidden.len() => Some(0),
+            (_, true) => Some(1),
+            _ => Some(2),
         }
-        // With two hidden places on different sides, the highest deviation goes first.
-        let place = seen.iter().position(|s| *s);
-        if let Some(place) = place.filter(|p| one.as_ref().is_none_or(|(best, _)| p < best)) {
-            one = Some((place, side));
-        }
-    }
-    one.map(|(_, side)| side)
+    };
+    let sides = from.others().into_iter().filter_map(|side| rank(&side).map(|rank| (rank, side)));
+    sides.min_by_key(|(rank, _)| *rank).map(|(_, side)| side)
 }
 
 impl Comparison<'_> {
@@ -608,6 +636,22 @@ impl Comparison<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_side_that_shows_the_larger_deviation_goes_first() {
+        // One mark is seen from +z only and the other one from +x only.
+        let shown = |n: usize, side: &Side| side.from == ["+z", "+x"][n];
+        let from = |hidden: &[usize], farther| look_for(hidden, farther, &Side::isometric(), &shown).map(|s| s.from);
+        for (farther, side) in [(0, "+z"), (1, "+x")] {
+            assert_eq!(from(&[0, 1], farther).as_deref(), Some(side));
+            assert_eq!(from(&[1 - farther], farther).as_deref(), Some(["+z", "+x"][1 - farther]));
+        }
+        let never = |_: usize, _: &Side| false;
+        assert!(look_for(&[0, 1], 0, &Side::isometric(), &never).is_none());
+        // A side that shows both is better than an earlier one that shows the larger.
+        let both = |n: usize, side: &Side| side.from == "+z" || (n == 0 && side.from == "-x, -y and -z");
+        assert_eq!(look_for(&[0, 1], 0, &Side::isometric(), &both).unwrap().from, "+z");
+    }
 
     /// A plate of points 3 mm apart, 90 mm wide, with a wall of such points on it. In a picture of the plate there are
     /// 18 pixels from one to the next, and a point is drawn 5 pixels wide.

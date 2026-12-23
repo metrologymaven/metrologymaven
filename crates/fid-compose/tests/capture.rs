@@ -1471,6 +1471,62 @@ fn the_first_picture_is_taken_from_the_front() {
     }
 }
 
+/// REQ-005: with a mark on the floor of each of two deep bores, one open to +z and one to +x, no picture shows both. The
+/// second one shows the larger deviation, and the words say that no picture shows the other.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_picture_is_never_said_to_show_what_it_does_not() {
+    let base = temp_dir("report-bores");
+    new_project(&base);
+    for folder in ["in", "out"] {
+        std::fs::create_dir(base.join(folder)).unwrap();
+    }
+    // Two square bores, 6 mm wide and 8 mm deep, each with a floor whose middle is out of place by `floors`.
+    let bores = |floors: [f64; 2]| {
+        let (mut points, mut faces) = (Vec::<[f64; 3]>::new(), Vec::<[u64; 3]>::new());
+        let mut patch = |at: &dyn Fn(f64, f64) -> [f64; 3]| {
+            let first = points.len() as u64;
+            points.extend((0..49).map(|i| at(f64::from(i % 7) * 0.001, f64::from(i / 7) * 0.001)));
+            for a in (0..42).filter(|i| i % 7 < 6).map(|i| first + i) {
+                faces.extend([[a, a + 1, a + 8], [a, a + 8, a + 7]]);
+            }
+        };
+        const W: f64 = 0.006;
+        const DEEP: f64 = 0.008 / W;
+        let middle = |u: f64, v: f64, by: f64| if (u - 0.003).hypot(v - 0.003) < 1e-4 { by } else { 0. };
+        // The surface of each patch faces along the first direction crossed with the second.
+        for (put, by) in [
+            (&(|[x, y, z]: [f64; 3]| [x, y, z]) as &dyn Fn([f64; 3]) -> [f64; 3], floors[0]),
+            (&|[x, y, z]: [f64; 3]| [z, x - 0.03, y], floors[1]),
+        ] {
+            patch(&|u, v| put([u, v, middle(u, v, by)]));
+            patch(&|u, v| put([0., u, v * DEEP]));
+            patch(&|u, v| put([W, v, u * DEEP]));
+            patch(&|u, v| put([v, 0., u * DEEP]));
+            patch(&|u, v| put([u, W, v * DEEP]));
+        }
+        (points, faces)
+    };
+    for (name, floors) in [("nominal", [0.; 2]), ("scan", [0.0001, -0.0002])] {
+        let (points, faces) = bores(floors);
+        write_mesh(&base.join(format!("in/{name}.3mf")), &points, &faces);
+    }
+    let [nominal, scan] = ["nominal.3mf", "scan.3mf"].map(|file| import(&base, file));
+    let (report, _) = report_of(&base, &scan, &nominal);
+    export_under(&base, None, &report, "html", "a.html", &[]);
+    let html = std::fs::read_to_string(base.join("out/a.html")).unwrap();
+    for said in [
+        "A and B are hidden by another part of the scan; the next picture shows B from another side, and no picture shows A.",
+        "The same seen from +x, to show B.",
+        "A is hidden by another part of the scan; no picture shows A.",
+    ] {
+        assert!(html.contains(said), "{said}: {html}");
+    }
+    assert!(!html.contains("far side") && !html.contains("shows them"), "{html}");
+    assert_eq!(images_of(&html).len(), 2);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// AC-5 and AC-8: where pictures are forbidden the report says so in its place, and one that is made without
 /// pictures says nothing about them.
 #[test]
