@@ -264,10 +264,10 @@ impl Computer {
         self.refused(Some("root:work/p"), args)
     }
 
-    /// How many entries its journal has; the journal is verified for it.
+    /// How many entries its journal has, without the headers of the sessions; the journal is verified for it.
     pub fn entries(&self) -> usize {
-        let checked = self.run(&["journal", "verify-chain"]);
-        text_at(&checked, &["checked", "entries"]).unwrap().parse().unwrap()
+        self.run(&["journal", "verify-chain"]);
+        super::common::journal_headers(&self.base.join("work/p")).len()
     }
 }
 
