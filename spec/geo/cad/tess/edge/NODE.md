@@ -79,6 +79,7 @@ Watertightness starts at the edges: each edge is sampled exactly once, under the
 
 ## Open questions
 
+- Design decision (D-052, 2026-12-23): vertices of different loops of one face that are within 1e-8 m of each other, the band in which GEO.CAD.TOPO.TRIM calls a point on the boundary, share one mesh vertex, at the stored point of the one with the lowest ID. Files write a vertex for each loop where a hole touches another outline. The mesh is then closed with two sheets that meet at that vertex.
 - REQ-GEO.CAD.TESS-001 asks every mesh vertex to lie on its source surface within 1e-9 m. Edge vertices lie on the edge curve, which real STEP data places only within the model tolerance of each surface (often around 1e-7 m [unverified]); this leaf therefore reports the gap instead of promising 1e-9 m on edges. The parent requirement should be read as "within max(1e-9 m, the body's edge-to-surface gap)".
 
 ## Children
