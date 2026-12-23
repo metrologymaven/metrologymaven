@@ -15,7 +15,7 @@
 //! [`STACK_BYTES`]. It looks between entities and faces whether the import was cancelled, and a
 //! panic in it ends the import with `reader_crashed` and not the program.
 
-use crate::doc::{self, BlobRef, CadDoc, ELEMENT_TYPE};
+use crate::doc::{self, BlobRef, CadDoc, Unfit, ELEMENT_TYPE};
 use fid_canon::CValue;
 use fid_geo_cad::{Defect, DefectKind, TopologyId};
 use fid_geo_frame::Rigid;
@@ -232,7 +232,7 @@ impl Listed<'_> {
         self.report.warn(
             &code(what)?,
             Some(self.at(first)),
-            &UntrustedText::new(&format!("body #{body}: {text} ({})", named(at))),
+            &UntrustedText::new(&format!("body #{body} ({}): {text}", named(at))),
         );
         Ok(())
     }
@@ -282,12 +282,15 @@ impl Listed<'_> {
                 "surface_unsupported" => {
                     ("face_not_comparable", "the surface has a crease inside, for which there is no closest point yet")
                 }
+                "approximated_too_far" => (
+                    "face_not_comparable",
+                    "its surface could only be replaced by one that is too far off to measure on",
+                ),
                 _ => ("face_not_comparable", "no closest point could be found on the surface"),
             };
             let text = format!(
-                "a comparison with this body is refused, because of {n}: {reason}. Compare with a mesh instead: \
-                 export the part from its CAD program as STL, OBJ or 3MF with a fine tolerance, and import that as \
-                 the nominal"
+                "nothing can be measured against this body, because of {n}: {reason}. Export the part as a mesh (STL, \
+                 OBJ, 3MF) and import that instead"
             );
             self.group(what, b.entity, &faces, &text)?;
         }
@@ -406,6 +409,19 @@ fn length(m: f64) -> String {
         m if m >= 1e-6 => format!("{:.2} um", m * 1e6),
         _ => format!("{:.2} nm", m * 1e9),
     }
+}
+
+/// Every reason why nothing can be compared with a body: what the report marks `comparable: false` for, and what
+/// is stored with the body.
+fn unfit(b: &StepBody) -> Vec<Unfit> {
+    let mut blind: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+    b.blind.iter().for_each(|(face, why)| blind.entry(why).or_default().push(*face));
+    let mut out: Vec<Unfit> = Vec::new();
+    out.extend(Unfit::new("faces_missing", b.omitted.iter().map(|o| o.entity)));
+    out.extend(Unfit::new("faces_turned", b.turned.iter().copied()));
+    out.extend(Unfit::new("faces_unsure", b.unsure.iter().copied()));
+    out.extend(blind.into_iter().filter_map(|(why, faces)| Unfit::new(why, faces)));
+    out
 }
 
 /// What was changed to make a body of the file, and what that means for a result.
@@ -698,6 +714,7 @@ impl Reader for StepReader {
             for entity in &part.bodies {
                 let (Some(body), Some(made)) = (stored.get(entity), bodies.get(entity)) else { continue };
                 placed.insert(*entity);
+                let unfit = unfit(made);
                 let own = Some(&made.name).filter(|n| !n.is_empty()).map(|n| n.to_untrusted());
                 let shared = part.name.clone();
                 // Several bodies of one part need their own names to be told apart.
@@ -709,14 +726,13 @@ impl Reader for StepReader {
                     part: i.part,
                     path: i.path.clone(),
                     placement: Some(i.world).filter(|w| *w != Rigid::IDENTITY),
-                    missing_faces: made.omitted.len() as u64,
-                    turned_faces: made.turned.union(&made.unsure).count() as u64,
+                    unfit: Some(unfit.clone()),
                 };
                 let payload = doc.to_bytes().ok_or(IoError::Malformed { at: end, reason: "cad_document" })?;
                 let name = name.unwrap_or_else(|| UntrustedText::new(""));
                 sink.add_entity(ELEMENT_TYPE, &name, &payload, end, listed.report)?;
                 sink.size_in_metres(sizes.of(made, &i.world));
-                if made.incomplete() || !(made.turned.is_empty() && made.unsure.is_empty() && made.blind.is_empty()) {
+                if !unfit.is_empty() {
                     sink.not_comparable();
                 }
             }

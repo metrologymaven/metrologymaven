@@ -10,3 +10,5 @@ Two things to know when comparing:
 - **Spheres.** OCCT counts the seam and the two poles of a whole sphere, which it does not write to the file.
 
 `compare.py` runs a reader over all the parts and prints the differences; how to call it is at its top. `torus_cut` and `torus_part` are expected to differ: the kernel cannot decide the inside of a torus face with a seam (IO.CAD.STEP.BREP, 2026-12-22).
+
+`ellipse_moved_in.stp` is not in `reference.json` and not made by `make_parts.py`: one face, an ellipse of 12 x 5 mm extruded 20 mm along (0.1, 0.2, 1) and moved in by 2 mm, written with OCCT 7.8 by the script of a review. The smallest radius that is left is 0.08 mm, and the search for a closest point does not end there.

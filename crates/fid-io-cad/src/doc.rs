@@ -14,7 +14,10 @@ use std::fmt;
 
 /// The element type of an imported body.
 pub const ELEMENT_TYPE: &str = "geo.cad_body";
-const VERSION: &str = "fid-cad@1";
+/// Version 1 kept no more than the number of faces that are missing or turned. A program that knows only that
+/// one refuses a document of version 2, as it must: it would compare with a body that is not fit for it.
+const VERSION_1: &str = "fid-cad@1";
+const VERSION: &str = "fid-cad@2";
 /// Largest payload document, in bytes.
 pub const MAX_DOC_BYTES: u64 = 64 << 10;
 
@@ -39,12 +42,54 @@ pub struct CadDoc {
     pub path: Vec<u64>,
     /// From the coordinates of the part to those of the file, when they differ.
     pub placement: Option<Rigid>,
-    /// How many of its faces could not be read. Without them the body has another shape: a distance to
-    /// it is wrong wherever a missing face is the nearest one, so whoever measures on it refuses it.
-    pub missing_faces: u64,
-    /// How many of its faces the file contradicts itself about, as to the side the material is on. A
-    /// distance to it can have the wrong sign, so whoever measures on it refuses it too.
-    pub turned_faces: u64,
+    /// Why nothing can be compared with the body; empty when it is fit for that. `None` when the program
+    /// that stored it did not keep the answer. Whoever measures on it refuses it unless this is empty.
+    pub unfit: Option<Vec<Unfit>>,
+}
+
+/// Most entity numbers kept with one reason.
+pub const MAX_NAMED: usize = 8;
+
+/// One reason why nothing can be compared with a body, and its faces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unfit {
+    /// `faces_missing`, `faces_turned`, `faces_unsure`, or what the reader says of a face that takes no
+    /// comparison.
+    pub reason: String,
+    /// How many faces.
+    pub count: u64,
+    /// The first [`MAX_NAMED`] of their entity numbers; none in a document of version 1.
+    pub faces: Vec<u64>,
+}
+
+impl Unfit {
+    pub fn new(reason: &str, faces: impl IntoIterator<Item = u64>) -> Option<Unfit> {
+        let (mut named, mut count) = (Vec::new(), 0);
+        for f in faces {
+            count += 1;
+            if named.len() < MAX_NAMED {
+                named.push(f);
+            }
+        }
+        (count > 0).then(|| Unfit { reason: reason.into(), count, faces: named })
+    }
+
+    /// What it means, in words for one face and for many.
+    pub fn why(&self) -> &'static str {
+        match self.reason.as_str() {
+            "faces_missing" => "not readable in the file, so a distance could go to the wrong face",
+            "faces_turned" => {
+                "stated in the file with a direction against that of the faces beside, so a deviation could have the \
+                 wrong sign"
+            }
+            "faces_unsure" => "possibly the other part of the ball or ring, so a deviation could have the wrong sign",
+            "boundary_undecided" => "it is not known which part of the surface belongs to the body",
+            "surface_unsupported" => "a crease inside the surface, for which there is no closest point yet",
+            "no_closest_point" => "no closest point could be found on the surface",
+            "approximated_too_far" => "the surface could only be replaced by one too far off to measure on",
+            _ => "no comparison is possible",
+        }
+    }
 }
 
 /// Why a payload does not give a body.
@@ -106,7 +151,7 @@ impl CadDoc {
     pub fn to_bytes(&self) -> Option<Vec<u8>> {
         let number = |n: &u64| text(&n.to_string());
         let mut o: BTreeMap<String, CValue> = BTreeMap::new();
-        o.insert("format".into(), text(VERSION));
+        o.insert("format".into(), text(VERSION_1));
         o.insert("body".into(), self.body.to_value());
         o.insert("source".into(), self.source.to_value());
         o.insert("entity".into(), number(&self.entity));
@@ -117,20 +162,29 @@ impl CadDoc {
             let all = p.r().into_iter().flatten().chain(p.t()).map(|x| CValue::Num(x + 0.0));
             o.insert("placement".into(), CValue::Arr(all.collect()));
         }
-        if self.missing_faces > 0 {
-            o.insert("missing_faces".into(), number(&self.missing_faces));
-        }
-        if self.turned_faces > 0 {
-            o.insert("turned_faces".into(), number(&self.turned_faces));
+        // Without an answer the document stays one of version 1, which has none.
+        if let Some(unfit) = &self.unfit {
+            let one = |u: &Unfit| {
+                let fields = [
+                    ("reason", text(&u.reason)),
+                    ("count", number(&u.count)),
+                    ("faces", CValue::Arr(u.faces.iter().map(number).collect())),
+                ];
+                CValue::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+            };
+            o.insert("format".into(), text(VERSION));
+            o.insert("unfit".into(), CValue::Arr(unfit.iter().map(one).collect()));
         }
         fid_canon::to_canonical_bytes(&CValue::Obj(o)).ok()
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<CadDoc> {
         let v = fid_canon::parse_with_limits(bytes, usize::try_from(MAX_DOC_BYTES).ok()?, 8).ok()?;
-        if string(get(&v, "format")) != Some(VERSION) {
-            return None;
-        }
+        let now = match string(get(&v, "format"))? {
+            VERSION => true,
+            VERSION_1 => false,
+            _ => return None,
+        };
         let number = |v: Option<&CValue>| string(v)?.parse::<u64>().ok();
         let CValue::Arr(path) = get(&v, "path")? else { return None };
         let placement = match get(&v, "placement") {
@@ -143,6 +197,23 @@ impl CadDoc {
             }
             Some(_) => return None,
         };
+        let unfit = if now {
+            let CValue::Arr(items) = get(&v, "unfit")? else { return None };
+            let one = |u: &CValue| {
+                let CValue::Arr(faces) = get(u, "faces")? else { return None };
+                let faces = faces.iter().map(|f| number(Some(f))).collect::<Option<_>>()?;
+                Some(Unfit { reason: string(get(u, "reason"))?.into(), count: number(get(u, "count"))?, faces })
+            };
+            Some(items.iter().map(one).collect::<Option<Vec<_>>>()?)
+        } else {
+            let mut known = Vec::new();
+            for (key, reason) in [("missing_faces", "faces_missing"), ("turned_faces", "faces_turned")] {
+                if let Some(count) = get(&v, key) {
+                    known.push(Unfit { reason: reason.into(), count: number(Some(count))?, faces: Vec::new() });
+                }
+            }
+            Some(known).filter(|k| !k.is_empty())
+        };
         Some(CadDoc {
             body: BlobRef::from_value(get(&v, "body")?)?,
             source: BlobRef::from_value(get(&v, "source")?)?,
@@ -150,14 +221,7 @@ impl CadDoc {
             part: number(get(&v, "part"))?,
             path: path.iter().map(|v| number(Some(v))).collect::<Option<_>>()?,
             placement,
-            missing_faces: match get(&v, "missing_faces") {
-                None => 0,
-                given => number(given)?,
-            },
-            turned_faces: match get(&v, "turned_faces") {
-                None => 0,
-                given => number(given)?,
-            },
+            unfit,
         })
     }
 }
@@ -271,4 +335,51 @@ pub fn placed(body: &Body, m: &Rigid) -> Result<Body, PlacedError> {
         b.add_shell(s.faces().iter().map(|f| f.index()).collect(), s.closed());
     }
     b.build().map_err(PlacedError::Topology)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn doc(unfit: Option<Vec<Unfit>>) -> CadDoc {
+        let blob = |b: u8| BlobRef { address: Digest::from_bytes([b; 32]), bytes: 7 };
+        CadDoc { body: blob(1), source: blob(2), entity: 15, part: 3, path: vec![4], placement: None, unfit }
+    }
+
+    #[test]
+    fn a_document_keeps_why_a_body_is_not_fit() {
+        let reasons = [("faces_turned", vec![9]), ("a_word_of_later", (1..=20).collect())];
+        let unfit: Vec<Unfit> = reasons.into_iter().filter_map(|(r, f)| Unfit::new(r, f)).collect();
+        assert_eq!((unfit[1].count, unfit[1].faces.len()), (20, MAX_NAMED));
+        assert!(Unfit::new("faces_turned", []).is_none());
+        for some in [Vec::new(), unfit] {
+            let doc = doc(Some(some));
+            let bytes = doc.to_bytes().unwrap();
+            assert_eq!(CadDoc::from_bytes(&bytes), Some(doc));
+            // A program that knows version 1 only does not take it for one.
+            assert!(String::from_utf8(bytes).unwrap().contains("\"fid-cad@2\""));
+        }
+    }
+
+    /// What earlier versions stored: two numbers when they were not zero, and nothing about other reasons.
+    #[test]
+    fn a_document_of_version_1_does_not_say_that_a_body_is_fit() {
+        let of = |more: &str| {
+            let plain = String::from_utf8(doc(None).to_bytes().unwrap()).unwrap();
+            assert!(plain.contains("\"fid-cad@1\""));
+            let text = plain.replacen('{', &format!("{{{more}"), 1);
+            CadDoc::from_bytes(text.as_bytes()).unwrap().unfit
+        };
+        assert_eq!(of(""), None);
+        let one = |reason: &str, count| Some(vec![Unfit { reason: reason.into(), count, faces: vec![] }]);
+        assert_eq!(of("\"missing_faces\":\"2\","), one("faces_missing", 2));
+        assert_eq!(of("\"turned_faces\":\"1\","), one("faces_turned", 1));
+    }
+
+    #[test]
+    fn a_document_of_version_2_without_the_answer_is_none() {
+        let text = String::from_utf8(doc(None).to_bytes().unwrap()).unwrap().replace("fid-cad@1", "fid-cad@2");
+        assert_eq!(CadDoc::from_bytes(text.as_bytes()), None);
+    }
 }

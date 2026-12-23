@@ -16,7 +16,7 @@ use fid_geo_frame::LengthUnit;
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_ooc::{ChannelSet, ChunkStore, OocError};
 use fid_geo_types::{FrameRef, Mesh, PointCloud};
-use fid_io_cad::doc::{self as cad, CadDoc};
+use fid_io_cad::doc::{self as cad, CadDoc, Unfit};
 use fid_io_cloud::doc::{self, CloudDoc};
 use fid_io_mesh::staged::{self, Staged};
 use fid_io_reg::{Budget, Principal};
@@ -87,23 +87,40 @@ impl Reference {
     }
 }
 
-/// A distance to a body without some of its faces is the distance to another shape, and one to a face
-/// that is turned round has the wrong sign.
-fn incomplete(doc: &CadDoc) -> BusError {
-    let faces = if doc.missing_faces == 1 { "1 face" } else { &format!("{} faces", doc.missing_faces) };
-    let turned = format!(
-        "cad_body_faces_turned: the STEP file states the direction of {} of the faces of body #{} against that of the \
-         faces beside, as some programs write it, so a deviation could have the wrong sign. The import report names \
-         the faces. Import a STEP file of another program, or the part as a mesh (STL, 3MF).",
-        doc.turned_faces, doc.entity
-    );
-    let missing = format!(
-        "cad_body_incomplete: {faces} of body #{} could not be read from its STEP file, so a result on it would be \
-         wrong. The import report names what is missing. Export the part again, or repair the file, and import that.",
-        doc.entity
-    );
-    let text = if doc.missing_faces > 0 { missing } else { turned };
-    BusError::Precondition(PreconditionReason::False, Detail::new(&text))
+/// Why no command may measure on this body, or `None` when it is fit for that.
+fn unfit(doc: &CadDoc) -> Option<BusError> {
+    let refused = |text: &str| Some(BusError::Precondition(PreconditionReason::False, Detail::new(text)));
+    let Some(reasons) = &doc.unfit else {
+        return refused(&format!(
+            "cad_body_not_checked: body #{} was imported by an earlier version of this program, which did not keep \
+             whether it can be compared with. Import its STEP file again and use the new element.",
+            doc.entity
+        ));
+    };
+    let first = reasons.first()?;
+    // The words by which these two were known before.
+    let code = match first.reason.as_str() {
+        "faces_missing" => "cad_body_incomplete",
+        "faces_turned" | "faces_unsure" => "cad_body_faces_turned",
+        _ => "cad_body_not_comparable",
+    };
+    let one = |u: &Unfit| {
+        let named: Vec<String> = u.faces.iter().map(|f| format!("#{f}")).collect();
+        let more = u.count.saturating_sub(named.len() as u64);
+        let named = match (named.len(), more) {
+            (0, _) => String::new(),
+            (_, 0) => format!(" ({})", named.join(", ")),
+            _ => format!(" ({} and {more} more)", named.join(", ")),
+        };
+        format!("{} {}{named}: {}", u.count, if u.count == 1 { "face" } else { "faces" }, u.why())
+    };
+    let all: Vec<String> = reasons.iter().map(one).collect();
+    refused(&format!(
+        "{code}: nothing can be measured against body #{} of its STEP file. {}. Export the part again or from another \
+         program and import that, or import it as a mesh (STL, 3MF).",
+        doc.entity,
+        all.join("; ")
+    ))
 }
 
 fn unit_of(symbol: &str) -> Option<LengthUnit> {
@@ -221,7 +238,7 @@ impl Assets {
     }
 
     /// The geometry of an import. Every command that reads imported geometry gets it here, so a CAD
-    /// body with missing faces is refused here for all of them.
+    /// body that nothing can be compared with is refused here for all of them.
     pub fn load(&self, view: &dyn StateView, r: &Reference, cancel: &CancelToken) -> Result<Asset, BusError> {
         if let Some(asset) = known(&self.elements, r) {
             return Ok(asset);
@@ -232,8 +249,8 @@ impl Assets {
         }
         if CadDoc::is(&bytes) {
             let doc = CadDoc::from_bytes(&bytes).ok_or_else(|| corrupt("CAD document"))?;
-            if doc.missing_faces > 0 || doc.turned_faces > 0 {
-                return Err(incomplete(&doc));
+            if let Some(refused) = unfit(&doc) {
+                return Err(refused);
             }
             let stored = |b: &cad::BlobRef| self.store.blobs().read_object(&b.address, b.bytes);
             let (doc, body) = cad::read(&bytes, |b| stored(b).map_err(|e| e.to_string())).map_err(storage)?;
@@ -296,5 +313,26 @@ impl Assets {
         let surface = Arc::new(Surface { digest: r.digest, frame: mesh.frame(), mesh: (*mesh).clone(), bvh });
         keep(&self.surfaces, r, r.bytes, &surface);
         Ok(surface)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// IO.CAD.STEP.CMD AC-13, and a reason that this version does not know.
+    #[test]
+    fn a_body_is_fit_only_when_its_document_says_so() {
+        let of = |unfit: Option<Vec<Unfit>>| {
+            let blob = cad::BlobRef { address: Digest::from_bytes([1; 32]), bytes: 7 };
+            let doc = CadDoc { body: blob, source: blob, entity: 15, part: 3, path: vec![], placement: None, unfit };
+            super::unfit(&doc).map(|e| format!("{e:?}"))
+        };
+        assert_eq!(of(Some(vec![])), None);
+        let old = of(None).unwrap();
+        assert!(old.contains("cad_body_not_checked") && old.contains("Import its STEP file again"), "{old}");
+        let later = of(Some(vec![Unfit { reason: "later".into(), count: 11, faces: (1..=8).collect() }])).unwrap();
+        assert!(later.contains("cad_body_not_comparable") && later.contains("#8 and 3 more"), "{later}");
     }
 }

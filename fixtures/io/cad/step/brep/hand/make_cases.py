@@ -420,6 +420,47 @@ def knob(s):
     capped(s, 10.0, 20.0, 20.0 + math.sqrt(525.0))
 
 
+@case("A pin of 10 mm radius and 20 mm length whose round face lies on a cylinder of 10.5 mm: its outline is half a "
+      "millimetre off it, so nobody knows which part of the cylinder is meant.")
+def outline_aside(s):
+    lo, hi = ring(s, 10, 0), ring(s, 10, 20)
+    side = s.add(f"CYLINDRICAL_SURFACE('',#{s.place()},10.5)")
+    top, bottom = s.add(f"PLANE('',#{s.place((0, 0, 20))})"), s.add(f"PLANE('',#{s.place(z=(0, 0, -1))})")
+    faces = [s.face([s.bound(s.loop([(lo, True)])), s.bound(s.loop([(hi, False)]), False)], side),
+             s.face([s.bound(s.loop([(hi, True)]))], top),
+             s.face([s.bound(s.loop([(lo, False)]))], bottom)]
+    s.finish([s.solid(s.shell(faces))])
+
+
+def sheet(s, a, b, c, d, below, above, surface):
+    """One face between four corners; `below` runs from a to b and `above` from d to c."""
+    uses = [(s.edge(s.vertex(a), s.vertex(b), below), True), s.straight(b, c),
+            (s.edge(s.vertex(d), s.vertex(c), above), False), s.straight(d, a)]
+    face = s.face([s.bound(s.loop(uses))], surface)
+    s.finish([s.add(f"SHELL_BASED_SURFACE_MODEL('sheet',(#{s.shell([face], False)}))")],
+             "MANIFOLD_SURFACE_SHAPE_REPRESENTATION")
+
+
+@case("A roof of two planes, as one B-spline of degree 1 with a ridge, moved out by 1 mm. The two halves come apart at "
+      "the ridge, so no surface without a gap is the offset.")
+def offset_ridge(s):
+    n = 1 / math.sqrt(1.09)
+    pts = [[(x, y, z) for y in (0, 20)] for x, z in ((-10, 0), (0, 3), (10, 0))]
+    grid = ",".join("(%s)" % ",".join(f"#{s.point(p)}" for p in row) for row in pts)
+    roof = s.add(f"B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({grid}),.UNSPECIFIED.,.F.,.F.,.F.,(2,1,2),(2,2),(0.,1.,2.),"
+                 "(0.,1.),.UNSPECIFIED.)")
+    side = s.add(f"OFFSET_SURFACE('',#{roof},1.,.F.)")
+    dx, dz = 0.3 * n, n
+    ends = []
+    for y in (0, 20):
+        line = [(-10 - dx, y, dz), (-dx, y, 3 + dz), (dx, y, 3 + dz), (10 + dx, y, dz)]
+        row = ",".join(f"#{s.point(p)}" for p in line)
+        ends.append(s.add(f"B_SPLINE_CURVE_WITH_KNOTS('',1,({row}),.UNSPECIFIED.,.F.,.F.,(2,1,1,2),(0.,1.,2.,3.),"
+                          ".UNSPECIFIED.)"))
+    a, b, c, d = ((-10 - dx, 0, dz), (10 + dx, 0, dz), (10 + dx, 20, dz), (-10 - dx, 20, dz))
+    sheet(s, a, b, c, d, *ends, side)
+
+
 def main():
     bad = []
     for name, make in CASES.items():

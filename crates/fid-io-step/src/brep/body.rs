@@ -23,6 +23,9 @@ use crate::Param;
 /// Largest distance of an edge from its surface at which it is still trimmed, metres. A larger
 /// one leaves the coedge without a trimming curve, which the validation reports.
 const MAX_TRIM_M: f64 = 1e-4;
+/// A face whose surface is replaced by one further off than this, in metres, is not one to measure on: more
+/// than a coordinate measuring machine tells \[unverified: a choice of this program\].
+const MAX_APPROX_M: f64 = 2e-6;
 /// Tracked memory of a face, a coedge and an edge.
 const FACE_BYTES: u64 = 2048;
 const COEDGE_BYTES: u64 = 256;
@@ -946,7 +949,13 @@ fn build_once(
     notes.sort_by_key(|a| (a.code, a.entity));
     notes.dedup();
     let approximations = work.approximations;
-    let blind = sides.blind;
+    let mut blind = sides.blind;
+    // Not finite is too far as well.
+    let near = |a: &Approx| a.max_dev_m <= MAX_APPROX_M;
+    blind.extend(approximations.iter().filter(|(_, a)| !near(a)).map(|(&n, _)| (n, "approximated_too_far")));
+    // One reason for each face.
+    blind.sort_unstable();
+    blind.dedup_by_key(|b| b.0);
     let made = Made {
         body,
         faces,

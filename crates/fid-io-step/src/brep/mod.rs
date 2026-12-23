@@ -272,7 +272,8 @@ pub struct StepBody {
     /// reach further than everything that is known.
     pub extent_m: Option<([f64; 3], [f64; 3])>,
     /// Faces that no point can be compared with, by entity number, with the reason:
-    /// `boundary_undecided`, `surface_unsupported`, `no_closest_point` or `not_evaluated`.
+    /// `boundary_undecided`, `surface_unsupported`, `no_closest_point`, `not_evaluated` or
+    /// `approximated_too_far`.
     pub blind: Vec<(u64, &'static str)>,
     /// Faces of which the file contradicts itself about the side the material is on. A deviation from
     /// such a body can have the wrong sign, so nobody may measure on it when there are any.

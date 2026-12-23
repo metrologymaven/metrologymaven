@@ -89,7 +89,7 @@ fn ac1_ac2_ac8_a_cube_keeps_its_file_its_numbers_and_its_ids() {
     let made = bench.payloads(&plan);
     let [(cube, body)] = made.as_slice() else { panic!("{} bodies", made.len()) };
     assert_eq!(body.faces().len(), 6);
-    assert!(cube.placement.is_none() && cube.missing_faces == 0 && cube.path.is_empty());
+    assert!(cube.placement.is_none() && cube.unfit == Some(vec![]) && cube.path.is_empty());
     let file = std::fs::read(fixtures().join("brep/cube_ap242.stp")).unwrap();
     assert_eq!(bench.blobs.blobs[&cube.source.address], file);
     assert!(plan.parts().contains(&cube.source.address) && plan.parts().contains(&cube.body.address));
@@ -215,7 +215,14 @@ fn parts_of_another_cad_kernel_are_imported_whole() {
                     assert_eq!(made.len() as f64, number("solids")[0].max(1.0), "{name}");
                     let faces: usize = made.iter().map(|m| m.1.faces().len()).sum();
                     assert_eq!(faces as f64, number("faces")[0], "{name}");
-                    assert!(made.iter().all(|m| m.0.missing_faces == 0), "{name}");
+                    assert!(
+                        made.iter().all(|m| m
+                            .0
+                            .unfit
+                            .as_ref()
+                            .is_some_and(|u| u.iter().all(|u| u.reason != "faces_missing"))),
+                        "{name}"
+                    );
                     assert_eq!(plan.report().dropped_total(), 0, "{name}");
                     // Where the kernel cannot tell the inside of a face the answer says so, and gives no
                     // size of a part of a torus rather than that of the whole torus.
@@ -261,7 +268,12 @@ fn files_with_one_trap_each_are_imported_or_refused_with_the_reason() {
         seen.push(match bench.prepare(&format!("root://hand/{name}.stp")) {
             Ok(plan) => {
                 let made = bench.payloads(&plan);
-                let missing: u64 = made.iter().map(|m| m.0.missing_faces).sum();
+                let missing: u64 = made
+                    .iter()
+                    .flat_map(|m| m.0.unfit.iter().flatten())
+                    .filter(|u| u.reason == "faces_missing")
+                    .map(|u| u.count)
+                    .sum();
                 (name.as_str(), made.iter().map(|m| m.1.faces().len()).sum(), missing, "")
             }
             Err(e) => (name.as_str(), 0, 0, e.code()),
@@ -282,8 +294,10 @@ fn files_with_one_trap_each_are_imported_or_refused_with_the_reason() {
             ("loop_apart", 1, 1, ""),
             ("metres", 6, 0, ""),
             ("non_manifold", 3, 0, ""),
+            ("offset_ridge", 1, 0, ""),
             ("offsets", 3, 0, ""),
             ("open_loop", 2, 0, ""),
+            ("outline_aside", 3, 0, ""),
             ("skipped_surface", 5, 1, ""),
             ("sphere_poles", 1, 0, ""),
             ("spline_seam", 1, 0, ""),

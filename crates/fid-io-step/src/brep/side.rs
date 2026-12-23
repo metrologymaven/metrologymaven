@@ -208,6 +208,12 @@ pub(super) fn look(
         let at = point_of(body, f);
         // A little beside the surface, as a measured point is.
         let probe = at.map(|p| [p[0] + 1e-5, p[1] - 0.7e-5, p[2] + 0.4e-5]);
+        let index = TrimIndex::build(body, pcurves, ix);
+        // A point beside the boundary can have an answer though nobody knows what the face is.
+        if index.as_ref().is_ok_and(|x| x.undecidable().is_some()) {
+            out.blind.push((n, "boundary_undecided"));
+            continue;
+        }
         let tried = FaceProjector::new(body, pcurves, ix).and_then(|to| {
             if let Some(p) = probe {
                 to.project(p, FaceQueryOptions::default())?;
@@ -217,7 +223,7 @@ pub(super) fn look(
         match tried {
             Ok(to) => {
                 ready.push((ix, to));
-                if let Ok(index) = TrimIndex::build(body, pcurves, ix) {
+                if let Ok(index) = index {
                     if contradicts(f, &index) == Some(true) {
                         out.turned.insert(n);
                         against.insert(ix);
