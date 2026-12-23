@@ -115,6 +115,7 @@ impl Why {
         };
         let how_many = if what.ends_with('s') { format!("{n} {what}") } else { count(n, what) };
         format!("{how_many} {} not in this report{why}: {names}.", if one { "is" } else { "are" })
+            .replace(": \n", ":\n")
     }
 }
 
@@ -158,15 +159,49 @@ pub(super) fn lines(all: &[LeftOut], values: bool) -> Vec<String> {
             let why = of.first()?.why;
             let bad = of.iter().filter(|l| l.bad.is_some()).count();
             let most = bad.max(if values { MAX_NAMES } else { MAX_ALL });
+            // Several of them with numbers in their notes cannot be read in one sentence.
+            let (long, short): (Vec<&LeftOut>, Vec<&LeftOut>) =
+                of.iter().partition(|l| l.bad.as_ref().is_some_and(|bad| bad.contains(": ")));
+            if long.len() > 1 {
+                let mut items: Vec<String> = long.iter().map(|l| (l.name.as_str(), l.note())).map(item).collect();
+                if !short.is_empty() {
+                    let rows = short.iter().map(|l| (Some(l.name.as_str()), l.note()));
+                    items.push(listed(rows, short.len(), why.several(), most));
+                }
+                return Some(why.said(&format!("\n- {}", items.join("\n- ")), of.len()));
+            }
             let names = listed(of.iter().map(|l| (Some(l.name.as_str()), l.note())), of.len(), why.several(), most);
             Some(why.said(&names, of.len()))
         })
         .collect()
 }
 
+fn item((name, note): (&str, Option<String>)) -> String {
+    format!("{name}, {}", note.unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_results_with_numbers_have_a_line_each() {
+        let of = |bad: Option<&str>| LeftOut {
+            bad: bad.map(str::to_owned),
+            ..LeftOut::new(Why::ScanResult, "statistics of a wall thickness".to_owned())
+        };
+        let mut all = vec![of(Some("outside its limits: 4 points are below 1.0 mm")), of(None)];
+        let one =
+            "2 other scan results are not in this report: statistics of a wall thickness (2 of this kind, outside \
+                   its limits: 4 points are below 1.0 mm).";
+        assert_eq!(lines(&all, true), [one]);
+        all.push(of(Some("outside its limits: 1 point is above 3.0 mm")));
+        let list = "3 other scan results are not in this report:\n\
+                    - statistics of a wall thickness, outside its limits: 4 points are below 1.0 mm\n\
+                    - statistics of a wall thickness, outside its limits: 1 point is above 3.0 mm\n\
+                    - statistics of a wall thickness.";
+        assert_eq!(lines(&all, true), [list]);
+    }
 
     #[test]
     fn everything_left_out_is_counted_and_named() {

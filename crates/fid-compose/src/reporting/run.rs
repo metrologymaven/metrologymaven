@@ -88,6 +88,10 @@ impl RunPart {
             let element = Uuid::parse(&e.element).ok().and_then(|id| tree.element(&id));
             let slot = element.and_then(|element| element.slots().get(&run.stage));
             let outside = was_outside(view, slot.and_then(|slot| slot.digest))?;
+            // What the program has written into it is the same in every run. Only a bad one is worth a line in each.
+            if outside.is_none() && origin(e, given).is_some_and(|remark| remark.ends_with(NOT_MEASURED)) {
+                continue;
+            }
             not_values.push((e.name.clone(), outside));
         }
         not_values.sort_by_key(|(_, outside)| outside.is_none());
@@ -96,7 +100,17 @@ impl RunPart {
 
     /// One feature in the words of [`HEADER`].
     pub(super) fn row(&self, e: &Made) -> Result<[String; 5], BusError> {
-        row(e, self.given)
+        let mut row = row(e, self.given)?;
+        // The first page says it of the same value.
+        let [shown, _] = &self.results;
+        let outside = |one: &&Shown| one.id.to_string() == e.element && one.bad.is_some();
+        if shown.iter().any(|one| outside(&one)) {
+            row = row.map(|text| match text.strip_suffix(NOT_COMPARED) {
+                Some(asked) => format!("{asked}Outside its limits."),
+                None => text,
+            });
+        }
+        Ok(row)
     }
 
     /// Why the points of `scan` were perhaps not measured on this part.
@@ -333,6 +347,9 @@ fn degrees(radians: f64) -> Result<String, BusError> {
     Ok(format!("{} deg", shown.value))
 }
 
+/// The end of [`asked`].
+const NOT_COMPARED: &str = "Not compared.";
+
 /// What a step asked for of a distance or an angle, in the words of the step.
 fn asked(target: Option<&CValue>) -> String {
     let Some(CValue::Obj(target)) = target else { return String::new() };
@@ -341,7 +358,7 @@ fn asked(target: Option<&CValue>) -> String {
         _ => None,
     };
     let given = [one("nominal", "nominal"), one("lower_deviation", "from"), one("upper_deviation", "to")];
-    format!("Asked for: {}. Not compared.", given.into_iter().flatten().collect::<Vec<_>>().join(", "))
+    format!("Asked for: {}. {NOT_COMPARED}", given.into_iter().flatten().collect::<Vec<_>>().join(", "))
 }
 
 /// The sizes of a feature and where it is. A direction is no size: it is in the project.

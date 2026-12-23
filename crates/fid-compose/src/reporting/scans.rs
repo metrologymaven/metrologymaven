@@ -736,7 +736,9 @@ mod tests {
     /// new one has to be added here, and to the report.
     #[test]
     fn every_command_with_limits_is_known() {
-        const LIMITS: [&str; 14] = [
+        const LIMITS: [&str; 16] = [
+            "threshold",
+            "band",
             "min",
             "max",
             "lower",
@@ -753,11 +755,18 @@ mod tests {
             "zone",
         ];
         let defs = fid_registry_build::declarations(&fid_registry_build::SOURCES).unwrap();
-        let takes = |of: &CValue| {
+        /// Also inside of an object or a list of them.
+        fn takes(of: &CValue) -> bool {
             let Obj(schema) = of else { return false };
+            if ["items", "anyOf", "oneOf"].iter().filter_map(|key| schema.get(*key)).any(|of| match of {
+                Arr(ways) => ways.iter().any(takes),
+                one => takes(one),
+            }) {
+                return true;
+            }
             let Some(Obj(of)) = schema.get("properties") else { return false };
-            of.keys().any(|key| LIMITS.contains(&key.as_str()))
-        };
+            of.iter().any(|(key, of)| LIMITS.contains(&key.as_str()) || takes(of))
+        }
         let writer = |def: &CValue| {
             let Obj(def) = def else { return None };
             let writes = def.get("side_effect") == Some(&Str("W2".to_owned()));
