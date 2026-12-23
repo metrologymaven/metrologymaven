@@ -48,6 +48,40 @@ pub(super) fn again(args: &Fields, first: &str) -> Vec<(String, String)> {
     all
 }
 
+/// The word that a refusal asks for, as the parameter and its value.
+fn word(message: &str) -> Option<(&'static str, &str)> {
+    let (_, word) = message.rsplit_once(exchange::SAY)?;
+    let (key, value) = word.strip_prefix("--")?.split_once(' ')?;
+    let key = ["limit_unit", "unit"].into_iter().find(|known| known.replace('_', "-") == key)?;
+    Some((key, value.trim())).filter(|(_, value)| !value.is_empty())
+}
+
+/// `message` with the finished command, if it asks for one word: the same for every reason in `messages`.
+pub(super) fn with_command<'a>(
+    host: &Host,
+    args: &Fields,
+    command: (&str, &str),
+    message: String,
+    mut messages: impl Iterator<Item = &'a str>,
+) -> String {
+    let Some((key, value)) = messages.next().and_then(word) else { return message };
+    if messages.any(|other| word(other).is_some_and(|other| other != (key, value))) {
+        return message;
+    }
+    let mut args = args.clone();
+    args.insert(key.to_owned(), Str(value.to_owned()));
+    let project = host.project.as_ref().and_then(|p| history::project_handle(&host.roots, p));
+    let all = [again(&args, command.1), project.map(|p| ("project".to_owned(), p)).into_iter().collect()].concat();
+    let Some(line) = call_line(command.0, &all) else { return message };
+    let next = format!("If that is right: {line} (as a call: \"{key}\": \"{value}\")");
+    // An answer holds 2000 characters, and the command is what a person needs of a long one.
+    if message.chars().count() + next.chars().count() < 1900 {
+        return format!("{message}. {next}");
+    }
+    let (code, text) = message.split_once(' ').unwrap_or((&message, ""));
+    format!("{code} {next}. {text}")
+}
+
 /// The answer of an import that nobody told how to read its table: what it would store, and the command that
 /// does. Nothing is written.
 pub(super) fn shown(host: &Host, plan: &PreparedImport, args: &Fields) -> Result<Option<HandlerOutcome>, BusError> {

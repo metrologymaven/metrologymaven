@@ -564,7 +564,8 @@ fn a_table_that_is_not_understood_says_what_to_do() {
     assert!(why("Feature;Actual;Nominal\nD;1,5;1.5\n").contains("decimal point and some a comma"));
     assert!(why("Feature,Actual\nD,\"1,5\"\n").contains("comma between the columns"));
     assert!(why("Feature,Actual [mm],Nominal [in]\nD,1,2\n").contains("different units"));
-    assert!(why("Feature,Actual,Nominal [in]\nD,1,2\n").contains("the measured value names none"));
+    let e = why("Feature,Actual,Nominal [in]\nD,1.5,2.0\n");
+    assert!(e.contains("nothing says the unit of the value"), "{e}");
     assert!(why("Feature,Actual\nD,1\nD,2\n").contains("duplicate_row_key"));
     assert!(why("Feature,Actual\nD,\n").contains("malformed 2 actual"));
     for text in ["", "\n", "\"", ",,,\n", "Feature,Actual\n", "Feature;Actual\nD;1;2;3\n\0;\u{202e};"] {
@@ -763,7 +764,7 @@ fn shown(bytes: &[u8]) -> std::result::Result<fid_io_res::exchange::Shown, Error
 fn what_is_shown_is_what_is_stored() {
     let mut req = input();
     req.software = Some("S");
-    let text = "Shop 7\nMerkmal;Teil;Soll;UTG [mm];OTG [mm];Ist [mm];Bem;Status\nD1;1;10;9,95;10,05;10,012;x;iO\n\
+    let text = "Shop 7\nMerkmal;Teil;Soll [mm];UTG [mm];OTG [mm];Ist [mm];Bem;Status\nD1;1;10;9,95;10,05;10,012;x;iO\n\
                 D2;1;5;4,9;5,1;5,0;;iO\nL1;1;20;19;21;20;;iO\nL2;1;8;7,975;8,025;8,031;;niO\nL3;1;3;2;4;3;;iO\n";
     let first = csv::import(text.as_bytes(), None, None, false, &req).unwrap();
     let seen = first.shown.as_ref().unwrap();
@@ -1267,7 +1268,7 @@ fn a_name_is_that_of_the_characteristic_only_beside_its_number() {
 /// The second look at the same: no way around the judgement of the limits.
 #[test]
 fn no_reading_stores_deviations_as_limits() {
-    let head = "Characteristic;Part;Nominal;Lower limit [mm];Upper limit [mm];Actual [mm]";
+    let head = "Characteristic;Part;Nominal [mm];Lower limit [mm];Upper limit [mm];Actual [mm]";
     let table = |rows: &str| format!("{head}\n{rows}\n");
     let good = csv::import(table("A;1;10;9.9;10.1;10.01").as_bytes(), None, None, false, &shop()).unwrap();
     let any = fid_io_res::csv::reading::Reading { file: None, ..good.shown.unwrap().reading };
@@ -1317,7 +1318,7 @@ fn units_of_made_kinds_are_known_and_a_none_is_not_overruled() {
 /// A bad part is no reason to refuse a table or to take the limits from the others.
 #[test]
 fn a_bad_part_keeps_the_limits_of_the_table() {
-    let with = "Characteristic;Nominal;Lower limit [mm];Upper limit [mm];Actual [mm]";
+    let with = "Characteristic;Nominal [mm];Lower limit [mm];Upper limit [mm];Actual [mm]";
     let without = "Characteristic;Lower limit [mm];Upper limit [mm];Actual [mm]";
     for (head, rows, unclear) in [
         (without, "Len;19.9;20.1;20.0\nFlat;0;0.02;0.25", true),
@@ -1350,7 +1351,7 @@ fn a_bad_part_keeps_the_limits_of_the_table() {
 /// The third look at the limits: what every row is on its own, and what the table makes of it.
 #[test]
 fn what_is_in_doubt_is_never_kept_without_a_word() {
-    const N: &str = "Characteristic;Nominal;Lower limit [mm];Upper limit [mm];Actual [mm]";
+    const N: &str = "Characteristic;Nominal [mm];Lower limit [mm];Upper limit [mm];Actual [mm]";
     const W: &str = "Characteristic;Lower limit [mm];Upper limit [mm];Actual [mm]";
     const S: &str = "Sample;Characteristic;Lower limit [mm];Upper limit [mm];Actual [mm]";
     #[derive(Debug, PartialEq)]

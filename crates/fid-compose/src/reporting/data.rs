@@ -10,7 +10,7 @@
 //! another form or with more than [`MAX_DIGITS`] digits, limits that contradict each other) has no row in the
 //! table of results. It is only in the table of the file, which has the texts of the file.
 
-use crate::interop::unchecked::{unchecked, Value};
+use crate::interop::unchecked::{limits_by_row, unchecked, Value};
 use crate::interop::{bad, fields, get, payload, text, Fields};
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
@@ -98,6 +98,8 @@ pub(super) struct SourceFile {
     /// The first rows that were left out, and how many there are.
     pub skipped: Vec<Skipped>,
     pub skipped_count: usize,
+    /// Its limits are in the unit of each row, by its column of units alone.
+    pub limits_by_row: bool,
 }
 
 pub(super) struct Data {
@@ -327,6 +329,7 @@ fn source_file(record: &Fields) -> Result<SourceFile, BusError> {
         imported_at: text(record, "imported_at")?.to_owned(),
         skipped_count: count.max(rows.len()),
         skipped: rows,
+        limits_by_row: false,
     })
 }
 
@@ -482,6 +485,7 @@ impl Data {
     fn results(&mut self, view: &dyn StateView, tree: &Tree, head: &Digest) -> Result<(), BusError> {
         let live: BTreeSet<Uuid> = self.stages.iter().map(|(id, _)| *id).collect();
         let mut files: BTreeMap<Digest, usize> = BTreeMap::new();
+        let by_row = limits_by_row(view)?;
         // A file whose rows were all left out has a record and no result.
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcription_record") else {
@@ -491,7 +495,8 @@ impl Data {
             {
                 if let std::collections::btree_map::Entry::Vacant(new) = files.entry(digest) {
                     new.insert(self.files.len());
-                    self.files.push(source_file(fields(payload(view, &digest)?)?)?);
+                    let file = source_file(fields(payload(view, &digest)?)?)?;
+                    self.files.push(SourceFile { limits_by_row: by_row.contains(id), ..file });
                 }
             }
         }

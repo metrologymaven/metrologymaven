@@ -806,16 +806,6 @@ pub(super) fn recognise(
             )));
         }
     }
-    if let (Some((known, place)), Some(actual)) = (&unit, actual) {
-        if actual.unit.is_none() && column.is_none() && place.starts_with('"') {
-            return Err(refused(format!(
-                "{place} names the unit {known}, and the heading of the measured value names none.\nWrite it there too, for \
-                 example {} [{known}]",
-                actual.text
-            )));
-        }
-    }
-
     // That of a limit alone is not the one of a value whose row names none.
     let unit = unit.filter(|_| stated);
 

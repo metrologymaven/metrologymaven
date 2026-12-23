@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use fid_io_res::csv::{map::load_user_map_bytes, map::ColumnMap, r#in as csv};
-use fid_io_res::exchange::{next_step, Batch, Error, Input};
+use fid_io_res::exchange::{Batch, Error, Input};
 use fid_project::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,7 +91,7 @@ fn said(batch: Result<Batch, Error>) -> String {
     match batch {
         Err(e) => e.code.to_owned(),
         Ok(batch) => {
-            let one = &batch.transcription.results()[0];
+            let one = batch.transcription.results().last().unwrap();
             format!("{} {}", one.outcome().as_str(), one.side().as_str())
         }
     }
@@ -167,7 +167,7 @@ fn one_word_answers_it() {
     }
     let error = read(["Actual", "Unit", "LSL", "USL (max)"], "mm", &input(), true).err().unwrap();
     assert_eq!((error.at.as_str(), error.column.contains("USL (max)")), ("1", true));
-    assert!(next_step(&error).unwrap().contains("--limit-unit mm"));
+    assert!(error.column.ends_with("Say it with --limit-unit mm"), "{error:?}");
 }
 
 /// A unit that only the heading of the value names is not that of the limits.
@@ -206,7 +206,7 @@ fn the_unit_of_the_value_alone_is_not_that_of_its_limits() {
     }
     let text = "Characteristic;Actual;LSL;USL\nBore;5;1;10\n";
     let error = csv::import(text.as_bytes(), None, None, false, &Input { limit_unit: Some("mm"), ..input() });
-    assert_eq!(said(error), "limit_unit_alone");
+    assert_eq!(said(error), "value_unit_unknown");
 }
 
 /// Neither a heading of the value nor one of the limits is taken as if it said nothing, also without any unit.
@@ -244,4 +244,157 @@ fn a_cell_that_names_its_unit_needs_no_heading() {
     assert_eq!(read("5.1 mm;1 mm;10 mm"), JUDGED);
     assert_eq!(read("5.1 mm;1 mm;10"), "limit_unit_unknown");
     assert_eq!(read("5.1 mm;1;10"), "limit_unit_unknown");
+}
+
+/// Every way in which a unit gets into a table beside its headings.
+#[test]
+fn no_unit_beside_the_headings_is_passed_over() {
+    let map_of = |header: bool, columns: &str| {
+        let columns: Vec<String> = columns
+            .split(' ')
+            .enumerate()
+            .filter(|(_, f)| *f != "-")
+            .map(|(i, f)| format!(r#"{{"field":"{f}","index":{i},"required":false}}"#))
+            .collect();
+        let text = format!(
+            r#"{{"schema":"colmap@1","id":"m","version":"1.0.0","layout":"long","dialect":{{"delimiter":"semicolon","decimal_mark":".","header":{header},"quote":"rfc4180","encoding":"utf-8"}},"columns":[{}]}}"#,
+            columns.join(",")
+        );
+        load_user_map_bytes(text.as_bytes()).unwrap()
+    };
+    const ALL: &str = "characteristic_name actual unit lower_limit upper_limit status";
+    let word = |limit_unit, unit| Input { limit_unit, unit, ..input() };
+    let mapped = |header, columns: &str, text: &str, input: &Input<'_>| {
+        said(csv::import(text.as_bytes(), Some(&map_of(header, columns)), None, false, input))
+    };
+    let shown = |text: &str, input: &Input<'_>| said(csv::import(text.as_bytes(), None, None, false, input));
+    let mut wrong = Vec::new();
+    let mut is = |what: &str, got: String, want: &str| {
+        if got != want {
+            wrong.push(format!("{what}: {got}, not {want}"));
+        }
+    };
+    // Limits without a heading.
+    let row = "Bore;5.1;mm;1;10;OK\n";
+    is("no headings", mapped(false, ALL, row, &input()), JUDGED);
+    is("no headings, um", mapped(false, ALL, row, &word(Some("um"), None)), "unit_not_of_heading");
+    let blank = "Characteristic;Actual [mm];Unit;;;Status\nBore;5.1;;1;10;OK\n";
+    is("blank headings", mapped(true, ALL, blank, &input()), "limit_unit_unknown");
+    is("blank headings, um", mapped(true, ALL, blank, &word(Some("um"), None)), "unit_not_of_heading");
+    // The unit of the limits is not that of a value that names none.
+    let silent = "Characteristic;Actual;Unit;LSL [mm];USL [mm];Status\nBore;5.1;;1;10;OK\n";
+    for (limits, unit, want) in [
+        (None, None, "value_unit_unknown"),
+        (Some("mm"), None, "value_unit_unknown"),
+        (Some("row"), None, "value_unit_unknown"),
+        (None, Some("mm"), JUDGED),
+    ] {
+        is("silent value", shown(silent, &word(limits, unit)), want);
+        is("silent value, map", mapped(true, ALL, silent, &word(limits, unit)), want);
+    }
+    is(
+        "no column of units",
+        shown("Characteristic;Actual;LSL [mm];USL [mm];Status\nBore;5.1;1;10;OK\n", &input()),
+        "value_unit_unknown",
+    );
+    let given = word(None, Some("mm"));
+    is("no column, given", shown("Characteristic;Actual;LSL [mm];USL [mm];Status\nBore;5.1;1;10;OK\n", &given), JUDGED);
+    let odd = "Characteristic;Actual (Hundertstel);Unit;LSL;USL;Status\nBore;5.1;;1;10;OK\n";
+    is("odd value", mapped(true, ALL, odd, &word(Some("mm"), None)), "value_unit_unknown");
+    is("odd value, row", mapped(true, ALL, odd, &word(Some("row"), None)), JUDGED);
+    // One row says nothing among others that do. A `-` says that there is none.
+    let two = |unit: &str| {
+        format!("Characteristic;Actual;Unit;LSL;USL;Status\nPin;5.1;mm;1;10;OK\nBore;5.1;{unit};1;10;OK\n")
+    };
+    is("a row without a unit", shown(&two(""), &input()), "value_unit_unknown");
+    is("a row with none", shown(&two("-"), &input()), JUDGED);
+    is("a row in another", shown(&two("deg"), &input()), JUDGED);
+    let left_out = csv::import(two("").as_bytes(), None, None, true, &input()).unwrap();
+    assert_eq!((left_out.transcription.results().len(), left_out.dropped.len()), (1, 1));
+    // Lines above the table.
+    let table = "Characteristic;Actual;LSL;USL;Status\nBore;5.1;1;10;OK\n";
+    let with_unit = "Characteristic;Actual;Unit;LSL;USL;Status\nBore;5.1;mm;1;10;OK\n";
+    for above in ["", "Units: mm\n", "Units;mm\n", "Report;7\n", "Probe: 3 mm\n", "Units: mm\nUnits: deg\n"] {
+        is(above, shown(&format!("{above}{table}"), &input()), JUDGED);
+    }
+    for above in [
+        "Units;mm;um;um\n",
+        "Values;mm;Limits;um\n",
+        "Limits: um\n",
+        "Units: mm\nLimits [um]\n",
+        "Units: mm\nLimits in inch\n",
+        "All limits in inch\n",
+        "Units: mm\nLimits;um\n",
+    ] {
+        is(above, shown(&format!("{above}{table}"), &input()), "limit_unit_unknown");
+        is(above, shown(&format!("{above}{with_unit}"), &input()), "limit_unit_unknown");
+        is(above, shown(&format!("{above}{with_unit}"), &word(Some("mm"), None)), JUDGED);
+    }
+    // Other columns of units.
+    for table in [
+        "Characteristic;Actual;Unit;LSL;USL;Limit unit;Status\nBore;5.1;mm;1;10;um;OK\n",
+        "Characteristic;Actual;Unit;LSL;Unit;USL;Unit;Status\nBore;5.1;mm;1;um;10;um;OK\n",
+    ] {
+        is(table, shown(table, &input()), "limit_unit_unknown");
+    }
+    let second = "actual characteristic_name unit lower_limit upper_limit - status";
+    let table = "Actual;Characteristic;Unit;LSL;USL;Unit;Status\n5.1;Bore;mm;1;10;um;OK\n";
+    is("a second column", mapped(true, second, table, &input()), "limit_unit_unknown");
+    is(
+        "a second column, no headings",
+        mapped(false, second, "5.1;Bore;mm;1;10;um;OK\n", &input()),
+        "limit_unit_unknown",
+    );
+    // An angle by its name gets no length, and its limits are held against its value all the same.
+    for name in ["Winkelhebel Laenge", "Angle 1"] {
+        let bare = format!("Characteristic;Actual [mm];LSL;USL;Status\n{name};5.1;1;10;OK\n");
+        is(name, shown(&bare, &input()), "limit_unit_unknown");
+        is(name, shown(&bare, &word(Some("um"), None)), "unit_not_of_heading");
+        is(name, shown(&bare, &word(Some("mm"), None)), JUDGED);
+        let limits = silent.replace("Bore", name);
+        is(name, shown(&limits, &word(None, Some("in"))), "unit_not_of_heading");
+    }
+    // Nominals like limits.
+    let nominal = |head: &str| format!("Characteristic;Actual [mm];{head}\nBore;5.1;5\n");
+    is("nominal", shown(&nominal("Nominal"), &input()), "limit_unit_unknown");
+    is("nominal in inch", shown(&nominal("Nominal"), &word(Some("inch"), None)), "unit_not_of_heading");
+    is("nominal [mm]", shown(&nominal("Nominal [mm]"), &input()), "NOT_DECIDABLE UNDECIDABLE");
+    // Other headings further down, with rows left out.
+    let again = "Characteristic;Actual;Unit;LSL [mm];USL [mm];Status\nBore;5.1;mm;1;10;OK\n\
+                 Characteristic;Actual;Unit;LSL [um];USL [um];Status\nPin;5.1;mm;1;10;OK\n";
+    is("headings again", said(csv::import(again.as_bytes(), Some(&map()), None, true, &input())), "headings_unclear");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The refusal names the word that is right for most tables, and the one word is enough.
+#[test]
+fn the_word_that_is_proposed_is_enough() {
+    for (table, word) in [
+        ("Characteristic;Actual [mm];LSL;USL;Status\nBore;5.1;1;10;OK\n", "--limit-unit mm"),
+        ("Characteristic;Actual;Unit;LSL (max);USL;Status\nBore;5.1;mm;1;10;OK\nA;5;deg;1;10;OK\n", "--limit-unit row"),
+        ("Characteristic;Wert 1;Unit;LSL;USL;Status\nBore;5.1;;1;10;OK\n", "--limit-unit row"),
+        ("Characteristic;Actual;Unit;LSL [mm];USL [mm];Status\nBore;5.1;;1;10;OK\n", "--unit mm"),
+        ("Characteristic;Actual;LSL [mm];USL [mm];Status\nBore;5.1;1;10;OK\n", "--unit mm"),
+    ] {
+        let mapped = table.contains("(max)") || table.contains("Wert 1");
+        let map = mapped.then(map);
+        let read = |input: &Input<'_>| csv::import(table.as_bytes(), map.as_ref(), None, false, input);
+        let error = read(&input()).err().unwrap();
+        let (_, said) = error.column.rsplit_once(fid_io_res::exchange::SAY).unwrap();
+        assert_eq!(said, word, "{error:?}");
+        let (key, value) = word.split_once(' ').unwrap();
+        let input = match key {
+            "--unit" => Input { unit: Some(value), ..input() },
+            _ => Input { limit_unit: Some(value), ..input() },
+        };
+        assert!(read(&input).is_ok(), "{table}");
+    }
+    let table = "Characteristic;Actual;Unit;LSL (max);USL;Status\nBore;5.1;mm;1;10;OK\nA;5;deg;1;10;OK\n";
+    let error = csv::import(table.as_bytes(), Some(&map()), None, false, &Input { limit_unit: Some("mm"), ..input() });
+    assert!(error.err().unwrap().column.contains("--limit-unit row"));
+    for word in ["ROW", "Row", "MM"] {
+        let table = table.replace("deg", "mm");
+        let input = Input { limit_unit: Some(word), ..input() };
+        assert!(csv::import(table.as_bytes(), Some(&map()), None, false, &input).is_ok(), "{word}");
+    }
 }

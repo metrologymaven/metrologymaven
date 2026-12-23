@@ -375,6 +375,13 @@ fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
             count(unchecked.len(), "value")
         ));
     }
+    let by_row = files.iter().filter(|f| f.limits_by_row).count();
+    if by_row > 0 {
+        lines.push(format!(
+            "The limits and nominals of {} are read in the unit of their row, from the column of units in the file.",
+            count(by_row, "source file")
+        ));
+    }
     if all.is_empty() && !files.is_empty() {
         lines.push("No value was imported.".to_owned());
     }
@@ -809,6 +816,7 @@ mod tests {
             imported_at: String::new(),
             skipped: vec![row(Some("Step")), row(None)],
             skipped_count: 4,
+            limits_by_row: false,
         };
         let none = first_facts(&[], &[file()]);
         assert_eq!((none.len(), none[0].as_str()), (2, "No value was imported."));

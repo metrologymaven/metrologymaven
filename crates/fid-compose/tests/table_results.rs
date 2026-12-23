@@ -20,7 +20,7 @@ fn call(more: &[(&'static str, CValue)]) -> Vec<(&'static str, CValue)> {
 #[test]
 fn a_result_is_imported_named_and_shown() {
     let lab = Lab::new("table-results");
-    let table = "Merkmal;Teil;Istwert [mm];Nennmaß;Untere Grenze [mm];Obere Grenze [mm];Bewertung;Prüfer\n\
+    let table = "Merkmal;Teil;Istwert [mm];Nennmaß [mm];Untere Grenze [mm];Obere Grenze [mm];Bewertung;Prüfer\n\
                  Bohrung A;7;10,01;10;9,95;10,05;iO;Ada\nBohrung A;8;10,06;10;9,95;10,05;NOK;Ada\n";
     std::fs::write(lab.0.join("in/t.csv"), table).unwrap();
     let missing = lab.refused(IMPORT, &call(&[]));
@@ -76,6 +76,13 @@ fn a_table_is_stored_only_as_it_was_shown() {
     let (code, asked) = pc.try_fid(&line.split(' ').collect::<Vec<_>>());
     let asked = format!("{:?}", asked.error);
     assert!(code != 0 && asked.contains("Untere Grenze") && asked.contains("--limit-unit mm"), "{asked}");
+    for part in [
+        "If that is right: fid import results-csv --source root:src/t.csv",
+        "--limit-unit mm --source-software PC-DMIS --project root:work/p",
+        "\"limit_unit\\\": \\\"mm",
+    ] {
+        assert!(asked.contains(part), "{part}: {asked}");
+    }
     let line = &format!("{line} --limit-unit mm");
     let args: Vec<&str> = line.split(' ').collect();
 

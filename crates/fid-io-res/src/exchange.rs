@@ -72,15 +72,7 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
         "limits_are_deviations" => {
             "take lower= and upper= out of the reading, or write the limits themselves into the table"
         }
-        "unit_not_of_heading" | "units_contradict" => {
-            "nothing is converted: write the values, the nominals and the limits in one unit, or take the wrong one away"
-        }
-        "limit_unit_unknown" => {
-            "say the unit of the limits with --limit-unit, for example --limit-unit mm, or --limit-unit row if every row \
-             has its limits in the unit of its value"
-        }
         "limit_unit_invalid" => "write it as in the table, for example --limit-unit mm, or --limit-unit row",
-        "limit_unit_alone" | "value_unit_unknown" => "say the unit of the values too, for example --unit mm",
         "unit_in_cell" => "write one unit for the row, in the heading or in a column Unit",
         "unit_in_format" => "give the row the unit that the sheet shows, or the cell the format of a plain number",
         "limits_reversed" => "correct the row, or leave such rows out with --skip-bad-rows",
@@ -115,6 +107,9 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 /// The name under which the answer of an import that stored nothing has its reading.
+/// The limits of a table are in the unit of each row, because its column of units says so and nothing else does.
+pub const LIMITS_BY_ROW: &str = "limits_in_row_unit";
+pub use crate::csv::limit_unit::SAY;
 pub const READING: &str = "reading";
 pub const LINE: usize = 65536;
 pub const MAX_INPUT: usize = 64 << 20;
@@ -532,6 +527,10 @@ impl import::Reader for Reader<'_> {
             sink.reject(e.code, at, details)
         })?;
         for (code, detail) in batch.warnings {
+            if code == LIMITS_BY_ROW {
+                // A report says so too, and has only the record.
+                sink.declare(LIMITS_BY_ROW, UntrustedText::new(&detail));
+            }
             report.warn(&Code::new(code).map_err(|_| malformed("code"))?, None, &UntrustedText::new(&detail));
         }
         for drop in &batch.dropped {

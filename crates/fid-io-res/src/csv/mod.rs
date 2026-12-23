@@ -2,7 +2,7 @@
 
 pub mod headings;
 pub mod r#in;
-mod limit_unit;
+pub(crate) mod limit_unit;
 mod limits;
 pub mod map;
 pub mod out;

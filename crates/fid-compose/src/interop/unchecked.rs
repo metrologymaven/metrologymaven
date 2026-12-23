@@ -50,8 +50,23 @@ fn doubtful(values: &[Value], old: &BTreeSet<Uuid>) -> BTreeSet<usize> {
     doubts.map(|(i, _)| i).collect()
 }
 
+/// The elements of the tables whose limits are in the unit of each row, by their column of units alone.
+pub(crate) fn limits_by_row(view: &dyn StateView) -> Result<BTreeSet<Uuid>, BusError> {
+    let by_row = |provenance: &CValue| -> Option<bool> {
+        let declared = fields(provenance).ok()?.get("declared")?;
+        Some(fields(declared).ok()?.contains_key(fid_io_res::exchange::LIMITS_BY_ROW))
+    };
+    tables(view, |provenance| by_row(provenance) == Some(true))
+}
+
 /// The elements that such a version brought.
 fn imported_before(view: &dyn StateView) -> Result<BTreeSet<Uuid>, BusError> {
+    let version = |provenance: &CValue| fields(provenance).ok()?.get("reader_version").cloned();
+    tables(view, |provenance| !compares_units(version(provenance).as_ref()))
+}
+
+/// The elements of the imported tables whose provenance is one `of` these.
+fn tables(view: &dyn StateView, of: impl Fn(&CValue) -> bool) -> Result<BTreeSet<Uuid>, BusError> {
     let mut out = BTreeSet::new();
     for (_, event) in view.project_events() {
         if event.type_id().as_str() != fid_io_res::csv::r#in::COMMAND {
@@ -59,7 +74,7 @@ fn imported_before(view: &dyn StateView) -> Result<BTreeSet<Uuid>, BusError> {
         }
         let Obj(body) = event.body() else { return Err(failure("an import without a record")) };
         let event = ImportEvent::from_value(get(body, "record")?).map_err(bad)?;
-        if !compares_units(fields(&event.provenance)?.get("reader_version")) {
+        if of(&event.provenance) {
             out.extend(event.entities);
         }
     }

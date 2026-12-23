@@ -284,7 +284,7 @@ fn a_nominal_of_zero_can_be_left_out() {
     let field = |f: &str, h: &str| format!(r#"{{"field":"{f}","header":"{h}","required":false}}"#);
     let columns =
         [("part_id", "p"), ("characteristic_id", "c"), ("actual", "actual"), ("unit", "u"), ("upper_limit", "usl")];
-    let columns: Vec<_> = columns.iter().chain(&[("nominal", "n")]).map(|(f, h)| field(f, h)).collect();
+    let columns: Vec<_> = columns.iter().chain(&[("nominal", "nominal")]).map(|(f, h)| field(f, h)).collect();
     let map = format!(
         r#"{{"schema":"colmap@1","id":"t.z","version":"1.0.0","layout":"long","dialect":{{"delimiter":"semicolon",
 "decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"}},"columns":[{}]}}"#,
@@ -293,7 +293,7 @@ fn a_nominal_of_zero_can_be_left_out() {
     fs::write(lab.0.join("in/map.json"), map).unwrap();
     for (file, nominal) in [("a", "0"), ("b", "")] {
         let rows: String = (0..30).map(|i| format!("{file}{i};F;0.0{};mm;0.1;{nominal}\n", 10 + i)).collect();
-        fs::write(lab.0.join(format!("in/{file}.csv")), format!("p;c;actual;u;usl;n\n{rows}")).unwrap();
+        fs::write(lab.0.join(format!("in/{file}.csv")), format!("p;c;actual;u;usl;nominal\n{rows}")).unwrap();
         let params = [
             ("source", s(&format!("root:src/{file}.csv"))),
             ("map", s("root:src/map.json")),
