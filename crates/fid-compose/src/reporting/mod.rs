@@ -118,7 +118,7 @@ impl<T: Send, E: std::fmt::Display> PreparedFile for Placed<T, E> {
     /// Dropping it removes the temporary files.
     fn discard(self: Box<Self>) {}
 }
-fn placed<T: Send + 'static, E: std::fmt::Display + 'static>(
+pub(crate) fn placed<T: Send + 'static, E: std::fmt::Display + 'static>(
     file: T,
     place: fn(T) -> Result<(), E>,
 ) -> Box<dyn PreparedFile> {

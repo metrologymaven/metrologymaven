@@ -4,7 +4,7 @@
    "approver": "gui",
    "command": "test.run_request@1",
    "expect": "approve",
-   "name": "same parameters by a human",
+   "name": "same parameters by a person",
    "params": {
     "count": 3,
     "target": "plane-1"
@@ -53,8 +53,8 @@
   {
    "approver": "mcp",
    "command": "test.run_request@1",
-   "expect": "policy/bad_approval",
-   "name": "agent sets approval_of",
+   "expect": "approve",
+   "name": "agent approves",
    "params": {
     "count": 3,
     "target": "plane-1"
@@ -63,8 +63,8 @@
   {
    "approver": "server_mcp",
    "command": "test.run_request@1",
-   "expect": "policy/bad_approval",
-   "name": "server agent sets approval_of",
+   "expect": "approve",
+   "name": "server agent approves",
    "params": {
     "count": 3,
     "target": "plane-1"
@@ -73,8 +73,8 @@
   {
    "approver": "cli",
    "command": "test.run_request@1",
-   "expect": "policy/bad_approval",
-   "name": "script sets approval_of",
+   "expect": "approve",
+   "name": "script approves",
    "params": {
     "count": 3,
     "target": "plane-1"
@@ -83,8 +83,8 @@
   {
    "approver": "service",
    "command": "test.run_request@1",
-   "expect": "policy/bad_approval",
-   "name": "service sets approval_of",
+   "expect": "approve",
+   "name": "service approves a command that it may run",
    "params": {
     "count": 3,
     "target": "plane-1"
@@ -93,8 +93,8 @@
   {
    "approver": "server_session",
    "command": "test.run_request@1",
-   "expect": "policy/bad_approval",
-   "name": "server user sets approval_of",
+   "expect": "approve",
+   "name": "server user approves",
    "params": {
     "count": 3,
     "target": "plane-1"
@@ -205,12 +205,12 @@
   {
    "channel": "mcp",
    "command": "test.run_request@1",
-   "expect": "pending"
+   "expect": "run"
   },
   {
    "channel": "server_mcp",
    "command": "test.run_request@1",
-   "expect": "pending"
+   "expect": "run"
   },
   {
    "channel": "gui",
@@ -315,12 +315,12 @@
   {
    "channel": "mcp",
    "command": "test.adopt_human@1",
-   "expect": "pending"
+   "expect": "run"
   },
   {
    "channel": "server_mcp",
    "command": "test.adopt_human@1",
-   "expect": "pending"
+   "expect": "run"
   },
   {
    "channel": "gui",

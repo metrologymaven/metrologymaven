@@ -508,6 +508,10 @@ impl<T: McpTransport> McpTransport for ModeTransport<T> {
         self.inner.withdraw(key)
     }
 
+    fn running_call(&self) -> Option<std::sync::Arc<dyn worker::RunningCall>> {
+        self.inner.running_call()
+    }
+
     fn failure(&self) -> Option<String> {
         self.inner.failure()
     }

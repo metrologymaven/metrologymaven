@@ -55,11 +55,16 @@ OPTIONS:
 Without --project, --headless or --bridge, the running app is used if there is one, and otherwise
 the admin setting mcp.app_closed_action says what to do: headless, launch or refuse (the default).
 
-An agent writes only to its own branch. Releases, sending data out and motion are never run for
-it: at most it files a request that a person decides.
+An agent writes to a branch of its own. Every tool says what it does, and your AI client decides
+what it asks you. Some commands of this version still refuse an agent and say so. No tool moves a
+machine.
 ";
 
 impl McpTransport for HostTransport {
+    fn running_call(&self) -> Option<std::sync::Arc<dyn fid_mcp::modes::worker::RunningCall>> {
+        Some(std::sync::Arc::new(self.control()))
+    }
+
     fn principal_kind(&self) -> PrincipalKind {
         HostTransport::principal_kind(self)
     }

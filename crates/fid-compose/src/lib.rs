@@ -27,6 +27,7 @@
 pub mod app;
 mod cli;
 mod compose;
+mod control;
 mod decisions;
 pub mod doctor;
 mod host;
@@ -36,6 +37,7 @@ pub mod leftover;
 mod leftovers;
 mod lifecycle;
 pub mod mcp;
+mod package;
 mod part_names;
 mod pins;
 pub mod presence;
@@ -64,6 +66,7 @@ pub use compose::{
     host_time, workspace_defs, ComposedProject, Composition, OpenedProject, ProjectGuard, SystemUpgradeClock,
     NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,
 };
+pub use control::CallControl;
 pub use fid_bus::port::CallCanceller;
 pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};
 pub use host::{

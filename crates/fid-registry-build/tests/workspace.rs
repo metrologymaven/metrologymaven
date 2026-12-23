@@ -600,8 +600,8 @@ fn the_request_commands_are_in_the_manifest() {
     for (id, class, projection, human_only, mcp) in [
         ("request.list_requests@1", "R0", "exposed", false, true),
         ("request.withdraw_request@1", "W1", "exposed", false, true),
-        ("request.reject_request@1", "W1", "never", true, false),
-        ("request.file_request@1", "W1", "never", false, false),
+        ("request.reject_request@1", "W1", "exposed", false, true),
+        ("request.file_request@1", "W1", "exposed", false, true),
     ] {
         let c = get(id);
         assert_eq!(c.get("side_effect"), Some(&CValue::Str(class.into())), "{id}");
@@ -609,7 +609,6 @@ fn the_request_commands_are_in_the_manifest() {
         assert_eq!(c.get("human_only"), Some(&CValue::Bool(human_only)), "{id}");
         assert_eq!(on_mcp(&c), mcp, "{id}");
     }
-    assert!(strs(get("request.file_request@1").get("exposure")).is_empty());
 }
 
 /// D-035: over MCP, the workspace manifest names no command an agent cannot see, and a

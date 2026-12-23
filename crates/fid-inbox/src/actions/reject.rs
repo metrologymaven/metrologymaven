@@ -67,8 +67,11 @@ pub(crate) fn valid_reason(reason: &str) -> bool {
 
 /// Build the event. No mutations occur here, even if the bus aborts the commit.
 pub fn run(proposals: &[ProposalSummary], params: &CValue, ctx: &HandlerCtx) -> Result<(Event, CValue), BusError> {
-    if ctx.principal().kind() != PrincipalKind::Human {
-        return Err(BusError::Policy(PolicyReason::HumanOnly, Detail::new("human review required")));
+    if !matches!(ctx.principal().kind(), PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script) {
+        return Err(BusError::Policy(
+            PolicyReason::HumanOnly,
+            Detail::new("a service, a device or the system does not review a proposal"),
+        ));
     }
     let id = text(params, "id").ok_or_else(|| validation("id"))?;
     let head = text(params, "head").ok_or_else(|| validation("head"))?;

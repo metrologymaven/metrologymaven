@@ -26,7 +26,7 @@ updated: 2026-12-22
 
 ## Purpose
 
-The MCP emitter and the invocation rule behind every MCP tool. It turns each projectable command into a tool definition (name, description, input schema, result schema), never emits M1, S1 or A0 commands, marks W3, X1 and D1 tools as request-only, and invokes every tool through the bus on the MCP channel so that the bus files requests and routes W2 commits to the agent branch. It also enforces D-008 at generation time: the only motion-related tools are the hold request and read-only status.
+The MCP emitter and the invocation rule behind every MCP tool. It turns each projectable command into a tool definition (name, description, input schema, result schema), never emits M1 or S1 commands, says truthfully what each tool does (D-072), and invokes every tool through the bus on the MCP channel so that the bus routes W2 commits to the agent branch. It also enforces D-008 at generation time: the only motion-related tools are the hold request and read-only status.
 
 ## Scope
 
@@ -45,20 +45,21 @@ The MCP emitter and the invocation rule behind every MCP tool. It turns each pro
 ## Requirements
 
 - **REQ-AUTO.MCP.PROJ-001** The emitter shall write one tool definition per command major whose projection is `exposed`, `named` or `request_only`, named exactly as `AUTO.SURF.PROJ` derives it.
-- **REQ-AUTO.MCP.PROJ-002** The emitter shall write no tool definition, description or schema for any command whose class is M1, S1 or A0.
+- **REQ-AUTO.MCP.PROJ-002** The emitter shall write no tool definition, description or schema for any command whose class is M1 or S1, or that declares `never`.
 - **REQ-AUTO.MCP.PROJ-003** If any command that creates, approves or releases a motion run ticket would be emitted, other than the hold request and R0 status queries, then generation shall fail with `motion_tool_forbidden` naming the command.
-- **REQ-AUTO.MCP.PROJ-004** The description of a request-only tool shall state that calling it files a request for a human and performs nothing.
+- **REQ-AUTO.MCP.PROJ-004** The description of the tool of `request.file_request@1` shall state that calling it leaves a request and that the command does not run.
 - **REQ-AUTO.MCP.PROJ-005** When a tool is called, the adapter shall invoke its command through the bus on the MCP channel with the session's agent principal, and shall return the bus envelope (including `request_filed` with a request ID for request-only tools).
 - **REQ-AUTO.MCP.PROJ-006** The texts of a tool, those of its parameters too, shall be built only from the registry's texts and fixed project-authored templates.
 - **REQ-AUTO.MCP.PROJ-007** The input schema of a tool shall give for each parameter, and for each member and element inside it, the description and the limits on its values that the registry declares.
 - **REQ-AUTO.MCP.PROJ-008** Where the registry declares a unit for a number, the input schema shall name that unit in the number's description.
 - **REQ-AUTO.MCP.PROJ-009** If a text or an allowed value of a parameter holds a character that no tool text may hold, then generation shall fail with `forbidden_character` naming the command.
+- **REQ-AUTO.MCP.PROJ-010** Every tool shall carry `readOnlyHint`, `destructiveHint` and `openWorldHint` as `AUTO.SURF.PROJ` gives them, each written out also when it is the default of the protocol.
 
 ## Acceptance criteria
 
 - **AC-1** Given fixture `fixtures/manifest/min-classes.json`, when surfaces are generated, then `mcp-tools.json` lists tools for R0, R1, I1, W1, W2, W3, X1 and D1 commands and none for M1, S1 or A0, and equals the golden file.
 - **AC-2** (error path) Given fixture `fixtures/manifest/motion-request.json` declaring `cmm.request_run@1` as a request-only command with a run-ticket effect, when generation runs, then it fails with `motion_tool_forbidden` naming it; `cmm.request_hold@1` alone passes.
-- **AC-3** Given the fake bus and the W3 fixture command `demo.release_plan@1`, when its tool is called, then the bus receives channel `mcp`, principal kind `agent`, and the tool result is an envelope with outcome `request_filed` and a request ID.
+- **AC-3** Given the fake bus and the fixture command `request.file_request@1`, when its tool is called, then the bus receives channel `mcp`, principal kind `agent`, and the tool result is an envelope with outcome `request_filed` and a request ID; the tool of the W3 command `demo.release_plan@1` is a direct one.
 - **AC-4** Given the W2 fixture command `demo.set_offset@1`, when called on the in-process bus test harness, then the commit lands on the session's agent branch and the main branch head is unchanged.
 - **AC-5** Given the request-only tool definition, then its description contains the fixed request-only sentence.
 - **AC-6** Given `fixtures/manifest/params-described.json`, then the emitted tools equal those that the reference generator makes from the same bytes: descriptions, `enum`, `pattern`, lengths and counts, members and elements at every depth, and no keyword that only the program reads (`x-ref`, `x-untrusted`, `x-ui`, `x-extensions`, `path_like`).
@@ -69,7 +70,7 @@ The MCP emitter and the invocation rule behind every MCP tool. It turns each pro
 ## Design
 
 - **Registry command(s):** none of its own.
-- **Data structures:** `McpTool { name, title, description, input_schema, output_schema, annotations: { read_only_hint, destructive_hint, request_only }, command: CommandRef }`. Annotations: `read_only_hint` true for R0 and R1.
+- **Data structures:** `McpTool { name, title, description, input_schema, output_schema, annotations: { read_only_hint, destructive_hint, open_world_hint, request_only }, command: CommandRef }`. Annotations: `read_only_hint` true for R0 and R1.
 - **Algorithm:** filter projection by class; JSON Schema from parameter specs (quantities as `{value: string, unit: string}`; the descriptions and limits of the declared schema, copied by an allow-list of keywords); motion check by declared effects (`run_ticket.create|approve|release`) against the allowlist `{cmm.request_hold@1}` plus R0 commands.
 - **Errors:** `motion_tool_forbidden`, `schema_unrepresentable`; the build adds `forbidden_character` (a tool text holds a `REASON_FORBIDDEN_RANGES` code point) and `serialise_failed` (the tool list has no canonical JSON form).
 - **Determinism:** D0 for emitted files.
@@ -86,6 +87,7 @@ The MCP emitter and the invocation rule behind every MCP tool. It turns each pro
 
 ## Open questions
 
+- **D-072 (2026-12-22).** No class makes a tool request-only any more; the only such tool is that of `request.file_request@1`. Notes below that say otherwise tell how it was before.
 - **Revise for D-036/D-037 (accepted 2026-11-17):** project `cmm.request_run@1` to agents as a named tool that the bus accepts only for H1-approved programs within envelope (D-008 as amended by D-037).
 - The run-ticket effect names depend on `CMM.EXEC` declarations; the allowlist is keyed on declared effects so it follows whatever CMM declares.
 - **Built in `fid-mcp`; what is left.** AC-1, AC-2, AC-3 and AC-5 are built and tested; the emitter is registered in `fid-surface-gen` and writes `mcp/mcp-tools.json` (header as its `_header` member) and `mcp/surface-index.json`. AC-4 (the W2 commit lands on the agent branch, main unchanged) needs `CORE.BUS.PIPE.STAGE` and `CORE.BUS.ROUTE`, not built: the adapter side is built (the call reaches the real authorise stage on channel `mcp` as the session's agent and is let through). The fixture commands `demo.release_plan@1` and `demo.set_offset@1` live in `fixtures/mcp/calls.json`, not in `min-classes.json`, whose bytes `AUTO.SURF.PROJ` and `AUTO.SURF.GEN` goldens pin.

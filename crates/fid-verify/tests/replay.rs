@@ -271,3 +271,41 @@ fn wrong_arguments_exit_65() {
     let help = program(&["replay", "--help"]);
     assert!(help.code == 0 && text(&help.stdout).contains("the operating system\nadds no protection"));
 }
+
+/// TRUST.REPLAY.RUN REQ-005 to REQ-009 on the command line and over MCP, with packages that name values of a project.
+#[test]
+fn values_of_a_project() {
+    let at = |name: &str| format!("{}/fixtures/replay/value/{name}", fid_testkit::WORKSPACE_ROOT);
+    let kernel = at("answer.wasm");
+    let said = |args: &[&str]| {
+        let out = fid_verify::replay::run(&fid_pkg::reader::FileOpener, args);
+        (out.code, String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap())
+    };
+    for (package, given, code, first, count) in [
+        ("same.zip", false, 0, "IDENTICAL (exit code 0)", "1 of 1 value"),
+        ("changed.zip", false, 4, "DIVERGENT (exit code 4)", "0 of 1 value"),
+        ("unnamed.zip", false, 8, "NOT_REPLAYABLE (exit code 8)", "0 of 1 value"),
+        ("unnamed.zip", true, 8, "a trial with a kernel that the project did not name", "1 of 1 value"),
+        ("changed.zip", true, 8, "a trial with a kernel that the project did not name", "0 of 1 value"),
+    ] {
+        let package = at(package);
+        let args = if given { vec![package.as_str(), "--kernel", &kernel] } else { vec![package.as_str()] };
+        let (exit, text) = said(&args);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(exit, code, "{text}");
+        assert!(lines[1].contains(first) && lines[2].contains(count), "{text}");
+        assert!(lines[4].contains("not checked names, uncertainty, decisions"), "{text}");
+        assert_eq!(text.contains("Another processor or build"), exit == 4, "{text}");
+    }
+    // A kernel is for values only, and no client can name one.
+    let results = format!("{}/fixtures/replay/run/points.zip", fid_testkit::WORKSPACE_ROOT);
+    let (exit, text) = said(&[&results, "--kernel", &kernel]);
+    assert!(exit == 65 && text.contains("names values of a project"), "{exit} {text}");
+    let call = format!(r#"{{"kernel":{kernel:?},"package":{:?}}}"#, at("unnamed.zip"));
+    let refused = invoke_mcp(&fid_pkg::reader::FileOpener, "verify_replay", call.as_bytes()).unwrap_err();
+    assert!(String::from_utf8(refused).unwrap().contains("unknown parameter"));
+    // AC-9: the whole check does not judge them and says who does.
+    let out = fid_verify::cli::run(&fid_pkg::reader::FileOpener, "fid-verify", &[&at("same.zip"), "--replay"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.code & 8 != 0 && text.contains("values_apart") && text.contains("fid-verify replay"), "{text}");
+}

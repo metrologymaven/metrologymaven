@@ -84,7 +84,7 @@ impl BusPort for Port {
             "journal.list_branches" => read(self.source.0.lock().unwrap().branches.to_value()),
             "journal.create_branch" => {
                 let mut j = self.source.0.lock().unwrap();
-                let create = branch::plan_create(&j.branches, Actor::Human, arg("name"), arg("from"), &|h| {
+                let create = branch::plan_create(&j.branches, arg("name"), arg("from"), &|h| {
                     j.entries.iter().any(|e| e.header.hash.0 == h.to_bytes())
                 })
                 .unwrap();

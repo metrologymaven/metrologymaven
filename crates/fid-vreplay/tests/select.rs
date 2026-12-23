@@ -379,3 +379,120 @@ fn every_kernel_input_has_a_planned_or_packaged_source() {
         }
     }
 }
+
+/// A package with one entry of its journal changed and hashed anew, and the records following it.
+struct Edited {
+    inner: Reader,
+    records: Vec<u8>,
+    segment: Vec<u8>,
+}
+
+impl Edited {
+    fn new(line: usize, change: impl Fn(&mut std::collections::BTreeMap<String, CValue>)) -> Edited {
+        let mut inner = open("points.zip");
+        let mut get = |p: &str| inner.read_member(p, 1 << 24).unwrap().unwrap();
+        let (records, segment) = (get("results/records.json"), get("journal/segment.jsonl"));
+        let mut lines: Vec<String> = String::from_utf8(segment).unwrap().lines().map(String::from).collect();
+        let CValue::Obj(mut entry) = fid_canon::parse(lines[line].as_bytes()).unwrap() else { panic!() };
+        let Some(CValue::Obj(header)) = entry.get_mut("header") else { panic!() };
+        let Some(CValue::Str(old)) = header.remove("hash") else { panic!() };
+        change(header);
+        let new = fid_canon::digest(&CValue::Obj(header.clone())).unwrap().to_string();
+        header.insert("hash".into(), CValue::Str(new.clone()));
+        lines[line] = String::from_utf8(fid_canon::to_canonical_bytes(&CValue::Obj(entry)).unwrap()).unwrap();
+        let records = String::from_utf8(records).unwrap().replace(&old, &new).into_bytes();
+        Edited { inner, records, segment: (lines.join("\n") + "\n").into_bytes() }
+    }
+}
+
+impl PackageView for Edited {
+    fn evidence_tier(&self) -> String {
+        self.inner.evidence_tier()
+    }
+    fn kernel_manifest_digest(&self) -> Digest {
+        self.inner.kernel_manifest_digest()
+    }
+    fn members(&self) -> Vec<MemberInfo> {
+        self.inner.members()
+    }
+    fn read_member(&mut self, path: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, PackageError> {
+        match path {
+            "results/records.json" => Ok(Some(self.records.clone())),
+            "journal/segment.jsonl" => Ok(Some(self.segment.clone())),
+            _ => self.inner.read_member(path, max_bytes),
+        }
+    }
+}
+
+fn inside<'a>(
+    o: &'a mut std::collections::BTreeMap<String, CValue>,
+    key: &str,
+) -> &'a mut std::collections::BTreeMap<String, CValue> {
+    match o.get_mut(key) {
+        Some(CValue::Obj(x)) => x,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+/// AC-6: the lists here are those of the published schema of an entry.
+#[test]
+fn ac6_the_versions_and_members_are_those_of_the_schema() {
+    use fid_vreplay::select::{COMMAND_MEMBERS, ENTRY_VERSIONS, HEADER_MEMBERS, MANIFESTS_MEMBERS};
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schema/entry.schema.json");
+    let CValue::Obj(schema) = fid_canon::parse(&std::fs::read(path).unwrap()).unwrap() else { panic!() };
+    let props = |o: &std::collections::BTreeMap<String, CValue>| match o.get("properties") {
+        Some(CValue::Obj(p)) => p.clone(),
+        other => panic!("{other:?}"),
+    };
+    let of = |name: &str| match props(&schema).get(name) {
+        Some(CValue::Obj(o)) => o.clone(),
+        other => panic!("{name}: {other:?}"),
+    };
+    let names = |o: std::collections::BTreeMap<String, CValue>| props(&o).into_keys().collect::<Vec<_>>();
+    let versions: Vec<CValue> = ENTRY_VERSIONS.into_iter().map(CValue::Num).collect();
+    assert_eq!(of("schema_version").get("enum"), Some(&CValue::Arr(versions)));
+    assert_eq!(props(&schema).into_keys().collect::<Vec<_>>(), HEADER_MEMBERS);
+    assert_eq!(names(of("manifests")), MANIFESTS_MEMBERS);
+    assert_eq!(names(of("command")), COMMAND_MEMBERS);
+}
+
+/// AC-6: version 2, which the app writes, gives the same plan; what is not known is named and refused.
+#[test]
+fn ac6_an_unknown_version_or_member_is_refused() {
+    let line = select("points").plan.calls[0].entry_index;
+    let two = plan(
+        &mut Edited::new(line, |h| {
+            h.insert("schema_version".into(), CValue::Num(2.0));
+            h.insert("agent_coedited".into(), CValue::Bool(true));
+            let sources = CValue::Arr(vec![CValue::Str("handler".into())]);
+            inside(h, "command").insert("event_sources".into(), sources);
+        }),
+        &Available(true),
+    )
+    .unwrap();
+    assert_eq!((two.plan.results.len(), two.not_replayable().count()), (3, 0));
+
+    type Change = fn(&mut std::collections::BTreeMap<String, CValue>);
+    let cases: [(&str, &str, Change); 5] = [
+        ("entry_version", "schema_version 99", |h| {
+            h.insert("schema_version".into(), CValue::Num(99.0));
+        }),
+        ("shape", "schema_version is not a number", |h| {
+            h.insert("schema_version".into(), CValue::Str("2".into()));
+        }),
+        ("unknown_member", "\"zeta\"", |h| {
+            h.insert("zeta".into(), CValue::Null);
+        }),
+        ("unknown_member", "manifests.\"kernel_state\"", |h| {
+            inside(h, "manifests").insert("kernel_state".into(), CValue::Str("development".into()));
+        }),
+        ("unknown_member", "command.\"zeta\"", |h| {
+            inside(h, "command").insert("zeta".into(), CValue::Null);
+        }),
+    ];
+    for (reason, words, change) in cases {
+        let e = plan(&mut Edited::new(line, change), &Available(true)).unwrap_err();
+        assert_eq!((e.code(), e.reason()), ("pkg.malformed", Some(reason)), "{e}");
+        assert!(e.to_string().contains(words), "{words}: {e}");
+    }
+}

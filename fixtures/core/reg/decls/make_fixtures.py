@@ -107,7 +107,7 @@ invalid = {
     "long_tool_name": ("tool_name_too_long", [decl("gdt." + "a" * 61, 1, "R0", "exposed")]),
     "m1_exposed": ("projection_too_loose", [decl("cmm.move_to", 1, "M1", "exposed")]),
     "a0_request_only": ("projection_too_loose", [decl("settings.set_admin_value", 1, "A0", "request_only")]),
-    "w3_exposed": ("projection_too_loose", [decl("record.release_fai", 1, "W3", "exposed")]),
+    "s1_exposed": ("projection_too_loose", [decl("record.sign_fai", 1, "S1", "exposed")]),
     "number_without_quantity": ("missing_quantity", [unquantified]),
     "duplicate_major": ("duplicate_command", [decl("align.run_bestfit", 1, "W2", "exposed"),
                                               decl("align.run_bestfit", 1, "W2", "exposed", title="Again")]),

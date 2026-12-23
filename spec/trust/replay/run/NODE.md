@@ -11,7 +11,7 @@ owners: []
 claimed_by:
 satisfies: [REQ-TRUST.REPLAY-001]
 covers: []
-depends_on: [TRUST.REPLAY.SELECT, TRUST.REPLAY.SANDBOX, TRUST.REPLAY.COMPARE, TRUST.REPLAY.KART.LOOKUP]
+depends_on: [TRUST.REPLAY.VALUE, TRUST.REPLAY.SELECT, TRUST.REPLAY.SANDBOX, TRUST.REPLAY.COMPARE, TRUST.REPLAY.KART.LOOKUP]
 side_effect: R1
 determinism: D0
 cli: [fid verify replay]
@@ -43,6 +43,12 @@ The `verify.replay@1` command: builds the plan (SELECT), obtains the kernel (KAR
 - **REQ-TRUST.REPLAY.RUN-002** When a kernel call fails with a sandbox error and no earlier step of a result gave another output than the journal has, the command shall classify every result depending on that call `NOT_REPLAYABLE` with reason `SANDBOX_<error>` and continue with independent results.
 - **REQ-TRUST.REPLAY.RUN-003** The command result shall list each result's outcome, reason, first differing field, the kernel artifact origin and digest, and the REP-1 table digest.
 - **REQ-TRUST.REPLAY.RUN-004** When the package-level time budget runs out, the command shall mark all results not yet compared `NOT_REPLAYABLE` with reason `BUDGET`, except those of which an earlier step gave another output than the journal has, and return the partial report.
+- **REQ-TRUST.REPLAY.RUN-005** When a package has `results/values.json`, the command shall say of each value in it what `TRUST.REPLAY.VALUE` finds, and shall classify each ResultRecord of the package `NOT_REPLAYABLE`.
+- **REQ-TRUST.REPLAY.RUN-006** If a value is another one than the kernel's, or the project has another value since, then the command shall classify it `DIVERGENT`, and say that another processor or build of the kernel can be the cause of the first.
+- **REQ-TRUST.REPLAY.RUN-007** The first lines of the report for a person shall say that names, uncertainty and decisions were not calculated again.
+- **REQ-TRUST.REPLAY.RUN-008** Where the person gives a kernel with `--kernel`, the command shall calculate with it, shall say in its first line that the project did not name it, and shall give the package no better and no worse outcome than `NOT_REPLAYABLE`.
+- **REQ-TRUST.REPLAY.RUN-009** `verify_replay` shall not take a kernel.
+- **REQ-TRUST.REPLAY.RUN-010** If the entry of a value names no kernel, or another one than the package, and the person gave none, then the command shall classify the value `NOT_REPLAYABLE` and say so.
 
 ## Acceptance criteria
 
@@ -51,6 +57,10 @@ The `verify.replay@1` command: builds the plan (SELECT), obtains the kernel (KAR
 - **AC-3** (error path) Given a plan whose second call traps, then dependent results are `NOT_REPLAYABLE` with `SANDBOX_trap` and the others keep their outcomes.
 - **AC-4** Given `--time-budget 0s`, then every result is `NOT_REPLAYABLE` with `BUDGET` and the command ends with a report (exit code 8, no error).
 - **AC-5** (MCP) Given AC-1 inputs as handles, when `verify_replay` is called, then the result equals the CLI JSON.
+- **AC-6** Given a package with a value of a real project and no kernel named in the entry, then the value is `NOT_REPLAYABLE` with `KERNEL_UNNAMED`; with `--kernel` and the reference kernel the value is found the same, the first line says that the project did not name this kernel, and the exit code is 8.
+- **AC-7** (adversary) Given AC-6 with a changed number and every digest made anew, then the value is named as another one, and the exit code is still 8, because the kernel is not the project's.
+- **AC-8** Given a package whose entries name the packaged kernel, then a value that is the same gives `IDENTICAL`, and a changed one `DIVERGENT` with exit code 4. Given entries that name another kernel, then `KERNEL_UNAVAILABLE`.
+- **AC-9** Given `fid-verify <package> --replay` for a package with values, then its replay section is `NOT_REPLAYABLE` and names the command that judges them.
 - **AC-H1** Hypothesis: `fid verify replay` achieves a package outcome equal to `expect.json` on 100 % of packages in the frozen replay conformance corpus `fixtures/replay/corpus/<kernel-version>/` (TRUST.REPLAY.CORPUS) for the first released kernel version across the six CI host targets (Windows, Linux, macOS × x86-64, arm64), with the per-result report (excluding timing fields) byte-identical between targets, measured by running the command with `--json` on each target and comparing canonical digests; falsified if any outcome mismatches or any report digest differs.
 - **AC-H2** Hypothesis: a third party who installs only the released `fid-verify` binary on a clean host with no network achieves the same package outcomes as CI on 100 % of the frozen replay conformance corpus `fixtures/replay/corpus/<kernel-version>/` (TRUST.REPLAY.CORPUS) for the first released kernel version, measured by a scripted clean-room run (fresh VM, no project checkout, network disabled) diffing its JSON reports against CI's; falsified if any outcome differs or the run needs a network or project file.
 

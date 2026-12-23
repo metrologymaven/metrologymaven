@@ -130,8 +130,8 @@ fn ac2_each_invalid_file_reports_only_its_rule() {
         "m1_exposed.json",
         "missing_field.json",
         "number_without_quantity.json",
+        "s1_exposed.json",
         "tool_name_collision.json",
-        "w3_exposed.json",
     ];
     assert_eq!(names, want);
     for name in names {
@@ -331,7 +331,8 @@ fn req002_id_and_major() {
 }
 
 /// REQ-004: every class at every projection: looser than the class maximum is an error,
-/// equal or stricter is accepted.
+/// equal or stricter is accepted. Only M1 and S1 are closed by their class (D-072), and a command
+/// of the administrator of the computer whatever its class.
 #[test]
 fn req004_projection_table() {
     let order = ["never", "request_only", "exposed"];
@@ -341,12 +342,12 @@ fn req004_projection_table() {
         ("I1", 2),
         ("W1", 2),
         ("W2", 2),
-        ("W3", 1),
-        ("X1", 1),
-        ("D1", 1),
+        ("W3", 2),
+        ("X1", 2),
+        ("D1", 2),
         ("M1", 0),
         ("S1", 0),
-        ("A0", 0),
+        ("A0", 2),
     ];
     for (class, m) in max {
         for (i, p) in order.iter().enumerate() {
@@ -354,7 +355,10 @@ fn req004_projection_table() {
             d.insert("side_effect".into(), s(class));
             d.insert("mcp_projection".into(), s(p));
             let want = if i > m { at("projection_too_loose", "/mcp_projection") } else { vec![] };
-            assert_eq!(one(d), want, "{class} {p}");
+            assert_eq!(one(d.clone()), want, "{class} {p}");
+            d.insert("id".into(), s("settings.set_admin_value"));
+            let want = if i > 0 { at("projection_too_loose", "/mcp_projection") } else { vec![] };
+            assert_eq!(one(d), want, "administrator, {class} {p}");
         }
     }
 }

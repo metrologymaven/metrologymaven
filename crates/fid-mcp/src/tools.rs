@@ -3,12 +3,12 @@
 //!
 //! Pinned rules (stated in the PR, mirrored by `fixtures/mcp/make_fixtures.py`):
 //!
-//! - **Which commands get a tool** ([`decide`]): the stricter of the declared projection
-//!   (`human_only` clamps it to `request_only`, D-031) and the ceiling of the class (R0, R1,
-//!   I1, W1, W2 `exposed`; W3, X1, D1 `request_only`; M1, S1, A0 `never`), and `never` when
-//!   `mcp` is not in the declared exposure. `never` lists no tool; `request_only` lists a
-//!   request-only tool; `exposed` lists a direct tool. This is the bus's own rule
-//!   (`fid_bus::policy::projection::mcp_projection`), and the tests check the two agree.
+//! - **Which commands get a tool** ([`decide`]): every command with `mcp` in its declared
+//!   exposure, unless it declares `never` or its class is never on MCP (M1, S1). Neither the
+//!   other classes, nor `human_only`, nor a `request_only` declaration makes a tool any less
+//!   than a direct one (D-072). This is the bus's own rule
+//!   (`fid_bus::policy::projection::mcp_projection`), and the tests check the two agree. The bus
+//!   refuses the commands of the administrator of the computer as well; they declare `never`.
 //! - **Name** is the projection's `mcp_name` (`AUTO.SURF.PROJ`); there is no other source.
 //! - **Title** is the registry `title`; **description** is the registry `description`,
 //!   followed, for a request-only tool, by one space and [`REQUEST_ONLY_SENTENCE`] (or the
@@ -30,9 +30,9 @@
 //! - **Texts and limits of a parameter** (REQ-007, REQ-008): [`crate::param`].
 //! - **Output schema**: the result envelope schema (`schema/envelope-v1.json`) without `$id`
 //!   and `$schema`, with `properties.result` set to the result type mapped as above.
-//! - **Annotations**: `read_only_hint` for R0 and R1; `request_only` for request-only tools;
-//!   `destructive_hint` for every direct tool that is not read-only (a request-only tool
-//!   performs nothing).
+//! - **Annotations** (D-072, truthful tools): `read_only_hint`, `destructive_hint` and
+//!   `open_world_hint` are [`fid_surface::hints`], the same on every surface; `request_only` for
+//!   request-only tools.
 //! - **Motion (D-008)**: a tool whose command declares an effect `run_ticket.create`,
 //!   `run_ticket.approve` or `run_ticket.release` (ASCII case-insensitive, with or without an
 //!   `@major` suffix) fails generation with `motion_tool_forbidden`, unless the command is in
@@ -45,7 +45,7 @@
 use crate::param::{param_schema, type_schema};
 use crate::text::first_forbidden;
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_surface::{envelope_schema, DeclaredProjection, Projection, SurfaceProjection};
+use fid_surface::{envelope_schema, DeclaredProjection, McpProjection, Projection, SurfaceProjection};
 use fid_types::{CommandId, SideEffect};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -56,7 +56,9 @@ pub const SURFACE: &str = "mcp";
 pub const TOOLS_FILE: &str = "mcp-tools.json";
 /// The fixed sentence every request-only tool's description ends with (REQ-004).
 pub const REQUEST_ONLY_SENTENCE: &str =
-    "Calling this tool only files a request for a human to review; it performs nothing itself.";
+    "Calling this tool only leaves a request for somebody else to decide; the command does not run.";
+/// The one command whose tool only files a request.
+pub const FILE_REQUEST: &str = "request.file_request@1";
 /// Declared effects that create, approve or release a motion run ticket (D-008).
 pub const MOTION_EFFECTS: [&str; 3] = ["run_ticket.create", "run_ticket.approve", "run_ticket.release"];
 /// Commands that may declare a [`MOTION_EFFECTS`] effect and still be listed (D-008: the
@@ -68,33 +70,19 @@ pub const MOTION_ALLOWLIST: [&str; 1] = ["cmm.request_hold@1"];
 pub enum ToolKind {
     /// The bus runs the command (W1 and W2 on the agent's branch).
     Direct,
-    /// The bus only files a pending request for a human (W3, X1, D1, `human_only`).
+    /// The bus only files a pending request: the tool of [`FILE_REQUEST`]. No other command is
+    /// one (D-072).
     RequestOnly,
 }
 
 /// The tool an MCP caller gets for a command, or `None` for no tool. Total over its inputs:
-/// the stricter of `declared` (clamped to `request_only` when `human_only`) and the class
-/// ceiling, and `None` unless the command is exposed on `mcp`. Pure.
-pub fn decide(class: SideEffect, declared: DeclaredProjection, human_only: bool, on_mcp: bool) -> Option<ToolKind> {
-    let declared = if human_only && declared > DeclaredProjection::RequestOnly {
-        DeclaredProjection::RequestOnly
-    } else {
-        declared
-    };
-    let ceiling = match class {
-        SideEffect::R0 | SideEffect::R1 | SideEffect::I1 | SideEffect::W1 | SideEffect::W2 => {
-            DeclaredProjection::Exposed
-        }
-        SideEffect::W3 | SideEffect::X1 | SideEffect::D1 => DeclaredProjection::RequestOnly,
-        SideEffect::M1 | SideEffect::S1 | SideEffect::A0 => DeclaredProjection::Never,
-    };
-    if !on_mcp {
-        return None;
-    }
-    match declared.min(ceiling) {
-        DeclaredProjection::Never => None,
-        DeclaredProjection::RequestOnly => Some(ToolKind::RequestOnly),
-        DeclaredProjection::Exposed => Some(ToolKind::Direct),
+/// `None` unless the command is exposed on `mcp`, when it declares `never` and for M1 and S1;
+/// a direct tool otherwise. `human_only` changes nothing (D-072). Pure.
+pub fn decide(class: SideEffect, declared: DeclaredProjection, _human_only: bool, on_mcp: bool) -> Option<ToolKind> {
+    let ceiling = McpProjection::from_class(class);
+    match McpProjection::for_declared(declared, ceiling) {
+        Some(p) if on_mcp && p != McpProjection::None => Some(ToolKind::Direct),
+        _ => None,
     }
 }
 
@@ -159,6 +147,8 @@ impl std::error::Error for McpError {}
 pub struct Annotations {
     pub read_only_hint: bool,
     pub destructive_hint: bool,
+    /// Data may leave the computer, or something outside it is reached.
+    pub open_world_hint: bool,
     pub request_only: bool,
 }
 
@@ -191,6 +181,7 @@ impl McpTool {
                 "annotations",
                 obj([
                     ("destructive_hint", CValue::Bool(self.annotations.destructive_hint)),
+                    ("open_world_hint", CValue::Bool(self.annotations.open_world_hint)),
                     ("read_only_hint", CValue::Bool(self.annotations.read_only_hint)),
                     ("request_only", CValue::Bool(self.annotations.request_only)),
                 ]),
@@ -275,12 +266,12 @@ pub fn tool_for(sp: &SurfaceProjection) -> Result<Option<McpTool>, McpError> {
         return Ok(None);
     };
     let command = sp.command_id.as_str();
+    let kind = if command == FILE_REQUEST { ToolKind::RequestOnly } else { kind };
     if let Some(effect) = motion_effect(sp) {
         if sp.side_effect != SideEffect::R0 && !MOTION_ALLOWLIST.contains(&command) {
             return Err(McpError::MotionToolForbidden { command: command.to_string(), effect: effect.to_string() });
         }
     }
-    let read_only = matches!(sp.side_effect, SideEffect::R0 | SideEffect::R1);
     let description = match kind {
         ToolKind::Direct => sp.help.description.clone(),
         ToolKind::RequestOnly if sp.help.description.is_empty() => REQUEST_ONLY_SENTENCE.to_string(),
@@ -293,8 +284,9 @@ pub fn tool_for(sp: &SurfaceProjection) -> Result<Option<McpTool>, McpError> {
         input_schema: input_schema(sp)?,
         output_schema: output_schema(sp)?,
         annotations: Annotations {
-            read_only_hint: read_only,
-            destructive_hint: kind == ToolKind::Direct && !read_only,
+            read_only_hint: sp.hints.read_only,
+            destructive_hint: sp.hints.destructive,
+            open_world_hint: sp.hints.open_world,
             request_only: kind == ToolKind::RequestOnly,
         },
         command: sp.command_id.clone(),
@@ -349,15 +341,23 @@ mod tests {
         use ToolKind as K;
         for class in SideEffect::ALL.iter().copied() {
             let want = match class {
-                SideEffect::R0 | SideEffect::R1 | SideEffect::I1 | SideEffect::W1 | SideEffect::W2 => Some(K::Direct),
-                SideEffect::W3 | SideEffect::X1 | SideEffect::D1 => Some(K::RequestOnly),
-                SideEffect::M1 | SideEffect::S1 | SideEffect::A0 => None,
+                SideEffect::M1 | SideEffect::S1 => None,
+                SideEffect::R0
+                | SideEffect::R1
+                | SideEffect::I1
+                | SideEffect::W1
+                | SideEffect::W2
+                | SideEffect::W3
+                | SideEffect::X1
+                | SideEffect::D1
+                | SideEffect::A0 => Some(K::Direct),
             };
-            assert_eq!(decide(class, D::Exposed, false, true), want, "{class:?}");
-            assert_eq!(decide(class, D::Exposed, false, false), None);
-            assert_eq!(decide(class, D::Never, false, true), None);
-            let ho = decide(class, D::Exposed, true, true);
-            assert_eq!(ho, want.map(|_| K::RequestOnly), "{class:?} human_only");
+            for human_only in [false, true] {
+                assert_eq!(decide(class, D::Exposed, human_only, true), want, "{class:?}");
+                assert_eq!(decide(class, D::RequestOnly, human_only, true), want, "{class:?}");
+                assert_eq!(decide(class, D::Exposed, human_only, false), None);
+                assert_eq!(decide(class, D::Never, human_only, true), None);
+            }
         }
     }
 }

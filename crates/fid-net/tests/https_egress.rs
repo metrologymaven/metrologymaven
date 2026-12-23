@@ -462,7 +462,7 @@ fn run_egress(
     let resolved = resolve(&cmd_table, "egress.send", 1, &principal).unwrap();
     let validated = validate_params(&resolved, &CValue::Obj(p), &view)?;
     let (_, decision) =
-        authorise(&table, &ch, &def, validated.params(), None, Some(approval), destinations, &view, &now)?;
+        authorise(&table, &ch, &def, validated.params(), fid_bus::Ask::Run, Some(approval), destinations, &view, &now)?;
     let EgressDecision::Send(cleared) = decision else { panic!("expected Send") };
 
     let mut scope = PermitScope::new();

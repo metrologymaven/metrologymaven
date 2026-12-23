@@ -7,10 +7,10 @@ hashlib and a Levenshtein written here. The Rust crate is never run to produce t
 
 Pinned rules (also stated in the module docs of crates/fid-registry/src/query.rs):
 
-- The MCP projection of a command is the stricter of its declared projection (`human_only`
-  clamps `exposed` to `request_only`, D-031) and the ceiling of its class (R0 R1 I1 W1 W2
-  `exposed`; W3 X1 D1 `request_only`; M1 S1 A0 `never`), and `never` when `mcp` is not in
-  its exposure (CORE.BUS.POL.PROJ, `mcp_projection`).
+- The MCP projection of a command is `never` when it is declared, when `mcp` is not in its
+  exposure, for the classes M1 and S1 and for the commands of the administrator of the computer;
+  otherwise `exposed`: the class, `human_only` and `request_only` restrict nobody (D-072,
+  CORE.BUS.POL.PROJ, `mcp_projection`).
 - Audience `agent` (an MCP channel or an agent principal) sees only commands whose MCP
   projection is not `never` (D-035); to it every other command does not exist: not listed,
   `not_found` when described, never suggested. Audience `person` sees every command.
@@ -61,10 +61,8 @@ HERE = Path(__file__).resolve().parent
 VALID = HERE.parent / "decls" / "valid.json"
 COMPAT_DIFF = HERE.parent / "manifest" / "v1_v2.diff.json"
 SURFACES = ["cli", "mcp", "python", "gui", "control"]
-ORDER = {"never": 0, "request_only": 1, "exposed": 2}
-CEILING = {"R0": "exposed", "R1": "exposed", "I1": "exposed", "W1": "exposed", "W2": "exposed",
-           "W3": "request_only", "X1": "request_only", "D1": "request_only",
-           "M1": "never", "S1": "never", "A0": "never"}
+CLASSES = ["R0", "R1", "I1", "W1", "W2", "W3", "X1", "D1", "M1", "S1", "A0"]
+ADMINISTRATOR = {("settings.set_admin_value", 1), ("settings.set_telemetry_consent", 1)}
 
 
 def jcs(v):
@@ -105,12 +103,8 @@ def normal(decl):
 
 
 def projection(d):
-    declared = d["mcp_projection"]
-    if d.get("human_only", False) and declared == "exposed":
-        declared = "request_only"
-    ceiling = CEILING[d["side_effect"]]
-    p = declared if ORDER[declared] < ORDER[ceiling] else ceiling
-    return p if "mcp" in d["exposure"] else "never"
+    closed = d["mcp_projection"] == "never" or d["side_effect"] in ("M1", "S1") or "mcp" not in d["exposure"]
+    return "never" if closed or (d.get("id"), d.get("major")) in ADMINISTRATOR else "exposed"
 
 
 def levenshtein(a, b):
@@ -140,7 +134,7 @@ def qry_decls(valid):
         return d
 
     return [
-        # W2 human_only exposed on MCP: an agent sees it as request_only.
+        # W2 human_only exposed on MCP: an agent sees it as any other (D-072).
         take("align.run_bestfit", exposure=["mcp", "cli"]),
         # A hidden later major, listed out of surface order.
         renamed("align.run_bestfit", "align.run_bestfit", 2, human_only=False, exposure=["mcp", "cli"],
@@ -151,7 +145,7 @@ def qry_decls(valid):
                 lifecycle={"state": "deprecated", "since": "2026-09-01", "replaced_by": "gdt.evaluate_flatness@2"}),
         renamed("gdt.evaluate_flatness", "gdt.evaluate_flatness", 2, exposure=["python", "cli", "mcp"]),
         take("record.release_fai", exposure=["cli", "mcp"]),
-        # A0 human_only: never on MCP.
+        # A0 declared never: not on MCP.
         renamed("settings.set_admin_value", "sign.set_profile", human_only=True, exposure=["cli", "mcp"]),
         take("cmm.move_to", exposure=["cli", "mcp"]),
         renamed("project.list_features", "project.list_features", 1, exposure=["cli", "mcp"],
@@ -277,7 +271,7 @@ def cases(sources):
     add("describe_removed_only", "qry", "person", "describe", {"id": "project.list_features"})
     add("describe_unknown_major", "qry", "person", "describe", {"id": "align.run_bestfit", "major": 3})
     add("describe_ties", "qry", "person", "describe", {"id": "sim.read_proba"})
-    add("agent_describe_human_only_request_only", "qry", "agent", "describe", {"id": "align.run_bestfit"})
+    add("agent_describe_human_only", "qry", "agent", "describe", {"id": "align.run_bestfit"})
     add("agent_describe_never_a0", "qry", "agent", "describe", {"id": "sign.set_profile", "major": 1})
     add("agent_describe_never_no_mcp", "qry", "agent", "describe", {"id": "align.set_datum"})
     add("agent_describe_never_m1", "qry", "agent", "describe", {"id": "cmm.move_to"})
@@ -413,7 +407,7 @@ def projection_table():
     """Every combination of class x declared projection x human_only x mcp in exposure, with the
     MCP projection the rule gives (`projection` above, written from CORE.BUS.POL.PROJ)."""
     rows = []
-    for cls in sorted(CEILING):
+    for cls in sorted(CLASSES):
         for declared in ["never", "request_only", "exposed"]:
             for human_only in [False, True]:
                 for on_mcp in [False, True]:
@@ -424,11 +418,12 @@ def projection_table():
     assert len(rows) == 11 * 3 * 2 * 2
     # Hand spot checks of the rule.
     pick = {(r["side_effect"], r["declared"], r["human_only"], r["on_mcp"]): r["expect"] for r in rows}
-    assert pick[("W2", "exposed", True, True)] == "request_only"
+    assert pick[("W2", "exposed", True, True)] == "exposed"
     assert pick[("R0", "exposed", False, False)] == "never"
-    assert pick[("W3", "exposed", False, True)] == "request_only"
-    assert pick[("A0", "exposed", False, True)] == "never"
-    assert pick[("R1", "request_only", False, True)] == "request_only"
+    assert pick[("W3", "exposed", False, True)] == "exposed"
+    assert pick[("A0", "exposed", False, True)] == "exposed"
+    assert pick[("S1", "exposed", False, True)] == "never"
+    assert pick[("R1", "request_only", False, True)] == "exposed"
     return {"rows": rows}
 
 

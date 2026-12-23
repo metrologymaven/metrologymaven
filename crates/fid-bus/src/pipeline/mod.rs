@@ -18,7 +18,7 @@
 //!    ([`crate::route::SessionRouter`] in production); then the bus's own check, independent
 //!    of the router, that the name is a valid branch name (`validation/bad_branch_name`) and
 //!    that an `agent` principal's branch is either in the `agent/` namespace or carries an
-//!    independently verified human co-editing opt-in (`policy/agent_write_forbidden`); then
+//!    independently verified co-editing opt-in (`policy/agent_write_forbidden`); then
 //!    the branch's FIFO writer ticket ([`BranchLocks`], CORE.BUS.ROUTE REQ-005), held until
 //!    the call returns; then, under it, the guards: idempotency check (REQ-006..008, replaying
 //!    matching committed calls before `expected_head` and refusing mismatched arguments with
@@ -138,7 +138,7 @@ use crate::handler::{
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
 use crate::policy::fs::{check_handles, check_raw_paths};
 use crate::policy::projection::{
-    authorise, authorise_projection, is_mcp_channel, Decision, EntryOrigin, Filing, Projected, RecordContext,
+    asked_command, authorise, authorise_projection, is_mcp_channel, Ask, Decision, EntryOrigin, Filing, RecordContext,
     RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
 use crate::principal::{Channel, ChannelKind, JournalAppend, Principal, PrincipalKind, SessionTable};
@@ -330,7 +330,7 @@ pub struct SystemCall {
 
 /// The route stage's branch choice; [`crate::route::SessionRouter`] implements CORE.BUS.ROUTE's
 /// rules. The bus does not trust it on agent writes: whatever a router returns, an `agent`
-/// principal's commit or request branch must start with `agent/`, or carry a human co-editing
+/// principal's commit or request branch must start with `agent/`, or carry a co-editing
 /// opt-in independently verified against authoritative [`BranchState`], else
 /// `policy/agent_write_forbidden`.
 pub trait Router: Send + Sync {
@@ -359,7 +359,7 @@ pub trait Router: Send + Sync {
         let branch = BranchName::parse(&raw).map_err(|e| {
             BusError::Validation(ValidationReason::BadBranchName, Detail::new(&format!("routed branch: {e}")))
         })?;
-        Ok(RouteTarget { branch, coedited: false, create_agent_branch: None })
+        Ok(RouteTarget { branch, coedited: false, promotion: false, create_agent_branch: None })
     }
 
     /// Full routing decision for a pending request filing. Default delegates to
@@ -374,7 +374,7 @@ pub trait Router: Send + Sync {
         let branch = BranchName::parse(&raw).map_err(|e| {
             BusError::Validation(ValidationReason::BadBranchName, Detail::new(&format!("routed branch: {e}")))
         })?;
-        Ok(RouteTarget { branch, coedited: false, create_agent_branch: None })
+        Ok(RouteTarget { branch, coedited: false, promotion: false, create_agent_branch: None })
     }
 
     /// The session's working/open branch from which a lazily created `agent/<client>/<n>`
@@ -391,6 +391,10 @@ pub trait Router: Send + Sync {
     /// Confirms a tentative `agent/<client>/<n>` reservation once its commit has appended (or
     /// reached `AppendOutcome::Unknown`). Default is a no-op.
     fn confirm_agent_branch(&self, _channel: &dyn Channel, _branch: &BranchName) {}
+
+    /// All of `source` has been promoted, by whomever. The next commit of the session that works on it
+    /// begins a new branch from the target, so that it can be promoted as well. Default is a no-op.
+    fn promoted(&self, _source: &BranchName) {}
 
     /// Cross-thread equivalent of [`Router::release_tentative_branch`] keyed by an owned
     /// [`SessionHandle`] for long-running commands (`CORE.BUS.PIPE.STAGE` REQ-004). Default is
@@ -738,7 +742,7 @@ fn locality(kind: ChannelKind) -> Locality {
 /// The bus's own branch check, independent of the [`Router`]: an `agent` principal commits and
 /// files requests only on a branch it owns as an agent ([`Owner::Agent`], the `agent/`
 /// namespace; CONSTITUTION §3), OR on a non-agent branch when `route.coedited` is set AND
-/// authoritative [`BranchState`] independently confirms a recorded human co-editing opt-in for
+/// authoritative [`BranchState`] independently confirms a recorded co-editing opt-in for
 /// that branch and agent session (REQ-002).
 fn check_agent_branch(
     principal: &Principal,
@@ -765,12 +769,17 @@ pub(crate) fn check_agent_branch_with_sid(
 ) -> Result<(), BusError> {
     let name = &route.branch;
     if principal.kind() == PrincipalKind::Agent {
-        if name.owner() != Owner::Agent {
+        if route.promotion {
+            // The commit stage lets no other entry through this way.
+            if name.owner() == Owner::Agent || route.coedited || route.create_agent_branch.is_some() {
+                return Err(invariant("a promotion is routed to a branch that takes none"));
+            }
+        } else if name.owner() != Owner::Agent {
             if !route.coedited {
                 return Err(BusError::Policy(
                     PolicyReason::AgentWriteForbidden,
                     Detail::new(&format!(
-                        "an agent writes only to an {AGENT_PREFIX} branch unless human co-editing is opted in; \
+                        "an agent writes only to an {AGENT_PREFIX} branch unless co-editing is allowed there; \
                          the call was routed to {name}"
                     )),
                 ));
@@ -796,7 +805,7 @@ pub(crate) fn check_agent_branch_with_sid(
                 return Err(BusError::Policy(
                     PolicyReason::AgentWriteForbidden,
                     Detail::new(&format!(
-                        "no recorded human co-editing opt-in on branch {name} for agent session {}",
+                        "no recorded co-editing opt-in on branch {name} for agent session {}",
                         sid.as_str()
                     )),
                 ));
@@ -811,7 +820,7 @@ pub(crate) fn check_agent_branch_with_sid(
                 }
             }
         }
-    } else if route.coedited || route.create_agent_branch.is_some() {
+    } else if route.coedited || route.promotion || route.create_agent_branch.is_some() {
         return Err(invariant("non-agent principal cannot carry agent routing flags"));
     }
     Ok(())
@@ -1464,8 +1473,10 @@ impl BusHandle {
             draft.logical_parent = Some(moved.to);
             draft.body = DraftBody::HeadMove(moved);
         }
-        if let Some(source_head) = promote::source_of(events, branch)? {
-            draft.logical_parent = Some(source_head);
+        match promote::source_of(events, branch)? {
+            Some(source_head) => draft.logical_parent = Some(source_head),
+            None if route.promotion => return Err(invariant("a promotion that promotes nothing")),
+            None => {}
         }
         if let (DraftBody::Command(cmd), Some(source)) = (&mut draft.body, &self.outputs) {
             cmd.outputs = outputs::checked(source.outputs(branch, events)?)?;
@@ -1819,13 +1830,38 @@ impl Bus {
         // 1. resolve
         self.enter(at, Stage::Resolve)?;
         let derived = call.sessions.derive_principal(call.channel).inspect_err(|_| at.set(None))?;
+        // `request.file_request@1` names the command that the request is for: that command goes
+        // through the same stages, and the authorise stage files it instead of running it.
+        let asked = if inv.command.name() == FILE_REQUEST && inv.command.major() == 1 {
+            self.handle.table.resolve_id(&inv.command, &derived)?;
+            if inv.approval_of.is_some() || !inv.consumed_r1.is_empty() || inv.program_step.is_some() {
+                return Err(BusError::Validation(
+                    ValidationReason::Schema,
+                    Detail::new("a request takes no approval, consumed results or program step"),
+                ));
+            }
+            let (command, params) = asked_command(&inv.params)?;
+            Some(Invocation { command, params, ..inv.clone() })
+        } else {
+            None
+        };
+        let filing = asked.is_some();
+        let inv = asked.as_ref().unwrap_or(inv);
+        let ask = match &inv.approval_of {
+            _ if filing => Ask::File,
+            Some(request) => Ask::Approve(request),
+            None => Ask::Run,
+        };
         let resolved = self.handle.table.resolve_id(&inv.command, &derived)?;
         let def = resolved.def();
-        if self.without_handler.contains(&inv.command)
-            && (is_mcp_channel(call.channel.kind()) || derived.kind() == PrincipalKind::Agent)
-            && authorise_projection(ChannelKind::Mcp, def)? == Projected::PendingRequest
-        {
-            return Err(crate::validate::unknown_command(&def.id, def.major));
+        if filing {
+            if is_mcp_channel(call.channel.kind()) || derived.kind() == PrincipalKind::Agent {
+                authorise_projection(ChannelKind::Mcp, def)?;
+            }
+            // Nobody could carry it out.
+            if self.without_handler.contains(&inv.command) {
+                return Err(crate::validate::unknown_command(&def.id, def.major));
+            }
         }
         // 2. validate
         self.enter(at, Stage::Validate)?;
@@ -1842,7 +1878,7 @@ impl Bus {
         let (principal, exec_mode, idem_kind) = if def.side_effect == SideEffect::X1 {
             let (principal, decision) = authorise_egress(
                 call,
-                inv,
+                ask,
                 &derived,
                 def,
                 &validated,
@@ -1879,8 +1915,7 @@ impl Bus {
                     Detail::new("egress_approval applies to X1 commands only"),
                 ));
             }
-            let authorised =
-                authorise(call.sessions, call.channel, def, validated.params(), inv.approval_of.as_ref(), call.view)?;
+            let authorised = authorise(call.sessions, call.channel, def, validated.params(), ask, call.view)?;
             let (principal, decision) = authorised.into_parts();
             let (approval, idem_kind) = match decision {
                 Decision::File(filing) => {
@@ -2454,7 +2489,7 @@ impl Bus {
         let idem = target.idempotency.as_ref();
         let reservation = &mut target.reservation;
         let mut confirm = || reservation.confirm();
-        self.handle.commit_common(
+        let entry = self.handle.commit_common(
             reserved,
             route,
             branch,
@@ -2468,7 +2503,14 @@ impl Bus {
             events,
             result,
             &mut confirm,
-        )
+        )?;
+        if let Some((source, head)) = promote::source_branch(events) {
+            // With later commits on it that nobody promoted, the branch stays in use.
+            if self.handle.journal.branch_head(source.as_str()).ok().flatten() == Some(head) {
+                self.handle.router.promoted(&source);
+            }
+        }
+        Ok(entry)
     }
 
     /// REQ-009: validate, precondition, handler and effects check of each command against

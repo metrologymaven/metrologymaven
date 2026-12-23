@@ -982,8 +982,9 @@ RID = {"type": "string", "pattern": UUID7, "description": "Request ID, a lowerca
 STATES = {"enum": ["pending", "approved", "rejected", "withdrawn"]}
 
 
-def obj_schema(required, properties):
-    return {"type": "object", "additionalProperties": False, "required": required, "properties": properties}
+def obj_schema(required, properties, example=None):
+    schema = {"type": "object", "additionalProperties": False, "required": required, "properties": properties}
+    return schema if example is None else {**schema, "examples": [example]}
 
 
 def digest_schema(d):
@@ -1010,6 +1011,10 @@ RECORD = obj_schema(
         "seq": {"type": "integer", "minimum": 1},
         "command": {"type": "string", "pattern": CMD_ID},
         "params_commitment": digest_schema("Digest of the request's canonical parameters."),
+        "params": obj_schema(["untrusted"], {"untrusted": {
+            "type": "object",
+            "description": "What the command is to be called with, as the requester gave it.",
+        }}),
         "requester": principal_schema("Who filed the request."),
         "filed_at_head": digest_schema("Branch head when the request was filed."),
         "state": STATES,
@@ -1032,38 +1037,32 @@ SHOW_VIEW = (
     "Present, as agent, when the result shows the agent view: the manifest of the commands an agent can see, "
     "whose digest is the digest of that view, not of the full manifest."
 )
+A_REQUEST = "0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
+STATE_PARAM = {**STATES, "description": "Only the requests in this state. Without it, all of them."}
+ASKED = {
+    "command": {"type": "string", "pattern": CMD_ID,
+                "description": "The command to leave for somebody, as name@major."},
+    "params": {"type": "object",
+               "description": "Its parameters, as you would call it with. They are checked now."},
+}
+RENAME = {"command": "project.rename_element@1",
+          "params": {"id": "0193a5b0-1c2d-7e3f-8a4b-0123456789ab", "name": "Bore A"}}
 REAL = {
     "request.list_requests@1": {
-        "params_schema": obj_schema([], {"state": STATES}),
-        "result_schema": obj_schema(
-            ["requests"],
-            {
-                "note": {
-                    "type": "string",
-                    "description": "Said if a request is pending: what this version cannot do with it.",
-                },
-                "not_shown": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "How many requests of others there are. Only a person whom this computer confirmed "
-                    "sees them.",
-                },
-                "requests": {"type": "array", "items": RECORD},
-            },
-        ),
+        "params_schema": obj_schema([], {"state": STATE_PARAM}, {"state": "pending"}),
+        "result_schema": obj_schema(["requests"], {"requests": {"type": "array", "items": RECORD}}),
     },
     "request.withdraw_request@1": {
-        "params_schema": obj_schema(["request"], {"request": RID}),
+        "params_schema": obj_schema(["request"], {"request": RID}, {"request": A_REQUEST}),
         "result_schema": obj_schema([], {}),
     },
     "request.reject_request@1": {
-        "params_schema": obj_schema(["reason", "request"], {"reason": REASON, "request": RID}),
+        "params_schema": obj_schema(["reason", "request"], {"reason": REASON, "request": RID},
+                                    {"reason": "Datum A is on the wrong face.", "request": A_REQUEST}),
         "result_schema": obj_schema([], {}),
     },
     "request.file_request@1": {
-        "params_schema": obj_schema(
-            ["command", "params"], {"command": {"type": "string", "pattern": CMD_ID}, "params": {"type": "object"}}
-        ),
+        "params_schema": obj_schema(["command", "params"], ASKED, RENAME),
         "result_schema": obj_schema(["request"], {"request": RID}),
     },
     "registry.show_manifest@1": {
@@ -1117,8 +1116,6 @@ REAL_CASES = [
     ("list_params_bad_state", "request.list_requests@1", "params", {"state": "open"}),
     ("list_params_extra", "request.list_requests@1", "params", {"state": "pending", "x": 1}),
     ("list_result_empty", "request.list_requests@1", "result", {"requests": []}),
-    ("list_result_hidden", "request.list_requests@1", "result", {"not_shown": 2, "requests": []}),
-    ("list_result_none_hidden", "request.list_requests@1", "result", {"not_shown": 0, "requests": []}),
     ("list_result_record", "request.list_requests@1", "result", {"requests": [REC]}),
     (
         "list_result_resolved",
@@ -1137,6 +1134,9 @@ REAL_CASES = [
     ("list_result_uppercase_id", "request.list_requests@1", "result", {"requests": [rec(request=REQ.upper())]}),
     ("list_result_missing", "request.list_requests@1", "result", {"requests": [rec(filed_at_head=None)]}),
     ("list_result_commitment", "request.list_requests@1", "result", {"requests": [rec(params_commitment="sha256:x")]}),
+    ("list_result_with_params", "request.list_requests@1", "result", {"requests": [rec(params={"untrusted": {"name": "x"}})]}),
+    ("list_result_params_unmarked", "request.list_requests@1", "result", {"requests": [rec(params={"name": "x"})]}),
+    ("list_result_params_text", "request.list_requests@1", "result", {"requests": [rec(params="x")]}),
     ("withdraw_ok", "request.withdraw_request@1", "params", {"request": REQ}),
     ("withdraw_missing", "request.withdraw_request@1", "params", {}),
     ("withdraw_uuid_v4", "request.withdraw_request@1", "params", {"request": "0190a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b"}),

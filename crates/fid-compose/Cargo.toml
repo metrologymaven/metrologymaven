@@ -46,6 +46,8 @@ fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-mesh = { path = "../fid-io-mesh" }
 fid-io-score = { path = "../fid-io-score" }
 fid-num = { path = "../fid-num" }
+# The package of values that fid-verify calculates again (TRUST.PKG.EXPORT). Layer model.
+fid-pkg = { path = "../fid-pkg", features = ["export"] }
 fid-report = { path = "../fid-report" }
 fid-report-forms = { path = "../fid-report-forms" }
 fid-report-out = { path = "../fid-report-out" }
@@ -135,6 +137,9 @@ fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 fid-canon = { path = "../fid-canon" }
 
 [dev-dependencies]
+# A package of the real program is calculated again by the verifier (TRUST.REPLAY.VALUE).
+fid-verify = { path = "../fid-verify" }
+fid-vreplay = { path = "../fid-vreplay" }
 # A program run through the kiosk logic on a real project (VIZ.KIOSK). Test-only.
 fid-kiosk = { path = "../fid-kiosk" }
 # The synthetic parts of fid-scan-cmd's tests.

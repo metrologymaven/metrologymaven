@@ -121,8 +121,9 @@ fn ac1_min_classes_records_indexes_and_legend_match_goldens() {
     }
 }
 
-/// AC-2: M1, S1, A0 records have `mcp: {available: false, projection: "none", reason: "class_never_on_mcp"}`;
-/// W3, X1, D1 have `mcp.reason = "request_only"` with tool name present;
+/// AC-2: M1 and S1 records, and an A0 one that declares `never`, have
+/// `mcp: {available: false, projection: "none", reason: "class_never_on_mcp"}`;
+/// W3, X1 and D1 are named like any other command that writes, with no reason (D-072);
 /// R0 has `mcp.available = true`, derived tool name, and no reason.
 #[test]
 fn ac2_mcp_reachability_and_reason_codes_by_class() {
@@ -148,8 +149,8 @@ fn ac2_mcp_reachability_and_reason_codes_by_class() {
         let mcp = get_obj(get_obj(&rec, "surfaces"), "mcp");
         assert_eq!(mcp.get("available"), Some(&CValue::Bool(true)), "{req_cmd}");
         assert_eq!(mcp.get("name"), Some(&CValue::Str(tool_name.into())), "{req_cmd}");
-        assert_eq!(mcp.get("projection"), Some(&CValue::Str("request_only".into())), "{req_cmd}");
-        assert_eq!(mcp.get("reason"), Some(&CValue::Str("request_only".into())), "{req_cmd}");
+        assert_eq!(mcp.get("projection"), Some(&CValue::Str("named".into())), "{req_cmd}");
+        assert_eq!(mcp.get("reason"), None, "{req_cmd}");
     }
 
     // R0 record: available = true, derived tool name, no reason.
@@ -162,9 +163,10 @@ fn ac2_mcp_reachability_and_reason_codes_by_class() {
 }
 
 /// AC-3: `fixtures/manifest/human-only.json` W2 `human_only: true` command records
-/// `human_only: true` and `mcp.reason = "human_only"` with the tool name present.
+/// `human_only: true` as declared, and is named like any other W2 command: it restricts nobody
+/// (D-072), so the record gives no reason.
 #[test]
-fn ac3_human_only_w2_command_marks_human_only_reason() {
+fn ac3_human_only_w2_command_is_named_like_any_other() {
     let out = tmp("ac3");
     generate(&read("fixtures/manifest/human-only.json"), &[&DocsEmitter], &out).unwrap();
     let rec = parse_obj(&fs::read(out.join("docs/ref/align.adopt_datum_frame@1.json")).unwrap());
@@ -174,8 +176,8 @@ fn ac3_human_only_w2_command_marks_human_only_reason() {
     let mcp = get_obj(get_obj(&rec, "surfaces"), "mcp");
     assert_eq!(mcp.get("available"), Some(&CValue::Bool(true)));
     assert_eq!(mcp.get("name"), Some(&CValue::Str("align_adopt_datum_frame".into())));
-    assert_eq!(mcp.get("projection"), Some(&CValue::Str("request_only".into())));
-    assert_eq!(mcp.get("reason"), Some(&CValue::Str("human_only".into())));
+    assert_eq!(mcp.get("projection"), Some(&CValue::Str("named".into())));
+    assert_eq!(mcp.get("reason"), None);
 }
 
 /// AC-4: `help` and `summary` are byte-for-byte verbatim copies of the projection's `DocText`,

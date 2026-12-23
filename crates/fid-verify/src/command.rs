@@ -198,6 +198,11 @@ impl Checks for PackageChecks<'_> {
 
     /// With the released REP-1 table and the limits of `verify.replay@1`.
     fn replay(&mut self) -> Result<Replay, VerifyError> {
+        if crate::replay::names_values(&mut self.reader) {
+            let why =
+                "values_apart (the package names values of a project: `fid-verify replay` says what is found of each)";
+            return Ok(Replay::Failed(why.to_string()));
+        }
         let rep1 = Rep1::embedded().map_err(|e| VerifyError::Table(e.to_string()))?;
         match crate::replay::replay_reader(&mut self.reader, &rep1, &fid_vreplay::run::Options::default()) {
             Ok(r) => Ok(Replay::Done(ReplayRun { package: r.package, kernel: r.kernel })),

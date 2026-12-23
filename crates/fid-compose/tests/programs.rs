@@ -232,11 +232,15 @@ fn an_agent_asks_for_the_release_of_its_program() {
     done(life(&mut t, "register", &id, &digest));
     let nobody = "01900000-0000-7000-8000-000000000001";
     let other = format!("sha256:{}", "ab".repeat(32));
+    let mut ask = |id: &str, digest: &str| {
+        let release = obj(&[("expected_digest", s(digest)), ("program", s(id))]);
+        send(&mut t, FILE_REQUEST, asked("program.release@1", release))
+    };
     for (id, digest) in [(nobody, &digest), (id.as_str(), &other)] {
-        let refused = life(&mut t, "release", id, digest);
+        let refused = ask(id, digest);
         assert_eq!((refused.outcome.clone(), refused.request_id.clone()), (Outcome::Failed, None), "{refused:?}");
     }
-    let filed = life(&mut t, "release", &id, &digest);
+    let filed = ask(&id, &digest);
     assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
 }
 
@@ -1771,8 +1775,7 @@ fn an_operator_answers_and_every_answer_is_an_entry() {
     drop(t);
     // A script's run asks nobody, though a desk is there to answer.
     let (mut t, desk) = open_desk(&base, false, Script { answers: vec![obj(&[])], ..Script::default() });
-    let e = send(&mut t, "program.answer_step@1", given);
-    assert_eq!(detail(&e, "bus_reason").as_deref(), Some("human_only"));
+    assert!(refused(send(&mut t, "program.answer_step@1", given)).1.starts_with("not_waiting"));
     let ran = run_it(&mut t, READING);
     assert_eq!(text_at(&ran, &["error", "code"]).unwrap(), "human_required");
     assert_eq!(desk.lock().unwrap().answers.len(), 1);
@@ -3427,63 +3430,6 @@ fn a_row_that_was_cut_off_is_shown_alike_everywhere() {
         let Some(CValue::Arr(table)) = field(&batch, "results_table").and_then(|t| field(&t, "rows")) else { panic!() };
         assert!(format!("{:?}", table[at]).contains(expected), "{table:?}");
     }
-}
-
-/// The requests of a project over sessions: an agent asks, the list says that nobody can approve it yet, only the
-/// one who asked withdraws, only a person rejects, and everybody hears of what they do not see.
-#[test]
-fn the_requests_of_a_project_are_listed_withdrawn_and_rejected() {
-    let base = temp_dir("programs-requests");
-    new_project(&base);
-    let mut t = open(&base, true);
-    let (from, to) = record(&mut t);
-    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
-    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
-    done(life(&mut t, "register", &id, &digest));
-    drop(t);
-    // Every agent of one computer is the same requester to the bus: it is known by the person who runs it.
-    let agent = |name: &str| {
-        let composition = Composition::workspace().unwrap();
-        let mut host = InProcessHost::with_agent(plain_host(), name, both_roots(&base), composition).unwrap();
-        host.open_project(ProjectRef::Handle("root:work/p".to_owned()), OpenMode::Write).unwrap();
-        tracker(host.into_transport())
-    };
-    let list = |t: &mut Track| {
-        let CValue::Obj(o) = done(send(t, "request.list_requests@1", obj(&[]))) else { panic!() };
-        let CValue::Arr(rows) = &o["requests"] else { panic!() };
-        let states: Vec<String> = rows.iter().map(|r| text(r, "state")).collect();
-        (states, o.contains_key("note"), o.get("not_shown").cloned())
-    };
-    let mut t = agent("robot");
-    let mut filed = Vec::new();
-    for _ in 0..2 {
-        let e = life(&mut t, "release", &id, &digest);
-        assert_eq!(e.outcome, Outcome::RequestFiled, "{e:?}");
-        filed.push(e.request_id.unwrap());
-    }
-    let pending = |n: usize| vec!["pending".to_owned(); n];
-    assert_eq!(list(&mut t), (pending(2), true, None));
-    let withdraw = |t: &mut Track, id: &str| send(t, "request.withdraw_request@1", obj(&[("request", s(id))]));
-    let reject = |t: &mut Track, id: &str| {
-        send(t, "request.reject_request@1", obj(&[("reason", s("not yet")), ("request", s(id))]))
-    };
-    assert_eq!(refused(reject(&mut t, &filed[0])).0, "unknown_command");
-    drop(t);
-    let mut t = open(&base, false);
-    assert_eq!(list(&mut t), (vec![], false, Some(CValue::Num(2.0))));
-    refused(reject(&mut t, &filed[0]));
-    assert_eq!(refused(withdraw(&mut t, &filed[0])).0, "not_requester");
-    drop(t);
-    let mut t = agent("robot");
-    done(withdraw(&mut t, &filed[0]));
-    assert_eq!(refused(withdraw(&mut t, &filed[0])).0, "invalid_transition");
-    drop(t);
-    let mut t = open(&base, true);
-    assert_eq!(list(&mut t), (vec!["withdrawn".to_owned(), "pending".to_owned()], true, None));
-    done(reject(&mut t, &filed[1]));
-    assert_eq!(list(&mut t), (vec!["withdrawn".to_owned(), "rejected".to_owned()], false, None));
-    drop(t);
-    assert_eq!(list(&mut agent("robot")), (vec!["withdrawn".to_owned(), "rejected".to_owned()], false, None));
 }
 
 /// A desk that keeps the summary of a cycle, as the kiosk does.

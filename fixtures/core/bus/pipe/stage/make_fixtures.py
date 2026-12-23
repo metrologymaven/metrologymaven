@@ -2,8 +2,8 @@
 """Generate fixtures/core/bus/pipe/stage/probes/{registry,cases}.json (CORE.BUS.PIPE.STAGE).
 
 registry.json is a synthetic test registry: a W2 write command, an R0 no-op read, an R1
-read, a request_only W2 command and a W3 command whose `reason` parameter is recorded as the
-entry's reason. The Rust test registers one probe handler for all of them, whose behaviour
+read, a request_only W2 command, a W3 command whose `reason` parameter is recorded as the
+entry's reason, and an S1 command. The Rust test registers one probe handler for all of them, whose behaviour
 is chosen by the `target` parameter: "refuse" makes the handler refuse with
 precondition/false, "undeclared" makes it return an event type the command does not
 declare, anything else returns one declared event {"count", "target"}.
@@ -19,7 +19,7 @@ code:
   the stages up to and including it;
 - "real": one real failure per stage (AC-2), with the call, the expected error code and
   reason, and the stages that run;
-- "request": the MCP call of the request_only command (AC-3), with the parameters
+- "request": the request that an MCP caller files for a command (AC-3), with the parameters
   commitment of the filed request (sha256 of the RFC 8785 canonical parameters, computed
   here with hashlib; the parameters are ASCII strings and small integers, for which
   sorted-key compact json.dumps is canonical).
@@ -114,6 +114,7 @@ REGISTRY = {
             },
             ["TestWritten"],
         ),
+        command("test.sign", "Probe signature", "S1", "never", WRITE_PARAMS, ["TestWritten"]),
     ]
 }
 
@@ -132,9 +133,8 @@ REAL = [
     # CORE.BUS.PIPE.VALID REQ-003: target must be a string.
     {"stage": "validate", "command": "test.write@1", "channel": "gui", "params": {"target": 1, "count": 1},
      "code": "validation", "reason": "schema"},
-    # CORE.BUS.POL.CLASS REQ-001: only a human may run a W3 command; cli derives a script.
-    {"stage": "authorise", "command": "test.release@1", "channel": "cli",
-     "params": {"target": "a", "count": 1, "reason": "r"}, "code": "policy", "reason": "class_forbidden"},
+    # CORE.BUS.POL.CLASS REQ-001: only a person may run an S1 command; cli derives a script.
+    {"stage": "authorise", "command": "test.sign@1", "channel": "cli", "params": OK, "code": "policy", "reason": "class_forbidden"},
     # CORE.BUS.PIPE.VALID REQ-006: params.count > 0 is false.
     {"stage": "precondition", "command": "test.write@1", "channel": "gui", "params": {"target": "a", "count": 0},
      "code": "precondition", "reason": "false"},

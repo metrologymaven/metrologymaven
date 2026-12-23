@@ -12,17 +12,14 @@ Files written:
 - schema/policy-matrix.json (REQ-005): the same table as RFC 8785 canonical JSON plus a
   trailing newline, for documentation generation.
 
-Rules, from CONSTITUTION §3 (side-effect classes, human-only commands D-031, principals
-D-012) and spec/core/bus/pol/class/NODE.md, applied in this order:
+Rules, from CONSTITUTION §3 (the class says what a command does, not who may call it, D-072)
+and spec/core/bus/pol/class/NODE.md, applied in this order:
 1. a `human` principal is allowed (motion release is CMM's check, the S1 ceremony is
    TRUST's, both later);
-2. any other principal invoking an M1, S1, W3 or A0 command -> policy/class_forbidden
-   (REQ-001, REQ-003); this is checked before `human_only`, so an agent calling a
-   human-only W3 command gets class_forbidden;
-3. any other principal invoking a `human_only: true` command -> policy/human_only.
-   REQ-002 names agent and script; service, device and system are refused too, fail
-   closed (a human-only command is one only a human may run; see the PR and the node's
-   Open questions);
+2. an `agent` or `script` is allowed as a person is, whatever `human_only` says, but for M1
+   (motion) and S1 (signature in the name of a person) -> policy/class_forbidden;
+3. `service`, `device` and `system` are none of the three: M1, S1, W3 and A0 ->
+   policy/class_forbidden, and any other `human_only: true` command -> policy/human_only;
 4. otherwise allow.
 
 Every value is ASCII, so json.dumps(sort_keys=True, separators=(",", ":")) equals RFC 8785.
@@ -45,9 +42,10 @@ PRINCIPALS = ["human", "agent", "script", "service", "device", "system"]
 CLASSES = ["R0", "R1", "W1", "W2", "W3", "X1", "I1", "D1", "M1", "S1", "A0"]
 HUMAN_ONLY = [False, True]
 
-# "Agents never perform M1, S1, W3 or A0" (CONSTITUTION §3); extended to every non-human
-# kind by REQ-CORE.BUS.POL.CLASS-003.
-HUMAN_CLASSES = {"M1", "S1", "W3", "A0"}
+# CONSTITUTION §3: agents never perform M1 and never sign in the name of a person (S1).
+PERSON_CLASSES = {"M1", "S1"}
+# REQ-CORE.BUS.POL.CLASS-003: closed to a principal that is neither person, script nor agent.
+SERVICE_BANS = {"M1", "S1", "W3", "A0"}
 
 SCHEMA_VERSION = 1
 NODE = "CORE.BUS.POL.CLASS"
@@ -57,7 +55,9 @@ def decide(principal, cls, human_only):
     """None for allow, else the `policy` reason."""
     if principal == "human":
         return None
-    if cls in HUMAN_CLASSES:
+    if principal in ("agent", "script"):
+        return "class_forbidden" if cls in PERSON_CLASSES else None
+    if cls in SERVICE_BANS:
         return "class_forbidden"
     if human_only:
         return "human_only"
@@ -104,9 +104,10 @@ def self_check(table):
     assert len({(p, c, h) for p, c, h, _ in table}) == 132
     # Hand-labelled spot checks from the node's acceptance criteria.
     lookup = {(p, c, h): r for p, c, h, r in table}
-    assert lookup[("agent", "W3", False)] == "class_forbidden"  # AC-2
-    assert lookup[("script", "W2", True)] == "human_only"  # AC-3
-    assert lookup[("human", "W2", True)] is None  # AC-3, upgraded session
+    assert lookup[("agent", "S1", False)] == "class_forbidden"  # AC-2
+    assert lookup[("agent", "W3", False)] is None  # AC-2
+    assert lookup[("script", "W2", True)] is None  # AC-3
+    assert lookup[("service", "W2", True)] == "human_only"  # AC-3
     assert lookup[("agent", "W2", False)] is None
     assert all(r is None for (p, _, _), r in lookup.items() if p == "human")
 

@@ -1275,7 +1275,7 @@ fn ac3_invoke_readonly_r0_and_r1_parity_with_direct_tool_call_and_real_fid_bus()
     assert_eq!(as_str(obj_get(rp_sc, "outcome")), "failed");
     assert_eq!(as_str(obj_get(obj_get(rp_sc, "error"), "code")), "raw_path_refused");
 
-    // 5. RequestOnly R0 (`human_only: true`) post-call violation guard via `tools_invoke_readonly`.
+    // 5. A `human_only` read is a read like any other (D-072).
     #[derive(Default, Clone)]
     struct SharedAudit(Arc<Mutex<Vec<Violation>>>);
     impl AuditSink for SharedAudit {
@@ -1290,9 +1290,8 @@ fn ac3_invoke_readonly_r0_and_r1_parity_with_direct_tool_call_and_real_fid_bus()
         &[&tool_call_line(16, TOOL_INVOKE_READONLY, &json(r#"{"command":"demo.human_read@1","args":{}}"#))],
     );
     let hr_sc = obj_get(obj_get(&hr_msgs[0], "result"), "structuredContent");
-    assert_eq!(as_str(obj_get(hr_sc, "outcome")), "failed");
-    assert_eq!(as_str(obj_get(obj_get(hr_sc, "error"), "code")), "internal_error");
-    assert_eq!(audit.0.lock().unwrap().len(), 1, "post-call RequestOnly violation must hit AuditSink");
+    assert_eq!(as_str(obj_get(hr_sc, "outcome")), "computed");
+    assert!(audit.0.lock().unwrap().is_empty());
 
     // 6. Long-running R1 (`demo.fit_large@1`) via `tools_invoke_readonly` with progressToken!
     let (_p2, cat2, idx2) = build_disclosure_bundle();
@@ -2033,15 +2032,15 @@ fn ac7_standalone_outside_mcp_no_mcp_session_and_server_selection() {
     assert_eq!(inv_rp.error.as_ref().unwrap().code, ErrorCode::RawPathRefused);
     assert_eq!(bus.0.len(), 1, "bus must receive nothing on raw_path_refused");
 
-    // Hostile bus reporting Computed for RequestOnly R0 `demo.human_read@1` hits AuditSink!
+    // A `human_only` read is a read like any other (D-072).
     let inv_hr = core_runner.invoke_readonly(
         &json(r#"{"command":"demo.human_read@1","args":{}}"#),
         &agent,
         &mut bus,
         &mut audit,
     );
-    assert_eq!(inv_hr.error.as_ref().unwrap().code, ErrorCode::InternalError);
-    assert_eq!(audit.0.len(), 1);
+    assert_eq!(inv_hr.outcome, Outcome::Computed);
+    assert!(audit.0.is_empty());
 }
 
 // ------------------------------------------------------------------ AC-8: Determinism + 5,000-command < 20 ms budget

@@ -10,7 +10,7 @@ use fid_bus::handler::{
     CancelSource, CancelToken, EntityId, EntityRef, Handler, HandlerCtx, HandlerError, HandlerSet, SettingKey,
     StateView, ValidParams,
 };
-use fid_bus::policy::projection::{authorise_projection, Projected};
+use fid_bus::policy::projection::authorise_projection;
 use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, SessionId, SessionKey, SessionTable};
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
@@ -311,7 +311,7 @@ fn the_r0_command_runs_on_every_channel() {
     assert_eq!(def.id, DIFF_BRANCH);
     assert_eq!(def.side_effect, SideEffect::R0);
     assert!(def.effects.is_empty());
-    assert_eq!(authorise_projection(ChannelKind::Mcp, &def).unwrap(), Projected::Run);
+    authorise_projection(ChannelKind::Mcp, &def).unwrap();
     for kind in [ChannelKind::Gui, ChannelKind::Mcp, ChannelKind::Cli] {
         fid_bus::authorise_class(ctx(kind).principal(), &def).unwrap();
     }

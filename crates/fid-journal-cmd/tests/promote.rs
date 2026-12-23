@@ -5,12 +5,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_bus::authorise_class;
-use fid_bus::error::{BusError, Code, Detail, ValidationReason};
+use fid_bus::error::{BusError, Detail, ValidationReason};
 use fid_bus::handler::{
     effects_check, CancelToken, EntityId, EntityRef, Handler, HandlerCtx, HandlerError, HandlerSet, SettingKey,
     StateView, ValidParams,
 };
-use fid_bus::policy::projection::{authorise_projection, Projected};
+use fid_bus::policy::projection::authorise_projection;
 use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, SessionId, SessionKey, SessionTable};
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
@@ -269,6 +269,8 @@ fn channel_of(actor: &str) -> ChannelKind {
         "human" => ChannelKind::Gui,
         "agent" => ChannelKind::Mcp,
         "script" => ChannelKind::Cli,
+        "service" => ChannelKind::Service,
+        "device" => ChannelKind::Device,
         other => panic!("{other}"),
     }
 }
@@ -306,6 +308,10 @@ fn handlers_follow_the_oracle_and_validate() {
     let mut n = 0;
     for case in arr(obj(&c), "plans") {
         let case = obj(case);
+        // No channel of a test speaks for the system; the planner's own test has these cases.
+        if st(case, "actor") == "system" {
+            continue;
+        }
         let name = st(case, "name");
         let command = st(case, "command");
         let def = &defs[command];
@@ -374,32 +380,30 @@ fn params_schemas_check_real_values() {
     // No principal in the parameters, no assertion outside the W3 command, no missing binding.
     assert!(promote.evaluate(&base(&[("principal", CValue::Str("human".into()))]), &NoHooks).is_err());
     assert!(promote.evaluate(&base(&[("assertion", CValue::Str("A-1".into()))]), &NoHooks).is_err());
-    assert!(protected.evaluate(&base(&[]), &NoHooks).is_err());
+    assert_valid(&protected, &base(&[]), "protected without a confirmation");
     assert!(request.evaluate(&base(&[("note", CValue::Str("x".repeat(2001)))]), &NoHooks).is_err());
     let CValue::Obj(mut no_diff) = base(&[]) else { panic!() };
     no_diff.remove("diff");
+    assert_valid(&promote, &CValue::Obj(no_diff.clone()), "the heads say which diff it is");
+    no_diff.remove("source_head");
     assert!(promote.evaluate(&CValue::Obj(no_diff), &NoHooks).is_err());
     assert!(promote.evaluate(&base(&[("source_head", CValue::Str("sha256:XY".into()))]), &NoHooks).is_err());
 }
 
-/// AC-4 and AC-5 at the bus: an agent's promote over MCP becomes a pending request (and so
-/// moves no head), the W3 command is not on MCP, the request runs; the class checks refuse
-/// a script and an agent; a human passes.
+/// AC-4 and AC-5 at the bus: the projection and the class check let a person, a script and an agent
+/// through (D-072).
 #[test]
 fn ac4_ac5_projection_and_class() {
     let defs = defs();
     let promote = &defs[PROMOTE_BRANCH];
     let protected = &defs[PROMOTE_PROTECTED_BRANCH];
     let request = &defs[REQUEST_PROMOTE_BRANCH];
-    assert_eq!(authorise_projection(ChannelKind::Mcp, promote).unwrap(), Projected::PendingRequest);
-    let e = authorise_projection(ChannelKind::Mcp, protected).unwrap_err();
-    assert_eq!((e.code(), e.reason()), (Code::NotFound, "unknown_command"));
-    assert_eq!(authorise_projection(ChannelKind::Mcp, request).unwrap(), Projected::Run);
+    authorise_projection(ChannelKind::Mcp, promote).unwrap();
+    authorise_projection(ChannelKind::Mcp, protected).unwrap();
+    authorise_projection(ChannelKind::Mcp, request).unwrap();
     let script = ctx(ChannelKind::Cli);
-    let e = authorise_class(script.principal(), promote).unwrap_err();
-    assert_eq!((e.code(), e.reason()), (Code::Policy, "human_only"));
-    let e = authorise_class(script.principal(), protected).unwrap_err();
-    assert_eq!((e.code(), e.reason()), (Code::Policy, "class_forbidden"));
+    authorise_class(script.principal(), promote).unwrap();
+    authorise_class(script.principal(), protected).unwrap();
     authorise_class(ctx(ChannelKind::Mcp).principal(), request).unwrap();
     let human = ctx(ChannelKind::Gui);
     authorise_class(human.principal(), promote).unwrap();

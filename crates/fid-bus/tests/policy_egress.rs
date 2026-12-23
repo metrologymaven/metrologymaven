@@ -361,7 +361,7 @@ impl World {
             ch,
             &def(),
             &ValidParams::for_tests(p.clone()),
-            approval_of,
+            approval_of.map_or(fid_bus::Ask::Run, fid_bus::Ask::Approve),
             consent,
             &self.destinations,
             &view,
@@ -518,7 +518,7 @@ fn the_definition_is_x1_request_only_and_observed() {
     assert_eq!(d.side_effect, fid_types::SideEffect::X1);
     assert_eq!(d.determinism, fid_types::Determinism::N);
     assert_eq!(d.mcp_projection, fid_registry::Projection::RequestOnly);
-    assert_eq!(fid_bus::policy::projection::mcp_projection(&d), fid_registry::Projection::RequestOnly);
+    assert_eq!(fid_bus::policy::projection::mcp_projection(&d), fid_registry::Projection::Exposed);
     assert!(!d.human_only);
     assert_eq!(d.effects.len(), 1);
 }
@@ -836,7 +836,7 @@ fn another_definition_is_refused() {
         &alice,
         &other,
         &ValidParams::for_tests(p),
-        None,
+        fid_bus::Ask::Run,
         Some(consent),
         &w.destinations,
         &view,

@@ -159,6 +159,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "script.register@1",
     "script.release@1",
     "script.unregister@1",
+    "sign.export_package@1",
 ];
 
 /// The events that change the element tree: its groups, its stages, the point sets and the
@@ -751,6 +752,10 @@ impl Composition {
             initial: Arc::clone(&self.free.viewport),
             namespace: open.namespace,
         }));
+        if open.journal.is_some() {
+            let entries = Arc::clone(&open.history) as Arc<dyn fid_inbox::EntrySource>;
+            bus.register_hook(Arc::new(crate::requests::Answers(entries)));
+        }
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         // An agent that asks for one of these files a request, and a person should not find some that cannot work.
         bus.set_decision_state(Arc::clone(&state) as Arc<dyn DecisionState>);
@@ -1842,6 +1847,17 @@ impl CallParts for ProjectState {
         Ok((view, Box::new(crate::programs::CallRoots)))
     }
 
+    fn inputs_of(
+        &self,
+        command: &fid_types::CommandId,
+        channel: &dyn Channel,
+    ) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
+        if fid_bus::route::is_promotion(command.name()) {
+            return Ok((self.view()?, Box::new(crate::programs::CallRoots)));
+        }
+        self.inputs(channel)
+    }
+
     /// An agent branch belongs to one session, so its state is not needed any more; it can be made
     /// again from the journal. What fails here only keeps memory.
     fn end_session(&self, channel: &dyn Channel) {
@@ -2003,8 +2019,12 @@ impl StagedFold for StagedState<'_> {
             return Ok(());
         }
         self.held = held;
-        let layout =
-            |e: &Event| matches!(e.type_id().as_str(), "ViewportLayoutSet" | "NamedViewRestored" | BRANCH_PROMOTED);
+        let layout = |e: &Event| {
+            matches!(
+                e.type_id().as_str(),
+                "ViewportLayoutSet" | "NamedViewRestored" | BRANCH_PROMOTED | PROTECTED_BRANCH_PROMOTED
+            )
+        };
         if !matches!(&header.body, HeaderBody::HeadMove(_)) && !events.iter().any(layout) {
             return Ok(());
         }

@@ -723,7 +723,10 @@
     ]
    },
    "expect": {
-    "error": "invariant_violated"
+    "ok": {
+     "promotions": 3,
+     "requests": []
+    }
    },
    "log": [
     {
@@ -757,9 +760,93 @@
       "major": 1,
       "source": "handler"
      }
+    },
+    {
+     "events": [
+      {
+       "body": {
+        "diff": "sha256:21bcdf149afb8c62a556bfd5a3a8d06ced804332cc85244fdf82f96d41a46dd2",
+        "entries": [
+         {
+          "command": "feature.set_nominal@1",
+          "digest": "sha256:36e410601387b0d10361c7e672ac098790d7f72970c57ea36b39a1427cd41e1b",
+          "outcome": "IDENTICAL",
+          "step": 1
+         },
+         {
+          "command": "feature.set_nominal@1",
+          "digest": "sha256:6bb378507639927f99989d451cc74cd9ad2cc9d1f73de7e399a45e7086657253",
+          "outcome": "IDENTICAL",
+          "step": 2
+         },
+         {
+          "command": "feature.set_nominal@1",
+          "digest": "sha256:cfd28ddf5f8968604dd5e3195faf03fcc00c99a3e8abb925985af3867301cadf",
+          "outcome": "IDENTICAL",
+          "step": 3
+         }
+        ],
+        "mode": "rebased",
+        "source": "trial",
+        "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+        "target": "main",
+        "target_head": "sha256:f7fe937c7ee5abdb88589cd4a6d7d371f6122c2833364b570c882d7823591444"
+       },
+       "type": "BranchPromoted"
+      }
+     ],
+     "heads": {
+      "agent/claude/1": "sha256:0ea1ed51d10d03d1e8ca310e0cfa821411b9436870479ae81127fce080945a6d",
+      "main": "sha256:f7fe937c7ee5abdb88589cd4a6d7d371f6122c2833364b570c882d7823591444",
+      "prot": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "rel": "sha256:ce2b0f4bfeb011da5fed3a03280087806b0f16411a9dcc71978d9c62f3da5932",
+      "trial": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250"
+     },
+     "origin": {
+      "branch": "main",
+      "class": "W2",
+      "command": "journal.promote_branch",
+      "human_assertion": null,
+      "kind": "script",
+      "major": 1,
+      "source": "handler"
+     }
+    },
+    {
+     "events": [
+      {
+       "body": {
+        "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",
+        "entries": [],
+        "mode": "fast_forward",
+        "pre_image": "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+        "source": "trial",
+        "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+        "target": "prot",
+        "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+       },
+       "type": "ProtectedBranchPromoted"
+      }
+     ],
+     "heads": {
+      "agent/claude/1": "sha256:0ea1ed51d10d03d1e8ca310e0cfa821411b9436870479ae81127fce080945a6d",
+      "main": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "prot": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "rel": "sha256:ce2b0f4bfeb011da5fed3a03280087806b0f16411a9dcc71978d9c62f3da5932",
+      "trial": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250"
+     },
+     "origin": {
+      "branch": "prot",
+      "class": "W3",
+      "command": "journal.promote_protected_branch",
+      "human_assertion": null,
+      "kind": "agent",
+      "major": 1,
+      "source": "handler"
+     }
     }
    ],
-   "name": "agent_principal"
+   "name": "agent_and_script_principals"
   },
   {
    "assertion_check": {
@@ -801,13 +888,208 @@
       "class": "W2",
       "command": "journal.promote_branch",
       "human_assertion": null,
-      "kind": "script",
+      "kind": "service",
       "major": 1,
       "source": "handler"
      }
     }
    ],
-   "name": "script_principal"
+   "name": "service_principal"
+  },
+  {
+   "assertion_check": {
+    "confirms": [
+     [
+      "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+      "A-1"
+     ]
+    ]
+   },
+   "expect": {
+    "error": "invariant_violated"
+   },
+   "log": [
+    {
+     "events": [
+      {
+       "body": {
+        "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
+        "entries": [],
+        "mode": "fast_forward",
+        "source": "trial",
+        "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+        "target": "main",
+        "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+       },
+       "type": "BranchPromoted"
+      }
+     ],
+     "heads": {
+      "agent/claude/1": "sha256:0ea1ed51d10d03d1e8ca310e0cfa821411b9436870479ae81127fce080945a6d",
+      "main": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "prot": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "rel": "sha256:ce2b0f4bfeb011da5fed3a03280087806b0f16411a9dcc71978d9c62f3da5932",
+      "trial": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250"
+     },
+     "origin": {
+      "branch": "main",
+      "class": "W2",
+      "command": "journal.promote_branch",
+      "human_assertion": null,
+      "kind": "device",
+      "major": 1,
+      "source": "handler"
+     }
+    }
+   ],
+   "name": "device_principal"
+  },
+  {
+   "assertion_check": {
+    "confirms": [
+     [
+      "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+      "A-1"
+     ]
+    ]
+   },
+   "expect": {
+    "error": "invariant_violated"
+   },
+   "log": [
+    {
+     "events": [
+      {
+       "body": {
+        "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
+        "entries": [],
+        "mode": "fast_forward",
+        "source": "trial",
+        "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+        "target": "main",
+        "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+       },
+       "type": "BranchPromoted"
+      }
+     ],
+     "heads": {
+      "agent/claude/1": "sha256:0ea1ed51d10d03d1e8ca310e0cfa821411b9436870479ae81127fce080945a6d",
+      "main": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "prot": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "rel": "sha256:ce2b0f4bfeb011da5fed3a03280087806b0f16411a9dcc71978d9c62f3da5932",
+      "trial": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250"
+     },
+     "origin": {
+      "branch": "main",
+      "class": "W2",
+      "command": "journal.promote_branch",
+      "human_assertion": null,
+      "kind": "system",
+      "major": 1,
+      "source": "handler"
+     }
+    }
+   ],
+   "name": "system_principal"
+  },
+  {
+   "assertion_check": {
+    "confirms": [
+     [
+      "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+      "A-1"
+     ]
+    ]
+   },
+   "expect": {
+    "error": "invariant_violated"
+   },
+   "log": [
+    {
+     "events": [
+      {
+       "body": {
+        "assertion": "A-1",
+        "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",
+        "entries": [],
+        "mode": "fast_forward",
+        "pre_image": "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+        "source": "trial",
+        "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+        "target": "prot",
+        "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+       },
+       "type": "ProtectedBranchPromoted"
+      }
+     ],
+     "heads": {
+      "agent/claude/1": "sha256:0ea1ed51d10d03d1e8ca310e0cfa821411b9436870479ae81127fce080945a6d",
+      "main": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "prot": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "rel": "sha256:ce2b0f4bfeb011da5fed3a03280087806b0f16411a9dcc71978d9c62f3da5932",
+      "trial": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250"
+     },
+     "origin": {
+      "branch": "prot",
+      "class": "W3",
+      "command": "journal.promote_protected_branch",
+      "human_assertion": "A-1",
+      "kind": "service",
+      "major": 1,
+      "source": "handler"
+     }
+    }
+   ],
+   "name": "service_principal_protected"
+  },
+  {
+   "assertion_check": {
+    "confirms": [
+     [
+      "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+      "A-1"
+     ]
+    ]
+   },
+   "expect": {
+    "error": "invariant_violated"
+   },
+   "log": [
+    {
+     "events": [
+      {
+       "body": {
+        "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",
+        "entries": [],
+        "mode": "fast_forward",
+        "pre_image": "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+        "source": "trial",
+        "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+        "target": "prot",
+        "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+       },
+       "type": "ProtectedBranchPromoted"
+      }
+     ],
+     "heads": {
+      "agent/claude/1": "sha256:0ea1ed51d10d03d1e8ca310e0cfa821411b9436870479ae81127fce080945a6d",
+      "main": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "prot": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb",
+      "rel": "sha256:ce2b0f4bfeb011da5fed3a03280087806b0f16411a9dcc71978d9c62f3da5932",
+      "trial": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250"
+     },
+     "origin": {
+      "branch": "prot",
+      "class": "W3",
+      "command": "journal.promote_protected_branch",
+      "human_assertion": "A-1",
+      "kind": "human",
+      "major": 1,
+      "source": "handler"
+     }
+    }
+   ],
+   "name": "header_assertion_without_event_assertion"
   },
   {
    "assertion_check": {
@@ -2910,17 +3192,102 @@
    ]
   },
   {
+   "actor": "human",
+   "assertion_check": null,
+   "command": "journal.promote_branch",
+   "expect": {
+    "event": {
+     "body": {
+      "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
+      "entries": [],
+      "mode": "fast_forward",
+      "source": "trial",
+      "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+      "target": "main",
+      "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+     },
+     "type": "BranchPromoted"
+    }
+   },
+   "journal": "ff",
+   "name": "without_diff",
+   "params": {
+    "source": "trial",
+    "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+    "target": "main",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
    "actor": "agent",
+   "assertion_check": null,
+   "command": "journal.promote_protected_branch",
+   "expect": {
+    "event": {
+     "body": {
+      "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",
+      "entries": [],
+      "mode": "fast_forward",
+      "pre_image": "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+      "source": "trial",
+      "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+      "target": "prot",
+      "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+     },
+     "type": "ProtectedBranchPromoted"
+    }
+   },
+   "journal": "ff",
+   "name": "protected_without_diff",
+   "params": {
+    "source": "trial",
+    "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+    "target": "prot",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
+   "actor": "human",
    "assertion_check": null,
    "command": "journal.promote_branch",
    "expect": {
     "error": {
-     "code": "policy",
-     "reason": "human_only"
+     "code": "conflict",
+     "reason": "expected_head_mismatch"
     }
    },
    "journal": "ff",
-   "name": "agent_cannot_promote",
+   "name": "without_diff_stale_head",
+   "params": {
+    "source": "trial",
+    "source_head": "sha256:32a729cafd02d5c97c113cdc47b88f5fb82e53d377ca88524270712279ea25eb",
+    "target": "main",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
+   "actor": "agent",
+   "assertion_check": null,
+   "command": "journal.promote_branch",
+   "expect": {
+    "event": {
+     "body": {
+      "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
+      "entries": [],
+      "mode": "fast_forward",
+      "source": "trial",
+      "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+      "target": "main",
+      "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+     },
+     "type": "BranchPromoted"
+    }
+   },
+   "journal": "ff",
+   "name": "agent_promotes",
    "params": {
     "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
     "source": "trial",
@@ -2931,22 +3298,89 @@
    "rebaser": null
   },
   {
+   "actor": "agent",
+   "assertion_check": null,
+   "command": "journal.promote_branch",
+   "expect": {
+    "event": {
+     "body": {
+      "diff": "sha256:7852c07c0f62bdc1b6c6cca920c983b09048078333b80230f935e1c3e1d01e93",
+      "entries": [],
+      "mode": "fast_forward",
+      "source": "agent/claude/1",
+      "source_head": "sha256:0ea1ed51d10d03d1e8ca310e0cfa821411b9436870479ae81127fce080945a6d",
+      "target": "main",
+      "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+     },
+     "type": "BranchPromoted"
+    }
+   },
+   "journal": "ff",
+   "name": "agent_promotes_its_own_branch",
+   "params": {
+    "diff": "sha256:7852c07c0f62bdc1b6c6cca920c983b09048078333b80230f935e1c3e1d01e93",
+    "source": "agent/claude/1",
+    "source_head": "sha256:0ea1ed51d10d03d1e8ca310e0cfa821411b9436870479ae81127fce080945a6d",
+    "target": "main",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
    "actor": "script",
    "assertion_check": null,
    "command": "journal.promote_branch",
    "expect": {
-    "error": {
-     "code": "policy",
-     "reason": "human_only"
+    "event": {
+     "body": {
+      "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
+      "entries": [],
+      "mode": "fast_forward",
+      "source": "trial",
+      "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+      "target": "main",
+      "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+     },
+     "type": "BranchPromoted"
     }
    },
    "journal": "ff",
-   "name": "script_cannot_promote",
+   "name": "script_promotes",
    "params": {
     "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
     "source": "trial",
     "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
     "target": "main",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
+   "actor": "agent",
+   "assertion_check": null,
+   "command": "journal.promote_protected_branch",
+   "expect": {
+    "event": {
+     "body": {
+      "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",
+      "entries": [],
+      "mode": "fast_forward",
+      "pre_image": "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+      "source": "trial",
+      "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+      "target": "prot",
+      "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+     },
+     "type": "ProtectedBranchPromoted"
+    }
+   },
+   "journal": "ff",
+   "name": "agent_promotes_protected",
+   "params": {
+    "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",
+    "source": "trial",
+    "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+    "target": "prot",
     "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
    },
    "rebaser": null
@@ -2963,11 +3397,155 @@
    "expect": {
     "error": {
      "code": "policy",
+     "reason": "no_assertion"
+    }
+   },
+   "journal": "ff",
+   "name": "agent_assertion_not_confirmed",
+   "params": {
+    "assertion": "A-2",
+    "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",
+    "source": "trial",
+    "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+    "target": "prot",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
+   "actor": "service",
+   "assertion_check": null,
+   "command": "journal.promote_branch",
+   "expect": {
+    "error": {
+     "code": "policy",
+     "reason": "human_only"
+    }
+   },
+   "journal": "ff",
+   "name": "service_cannot_promote",
+   "params": {
+    "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
+    "source": "trial",
+    "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+    "target": "main",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
+   "actor": "service",
+   "assertion_check": {
+    "confirms": [
+     "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+     "A-1"
+    ]
+   },
+   "command": "journal.promote_protected_branch",
+   "expect": {
+    "error": {
+     "code": "policy",
      "reason": "class_forbidden"
     }
    },
    "journal": "ff",
-   "name": "agent_cannot_promote_protected",
+   "name": "service_cannot_promote_protected",
+   "params": {
+    "assertion": "A-1",
+    "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",
+    "source": "trial",
+    "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+    "target": "prot",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
+   "actor": "device",
+   "assertion_check": null,
+   "command": "journal.promote_branch",
+   "expect": {
+    "error": {
+     "code": "policy",
+     "reason": "human_only"
+    }
+   },
+   "journal": "ff",
+   "name": "device_cannot_promote",
+   "params": {
+    "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
+    "source": "trial",
+    "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+    "target": "main",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
+   "actor": "device",
+   "assertion_check": {
+    "confirms": [
+     "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+     "A-1"
+    ]
+   },
+   "command": "journal.promote_protected_branch",
+   "expect": {
+    "error": {
+     "code": "policy",
+     "reason": "class_forbidden"
+    }
+   },
+   "journal": "ff",
+   "name": "device_cannot_promote_protected",
+   "params": {
+    "assertion": "A-1",
+    "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",
+    "source": "trial",
+    "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+    "target": "prot",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
+   "actor": "system",
+   "assertion_check": null,
+   "command": "journal.promote_branch",
+   "expect": {
+    "error": {
+     "code": "policy",
+     "reason": "human_only"
+    }
+   },
+   "journal": "ff",
+   "name": "system_cannot_promote",
+   "params": {
+    "diff": "sha256:6e1dba2a90a4c7de378f03a285ce82e43bdb3f33c77d92697cd1ae54a4df5090",
+    "source": "trial",
+    "source_head": "sha256:317e1bf388b50280aa2cb5c217c780c92cf1cd91f5d338043d2d210e679c8250",
+    "target": "main",
+    "target_head": "sha256:392a06eba586a101cbe73614de5555e0b797bb1579ef26f60a13c071285637bb"
+   },
+   "rebaser": null
+  },
+  {
+   "actor": "system",
+   "assertion_check": {
+    "confirms": [
+     "sha256:718f0724ee8012d7b01db507eca4e88c8068123c4a379c93eac6c3d68f3d776d",
+     "A-1"
+    ]
+   },
+   "command": "journal.promote_protected_branch",
+   "expect": {
+    "error": {
+     "code": "policy",
+     "reason": "class_forbidden"
+    }
+   },
+   "journal": "ff",
+   "name": "system_cannot_promote_protected",
    "params": {
     "assertion": "A-1",
     "diff": "sha256:3a0458995513b478f9b23da87b71b4110b06d3688a22576a844eb1ff7f62e2f3",

@@ -1,7 +1,7 @@
 //! Stage 3 and Stage 6 egress and permit orchestration for [`crate::pipeline::Bus`]
 //! (`CORE.BUS.PIPE.STAGE`, `CORE.BUS.POL.EGRESS`, `D-059`).
 
-use super::{BusEnv, Call, Invocation};
+use super::{BusEnv, Call};
 use crate::error::{BusError, CancelledReason, Detail, InternalReason, PolicyReason};
 use crate::handler::{
     own_entry, run_stage_extended, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, Ran,
@@ -12,7 +12,7 @@ use crate::policy::egress::{
     Cleared, Destinations, DestinationsSource, EgressApproval, EgressDecision, EgressSender, HostEndpoint,
     OwnedTransports, PermitScope, SendParams, Sent, SEND_COMMAND,
 };
-use crate::policy::projection::{authorise as authorise_projection_call, is_mcp_channel};
+use crate::policy::projection::{authorise as authorise_projection_call, is_mcp_channel, Ask};
 use crate::principal::{Principal, PrincipalKind, UpgradeClock};
 use crate::validate::Validated;
 use fid_journal::EntryTime;
@@ -76,7 +76,7 @@ impl UpgradeClock for EnvClock<'_> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn authorise_egress(
     call: &Call<'_>,
-    inv: &Invocation,
+    ask: Ask<'_>,
     derived: &Principal,
     def: &CommandDef,
     validated: &Validated,
@@ -91,20 +91,17 @@ pub(crate) fn authorise_egress(
         ));
     }
     let destinations = egress.map(current_destinations).unwrap_or_default();
-    if consent.is_none() && derived.kind() == PrincipalKind::Human && !is_mcp_channel(call.channel.kind()) {
+    if ask != Ask::File
+        && consent.is_none()
+        && derived.kind() == PrincipalKind::Human
+        && !is_mcp_channel(call.channel.kind())
+    {
         if let Some(dialog) = egress.and_then(|c| c.approval_dialog.as_ref()) {
             // Gate on params, configured destination, and projection/approval checks BEFORE
             // showing any human confirmation dialog.
             let parsed = SendParams::parse(validated.params().value())?;
             let dest = destinations.lookup(parsed.destination())?;
-            let _ = authorise_projection_call(
-                call.sessions,
-                call.channel,
-                def,
-                validated.params(),
-                inv.approval_of.as_ref(),
-                call.view,
-            )?;
+            let _ = authorise_projection_call(call.sessions, call.channel, def, validated.params(), ask, call.view)?;
             let mut clock = EnvClock(env);
             consent = Some(EgressApproval::ask(
                 call.sessions,
@@ -123,7 +120,7 @@ pub(crate) fn authorise_egress(
         call.channel,
         def,
         validated.params(),
-        inv.approval_of.as_ref(),
+        ask,
         consent,
         &destinations,
         call.view,

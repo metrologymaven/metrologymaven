@@ -1182,7 +1182,7 @@ fn declarations_classes_and_projection() {
                 d.def.major,
                 d.def.side_effect.as_str().to_string(),
                 d.def.human_only,
-                d.def.effective_projection(),
+                d.def.mcp_projection,
             )
         })
         .collect();

@@ -33,11 +33,11 @@ pub const CLASSES_FILE: &str = "classes.json";
 /// Closed set of MCP reachability reason codes (REQ-AUTO.SURF.DOCS-002).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ReasonCode {
-    /// Side-effect class (M1, S1, A0) or declaration is never exposed on MCP.
+    /// Side-effect class (M1, S1) or declaration is never exposed on MCP.
     ClassNeverOnMcp,
-    /// Agents may only file a request for a human (W3, X1, D1, or stricter declaration).
+    /// Agents may only file a request. Of older records: no command is one any more (D-072).
     RequestOnly,
-    /// Command is marked `human_only: true` (D-031), overriding `exposed` or `named`.
+    /// Command is marked `human_only: true`. Of older records: it restricts nobody (D-072).
     HumanOnly,
 }
 
@@ -304,22 +304,6 @@ fn mcp_surface_doc(cmd: &SurfaceProjection) -> SurfaceDoc {
             name: None,
             projection: Some(McpProjection::None),
             reason: Some(ReasonCode::ClassNeverOnMcp),
-        };
-    }
-    if cmd.human_only {
-        return SurfaceDoc {
-            available: true,
-            name: Some(cmd.mcp_name.clone()),
-            projection: Some(cmd.mcp_projection),
-            reason: Some(ReasonCode::HumanOnly),
-        };
-    }
-    if cmd.mcp_projection == McpProjection::RequestOnly {
-        return SurfaceDoc {
-            available: true,
-            name: Some(cmd.mcp_name.clone()),
-            projection: Some(McpProjection::RequestOnly),
-            reason: Some(ReasonCode::RequestOnly),
         };
     }
     SurfaceDoc { available: true, name: Some(cmd.mcp_name.clone()), projection: Some(cmd.mcp_projection), reason: None }

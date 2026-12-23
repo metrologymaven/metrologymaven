@@ -43,6 +43,9 @@ WHY = "wrong part revision"
 INTERNAL = ("internal", "invariant_violated")
 HEAD_MOVED = ("conflict", "head_moved")
 
+# Who takes decisions of their own (D-072).
+DECIDES = ("human", "agent", "script")
+
 
 def d(label):
     return "sha256:" + hashlib.sha256(label.encode("utf-8")).hexdigest()
@@ -193,12 +196,12 @@ def verdict(nodes, e):
         rel = sorted({o for o in e["outputs"] if o != TOMBSTONE})
         if not rel:
             return None, node, "plain"
-        if e["kind"] != "human" or e["source"] == "bus_route":
+        if e["kind"] not in DECIDES or e["source"] == "bus_route":
             return INTERNAL, None, None
         node["released"] = rel
         return None, node, "released"
     ok = (e["source"] == "handler" and e["command"] == COMMAND and e["major"] == 1 and e["class"] == "W3"
-          and e["kind"] == "human")
+          and e["kind"] in DECIDES)
     ok = ok and not any(x["type"].startswith("Request") for x in e["events"])
     ok = ok and len(ours) == 1 and e["params_commitment"] is not None and e["reason_commit"] is not None
     body = ours[0]["body"]
@@ -262,7 +265,7 @@ def head_of(log, branch):
 
 def plan(log, actor, branch, params):
     """('event', body) or ('error', code, reason)."""
-    if actor != "human":
+    if actor not in DECIDES:
         return ("error", "policy", "class_forbidden")
     n = len(params["reason"])  # Python str length counts code points, like Rust's chars().
     if n < 1 or n > MAX_REASON:
@@ -309,8 +312,11 @@ FOLDS = [
     ("on_trial", "on_trial", [sup(S1, T2, R1, R2, branch="trial")], "ok",
      "(e) a supersession counts in its own branch's ancestry only"),
     # (a) origin
-    ("forged_agent", "two_releases", [sup(S1, H2, R1, R2, kind="agent")], 2, "(a) the principal is human"),
-    ("forged_script", "two_releases", [sup(S1, H2, R1, R2, kind="script")], 2, "(a) the principal is human"),
+    ("by_agent", "two_releases", [sup(S1, H2, R1, R2, kind="agent")], "ok", "(a) an agent supersedes (D-072)"),
+    ("by_script", "two_releases", [sup(S1, H2, R1, R2, kind="script")], "ok", "(a) a script supersedes (D-072)"),
+    ("forged_service", "two_releases", [sup(S1, H2, R1, R2, kind="service")], 2, "(a) not by a service"),
+    ("forged_device", "two_releases", [sup(S1, H2, R1, R2, kind="device")], 2, "(a) not by a device"),
+    ("forged_system", "two_releases", [sup(S1, H2, R1, R2, kind="system")], 2, "(a) not by the system"),
     ("forged_bus_route", "two_releases", [sup(S1, H2, R1, R2, source="bus_route")], 2,
      "(a) the handler added the event"),
     ("forged_class_w2", "two_releases", [sup(S1, H2, R1, R2, cls="W2")], 2, "(a) the entry is W3"),
@@ -379,19 +385,21 @@ FOLDS = [
      "(e) a promoted copy releases nothing on the target"),
     ("promoted_copy_release_not_released", "promoted_release", [sup(S1, P1, R1, R3)], 3,
      "(e) R3 from a promoted copy is not a released record"),
-    ("promoted_copy_by_agent_skipped", "two_releases",
-     [entry(P1, H2, kind="agent", promoted_from=d("entry on feat"), outputs=[R3])], "ok",
+    ("promoted_copy_by_service_skipped", "two_releases",
+     [entry(P1, H2, kind="service", promoted_from=d("entry on feat"), outputs=[R3])], "ok",
      "(e) promoted copies are skipped before the release origin check"),
-    # release origin: a release is a human's W3 command
-    ("release_by_agent", "two_releases", [entry(H3, H2, kind="agent", outputs=[R3])], 2,
-     "a W3 release by an agent is refused"),
-    ("release_by_script", "two_releases", [entry(H3, H2, kind="script", outputs=[R3])], 2,
-     "a W3 release by a script is refused"),
+    # release origin: a release is a W3 command of a person, an agent or a script
+    ("release_by_agent", "two_releases", [entry(H3, H2, kind="agent", outputs=[R3])], "ok",
+     "an agent releases (D-072)"),
+    ("release_by_script", "two_releases", [entry(H3, H2, kind="script", outputs=[R3])], "ok",
+     "a script releases (D-072)"),
+    ("release_by_service", "two_releases", [entry(H3, H2, kind="service", outputs=[R3])], 2,
+     "a W3 release by a service is refused"),
     ("release_by_bus_route", "two_releases", [entry(H3, H2, source="bus_route", outputs=[R3])], 2,
      "a W3 release whose events the routing module added is refused"),
     ("release_by_bus_release", "two_releases", [entry(H3, H2, source="bus_release", outputs=[R3])], "ok",
-     "a human W3 entry the commit stage added release protection to is a release"),
-    ("agent_w3_tombstone_only", "two_releases", [entry(H3, H2, kind="agent", outputs=[TOMBSTONE])], "ok",
+     "a W3 entry the commit stage added release protection to is a release"),
+    ("service_w3_tombstone_only", "two_releases", [entry(H3, H2, kind="service", outputs=[TOMBSTONE])], "ok",
      "a W3 entry with only the tombstone releases nothing"),
     ("agent_w2_output", "two_releases", [entry(H3, H2, kind="agent", cls="W2", outputs=[R3])], "ok",
      "a W2 output is not a release, whoever made it"),
@@ -427,7 +435,7 @@ FOLDS = [
     ("supersede_outputs_are_not_releases", "two_releases",
      [sup(S1, H2, R1, R2, outputs=[R3]), sup(S2, S1, R2, R3)], 3,
      "a supersession entry's outputs release nothing"),
-    ("refusal_is_fatal", "two_releases", [sup(S1, H2, R1, R2, kind="agent"), sup(S2, S1, R1, R2, head=S1)], 2,
+    ("refusal_is_fatal", "two_releases", [sup(S1, H2, R1, R2, kind="service"), sup(S2, S1, R1, R2, head=S1)], 2,
      "(f) the fold stops at the first refused entry"),
 ]
 
@@ -444,9 +452,12 @@ PLANS = [
     # name, log, actor, branch, params, hand label (event body or (code, reason)), rule
     ("ac1_human", "two_releases", "human", "main", params(R1, R2), {"head": H2, "new": R2, "old": R1},
      "AC-1: a human supersedes R1 by R2"),
-    ("agent", "two_releases", "agent", "main", params(R1, R2), ("policy", "class_forbidden"), "AC-2: W3 is human only"),
-    ("script", "two_releases", "script", "main", params(R1, R2), ("policy", "class_forbidden"), "W3 is human only"),
-    ("agent_before_reason", "two_releases", "agent", "main", params(R1, R2, ""), ("policy", "class_forbidden"),
+    ("agent", "two_releases", "agent", "main", params(R1, R2), {"head": H2, "new": R2, "old": R1},
+     "AC-2: an agent supersedes as a person does"),
+    ("script", "two_releases", "script", "main", params(R1, R2), {"head": H2, "new": R2, "old": R1},
+     "AC-2: and a script"),
+    ("service", "two_releases", "service", "main", params(R1, R2), ("policy", "class_forbidden"), "AC-2: not a service"),
+    ("service_before_reason", "two_releases", "service", "main", params(R1, R2, ""), ("policy", "class_forbidden"),
      "the caller is checked first"),
     ("reason_empty", "two_releases", "human", "main", params(R1, R2, ""), ("validation", "schema"), "reason 1..2000"),
     ("reason_2000", "two_releases", "human", "main", params(R1, R2, reason(2000)), {"head": H2, "new": R2, "old": R1},
@@ -501,8 +512,8 @@ PRECOMMITS = [
      "(d) the head moved since the call was planned"),
     ("concurrent_pair", "after_supersession", sup(S2, S1, R1, R2, head=H2), params(R1, R2), HEAD_MOVED,
      "(d) a second call decided against the same head"),
-    ("agent", "two_releases", sup(S1, H2, R1, R2, kind="agent"), params(R1, R2), INTERNAL,
-     "(a) the principal is human"),
+    ("service", "two_releases", sup(S1, H2, R1, R2, kind="service"), params(R1, R2), INTERNAL,
+     "(a) not by a service"),
     ("not_a_supersession", "two_releases", entry(S1, H2, command=COMMAND, params_commitment=pc(R1, R2, WHY),
                                                   reason_commit=rc(SALT1, WHY),
                                                   reason_opening={"reason": WHY, "salt": SALT1}),

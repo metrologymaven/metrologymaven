@@ -33,6 +33,9 @@ fid-types = { path = "../fid-types" }
 [dev-dependencies]
 # The algorithm IDs of the commands against the table of the kernel (D-090).
 fid-kernel = { path = "../fid-kernel" }
+# The call of the kernel, with which the values are calculated again (TRUST.REPLAY.VALUE).
+fid-kci = { path = "../fid-kci" }
+fid-vreplay = { path = "../fid-vreplay" }
 
 [lints]
 workspace = true

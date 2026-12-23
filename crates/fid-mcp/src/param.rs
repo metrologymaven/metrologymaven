@@ -3,7 +3,8 @@
 //!
 //! - **Copied**, at every depth: [`VALUES`] as they are, [`ONE`], [`MANY`] and `properties` with each schema in them
 //!   by the same rules. Everything else is left out: what only the program reads (`x-ref`, `x-untrusted`, `x-ui`,
-//!   `path_like`) and conditions that no parameter uses today. So the shown schema may let through what the bus
+//!   `path_like`), and conditions. A condition over several parameters, such as that one of two has to be given, stands on
+//!   the whole object and is not shown either: that belongs into the description of the command. So the shown schema may let through what the bus
 //!   refuses; the bus checks every call against the registry's own.
 //! - **A quantity** at the top is the authored literal (`{value, unit}`), as [`crate::tools`] says. Its description is
 //!   the registry's text, [`QUANTITY_TEMPLATE`], and where a unit is declared [`UNIT_TEMPLATE`], the bounds and the

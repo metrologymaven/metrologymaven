@@ -74,9 +74,9 @@ pub enum BranchError {
     UnknownBranch(String),
     /// The source head is not a head this project knows (`not_found/unknown_entity`).
     UnknownHead(Digest),
-    /// Only a human principal may run this W3 command (`policy/class_forbidden`).
+    /// Not for a service, a device or the system (W3, `policy/class_forbidden`).
     ClassForbidden(String),
-    /// Only a human principal may run this human-only command (`policy/human_only`).
+    /// Not for a service, a device or the system (`policy/human_only`).
     HumanOnly(String),
     /// An event of the log contradicts the table (`internal/invariant_violated`).
     Tampered(String),
@@ -250,7 +250,7 @@ pub struct Branch {
     /// The head it was created at; `None` for `main`.
     pub created_from: Option<Digest>,
     pub protected: bool,
-    /// Agent sessions a human allowed to commit to this branch directly.
+    /// Agent sessions that were allowed to commit to this branch directly.
     pub coediting: BTreeSet<SessionId>,
 }
 
@@ -468,10 +468,12 @@ impl Branches {
     ///
     /// - `BranchCreated` of a human name: only from `journal.create_branch@1`'s handler, on an
     ///   entry of a non-agent principal; of an `agent/` name: only [`EventSource::BusRoute`];
-    /// - `BranchProtected{manual}`: only from `journal.protect_branch@1`'s handler, human;
+    /// - `BranchProtected{manual}`: only from `journal.protect_branch@1`'s handler, by a person,
+    ///   an agent or a script;
     /// - `BranchProtected{release}`: only [`EventSource::BusRelease`] on a W3 entry on `main`
     ///   whose command is not `journal.protect_branch@1`;
-    /// - `CoeditingSet`: only from `journal.set_branch_coediting@1`'s handler, human;
+    /// - `CoeditingSet`: only from `journal.set_branch_coediting@1`'s handler, by a
+    ///   person, an agent or a script;
     ///
     /// and any event the planners would not emit against the current table.
     pub fn apply(&mut self, origin: &EntryOrigin, event: &BranchEvent) -> Result<(), BranchError> {
@@ -566,11 +568,11 @@ impl Branches {
 fn check_origin(o: &EntryOrigin, event: &BranchEvent) -> Result<(), BranchError> {
     let ok = match event {
         BranchEvent::Created { name, .. } => match name.owner() {
-            Owner::Human => o.is(CREATE_BRANCH) && o.kind != PrincipalKind::Agent,
+            Owner::Human => o.is(CREATE_BRANCH),
             Owner::Agent => o.source == EventSource::BusRoute,
         },
         BranchEvent::Protected { cause: ProtectCause::Manual, .. } => {
-            o.is(PROTECT_BRANCH) && o.kind == PrincipalKind::Human
+            o.is(PROTECT_BRANCH) && Actor::of(o.kind).decides()
         }
         BranchEvent::Protected { cause: ProtectCause::Release, .. } => {
             o.source == EventSource::BusRelease
@@ -578,7 +580,7 @@ fn check_origin(o: &EntryOrigin, event: &BranchEvent) -> Result<(), BranchError>
                 && o.branch == MAIN
                 && o.command != PROTECT_BRANCH
         }
-        BranchEvent::Coediting { .. } => o.is(SET_BRANCH_COEDITING) && o.kind == PrincipalKind::Human,
+        BranchEvent::Coediting { .. } => o.is(SET_BRANCH_COEDITING) && Actor::of(o.kind).decides(),
     };
     if ok {
         Ok(())
@@ -601,7 +603,8 @@ fn check_origin(o: &EntryOrigin, event: &BranchEvent) -> Result<(), BranchError>
 pub enum Actor {
     Human,
     Agent,
-    /// Any other principal kind (script, service, device, system).
+    Script,
+    /// Any other principal kind (service, device, system).
     Other,
 }
 
@@ -612,17 +615,21 @@ impl Actor {
         match kind {
             PrincipalKind::Human => Actor::Human,
             PrincipalKind::Agent => Actor::Agent,
-            PrincipalKind::Script | PrincipalKind::Service | PrincipalKind::Device | PrincipalKind::System => {
-                Actor::Other
-            }
+            PrincipalKind::Script => Actor::Script,
+            PrincipalKind::Service | PrincipalKind::Device | PrincipalKind::System => Actor::Other,
         }
+    }
+
+    /// Whether this actor takes decisions of its own: promotes, protects, releases, supersedes. The
+    /// entry names it, and nothing asks for a person (D-072).
+    pub fn decides(self) -> bool {
+        self != Actor::Other
     }
 }
 
-/// `journal.create_branch@1` (REQ-001, REQ-002): a human branch at `from`.
+/// `journal.create_branch@1` (REQ-001, REQ-002): a branch outside `agent/` at `from`.
 pub fn plan_create(
     b: &Branches,
-    actor: Actor,
     name: &str,
     from: &str,
     is_head: &dyn Fn(&Digest) -> bool,
@@ -630,11 +637,6 @@ pub fn plan_create(
     let name = BranchName::parse(name)?;
     if name.owner() == Owner::Agent {
         return Err(bad(format!("{name}: the agent/ namespace is reserved for the bus routing module")));
-    }
-    if actor == Actor::Agent {
-        return Err(bad(format!(
-            "{name}: an agent gets branches only from the bus routing module (agent/<client>/<n>)"
-        )));
     }
     if b.table.contains_key(&name) {
         return Err(bad(format!("{name} exists already; branch names are never reused")));
@@ -680,8 +682,8 @@ pub fn plan_agent_branch(
 
 /// `journal.protect_branch@1` (REQ-004): `None` if the branch is protected already.
 pub fn plan_protect(b: &Branches, actor: Actor, name: &str) -> Result<Option<BranchEvent>, BranchError> {
-    if actor != Actor::Human {
-        return Err(BranchError::ClassForbidden("protecting a branch (W3) needs a human principal".into()));
+    if !actor.decides() {
+        return Err(BranchError::ClassForbidden("a service, a device or the system may not protect a branch".into()));
     }
     let br = b.existing(name)?;
     if br.protected {
@@ -698,12 +700,12 @@ pub fn plan_coediting(
     session: &str,
     allow: bool,
 ) -> Result<Option<BranchEvent>, BranchError> {
-    if actor != Actor::Human {
-        return Err(BranchError::HumanOnly("a co-editing opt-in is recorded by a human only".into()));
+    if !actor.decides() {
+        return Err(BranchError::HumanOnly("a service, a device or the system may not allow co-editing".into()));
     }
     let br = b.existing(name)?;
     if br.owner() == Owner::Agent {
-        return Err(bad(format!("{}: co-editing opt-ins are for human branches", br.name)));
+        return Err(bad(format!("{}: an agent writes to its own branch anyway", br.name)));
     }
     let session = SessionId::parse(session)?;
     if br.coediting.contains(&session) == allow {
@@ -715,7 +717,7 @@ pub fn plan_coediting(
 /// REQ-006: the event the commit stage adds to protect `main` in the same commit as the
 /// first W3 record on it (`command` is that entry's command), or `None`: another branch,
 /// another class, `main` already protected, or the command is `journal.protect_branch@1`
-/// itself (which protects `main` with its own event, so a human `protect-branch main` gives
+/// itself (which protects `main` with its own event, so `protect-branch main` gives
 /// exactly one event).
 pub fn release_protection(b: &Branches, branch: &str, class: SideEffect, command: &str) -> Option<BranchEvent> {
     if branch != MAIN || class != SideEffect::W3 || command == PROTECT_BRANCH {

@@ -21,7 +21,7 @@
 //! headers (`journal.diff_branch@1`); with feature `store` it reads them from the project
 //! database and declares the command. The bus handler is in `fid-journal-cmd`.
 //!
-//! Module `promote` (`CORE.JRN.BR.PROMO`) is the person/agent gate: the planner and the
+//! Module `promote` (`CORE.JRN.BR.PROMO`) adopts the work of one branch into another: the planner and the
 //! origin-bound fold of `journal.promote_branch@1`, `journal.promote_protected_branch@1` and
 //! `journal.request_promote_branch@1`, the `Rebaser` and `AssertionCheck` traits, and with
 //! feature `store` the three definitions. The bus handlers are in `fid-journal-cmd`.

@@ -4,7 +4,7 @@
 use super::{invariant, Bus, CommitRecord};
 use crate::error::BusError;
 use crate::handler::Event;
-use crate::policy::projection::{params_commitment, EntryOrigin};
+use crate::policy::projection::{params_commitment, EntryOrigin, RequestBook};
 use crate::principal::{PrincipalId, PrincipalRef};
 use fid_canon::CValue;
 use fid_journal::branch::{EntryOrigin as JournalOrigin, EventSource};
@@ -78,6 +78,15 @@ fn record_from_verified<'a>(entry: &'a VerifiedEntry) -> Result<(CommitRecord<'a
             };
             Ok((record, events))
         }
+    }
+}
+
+impl RequestBook {
+    /// [`RequestBook::apply_entry`] for an entry of the journal; an entry that is no command changes
+    /// nothing.
+    pub fn apply_verified(&mut self, entry: &VerifiedEntry) -> Result<(), BusError> {
+        let (record, events) = record_from_verified(entry)?;
+        record.origin().map_or(Ok(()), |origin| self.apply_entry(origin, &events))
     }
 }
 
