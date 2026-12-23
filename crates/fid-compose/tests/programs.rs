@@ -224,11 +224,15 @@ fn an_agent_asks_for_the_release_of_its_program() {
     done(life(&mut t, "register", &id, &digest));
     let nobody = "01900000-0000-7000-8000-000000000001";
     let other = format!("sha256:{}", "ab".repeat(32));
+    let mut ask = |id: &str, digest: &str| {
+        let release = obj(&[("expected_digest", s(digest)), ("program", s(id))]);
+        send(&mut t, FILE_REQUEST, asked("program.release@1", release))
+    };
     for (id, digest) in [(nobody, &digest), (id.as_str(), &other)] {
-        let refused = life(&mut t, "release", id, digest);
+        let refused = ask(id, digest);
         assert_eq!((refused.outcome.clone(), refused.request_id.clone()), (Outcome::Failed, None), "{refused:?}");
     }
-    let filed = life(&mut t, "release", &id, &digest);
+    let filed = ask(&id, &digest);
     assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
 }
 
@@ -1756,8 +1760,7 @@ fn an_operator_answers_and_every_answer_is_an_entry() {
     drop(t);
     // A script's run asks nobody, though a desk is there to answer.
     let (mut t, desk) = open_desk(&base, false, Script { answers: vec![obj(&[])], ..Script::default() });
-    let e = send(&mut t, "program.answer_step@1", given);
-    assert_eq!(detail(&e, "bus_reason").as_deref(), Some("human_only"));
+    assert!(refused(send(&mut t, "program.answer_step@1", given)).1.starts_with("not_waiting"));
     let ran = run_it(&mut t, READING);
     assert_eq!(text_at(&ran, &["error", "code"]).unwrap(), "human_required");
     assert_eq!(desk.lock().unwrap().answers.len(), 1);

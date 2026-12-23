@@ -420,13 +420,13 @@ impl CommandDef {
         CValue::Obj(o)
     }
 
-    /// The projection MCP clients actually get (REQ-005): a `human_only` command is
-    /// never more visible than `request_only`.
+    /// The projection MCP clients get as far as the declaration decides it (REQ-005): `never`
+    /// stays `never`; a `request_only` declaration and `human_only` restrict nobody any more
+    /// (D-072), so everything else is `exposed`.
     pub fn effective_projection(&self) -> Projection {
-        if self.human_only && self.mcp_projection > Projection::RequestOnly {
-            Projection::RequestOnly
-        } else {
-            self.mcp_projection
+        match self.mcp_projection {
+            Projection::Never => Projection::Never,
+            Projection::RequestOnly | Projection::Exposed => Projection::Exposed,
         }
     }
 }

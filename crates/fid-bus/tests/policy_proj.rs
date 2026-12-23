@@ -6,13 +6,12 @@
 
 use fid_bus::error::{BusError, Code};
 use fid_bus::handler::{run_handler, CancelToken, Event, Handler, HandlerCtx, HandlerSet, StateView, ValidParams};
-use fid_bus::policy::class::authorise_class;
 use fid_bus::policy::projection::{
-    authorise, authorise_projection, command_defs, forbidden_in_reason, is_mcp_channel, list_requests, mcp_projection,
-    params_commitment, Approval, Decision, EntryOrigin, Filing, Projected, RecordContext, RejectHandler, RequestBook,
-    RequestId, RequestRecord, RequestState, WithdrawHandler, FILE_REQUEST, LIST_REQUESTS, MAX_FILED_PARAMS_BYTES,
-    MAX_REASON_CHARS, PARAMS_TAG, REASON_FORBIDDEN_RANGES, REJECT_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
-    REQUEST_KIND, REQUEST_REJECTED, REQUEST_WITHDRAWN, WITHDRAW_REQUEST,
+    asked_command, authorise, authorise_projection, command_defs, forbidden_in_reason, is_mcp_channel, list_requests,
+    mcp_projection, params_commitment, Approval, Ask, Decision, EntryOrigin, Filing, RecordContext, RejectHandler,
+    RequestBook, RequestId, RequestRecord, RequestState, WithdrawHandler, FILE_REQUEST, LIST_REQUESTS,
+    MAX_FILED_PARAMS_BYTES, MAX_REASON_CHARS, PARAMS_TAG, REASON_FORBIDDEN_RANGES, REJECT_REQUEST, REQUEST_APPROVED,
+    REQUEST_FILED, REQUEST_KIND, REQUEST_REJECTED, REQUEST_WITHDRAWN, WITHDRAW_REQUEST,
 };
 use fid_bus::principal::{
     Channel, ChannelKind, Identity, JournalAppend, OsUser, PrincipalId, PrincipalKind, PrincipalRef, SessionId,
@@ -203,14 +202,22 @@ impl World {
         p: &CValue,
         approval_of: Option<&RequestId>,
     ) -> Result<Decision, BusError> {
+        self.decide(ch, id, p, approval_of.map_or(Ask::Run, Ask::Approve))
+    }
+
+    fn decide(&self, ch: &TestChannel, id: &str, p: &CValue, ask: Ask<'_>) -> Result<Decision, BusError> {
         let view = self.book.view(HEAD);
-        authorise(&self.table, ch, &def(id), &ValidParams::for_tests(p.clone()), approval_of, &view)
-            .map(|a| a.into_parts().1)
+        authorise(&self.table, ch, &def(id), &ValidParams::for_tests(p.clone()), ask, &view).map(|a| a.into_parts().1)
+    }
+
+    /// The caller asks to file a request instead of running the command.
+    fn ask(&self, ch: &TestChannel, id: &str, p: &CValue) -> Result<Decision, BusError> {
+        self.decide(ch, id, p, Ask::File)
     }
 
     /// Files `p` for command `id` over `ch` under request ID `n` and folds the entry.
     fn file(&mut self, ch: &TestChannel, id: &str, p: &CValue, n: u8) -> RequestId {
-        let Decision::File(filing) = self.authorise(ch, id, p, None).unwrap() else { panic!("{id} did not file") };
+        let Decision::File(filing) = self.ask(ch, id, p).unwrap() else { panic!("{id} did not file") };
         self.commit_filing(&filing, rid(n)).unwrap()
     }
 
@@ -286,8 +293,7 @@ fn projection_matches_the_fixture_on_every_channel() {
         let kind = kind_of(st(o, "channel"));
         let d = def(st(o, "command"));
         let got = match authorise_projection(kind, &d) {
-            Ok(Projected::Run) => "run".to_string(),
-            Ok(Projected::PendingRequest) => "pending".to_string(),
+            Ok(()) => "run".to_string(),
             Err(e) => format!("{}/{}", e.code(), e.reason()),
         };
         assert_eq!(got, st(o, "expect"), "{} on {}", d.id, kind);
@@ -310,8 +316,10 @@ fn class_def(class: &str, projection: &str, human_only: bool) -> CommandDef {
     CommandDef::from_value(CValue::Obj(v)).unwrap()
 }
 
-/// Defence in depth: the projection used on MCP is never looser than the class ceiling of
-/// CONSTITUTION §3, whatever the definition declares (hand-labelled from the class table).
+/// The class says what a command does and not who may call it (D-072): on MCP only motion and
+/// signatures are unknown, whatever the definition declares (hand-labelled from the class table
+/// of CONSTITUTION §3). `human_only` and a `request_only` declaration change nothing; a
+/// `never` declaration hides every class.
 #[test]
 fn the_class_ceiling_caps_a_declared_projection() {
     let expect = [
@@ -320,31 +328,26 @@ fn the_class_ceiling_caps_a_declared_projection() {
         ("W1", "run"),
         ("W2", "run"),
         ("I1", "run"),
-        ("W3", "pending"),
-        ("X1", "pending"),
-        ("D1", "pending"),
+        ("W3", "run"),
+        ("X1", "run"),
+        ("D1", "run"),
         ("M1", "not_found/unknown_command"),
         ("S1", "not_found/unknown_command"),
-        ("A0", "not_found/unknown_command"),
+        ("A0", "run"),
     ];
     assert_eq!(expect.len(), SideEffect::ALL.len());
     for (class, want) in expect {
         let d = class_def(class, "exposed", false);
         let got = match authorise_projection(ChannelKind::Mcp, &d) {
-            Ok(Projected::Run) => "run".to_string(),
-            Ok(Projected::PendingRequest) => "pending".to_string(),
+            Ok(()) => "run".to_string(),
             Err(e) => format!("{}/{}", e.code(), e.reason()),
         };
         assert_eq!(got, want, "{class}");
-        // human_only makes every class at most a pending request; never stays never.
-        let h = class_def(class, "exposed", true);
-        let got_h = authorise_projection(ChannelKind::ServerMcp, &h).map_err(|e| e.reason().to_string());
-        let want_h = if want == "not_found/unknown_command" {
-            Err("unknown_command".to_string())
-        } else {
-            Ok(Projected::PendingRequest)
-        };
-        assert_eq!(got_h, want_h, "{class} human_only");
+        for (projection, human_only) in [("exposed", true), ("request_only", false), ("request_only", true)] {
+            let h = class_def(class, projection, human_only);
+            let got = authorise_projection(ChannelKind::ServerMcp, &h).is_ok();
+            assert_eq!(got, want == "run", "{class} {projection} {human_only}");
+        }
         let n = class_def(class, "never", true);
         assert_eq!(mcp_projection(&n), Projection::Never);
         assert_err(authorise_projection(ChannelKind::Mcp, &n), Code::NotFound, "unknown_command");
@@ -384,12 +387,12 @@ impl Handler for Counting {
     }
 }
 
-/// AC-1: an MCP agent invoking the request_only and the human_only command gets a request ID
-/// each; the Record Journal gains one W1 `request.file_request@1` entry each, with the
-/// command, parameters commitment, requester and head; no handler runs. The exposed command
-/// runs its handler.
+/// AC-1: an MCP agent that asks to file a request for a command gets a request ID; the Record
+/// Journal gains one W1 `request.file_request@1` entry each, with the command, parameters
+/// commitment, requester and head; no handler runs. Without asking, the same calls run, whatever
+/// `request_only` and `human_only` say (D-072).
 #[test]
-fn ac1_mcp_calls_to_request_only_and_human_only_commands_file_requests() {
+fn ac1_a_request_is_filed_only_when_the_caller_asks_for_one() {
     let mut w = World::new();
     let agent = w.channel(ChannelKind::Mcp, "claude-a");
     let runs = Arc::new(AtomicUsize::new(0));
@@ -400,7 +403,8 @@ fn ac1_mcp_calls_to_request_only_and_human_only_commands_file_requests() {
     let p = filed_params();
     let mut ids = Vec::new();
     for (n, cmd) in [(1u8, REQUEST_CMD), (2u8, HUMAN_CMD)] {
-        match w.authorise(&agent, cmd, &p, None).unwrap() {
+        assert_eq!(w.authorise(&agent, cmd, &p, None).unwrap(), Decision::Run, "{cmd}");
+        match w.ask(&agent, cmd, &p).unwrap() {
             Decision::File(filing) => {
                 assert_eq!(filing.command().as_str(), cmd);
                 ids.push(w.commit_filing(&filing, rid(n)).unwrap());
@@ -466,12 +470,9 @@ fn ac2_never_over_mcp_is_refused_and_nothing_is_journaled() {
         let agent = w.channel(kind, "claude-a");
         for cmd in ["test.run_never@1", "test.run_local@1"] {
             assert_err(w.authorise(&agent, cmd, &filed_params(), None), Code::NotFound, "unknown_command");
+            // Nor can a request be filed for it: that would say that it exists.
+            assert_err(w.ask(&agent, cmd, &filed_params()), Code::NotFound, "unknown_command");
         }
-        // The internal filing command and the human-only reject are not on MCP either.
-        let r = json(&format!(r#"{{"request":"{}","reason":"x"}}"#, rid(1)));
-        assert_err(w.authorise(&agent, &format!("{REJECT_REQUEST}@1"), &r, None), Code::NotFound, "unknown_command");
-        let f = json(r#"{"command":"test.run_request@1","params":{}}"#);
-        assert_err(w.authorise(&agent, &format!("{FILE_REQUEST}@1"), &f, None), Code::NotFound, "unknown_command");
     }
     assert!(w.journal.drafts.is_empty());
     assert!(w.book.is_empty());
@@ -488,8 +489,8 @@ fn a_principal_named_in_the_parameters_is_ignored() {
     let agent = w.channel(ChannelKind::Mcp, "claude-a");
     // Fields that name a principal are not part of the target's params_schema: refused.
     let p = json(r#"{"target":"plane-1","principal":{"kind":"human","id":"alice"},"approved_by":"alice"}"#);
-    assert_err(w.authorise(&agent, REQUEST_CMD, &p, None), Code::Validation, "schema");
-    assert_err(w.authorise(&agent, HUMAN_CMD, &p, None), Code::Validation, "schema");
+    assert_err(w.ask(&agent, REQUEST_CMD, &p), Code::Validation, "schema");
+    assert_err(w.ask(&agent, HUMAN_CMD, &p), Code::Validation, "schema");
     assert!(w.journal.drafts.is_empty());
     // The requester is the channel's principal.
     let id = w.file(&agent, REQUEST_CMD, &filed_params(), 1);
@@ -504,7 +505,7 @@ fn filing_under_an_existing_request_id_is_refused() {
     let mut w = World::new();
     let agent = w.channel(ChannelKind::Mcp, "claude-a");
     w.file(&agent, REQUEST_CMD, &filed_params(), 1);
-    let Decision::File(f) = w.authorise(&agent, HUMAN_CMD, &filed_params(), None).unwrap() else { panic!() };
+    let Decision::File(f) = w.ask(&agent, HUMAN_CMD, &filed_params()).unwrap() else { panic!() };
     let view = w.book.view(HEAD);
     let r = f.commit(rid(1), &view, time(), &record_ctx(), &mut w.journal);
     assert_err(r, Code::Conflict, "id_collision");
@@ -555,8 +556,8 @@ fn ac3_a_human_approval_runs_as_human_and_records_the_requester() {
     let alice = w.channel(ChannelKind::Gui, "alice");
     let p = json(r#"{"count":3,"target":"plane-1"}"#);
     let view = w.book.view(HEAD);
-    let a =
-        authorise(&w.table, &alice, &def(REQUEST_CMD), &ValidParams::for_tests(p.clone()), Some(&r), &view).unwrap();
+    let a = authorise(&w.table, &alice, &def(REQUEST_CMD), &ValidParams::for_tests(p.clone()), Ask::Approve(&r), &view)
+        .unwrap();
     assert_eq!(a.principal().kind(), PrincipalKind::Human);
     let Decision::RunApproved(approval) = a.decision().clone() else { panic!("{:?}", a.decision()) };
     assert_eq!(approval.request(), r);
@@ -584,8 +585,8 @@ fn ac3_a_human_approval_runs_as_human_and_records_the_requester() {
     assert_eq!(w.record(r).state(), RequestState::Approved);
 }
 
-/// AC-4 and the approval refusals of the fixture: other parameters, other command, any
-/// non-human approver; plus unknown, withdrawn and rejected requests.
+/// AC-4 and the approval refusals of the fixture: other parameters, other command; whoever may
+/// run the command may approve (D-072); plus unknown, withdrawn and rejected requests.
 #[test]
 fn ac4_approval_refusals() {
     let c = cases();
@@ -692,21 +693,31 @@ fn the_fold_refuses_a_substituted_or_forged_approval() {
 
 // ------------------------------------------------------------------ AC-5, AC-6, list
 
-/// AC-5: the requester withdraws R; another agent, or the same name as another kind, gets
-/// `policy/not_requester`; a second withdrawal is `precondition/invalid_transition`.
+/// AC-5: whoever may call the command withdraws R, and the record names who did: an agent of
+/// another session, an agent that connected again, a script, a person (D-072). A second
+/// withdrawal is `precondition/invalid_transition`.
 #[test]
-fn ac5_only_the_requester_withdraws() {
+fn ac5_anybody_withdraws_and_the_record_names_who() {
+    let cmd = format!("{WITHDRAW_REQUEST}@1");
+    for (kind, name, who) in [
+        (ChannelKind::Mcp, "claude-b", PrincipalKind::Agent),
+        (ChannelKind::Cli, "claude-a", PrincipalKind::Script),
+        (ChannelKind::Gui, "alice", PrincipalKind::Human),
+    ] {
+        let mut w = World::new();
+        let agent = w.channel(ChannelKind::Mcp, "claude-a");
+        let r = w.file(&agent, REQUEST_CMD, &filed_params(), 1);
+        let other = w.channel(kind, name);
+        let events = w.run(&other, &cmd, &json(&format!(r#"{{"request":"{r}"}}"#))).unwrap();
+        w.fold_last(&events);
+        assert_eq!(w.record(r).state(), RequestState::Withdrawn);
+        assert_eq!(w.record(r).resolved_by(), Some(&PrincipalRef { kind: who, id: pid(name) }));
+        assert_eq!(w.record(r).requester(), &PrincipalRef { kind: PrincipalKind::Agent, id: pid("claude-a") });
+    }
     let mut w = World::new();
     let agent = w.channel(ChannelKind::Mcp, "claude-a");
     let r = w.file(&agent, REQUEST_CMD, &filed_params(), 1);
-    let cmd = format!("{WITHDRAW_REQUEST}@1");
     let p = json(&format!(r#"{{"request":"{r}"}}"#));
-    let other = w.channel(ChannelKind::Mcp, "claude-b");
-    assert_err(w.run(&other, &cmd, &p), Code::Policy, "not_requester");
-    let same_name_script = w.channel(ChannelKind::Cli, "claude-a");
-    assert_err(w.run(&same_name_script, &cmd, &p), Code::Policy, "not_requester");
-    let alice = w.channel(ChannelKind::Gui, "alice");
-    assert_err(w.run(&alice, &cmd, &p), Code::Policy, "not_requester");
     // The withdraw command is exposed on MCP.
     assert_eq!(w.authorise(&agent, &cmd, &p, None).unwrap(), Decision::Run);
     let events = w.run(&agent, &cmd, &p).unwrap();
@@ -732,7 +743,8 @@ fn ac5_only_the_requester_withdraws() {
 }
 
 /// AC-6: a human rejects R with a reason; R is `rejected` and the reason is kept as untrusted
-/// text with its commitment (the reference's digest). Non-humans cannot reject.
+/// text with its commitment (the reference's digest). An agent and a script may reject as well,
+/// and the record names them (D-072).
 #[test]
 fn ac6_a_human_rejects_with_an_untrusted_reason() {
     let c = cases();
@@ -743,13 +755,19 @@ fn ac6_a_human_rejects_with_an_untrusted_reason() {
     let r = w.file(&agent, REQUEST_CMD, &filed_params(), 1);
     let cmd = format!("{REJECT_REQUEST}@1");
     let p = json(&format!(r#"{{"request":"{r}","reason":"{reason}"}}"#));
-    // Agents and scripts cannot reject: the class check and the handler both refuse.
-    let reject_def = def(&cmd);
-    for (kind, name) in [(ChannelKind::Mcp, "claude-a"), (ChannelKind::Cli, "bob"), (ChannelKind::Service, "svc")] {
+    for (n, kind, name, who) in
+        [(11, ChannelKind::Mcp, "claude-b", PrincipalKind::Agent), (12, ChannelKind::Cli, "bob", PrincipalKind::Script)]
+    {
+        let mut w = World::new();
+        let agent = w.channel(ChannelKind::Mcp, "claude-a");
+        let r = w.file(&agent, REQUEST_CMD, &filed_params(), n);
         let ch = w.channel(kind, name);
-        assert_err(w.run(&ch, &cmd, &p), Code::Policy, "human_only");
-        let principal = w.table.derive_principal(&ch).unwrap();
-        assert_err(authorise_class(&principal, &reject_def), Code::Policy, "human_only");
+        let p = json(&format!(r#"{{"request":"{r}","reason":"{reason}"}}"#));
+        assert_eq!(w.authorise(&ch, &cmd, &p, None).unwrap(), Decision::Run);
+        let events = w.run(&ch, &cmd, &p).unwrap();
+        w.fold_last(&events);
+        assert_eq!(w.record(r).state(), RequestState::Rejected);
+        assert_eq!(w.record(r).resolved_by(), Some(&PrincipalRef { kind: who, id: pid(name) }));
     }
     let alice = w.channel(ChannelKind::Gui, "alice");
     let events = w.run(&alice, &cmd, &p).unwrap();
@@ -795,10 +813,10 @@ fn ac6_a_human_rejects_with_an_untrusted_reason() {
     assert_eq!(w.record(r3).state(), RequestState::Pending);
 }
 
-/// REQ-007: an agent sees its own requests only, a human sees all, by filing sequence, and
-/// the state filter applies.
+/// REQ-007: a person, an agent and a script see every request, by filing sequence, a service its
+/// own only, and the state filter applies.
 #[test]
-fn list_requests_shows_own_or_all_by_filing_sequence() {
+fn list_requests_shows_every_request_by_filing_sequence() {
     let mut w = World::new();
     let a = w.channel(ChannelKind::Mcp, "claude-a");
     let b = w.channel(ChannelKind::ServerMcp, "claude-b");
@@ -813,17 +831,19 @@ fn list_requests_shows_own_or_all_by_filing_sequence() {
         arr(obj(&v), "requests").iter().map(|x| st(obj(x), "request").to_string()).collect()
     };
     let s = |r: RequestId| r.to_string();
-    assert_eq!(ids(w.list(&a, &json("{}")).unwrap()), [s(r1), s(r3)]);
-    assert_eq!(ids(w.list(&b, &json("{}")).unwrap()), [s(r2)]);
+    assert_eq!(ids(w.list(&a, &json("{}")).unwrap()), [s(r1), s(r2), s(r3)]);
+    assert_eq!(ids(w.list(&b, &json("{}")).unwrap()), [s(r1), s(r2), s(r3)]);
     assert_eq!(ids(w.list(&alice, &json("{}")).unwrap()), [s(r1), s(r2), s(r3)]);
     assert_eq!(ids(w.list(&alice, &json(r#"{"state":"pending"}"#)).unwrap()), [s(r1), s(r2)]);
     assert_eq!(ids(w.list(&a, &json(r#"{"state":"withdrawn"}"#)).unwrap()), [s(r3)]);
     assert!(ids(w.list(&b, &json(r#"{"state":"approved"}"#)).unwrap()).is_empty());
     let seqs: Vec<u64> = [r1, r2, r3].iter().map(|r| w.record(*r).seq()).collect();
     assert_eq!(seqs, [1, 2, 3]);
-    // A script on the CLI with the same name as the agent sees nothing of the agent's.
-    let script = w.channel(ChannelKind::Cli, "claude-a");
-    assert!(ids(w.list(&script, &json("{}")).unwrap()).is_empty());
+    let script = w.channel(ChannelKind::Cli, "bob");
+    assert_eq!(ids(w.list(&script, &json("{}")).unwrap()).len(), 3);
+    // A service with the same name as the agent sees nothing of the agent's.
+    let service = w.channel(ChannelKind::Service, "claude-a");
+    assert!(ids(w.list(&service, &json("{}")).unwrap()).is_empty());
     for bad in [r#"{"state":"open"}"#, r#"{"state":1}"#, r#"{"principal":"human"}"#, "[]"] {
         assert_err(w.list(&alice, &json(bad)), Code::Validation, "schema");
     }
@@ -908,8 +928,8 @@ fn command_definitions_match_the_design() {
     let want: Vec<DefRow> = vec![
         ("request.list_requests@1".into(), "R0", "exposed", false, vec!["cli", "mcp"]),
         ("request.withdraw_request@1".into(), "W1", "exposed", false, vec!["cli", "mcp"]),
-        ("request.reject_request@1".into(), "W1", "never", true, vec!["cli", "gui"]),
-        ("request.file_request@1".into(), "W1", "never", false, vec![]),
+        ("request.reject_request@1".into(), "W1", "exposed", false, vec!["cli", "mcp", "gui"]),
+        ("request.file_request@1".into(), "W1", "exposed", false, vec!["cli", "mcp"]),
     ];
     assert_eq!(got, want);
     let effects: Vec<Vec<String>> = defs.iter().map(|d| d.effects.clone()).collect();
@@ -933,7 +953,7 @@ fn conforms(schema: &CValue, v: &CValue, at: &str) -> Result<(), String> {
     let CValue::Obj(s) = schema else { return Err(format!("{at}: schema is not an object")) };
     for (k, kv) in s {
         let ok = match (k.as_str(), kv) {
-            ("description", _) | ("x-untrusted", CValue::Bool(true)) => true,
+            ("description" | "examples", _) | ("x-untrusted", CValue::Bool(true)) => true,
             ("type", CValue::Str(t)) => match (t.as_str(), v) {
                 ("object", CValue::Obj(_)) | ("string", CValue::Str(_)) | ("array", CValue::Arr(_)) => true,
                 ("integer", CValue::Num(n)) => n.fract() == 0.0,
@@ -1107,52 +1127,89 @@ fn results_conform_to_the_result_schemas() {
 
 // ------------------------------------------------------------------ review of #328
 
-/// Check order: for an agent, projection and filing come before the class check, so a
-/// human_only W2 and a W3 command become pending requests (the class check alone would
-/// refuse them); the approving human passes the class check; outside MCP a script gets the
-/// class refusals.
+/// D-072: an agent and a script run the `human_only` and the W3 command as a person does, and
+/// whoever may run a command may approve a request for it, the one who asked included. A
+/// service, which is none of the three, keeps its class refusals, also as the approver.
 #[test]
-fn projection_and_filing_come_before_the_class_check() {
+fn whoever_may_run_a_command_may_approve_a_request_for_it() {
     let mut w = World::new();
     let agent = w.channel(ChannelKind::Mcp, "claude-a");
     let alice = w.channel(ChannelKind::Gui, "alice");
     let bob = w.channel(ChannelKind::Cli, "bob");
+    let svc = w.channel(ChannelKind::Service, "svc");
     let p = json(r#"{"target":"plane-1"}"#);
-    let agent_p = w.table.derive_principal(&agent).unwrap();
-    let alice_p = w.table.derive_principal(&alice).unwrap();
-
-    // human_only W2: the class check alone says human_only; over MCP it files.
-    assert_err(authorise_class(&agent_p, &def(HUMAN_CMD)), Code::Policy, "human_only");
-    let Decision::File(f) = w.authorise(&agent, HUMAN_CMD, &p, None).unwrap() else { panic!("human_only") };
-    let r_human = w.commit_filing(&f, rid(1)).unwrap();
-    let Decision::RunApproved(a) = w.authorise(&alice, HUMAN_CMD, &p, Some(&r_human)).unwrap() else { panic!() };
-    assert_eq!(a.requested_by(), &agent_p.reference());
-
-    // W3: the class check alone says class_forbidden; over MCP it files.
-    let w3 = class_def("W3", "request_only", false);
+    let r_human = w.file(&agent, HUMAN_CMD, &p, 1);
+    let w3 = class_def("W3", "request_only", true);
     let vp = ValidParams::for_tests(p.clone());
-    let decide = |w: &World, ch: &TestChannel, approval: Option<&RequestId>| {
+    let decide = |w: &World, ch: &TestChannel, ask: Ask<'_>| {
         let view = w.book.view(HEAD);
-        authorise(&w.table, ch, &w3, &vp, approval, &view).map(|a| a.into_parts().1)
+        authorise(&w.table, ch, &w3, &vp, ask, &view).map(|a| a.into_parts().1)
     };
-    assert_err(authorise_class(&agent_p, &w3), Code::Policy, "class_forbidden");
-    let Decision::File(f) = decide(&w, &agent, None).unwrap() else { panic!("W3") };
+    let Decision::File(f) = decide(&w, &agent, Ask::File).unwrap() else { panic!("W3") };
     let r_w3 = w.commit_filing(&f, rid(2)).unwrap();
-    assert_eq!(w.record(r_w3).state(), RequestState::Pending);
-    // The approving human passes the class check, and the approval runs.
-    authorise_class(&alice_p, &w3).unwrap();
-    let Decision::RunApproved(a) = decide(&w, &alice, Some(&r_w3)).unwrap() else { panic!("approve W3") };
-    assert_eq!(a.approved_by(), &alice_p.reference());
-    // A script is refused the approval, and outside MCP gets the class refusals, not a request.
-    assert_err(decide(&w, &bob, Some(&r_w3)), Code::Policy, "bad_approval");
-    assert_err(decide(&w, &bob, None), Code::Policy, "class_forbidden");
-    assert_err(w.authorise(&bob, HUMAN_CMD, &p, None), Code::Policy, "human_only");
-    // M1 is never on MCP; an exposed W1 still runs for the agent after the class check.
-    let m1 = class_def("M1", "never", false);
-    let view = w.book.view(HEAD);
-    assert_err(authorise(&w.table, &agent, &m1, &vp, None, &view), Code::NotFound, "unknown_command");
-    assert_eq!(w.authorise(&agent, "test.run_exposed@1", &p, None).unwrap(), Decision::Run);
+    for ch in [&agent, &alice, &bob] {
+        let me = w.table.derive_principal(ch).unwrap().reference();
+        assert_eq!(w.authorise(ch, HUMAN_CMD, &p, None).unwrap(), Decision::Run);
+        assert_eq!(decide(&w, ch, Ask::Run).unwrap(), Decision::Run);
+        let Decision::RunApproved(a) = w.authorise(ch, HUMAN_CMD, &p, Some(&r_human)).unwrap() else { panic!() };
+        assert_eq!(a.approved_by(), &me);
+        let Decision::RunApproved(a) = decide(&w, ch, Ask::Approve(&r_w3)).unwrap() else { panic!() };
+        assert_eq!(a.approved_by(), &me);
+    }
+    assert_err(decide(&w, &svc, Ask::Approve(&r_w3)), Code::Policy, "class_forbidden");
+    assert_err(decide(&w, &svc, Ask::Run), Code::Policy, "class_forbidden");
+    assert_err(w.authorise(&svc, HUMAN_CMD, &p, None), Code::Policy, "human_only");
     assert_eq!(w.journal.drafts.len(), 2);
+}
+
+/// What stays closed whatever a definition declares: to an agent M1, S1 and the commands of the
+/// administrator of the computer do not exist, neither to run, nor to ask for, nor to approve;
+/// to a script they are `class_forbidden`.
+#[test]
+fn motion_signatures_and_the_administrator_stay_closed() {
+    let mut w = World::new();
+    let agent = w.channel(ChannelKind::Mcp, "claude-a");
+    let server = w.channel(ChannelKind::ServerMcp, "claude-b");
+    let bob = w.channel(ChannelKind::Cli, "bob");
+    let svc = w.channel(ChannelKind::Service, "svc");
+    let mut admin = class_def("A0", "exposed", false);
+    admin.id = "settings.set_admin_value".into();
+    let vp = ValidParams::for_tests(json("{}"));
+    let view = w.book.view(HEAD);
+    let r = rid(1);
+    let mut consent = class_def("W3", "exposed", false);
+    consent.id = "settings.set_telemetry_consent".into();
+    for d in [class_def("M1", "exposed", false), class_def("S1", "exposed", false), admin, consent] {
+        for ch in [&agent, &server] {
+            for ask in [Ask::Run, Ask::File, Ask::Approve(&r)] {
+                let e = authorise(&w.table, ch, &d, &vp, ask, &view);
+                assert_err(e, Code::NotFound, "unknown_command");
+            }
+        }
+        for ch in [&bob, &svc] {
+            for ask in [Ask::Run, Ask::File] {
+                assert_err(authorise(&w.table, ch, &d, &vp, ask, &view), Code::Policy, "class_forbidden");
+            }
+        }
+    }
+}
+
+/// The parameters of `request.file_request@1` name a command and its parameters, nothing else,
+/// and not the filing itself.
+#[test]
+fn a_filing_names_one_command_and_its_parameters() {
+    let (cmd, p) = asked_command(&json(r#"{"command":"test.run_request@1","params":{"target":"x"}}"#)).unwrap();
+    assert_eq!((cmd.as_str(), canon(&p)), (REQUEST_CMD, canon(&json(r#"{"target":"x"}"#))));
+    for bad in [
+        "{}",
+        r#"{"command":"test.run_request@1"}"#,
+        r#"{"command":"test.run_request","params":{}}"#,
+        r#"{"command":"test.run_request@1","params":[]}"#,
+        r#"{"command":"test.run_request@1","params":{},"requester":"alice"}"#,
+        r#"{"command":"request.file_request@1","params":{"command":"test.run_request@1","params":{}}}"#,
+    ] {
+        assert_err(asked_command(&json(bad)), Code::Validation, "schema");
+    }
 }
 
 /// The fold takes the entry's own principal and command: a request event emitted by an
@@ -1171,7 +1228,7 @@ fn the_fold_checks_the_entry_principal_and_command() {
     let reject = format!("{REJECT_REQUEST}@1");
     let wd = w.run(&agent, &withdraw, &json(&format!(r#"{{"request":"{r}"}}"#))).unwrap();
     let rj = w.run(&alice, &reject, &json(&format!(r#"{{"request":"{r}","reason":"no"}}"#))).unwrap();
-    let Decision::File(f) = w.authorise(&agent, HUMAN_CMD, &filed_params(), None).unwrap() else { panic!() };
+    let Decision::File(f) = w.ask(&agent, HUMAN_CMD, &filed_params()).unwrap() else { panic!() };
     let filed = f.event(rid(2)).unwrap();
     let carol = w.channel(ChannelKind::Gui, "carol");
     let cases: Vec<(&str, EntryOrigin, Event)> = vec![
@@ -1264,7 +1321,7 @@ fn two_approvals_at_one_head_are_both_produced() {
     };
     assert_eq!(a1.decided_at_head(), a2.decided_at_head());
     assert_eq!(a1.decided_at_head().as_str(), HEAD.to_string());
-    let Decision::File(f) = w.authorise(&agent, HUMAN_CMD, &filed_params(), None).unwrap() else { panic!() };
+    let Decision::File(f) = w.ask(&agent, HUMAN_CMD, &filed_params()).unwrap() else { panic!() };
     assert_eq!(f.decided_at_head().as_str(), HEAD.to_string());
     w.book.apply_entry(&approval_origin(&a1), &[a1.event().unwrap()]).unwrap();
     assert_err(w.book.apply_entry(&approval_origin(&a2), &[a2.event().unwrap()]), Code::Internal, "invariant_violated");
@@ -1286,14 +1343,14 @@ fn invalid_or_oversized_params_cannot_be_filed() {
         r#"{"target":"plane-1","extra":true}"#,
         r#"["plane-1"]"#,
     ] {
-        assert_err(w.authorise(&agent, REQUEST_CMD, &json(bad), None), Code::Validation, "schema");
+        assert_err(w.ask(&agent, REQUEST_CMD, &json(bad)), Code::Validation, "schema");
     }
     let mut big = Obj::new();
     big.insert("target".into(), CValue::Str("x".repeat(MAX_FILED_PARAMS_BYTES as usize)));
-    assert_err(w.authorise(&agent, REQUEST_CMD, &CValue::Obj(big), None), Code::Validation, "input_limit");
+    assert_err(w.ask(&agent, REQUEST_CMD, &CValue::Obj(big)), Code::Validation, "input_limit");
     let mut fits = Obj::new();
     fits.insert("target".into(), CValue::Str("x".repeat(MAX_FILED_PARAMS_BYTES as usize - 64)));
-    assert!(matches!(w.authorise(&agent, REQUEST_CMD, &CValue::Obj(fits), None), Ok(Decision::File(_))));
+    assert!(matches!(w.ask(&agent, REQUEST_CMD, &CValue::Obj(fits)), Ok(Decision::File(_))));
     assert!(w.journal.drafts.is_empty());
     assert!(w.book.is_empty());
 }
@@ -1422,8 +1479,8 @@ fn the_fold_checks_the_entry_params_commitment() {
 }
 
 /// D-035: over MCP a `never` command is refused exactly as a command the bus does not hold.
-/// The refusal of each hidden command (declared `never`, no MCP surface, a `human_only` W1
-/// declared `never`, and every class whose ceiling is `never`) is compared byte for byte, as
+/// The refusal of each hidden command (declared `never`, no MCP surface, and every class whose
+/// ceiling is `never`) is compared byte for byte, as
 /// RFC 8785 JSON of code, reason and detail, with what `CommandTable::resolve` returns for the
 /// same `id@major` from a table that does not hold it.
 #[test]
@@ -1431,9 +1488,8 @@ fn a_never_command_over_mcp_is_refused_byte_for_byte_as_an_unknown_command() {
     let mut w = World::new();
     let agent = w.channel(ChannelKind::Mcp, "claude-a");
     let agent_p = w.table.derive_principal(&agent).unwrap();
-    let mut hidden: Vec<CommandDef> =
-        ["test.run_never@1", "test.run_local@1", &format!("{REJECT_REQUEST}@1")].into_iter().map(def).collect();
-    for class in ["M1", "S1", "A0"] {
+    let mut hidden: Vec<CommandDef> = ["test.run_never@1", "test.run_local@1"].into_iter().map(def).collect();
+    for class in ["M1", "S1"] {
         let mut d = class_def(class, "exposed", false);
         d.id = format!("test.class_{}", class.to_ascii_lowercase());
         hidden.push(d);
@@ -1457,11 +1513,11 @@ fn a_never_command_over_mcp_is_refused_byte_for_byte_as_an_unknown_command() {
             assert_eq!(e.to_json().unwrap(), unknown, "{} on {kind}", d.id);
         }
         let vp = ValidParams::for_tests(json("{}"));
-        let e = authorise(&w.table, &agent, d, &vp, None, &view).unwrap_err();
+        let e = authorise(&w.table, &agent, d, &vp, Ask::Run, &view).unwrap_err();
         assert_eq!(e.to_json().unwrap(), unknown, "{} via authorise", d.id);
         // With approval_of the agent still gets the unknown refusal, not bad_approval: the
         // projection comes before the approval check.
-        let e = authorise(&w.table, &agent, d, &vp, Some(&rid(1)), &view).unwrap_err();
+        let e = authorise(&w.table, &agent, d, &vp, Ask::Approve(&rid(1)), &view).unwrap_err();
         assert_eq!(e.to_json().unwrap(), unknown, "{} via authorise with approval_of", d.id);
         // Nothing in the refusal names MCP or the projection.
         let text = String::from_utf8(unknown).unwrap();

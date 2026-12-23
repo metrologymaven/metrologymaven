@@ -202,10 +202,9 @@ enum Live {
 }
 
 /// What a client sends to answer a question of the server. This server asks a client for nothing, so
-/// an answer is to nothing it asked. Above all it is not a person's approval (REQ-AUTO.MCP-013).
+/// an answer is to nothing it asked, and no call may treat one as somebody's approval (REQ-AUTO.MCP-013).
 const INPUT_KEYS: [&str; 2] = ["inputResponses", "requestState"];
-const NO_INPUT: &str = "this server asks for no input, so `inputResponses` and `requestState` are refused; a person \
-                        decides a filed request in the application";
+const NO_INPUT: &str = "this server asks for no input, so `inputResponses` and `requestState` are refused";
 
 fn answers_input(params: Option<&CValue>) -> bool {
     matches!(params, Some(CValue::Obj(p)) if INPUT_KEYS.iter().any(|k| p.contains_key(*k)))
@@ -2536,6 +2535,7 @@ fn merge_sanitize_warnings(outer: Vec<String>, inner: Vec<String>) -> Vec<String
 fn mcp_wire_tool(tool: &McpTool) -> CValue {
     let mut ann = BTreeMap::new();
     ann.insert("destructiveHint".to_string(), CValue::Bool(tool.annotations.destructive_hint));
+    ann.insert("openWorldHint".to_string(), CValue::Bool(tool.annotations.open_world_hint));
     ann.insert("readOnlyHint".to_string(), CValue::Bool(tool.annotations.read_only_hint));
     ann.insert("requestOnly".to_string(), CValue::Bool(tool.annotations.request_only));
 
@@ -2550,8 +2550,8 @@ fn mcp_wire_tool(tool: &McpTool) -> CValue {
 }
 
 /// Before the answer of a call that filed a request. A model that reads only `request_filed` may report the work as
-/// done. The third sentence goes when requests can be approved (D-072).
-const REQUEST_FILED_TEXT: &str = "Nothing has changed: a person has to decide on this request first. If it is approved, everything is checked again. This version cannot approve requests yet, so tell the person what you asked for.\n";
+/// done.
+const REQUEST_FILED_TEXT: &str = "Nothing has changed: the command did not run. This version cannot answer requests yet, so tell your user what you asked for, or run the command yourself.\n";
 
 /// Formats an MCP `CallToolResult` with `AUTO.MCP.TAINT` untrusted-content marking,
 /// `isError`, `structuredContent`, `content`, and optional `_meta.warnings`.

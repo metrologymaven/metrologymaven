@@ -175,27 +175,30 @@ fn ac1_matrix_matches_fixture() {
         assert_eq!(got, row.expected, "row {i}: {} {} human_only={}", row.principal, row.class, row.human_only);
         allowed += usize::from(got == "allow");
     }
-    // 22 human cells + 5 kinds x 7 permitted classes without human_only.
-    assert_eq!(allowed, 22 + 5 * 7);
+    // 22 cells of a person, 9 classes x 2 of an agent and of a script, and for the 3 other
+    // kinds 7 permitted classes without human_only.
+    assert_eq!(allowed, 22 + 2 * 18 + 3 * 7);
 }
 
-/// Hand-labelled from CONSTITUTION §3 and D-031, independent of the fixture: the four
-/// human-only classes and the human-only flag.
+/// Hand-labelled from CONSTITUTION §3 and D-072, independent of the fixture: motion and signatures
+/// are a person's, and the rest is open to a person, a script and an agent alike.
 #[test]
 fn constitution_bans_hand_labelled() {
     let banned = [SideEffect::M1, SideEffect::S1, SideEffect::W3, SideEffect::A0];
     for k in PrincipalKind::ALL {
         for c in SideEffect::ALL {
             for h in [false, true] {
-                let want = if *k == PrincipalKind::Human {
-                    ClassRule::Allow
-                } else if banned.contains(c) {
-                    ClassRule::Refuse(PolicyReason::ClassForbidden)
-                } else if h {
-                    ClassRule::Refuse(PolicyReason::HumanOnly)
-                } else {
-                    ClassRule::Allow
-                };
+                let same_steps = matches!(k, PrincipalKind::Agent | PrincipalKind::Script);
+                let want =
+                    if *k == PrincipalKind::Human || (same_steps && !matches!(c, SideEffect::M1 | SideEffect::S1)) {
+                        ClassRule::Allow
+                    } else if banned.contains(c) {
+                        ClassRule::Refuse(PolicyReason::ClassForbidden)
+                    } else if h {
+                        ClassRule::Refuse(PolicyReason::HumanOnly)
+                    } else {
+                        ClassRule::Allow
+                    };
                 assert_eq!(class_rule(*k, *c, h), want, "{k} {c} {h}");
             }
         }
@@ -225,25 +228,35 @@ fn invoke(principal: &Principal, def: &CommandDef, journal: &mut Vec<String>) ->
     Ok(())
 }
 
-/// AC-2: an agent calling a W3 test command gets `policy/class_forbidden`; nothing is
-/// journaled. Same for M1, S1 and A0, with or without `human_only`.
+/// AC-2: an agent calling an M1 or S1 test command, or a command of the administrator of the
+/// computer whatever its class, gets `policy/class_forbidden`, and nothing is journaled. Its W3
+/// and A0 calls go through, with or without `human_only`. The same for a script.
 #[test]
-fn ac2_agent_w3_refused() {
+fn ac2_agent_never_moves_signs_or_administers() {
     let mut table = SessionTable::new();
-    let agent = principal_as(&mut table, PrincipalKind::Agent, "claude-client");
-    let mut journal = Vec::new();
-    let e = invoke(&agent, &test_def("test.release_record", "W3", false), &mut journal).unwrap_err();
-    assert_eq!(e, BusError::Policy(PolicyReason::ClassForbidden, e.detail().clone()));
-    assert!(e.detail().as_untrusted_str().contains("test.release_record@1"));
-    for class in ["W3", "M1", "S1", "A0"] {
+    for kind in [PrincipalKind::Agent, PrincipalKind::Script] {
+        let who = principal_as(&mut table, kind, "claude-client");
+        let mut journal = Vec::new();
+        let e = invoke(&who, &test_def("test.sign_record", "S1", false), &mut journal).unwrap_err();
+        assert_eq!(e, BusError::Policy(PolicyReason::ClassForbidden, e.detail().clone()));
+        assert!(e.detail().as_untrusted_str().contains("test.sign_record@1"));
         for h in [false, true] {
-            assert_policy(invoke(&agent, &test_def("test.forbidden", class, h), &mut journal), "class_forbidden");
+            for class in ["M1", "S1"] {
+                assert_policy(invoke(&who, &test_def("test.forbidden", class, h), &mut journal), "class_forbidden");
+            }
+            for class in SideEffect::ALL {
+                let def = test_def("settings.set_admin_value", class.as_str(), h);
+                assert_policy(invoke(&who, &def, &mut journal), "class_forbidden");
+            }
         }
+        assert!(journal.is_empty());
+        for class in ["W2", "W3", "X1", "D1", "A0"] {
+            for h in [false, true] {
+                invoke(&who, &test_def("test.touch_value", class, h), &mut journal).unwrap();
+            }
+        }
+        assert_eq!(journal.len(), 10);
     }
-    assert!(journal.is_empty());
-    // Control: a W2 command without human_only goes through.
-    invoke(&agent, &test_def("test.touch_value", "W2", false), &mut journal).unwrap();
-    assert_eq!(journal, vec!["test.touch_value@1".to_string()]);
 }
 
 // ------------------------------------------------------------------ AC-3
@@ -275,10 +288,11 @@ impl JournalAppend for CountingJournal {
     }
 }
 
-/// AC-3: a script calling a W2 `human_only` command gets `policy/human_only`; after the
-/// CLI session is upgraded to human (D-012), the same call on the same channel is allowed.
+/// AC-3: a script calling a W2 `human_only` command goes through (D-072). An S1 command is the
+/// person's: `policy/class_forbidden` for the script, and allowed on the same channel after the
+/// CLI session is upgraded to human (D-012).
 #[test]
-fn ac3_human_only_and_upgrade() {
+fn ac3_human_only_restricts_no_script_and_upgrade_still_signs() {
     let mut table = SessionTable::new();
     let mut ch = channel(&mut table, ChannelKind::Cli, "alice");
     let def = test_def("test.adopt_choice", "W2", true);
@@ -286,8 +300,10 @@ fn ac3_human_only_and_upgrade() {
 
     let script = table.derive_principal(&ch).unwrap();
     assert_eq!(script.kind(), PrincipalKind::Script);
-    assert_policy(invoke(&script, &def, &mut journal), "human_only");
-    assert!(journal.is_empty());
+    invoke(&script, &def, &mut journal).unwrap();
+    let sign = test_def("test.sign_record", "S1", true);
+    assert_policy(invoke(&script, &sign, &mut journal), "class_forbidden");
+    assert_eq!(journal.len(), 1);
 
     let pending = table.prepare_upgrade(&ch).unwrap();
     let confirmed = pending.confirm(&Confirms(OsUser::new("alice").unwrap()), &mut StepClock(1_000)).unwrap();
@@ -302,23 +318,21 @@ fn ac3_human_only_and_upgrade() {
 
     let human = table.derive_principal(&ch).unwrap();
     assert_eq!(human.kind(), PrincipalKind::Human);
-    invoke(&human, &def, &mut journal).unwrap();
-    assert_eq!(journal.len(), 1);
-    // The upgraded human may also release (W3, human_only) where the script could not.
-    let release = test_def("test.release_record", "W3", true);
-    assert_policy(authorise_class(&script, &release), "class_forbidden");
-    authorise_class(&human, &release).unwrap();
+    invoke(&human, &sign, &mut journal).unwrap();
+    assert_eq!(journal.len(), 2);
+    assert_policy(authorise_class(&script, &sign), "class_forbidden");
 }
 
-/// D-031 for every non-human kind and every class that is not banned outright.
+/// `human_only` for every kind and every class that is not banned outright: it restricts only a
+/// principal that is neither a person, a script nor an agent.
 #[test]
-fn human_only_refuses_every_non_human_kind() {
+fn human_only_refuses_only_services_devices_and_the_system() {
     let mut table = SessionTable::new();
     for k in PrincipalKind::ALL {
         let p = principal_as(&mut table, *k, &format!("who-{}", k.as_str()));
         for class in ["R0", "R1", "W1", "W2", "X1", "I1", "D1"] {
             let r = authorise_class(&p, &test_def("test.manual_reading", class, true));
-            if *k == PrincipalKind::Human {
+            if matches!(k, PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script) {
                 r.unwrap();
             } else {
                 assert_policy(r, "human_only");
@@ -329,42 +343,27 @@ fn human_only_refuses_every_non_human_kind() {
 
 // ------------------------------------------------------------------ AC-4
 
-/// AC-4: job J of script principal S. Agent A cancelling J gets `policy/not_job_owner`;
-/// S and a human may cancel it. The owner is the job's recorded principal.
+/// AC-4: a person, a script and an agent may cancel any job (D-072); a service, a device and the
+/// system only a job of their own, by kind and identity, and none without a recorded owner.
 #[test]
 fn ac4_cancel_rule() {
     let mut table = SessionTable::new();
-    let s = principal_as(&mut table, PrincipalKind::Script, "s");
-    let a = principal_as(&mut table, PrincipalKind::Agent, "a");
-    let h = principal_as(&mut table, PrincipalKind::Human, "h");
-    let recorded = s.reference();
-
-    assert_policy(authorise_cancel(&a, Some(&recorded)), "not_job_owner");
-    authorise_cancel(&s, Some(&recorded)).unwrap();
-    authorise_cancel(&h, Some(&recorded)).unwrap();
-
-    // Same identity text, different kind: not the owner.
-    let a_as_s = principal_as(&mut table, PrincipalKind::Agent, "s");
-    assert_eq!(a_as_s.id(), s.id());
-    assert_policy(authorise_cancel(&a_as_s, Some(&recorded)), "not_job_owner");
-
-    // Spoofs across kinds: a script cancelling an agent's job, an agent cancelling a
-    // human's job.
-    assert_policy(authorise_cancel(&s, Some(&a.reference())), "not_job_owner");
-    assert_policy(authorise_cancel(&a, Some(&h.reference())), "not_job_owner");
-
-    // Every non-human kind: own job allowed, another principal's job refused, a job with
-    // no recorded owner refused. A human may cancel all three.
     for k in PrincipalKind::ALL {
         let p = principal_as(&mut table, *k, &format!("owner-{}", k.as_str()));
         let other = PrincipalRef { kind: *k, id: pid("someone-else") };
+        // The same identity text as another kind is not the owner.
+        let namesake = PrincipalRef {
+            kind: if *k == PrincipalKind::Service { PrincipalKind::Device } else { PrincipalKind::Service },
+            id: p.id().clone(),
+        };
         authorise_cancel(&p, Some(&p.reference())).unwrap();
-        if *k == PrincipalKind::Human {
-            authorise_cancel(&p, Some(&other)).unwrap();
-            authorise_cancel(&p, None).unwrap();
-        } else {
-            assert_policy(authorise_cancel(&p, Some(&other)), "not_job_owner");
-            assert_policy(authorise_cancel(&p, None), "not_job_owner");
+        for owner in [Some(&other), Some(&namesake), None] {
+            let r = authorise_cancel(&p, owner);
+            if matches!(k, PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script) {
+                r.unwrap();
+            } else {
+                assert_policy(r, "not_job_owner");
+            }
         }
     }
 }

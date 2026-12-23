@@ -43,7 +43,7 @@ pub use policy::egress::{
     MAX_HANDSHAKE_WRITE_BYTES, MAX_RESPONSE_B64_CHARS, MAX_RESPONSE_BYTES,
 };
 pub use policy::projection::{
-    authorise, authorise_projection, list_requests, Approval, Authorised, Decision, Filing, Projected, RejectHandler,
+    authorise, authorise_projection, list_requests, Approval, Ask, Authorised, Decision, Filing, RejectHandler,
     RequestBook, RequestId, RequestRecord, RequestState, WithdrawHandler,
 };
 pub use port::{

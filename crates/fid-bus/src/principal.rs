@@ -404,9 +404,9 @@ pub struct Identity {
     /// The OS account that owns the local process, when the channel knows it. The session
     /// upgrade compares the confirming person against it.
     pub os_user: Option<OsUser>,
-    /// Who the caller acts for, with kind. Read only on `server_session` (the authenticated
-    /// server user) and `internal` (the triggering principal), where it is required;
-    /// ignored on every other channel.
+    /// Who the caller acts for, with kind. Required on `server_session` (the authenticated
+    /// server user) and `internal` (the triggering principal), read on `mcp` when the host knows
+    /// whose account the agent runs under (D-072), and ignored on every other channel.
     pub acting_for: Option<PrincipalRef>,
     /// The authenticated client identifier, if the channel authenticates clients.
     pub client_id: Option<ClientId>,
@@ -538,7 +538,8 @@ impl Principal {
         PrincipalRef { kind: self.kind, id: self.id.clone() }
     }
 
-    /// The principal this one acts for (server user, or the trigger of an internal call).
+    /// The principal this one acts for (server user, the trigger of an internal call, or the
+    /// account that an agent runs under).
     pub fn on_behalf_of(&self) -> Option<&PrincipalRef> {
         self.on_behalf_of.as_ref()
     }
@@ -913,9 +914,9 @@ impl SessionTable {
                 Some(behalf) => p.on_behalf_of = Some(behalf.clone()),
                 None => return Err(unauthenticated("channel supplied no principal it acts for")),
             },
+            ChannelKind::Mcp => p.on_behalf_of.clone_from(&identity.acting_for),
             ChannelKind::Gui
             | ChannelKind::Control
-            | ChannelKind::Mcp
             | ChannelKind::ServerMcp
             | ChannelKind::ServerService
             | ChannelKind::Service

@@ -159,13 +159,13 @@ fn ac2_non_human_principals_refused_with_policy_refused_and_nothing_journaled() 
         assert!(journal.committed_events().is_empty(), "nothing committed for {principal:?}");
         assert!(journal.active_goldens().is_empty());
 
-        // Direct bus policy check also refuses via `human_only: true`
+        // `human_only` in the bus holds back only what is neither a person, a script nor an agent (D-072).
         let def = command_def().expect("command_def");
-        assert_eq!(
-            class_rule(principal, def.side_effect, def.human_only),
-            ClassRule::Refuse(PolicyReason::HumanOnly),
-            "bus class_rule must refuse {principal:?}"
-        );
+        let want = match principal {
+            PrincipalKind::Agent | PrincipalKind::Script => ClassRule::Allow,
+            _ => ClassRule::Refuse(PolicyReason::HumanOnly),
+        };
+        assert_eq!(class_rule(principal, def.side_effect, def.human_only), want, "{principal:?}");
     }
 
     // Human is permitted by bus policy check

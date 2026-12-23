@@ -597,7 +597,9 @@ struct Harness {
 fn table() -> Arc<CommandTable> {
     let catalogue =
         Catalogue::from_json(&std::fs::read(root().join("fixtures/core/bus/unit/catalogue.json")).unwrap()).unwrap();
-    let t = CommandTable::build(MANIFEST, defs(), catalogue, &ContextTypes::new()).unwrap();
+    let mut all = defs();
+    all.extend(fid_bus::policy::projection::command_defs().unwrap());
+    let t = CommandTable::build(MANIFEST, all, catalogue, &ContextTypes::new()).unwrap();
     assert!(t.compile_errors().is_empty(), "{:?}", t.compile_errors());
     Arc::new(t)
 }
@@ -682,6 +684,14 @@ impl Harness {
 
 fn write(target: &str, count: i64) -> Invocation {
     Invocation::new(cid("test.write@1"), json(&format!(r#"{{"target":"{target}","count":{count}}}"#)))
+}
+
+/// `inv` as the request to somebody else to make that call: `request.file_request@1`.
+fn asked(inv: &Invocation) -> Invocation {
+    let mut params = Obj::new();
+    params.insert("command".into(), CValue::Str(inv.command.as_str().into()));
+    params.insert("params".into(), inv.params.clone());
+    Invocation { command: cid("request.file_request@1"), params: CValue::Obj(params), ..inv.clone() }
 }
 
 fn done(r: CommandResult) -> (Vec<Event>, Option<EntryHash>) {
@@ -803,17 +813,17 @@ fn an_unknown_append_outcome_poisons_the_bus() {
 
 // ------------------------------------------------------------------ AC-3
 
-/// AC-3: an MCP call to a request_only command appends exactly one pending-request entry and
-/// never calls the handler.
+/// AC-3: a request that an MCP caller files appends exactly one pending-request entry and never
+/// calls the handler.
 #[test]
-fn ac3_request_only_files_one_request() {
+fn ac3_a_filing_appends_one_request() {
     let mut h = harness("ac3");
     let hook = Counting::new(Watch::All);
     h.bus.register_hook(hook.clone());
     let c = cases();
     let r = obj(obj(&c).get("request").unwrap());
     let inv = Invocation::new(cid(st(r, "command")), r.get("params").unwrap().clone());
-    let out = h.run(st(r, "channel"), &inv).unwrap();
+    let out = h.run(st(r, "channel"), &asked(&inv)).unwrap();
     let CommandResult::Pending { entry, .. } = out else { panic!("not pending: {out:?}") };
     assert_eq!(h.probe.names(), strs(r, "ran"));
     assert_eq!(h.calls.load(Ordering::SeqCst), 0);
@@ -835,8 +845,9 @@ fn ac3_request_only_files_one_request() {
 /// it out. Then it is refused with the reason of the handler, and nothing is written.
 #[test]
 fn a_request_that_cannot_work_is_not_filed() {
-    let request =
-        |target: &str| Invocation::new(cid("test.request@1"), json(&format!(r#"{{"target":"{target}","count":1}}"#)));
+    let request = |target: &str| {
+        asked(&Invocation::new(cid("test.request@1"), json(&format!(r#"{{"target":"{target}","count":1}}"#))))
+    };
     let named = |name: &str| {
         let mut h = harness(name);
         h.bus.check_before_filing(cid("test.request@1")).unwrap();
@@ -887,7 +898,7 @@ fn approval_commits_once_through_the_request_hook() {
     let book = Arc::new(BookHook { book: Mutex::new(RequestBook::new()) });
     h.bus.register_hook(book.clone());
     let params = json(r#"{"target":"a","count":2}"#);
-    let filed = h.run("mcp", &Invocation::new(cid("test.request@1"), params.clone())).unwrap();
+    let filed = h.run("mcp", &asked(&Invocation::new(cid("test.request@1"), params.clone()))).unwrap();
     let CommandResult::Pending { request_id, entry } = filed else { panic!("{filed:?}") };
     assert_eq!(book.book.lock().unwrap().get(&request_id).unwrap().state(), RequestState::Pending);
     // The agent's request is on its own branch; main has not moved.
@@ -1087,7 +1098,7 @@ fn ac8_dry_run_returns_the_events_and_commits_nothing() {
     // A dry run of a call that would file a request files nothing. The agent's request goes
     // to its own agent branch, which is still empty.
     let agent_view = View { head: fid_journal::GENESIS_PREV };
-    let mut req = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let mut req = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     req.dry_run = true;
     let out = h.run_on("mcp", &agent_view, &req).unwrap();
     assert_eq!(out, CommandResult::WouldFile { command: cid("test.request@1") });
@@ -1102,7 +1113,7 @@ fn a_dry_run_filing_reports_the_route_conflicts_of_a_real_one() {
     let h = harness("dryfile");
     let agent_view = View { head: fid_journal::GENESIS_PREV };
     let stale_view = View { head: Digest([3; 32]) };
-    let base = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let base = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     let mut wrong_head = base.clone();
     wrong_head.expected_head = Some(Digest([9; 32]));
     let mut bad_key = base.clone();
@@ -1129,7 +1140,7 @@ fn a_dry_run_filing_reports_the_route_conflicts_of_a_real_one() {
     assert_eq!(h.run_on("mcp", &agent_view, &first).unwrap(), CommandResult::Pending { request_id: id1, entry: e1 });
     assert_eq!(h.tail().unwrap().0, 1);
 
-    let mut conflict = Invocation::new(cid("test.request@1"), json(r#"{"target":"b","count":2}"#));
+    let mut conflict = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"b","count":2}"#)));
     conflict.idempotency_key = Some("k1".into());
     let mut conflict_dry = conflict.clone();
     conflict_dry.dry_run = true;
@@ -1390,7 +1401,7 @@ fn the_entry_time_is_taken_under_the_commit_lock() {
     let filed = h.run_on(
         "mcp",
         &View { head: fid_journal::GENESIS_PREV },
-        &Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)),
+        &asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#))),
     );
     assert!(matches!(filed.unwrap(), CommandResult::Pending { .. }));
     let second = hook.folds.lock().unwrap()[1].header.time.mono_ns;
@@ -1431,7 +1442,7 @@ fn a_poisoned_bus_refuses_dry_runs_and_filings() {
     dry.dry_run = true;
     assert_err(h.run("gui", &dry), "internal", "invariant_violated");
     let agent_view = View { head: fid_journal::GENESIS_PREV };
-    let request = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let request = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     let mut dry_request = request.clone();
     dry_request.dry_run = true;
     let ids = h.env.mono.load(Ordering::SeqCst);
@@ -1511,7 +1522,7 @@ fn an_agent_never_writes_outside_an_agent_branch_whatever_the_router() {
     h.probe.clear();
     assert_err(h.run("mcp", &write("a", 1)), "policy", "agent_write_forbidden");
     assert_eq!(h.probe.names(), ["resolve", "validate", "authorise", "precondition", "route"]);
-    let request = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let request = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     assert_err(h.run("mcp", &request), "policy", "agent_write_forbidden");
     let mut dry = request.clone();
     dry.dry_run = true;
@@ -2214,8 +2225,9 @@ fn rebuild_hooks_rebuilds_atomically_on_reopen_and_rolls_back_on_refusal() {
     };
     // 2. Agent files a pending request on agent/claude.
     let req_inv = Invocation::new(cid("test.request@1"), json(r#"{"target":"b","count":2}"#));
-    let CommandResult::Pending { request_id, .. } =
-        bus.execute(&Call { sessions: &sessions, channel: &mcp, view: &v0, roots: &NoRoots }, &req_inv).unwrap()
+    let CommandResult::Pending { request_id, .. } = bus
+        .execute(&Call { sessions: &sessions, channel: &mcp, view: &v0, roots: &NoRoots }, &asked(&req_inv))
+        .unwrap()
     else {
         panic!()
     };
@@ -3241,7 +3253,7 @@ fn a_cancel_before_a_request_is_written_files_nothing() {
     let channel = StopsAtCommit { channel: &h.mcp, source };
     let view = View { head: h.head() };
     let call = Call { sessions: &h.sessions, channel: &channel, view: &view, roots: &NoRoots };
-    let request = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let request = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     assert_err(h.bus.execute(&call, &request), "cancelled", "requested");
     assert_eq!(h.tail(), None);
 }

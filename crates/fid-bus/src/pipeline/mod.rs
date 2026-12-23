@@ -138,7 +138,7 @@ use crate::handler::{
 use crate::policy::egress::{permits_network, EgressApproval, EgressDecision, SEND_COMMAND};
 use crate::policy::fs::{check_handles, check_raw_paths};
 use crate::policy::projection::{
-    authorise, authorise_projection, is_mcp_channel, Decision, EntryOrigin, Filing, Projected, RecordContext,
+    asked_command, authorise, authorise_projection, is_mcp_channel, Ask, Decision, EntryOrigin, Filing, RecordContext,
     RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
 };
 use crate::principal::{Channel, ChannelKind, JournalAppend, Principal, PrincipalKind, SessionTable};
@@ -1817,13 +1817,38 @@ impl Bus {
         // 1. resolve
         self.enter(at, Stage::Resolve)?;
         let derived = call.sessions.derive_principal(call.channel).inspect_err(|_| at.set(None))?;
+        // `request.file_request@1` names the command that the request is for: that command goes
+        // through the same stages, and the authorise stage files it instead of running it.
+        let asked = if inv.command.name() == FILE_REQUEST && inv.command.major() == 1 {
+            self.handle.table.resolve_id(&inv.command, &derived)?;
+            if inv.approval_of.is_some() || !inv.consumed_r1.is_empty() || inv.program_step.is_some() {
+                return Err(BusError::Validation(
+                    ValidationReason::Schema,
+                    Detail::new("a request takes no approval, consumed results or program step"),
+                ));
+            }
+            let (command, params) = asked_command(&inv.params)?;
+            Some(Invocation { command, params, ..inv.clone() })
+        } else {
+            None
+        };
+        let filing = asked.is_some();
+        let inv = asked.as_ref().unwrap_or(inv);
+        let ask = match &inv.approval_of {
+            _ if filing => Ask::File,
+            Some(request) => Ask::Approve(request),
+            None => Ask::Run,
+        };
         let resolved = self.handle.table.resolve_id(&inv.command, &derived)?;
         let def = resolved.def();
-        if self.without_handler.contains(&inv.command)
-            && (is_mcp_channel(call.channel.kind()) || derived.kind() == PrincipalKind::Agent)
-            && authorise_projection(ChannelKind::Mcp, def)? == Projected::PendingRequest
-        {
-            return Err(crate::validate::unknown_command(&def.id, def.major));
+        if filing {
+            if is_mcp_channel(call.channel.kind()) || derived.kind() == PrincipalKind::Agent {
+                authorise_projection(ChannelKind::Mcp, def)?;
+            }
+            // Nobody could carry it out.
+            if self.without_handler.contains(&inv.command) {
+                return Err(crate::validate::unknown_command(&def.id, def.major));
+            }
         }
         // 2. validate
         self.enter(at, Stage::Validate)?;
@@ -1840,7 +1865,7 @@ impl Bus {
         let (principal, exec_mode, idem_kind) = if def.side_effect == SideEffect::X1 {
             let (principal, decision) = authorise_egress(
                 call,
-                inv,
+                ask,
                 &derived,
                 def,
                 &validated,
@@ -1877,8 +1902,7 @@ impl Bus {
                     Detail::new("egress_approval applies to X1 commands only"),
                 ));
             }
-            let authorised =
-                authorise(call.sessions, call.channel, def, validated.params(), inv.approval_of.as_ref(), call.view)?;
+            let authorised = authorise(call.sessions, call.channel, def, validated.params(), ask, call.view)?;
             let (principal, decision) = authorised.into_parts();
             let (approval, idem_kind) = match decision {
                 Decision::File(filing) => {

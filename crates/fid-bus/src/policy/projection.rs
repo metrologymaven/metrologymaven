@@ -2,30 +2,31 @@
 //!
 //! The projection check of the authorise stage, behind the generated MCP surface (defence in
 //! depth). On an MCP channel ([`is_mcp_channel`]), or for any `agent` principal wherever it
-//! arrives, a command runs only when it is projected `exposed`; a `request_only` or
-//! `human_only` command becomes a pending request for a person; a `never` command, or one
-//! without `mcp` among its surfaces, is refused exactly as a command that does not exist:
-//! `not_found/unknown_command` with the same detail ([`crate::validate::unknown_command`]),
-//! so an agent cannot learn that a hidden command exists (REQ-001, REQ-002, D-035).
-//! The projection used is the stricter of the declared one (`human_only` clamps it to
-//! `request_only`, `CommandDef::effective_projection`) and the ceiling of the command's
-//! class (`fid_registry::max_projection`), so a definition that slipped past the registry
-//! checks still cannot widen what agents reach.
+//! arrives, a `never` command, or one without `mcp` among its surfaces, is refused exactly as a
+//! command that does not exist: `not_found/unknown_command` with the same detail
+//! ([`crate::validate::unknown_command`]), so an agent cannot learn that a hidden command
+//! exists (REQ-001, D-035). Every other command runs (D-072): neither its class, nor
+//! `human_only`, nor a `request_only` declaration turns the call into a request. `never` are
+//! motion (M1), signatures (S1) and what the administrator of the computer decides
+//! (`fid_registry::mcp_projection`), whatever the definition declares.
 //!
-//! The person/agent rule (CONSTITUTION §3, D-031): over MCP an agent can only *file* a
-//! request. It can never approve one: [`authorise`] refuses `approval_of` from any
-//! principal that is not `human` with `policy/bad_approval` (REQ-004), and the approval is
-//! bound to the exact pending record: the request must be `pending`, name the same command
-//! and major, and its parameters commitment must equal the digest of the parameters the
-//! person invokes with. A request that was already approved, rejected or withdrawn cannot be
-//! approved again, so an approval can be neither replayed nor substituted. The approval's
-//! `RequestApproved` event carries the request's record digest, and [`RequestBook`] refuses
-//! to fold one whose digest, requester or command differs from the record.
+//! **Requests are optional.** No call becomes a request because of who makes it. A caller that
+//! wants to leave a decision to somebody else says so: `request.file_request@1` with
+//! `{command, params}` ([`asked_command`]) files the request ([`Decision::File`]) instead of
+//! running the command. Whoever may run the command may answer it, the one who asked included:
+//! approve it by running the command with `approval_of`, reject it with a reason or withdraw
+//! it. The record names who asked and who answered, as the bus derived them.
 //!
-//! Check order: for MCP or `agent` callers the projection check and filing come before the
-//! class check (`policy::class`), so an agent's call to a `human_only` or W3 command files a
-//! request; an approval runs the class check on the approving human. [`authorise`] is the
-//! one entry point and applies both checks in that order.
+//! An approval is bound to the exact pending record: the request must be `pending`, name the
+//! same command and major, and its parameters commitment must equal the digest of the
+//! parameters of the call (`policy/bad_approval`, REQ-004). A request that was already
+//! approved, rejected or withdrawn cannot be approved again, so an approval can be neither
+//! replayed nor substituted. The approval's `RequestApproved` event carries the request's
+//! record digest, and [`RequestBook`] refuses to fold one whose digest, requester or command
+//! differs from the record.
+//!
+//! Check order: the projection check, then the class check (`policy::class`). [`authorise`] is
+//! the one entry point and applies both in that order.
 //!
 //! The fold takes each entry's own principal and command ([`EntryOrigin`]) and never trusts
 //! an event body for them: a `Request*` event is accepted only in the entry of the command
@@ -48,10 +49,9 @@
 //!
 //! Commands ([`command_defs`]): `request.list_requests@1` (R0, [`list_requests`]),
 //! `request.withdraw_request@1` (W1, [`WithdrawHandler`]), `request.reject_request@1` (W1,
-//! `human_only`, projection `never`, [`RejectHandler`]) and the internal
-//! `request.file_request@1` (W1, no surface, written only by [`Filing::commit`]). Every error
-//! is from the bus error catalogue: `policy` (`bad_approval`, `not_requester`,
-//! `human_only`), `not_found/unknown_command` (a `never` command over MCP),
+//! [`RejectHandler`]) and `request.file_request@1` (W1, written only by [`Filing::commit`]).
+//! Every error is from the bus error catalogue: `policy/bad_approval`,
+//! `not_found/unknown_command` (a `never` command over MCP),
 //! `not_found/unknown_request`, `conflict/id_collision`,
 //! `precondition/invalid_transition` (withdrawing or rejecting a request that is no longer
 //! pending), `validation/schema`, and `internal/invariant_violated` only for a journal that
@@ -308,35 +308,34 @@ pub const fn is_mcp_channel(kind: ChannelKind) -> bool {
     }
 }
 
-/// The outcome of the projection check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Projected {
-    /// This check passes; the command may run.
-    Run,
-    /// The command must not run; the call becomes a pending request for a person.
-    PendingRequest,
-}
-
-/// The projection MCP callers get for `def`: the stricter of the declared projection
-/// (`human_only` clamped to `request_only`) and the ceiling of its class, and `never` when
-/// `mcp` is not among its surfaces. Defined once, in the registry
+/// The projection MCP callers get for `def`: `never` or `exposed`. Defined once, in the registry
 /// (`fid_registry::mcp_projection`), and re-exported here, so the bus and the registry queries
 /// (CORE.REG.QRY) cannot disagree.
 pub use fid_registry::mcp_projection;
 
 /// The projection check (REQ-001, REQ-002). Off MCP channels it always passes. On MCP:
 /// `never` is refused byte for byte as an unknown command (`not_found/unknown_command`,
-/// [`crate::validate::unknown_command`]; D-035); `request_only` or `human_only` is
-/// [`Projected::PendingRequest`]; `exposed` is [`Projected::Run`]. Pure.
-pub fn authorise_projection(channel: ChannelKind, def: &CommandDef) -> Result<Projected, BusError> {
-    if !is_mcp_channel(channel) {
-        return Ok(Projected::Run);
+/// [`crate::validate::unknown_command`]; D-035); everything else passes. Pure.
+pub fn authorise_projection(channel: ChannelKind, def: &CommandDef) -> Result<(), BusError> {
+    if is_mcp_channel(channel) && mcp_projection(def) == Projection::Never {
+        return Err(unknown_command(&def.id, def.major));
     }
-    match mcp_projection(def) {
-        Projection::Never => Err(unknown_command(&def.id, def.major)),
-        Projection::RequestOnly => Ok(Projected::PendingRequest),
-        Projection::Exposed if def.human_only => Ok(Projected::PendingRequest),
-        Projection::Exposed => Ok(Projected::Run),
+    Ok(())
+}
+
+/// The command and the parameters that `params` of `request.file_request@1` ask for:
+/// `{command, params}` with `command` a `name@major` and `params` an object, else
+/// `validation/schema`. A request to file a request is refused the same way.
+pub fn asked_command(params: &CValue) -> Result<(CommandId, CValue), BusError> {
+    let o = fields(params, "parameters", &["command", "params"], &[])?;
+    let command =
+        CommandId::parse(str_field(o, "command", "parameters")?).map_err(|_| schema("command must be name@major"))?;
+    if command.name() == FILE_REQUEST {
+        return Err(schema("a request cannot ask to file a request"));
+    }
+    match o.get("params") {
+        Some(v @ CValue::Obj(_)) => Ok((command, v.clone())),
+        _ => Err(schema("parameters.params must be an object")),
     }
 }
 
@@ -348,7 +347,7 @@ pub enum Decision {
     /// Run the command as the approval of a pending request; the commit must carry
     /// [`Approval::event`].
     RunApproved(Approval),
-    /// Do not run: file a pending request ([`Filing::commit`]).
+    /// Do not run: the caller asked to file a request ([`Filing::commit`]).
     File(Filing),
 }
 
@@ -379,25 +378,21 @@ impl Authorised {
 /// The one entry point of the projection, approval and class checks for a call. The
 /// principal is derived from `channel` by `table` and nowhere else. `params` are the call's
 /// parameters as the validation stage accepted them against `def`'s `params_schema`
-/// ([`ValidParams`]); `approval_of` the request a person approves, taken from the
-/// invocation, never from the parameters; `view` the state the call runs against (the
-/// request records and the branch head).
+/// ([`ValidParams`]); `ask` says how the call meets the pending requests; `view` the state the
+/// call runs against (the request records and the branch head).
 ///
-/// Check order (maintainer decision on #328):
+/// Check order (maintainer decision on #328, as amended by D-072):
 ///
-/// 0. For an MCP channel or any `agent` principal, a `never` command is refused as
-///    `not_found/unknown_command` before any other check, `approval_of` included (D-035).
-/// 1. With `approval_of`: a principal that is not `human`, or a call on an MCP channel, is
-///    `policy/bad_approval`; an unknown request is `not_found/unknown_request`; a request that
-///    is not pending, names another command or major, or whose parameters commitment differs
-///    from `params` is `policy/bad_approval`. Then the class check
-///    ([`authorise_class`]) applies to the approving human; then [`Decision::RunApproved`].
-/// 2. For an MCP channel or any `agent` principal: the projection check first. `never` is
-///    `not_found/unknown_command`, exactly as for a command that does not exist; `request_only` or `human_only` is [`Decision::File`] without the
-///    class check, so an agent's call to a `human_only` or W3 command becomes a pending
-///    request instead of `human_only` / `class_forbidden`; `exposed` then needs the class
-///    check.
-/// 3. Any other call: the class check, then [`Decision::Run`].
+/// 1. For an MCP channel or any `agent` principal, a `never` command is refused as
+///    `not_found/unknown_command` before any other check, an approval included (D-035).
+/// 2. [`Ask::File`]: the class check, then [`Decision::File`]. Nobody asks for what is closed to
+///    the one who asks: a request for a signature or for a change of the administrator would
+///    wait for somebody who takes it for a request of their own.
+/// 3. [`Ask::Approve`]: an unknown request is `not_found/unknown_request`; a request that is
+///    not pending, names another command or major, or whose parameters commitment differs from
+///    `params` is `policy/bad_approval`. Then the class check ([`authorise_class`]) applies to
+///    the one who approves; then [`Decision::RunApproved`].
+/// 4. [`Ask::Run`]: the class check, then [`Decision::Run`].
 ///
 /// Pure: commits nothing and changes no request. Both [`Approval`] and [`Filing`] carry
 /// the head they were decided at; the commit stage must re-check it when it appends.
@@ -406,36 +401,44 @@ pub fn authorise(
     channel: &dyn Channel,
     def: &CommandDef,
     params: &ValidParams,
-    approval_of: Option<&RequestId>,
+    ask: Ask<'_>,
     view: &dyn StateView,
 ) -> Result<Authorised, BusError> {
     let principal = table.derive_principal(channel)?;
-    let on_mcp = is_mcp_channel(channel.kind()) || principal.kind() == PrincipalKind::Agent;
-    // D-035: to an MCP or agent caller a `never` command does not exist, so it is refused as
-    // unknown before anything else, approval included (an approval would otherwise answer
-    // `policy/bad_approval` and so reveal the command).
-    if on_mcp && mcp_projection(def) == Projection::Never {
-        return Err(unknown_command(&def.id, def.major));
+    if is_mcp_channel(channel.kind()) || principal.kind() == PrincipalKind::Agent {
+        // D-035: to an MCP or agent caller a `never` command does not exist, so it is refused
+        // as unknown before anything else (an approval would otherwise answer
+        // `policy/bad_approval` and so reveal the command).
+        authorise_projection(ChannelKind::Mcp, def)?;
     }
-    let decision = match approval_of {
-        Some(request) => {
-            let approval = approve(&principal, on_mcp, def, params.value(), request, view)?;
+    let decision = match ask {
+        Ask::File => {
+            authorise_class(&principal, def)?;
+            Decision::File(Filing::new(&principal, def, params, view)?)
+        }
+        Ask::Approve(request) => {
+            let approval = approve(&principal, def, params.value(), request, view)?;
             authorise_class(&principal, def)?;
             Decision::RunApproved(approval)
         }
-        None if on_mcp => match authorise_projection(ChannelKind::Mcp, def)? {
-            Projected::PendingRequest => Decision::File(Filing::new(&principal, def, params, view)?),
-            Projected::Run => {
-                authorise_class(&principal, def)?;
-                Decision::Run
-            }
-        },
-        None => {
+        Ask::Run => {
             authorise_class(&principal, def)?;
             Decision::Run
         }
     };
     Ok(Authorised { principal, decision })
+}
+
+/// How a call meets the pending requests; from the invocation, never from the parameters of the
+/// command that runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask<'a> {
+    /// Run the command.
+    Run,
+    /// Run it as the approval of this request.
+    Approve(&'a RequestId),
+    /// Do not run it: file a request for it.
+    File,
 }
 
 fn bad_approval(detail: &str) -> BusError {
@@ -444,18 +447,11 @@ fn bad_approval(detail: &str) -> BusError {
 
 fn approve(
     principal: &Principal,
-    on_mcp: bool,
     def: &CommandDef,
     params: &CValue,
     request: &RequestId,
     view: &dyn StateView,
 ) -> Result<Approval, BusError> {
-    if principal.kind() != PrincipalKind::Human || on_mcp {
-        return Err(bad_approval(&format!(
-            "only a human outside MCP may approve a request; caller is {}",
-            principal.kind().as_str()
-        )));
-    }
     let record = RequestRecord::read(view, request)?.ok_or_else(|| unknown_request(request))?;
     if record.state != RequestState::Pending {
         return Err(bad_approval(&format!("request {request} is {}, not pending", record.state.as_str())));
@@ -514,7 +510,7 @@ impl Approval {
         self.params_commitment
     }
 
-    /// The approving person.
+    /// Who approved it.
     pub fn approved_by(&self) -> &PrincipalRef {
         &self.approved_by
     }
@@ -740,7 +736,7 @@ impl RequestRecord {
         self.state
     }
 
-    /// The person who approved or rejected it, or the requester who withdrew it.
+    /// Who approved, rejected or withdrew it.
     pub fn resolved_by(&self) -> Option<&PrincipalRef> {
         self.resolved_by.as_ref()
     }
@@ -1056,8 +1052,8 @@ impl RequestBook {
                 if !same {
                     return refuse("approval does not match the record");
                 }
-                if by.kind != PrincipalKind::Human || origin.principal != *by || origin.command != *command {
-                    return refuse("RequestApproved outside the approved command's entry of its human approver");
+                if origin.principal != *by || origin.command != *command {
+                    return refuse("RequestApproved outside the approved command's entry of its approver");
                 }
                 if origin.params_commitment != r.params_commitment {
                     return refuse("RequestApproved in an entry whose parameters differ from the request's");
@@ -1067,18 +1063,13 @@ impl RequestBook {
                 if !is(WITHDRAW_REQUEST) || origin.principal != *by {
                     return refuse("RequestWithdrawn outside a request.withdraw_request@1 entry of its withdrawer");
                 }
-                if self.pending(id)?.requester != *by {
-                    return refuse("withdrawn by another principal");
-                }
+                self.pending(id)?;
             }
             Change::Rejected { id, by, .. } => {
                 if !is(REJECT_REQUEST) || origin.principal != *by {
                     return refuse("RequestRejected outside a request.reject_request@1 entry of its rejecter");
                 }
                 self.pending(id)?;
-                if by.kind != PrincipalKind::Human {
-                    return refuse("rejected by a non-human principal");
-                }
             }
         }
         Ok(())
@@ -1094,10 +1085,10 @@ impl RequestBook {
     ///   requester;
     /// - `RequestApproved` whose record digest, command, parameters commitment or requester
     ///   differs from the record, or that is not in an entry of the approved command whose
-    ///   principal is the `human` approver and whose own parameters commitment is the
+    ///   principal is the approver and whose own parameters commitment is the
     ///   record's;
-    /// - `RequestWithdrawn` outside a `request.withdraw_request@1` entry of the requester;
-    /// - `RequestRejected` outside a `request.reject_request@1` entry of the `human` rejecter.
+    /// - `RequestWithdrawn` outside a `request.withdraw_request@1` entry of the one who withdrew it;
+    /// - `RequestRejected` outside a `request.reject_request@1` entry of the one who rejected it.
     pub fn apply_entry(&mut self, origin: &EntryOrigin, events: &[Event]) -> Result<(), BusError> {
         let mut changes = Vec::new();
         let mut touched = BTreeSet::new();
@@ -1180,9 +1171,8 @@ fn request_param(o: &BTreeMap<String, CValue>, what: &str) -> Result<RequestId, 
     RequestId::parse(str_field(o, "request", what)?)
 }
 
-/// `request.list_requests@1` (REQ-007): the caller's own requests (same principal kind and
-/// identity), or every request for a `human` caller, by filing sequence, optionally only
-/// those in `state`. Parameters `{state?}`; result `{requests: [record]}`.
+/// `request.list_requests@1` (REQ-007): every request, by filing sequence, optionally only
+/// those in `state`. A `service`, `device` or `system` caller sees its own only. Parameters `{state?}`; result `{requests: [record]}`.
 pub fn list_requests(book: &RequestBook, caller: &Principal, params: &CValue) -> Result<CValue, BusError> {
     let o = fields(params, "parameters", &[], &["state"])?;
     let state = match o.get("state") {
@@ -1190,7 +1180,10 @@ pub fn list_requests(book: &RequestBook, caller: &Principal, params: &CValue) ->
         Some(CValue::Str(s)) => Some(RequestState::from_wire(s).ok_or_else(|| schema("unknown request state"))?),
         Some(_) => return Err(schema("parameters.state must be a string")),
     };
-    let all = caller.kind() == PrincipalKind::Human;
+    let all = match caller.kind() {
+        PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script => true,
+        PrincipalKind::Service | PrincipalKind::Device | PrincipalKind::System => false,
+    };
     let me = caller.reference();
     let requests = book
         .records()
@@ -1202,10 +1195,10 @@ pub fn list_requests(book: &RequestBook, caller: &Principal, params: &CValue) ->
     Ok(obj([("requests", CValue::Arr(requests))]))
 }
 
-/// The handler of `request.withdraw_request@1` (REQ-005): parameters `{request}`; only the
-/// requester (same kind and identity) may withdraw (`policy/not_requester`); the request must
-/// be pending (`precondition/invalid_transition`); an unknown request is
-/// `not_found/unknown_request`. Returns one `RequestWithdrawn` event.
+/// The handler of `request.withdraw_request@1` (REQ-005): parameters `{request}`; the request
+/// must be pending (`precondition/invalid_transition`); an unknown request is
+/// `not_found/unknown_request`. Anybody may withdraw it, and the one `RequestWithdrawn` event
+/// it returns names who did.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WithdrawHandler;
 
@@ -1215,9 +1208,6 @@ impl Handler for WithdrawHandler {
         let id = request_param(o, "parameters")?;
         let record = RequestRecord::read(view, &id)?.ok_or_else(|| unknown_request(&id))?;
         let me = ctx.principal().reference();
-        if record.requester != me {
-            return Err(policy(PolicyReason::NotRequester, &format!("only the requester may withdraw {id}")).into());
-        }
         if record.state != RequestState::Pending {
             return Err(not_pending(&id, record.state).into());
         }
@@ -1242,8 +1232,7 @@ pub fn forbidden_in_reason(c: char) -> bool {
 /// The handler of `request.reject_request@1` (REQ-006): parameters `{request, reason}`, the
 /// reason 1 to [`MAX_REASON_CHARS`] characters of untrusted text without
 /// [`forbidden_in_reason`] characters (else `validation/schema`);
-/// only a `human` may reject (`policy/human_only`, also enforced by the class check); the
-/// request must be pending (`precondition/invalid_transition`); an unknown request is
+/// anybody may reject, and the event names who did; the request must be pending (`precondition/invalid_transition`); an unknown request is
 /// `not_found/unknown_request`. Returns one `RequestRejected` event holding the reason and
 /// its commitment ([`text_commitment`]).
 #[derive(Debug, Clone, Copy, Default)]
@@ -1266,9 +1255,6 @@ impl Handler for RejectHandler {
             .into());
         }
         let p = ctx.principal();
-        if p.kind() != PrincipalKind::Human {
-            return Err(policy(PolicyReason::HumanOnly, "only a human may reject a request").into());
-        }
         let record = RequestRecord::read(view, &id)?.ok_or_else(|| unknown_request(&id))?;
         if record.state != RequestState::Pending {
             return Err(not_pending(&id, record.state).into());
@@ -1326,6 +1312,12 @@ fn state_schema() -> CValue {
     obj([("enum", strs(&states))])
 }
 
+fn state_param() -> CValue {
+    let CValue::Obj(mut o) = state_schema() else { return state_schema() };
+    o.insert("description".to_string(), text("Only the requests in this state. Without it, all of them."));
+    CValue::Obj(o)
+}
+
 fn record_schema() -> CValue {
     object(
         &["command", "filed_at_head", "params_commitment", "request", "requester", "seq", "state"],
@@ -1365,7 +1357,6 @@ struct Spec {
     idempotency: &'static str,
     effects: &'static [&'static str],
     exposure: &'static [&'static str],
-    human_only: bool,
 }
 
 fn def_value(d: Spec) -> CValue {
@@ -1387,7 +1378,7 @@ fn def_value(d: Spec) -> CValue {
         ("algorithms", CValue::Arr(Vec::new())),
         ("exposure", strs(d.exposure)),
         ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),
-        ("human_only", CValue::Bool(d.human_only)),
+        ("human_only", CValue::Bool(false)),
         ("network", text("none")),
         ("web", text("available")),
         ("cli_bare", CValue::Bool(false)),
@@ -1398,6 +1389,13 @@ fn def_value(d: Spec) -> CValue {
 /// `CommandDef::from_value`, so every field rule of the registry applies.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let request_only = || object(&["request"], obj([("request", request_id_schema())]));
+    // `examples` of a parameter schema, which `--help` shows.
+    let example = |schema: CValue, example: CValue| {
+        let CValue::Obj(mut o) = schema else { return schema };
+        o.insert("examples".to_string(), CValue::Arr(vec![example]));
+        CValue::Obj(o)
+    };
+    let request = || ("request", text("0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"));
     let reason = obj([
         ("type", text("string")),
         ("minLength", CValue::Num(1.0)),
@@ -1410,9 +1408,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         Spec {
             name: LIST_REQUESTS,
             title: "List pending requests",
-            description: "Lists the caller's own requests, or every request for a human, by filing sequence, \
-                          optionally only those in one state.",
-            params: object(&[], obj([("state", state_schema())])),
+            description: "Lists the requests that were left for somebody to decide, by filing sequence, optionally \
+                          only those in one state.",
+            params: example(object(&[], obj([("state", state_param())])), obj([("state", text("pending"))])),
             result: object(
                 &["requests"],
                 obj([("requests", obj([("type", text("array")), ("items", record_schema())]))]),
@@ -1422,53 +1420,76 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             idempotency: "natural",
             effects: &[],
             exposure: &["cli", "mcp"],
-            human_only: false,
         },
         Spec {
             name: WITHDRAW_REQUEST,
             title: "Withdraw a request",
-            description: "Withdraws a pending request; only the principal that filed it may.",
-            params: request_only(),
+            description: "Withdraws a pending request. The record names who withdrew it.",
+            params: example(request_only(), obj([request()])),
             result: empty_object(),
             side_effect: "W1",
             projection: "exposed",
             idempotency: "none",
             effects: &[REQUEST_WITHDRAWN],
             exposure: &["cli", "mcp"],
-            human_only: false,
         },
         Spec {
             name: REJECT_REQUEST,
             title: "Reject a request",
-            description: "Rejects a pending request with a reason, kept as untrusted text. Human only; not on MCP.",
-            params: object(&["reason", "request"], obj([("reason", reason), ("request", request_id_schema())])),
+            description: "Rejects a pending request with a reason, kept as untrusted text. The record names who \
+                          rejected it.",
+            params: example(
+                object(&["reason", "request"], obj([("reason", reason), ("request", request_id_schema())])),
+                obj([("reason", text("Datum A is on the wrong face.")), request()]),
+            ),
             result: empty_object(),
             side_effect: "W1",
-            projection: "never",
+            projection: "exposed",
             idempotency: "none",
             effects: &[REQUEST_REJECTED],
-            exposure: &["cli", "gui"],
-            human_only: true,
+            exposure: &["cli", "gui", "mcp"],
         },
         Spec {
             name: FILE_REQUEST,
             title: "File a pending request",
-            description: "Internal: written by the bus when an MCP call becomes a pending request. \
-                          Never invoked by a surface.",
-            params: object(
-                &["command", "params"],
+            description: "Leaves a call for somebody else to decide: records the command and its parameters as a \
+                          pending request and does not run it. Nothing requires a request; whoever may file one \
+                          may also run the command.",
+            params: example(
+                object(
+                    &["command", "params"],
+                    obj([
+                        (
+                            "command",
+                            obj([
+                                ("type", text("string")),
+                                ("pattern", text(CommandId::PATTERN)),
+                                ("description", text("The command to leave for somebody, as name@major.")),
+                            ]),
+                        ),
+                        (
+                            "params",
+                            obj([
+                                ("type", text("object")),
+                                (
+                                    "description",
+                                    text("Its parameters, as you would call it with. They are checked now."),
+                                ),
+                            ]),
+                        ),
+                    ]),
+                ),
                 obj([
-                    ("command", obj([("type", text("string")), ("pattern", text(CommandId::PATTERN))])),
-                    ("params", obj([("type", text("object"))])),
+                    ("command", text("project.rename_element@1")),
+                    ("params", obj([("id", text("0193a5b0-1c2d-7e3f-8a4b-0123456789ab")), ("name", text("Bore A"))])),
                 ]),
             ),
             result: filed_result,
             side_effect: "W1",
-            projection: "never",
+            projection: "exposed",
             idempotency: "none",
             effects: &[REQUEST_FILED],
-            exposure: &[],
-            human_only: false,
+            exposure: &["cli", "mcp"],
         },
     ];
     specs.into_iter().map(|d| CommandDef::from_value(def_value(d))).collect()

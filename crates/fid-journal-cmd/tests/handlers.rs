@@ -10,7 +10,7 @@ use fid_bus::error::{BusError, Code, Detail, InternalReason, ValidationReason};
 use fid_bus::handler::{
     effects_check, CancelToken, EntityId, EntityRef, Handler, HandlerCtx, SettingKey, StateView, ValidParams,
 };
-use fid_bus::policy::projection::{authorise_projection, Projected};
+use fid_bus::policy::projection::authorise_projection;
 use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, SessionId, SessionKey, SessionTable};
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
@@ -332,26 +332,23 @@ fn schemas_check_real_values() {
     assert_valid(&one, &r, "create result");
 }
 
-/// AC-3 error path: an agent calling protect over MCP gets a pending request (the
-/// projection check), never a change; a script gets policy/class_forbidden (the class
-/// check), and so does the handler if reached. AC-5 error path: a script calling the
-/// co-editing command gets policy/human_only; over MCP it is not_found/unknown_command, as if it did not exist.
+/// AC-3 and AC-5 at the bus: the projection and the class check let a person, a script and an agent
+/// through (D-072); co-editing is on the command line only, so over MCP it is
+/// not_found/unknown_command, as if it did not exist.
 #[test]
 fn ac3_ac5_projection_and_class() {
     let defs = defs();
     let protect = &defs[fid_journal::branch::PROTECT_BRANCH];
     let co = &defs[fid_journal::branch::SET_BRANCH_COEDITING];
-    assert_eq!(authorise_projection(ChannelKind::Mcp, protect).unwrap(), Projected::PendingRequest);
-    // Co-editing is not on the MCP surface at all (CLI only): an agent cannot even file it.
+    authorise_projection(ChannelKind::Mcp, protect).unwrap();
+    // Co-editing is not on the MCP surface at all (CLI only).
     let e = authorise_projection(ChannelKind::Mcp, co).unwrap_err();
     assert_eq!((e.code(), e.reason()), (Code::NotFound, "unknown_command"));
     let create = &defs[fid_journal::branch::CREATE_BRANCH];
-    assert_eq!(authorise_projection(ChannelKind::Mcp, create).unwrap(), Projected::Run);
+    authorise_projection(ChannelKind::Mcp, create).unwrap();
     let script = ctx(ChannelKind::Cli);
-    let e = authorise_class(script.principal(), protect).unwrap_err();
-    assert_eq!((e.code(), e.reason()), (Code::Policy, "class_forbidden"));
-    let e = authorise_class(script.principal(), co).unwrap_err();
-    assert_eq!((e.code(), e.reason()), (Code::Policy, "human_only"));
+    authorise_class(script.principal(), protect).unwrap();
+    authorise_class(script.principal(), co).unwrap();
     let human = ctx(ChannelKind::Gui);
     authorise_class(human.principal(), protect).unwrap();
     authorise_class(human.principal(), co).unwrap();

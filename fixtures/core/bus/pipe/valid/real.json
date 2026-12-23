@@ -653,12 +653,23 @@
   "request.file_request@1": {
    "params_schema": {
     "additionalProperties": false,
+    "examples": [
+     {
+      "command": "project.rename_element@1",
+      "params": {
+       "id": "0193a5b0-1c2d-7e3f-8a4b-0123456789ab",
+       "name": "Bore A"
+      }
+     }
+    ],
     "properties": {
      "command": {
+      "description": "The command to leave for somebody, as name@major.",
       "pattern": "^[a-z0-9]([a-z0-9_.]*[a-z0-9])?@[0-9]{1,5}$",
       "type": "string"
      },
      "params": {
+      "description": "Its parameters, as you would call it with. They are checked now.",
       "type": "object"
      }
     },
@@ -686,8 +697,14 @@
   "request.list_requests@1": {
    "params_schema": {
     "additionalProperties": false,
+    "examples": [
+     {
+      "state": "pending"
+     }
+    ],
     "properties": {
      "state": {
+      "description": "Only the requests in this state. Without it, all of them.",
       "enum": [
        "pending",
        "approved",
@@ -814,6 +831,12 @@
   "request.reject_request@1": {
    "params_schema": {
     "additionalProperties": false,
+    "examples": [
+     {
+      "reason": "Datum A is on the wrong face.",
+      "request": "0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
+     }
+    ],
     "properties": {
      "reason": {
       "description": "Why the request is rejected; untrusted text, 1 to 2000 characters.",
@@ -844,6 +867,11 @@
   "request.withdraw_request@1": {
    "params_schema": {
     "additionalProperties": false,
+    "examples": [
+     {
+      "request": "0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
+     }
+    ],
     "properties": {
      "request": {
       "description": "Request ID, a lowercase UUIDv7.",

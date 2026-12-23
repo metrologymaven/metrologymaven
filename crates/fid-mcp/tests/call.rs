@@ -81,12 +81,17 @@ impl McpBus for FakeBus {
     }
 }
 
-/// A well-behaved bus: request-only commands are filed, others run.
+/// The arguments that ask for `args` of `demo.release_plan@1`.
+fn asks(args: &str) -> CValue {
+    json(&format!(r#"{{"command":"demo.release_plan@1","params":{args}}}"#))
+}
+
+/// A well-behaved bus: a filing is filed, everything else runs.
 fn honest(call: &BusCall<'_>) -> Envelope {
     let id = call.command.as_str();
-    if id == "demo.release_plan@1" {
+    if id == "request.file_request@1" {
         Envelope { request_id: Some(rid(1).to_string()), ..Envelope::bare(id, Outcome::RequestFiled) }
-    } else if id == "demo.set_offset@1" {
+    } else if ["demo.set_offset@1", "demo.release_plan@1"].contains(&id) {
         Envelope {
             journal_entry_hash: Some(format!("sha256:{}", "cd".repeat(32))),
             ..Envelope::bare(id, Outcome::Committed)
@@ -100,17 +105,18 @@ fn fake(reply: fn(&BusCall<'_>) -> Envelope) -> FakeBus {
     FakeBus { calls: Vec::new(), reply }
 }
 
-/// AC-3: the W3 tool reaches the bus on channel `mcp` as an agent and returns `request_filed`
-/// with a request ID.
+/// AC-3: the filing reaches the bus on channel `mcp` as an agent and returns `request_filed` with
+/// a request ID. The W3 tool itself is a direct one (D-072).
 #[test]
 fn ac3_fake_bus_gets_mcp_agent_and_returns_request_filed() {
     let t = table();
-    assert_eq!(t.get("demo_release_plan").map(|(_, k)| k), Some(ToolKind::RequestOnly));
+    assert_eq!(t.get("demo_release_plan").map(|(_, k)| k), Some(ToolKind::Direct));
+    assert_eq!(t.get("request_file_request").map(|(_, k)| k), Some(ToolKind::RequestOnly));
     let session = AgentSession::new("session-1");
     assert_eq!(session.principal_kind(), PRINCIPAL_KIND);
     let mut bus = fake(honest);
-    let args = json(r#"{"plan":"P-7"}"#);
-    let env = call_tool(&t, &session, &mut bus, &mut Audit::default(), "demo_release_plan", &args).unwrap();
+    let args = asks(r#"{"plan":"P-7"}"#);
+    let env = call_tool(&t, &session, &mut bus, &mut Audit::default(), "request_file_request", &args).unwrap();
     assert_eq!(env.outcome, Outcome::RequestFiled);
     assert_eq!(env.request_id.as_deref(), Some(rid(1).to_string().as_str()));
     assert_eq!(
@@ -118,7 +124,7 @@ fn ac3_fake_bus_gets_mcp_agent_and_returns_request_filed() {
         vec![Seen {
             channel: "mcp".into(),
             principal_kind: "agent",
-            command: "demo.release_plan@1".into(),
+            command: "request.file_request@1".into(),
             params: args.clone()
         }]
     );
@@ -127,6 +133,9 @@ fn ac3_fake_bus_gets_mcp_agent_and_returns_request_filed() {
     let env = call_tool(&t, &session, &mut bus, &mut Audit::default(), "demo_set_offset", &w2).unwrap();
     assert_eq!(env.outcome, Outcome::Committed);
     assert_eq!(bus.calls[1].principal_kind, "agent");
+    let env = call_tool(&t, &session, &mut bus, &mut Audit::default(), "demo_release_plan", &json(r#"{"plan":"P"}"#))
+        .unwrap();
+    assert_eq!(env.outcome, Outcome::Committed);
 }
 
 /// Tools with no definition (A0, M1) or unknown names never reach the bus.
@@ -134,7 +143,7 @@ fn ac3_fake_bus_gets_mcp_agent_and_returns_request_filed() {
 fn unknown_tools_are_refused_before_the_bus() {
     let t = table();
     let names: Vec<&str> = t.names().collect();
-    assert_eq!(names, ["demo_release_plan", "demo_set_offset", "demo_show_plan"]);
+    assert_eq!(names, ["demo_release_plan", "demo_set_offset", "demo_show_plan", "request_file_request"]);
     let session = AgentSession::new("s");
     let mut bus = fake(honest);
     for name in ["demo_erase_disk", "demo_move_axis", "request_reject_request", "", "Demo_Show_Plan", "x\u{202e}y"] {
@@ -155,9 +164,9 @@ fn unknown_tools_are_refused_before_the_bus() {
 fn invariant_violations_are_refused() {
     let t = table();
     let session = AgentSession::new("s");
-    let args = json(r#"{"plan":"P"}"#);
+    let args = asks(r#"{"plan":"P"}"#);
     let replies: [fn(&BusCall<'_>) -> Envelope; 4] = [
-        // A request-only command that ran.
+        // A filing that ran something.
         |c| Envelope {
             journal_entry_hash: Some(format!("sha256:{}", "ab".repeat(32))),
             ..Envelope::bare(c.command.as_str(), Outcome::Committed)
@@ -171,7 +180,7 @@ fn invariant_violations_are_refused() {
     for reply in replies {
         let mut bus = fake(reply);
         let mut audit = Audit::default();
-        let e = call_tool(&t, &session, &mut bus, &mut audit, "demo_release_plan", &args).unwrap_err();
+        let e = call_tool(&t, &session, &mut bus, &mut audit, "request_file_request", &args).unwrap_err();
         assert_eq!((e.code(), e.reason()), ("internal", "invariant_violated"), "{e}");
         assert_eq!(e.envelope_code(), ErrorCode::InternalError);
         assert_eq!(audit.0.len(), 1, "{e}");
@@ -179,7 +188,7 @@ fn invariant_violations_are_refused() {
         assert_eq!(v.severity, Severity::Error);
         assert_eq!(
             (v.session.as_str(), v.tool.as_str(), v.command.as_str()),
-            ("s", "demo_release_plan", "demo.release_plan@1")
+            ("s", "request_file_request", "request.file_request@1")
         );
         assert_eq!(v.detail, e.detail());
         assert_eq!(
@@ -190,10 +199,10 @@ fn invariant_violations_are_refused() {
     // Outcomes that show nothing ran are passed on for a request-only tool, with no audit event.
     let mut audit = Audit::default();
     let mut bus = fake(|c| Envelope::failed(c.command.as_str(), ErrorCode::PolicyRefused, "no", None));
-    let env = call_tool(&t, &session, &mut bus, &mut audit, "demo_release_plan", &args).unwrap();
+    let env = call_tool(&t, &session, &mut bus, &mut audit, "request_file_request", &args).unwrap();
     assert_eq!(env.outcome, Outcome::Failed);
     let mut bus = fake(|c| Envelope::bare(c.command.as_str(), Outcome::NotRun));
-    let env = call_tool(&t, &session, &mut bus, &mut audit, "demo_release_plan", &args).unwrap();
+    let env = call_tool(&t, &session, &mut bus, &mut audit, "request_file_request", &args).unwrap();
     assert_eq!(env.outcome, Outcome::NotRun);
     assert!(audit.0.is_empty());
 }
@@ -307,9 +316,17 @@ impl McpBus for PolProjBus {
     fn invoke(&mut self, call: &BusCall<'_>) -> Envelope {
         let id = call.command.as_str();
         let ch = self.channel(call);
-        let def = self.defs.iter().find(|d| format!("{}@{}", d.id, d.major) == id).unwrap();
+        // What the pipeline does with a filing (CORE.BUS.PIPE.STAGE): the command that it asks for
+        // goes through the stages and is filed instead of run.
+        let (asked, params, ask) = if id == "request.file_request@1" {
+            let (command, params) = fid_bus::policy::projection::asked_command(call.params).unwrap();
+            (command.as_str().to_string(), params, fid_bus::Ask::File)
+        } else {
+            (id.to_string(), call.params.clone(), fid_bus::Ask::Run)
+        };
+        let def = self.defs.iter().find(|d| format!("{}@{}", d.id, d.major) == asked).unwrap();
         let view = self.book.view(HEAD);
-        let decided = authorise(&self.table, &ch, def, &ValidParams::for_tests(call.params.clone()), None, &view);
+        let decided = authorise(&self.table, &ch, def, &ValidParams::for_tests(params), ask, &view);
         let failed = |e: BusError| Envelope::failed(id, envelope_code(e.code()), &e.to_string(), Some(e.to_value()));
         let a = match decided {
             Ok(a) => a,
@@ -341,19 +358,20 @@ impl McpBus for PolProjBus {
     }
 }
 
-/// AC-3 against the real POL.PROJ: one `request.file_request@1` entry by the agent, for the
-/// W3 command, and nothing ran. The agent then lists its request with the real
+/// AC-3 against the real POL.PROJ: the W3 tool runs; a filing for it is one
+/// `request.file_request@1` entry by the agent, and nothing ran. The agent then lists its request with the real
 /// `request.list_requests@1` (real result, checked against that tool's output schema).
 #[test]
 fn ac3_pol_proj_files_a_real_pending_request() {
     let t = table();
     let session = AgentSession::new("agent-7");
     let mut bus = PolProjBus::new();
-    let env = call_tool(&t, &session, &mut bus, &mut Audit::default(), "demo_release_plan", &json(r#"{"plan":"P-7"}"#))
-        .unwrap();
+    let env =
+        call_tool(&t, &session, &mut bus, &mut Audit::default(), "request_file_request", &asks(r#"{"plan":"P-7"}"#))
+            .unwrap();
     assert_eq!(env.outcome, Outcome::RequestFiled);
     assert_eq!(env.request_id.as_deref(), Some(rid(1).to_string().as_str()));
-    assert!(bus.ran.is_empty(), "a request-only command ran: {:?}", bus.ran);
+    assert!(bus.ran.is_empty(), "a filing ran the command: {:?}", bus.ran);
     assert_eq!(bus.journal.drafts.len(), 1);
     let d = &bus.journal.drafts[0];
     assert_eq!(d.principal.kind, PrincipalKind::Agent);
@@ -384,9 +402,16 @@ fn ac3_pol_proj_files_a_real_pending_request() {
     let params = CValue::Obj([("request".to_string(), CValue::Str(rid(1).to_string()))].into_iter().collect());
     assert!(conforms(&withdraw.input_schema, &params));
     assert!(!conforms(&withdraw.input_schema, &json(r#"{"request":"x","principal":"human"}"#)));
-    // Rejecting is human-only and never on MCP; filing is internal. Neither has a tool.
-    assert!(real_tool("request.reject_request").is_none());
-    assert!(real_tool("request.file_request").is_none());
+    // Anybody may reject, and filing is the one request-only tool (D-072).
+    assert_eq!(real_tool("request.reject_request").unwrap().kind, ToolKind::Direct);
+    let file = real_tool("request.file_request").unwrap();
+    assert_eq!(file.kind, ToolKind::RequestOnly);
+    assert!(file.annotations.request_only && !file.annotations.destructive_hint && !file.annotations.read_only_hint);
+
+    let env = call_tool(&t, &session, &mut bus, &mut Audit::default(), "demo_release_plan", &json(r#"{"plan":"P-7"}"#))
+        .unwrap();
+    assert_eq!(env.outcome, Outcome::NotRun, "the stand-in runs nothing");
+    assert_eq!(bus.ran, ["demo.release_plan@1"]);
 }
 
 /// The tool of a real `request.*` command, built from its registry definition.
@@ -428,7 +453,16 @@ fn principal_claims_in_arguments_are_ignored() {
     assert_eq!(f.calls[0].principal_kind, "agent");
     assert_eq!(f.calls[0].params, args, "arguments are passed on unchanged, as parameters only");
     let mut bus = PolProjBus::new();
-    let env = call_tool(&t, &session, &mut bus, &mut Audit::default(), "demo_release_plan", &args).unwrap();
+    let CValue::Obj(p) = &args else { panic!() };
+    let asked = CValue::Obj(
+        [
+            ("command".to_string(), CValue::Str("demo.release_plan@1".into())),
+            ("params".to_string(), CValue::Obj([("plan".to_string(), p["plan"].clone())].into_iter().collect())),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let env = call_tool(&t, &session, &mut bus, &mut Audit::default(), "request_file_request", &asked).unwrap();
     assert_eq!(env.outcome, Outcome::RequestFiled, "{env:?}");
     assert!(bus.ran.is_empty());
     let records = bus.book.records();

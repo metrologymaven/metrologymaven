@@ -36,17 +36,15 @@ CLASSES = [
     ("R1", "exposed"),
     ("W1", "named"),
     ("W2", "named"),
-    ("W3", "request_only"),
-    ("X1", "request_only"),
+    ("W3", "named"),
+    ("X1", "named"),
     ("I1", "exposed"),
-    ("D1", "request_only"),
+    ("D1", "named"),
     ("M1", "none"),
     ("S1", "none"),
-    ("A0", "none"),
+    ("A0", "named"),
 ]
 CLASS_PROJ = dict(CLASSES)
-DECLARED_ORDER = {"never": 0, "request_only": 1, "exposed": 2}
-CEILING_DECLARED = {"exposed": "exposed", "named": "exposed", "request_only": "request_only", "none": "never"}
 
 
 def _jcs_norm(v):
@@ -86,17 +84,9 @@ def type_of(schema: dict) -> str:
     return "any"
 
 
-def effective_mcp_projection(side_effect: str, human_only: bool, declared: str) -> str:
-    ceiling = CLASS_PROJ[side_effect]
-    if human_only and ceiling in ("exposed", "named"):
-        ceiling = "request_only"
-    eff_decl = "request_only" if (human_only and declared == "exposed") else declared
-    c_decl = CEILING_DECLARED[ceiling]
-    if DECLARED_ORDER[eff_decl] == DECLARED_ORDER[c_decl]:
-        return ceiling
-    if eff_decl == "never":
-        return "none"
-    return "request_only"
+def effective_mcp_projection(side_effect: str, declared: str) -> str:
+    """The class says what a command does, not who may call it (D-072)."""
+    return "none" if declared == "never" else CLASS_PROJ[side_effect]
 
 
 def stamp_json_member(header_text: str, body: bytes) -> bytes:
@@ -198,17 +188,13 @@ def build_docs_tree(manifest_bytes: bytes) -> dict[str, bytes]:
         det = c["determinism"]
         human_only = bool(c.get("human_only", False))
         exposure = list(c.get("exposure", []))
-        mcp_proj = effective_mcp_projection(se, human_only, c["mcp_projection"])
+        mcp_proj = effective_mcp_projection(se, c["mcp_projection"])
 
         cli_doc = {"available": True, "name": cli_name} if "cli" in exposure else {"available": False}
         py_doc = {"available": True, "name": py_name} if "python" in exposure else {"available": False}
 
         if mcp_proj == "none" or "mcp" not in exposure:
             mcp_doc = {"available": False, "projection": "none", "reason": "class_never_on_mcp"}
-        elif human_only:
-            mcp_doc = {"available": True, "name": mcp_name, "projection": mcp_proj, "reason": "human_only"}
-        elif mcp_proj == "request_only":
-            mcp_doc = {"available": True, "name": mcp_name, "projection": "request_only", "reason": "request_only"}
         else:
             mcp_doc = {"available": True, "name": mcp_name, "projection": mcp_proj}
 

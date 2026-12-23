@@ -321,9 +321,11 @@ fn an_agent_asks_for_the_release_of_a_program_that_only_main_has() {
 
     let older = ask(&mut agent, "program.check@1", &[("program_id", id.clone())]);
     assert_eq!(older.outcome, Outcome::Failed, "the branch of the agent does not have it: {older:?}");
-    let nobody = ask(&mut agent, "program.release@1", &of(&s("01900000-0000-7000-8000-000000000001")));
+    let nobody = obj(&of(&s("01900000-0000-7000-8000-000000000001")));
+    let nobody = ask(&mut agent, FILE_REQUEST, &[("command", s("program.release@1")), ("params", nobody)]);
     assert_eq!((nobody.outcome.clone(), nobody.request_id.clone()), (Outcome::Failed, None), "{nobody:?}");
-    let filed = ask(&mut agent, "program.release@1", &of(&id));
+    let release = [("command", s("program.release@1")), ("params", obj(&of(&id)))];
+    let filed = ask(&mut agent, FILE_REQUEST, &release);
     assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
     drop((agent, window, sessions, guard));
 }

@@ -10,7 +10,7 @@ use fid_bus::handler::{
     effects_check, CancelToken, EntityId, EntityRef, Handler, HandlerCtx, HandlerError, HandlerSet, SettingKey,
     StateView, ValidParams,
 };
-use fid_bus::policy::projection::{authorise_projection, Projected};
+use fid_bus::policy::projection::authorise_projection;
 use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, SessionId, SessionKey, SessionTable};
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
@@ -382,24 +382,21 @@ fn params_schemas_check_real_values() {
     assert!(promote.evaluate(&base(&[("source_head", CValue::Str("sha256:XY".into()))]), &NoHooks).is_err());
 }
 
-/// AC-4 and AC-5 at the bus: an agent's promote over MCP becomes a pending request (and so
-/// moves no head), the W3 command is not on MCP, the request runs; the class checks refuse
-/// a script and an agent; a human passes.
+/// AC-4 and AC-5 at the bus: the projection and the class check let a person, a script and an agent
+/// through (D-072); the W3 command is on the command line only.
 #[test]
 fn ac4_ac5_projection_and_class() {
     let defs = defs();
     let promote = &defs[PROMOTE_BRANCH];
     let protected = &defs[PROMOTE_PROTECTED_BRANCH];
     let request = &defs[REQUEST_PROMOTE_BRANCH];
-    assert_eq!(authorise_projection(ChannelKind::Mcp, promote).unwrap(), Projected::PendingRequest);
+    authorise_projection(ChannelKind::Mcp, promote).unwrap();
     let e = authorise_projection(ChannelKind::Mcp, protected).unwrap_err();
     assert_eq!((e.code(), e.reason()), (Code::NotFound, "unknown_command"));
-    assert_eq!(authorise_projection(ChannelKind::Mcp, request).unwrap(), Projected::Run);
+    authorise_projection(ChannelKind::Mcp, request).unwrap();
     let script = ctx(ChannelKind::Cli);
-    let e = authorise_class(script.principal(), promote).unwrap_err();
-    assert_eq!((e.code(), e.reason()), (Code::Policy, "human_only"));
-    let e = authorise_class(script.principal(), protected).unwrap_err();
-    assert_eq!((e.code(), e.reason()), (Code::Policy, "class_forbidden"));
+    authorise_class(script.principal(), promote).unwrap();
+    authorise_class(script.principal(), protected).unwrap();
     authorise_class(ctx(ChannelKind::Mcp).principal(), request).unwrap();
     let human = ctx(ChannelKind::Gui);
     authorise_class(human.principal(), promote).unwrap();

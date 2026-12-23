@@ -21,11 +21,13 @@ Most clients have a settings file with a list of MCP servers. The name of the fi
   "mcpServers": {
     "metrology-maven": {
       "command": "fid",
-      "args": ["mcp", "--project", "root:work/housing"]
+      "args": ["mcp", "--project", "root:work/housing", "--agent-name", "my-assistant"]
     }
   }
 }
 ```
+
+Replace `my-assistant` by the name of your assistant, in small letters. The project records under that name what the assistant did, and its branches carry it.
 
 The client then offers the commands for projects, the journal, alignments and views, and those with which an agent attaches a summary to what it proposes. For a whole inspection, from import to report, with geometry, fits and results, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
 
@@ -44,7 +46,8 @@ If nothing is missing, it prints `fid mcp: headless mode (flag)` and waits for a
 ## What the agent may do
 
 - It reads the project and changes it on a branch of its own, `agent/<name>/<n>`. Your branch `main` stays as it is.
-- Releases, sending data out and commands to devices are never run for it. It can only file a request that you decide.
+- No step waits for you. Every command tells the client whether it only reads, whether it can change or take away something, and whether data leaves the computer; set in the client what it asks you first. The project records what the assistant did under its name.
+- Some commands of this version still refuse an assistant, such as adopting its work into `main`, and say so. No command moves a machine or signs in your name.
 - While the client has the project open, no other program can write to it. If you have it open for writing already, the agent can only read.
 
 ## What you can do with its work

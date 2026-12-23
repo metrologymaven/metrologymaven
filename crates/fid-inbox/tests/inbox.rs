@@ -37,10 +37,9 @@ use std::{
 use support::*;
 
 #[test]
-fn registry_exposes_read_only_review_and_request_only_rejection() {
+fn registry_exposes_the_review_and_the_rejection() {
     let defs = command_defs().unwrap();
-    use fid_bus::policy::projection::{authorise_projection, Projected};
-    assert_eq!(authorise_projection(ChannelKind::Mcp, &defs[1]).unwrap(), Projected::PendingRequest);
+    fid_bus::policy::projection::authorise_projection(ChannelKind::Mcp, &defs[1]).unwrap();
     let decls = defs.iter().map(CommandDecl::from_def).collect::<Vec<_>>();
     let (bytes, _) = fid_registry::manifest::export(&decls).unwrap();
     assert!(!bytes.is_empty());
@@ -59,7 +58,7 @@ fn registry_exposes_read_only_review_and_request_only_rejection() {
         let reject = &names.commands[1];
         assert_eq!(reject.mcp_name, "view_reject_proposal");
         assert_eq!(reject.cli_path, ["fid", "view", "reject-proposal"]);
-        assert_eq!(reject.mcp_projection.as_str(), "request_only");
+        assert_eq!(reject.mcp_projection.as_str(), "named");
         assert!(reject.human_only);
     }
     let mut handlers = HandlerSet::new();

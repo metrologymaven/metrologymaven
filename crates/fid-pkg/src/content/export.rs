@@ -62,6 +62,14 @@ fn params() -> CValue {
         ("additionalProperties", CValue::Bool(false)),
         ("properties", obj([("elements", elements), ("root", root), ("name", name), ("preview", preview)])),
         ("required", texts(&["elements", "name", "root"])),
+        (
+            "examples",
+            CValue::Arr(vec![obj([
+                ("elements", texts(&["0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"])),
+                ("name", text("bracket.fidpkg")),
+                ("root", text("root:out")),
+            ])]),
+        ),
     ])
 }
 

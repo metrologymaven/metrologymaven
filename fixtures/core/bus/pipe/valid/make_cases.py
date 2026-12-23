@@ -982,8 +982,9 @@ RID = {"type": "string", "pattern": UUID7, "description": "Request ID, a lowerca
 STATES = {"enum": ["pending", "approved", "rejected", "withdrawn"]}
 
 
-def obj_schema(required, properties):
-    return {"type": "object", "additionalProperties": False, "required": required, "properties": properties}
+def obj_schema(required, properties, example=None):
+    schema = {"type": "object", "additionalProperties": False, "required": required, "properties": properties}
+    return schema if example is None else {**schema, "examples": [example]}
 
 
 def digest_schema(d):
@@ -1032,23 +1033,32 @@ SHOW_VIEW = (
     "Present, as agent, when the result shows the agent view: the manifest of the commands an agent can see, "
     "whose digest is the digest of that view, not of the full manifest."
 )
+A_REQUEST = "0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"
+STATE_PARAM = {**STATES, "description": "Only the requests in this state. Without it, all of them."}
+ASKED = {
+    "command": {"type": "string", "pattern": CMD_ID,
+                "description": "The command to leave for somebody, as name@major."},
+    "params": {"type": "object",
+               "description": "Its parameters, as you would call it with. They are checked now."},
+}
+RENAME = {"command": "project.rename_element@1",
+          "params": {"id": "0193a5b0-1c2d-7e3f-8a4b-0123456789ab", "name": "Bore A"}}
 REAL = {
     "request.list_requests@1": {
-        "params_schema": obj_schema([], {"state": STATES}),
+        "params_schema": obj_schema([], {"state": STATE_PARAM}, {"state": "pending"}),
         "result_schema": obj_schema(["requests"], {"requests": {"type": "array", "items": RECORD}}),
     },
     "request.withdraw_request@1": {
-        "params_schema": obj_schema(["request"], {"request": RID}),
+        "params_schema": obj_schema(["request"], {"request": RID}, {"request": A_REQUEST}),
         "result_schema": obj_schema([], {}),
     },
     "request.reject_request@1": {
-        "params_schema": obj_schema(["reason", "request"], {"reason": REASON, "request": RID}),
+        "params_schema": obj_schema(["reason", "request"], {"reason": REASON, "request": RID},
+                                    {"reason": "Datum A is on the wrong face.", "request": A_REQUEST}),
         "result_schema": obj_schema([], {}),
     },
     "request.file_request@1": {
-        "params_schema": obj_schema(
-            ["command", "params"], {"command": {"type": "string", "pattern": CMD_ID}, "params": {"type": "object"}}
-        ),
+        "params_schema": obj_schema(["command", "params"], ASKED, RENAME),
         "result_schema": obj_schema(["request"], {"request": RID}),
     },
     "registry.show_manifest@1": {

@@ -1,5 +1,5 @@
-//! Spec node AUTO.MCP.SKILLS: what the emitter refuses, and what it writes for a step that only a
-//! person may carry out. The golden Skill (AC-1) is checked in `crates/fid-surface-gen/tests/skills.rs`.
+//! Spec node AUTO.MCP.SKILLS: what the emitter refuses, and what it writes for a step that
+//! only leaves a request. The golden Skill (AC-1) is checked in `crates/fid-surface-gen/tests/skills.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
@@ -8,7 +8,7 @@ use fid_mcp::skills::{emit, Skill, SkillError};
 use fid_surface::project;
 
 const PROFILE: &str = "format = \"fid.mcp-profile\"\nversion = 1\nname = \"core\"\ntitle = \"Fixture\"\n\
-                       domains = [\"demo\"]\ncommands = []\nfront_door = []\n";
+                       domains = [\"demo\", \"request\"]\ncommands = []\nfront_door = []\n";
 
 fn profile(text: &str) -> Vec<ProfileSpec> {
     vec![parse_profile_bytes("p.toml", text.as_bytes()).unwrap()]
@@ -49,18 +49,19 @@ fn ac3_a_motion_step_is_refused() {
 }
 
 #[test]
-fn ac4_a_release_step_is_a_request_to_a_person() {
+fn ac4_a_release_step_is_called_and_only_a_filing_is_a_request() {
     let text = skills(&profile(PROFILE), |m| m).unwrap().remove(0).text;
-    assert!(text.contains("3. File a request for a human with `demo_release_plan`:"), "{text}");
-    assert!(!text.contains("Call `demo_release_plan`"));
-    assert!(text.contains("a person decides on it"));
+    assert!(text.contains("3. Call `demo_release_plan`:"), "{text}");
+    assert!(text.contains("4. Leave a request with `request_file_request`:"), "{text}");
+    assert!(!text.contains("Call `request_file_request`"));
+    assert!(text.contains("somebody decides on it"));
 }
 
 #[test]
 fn a_guide_outside_its_profile_is_refused() {
     let none = skills(&profile(&PROFILE.replace("\"core\"", "\"other\"")), |m| m).unwrap_err();
     assert!(matches!(&none, SkillError::ProfileMismatch { command: None, .. }), "{none}");
-    let unserved = skills(&profile(&PROFILE.replace("[\"demo\"]", "[\"tools\"]")), |m| m).unwrap_err();
+    let unserved = skills(&profile(&PROFILE.replace("[\"demo\", \"request\"]", "[\"tools\"]")), |m| m).unwrap_err();
     assert!(matches!(&unserved, SkillError::ProfileMismatch { command: Some(_), .. }), "{unserved}");
     assert_eq!(unserved.code(), "profile_mismatch");
 }

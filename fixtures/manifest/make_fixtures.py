@@ -15,11 +15,9 @@ Pinned choices (mirrored by crates/fid-surface, stated in the PR):
 - commands are sorted by name bytes, then numeric major; errors are checked per command in that
   order: name grammar, MCP length, projection, collisions (cli, mcp, python);
   definition-level errors (invalid command name, major > 99999) come first, in manifest order;
-- a W1/W2 command declares `exposed` in the registry and projects to `named`; `human_only`
-  tightens the expected projection to `request_only` (D-031);
-- the projection is the stricter of the declaration and that class ceiling (the bus rule of
-  CORE.BUS.POL.PROJ): a declaration looser than the ceiling is `projection_mismatch`, a
-  stricter one projects to itself (`request_only`, or `never` as `none`);
+- the class says what a command does, not who may call it (D-072): M1 and S1 are `none`, and any
+  declaration but `never` on them is `projection_mismatch`; every other class is `exposed` or, if
+  it writes, `named`, also when `human_only` or declared `request_only`; `never` is `none`;
 - majors of one command share a CLI path, so CLI paths collide only across command names;
 - a Python module or function name that is a hard keyword gets one trailing underscore
   (`fiducial.import_`, function `class_`); `_vN` names are never keywords; soft keywords are
@@ -46,13 +44,17 @@ CLASSES = ["R0", "R1", "W1", "W2", "W3", "X1", "I1", "D1", "M1", "S1", "A0"]
 CLASS_PROJ = {
     "R0": "exposed", "R1": "exposed", "I1": "exposed",
     "W1": "named", "W2": "named",
+    "W3": "named", "X1": "named", "D1": "named", "A0": "named",
+    "M1": "none", "S1": "none",
+}
+# What the synthetic commands declare: as definitions written before D-072 do, which stay valid.
+OLD_DECLARED = {
+    "R0": "exposed", "R1": "exposed", "I1": "exposed", "W1": "exposed", "W2": "exposed",
     "W3": "request_only", "X1": "request_only", "D1": "request_only",
-    "M1": "none", "S1": "none", "A0": "none",
+    "M1": "never", "S1": "never", "A0": "never",
 }
 # REQ-AUTO.SURF.PROJ-009.
 DRY_RUN_CLASSES = {"W1", "W2", "W3", "X1"}
-VISIBILITY = ["exposed", "named", "request_only", "none"]  # most visible first
-DECLARED = {"exposed": "exposed", "named": "exposed", "request_only": "request_only", "none": "never"}
 PY_KEYWORDS = {
     "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else",
     "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
@@ -231,19 +233,10 @@ def reference_project(manifest_bytes):
             raise Refused("name_too_long", [cid])
         expected = CLASS_PROJ[d["side_effect"]]
         human_only = d.get("human_only", False)
-        if human_only and VISIBILITY.index(expected) < VISIBILITY.index("request_only"):
-            expected = "request_only"
-        declared = d["mcp_projection"]
-        if human_only and declared == "exposed":
-            declared = "request_only"
-        # The bus rule (CORE.BUS.POL.PROJ): the stricter of the declaration and the class
-        # ceiling. Looser than the ceiling is refused (the registry refuses it too); stricter
-        # projects to the declaration.
-        rank = {"never": 0, "request_only": 1, "exposed": 2}
-        if rank[declared] > rank[DECLARED[expected]]:
+        if d["mcp_projection"] == "never":
+            expected = "none"
+        elif expected == "none":
             raise Refused("projection_mismatch", [cid])
-        if declared != DECLARED[expected]:
-            expected = {"request_only": "request_only", "never": "none"}[declared]
         cli_path = ["fid", domain, verb.replace("_", "-")]
         key = " ".join(cli_path)
         if key in cli and cli[key][0] != name:
@@ -315,10 +308,10 @@ def min_classes():
     for c in CLASSES:
         params = RICH_PARAMS if c == "W2" else {"tolerance": {"type": "number", "x-quantity": "length", "x-unit": "um"}}
         required = ("source", "offset") if c == "W2" else ()
-        defs.append(definition(MIN_CLASS_NAMES[c], 1, c, DECLARED[CLASS_PROJ[c]], params=params, required=required,
+        defs.append(definition(MIN_CLASS_NAMES[c], 1, c, OLD_DECLARED[c], params=params, required=required,
                                description=f"Fixture definition of class {c} (µm, é)."))
     defs.append(definition("align.run_bestfit", 2, "R1", "exposed", result={"$ref": "#/$defs/alignment"}))
-    # A human_only W2 adoption command: declared exposed, tightened to request_only (D-031).
+    # A human_only W2 adoption command: named like any other W2 command (D-072).
     defs.append(definition("align.adopt_alignment", 1, "W2", "exposed", human_only=True))
     # Manifest order is (id, major) as CORE.REG.MAN exports it.
     defs.sort(key=lambda d: (d["id"].encode(), d["major"]))
@@ -333,12 +326,10 @@ def bad_projection():
 
 
 def stricter():
-    """Declarations stricter than the class ceiling, which the bus accepts (CORE.BUS.POL.PROJ:
-    the stricter of the two wins), shaped like the bus's own request commands."""
+    """Declarations stricter than the class: `never` hides the command, `request_only` restricts
+    nobody any more (D-072)."""
     return manifest([
-        # request.reject_request@1: W1, human_only, never (a person rejects; not on MCP).
         definition("request.reject_request", 1, "W1", "never", human_only=True),
-        # request.file_request@1: W1, never (written only by the bus).
         definition("request.file_request", 1, "W1", "never"),
         definition("align.preview_fit", 1, "R0", "request_only"),
         definition("align.set_datum", 1, "W2", "request_only"),
@@ -475,12 +466,9 @@ def fuzz_case(rng):
             name, major = fuzz_name(rng), rng.pick([0, 1, 1, 1, 1, 1, 2, 2, 3, 3, 10, 10, 99999, 100000])
         c = rng.pick(CLASSES)
         human_only = rng.below(7) == 0
-        expected = CLASS_PROJ[c]
-        if human_only and VISIBILITY.index(expected) < VISIBILITY.index("request_only"):
-            expected = "request_only"
-        declared = DECLARED[expected]
-        if human_only and expected == "request_only" and rng.below(2) == 0:
-            declared = "exposed"  # effective projection is still request_only
+        declared = OLD_DECLARED[c]
+        if human_only and declared == "exposed" and rng.below(2) == 0:
+            declared = "request_only"
         if rng.below(12) == 0:
             declared = rng.pick(["exposed", "request_only", "never"])
         specs.append((name, major, c, declared, human_only))
@@ -598,7 +586,7 @@ def cli_gate():
     """AUTO.CLI.GATE fixture manifest: one command of every class, one with a path and one with a
     path below the top level."""
     path = {"type": "string", "path_like": True}
-    commands = [definition(f"demo.run_{c.lower()}", 1, c, DECLARED[CLASS_PROJ[c]]) for c in CLASSES]
+    commands = [definition(f"demo.run_{c.lower()}", 1, c, OLD_DECLARED[c]) for c in CLASSES]
     return manifest(sort_defs(commands + [
         definition("demo.read_file", 1, "R0", "exposed", params={"file": path, "label": {"type": "string"}}),
         definition("demo.read_nested", 1, "R0", "exposed",

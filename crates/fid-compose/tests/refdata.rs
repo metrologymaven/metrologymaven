@@ -254,7 +254,8 @@ fn an_agent_asks_only_for_what_can_be_frozen() {
             ("result_digest", digest),
             ("select", "root:in/sel.txt"),
         ];
-        ask(&mut t, FREEZE, &params)
+        let params = obj(&params.map(|(k, v)| (k, CValue::Str(v.into()))));
+        send(&mut t, FILE_REQUEST, asked(FREEZE, params))
     };
     let before = journal_headers(&base.join("p")).len();
     for (from, digest) in [("root:in/reviewed", made_up.as_str()), ("root:in/nothing", good.as_str())] {
@@ -268,7 +269,8 @@ fn an_agent_asks_only_for_what_can_be_frozen() {
     // The same for a script and a program that nobody registered.
     for (command, key) in [("script.release@1", "script"), ("program.release@1", "program")] {
         let id = if key == "script" { "none" } else { "01900000-0000-7000-8000-000000000001" };
-        let refused = ask(&mut t, command, &[(key, id), ("expected_digest", &made_up)]);
+        let params = obj(&[(key, CValue::Str(id.into())), ("expected_digest", CValue::Str(made_up.clone()))]);
+        let refused = send(&mut t, FILE_REQUEST, asked(command, params));
         let code = refused.error.as_ref().map(|e| e.code.clone());
         assert_eq!((refused.outcome.clone(), code), (Outcome::Failed, Some(ErrorCode::NotFound)), "{refused:?}");
     }

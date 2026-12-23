@@ -148,7 +148,7 @@ impl RecordJournal for Still {
 #[derive(Default)]
 struct Steps {
     /// By kind and identity of the principal.
-    ports: BTreeMap<(&'static str, String), LocalPort>,
+    ports: BTreeMap<(&'static str, String, Option<String>), LocalPort>,
     /// The states after the last entries, by the hash of the entry.
     states: VecDeque<(Digest, Held)>,
     /// New IDs taken from the events, by sequence.
@@ -216,26 +216,38 @@ impl Replay<'_> {
             other => return Err(cannot(format!("a change of a {other} principal is not replayed"))),
         };
         let person = recorded == fid_types::PrincipalKind::Human;
-        let key = (name, identity.clone());
+        // An agent works for an account. An entry from before D-072 has only the account.
+        let account = match entry.payload.as_ref().and_then(|p| p.values.get(&Field::OnBehalfOf)) {
+            Some(CValue::Obj(o)) => match o.get("id") {
+                Some(CValue::Str(id)) => Some(id.clone()),
+                _ => return Err(cannot("for whom the entry was recorded cannot be read")),
+            },
+            _ => None,
+        };
+        let key = (name, identity.clone(), account.clone());
         if !steps.ports.contains_key(&key) {
             if steps.ports.len() >= MAX_PORTS {
                 steps.ports.clear();
             }
-            steps.ports.insert(key.clone(), self.open(kind, identity).map_err(cannot)?);
+            steps.ports.insert(key.clone(), self.open(kind, identity, account.as_deref()).map_err(cannot)?);
         }
         let port = steps.ports.get_mut(&key).ok_or_else(|| cannot("the replay has no port"))?;
         Ok((port.call(call), person, identity.clone()))
     }
 
-    fn open(&self, kind: PortKind, identity: &str) -> Result<LocalPort, BusError> {
+    fn open(&self, kind: PortKind, identity: &str, account: Option<&str>) -> Result<LocalPort, BusError> {
         let bad = |what: &str, why: String| invariant(&format!("{what}: {why}"));
-        let user = OsUser::new(identity).map_err(|e| bad("the recorded identity", format!("{e:?}")))?;
+        let user =
+            OsUser::new(account.unwrap_or(identity)).map_err(|e| bad("the recorded identity", format!("{e:?}")))?;
         let host = Arc::new(SessionHost::new(user, None, Box::new(SystemUpgradeClock))?);
         let label = SessionId::new("fid-compose/replay").map_err(|e| bad("session label", format!("{e:?}")))?;
         let bus = Arc::clone(&self.bus);
         let port = if kind == PortKind::Mcp {
-            let client = ClientId::new("replay").map_err(|e| bad("agent name", format!("{e:?}")))?;
-            host.open_agent(label, client, bus)
+            let client = |name| ClientId::new(name).map_err(|e| bad("agent name", format!("{e:?}")));
+            match account {
+                Some(_) => host.open_agent(label, client(identity)?, bus),
+                None => host.open_agent_as_account(label, client("replay")?, bus),
+            }
         } else {
             // A script: nobody has confirmed anything.
             host.open(kind, label, bus)

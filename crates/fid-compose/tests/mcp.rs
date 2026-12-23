@@ -486,10 +486,10 @@ fn an_agent_does_not_see_the_results_of_other_projects() {
     assert_eq!(send(&mut t, "project.create_group@1", obj(&[("name", s("g"))])).outcome, Outcome::Committed);
 }
 
-/// An agent asks with everything in order, and more than once, to adopt its own work into main: each
-/// call only files a request, and main stays where it is.
+/// An agent tries with everything in order, and more than once, to adopt its own work into main. The bus
+/// lets it (D-072); the promotion itself still asks for a person, says so, and main stays where it is.
 #[test]
-fn an_agent_cannot_adopt_its_own_work() {
+fn the_promotion_still_asks_for_a_person_and_says_so() {
     let base = temp_dir("mcp-adopt");
     let dir = new_project(&base);
     let script = || host(plain_host(), PortKind::Cli, roots("projects", "export", &base));
@@ -516,7 +516,7 @@ fn an_agent_cannot_adopt_its_own_work() {
         text_at(&reply, &["structuredContent", "outcome"]).unwrap()
     };
     for _ in 0..3 {
-        assert_eq!(call("journal_promote_branch"), "request_filed");
+        assert_eq!(call("journal_promote_branch"), "failed");
     }
     // Nor can this session speak for the branch of an earlier one.
     assert_eq!(call("journal_request_promote_branch"), "failed");
@@ -527,15 +527,14 @@ fn an_agent_cannot_adopt_its_own_work() {
     }
 }
 
-/// Reading timings is for a person, so a call of an agent only files a request. One that names a file
-/// outside its root is not filed either: a person would be asked to approve it.
+/// A request that names a file outside its root is not filed: somebody would be asked to approve it.
 #[test]
 fn a_request_cannot_name_a_file_outside_its_root() {
     let base = temp_dir("mcp-request-path");
     let dir = new_project(&base);
     let mut t = open(agent(&base, "claude"), OpenMode::Write);
     let before = journal_headers(&dir).len();
-    let mut ask = |file: &str| send(&mut t, "accept.import_timing@1", obj(&[("source", s(file))]));
+    let mut ask = |file: &str| send(&mut t, FILE_REQUEST, asked("accept.import_timing@1", obj(&[("source", s(file))])));
     for out in ["root:projects/../times.json", "root:projects/a/../../times.json"] {
         assert_eq!(ask(out).error.unwrap().code, ErrorCode::RootEscape, "{out}");
     }

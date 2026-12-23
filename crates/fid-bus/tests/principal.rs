@@ -414,7 +414,7 @@ fn principal_kind_is_the_one_shared_type() {
 }
 
 #[test]
-fn acting_for_is_ignored_outside_server_session_and_internal() {
+fn acting_for_is_ignored_where_no_one_is_acted_for() {
     let fx = fixture("channels.json");
     let mut table = SessionTable::new();
     for o in arr(&fx, "acting_for_ignored") {
@@ -424,6 +424,21 @@ fn acting_for_is_ignored_outside_server_session_and_internal() {
         assert_eq!(p.kind().as_str(), st(expect, "kind"), "{}", st(o, "name"));
         assert_eq!(p.id().as_str(), st(expect, "id"));
         assert_eq!(p.on_behalf_of(), None, "{}", st(o, "name"));
+    }
+}
+
+/// D-072: an agent's port names the account that it works for, and the entry has both.
+#[test]
+fn an_agent_names_the_account_it_works_for() {
+    let fx = fixture("channels.json");
+    let mut table = SessionTable::new();
+    for o in arr(&fx, "acting_for_read") {
+        let expect = ob(o, "expect");
+        let ch = channel_from(&mut table, o);
+        let p = table.derive_principal(&ch).unwrap();
+        assert_eq!((p.kind(), p.id().as_str()), (PrincipalKind::Agent, st(expect, "id")));
+        assert_eq!(p.on_behalf_of().cloned(), opt_ref(expect, "on_behalf_of"));
+        assert!(p.on_behalf_of().is_some() && p.to_draft().on_behalf_of.is_some());
     }
 }
 

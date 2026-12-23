@@ -55,7 +55,7 @@ use crate::handler::{CancelSource, CancelToken, Event, StateView};
 use crate::pipeline::{Bus, Call, CommandResult, Invocation, Stage};
 use crate::principal::{
     Channel, ChannelKind, ClientId, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, Principal,
-    PrincipalId, SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
+    PrincipalId, PrincipalRef, SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, InvalidApiError, PortKind};
 use fid_canon::CValue;
@@ -281,6 +281,7 @@ impl SessionHost {
             kind,
             os_user: self.os_user.clone(),
             client: None,
+            as_account: false,
             key,
             grant: None,
             review_branch: None,
@@ -303,6 +304,21 @@ impl SessionHost {
         let mut port = self.open(PortKind::Mcp, label, bus)?;
         if let Some(channel) = &mut port.channel {
             channel.client = Some(client);
+        }
+        Ok(port)
+    }
+
+    /// [`SessionHost::open_agent`] for an entry that a version before D-072 wrote: its principal is
+    /// the account and not the agent. Only a replay needs it.
+    pub fn open_agent_as_account(
+        self: &Arc<Self>,
+        label: SessionId,
+        client: ClientId,
+        bus: Arc<LocalBus>,
+    ) -> Result<LocalPort, ApiError> {
+        let mut port = self.open_agent(label, client, bus)?;
+        if let Some(channel) = &mut port.channel {
+            channel.as_account = true;
         }
         Ok(port)
     }
@@ -362,6 +378,8 @@ struct LocalChannel {
     os_user: OsUser,
     /// The agent name the host configured, only on a port of [`SessionHost::open_agent`].
     client: Option<ClientId>,
+    /// The principal is the account, see [`SessionHost::open_agent_as_account`].
+    as_account: bool,
     key: SessionKey,
     review_branch: Option<fid_journal::branch::BranchName>,
     grant: Option<UpgradeGrant>,
@@ -378,7 +396,16 @@ impl Channel for LocalChannel {
     }
 
     fn authenticated_identity(&self) -> Option<Identity> {
-        let mut identity = Identity::new(PrincipalId::from(&self.os_user));
+        let account = PrincipalId::from(&self.os_user);
+        let mut identity = Identity::new(account.clone());
+        // The entry of an agent names the agent, and on whose behalf it works (D-072). The name is
+        // that of its branch.
+        let client = self.client.as_ref().filter(|_| !self.as_account);
+        let name = client.and_then(|c| crate::route::reduce_client_name(c.as_str()).ok());
+        if let Some(name) = name.and_then(|n| PrincipalId::new(&n).ok()) {
+            identity.subject = name;
+            identity.acting_for = Some(PrincipalRef { kind: PrincipalKind::Human, id: account });
+        }
         identity.os_user = Some(self.os_user.clone());
         identity.client_id = self.client.clone();
         Some(identity)

@@ -1076,7 +1076,7 @@ fn dispatch(ctx: &mut LifeCtx<'_>, call: LifeCall) -> Result<LifeResult, LifeErr
 pub fn invoke_mcp(ctx: &mut LifeCtx<'_>, tool: &str, raw: &[u8]) -> Result<McpReply, LifeError> {
     let call = mcp_params(tool, raw)?;
     let def = def_for(call.verb, call.kind);
-    if def.effective_projection() != Projection::Exposed {
+    if def.mcp_projection != Projection::Exposed {
         // Validate fully before filing anything: a request a person would have to refuse is
         // never filed.
         ArtifactId::parse(call.kind, &call.artifact)?;

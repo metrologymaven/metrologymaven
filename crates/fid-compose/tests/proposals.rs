@@ -209,7 +209,7 @@ fn a_shown_request_says_that_its_text_is_from_an_agent() {
     drop(t);
     let mut t = agent(&base, "claude");
     let params = obj(&[("template", s(HIDDEN)), ("expected_digest", s("x")), ("note", s(HIDDEN))]);
-    let filed = send(&mut t, "migrate.adopt_form_map@1", params);
+    let filed = send(&mut t, FILE_REQUEST, asked("migrate.adopt_form_map@1", params));
     assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
     drop(t);
 
@@ -300,15 +300,16 @@ fn an_empty_impact_does_not_hide_other_changes() {
     assert_eq!(impact(&mut t), (none, CValue::Num(3.0)));
 }
 
-/// No request for what this program cannot run: of every command that an agent may only ask for, each has an adapter or
-/// is refused with the words for a command that does not exist. Nothing is written either way.
+/// No request for what this program cannot run: a request for a command that changes a controlled record or that was
+/// reserved for a person gets as far as the parameters, or is refused with the words for a command that does not exist
+/// if there is no adapter for it. Nothing is written either way.
 #[test]
 fn an_agent_asks_only_for_commands_that_there_are() {
     let base = temp_dir("asks-what-runs");
     new_project(&base);
     let mut t = agent(&base, "claude");
     let words = |t: &mut Track, id: &str| {
-        let e = send(t, id, obj(&[]));
+        let e = send(t, FILE_REQUEST, asked(id, obj(&[])));
         let error = e.error.unwrap_or_else(|| panic!("{id}: {:?}", e.outcome));
         (error.message.replace(id.split_once('@').unwrap().0, "<name>"), e.request_id)
     };
@@ -316,9 +317,10 @@ fn an_agent_asks_only_for_commands_that_there_are() {
     assert!(absent.0.contains("unknown command"), "{absent:?}");
     let without: Vec<&str> = fid_compose::UNWIRED.iter().map(|(id, _)| *id).collect();
     let before = journal_headers(&base.join("p")).len();
-    let (mut asked, mut refused) = (0, Vec::new());
+    let (mut filed, mut refused) = (0, Vec::new());
     for def in fid_registry_build::SOURCES.iter().flat_map(|s| (s.defs)().unwrap()) {
-        if fid_bus::policy::projection::mcp_projection(&def) != fid_registry::Projection::RequestOnly {
+        let seen = fid_bus::policy::projection::mcp_projection(&def) == fid_registry::Projection::Exposed;
+        if !seen || !(def.human_only || def.side_effect == fid_types::SideEffect::W3) {
             continue;
         }
         let id = format!("{}@{}", def.id, def.major);
@@ -327,12 +329,12 @@ fn an_agent_asks_only_for_commands_that_there_are() {
             refused.push(id);
         } else {
             // It gets as far as the parameters, of which there are none here, or is asked for without any.
-            let e = send(&mut t, &id, obj(&[("no_such_parameter", CValue::Bool(true))]));
+            let e = send(&mut t, FILE_REQUEST, asked(&id, obj(&[("no_such_parameter", CValue::Bool(true))])));
             let message = e.error.map(|e| e.message).unwrap_or_default();
             assert!(!message.is_empty() && !message.contains("unknown command"), "{id}: {message}");
-            asked += 1;
+            filed += 1;
         }
     }
-    assert!(asked > 5 && refused.contains(&"journal.supersede_record@1".to_string()), "{asked} {refused:?}");
+    assert!(filed > 5 && refused.contains(&"journal.supersede_record@1".to_string()), "{filed} {refused:?}");
     assert_eq!(journal_headers(&base.join("p")).len(), before);
 }
