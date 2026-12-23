@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid request list-requests, fid request withdraw-request, fid request reject-request]
 mcp: [request_list_requests, request_withdraw_request]
 journal: [request.file_request@1, request.withdraw_request@1, request.reject_request@1]
-updated: 2026-12-22
+updated: 2026-12-23
 ---
 
 # CORE.BUS.POL.PROJ: MCP projection, pending requests and approval
@@ -84,6 +84,7 @@ Enforces each command's MCP projection at the bus, behind the generated MCP surf
 ## Open questions
 
 - **D-072 (2026-12-22).** The requirements changed with the decision of the owner: requests are optional, and anybody may answer one. Notes below that speak of a human approver, of a `human_only` command that becomes a request, or of `policy/not_requester` tell how it was before. Egress (`CORE.BUS.POL.EGRESS`) still files the calls of agents and scripts itself; that is the next step. The request commands have no handler in the program yet, so an agent has no tool to file one there.
+- **Parameters as they were typed (2026-12-23).** A request holds its parameters with the units that were typed, and its digest is over that form. Before, 25.4 mm beside `unit: mm` was kept as 0.0254, and whoever ran the command with what the list shows got a length a thousand times too small. An approval names the same form.
 - **Requests whose parameters rule them out (REQ-010, 2026-12-22, corrected after a review).** The app names every W3 command; for no other command a handler runs before the filing. The principal stays the one who asks. A handler that allows only a person learns from `HandlerCtx::before_request` that it is asked for a person: `rdl.freeze_release` and release and deprecation of programs and scripts do. The other W3 commands (adopting an alignment, protecting or promoting a branch, supersession) refuse the agent before they look, so their requests are filed as before. Supersession has no adapter yet and is refused by REQ-011. A `precondition` is no reason: the first version refused an agent the release of its own program until a person had adopted the steps, although the adoption does not change the request. An error that says who may not is no reason either.
 
 - Pending requests do not expire; an expiry setting may be added later. A request filed against an old head is still re-validated (preconditions, conflicts) when approved.

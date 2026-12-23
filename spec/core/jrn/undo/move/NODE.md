@@ -18,7 +18,7 @@ cli: [fid journal undo, fid journal redo, fid journal show-undo-tree]
 mcp: [journal_undo, journal_redo, journal_show_undo_tree]
 journal: [journal.undo@1, journal.redo@1, journal.show_undo_tree@1]
 built_in: [fid-journal, fid-journal-cmd]
-updated: 2026-12-15
+updated: 2026-12-23
 ---
 
 # CORE.JRN.UNDO.MOVE: Undo, redo, undo tree and barriers
@@ -44,6 +44,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - **REQ-CORE.JRN.UNDO.MOVE-008** When undo or redo runs with `steps` n (1 to 100), the journal shall move n states in one `head_move` entry, refusing the whole move if any barrier lies on the path.
 - **REQ-CORE.JRN.UNDO.MOVE-009** When undo or redo without a named child counts its steps, the journal shall not count a state of a W1 command whose only effect is a file in an export root.
 - **REQ-CORE.JRN.UNDO.MOVE-010** While the head is a state that REQ-009 does not count, the journal shall take the children of the counted state before it for children of the head when redo runs.
+- **REQ-CORE.JRN.UNDO.MOVE-011** When an undo crosses the entry of a promotion, the journal shall take the head that the target had before the promotion for the state before it, and redo from there shall find the promotion among the children; of the entries that the promotion brought, only one of a W3 command shall refuse the undo.
 
 ## Acceptance criteria
 
@@ -54,6 +55,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - **AC-5** (replay) Given the journal of AC-1 and AC-2 reopened in a new session, then the undo tree and head are identical, and exact replay is `IDENTICAL`.
 - **AC-6** (MOVE-009) Given an import followed by two exports, when undo runs with one step, then the head is the state before the import; when redo runs with one step, then the head is the import.
 - **AC-7** (MOVE-010) Given an import, an undo and two exports, when redo runs with or without the import as named child, then the head moves from the second export to the import; behind a command that is no export, redo returns `nothing_to_redo`.
+- **AC-8** (MOVE-011) Given a branch with a command, a request and a command, promoted into `main`, when undo runs with one step, then `main` is at its head from before the promotion; when redo runs, then it is at the promotion; with a W3 entry on the branch the undo returns `released_record`.
 
 ## Design
 
@@ -82,6 +84,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - On the bus since 2026-12-15: the three commands are in the registry manifest, the commit stage writes the `head_move` entry (`CORE.BUS.PIPE.STAGE` REQ-014), and `fid-compose` shows the project at the new head (`AUTO.SURF.COMPOSE` REQ-024, AC-16).
 - Build (2026-12-15): the bus names the newest entry of a branch as the logical parent, whatever its kind. A session header and a principal upgrade therefore stand for the state before them in the undo tree; before, the first command after one was refused as tampered. A journal of more than 1,000,000 entries is refused with `validation/input_limit`; before, the reader stopped after 100,001 entries without saying so, and would have moved a head that was not the head. Only undo, redo and the tree have this limit: where a head is, `head_path` reads from the moves of the branch and the entries that lead to it. An entry without a state whose logical parent is no entry, or is not at the head of its branch, is refused as tampered.
 
+- **Undo of a promotion (2026-12-23).** The entry of a promotion has the source head as its logical parent, so undo went back through the steps of the source one by one: the first changed nothing, and a request among them stopped it for good. REQ-011 makes it one step. A promotion whose steps ran again (D-126) has the same rule: the state before it is the target head that it was planned at, not its last copy. Whoever writes such promotions has to give the tree that head, since the logical parent of the entry is then the last copy. A promotion into a branch without any command cannot be undone, like every first command.
 - Exports (2026-12-22): an export was `not_undoable`, so nothing before the first exported report could be undone. An export changes nothing in the project, so it is declared `head_move` and is not counted (REQ-009). Its file stays where it is, and its entry stays in the journal.
 
 ## Children
