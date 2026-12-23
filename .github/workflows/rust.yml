@@ -64,9 +64,10 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
-      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
-      # info is likely the largest part of target/ (the step "Disk space left" shows it).
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # No debug info: with line tables the disk of the Linux machine ran full (run 51255411809). A panic
+      # names its own line without them.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Room for the build
         # The whole workspace with its tests does not fit beside what GitHub installs on the machine (run
@@ -142,6 +143,9 @@ jobs:
               cargo test $DOC_CRATES --doc
             fi
           fi
+      - name: Disk space after the tests
+        if: ${{ !cancelled() }}
+        run: df -h /; du -sh target
       - name: Frame graph adapter report (VIZ.RENDER.FRAME.GRAPH AC-1)
         if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-render')
         run: cargo test -p fid-render --test frame_graph -- --show-output
