@@ -35,13 +35,14 @@ _Proposed, and built like this._ Doubts are a member `doubts` of the event besid
 
 | Doubt | When | What it says to do | Cleared by |
 |---|---|---|---|
-| `poor_fit` | More than 2 % of the points lie on a face that looks more than 30 degrees elsewhere than the scan does there, or more than 20 % are further off than 0.2 % of the size of the scan. All points count, also those that an outlier rule left out | `fid align run-prealign`, then a best-fit from there | A later best-fit that lies well |
-| `fit_not_checked` | Fewer than 50 of the points looked at show a direction: the scan is too thin for its shape. Also after an alignment was calculated again because its data have changed | Check it, or run the method again | A later best-fit that lies well |
-| `weakly_held` | The condition number of [ALN.QA.COND](../spec/aln/qa/cond/NODE.md) is above 50 | The lock that holds the motion, by name | A later best-fit that is held |
+| `poor_fit` | More than 2 % of the points lie on a face that looks more than 30 degrees elsewhere than the scan does there, or more than 20 % are further off than 0.2 % of the size of the scan. Points that an outlier rule or a largest distance left out count, too. Where the fit was to some faces only, the points nearest to other faces do not | The search, or picked points, then a best-fit from there. When the search says it: another candidate, a hint, picked points | A later best-fit that was checked and lies well, whatever was locked |
+| `fit_not_checked` | Fewer than 50 of the points looked at show a direction: the scan is too thin for its shape. Also after an alignment was calculated again because its data have changed | Check it, or run the method again | The same |
+| `weakly_held` | The condition number of [ALN.QA.COND](../spec/aln/qa/cond/NODE.md) is above 50. Or less than 5 % of the points hold a shift, and 0.2 % of the size of the scan beside the place the mean squared distance is less than 10 % larger | The lock that holds the motion, by name, in a fit that does not start from this one | A later best-fit that is held without a lock. With one, the weak place was taken over |
 | `covers_part` | Less than 40 % of the reference has a point of the scan within two voxels of the search | Check it, or give the search a hint | Nothing |
 
-- Up to some 3,000 points are looked at. The direction of the scan in a point comes from its 13 nearest points.
-- A doubt goes along to whatever takes its place from the alignment: a child, a frame, a comparison, a report.
+- At most 2,000 points are looked at, spread irregularly but always the same ones: every n-th point can hit the same face each time. The direction of the scan in a point comes from its nearest points, 13 of them, or up to 120 where a scan in lines has the next line further away.
+- A point of a narrow face seems to look where the broad face beside it does. So it counts only when most of the points around it lie on faces that look elsewhere, too.
+- A doubt goes along to whatever takes its place from the alignment: a child, a frame, a comparison, a report. That does not change when an alignment in between is deleted.
 - A run whose event has no `doubts` is of an earlier version and is replayed without them.
 - `converged_above_best` was said in half of all good fits. New runs say it only when the position passed was better by more than 1 %.
 
@@ -49,18 +50,22 @@ _Proposed, and built like this._ Doubts are a member `doubts` of the event besid
 
 Scans made up here, not measured ones: 7 parts (bracket, channel, stair, free-form, box, stepped shaft with its turn locked, plate of 1.5 mm), 3,000 to 30,000 points, 1 to 50 µm of noise. "Wrong" is a point further from its true place than 1.5 % of the size of the part.
 
-**Best-fit from a given place, 1,344 runs.** 55 were refused and 3 did not settle; of the others 995 were right and 291 wrong.
+**Best-fit from a given place, 1,344 runs.** 55 were refused and 3 did not settle; of the others 994 were right and 292 wrong. All of it can be repeated with `crates/fid-align/tests/doubt_rates.rs`.
 
-| | Runs | `poor_fit` |
-|---|---|---|
-| Right: whole, with a dent of 0.3 % or 1 % of the size, a warp of 0.4 %, wear, a hole, one side only, 30 % or a corner of the part | 933 | **0** |
-| Right in place, but 5 % of the points belong to something else (a table) | 62 | 62. The fit is pulled off by up to 1.4 % of the size, so this is meant |
-| Wrong | 291 | 198; 11 more have `fit_not_checked` |
-| Wrong and no doubt | | 82 |
+| | Runs | `poor_fit` | `weakly_held` | `fit_not_checked` |
+|---|---|---|---|---|
+| Right: whole, with a dent of 0.3 % or a bump of 1 % of the size, a warp of 0.4 %, wear, a hole, one side only, 30 % or a corner of the part | 933 | **0** | 24 | 66 |
+| Right in place, but 5 % of the points belong to something else (a table). The fit is pulled off by up to 1.4 % of the size, so this is meant | 61 | 59 | 2 | 2 |
+| Wrong | 292 | 198 | 6 | 12 |
+| Wrong and no doubt at all | 82 | | | |
 
 Of those 82, 71 are on the box, the plate and the shaft, which fit perfectly after half a turn or in other places. The other 11 are the channel: half a turn puts a groove 1.2 mm deep on the wrong side, which 3 to 10 % of the points show, no more than a hollow in a warped part. In all of them the answer says that nobody looked for other places (`other_poses.state` is `not_searched`), and names the search.
 
-63 right fits have `fit_not_checked`, all of them on the plate with 3,000 to 8,000 points, which are not close enough together for a sheet of 1.5 mm.
+The 24 weak ones are the thin plate with a warp or a bump that is larger than the distance tried beside the place. The unchecked ones are nearly all the same plate with 3,000 to 8,000 points, which are not close enough together for a sheet of 1.5 mm.
+
+**Dents and bumps** of -0.6 to +0.6 mm, 4 to 12 mm in radius, on a block with a step, 3,000 and 12,000 points, both metrics: all 72 fits end `ok` without a doubt.
+
+**Thin plates** of 1.4 to 1.8 mm, 600 to 6,000 points from above or from all sides, starts up to 1.5 mm off sideways: all 108 fits to a mesh are right to 40 µm. The case of two scans of such a plate that settled 0.3 to 0.6 mm off sideways is one of scan to scan and was not repeated here.
 
 **Search, then best-fit, 210 runs** with 5,000 points, always from the first position of the search, 42 each of whole, with a hole, 30 %, a corner, and with 5 % of foreign points: 11 were refused, 107 right and 92 wrong. **None of the 92 is without a doubt:** 76 have `fits_another_way`, 39 `covers_part`, 29 `poor_fit`, 14 `fit_not_checked`, some several. Of the 39 wrong ones among the scans of a piece every one has `covers_part`. So have 30 of the 34 right ones, because it says what is there and not that the place is wrong. Of the 54 right ones of whole scans and those with a hole none has `poor_fit`.
 

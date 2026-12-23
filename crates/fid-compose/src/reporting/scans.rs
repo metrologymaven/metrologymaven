@@ -36,18 +36,24 @@ pub(super) fn length(metres: f64) -> Result<String, BusError> {
 pub(super) enum Open {
     Deleted,
     Outdated,
+    /// Its 3-2-1 is of a version that could put the origin elsewhere.
+    OldOrigin,
     Unfollowed,
 }
 
 impl Open {
-    const ALL: [Self; 3] = [Self::Deleted, Self::Outdated, Self::Unfollowed];
+    const ALL: [Self; 4] = [Self::Deleted, Self::Outdated, Self::OldOrigin, Self::Unfollowed];
 
     /// All that is open about a comparison in the alignment `id`. "identity" stands for none.
     fn of(id: &str, behind: Option<&Behind>) -> Vec<Self> {
         let Some(behind) = behind else {
             return if id == "identity" { vec![] } else { vec![Self::Unfollowed] };
         };
-        let found = [(behind.deleted, Self::Deleted), (!behind.current && !behind.deleted, Self::Outdated)];
+        let found = [
+            (behind.deleted, Self::Deleted),
+            (!behind.current && !behind.deleted, Self::Outdated),
+            (behind.old_origin, Self::OldOrigin),
+        ];
         found.into_iter().filter(|(is, _)| *is).map(|(_, open)| open).collect()
     }
 
@@ -68,6 +74,12 @@ impl Open {
             (Self::Outdated, false) => format!(
                 "Scan comparisons {of} are outdated: their alignments, or what went into them, have changed since. \
                  Do not use the deviations; compare again."
+            ),
+            (Self::OldOrigin, one) => format!(
+                "The origin of {} of scan comparison{} {of} can be wrong by centimetres: an earlier version of the \
+                 program calculated the 3-2-1. Run the 3-2-1 again and compare again.",
+                if one { "the alignment" } else { "the alignments" },
+                if one { "" } else { "s" },
             ),
             (Self::Unfollowed, true) => format!(
                 "This project does not follow what became of the alignment of scan comparison {of}: it can have \
@@ -110,6 +122,15 @@ fn doubt(code: &str) -> String {
         fid_align::doubts::WEAKLY_HELD => {
             "The points hardly hold the part in one direction, so its position in that direction says little."
                 .to_owned()
+        }
+        fid_align::doubts::UNSURE_ORIGIN => {
+            "Its origin hangs on elements that hardly fix it, so it can be far from where it should be.".to_owned()
+        }
+        fid_align::doubts::UNSURE_DIRECTION => {
+            "One of its elements could as well look the other way, which would turn the part round.".to_owned()
+        }
+        fid_align::doubts::PLACE_IGNORED => {
+            "Its origin is beside one of its elements, which gives a direction only.".to_owned()
         }
         fid_align::doubts::COVERS_PART => {
             "The scan covers a small part of the reference, which can fit in several places.".to_owned()
@@ -276,7 +297,11 @@ pub(super) fn read(
             _ => None,
         };
         let doubts = doubts.into_iter().flatten().filter_map(|w| if let Str(w) = w { Some(w.clone()) } else { None });
-        let applied = Applied { behind: behind.remove(id), doubts: doubts.collect() };
+        let mut applied = Applied { behind: behind.remove(id), doubts: doubts.collect() };
+        let old = fid_align::OLD_321_ORIGIN;
+        if applied.behind.as_ref().is_some_and(|b| b.old_origin) && !applied.doubts.iter().any(|d| d == old) {
+            applied.doubts.push(old.to_owned());
+        }
         let mut said = facts(actual, field, elements, tree, &applied)?;
         // Right below the name of the scan, before any number.
         if let Some(what) = remark(actual) {
@@ -317,6 +342,7 @@ mod tests {
             changed_by: agent.then(|| ("qa-1".to_owned(), true)),
             current,
             deleted: false,
+            old_origin: false,
         };
         let from = ["scan", "a", "b", "c", "d"].map(str::to_owned);
         assert_eq!(
@@ -363,6 +389,7 @@ mod tests {
             changed_by: None,
             current,
             deleted,
+            old_origin: false,
         };
         assert_eq!(Open::of("identity", None), []);
         assert_eq!(Open::of(ID, None), [Open::Unfollowed]);

@@ -316,8 +316,14 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     ]);
     result.extend(super::nearness(out.rest(), out.advice()));
     if let Some(looked) = looked {
-        let doubts = [crate::doubts::of_fit(&looked), crate::doubts::of_hold(out.diagnostics())];
-        result.insert("doubts".into(), V::Arr(doubts.into_iter().flatten().collect()));
+        let mut doubts: Vec<V> = crate::doubts::of_fit(&looked, "fit").into_iter().collect();
+        let hold = crate::doubts::of_hold(out.diagnostics());
+        // A shift that is locked needs no points, and in the wrong place nothing can be said about one.
+        let shifts = |v: &V| matches!(v, V::Str(s) if s.starts_with('t'));
+        let locked = matches!(call.p.get("dof_locks"), Some(V::Arr(l)) if l.iter().any(shifts));
+        let asked = !locked && looked.poor() != Some(true);
+        doubts.extend(hold.or_else(|| crate::doubts::of_slide(&looked).filter(|_| asked)));
+        result.insert("doubts".into(), V::Arr(doubts));
     }
     Ok(Solved {
         algorithm: out.algorithm_id(),

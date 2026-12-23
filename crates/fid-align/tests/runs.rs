@@ -153,7 +153,7 @@ fn exact_replay_restore_and_reports_on_demand() {
     let written: Vec<u8> = live.journal().iter().flat_map(|e| common::unnamed(e)).collect();
     assert_eq!(
         fid_canon::digest_bytes(&written).to_string(),
-        "sha256:663835c3ca6f805a14d7e8828a06ba13a71255515c0b4863270d8b2bd1626655"
+        "sha256:df9000c561b2d42b206dcb04a800171da2051a995d3b245285fe1034c2f5671b"
     );
     assert_eq!(restored.journal(), live.journal());
     assert!(restored.reports.is_empty());
@@ -207,7 +207,11 @@ fn a_project_of_an_earlier_version_opens() {
             Err(e) => {
                 let V::Str(why) = &e.detail else { panic!("{e:?}") };
                 assert_eq!(e.code, "algorithm_changed");
-                assert!(a.algorithm().to_string().ends_with("@1.0.0") && why.contains("@1.1.0"), "{why}");
+                assert!(
+                    a.algorithm().to_string().ends_with("@1.0.0")
+                        && (why.contains("@1.1.0") || why.contains("classic@1.2.0")),
+                    "{why}"
+                );
                 refused += 1;
             }
         }
@@ -265,6 +269,8 @@ fn an_old_321_says_that_its_origin_can_be_wrong() {
     let gone = format!(r#"{{"alignment":"{elements}","mode":"re_parent"}}"#);
     w.execute("align.delete_alignment@1", None, &parse(gone.as_bytes()).unwrap()).unwrap();
     assert!(w.has_old_origin(key(0x60)) && w.frame_doubt(key(0x61)).old_origin);
+    // A comparison that was made in the deleted one asks for it still.
+    assert!(w.had_old_origin(elements) && !w.had_old_origin(points) && w.had_old_origin(key(0x61)));
 }
 
 /// A changed input outdates what was solved with it and what hangs below; a recompute solves both again
@@ -474,4 +480,91 @@ fn the_sign_of_a_fitted_direction_does_not_flip_a_321() {
             assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-8), "{a:?} {b:?}");
         }
     }
+}
+
+/// A 3-2-1 can always be built from three elements that do not run the same way, and is not always what was meant.
+#[test]
+fn a_321_says_what_is_doubtful_about_it() {
+    let run = |of: [&FittedFeature; 3], more: &str| {
+        let mut s = Sources::default();
+        for (n, feature) in of.into_iter().enumerate() {
+            let digest = fid_types::Digest::from([n as u8 + 1; 32]);
+            s.features.insert(key(n as u8 + 1), Feature { digest, feature: feature.clone(), extent: None });
+        }
+        let p = format!(r#"{{"primary":"{}","secondary":"{}","tertiary":"{}"{more}}}"#, key(1), key(2), key(3));
+        let mut w = Workspace::default();
+        let made = w.run_solver(RUN_321, Some(key(7)), &json(&p), &s, ACTOR)?;
+        let mut again = Workspace::default();
+        again.replay_run(&w.journal()[0], &s).unwrap();
+        assert_eq!(again.journal(), w.journal());
+        let V::Arr(doubts) = at(&made, "doubts") else { panic!() };
+        let said: Vec<(String, String)> = doubts
+            .iter()
+            .map(|d| match (at(d, "code"), at(d, "text")) {
+                (V::Str(c), V::Str(t)) => (c.clone(), t.clone()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let origin: P3 = {
+            let V::Arr(o) = at(&made, "origin_world") else { panic!() };
+            std::array::from_fn(|k| if let V::Num(x) = o[k] { x } else { panic!() })
+        };
+        Ok::<_, fid_align::workspace::EditError>((said, origin, *w.model.get(&key(7)).unwrap().transform()))
+    };
+    let plane = |p: P3, n: P3| {
+        let l = n.iter().map(|x| x * x).sum::<f64>().sqrt();
+        FittedFeature::Plane { p, n: n.map(|x| x / l) }
+    };
+    let top = plane([0.04, 0.02, 0.006], [0., 0., 1.]);
+    let front = plane([0.03, 0., 0.003], [0., 1., 0.]);
+    let end = plane([0.08, 0.02, 0.003], [1., 0., 0.]);
+    let (said, origin, _) = run([&top, &front, &end], "").unwrap();
+    assert!(said.is_empty() && (0..3).all(|k| (origin[k] - [0.08, 0., 0.006][k]).abs() < 1e-15), "{said:?} {origin:?}");
+
+    // The back taken for the end by mistake: it runs along the front but for 0.2 degrees.
+    let back = plane([0.04, 0.03, 0.003], [0.0035, 1., 0.]);
+    let (said, origin, _) = run([&top, &front, &back], "").unwrap();
+    assert!(origin[0] > 5.0);
+    assert!(said.len() == 2 && said.iter().all(|s| s.0 == "unsure_origin"), "{said:?}");
+    assert!(
+        said[0].1.contains("tertiary") && said[0].1.contains("286 times") && said[1].1.contains("mm from"),
+        "{said:?}"
+    );
+
+    // Elements whose place is not used.
+    let bore = FittedFeature::Cylinder { p: [0.05, 0.02, 0.003], d: [0., 0., 1.], r: 0.004 };
+    let (said, ..) = run([&bore, &front, &top], "").unwrap();
+    assert!(
+        said.len() == 1 && said[0].0 == "place_ignored" && said[0].1.contains("20.000 mm beside the secondary"),
+        "{said:?}"
+    );
+    let middle = plane([0.03, 0.02, 0.003], [0., 1., 0.]);
+    assert!(run([&bore, &middle, &top], "").unwrap().0.is_empty(), "the plane goes through the axis");
+    let hole = FittedFeature::Circle3 { c: [0.05, 0.02, 0.006], n: [0., 0., 1.], r: 0.004 };
+    let (said, ..) = run([&hole, &front, &end], "").unwrap();
+    assert!(said.len() == 1 && said[0].0 == "place_ignored" && said[0].1.contains("primary element"), "{said:?}");
+
+    // A line that passes the open direction: the origin is where both are nearest, and the gap is said.
+    let edge = FittedFeature::Line3 { p: [0.08, 0.02, 0.0055], d: [0., 1., 0.] };
+    let (said, origin, _) = run([&top, &front, &edge], "").unwrap();
+    assert!(
+        (origin[0] - 0.08).abs() < 1e-15 && said.len() == 1 && said[0].1.contains("0.500 mm"),
+        "{said:?} {origin:?}"
+    );
+
+    // At 45 degrees between two axes a tilt of a millionth decides which way a plane looks, unless the call says it.
+    let slope = |tilt: f64| plane([0.03, 0., 0.003], [1., -1. + tilt, 0.]);
+    let [a, b] = [1e-6, -1e-6].map(|t| run([&top, &slope(t), &end], "").unwrap());
+    assert!(a.0.iter().chain(&b.0).all(|s| s.0 == "unsure_direction" && s.1.contains("--secondary-direction")));
+    assert!(
+        (a.2.apply_point(&[0.; 3]).unwrap()[0] - b.2.apply_point(&[0.; 3]).unwrap()[0]).abs() > 1e-2,
+        "turned round"
+    );
+    let looks = r#","secondary_direction":[1,-1,0]"#;
+    let [a, b] = [1e-6, -1e-6].map(|t| run([&top, &slope(t), &end], looks).unwrap());
+    assert!(a.0.is_empty() && b.0.is_empty());
+    let (p, q) = (a.2.apply_point(&[0.; 3]).unwrap(), b.2.apply_point(&[0.; 3]).unwrap());
+    assert!((0..3).all(|k| (p[k] - q[k]).abs() < 1e-6), "{p:?} {q:?}");
+    let e = run([&top, &slope(0.0), &end], r#","secondary_direction":[1,1,0]"#).unwrap_err();
+    assert!(e.code == "invalid_params" && format!("{e:?}").contains("secondary_direction"), "{e:?}");
 }

@@ -482,12 +482,13 @@ fn moving_up_changes_no_mark() {
     let below = json(&format!(r#"{{{},"parent":"{}"}}"#, find(BESTFIT_CMD), key(2)));
     w.run_solver(BESTFIT_CMD, Some(key(3)), &below, &s, ACTOR).unwrap();
     matrix(&mut w, 4, "\"5\"", Some(2));
+    // The fit has too few points to tell whether they lie on the right faces, so that it clears nothing (D-131).
     let marks = |w: &Workspace| [3, 4].map(|n| (w.is_coarse(key(n)), w.is_poor_fit(key(n))));
-    assert_eq!(marks(&w), [(false, false), (true, true)]);
+    assert_eq!(marks(&w), [(false, true), (true, true)]);
     w.execute("align.delete_alignment@1", None, &delete(2, "re_parent")).unwrap();
-    assert_eq!(marks(&w), [(false, false), (true, true)], "below the search itself");
+    assert_eq!(marks(&w), [(false, true), (true, true)], "below the search itself");
     w.execute("align.delete_alignment@1", None, &delete(1, "re_parent")).unwrap();
-    assert_eq!(marks(&w), [(false, false), (true, true)], "below nothing");
+    assert_eq!(marks(&w), [(false, true), (true, true)], "below nothing");
 }
 
 /// The data behind a pose are those that had a part in it. A full fit takes nothing from its parent.

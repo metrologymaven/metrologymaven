@@ -856,3 +856,47 @@ fn the_guide_to_the_first_program_works_as_written() {
     assert_eq!((worked, refused), (9, 8));
     assert!(pc.base.join("work/bracket.pdf").exists() && pc.base.join("work/part1.dfq").exists());
 }
+
+/// A comparison of a project that an earlier version made (commit ae4b3fc4a): its 3-2-1 has the origin where the faces
+/// were probed, 24 and 20 mm from the corner, and nothing in the record of that time says so. Read today, it does.
+#[test]
+fn a_comparison_in_an_old_321_says_that_its_origin_can_be_wrong() {
+    fn copy(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            let to = to.join(entry.file_name());
+            match entry.file_type().unwrap().is_dir() {
+                true => copy(&entry.path(), &to),
+                false => drop(std::fs::copy(entry.path(), to).unwrap()),
+            }
+        }
+    }
+    let pc = Computer::new("old-321");
+    let recorded = "../../fixtures/aln/model/recorded/project-ae4b3fc4a";
+    std::fs::remove_dir_all(pc.base.join("work/p")).unwrap();
+    copy(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(recorded), &pc.base.join("work/p"));
+    let bins = || {
+        let bins = ["compare", "surface-bin", "--field", "7b848c16-6ac8-5078-8810-166d35773d6c", "--bands", "0,1"];
+        let CValue::Obj(made) = pc.done(&bins) else { panic!("an object") };
+        made.get("alignment_warnings").cloned()
+    };
+    let said = Some(CValue::Arr(vec![CValue::Str("old_321_origin".into())]));
+    assert_eq!(bins(), said);
+    let shown = |name: &str| {
+        let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Old"]);
+        let name = format!("{name}.html");
+        let report = text(&made, &["report_id"]);
+        pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", &name]);
+        html_texts(&std::fs::read_to_string(pc.base.join("out").join(name)).unwrap()).join(" ")
+    };
+    let first = "The origin of the alignment of scan comparison 1 can be wrong by centimetres";
+    let now = shown("now");
+    let at = now.find(first);
+    assert!(at.is_some() && at < now.find("Scan comparison 1 of 1"), "{now}");
+    assert!(now.contains("3-2-1 alignment of version 1.0.0"), "{now}");
+    // Also when the alignment itself is gone.
+    pc.done(&["align", "delete-alignment", "--alignment", "01a2a0c3-cac3-70b2-9406-1dd3a036c214"]);
+    assert_eq!(bins(), said);
+    let gone = shown("gone");
+    assert!(gone.contains("was deleted") && gone.contains(first), "{gone}");
+}

@@ -111,6 +111,13 @@
         "poor_fit": {
           "type": "boolean"
         },
+        "doubts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "What else is doubtful: weakly_held, covers_part or fit_not_checked."
+        },
         "warnings": {
           "type": "array",
           "items": {

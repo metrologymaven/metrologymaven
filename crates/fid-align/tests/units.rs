@@ -185,10 +185,10 @@ fn nominal_points_in_another_unit_are_refused() {
     for command in [ITERATIVE, VECTOR] {
         run(command, 1.0, "").unwrap();
         run(command, 1000.0, r#","unit":"mm""#).unwrap();
-        for (factor, more) in [(1000.0, ""), (1.0, r#","unit":"mm""#), (1.0 / 0.0254, "")] {
+        for (factor, more, other) in [(1000.0, "", "mm"), (1.0, r#","unit":"mm""#, "m"), (1.0 / 0.0254, "", "mm")] {
             let e = run(command, factor, more).unwrap_err();
             assert_eq!(e.code, "unit_mismatch", "{command} {factor} {more}");
-            assert!(format!("{e:?}").contains("--unit mm"));
+            assert!(format!("{e:?}").contains(&format!("`--unit {other}`")), "{e:?}");
         }
         let e = run(command, 1.0, r#","search_length":"70mm""#).unwrap_err();
         assert!(e.code == "invalid_params" && format!("{e:?}").contains("--unit mm"), "{e:?}");

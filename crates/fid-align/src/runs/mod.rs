@@ -594,6 +594,11 @@ impl Workspace {
         Ok(out)
     }
 
+    /// The doubts of [`crate::doubts::CARRIED`] that `key` has.
+    pub(crate) fn carried(&self, key: Uuid) -> impl Iterator<Item = &'static str> + '_ {
+        crate::doubts::CARRIED.into_iter().filter(move |c| self.has_doubt(key, c))
+    }
+
     /// What a list shows of `key` besides the element itself.
     fn listed(&self, key: Uuid) -> Vec<(String, V)> {
         let run = self.runs.get(&key);
@@ -608,6 +613,7 @@ impl Workspace {
             ("coarse".into(), V::Bool(self.is_coarse(key))),
             ("poor_fit".into(), V::Bool(self.is_poor_fit(key))),
             ("fits_another_way".into(), V::Bool(self.fits_another_way(key))),
+            ("doubts".into(), V::Arr(self.carried(key).map(text).collect())),
             ("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null)),
             ("rms_m".into(), figure(&["rms_m"])),
             ("max_abs_m".into(), figure(&["max_abs_m"])),
@@ -869,8 +875,10 @@ impl Workspace {
                 result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings"));
             }
             // Nobody has looked at the new place.
-            if let Some(judged) = stage.judged.get_mut(&item.id) {
-                *judged = vec![crate::doubts::solved_again()];
+            if stage.runs.get(&item.id).is_some_and(|r| r.0 == BESTFIT_CMD || r.0 == PREALIGN_CMD) {
+                let judged = stage.judged.entry(item.id).or_default();
+                judged.retain(|d| crate::doubts::code(d) == crate::doubts::COVERS_PART);
+                judged.push(crate::doubts::solved_again());
             }
             // Neither are the other poses of a search.
             stage.remember(item.id);

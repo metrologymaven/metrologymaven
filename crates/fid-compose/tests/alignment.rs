@@ -947,9 +947,10 @@ fn a_comparison_is_made_in_the_active_alignment() {
             let more = ["--max-distance", "5 mm", "--max-angle", "180 deg", "--alignment", alignment];
             at(&ran(&base, &[&argv[..], &more].concat()), &["report", "alignment", "warnings"]).clone()
         };
-        assert_eq!(warned(&scan, &fine), V::Arr(vec![]));
+        // It has some hundred points only, too few to tell whether it lies on the right faces.
+        assert_eq!(warned(&scan, &fine), V::Arr(vec![s("fit_not_checked")]));
         let second = self::given(&base, "second part", &points[..20]);
-        assert_eq!(warned(&second, &fine), V::Arr(vec![s("actual_not_an_input")]));
+        assert_eq!(warned(&second, &fine), V::Arr(vec![s("fit_not_checked"), s("actual_not_an_input")]));
         // A quick pick is a rough place, and every result in it says so, the bins too (ALN.PRE.PAIRS REQ-006).
         let quick = done(&base, "align.run_pick_pairs@1", &[("pairs", pairs.clone()), ("preset", s("quick"))]);
         let quick = text_at(&quick, &["alignment"]).unwrap();
@@ -970,7 +971,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let argv = ["align", "create-frame", "--name", "taken", "--mode", "from_alignment", "--source", &cut];
         let made_frame = ran(&base, &argv);
         assert_eq!(at(&made_frame, &["status"]), &s("not_converged"));
-        assert_eq!(at(&made_frame, &["warnings"]), &V::Arr(vec![s("alignment_not_usable")]));
+        assert_eq!(at(&made_frame, &["warnings"]), &V::Arr(vec![s("alignment_not_usable"), s("fit_not_checked")]));
         let taken = text_at(&made_frame, &["id"]).unwrap();
         // The figures of the run say themselves that they are not those of a finished fit.
         for read in ["get-residuals", "get-diagnostics"] {

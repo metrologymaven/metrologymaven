@@ -280,3 +280,181 @@ fn what_nobody_checked_is_said() {
     w.recompute(&[key(1)], Arc::new(project(part(), &moved))).unwrap();
     assert!(w.has_doubt(key(0x10), NOT_CHECKED));
 }
+
+/// A plate with a corner cut off, so that nothing maps it onto itself.
+fn plate(t: f64) -> Surface {
+    let p = [[0.0, 0.0], [0.1, 0.0], [0.1, 0.045], [0.08, 0.06], [0.0, 0.06]];
+    let n = 5u64;
+    let v: Vec<P3> = [0.0, t].iter().flat_map(|z| p.iter().map(|q| [q[0], q[1], *z])).collect();
+    let mut f: Vec<[u64; 3]> = vec![];
+    for i in 1..4u64 {
+        f.push([0, i + 1, i]);
+        f.push([n, n + i, n + i + 1]);
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        f.push([i, j, j + n]);
+        f.push([i, j + n, i + n]);
+    }
+    surface(&v, &f)
+}
+/// A block with a step.
+fn step() -> Surface {
+    let p = [[0.0, 0.0], [0.08, 0.0], [0.08, 0.012], [0.05, 0.012], [0.05, 0.03], [0.0, 0.03]];
+    let n = 6u64;
+    let d = 0.05;
+    let v: Vec<P3> = [0.0, d].iter().flat_map(|y| p.iter().map(|q| [q[0], *y, q[1]])).collect();
+    let mut f: Vec<[u64; 3]> = vec![];
+    for t in [[0u64, 1, 2], [0, 2, 3], [0, 3, 5], [3, 4, 5]] {
+        f.push(t);
+        f.push([t[0] + n, t[2] + n, t[1] + n]);
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        f.push([i, j + n, j]);
+        f.push([i, i + n, j + n]);
+    }
+    surface(&v, &f)
+}
+
+/// Dents and bumps are what people scan for. The fit settles there, and nothing is said against it.
+#[test]
+fn a_dent_or_a_bump_of_any_size_lets_the_fit_settle() {
+    let points = scan(&step(), 3000, 7, 1e-5);
+    for by in [-6e-4, -4.5e-4, -2e-4, 3.5e-4, 4.5e-4] {
+        let dent = |p: &P3| {
+            let d = ((p[0] - 0.025).powi(2) + (p[1] - 0.02).powi(2)).sqrt() / 0.008;
+            let deep = if p[2] > 0.0299 && d < 1.0 { by * (1.0 - d * d) } else { 0.0 };
+            [p[0] + 5e-4, p[1] - 4e-4, p[2] + deep + 6e-4]
+        };
+        let moved: Vec<P3> = points.iter().map(dent).collect();
+        for metric in ["point_to_plane", "point_to_point"] {
+            let more = format!(r#","metric":"{metric}""#);
+            let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, &more, &project(step(), &moved));
+            assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{by} {metric}");
+        }
+    }
+}
+
+/// A thin plate from above: its few points on the narrow sides seem to look up, as those around them do, and are in the
+/// right place all the same. Without them and on a warped plate, nothing holds the part sideways.
+#[test]
+fn a_thin_plate_is_no_poor_fit_and_says_when_it_can_slide() {
+    let all = scan(&plate(0.0016), 8000, 8, 5e-6);
+    let above: Vec<P3> = all.iter().filter(|p| p[2] > 8e-4).take(600).copied().collect();
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(plate(0.0016), &above));
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]));
+    let warp = |p: &P3| [p[0], p[1], p[2] + 2e-4 * (p[0] / 0.05 - 1.0).powi(2)];
+    let mut few: Vec<P3> = all.iter().filter(|p| p[2] > 0.00158).map(warp).collect();
+    few.extend(all.iter().filter(|p| p[2] < 0.0015 && p[2] > 1e-4).take(20).map(warp));
+    let s = project(plate(0.0016), &few);
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &s);
+    assert_eq!(codes(&made), [WEAKLY_HELD], "{made:?}");
+    let said = string(&list(&made, "doubts")[0], "text");
+    assert!(said.contains("shift along (") && said.contains("fits about as well"), "{said}");
+    let locked = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, r#","dof_locks":["tx","ty"]"#, &s);
+    assert_eq!(codes(&locked), Vec::<&str>::new());
+}
+
+/// Scans in lines, as of a touch probe that is drawn over the part: the points of one line show no direction, and those
+/// next to it do.
+#[test]
+fn a_scan_in_lines_is_no_poor_fit() {
+    let mut points = Vec::new();
+    let mut c = Cursor::new(Address { seed: 11, stream: 3 }, 0);
+    for line in 0..60 {
+        for i in 0..400 {
+            let (x, y) = (0.0502 + 0.0001 * f64::from(i % 290), 0.0005 + 0.0008 * f64::from(line));
+            let off = 2e-6 * (2.0 * c.uniform_f64() - 1.0);
+            points.push([x, y, 0.012 + off]);
+            points.push([x - 0.0495, y, 0.03 + off]);
+            points.push([0.08 + off, y, 0.0119 * f64::from(i) / 400.0]);
+            points.push([x, off, 0.0119 * f64::from(line) / 60.0]);
+        }
+    }
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, "", &project(step(), &points));
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{made:?}");
+}
+
+/// A fit to some faces is judged by the points that lie on them.
+#[test]
+fn a_fit_to_some_faces_is_not_judged_by_the_others() {
+    let part = part();
+    let points = scan(&part, 6000, 12, 1e-5);
+    let top: Vec<String> = (0..part.mesh.triangle_count())
+        .filter(|t| {
+            part.mesh
+                .triangles()
+                .nth(*t as usize)
+                .unwrap()
+                .iter()
+                .all(|v| part.mesh.vertices().point(*v).unwrap()[2] > 1e-3)
+        })
+        .map(|t| t.to_string())
+        .collect();
+    let s = project(part, &points);
+    let more = format!(r#","scope":"local","reference_selection":[{}],"max_corr_distance":0.0005"#, top.join(","));
+    let made = run(&mut Workspace::default(), BESTFIT_CMD, 0x10, &more, &s);
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec![]), "{made:?}");
+}
+
+/// What a doubt goes along to does not depend on which of the alignments are still in the project.
+#[test]
+fn a_doubt_follows_the_place_and_nothing_else() {
+    let points = scan(&shaft(100), 4000, 3, 1e-5);
+    let s = project(shaft(100), &points);
+    let below = |k: u8| format!(r#","parent":"{}""#, key(k));
+    let edit = |w: &mut Workspace, command: &str, k: Option<Uuid>, p: String| {
+        w.execute(command, k, &parse(p.as_bytes()).unwrap()).unwrap();
+    };
+    let unit = r#"{"form":"matrix4","order":"row_major","direction":"data_to_reference","length_unit":"mm","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}"#;
+    let mut w = Workspace::default();
+    // A weak turn that a lock took over stays weak, also for a frame when the alignment between is gone.
+    run(&mut w, BESTFIT_CMD, 0x10, "", &s);
+    run(&mut w, BESTFIT_CMD, 0x11, &format!(r#"{},"dof_locks":["rx"]"#, below(0x10)), &s);
+    edit(
+        &mut w,
+        "align.create_frame@1",
+        Some(key(0x20)),
+        format!(r#"{{"name":"f","mode":"from_alignment","source":"{}"}}"#, key(0x11)),
+    );
+    assert!(w.has_doubt(key(0x11), WEAKLY_HELD) && w.has_doubt(key(0x20), WEAKLY_HELD));
+    edit(&mut w, "align.delete_alignment@1", None, format!(r#"{{"alignment":"{}"}}"#, key(0x11)));
+    assert!(w.has_doubt(key(0x20), WEAKLY_HELD));
+
+    // The scan is 5 mm off, and the fit from there with a lock finds the place: that clears the poor start.
+    let far: Vec<P3> = scan(&part(), 4000, 1, 1e-5).iter().map(half_turn).collect();
+    let far = project(part(), &far);
+    let mut w = Workspace::default();
+    run(&mut w, BESTFIT_CMD, 0x10, "", &far);
+    let mut turned = Workspace::default();
+    std::mem::swap(&mut turned, &mut w);
+    let place = r#"{"form":"matrix4","order":"row_major","direction":"data_to_reference","length_unit":"mm","matrix":[-1,0,0,101.6,0,-1,0,76.2,0,0,1,0,0,0,0,1]}"#;
+    turned.run_solver(SET_MATRIX, Some(key(0x30)), &parse(place.as_bytes()).unwrap(), &far, ACTOR).unwrap();
+    let good = run(&mut turned, BESTFIT_CMD, 0x31, &below(0x30), &far);
+    assert_eq!(codes(&good), Vec::<&str>::new());
+
+    // Below something else it has the doubts of that, and keeps them when that is deleted under it.
+    turned.run_solver(SET_MATRIX, Some(key(0x32)), &parse(unit.as_bytes()).unwrap(), &far, ACTOR).unwrap();
+    edit(
+        &mut turned,
+        "align.set_parent@1",
+        None,
+        format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(0x31), key(0x32)),
+    );
+    assert!(!turned.is_poor_fit(key(0x31)));
+    edit(
+        &mut turned,
+        "align.set_parent@1",
+        None,
+        format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(0x31), key(0x10)),
+    );
+    assert!(turned.is_poor_fit(key(0x31)));
+    edit(
+        &mut turned,
+        "align.delete_alignment@1",
+        None,
+        format!(r#"{{"alignment":"{}","mode":"re_parent"}}"#, key(0x10)),
+    );
+    assert!(turned.is_poor_fit(key(0x31)));
+}

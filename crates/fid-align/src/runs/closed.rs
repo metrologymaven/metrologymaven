@@ -5,11 +5,14 @@ use super::{relative, rigid, Call, Solved};
 use crate::{
     element::{obj, transform_value, PrincipalKind},
     matrix, pairs, rps321,
-    workspace::{missing, text, EditError, Fields, R},
+    rps_run::sense_is_unsure,
+    workspace::{missing, text, vector, EditError, Fields, R},
     AlignmentStatus, ElementRef, ParamSet, Transform,
 };
 use fid_align_solve::constr::LockFrameRef;
-use fid_align_solve::{MATRIX_ALGORITHM_ID, PAIRS_ALGORITHM_ID, RPS321_ALGORITHM_ID, SIMILARITY_ALGORITHM_ID};
+use fid_align_solve::{
+    Hold321, RpsElement, MATRIX_ALGORITHM_ID, PAIRS_ALGORITHM_ID, RPS321_ALGORITHM_ID, SIMILARITY_ALGORITHM_ID,
+};
 use fid_canon::CValue as V;
 
 /// The principal goes into the provenance of the alignment, never into a solution.
@@ -19,6 +22,110 @@ const LOCKS: &str = "locks of this run";
 
 fn refused(code: &str, message: &str) -> EditError {
     EditError::with(code, text(message))
+}
+
+const ROLES: [&str; 3] = ["primary", "secondary", "tertiary"];
+
+/// The direction of an element, when it has one.
+fn facing(e: &RpsElement) -> Option<[f64; 3]> {
+    match *e {
+        RpsElement::Plane { normal: d, .. }
+        | RpsElement::Line { direction: d, .. }
+        | RpsElement::Cylinder { axis: d, .. }
+        | RpsElement::Cone { axis: d, .. }
+        | RpsElement::Circle { normal: d, .. } => Some(d),
+        RpsElement::Point { .. } | RpsElement::Sphere { .. } => None,
+    }
+}
+/// A point of an element: of a plane or an axis, one in the middle of what was probed.
+fn place(e: &RpsElement) -> [f64; 3] {
+    match *e {
+        RpsElement::Plane { point: p, .. }
+        | RpsElement::Line { point: p, .. }
+        | RpsElement::Cylinder { point: p, .. }
+        | RpsElement::Cone { point: p, .. }
+        | RpsElement::Circle { center: p, .. }
+        | RpsElement::Point { position: p }
+        | RpsElement::Sphere { center: p } => p,
+    }
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn length(a: [f64; 3]) -> f64 {
+    fid_num::f::sqrt(dot(a, a)).unwrap_or(f64::INFINITY)
+}
+fn from_to(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+}
+fn said_nothing(role: &str) -> EditError {
+    let why = format!("{role}_direction lies across the direction of the element and does not say which way it looks");
+    EditError::said("invalid_params", &why)
+}
+/// `e`, whose direction is `d`, looking to the side of `to`; `None` when that is more than 60 degrees from it.
+fn turned_to(e: RpsElement, d: [f64; 3], to: [f64; 3]) -> Option<RpsElement> {
+    let along = dot(d, to);
+    if along.abs() < 0.5 * length(d) * length(to) || along == 0.0 {
+        return None;
+    }
+    let turn = |d: [f64; 3]| if along < 0.0 { d.map(|x| if x == 0.0 { 0.0 } else { -x }) } else { d };
+    Some(match e {
+        RpsElement::Plane { point, normal } => RpsElement::Plane { point, normal: turn(normal) },
+        RpsElement::Line { point, direction } => RpsElement::Line { point, direction: turn(direction) },
+        RpsElement::Cylinder { point, axis } => RpsElement::Cylinder { point, axis: turn(axis) },
+        RpsElement::Cone { point, axis } => RpsElement::Cone { point, axis: turn(axis) },
+        RpsElement::Circle { center, normal } => RpsElement::Circle { center, normal: turn(normal) },
+        other => other,
+    })
+}
+
+/// What is doubtful about the origin of a 3-2-1.
+fn origin_doubts(hold: &Hold321, origin: [f64; 3], of: [Option<&RpsElement>; 3]) -> Vec<V> {
+    /// The sine of 10 degrees: from there on an error of an element counts six times.
+    const FLAT: f64 = 0.173_648_177_666_930_33;
+    /// The origin lies so many times further from all elements than they do from each other.
+    const FAR: f64 = 5.0;
+    /// Below this a line that misses, or a place that is not used, makes no difference to anybody.
+    const LEAST: f64 = 1e-5;
+    let [Some(first), Some(second), Some(third)] = of else { return Vec::new() };
+    let mut out = Vec::new();
+    for (sine, one, other) in [(hold.secondary_sine, 1, "primary one"), (hold.tertiary_sine, 2, "others")] {
+        if sine < FLAT {
+            out.push(crate::doubts::of_angle([ROLES[one], other], 1.0 / sine));
+        }
+    }
+    let at = [place(first), place(second), place(third)];
+    let between = |a: usize, b: usize| length(from_to(at[a], at[b]));
+    let wide = between(0, 1).max(between(1, 2)).max(between(0, 2));
+    let near = at.iter().map(|p| length(from_to(*p, origin))).fold(f64::INFINITY, f64::min);
+    if wide > 0.0 && near > FAR * wide {
+        out.push(crate::doubts::of_far_origin(near));
+    }
+    if hold.gap_m > LEAST {
+        out.push(crate::doubts::of_gap(hold.gap_m));
+    }
+    // What people take for the place of the origin, and is not.
+    let beside = |e: &RpsElement| {
+        let to = from_to(place(e), origin);
+        match *e {
+            RpsElement::Plane { normal, .. } => dot(to, normal).abs(),
+            RpsElement::Line { direction: d, .. }
+            | RpsElement::Cylinder { axis: d, .. }
+            | RpsElement::Cone { axis: d, .. } => {
+                let along = dot(to, d);
+                length([to[0] - along * d[0], to[1] - along * d[1], to[2] - along * d[2]])
+            }
+            _ => length(to),
+        }
+    };
+    let axis = matches!(first, RpsElement::Line { .. } | RpsElement::Cylinder { .. } | RpsElement::Cone { .. });
+    let ignored = match first {
+        RpsElement::Circle { .. } => Some((ROLES[0], beside(first))),
+        _ if axis => Some((ROLES[1], beside(second))),
+        _ => None,
+    };
+    out.extend(ignored.filter(|(_, by)| *by > LEAST).map(|(role, by)| crate::doubts::of_ignored(role, by)));
+    out
 }
 
 /// Where the origin of a 3-2-1 comes from, in words: a drawing can mean another reading. See
@@ -63,15 +170,31 @@ fn centre(element: Option<&fid_align_solve::RpsElement>) -> &'static str {
 
 pub(super) fn run_321(call: &Call<'_>) -> R<Solved> {
     let fail = |e: rps321::Run321Error| refused(e.code(), &e.to_string());
-    let params = rps321::parse_params_value(&V::Obj(call.p.clone()), NOBODY.0, NOBODY.1).map_err(fail)?;
+    let mut p = call.p.clone();
+    let looks = [p.remove("primary_direction"), p.remove("secondary_direction")];
+    let looks = [looks[0].as_ref().map(vector).transpose()?, looks[1].as_ref().map(vector).transpose()?];
+    let params = rps321::parse_params_value(&V::Obj(p), NOBODY.0, NOBODY.1).map_err(fail)?;
+    if looks.iter().any(Option::is_some) && !matches!(params.mode, rps321::Run321Mode::Elements { .. }) {
+        return Err(refused("bad_params", "a direction belongs to an element, and three points have none"));
+    }
+    let mut unsure = Vec::new();
     let mut inputs: Vec<ElementRef> = Vec::new();
     let mut elements = rps321::Rps321Elements::new();
     if let rps321::Run321Mode::Elements { primary, secondary, tertiary } = &params.mode {
-        for name in [primary, secondary, tertiary] {
+        for (role, name) in ROLES.into_iter().zip([primary, secondary, tertiary]) {
             let key = crate::element::parse_id(name).ok_or_else(missing)?;
             let missing = || EditError::with("element_missing", text(name));
             let (digest, element) = call.sources.rps_element(&key).ok_or_else(missing)?;
-            let element = element.ok_or_else(|| EditError::with("element_unsupported", text(name)))?;
+            let mut element = element.ok_or_else(|| EditError::with("element_unsupported", text(name)))?;
+            let looks = ROLES.iter().position(|r| *r == role).and_then(|k| looks.get(k).copied().flatten());
+            match (facing(&element), looks) {
+                (Some(d), Some(l)) => element = turned_to(element, d, l).ok_or_else(|| said_nothing(role))?,
+                // The axis of a cone has a sense of its own, and only these two roles give a direction.
+                (Some(d), None) if role != ROLES[2] && !matches!(element, RpsElement::Cone { .. }) => {
+                    unsure.extend(sense_is_unsure(d).then(|| crate::doubts::of_sense(role)));
+                }
+                _ => {}
+            }
             elements.insert(name, element).map_err(fail)?;
             if !inputs.iter().any(|r| r.id == key) {
                 inputs.push(ElementRef { id: key, digest });
@@ -86,6 +209,12 @@ pub(super) fn run_321(call: &Call<'_>) -> R<Solved> {
     ]);
     if call.judged {
         result.insert("origin_from".into(), text(&origin_from(&elements, &params.mode)));
+        let mut doubts = unsure;
+        if let rps321::Run321Mode::Elements { primary, secondary, tertiary } = &params.mode {
+            let of = [primary, secondary, tertiary].map(|name| elements.get(name));
+            doubts.extend(origin_doubts(&solution.hold, solution.origin_world, of));
+        }
+        result.insert("doubts".into(), V::Arr(doubts));
     }
     Ok(Solved {
         algorithm: RPS321_ALGORITHM_ID,
@@ -189,7 +318,6 @@ pub(super) fn point_pairs(call: &Call<'_>) -> R<Solved> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use fid_align_solve::RpsElement;
 
     #[test]
     fn a_321_says_where_its_origin_comes_from() {

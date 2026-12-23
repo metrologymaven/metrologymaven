@@ -36,11 +36,19 @@ pub(crate) struct Past {
     /// The alignments that have a part in where it is: the one a fit started from, one whose place it kept or was
     /// given on top of, and those it was put below later. For a frame what it was taken from and what it hangs on.
     follows: Vec<Uuid>,
+    /// Those it was put below later and that its place contains for good, because they were deleted since.
+    placed: Vec<Uuid>,
+    /// The one it was put below later and still hangs on.
+    below: Option<Uuid>,
+    /// Some of its place is that of what it follows: a lock, a direction that nothing fixes, a given matrix.
+    keeps: bool,
     /// What the search found, for a search. `Some(None)` when its list is not known any more.
     search: Option<Option<Search>>,
     warnings: Vec<String>,
     /// The doubts, when the run was judged.
     doubts: Option<Vec<V>>,
+    /// See [`Workspace::has_old_origin`], as it was when this was last placed.
+    old_origin: bool,
 }
 
 /// Another position that a search found.
@@ -80,6 +88,24 @@ pub enum OtherPoses {
     NotSearched,
     /// The project does not know how the alignment was made.
     NotStated,
+}
+
+impl Past {
+    /// All that has a part in where it is.
+    fn all(&self) -> impl Iterator<Item = &Uuid> {
+        self.follows.iter().chain(&self.placed).chain(&self.below)
+    }
+    /// Whether the doubt `code` of what it follows does not hold for it.
+    fn clears(&self, code: &str) -> bool {
+        let Some(own) = self.doubts.as_ref().filter(|_| self.search.is_none()) else { return false };
+        let checked = !own.iter().any(|d| doubts::code(d) == doubts::NOT_CHECKED);
+        match code {
+            POOR_FIT | doubts::NOT_CHECKED => checked,
+            doubts::COVERS_PART => false,
+            // A fit that found all of its place itself does not hang on them any more.
+            _ => checked && !self.keeps,
+        }
+    }
 }
 
 impl Search {
@@ -196,23 +222,54 @@ impl Workspace {
         let follows = parent.filter(|_| search.is_none() && (starts || self.keeps_its_parent(key)));
         // When it runs again, what moved it since still has a part in its place.
         let follows = self.past.get(&key).map_or_else(|| follows.into_iter().collect(), |p| p.follows.clone());
-        self.past.insert(key, Past { follows, search, warnings, doubts: self.judged.get(&key).cloned() });
+        let old_origin = self.has_old_origin(key);
+        let (placed, below) = self.past.get(&key).map_or_else(Default::default, |p| (p.placed.clone(), p.below));
+        let (keeps, doubts) = (self.keeps_its_parent(key), self.judged.get(&key).cloned());
+        self.past.insert(key, Past { follows, placed, below, keeps, search, warnings, doubts, old_origin });
     }
 
     /// The same for a frame that was taken from or hangs on `follows`.
     pub(crate) fn remember_frame(&mut self, key: Uuid, follows: impl IntoIterator<Item = Uuid>) {
-        self.past.insert(
-            key,
-            Past { follows: follows.into_iter().collect(), search: None, warnings: Vec::new(), doubts: None },
-        );
+        let follows: Vec<Uuid> = follows.into_iter().collect();
+        let old_origin = follows.iter().any(|k| self.had_old_origin(*k));
+        let past = Past {
+            follows,
+            placed: Vec::new(),
+            below: None,
+            keeps: true,
+            search: None,
+            warnings: Vec::new(),
+            doubts: None,
+            old_origin,
+        };
+        self.past.insert(key, past);
     }
 
     /// `key` was put below another parent, which places it now.
     pub(crate) fn remember_move(&mut self, key: Uuid) {
         let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
-        if let (Some(past), Some(parent)) = (self.past.get_mut(&key), parent) {
-            past.follows.push(parent);
+        let below = parent.filter(|_| self.was_moved(key));
+        let old = self.has_old_origin(key);
+        if let Some(past) = self.past.get_mut(&key) {
+            past.below = below;
+            past.old_origin = old;
         }
+    }
+
+    /// What `key` hangs on is deleted, and `key` stays where it is.
+    pub(crate) fn remember_lift(&mut self, key: Uuid) {
+        if let Some(past) = self.past.get_mut(&key) {
+            past.placed.extend(past.below.take());
+        }
+    }
+
+    /// [`Workspace::has_old_origin`], also of an alignment or a frame that was deleted since.
+    pub fn had_old_origin(&self, key: Uuid) -> bool {
+        if self.model.get(&key).is_some() {
+            return self.has_old_origin(key);
+        }
+        let frame = self.frame(key).is_some() && self.frame_doubt(key).old_origin;
+        frame || self.past.get(&key).is_some_and(|p| p.old_origin)
     }
 
     /// `key` and all that has a part in where it is, from the last back to the first.
@@ -221,17 +278,17 @@ impl Workspace {
         while let Some(k) = next.pop_front() {
             if let Some(past) = self.past.get(&k).filter(|_| seen.insert(k)) {
                 out.push((k, past));
-                next.extend(&past.follows);
+                next.extend(past.all());
             }
         }
         out
     }
 
     /// Whether `key`, an alignment or a frame, has the doubt `code`: its own, or that of something it takes its place from.
-    /// A best-fit that was judged and lies well clears a poor fit before it, and one that is held well a weak one.
+    /// A best-fit that was judged and lies well clears a poor fit before it, whatever was locked, because the whole scan
+    /// was looked at. One that is held well clears a weak one, unless a lock took that direction over from it.
     /// Nothing clears the others.
     pub fn has_doubt(&self, key: Uuid, code: &str) -> bool {
-        let clears = [POOR_FIT, doubts::WEAKLY_HELD, doubts::NOT_CHECKED].contains(&code);
         let (mut next, mut seen) = (vec![key], BTreeSet::new());
         while let Some(k) = next.pop() {
             let Some(past) = self.past.get(&k).filter(|_| seen.insert(k)) else { continue };
@@ -239,10 +296,8 @@ impl Workspace {
             if own || past.warnings.iter().any(|w| w == code) {
                 return true;
             }
-            // Where locks or a move keep some of the place, what is there stays doubtful.
-            let judged =
-                past.doubts.is_some() && past.search.is_none() && !self.keeps_its_parent(k) && !self.was_moved(k);
-            if !(clears && judged) {
+            next.extend(past.placed.iter().chain(&past.below));
+            if !past.clears(code) {
                 next.extend(&past.follows);
             }
         }
@@ -298,6 +353,10 @@ impl Workspace {
         };
         let old = self.has_old_origin(key).then_some((crate::OLD_321_ORIGIN, key));
         let said = behind.iter().flat_map(|(k, p)| p.warnings.iter().map(move |w| (w.as_str(), *k)));
+        // A run that was judged says it there, with its figures.
+        let judged = |k: &Uuid| self.past.get(k).and_then(|p| p.doubts.as_ref());
+        let twice = |c: &str, k: &Uuid| judged(k).into_iter().flatten().any(|d| doubts::code(d) == c);
+        let said = said.filter(|(code, k)| !twice(code, k));
         let said = said.filter(|(code, _)| *code != POOR_FIT || self.has_doubt(key, POOR_FIT));
         let another = found.filter(|(_, s)| s.is_some_and(Search::another)).map(|(k, _)| (FITS_ANOTHER_WAY, k));
         let doubts = behind.iter().flat_map(|(k, p)| p.doubts.iter().flatten().map(move |d| (d, *k)));

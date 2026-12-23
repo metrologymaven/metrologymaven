@@ -20,7 +20,30 @@ pub const WEAKLY_HELD: &str = "weakly_held";
 pub const COVERS_PART: &str = "covers_part";
 
 /// The doubts that a frame and a comparison show besides `poor_fit`.
-pub const CARRIED: [&str; 3] = [WEAKLY_HELD, COVERS_PART, NOT_CHECKED];
+pub const CARRIED: [&str; 6] = [WEAKLY_HELD, COVERS_PART, NOT_CHECKED, UNSURE_ORIGIN, UNSURE_DIRECTION, PLACE_IGNORED];
+
+/// The origin of a 3-2-1 hangs on elements that hardly fix it: nearly parallel ones, or a line that misses the others.
+pub const UNSURE_ORIGIN: &str = "unsure_origin";
+/// The direction of an element of a 3-2-1 could as well have come out the other way round.
+pub const UNSURE_DIRECTION: &str = "unsure_direction";
+/// A 3-2-1 has an element that gives less of the origin than people expect.
+pub const PLACE_IGNORED: &str = "place_ignored";
+
+pub(crate) fn of_angle([role, other]: [&str; 2], factor: f64) -> V {
+    obj([("code", text(UNSURE_ORIGIN)), ("factor", V::Num(factor)), ("role", text(role)), ("other", text(other))])
+}
+pub(crate) fn of_far_origin(by: f64) -> V {
+    obj([("code", text(UNSURE_ORIGIN)), ("far_m", V::Num(by))])
+}
+pub(crate) fn of_gap(by: f64) -> V {
+    obj([("code", text(UNSURE_ORIGIN)), ("gap_m", V::Num(by))])
+}
+pub(crate) fn of_sense(role: &str) -> V {
+    obj([("code", text(UNSURE_DIRECTION)), ("role", text(role))])
+}
+pub(crate) fn of_ignored(role: &str, by: f64) -> V {
+    obj([("code", text(PLACE_IGNORED)), ("role", text(role)), ("beside_m", V::Num(by))])
+}
 
 /// The condition number from which on a motion is weakly held (D-131). `[unverified]`: parts with edges have 2 to 40, a
 /// shaft whose turn only the facets of its mesh hold has some two thirds of their number. With 64 facets it cannot be told
@@ -30,7 +53,7 @@ const WEAK: f64 = 50.0;
 const PART: f64 = 0.4;
 
 /// The doubt about how a scan lies on its reference, if there is one.
-pub(crate) fn of_fit(f: &Fitted) -> Option<V> {
+pub(crate) fn of_fit(f: &Fitted, by: &str) -> Option<V> {
     let code = match f.poor() {
         Some(false) => return None,
         Some(true) => POOR_FIT,
@@ -38,6 +61,7 @@ pub(crate) fn of_fit(f: &Fitted) -> Option<V> {
     };
     Some(obj([
         ("code", text(code)),
+        ("by", text(by)),
         ("turned_part", V::Num(f.turned)),
         ("far_part", V::Num(f.far)),
         ("rms_m", V::Num(f.rms_m)),
@@ -70,6 +94,20 @@ pub(crate) fn of_hold(d: &AlignmentDiagnostics) -> Option<V> {
     ]))
 }
 
+/// The same for a shift that hardly any point holds. The condition number takes the pairs of points for right; this asks
+/// whether a place beside fits about as well.
+pub(crate) fn of_slide(f: &Fitted) -> Option<V> {
+    let l = f.slides()?;
+    let [x, y, z] = l.direction;
+    Some(obj([
+        ("code", text(WEAKLY_HELD)),
+        ("weakest", text(&format!("shift along ({x:.2}, {y:.2}, {z:.2})"))),
+        ("holding_part", V::Num(l.share)),
+        ("beside_m", V::Num(f.beside_m())),
+        ("lock", V::Null),
+    ]))
+}
+
 /// The doubt about a scan that covers the part `covered` of its reference, if that is little.
 pub(crate) fn of_cover(covered: f64) -> Option<V> {
     (covered < PART).then(|| obj([("code", text(COVERS_PART)), ("covered_part", V::Num(covered))]))
@@ -87,11 +125,21 @@ pub fn words(doubt: &Fields) -> Option<String> {
         _ => None,
     };
     Some(match said("code")? {
+        POOR_FIT if said("by") == Some("search") => format!(
+            "The scan does not lie on its reference in the position that was taken: {} of the points are on a face that \
+             looks elsewhere, {} are far from it, and the distances are {:.3} mm in the mean (RMS). Take another one of \
+             `candidates` with `--candidate-index`, say with `--up` and `--up-tolerance` what you know, or start from \
+             points that you pick, with `fid align run-pick-pairs`. If the scan has things in it that are no part of \
+             the part, remove them first",
+            part("turned_part"),
+            part("far_part"),
+            1e3 * num("rms_m")
+        ),
         POOR_FIT => format!(
             "The scan does not lie on its reference as a scan of this part would: {} of the points are on a face that \
              looks elsewhere, {} are far from it, and the distances are {:.3} mm in the mean (RMS). The fit has settled, \
-             but probably in the wrong place. Find the place with `fid align run-prealign`, and start the best-fit from \
-             that with `--parent`. If the scan has things in it that are no part of the part, remove them first",
+             but probably in the wrong place. Find the place with `fid align run-prealign`, with a mesh as the reference, \
+             or with `fid align run-pick-pairs`, and start the best-fit from that with `--parent`. If the scan has things in it that are no part of the part, remove them first",
             part("turned_part"),
             part("far_part"),
             1e3 * num("rms_m")
@@ -107,14 +155,58 @@ pub fn words(doubt: &Fields) -> Option<String> {
         WEAKLY_HELD => {
             let lock = said("lock").map_or_else(
                 || "Add points that hold it, or lock a direction with `--dof-locks`".to_string(),
-                |l| format!("If it has no meaning for this part, lock it with `--dof-locks {l}`; else add points that hold it"),
+                |l| format!("If it has no meaning for this part, lock it with `--dof-locks {l}` in a fit that does not start from this one; else add points that hold it"),
             );
+            if doubt.contains_key("beside_m") {
+                return Some(format!(
+                    "Only {:.1} % of the points hold the {}, and {:.2} mm beside this place the scan fits about as well, so \
+                     the position in that direction says little. {lock}",
+                    100.0 * num("holding_part"),
+                    said("weakest").unwrap_or("part"),
+                    1e3 * num("beside_m")
+                ));
+            }
             format!(
                 "The points hardly hold one motion, the {}: a small error of the points moves the part a lot in it, so \
                  that its value says little. {lock}",
                 said("weakest").unwrap_or("weakest one")
             )
         }
+        UNSURE_ORIGIN if doubt.contains_key("factor") => format!(
+            "The {} element is nearly parallel to the {}, so that an error of the points counts {:.0} times in the \
+             origin. Check that it is the right element, or take one that lies across",
+            said("role").unwrap_or("tertiary"),
+            said("other").unwrap_or("others"),
+            num("factor")
+        ),
+        UNSURE_ORIGIN if doubt.contains_key("gap_m") => format!(
+            "The line of the tertiary element does not meet the place that the others leave open, it passes at {:.3} mm. \
+             The origin is where the two are nearest. Check that it is the right element",
+            1e3 * num("gap_m")
+        ),
+        UNSURE_ORIGIN => format!(
+            "The origin is {:.1} mm from the nearest of the elements, much further than they are from each other. Check \
+             that each has the right role",
+            1e3 * num("far_m")
+        ),
+        UNSURE_DIRECTION => {
+            let role = said("role").unwrap_or("primary");
+            format!(
+                "The {role} element looks as much to one side as to the other, so the same element measured on the next \
+                 part can come out the other way round, with the part turned by 180 degrees. Say which way it looks \
+                 with `--{role}-direction`"
+            )
+        }
+        PLACE_IGNORED => format!(
+            "The origin is {:.3} mm beside the {} element: {}. If the origin belongs there, give the elements other roles",
+            1e3 * num("beside_m"),
+            said("role").unwrap_or("secondary"),
+            if said("role") == Some("primary") {
+                "a circle as the primary one gives a direction and a height, not its centre"
+            } else {
+                "below a primary axis the secondary one gives a direction, not a place"
+            }
+        ),
         COVERS_PART => format!(
             "The scan covers about {} of its reference only. A piece of a part often fits in several places, and the \
              search can have missed the right one. Check the position yourself, or say with `--up` and `--up-tolerance` \

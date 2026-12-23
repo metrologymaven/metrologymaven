@@ -14,7 +14,7 @@ use fid_geo_frame::{Rigid, Transform};
 use fid_geo_index::PointIndex;
 use fid_geo_types::{FrameRef, PointSet};
 use fid_num::la::{sym_eig, Mat};
-use std::sync::atomic::AtomicBool;
+use std::{collections::BTreeSet, sync::atomic::AtomicBool};
 
 fn refused(code: &str, message: &str) -> EditError {
     EditError::with(code, text(message))
@@ -22,7 +22,13 @@ fn refused(code: &str, message: &str) -> EditError {
 
 /// Points that are looked at.
 const LOOKED_AT: u64 = 2_000;
-const NEIGHBOURS: usize = 13;
+/// The golden ratio as a 64-bit fraction: its multiples are spread evenly and repeat no rhythm.
+const SCATTER: u64 = 0x9E37_79B9_7F4A_7C15;
+/// The nearest points that show how the scan looks. On a scan in lines the next ones all lie on one line and show
+/// nothing, so more are asked until the next line is among them.
+const NEIGHBOURS: [usize; 3] = [13, 40, 120];
+/// They lie on one line when they are this much narrower than long.
+const NARROW: f64 = 0.3;
 /// The neighbours lie in a plane when they are this much flatter than wide.
 const FLAT: f64 = 0.1;
 
@@ -36,6 +42,24 @@ const TURNED_POOR: f64 = 0.02;
 const FAR_POOR: f64 = 0.2;
 /// Fewer points with a direction of their own do not tell.
 const FEWEST: usize = 50;
+
+/// Points that seem to look elsewhere whose neighbours are asked, too.
+const ASKED: usize = 100;
+/// A direction that less than this part of the points holds is tried beside the place, too.
+const LITTLE: f64 = 0.05;
+
+/// The place has to be better than one beside it by this in the mean squared distance.
+const CLEARLY: f64 = 1.1;
+
+/// A direction in which few points hold the scan, and how the place compares with one beside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loose {
+    pub direction: [f64; 3],
+    /// The part of the points that hold it.
+    pub share: f64,
+    /// The mean squared distance beside the place, by [`FAR`] of the size of the scan, over that in the place.
+    pub gain: f64,
+}
 
 /// What was found.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,9 +77,12 @@ pub struct Fitted {
     pub size_m: f64,
     /// The scatter of the points against their neighbours, the median.
     pub noise_m: f64,
+    /// The direction that is held worst of those that few points hold.
+    pub loose: Option<Loose>,
 }
 
-/// Looks at the points `of` of `cloud`, all without it, where `pose` puts them on the faces `patches` of `target`.
+/// Looks at the points `of` of `cloud`, all without it, where `pose` puts them on
+/// `target`. With `patches` only those count that lie on these faces.
 pub fn look(
     (cloud, of): (&PointSet, Option<&[u64]>),
     (target, frame, patches): (Reference<'_, '_, '_>, FrameRef, Option<&[u64]>),
@@ -64,20 +91,37 @@ pub fn look(
 ) -> R<Fitted> {
     let failed = |e: String| refused("not_judged", &e);
     let n = of.map_or(cloud.len(), |of| of.len() as u64);
-    let step = (n / LOOKED_AT).max(1) as usize;
+    let step = n.div_ceil(LOOKED_AT).max(1);
     let index = PointIndex::build(cloud.buffer(), 1).map_err(|e| failed(e.to_string()))?;
     let (mut points, mut normals, mut noise) = (Vec::new(), Vec::new(), Vec::new());
-    for i in (0..n).step_by(step) {
+    let mut beside: Vec<Vec<[f64; 3]>> = Vec::new();
+    for (k, from) in (0..n).step_by(step as usize).enumerate() {
+        // One of every `step` points, and not always the same one: a scan can go round the faces in that rhythm.
+        let i = from + ((k as u64).wrapping_mul(SCATTER) >> 32) % step;
+        if i >= n {
+            continue;
+        }
         let i = of.map_or(Some(i), |of| of.get(i as usize).copied());
         let Some(p) = i.and_then(|i| cloud.point(i)) else { continue };
-        let near = index.knn(p, NEIGHBOURS).map_err(|e| failed(e.to_string()))?;
-        let near: Vec<_> = near.iter().filter_map(|x| cloud.point(x.index)).collect();
-        let plane = plane_of(&near);
+        let (mut near, mut plane) = (Vec::new(), None);
+        for k in NEIGHBOURS {
+            let found = index.knn(p, k).map_err(|e| failed(e.to_string()))?;
+            near = found.iter().filter_map(|x| cloud.point(x.index)).collect();
+            match shape_of(&near) {
+                Shape::Line => {}
+                Shape::Plane(d, scatter) => {
+                    plane = Some((d, scatter));
+                    break;
+                }
+                Shape::Neither => break,
+            }
+        }
         if let Some((_, scatter)) = plane {
             noise.push(scatter);
         }
         points.push(Transform::Rigid(*pose).apply_point(&p).map_err(|e| failed(e.to_string()))?);
         normals.push(plane.map(|(d, _)| turn(pose, d)));
+        beside.push(near);
     }
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for p in &points {
@@ -85,38 +129,102 @@ pub fn look(
         high = [high[0].max(p[0]), high[1].max(p[1]), high[2].max(p[2])];
     }
     let size_m = length([high[0] - low[0], high[1] - low[1], high[2] - low[2]]);
-    let set = PointSet::from_points(frame, &points).map_err(|e| failed(e.to_string()))?;
-    let options = CorrOptions { max_distance: None, patches, threads: 1 };
-    let found = correspond(&set, target, &options, stop).map_err(|e| refused(e.code(), &e.to_string()))?;
+    let options = CorrOptions { max_distance: None, patches: None, threads: 1 };
+    let feet = |points: &[[f64; 3]]| {
+        let set = PointSet::from_points(frame, points).map_err(|e| failed(e.to_string()))?;
+        correspond(&set, target, &options, stop).map_err(|e| refused(e.code(), &e.to_string()))
+    };
+    let found = feet(&points)?;
     let c = found.correspondences();
-    let (mut seen, mut far, mut with, mut turned, mut sum) = (0usize, 0usize, 0usize, 0usize, 0.0);
+    let (mut seen, mut far, mut with, mut sum) = (0usize, 0usize, 0usize, 0.0);
+    let mut elsewhere = Vec::new();
+    // How much of the points looks along each direction.
+    let mut held = [0.0; 6];
+    // Where the fit was to some faces only, the points that belong to others say nothing about it.
+    let patches: Option<BTreeSet<u64>> = patches.map(|p| p.iter().copied().collect());
+    let mut on = Vec::new();
     for (i, reason) in c.reason.iter().enumerate() {
         let (true, Some(d)) = (matches!(reason, CorrReason::Hit | CorrReason::NormalUndefined(_)), c.dist.get(i))
         else {
             continue;
         };
+        if patches.as_ref().is_some_and(|p| c.entity.get(i).is_none_or(|e| !p.contains(e))) {
+            continue;
+        }
+        on.extend(points.get(i).copied());
         seen += 1;
         sum += d * d;
         far += usize::from(d.abs() > FAR * size_m);
-        if let (Some(Some(own)), CorrReason::Hit, Some(foot)) = (normals.get(i), reason, c.normal.get(i)) {
+        let (CorrReason::Hit, Some(foot)) = (reason, c.normal.get(i)) else { continue };
+        let [x, y, z] = *foot;
+        for (h, v) in held.iter_mut().zip([x * x, x * y, x * z, y * y, y * z, z * z]) {
+            *h += v;
+        }
+        if let Some(Some(own)) = normals.get(i) {
             with += 1;
-            turned += usize::from((own[0] * foot[0] + own[1] * foot[1] + own[2] * foot[2]).abs() < ELSEWHERE);
+            if across(own, foot) {
+                elsewhere.push((i, *own));
+            }
         }
     }
-    let part = |a: usize, of: usize| if of == 0 { 0.0 } else { a as f64 / of as f64 };
+    // A point of a narrow face, next to a broad one, seems to look where the broad one does. The points around it tell:
+    // they lie on the broad face where the scan is in its place, and on the wrong one with it where it is not.
+    let each = (elsewhere.len() / ASKED).max(1);
+    let (mut asked, mut turned) = (0usize, 0usize);
+    for (i, own) in elsewhere.iter().step_by(each) {
+        let near = beside.get(*i).into_iter().flatten();
+        let near = near.map(|p| Transform::Rigid(*pose).apply_point(p).map_err(|e| failed(e.to_string())));
+        let around = feet(&near.collect::<R<Vec<_>>>()?)?;
+        let a = around.correspondences();
+        let hits: Vec<_> = a.reason.iter().zip(&a.normal).filter(|(r, _)| **r == CorrReason::Hit).collect();
+        asked += 1;
+        turned += usize::from(2 * hits.iter().filter(|(_, n)| across(own, n)).count() > hits.len());
+    }
+    let turned = part(turned, asked) * part(elsewhere.len(), with);
+    // Beside the place where it lies.
+    let mean = |c: &fid_align_solve::Correspondences| {
+        let (mut n, mut sum) = (0usize, 0.0);
+        for (reason, d) in c.reason.iter().zip(&c.dist) {
+            if matches!(reason, CorrReason::Hit | CorrReason::NormalUndefined(_)) {
+                n += 1;
+                sum += d * d;
+            }
+        }
+        sum / n.max(1) as f64
+    };
+    let mut loose: Option<Loose> = None;
+    for (share, d) in ways(held, seen).into_iter().filter(|(share, _)| *share < LITTLE) {
+        for by in [FAR * size_m, -FAR * size_m] {
+            let moved: Vec<_> = on.iter().map(|p| [p[0] + by * d[0], p[1] + by * d[1], p[2] + by * d[2]]).collect();
+            let there = mean(feet(&moved)?.correspondences());
+            let gain = if sum > 0.0 { there / (sum / seen.max(1) as f64) } else { f64::INFINITY };
+            if loose.as_ref().is_none_or(|l| gain < l.gain) {
+                loose = Some(Loose { direction: d, share, gain });
+            }
+        }
+    }
     noise.sort_by(f64::total_cmp);
     Ok(Fitted {
         points: seen,
         directed: with,
-        turned: part(turned, with),
+        turned,
         far: part(far, seen),
         rms_m: fid_num::f::sqrt(sum / seen.max(1) as f64).unwrap_or(0.0),
         size_m,
+        loose,
         noise_m: noise.get(noise.len() / 2).copied().unwrap_or(0.0),
     })
 }
 
 impl Fitted {
+    /// The direction in which another place fits about as well.
+    pub fn slides(&self) -> Option<&Loose> {
+        self.loose.as_ref().filter(|l| l.gain < CLEARLY)
+    }
+    /// How far beside the place that other one was tried.
+    pub fn beside_m(&self) -> f64 {
+        FAR * self.size_m
+    }
     /// Whether the scan lies badly on its reference; `None` when too few points show a direction to tell, and none are
     /// far either.
     pub fn poor(&self) -> Option<bool> {
@@ -134,8 +242,22 @@ fn length(v: [f64; 3]) -> f64 {
 fn turn(pose: &Rigid, d: [f64; 3]) -> [f64; 3] {
     pose.r().map(|r| r[0] * d[0] + r[1] * d[1] + r[2] * d[2])
 }
-/// The direction across the points and how far they scatter in it, when they lie in a plane.
-fn plane_of(points: &[[f64; 3]]) -> Option<([f64; 3], f64)> {
+/// How points lie to each other.
+enum Shape {
+    Line,
+    /// The direction across them and how far they scatter in it.
+    Plane([f64; 3], f64),
+    Neither,
+}
+fn shape_of(points: &[[f64; 3]]) -> Shape {
+    match spread(points) {
+        Some(([_, wide, long], ..)) if wide < NARROW * long => Shape::Line,
+        Some(([thin, wide, _], d, scatter)) if points.len() >= 6 && thin <= FLAT * wide => Shape::Plane(d, scatter),
+        _ => Shape::Neither,
+    }
+}
+/// How far points spread along their three directions, the least first, and that one with the scatter in it.
+fn spread(points: &[[f64; 3]]) -> Option<([f64; 3], [f64; 3], f64)> {
     let n = points.len() as f64;
     let sum = points.iter().fold([0.0; 3], |c, p| [c[0] + p[0], c[1] + p[1], c[2] + p[2]]);
     let mut m = [0.0; 6];
@@ -145,11 +267,30 @@ fn plane_of(points: &[[f64; 3]]) -> Option<([f64; 3], f64)> {
     }
     let [a, b, c, d, e, g] = m;
     let eig = sym_eig(&Mat::new(3, 3, vec![a, b, c, b, d, e, c, e, g]).ok()?, 1e-15).ok()?;
-    let [thin, wide, _] = eig.values() else { return None };
-    let (thin, wide) = (fid_num::f::sqrt(thin.max(0.0)).ok()?, fid_num::f::sqrt(wide.max(0.0)).ok()?);
-    if points.len() < 6 || thin > FLAT * wide {
-        return None;
-    }
+    let [thin, wide, long] = eig.values() else { return None };
+    let root = |x: f64| fid_num::f::sqrt(x.max(0.0)).ok();
+    let spread = [root(*thin)?, root(*wide)?, root(*long)?];
+    let [thin, ..] = spread;
     let v = eig.vectors();
-    Some(([v.get(0, 0).ok()?, v.get(1, 0).ok()?, v.get(2, 0).ok()?], thin / fid_num::f::sqrt(n - 3.0).ok()?))
+    let across = [v.get(0, 0).ok()?, v.get(1, 0).ok()?, v.get(2, 0).ok()?];
+    Some((spread, across, thin / root((n - 3.0).max(1.0))?))
+}
+
+fn part(a: usize, of: usize) -> f64 {
+    if of == 0 {
+        0.0
+    } else {
+        a as f64 / of as f64
+    }
+}
+fn across(a: &[f64; 3], b: &[f64; 3]) -> bool {
+    (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).abs() < ELSEWHERE
+}
+/// The three directions of the faces hit, each with the share of the points that hold it.
+fn ways([a, b, c, d, e, g]: [f64; 6], n: usize) -> Vec<(f64, [f64; 3])> {
+    let m = Mat::new(3, 3, vec![a, b, c, b, d, e, c, e, g]).ok();
+    let Some(eig) = m.and_then(|m| sym_eig(&m, 1e-15).ok()) else { return Vec::new() };
+    let v = eig.vectors();
+    let way = |k: usize| Some([v.get(0, k).ok()?, v.get(1, k).ok()?, v.get(2, k).ok()?]);
+    eig.values().iter().enumerate().filter_map(|(k, x)| Some((x / n.max(1) as f64, way(k)?))).collect()
 }

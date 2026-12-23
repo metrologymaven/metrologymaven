@@ -28,13 +28,18 @@ pub const OLD_321_ORIGIN_WORDS: &str =
      centimetres off. Run `fid align run-321` again with the same elements, and use the new alignment";
 
 /// The schema of the marks that a read of the project adds to an alignment's figures.
-pub(crate) fn schema() -> [(&'static str, V); 4] {
+pub(crate) fn schema() -> [(&'static str, V); 5] {
     let flag = |why: &str| obj([("type", text("boolean")), ("description", text(why))]);
     let status = "The status of the alignment. Unless it is ok, the figures are not those of a finished fit.";
     [
         ("status", obj([("type", text("string")), ("description", text(status))])),
         ("coarse", flag("The place is a rough start only.")),
-        ("poor_fit", flag("The search left the scan far from its reference.")),
+        ("poor_fit", flag("The scan does not lie on its reference as a scan of the part would.")),
+        ("doubts", obj([
+            ("type", text("array")),
+            ("items", obj([("type", text("string"))])),
+            ("description", text("What else is doubtful: weakly_held, covers_part or fit_not_checked. get-alignment says what each means.")),
+        ])),
         (OLD_321_ORIGIN, obj([("type", text("string")), ("description", text("Only there when it applies: the origin of a 3-2-1 of version 1.0.0 can be wrong, and what to do."))])),
     ]
 }
@@ -56,6 +61,7 @@ impl Workspace {
             ("status".to_string(), text(doubt.status.unwrap_or(AlignmentStatus::Ok).as_str())),
             ("coarse".into(), V::Bool(doubt.coarse)),
             ("poor_fit".into(), V::Bool(doubt.poor_fit)),
+            ("doubts".into(), V::Arr(self.carried(key).map(text).collect())),
         ];
         marks.into_iter().chain(old).collect()
     }

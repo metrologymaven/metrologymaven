@@ -152,6 +152,8 @@ impl Sources {
 /// A fit has no sense to give. It makes the first component that is not zero positive
 /// (REQ-KRN.LSQ.TRAIT-007), and for a face that lies along the axes that component is noise: the next scan
 /// of the same face would turn the part upside down.
+///
+/// See [`sense_is_unsure`] for where even that is noise.
 fn sense(d: Point) -> Point {
     let largest = d.iter().fold(0.0f64, |m, x| if x.abs() > m.abs() { *x } else { m });
     if largest < 0.0 {
@@ -159,6 +161,14 @@ fn sense(d: Point) -> Point {
     } else {
         d
     }
+}
+/// Whether [`sense`] hangs on the last digits: a component that is nearly as large as the largest one has the other sign,
+/// so that the next scan of the same face could look the other way.
+pub(crate) fn sense_is_unsure(d: Point) -> bool {
+    /// Some 0.6 degrees of tilt at 45 degrees.
+    const NEARLY: f64 = 0.98;
+    let largest = sense(d).iter().fold(0.0f64, |m, x| m.max(*x));
+    sense(d).iter().any(|x| -*x >= NEARLY * largest)
 }
 enum Slot<'a, 'b> {
     Hit(Point),
@@ -262,9 +272,11 @@ fn units_fit(cmd: &str, p: &Fields, sources: &Sources) -> R<()> {
     if given > 0.0 && measured > 0.0 && (given > FACTOR * measured || measured > FACTOR * given) {
         let why = format!(
             "the nominal points lie up to {:.6} mm from each other and the measured ones {:.6} mm, so one of the two is in \
-             another unit. A plain number is in metres here; for millimetres give `--unit mm`",
+             another unit. The plain numbers of this call were read in {unit}; name the unit they are in, for example \
+             `--unit {}`",
             1e3 * given,
-            1e3 * measured
+            1e3 * measured,
+            if unit == "mm" { "m" } else { "mm" }
         );
         return Err(EditError::said("unit_mismatch", &why));
     }

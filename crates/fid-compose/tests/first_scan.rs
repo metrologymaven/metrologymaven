@@ -118,8 +118,7 @@ fn a_first_scan_with_only_the_program() {
     let how = ["--max-distance", "2mm", "--max-angle", "45deg", "--method", "normal"];
     let compare = [&compare[..], &how[..]].concat();
     let start = text(&near, "alignment");
-    run(&["align", "set-active", "--alignment", &start]);
-    let (_, why) = pc.refused(project, &compare);
+    let (_, why) = pc.refused(project, &["align", "set-active", "--alignment", &start]);
     assert!(why.contains("ambiguous"), "{why}");
     // The scan was turned little, so its corner is near that of the part in the right one.
     let rank = items(&near, "candidates").iter().find(|c| {

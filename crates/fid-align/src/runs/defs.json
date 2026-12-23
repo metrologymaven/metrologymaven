@@ -84,9 +84,9 @@
   {
    "id": "align.run_321",
    "title": "Compute classic 3-2-1 or three-point alignment",
-   "description": "Aligns to a primary, a secondary and a tertiary feature in closed form, or to three points. In mode elements the primary gives the direction of one axis, the secondary turns the frame about it and the tertiary fixes the rest of the origin. The direction of a fitted feature is taken in the sense in which its largest component is positive; the axis assignment turns it round.",
+   "description": "Aligns to a primary, a secondary and a tertiary feature in closed form, or to three points. In mode elements the primary gives the direction of one axis, the secondary turns the frame about it and the tertiary fixes the rest of the origin. The direction of a fitted feature is taken in the sense in which its largest component is positive; the axis assignment turns it round. With a plane, a line, a cylinder or a point as each of the three, the origin takes from every element what its shape fixes, so that it does not depend on where the element was probed. Below a primary axis the secondary feature gives its direction only, and a primary circle gives its direction and its height.",
    "algorithms": [
-    "align.rps.classic@1.1.0"
+    "align.rps.classic@1.2.0"
    ],
    "params": {
     "mode": {
@@ -155,6 +155,34 @@
     "parent": {
      "type": "string",
      "description": "The alignment this one is placed in, by ID."
+    },
+    "primary_direction": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "dimensionless",
+      "x-unit": "1"
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "Roughly which way the primary feature looks, in the coordinates of the data, for example 0,1,1. Needed only where its direction lies near 45 degrees between two axes, so that a small tilt could turn it round (default: its largest component is positive).",
+     "x-ui": {
+      "cli_array": "csv"
+     }
+    },
+    "secondary_direction": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "dimensionless",
+      "x-unit": "1"
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "Roughly which way the secondary feature looks, in the coordinates of the data, for example 0,1,1. Needed only where its direction lies near 45 degrees between two axes, so that a small tilt could turn it round (default: its largest component is positive).",
+     "x-ui": {
+      "cli_array": "csv"
+     }
     }
    },
    "required": [],
@@ -187,6 +215,13 @@
     "origin_from": {
      "type": "string",
      "description": "Which element gives which part of the origin, in words."
+    },
+    "doubts": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "What is doubtful although the frame could be built, each with code, figures and text: unsure_origin (nearly parallel elements, an origin far away, a line that misses the others), unsure_direction (an element that could as well look the other way), place_ignored (an element whose place is not used). Empty when nothing was found."
     }
    }
   },

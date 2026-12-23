@@ -431,7 +431,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     ]);
     let mut result = result;
     if call.judged {
-        let doubts = [crate::doubts::of_fit(&set.fitted), crate::doubts::of_cover(set.covered)];
+        let doubts = [crate::doubts::of_fit(&set.fitted, "search"), crate::doubts::of_cover(set.covered)];
         result.insert("doubts".into(), V::Arr(doubts.into_iter().flatten().collect()));
     }
     let status = match outcome.kind() {

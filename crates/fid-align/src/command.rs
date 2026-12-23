@@ -286,6 +286,7 @@ fn summary_schema() -> CValue {
                 ("name", obj([("type", strs(&["string", "null"])), ("description", text("The name in the project."))])),
                 ("coarse", obj([("type", text("boolean"))])),
                 ("poor_fit", obj([("type", text("boolean"))])),
+                ("doubts", obj([("type", text("array")), ("items", obj([("type", text("string"))]))])),
                 (crate::OLD_321_ORIGIN, obj([("type", text("string"))])),
                 (
                     "fits_another_way",

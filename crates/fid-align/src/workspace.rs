@@ -730,6 +730,7 @@ impl Workspace {
                     if !self.was_moved(d) {
                         self.lifted.insert(d, parent.map(|p| p.id));
                     }
+                    self.remember_lift(d);
                     self.model.replace_alignment(child).map_err(graph)?;
                     moved.insert(d);
                 } else if let Some(f) = self.frames.get_mut(&d) {

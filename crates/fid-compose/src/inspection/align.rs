@@ -296,6 +296,9 @@ pub(crate) struct Behind {
     pub current: bool,
     /// The alignment or frame itself is not in the project any more.
     pub deleted: bool,
+    /// Its place comes from a 3-2-1 of a version that could put the origin elsewhere
+    /// ([`fid_align::OLD_321_ORIGIN`]). What was recorded with a result of that version does not say so.
+    pub old_origin: bool,
 }
 
 /// How a person says what `command` makes.
@@ -417,7 +420,8 @@ impl Poses {
             let named = |c: &fid_align::Change| (c.by.clone(), c.kind == PrincipalKind::Human);
             let (made_by, changed_by) = (ws.made_by(on).as_ref().map(named), ws.changed_by(on).map(named));
             let current = !deleted && ws.place_state(result) == Some("current");
-            out.insert(result, Behind { kind, recalled, from, made_by, changed_by, current, deleted });
+            let old_origin = ws.had_old_origin(on);
+            out.insert(result, Behind { kind, recalled, from, made_by, changed_by, current, deleted, old_origin });
         }
         Ok(out)
     }
