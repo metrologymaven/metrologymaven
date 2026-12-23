@@ -70,6 +70,7 @@ impl Screenshot {
             // The panel has all its lines now.
             subject.look_behind_panel(std::slice::from_ref(&view))?;
         }
+        subject.has_to_be_seen(std::slice::from_ref(&view), None)?;
         subject.bind(&mut view)?;
         format.supersample = format.supersample.max(subject.supersample(&view, format.look)?);
         let notes = super::notes_of([&subject]);

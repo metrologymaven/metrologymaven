@@ -876,6 +876,92 @@ fn a_picture_leaves_out_what_its_view_hides() {
     assert!(format!("{reply:?}").contains("the views hide different elements"), "{reply:?}");
     std::fs::remove_dir_all(base).unwrap();
 }
+/// A picture without anything to see is refused with the reason, for a view of the project as for a `fit:` view, and
+/// nothing is stored. One test for each cause; all of them are known in a dry run.
+#[test]
+fn an_empty_picture_is_never_a_success() {
+    let refused = |base: &Path, command: &str, params: V, why: &str| {
+        for dry_run in [true, false] {
+            let entries = journal_headers(&base.join("p")).len();
+            let call = BusCall { command: CommandId::parse(command).unwrap(), params: params.clone(), dry_run };
+            let said = format!("{:?}", files_host(base).into_port().call(&call));
+            assert!(said.contains("nothing to show") && said.contains(why), "{why}: {said}");
+            assert_eq!(journal_headers(&base.join("p")).len(), entries, "{why}");
+        }
+    };
+    let shot = |more: &[(&str, V)]| {
+        let mut all = picture(None, false);
+        let V::Obj(p) = &mut all else { panic!() };
+        p.extend(more.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+        all
+    };
+    let main = ("view", text("main"));
+    let from_main = ("start_view", text("main"));
+    // A project with a part and its comparison, moved by metres. The camera of `main` is at 2, -3, 2 and looks at 0.
+    let project = |name: &str, moved: [f64; 3]| {
+        let base = temp_dir(name);
+        new_project(&base);
+        std::fs::create_dir(base.join("in")).unwrap();
+        corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., moved);
+        corner(&base.join("in/scan.3mf"), 11, |_, _| 0.0002, moved);
+        let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+        let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+        (base, [nominal, scan], ("field", text(&field)))
+    };
+
+    let base = temp_dir("capture-empty");
+    new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    let nothing = "import a scan or a part";
+    for view in [&main, &("view", text("fit:top"))] {
+        refused(&base, SHOT, shot(std::slice::from_ref(view)), nothing);
+    }
+    refused(&base, RENDER, turntable(3., std::slice::from_ref(&from_main)), nothing);
+    refused(&base, RENDER, turntable(3., &[]), nothing);
+    std::fs::remove_dir_all(base).unwrap();
+
+    let (base, _, field) = project("capture-empty-outside", [30., 0., 0.]);
+    let outside = "outside of this view";
+    refused(&base, SHOT, shot(std::slice::from_ref(&main)), outside);
+    refused(&base, SHOT, shot(&[main.clone(), field.clone()]), outside);
+    refused(&base, SHOT, shot(&[main.clone(), field.clone(), ("look", text("realistic"))]), outside);
+    refused(&base, RENDER, turntable(3., &[from_main.clone(), field]), "nothing to show in frame 0: ");
+    // A film that ends where nothing is.
+    let views = V::Arr(vec![text("fit:top"), text("main")]);
+    let film = [("views", views), ("frames_per_segment", n(3.)), ("width", n(320.)), ("height", n(240.))];
+    refused(&base, RENDER, obj(&film), "nothing to show in frame ");
+    std::fs::remove_dir_all(base).unwrap();
+
+    let (base, _, field) = project("capture-empty-small", [-20., 30., -20.]);
+    refused(&base, SHOT, shot(&[main.clone(), field]), "smaller than two pixels");
+    std::fs::remove_dir_all(base).unwrap();
+
+    // On the left of the picture, where the legend stands.
+    let (base, _, field) = project("capture-empty-covered", [-1.66, -1.11, 0.]);
+    let with_legend = |on| shot(&[main.clone(), field.clone(), ("overlays", obj(&[("legend", V::Bool(on))]))]);
+    refused(&base, SHOT, with_legend(true), "the text covers all");
+    std::fs::remove_dir_all(base).unwrap();
+
+    let (base, both, _) = project("capture-empty-hidden", [0.; 3]);
+    let fine =
+        BusCall { command: CommandId::parse(SHOT).unwrap(), params: shot(std::slice::from_ref(&main)), dry_run: true };
+    assert!(format!("{:?}", files_host(&base).into_port().call(&fine)).contains("DryRun"));
+    let plane = [("viewport", text("main")), ("op", text("add")), ("shape", text("plane"))];
+    let plane = [&plane[..], &[("point", text("1,0,0")), ("normal", text("1,0,0"))]].concat();
+    done(&base, "view.set_clip@1", obj(&plane));
+    refused(&base, SHOT, shot(std::slice::from_ref(&main)), "or cut away");
+    done(&base, "view.set_clip@1", obj(&[("viewport", text("main")), ("op", text("clear"))]));
+    let all = V::Arr(both.iter().map(|id| text(id)).collect());
+    let hidden = "the view hides everything";
+    let faint = obj(&[("viewport", text("main")), ("entities", all.clone()), ("opacity", text("0"))]);
+    done(&base, "view.set_transparency@1", faint);
+    refused(&base, SHOT, shot(std::slice::from_ref(&main)), hidden);
+    let hide = obj(&[("viewport", text("main")), ("op", text("hide")), ("entities", all)]);
+    done(&base, "view.set_visibility@1", hide);
+    refused(&base, SHOT, shot(&[main]), hidden);
+    refused(&base, RENDER, turntable(3., &[from_main]), hidden);
+    std::fs::remove_dir_all(base).unwrap();
+}
 /// What the help shows as a first call of a picture command is one that this build accepts as it stands.
 #[test]
 fn the_example_pictures_can_be_made() {
