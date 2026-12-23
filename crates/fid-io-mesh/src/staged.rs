@@ -100,7 +100,11 @@ pub fn decode(bytes: &[u8], unit: LengthUnit, frame: FrameRef, budget: &mut Budg
 /// A mesh of loose triangles with its equal vertices joined, in order of first use. Any other mesh
 /// is as it was.
 fn joined(mesh: Mesh, budget: &mut Budget) -> Result<Mesh, IoError> {
-    let loose = mesh.triangles().zip(0u64..).all(|(t, i)| t == [3 * i, 3 * i + 1, 3 * i + 2]);
+    // One that was turned round has the corners of each triangle in another order.
+    let loose = mesh.triangles().zip(0u64..).all(|([a, b, c], i)| {
+        let own = 3 * i..3 * i + 3;
+        a != b && b != c && c != a && [a, b, c].iter().all(|v| own.contains(v))
+    });
     if !loose || mesh.vertex_count() != 3 * mesh.triangle_count() || mesh.vertex_attrs() != &AttributeSet::default() {
         return Ok(mesh);
     }
@@ -136,7 +140,8 @@ fn joined(mesh: Mesh, budget: &mut Budget) -> Result<Mesh, IoError> {
             place.push(known.ok_or(malformed(0, "vertex_missing"))?);
         }
     }
-    let faces: Vec<[u64; 3]> = place.chunks_exact(3).filter_map(|c| c.try_into().ok()).collect();
+    let to = |v: u64| usize::try_from(v).ok().and_then(|v| place.get(v)).copied();
+    let faces: Vec<[u64; 3]> = mesh.triangles().filter_map(|[a, b, c]| Some([to(a)?, to(b)?, to(c)?])).collect();
     Mesh::from_points(mesh.frame(), &kept, &faces).map_err(|_| malformed(0, "joined_mesh"))
 }
 

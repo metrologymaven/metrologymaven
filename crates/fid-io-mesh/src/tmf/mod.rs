@@ -203,7 +203,12 @@ impl import::Reader for Codec {
         let mut looked: std::collections::BTreeMap<*const _, Option<fid_geo_types::Mesh>> = Default::default();
         for (item, name) in model.items.iter().zip(names(&model.items)) {
             let key = std::sync::Arc::as_ptr(&item.geometry);
-            let turned = looked.entry(key).or_insert_with(|| crate::outward::outward(&item.geometry.mesh, report).0);
+            let turned = match looked.entry(key) {
+                std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
+                std::collections::btree_map::Entry::Vacant(new) => {
+                    new.insert(crate::outward::outward(&item.geometry.mesh, Default::default(), sink, report)?)
+                }
+            };
             let name = UntrustedText::new(&name);
             // Each occurrence owns a frame chain. The payload embeds the
             // untransformed object mesh in metres, not a world-space copy.

@@ -48,8 +48,10 @@ Imports the mesh objects of a 3MF package (ZIP with OPC parts and a 3D model XML
 - **REQ-IO.MESH.TMF-003** If the model XML contains a DOCTYPE or external entity, then the import shall fail with `xml_forbidden_construct`.
 - **REQ-IO.MESH.TMF-004** Build-item and component transforms shall be recorded as frames on the imported meshes and shall not be baked into coordinates.
 - **REQ-IO.MESH.TMF-005** When a mesh is exported, the writer shall declare the unit `millimeter` unless the caller names another, and re-import shall reproduce coordinates within one ulp of the declared-unit decimal values written.
-- **REQ-IO.MESH.TMF-006** When a closed body of an imported mesh is inside out, the reader shall turn its triangles round and warn `mesh_turned`, a closed shell that faces the other way within the box around a larger body counting as a hollow in it (`hollows_in_mesh`).
-- **REQ-IO.MESH.TMF-007** If triangles of an imported mesh contradict each other about their outer side, or more than two meet at an edge so that the bodies cannot be told apart, then the reader shall leave them as they are and warn `triangles_against_each_other` or `facing_not_checked`.
+- **REQ-IO.MESH.TMF-006** When every shell of an imported mesh is closed and the mesh as a whole encloses a negative volume, the reader shall turn all its triangles round, keep its vertices and their numbers, and warn `mesh_turned`; it shall turn nothing in any other case unless the caller sets `flip`.
+- **REQ-IO.MESH.TMF-007** If a shell that is closed, or whose gaps are at most 5 % of its area, faces inwards and does not lie in the material of another, then the import shall fail with `mesh_inside_out`, naming the shell, its place and its gaps, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
+- **REQ-IO.MESH.TMF-008** If it cannot be told which way a shell faces, then the reader shall warn `facing_not_checked`, unless the role is `actual` or the caller sets `flip`.
+- **REQ-IO.MESH.TMF-009** When the caller sets `flip`, the reader shall turn the whole mesh round if it is true and leave it as it is in the file if it is false, and the record shall keep the choice.
 
 ## Acceptance criteria
 

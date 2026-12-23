@@ -285,10 +285,23 @@ impl ColumnMap {
             let index = match column.parse::<usize>() {
                 Ok(i) if i < MAX_COLUMNS => i,
                 Ok(_) => return Err(format!("no such column: {column}")),
-                Err(_) => headings
-                    .and_then(|h| h.iter().position(|x| x == column))
-                    .ok_or_else(|| format!("no such heading: {column}"))?,
+                Err(_) => {
+                    let mut named = headings.iter().flat_map(|h| h.iter()).zip(0..).filter(|(h, _)| *h == column);
+                    let index = named.next().ok_or_else(|| format!("no such heading: {column}"))?.1;
+                    if let Some((_, other)) = named.next() {
+                        return Err(format!(
+                            "the columns {index} and {other} are both headed `{column}`: give the number of the \
+                             right one, from 0"
+                        ));
+                    }
+                    index
+                }
             };
+            if let Some((other, _)) = map.0.iter().find(|(f, c)| *c == index && *f != Field::Label) {
+                if field != Field::Label {
+                    return Err(format!("column {index} is given for {} and for {name}", other.as_str()));
+                }
+            }
             if map.column(field).is_some() {
                 return Err(format!("field given twice: {name}"));
             }
@@ -309,7 +322,7 @@ impl ColumnMap {
                     let name = |i: usize| format!("`{}` (column {i})", headings.get(i).map_or("", String::as_str));
                     return Err(format!(
                         "{} and {} both can be {}. Say which columns to read with the option `map`, by number from 0 \
-                         or by heading, such as x=1,y=2,z=3. A table with nominal and measured values has both",
+                         or by heading, such as x=1,y=2,z=3. Nominal and measured columns look alike here",
                         name(first),
                         name(i),
                         field.as_str()

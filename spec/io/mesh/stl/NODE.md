@@ -47,9 +47,11 @@ Imports ASCII and binary STL into GEO triangle meshes and exports meshes back to
 - **REQ-IO.MESH.STL-003** The reader shall store f32 coordinates widened exactly to f64 before unit conversion and shall record source precision `f32`.
 - **REQ-IO.MESH.STL-004** When a mesh is exported, the writer shall produce binary STL by default and ASCII when `encoding=ascii`, and the export report shall include the f32 precision report.
 - **REQ-IO.MESH.STL-005** The importer shall read a 10-million-triangle binary STL in under 5 s on the reference hardware [unverified until measured].
-- **REQ-IO.MESH.STL-006** When a closed body of an imported mesh is inside out, the reader shall turn its triangles round and warn `mesh_turned`, a closed shell that faces the other way within the box around a larger body counting as a hollow in it (`hollows_in_mesh`).
-- **REQ-IO.MESH.STL-007** If triangles of an imported mesh contradict each other about their outer side, or more than two meet at an edge so that the bodies cannot be told apart, then the reader shall leave them as they are and warn `triangles_against_each_other` or `facing_not_checked`.
-- **REQ-IO.MESH.STL-008** If a mesh is not closed and the normals of most of its triangles that have one point against the order of their corners, then the import shall fail with `normals_contradict`.
+- **REQ-IO.MESH.STL-006** When every shell of an imported mesh is closed and the mesh as a whole encloses a negative volume, the reader shall turn all its triangles round, keep its vertices and their numbers, and warn `mesh_turned`; it shall turn nothing in any other case unless the caller sets `flip`.
+- **REQ-IO.MESH.STL-007** If a shell that is closed, or whose gaps are at most 5 % of its area, faces inwards and does not lie in the material of another, then the import shall fail with `mesh_inside_out`, naming the shell, its place and its gaps, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
+- **REQ-IO.MESH.STL-008** If it cannot be told which way a shell faces, then the reader shall warn `facing_not_checked`, unless the role is `actual` or the caller sets `flip`.
+- **REQ-IO.MESH.STL-009** When the caller sets `flip`, the reader shall turn the whole mesh round if it is true and leave it as it is in the file if it is false, and the record shall keep the choice.
+- **REQ-IO.MESH.STL-010** If a shell cannot be judged and the normals of more than 1 % of the triangles that have one point against the order of their corners, then the import shall fail with `normals_contradict`, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
 
 ## Acceptance criteria
 
@@ -61,8 +63,8 @@ Imports ASCII and binary STL into GEO triangle meshes and exports meshes back to
 - **AC-6** Given the mesh from AC-1, when exported to binary STL and re-imported, then all coordinates are bit-identical.
 - **AC-7** Given a seeded 10^7-triangle binary STL generated at test time, when imported on reference hardware, then wall time < 5 s (benchmark, not a unit test gate until hardware is fixed).
 - **AC-8** (replay) Given the journal of AC-1 and the same source file, when replayed exactly, then the outcome is `IDENTICAL`.
-- **AC-9** Given a closed block written inside out and a scan whose top is 0.05 mm high, when the scan is compared with the imported block, then the top is at +0.05 mm, as with the block written the right way round, and the import warns `mesh_turned`.
-- **AC-10** (error path) Given one open triangle whose normal points against the order of its corners, then the import fails `normals_contradict`; with a zero normal it succeeds.
+- **AC-9** Given a closed block written inside out and a scan whose top is 0.05 mm high, when the scan is compared with the imported block, then the top is at +0.05 mm, as with the block written the right way round, and the import warns `mesh_turned`. A point 0.05 mm inside the material over the edge between two triangles is at -0.05 mm with both.
+- **AC-10** (error path) Given one open triangle whose normal points against the order of its corners, or a block inside out with one triangle missing, when it is imported without a role or as the nominal, then the import fails `normals_contradict` or `mesh_inside_out`; with the role `actual`, or with `flip` true or false, it succeeds.
 
 ## Design
 

@@ -99,6 +99,19 @@ fn ac2_a_proposed_mapping_waits_for_confirmation() {
     assert!(journal(&plan).contains(r#""mapping":"label=0,x=1,y=2,z=3""#));
 }
 
+/// A heading that two columns have names neither, and one column is not two coordinates.
+#[test]
+fn a_mapping_names_each_column_once() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("twice", &[&command]);
+    std::fs::write(bench.dir.join("in/t.csv"), "X;Y;Z;X;Y;Z\n1;2;3;1.1;2.1;3.1\n").unwrap();
+    for (map, says) in [("x=X,y=1,z=2", "both headed `X`"), ("x=0,y=0,z=2", "column 0 is given for x and for y")] {
+        let options = [("role", text("actual")), ("map", text(map))];
+        let e = bench.prepare(&command, &params("t.csv", LengthUnit::Mm, options)).unwrap_err();
+        assert!(format!("{e} {e:?}").contains(says), "{e:?}");
+    }
+}
+
 /// The nominal columns come first in most tables with both. Read as the scan, they show a perfect part.
 #[test]
 fn a_table_with_nominal_and_measured_columns_proposes_nothing() {

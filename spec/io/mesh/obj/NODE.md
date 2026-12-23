@@ -46,8 +46,10 @@ Imports the geometry part of Wavefront OBJ (vertices, normals, polygonal faces) 
 - **REQ-IO.MESH.OBJ-002** The reader shall resolve negative (relative) indices, and if any index resolves outside the vertex list, then the import shall fail with `malformed` naming the line.
 - **REQ-IO.MESH.OBJ-003** Statements the reader does not import shall be counted by keyword in the import report, and the reader shall never open a file referenced by `mtllib`.
 - **REQ-IO.MESH.OBJ-004** OBJ coordinates shall be parsed as f64 with correct rounding, and the exporter shall write shortest round-trip decimal forms so that export and re-import is bit-identical.
-- **REQ-IO.MESH.OBJ-005** When a closed body of an imported mesh is inside out, the reader shall turn its triangles round and warn `mesh_turned`, a closed shell that faces the other way within the box around a larger body counting as a hollow in it (`hollows_in_mesh`).
-- **REQ-IO.MESH.OBJ-006** If triangles of an imported mesh contradict each other about their outer side, or more than two meet at an edge so that the bodies cannot be told apart, then the reader shall leave them as they are and warn `triangles_against_each_other` or `facing_not_checked`.
+- **REQ-IO.MESH.OBJ-005** When every shell of an imported mesh is closed and the mesh as a whole encloses a negative volume, the reader shall turn all its triangles round, keep its vertices and their numbers, and warn `mesh_turned`; it shall turn nothing in any other case unless the caller sets `flip`.
+- **REQ-IO.MESH.OBJ-006** If a shell that is closed, or whose gaps are at most 5 % of its area, faces inwards and does not lie in the material of another, then the import shall fail with `mesh_inside_out`, naming the shell, its place and its gaps, unless the role is `actual` or the caller sets `flip`, when it shall warn instead.
+- **REQ-IO.MESH.OBJ-007** If it cannot be told which way a shell faces, then the reader shall warn `facing_not_checked`, unless the role is `actual` or the caller sets `flip`.
+- **REQ-IO.MESH.OBJ-008** When the caller sets `flip`, the reader shall turn the whole mesh round if it is true and leave it as it is in the file if it is false, and the record shall keep the choice.
 
 ## Acceptance criteria
 
@@ -56,7 +58,7 @@ Imports the geometry part of Wavefront OBJ (vertices, normals, polygonal faces) 
 - **AC-3** Given `fixtures/io/mesh/obj/with_mtl.obj` referencing `missing.mtl` and using `usemtl`, `vt`, then import succeeds, no file-open of `missing.mtl` is recorded by the test's file-system mock, and the report counts `mtllib:1, usemtl:2, vt:24`.
 - **AC-4** (error path) Given `fixtures/io/mesh/obj/bad_index.obj` (`f 1 2 99` with 8 vertices), then fails `malformed{line: 10}`.
 - **AC-5** Given AC-1's mesh exported and re-imported, then coordinates are bit-identical.
-- **AC-6** Given a closed block written inside out and a scan whose top is 0.05 mm high, when the scan is compared with the imported block, then the top is at +0.05 mm, as with the block written the right way round, and the import warns `mesh_turned`.
+- **AC-6** Given a closed block written inside out and a scan whose top is 0.05 mm high, when the scan is compared with the imported block, then the top is at +0.05 mm, as with the block written the right way round, and the import warns `mesh_turned`. A point 0.05 mm inside the material over the edge between two triangles is at -0.05 mm with both.
 
 ## Design
 

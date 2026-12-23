@@ -91,25 +91,7 @@ pub struct StlImportResult {
     /// Untrusted 80-byte binary header or ASCII solid name.
     pub header_text: UntrustedText,
     /// Triangles whose normal in the file points as their corners say, and those where it points the other way.
-    pub normals: Normals,
-}
-
-/// The normals of an STL file against the order of the corners of its triangles. Those that are zero count for
-/// neither.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Normals {
-    pub with: u64,
-    pub against: u64,
-}
-impl Normals {
-    fn add(&mut self, normal: [f32; 3], corners: [[f32; 3]; 3]) {
-        let [a, b, c] = corners.map(|p| p.map(f64::from));
-        let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
-        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-        let along = n[0] * f64::from(normal[0]) + n[1] * f64::from(normal[1]) + n[2] * f64::from(normal[2]);
-        self.with += u64::from(along > 0.);
-        self.against += u64::from(along < 0.);
-    }
+    pub normals: crate::Normals,
 }
 
 /// Export options for [`write_stl`].
@@ -267,7 +249,7 @@ fn parse_binary_body<R: Read>(
     let mut remaining = n64;
     let mut byte_pos = BINARY_PREAMBLE_LEN as u64;
     let mut next_v = 0u64;
-    let mut normals = Normals::default();
+    let mut normals = crate::Normals::default();
 
     while remaining > 0 {
         let batch = usize::try_from(remaining.min(CHUNK_RECORDS as u64)).unwrap_or(CHUNK_RECORDS);
@@ -349,7 +331,7 @@ fn parse_ascii_bytes(
     let mut line_no: u32 = 0;
     let mut offset: usize = 0;
     let mut tri_verts: [[f32; 3]; 3] = [[0.0; 3]; 3];
-    let (mut normal, mut normals) = ([0.0f32; 3], Normals::default());
+    let (mut normal, mut normals) = ([0.0f32; 3], crate::Normals::default());
 
     while offset < bytes.len() {
         line_no = line_no.saturating_add(1);
@@ -1024,20 +1006,8 @@ impl Reader for StlReader {
             }
         }
 
-        let (turned, closed) = crate::outward::outward(&decoded.built.mesh, report);
-        if let Some(turned) = turned {
+        if let Some(turned) = crate::outward::outward(&decoded.built.mesh, decoded.normals, sink, report)? {
             decoded.built.mesh = turned;
-        }
-        let Normals { with, against } = decoded.normals;
-        if !closed && against > with {
-            let why = format!(
-                "the file contradicts itself about which side is outside: at {against} of {} triangles the normal \
-                 points one way and the order of the corners the other, and the mesh is not closed, so nobody can \
-                 tell which is right. A deviation could have the wrong sign. Export the part again, from another \
-                 program if need be, or as STEP",
-                with + against
-            );
-            return Err(sink.reject("normals_contradict", None, [why]));
         }
 
         // The header of a binary file says which program wrote it, not what the part is.

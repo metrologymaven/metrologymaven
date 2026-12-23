@@ -111,7 +111,8 @@ fn a_file_that_is_there_is_replaced_only_when_asked() {
         vec![("source", source.clone()), ("options", obj(&[("unit", s("mm"))])), target(name)]
     };
     let step = vec![("elements", Arr(vec![s(&plane)])), target("a.step"), ("unit", s("mm")), ("frame", s("world"))];
-    let exports: Vec<(&str, Vec<(&str, CValue)>, &str)> = vec![
+    type Args = Vec<(&'static str, CValue)>;
+    let exports: Vec<(&str, Args, &str)> = vec![
         ("export.mesh_3mf@1", vec![("meshes", Arr(vec![s(&mesh)])), target("a.3mf")], "a.3mf"),
         ("export.qif_json@1", vec![("source", s(&document)), target("a.json")], "a.json"),
         ("export.cad_step@1", step, "a.step"),

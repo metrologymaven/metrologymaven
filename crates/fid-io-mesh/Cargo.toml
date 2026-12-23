@@ -17,6 +17,7 @@ fid-canon = { path = "../fid-canon" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-io-reg = { path = "../fid-io-reg" }
+fid-num = { path = "../fid-num" }
 fid-registry = { path = "../fid-registry" }
 
 [dev-dependencies]

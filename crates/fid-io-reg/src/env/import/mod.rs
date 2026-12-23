@@ -721,6 +721,8 @@ pub struct StageSink<'s, 'b> {
     asks: Option<(&'static str, crate::ReportText)>,
     declared_unit: Option<LengthUnit>,
     caller_unit: Option<LengthUnit>,
+    role: Option<String>,
+    flip: Option<bool>,
     format_version: Option<VersionToken>,
     declared: BTreeMap<String, UntrustedText>,
     refusal: Option<ImportError>,
@@ -750,6 +752,17 @@ impl<'s> StageSink<'s, '_> {
     /// The caller's requested length unit, for readers that materialise SI geometry before staging.
     pub fn caller_unit(&self) -> Option<LengthUnit> {
         self.caller_unit
+    }
+
+    /// Whether points or a mesh are the design or a measurement, when the caller said so and the reader has no
+    /// option for it.
+    pub fn role(&self) -> Option<&str> {
+        self.role.as_deref()
+    }
+
+    /// Whether the caller wants a mesh turned round, or left as it is in the file; `None` leaves it to the reader.
+    pub fn flip(&self) -> Option<bool> {
+        self.flip
     }
 
     /// Abort staging with a format-specific diagnostic. Preserve the closed
@@ -1056,6 +1069,22 @@ fn split_role(
     }
 }
 
+/// The parameter, and the option, that turns a mesh round or leaves it as it is.
+const FLIP: &str = "flip";
+/// Whether `format` holds meshes, which have an outer side.
+pub fn takes_flip(format: &FormatId) -> bool {
+    format.as_str().starts_with("mesh-")
+}
+/// What the caller decided about the outer side of a mesh. The reader finds it in the sink and not among its options.
+fn take_flip(options: &mut CValue, format: &FormatId) -> Result<Option<bool>, ImportError> {
+    let CValue::Obj(o) = options else { return Err(ImportError::BadParams("options must be an object")) };
+    match o.remove(FLIP) {
+        None => Ok(None),
+        Some(CValue::Bool(flip)) if takes_flip(format) => Ok(Some(flip)),
+        Some(_) => Err(ImportError::BadOptions("flip: true or false, and only for a mesh")),
+    }
+}
+
 const BAD_NAME: &str = "name: 1 to 232 characters that can be seen, in Unicode NFC, with no space at the ends";
 
 /// A name that the caller gives, when an element can have it with a number after it.
@@ -1083,7 +1112,7 @@ impl ImportParams {
     /// `with_format` is true for `import.file@1`; per-format commands refuse `format`.
     pub fn from_value(v: &CValue, with_format: bool) -> Result<ImportParams, ImportError> {
         let CValue::Obj(o) = v else { return Err(ImportError::BadParams("params must be an object")) };
-        const KEYS: [&str; 8] = ["dry_run", "format", "name", "options", "role", "source", "stage", "unit"];
+        const KEYS: [&str; 9] = ["dry_run", "flip", "format", "name", "options", "role", "source", "stage", "unit"];
         if o.keys().any(|k| !KEYS.contains(&k.as_str()) || (k == "format" && !with_format)) {
             return Err(ImportError::BadParams("unknown field"));
         }
@@ -1124,6 +1153,15 @@ impl ImportParams {
             None => CValue::Obj(BTreeMap::new()),
             Some(v @ CValue::Obj(_)) => v.clone(),
             Some(_) => return Err(ImportError::BadParams("options must be an object")),
+        };
+        let options = match (o.get(FLIP), options) {
+            (Some(flip), CValue::Obj(mut all)) => {
+                if all.insert(FLIP.to_string(), flip.clone()).is_some_and(|other| other != *flip) {
+                    return Err(ImportError::BadParams("flip: the option of that name says something else"));
+                }
+                CValue::Obj(all)
+            }
+            (_, options) => options,
         };
         let dry_run = match o.get("dry_run") {
             None => false,
@@ -1775,12 +1813,14 @@ fn prepare_with<R: Reader + ?Sized>(
     if env.registry.get(&format, Direction::Import).is_none() {
         return Err(IoError::FormatUnknown.into());
     }
-    let (asked, role) = split_role(params, &format, env.registry)?;
+    let (mut asked, role) = split_role(params, &format, env.registry)?;
+    let flip = take_flip(&mut asked, &format)?;
     let for_reader = normalise(&reader.options(&asked).map_err(ImportError::BadOptions)?)?;
     // What the record keeps: the options of the reader, with the role.
     let mut options = for_reader.clone();
-    if let (Some(role), CValue::Obj(o)) = (role, &mut options) {
-        o.insert(ROLE.to_string(), CValue::Str(role));
+    if let CValue::Obj(o) = &mut options {
+        o.extend(role.iter().map(|role| (ROLE.to_string(), CValue::Str(role.clone()))));
+        o.extend(flip.map(|flip| (FLIP.to_string(), CValue::Bool(flip))));
     }
     if is_set(env.cancel) {
         return Err(ImportError::Cancelled);
@@ -1838,6 +1878,8 @@ fn prepare_with<R: Reader + ?Sized>(
         asks: None,
         declared_unit: None,
         caller_unit: params.unit,
+        role: role.clone(),
+        flip,
         format_version: None,
         declared: BTreeMap::new(),
         refusal: None,

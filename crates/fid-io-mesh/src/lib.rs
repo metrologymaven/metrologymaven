@@ -22,6 +22,7 @@ pub mod builder;
 pub mod error;
 pub mod obj;
 mod outward;
+pub use outward::Normals;
 pub mod ply;
 pub mod precision;
 pub mod staged;

@@ -261,21 +261,56 @@ fn a_nominal_that_is_inside_out_does_not_turn_the_sign() {
     fs::remove_dir_all(base).unwrap();
 }
 
-/// An open mesh cannot be asked where its outside is. If its own normals say the opposite, nobody knows.
+/// What a point 0.05 mm inside the material shows, over the edge between two triangles of the nominal.
 #[test]
-fn an_open_mesh_that_contradicts_its_normals_is_refused() {
-    let base = start("contradicts");
-    let side = |normal: [f32; 3]| {
-        let mut file = stl(&[[0., 0., 0.], [9., 0., 0.], [0., 9., 0.]], &[[0, 1, 2]]);
-        file.splice(84..96, normal.iter().flat_map(|x| x.to_le_bytes()));
-        file
+fn a_turned_nominal_is_still_one_surface() {
+    let base = start("turned-surface");
+    let (points, right) = block(SIZE, 4);
+    let turned: Vec<_> = right.iter().map(|&[a, b, c]| [a, c, b]).collect();
+    fs::write(base.join("in/right.stl"), stl(&points, &right)).unwrap();
+    fs::write(base.join("in/turned.stl"), stl(&points, &turned)).unwrap();
+    fs::write(base.join("in/point.csv"), "x,y,z\n37.5,22.5,39.95\n50,30,39.95\n50,22.5,39.95\n").unwrap();
+    let options = obj(&[("confirm_mapping", V::Bool(true))]);
+    let source = [("source", s("root:src/point.csv")), ("unit", s("mm")), ("role", s("actual")), ("options", options)];
+    let actual = imported(&commit(&base, "import.cloud_ascii@1", &source));
+    for name in ["right.stl", "turned.stl"] {
+        let (_, low, high) = off_from(&base, name, &actual, "none");
+        assert!((low + 5e-5).abs() < 1e-8 && (high + 5e-5).abs() < 1e-8, "{name}: {low} {high}");
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// What cannot be told is refused for a nominal, with the way on, and never for a scan.
+#[test]
+fn a_nominal_in_doubt_is_refused_until_the_caller_decides() {
+    let base = start("doubt");
+    let (points, right) = block(SIZE, 4);
+    let gap: Vec<_> = right.iter().skip(1).map(|&[a, b, c]| [a, c, b]).collect();
+    fs::write(base.join("in/gap.stl"), stl(&points, &gap)).unwrap();
+    // One open triangle whose normal points against the order of its corners.
+    let mut open = stl(&[[0., 0., 0.], [9., 0., 0.], [0., 9., 0.]], &[[0, 1, 2]]);
+    open.splice(84..96, [0f32, 0., -1.].iter().flat_map(|x| x.to_le_bytes()));
+    fs::write(base.join("in/open.stl"), open).unwrap();
+    let import = |name: &str, more: &[(&'static str, V)]| {
+        let args = [("source", s(&format!("root:src/{name}"))), ("unit", s("mm"))];
+        call(&base, "import.mesh_stl@1", &[&args[..], more].concat())
     };
-    for (name, normal, good) in [("up", [0., 0., 1.], true), ("none", [0.; 3], true), ("down", [0., 0., -1.], false)] {
-        fs::write(base.join(format!("in/{name}.stl")), side(normal)).unwrap();
-        let source = [("source", s(&format!("root:src/{name}.stl"))), ("unit", s("mm"))];
-        let answer = call(&base, "import.mesh_stl@1", &source);
-        assert_eq!(answer.outcome == Outcome::Committed, good, "{name}: {answer:?}");
-        assert!(good || refusal(answer).contains("contradicts itself about which side is outside"));
+    for (name, says) in [("gap.stl", "1 of 1 shells seem to be inside out"), ("open.stl", "contradicts itself")] {
+        for more in [vec![], vec![("role", s("nominal"))]] {
+            let said = refusal(import(name, &more));
+            assert!(said.contains(says) && said.contains("`flip`: false"), "{said}");
+        }
+        for more in [("role", s("actual")), ("flip", V::Bool(true)), ("flip", V::Bool(false))] {
+            // Another file with the same mesh, since a file is imported once.
+            let mut file = fs::read(base.join("in").join(name)).unwrap();
+            file[..name.len()].copy_from_slice(name.as_bytes());
+            file[20..20 + 40].copy_from_slice(format!("{more:?}{:40}", "").as_bytes()[..40].as_ref());
+            fs::write(base.join("in/again.stl"), file).unwrap();
+            let answer = import("again.stl", std::slice::from_ref(&more));
+            assert_eq!(answer.outcome, Outcome::Committed, "{name} {more:?}: {answer:?}");
+            let turned = format!("{answer:?}").contains("mesh_turned");
+            assert_eq!(turned, more == ("flip", V::Bool(true)), "{name} {more:?}: {answer:?}");
+        }
     }
     fs::remove_dir_all(base).unwrap();
 }
