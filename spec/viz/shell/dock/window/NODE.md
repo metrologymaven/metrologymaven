@@ -88,6 +88,13 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-061** While the pointer rests on a part, a hint beside it shall give the deviation at that place, or its coordinates where the part was not compared, without selecting or writing anything; it shall end when the pointer moves or the view changes, and shall give way to every command.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-062** When a file whose lengths are not in millimetres was imported, the window shall say the unit and the longest side of the part in both units, and the details of the part shall keep the unit.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-063** When an import ends without bringing in its file, the window shall name the chosen files that were still to come, and shall not import them later unasked; a file that no command reads shall not keep back the others.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-064** Whatever is painted over the 3D view shall take the pointer there: a press on a message, on its button or on a colour key shall never reach the view behind it.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-065** The button in a message shall be the first that the Tab key leads to, and the message shall stay until it was pressed or something else was done.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-066** The dialog of the system for files shall show all files of a folder unless a person limits it to a kind, shall name the kinds that can be read, and shall open where files were chosen last; a file of another kind shall be refused with these kinds.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-067** While a dialog is open, the wheel shall scroll it, and nothing under it.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-068** A colour key shall not get wider for the names in its title.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-069** In a project without a comparison the step for the report shall say what comes first and make none, and the step shall not count as done.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-070** Where the last step cannot be taken back, the window shall say so in words and list no problem.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-027** When the colour scale is to be changed, the form shall ask for its limit and its number of colours, filled in with those of the map on show, also where the project has others, and for nothing else.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-028** The key of a comparison shall say what plus and minus mean; where it would cover more than three tenths of the view, or several together more than 45 percent, it shall leave out counts and notes first, then the bands between the ends and the middle, then the names, and at last all but these bands and the number of points that are not judged. It shall say where the sign means nothing because what was compared with is an open surface, and that its scale is its own when another key on show has another scale. Whatever it leaves out, it shall name the band in which most samples lie, and say it where the parts were compared without an alignment.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-029** When an undo or a redo is done, the window shall take the colours of the view away until it has read the project again.
@@ -156,6 +163,11 @@ The application a person starts. It opens a project through the composition root
 - **AC-57** Given a part of 60 by 40 by 20 in a file in inches, then the message has inches, 60 and 1524 mm, and Details has the unit; given the same in millimetres, then there is no message.
 - **AC-58** Given refusals with names without quotes, with spaces, in capitals or like a technical word, then the names are shown as they are.
 - **AC-59** Given a table and a scan that were chosen together, when the form for the table is given up, then the scan is named as not imported and does not come in with a later import; given a text file and a scan, then the scan is imported.
+- **AC-60** Given each message with a button, when the pointer presses the middle of the button in the window, then its step opens with its parts, or its folder is shown, and nothing in the view is selected or read; Tab and Enter do the same.
+- **AC-61** Given a view with a message and a colour key, then no place on them that takes the pointer is a place of the view.
+- **AC-62** Given a form that is longer than a window of 1280 by 720, when the wheel is turned over it, then its last button comes into view.
+- **AC-63** Given names of 50 characters and a window of 1280 by 720, then the key has its nine colours in less than two fifths of the width.
+- **AC-64** Given an empty project, when the report or undo is pressed, then a sentence says why nothing happens, without an identifier.
 - **AC-24** Given a window of 1024 by 768, one of 1416 by 790, and an enlargement of 200 percent, then the key shows the ends and the middle of the scale and covers less than half of the view.
 
 ## Design
