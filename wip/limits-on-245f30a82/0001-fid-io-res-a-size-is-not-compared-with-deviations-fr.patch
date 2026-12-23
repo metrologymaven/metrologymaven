@@ -1,0 +1,1711 @@
+From acdb72ee8958445535d98ce2cdde8d089e99be55 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 18:44:11 +0000
+Subject: [PATCH 1/3] fid-io-res: a size is not compared with deviations from
+ the nominal
+
+299.5 beside a lower limit of -0.01 was inside, 300.001 beside -0.01 and 0.01 outside. Import, reports, exports and
+catalog say that such results are not comparable, also those of earlier versions. kinds.rs is the file of claude/mm-unc.
+
+Signed-off-by: Claude <noreply@anthropic.com>
+Co-Authored-By: Claude <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018H3uFZ4RRAaXuoSDeo7WLr
+---
+ crates/fid-catalog/src/check.rs               |   8 +
+ crates/fid-catalog/src/index/imports.rs       |  34 +-
+ crates/fid-catalog/tests/index_imports.rs     |  38 ++
+ crates/fid-compose/src/interop/records.rs     |   6 +-
+ crates/fid-compose/src/reporting/about.rs     |  35 +-
+ crates/fid-compose/src/reporting/data.rs      |  43 +-
+ crates/fid-compose/tests/first_report.rs      |  29 ++
+ crates/fid-io-res/src/aqdef/in.rs             |   2 +-
+ crates/fid-io-res/src/csv/in.rs               |   5 +-
+ crates/fid-io-res/src/csv/map/mod.rs          |  19 +-
+ crates/fid-io-res/src/exchange.rs             |  11 +-
+ crates/fid-io-res/src/trans/model/compare.rs  | 386 ++++++++++++++++++
+ crates/fid-io-res/src/trans/model/json.rs     |   3 +
+ crates/fid-io-res/src/trans/model/mod.rs      |  28 +-
+ crates/fid-io-res/src/trans/model/rows.rs     |   1 +
+ crates/fid-io-res/tests/deviations.rs         | 104 +++++
+ crates/fid-io-res/tests/trans_model.rs        |   5 +-
+ crates/fid-types/src/kinds.rs                 | 248 +++++++++++
+ crates/fid-types/src/lib.rs                   |   3 +
+ fixtures/io/res/trans/model/make_fixtures.py  |  20 +-
+ fixtures/io/res/trans/model/rows_basic.json   |   1 +
+ .../io/res/trans/model/rows_basic.out.json    |   2 +-
+ fixtures/io/res/trans/model/rows_edge.json    |  12 +
+ .../io/res/trans/model/rows_edge.out.json     |   2 +-
+ schemas/io/transcribed-result-1.schema.json   |  17 +-
+ 25 files changed, 1033 insertions(+), 29 deletions(-)
+ create mode 100644 crates/fid-io-res/src/trans/model/compare.rs
+ create mode 100644 crates/fid-io-res/tests/deviations.rs
+ create mode 100644 crates/fid-types/src/kinds.rs
+
+diff --git a/crates/fid-catalog/src/check.rs b/crates/fid-catalog/src/check.rs
+index 60e3672d3..af74a2f16 100644
+--- a/crates/fid-catalog/src/check.rs
++++ b/crates/fid-catalog/src/check.rs
+@@ -192,6 +192,14 @@ pub(crate) fn indexed_value(
+ ) -> Result<CValue, CatalogError> {
+     let mut value = entry_value(e, tags);
+     if let (CValue::Obj(fields), Some(source)) = (&mut value, catalog.transcription(e)?) {
++        // An earlier version could have indexed another one.
++        let outcome = match &source {
++            CValue::Obj(source) => source.get("result").and_then(fid_io_res::trans::model::compare::stored_outcome),
++            _ => None,
++        };
++        if let Some(outcome) = outcome {
++            fields.insert("decision_outcome".into(), CValue::Str(outcome.to_owned()));
++        }
+         fields.insert("transcription".into(), source);
+     }
+     Ok(value)
+diff --git a/crates/fid-catalog/src/index/imports.rs b/crates/fid-catalog/src/index/imports.rs
+index d4800a15a..3170a4caf 100644
+--- a/crates/fid-catalog/src/index/imports.rs
++++ b/crates/fid-catalog/src/index/imports.rs
+@@ -8,6 +8,7 @@ use crate::{
+ };
+ use fid_canon::{to_canonical_bytes, CValue as V};
+ use fid_io_reg::env::import::ImportEvent;
++use fid_io_res::trans::model::compare::{stored_mismatch, stored_outcome};
+ use fid_io_res::trans::model::{DECISION_RULE, RECORD_SCHEMA, RESULT_SCHEMA, STATUS_TRANSCRIBED};
+ use fid_project::Uuid;
+ use fid_types::Digest;
+@@ -112,7 +113,6 @@ impl Source<'_> {
+         if evaluation_basis == EvaluationBasis::DirectReading {
+             return Err(bad());
+         }
+-        let decision = get(result, "decision")?;
+         // IO.RES identifies the source reading independently of its placement.
+         // The same bytes may be placed into multiple stages of one project.
+         // Keep the validated source ID in the evidence, and key the catalog
+@@ -131,7 +131,7 @@ impl Source<'_> {
+             characteristic: CatalogText::new(text(result, "characteristic")?),
+             timestamp: CatalogText::new(text(&self.metadata, "imported_at")?),
+             value: None,
+-            decision_outcome: DecisionOutcome::parse(text(decision, "outcome")?).ok_or_else(bad)?,
++            decision_outcome: stored_outcome(result).and_then(DecisionOutcome::parse).ok_or_else(bad)?,
+             rule_id: Some(CatalogText::new(DECISION_RULE)),
+             evaluation_basis,
+             uec_class: UecClass::Uec0,
+@@ -222,6 +222,32 @@ pub fn transcription_changes(project: Uuid, command: &str, body: &V) -> Result<C
+     Ok(Change::Batch(results.iter().map(|(hash, doc, id)| source.row(doc, *hash, *id)).collect::<Result<_>>()?))
+ }
+ 
++/// The document with the side and the outcome that this version gives a value that cannot be compared with its limits, or
++/// whose unit nobody knows.
++fn as_judged_now(mut document: V) -> V {
++    let V::Obj(all) = &mut document else { return document };
++    let Some(result) = all.get_mut("result") else { return document };
++    let (apart, outcome) = (stored_mismatch(result).is_some(), stored_outcome(result).map(str::to_owned));
++    let V::Obj(result) = result else { return document };
++    let changed = matches!((result.get("decision"), &outcome), (Some(V::Obj(d)), Some(o)) if d.get("outcome") != Some(&V::Str(o.clone())));
++    if !apart && !changed {
++        return document;
++    }
++    let reason = if apart { "limits_not_comparable" } else { "unit_unknown" };
++    result.insert("side".into(), V::Str("UNDECIDABLE".into()));
++    if let (Some(V::Obj(decision)), Some(outcome)) = (result.get_mut("decision"), outcome) {
++        if decision.get("outcome") != Some(&V::Str(outcome.clone())) {
++            decision.insert("reason".into(), V::Str(reason.into()));
++            decision.insert("outcome".into(), V::Str(outcome));
++        }
++        // An earlier version compared them.
++        if decision.get("reason") == Some(&V::Str("pass_outside_limit".into())) {
++            decision.insert("reason".into(), V::Str(reason.into()));
++        }
++    }
++    document
++}
++
+ impl Catalog {
+     /// Original source metadata and lexical result, including the three
+     /// external claim flags. No value is promoted to platform evidence.
+@@ -247,12 +273,14 @@ impl Catalog {
+             || entity != e.record_id.raw()
+             || text(result, "characteristic")? != e.characteristic.raw()
+             || text(result, "evaluation_basis")? != e.evaluation_basis.as_str()
++            // A catalog of an earlier version has the outcome as it was stored.
+             || text(get(result, "decision")?, "outcome")? != e.decision_outcome.as_str()
++                && stored_outcome(result) != Some(e.decision_outcome.as_str())
+             || text(source, "id")? != e.run.raw()
+             || text(source, "imported_at")? != e.timestamp.raw()
+         {
+             return Err(bad());
+         }
+-        Ok(Some(document))
++        Ok(Some(as_judged_now(document)))
+     }
+ }
+diff --git a/crates/fid-catalog/tests/index_imports.rs b/crates/fid-catalog/tests/index_imports.rs
+index 0e6dbf924..78c6750ee 100644
+--- a/crates/fid-catalog/tests/index_imports.rs
++++ b/crates/fid-catalog/tests/index_imports.rs
+@@ -36,11 +36,15 @@ fn batch(command: &str) -> (V, Value) {
+     at_stage(command, Uuid::from_u128(301))
+ }
+ fn at_stage(command: &str, stage: Uuid) -> (V, Value) {
++    changed(command, stage, |_| {})
++}
++fn changed(command: &str, stage: Uuid, change: impl Fn(&mut Value)) -> (V, Value) {
+     let mut source: Value =
+         serde_json::from_slice(include_bytes!("../../../fixtures/io/res/trans/model/rows_basic.out.json")).unwrap();
+     // The transcription model accepts 4096 bytes, including multibyte text.
+     source["results"][0]["characteristic"] = json!("é".repeat(2048));
+     source["results"][0]["part"] = json!("P".repeat(4096));
++    change(&mut source);
+     let input = Digest::parse(source["record"]["file_sha256"].as_str().unwrap()).unwrap();
+     let mut entities = Vec::new();
+     let mut hashes = Vec::new();
+@@ -208,6 +212,40 @@ fn imported_rows_retain_source_claims_and_lexical_values_without_platform_uncert
+         assert_eq!(log.reads.get(), 1);
+     }
+ }
++/// An earlier version stored that 299.5 is inside of -0.01. The catalog does not repeat it, and finds it under no such
++/// outcome.
++#[test]
++fn a_size_that_was_compared_with_a_deviation_conforms_no_more() {
++    let mut catalog = catalog();
++    let mut log = Log::new(CSV);
++    (log.body, _) = changed(CSV, Uuid::from_u128(301), |source| {
++        let result = &mut source["results"][0];
++        result["value"]["text"] = json!("299.5");
++        for (key, text) in [("value", "299.5"), ("nominal", "300"), ("lower_limit", "-0.01")] {
++            result["as_reported"][key] = json!(text);
++        }
++        result["as_reported"]["upper_limit"] = Value::Null;
++        assert_eq!((&result["side"], &result["decision"]["outcome"]), (&json!("INSIDE"), &json!("CONFORMS")));
++    });
++    index::catch_up(&mut catalog, &log).unwrap();
++    let mut ask = |params: &str| {
++        let mut settings = UserSettings::default();
++        let page = Commands { catalog: &mut catalog, settings: &mut settings, sources: &log }
++            .dispatch(query::COMMAND, params.as_bytes(), Principal::Human, &mut SystemSource)
++            .unwrap();
++        let of = |row: &Value| row["transcription"]["result"]["value"]["text"] == "299.5";
++        page["entries"].as_array().unwrap().iter().find(|row| of(row)).cloned()
++    };
++    let row = ask("{}").unwrap();
++    assert_eq!(row["decision_outcome"], "NOT_DECIDABLE");
++    let result = &row["transcription"]["result"];
++    assert_eq!(
++        (&result["side"], &result["decision"]["reason"]),
++        (&json!("UNDECIDABLE"), &json!("limits_not_comparable"))
++    );
++    assert_eq!(ask(r#"{"decision_outcome":"CONFORMS"}"#), None);
++    assert!(ask(r#"{"decision_outcome":"NOT_DECIDABLE"}"#).is_some());
++}
+ #[test]
+ fn unrelated_supersession_is_skipped_then_both_released_records_are_retained() {
+     let mut catalog = catalog();
+diff --git a/crates/fid-compose/src/interop/records.rs b/crates/fid-compose/src/interop/records.rs
+index c2a02b035..e35cb81d4 100644
+--- a/crates/fid-compose/src/interop/records.rs
++++ b/crates/fid-compose/src/interop/records.rs
+@@ -1,5 +1,6 @@
+ //! Resolve transcriptions and their immutable source identity at this head.
+ use super::*;
++use fid_io_res::trans::model::compare::stored_outcome;
+ pub(super) type Rows = BTreeMap<Uuid, Vec<ResultRow>>;
+ 
+ type Characteristics = (BTreeSet<String>, BTreeMap<String, String>);
+@@ -143,7 +144,8 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
+         let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else { continue };
+         for (stage, slot) in element.slots().iter().filter(|(s, _)| only.is_none_or(|o| o == *s)) {
+             let Some(digest) = slot.digest else { continue };
+-            let result = fields(payload(view, &digest)?)?;
++            let stored = payload(view, &digest)?;
++            let result = fields(stored)?;
+             let value = fields(get(result, "value")?)?;
+             let reported = fields(get(result, "as_reported")?)?;
+             let rec = fields(get(result, "record")?)?;
+@@ -156,7 +158,7 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
+             let mut row = ResultRow::new(text(result, "id")?)
+                 .with(Field::CharacteristicId, text(result, "characteristic")?)
+                 .with(Field::Actual, text(value, "text")?)
+-                .with(Field::Status, text(decision, "outcome")?)
++                .with(Field::Status, stored_outcome(stored).ok_or_else(|| failure("missing outcome"))?)
+                 .with(Field::DecisionRule, text(decision, "rule")?)
+                 .with(Field::Uec, "UEC-0")
+                 .with(Field::RecordStatus, text(result, "status")?)
+diff --git a/crates/fid-compose/src/reporting/about.rs b/crates/fid-compose/src/reporting/about.rs
+index 5e28bcadd..55f41f805 100644
+--- a/crates/fid-compose/src/reporting/about.rs
++++ b/crates/fid-compose/src/reporting/about.rs
+@@ -234,7 +234,7 @@ fn not_ok(i: &Value) -> bool {
+ 
+ /// Whether the value is not between its limits, or has none that can be right.
+ fn misplaced(i: &Value) -> bool {
+-    matches!(i.place, Place::Above | Place::Below | Place::Contradiction)
++    matches!(i.place, Place::Above | Place::Below | Place::Contradiction | Place::OtherKind(_))
+ }
+ 
+ /// Whether a person should look at the value first.
+@@ -444,6 +444,30 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
+         ["has limits that cannot be read", "have limits that cannot be read"],
+         &bad,
+     );
++    let apart: Vec<&Value> = all.iter().filter(|i| matches!(i.place, Place::OtherKind(_))).collect();
++    if !apart.is_empty() {
++        let [has, them, are] = match apart.len() {
++            1 => ["its limits", "it", "It is only in the tables of the source file and not counted as an outcome"],
++            _ => ["their limits", "them", "They are only in the tables of the source file and not counted as outcomes"],
++        };
++        let names = names(apart.iter().map(|i| (Some(i.name.as_str()), bad(i))), apart.len());
++        lines.push(format!(
++            "{} cannot be compared with {has}, because one is a size and the other a deviation from the nominal, or \
++             nothing shows which it is: {names}.",
++            how_many(apart.len(), lines.is_empty())
++        ));
++        lines.push(format!(
++            "{are}. To compare {them}, write the limits themselves and the measured values into \
++             the file, with the nominals, and import it again."
++        ));
++    }
++    let unconfirmed = all.iter().filter(|i| i.unconfirmed).count();
++    if unconfirmed > 0 {
++        lines.push(format!(
++            "The limits of {} are taken as they stand: nothing in the file confirms that they are of the kind of the value, a size or a deviation.",
++            count(unconfirmed, "value")
++        ));
++    }
+     if all.is_empty() && !files.is_empty() {
+         lines.push("No value was imported.".to_owned());
+     }
+@@ -466,8 +490,10 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
+         lines.push(format!("{} {are}.", how_many(inside, lines.is_empty())));
+     }
+     // These are in one of the lines above as well.
+-    let hidden: Vec<&Value> =
+-        all.iter().filter(|i| !i.shown && i.imported() && i.place != Place::Contradiction).collect();
++    let hidden: Vec<&Value> = all
++        .iter()
++        .filter(|i| !i.shown && i.imported() && !matches!(i.place, Place::Contradiction | Place::OtherKind(_)))
++        .collect();
+     if !hidden.is_empty() {
+         let what = if hidden.len() == 1 {
+             "has a unit or a number that the other tables cannot show, so it is only in the tables of the source \
+@@ -721,7 +747,7 @@ pub(super) fn add(
+     // What is outside of its limits comes first, so that no number of other words can push it off the page.
+     out.sort_by_key(|i| !misplaced(i));
+     if !out.is_empty() {
+-        let title = "Outside the limits, or with another status than OK in the source file";
++        let title = "Outside the limits, not comparable with them, or with another status than OK in the source file";
+         blocks.add_text("out.heading", if imported { title } else { "Outside the limits" })?;
+         let (header, rows) = source_table(out.iter().copied().take(MAX_FIRST), stages, false, data);
+         blocks.add_table("out", &header, rows)?;
+@@ -915,6 +941,7 @@ mod tests {
+             measured: None,
+             origin: Origin::File(0),
+             how: None,
++            unconfirmed: false,
+             shown: true,
+         }
+     }
+diff --git a/crates/fid-compose/src/reporting/data.rs b/crates/fid-compose/src/reporting/data.rs
+index 41b119170..44e6a555b 100644
+--- a/crates/fid-compose/src/reporting/data.rs
++++ b/crates/fid-compose/src/reporting/data.rs
+@@ -23,6 +23,7 @@ use fid_bus::error::BusError;
+ use fid_bus::handler::{EntityId, StateView};
+ use fid_canon::CValue::{self, Null, Str};
+ use fid_construct_cmd::relate::{RELATION_TYPES, RELATION_VALUE_KIND};
++use fid_io_res::trans::model::compare::{stored, stored_mismatch};
+ use fid_io_res::trans::model::{decimal_places, transcribe, SourceInfo};
+ use fid_num::kdec::Decimal;
+ use fid_project::{uuid_v5, ElementState, IdService, ReplaySource, Tree, Uuid};
+@@ -31,6 +32,7 @@ use fid_report::bind::{
+     ResultItem, RunItem, StageItem, RESULT_RECORD_SCHEMA_V2,
+ };
+ use fid_report::fmt::{Characteristic, LimitSet, LimitUnit, SiValue, ValueKind};
++use fid_types::kinds::{Kinds, Mismatch};
+ use fid_types::Digest;
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+@@ -46,6 +48,8 @@ pub(super) enum Place {
+     NoLimits,
+     /// The lower limit is above the upper one.
+     Contradiction,
++    /// One of value and limits is a size and the other a deviation, or nothing shows which it is.
++    OtherKind(Mismatch),
+     Unknown,
+ }
+ 
+@@ -77,6 +81,8 @@ pub(super) struct Value {
+     pub origin: Origin,
+     /// Of a value measured here: what was measured between which elements.
+     pub how: Option<String>,
++    /// It is compared with its limits, and nothing in the file confirms that these are of its kind.
++    pub unconfirmed: bool,
+     /// Whether the table of results has the value too.
+     pub shown: bool,
+ }
+@@ -89,6 +95,9 @@ impl Place {
+             Place::Below => "below the lower limit",
+             Place::NoLimits => "no limits",
+             Place::Contradiction => "limits contradict each other",
++            Place::OtherKind(Mismatch::LimitsAreDeviations) => "not comparable, the limits look like deviations",
++            Place::OtherKind(Mismatch::ValueIsDeviation) => "not comparable, the value looks like a deviation",
++            Place::OtherKind(Mismatch::Unclear) => "not comparable, these can be sizes or deviations",
+             Place::Unknown => "cannot be compared",
+         }
+     }
+@@ -283,7 +292,10 @@ fn quantity(result: &Fields, record: &Fields, name: &str, stage: Uuid) -> Result
+     let Some((symbol, unit)) = optional(value, "unit").and_then(|s| Some((s, Unit::of(s)?))) else { return Ok(None) };
+     let number = text(value, "text")?;
+     let asked = ["nominal", "lower_limit", "upper_limit"].map(|key| optional(reported, key).map(str::to_owned));
+-    if asked.iter().flatten().any(|n| unit.scaled(n).is_none()) || contradict(reported) {
++    if asked.iter().flatten().any(|n| unit.scaled(n).is_none())
++        || contradict(reported)
++        || stored_mismatch(&CValue::Obj(result.clone())).is_some()
++    {
+         return Ok(None);
+     }
+     let Some(si) = unit.si(number) else { return Ok(None) };
+@@ -419,6 +431,7 @@ fn measured(relation: &Relation, name: &str, how: String, stage: Uuid) -> Value
+         measured: None,
+         origin: Origin::Measured,
+         how: Some(how),
++        unconfirmed: false,
+         shown: relation.asked.is_none(),
+     }
+ }
+@@ -429,8 +442,14 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Val
+     let unit = optional(value, "unit");
+     let with_unit = |number: &str| with_unit(number, unit);
+     let limits = limits(["lower_limit", "upper_limit"].map(|key| optional(reported, key).map(with_unit)));
++    let (other_kind, unconfirmed) = match stored(&CValue::Obj(result.clone())) {
++        Kinds::Different(why) => (Some(why), false),
++        found => (None, found == Kinds::Unsaid),
++    };
+     let place = match (text(result, "side")?, limits.is_empty()) {
+         _ if contradict(reported) => Place::Contradiction,
++        // Also of a project that an earlier version wrote, which compared such a value.
++        _ if other_kind.is_some() => other_kind.map_or(Place::Unknown, Place::OtherKind),
+         ("INSIDE", _) => Place::Inside,
+         ("ABOVE_UPPER", _) => Place::Above,
+         ("BELOW_LOWER", _) => Place::Below,
+@@ -454,6 +473,7 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Val
+         measured: optional(reported, "measured_at").map(str::to_owned),
+         origin: Origin::File(file),
+         how: None,
++        unconfirmed: unconfirmed && matches!(place, Place::Inside | Place::Above | Place::Below),
+         shown: false,
+     })
+ }
+@@ -932,6 +952,27 @@ impl JournalReads for Data {
+ 
+ #[cfg(test)]
+ mod tests {
++    /// A size that an earlier version compared with deviations.
++    #[test]
++    fn a_stored_size_beside_deviations_is_not_inside() {
++        let place = |value: &str, side: &str, limits: &str| {
++            let text = format!(
++                r#"{{"value":{{"text":"{value}","unit":"mm"}},"side":"{side}","as_reported":{{"nominal":"300",{limits}}}}}"#
++            );
++            let Ok(CValue::Obj(result)) = fid_canon::parse(text.as_bytes()) else { return "no result" };
++            let stage = fid_project::Uuid::parse("018ee362-73fa-7000-8000-000000000001");
++            stage.ok().and_then(|s| super::imported(&result, 0, "Bore", s).ok()).map_or("refused", |i| i.place.words())
++        };
++        let both = r#""lower_limit":"-0.01","upper_limit":"0.01""#;
++        let limits = "not comparable, the limits look like deviations";
++        assert_eq!(place("299.5", "INSIDE", r#""lower_limit":"-0.01""#), limits);
++        assert_eq!(place("300.001", "ABOVE_UPPER", both), limits);
++        assert_eq!(place("0.004", "INSIDE", both), "inside");
++        let value = "not comparable, the value looks like a deviation";
++        assert_eq!(place("0.5", "INSIDE", r#""upper_limit":"300.01""#), value);
++        assert_eq!(place("300.02", "ABOVE_UPPER", r#""upper_limit":"300.01""#), "above the upper limit");
++    }
++
+     #[test]
+     fn a_deviation_is_the_exact_difference() {
+         for (value, nominal, deviation) in [
+diff --git a/crates/fid-compose/tests/first_report.rs b/crates/fid-compose/tests/first_report.rs
+index 3a7156a0d..765068f3d 100644
+--- a/crates/fid-compose/tests/first_report.rs
++++ b/crates/fid-compose/tests/first_report.rs
+@@ -515,6 +515,35 @@ fn a_row_with_contradicting_limits_does_not_stop_the_report() {
+     }
+ }
+ 
++/// A size beside allowed deviations is neither inside nor outside in any format, and the page says what to do.
++#[test]
++fn a_size_beside_deviations_is_not_judged() {
++    let pc = Computer::new("other-kind");
++    let rows = [
++        "Bad,300,299.5,-0.01,,mm,OK",
++        "Good,300,300.001,-0.01,0.01,mm,OK",
++        "Delta,300,0.5,,300.01,mm,OK",
++        "Fine,300,300.002,299.99,300.01,mm,OK",
++    ];
++    write_file(&pc, "kinds", &rows.map(str::to_owned));
++    import(&pc, "kinds", &[]);
++    for (format, shown) in all_formats(&pc, &new_report(&pc), "kinds") {
++        assert!(shown.contains("not comparable, the limits look"), "{format}: {shown}");
++        assert!(shown.contains("not comparable, the value looks"), "{format}: {shown}");
++        assert!(!shown.contains("above") && !shown.contains("below"), "{format}: {shown}");
++        if matches!(format, "PDF" | "HTML") {
++            for fact in [
++                "3 of 4 values cannot be compared with their limits, because one is a size and the other a deviation \
++                 from the nominal, or nothing shows which it is: Bad, Delta, Good.",
++                "write the limits themselves and the measured values into the file, with the nominals, and import it again.",
++                "1 value is inside its limits.",
++            ] {
++                assert!(shown.contains(fact), "{format}: {fact}: {shown}");
++            }
++        }
++    }
++}
++
+ /// A part that its file calls bad never reads as fine, also where there are no limits to compare with.
+ #[test]
+ fn a_bad_part_without_limits_does_not_read_as_fine() {
+diff --git a/crates/fid-io-res/src/aqdef/in.rs b/crates/fid-io-res/src/aqdef/in.rs
+index 6124fd77d..73e917dc6 100644
+--- a/crates/fid-io-res/src/aqdef/in.rs
++++ b/crates/fid-io-res/src/aqdef/in.rs
+@@ -93,6 +93,6 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
+     }
+     let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw, vec![])?;
+     batch.normalized = normalized;
+-    batch.warnings = warnings;
++    batch.warnings.splice(..0, warnings);
+     Ok(batch)
+ }
+diff --git a/crates/fid-io-res/src/csv/in.rs b/crates/fid-io-res/src/csv/in.rs
+index 22dda93cf..30d5f57d9 100644
+--- a/crates/fid-io-res/src/csv/in.rs
++++ b/crates/fid-io-res/src/csv/in.rs
+@@ -164,7 +164,8 @@ pub fn import(
+                 }
+                 software = Some(name.clone())
+             }
+-            Ok(source_row(&fields, char_id))
++            Ok(crate::trans::model::SourceRow { limits_are: map.limits_are(), ..source_row(&fields, char_id) }
++                .into_form())
+         };
+         match parse() {
+             Ok(r) => {
+@@ -195,7 +196,7 @@ pub fn import(
+     let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![], skipped)?;
+     batch.map = Some(map.identity().to_cvalue());
+     batch.dropped = dropped;
+-    batch.warnings = warnings;
++    batch.warnings.splice(..0, warnings);
+     batch.normalized = normalized;
+     Ok(batch)
+ }
+diff --git a/crates/fid-io-res/src/csv/map/mod.rs b/crates/fid-io-res/src/csv/map/mod.rs
+index 8e4f33ffa..75d2a5a5c 100644
+--- a/crates/fid-io-res/src/csv/map/mod.rs
++++ b/crates/fid-io-res/src/csv/map/mod.rs
+@@ -21,6 +21,9 @@
+ //! }
+ //! ```
+ //!
++//! `"limits_are": "sizes"` beside them says that the limits of a table without nominals are sizes as its values are, and
++//! no deviations (`bad_limits_are`).
++//!
+ //! Every key shown is required except a column's `header` and `index` (at least one of
+ //! them); any other key, at any level, fails with `colmap_invalid{unknown_key}`. Values
+ //! are matched exactly (case-sensitive, no trimming). Rules, each with its reason code:
+@@ -67,6 +70,7 @@ pub use dialect::{
+ };
+ pub use field::{Field, FieldType, Scope, EVALUATION_BASIS_VALUES, STATUS_VALUES, UEC_VALUES};
+ 
++use crate::trans::model::compare::LimitsAre;
+ use fid_canon::{CValue, CanonError};
+ use fid_io_reg::{BoundedSource, Budget, IoError, LimitKind, LimitRequest, Position, Principal, UntrustedText};
+ use std::collections::BTreeMap;
+@@ -303,6 +307,7 @@ pub struct ColumnMap {
+     headers: Vec<Option<String>>,
+     digest: fid_types::Digest,
+     origin: Origin,
++    limits_are: Option<LimitsAre>,
+ }
+ 
+ impl ColumnMap {
+@@ -334,6 +339,10 @@ impl ColumnMap {
+     pub fn digest(&self) -> fid_types::Digest {
+         self.digest
+     }
++    /// What the limits of every row are, as far as the map says it.
++    pub fn limits_are(&self) -> Option<LimitsAre> {
++        self.limits_are
++    }
+     /// Built-in or user map.
+     pub fn origin(&self) -> Origin {
+         self.origin
+@@ -431,7 +440,7 @@ fn from_json(bytes: &[u8], origin: Origin) -> Result<ColumnMap, ColMapError> {
+     let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(&canonical).0);
+ 
+     let top = as_obj(&value, None)?;
+-    check_keys(top, &["columns", "dialect", "id", "layout", "schema", "version"], &[], None)?;
++    check_keys(top, &["columns", "dialect", "id", "layout", "schema", "version"], &["limits_are"], None)?;
+ 
+     if as_str(get(top, "schema", None)?, None)? != SCHEMA {
+         return Err(invalid("unsupported_schema"));
+@@ -455,7 +464,13 @@ fn from_json(bytes: &[u8], origin: Origin) -> Result<ColumnMap, ColMapError> {
+     let dialect = parse_dialect(get(top, "dialect", None)?)?;
+     let (columns, headers) = parse_columns(get(top, "columns", None)?, &dialect, layout)?;
+ 
+-    Ok(ColumnMap { id: id.to_owned(), version, layout, dialect, columns, headers, digest, origin })
++    let limits_are = match top.get("limits_are") {
++        None => None,
++        Some(word) if as_str(word, None)? == LimitsAre::Sizes.as_str() => Some(LimitsAre::Sizes),
++        Some(_) => return Err(invalid("bad_limits_are")),
++    };
++
++    Ok(ColumnMap { id: id.to_owned(), version, layout, dialect, columns, headers, digest, origin, limits_are })
+ }
+ 
+ fn parse_dialect(v: &CValue) -> Result<Dialect, ColMapError> {
+diff --git a/crates/fid-io-res/src/exchange.rs b/crates/fid-io-res/src/exchange.rs
+index e67e29959..10575e754 100644
+--- a/crates/fid-io-res/src/exchange.rs
++++ b/crates/fid-io-res/src/exchange.rs
+@@ -83,11 +83,18 @@ impl Input<'_> {
+         let mut replay = ReplaySource::new(vec![]);
+         let existing = Vec::new();
+         let ids = IdService::new(self.project, &mut replay, &existing);
+-        let transcription = transcribe_with_fields(rows, &source, &ids, raw, skipped).map_err(|e| e.code())?;
++        let table = format == "results_csv";
++        let mut rows = rows.to_vec();
++        // DFQ defines what stands there as limits.
++        for row in rows.iter_mut().filter(|_| !table) {
++            row.limits_are = row.limits_are.or(Some(compare::LimitsAre::Format));
++        }
++        let warnings = compare::warnings(&rows, table);
++        let transcription = transcribe_with_fields(&rows, &source, &ids, raw, skipped).map_err(|e| e.code())?;
+         if let Some(drop) = transcription.dropped().first() {
+             return Err(Error::malformed(drop.row + 1, drop.reason.as_str()));
+         }
+-        Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings: vec![], map: None })
++        Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings, map: None })
+     }
+ }
+ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: String) -> SourceRow {
+diff --git a/crates/fid-io-res/src/trans/model/compare.rs b/crates/fid-io-res/src/trans/model/compare.rs
+new file mode 100644
+index 000000000..8194b0931
+--- /dev/null
++++ b/crates/fid-io-res/src/trans/model/compare.rs
+@@ -0,0 +1,386 @@
++//! Whether the value of a result can be compared with its limits, as they stand in the texts of its source. What is said
++//! of them at the import goes first; where nothing is said, the one rule of `fid_types::kinds` judges the numbers. The
++//! import, the reports, the exports, the statistics and the catalog ask here, also for results of an earlier version.
++
++use super::Decimal;
++use fid_canon::CValue;
++use fid_types::kinds::{compare, Kinds, Mismatch};
++
++/// What the limits of a result are, as far as it is known without its numbers.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++pub enum LimitsAre {
++    /// A person says that value and limits are sizes. Numbers that show something else still count.
++    Sizes,
++    /// The file states deviations from the nominal, and the import has added them to it.
++    Deviations,
++    /// The name of the characteristic is that of a form or a position, whose nominal is 0.
++    Form,
++    /// The format of the file defines them as limits. Numbers that show something else still count.
++    Format,
++}
++
++impl LimitsAre {
++    pub fn as_str(self) -> &'static str {
++        match self {
++            LimitsAre::Sizes => "sizes",
++            LimitsAre::Deviations => "deviations",
++            LimitsAre::Form => "form",
++            LimitsAre::Format => "format",
++        }
++    }
++
++    pub fn parse(text: &str) -> Option<LimitsAre> {
++        [LimitsAre::Sizes, LimitsAre::Deviations, LimitsAre::Form, LimitsAre::Format]
++            .into_iter()
++            .find(|l| l.as_str() == text)
++    }
++
++    /// What a person can say: `sizes` or `deviations`.
++    pub fn said(text: &str) -> Option<LimitsAre> {
++        LimitsAre::parse(text).filter(|l| matches!(l, LimitsAre::Sizes | LimitsAre::Deviations))
++    }
++}
++
++/// The numbers of one result, as text.
++#[derive(Debug, Clone, Copy, Default)]
++pub struct Numbers<'a> {
++    pub value: &'a str,
++    pub nominal: Option<&'a str>,
++    pub lower: Option<&'a str>,
++    pub upper: Option<&'a str>,
++    pub limits_are: Option<LimitsAre>,
++    /// The import calculated the value from the nominal and a deviation of the file, so it is a size. This version does not
++    /// do that.
++    pub value_calculated: bool,
++}
++
++/// What the numbers are, for a sentence about one value.
++pub fn words(why: Mismatch) -> &'static str {
++    match why {
++        Mismatch::LimitsAreDeviations => "the limits look like deviations from the nominal, the value is a size",
++        Mismatch::ValueIsDeviation => "the value looks like a deviation from the nominal, the limits are sizes",
++        Mismatch::Unclear => "nothing shows whether the numbers are sizes or deviations",
++    }
++}
++
++/// Whether value and limits can be compared. A limit that is no number is not judged.
++pub fn judge(numbers: Numbers<'_>) -> Kinds {
++    // The texts that the importers take are the ones that are read here.
++    let number = |text: &str| Decimal::parse(text).and_then(|_| text.trim().parse::<f64>().ok());
++    let optional = |text: Option<&str>| text.and_then(number);
++    let Some(value) = number(numbers.value) else { return Kinds::Same };
++    let [nominal, lower, upper] = [numbers.nominal, numbers.lower, numbers.upper].map(optional);
++    let found = compare(value, nominal, lower, upper);
++    match (numbers.limits_are, found) {
++        // One of the two is known, so only the other one can be the wrong kind.
++        (Some(LimitsAre::Deviations), Kinds::Different(Mismatch::ValueIsDeviation)) if !numbers.value_calculated => {
++            found
++        }
++        (Some(LimitsAre::Deviations), _) => Kinds::Same,
++        (_, Kinds::Different(Mismatch::ValueIsDeviation)) if numbers.value_calculated => Kinds::Same,
++        // A flatness of 300.001 is a size.
++        (Some(LimitsAre::Form), Kinds::Different(Mismatch::LimitsAreDeviations)) => found,
++        (Some(LimitsAre::Form), _) => match compare(value, Some(0.0), lower, upper) {
++            Kinds::Unsaid => Kinds::Same,
++            beside_zero => beside_zero,
++        },
++        // What is said stands for a nominal that is missing, and not against what the numbers show: 100 for 300 with -0.01
++        // fits no reading. Programs write deviations as limits against their format, so that stays unconfirmed.
++        (Some(LimitsAre::Format), Kinds::Different(Mismatch::Unclear)) if nominal.is_none() => Kinds::Unsaid,
++        (Some(LimitsAre::Sizes), Kinds::Different(Mismatch::Unclear)) if nominal.is_none() => Kinds::Same,
++        (Some(LimitsAre::Sizes), Kinds::Unsaid) => Kinds::Same,
++        _ => found,
++    }
++}
++
++/// Why the value is not compared, if it is not.
++pub fn mismatch(numbers: Numbers<'_>) -> Option<Mismatch> {
++    match judge(numbers) {
++        Kinds::Different(why) => Some(why),
++        _ => None,
++    }
++}
++
++/// [`judge`] for a stored result (`transcribed-result@1`), whatever an earlier version made of it.
++pub fn stored(result: &CValue) -> Kinds {
++    let text = |of: &str, key: &str| match result {
++        CValue::Obj(o) => match o.get(of)? {
++            CValue::Obj(o) => match o.get(key)? {
++                CValue::Str(s) => Some(s.as_str()),
++                _ => None,
++            },
++            _ => None,
++        },
++        _ => None,
++    };
++    let reported = |key| text("as_reported", key);
++    judge(Numbers {
++        value: text("value", "text").unwrap_or_default(),
++        nominal: reported("nominal"),
++        lower: reported("lower_limit"),
++        upper: reported("upper_limit"),
++        limits_are: reported("limits_are").and_then(LimitsAre::parse),
++        value_calculated: reported("value_deviation").is_some(),
++    })
++}
++
++/// [`mismatch`] for a stored result.
++pub fn stored_mismatch(result: &CValue) -> Option<Mismatch> {
++    match stored(result) {
++        Kinds::Different(why) => Some(why),
++        _ => None,
++    }
++}
++
++/// The outcome of a stored result as this version has it. An earlier one let a value conform
++/// that cannot be compared with its limits.
++pub fn stored_outcome(result: &CValue) -> Option<&str> {
++    let member = |of: &str, key: &str| match result {
++        CValue::Obj(o) => match o.get(of)? {
++            CValue::Obj(o) => match o.get(key)? {
++                CValue::Str(s) => Some(s.as_str()),
++                _ => None,
++            },
++            _ => None,
++        },
++        _ => None,
++    };
++    let outcome = member("decision", "outcome")?;
++    Some(if outcome == "CONFORMS" && stored_mismatch(result).is_some() { "NOT_DECIDABLE" } else { outcome })
++}
++
++/// The names of `found`, each once with its number, and how many there are.
++fn named(found: &[&str]) -> String {
++    const NAMED: usize = 5;
++    let mut names: Vec<(&str, usize)> = Vec::new();
++    for name in found {
++        let full = names.len() > NAMED;
++        match names.iter_mut().find(|(known, _)| known == name) {
++            Some((_, n)) => *n += 1,
++            None if full => {}
++            None => names.push((name, 1)),
++        }
++    }
++    let some = names.iter().take(NAMED);
++    let some = some.map(|(name, n)| if *n > 1 { format!("{name} ({n})") } else { (*name).to_owned() });
++    let more = if names.len() > NAMED { ", ..." } else { "" };
++    format!("{}{more}", some.collect::<Vec<_>>().join(", "))
++}
++
++/// What the answer to an import says of how the limits were taken. `table`: a person says which column is what.
++pub(crate) fn warnings(rows: &[super::SourceRow], table: bool) -> Vec<(&'static str, String)> {
++    let name = |row: &super::SourceRow| {
++        let name = row.measurand.as_deref().filter(|n| !n.trim().is_empty()).or(row.characteristic.as_deref());
++        name.unwrap_or_default().trim().chars().take(40).collect::<String>()
++    };
++    let (mut apart, mut unsaid, mut forms) = (Vec::new(), Vec::new(), Vec::new());
++    for row in rows {
++        match judge(row.numbers()) {
++            Kinds::Different(why) => apart.push((name(row), why)),
++            Kinds::Unsaid => unsaid.push(name(row)),
++            Kinds::Same if row.limits_are == Some(LimitsAre::Form) => forms.push(name(row)),
++            Kinds::Same => {}
++        }
++    }
++    let results = |n: usize| if n == 1 { "1 result is".to_owned() } else { format!("{n} results are") };
++    let all = |names: &[String]| named(&names.iter().map(String::as_str).collect::<Vec<_>>());
++    let mut said = Vec::new();
++    if let Some((first, why)) = apart.first() {
++        let what = if table {
++            "Write the limits themselves and the measured value into the table, with the nominals beside them. If all are sizes \
++             and the file has no nominals, say so with \"limits_are\": \"sizes\" in the map. Undo this import first"
++        } else {
++            "Look into the file, and compare them by hand"
++        };
++        let names: Vec<String> = apart.iter().map(|(name, _)| name.clone()).collect();
++        said.push((
++            "limits_not_comparable",
++            format!(
++                "{} not compared with the limits of the file: {}. For {first}, {}. They are neither inside nor outside, and no \
++                 statistics use them. {what}",
++                results(apart.len()),
++                all(&names),
++                words(*why)
++            ),
++        ));
++    }
++    if !unsaid.is_empty() {
++        said.push((
++            "limits_not_confirmed",
++            format!(
++                "{} compared with limits as they stand, and nothing in the file confirms that these are of the kind of \
++                 the values, sizes or deviations: {}",
++                results(unsaid.len()),
++                all(&unsaid)
++            ),
++        ));
++    }
++    if !forms.is_empty() {
++        let n = results(forms.len());
++        said.push(("read_as_form", format!("{n} taken for a form with the nominal 0, by the name: {}", all(&forms))));
++    }
++    said
++}
++
++/// The names of forms and positions, in English, German, French, Spanish and Italian.
++const FORMS: &str = "flatness|straightness|roundness|circularity|cylindricity|true position|positional tolerance|\
++    concentricity|coaxiality|symmetry|parallelism|perpendicularity|squareness|angularity|runout|run out|circular runout|\
++    total runout|line profile|surface profile|profile of a line|profile of a surface|ebenheit|geradheit|rundheit|\
++    kreisform|zylinderform|zylindrizit\u{e4}t|positionstoleranz|konzentrizit\u{e4}t|koaxialit\u{e4}t|symmetrie|\
++    parallelit\u{e4}t|rechtwinkligkeit|rundlauf|planlauf|gesamtlauf|linienform|fl\u{e4}chenform|plan\u{e9}it\u{e9}|\
++    rectitude|circularit\u{e9}|cylindricit\u{e9}|concentricit\u{e9}|coaxialit\u{e9}|parall\u{e9}lisme|perpendicularit\u{e9}|\
++    battement|planitud|rectitud|redondez|cilindricidad|concentricidad|coaxialidad|paralelismo|perpendicularidad|\
++    planarit\u{e0}|rettilineit\u{e0}|circolarit\u{e0}|cilindricit\u{e0}|concentricit\u{e0}|coassialit\u{e0}|parallelismo|\
++    perpendicolarit\u{e0}|oscillazione";
++
++/// Whether the name of a characteristic says that it is a form or a position with a zone from 0 on, such as `Flatness A`
++/// or `CIR1 roundness`. `Position X` is a coordinate.
++pub(crate) fn is_form(name: &str) -> bool {
++    let words: Vec<String> = name
++        .to_lowercase()
++        .split(|c: char| !c.is_alphanumeric())
++        .filter(|w| !w.is_empty())
++        .map(str::to_owned)
++        .collect();
++    // What names a size or a coordinate beside it leaves it open.
++    const OTHER: &str =
++        "x|y|z|r|d|dia|diameter|durchmesser|radius|length|width|height|depth|distance|angle|l\u{e4}nge|\
++        breite|h\u{f6}he|tiefe|abstand|winkel|axis|achse|coordinate|koordinate";
++    if words.iter().any(|w| OTHER.split('|').any(|o| o == w)) {
++        return false;
++    }
++    let text = format!(" {} ", words.join(" "));
++    FORMS.split('|').any(|form| text.contains(&format!(" {form} ")))
++}
++
++impl super::SourceRow {
++    /// Takes the row for a form if its name says so and its numbers can be those of one: a zone from 0 on, and no nominal
++    /// but the zone itself or the size of the feature.
++    pub(crate) fn into_form(mut self) -> super::SourceRow {
++        let number = |t: &Option<String>| t.as_deref().and_then(|t| t.trim().parse::<f64>().ok());
++        let (nominal, lower, upper) = (number(&self.nominal), number(&self.lower_limit), number(&self.upper_limit));
++        let named = [&self.measurand, &self.characteristic].into_iter().flatten().any(|name| is_form(name));
++        // Beside a nominal of its own size a limit is that of a size.
++        let zone = nominal.is_none_or(|n| n == 0.0 || Some(n) == upper || upper.is_some_and(|u| u <= n / 10.0));
++        // No zone is wider than 10 mm, and no angle is one.
++        let widest = match self.unit.as_deref().map(str::trim) {
++            Some("mm") | None => 10.0,
++            Some("um" | "\u{b5}m" | "\u{3bc}m") => 10_000.0,
++            Some("in" | "inch" | "\"") => 0.4,
++            Some("cm") => 1.0,
++            Some("m") => 0.01,
++            Some(_) => 0.0,
++        };
++        let zone = zone && upper.is_some_and(|u| u <= widest) && number(&self.value).is_some_and(|v| v >= 0.0);
++        if named
++            && self.limits_are.is_none()
++            && upper.is_some_and(|u| u > 0.0)
++            && lower.is_none_or(|l| l == 0.0)
++            && zone
++        {
++            self.limits_are = Some(LimitsAre::Form);
++        }
++        self
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn what_is_said_goes_before_the_rule() {
++        use Mismatch::{LimitsAreDeviations, Unclear, ValueIsDeviation};
++        let judged = |value, nominal, lower, upper, limits_are, value_calculated| {
++            mismatch(Numbers { value, nominal, lower, upper, limits_are, value_calculated })
++        };
++        let three = Some("300");
++        assert_eq!(judged("299.5", three, Some("-0.01"), None, None, false), Some(LimitsAreDeviations));
++        assert_eq!(judged("+0.5", three, None, Some("300.01"), None, false), Some(ValueIsDeviation));
++        assert_eq!(judged("300.001", three, Some("299.99"), Some("300.01"), None, false), None);
++        // A limit that is no number is told elsewhere.
++        assert_eq!(judged("300.001", three, Some("none"), None, None, false), None);
++        let (sizes, form) = (Some(LimitsAre::Sizes), Some(LimitsAre::Form));
++        let (deviations, format) = (Some(LimitsAre::Deviations), Some(LimitsAre::Format));
++        assert_eq!(judged("9.5", None, Some("9"), None, None, false), Some(Unclear));
++        assert_eq!(judged("9.5", None, Some("9"), None, sizes, false), None);
++        assert_eq!(judged("9.5", None, Some("9"), None, format, false), None);
++        assert_eq!(judged("299.5", three, Some("-0.01"), None, sizes, false), Some(LimitsAreDeviations));
++        assert_eq!(judged("300.001", three, None, Some("0.02"), form, false), Some(LimitsAreDeviations));
++        assert_eq!(judged("299.5", three, Some("-0.01"), None, format, false), Some(LimitsAreDeviations));
++        assert_eq!(judged("100", three, Some("-0.01"), None, format, false), Some(Unclear));
++        assert_eq!(judged("299.5", Some("0"), Some("-0.01"), None, format, false), Some(Unclear));
++        assert_eq!(judged("0.01", None, None, Some("0.02"), None, false), Some(Unclear));
++        assert_eq!(judged("0.01", None, None, Some("0.02"), form, false), None);
++        assert_eq!(judged("0.005", Some("0.1"), None, Some("0.1"), form, false), None);
++        // Of a thin wall, 0.5 less 0.3 is a size, as nothing in the numbers shows.
++        assert_eq!(judged("0.5", Some("0.5"), Some("0.2"), None, None, false), Some(LimitsAreDeviations));
++        assert_eq!(judged("0.5", Some("0.5"), Some("0.2"), None, deviations, false), None);
++        assert_eq!(judged("0.005", three, None, Some("300.01"), deviations, false), Some(ValueIsDeviation));
++        assert_eq!(judged("0.05", Some("1"), Some("0.9"), Some("1.1"), deviations, true), None);
++        assert_eq!(judged("0.05", Some("1"), Some("0.9"), Some("1.1"), None, true), None);
++    }
++
++    #[test]
++    fn a_form_is_known_by_its_name_and_its_numbers() {
++        for name in ["Flatness", "Flatness A", "CIR1_Roundness", "True position 3", "Ebenheit", "Plan\u{e9}it\u{e9} 2"]
++        {
++            assert!(is_form(name), "{name}");
++        }
++        for name in [
++            "Position 5",
++            "Neigung 1",
++            "Position X",
++            "Bore",
++            "Flatnesses",
++            "Composition",
++            "Profile height",
++            "Diameter position",
++            "",
++        ] {
++            assert!(!is_form(name), "{name}");
++        }
++        let taken = |nominal: Option<&str>, lower: Option<&str>, upper: Option<&str>| {
++            let own = |t: Option<&str>| t.map(str::to_owned);
++            let row = super::super::SourceRow {
++                measurand: own(Some("Flatness")),
++                nominal: own(nominal),
++                lower_limit: own(lower),
++                upper_limit: own(upper),
++                value: own(Some("0.01")),
++                ..Default::default()
++            };
++            row.into_form().limits_are == Some(LimitsAre::Form)
++        };
++        assert!(taken(None, None, Some("0.02")) && taken(Some("0"), Some("0"), Some("0.02")));
++        assert!(taken(Some("0.02"), None, Some("0.02")) && taken(Some("300"), None, Some("0.02")));
++        assert!(!taken(Some("300"), None, Some("300.01")) && !taken(None, Some("-0.01"), Some("0.01")));
++        assert!(!taken(None, Some("0.01"), None) && !taken(None, None, Some("300.01")));
++    }
++
++    /// The side and the outcome that an earlier version stored are not asked.
++    #[test]
++    fn a_stored_size_is_not_compared_with_deviations() {
++        let judged = |value: &str, unit: &str, reported: &str, outcome: &str| {
++            let text = format!(
++                r#"{{"value":{{"text":"{value}","unit":"{unit}"}},"side":"INSIDE","decision":{{"outcome":"{outcome}"}},"as_reported":{{{reported}}}}}"#
++            );
++            let result = fid_canon::parse(text.as_bytes()).unwrap_or(CValue::Null);
++            (stored_mismatch(&result), stored_outcome(&result).unwrap_or_default().to_owned())
++        };
++        let left = |why| (Some(why), "NOT_DECIDABLE".to_owned());
++        let conforms = (None, "CONFORMS".to_owned());
++        let deviations = r#""nominal":"300","lower_limit":"-0.01","upper_limit":null"#;
++        assert_eq!(judged("299.5", "mm", deviations, "CONFORMS"), left(Mismatch::LimitsAreDeviations));
++        assert_eq!(judged("299.5", "mm", deviations, "NONCONFORMS").1, "NONCONFORMS");
++        assert_eq!(judged("0.004", "mm", deviations, "CONFORMS"), conforms);
++        let limits = r#""nominal":"300","lower_limit":null,"upper_limit":"300.01""#;
++        assert_eq!(judged("0.5", "mm", limits, "CONFORMS"), left(Mismatch::ValueIsDeviation));
++        assert_eq!(judged("300", "mm", limits, "CONFORMS"), conforms);
++        let one = r#""lower_limit":null,"upper_limit":"300.01""#;
++        assert_eq!(judged("0.5", "mm", one, "CONFORMS"), left(Mismatch::Unclear));
++        assert_eq!(judged("0.5", "mm", &format!(r#"{one},"limits_are":"sizes""#), "CONFORMS"), conforms);
++        let thin = r#""nominal":"1","lower_limit":"0.9","upper_limit":"1.1""#;
++        assert_eq!(judged("0.05", "mm", &format!(r#"{thin},"value_deviation":"-0.95""#), "FAIL").0, None);
++    }
++}
+diff --git a/crates/fid-io-res/src/trans/model/json.rs b/crates/fid-io-res/src/trans/model/json.rs
+index 8d0e2b93a..174258b05 100644
+--- a/crates/fid-io-res/src/trans/model/json.rs
++++ b/crates/fid-io-res/src/trans/model/json.rs
+@@ -150,6 +150,9 @@ fn as_reported(a: &AsReported) -> CValue {
+         ("upper_limit", opt(a.upper_limit.as_ref())),
+     ]);
+     if let CValue::Obj(fields) = &mut value {
++        if let Some(limits) = a.limits_are {
++            fields.insert("limits_are".into(), s(limits.as_str()));
++        }
+         for (key, stated) in [("nominal", &a.nominal), ("measured_at", &a.measured_at)] {
+             if let Some(stated) = stated {
+                 fields.insert(key.into(), t(stated));
+diff --git a/crates/fid-io-res/src/trans/model/mod.rs b/crates/fid-io-res/src/trans/model/mod.rs
+index b02d916ec..eb81a0564 100644
+--- a/crates/fid-io-res/src/trans/model/mod.rs
++++ b/crates/fid-io-res/src/trans/model/mod.rs
+@@ -52,6 +52,7 @@
+ //!   `Deref`, no `Display`; [`SourceText::escaped`] is the only view for people, and the
+ //!   canonical JSON writer escapes control characters (RFC 8785).
+ 
++pub mod compare;
+ mod decimal;
+ mod json;
+ mod rows;
+@@ -239,6 +240,9 @@ pub enum NotDecidableReason {
+     StatusUnrecognized,
+     /// The source says pass but the value lies outside its own limits.
+     PassOutsideLimit,
++    /// The source passes a value, and one of value and limits is a size and the other a deviation, or it cannot be
++    /// known ([`compare`]).
++    LimitsNotComparable,
+ }
+ 
+ impl NotDecidableReason {
+@@ -248,6 +252,7 @@ impl NotDecidableReason {
+             NotDecidableReason::NoSourceStatus => "no_source_status",
+             NotDecidableReason::StatusUnrecognized => "status_unrecognized",
+             NotDecidableReason::PassOutsideLimit => "pass_outside_limit",
++            NotDecidableReason::LimitsNotComparable => "limits_not_comparable",
+         }
+     }
+ }
+@@ -283,6 +288,8 @@ pub struct SourceRow {
+     pub lower_limit: Option<String>,
+     /// Upper limit as the source states it (decimal text, the row's unit).
+     pub upper_limit: Option<String>,
++    /// What the limits are, if it is known without the numbers.
++    pub limits_are: Option<compare::LimitsAre>,
+     /// When the value was measured, as the source writes it.
+     pub measured_at: Option<String>,
+     /// The source also holds this value's measured points.
+@@ -471,6 +478,8 @@ pub struct AsReported {
+     pub nominal: Option<SourceText>,
+     pub lower_limit: Option<SourceText>,
+     pub upper_limit: Option<SourceText>,
++    /// Absent from the canonical JSON if nothing is known.
++    pub limits_are: Option<compare::LimitsAre>,
+     /// Absent from the canonical JSON if the source states none.
+     pub measured_at: Option<SourceText>,
+ }
+@@ -666,6 +675,20 @@ fn key_form(s: &str) -> String {
+     s.trim().to_ascii_lowercase()
+ }
+ 
++impl SourceRow {
++    /// What decides whether its value and its limits can be compared.
++    pub(crate) fn numbers(&self) -> compare::Numbers<'_> {
++        compare::Numbers {
++            value: self.value.as_deref().unwrap_or_default(),
++            nominal: self.nominal.as_deref(),
++            lower: self.lower_limit.as_deref(),
++            upper: self.upper_limit.as_deref(),
++            limits_are: self.limits_are,
++            value_calculated: false,
++        }
++    }
++}
++
+ fn side_of(value: &Decimal, lower: &Option<String>, upper: &Option<String>) -> Side {
+     let parse = |s: &Option<String>| s.as_deref().map(Decimal::parse);
+     let (lo, hi) = (parse(lower), parse(upper));
+@@ -815,7 +838,8 @@ pub fn transcribe_with_fields(
+             dropped.push(drop(DropReason::DuplicateRowKey));
+             continue;
+         }
+-        let side = side_of(&value, &row.lower_limit, &row.upper_limit);
++        let other_kind = compare::mismatch(row.numbers()).is_some();
++        let side = if other_kind { Side::Undecidable } else { side_of(&value, &row.lower_limit, &row.upper_limit) };
+         let worded = !blank(&row.status_text);
+         let not_decidable = |r| (Outcome::NotDecidable, Some(r));
+         let (outcome, reason) = match row.status {
+@@ -825,6 +849,7 @@ pub fn transcribe_with_fields(
+             }
+             SourceStatus::Unrecognized => not_decidable(NotDecidableReason::StatusUnrecognized),
+             SourceStatus::Pass if side.is_violation() => not_decidable(NotDecidableReason::PassOutsideLimit),
++            SourceStatus::Pass if other_kind => not_decidable(NotDecidableReason::LimitsNotComparable),
+             SourceStatus::Pass => (Outcome::Conforms, None),
+             SourceStatus::Fail => (Outcome::Nonconforms, None),
+             SourceStatus::Undecided => (Outcome::Indeterminate, None),
+@@ -866,6 +891,7 @@ pub fn transcribe_with_fields(
+                 nominal: text(&row.nominal),
+                 lower_limit: text(&row.lower_limit),
+                 upper_limit: text(&row.upper_limit),
++                limits_are: row.limits_are,
+                 measured_at: text(&row.measured_at),
+             },
+         });
+diff --git a/crates/fid-io-res/src/trans/model/rows.rs b/crates/fid-io-res/src/trans/model/rows.rs
+index 55840e4d1..7a51a176a 100644
+--- a/crates/fid-io-res/src/trans/model/rows.rs
++++ b/crates/fid-io-res/src/trans/model/rows.rs
+@@ -117,6 +117,7 @@ fn row_of(item: &CValue, n: usize) -> Result<SourceRow, TransError> {
+         nominal: text(o, "nominal", at)?,
+         lower_limit: text(o, "lower_limit", at)?,
+         upper_limit: text(o, "upper_limit", at)?,
++        limits_are: None,
+         measured_at: None,
+         has_points: flag(o, "has_points", at)?,
+         has_features: flag(o, "has_features", at)?,
+diff --git a/crates/fid-io-res/tests/deviations.rs b/crates/fid-io-res/tests/deviations.rs
+new file mode 100644
+index 000000000..fa50d308a
+--- /dev/null
++++ b/crates/fid-io-res/tests/deviations.rs
+@@ -0,0 +1,104 @@
++//! A size is not compared with deviations from the nominal (REQ-IO.RES.TRANS.MODEL).
++#![allow(clippy::unwrap_used)]
++
++use fid_io_res::csv::{map::load_user_map_bytes, r#in as csv};
++use fid_io_res::exchange::{Batch, Input};
++use fid_project::Uuid;
++use std::collections::{BTreeMap, BTreeSet};
++
++const FIELDS: [&str; 7] = ["characteristic_name", "nominal", "actual", "lower_limit", "upper_limit", "unit", "status"];
++
++fn input<'a>() -> Input<'a> {
++    Input {
++        project: Uuid::parse("018ee362-73fa-7000-8000-000000000001").unwrap(),
++        imported_at: "2026-12-01T00:00:00Z",
++        software: Some("S"),
++        version: None,
++        by_id: BTreeSet::new(),
++        by_name: BTreeMap::new(),
++        create_missing: true,
++    }
++}
++
++fn read(said: &str, rows: &str) -> Result<Batch, String> {
++    let column = |(i, f): (usize, &&str)| format!(r#"{{"field":"{f}","index":{i},"required":false}}"#);
++    let columns: Vec<String> = FIELDS.iter().enumerate().map(column).collect();
++    let map = format!(
++        r#"{{"schema":"colmap@1","id":"m","version":"1.0.0","layout":"long",{said}"dialect":{{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"}},"columns":[{}]}}"#,
++        columns.join(",")
++    );
++    let map = load_user_map_bytes(map.as_bytes()).map_err(|e| format!("{e:?}"))?;
++    let table = format!("{}\n{rows}\n", FIELDS.join(";"));
++    csv::import(table.as_bytes(), Some(&map), None, false, &input()).map_err(|e| format!("{e:?}"))
++}
++
++/// Value, limits and side of the only result.
++fn one(batch: &Batch) -> String {
++    let json = String::from_utf8(batch.transcription.results()[0].to_canonical_json().unwrap()).unwrap();
++    let of = |key: &str| {
++        let at = json.find(&format!("\"{key}\":")).unwrap() + key.len() + 3;
++        json[at..].split([',', '}']).next().unwrap().replace('"', "")
++    };
++    let value = json.split("\"value\":{\"text\":\"").nth(1).unwrap().split('"').next().unwrap();
++    format!("{value} in {} to {} {}", of("lower_limit"), of("upper_limit"), of("side"))
++}
++
++/// REQ-IO.RES.TRANS.MODEL: a value and its limits that are not of one kind give no side, and no pass.
++#[test]
++fn a_size_is_not_compared_with_deviations() {
++    for (row, side, outcome) in [
++        // A bad part that was accepted, a good one that was rejected, and a deviation that was accepted.
++        ("Bore;300;299.5;-0.01;;mm;CONFORMS", "299.5 in -0.01 to null UNDECIDABLE", "NOT_DECIDABLE"),
++        ("Bore;300;300.001;-0.01;0.01;mm;CONFORMS", "300.001 in -0.01 to 0.01 UNDECIDABLE", "NOT_DECIDABLE"),
++        ("Bore;300;0.5;;300.01;mm;CONFORMS", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
++        ("Force;;0.5;;300.01;mm;CONFORMS", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
++        ("Position X;;0.5;;300.01;mm;CONFORMS", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
++        ("Position 5;;0.5;;300.01;mm;CONFORMS", "0.5 in null to 300.01 UNDECIDABLE", "NOT_DECIDABLE"),
++        ("Position 5;20;-0.5;;20;mm;CONFORMS", "-0.5 in null to 20 UNDECIDABLE", "NOT_DECIDABLE"),
++        ("Neigung 1;;0.3;;45.5;deg;CONFORMS", "0.3 in null to 45.5 UNDECIDABLE", "NOT_DECIDABLE"),
++        ("Angularity;;0.3;;5;deg;CONFORMS", "0.3 in null to 5 UNDECIDABLE", "NOT_DECIDABLE"),
++        ("Bore;;300.001;-0.01;0.01;mm;CONFORMS", "300.001 in -0.01 to 0.01 UNDECIDABLE", "NOT_DECIDABLE"),
++        // What the file rejects stays rejected.
++        ("Bore;300;300.001;-0.01;0.01;mm;NONCONFORMS", "300.001 in -0.01 to 0.01 UNDECIDABLE", "NONCONFORMS"),
++        // Nothing shows whether a wall has to be 0.2, or 0.2 more than 0.5.
++        ("Wall;0.5;0.5;0.2;;mm;CONFORMS", "0.5 in 0.2 to null UNDECIDABLE", "NOT_DECIDABLE"),
++    ] {
++        let batch = read("", row).unwrap();
++        assert_eq!(one(&batch), side, "{row}");
++        let result = &batch.transcription.results()[0];
++        assert_eq!(result.outcome().as_str(), outcome, "{row}");
++        if outcome == "NOT_DECIDABLE" {
++            assert_eq!(result.reason().unwrap().as_str(), "limits_not_comparable", "{row}");
++        }
++        let said = batch.warnings.iter().find(|(code, _)| *code == "limits_not_comparable").unwrap();
++        assert!(said.1.contains("limits_are"), "{}", said.1);
++    }
++    for (row, side) in [
++        ("Bore;300;300.02;299.99;300.01;mm;CONFORMS", "300.02 in 299.99 to 300.01 ABOVE_UPPER"),
++        ("Shaft;5;5.1;4.5;5.5;mm;CONFORMS", "5.1 in 4.5 to 5.5 INSIDE"),
++        ("Form;300;0.03;;0.05;mm;CONFORMS", "0.03 in null to 0.05 INSIDE"),
++        // The most common row of all, which only its name tells.
++        ("Flatness A;;0.01;;0.02;mm;CONFORMS", "0.01 in null to 0.02 INSIDE"),
++        ("Flatness;0.1;0.005;;0.1;mm;CONFORMS", "0.005 in null to 0.1 INSIDE"),
++        ("Rundlauf;;0.03;0;0.02;mm;NONCONFORMS", "0.03 in 0 to 0.02 ABOVE_UPPER"),
++        ("Delta;300;0.004;-0.01;0.01;mm;CONFORMS", "0.004 in -0.01 to 0.01 INSIDE"),
++    ] {
++        let batch = read("", row).unwrap();
++        assert_eq!(one(&batch), side, "{row}");
++        assert!(!batch.warnings.iter().any(|(code, _)| *code == "limits_not_comparable"), "{row}");
++    }
++}
++
++/// A person can say that all numbers of a table without nominals are sizes. Against numbers that show something else it
++/// does not help.
++#[test]
++fn a_map_can_say_that_the_limits_are_sizes() {
++    let sizes = r#""limits_are":"sizes","#;
++    assert_eq!(one(&read(sizes, "Force;;0.5;;300.01;N;CONFORMS").unwrap()), "0.5 in null to 300.01 INSIDE");
++    assert_eq!(one(&read(sizes, "Bore;300;299.5;-0.01;;mm;CONFORMS").unwrap()), "299.5 in -0.01 to null UNDECIDABLE");
++    for wrong in ["deviations", "form", "both"] {
++        assert!(read(&format!(r#""limits_are":"{wrong}","#), "A;1;1;;;mm;").unwrap_err().contains("bad_limits_are"));
++    }
++    let two = read("", "Bore;;5.1;4.5;5.5;mm;CONFORMS").unwrap();
++    assert!(two.warnings.iter().any(|(code, _)| *code == "limits_not_confirmed"), "{:?}", two.warnings);
++}
+diff --git a/crates/fid-io-res/tests/trans_model.rs b/crates/fid-io-res/tests/trans_model.rs
+index 8c294deb9..522ce5f82 100644
+--- a/crates/fid-io-res/tests/trans_model.rs
++++ b/crates/fid-io-res/tests/trans_model.rs
+@@ -164,7 +164,7 @@ fn ac5_incomplete_rows_dropped_and_the_rest_mapped() {
+         ]
+     );
+     let rows: Vec<usize> = t.results().iter().map(|r| r.source_row()).collect();
+-    assert_eq!(rows, [0, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 20, 21, 24]);
++    assert_eq!(rows, [0, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 20, 21, 24, 25]);
+     assert_eq!(DropReason::RowIncomplete.as_str(), "row_incomplete");
+ }
+ 
+@@ -173,7 +173,7 @@ fn pinned_outcome_side_and_basis_rules() {
+     let t = fixture("rows_edge");
+     let by_row = |n: usize| t.results().iter().find(|r| r.source_row() == n).unwrap();
+     use EvaluationBasis::{Features, Points, ResultsOnly};
+-    use NotDecidableReason::{NoSourceStatus, PassOutsideLimit, StatusUnrecognized};
++    use NotDecidableReason::{LimitsNotComparable, NoSourceStatus, PassOutsideLimit, StatusUnrecognized};
+     use Outcome::{Conforms, Indeterminate, Nonconforms, NotDecidable};
+     let expect = [
+         (0, NotDecidable, Side::Inside, Some(NoSourceStatus), ResultsOnly),
+@@ -191,6 +191,7 @@ fn pinned_outcome_side_and_basis_rules() {
+         (20, Conforms, Side::Undecidable, None, ResultsOnly),
+         (21, NotDecidable, Side::Undecidable, Some(NoSourceStatus), ResultsOnly),
+         (24, Indeterminate, Side::Undecidable, None, ResultsOnly),
++        (25, NotDecidable, Side::Undecidable, Some(LimitsNotComparable), ResultsOnly),
+     ];
+     for (row, outcome, side, reason, basis) in expect {
+         let r = by_row(row);
+diff --git a/crates/fid-types/src/kinds.rs b/crates/fid-types/src/kinds.rs
+new file mode 100644
+index 000000000..1e53ea4b5
+--- /dev/null
++++ b/crates/fid-types/src/kinds.rs
+@@ -0,0 +1,248 @@
++//! Whether a measured value and its limits can be compared as they stand (spec node `UNC.DEC.DEFAULT`).
++//!
++//! Files of results have columns for a value, a nominal value and two limits, and no word on what they mean. A size of
++//! 300.001 stands beside limits of 299.99 and 300.01, or beside deviations of -0.01 and 0.01; a deviation of 0.004 beside
++//! either. Compared as they stand, a size and deviations reject every good part, and with one limit only accept bad ones:
++//! 299.5 is above -0.01. This is the one rule for it, for a decision, an import and a report alike. It rather
++//! refuses a right file than to take a bad part as good. Numbers alone cannot always tell: with a tolerance of a quarter of
++//! the nominal value or more both readings can be meant, and then it says so ([`Kinds::Unsaid`]). The factors are
++//! provisional.
++
++/// How value and limits do not belong together.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Mismatch {
++    /// The value is a size and the limits are deviations from the nominal one, such as 300.001 with -0.01 and 0.01.
++    LimitsAreDeviations,
++    /// The limits are sizes and the value is a deviation, such as 0.004 with 299.99 and 300.01.
++    ValueIsDeviation,
++    /// Nothing in the file says it: one limit without a nominal value, or numbers that fit neither reading.
++    Unclear,
++}
++
++impl Mismatch {
++    /// Stable code.
++    pub const fn code(self) -> &'static str {
++        match self {
++            Mismatch::LimitsAreDeviations => "limits_are_deviations",
++            Mismatch::ValueIsDeviation => "value_is_deviation",
++            Mismatch::Unclear => "size_or_deviation",
++        }
++    }
++}
++
++/// What [`compare`] says.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Kinds {
++    /// Both are sizes or both are deviations, or there is no limit.
++    Same,
++    /// They can be compared, and nothing in the file confirms that they are of one kind. Whoever shows the outcome has to
++    /// say so.
++    Unsaid,
++    /// They cannot be compared: neither inside nor outside may be said.
++    Different(Mismatch),
++}
++
++/// Compares the kinds of a value and its limits, all in one unit. A number that is not finite gives
++/// [`Mismatch::Unclear`].
++pub fn compare(value: f64, nominal: Option<f64>, lower: Option<f64>, upper: Option<f64>) -> Kinds {
++    use Mismatch::{LimitsAreDeviations, Unclear, ValueIsDeviation};
++    if [Some(value), nominal, lower, upper].into_iter().flatten().any(|x| !x.is_finite()) {
++        return Kinds::Different(Unclear);
++    }
++    let (middle, widest) = match (lower, upper) {
++        (None, None) => return Kinds::Same,
++        (Some(l), Some(u)) => (0.5 * l + 0.5 * u, l.abs().max(u.abs())),
++        (Some(one), None) | (None, Some(one)) => (one, one.abs()),
++    };
++    let single = lower.is_none() || upper.is_none();
++    // Farther out than its limit on the side where there is none, a value is always accepted.
++    let open = (upper.is_none() && value > widest) || (lower.is_none() && value < -widest);
++    let Some(nominal) = nominal else {
++        if single {
++            return Kinds::Different(Unclear);
++        }
++        // A form has a lower limit of zero as well, and is not a hundred times larger than its limit.
++        let times = if lower.is_some_and(|l| l < 0.0) { 10.0 } else { 100.0 };
++        let around_zero = lower.is_some_and(|l| l <= 0.0) && upper.is_some_and(|u| u >= 0.0);
++        let far = around_zero && value.abs() > times * widest;
++        let near = !around_zero && 10.0 * value.abs() < middle.abs();
++        return if far || near { Kinds::Different(Unclear) } else { Kinds::Unsaid };
++    };
++    if nominal == 0.0 {
++        // A deviation from zero is the value itself. But some programs write a zero where they know no nominal value, so
++        // it confirms nothing.
++        return if single && open { Kinds::Different(Unclear) } else { Kinds::Unsaid };
++    }
++    // Each is taken for what it is nearer to: the nominal value, or zero. A nominal value below zero is seen from the
++    // other side.
++    let is_size = |x: f64| 2.0 * x * nominal.signum() >= nominal.abs();
++    match (is_size(value), is_size(middle)) {
++        (true, false) => Kinds::Different(LimitsAreDeviations),
++        (false, true) => Kinds::Different(ValueIsDeviation),
++        // Such as 2 beside a nominal value of 5 and at least -0.6: a deviation, or a size that is far too small.
++        (false, false) if single && open => Kinds::Different(Unclear),
++        (size, _) => {
++            let accepted = within(value, lower, upper);
++            // The two other readings: a size beside deviations, and a deviation beside sizes.
++            let beside_deviations = within(value - nominal, lower, upper);
++            let beside_sizes = within(value + nominal, lower, upper);
++            // A chamfer of 0.5 with +0.5 and 0 has limits that could be sizes too, and each one that is too small would
++            // be good.
++            if accepted && size && !beside_deviations && within(0.0, lower, upper) {
++                return Kinds::Different(Unclear);
++            }
++            let allowed = if size { [lower, upper].map(|l| l.map(|l| l - nominal)) } else { [lower, upper] };
++            let wide = allowed.into_iter().flatten().any(|d| 4.0 * d.abs() >= nominal.abs());
++            if wide && (accepted != beside_deviations || accepted != beside_sizes) {
++                Kinds::Unsaid
++            } else {
++                Kinds::Same
++            }
++        }
++    }
++}
++
++fn within(x: f64, lower: Option<f64>, upper: Option<f64>) -> bool {
++    lower.is_none_or(|l| x >= l) && upper.is_none_or(|u| x <= u)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_size_and_deviations_do_not_belong_together() {
++        let limits = Kinds::Different(Mismatch::LimitsAreDeviations);
++        let value = Kinds::Different(Mismatch::ValueIsDeviation);
++        let unclear = Kinds::Different(Mismatch::Unclear);
++        let (same, unsaid) = (Kinds::Same, Kinds::Unsaid);
++        for (v, n, lower, upper, want) in [
++            (300.001, Some(300.0), Some(-0.01), Some(0.01), limits),
++            // A fit with both deviations above zero, and tolerances that are not small for their size.
++            (300.015, Some(300.0), Some(0.01), Some(0.02), limits),
++            (2.01, Some(2.0), Some(-0.25), Some(0.25), limits),
++            (5.1, Some(5.0), Some(-0.5), Some(0.5), limits),
++            (5.1, Some(5.0), Some(-3.0), Some(3.0), limits),
++            (2.01, Some(2.0), Some(-3.0), Some(3.0), limits),
++            (20.01, Some(20.0), Some(0.0), Some(0.021), limits),
++            (0.05, Some(0.05), Some(-0.01), Some(0.01), limits),
++            (-300.001, Some(-300.0), Some(-0.01), Some(0.01), limits),
++            // One limit: read as a size it accepts what is far too small, or too large below zero.
++            (299.5, Some(300.0), Some(-0.01), None, limits),
++            (4.0, Some(5.0), Some(-0.6), None, limits),
++            (4.0, Some(5.0), Some(-3.0), None, limits),
++            (-299.5, Some(-300.0), None, Some(0.01), limits),
++            (300.5, Some(300.0), None, Some(0.01), limits),
++            (100.0, Some(300.0), Some(-0.01), None, unclear),
++            (2.0, Some(5.0), Some(-0.6), None, unclear),
++            (299.5, Some(0.0), Some(-0.01), None, unclear),
++            (-299.5, Some(0.0), None, Some(0.01), unclear),
++            // A tolerance as large as the size, all on one side: what is too small would be good.
++            (0.45, Some(0.5), Some(0.0), Some(0.5), unclear),
++            (0.9, Some(1.0), Some(0.0), Some(1.0), unclear),
++            (0.8, Some(1.0), Some(0.0), Some(1.2), unclear),
++            (-0.45, Some(-0.5), Some(-0.5), Some(0.0), unclear),
++            // Both readings are possible and do not agree.
++            (0.24, Some(0.5), Some(-0.25), Some(0.25), unsaid),
++            (0.3, Some(0.5), None, Some(0.65), unsaid),
++            (0.14, Some(0.1), Some(0.0), Some(0.2), unsaid),
++            // A zero that can mean not known: a chamfer, and a deviation beside a size.
++            (0.45, Some(0.0), Some(0.0), Some(0.5), unsaid),
++            (0.15, Some(0.0), None, Some(1.1), unsaid),
++            (0.5, Some(0.0), None, Some(300.01), unsaid),
++            (-0.5, Some(0.0), Some(-300.01), None, unsaid),
++            (2.01, Some(0.0), Some(-0.25), Some(0.25), unsaid),
++            // The other way round: one upper size accepts every deviation.
++            (0.004, Some(300.0), Some(299.99), Some(300.01), value),
++            (0.5, Some(300.0), None, Some(300.01), value),
++            (0.3, Some(2.0), None, Some(2.25), value),
++            (-0.5, Some(300.0), Some(299.99), None, value),
++            // Without a nominal value one limit is never decided, and two only if they fit the value.
++            (299.5, None, Some(-0.01), None, unclear),
++            (0.5, None, None, Some(300.01), unclear),
++            (0.01, None, None, Some(0.02), unclear),
++            (300.001, None, Some(-0.01), Some(0.01), unclear),
++            (0.15, None, Some(-0.01), Some(0.01), unclear),
++            (20.01, None, Some(0.0), Some(0.021), unclear),
++            (0.004, None, Some(299.99), Some(300.01), unclear),
++            (2.01, None, Some(-0.25), Some(0.25), unsaid),
++            (0.004, None, Some(-0.01), Some(0.01), unsaid),
++            (0.05, None, Some(0.0), Some(0.021), unsaid),
++            (300.5, None, Some(299.99), Some(300.01), unsaid),
++            // Both are sizes, whatever the result is.
++            (300.001, Some(300.0), Some(299.99), Some(300.01), same),
++            (250.0, Some(300.0), Some(299.99), Some(300.01), same),
++            (299.5, Some(300.0), Some(299.99), None, same),
++            (10.15, Some(10.0), Some(10.1), Some(10.2), same),
++            (19.97, Some(20.0), Some(19.959), Some(19.98), same),
++            (0.012, Some(0.01), Some(0.0), Some(0.02), unsaid),
++            // Both are deviations, or a form and a position with the size of the feature beside them.
++            (0.004, Some(300.0), Some(-0.01), Some(0.01), same),
++            (0.15, Some(300.0), Some(-0.01), Some(0.01), same),
++            (-0.05, Some(300.0), Some(-0.01), None, same),
++            (0.03, Some(300.0), None, Some(0.02), same),
++            (0.03, Some(300.0), Some(0.0), Some(0.02), same),
++            (0.5, Some(12.0), None, Some(0.02), same),
++            // Coordinates and forms about zero.
++            (0.05, Some(0.0), Some(-0.1), Some(0.1), unsaid),
++            (0.01, Some(0.0), None, Some(0.02), unsaid),
++            (0.05, Some(0.05), Some(-0.05), Some(0.15), same),
++            (0.4, Some(0.5), Some(-1.0), Some(2.0), same),
++            (0.52, Some(0.5), Some(0.45), Some(0.55), same),
++            (-20.0, Some(-20.0), Some(-20.1), Some(-19.9), same),
++            (1.2, Some(0.0), Some(-0.1), Some(0.1), unsaid),
++            // No limit, and what is no number.
++            (300.0, Some(300.0), None, None, same),
++            (300.0, None, None, None, same),
++            (f64::NAN, Some(300.0), Some(1.0), None, unclear),
++        ] {
++            assert_eq!(compare(v, n, lower, upper), want, "{v} {n:?} {lower:?} {upper:?}");
++            // Seen from the other side it is the same, and so in another unit.
++            let turned = compare(-v, n.map(|n| -n), upper.map(|u| -u), lower.map(|l| -l));
++            if n.is_some() {
++                assert_eq!(turned, want, "turned {v} {n:?} {lower:?} {upper:?}");
++            }
++            let scaled = compare(v * 1e-3, n.map(|x| x * 1e-3), lower.map(|x| x * 1e-3), upper.map(|x| x * 1e-3));
++            assert_eq!(scaled, want, "scaled {v} {n:?} {lower:?} {upper:?}");
++        }
++    }
++
++    /// Every bad part whose value and limits a file mixes, with a truth of its own: a nominal value, the deviations that
++    /// are allowed and the one that the part has. What is accepted without a word is off by half its size at least.
++    #[test]
++    fn no_mixed_file_accepts_a_bad_part_without_a_word() {
++        let parts = [-1.2, -1.0, -0.5, -0.3, -0.25, -0.1, -0.02, 0.0, 0.02, 0.1, 0.25, 0.3, 0.5, 1.0, 1.2];
++        let ends = || parts.into_iter().map(Some).chain([None]);
++        let mut bad = 0;
++        for nominal in [0.05, 0.5, 1.0, 12.0, 300.0, -0.5, -20.0] {
++            for (lower, upper) in ends().flat_map(|l| ends().map(move |u| (l, u))) {
++                if lower.zip(upper).is_some_and(|(l, u)| l >= u) || lower.or(upper).is_none() {
++                    continue;
++                }
++                // Nobody asks for a part that has to be off by its whole size.
++                if !within(0.0, lower, upper) && [lower, upper].into_iter().flatten().all(|x| x.abs() >= 1.0) {
++                    continue;
++                }
++                let [low, high] = [lower, upper].map(|x| x.map(|x: f64| x * f64::abs(nominal)));
++                for step in -60..=60 {
++                    let off = f64::from(step) * 0.0201 * f64::abs(nominal);
++                    if within(off, low, high) {
++                        continue;
++                    }
++                    let sizes = [low, high].map(|x| x.map(|x| x + nominal));
++                    for (value, [l, u]) in [(nominal + off, [low, high]), (off, sizes)] {
++                        bad += 1;
++                        let said = compare(value, Some(nominal), l, u);
++                        let taken = within(value, l, u) && said == Kinds::Same;
++                        assert!(!taken || 2.0 * off.abs() >= f64::abs(nominal), "{value} {nominal} {l:?} {u:?} {off}");
++                        assert!(compare(value, Some(0.0), l, u) != Kinds::Same, "{value} 0 {l:?} {u:?}");
++                        if within(value, l, u) && compare(value, None, l, u) == Kinds::Same {
++                            assert!(l.is_none() && u.is_none(), "{value} {l:?} {u:?}");
++                        }
++                    }
++                }
++            }
++        }
++        assert!(bad > 100_000, "{bad}");
++    }
++}
+diff --git a/crates/fid-types/src/lib.rs b/crates/fid-types/src/lib.rs
+index 8f7f9babf..1752c8f52 100644
+--- a/crates/fid-types/src/lib.rs
++++ b/crates/fid-types/src/lib.rs
+@@ -10,6 +10,8 @@
+ //!   the importers);
+ //! - [`reason_text`]: the plain words for the reason codes of a result (one table for reports, the
+ //!   app and the command line);
++//! - [`kinds`]: whether a value and its limits are both sizes or both deviations (one rule for decisions, imports and
++//!   reports);
+ //! - [`Untrusted`]: taint wrapper for external/client data crossing the C6 trust boundary.
+ //!
+ //! No dependencies, no serde: every type has `as_str` / `parse` over its wire string.
+@@ -19,6 +21,7 @@ mod class;
+ mod command;
+ mod digest;
+ mod error;
++pub mod kinds;
+ mod principal;
+ mod reason;
+ pub mod text;
+diff --git a/fixtures/io/res/trans/model/make_fixtures.py b/fixtures/io/res/trans/model/make_fixtures.py
+index 38dcc7329..ec9d9340d 100644
+--- a/fixtures/io/res/trans/model/make_fixtures.py
++++ b/fixtures/io/res/trans/model/make_fixtures.py
+@@ -46,7 +46,7 @@ DEC = re.compile(r"\A[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?\Z")
+ EXP = re.compile(r"[eE][+-]?0*([0-9]*)\Z")
+ ROW_FIELDS = [
+     "characteristic", "part", "measurand", "value", "unit", "status_text", "uncertainty",
+-    "decision_rule", "outcome", "lower_limit", "upper_limit",
++    "decision_rule", "outcome", "lower_limit", "upper_limit", "nominal",
+ ]
+ 
+ 
+@@ -134,7 +134,9 @@ def transcribe(doc):
+             dropped.append({"row": str(n), "reason": "duplicate_row_key"})
+             continue
+         keys.add(key)
+-        sd = side(g("value"), g("lower_limit"), g("upper_limit"))
++        # Of these rows only the marked one has a size beside deviations.
++        apart = g("characteristic") == "E25"
++        sd = side(g("value"), g("lower_limit"), g("upper_limit")) if not apart else "UNDECIDABLE"
+         status = g("status")
+         reason = None
+         if status is None or (status in ("pass", "fail", "undecided") and blank(g("status_text"))):
+@@ -144,6 +146,8 @@ def transcribe(doc):
+         elif status == "pass":
+             if sd in ("BELOW_LOWER", "ABOVE_UPPER"):
+                 outcome, reason = "NOT_DECIDABLE", "pass_outside_limit"
++            elif apart:
++                outcome, reason = "NOT_DECIDABLE", "limits_not_comparable"
+             else:
+                 outcome = "CONFORMS"
+         elif status == "fail":
+@@ -179,6 +183,7 @@ def transcribe(doc):
+                 "value": g("value"), "unit": g("unit"), "status": g("status_text"),
+                 "uncertainty": g("uncertainty"), "decision_rule": g("decision_rule"),
+                 "outcome": g("outcome"), "lower_limit": g("lower_limit"), "upper_limit": g("upper_limit"),
++                **({"nominal": g("nominal")} if g("nominal") is not None else {}),
+             },
+         })
+     return {"schema": "transcription@1", "record": record, "results": results, "dropped": dropped}
+@@ -205,7 +210,7 @@ BASIC = {
+         {"characteristic": "C2", "measurand": "diameter", "value": "10.031", "unit": "mm",
+          "status": "fail", "status_text": "NOK", "lower_limit": "9.98", "upper_limit": "10.02"},
+         {"characteristic": "C3", "measurand": "position", "value": "0.048", "unit": "mm",
+-         "status": "undecided", "status_text": "?", "upper_limit": "0.05"},
++         "status": "undecided", "status_text": "?", "nominal": "0", "upper_limit": "0.05"},
+         {"characteristic": "C4", "measurand": "flatness", "value": "0.007", "unit": "mm"},
+         {"characteristic": "C5", "measurand": "length", "value": "25.004", "unit": "mm",
+          "status": "pass", "status_text": "OK", "has_points": True},
+@@ -238,18 +243,18 @@ EDGE = {
+          "lower_limit": "9.98", "upper_limit": "10.02"},
+         # 9 pass but below the lower limit (only a lower limit).
+         {"characteristic": "E10", "value": "-0.001", "unit": "mm", "status": "pass", "status_text": "OK",
+-         "lower_limit": "0"},
++         "nominal": "0", "lower_limit": "0"},
+         # 10 fail inside the limits stays NONCONFORMS (the source's claim, conservative).
+         {"characteristic": "E11", "value": "10.000", "unit": "mm", "status": "fail", "status_text": "NOK",
+          "lower_limit": "9.98", "upper_limit": "10.02"},
+         # 11 pass, upper limit violated, lower limit unreadable: the violation is still shown.
+         {"characteristic": "E12", "value": "50", "unit": "mm", "status": "pass", "status_text": "OK",
+-         "lower_limit": "n/a", "upper_limit": "10"},
++         "nominal": "10", "lower_limit": "n/a", "upper_limit": "10"},
+         # 12 inverted limits: the violated lower limit is shown; 13 unreadable limit, no violation.
+         {"characteristic": "E13", "value": "5", "unit": "mm", "status": "pass", "status_text": "OK",
+          "lower_limit": "6", "upper_limit": "4"},
+         {"characteristic": "E13b", "value": "5", "unit": "mm", "status": "pass", "status_text": "OK",
+-         "lower_limit": "n/a", "upper_limit": "10"},
++         "nominal": "8", "lower_limit": "n/a", "upper_limit": "10"},
+         # 14 case-only duplicate of E1: dropped.
+         {"characteristic": "e1", "value": "0.0100", "unit": "mm", "status": "pass"},
+         # 15 same characteristic, other part: kept; 16 case-only duplicate part: dropped.
+@@ -273,6 +278,9 @@ EDGE = {
+         # 24 blank part is written as null; undecided with wording stays INDETERMINATE.
+         {"characteristic": "E24", "part": "\t", "value": "2", "unit": "mm", "status": "undecided",
+          "status_text": "CHECK"},
++        # 25 a size beside a deviation from the nominal: held against no limit.
++        {"characteristic": "E25", "value": "299.5", "unit": "mm", "status": "pass", "status_text": "OK",
++         "nominal": "300", "lower_limit": "-0.01"},
+     ],
+ }
+ 
+diff --git a/fixtures/io/res/trans/model/rows_basic.json b/fixtures/io/res/trans/model/rows_basic.json
+index de6d85781..d9622e47b 100644
+--- a/fixtures/io/res/trans/model/rows_basic.json
++++ b/fixtures/io/res/trans/model/rows_basic.json
+@@ -35,6 +35,7 @@
+       "unit": "mm",
+       "status": "undecided",
+       "status_text": "?",
++      "nominal": "0",
+       "upper_limit": "0.05"
+     },
+     {
+diff --git a/fixtures/io/res/trans/model/rows_basic.out.json b/fixtures/io/res/trans/model/rows_basic.out.json
+index d833eb89c..87cbbd47b 100644
+--- a/fixtures/io/res/trans/model/rows_basic.out.json
++++ b/fixtures/io/res/trans/model/rows_basic.out.json
+@@ -1 +1 @@
+-{"dropped":[],"record":{"file_sha256":"sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc","format":"csv","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8","imported_at":"2026-11-17T10:00:00Z","schema":"transcription-record@1","source_software":"VendorX","source_version":"unknown"},"results":[{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"9.98","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"10.02","value":"10.012"},"characteristic":"C1","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"CONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"73c57251-8bed-53bc-b01b-1414b1e096af","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"diameter","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"INSIDE","source_row":"0","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"10.012","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"9.98","outcome":null,"status":"NOK","uncertainty":null,"unit":"mm","upper_limit":"10.02","value":"10.031"},"characteristic":"C2","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NONCONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"8452a06b-8e8a-5c28-87f2-a2bd3632e1e8","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"diameter","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"ABOVE_UPPER","source_row":"1","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"10.031","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":"?","uncertainty":null,"unit":"mm","upper_limit":"0.05","value":"0.048"},"characteristic":"C3","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"INDETERMINATE","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"348beada-dcf3-523d-9c6b-43406f52c178","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"position","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"INSIDE","source_row":"2","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"0.048","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":null,"uncertainty":null,"unit":"mm","upper_limit":null,"value":"0.007"},"characteristic":"C4","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"a9f44a3b-0d06-5711-8be9-17c36a06bf4a","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"flatness","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"3","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"0.007","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":null,"value":"25.004"},"characteristic":"C5","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"CONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"POINTS","id":"99d3f70a-4837-5ce5-b6ce-a8fcaeab6446","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"length","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"4","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"25.004","unit":"mm"}}],"schema":"transcription@1"}
+\ No newline at end of file
++{"dropped":[],"record":{"file_sha256":"sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc","format":"csv","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8","imported_at":"2026-11-17T10:00:00Z","schema":"transcription-record@1","source_software":"VendorX","source_version":"unknown"},"results":[{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"9.98","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"10.02","value":"10.012"},"characteristic":"C1","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"CONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"73c57251-8bed-53bc-b01b-1414b1e096af","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"diameter","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"INSIDE","source_row":"0","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"10.012","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"9.98","outcome":null,"status":"NOK","uncertainty":null,"unit":"mm","upper_limit":"10.02","value":"10.031"},"characteristic":"C2","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NONCONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"8452a06b-8e8a-5c28-87f2-a2bd3632e1e8","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"diameter","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"ABOVE_UPPER","source_row":"1","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"10.031","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"nominal":"0","outcome":null,"status":"?","uncertainty":null,"unit":"mm","upper_limit":"0.05","value":"0.048"},"characteristic":"C3","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"INDETERMINATE","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"348beada-dcf3-523d-9c6b-43406f52c178","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"position","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"INSIDE","source_row":"2","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"0.048","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":null,"uncertainty":null,"unit":"mm","upper_limit":null,"value":"0.007"},"characteristic":"C4","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"a9f44a3b-0d06-5711-8be9-17c36a06bf4a","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"flatness","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"3","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"0.007","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":null,"value":"25.004"},"characteristic":"C5","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"CONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"POINTS","id":"99d3f70a-4837-5ce5-b6ce-a8fcaeab6446","input_digests":["sha256:34fa9641abcecb9adf4fcc0e388472997b886bd694892a2ddfa5388173f81ebc"],"kernel_version":null,"measurand":"length","part":null,"record":{"digest":"sha256:6167c3229ae912141db38116a9c98f902e08708b79d95d4e41cc73f7b82b052d","id":"e2fd8922-a36c-5c87-882e-05b1cbe152b8"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"4","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"25.004","unit":"mm"}}],"schema":"transcription@1"}
+\ No newline at end of file
+diff --git a/fixtures/io/res/trans/model/rows_edge.json b/fixtures/io/res/trans/model/rows_edge.json
+index 875397ef1..42d0cf8d6 100644
+--- a/fixtures/io/res/trans/model/rows_edge.json
++++ b/fixtures/io/res/trans/model/rows_edge.json
+@@ -74,6 +74,7 @@
+       "unit": "mm",
+       "status": "pass",
+       "status_text": "OK",
++      "nominal": "0",
+       "lower_limit": "0"
+     },
+     {
+@@ -91,6 +92,7 @@
+       "unit": "mm",
+       "status": "pass",
+       "status_text": "OK",
++      "nominal": "10",
+       "lower_limit": "n/a",
+       "upper_limit": "10"
+     },
+@@ -109,6 +111,7 @@
+       "unit": "mm",
+       "status": "pass",
+       "status_text": "OK",
++      "nominal": "8",
+       "lower_limit": "n/a",
+       "upper_limit": "10"
+     },
+@@ -178,6 +181,15 @@
+       "unit": "mm",
+       "status": "undecided",
+       "status_text": "CHECK"
++    },
++    {
++      "characteristic": "E25",
++      "value": "299.5",
++      "unit": "mm",
++      "status": "pass",
++      "status_text": "OK",
++      "nominal": "300",
++      "lower_limit": "-0.01"
+     }
+   ]
+ }
+diff --git a/fixtures/io/res/trans/model/rows_edge.out.json b/fixtures/io/res/trans/model/rows_edge.out.json
+index 1e9d04639..5302feea2 100644
+--- a/fixtures/io/res/trans/model/rows_edge.out.json
++++ b/fixtures/io/res/trans/model/rows_edge.out.json
+@@ -1 +1 @@
+-{"dropped":[{"reason":"row_incomplete","row":"2"},{"reason":"row_incomplete","row":"3"},{"reason":"row_incomplete","row":"4"},{"reason":"duplicate_row_key","row":"14"},{"reason":"duplicate_row_key","row":"16"},{"reason":"value_not_decimal","row":"17"},{"reason":"value_not_decimal","row":"18"},{"reason":"field_too_long","row":"19"},{"reason":"duplicate_row_key","row":"22"},{"reason":"duplicate_row_key","row":"23"}],"record":{"file_sha256":"sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287","format":"csv","id":"5ae40103-d983-510b-8846-bed23c690206","imported_at":"2026-11-17T10:00:00Z","schema":"transcription-record@1","source_software":"Vendor‮Y\u0007","source_version":"unknown"},"results":[{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"0","outcome":null,"status":null,"uncertainty":null,"unit":"mm","upper_limit":"0.0100","value":"0.0100"},"characteristic":"E1","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"4fc54ad0-02d5-593c-96b5-55b5a4ced6fd","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"INSIDE","source_row":"0","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"0.0100","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":"ISO 14253-1 simple","lower_limit":null,"outcome":"in tolerance","status":null,"uncertainty":"U=0.002 mm","unit":"mm","upper_limit":null,"value":"5.000"},"characteristic":"E2","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"38e233d2-948d-5433-bbbc-f6fbebbf443b","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"1","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"5.000","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":null,"uncertainty":null,"unit":"mm","upper_limit":null,"value":"-0.5e-1"},"characteristic":"E6","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"FEATURES","id":"b6e36f70-b0cc-5d1a-b56f-069a09704422","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"5","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"-0.5e-1","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":null,"uncertainty":null,"unit":"deg","upper_limit":null,"value":"1E2"},"characteristic":"E7","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"POINTS","id":"8f3b647e-bb1b-5a11-99ff-61d2888257fd","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"6","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"1E2","unit":"deg"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":"WARN","uncertainty":null,"unit":"mm","upper_limit":null,"value":"3"},"characteristic":"E8","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"status_unrecognized","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"f0cd1469-011b-5bb9-b39e-147ec254f509","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"7","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"3","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"9.98","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"10.02","value":"10.021"},"characteristic":"E9","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"pass_outside_limit","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"25a6be7c-c564-5604-8955-ce27e70423d0","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"ABOVE_UPPER","source_row":"8","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"10.021","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"0","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":null,"value":"-0.001"},"characteristic":"E10","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"pass_outside_limit","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"7ffb5fb3-a02a-5e73-b869-0b1f90a7c18a","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"BELOW_LOWER","source_row":"9","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"-0.001","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"9.98","outcome":null,"status":"NOK","uncertainty":null,"unit":"mm","upper_limit":"10.02","value":"10.000"},"characteristic":"E11","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NONCONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"4730977f-ca98-5c7a-8399-f5d4e5632249","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"INSIDE","source_row":"10","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"10.000","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"n/a","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"10","value":"50"},"characteristic":"E12","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"pass_outside_limit","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"cb403cb1-e55f-5187-bbb0-3fb1a116fc0b","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"ABOVE_UPPER","source_row":"11","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"50","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"6","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"4","value":"5"},"characteristic":"E13","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"pass_outside_limit","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"be11a211-c6bf-5780-977b-923b36a7cc83","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"BELOW_LOWER","source_row":"12","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"5","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"n/a","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"10","value":"5"},"characteristic":"E13b","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"CONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"61b4c4a6-8d17-5c74-9bda-f552c652e341","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"13","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"5","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":null,"uncertainty":null,"unit":"mm","upper_limit":null,"value":"0.0101"},"characteristic":"E1","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"27a4da4c-354d-5233-b982-06586154138f","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":"P-2","record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"15","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"0.0101","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":"OK\r\nrm -rf /","uncertainty":null,"unit":"m​m","upper_limit":null,"value":"+7.25"},"characteristic":"E20\u0000‮","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"CONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"ee4c61b1-a0dd-5683-8602-fa22cdaaf992","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":"</script> \"\\","part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"20","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"+7.25","unit":"m​m"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":" 　","uncertainty":null,"unit":"mm","upper_limit":null,"value":"1"},"characteristic":"E21","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"3fbb4668-535e-5d91-b810-e515e8a16708","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"21","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"1","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":"CHECK","uncertainty":null,"unit":"mm","upper_limit":null,"value":"2"},"characteristic":"E24","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"INDETERMINATE","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"b574604e-6d4c-5bf6-a3eb-2a0c7aa9e222","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"24","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"2","unit":"mm"}}],"schema":"transcription@1"}
+\ No newline at end of file
++{"dropped":[{"reason":"row_incomplete","row":"2"},{"reason":"row_incomplete","row":"3"},{"reason":"row_incomplete","row":"4"},{"reason":"duplicate_row_key","row":"14"},{"reason":"duplicate_row_key","row":"16"},{"reason":"value_not_decimal","row":"17"},{"reason":"value_not_decimal","row":"18"},{"reason":"field_too_long","row":"19"},{"reason":"duplicate_row_key","row":"22"},{"reason":"duplicate_row_key","row":"23"}],"record":{"file_sha256":"sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287","format":"csv","id":"5ae40103-d983-510b-8846-bed23c690206","imported_at":"2026-11-17T10:00:00Z","schema":"transcription-record@1","source_software":"Vendor‮Y\u0007","source_version":"unknown"},"results":[{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"0","outcome":null,"status":null,"uncertainty":null,"unit":"mm","upper_limit":"0.0100","value":"0.0100"},"characteristic":"E1","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"4fc54ad0-02d5-593c-96b5-55b5a4ced6fd","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"INSIDE","source_row":"0","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"0.0100","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":"ISO 14253-1 simple","lower_limit":null,"outcome":"in tolerance","status":null,"uncertainty":"U=0.002 mm","unit":"mm","upper_limit":null,"value":"5.000"},"characteristic":"E2","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"38e233d2-948d-5433-bbbc-f6fbebbf443b","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"1","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"5.000","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":null,"uncertainty":null,"unit":"mm","upper_limit":null,"value":"-0.5e-1"},"characteristic":"E6","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"FEATURES","id":"b6e36f70-b0cc-5d1a-b56f-069a09704422","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"5","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"-0.5e-1","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":null,"uncertainty":null,"unit":"deg","upper_limit":null,"value":"1E2"},"characteristic":"E7","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"POINTS","id":"8f3b647e-bb1b-5a11-99ff-61d2888257fd","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"6","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"1E2","unit":"deg"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":"WARN","uncertainty":null,"unit":"mm","upper_limit":null,"value":"3"},"characteristic":"E8","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"status_unrecognized","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"f0cd1469-011b-5bb9-b39e-147ec254f509","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"7","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"3","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"9.98","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"10.02","value":"10.021"},"characteristic":"E9","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"pass_outside_limit","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"25a6be7c-c564-5604-8955-ce27e70423d0","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"ABOVE_UPPER","source_row":"8","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"10.021","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"0","nominal":"0","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":null,"value":"-0.001"},"characteristic":"E10","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"pass_outside_limit","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"7ffb5fb3-a02a-5e73-b869-0b1f90a7c18a","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"BELOW_LOWER","source_row":"9","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"-0.001","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"9.98","outcome":null,"status":"NOK","uncertainty":null,"unit":"mm","upper_limit":"10.02","value":"10.000"},"characteristic":"E11","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NONCONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"4730977f-ca98-5c7a-8399-f5d4e5632249","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"INSIDE","source_row":"10","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"10.000","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"n/a","nominal":"10","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"10","value":"50"},"characteristic":"E12","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"pass_outside_limit","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"cb403cb1-e55f-5187-bbb0-3fb1a116fc0b","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"ABOVE_UPPER","source_row":"11","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"50","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"6","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"4","value":"5"},"characteristic":"E13","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"pass_outside_limit","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"be11a211-c6bf-5780-977b-923b36a7cc83","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"BELOW_LOWER","source_row":"12","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"5","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"n/a","nominal":"8","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":"10","value":"5"},"characteristic":"E13b","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"CONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"61b4c4a6-8d17-5c74-9bda-f552c652e341","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"13","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"5","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":null,"uncertainty":null,"unit":"mm","upper_limit":null,"value":"0.0101"},"characteristic":"E1","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"27a4da4c-354d-5233-b982-06586154138f","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":"P-2","record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"15","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"0.0101","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":"OK\r\nrm -rf /","uncertainty":null,"unit":"m​m","upper_limit":null,"value":"+7.25"},"characteristic":"E20\u0000‮","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"CONFORMS","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"ee4c61b1-a0dd-5683-8602-fa22cdaaf992","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":"</script> \"\\","part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"20","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"+7.25","unit":"m​m"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":" 　","uncertainty":null,"unit":"mm","upper_limit":null,"value":"1"},"characteristic":"E21","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"no_source_status","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"3fbb4668-535e-5d91-b810-e515e8a16708","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"21","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"1","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":null,"outcome":null,"status":"CHECK","uncertainty":null,"unit":"mm","upper_limit":null,"value":"2"},"characteristic":"E24","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"INDETERMINATE","reason":null,"rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"b574604e-6d4c-5bf6-a3eb-2a0c7aa9e222","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"24","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"2","unit":"mm"}},{"algorithm":null,"as_reported":{"decision_rule":null,"lower_limit":"-0.01","nominal":"300","outcome":null,"status":"OK","uncertainty":null,"unit":"mm","upper_limit":null,"value":"299.5"},"characteristic":"E25","claim":{"claimed":true,"declared_input":true,"uncharacterized_input":true},"decision":{"outcome":"NOT_DECIDABLE","reason":"limits_not_comparable","rule":"dr:as-reported-by-source@1"},"evaluation_basis":"RESULTS_ONLY","id":"aaa00db9-6756-5a50-a922-20742bd870ff","input_digests":["sha256:db045d3ef92b507cb5c9aed213a51d3c5e1619b5052e225c9e876ad825d47287"],"kernel_version":null,"measurand":null,"part":null,"record":{"digest":"sha256:fe38522a445d80742d9310a8d7ca0d9339319d971352a4d35f72401056632544","id":"5ae40103-d983-510b-8846-bed23c690206"},"schema":"transcribed-result@1","side":"UNDECIDABLE","source_row":"25","spec_context":null,"status":"transcribed","uncertainty":{"class":"UEC-0","contributors":[],"provenance":{"proposal":"false","rule_sets":[]},"schema":"uncertainty_statement@1","sources":[],"uec0_reason":"u_missing"},"uncertainty_digest":"sha256:2285d5296c8c4686a9780e8efcd575bf115d6dd6dcfbb04110e74c2246cf2da3","value":{"text":"299.5","unit":"mm"}}],"schema":"transcription@1"}
+\ No newline at end of file
+diff --git a/schemas/io/transcribed-result-1.schema.json b/schemas/io/transcribed-result-1.schema.json
+index 74ea0ce06..b14d68b29 100644
+--- a/schemas/io/transcribed-result-1.schema.json
++++ b/schemas/io/transcribed-result-1.schema.json
+@@ -155,7 +155,8 @@
+             null,
+             "no_source_status",
+             "status_unrecognized",
+-            "pass_outside_limit"
++            "pass_outside_limit",
++            "limits_not_comparable"
+           ]
+         }
+       }
+@@ -248,6 +249,20 @@
+         },
+         "upper_limit": {
+           "$ref": "#/$defs/opt_text"
++        },
++        "nominal": {
++          "$ref": "#/$defs/text"
++        },
++        "measured_at": {
++          "$ref": "#/$defs/text"
++        },
++        "limits_are": {
++          "enum": [
++            "sizes",
++            "deviations",
++            "form",
++            "format"
++          ]
+         }
+       }
+     }
+-- 
+2.43.0
+

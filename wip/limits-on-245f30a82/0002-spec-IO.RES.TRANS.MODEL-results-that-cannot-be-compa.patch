@@ -1,0 +1,53 @@
+From 9e60d5c288ef725f426feeefa056ffd74ac3ca1e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 18:44:11 +0000
+Subject: [PATCH 2/3] spec(IO.RES.TRANS.MODEL): results that cannot be compared
+ with their limits
+
+What of it is built on this state, and what is on claude/mm-report.
+
+Signed-off-by: Claude <noreply@anthropic.com>
+Co-Authored-By: Claude <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018H3uFZ4RRAaXuoSDeo7WLr
+---
+ spec/io/res/trans/model/NODE.md | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/spec/io/res/trans/model/NODE.md b/spec/io/res/trans/model/NODE.md
+index f0c93878d..2ff68e55c 100644
+--- a/spec/io/res/trans/model/NODE.md
++++ b/spec/io/res/trans/model/NODE.md
+@@ -51,6 +51,13 @@ The one definition of how a third-party result becomes a platform record. A `Tra
+ - **REQ-IO.RES.TRANS.MODEL-005** Each transcribed result shall keep an `as_reported` block with the source's value text, unit text, status text, and any nominal value, uncertainty, decision rule or outcome the source states, all as untrusted lexical text.
+ - **REQ-IO.RES.TRANS.MODEL-006** Values shall keep their authored decimal text and unit and shall not pass through binary floating point inside this mapping.
+ - **REQ-IO.RES.TRANS.MODEL-007** If a row has no characteristic identifier or no value, then `transcribe` shall return a dropped-item entry for it with reason `row_incomplete` and continue.
++- **REQ-IO.RES.TRANS.MODEL-015** If what is known of the limits of a row and the rule of `UNC.DEC.DEFAULT` do not allow a comparison with its value, then `transcribe` shall give the result the side `UNDECIDABLE` and map a pass to `NOT_DECIDABLE` with the reason `limits_not_comparable`.
++- **REQ-IO.RES.TRANS.MODEL-016** The answer of an import shall name the results of REQ-015 (`limits_not_comparable`).
++- **REQ-IO.RES.TRANS.MODEL-017** Reports, exports of results and the answers of a catalog shall apply the rule of REQ-015 to stored results, whatever side and outcome an earlier version stored with them.
++- **REQ-IO.RES.TRANS.MODEL-018** A report over results of REQ-015 shall name them as not comparable and leave them out of its outcomes.
++- **REQ-IO.RES.TRANS.MODEL-019** Each result shall keep what is known of the kind of its limits without its numbers (`as_reported.limits_are`).
++- **REQ-IO.RES.TRANS.MODEL-020** When results are compared with limits and nothing in the file confirms that both are of one kind, the answer of the import shall name them (`limits_not_confirmed`).
++- **REQ-IO.RES.TRANS.MODEL-021** Where the name of a characteristic in a table is that of a form or a position, its limit is a length from 0 to at most 10 mm, its value is not negative and its nominal, if there is one, is 0, the limit itself or at least ten times the limit, the import shall take its nominal for 0 and name it in the answer (`read_as_form`).
+ 
+ ## Acceptance criteria
+ 
+@@ -59,6 +66,8 @@ The one definition of how a third-party result becomes a platform record. A `Tra
+ - **AC-3** Given a row with value `0.0100` and unit `mm`, then the result value text is `0.0100` and unit `mm`.
+ - **AC-4** Given a row whose source states uncertainty `U=0.002 mm`, then the result is still UEC-0 and `as_reported.uncertainty` is `U=0.002 mm`.
+ - **AC-5** (error path) Given a row without a characteristic identifier, then it is listed as dropped with `row_incomplete` and the other rows are mapped.
++- **AC-8** Given the nominal 300 and a pass in the file, when 299.5 with a lower limit of -0.01, 300.001 with -0.01 and 0.01, or 0.5 with an upper limit of 300.01 is imported, then the side is `UNDECIDABLE`, the reason is `limits_not_comparable`, and every format of a report says that they are not comparable; with 299.99 and 300.01 as limits, 300.02 is above.
++- **AC-9** Given a stored result with those numbers and the side `INSIDE` or `ABOVE_UPPER`, then a report shows it as not comparable and an export gives no `CONFORMS`.
+ 
+ ## Design
+ 
+@@ -91,6 +100,7 @@ The one definition of how a third-party result becomes a platform record. A `Tra
+ 
+ ## Open questions
+ 
++- **Part of the work (2026-12-23).** Columns of deviations that the import adds to the nominal, a statement per row, and the statistics are on the branch claude/mm-report (31639b4bb) and not here. `limits_are` can be `sizes` for a whole table (`colmap@1`), `form` by the name, or `format` for DFQ.
+ - **Revise for D-035 (accepted 2026-11-17):** use the L0 ResultRecord schema crate instead of defining a local transcribed variant.
+ - **Cross-domain:** the ResultRecord type is owned by `GDT.CHAR.RECORD`, a later L2 domain than IO, so IO may not depend on it. This leaf defines the transcribed variant in IO and only reads GDT's published canonical JSON as an artifact. A shared ResultRecord schema in CORE (L1) would remove the duplication; GDT should publish `result-record` as a versioned schema file.
+ - **Reconcile with UNC.DEC.TYPE (#255 review).** `fid-kdec` treats the label-only rule `dr:as-reported-by-source` as `NOT_DECIDABLE(label_only)` and refuses `CONFORMS`/`NONCONFORMS` on a UEC-0 basis. REQ-IO.RES.TRANS-004 and REQ-IO.RES.TRANS.MODEL-004 map the source's worded pass and fail to `CONFORMS`/`NONCONFORMS`, and that requirement wins here, so a transcribed decision is not a `fid_kdec::Decision`; it is marked as the source's claim by the `claim` block and the rule ID. One of the two nodes should change so that both describe the transcribed decision the same way (for example, a kdec decision kind for as-reported outcomes, or IO.RES.TRANS keeping the source outcome only in `as_reported`).
+-- 
+2.43.0
+

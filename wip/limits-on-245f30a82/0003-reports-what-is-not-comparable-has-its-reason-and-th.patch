@@ -1,0 +1,92 @@
+From 102e3bbd48f86ea56fd8ec95908ecb97bed80add Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 19:15:56 +0000
+Subject: [PATCH 3/3] reports: what is not comparable has its reason, and the
+ way out names the undo
+
+The commit before last did not compile without this one.
+
+Signed-off-by: Claude <noreply@anthropic.com>
+Co-Authored-By: Claude <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_018H3uFZ4RRAaXuoSDeo7WLr
+---
+ crates/fid-compose/src/reporting/about.rs    | 5 +++--
+ crates/fid-compose/src/reporting/data.rs     | 2 ++
+ crates/fid-compose/tests/first_report.rs     | 2 +-
+ crates/fid-io-res/src/trans/model/compare.rs | 4 ++--
+ 4 files changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/crates/fid-compose/src/reporting/about.rs b/crates/fid-compose/src/reporting/about.rs
+index 55f41f805..4f3550851 100644
+--- a/crates/fid-compose/src/reporting/about.rs
++++ b/crates/fid-compose/src/reporting/about.rs
+@@ -218,6 +218,7 @@ fn said(text: &Option<String>) -> &str {
+ pub(super) fn reason(i: &Value) -> Option<String> {
+     match i.place {
+         Place::Above | Place::Below => Some("outside its limits".to_owned()),
++        Place::OtherKind(_) => Some("not comparable with its limits".to_owned()),
+         _ if not_ok(i) => says(i.status.as_deref()),
+         _ => None,
+     }
+@@ -450,7 +451,7 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
+             1 => ["its limits", "it", "It is only in the tables of the source file and not counted as an outcome"],
+             _ => ["their limits", "them", "They are only in the tables of the source file and not counted as outcomes"],
+         };
+-        let names = names(apart.iter().map(|i| (Some(i.name.as_str()), bad(i))), apart.len());
++        let names = names(apart.iter().map(|i| (Some(i.name.as_str()), bad(i))), apart.len(), "values");
+         lines.push(format!(
+             "{} cannot be compared with {has}, because one is a size and the other a deviation from the nominal, or \
+              nothing shows which it is: {names}.",
+@@ -458,7 +459,7 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
+         ));
+         lines.push(format!(
+             "{are}. To compare {them}, write the limits themselves and the measured values into \
+-             the file, with the nominals, and import it again."
++             the file, with the nominals, undo the import, or use another stage, and import it again."
+         ));
+     }
+     let unconfirmed = all.iter().filter(|i| i.unconfirmed).count();
+diff --git a/crates/fid-compose/src/reporting/data.rs b/crates/fid-compose/src/reporting/data.rs
+index 44e6a555b..b11e02c90 100644
+--- a/crates/fid-compose/src/reporting/data.rs
++++ b/crates/fid-compose/src/reporting/data.rs
+@@ -952,6 +952,8 @@ impl JournalReads for Data {
+ 
+ #[cfg(test)]
+ mod tests {
++    use fid_canon::CValue;
++
+     /// A size that an earlier version compared with deviations.
+     #[test]
+     fn a_stored_size_beside_deviations_is_not_inside() {
+diff --git a/crates/fid-compose/tests/first_report.rs b/crates/fid-compose/tests/first_report.rs
+index 765068f3d..4dba4fa9d 100644
+--- a/crates/fid-compose/tests/first_report.rs
++++ b/crates/fid-compose/tests/first_report.rs
+@@ -535,7 +535,7 @@ fn a_size_beside_deviations_is_not_judged() {
+             for fact in [
+                 "3 of 4 values cannot be compared with their limits, because one is a size and the other a deviation \
+                  from the nominal, or nothing shows which it is: Bad, Delta, Good.",
+-                "write the limits themselves and the measured values into the file, with the nominals, and import it again.",
++                "write the limits themselves and the measured values into the file, with the nominals, undo the import, or use another stage, and import it again.",
+                 "1 value is inside its limits.",
+             ] {
+                 assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+diff --git a/crates/fid-io-res/src/trans/model/compare.rs b/crates/fid-io-res/src/trans/model/compare.rs
+index 8194b0931..2eb496408 100644
+--- a/crates/fid-io-res/src/trans/model/compare.rs
++++ b/crates/fid-io-res/src/trans/model/compare.rs
+@@ -196,8 +196,8 @@ pub(crate) fn warnings(rows: &[super::SourceRow], table: bool) -> Vec<(&'static
+         said.push((
+             "limits_not_comparable",
+             format!(
+-                "{} not compared with the limits of the file: {}. For {first}, {}. They are neither inside nor outside, and no \
+-                 statistics use them. {what}",
++                "{} not compared with the limits of the file: {}. For {first}, {}. They are neither inside nor \
++                 outside. {what}",
+                 results(apart.len()),
+                 all(&names),
+                 words(*why)
+-- 
+2.43.0
+
