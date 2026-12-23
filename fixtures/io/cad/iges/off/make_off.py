@@ -98,10 +98,10 @@ def blade():
     return t.Shape()
 
 
-def moved(shape, d):
+def moved(shape, d, seed=1):
     """`shape` with the curves of its edges moved by up to `d`."""
     shape = BRepBuilderAPI_Copy(shape, True, False).Shape()
-    random.seed(1)
+    random.seed(seed)
     b = BRep_Builder()
     edges = TopTools_IndexedMapOfShape()
     TopExp.MapShapes_s(shape, TopAbs_EDGE, edges)
@@ -167,6 +167,16 @@ def points(shape):
     return out
 
 
+def step(shape, path):
+    w = STEPControl_Writer()
+    w.Transfer(shape, STEPControl_AsIs)
+    w.Write(path)
+
+
+# Two more ways to move the edges of the blade: with the first the trimming curve of an edge jumped, with
+# the second a bound ran beside the end of the tube.
+step(moved(blade(), 0.03, 16), f"{OUT}/blade__0.03__seed16.stp")
+step(moved(blade(), 0.1, 9), f"{OUT}/blade__0.1__seed9.stp")
 truth = {}
 for name, make in dict(plate=plate, sheet=sheet, blade=blade).items():
     shape = make()
@@ -183,9 +193,7 @@ for name, make in dict(plate=plate, sheet=sheet, blade=blade).items():
         for kind in kinds:
             path = f"{OUT}/{name}__{d:g}__{kind}"
             if kind == "stp":
-                w = STEPControl_Writer()
-                w.Transfer(m, STEPControl_AsIs)
-                w.Write(f"{path}.stp")
+                step(m, f"{path}.stp")
             else:
                 w = IGESControl_Writer("MM", 1 if kind == "brep" else 0)
                 w.AddShape(m)

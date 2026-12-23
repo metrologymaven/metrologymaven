@@ -32,6 +32,8 @@ const ALONG: f64 = 0.9994;
 const PLACES: [f64; 3] = [0.25, 0.5, 0.75];
 /// How far beside a seam is looked, as a part of the period.
 const BESIDE: f64 = 1e-3;
+/// How near to its end, as a part of the tube, a place must be to say anything about it.
+const NEAR_END: f64 = 0.2;
 /// Points in each direction at which the size of a part is told.
 const GRID: [usize; 2] = [24, 16];
 /// How far from half a part is still told as half.
@@ -107,7 +109,9 @@ fn beside_seam(body: &Body, pcurves: &Pcurves, index: &TrimIndex, c: CoedgeIx) -
 
 /// What the ends of a spline surface that is closed in one direction say about a face on it: whether it is
 /// the part that is meant.
-fn at_ends(body: &Body, index: &TrimIndex, face: FaceIx) -> Option<bool> {
+///
+/// `off` is how far edges lie from their faces, in metres: a bound along an end can run beside it by so much.
+fn at_ends(body: &Body, index: &TrimIndex, face: FaceIx, off: f64) -> Option<bool> {
     let n = body.face(face)?.surface().as_nurbs()?;
     // The parameter that runs along the tube.
     let k = match [index.chart().period_u, index.chart().period_v] {
@@ -119,7 +123,6 @@ fn at_ends(body: &Body, index: &TrimIndex, face: FaceIx) -> Option<bool> {
     let domain = [u, v];
     let (lo, hi) = *domain.get(k)?;
     let (first, last) = *domain.get(1 - k)?;
-    let reach = (hi - lo) * BESIDE;
     let at = |along: f64, part: f64| {
         let round = first + (last - first) * part;
         if k == 1 {
@@ -128,6 +131,22 @@ fn at_ends(body: &Body, index: &TrimIndex, face: FaceIx) -> Option<bool> {
             [along, round]
         }
     };
+    let mut reach = (hi - lo) * BESIDE;
+    if off > DEFAULT_TOL_M {
+        let mut long = 0.0;
+        let mut last: Option<[f64; 3]> = None;
+        for i in 0..=GRID[1] {
+            let q = at(lo + (hi - lo) * i as f64 / GRID[1] as f64, 0.1);
+            let p = n.eval(q[0], q[1], 0).ok()?.p;
+            long += last.map_or(0.0, |l| super::edge::dist(p, l));
+            last = Some(p);
+        }
+        let part = 3.0 * off / long;
+        if part.is_nan() || part > NEAR_END {
+            return None;
+        }
+        reach = reach.max((hi - lo) * part);
+    }
     let mut answer = None;
     for (end, near) in [(lo, lo + reach), (hi, hi - reach)] {
         let there = |x: f64| (x - end).abs() < reach * 0.5;
@@ -244,11 +263,13 @@ fn part_of(body: &Body, index: &TrimIndex, face: FaceIx) -> Option<f64> {
 
 /// Looks at every endless face of `body`. `indexes` has the trimming of the faces that can be decided, and
 /// `known` the faces that are turned for another reason: nothing is concluded from an edge with one of them.
+/// `off` is how far the edges lie from their faces at most, in metres.
 pub(super) fn regions(
     body: &Body,
     pcurves: &Pcurves,
     indexes: &BTreeMap<FaceIx, TrimIndex>,
     known: &BTreeSet<FaceIx>,
+    off: f64,
 ) -> Regions {
     let mut out = Regions::default();
     let asked = |f: FaceIx| is_endless(body, f) && !known.contains(&f) && indexes.contains_key(&f);
@@ -288,7 +309,7 @@ pub(super) fn regions(
         }
     }
     for (&f, index) in indexes.iter().filter(|(f, _)| asked(**f)) {
-        match at_ends(body, index, f) {
+        match at_ends(body, index, f, off) {
             Some(true) => {
                 sound.insert(f);
             }

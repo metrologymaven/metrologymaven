@@ -924,7 +924,9 @@ fn build_once(
         let first = shells.first().map(|s| s.entity) == plan.shells.first().map(|s| s.0);
         let outer = if solid { usize::from(first) } else { plan.shells.len() };
         if let Some((known, at_most)) = reach(&body, pcurves) {
-            sides = look(work.run, &body, pcurves, at_most, outer, entity)?;
+            let trimmed = work.notes.iter().filter(|a| a.code == AdjustmentCode::TrimmedAtTolerance);
+            let off = trimmed.filter_map(|a| a.value).fold(0.0, |m, v| if v > m { v } else { m });
+            sides = look(work.run, &body, pcurves, at_most, outer, entity, off)?;
             extent_m = (known == at_most).then_some(known);
             at_least_m = Some(known);
         }

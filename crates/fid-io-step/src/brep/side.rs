@@ -186,7 +186,7 @@ fn point_of(body: &Body, face: &Face) -> Option<[f64; 3]> {
 }
 
 /// Looks at `body`, which lies within the corners given. Its first `outer` shells are seen from outside, the
-/// others are around voids.
+/// others are around voids. `off` is how far edges lie from their faces at most, in metres.
 pub(super) fn look(
     run: &mut Run<'_>,
     body: &Body,
@@ -194,6 +194,7 @@ pub(super) fn look(
     (lo, hi): Corners,
     outer: usize,
     entity: u64,
+    off: f64,
 ) -> Result<Sides, BrepError> {
     let mut out = Sides::default();
     let mut ready: Vec<(FaceIx, FaceProjector<'_>)> = Vec::new();
@@ -227,7 +228,7 @@ pub(super) fn look(
         }
     }
     run.step(entity, 0)?;
-    let Regions { turned, open, large, half } = regions(body, pcurves, &indexes, &against);
+    let Regions { turned, open, large, half } = regions(body, pcurves, &indexes, &against, off);
     let numbers = |set: BTreeSet<FaceIx>| -> Vec<u64> {
         set.into_iter().filter_map(|ix| Some(body.face(ix).map(|f| number(f.id()))?.unwrap_or(entity))).collect()
     };

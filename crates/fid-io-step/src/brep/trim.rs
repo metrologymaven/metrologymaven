@@ -50,11 +50,9 @@ const POLE_M: f64 = 1e-9;
 const FAR_M: f64 = 5e-5;
 
 /// Halvings of a first piece that TRIM can make when it turns a trimming curve into chords: 16 chords
-/// for the whole and 12 halvings of each, and how near a chord has to be, in metres (a little less).
+/// for the whole and 12 halvings of each, and how near such a chord has to be, in metres (a little less).
 const CHORDS: u32 = 14;
 const FLAT_M: f64 = 2e-9;
-/// Distance of a cubic from its chord, of that of its points at the thirds from theirs.
-const BEND: f64 = 2.25;
 
 enum On<'a> {
     Analytic(&'a AnalyticSurface),
@@ -345,17 +343,16 @@ fn within(surface: &SurfaceDef, curve: &CurveDef, range: [f64; 2], tol: f64, lim
                 break;
             }
         }
-        if fits && here > tol {
+        if fits && here > DEFAULT_TOL_M {
             // The foot jumps where the edge passes the middle of a rounding. A trimming curve that crosses
             // it in no time would be none that a face can be cut with: TRIM halves it so often, not more.
-            let mut feet = [[0.0; 3]; 4];
-            for (foot, uv) in feet.iter_mut().zip(p) {
-                *foot = on.eval(uv, 0)?.p;
+            let short = 1.0 / f64::from(1u32 << (CHORDS - depth.min(CHORDS)));
+            for part in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let from = part * (1.0 - short);
+                let [q0, q, q1] = [0.0, 0.5, 1.0].map(|x| bezier(&c, from + x * short));
+                let chord = on.eval([0, 1].map(|k| 0.5 * (q0[k] + q1[k])), 0)?.p;
+                fits &= dist(on.eval(q, 0)?.p, chord) <= FLAT_M;
             }
-            let bend = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| dist([0, 1, 2].map(|k| 0.5 * (a[k] + c[k])), b);
-            let bend = bend(feet[0], feet[1], feet[2]).max(bend(feet[1], feet[2], feet[3]));
-            let left = f64::from(1u32 << (2 * (CHORDS - depth.min(CHORDS))));
-            fits = BEND * bend <= FLAT_M * left;
         }
         if fits {
             for (uv, t) in [(p[0], a), (p[1], ta), (p[2], tb), (p[3], b)] {

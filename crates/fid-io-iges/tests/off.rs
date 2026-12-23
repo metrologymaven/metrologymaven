@@ -64,7 +64,7 @@ fn check(part: &str) {
     let mut files: Vec<PathBuf> = std::fs::read_dir(folder()).unwrap().map(|e| e.unwrap().path()).collect();
     files.retain(|p| p.file_name().unwrap().to_str().unwrap().starts_with(&format!("{part}__")));
     files.sort();
-    assert_eq!(files.len(), 7);
+    assert_eq!(files.len(), if part == "blade" { 9 } else { 7 });
     for path in files {
         let stem = path.file_stem().unwrap().to_str().unwrap();
         let moved = stem.split("__").nth(1).unwrap().parse::<f64>().unwrap() * 1e-3;
@@ -136,4 +136,52 @@ fn ac13_a_sheet_of_splines_with_moved_edges() {
 #[test]
 fn ac13_a_blade_with_moved_edges() {
     check("blade");
+}
+
+/// IO.CAD.STEP.BREP REQ-013: with an edge a millimetre off nobody knows how far its curved face goes. Then no
+/// size is told, and what is known has a name of its own.
+#[test]
+fn a_size_that_is_not_known_is_not_told() {
+    let text = std::fs::read_to_string(folder().join("sheet__1e-06__stp.stp")).unwrap().replace(['\n', '\r'], "");
+    let records: Vec<&str> = text.split(';').collect();
+    let numbers = |r: &str| -> Vec<String> {
+        r.split('#').skip(1).map(|n| n.chars().take_while(char::is_ascii_digit).collect()).collect()
+    };
+    let find = |n: &String| records.iter().position(|r| r.starts_with(&format!("#{n} ="))).unwrap();
+    let bodies = |records: &[String]| {
+        let f = fid_io_step::parse(records.join(";\n").as_bytes()).unwrap();
+        let h = resolve_header(&f, &HeaderOptions::default()).unwrap();
+        let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+        build_bodies(&f, &h, &BrepOptions::default(), &id, &mut budget, &|| false).unwrap().bodies
+    };
+    let whole: Vec<String> = records.iter().map(|r| r.to_string()).collect();
+    let (lo, hi) = bodies(&whole)[0].extent_m.unwrap();
+    let mut unknown = 0;
+    for edge in records.iter().filter(|r| r.contains("EDGE_CURVE")) {
+        // `EDGE_CURVE('',#start,#end,#curve,.T.)`; the curve of the surfaces holds the one in space first.
+        let mut curve = find(&numbers(edge)[3]);
+        if !records[curve].contains("B_SPLINE_CURVE") {
+            curve = find(&numbers(records[curve])[1]);
+        }
+        let points = numbers(records[curve]);
+        let mut bad = whole.clone();
+        for p in &points[2..points.len() - 1] {
+            let r = &mut bad[find(p)];
+            let at = r.rfind(',').unwrap() + 1;
+            let end = at + r[at..].find(')').unwrap();
+            let z: f64 = r[at..end].trim().parse().unwrap();
+            r.replace_range(at..end, &format!("{:.6}", z + 1.0));
+        }
+        for b in bodies(&bad) {
+            let least = b.at_least_m.unwrap();
+            match b.extent_m {
+                Some(all) => assert_eq!(all, least),
+                None => {
+                    unknown += 1;
+                    assert!((0..3).all(|k| least.0[k] >= lo[k] - 2e-3 && least.1[k] <= hi[k] + 2e-3));
+                }
+            }
+        }
+    }
+    assert!(unknown > 0);
 }
