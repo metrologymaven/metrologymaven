@@ -9,12 +9,15 @@ struct Lamp { centre: vec4f, across: vec4f, along: vec4f }
 struct Frame {
     // Towards the light of this frame, in the frame of the camera; w: the frames so far, with it.
     light: vec4f,
-    // The same as the axes of the shadow map, in the world, divided by the radius of the scene.
+    // The same as the axes of the shadow map, in the world, divided by the radius of the scene. ly.w: how wide the
+    // cone is that one direction stands for.
     lx: vec4f, ly: vec4f, lz: vec4f,
     // Shift in pixels, offset of the shadow in metres, averaged normals.
     shift: vec4f,
     // Base colour and metalness; roughness, frames in all, light from everywhere, tone curve.
     base: vec4f, more: vec4f,
+    // The background, linear, and how much it covers.
+    back: vec4f,
     lamps: array<Lamp, 4>,
     diffuse: array<vec4f, 9>,
 }
@@ -31,9 +34,10 @@ struct Varying {
     @location(2) @interpolate(flat) face: vec3f,
     @location(3) @interpolate(flat) rgb: vec3f,
     @location(4) @interpolate(flat) info: vec3u,
+    @location(6) @interpolate(flat) dark: f32,
     @location(5) coord: vec3f,
 }
-const WORDS: u32 = 18u;
+const WORDS: u32 = 19u;
 fn number(at: u32) -> f32 { return bitcast<f32>(triangles[at]); }
 fn corner(t: u32, k: u32) -> vec3f {
     let at = t * WORDS + k * 3u;
@@ -70,6 +74,7 @@ fn vertex(index: u32, shift: vec2f) -> Varying {
     o.normal = unpacked(triangles[at + 9u + k]);
     o.rgb = vec3f(number(at + 12u), number(at + 13u), number(at + 14u));
     o.info = vec3u(triangles[at + 15u], triangles[at + 16u], triangles[at + 17u]);
+    o.dark = number(at + 18u);
     o.coord = vec3f(f32(k == 0u), f32(k == 1u), f32(k == 2u));
     return o;
 }
@@ -106,6 +111,7 @@ fn dot_at(index: u32, shift: vec2f) -> Dot {
     if (!visible(v.local)) { discard; }
     var o: Light;
     o.plain = vec4f(v.rgb, 0.);
+    o.shares.w = 1.;
     return o;
 }
 
@@ -132,9 +138,47 @@ fn on_map(q: vec3f) -> vec3f {
 @fragment fn fs_shadow(v: Shade) {
     if (!visible(v.local)) { discard; }
 }
-fn reached(local: vec3f, normal: vec3f) -> f32 {
-    let q = on_map(local + camera.origin.xyz + normal * frame.shift.z);
-    return textureSampleCompareLevel(shadow_map, shadow_sampler, q.xy * vec2f(0.5, -0.5) + 0.5, q.z);
+fn random(p: vec2f, k: f32) -> f32 {
+    return fract(52.9829189 * fract(dot(p + 5.588238 * k, vec2f(0.06711056, 0.00583715))));
+}
+// How much of the cone round the direction of this frame reaches a place. What the map holds is widened by the
+// distance to what stands in the way, so that the many directions melt together. Eight looks, turned in every
+// pixel and frame.
+fn reached(local: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
+    var q = on_map(local + camera.origin.xyz + normal * frame.shift.z);
+    q.z = min(q.z, 0.9999);
+    let at = q.xy * vec2f(0.5, -0.5) + 0.5;
+    let size = f32(textureDimensions(shadow_map).x);
+    // The surface itself rises and falls round the place.
+    let n = vec3f(dot(frame.lx.xyz, normal), dot(frame.ly.xyz, normal), dot(frame.lz.xyz, normal));
+    let slope = clamp(n.xy / max(n.z, 0.0001 * length(n)), vec2f(-6.), vec2f(6.)) * vec2f(1., -1.);
+    let turn = 6.2831853 * random(pixel, frame.light.w);
+    let axis = vec2f(cos(turn), sin(turn));
+    let looks = array<vec2f, 4>(vec2f(0.35, 0.1), vec2f(-0.22, 0.6), vec2f(-0.72, -0.35), vec2f(0.45, -0.83));
+    let cone = frame.ly.w;
+    let wide = max(cone * 0.25, 1.5 / size);
+    var above = 0.;
+    var found = 0.;
+    for (var i = 0u; i < 4u; i++) {
+        let l = looks[i];
+        let d = vec2f(l.x * axis.x - l.y * axis.y, l.x * axis.y + l.y * axis.x) * wide;
+        let z = textureLoad(shadow_map, vec2i(clamp((at + d) * size, vec2f(0.), vec2f(size - 1.))), 0);
+        let own = q.z + dot(slope, d) - 1.5 / size;
+        if (z < own) {
+            above += own - z;
+            found += 1.;
+        }
+    }
+    let near = textureSampleCompareLevel(shadow_map, shadow_sampler, at, q.z);
+    if (found == 0.) { return near; }
+    let blur = clamp(cone * above / found, 1. / size, wide);
+    var sum = 0.;
+    for (var i = 0u; i < 4u; i++) {
+        let l = looks[i];
+        let d = vec2f(l.x * axis.x - l.y * axis.y, l.x * axis.y + l.y * axis.x) * blur;
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, at + d, q.z + min(dot(slope, d), 0.) - 0.5 / size);
+    }
+    return sum * 0.25;
 }
 
 fn smooth_step(x: f32) -> f32 { return 0.5 + 0.5 * tanh(1.2 * x); }
@@ -143,9 +187,11 @@ fn box(x: f32, half: f32, blur: f32) -> f32 {
     return smooth_step((x + half) / blur) - smooth_step((x - half) / blur);
 }
 // The light from a direction, seen through a lobe of width `blur`. In the frame of the camera.
-fn studio(d: vec3f, blur: f32) -> vec3f {
+fn studio(d: vec3f, lobe: f32) -> vec3f {
     if (frame.more.z > 0.5) { return vec3f(1.); }
-    let sky = mix(0.16, 0.70, smoothstep(-0.7 - blur, 0.9 + blur, d.y));
+    // The lamps are brightest in the middle, so that a flat face shows how uneven it is.
+    let blur = sqrt(lobe * lobe + 0.0144);
+    let sky = mix(0.08, 0.62, smoothstep(-0.7 - lobe, 0.9 + lobe, d.y));
     var sum = vec3f(sky) * vec3f(0.97, 1., 1.03);
     for (var i = 0u; i < 4u; i++) {
         let l = frame.lamps[i];
@@ -172,8 +218,8 @@ struct Light {
     @location(1) mirror: vec4f,
     // Colours of a key and the background, which no light changes; all of the light above.
     @location(2) plain: vec4f,
-    // The same two for the spread light.
-    @location(3) shares: vec2f,
+    // The same two for the spread light, how much darker a colour may be in a hollow, and that there is something.
+    @location(3) shares: vec4f,
 }
 // The lines of a surface without light, as the measuring look draws them.
 fn lines(v: Varying, face: vec3f) -> f32 {
@@ -207,10 +253,7 @@ fn marked(v: Varying) -> vec3f {
     var o: Light;
     if ((v.info.z & 128u) != 0u) {
         o.plain = vec4f(marked(v), 0.);
-        return o;
-    }
-    if ((v.info.z & 8u) != 0u) {
-        o.plain = vec4f(mix(vec3f(0.02), marked(v), lines(v, face)), 0.);
+        o.shares.w = 1.;
         return o;
     }
     let to_eye = select(-camera.forward.xyz, normalize(-(v.local + camera.eye_offset.xyz)), camera.screen.z > 0.);
@@ -220,6 +263,22 @@ fn marked(v: Varying) -> vec3f {
         normal = normalize(v.normal) * select(-1., 1., dot(v.normal, face) >= 0.) * front;
     }
     let n = seen(normal);
+    let l = frame.light.xyz;
+    let nl = max(dot(n, l), 0.);
+    let reach = select(0., reached(v.local, normal, v.pos.xy), nl > 0.);
+    o.shares = vec4f(nl * reach, nl, 0., 1.);
+    if ((v.info.z & 8u) != 0u) {
+        o.plain = vec4f(mix(vec3f(0.02), marked(v), lines(v, face)), 0.);
+        o.shares.z = v.dark;
+        return o;
+    }
+    if ((v.info.z & 256u) != 0u) {
+        // Under the part, on nothing: the background is darker where the part keeps the light off.
+        let far = length(v.local * length(frame.lx.xyz));
+        o.plain = vec4f(frame.back.xyz, 0.);
+        o.shares = vec4f(o.shares.xy, v.dark * (1. - smoothstep(0.9, 2.2, far)), 0.);
+        return o;
+    }
     let e = seen(to_eye);
     let ne = clamp(dot(n, e), 0.02, 1.);
     let rough = clamp(frame.more.x, 0.05, 1.);
@@ -237,14 +296,10 @@ fn marked(v: Varying) -> vec3f {
     let mirror = once * (1. + f0 * (1. / kept - 1.));
     o.spread = vec4f(base * (1. - metal) * (1. - mirror) * diffuse_light(n), 1.);
     o.mirror = vec4f(mirror * studio(r, max(0.03, 1.4 * rough * rough)), 0.);
-    let l = frame.light.xyz;
-    let nl = max(dot(n, l), 0.);
-    let reach = select(0., reached(v.local, normal), nl > 0.);
     // How much of what is mirrored here comes from about there.
     let lobe = nl * exp(-(1. - dot(r, l)) / (0.06 + rough * rough));
     o.mirror.w = lobe * reach;
     o.plain = vec4f(0., 0., 0., lobe);
-    o.shares = vec2f(nl * reach, nl);
     return o;
 }
 
@@ -276,12 +331,12 @@ fn marked(v: Varying) -> vec3f {
     return vec4f(array<vec2f, 3>(vec2f(-1., -1.), vec2f(3., -1.), vec2f(-1., 3.))[i], 0., 1.);
 }
 // The reached share of the light. While few directions are known, a part is assumed.
-fn part(reached: f32, all: f32) -> f32 {
+fn part(reached: f32, all: f32, open: f32) -> f32 {
     let known = frame.light.w;
     // As much as two directions at first, so that one shadow alone is not black, and nothing at last.
     let assumed = 1.3 * (1. - known / frame.more.y);
     if (all + assumed < 0.00001) { return 1.; }
-    return (reached + 0.7 * assumed) / (all + assumed);
+    return (reached + open * assumed) / (all + assumed);
 }
 // What is kept back once is lit again by what lies around it, of the same material.
 fn again(part: f32, back: vec3f) -> vec3f { return vec3f(part) / (1. - back * (1. - part)); }
@@ -294,13 +349,20 @@ fn again(part: f32, back: vec3f) -> vec3f { return vec3f(part) / (1. - back * (1
     let n = frame.light.w;
     let back = frame.base.xyz * 0.8;
     let lit = spread.w;
-    var c = spread.xyz * again(part(shares.x, shares.y), back)
-        + mirror.xyz * again(part(mirror.w, plain.w), back);
+    var c = spread.xyz * again(part(shares.x, shares.y, 0.7), back)
+        + mirror.xyz * again(part(mirror.w, plain.w, 0.7), back);
     if (lit > 0.) {
         c /= lit;
-        // The curve bends only what is bright, so that light of 1 stays below white.
-        c = c * (1. + c / 9.) / (1. + c * 0.75);
+        // The curve ends far above the brightest lamp, so that no face is only white.
+        c *= 1.25;
+        c = c * (1. + c / 80.) / (1. + c);
         c *= lit / n;
     }
-    return vec4f(c + plain.xyz / n, 1.);
+    // Colours are a little darker where the sky is hidden, and otherwise as they are.
+    // Half hidden is as dark as it gets: the limit is small, and a hole has to be seen as one.
+    let hidden = clamp((1. - part(shares.x, shares.y, 1.) - 0.04) / 0.46, 0., 1.);
+    c += plain.xyz / n * (1. - shares.z / n * hidden);
+    let there = min(shares.w / n, 1.);
+    let alpha = there + (1. - there) * frame.back.w;
+    return vec4f(c / max(alpha, 0.0001), alpha);
 }

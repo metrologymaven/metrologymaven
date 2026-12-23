@@ -1,7 +1,7 @@
 //! Which part of a comparison the realistic look draws as metal (D-135, VIZ.RENDER.SHADE.REAL.PICT): what lies
 //! within the limits, or without limits within the middle band of the key. It says where a value lies and judges
 //! nothing.
-use super::shade::{Pattern, Shading};
+use super::shade::{Limits, Pattern, Shading};
 use crate::legend::linear;
 use fid_uuid::Uuid;
 use fid_view_state::draw::{Paint, Rgb, Scene};
@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Metal {
-    /// The tolerance limits are known and drawn.
-    Limits,
+    /// What lies within these tolerance limits, which the picture marks.
+    Limits(Limits),
     /// The band of the key with zero inside, by its colour.
     Band([u8; 3]),
     /// No band has zero inside, so nothing is metal.
@@ -19,7 +19,7 @@ pub enum Metal {
 impl Metal {
     pub fn of(shading: &Shading) -> Self {
         if shading.limits.are_known() {
-            return Self::Limits;
+            return Self::Limits(shading.limits);
         }
         let has_zero = |a: Option<f64>, b: Option<f64>| a.is_some_and(|a| a < 0.) && b.is_some_and(|b| b > 0.);
         let mut same = shading.key.iter().filter(|b| b.pattern == Pattern::Plain && has_zero(b.from, b.to));
@@ -31,10 +31,21 @@ impl Metal {
             _ => Self::Nothing,
         }
     }
+    /// Whether all of a band of the key is metal, so that its colour is nowhere on the part.
+    pub fn has_band(self, colour: [u8; 3], [from, to]: [Option<f64>; 2]) -> bool {
+        match self {
+            Self::Limits(l) => {
+                l.lower.is_none_or(|x| from.is_some_and(|f| f >= x))
+                    && l.upper.is_none_or(|x| to.is_some_and(|t| t <= x))
+            }
+            Self::Band(c) => c == colour,
+            Self::Nothing => false,
+        }
+    }
     /// Whether a triangle that is drawn so lies within. It has the colour of its worst corner, so all of them do.
     fn takes(self, paint: Paint, colour: Rgb) -> bool {
         match self {
-            Self::Limits => matches!(paint, Paint::Flat | Paint::Hatched),
+            Self::Limits(_) => matches!(paint, Paint::Flat | Paint::Hatched),
             Self::Band(c) => paint == Paint::Flat && is_same(colour, c),
             Self::Nothing => false,
         }

@@ -74,6 +74,8 @@ pub struct Legend {
     pub notes: Vec<String>,
     /// Said below the facts, for example what a mark means.
     pub remarks: Vec<String>,
+    /// The edges of the rows in metres.
+    pub edges_m: Vec<[Option<f64>; 2]>,
 }
 
 /// Points that a comparison did not judge.
@@ -176,6 +178,8 @@ impl Facts {
         let judged = self.total.saturating_sub(self.no_data);
         let judged = |n: u64| match self.unjudged {
             Some(_) => format!("{} of {} judged", grouped(n), grouped(judged)),
+            // Points that were left out by a selection were not compared.
+            None if self.no_data > 0 => format!("{} of {} compared", grouped(n), grouped(judged)),
             None => of(n),
         };
         let mut out = vec![match self.outside {
@@ -368,15 +372,17 @@ impl Legend {
             facts: Facts::of(&shading.samples, shading.limits, surface),
             notes: Vec::new(),
             remarks: Vec::new(),
+            edges_m: shading.key.iter().rev().map(|b| [b.from, b.to]).collect(),
         })
     }
 
     /// Says which band is metal in the realistic look. The words name the band and judge nothing.
-    pub fn show_metal(&mut self, metal: Metal) {
-        for row in &mut self.rows {
-            row.metal = metal == Metal::Band(row.colour);
+    pub fn show_metal(&mut self, metal: Metal) -> Result<(), Error> {
+        for (row, edges) in self.rows.iter_mut().zip(&self.edges_m) {
+            row.metal = metal.has_band(row.colour, *edges);
         }
-        self.remarks.extend(metal_words(metal, &self.rows, self.unit));
+        self.remarks.extend(metal_words(metal, &self.rows, self.unit)?);
+        Ok(())
     }
 
     pub fn to_value(&self) -> V {
@@ -433,13 +439,27 @@ impl Legend {
 }
 
 /// "Within -0.02 to +0.02 mm: shown as metal".
-fn metal_words(metal: Metal, rows: &[Row], unit: LengthUnit) -> Option<String> {
-    let what = match metal {
-        Metal::Limits => "the limits".to_owned(),
-        Metal::Band(colour) => format!("{} {}", rows.iter().find(|r| r.colour == colour)?.label(), unit.symbol()),
-        Metal::Nothing => return None,
+fn metal_words(metal: Metal, rows: &[Row], unit: LengthUnit) -> Result<Option<String>, Error> {
+    let limit = |x: Option<f64>| -> Result<_, Error> {
+        let Some(metres) = x else { return Ok(None) };
+        let (text, unit) = length(metres, unit)?;
+        let short = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
+        Ok(Some(format!("{}{short} {}", if metres > 0. { "+" } else { "" }, unit.symbol())))
     };
-    Some(format!("Within {what}: shown as metal"))
+    let what = match metal {
+        Metal::Limits(l) => match (limit(l.lower)?, limit(l.upper)?) {
+            (Some(a), Some(b)) => format!("the limits {a} to {b}"),
+            (Some(a), None) => format!("the lower limit {a}"),
+            (None, Some(b)) => format!("the upper limit {b}"),
+            (None, None) => return Ok(None),
+        },
+        Metal::Band(colour) => match rows.iter().find(|r| r.colour == colour) {
+            Some(row) => format!("{} {}", row.label(), unit.symbol()),
+            None => return Ok(None),
+        },
+        Metal::Nothing => return Ok(None),
+    };
+    Ok(Some(format!("Within {what}: shown as metal")))
 }
 /// The same words for a picture without a legend.
 pub fn metal_line(metal: Metal, spec: &ColorMapSpec, shading: &Shading) -> Result<Option<String>, Error> {
@@ -453,7 +473,7 @@ pub fn metal_line(metal: Metal, spec: &ColorMapSpec, shading: &Shading) -> Resul
         metal: false,
     };
     let rows: Vec<Row> = shading.key.iter().enumerate().map(row).collect();
-    Ok(metal_words(metal, &rows, input.display_unit))
+    metal_words(metal, &rows, input.display_unit)
 }
 
 /// The digest of what is shown: where each sample is, its value and its status, and the corners of the

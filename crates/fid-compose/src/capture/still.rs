@@ -11,6 +11,7 @@ use fid_capture::{
 };
 use fid_geo_cmd::scan_def::{obj, text};
 use fid_geo_ooc::ChunkStore;
+use fid_overlay::cmap::hollow::HOLLOWS;
 use fid_render::{headless::Renderer, shade::real::Look};
 use fid_types::Digest;
 use fid_view_defs::capture::TAKE_SCREENSHOT;
@@ -39,6 +40,8 @@ impl Screenshot {
             background: background.ok_or_else(|| bad("bad background"))?,
             supersample: args.count("supersample")?.unwrap_or(1),
             look: args.look()?,
+            hollows: HOLLOWS,
+            contact_shadow: args.contact_shadow()?,
         };
         let all_colours = args.all_colours(format.look)?;
         let none = BTreeMap::new();
@@ -52,7 +55,7 @@ impl Screenshot {
         let looks = self.0.named(&[name], &store)?;
         let mut subject = self.0.subject(args.text("field")?, &looks, with, state, ctx, &mut None)?;
         if format.look == Look::Realistic {
-            subject.realistic(all_colours)?;
+            subject.realistic(all_colours, format.contact_shadow)?;
         }
         if name.starts_with("fit:") {
             subject.look_for_strays();

@@ -42,10 +42,10 @@ fn check(entry: &Entry, device: Option<&mut Renderer>, reason: Option<&str>) -> 
     let is_real = entry.module == "real";
     if is_real {
         // A body that loses no light, in light of 1 from everywhere, is as bright as that light in every place:
-        // the tone curve makes 1 to (1 + 1/9) / 1.75, which is code 209.
+        // the tone curve makes 1 to 1.25 (1 + 1.25 / 80) / 2.25, which is code 198.
         for (pixel, id) in cpu.rgba.iter_mut().zip(&cpu.ids) {
             if id[0] != 0 {
-                *pixel = [209, 209, 209, 255];
+                *pixel = [198, 198, 198, 255];
             }
         }
     }

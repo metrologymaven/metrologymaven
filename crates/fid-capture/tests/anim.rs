@@ -156,7 +156,15 @@ fn render(r: &mut Renderer, format: Format) -> Vec<u8> {
 fn ac2_two_renders_give_the_same_manifest_and_backgrounds_are_exact() {
     let mut r = Renderer::new(true).unwrap();
     for supersample in [1, 2] {
-        let format = Format { width: 160, height: 120, background: THEME, supersample, look: Default::default() };
+        let format = Format {
+            width: 160,
+            height: 120,
+            background: THEME,
+            supersample,
+            look: Default::default(),
+            hollows: &[],
+            contact_shadow: false,
+        };
         let first = render(&mut r, format);
         assert_eq!(first, render(&mut r, format));
         assert_eq!(first, render(&mut Renderer::new(true).unwrap(), format));
@@ -166,14 +174,30 @@ fn ac2_two_renders_give_the_same_manifest_and_backgrounds_are_exact() {
     }
     let scene = Scene { meshes: vec![cube()], points: vec![] };
     let mut corner = |background, supersample| {
-        let format = Format { width: 160, height: 120, background, supersample, look: Default::default() };
+        let format = Format {
+            width: 160,
+            height: 120,
+            background,
+            supersample,
+            look: Default::default(),
+            hollows: &[],
+            contact_shadow: false,
+        };
         shot::still(&mut r, &scene, usize::MAX, &start(160, 120), format).unwrap().rgba[..4].to_vec()
     };
     for n in [1, 3] {
         assert_eq!(corner(Background::Solid([255, 128, 7]), n), [255, 128, 7, 255]);
         assert_eq!(corner(Background::Transparent, n)[3], 0);
     }
-    let small = Format { width: 15, height: 120, background: THEME, supersample: 1, look: Default::default() };
+    let small = Format {
+        width: 15,
+        height: 120,
+        background: THEME,
+        supersample: 1,
+        look: Default::default(),
+        hollows: &[],
+        contact_shadow: false,
+    };
     assert!(matches!(
         shot::still(&mut r, &scene, usize::MAX, &start(15, 120), small),
         Err(ShotError::SizeExceedsAdapterLimit)
@@ -205,7 +229,15 @@ fn a_still_of_the_golden_cube_matches_the_golden() {
         &scene,
         usize::MAX,
         &view,
-        Format { width, height, background: black, supersample: 1, look: Default::default() },
+        Format {
+            width,
+            height,
+            background: black,
+            supersample: 1,
+            look: Default::default(),
+            hollows: &[],
+            contact_shadow: false,
+        },
     )
     .unwrap();
     assert_eq!(still.render.scene_digest, scene.digest());

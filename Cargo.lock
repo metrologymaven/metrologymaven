@@ -2162,6 +2162,8 @@ name = "fid-golden"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-design",
+ "fid-overlay",
  "fid-render",
  "fid-render-oracle",
  "fid-types",

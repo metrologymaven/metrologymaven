@@ -80,6 +80,10 @@ pub struct Options {
     pub material: Material,
     /// Meshes from this place on are writing over the picture, which the realistic look leaves without light.
     pub over: usize,
+    /// Colours that the realistic look darkens a little where the sky is hidden, so that a hole does not look closed.
+    pub hollows: real::Hollows,
+    /// A faint shadow on the background under the parts, in the realistic look.
+    pub contact_shadow: bool,
     /// Light of 1 from everywhere in place of the lamps, to check the realistic look against what can be calculated.
     pub even_light: bool,
 }
@@ -94,6 +98,8 @@ impl Options {
         look: Look::Measuring,
         material: Material::METAL,
         over: usize::MAX,
+        hollows: &[],
+        contact_shadow: false,
         even_light: false,
     };
 }
@@ -231,6 +237,8 @@ impl Renderer {
             key,
             clear,
             material: opts.material,
+            hollows: opts.hollows,
+            contact: opts.contact_shadow,
             even: opts.even_light,
             tier: self.tier,
             software: self.graph.backend() == Backend::Software
