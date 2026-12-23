@@ -78,6 +78,14 @@ Fixes where a project's bytes live on disk and how they are protected. A project
   | 1 | 2 | before any release |
   | 2 | 6 | D-134; the versions 3 to 6 were in no release |
 
+- **The longest path of a whole project** (measured 2026-12-23): the layout itself takes 1,024 characters on all three systems, since the folder is opened one name at a time on Linux and macOS and with the `\\?\` prefix on Windows. A project also has a database, and SQLite opens it by its whole path:
+
+  | System | Longest path of the project folder | Why |
+  |---|---|---|
+  | Linux, macOS | 493 bytes | SQLite takes 504 bytes for `project.db` with its path, eight less than its 512, for the name of a rollback journal |
+  | Windows | 1,024 characters | the `win32-longpath` VFS of SQLite; tested up to that length |
+
+  A longer path is refused with `path_too_long`, and the message says the limit of the database. **So REQ-006 and AC-4 are met for the layout, and on Linux and macOS not for a project with a database.** macOS also takes no path over 1,024 bytes in one call, so a test has to write such a file as the store does.
 - **`format` file:** line 1 `fid-project-layout@<n>`, line 2 `uuid=<lowercase hyphenated uuid>`. The UUID names the cache folder and is validated strictly because it becomes a path component.
 - **Links:** symbolic links (on Windows also junctions and other reparse points) are followed only on the user's path to the project root; below the root the store refuses them (`symlink_refused`). Unix uses `O_NOFOLLOW` on every open below the root. Windows opens every entry with `FILE_FLAG_OPEN_REPARSE_POINT` and checks the reparse attribute on the opened handle, and keeps the directory handles it descends through open without delete sharing. While a project is open, those held handles also stop the project folder itself from being renamed or moved.
 - **Lock identity:** on Linux and macOS a `flock` counts only if the locked file is still the file at `lock` (same device and inode), checked when the lock is taken and again by `Locked::verify()` before every write; a mismatch fails with `lock_lost`. On Windows the lock file is held open without write or delete sharing, so it cannot be renamed over, replaced or deleted while held.
