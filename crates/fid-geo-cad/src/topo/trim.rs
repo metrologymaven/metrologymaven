@@ -1512,7 +1512,7 @@ fn widest(mut xs: Vec<f64>, period: f64) -> Option<(f64, f64)> {
 
 /// Whether the path from `q` to the reference crosses the cycle an odd number of times; `None`
 /// when a corner of it lies on the cycle.
-fn path(
+fn crosses_odd(
     index: &TrimIndex,
     asm: &Asm,
     q: [f64; DIM],
@@ -1697,7 +1697,7 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
         Rule::Reference { p, n, at, inside } => {
             let mut odd = None;
             for r in at {
-                odd = path(index, asm, q, r, p, n)?;
+                odd = crosses_odd(index, asm, q, r, p, n)?;
                 if odd.is_some() {
                     break;
                 }
