@@ -129,6 +129,11 @@ pub fn texts_left(graph: &PmiGraph, dims: &DimMapOut, datums: &DatMapOut, tolera
         }
     }
     let labels: BTreeSet<&str> = datums.datums.iter().map(|d| d.label.as_str()).collect();
+    // The label of each datum, by its entity and those of its features.
+    let mut label_of: BTreeMap<u64, &str> = BTreeMap::new();
+    for d in &datums.datums {
+        label_of.extend(d.features.iter().map(|f| f.entity).chain([d.entity]).map(|n| (n, d.label.as_str())));
+    }
     for c in graph.callouts.iter().filter(|c| c.what == CalloutKind::Text) {
         let kind = |n: &u64| match graph.items.get(n).map(|i| i.kind) {
             Some(PmiKind::Dimension) => Some(0),
@@ -148,7 +153,10 @@ pub fn texts_left(graph: &PmiGraph, dims: &DimMapOut, datums: &DatMapOut, tolera
         }
         let text = callouts::told(&text);
         let known = plain(&text);
-        if !known.is_empty() && !labels.contains(known.as_str()) && words.insert(known) {
+        // The label of its own datum says nothing new; that of another one is a contradiction.
+        let mut own = c.about.iter().filter_map(|n| label_of.get(n)).peekable();
+        let label = if own.peek().is_some() { own.any(|l| *l == known) } else { labels.contains(known.as_str()) };
+        if !known.is_empty() && !label && words.insert(known) {
             out.push(TextLeft { entity: c.entity, on: c.on, text: Some(UntrustedText::from_string(text)) });
         }
     }

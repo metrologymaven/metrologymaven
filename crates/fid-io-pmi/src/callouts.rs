@@ -274,8 +274,13 @@ fn tokens(text: &str, frame: bool) -> Vec<Token> {
             let part = point.map_or(0, |t| t.bytes().take_while(u8::is_ascii_digit).count().saturating_add(1));
             let (text, tail) = rest.split_at_checked(whole.saturating_add(part)).unwrap_or((rest, ""));
             let x = tail.trim_start().strip_prefix(['x', 'X']);
-            // `4X`, but not `25 x 20` and not `4XY`.
-            let counts = x.is_some_and(|x| !digit(x.trim_start()) && !x.starts_with(|c: char| c.is_lowercase()));
+            // `4X` and `2X 6H7`, but not `25 x 20` and not `4XY`.
+            let sized = |x: &str| {
+                let next = x.trim_start();
+                let fit = next.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+                digit(next) && !(tail.starts_with('X') && x.starts_with(' ') && suffix(fit).is_some_and(is_fit))
+            };
+            let counts = x.is_some_and(|x| !sized(x) && !x.starts_with(|c: char| c.is_lowercase()));
             if let (Some(x), true, 0, Sign::None) = (x, counts, part, sign) {
                 out.push(Token::Count);
                 rest = x;
@@ -541,6 +546,9 @@ struct Entries {
     all: Vec<Entry>,
     /// Words that belong to no size.
     words: BTreeSet<String>,
+    /// Codes that can be a fit or a thread, in the order of the text, each with the size right in
+    /// front of it.
+    codes: Vec<(String, Option<usize>)>,
     /// There is a sign or a number that was not understood.
     unknown: bool,
     /// It says how often something is there.
@@ -658,9 +666,12 @@ impl Entries {
                 }
                 Token::Symbol(_) => out.unknown = true,
                 Token::Code(w) => {
-                    let size = out.all.last_mut().filter(|_| last == Some('0') && is_fit(&w));
-                    size.into_iter().for_each(|e| e.code = Some(w.clone()));
-                    out.words.insert(w);
+                    let behind = last == Some('0') && open.is_empty() && is_fit(&w);
+                    let at = out.all.len().checked_sub(1).filter(|_| behind);
+                    if let Some(e) = at.and_then(|i| out.all.get_mut(i)) {
+                        e.code = Some(w.clone());
+                    }
+                    out.codes.push((w, at));
                 }
                 Token::Word(w) => {
                     // `↧THRU`: the word stands for the depth.
@@ -676,6 +687,7 @@ impl Entries {
                         ("MAX", Some(e)) if e.side.is_none() => e.side = Some(true),
                         ("MIN", Some(e)) if e.side.is_none() => e.side = Some(false),
                         (_, Some(e)) if is_code => e.fit.extend(fits),
+                        _ if is_fit(&w) => out.codes.push((w, None)),
                         _ => {
                             out.words.insert(w);
                         }
@@ -824,10 +836,12 @@ fn compare_dimensions(
             _ => all.extend(tokens(&b.words(), false)),
         }
     }
+    // Sizes and their deviations are looked for among all that came before.
+    let count = u64::try_from(all.len()).unwrap_or(u64::MAX);
+    meter.step(count.saturating_mul(count))?;
     let read = Entries::of(all);
     for w in &read.words {
-        let is_fit = dims.iter().any(|d| d.fit.as_ref() == Some(w));
-        more = more || !(is_fit || known.has(w, meter)?);
+        more = more || !known.has(w, meter)?;
     }
     let tries = read.all.len().saturating_mul(dims.len()).saturating_mul(64);
     meter.step(u64::try_from(tries).unwrap_or(u64::MAX))?;
@@ -837,7 +851,15 @@ fn compare_dimensions(
     // The entries that a dimension has for itself, and the dimensions that share all of theirs.
     let mut taken: BTreeSet<usize> = BTreeSet::new();
     let mut shares = Vec::new();
+    // Codes that are the fit of a dimension: each has one, right behind its size. Any other is
+    // a thread, or the fit of something that the data do not have.
+    let mut fits: BTreeSet<usize> = BTreeSet::new();
     for d in dims {
+        let own_code = read.codes.iter().enumerate().find(|(n, (w, at))| {
+            let size = at.and_then(|i| read.all.get(i));
+            d.fit.as_ref() == Some(w) && !fits.contains(n) && size.is_some_and(|e| is_entry(d, e, None, None))
+        });
+        fits.extend(own_code.map(|(n, _)| n));
         let mut any = false;
         let mut own = None;
         for (i, e) in read.all.iter().enumerate() {
@@ -863,6 +885,9 @@ fn compare_dimensions(
         taken.extend(own);
         shares.push(any && own.is_none());
         there.push(any);
+    }
+    for (n, (w, _)) in read.codes.iter().enumerate() {
+        more = more || !(fits.contains(&n) || known.has(w, meter)?);
     }
     let left = read.all.len().saturating_sub(used.len());
     // Two dimensions of 20 beside `20 x 8`: one of them is not what the callout says. Beside `2X 20`

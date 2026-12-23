@@ -1040,3 +1040,23 @@ fn ac19_a_missing_mark_of_all_around_is_found_from_any_segment() {
         assert_eq!(said(&format!("{rows}\\x\\nTXT\\wALL AROUND")), [""; 0], "{on}");
     }
 }
+
+/// A callout at the box of datum A that says `B`: the file has a datum B, but the text is told all
+/// the same, because it contradicts its own box.
+#[test]
+fn the_label_of_another_datum_is_told() {
+    let base = file("tol/position_mmc_abc.stp");
+    for (on, said, left) in [(50, "A", 0), (50, "B", 1), (40, "A", 0), (40, "B", 1), (43, "B", 0)] {
+        let g = graph(&with(&base, &[("#103=", &callout(on, said))]));
+        let dims = map_dimensions(&g, &DIGEST).unwrap();
+        let datums = map_datums(&g, &DIGEST).unwrap();
+        let tolerances = map_tolerances(&g, &datums, &DIGEST).unwrap();
+        let found = texts_left(&g, &dims, &datums, &tolerances);
+        assert_eq!(found.len(), left, "{on} {said} {found:?}");
+    }
+    // A label that no datum has is a remark on the datum itself.
+    let g = graph(&with(&base, &[("#103=", &callout(50, "D"))]));
+    let datums = map_datums(&g, &DIGEST).unwrap();
+    let a = datums.datums.iter().find(|d| d.label.as_str() == "A").unwrap();
+    assert!(a.remarks.iter().any(|r| r.text.as_display().to_string() == "D"), "{a:?}");
+}

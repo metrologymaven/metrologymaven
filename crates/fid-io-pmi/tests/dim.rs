@@ -1121,6 +1121,63 @@ fn a_callout_of_two_sizes_and_an_angle() {
     assert_eq!(made("⌀20 +0.1 -0.05 ↧50 ±0.3"), (none, differs));
 }
 
+/// A dimension excuses one code, the one right behind its own size. Any other is a thread or the
+/// fit of something that the data have lost.
+#[test]
+fn a_code_belongs_to_one_size() {
+    let (none, more): (Vec<&str>, Vec<&str>) = (vec![], vec!["callout_says_more"]);
+    // The hole of 20 H7 alone, and as M6, which reads like a thread.
+    let alone = |fit: &str, text: &str| {
+        let coded = text.replace('⌀', "\\X2\\2300\\X0\\").replace('|', "\\\\n");
+        let more = format!(
+            "#150=PROPERTY_DEFINITION('pmi validation property','',#60);\n\
+             #151=PROPERTY_DEFINITION_REPRESENTATION(#150,#152);\n#152=REPRESENTATION('',(#153),#12);\n\
+             #153=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','DIM\\\\w{coded}');\n#60="
+        );
+        let (form, grade) = fit.split_at(1);
+        let base = file("dim/fit_h7.stp").replace("'H','hole','7'", &format!("'{form}','hole','{grade}'"));
+        assert!(base.contains(&format!("'{form}','hole','{grade}'")), "{base}");
+        said(&base.replacen("#60=", &more, 1))
+    };
+    for (fit, text) in [("H7", "⌀20 H7"), ("H7", "2X 20H7"), ("H7", "2X ⌀20 H7"), ("M6", "⌀20 M6")] {
+        assert_eq!(alone(fit, text), none, "{fit} {text}");
+    }
+    for (fit, text) in [("M6", "⌀20 M6|4X M6"), ("H7", "⌀20 H7|4X M6"), ("H7", "⌀20 H7 H7")] {
+        assert_eq!(alone(fit, text), more, "{fit} {text}");
+    }
+    // The thread alone is no size, but it is not in the data either.
+    assert!(alone("M6", "2X M6").contains(&"callout_says_more"));
+
+    // 20 H7 and a second hole of 8 with deviations, whose callout has a fit as well.
+    let second = "#170=DIMENSIONAL_SIZE(#42,'diameter');\n\
+         #171=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(LENGTH_MEASURE(8.),#10)REPRESENTATION_ITEM('nominal value'));\n\
+         #172=SHAPE_DIMENSION_REPRESENTATION('',(#171),#12);\n#173=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#170,#172);\n\
+         #174=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(-0.05),#10);\n#175=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.1),#10);\n\
+         #176=TOLERANCE_VALUE(#174,#175);\n#177=PLUS_MINUS_TOLERANCE(#176,#170);\n\
+         #150=PROPERTY_DEFINITION('pmi validation property','',#158);\n\
+         #151=PROPERTY_DEFINITION_REPRESENTATION(#150,#152);\n#152=REPRESENTATION('',(#153),#12);\n\
+         #158=CHARACTERIZED_ITEM_WITHIN_REPRESENTATION('','',#159,$);\n#159=DRAUGHTING_CALLOUT('',());\n\
+         #160=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#60,$,#159);\n\
+         #161=DRAUGHTING_MODEL_ITEM_ASSOCIATION('','',#170,$,#159);\n";
+    let both = |text: &str| {
+        let coded = text.replace('⌀', "\\X2\\2300\\X0\\").replace('⌴', "\\X2\\2334\\X0\\").replace('|', "\\\\n");
+        let item =
+            format!("#153=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','DIM\\\\w{coded}');\n#60=");
+        let o = map(&file("dim/fit_h7.stp").replacen("#60=", &(second.to_string() + &item), 1));
+        // Both sizes are at one face, which has only one of them.
+        let of = |m: &MappedDimension| {
+            m.doubts.iter().map(|d| d.as_str()).filter(|d| d.contains("callout")).collect::<Vec<_>>()
+        };
+        let all: Vec<_> = o.characteristics.iter().map(of).collect();
+        assert_eq!(all.len(), 2, "{o:?}");
+        all
+    };
+    assert_eq!(both("⌀20 H7 ⌀8 +0.1 -0.05"), [none.clone(), none.clone()]);
+    for text in ["⌀20 H7 ⌀8 +0.1 -0.05 H7", "4X ⌀8 +0.1 -0.05 H7|⌴ ⌀20 H7"] {
+        assert!(both(text).iter().any(|d| !d.is_empty()), "{text}");
+    }
+}
+
 #[test]
 fn deviations_that_are_not_plus_and_minus() {
     let base = file("dim/dia_pm.stp");
