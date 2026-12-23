@@ -1011,6 +1011,10 @@ fn an_own_store_needs_no_special_rename() {
     assert!(temps(&t.0).is_empty());
 }
 
+fn is_lost(w: &StoreWarning) -> bool {
+    matches!(w, StoreWarning::LogLost { .. })
+}
+
 /// CORE.STO.LAYOUT, REQ-016: a folder that was copied without its log opens, and the person is told that the
 /// last commits are missing. With the log nothing is lost, and nobody is told anything.
 #[test]
@@ -1036,11 +1040,11 @@ fn a_lost_log_is_told_once() {
     let half = copy("half", &cut);
     let no_index = copy("no-index", &|log| std::fs::remove_file(log.with_file_name(format!("{DB_FILE}-shm"))).unwrap());
     // Beside a program that has the project open.
-    assert!(!Store::open(&root, OpenMode::Read).unwrap().lock_warnings().contains(&StoreWarning::LogLost));
+    assert!(!Store::open(&root, OpenMode::Read).unwrap().lock_warnings().iter().any(is_lost));
     drop(writer);
     let told = |root: &Path, mode| {
         let store = Store::open(root, mode).unwrap();
-        (store.lock_warnings().contains(&StoreWarning::LogLost), entries(&store).len())
+        (store.lock_warnings().iter().any(is_lost), entries(&store).len())
     };
     assert_eq!(told(&whole, OpenMode::Write), (false, 4));
     assert_eq!(told(&no_index, OpenMode::Write), (false, 4));

@@ -144,7 +144,12 @@ impl HeadlessHost for AgentHost {
             (Access::ReadOnly { .. }, Err(_)) => 1,
             (Access::Bus, Err(e)) => return Err(failure(&e)),
         };
-        Ok(Opened { transport: host.into_transport(), access, branch_index })
+        let transport = host.into_transport();
+        // Standard output belongs to the client, and an answer has no place for what a person has to know.
+        for warning in transport.take_warnings() {
+            eprintln!("warning: {}", warning.replace(char::is_control, " "));
+        }
+        Ok(Opened { transport, access, branch_index })
     }
 }
 

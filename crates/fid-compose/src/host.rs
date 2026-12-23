@@ -675,7 +675,7 @@ impl InProcessHost {
                 }
             }
             Some(Damaged::History | Damaged::Rest) => self.composition.unreadable_project(store, e, Rest::Unasked),
-            _ => Err(tell(&store, e, &Rest::Unsaid)),
+            _ => Err(tell(&store, e, if self.accepts_loss { &Rest::Accepting } else { &Rest::Unsaid })),
         });
         let (bus, guard) = composed.map_err(|e| HostError::bus(&e))?.into_parts();
         let Some(port) = self.port.as_mut() else { return Err(HostError::Bus(self.closed.clone())) };

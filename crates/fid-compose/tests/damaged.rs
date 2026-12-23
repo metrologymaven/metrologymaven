@@ -11,7 +11,7 @@ use fid_canon::CValue;
 use fid_compose::{InProcessHost, ProjectRef};
 use fid_store::schema::open_write;
 use fid_store::{OpenMode, ProjectLocation, Store};
-use fid_surface::Outcome;
+use fid_surface::{Envelope, Outcome};
 use std::path::{Path, PathBuf};
 
 const VERIFY: &str = "journal.verify_chain@1";
@@ -87,6 +87,18 @@ fn blob(root: &Path, seq: u64, role: &str) -> PathBuf {
     let digest = rows(root, &query).remove(0).1;
     let hex = digest.strip_prefix("sha256:").unwrap();
     root.join("blobs/sha256").join(&hex[..2]).join(&hex[2..4]).join(hex)
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
 }
 
 fn cut(file: &Path) {
@@ -288,7 +300,7 @@ fn the_verification_runs_on_every_project_whose_database_opens() {
         (
             "header_type",
             Box::new(|p| sql(p, &format!("UPDATE entries SET header = CAST(header AS TEXT) WHERE seq = {a}"))),
-            format!("@{a}"),
+            format!("hash/malformed@{a}"),
         ),
         (
             "two_payload_rows",
@@ -341,7 +353,8 @@ fn the_verification_runs_on_every_project_whose_database_opens() {
         let before = content(&root);
         let v = verify(&lab.base, name);
         assert_eq!(member(&v, &["ok"]), &CValue::Bool(false), "{name}");
-        assert!(damage(&v).iter().any(|d| d.ends_with(first.as_str())), "{name}: {:?}", damage(&v));
+        let named = |d: &String| if *name == "tail" { d.starts_with(first.as_str()) } else { d == first };
+        assert!(damage(&v).iter().any(named), "{name}: {:?}", damage(&v));
         let failure = member(&v, &["failure"]);
         assert!(items(&v, &["damage", "first"]).contains(failure), "{name}: {failure:?} is not in {:?}", damage(&v));
         let refused = send(&mut session(&lab.base, Some((name, OpenMode::Read))), "project.list_elements@1", obj(&[]));
@@ -533,6 +546,109 @@ fn what_does_not_depend_on_the_damage_can_be_read() {
     // A file that was read is no part of the state: what was recorded from it stands.
     lab.changed("source", |p| std::fs::remove_file(blob(p, lab.at[3], "source")).unwrap());
     assert_eq!(elements(&mut rest(&lab.base, "source").0), whole);
+}
+
+const LAST_GONE: &str = "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)";
+
+/// What a write session says of `name`, and what accepting the loss after `last` does.
+fn written_and_accepted(base: &Path, name: &str, last: u64) -> (String, Result<Envelope, String>) {
+    let refused = new_host(base).open_project(handle(name), OpenMode::Write).map(|()| String::new());
+    let mut h = new_host(base);
+    h.accepting_a_loss();
+    let accepted = h.open_project(handle(name), OpenMode::Write).map_err(|e| e.to_string()).map(|()| {
+        let last = obj(&[("last_entry", s(&last.to_string()))]);
+        send(&mut tracker(h.into_transport()), "journal.accept_loss@1", last)
+    });
+    (refused.unwrap_or_else(|e| e.to_string()), accepted)
+}
+
+/// REQ-018: only a lost end can be accepted. A person who has other damage as well is told which, and is not sent
+/// round in a circle.
+#[test]
+fn other_damage_is_no_lost_end() {
+    let lab = Lab::new("damaged-more");
+    let a = lab.at[1];
+    let last = rows(&lab.base.join("p"), "SELECT max(seq), '' FROM entries")[0].0;
+    let said = |r: Result<Envelope, String>| r.map_or_else(|e| e, |e| e.error.map_or_else(String::new, |e| e.message));
+
+    lab.changed("both", |p| {
+        cut(&blob(p, a, "payload"));
+        sql(p, LAST_GONE);
+    });
+    let (refused, accepted) = written_and_accepted(&lab.base, "both", last - 1);
+    assert!(
+        refused.contains("entries of the project are lost") && refused.contains(&format!("entry {a} is damaged")),
+        "{refused}"
+    );
+    let why = said(accepted);
+    assert!(why.contains(&format!("entry {a} (blob/corrupt)")) && !why.contains("accept-loss --last"), "{why}");
+
+    // A checkpoint of another history: nothing is missing at the end.
+    lab.changed("fork", |p| {
+        let head = format!("sha256:{}", "4".repeat(64));
+        let body = format!(
+            r#"{{"count":"4","format":"linear-v1","head":"{head}","reason":"close","seq":"4","stream":"record","time":"2026-12-23T00:00:00Z"}}"#
+        );
+        sql(p, &format!("INSERT INTO checkpoints (stream, entry_hash, body) VALUES ('record', '{head}', CAST('{body}' AS BLOB))"));
+    });
+    let (refused, accepted) = written_and_accepted(&lab.base, "fork", last);
+    assert!(refused.contains("checkpoint/forked_head") && !refused.contains("are lost"), "{refused}");
+    assert!(!said(accepted).is_empty());
+}
+
+/// The head cache is a copy. A row that is wrong and tells of no lost entry closes nothing, and the next write puts it
+/// right (`CORE.JRN.CHAIN.CKPT`, REQ-004 and REQ-006).
+#[test]
+fn a_wrong_row_of_the_head_cache_closes_no_project() {
+    let lab = Lab::new("damaged-cache");
+    lab.changed("cache", |p| {
+        sql(p, "INSERT INTO heads SELECT 'other', hash FROM entries WHERE branch = 'main' ORDER BY seq DESC LIMIT 1");
+    });
+    assert_eq!(damage(&verify(&lab.base, "cache")), ["link/head_branch@"]);
+    elements(&mut session(&lab.base, Some(("cache", OpenMode::Read))));
+    run(&mut session(&lab.base, Some(("cache", OpenMode::Write))), "project.create_group@1", &[("name", s("on"))]);
+}
+
+/// A loss of many entries can be accepted as well as one of few.
+#[test]
+fn a_long_lost_end_is_accepted() {
+    let lab = Lab::new("damaged-long");
+    let last = rows(&lab.base.join("p"), "SELECT max(seq), '' FROM entries")[0].0;
+    lab.changed("long", |p| {
+        let many =
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) INSERT INTO entry_blobs \
+                    SELECT 'sha256:' || printf('%064x', i), 'ref', 'sha256:' || printf('%064x', i) FROM n";
+        sql(p, many);
+    });
+    let (refused, accepted) = written_and_accepted(&lab.base, "long", last);
+    assert!(refused.contains(&format!("--last-entry {last}")), "{refused}");
+    let done = accepted.unwrap();
+    assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
+    assert_eq!(text(done.result.as_ref().unwrap(), &["known_lost"]), "3000");
+    run(&mut session(&lab.base, Some(("long", OpenMode::Write))), "project.create_group@1", &[("name", s("on"))]);
+}
+
+/// `CORE.STO.LAYOUT`, REQ-016: whoever opens a project whose log was lost first is told, also when they only read,
+/// for nothing shows it afterwards.
+#[test]
+fn a_reader_is_told_of_a_lost_log() {
+    let lab = Lab::new("damaged-log");
+    let mut writer = session(&lab.base, Some(("p", OpenMode::Write)));
+    run(&mut writer, "project.create_group@1", &[("name", s("in the log"))]);
+    for (name, mode, says) in [
+        ("read", OpenMode::Read, "put it back before anybody writes"),
+        ("write", OpenMode::Write, "Do not put that file back now"),
+    ] {
+        let to = lab.base.join(name);
+        copy_dir(&lab.base.join("p"), &to);
+        std::fs::remove_file(to.join("project.db-wal")).unwrap();
+        // The copied lock file names this process, which has the original open.
+        let _ = std::fs::remove_file(to.join("lock"));
+        let mut h = new_host(&lab.base);
+        h.open_project(handle(name), mode).unwrap();
+        let said = h.into_transport().take_warnings().join("\n");
+        assert!(said.contains("the last changes of this project are lost") && said.contains(says), "{name}: {said}");
+    }
 }
 
 type Change<'a> = (&'static str, Box<dyn Fn(&Path) + 'a>);
@@ -782,7 +898,9 @@ fn somebody_goes_on_without_the_lost_entries() {
         // Another loss is another one.
         sql(&root, "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)");
         assert!(new_host(&lab.base).open_project(handle(name), OpenMode::Write).is_err(), "{name}");
-        assert!(accept(entry + 1).outcome == Outcome::Failed || accept(entry).outcome == Outcome::Failed);
+        let now = rows(&root, "SELECT max(seq), '' FROM entries")[0].0;
+        assert_eq!(accept(now + 1).outcome, Outcome::Failed, "{name}: that entry is gone");
+        assert_eq!(accept(now).outcome, Outcome::Committed, "{name}");
     }
     // A sound project has nothing to accept, and one with other damage does not open this way.
     let mut h = new_host(&lab.base);

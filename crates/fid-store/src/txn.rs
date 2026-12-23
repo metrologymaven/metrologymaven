@@ -400,7 +400,7 @@ impl Store {
     fn finish_open(location: ProjectLocation, mut lock: Option<Locked>, mode: OpenMode) -> Result<Store, TxnError> {
         // Before SQLite looks at the files, for it leaves no trace of this.
         let lost = !location.created() && crate::lost_log::is_lost(&location.root().join(crate::layout::DB_FILE));
-        let found = if lost { vec![StoreWarning::LogLost] } else { Vec::new() };
+        let found = if lost { vec![StoreWarning::LogLost { writes: mode == OpenMode::Write }] } else { Vec::new() };
         let db = match (mode, lock.as_ref()) {
             (OpenMode::Write, Some(l)) => schema::open_write(&location, l)?,
             (OpenMode::Write, None) => return Err(StoreError::LockLost.into()),

@@ -204,9 +204,17 @@ impl BlobSource for StoreBlobs<'_> {
 /// is there, or the disk cannot read this part of itself. Everything else, as too many open files, a computer
 /// that does not answer or a missing permission, can be over the next time and is no damage.
 fn holds_nothing(path: &std::path::Path, e: &std::io::Error) -> bool {
-    /// `EIO` everywhere but on Windows; there `ERROR_CRC`, `ERROR_SECTOR_NOT_FOUND`, `ERROR_IO_DEVICE` and
-    /// `ERROR_DISK_CORRUPT`.
-    const UNREADABLE: &[i32] = if cfg!(windows) { &[23, 27, 1117, 1393] } else { &[5] };
+    /// On Windows `ERROR_CRC`, `ERROR_SECTOR_NOT_FOUND`, `ERROR_IO_DEVICE` and `ERROR_DISK_CORRUPT`; elsewhere
+    /// `EIO`, a link that leads to itself, and what a file system says of damage that it has found itself.
+    const UNREADABLE: &[i32] = if cfg!(windows) {
+        &[23, 27, 1117, 1393]
+    } else if cfg!(target_os = "linux") {
+        // EIO, ELOOP, ENODATA, EBADMSG, EUCLEAN
+        &[5, 40, 61, 74, 117]
+    } else {
+        // EIO, ELOOP, EBADMSG, ENODATA
+        &[5, 62, 94, 96]
+    };
     let other = fs::symlink_metadata(path).is_ok_and(|m| !m.is_file());
     let no_folder = e.kind() == std::io::ErrorKind::NotADirectory;
     other || no_folder || e.raw_os_error().is_some_and(|code| UNREADABLE.contains(&code))
@@ -317,8 +325,8 @@ const NAMING: [(&str, &str); 5] = [
 const HASH_AT_SQL: &str = "SELECT substr(CAST(hash AS BLOB), 1, 72) FROM entries WHERE seq = ?1";
 /// Every head with the branch of the entry that it names.
 const HEAD_ENTRIES_SQL: &str = concat!(
-    "SELECT substr(CAST(h.branch AS BLOB), 1, 1048577), substr(CAST(e.branch AS BLOB), 1, 1048577) ",
-    "FROM heads h LEFT JOIN entries e ON e.hash = h.entry_hash ORDER BY h.branch"
+    "SELECT substr(CAST(h.branch AS BLOB), 1, 1048577), substr(CAST(e.branch AS BLOB), 1, 1048577), ",
+    "substr(CAST(h.entry_hash AS BLOB), 1, 72) FROM heads h LEFT JOIN entries e ON e.hash = h.entry_hash ORDER BY h.branch"
 );
 
 /// [`verify_store`] that does not end with the first failure: the report names everything that is damaged, what
@@ -504,9 +512,13 @@ fn others(store: &Store, stream: &str, damage: &mut Damage, leave_out: bool) -> 
         let accepted_by = match names {
             Names::Entry(hash) => named(&hash.0).copied(),
             Names::Rows if all_rows_accepted => left.first().and_then(&named).copied(),
-            Names::Rows | Names::Nothing => None,
+            Names::Rows | Names::Cache | Names::Nothing => None,
         };
         by.extend(accepted_by);
+        // The journal wins over the cache, so a wrong row of it does not close a project.
+        if leave_out && matches!(names, Names::Cache) {
+            continue;
+        }
         if accepted_by.is_none() || !leave_out {
             damage.add(super::located(stream, seq, f), 1);
         }
@@ -533,7 +545,26 @@ enum Names {
     Entry(Digest),
     /// Some rows of a table, whose entries are not there.
     Rows,
+    /// A wrong row of the head cache that is no trace of an entry. Whoever writes puts it right from the entries.
+    Cache,
     Nothing,
+}
+
+/// Whether what is wrong besides the entries, which are sound up to `last`, is only that something names entries
+/// after them. `known` are the lost ones that somebody has accepted.
+pub(super) fn only_names_later(
+    store: &Store,
+    stream: &str,
+    last: u64,
+    known: &dyn Fn(&[u8; 32]) -> bool,
+) -> Result<bool, TxnError> {
+    let mut found = Vec::new();
+    other_tables(store, stream, &mut found)?;
+    Ok(found.iter().all(|(seq, names, _)| match names {
+        Names::Entry(hash) => known(&hash.0) || seq.is_some_and(|seq| seq > last),
+        Names::Rows | Names::Cache => true,
+        Names::Nothing => false,
+    }))
 }
 
 /// The failures of [`others`], whether somebody has accepted them or not.
@@ -567,14 +598,16 @@ fn other_tables(store: &Store, stream: &str, found: &mut Vec<(Option<u64>, Names
             }
         }
         let mut heads = conn.prepare(HEAD_ENTRIES_SQL)?;
-        for row in heads.query_map([], |r| Ok((text_of(r.get(0)?), r.get::<_, Bytes>(1)?)))? {
-            let (branch, of) = row?;
+        for row in heads.query_map([], |r| Ok((text_of(r.get(0)?), r.get::<_, Bytes>(1)?, text_of(r.get(2)?))))? {
+            let (branch, of, hash) = row?;
             let reason = match of.map(|b| text_of(Some(b))) {
                 None => "head_past_chain",
                 Some(of) if of != branch => "head_branch",
                 Some(_) => continue,
             };
-            let names = if reason == "head_branch" { Names::Nothing } else { Names::Rows };
+            // Only a digest that no entry has can tell of a lost one. Any other wrong row is a copy gone wrong.
+            let trace = reason == "head_past_chain" && crate::entry::parse_digest(&hash).is_some();
+            let names = if trace { Names::Rows } else { Names::Cache };
             found.push((
                 None,
                 names,
@@ -1055,7 +1088,7 @@ mod tests {
             assert!(!holds_nothing(file, &Error::from(kind)), "{kind}");
         }
         #[cfg(unix)]
-        for (code, damaged) in [(24, false), (23, false), (12, false), (5, true)] {
+        for (code, damaged) in [(24, false), (23, false), (12, false), (110, false), (5, true)] {
             assert_eq!(holds_nothing(file, &Error::from_raw_os_error(code)), damaged, "{code}");
         }
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));

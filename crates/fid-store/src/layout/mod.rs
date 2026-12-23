@@ -161,8 +161,9 @@ pub enum StoreWarning {
     /// A folder beside a new project has the name of a leftover copy, and holds something that the store did
     /// not put there. It was left as it is. Carries its name.
     ForeignFolder(String),
-    /// The write-ahead log of the database was lost, and with it the last commits.
-    LogLost,
+    /// The write-ahead log of the database was lost, and with it the last commits. `writes` says whether the
+    /// project was opened for writing: then it has a new log now, and the old one fits no more.
+    LogLost { writes: bool },
 }
 
 impl StoreWarning {
@@ -172,7 +173,7 @@ impl StoreWarning {
             StoreWarning::UnknownDrive(_) => "unknown_drive",
             StoreWarning::ForeignFolder(_) => "foreign_folder",
             StoreWarning::KernelsMade => "kernels_made",
-            StoreWarning::LogLost => "log_lost",
+            StoreWarning::LogLost { .. } => "log_lost",
         }
     }
 }

@@ -1196,7 +1196,8 @@ impl OpenedProject {
     }
 
     fn of_store(store: Arc<Store>) -> OpenedProject {
-        OpenedProject { inner: Inner::ReadOnly { store }, lock_warnings: Vec::new() }
+        let lock_warnings = store.lock_warnings().to_vec();
+        OpenedProject { inner: Inner::ReadOnly { store }, lock_warnings }
     }
 
     /// The UUID in the `format` file, and what was found when the write lock was taken.

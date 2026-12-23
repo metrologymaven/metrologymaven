@@ -20,8 +20,8 @@ use fid_journal::append::{AppendRequest, EntryHash};
 use fid_journal::undo::UndoTree;
 use fid_journal::verify::loss::{lost_end, LostEnd};
 use fid_journal::verify::{
-    list_store, read_damaged_store, verify_whole_store, ListPage, ListQuery, ReadError, Reading, Standing,
-    VerifyOptions, VerifyReport, Walked,
+    list_store, read_damaged_store, verify_whole_store, Failure, FailureKind, ListPage, ListQuery, ReadError, Reading,
+    Standing, VerifyOptions, VerifyReport, Walked,
 };
 use fid_journal::{parse_digest, EntryHeader, GENESIS_PREV};
 use fid_journal_cmd::{register_history, HistorySource};
@@ -65,6 +65,8 @@ pub(crate) enum Rest {
     None(BusError),
     /// Nothing, as here nobody can ask for it.
     Unsaid,
+    /// Nothing: it is the command that accepts a loss which cannot go on.
+    Accepting,
 }
 
 /// Why the state of a project cannot be read. The journal is looked at when somebody is told.
@@ -96,19 +98,52 @@ pub(crate) fn tell(store: &Store, e: BusError, rest: &Rest) -> BusError {
     if !matches!(e, BusError::Internal(..)) {
         return e;
     }
-    if let Ok(Some(lost)) = lost_end(store, RECORD_STREAM) {
+    let lost = lost_end(store, RECORD_STREAM);
+    if let Err(ReadError::InputLimit(why)) = &lost {
+        let text = format!("the last entries of the project are lost, and they cannot be accepted: {why}");
+        return BusError::Internal(InternalReason::InvariantViolated, Detail::new(&text));
+    }
+    let report = verify_whole_store(store, RECORD_STREAM, &VerifyOptions::default());
+    if let (Ok(Some(lost)), false) = (lost, matches!(rest, Rest::Accepting)) {
+        // An entry whose content is needed and damaged is in the way of accepting the loss.
+        let of_an_entry = |f: &&Failure| matches!(f.kind, FailureKind::Hash | FailureKind::Blob);
+        let damage = report.as_ref().ok().and_then(|r| r.damage.as_deref());
+        let more = damage.map_or_else(String::new, |d| {
+            match (d.first.iter().find(of_an_entry), d.without_payload.first.first()) {
+                (Some(Failure { seq: Some(seq), kind, reason, .. }), _) => format!(
+                ". Besides, entry {seq} is damaged ({kind}/{reason}); if the project cannot be read without it, the \
+                 loss cannot be accepted"
+            ),
+                (_, Some(seq)) => format!(
+                ". Besides, the content of entry {seq} is not there; if the project cannot be read without it, the \
+                 loss cannot be accepted"
+            ),
+                _ => String::new(),
+            }
+        });
+        let look = match rest {
+            Rest::None(why) => {
+                format!(
+                    "The project as it was at entry {} cannot be shown: {}",
+                    lost.last.0,
+                    why.detail().as_untrusted_str()
+                )
+            }
+            _ => {
+                format!("With --damaged, a reading command of fid shows the project as it was at entry {}", lost.last.0)
+            }
+        };
         let known = lost.known_to.map_or_else(String::new, |seq| format!(", and there were {seq} at least"));
         let last = lost.last.0;
         let text = format!(
             "the last entries of the project are lost: the journal ends at entry {last}, and other parts of the \
              project name entries after it{known}; `fid journal verify-chain` shows what names them. Nothing was \
-             changed. The way back is a sound copy of the project. With --damaged, a reading command of fid shows \
-             the project as it was at entry {last}; `fid journal accept-loss --last-entry {last}` records the \
-             loss, and then the project can be written again"
+             changed. The way back is a sound copy of the project. {look}; `fid journal accept-loss --last-entry \
+             {last}` records the loss, and then the project can be written again{more}"
         );
         return BusError::Internal(InternalReason::InvariantViolated, Detail::new(&text));
     }
-    let Ok(report) = verify_whole_store(store, RECORD_STREAM, &VerifyOptions::default()) else { return e };
+    let Ok(report) = report else { return e };
     let Some(damage) = &report.damage else { return e };
     let what = match &report.failure {
         Some(first) => {
@@ -129,6 +164,8 @@ pub(crate) fn tell(store: &Store, e: BusError, rest: &Rest) -> BusError {
             Rest::None(why) =>
                 format!(". What is left of this one cannot be shown: {}", why.detail().as_untrusted_str()),
             Rest::Unsaid => String::new(),
+            Rest::Accepting =>
+                ". Only the loss of the last entries can be accepted, and more than that is damaged here".to_string(),
         }
     );
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(&text))
@@ -403,6 +440,9 @@ impl Composition {
                     old.len(),
                     named.join(", ")
                 );
+            }
+            if let Ok(Some(lost)) = lost_end(store, RECORD_STREAM) {
+                said += &format!(". The entries after number {} are lost", lost.last.0);
             }
             said += "; `fid journal verify-chain` names what is damaged";
             let left = Left {

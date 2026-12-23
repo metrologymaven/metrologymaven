@@ -801,6 +801,10 @@ fn damage_that_is_covered_up_is_named() {
         let same = replay(&mut open(&copy, OpenMode::Read), &params);
         assert_eq!(at(&same, &["aggregate"]), "IDENTICAL", "{name}: {same:?}");
         change(&copy.join("p"));
+        // What a session does not need to open the project does not close it.
+        if name.starts_with("rows") {
+            replay(&mut open(&copy, OpenMode::Read), &params);
+        }
         let report = replay_damaged(&copy, &params);
         assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{name}: {report:?}");
         assert_eq!(at(&report, &["counts", "divergent"]), "0", "{name}: {report:?}");

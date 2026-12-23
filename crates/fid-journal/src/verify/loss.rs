@@ -19,7 +19,7 @@ pub const ACCEPT_LOSS: &str = "journal.accept_loss";
 /// Its event, reserved to it.
 pub const LOST_ENTRIES_ACCEPTED: &str = "LostEntriesAccepted";
 /// Most lost entries that one acceptance names.
-pub const MAX_LOST_ENTRIES: usize = 1_000;
+pub const MAX_LOST_ENTRIES: usize = 50_000;
 
 /// A journal whose entries are sound and whose end is lost.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +92,12 @@ pub fn lost_end(store: &Store, stream: &str) -> Result<Option<LostEnd>, ReadErro
     let Some(last) = last.filter(|_| damage.is_none()) else { return Ok(None) };
     let failed = |e: TxnError| storage("look for lost entries", e);
     let known = accepted(store).map_err(failed)?;
+    // Before the first command there is no project to go on with.
+    let any = store.read(|c| c.prepare("SELECT 1 FROM entries WHERE kind = 'command' LIMIT 1")?.exists([]));
+    let later = super::store::only_names_later(store, stream, last.0, &|hash| known.contains_key(hash));
+    if !any.map_err(failed)? || !later.map_err(failed)? {
+        return Ok(None);
+    }
     let rows = orphans(store, MAX_LOST_ENTRIES.saturating_add(known.len())).map_err(failed)?;
     let mut entries: BTreeSet<[u8; 32]> = rows.into_iter().filter(|hash| !known.contains_key(hash)).collect();
     let mut known_to = None;
