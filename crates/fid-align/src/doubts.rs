@@ -205,15 +205,11 @@ pub(crate) fn of_slide(f: &Fitted) -> Option<V> {
     ]))
 }
 
-/// The note that a scan can slide a little: its deviations hold only up to that.
+/// The note that a scan can slide a little. What the tries found is no bound: one of 1.2 m slid by 1.2 mm where they
+/// allowed 0.3, so no figure is given.
 pub(crate) fn of_little_slide(f: &Fitted) -> Option<V> {
     let l = f.slides_little()?;
-    Some(obj([
-        ("code", text(CAN_SLIDE)),
-        ("weakest", text(&along(l.direction))),
-        ("holding_part", V::Num(l.share)),
-        ("beside_m", V::Num(l.free_m)),
-    ]))
+    Some(obj([("code", text(CAN_SLIDE)), ("weakest", text(&along(l.direction))), ("holding_part", V::Num(l.share))]))
 }
 
 /// What is known of the other places of the scan.
@@ -442,8 +438,8 @@ pub fn words(doubt: &Fields) -> Option<String> {
             num("points")
         ),
         CAN_SLIDE => format!(
-            "The scan can move by up to {:.2} mm without lying worse, by a {}, so its place in that way is known only to that",
-            1e3 * num("beside_m"),
+            "The scan can move a little by a {} without lying worse. How far is not known from these points, so its place in \
+             that way is not exact",
             said("weakest").unwrap_or("shift")
         ),
         PART_NOT_SCANNED => format!(
