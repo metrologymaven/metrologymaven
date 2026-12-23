@@ -111,6 +111,9 @@ fn stability(
             _ => (*mode, ChartType::XbarS),
         },
     };
+    if column.of_catalog {
+        return Ok(Stability::NotChecked("CATALOG"));
+    }
     let few = Stability::NotChecked("TOO_FEW_SUBGROUPS");
     let pieces: Vec<_> = column.entries.iter().map(|e| &e.piece).collect();
     let groups = subgroup_with_gaps(&pieces, &column.gaps, mode)?;
@@ -427,8 +430,8 @@ fn source(column: &Column) -> CValue {
         ("order", column.order_note().map_or(CValue::Null, text)),
         ("without_status", CValue::Num(without as f64)),
         ("without_place", CValue::Num(f64::from(column.without_place))),
-        ("rows_left_out", CValue::Num(f64::from(column.rows_left_out))),
-        ("files_left_out", CValue::Num(f64::from(column.files_left_out))),
+        ("rows_left_out", column.left_out(column.rows_left_out)),
+        ("files_left_out", column.left_out(column.files_left_out)),
         ("contradicted", column.contradicted()),
     ])
 }

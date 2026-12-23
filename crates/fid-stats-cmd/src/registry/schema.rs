@@ -205,8 +205,8 @@ pub(super) fn dataset() -> CValue {
         ("excluded", excluded()),
         ("contradicted", contradicted()),
         ("units_given", count()),
-        ("rows_left_out", count()),
-        ("files_left_out", count()),
+        ("rows_left_out", nullable(count())),
+        ("files_left_out", nullable(count())),
     ]);
     with_lost(record([
         ("def_digest", digest()),
@@ -366,6 +366,7 @@ pub(super) fn indices() -> CValue {
             "reason",
             nullable(choice(&[
                 "TOO_FEW_SUBGROUPS",
+                "CATALOG",
                 "ZERO_SPREAD",
                 "OUT_OF_RANGE",
                 "UNITS_DIFFER",
@@ -385,8 +386,8 @@ pub(super) fn indices() -> CValue {
         ("order", nullable(choice(&crate::dataset::ORDER_NOTES))),
         ("without_status", count()),
         ("without_place", count()),
-        ("rows_left_out", count()),
-        ("files_left_out", count()),
+        ("rows_left_out", nullable(count())),
+        ("files_left_out", nullable(count())),
         ("contradicted", contradicted()),
     ]);
     let row = analysis_row([

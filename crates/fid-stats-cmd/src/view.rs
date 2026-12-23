@@ -299,7 +299,7 @@ fn evaluate(
             }
         }
         TileParams::CapabilityTable { subgroup, estimator, min_n } => {
-            data.may_group(*subgroup).map_err(|e| e.code())?;
+            data.may_group().map_err(|e| e.code())?;
             let indices = compute_capability(data, Some(*subgroup), Some(estimator.clone()), Some(*min_n))
                 .map_err(|e| e.code())?;
             for r in indices {
@@ -344,7 +344,7 @@ fn evaluate(
             }
         }
         TileParams::ControlChart { chart, subgroup, rules } => {
-            data.may_group(*subgroup).map_err(|e| e.code())?;
+            data.may_group().map_err(|e| e.code())?;
             for c in &data.chars {
                 let request = ComputeLimits {
                     dataset: &dashboard.dataset,
@@ -426,7 +426,9 @@ fn evaluate(
     if let (true, Some((_, Some(order), ..))) = (same, notes.first()) {
         body.insert("order".to_owned(), text(order));
     }
-    if !same || notes.iter().any(|n| n.2 > 0 || n.3 > 0 || n.4 > 0 || n.5 > 0) {
+    let of_catalog = data.query.is_some();
+    let left = |n: u32| if of_catalog { Ok(CValue::Null) } else { count(u64::from(n)) };
+    if !same || of_catalog || notes.iter().any(|n| n.2 > 0 || n.3 > 0 || n.4 > 0 || n.5 > 0) {
         let mut rows = Vec::with_capacity(notes.len());
         for (id, order, without, given, left_out, files) in notes {
             rows.push(obj([
@@ -434,8 +436,8 @@ fn evaluate(
                 ("order", order.map_or(CValue::Null, text)),
                 ("without_place", count(u64::from(without))?),
                 ("units_given", count(given as u64)?),
-                ("rows_left_out", count(u64::from(left_out))?),
-                ("files_left_out", count(u64::from(files))?),
+                ("rows_left_out", left(left_out)?),
+                ("files_left_out", left(files)?),
             ]));
         }
         body.insert("notes".to_owned(), CValue::Arr(rows));

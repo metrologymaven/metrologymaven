@@ -11,7 +11,6 @@ use crate::definition::{
 use crate::invoke::{obj, text};
 use fid_canon::{digest, CValue};
 mod reader;
-use fid_stats::SubgroupMode;
 use fid_types::Digest;
 pub use reader::Reader;
 use std::collections::{BTreeMap, BTreeSet};
@@ -359,6 +358,8 @@ pub struct Column {
     /// How many files a person left out when the folder of these results was imported. The project keeps their names
     /// and nothing of their values, so subgroups can have closed up over them.
     pub files_left_out: u32,
+    /// The values come from a catalog, which knows neither all rows nor the files that were left out.
+    pub of_catalog: bool,
     pub excluded: Vec<(String, ExclusionReason)>,
 }
 impl Column {
@@ -378,7 +379,17 @@ impl Column {
             gaps: Vec::new(),
             rows_left_out: 0,
             files_left_out: 0,
+            of_catalog: false,
             excluded: Vec::new(),
+        }
+    }
+
+    /// How many of what was left out, or nothing where nobody knows.
+    pub(crate) fn left_out(&self, n: u32) -> CValue {
+        if self.of_catalog {
+            CValue::Null
+        } else {
+            CValue::Num(f64::from(n))
         }
     }
 
@@ -598,13 +609,13 @@ impl Materialised {
         self.excluded_json(column.excluded.iter().map(|(record, why)| (record.as_str(), why.as_str())))
     }
 
-    /// Whether subgroups can be made of consecutive values: not if they come from a catalog, which knows the rows that
-    /// an import left out only where a result of the same characteristic stands beside them.
-    pub fn may_group(&self, mode: SubgroupMode) -> Result<(), DataError> {
-        match mode {
-            SubgroupMode::FixedSize(n) if n > 1 && self.query.is_some() => Err(DataError::CatalogGroups),
-            _ => Ok(()),
+    /// Whether subgroups or moving ranges can be made of the values: not if they come from a catalog, which knows the
+    /// rows that an import left out only where a result of the same characteristic stands beside them.
+    pub fn may_group(&self) -> Result<(), DataError> {
+        if self.query.is_some() {
+            return Err(DataError::CatalogGroups);
         }
+        Ok(())
     }
 
     /// Source revisions are provenance, outside the digest of the selected data.
@@ -623,8 +634,8 @@ impl Materialised {
                         row.insert("excluded".into(), self.excluded_of(column));
                         row.insert("contradicted".into(), column.contradicted());
                         row.insert("units_given".into(), CValue::Num(column.units_given() as f64));
-                        row.insert("rows_left_out".into(), CValue::Num(f64::from(column.rows_left_out)));
-                        row.insert("files_left_out".into(), CValue::Num(f64::from(column.files_left_out)));
+                        row.insert("rows_left_out".into(), column.left_out(column.rows_left_out));
+                        row.insert("files_left_out".into(), column.left_out(column.files_left_out));
                         // Their places are in the digest, and mean nothing to a reader.
                         row.remove("gaps");
                     }
@@ -708,8 +719,8 @@ pub enum DataError {
     /// A record of a characteristic that the source has no column for.
     UnknownCharacteristic(String),
     BadDigest,
-    /// A catalog does not know a characteristic of which an import left out every row, so subgroups of its values
-    /// could have closed up without a word.
+    /// A catalog does not know a characteristic of which an import left out every row, so subgroups and moving ranges
+    /// of its values could span a lost reading without a word.
     CatalogGroups,
     /// Nobody has said whether several values of one characteristic are of one piece.
     RowsUnclear(String),
@@ -738,8 +749,9 @@ impl fmt::Display for DataError {
             Self::InvalidSource(field) => write!(f, "{}: {field}", self.code()),
             Self::CatalogGroups => write!(
                 f,
-                "{}: a catalog does not know every row that an import left out, so consecutive subgroups can be wrong; \
-                 use a data set whose source is the project, or subgroups `individuals` or by piece",
+                "{}: a catalog does not know every row that an import left out, so subgroups and moving ranges can be \
+                 wrong; use a data set whose source is the project. Pp, Ppk, the summary, the trend and the histogram \
+                 need neither",
                 self.code()
             ),
             Self::RowsUnclear(id) => write!(
@@ -1048,6 +1060,7 @@ impl Snapshot {
         let files = files.fold(0_u32, |sum, (_, _, n)| sum.saturating_add(*n));
         for col in columns.values_mut() {
             col.files_left_out = files;
+            col.of_catalog = matches!(def.source, DataSetSource::Catalog { .. });
             // Canonical UUID strings have fixed separators and lowercase hex digits.
             // Their lexical order is the order of the 16 UUID bytes.
             col.entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.record.cmp(&b.record)));

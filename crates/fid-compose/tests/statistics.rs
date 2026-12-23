@@ -459,41 +459,35 @@ fn a_saved_query_brings_the_results_of_two_projects() {
     assert_eq!((at(row, &["char"]), number(row, &["n"]), number(row, &["mean"])), (&s("Bore"), 30.0, 16.0));
     let diff = ask("stats.compare_parts@1", &[("dataset", s(&set)), ("a", s("B1")), ("b", s("A1"))]);
     assert_eq!(number(&diff, &["rows", "0", "value"]), 10.0);
-    // A catalog does not know every row that an import left out, so nothing is built on consecutive subgroups.
-    let grouped = [("dataset", s(&set)), ("subgroup", s("fixed:5"))];
-    let chart_of = [("char", s("Bore")), ("chart", s("xbar-r"))];
-    for (command, more) in [
-        ("stats.compute_capability@1", vec![("estimator", s("rbar_d2@1"))]),
-        ("stats.build_control_chart@1", chart_of.to_vec()),
-        ("stats.compute_limits@1", chart_of.to_vec()),
-        ("stats.freeze_limits@1", chart_of.to_vec()),
-    ] {
-        let message = reply(command, &[&grouped[..], &more].concat()).error.unwrap().message;
+    // A catalog does not know every row that an import left out, so nothing is built on neighbours.
+    let set_of = ("dataset", s(&set));
+    let chart_of = |chart: &str| vec![set_of.clone(), ("char", s("Bore")), ("chart", s(chart))];
+    let grouped = |all: Vec<(&'static str, CValue)>, group: &str| [all, vec![("subgroup", s(group))]].concat();
+    let within = |group: &str, sigma: &str| grouped(vec![set_of.clone(), ("estimator", s(sigma))], group);
+    let mut calls = vec![
+        ("stats.compute_capability@1", within("fixed:5", "rbar_d2@1")),
+        ("stats.compute_capability@1", within("individuals", "mrbar_d2@1")),
+        ("stats.compute_capability@1", within("piece:5", "rbar_d2@1")),
+    ];
+    for command in ["stats.build_control_chart@1", "stats.compute_limits@1", "stats.freeze_limits@1"] {
+        calls.push((command, chart_of("imr")));
+        calls.push((command, grouped(chart_of("xbar-r"), "fixed:5")));
+    }
+    for (command, params) in calls {
+        let message = reply(command, &params).error.unwrap().message;
         assert!(message.contains("stats.catalog_subgroups") && message.contains("source is the project"), "{message}");
     }
-    // Limits that were frozen for one query are not those of another.
-    let part = |name: &str| {
-        let part = at(&data, &["chars", "0", "entries"]);
-        let of = |e: &&CValue| text_at(e, &["piece"]).unwrap().ends_with(&format!(":{name}"));
-        let piece = text_at(list(part, &[]).iter().find(of).unwrap(), &["piece"]).unwrap();
-        let stage = piece.split(['/', ':']).nth(1).unwrap();
-        let saved = ask("stats.save_query_catalog@1", &[("name", s(name)), ("stage", s(stage))]);
-        let source = obj(&[("query", s(&text_at(&saved, &["id"]).unwrap()))]);
-        let def = obj(&[("name", s(name)), ("source", source), ("order", s("part-sequence"))]);
-        text_at(&ask("stats.save_dataset@1", &[("def", def)]), &["id"]).unwrap()
-    };
-    let chart = |set: &str| vec![("dataset", s(set)), ("char", s("Bore")), ("chart", s("imr"))];
-    let low = part("A1");
-    let few = [("min_subgroups", Num(5.0))];
-    ask("stats.freeze_limits@1", &[&chart(&low)[..], &few].concat());
-    let frozen = |set: &str| {
-        let shown = ask("stats.build_control_chart@1", &chart(set));
-        text_at(&shown, &["location", "provenance", "frozen_limits"]).is_some()
-    };
-    assert!(frozen(&low));
-    assert!(!frozen(&part("B1")) && !frozen(&set));
-    ask("stats.unfreeze_limits@1", &[("char", s("Bore")), ("chart", s("imr"))]);
-    assert!(!frozen(&low));
+    // What needs no neighbours is there, and does not say that nothing was left out.
+    let all = ask("stats.compute_capability@1", std::slice::from_ref(&set_of));
+    let row = at(&all, &["indices", "0"]);
+    assert_eq!(at(row, &["stability", "reason"]), &s("CATALOG"));
+    for key in ["rows_left_out", "files_left_out"] {
+        assert_eq!(
+            (at(row, &["source", key]), at(&data, &["chars", "0", key])),
+            (&CValue::Null, &CValue::Null),
+            "{key}"
+        );
+    }
     fs::rename(base.join("b"), base.join("elsewhere")).unwrap();
     let summary = ask("stats.compute_summary@1", &[("dataset", s(&set))]);
     let row = at(&summary, &["summaries", "0"]);

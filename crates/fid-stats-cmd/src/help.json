@@ -114,7 +114,7 @@
         "id": "The ID of a saved data set that is to be replaced; a new one if left out.",
         "name": "A name for the data set, so that you find it again.",
         "order": "The order of the values: run-time for the times that the files state, part-sequence for the order of the rows, or stage. If it is left out and every value has a time of its own, it is run-time; if not, the command asks.",
-        "query": "The ID of a saved query over all registered projects, in place of runs and stages.",
+        "query": "The ID of a saved query over all registered projects, in place of runs and stages. Control charts, limits, Cp and Cpk need the project itself: a catalog does not know every row that an import left out.",
         "rows_are": "What several values of one characteristic in one file are, if the file does not say it: pieces if each is of another part, repeats if one part was measured several times.",
         "runs": "Only these runs, by ID; all of them if left out.",
         "stages": "Only these stages, by name or ID."

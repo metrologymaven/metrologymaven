@@ -120,6 +120,7 @@
       "duplicates",
       "changed",
       "faulty",
+      "faulty_kept",
       "ignored",
       "unnamed",
       "left",
@@ -211,6 +212,10 @@
           "x-untrusted": true
         },
         "description": "Files that were imported before with other content. They are not imported again."
+      },
+      "faulty_kept": {
+        "type": "boolean",
+        "description": "Whether the project keeps the names of the faulty files, so that the statistics can count them. It does with the files that it imports, and not if there is none."
       },
       "faulty": {
         "type": "array",

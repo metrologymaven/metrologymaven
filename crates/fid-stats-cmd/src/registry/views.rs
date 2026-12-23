@@ -249,8 +249,8 @@ fn dashboard_view() -> CValue {
         ("order", nullable(choice(&ORDER_NOTES))),
         ("without_place", value_text()),
         ("units_given", value_text()),
-        ("rows_left_out", value_text()),
-        ("files_left_out", value_text()),
+        ("rows_left_out", nullable(value_text())),
+        ("files_left_out", nullable(value_text())),
     ]));
     let body = vec![
         record([("table", array(row))]),

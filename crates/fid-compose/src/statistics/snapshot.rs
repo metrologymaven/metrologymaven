@@ -267,11 +267,11 @@ fn import_order(view: &dyn StateView) -> Result<BTreeMap<Uuid, (usize, usize)>, 
 /// The member of an import that names the files a person left out beside it.
 pub(crate) const FILES_LEFT_OUT: &str = "files_left_out";
 
-/// How many files were left out at the imports into each live stage. A file that came in later counts no more.
+/// How many files were left out at the imports into each live stage. The latest import from a folder says what is
+/// missing of it. A file that came in later by itself counts no more, if the import named it.
 fn files_gone(view: &dyn StateView, positions: &BTreeMap<Uuid, i64>) -> Result<BTreeMap<Uuid, u32>, BusError> {
     let broken = || failed("an import without a record");
-    let mut named: BTreeMap<Uuid, BTreeSet<&str>> = BTreeMap::new();
-    let mut more: BTreeMap<Uuid, u32> = BTreeMap::new();
+    let mut folders: BTreeMap<(Uuid, &str), (u32, BTreeSet<&str>)> = BTreeMap::new();
     let mut imported = BTreeSet::new();
     for (_, event) in view.project_events() {
         if !IMPORTS.contains(&event.type_id().as_str()) {
@@ -285,20 +285,26 @@ fn files_gone(view: &dyn StateView, positions: &BTreeMap<Uuid, i64>) -> Result<B
         imported.insert(text(body, &["record", "source"]).ok_or_else(broken)?);
         let CValue::Obj(fields) = body else { return Err(broken()) };
         let Some(CValue::Obj(left)) = fields.get(FILES_LEFT_OUT) else { continue };
-        let Some(CValue::Arr(files)) = left.get("files") else { return Err(broken()) };
+        let (Some(CValue::Arr(files)), Some(CValue::Str(folder))) = (left.get("files"), left.get("folder")) else {
+            return Err(broken());
+        };
         let count = left.get("count").and_then(count).ok_or_else(broken)?;
-        named.entry(stage).or_default().extend(files.iter().filter_map(|file| text(file, &["file"])));
-        let unnamed = count.saturating_sub(u32::try_from(files.len()).unwrap_or(u32::MAX));
-        // The command is repeated for a large folder, and names the same files each time.
-        let most = more.entry(stage).or_default();
-        *most = (*most).max(unnamed);
+        // One that looked into the folders inside it says something of each of them.
+        if left.get("recursive") == Some(&CValue::Bool(true)) {
+            folders.retain(|(of, inside), _| *of != stage || !inside.starts_with(folder.as_str()));
+        }
+        let named: BTreeSet<&str> = files.iter().filter_map(|file| text(file, &["file"])).collect();
+        let unnamed = count.saturating_sub(u32::try_from(named.len()).unwrap_or(u32::MAX));
+        folders.insert((stage, folder), (unnamed, named));
     }
-    for (stage, files) in named {
-        let left = files.iter().filter(|file| !imported.contains(**file)).count();
-        let sum = more.entry(stage).or_default();
-        *sum = sum.saturating_add(u32::try_from(left).unwrap_or(u32::MAX));
+    let mut out = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for ((stage, _), (unnamed, named)) in folders {
+        let left = named.into_iter().filter(|file| !imported.contains(file) && seen.insert((stage, *file))).count();
+        let sum: &mut u32 = out.entry(stage).or_default();
+        *sum = sum.saturating_add(unnamed).saturating_add(u32::try_from(left).unwrap_or(u32::MAX));
     }
-    Ok(more)
+    Ok(out)
 }
 
 /// The type of the record of an import of results.

@@ -292,7 +292,7 @@ impl StatsSession {
                     _ => return Err(bad("ignore_frozen")),
                 };
                 let (request, set) = (limits_request(p)?, data()?);
-                set.may_group(request.subgrouping)?;
+                set.may_group()?;
                 crate::control::control_json(self, &set, &request, optional(p, "rule_set")?, ignore)?
             }
             "save_dataset" => {
@@ -328,13 +328,13 @@ impl StatsSession {
                 let group = optional(p, "subgroup")?.map(subgroup_mode).transpose()?;
                 let estimator = optional(p, "estimator")?.map(EstimatorId::new).transpose()?;
                 let set = data()?;
-                group.map_or(Ok(()), |mode| set.may_group(mode))?;
+                group.map_or(Ok(()), |_| set.may_group())?;
                 capability_json(&set, group, estimator, count(p, "min_n", 2)?.map(u64::from))?
             }
             "compute_limits" | "freeze_limits" => {
                 let request = limits_request(p)?;
                 let set = data()?;
-                set.may_group(request.subgrouping)?;
+                set.may_group()?;
                 if let Some(column) = set.chars.iter().find(|c| c.characteristic == request.characteristic) {
                     crate::control::complete(column)?;
                 }

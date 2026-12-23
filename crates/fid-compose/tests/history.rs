@@ -146,6 +146,42 @@ fn every_faulty_file_is_named_and_can_be_left_out() {
     h.write("b.csv", &table("P2", &["2"]));
     assert_eq!(files(&h.take(&[("skip_faulty", Bool(true))]), "imported"), ["b.csv"]);
     assert_eq!(left_out(), (1 + links).to_string());
+    // Without a good file there is no import that could keep the names, and the answer says so.
+    h.write("e.csv", "part;char;value;unit\nP5;Bore;;mm\n");
+    let answer = h.take(&[("skip_faulty", Bool(true))]);
+    assert_eq!((at(&answer, &["faulty_kept"]), left_out()), (&Bool(false), (1 + links).to_string()));
+}
+
+/// More bad files than an entry names count no more when they have come in.
+#[test]
+fn files_that_were_left_out_come_in_later() {
+    let h = History::new("history-many-faulty");
+    let bad = |i: usize| format!("part;char;value;unit\nP{i};Bore;;mm\n");
+    for i in 0..130 {
+        h.write(&format!("{i}.csv"), &if i % 13 == 0 { table(&format!("P{i}"), &["1"]) } else { bad(i) });
+    }
+    let left_out = || {
+        let set = text_at(&h.0.ok("stats.save_dataset@1", &[("name", s("n")), ("order", s("part-sequence"))]), &["id"]);
+        let data = h.0.ok("stats.compute_dataset@1", &[("dataset", s(&set.unwrap()))]);
+        if let CValue::Num(n) = at(&data, &["chars", "0", "files_left_out"]) {
+            *n
+        } else {
+            -1.0
+        }
+    };
+    let skip = [("skip_faulty", Bool(true))];
+    assert_eq!(files(&h.take(&skip), "faulty").len(), 120);
+    assert_eq!(left_out(), 120.0);
+    for i in (0..130).filter(|i| i % 13 != 0).take(5) {
+        h.write(&format!("{i}.csv"), &table(&format!("P{i}"), &["2"]));
+    }
+    h.take(&skip);
+    assert_eq!(left_out(), 115.0);
+    for i in (0..130).filter(|i| i % 13 != 0) {
+        h.write(&format!("{i}.csv"), &table(&format!("P{i}"), &["2"]));
+    }
+    h.take(&[]);
+    assert_eq!((left_out(), h.parts().len()), (0.0, 130));
 }
 
 #[test]
