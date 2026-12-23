@@ -6,6 +6,6 @@
 
 `runs-5d69d1289.jsonl` holds the same calls as commit 5d69d1289 wrote them, with version 1.1.0 of the best-fits. `runs.rs` solves them again.
 
-`project-98f8ef799` is a whole project that the program of commit 98f8ef799 made: three planes, a 3-2-1 of version 1.0.0 on them with the origin 24 and 20 mm from the corner. The program also compared three points in it; that last entry was cut off, because before the first release a new version does not open the scan comparisons of an earlier one. `crates/fid-compose/tests/first_report.rs` copies and opens it.
+`project-98f8ef799` is a whole project that the program of commit 98f8ef799 made: three planes, a 3-2-1 of version 1.0.0 on them with the origin 24 and 20 mm from the corner, and a comparison of three points in it. `crates/fid-compose/tests/first_report.rs` copies and opens it.
 
-But for that entry the files were never written again. They show that a project of that time still opens. All data is made up. CC-BY-4.0.
+The files are never written again. They show that a project of that time still opens. All data is made up. CC-BY-4.0.
