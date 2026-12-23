@@ -51,7 +51,7 @@ Let a picture or film be made in the realistic look, and let it say so wherever 
 
 ## Design
 
-- **Registry command(s):** `capture.take_screenshot`, `capture.render_animation` (parameters `look` and `all_colours`).
+- **Registry command(s):** `capture.take_screenshot`, `capture.render_animation` (parameters `look`, `all_colours` and `contact_shadow`).
 - **Data structures:** `look`, `material`, `light_level`, `light_frames` in the manifest.
 - **Algorithm:** as many frames as the level has before the picture is read back.
 - **Errors:** `TooSmall` for the notes.
