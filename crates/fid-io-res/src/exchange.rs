@@ -109,6 +109,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The name under which the answer of an import that stored nothing has its reading.
 /// The limits of a table are in the unit of each row, because its column of units says so and nothing else does.
 pub const LIMITS_BY_ROW: &str = "limits_in_row_unit";
+/// What a person said of the limits of a table that a map read: the mark of its headings, a blank and the unit.
+pub const LIMITS_SAID: &str = "limits_said";
 pub use crate::csv::limit_unit::SAY;
 pub const READING: &str = "reading";
 pub const LINE: usize = 65536;
@@ -134,6 +136,8 @@ pub struct Batch {
     pub dropped: Vec<Error>,
     pub normalized: usize,
     pub map: Option<CValue>,
+    /// What was said of the limits of a table that a map reads, behind the mark of its headings.
+    pub limits_said: Option<(String, String)>,
     /// How the table was read, if nobody said how: then it is shown and not stored.
     pub shown: Option<Shown>,
 }
@@ -200,6 +204,18 @@ pub struct Input<'a> {
     /// The unit that the caller gives for the limits and the nominals of a table, or `row` if each row states it for
     /// its limits too.
     pub limit_unit: Option<&'a str>,
+    /// What was said of the limits of earlier tables that a map read, the latest first.
+    pub earlier_limits: &'a [EarlierLimits],
+}
+/// The unit of the limits of an earlier table that a map read, as a person gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlierLimits {
+    /// The digest of the map.
+    pub map: String,
+    /// The mark of the headings.
+    pub headings: String,
+    /// A unit, or `row`.
+    pub word: String,
 }
 
 /// What people call a result: its characteristic as the file states it, then the part, then the number of the
@@ -356,7 +372,16 @@ impl Input<'_> {
             let line = rows.get(drop.row).and_then(|row| row.source_line).map_or(drop.row + 1, |line| line as usize);
             return Err(Error::malformed(line, drop.reason.as_str()));
         }
-        Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings, units_filled, map: None, shown: None })
+        Ok(Batch {
+            transcription,
+            normalized: 0,
+            dropped: vec![],
+            warnings,
+            units_filled,
+            map: None,
+            limits_said: None,
+            shown: None,
+        })
     }
 }
 pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: String) -> SourceRow {
@@ -540,6 +565,9 @@ impl import::Reader for Reader<'_> {
                 &Code::new("row_dropped").map_err(|_| malformed("code"))?,
                 &UntrustedText::new(&format!("{} {}", drop.at, drop.column.replace('\n', ": "))),
             );
+        }
+        if let Some((headings, word)) = &batch.limits_said {
+            sink.declare(LIMITS_SAID, UntrustedText::new(&format!("{headings} {word}")));
         }
         let normalized = UntrustedText::new(&batch.normalized.to_string());
         report.metadata(Code::new("normalized_decimals").map_err(|_| malformed("code"))?, &normalized);

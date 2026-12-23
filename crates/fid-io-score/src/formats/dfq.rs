@@ -38,6 +38,7 @@ pub fn read(bytes: &[u8], b: &mut Budget) -> Result<History> {
         file: None,
         unit: None,
         limit_unit: None,
+        earlier_limits: &[],
     };
     let Batch { transcription, .. } = aqdef::r#in::import(bytes, &input).map_err(|e| e.code)?;
     let record = transcription.record();

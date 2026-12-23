@@ -2,7 +2,7 @@
 //! project. Every file is read before the first event is made. The events are those of the ordinary imports,
 //! so nothing else has to know this command.
 
-use super::readings::{again, earlier};
+use super::readings::{again, earlier, earlier_limits};
 use super::*;
 use fid_bus::error::CancelledReason;
 use fid_bus::policy::fs::{resolve_read_folder, EntryKind};
@@ -166,6 +166,7 @@ struct Job<'a> {
     roots: RootSet,
     /// The parameters that the ordinary imports know too.
     shared: Fields,
+    earlier_limits: Vec<exchange::EarlierLimits>,
     tables: Tables,
     time: String,
     links: records::Characteristics,
@@ -220,6 +221,7 @@ impl Job<'_> {
             file: name.rsplit('/').next(),
             unit: given("unit").filter(|_| unit),
             limit_unit: given("limit_unit"),
+            earlier_limits: &self.earlier_limits,
         }
     }
 
@@ -392,7 +394,8 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         }
     };
     let mut kinds: Vec<Kind> = Vec::new();
-    let mut job = Job { host, tree, ctx, registry, roots, shared, tables, time, links };
+    let mut job =
+        Job { host, tree, ctx, registry, roots, shared, earlier_limits: earlier_limits(view)?, tables, time, links };
     let mut known = known(tree, view)?;
     let link = |name: String| (name, "it is a symbolic link, which is not followed".to_owned());
     let mut faulty: Vec<(String, String)> = found.links.into_iter().map(link).collect();

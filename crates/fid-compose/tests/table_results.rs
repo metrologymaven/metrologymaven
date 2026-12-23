@@ -165,3 +165,34 @@ fn a_table_can_begin_with_a_value_that_is_no_length() {
     };
     assert_eq!((of("First, part"), of("Bore, part")), (5, 5), "{all:?}");
 }
+
+/// The same report of the same machine goes in next week without the word that it needed the first time.
+#[test]
+fn the_unit_of_the_limits_is_said_once() {
+    let lab = Lab::new("table-limits-once");
+    let map = r#"{"schema":"colmap@1","id":"m.t","version":"1.0.0","layout":"long","dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"},"columns":[{"field":"characteristic_name","index":0,"required":true},{"field":"part_id","index":1,"required":true},{"field":"actual","index":2,"required":true},{"field":"lower_limit","index":3,"required":false},{"field":"upper_limit","index":4,"required":false}]}"#;
+    std::fs::write(lab.0.join("in/map.json"), map).unwrap();
+    let write = |head: &str, part: &str, value: &str| {
+        let text = format!("Feature;Part;Actual [mm];{head}\nBore;{part};{value};9.95;10.05\n");
+        std::fs::write(lab.0.join("in/t.csv"), text).unwrap();
+    };
+    let make = ("create_missing", Bool(true));
+    let mapped = [make.clone(), ("map", s("root:src/map.json"))];
+    let word = ("limit_unit", s("mm"));
+    write("Low;High", "1", "10.01");
+    let why = lab.refused(IMPORT, &call(&mapped));
+    assert!(why.contains("only unit in this file is mm") && why.contains("--limit-unit mm --map"), "{why}");
+    lab.ok(IMPORT, &call(&[&mapped[..], std::slice::from_ref(&word)].concat()));
+    write("Low;High", "2", "10.02");
+    let done = lab.ok(IMPORT, &call(&mapped));
+    assert!(format!("{done:?}").contains("limits_as_before"), "{done:?}");
+    write("Low (max);High", "3", "10.03");
+    assert!(lab.refused(IMPORT, &call(&mapped)).contains("limit_unit_unknown"));
+
+    // Without a map the reading keeps it.
+    write("LSL;USL", "4", "10.04");
+    assert!(lab.refused(IMPORT, &call(std::slice::from_ref(&make))).contains("--limit-unit mm"));
+    lab.store(IMPORT, &call(&[make.clone(), word]));
+    write("LSL;USL", "5", "10.03");
+    lab.store(IMPORT, &call(&[make]));
+}

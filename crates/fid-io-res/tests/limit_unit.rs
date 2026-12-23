@@ -2,8 +2,8 @@
 //! in many units. A row is judged only where the heading says it plainly, and otherwise one word of the caller is needed.
 #![allow(clippy::unwrap_used)]
 
-use fid_io_res::csv::{map::load_user_map_bytes, map::ColumnMap, r#in as csv};
-use fid_io_res::exchange::{Batch, Error, Input};
+use fid_io_res::csv::{map::load_user_map_bytes, map::ColumnMap, r#in as csv, reading::Reading};
+use fid_io_res::exchange::{Batch, EarlierLimits, Error, Input};
 use fid_project::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -58,6 +58,7 @@ fn input<'a>() -> Input<'a> {
         file: None,
         unit: None,
         limit_unit: None,
+        earlier_limits: &[],
     }
 }
 
@@ -397,4 +398,122 @@ fn the_word_that_is_proposed_is_enough() {
         let input = Input { limit_unit: Some(word), ..input() };
         assert!(csv::import(table.as_bytes(), Some(&map()), None, false, &input).is_ok(), "{word}");
     }
+}
+
+/// The words behind `Say it with`, put into the input.
+fn answered<'a>(error: &'a Error, input: &Input<'a>) -> Option<Input<'a>> {
+    let (_, words) = error.column.rsplit_once(fid_io_res::exchange::SAY)?;
+    let mut input = Input { by_id: BTreeSet::new(), by_name: BTreeMap::new(), ..*input };
+    for word in words.split("--").skip(1) {
+        match word.split_once(' ').unwrap() {
+            ("limit-unit", unit) => input.limit_unit = Some(unit.trim()),
+            ("unit", unit) => input.unit = Some(unit.trim()),
+            other => unreachable!("{other:?}"),
+        }
+    }
+    Some(input)
+}
+
+/// A person is asked once about a table, whatever is unclear in it, and the words that are shown are enough.
+#[test]
+fn one_answer_is_enough_for_any_table() {
+    let mut seed = 7_u64;
+    let mut pick = |n: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(seed >> 33).unwrap() % n
+    };
+    let (mut asked, mut unanswered) = (0, 0);
+    for _ in 0..6000 {
+        let of = |name: &str, n: usize| {
+            let forms = ["", "", "", " [mm]", " (max)", " [um]", " in mm"];
+            format!("{name}{}", forms[n])
+        };
+        let head = [of("Actual", pick(5)), of("Nominal", pick(7)), of("LSL", pick(7)), of("USL", pick(7))];
+        let above = ["", "", "", "", "Units: mm\n", "Limits: um\n"][pick(6)];
+        let mapped = above.is_empty() && pick(2) == 0;
+        let units = ["mm", "mm", "mm", "", "", "-", "deg", "um"];
+        let most = 1 + pick(units.len());
+        let mut text = format!("{above}Characteristic;{};Unit;{};{};{};Status\n", head[0], head[1], head[2], head[3]);
+        for i in 0..=pick(5) {
+            let some = |s: &str, n: usize| if n == 0 { String::new() } else { s.to_owned() };
+            let (nominal, low, high) = (some("5.0", pick(3)), some("1.5", pick(3)), some("9.5", pick(4)));
+            text.push_str(&format!("C{i};5.1;{};{nominal};{low};{high};OK\n", units[pick(most)]));
+        }
+        let fields = "characteristic_name actual unit nominal lower_limit upper_limit status";
+        let columns: Vec<String> = fields
+            .split(' ')
+            .enumerate()
+            .map(|(i, f)| format!(r#"{{"field":"{f}","index":{i},"required":false}}"#))
+            .collect();
+        let map = format!(
+            r#"{{"schema":"colmap@1","id":"m","version":"1.0.0","layout":"long","dialect":{{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"}},"columns":[{}]}}"#,
+            columns.join(",")
+        );
+        let map = mapped.then(|| load_user_map_bytes(map.as_bytes()).unwrap());
+        let read = |input: &Input<'_>| csv::import(text.as_bytes(), map.as_ref(), None, false, input);
+        let asks = |e: &Error| ["limit_unit_unknown", "value_unit_unknown"].contains(&e.code);
+        let Err(error) = read(&input()) else { continue };
+        if !asks(&error) {
+            continue;
+        }
+        asked += 1;
+        assert!(error.column.lines().all(|line| line.chars().count() <= 256), "{error:?}");
+        let Some(input) = answered(&error, &input()) else {
+            unanswered += 1;
+            continue;
+        };
+        if let Err(second) = read(&input) {
+            assert!(!asks(&second), "{text}\n{error:?}\n{second:?}");
+        }
+    }
+    assert!(asked > 1000 && unanswered < asked / 4, "{asked} {unanswered}");
+}
+
+/// What a person said of the limits of one table counts for the next one with the same headings, and never against
+/// what the next file says itself.
+#[test]
+fn the_word_is_remembered() {
+    let table = |above: &str, unit: &str, value: &str| {
+        format!("{above}Characteristic;Actual [mm];Unit;LSL;USL;Status\nBore;{value};{unit};1;10;OK\n")
+    };
+    let first = table("", "", "5.1");
+    let word = Input { limit_unit: Some("mm"), ..input() };
+    let shown = csv::import(first.as_bytes(), None, None, false, &word).unwrap().shown.unwrap();
+    assert!(shown.reading.to_string().ends_with(",all=mm,limits=mm"), "{}", shown.reading);
+    // The reading stores it without the word, and it is offered for the table of the next week.
+    assert_eq!(said(csv::read(first.as_bytes(), csv::How::Reading(&shown.reading), None, false, &input())), JUDGED);
+    let earlier = [shown.reading.clone()];
+    let next = |text: &str| csv::read(text.as_bytes(), csv::How::Show(&earlier), None, false, &input());
+    let batch = next(&table("", "", "5.2")).unwrap();
+    assert!(
+        batch.warnings.iter().any(|w| w.0 == "limits_as_before" && w.1.contains("read in mm")),
+        "{:?}",
+        batch.warnings
+    );
+    assert_eq!(batch.shown.unwrap().reading.limits.as_deref(), Some("mm"));
+    assert_eq!(said(next(&table("Limits: um\n", "", "5.2"))), "limit_unit_unknown");
+    assert_eq!(said(next(&first.replace("[mm]", "[um]"))), "limit_unit_unknown");
+    // A reading for every table with these headings is held against the lines of each.
+    let any = Reading { file: None, ..shown.reading.clone() };
+    let by = |text: &str| said(csv::read(text.as_bytes(), csv::How::Reading(&any), None, false, &input()));
+    assert_eq!(
+        (by(&table("", "", "5.2")), by(&table("Limits: um\n", "", "5.2"))),
+        (JUDGED.into(), "limit_unit_unknown".into())
+    );
+
+    // By a map: with the same map and the same headings.
+    let odd =
+        |head: &str, unit: &str| format!("Characteristic;Actual;Unit;LSL;{head};Status\nBore;5.1;{unit};1;10;OK\n");
+    let batch = csv::import(odd("USL (max)", "mm").as_bytes(), Some(&map()), None, false, &word).unwrap();
+    let (headings, word) = batch.limits_said.unwrap();
+    let known = [EarlierLimits { map: map().identity().digest.as_str().to_owned(), headings, word }];
+    let later = Input { earlier_limits: &known, ..input() };
+    let of = |text: &str| said(csv::import(text.as_bytes(), Some(&map()), None, false, &later));
+    assert_eq!(of(&odd("USL (max)", "mm").replace("5.1", "5.3")), JUDGED);
+    assert_eq!(of(&odd("USL (max)", "um")), "unit_not_of_heading");
+    assert_eq!(of(&odd("USL (inch)x", "mm")), "limit_unit_unknown");
+    let other = [EarlierLimits { map: "sha256:0".to_owned(), ..known[0].clone() }];
+    let text = odd("USL (max)", "mm");
+    let other = Input { earlier_limits: &other, ..input() };
+    assert_eq!(said(csv::import(text.as_bytes(), Some(&map()), None, false, &other)), "limit_unit_unknown");
 }

@@ -5,14 +5,16 @@
 //! and by nothing else.
 
 use super::headings::{canonical, column_map, Found};
+use super::limit_unit::ROW;
 use super::map::{DecimalMark, Delimiter, Field};
 use super::r#in::Row;
+use super::units::is_known_unit;
 use crate::exchange::{Error, Result};
 use std::collections::BTreeMap;
 use std::fmt;
 
 /// Name and version of this form, which the journal keeps with the text.
-pub const FORM: (&str, &str) = ("fid.reading", "1.0.0");
+pub const FORM: (&str, &str) = ("fid.reading", "1.1.0");
 /// Hexadecimal digits of a digest in the text.
 const DIGITS: usize = 16;
 /// Most characters of the text.
@@ -52,6 +54,8 @@ pub struct Reading {
     pub feature: Option<usize>,
     /// The unit of the rows that state none.
     pub all: Option<String>,
+    /// The unit that a person gave for the limits and nominals, or `row`: each row has them in the unit of its value.
+    pub limits: Option<String>,
 }
 
 fn short(bytes: &[u8]) -> String {
@@ -102,7 +106,19 @@ fn unit(text: &str) -> String {
     }
 }
 
+/// What can stand behind `limits=`.
+fn is_word_of_limits(word: &str) -> bool {
+    word == ROW || !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic()) && is_known_unit(word)
+}
+
 impl Reading {
+    /// Keeps what a person says of the limits, if it can stand in the text.
+    pub fn with_limits(mut self, word: &str) -> Reading {
+        let word = if word.eq_ignore_ascii_case(ROW) { ROW.to_owned() } else { unit(word) };
+        self.limits = Some(word).filter(|word| is_word_of_limits(word));
+        self
+    }
+
     pub(super) fn new(file: String, row: &Row, separator: Delimiter, found: &Found) -> Reading {
         let columns = found.map.columns().iter().filter_map(|c| Some((c.field, c.index? as usize))).collect();
         Reading {
@@ -113,6 +129,7 @@ impl Reading {
             columns,
             feature: found.feature,
             all: found.unit.as_deref().map(unit),
+            limits: None,
         }
     }
 
@@ -164,11 +181,15 @@ impl Reading {
         if all.as_deref().is_some_and(|u| !plain(u) || !super::r#in::is_unit(u)) {
             return Err(invalid("all is a unit, such as mm, in or deg"));
         }
+        let limits = given.remove("limits").map(str::to_owned);
+        if limits.as_deref().is_some_and(|word| !is_word_of_limits(word)) {
+            return Err(invalid("limits is a unit, such as mm, or row"));
+        }
         if let Some(key) = given.keys().next() {
             let known = KEYS.map(|(key, _)| key).join(", ");
             return Err(invalid(format!("{key:?} is not known; the columns are {known} and feature")));
         }
-        let reading = Reading { file, headings, separator, decimal, columns, feature, all };
+        let reading = Reading { file, headings, separator, decimal, columns, feature, all, limits };
         reading.check()?;
         Ok(reading)
     }
@@ -256,8 +277,11 @@ impl fmt::Display for Reading {
                 write!(f, ",{key}={}", i + 1)?;
             }
         }
-        match &self.all {
-            Some(unit) => write!(f, ",all={unit}"),
+        if let Some(unit) = &self.all {
+            write!(f, ",all={unit}")?;
+        }
+        match &self.limits {
+            Some(unit) => write!(f, ",limits={unit}"),
             None => Ok(()),
         }
     }
@@ -281,6 +305,11 @@ mod tests {
         let any = TEXT.replace("file=0123456789abcdef,", "");
         assert_eq!(Reading::parse(&any).unwrap().file, None);
         assert_eq!(Reading::parse(&any).unwrap().to_string(), any);
+        for (word, kept) in [("mm", Some("mm")), ("ROW", Some("row")), ("\u{b5}m", Some("um")), ("N/mm", None)] {
+            let with = reading.clone().with_limits(word);
+            assert_eq!(with.limits.as_deref(), kept);
+            assert_eq!(Reading::parse(&with.to_string()).unwrap(), with);
+        }
     }
 
     #[test]
@@ -295,6 +324,8 @@ mod tests {
             ("lower=4", "limit=4", "not known"),
             ("all=mm", "all=furlong", "is a unit"),
             ("all=mm", "all", "key=value"),
+            ("all=mm", "limits=widgets", "or row"),
+            ("all=mm", "limits=", "or row"),
             ("semicolon", "comma", "cannot stand between"),
             ("semicolon", "pipe", "separator is"),
             ("file=0", "file=G", "digits"),

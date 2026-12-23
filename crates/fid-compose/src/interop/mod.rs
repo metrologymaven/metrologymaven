@@ -232,12 +232,14 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
         let mut blobs = MemoryBlobs::default();
         let earlier;
+        let earlier_limits;
         let plan = if host.id == cmd::IMPORT {
             let params = ImportParams::from_value(&Obj(values), false).map_err(bad)?;
             cmd::import_command().map_err(|e| bad(e.code))?.prepare(&env, &params, Some(&mut blobs))
         } else {
             let time = crate::host_time();
             let found = records::characteristics(tree, view, args)?;
+            earlier_limits = readings::earlier_limits(view)?;
             let input = exchange::Input {
                 project: host.namespace,
                 imported_at: &time.utc,
@@ -249,6 +251,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                 file: None,
                 unit: None,
                 limit_unit: None,
+                earlier_limits: &earlier_limits,
             };
             earlier = readings::earlier(view)?;
             command::prepare(&host.id, &env, &Obj(values), input, &earlier, Some(&mut blobs))

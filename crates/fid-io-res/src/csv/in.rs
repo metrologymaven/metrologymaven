@@ -3,7 +3,7 @@ use crate::trans::model::{SourceRow, SourceStatus};
 use crate::{
     csv::{
         headings::{self, canonical},
-        limit_unit::{beside_the_unit, Headings, RowSays, Value, LIMITS},
+        limit_unit::{beside_the_unit, Asked, Headings, Judged as Judging, RowSays, Value, ANOTHER, VALUES},
         limits::{self, Judged},
         map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
         out,
@@ -371,7 +371,8 @@ fn shown(
     });
     let Some(known) = known else { return recognised.map(|(reading, said)| (rows, reading, said)) };
     let (rows, separator) = other.unwrap_or((rows, separator));
-    let (reading, mut said) = read(&rows, separator, Some(known))?;
+    let (mut reading, mut said) = read(&rows, separator, Some(known))?;
+    reading.limits.clone_from(&known.limits);
     if let Ok((plain, _)) = &recognised {
         // The reading of a table with allowed deviations has no limits, and that of a person can leave them out.
         let limits = [Field::LowerLimit, Field::UpperLimit].into_iter();
@@ -515,6 +516,11 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         }
     }
     let mut proposal = None;
+    // What a person says now goes before what was said of an earlier table with these headings.
+    let with_word = |reading: Reading| match input.limit_unit {
+        Some(word) => reading.with_limits(word),
+        None => reading,
+    };
     let mut said = Vec::new();
     let (rows, reading) = match how {
         How::Map(map) => {
@@ -528,12 +534,12 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         How::Planned(plan) => {
             let rows = cells.map_or_else(|| delimited(bytes, &dialect_of(&plan.reading)?, None), Ok)?;
             said.clone_from(&plan.said);
-            (rows, Some(&*proposal.insert(plan.reading.clone())))
+            (rows, Some(&*proposal.insert(with_word(plan.reading.clone()))))
         }
         How::Show(earlier) => {
             let (rows, reading, notes) = shown(bytes, cells, sheet, earlier)?;
             said = notes;
-            (rows, Some(&*proposal.insert(reading)))
+            (rows, Some(&*proposal.insert(with_word(reading))))
         }
     };
     // What is shown is read by its reading alone, so that the same comes out when it is stored.
@@ -605,7 +611,18 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         let (column, _) = cells.iter().find(|(i, cells)| states_units(header(**i), cells.iter().copied()))?;
         Some(format!("the column {:?} names units and is not read", shown(*column)))
     });
-    let units_named = Headings::new(of_numbers, input.limit_unit, beside);
+    // What was said of an earlier table counts for one with the same headings.
+    let of_map = (!guessed && map.dialect().header()).then(|| headings_mark(&heading_row));
+    let earlier = of_map.as_ref().and_then(|mark| {
+        let digest = map.identity().digest;
+        input.earlier_limits.iter().find(|e| e.map == digest.as_str() && e.headings == *mark)
+    });
+    let shows = matches!(how, How::Show(_) | How::Planned(_));
+    let of_reading = reading.and_then(|r| Some((r.limits.as_deref()?, shows || r.file.is_none())));
+    let word = input.limit_unit.map(|word| (word, false)).or(of_reading);
+    let word = word.or(earlier.map(|e| (e.word.as_str(), true)));
+    let remembered = word.is_some_and(|(_, remembered)| remembered);
+    let units_named = Headings::new(of_numbers, word.map(|(word, _)| word), beside, remembered);
     if let Some(column) = units_named.wrong_word() {
         return Err(Error { code: "limit_unit_invalid", at: String::new(), column });
     }
@@ -760,6 +777,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let mut skipped = vec![];
     let mut left_out = vec![];
     let mut by_column = false;
+    let mut asked = Asked::default();
+    let mut units_seen: BTreeSet<String> = units_named.named().collect();
     let mut values = vec![];
     let mut normalized = 0;
     let mut software = None;
@@ -1007,9 +1026,27 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 own: &own,
                 several,
             };
-            if let Some((code, column)) = units_named.refusal(&row_says, |f| fields.contains_key(&f)) {
-                let line = if code == LIMITS { heading_row.line } else { row.line };
-                return Err(Error { code, at: line.to_string(), column });
+            let stated = [unit].into_iter().flatten().filter(|unit| !units::says_none(unit));
+            for unit in stated.chain(own.values().map(String::as_str)) {
+                let (name, is_length) = canonical(unit);
+                let name = if is_length { name } else { unit.chars().take(30).collect() };
+                if units_seen.len() < 2 {
+                    units_seen.insert(name);
+                }
+            }
+            match units_named.judge(&row_says, |f| fields.contains_key(&f)) {
+                Judging::Well => {}
+                Judging::Not(column) => {
+                    return Err(Error { code: ANOTHER, at: row.line.to_string(), column });
+                }
+                // The row is asked about with all others, or left out if it is only its own unit.
+                Judging::Ask(ask) => {
+                    let mut own = Asked::default();
+                    let all = if skip && ask.is_of_row() { &mut own } else { &mut asked };
+                    all.add(&ask, row.line, unit);
+                    let column = "unit\nthe row names no unit, and its limits or other rows do".to_owned();
+                    return Err(Error { code: VALUES, at: row.line.to_string(), column });
+                }
             }
             by_column |= in_column;
             Ok((result, of_table))
@@ -1040,7 +1077,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                     "the headings stand here once more, in another order or with other units.\nMake two tables of it";
                 return Err(Error { code: "headings_unclear", at: row.line.to_string(), column: column.to_owned() });
             }
-            Err(mut e) if skip && e.code != LIMITS => {
+            Err(e) if e.code == VALUES && !skip => {}
+            Err(mut e) if skip => {
                 if e.at.is_empty() {
                     e.at = row.line.to_string();
                 }
@@ -1069,6 +1107,9 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             }
             Err(e) => return Err(e),
         }
+    }
+    if let Some((code, column)) = asked.refusal(&units_seen, units_named.beside()) {
+        return Err(Error { code, at: heading_row.line.to_string(), column });
     }
     if dates > 0 {
         let text = format!("{dates}: a workbook keeps a date as a number, which is not read; write it as a text");
@@ -1118,6 +1159,11 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
         let text = format!("limits and nominals are read in the unit of their row, from the column {:?}", shown(i));
         warnings.push((LIMITS_BY_ROW, text));
     }
+    if let Some((word, true)) = word.filter(|_| units_named.beside().is_none()) {
+        let text =
+            format!("limits and nominals are read in {word}, as it was said of an earlier table with these headings");
+        warnings.push(("limits_as_before", text.replace("in row", "in the unit of their row")));
+    }
     warnings.extend(units_named.others().map(|text| ("unit_of_heading_unclear", text)));
     let gone = crate::trans::model::place_left_out(&mut values, &left_out);
     let beside = BesideResults { skipped, gone, ..Default::default() };
@@ -1125,6 +1171,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     warnings.splice(..0, said);
     if !guessed {
         batch.map = Some(map.identity().to_cvalue());
+        batch.limits_said = of_map.zip(word.map(|(word, _)| word.to_owned()));
     }
     batch.shown = proposal.map(|reading| Shown {
         reading,

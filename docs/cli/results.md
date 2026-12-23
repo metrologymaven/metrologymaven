@@ -20,6 +20,7 @@ fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --cr
 
 - Each column is a number, counted from 1: `id`, `characteristic`, `feature`, `part`, `nominal`, `lower`, `upper`, `actual`, `unit`, `status`, `time` and `software`. Change a number, or take a column out.
 - `all` is the unit of the rows that state none. An angle does not get it. A result counts as an angle if its name says so, as `Angle 1`, `Winkel` or `Axis A` do. A name that can be either, such as `Pitch` or `CYL1 A`, takes the unit of the table, and the answer says so on a line of its own. If it is an angle, give the table a column with the units.
+- `limits` is the unit that you gave for the limits and nominals with `--limit-unit`, or `row`.
 - `file` and `headings` tie the reading to this file, and to its sheet if it is a workbook. If one byte of it changes, the import refuses the reading. Without `file=…,` the reading holds for every table with the same headings, and nothing is compared any more but this: numbers below the limits that are allowed deviations are refused.
 - The next table with the same headings is offered with the columns of the reading that you stored. Its unit and its decimal mark are judged by the new table, and so is whether its limits are limits. If the earlier reading has no limits and the new table has some, the answer names their columns: put them into the reading.
 
@@ -84,7 +85,7 @@ Nothing else is interpreted. The import stops and asks for one word if a heading
 fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --create-missing --limit-unit mm
 ```
 
-`--limit-unit mm` says that all limits and nominals are in mm; a row in another unit is then refused. `--limit-unit row` says that every row has them in the unit of its value, for a table with several units. Neither overrules a heading that names another unit.
+`--limit-unit mm` says that all limits and nominals are in mm; a row in another unit is then refused. `--limit-unit row` says that every row has them in the unit of its value, for a table with several units. Neither overrules a heading that names another unit. The word is kept with the import: the next table with the same headings, read by the same map or by none, goes in without it, and the answer says so. If a line or a column of that file names another unit, the import asks again.
 
 A row without a unit beside others that have one is refused, too. Write its unit into the row, or a `-` if it has none, or give the unit of all such rows with `--unit`.
 
