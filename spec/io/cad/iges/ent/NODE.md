@@ -1,6 +1,6 @@
 ---
 id: IO.CAD.IGES.ENT
-title: IGES entity mapping to GEO elements with transforms as frames
+title: IGES entities to bodies curves and points
 level: 4
 parent: IO.CAD.IGES
 kind: task
@@ -11,71 +11,99 @@ owners: []
 claimed_by:
 satisfies: [REQ-IO.CAD.IGES-001, REQ-IO.CAD.IGES-002, REQ-IO.CAD.IGES-004]
 covers: []
-depends_on: [IO.CAD.IGES.SECT, GEO.NURBS.DATA, GEO.NURBS.ANALYTIC, GEO.FRAME.TREE]
+depends_on: [IO.CAD.IGES.SECT, IO.CAD.STEP.GEOM, IO.CAD.STEP.BREP, GEO.NURBS.DATA, GEO.NURBS.ANALYTIC, GEO.CAD.TOPO.MODEL]
 side_effect: R1
 determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-23
 ---
 
-# IO.CAD.IGES.ENT: IGES entity mapping to GEO elements
+# IO.CAD.IGES.ENT: IGES entities to bodies, curves and points
 
 ## Purpose
 
-Interprets the supported IGES entity types as GEO points, curves, surfaces and trimmed surfaces in metres, keeping each entity's DE sequence number and label, records every transformation-matrix entity as a frame instead of applying it, and counts every entity type it does not import.
+Interprets the entities of an IGES file and gives bodies of the same kind that the STEP reader gives (`GEO.CAD.TOPO.MODEL`, metres), so that everything behind the STEP import works on them: faces of trimmed surfaces are joined where their edges meet, solids are taken over with the side of their material, and what is not read is named.
 
 ## Scope
 
 **In:**
-- Points (116), lines (110), circular arcs (100), conic arcs (104), composite curves (102), rational B-spline curves (126) and surfaces (128), curves on a parametric surface (142), trimmed surfaces (144), bounded surfaces (143, as trimmed-surface equivalents where representable), transformation matrices (124) [unverified: final entity list]
-- Entity labels and subscripts (untrusted), DE sequence numbers as imported IDs
-- Transform chains (124 referencing 124) resolved to frames; each entity placed in the frame of its transform pointer
-- Count per unsupported entity type number (including 186 solids and annotation entities)
-- Physically dependent entities (subordinate status) imported only through their parent
+- Surfaces: 108 plane, 114 parametric spline, 118 ruled, 120 of revolution, 122 tabulated cylinder, 128 B-spline, 140 offset, 190 to 198 plane, cylinder, cone, sphere and torus
+- Curves: 100 arc, 102 composite, 104 conic, 106 copious data (points and polylines), 110 line, 112 parametric spline, 126 B-spline; points 116
+- Faces: 143 bounded with 141, 144 trimmed with 142, and a surface that stands alone
+- Solids: 186 with shells 514, faces 510, loops 508, edge lists 504 and vertex lists 502
+- Transformations 124, also one behind another
+- Size: unit and model space scale of the global section
+- Joining of loose faces, and the direction of faces
 
 **Out:**
 - Section parsing (`IO.CAD.IGES.SECT`)
-- B-rep solids (STEP is the solid path, `IO.CAD.STEP`)
+- Constructive solids (150 to 184), subfigures (308, 408) and assemblies, annotation, and healing of gaps larger than the joining tolerance. They are named, not read
 
 ## Requirements
 
-- **REQ-IO.CAD.IGES.ENT-001** For every supported, independent entity, the mapper shall create a GEO point, curve, surface or trimmed surface carrying the entity's DE sequence number as imported ID and its label as untrusted text.
-- **REQ-IO.CAD.IGES.ENT-002** Every unsupported entity type shall be counted by type number, and the counts shall be returned for the import report.
-- **REQ-IO.CAD.IGES.ENT-003** A non-zero transform pointer shall place the entity in a frame equal to the composed 124 chain, and the entity's coordinates shall stay as written.
-- **REQ-IO.CAD.IGES.ENT-004** If a 124 chain is cyclic or its rotation block is not orthonormal within 1e-9 with determinant +1, then the entities using it shall be skipped and listed with cause `transform_invalid`.
-- **REQ-IO.CAD.IGES.ENT-005** If a rational B-spline entity fails GEO NURBS validation, then it shall be skipped and listed with its DE number and the validation error.
+- **REQ-IO.CAD.IGES.ENT-001** Every directory entry shall be in the result exactly once as used by a body, as a curve or a point of its own, as a companion that such an entity refers to, or as left out with its number, type and cause.
+- **REQ-IO.CAD.IGES.ENT-002** The entries that were left out because their type is not read shall also be counted by type number.
+- **REQ-IO.CAD.IGES.ENT-003** The transformation of an entity, with those it refers to in turn, shall be applied to its geometry, and shall be listed with the entity.
+- **REQ-IO.CAD.IGES.ENT-004** If a transformation is cyclic, or its matrix is not orthonormal to 1e-6, then what uses it shall be left out with the cause `transform_invalid`.
+- **REQ-IO.CAD.IGES.ENT-015** Where a transformation mirrors (determinant -1), the geometry shall be mirrored, the side of the material shall go with it, and the result shall have the warning `transform_mirrors`.
+- **REQ-IO.CAD.IGES.ENT-005** If the geometry of an entity has wrong numbers or references, or GEO refuses it, then what needs it shall be left out with the entity to blame and the reason.
+- **REQ-IO.CAD.IGES.ENT-006** Every length shall be the number of the file times the unit divided by the model space scale; a scale other than 1 shall be a warning with its value, and a scale that is zero, negative or no number shall be taken as 1 with a warning.
+- **REQ-IO.CAD.IGES.ENT-007** If the unit name of the global section names another unit than its flag, a coordinate is more than twice the largest one that the global section states, or the result is larger than 50 m or smaller than 0.1 mm, then the result shall have the warning `unit_contradicted`, `larger_than_stated` or `size_unusual` with the numbers, and the size shall stay as the flag gives it.
+- **REQ-IO.CAD.IGES.ENT-008** The loops of a face that belongs to no solid shall run so that the face lies to their left as seen against the normal of its surface, whatever direction the file gives them.
+- **REQ-IO.CAD.IGES.ENT-009** Edges of loose faces whose ends and course agree within the joining tolerance shall become one edge, also if an end of one lies within another edge; the largest gap that was closed shall be told.
+- **REQ-IO.CAD.IGES.ENT-010** If the joined faces are closed (every edge has two uses in opposite directions, after faces were turned) and enclose a volume, then they shall be a solid whose faces point outwards, marked as one whose side was derived; a closed shell inside another shall be a void of it.
+- **REQ-IO.CAD.IGES.ENT-011** Where joined faces are not closed, they shall be a surface model, with the number of their open edges, faces that touch turned alike, and the warning `material_side_unknown`.
+- **REQ-IO.CAD.IGES.ENT-012** A solid of the file shall keep its shells and directions; if its volume is negative, then it shall be turned as a whole with the warning `solid_inside_out`; if its shell is not closed as the file has it, then its faces shall be joined like loose ones with the warning `solid_rejoined`.
+- **REQ-IO.CAD.IGES.ENT-013** Entities that are blanked in the file shall not be joined with visible ones, and shall be marked.
+- **REQ-IO.CAD.IGES.ENT-014** If the work or the memory would exceed what the caller allows, then the mapper shall fail with `limit_exceeded`.
 
 ## Acceptance criteria
 
-- **AC-1** Given `fixtures/io/cad/iges/ent/curves.igs` (110, 100, 126, 102), when mapped, then 4 GEO curves exist with DE numbers and labels; the arc's centre and radius equal file values × factor.
-- **AC-2** Given `fixtures/io/cad/iges/ent/trimmed_patch.igs` (144 over 128 with a 142 boundary), then one trimmed surface exists whose outer loop has the boundary's curve count.
-- **AC-3** Given `fixtures/io/cad/iges/ent/transformed_point.igs` (116 with a 124 translating (5,0,0) mm), then the point's raw coordinates equal the file and its frame translates by (0.005,0,0) m.
-- **AC-4** Given `fixtures/io/cad/iges/ent/mixed_unsupported.igs` (two 186 and one 212 entity), then counts `{186: 2, 212: 1}` are returned.
-- **AC-5** (error path) Given `fixtures/io/cad/iges/ent/cyclic_124.igs`, then affected entities are skipped with `transform_invalid`.
+- **AC-1** Given `fixtures/io/cad/iges/ent/curves.igs` (110, 100, 126, 102, in inches), then four curves with their numbers and labels, and centre and radius of the arc in metres.
+- **AC-2** Given `fixtures/io/cad/iges/ent/trimmed_patch.igs` (144 over 128 with a 142 boundary and a hole), then one face with two loops, the outer one marked, and the area worked out by hand; the same if each loop runs the other way.
+- **AC-3** Given `fixtures/io/cad/iges/ent/transformed_point.igs`, then the point is at the transformed place and the 124 is listed with it.
+- **AC-4** Given `fixtures/io/cad/iges/ent/mixed_unsupported.igs` (two 184, one 212 and one 308), then the counts and each entry with its number.
+- **AC-5** (error path) Given `fixtures/io/cad/iges/ent/cyclic_124.igs`, or one that shears, then its cause. Given a solid under a matrix that mirrors, then the mirrored solid with its material inside.
+- **AC-6** Given the parts of `fixtures/io/cad/iges/occt/`, which an independent program wrote as loose faces and as solids, then each is one solid with the volume, area and extent of the same part in STEP, to 1e-6 of its size or as far as the digits of the file go.
+- **AC-7** Given a cube of six loose faces of which one is missing, then a surface model with four open edges and no solid; given a gap of 0.1 mm at one face, then the same; given one of 5 micrometres, then a solid and the gap.
+- **AC-8** Given a cube whose one side is split into two faces where its neighbour has one edge, then a solid.
+- **AC-9** Given a cube of 10 mm of real size, written with a scale of 0.5 (as 5) or of 2 (as 20), then 10 mm and the warning; given the flag of inches beside the name `MM`, a coordinate of 30 beside a stated largest one of 1, or a cube of 10 micrometres, then the warning of each.
+- **AC-10** Given a solid with a void as loose faces, then one solid with two shells and the difference of the volumes.
+- **AC-11** Given each surface and curve type of the Scope in a hand-made file, then points of the result lie on the geometry worked out by hand.
+- **AC-12** Given changed fixtures and arbitrary bytes, then no panic, and REQ-001 holds.
 
 ## Design
 
-- **Registry commands:** none (library; runs inside the CAD worker).
-- **Data structures:** `IgesMapOut { elements: Vec<(u32, GeoElement)>, frames: BTreeMap<u32, FrameRec>, unsupported: BTreeMap<u16, u64>, skipped: Vec<Skipped> }`.
-- **Algorithm:** iterate DEs ascending; skip subordinate entities at top level; map by type; arcs and conics in their definition plane (ZT) then placed by their 124; KNP-1 arithmetic, `fid-num` for trigonometry.
-- **Errors:** `malformed` for wrong parameter counts; skips and counts are report data.
+- **Registry commands:** none (library).
+- **API:** `build(&IgesFile, &EntOptions, body_id, &mut Budget, cancel) -> Result<IgesBuild, EntError>`. `IgesBuild { bodies: Vec<IgesBody>, curves, points, left_out: Vec<LeftOut { entity, type_number, form, cause, detail, because }>, counts, companions, warnings, scale }`. `IgesBody { kind, entities, body, tolerance_m, largest_gap_m, open_edges, omitted, adjustments, approximations, validation, extent_m, faces }` with the body, the notes and the validation of `IO.CAD.STEP.BREP`.
+- **Way:** the entities are written into the instance graph that the STEP parser gives, in memory and without text, and `IO.CAD.STEP.BREP` builds the bodies from it. So there is one place for ranges of edges, seams, poles, trimming curves and checks. The number of an instance is the number of the directory entry, or a number above all of these for what has no entry of its own.
+- **Curves:** a parabola or a hyperbola becomes one rational piece of degree two, and a parametric spline (112, 114) its cubic pieces as B-spline; both exact. An unclamped B-spline, or one of which the entity uses a part, is cut to its range, exactly but for rounding.
+- **Direction of loops:** each loop is followed on its surface, with angles carried on over a full turn, and its area there gives its direction. Loops round a cylinder or a cone get theirs from each other or from the apex; where neither decides (a full sphere cut once), the direction of the file is kept with the warning `direction_from_file`.
+- **Boundary:** the curve in space (`CPTR` of 142) is used. If there is only the one in the parameter plane, and the surface is a 128, it is mapped into space to a tenth of the tolerance; on another surface the face is left out with `no_curve_in_space`.
+- **Joining tolerance:** the resolution of the global section between 1e-6 m and 1e-5 m; if faces stay open with it, 1e-5 m is tried and kept where it closes more.
+- **Conventions** (`interpretation: provisional`): the meaning of parameters and flags was written from knowledge of IGES 5.3 and compared with files of an independent program [unverified: against the text of the standard].
+- **Errors:** `limit_exceeded`, `cancelled`. Everything else is an entry of `left_out`.
 - **Determinism:** D0.
 - **Performance budget:** 10^5 entities in < 5 s [unverified until measured].
-- **Crate:** `fid-io-iges`.
+- **Scale:** a real length is the number of the file divided by the model space scale (`interpretation: provisional`; the usual example is 0.125 for one unit of the model to eight of the real thing, which two sources outside the standard repeat).
+- **What describes others** (colours, properties, groups, views, line fonts, transformations) is a companion and listed with its type.
+- **Crate:** `fid-io-iges`, module `ent`.
 
 ## Test fixtures
 
-Hand-written IGES files under `fixtures/io/cad/iges/ent/` (CC-BY-4.0).
+Hand-written files under `fixtures/io/cad/iges/ent/` (CC-BY-4.0) from `make_cases.py`; files of an independent exporter under `fixtures/io/cad/iges/occt/`, made from the parts of `fixtures/io/cad/step/brep/occt/`.
 
 ## Build prompt
 
-> In crate `fid-io-iges`, map parsed IGES entities to GEO types (`fid-geo-nurbs`, `fid-geo-frame`): 116, 110, 100, 104, 102, 126, 128, 142, 144, 143 (where representable), with DE sequence numbers as imported IDs and labels as untrusted text; resolve 124 chains to frames and place entities in them without baking (cyclic or non-orthonormal/improper → skip `transform_invalid`); skip NURBS failing validation with the error; count unsupported types by number. Subordinate entities only through parents. KNP-1 arithmetic. CONSTITUTION §8: no panic, no unwrap; BTreeMap only. Tests AC-1..AC-5.
+> In crate `fid-io-iges`, module `ent`, implement `build` as the Design says: read the entities of the Scope with their transformations; make the instance graph for `fid-io-step::brep`; for loose faces find the direction of each loop on its surface, join vertices and edges within the tolerance, split edges at vertices of others, turn faces alike, and make a solid only where the shell is closed and its volume positive after turning. Name everything else with number, type and cause. CONSTITUTION section 8: no panic, no unwrap; BTreeMap only. Tests AC-1 to AC-12, and a fuzz target.
 
 ## Open questions
 
-- None.
+- 2026-12-23: this replaces the first form of the leaf, which made single GEO elements, kept transformations as frames and only counted solids. A body has one frame, so the matrix has to be applied (D-132); solids are the only IGES entities that say on which side the material is.
+- Subfigures (308, 408) place copies of what they hold. Their content is left out rather than shown at the wrong place. If shops send such files, they are the next thing to read.
+- Whether 13, the model space scale, is applied by the programs that write a value other than 1 is not known. The result says it.
 
 ## Children
 
