@@ -316,6 +316,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     .collect()
 }
 
+/// A length or an angle with its unit, as a person types it.
+fn typed(value: &str, unit: &str) -> CValue {
+    obj([("unit", text(unit)), ("value", text(value))])
+}
+
 /// A first call, for the help. The words in capitals stand for the caller's own values.
 fn example(id: &str) -> CValue {
     let pair = |more: [(&str, CValue); 3]| {
@@ -325,14 +330,16 @@ fn example(id: &str) -> CValue {
     };
     match id {
         "unc.derive_circle_model" => {
-            obj([("element", text("ELEMENT_ID")), ("name", text("NAME")), ("u_point", num(1e-6))])
+            obj([("element", text("ELEMENT_ID")), ("name", text("NAME")), ("u_point", typed("1", "um"))])
         }
         "unc.derive_distance_model" => {
-            pair([("correlation", num(0.0)), ("u_first", num(1e-6)), ("u_second", num(1e-6))])
+            pair([("correlation", num(0.0)), ("u_first", typed("1", "um")), ("u_second", typed("1", "um"))])
         }
-        "unc.derive_angle_model" => {
-            pair([("correlation", num(0.0)), ("tilt_first", num(1e-5)), ("tilt_second", num(1e-5))])
-        }
+        "unc.derive_angle_model" => pair([
+            ("correlation", num(0.0)),
+            ("tilt_first", typed("0.00001", "rad")),
+            ("tilt_second", typed("0.00001", "rad")),
+        ]),
         "unc.compute_stack" => obj([
             ("chain", text("+ housing 50 +0.2 -0; - ring 20 +-0.1; - shaft 29.5 +-0.1")),
             ("lower", text("0.2")),
@@ -342,7 +349,7 @@ fn example(id: &str) -> CValue {
             ("e0", text("1.5 + L/333")),
             ("name", text("NAME")),
             ("task", text("length")),
-            ("u_repeat", num(2e-7)),
+            ("u_repeat", typed("0.2", "um")),
         ]),
     }
 }

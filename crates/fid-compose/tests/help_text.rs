@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
+use fid_cli::args::{Args, HandleReader};
+use fid_cli::dispatch::ArgParser;
 use fid_compose::{workspace_params, workspace_tree};
 
 fn words(s: &str) -> String {
@@ -53,6 +55,52 @@ fn the_help_has_every_description_and_choice_of_the_registry() {
     }
     assert!(texts > 600, "{texts}");
     println!("{texts} descriptions, {examples} examples");
+}
+
+/// A person types the example of a help page as it stands there, and every value of it is read.
+#[test]
+fn every_example_can_be_typed() {
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
+    let CValue::Obj(m) = fid_canon::parse(&manifest.bytes).unwrap() else { panic!() };
+    let CValue::Arr(commands) = &m["commands"] else { panic!() };
+    let schema = |id: &str, major: u32| {
+        commands.iter().find_map(|c| {
+            let CValue::Obj(c) = c else { panic!() };
+            let same = c["id"] == CValue::Str(id.to_owned()) && c["major"] == CValue::Num(f64::from(major));
+            same.then(|| &c["params_schema"])
+        })
+    };
+    let tree = workspace_tree().unwrap();
+    let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+    let (mut seen, mut wrong) = (0, Vec::new());
+    for cmd in tree.domains.values().flatten() {
+        for major in &cmd.majors {
+            let id = &cmd.command_id;
+            let help = tree.render_command_help(cmd, major, schema(id, major.major));
+            let Some((_, rest)) = help.split_once("\nExample:\n") else { continue };
+            let line = rest.lines().next().unwrap();
+            for part in line.split(" --").skip(1) {
+                let (flag, value) = part.split_once(' ').unwrap_or((part, ""));
+                let name = flag.replace('-', "_");
+                let Some(param) = major.params.iter().find(|p| p.name == name) else { continue };
+                if let Err(e) = args.array_items(param, value.trim_matches('"')) {
+                    wrong.push(format!("{id}: {line}: {}", e.error.unwrap().message));
+                }
+                seen += 1;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(seen > 100, "{seen}");
+}
+
+struct NoFiles;
+
+impl HandleReader for NoFiles {
+    fn open<'a>(&'a mut self, _: &str) -> Result<Box<dyn std::io::Read + 'a>, String> {
+        Err("no files here".into())
+    }
 }
 
 /// D-072: nothing in this program waits for a person, so no text of these commands may say so.

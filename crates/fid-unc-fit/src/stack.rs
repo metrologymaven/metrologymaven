@@ -88,7 +88,8 @@ fn line(s: &str, unit: &Unit, shape: Shape) -> Option<(String, Dimension)> {
         _ => return None,
     };
     // Two lines run together would read as one with the deviation of the other.
-    if name.starts_with(['+', '-']) || name.chars().count() > 40 {
+    // A name without a letter is a number with a blank in it, such as 1 500.
+    if name.starts_with(['+', '-']) || name.chars().count() > 40 || !name.chars().any(char::is_alphabetic) {
         return None;
     }
     let signed = |s: &str| if s.starts_with(['+', '-']) || s == "0" { decimal(s) } else { None };
@@ -130,7 +131,9 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
     }
     let limit = |key: &str| -> Result<Option<f64>, BusError> {
         let Some(s) = said(key)? else { return Ok(None) };
-        let x = decimal(s.trim()).ok_or_else(|| schema(&format!("bad_limits: {key} is a number in {}", unit.name)))?;
+        let x = decimal(s.trim()).ok_or_else(|| {
+            schema(&format!("bad_limits: {key} is a number in {}, at most 1e9, with a decimal point", unit.name))
+        })?;
         Ok(Some(unit.metres(x)))
     };
     let (lower, upper) = (limit("lower")?, limit("upper")?);
@@ -150,7 +153,7 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
         }
         let (name, dimension) = line(l, &unit, shape).ok_or_else(|| {
             schema(&format!(
-                "bad_line {}: write a sign, a name, the nominal value and the deviations with a decimal point, the larger \
+                "bad_line {}: write a sign, a name with a letter in it, the nominal value and the deviations with a decimal point, the larger \
                  first, for example: + housing 50 +0.2 -0; - ring 20 +-0.1",
                 i + 1
             ))
@@ -241,7 +244,16 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
             out.insert("outside".to_owned(), num(part));
             let scatter = fid_num::f::sqrt(part * (1.0 - part) / count as f64).map_err(|_| internal("the scatter"))?;
             out.insert("outside_u".to_owned(), num(scatter));
-            let percent = |x: f64| if x < 1e-4 { format!("{:.1e}", x * 100.0) } else { format!("{:.3}", x * 100.0) };
+            let percent = |x: f64| {
+                if x > 0.999995 {
+                    // Not all of them.
+                    "more than 99.999".to_owned()
+                } else if x < 1e-4 {
+                    format!("{:.1e}", x * 100.0)
+                } else {
+                    format!("{:.3}", x * 100.0)
+                }
+            };
             format!(
                 "{bad} of {count} trials are outside the limits: {} % with a standard uncertainty of {} %",
                 percent(part),
@@ -335,6 +347,8 @@ mod tests {
         let all = ask("+ a 10 +-0.1", &[("upper", text("5"))]).unwrap();
         assert!(printed(&all).contains("at least 99.97 %"), "{}", printed(&all));
         assert!(member(&all, &["outside_at_least"]).is_some() && member(&all, &["outside_u"]).is_none());
+        let most = ask("+ a 1 +-0.1", &[("lower", text("1.15")), ("trials", num(1e6))]).unwrap();
+        assert!(printed(&most).contains(" outside the limits: more than 99.999 %"), "{}", printed(&most));
         // What decides stands in the table, with the limit beside it.
         let more = [("lower", text("9.6234")), ("upper", text("10.6234"))];
         let near = printed(&ask("+ a 10.12345 +-0.5", &more).unwrap());
@@ -365,6 +379,8 @@ mod tests {
             ("+ a 1 +0.1 +0.2", "bad_line 1"),
             ("+ a 1 0.2 0.1", "bad_line 1"),
             ("+ a 1 +-0", "bad_line 1"),
+            ("+ 1 500 +-0.1", "bad_line 1"),
+            ("+ 25,4 12 +-0.1", "bad_line 1"),
             ("+ a 1 +--0.1", "bad_line 1"),
             ("a 1 +-0.1", "bad_line 1"),
             ("+ a 1 +-0.1; - a 2 +-0.1", "name_twice 2"),

@@ -39,7 +39,9 @@ const GROWTH: &str = "growth";
 const TOTAL: &str = "total";
 /// Largest constant part, in micrometres, and largest growth, in metres for each metre. Beyond is another instrument, or
 /// a slip in the unit.
-const MOST: [f64; 2] = [1000.0, 0.01];
+const MOST: [f64; 2] = [1000.0, 1e-3];
+/// Smallest constant part, in micrometres. Less is a datasheet written in millimetres.
+const LEAST: f64 = 0.01;
 
 const CLAIM: &str = "The limits are those of the datasheet and the machine is taken to keep them. That is a claim of the maker and no measurement; a report of the last check of this machine says more.";
 const EVEN: &str =
@@ -76,7 +78,8 @@ impl LengthError {
             let c = if end { w.chars().next_back() } else { w.chars().next() };
             c.is_some_and(|c| c.is_ascii_digit() || c == '.')
         };
-        let words: Vec<&str> = s.split(' ').filter(|w| !w.is_empty()).collect();
+        let s = s.replace(['\u{b7}', '\u{d7}'], "*");
+        let words: Vec<&str> = s.split_whitespace().collect();
         if words.windows(2).any(|w| matches!(w, [a, b] if numeric(a, true) && numeric(b, false))) {
             return None;
         }
@@ -95,7 +98,7 @@ impl LengthError {
             }
         };
         let a = decimal(a)?;
-        (a <= MOST[0] && slope <= MOST[1]).then_some(LengthError { a: a / 1e6, slope })
+        ((LEAST..=MOST[0]).contains(&a) && slope <= MOST[1]).then_some(LengthError { a: a / 1e6, slope })
     }
 
     /// The limit at a length.
@@ -132,7 +135,8 @@ impl Built<'_> {
     fn model(self) -> Result<UncertaintyModel, BusError> {
         let (m, one) = (UnitCode::Metre, UnitCode::One);
         let kind = |unit| if unit == m { "length" } else { "ratio" }.to_owned();
-        let named = |id: &str, unit| if id == INDICATION { UNSIGNED.to_owned() } else { kind(unit) };
+        let named =
+            |id: &str, unit| if id == INDICATION && self.e0.slope > 0.0 { UNSIGNED.to_owned() } else { kind(unit) };
         let at = |node: &str, port: &str| Endpoint { node: node.into(), port: port.into() };
         let within = || {
             let end = |value| Quantity { value, unit: one };
@@ -214,7 +218,7 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     for (key, u) in [("u_repeat", Some(u_repeat)), ("p_size", size)] {
         if u.is_some_and(|u| u > MOST_METRES) {
             return Err(schema(&format!(
-                "bad_uncertainty: {key} is a length in metres and more than 1 mm; 0.2 um is 0.0000002"
+                "bad_uncertainty: {key} is a length in metres and more than 1 mm; 0.2 um is 0.0000002, or 0.2um on the command line"
             )));
         }
     }
@@ -262,8 +266,12 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     }
     let mut map = vec![format!("{INDICATION}:value"), format!("{LENGTH_ERROR}:model")];
     map.extend(size.map(|_| format!("{SIZE_ERROR}:model")));
-    let mut assumptions = vec![CLAIM, WHOLE, EVEN, LEFT_OUT, REPEATED];
+    let mut assumptions = vec![CLAIM, EVEN, LEFT_OUT, REPEATED];
     assumptions.extend(size.map(|_| TWICE));
+    // A limit that is the same at every length is right for a deviation as well.
+    if e0.slope > 0.0 {
+        assumptions.push(WHOLE);
+    }
     Ok((Answer { model, map, assumptions, doubts: Vec::new(), numbers }, terms))
 }
 
@@ -280,6 +288,8 @@ mod tests {
             ("2.5 + L / 300 um", 2.5, 1.0 / 300.0),
             ("2.5 + 4 * L/1000 \u{b5}m", 2.5, 0.004),
             ("1.9", 1.9, 0.0),
+            ("1.5\t+ 3\u{b7}L/1000", 1.5, 0.003),
+            ("1.5 + 3 \u{d7} L/1000", 1.5, 0.003),
             ("\u{b1}(1.5 + L/333) um", 1.5, 1.0 / 333.0),
             ("+-1.5 + L / 333", 1.5, 1.0 / 333.0),
         ] {
@@ -308,6 +318,9 @@ mod tests {
             "1. 5",
             "(1.5 + L/333",
             "1.5 + L/1 000",
+            // Millimetres, and L in metres.
+            "0.0015 + L/333000",
+            "1.5 + L/0.333",
             ".",
         ] {
             assert_eq!(LengthError::parse(s), None, "{s}");

@@ -118,6 +118,8 @@ pub struct Inputs {
     pub into_metres: Vec<String>,
     /// The products that take a deviation for a length, with the characteristic that it is the value of.
     pub deviations_as_lengths: Vec<(String, String)>,
+    /// The inputs whose value the model takes for the whole length, with the characteristic.
+    pub whole_lengths: Vec<(String, String)>,
     /// The operators whose result depends on the form of the part, which is not in the model.
     pub form_missing: Vec<String>,
 }
@@ -164,6 +166,11 @@ impl Inputs {
         out.extend(self.deviations_as_lengths.iter().map(|(op, characteristic)| {
             format!(
                 "{op}: the length in this product is the value of {characteristic}, which is a deviation from the nominal value and not the whole length. What grows with the length is then far too small: use the whole measured length"
+            )
+        }));
+        out.extend(self.whole_lengths.iter().map(|(id, characteristic)| {
+            format!(
+                "{id}: the value of {characteristic} is taken for the whole length, because the error of the instrument grows with it. If it is only the deviation from the nominal length, this uncertainty is too small"
             )
         }));
         if !self.into_metres.is_empty() {
@@ -243,7 +250,7 @@ impl fmt::Display for InputsError {
             }
             InputsError::ValueNegative { input } => write!(
                 f,
-                "{code}: {input} is a length without a sign, because the error of the instrument grows with it; this value is negative, has a negative limit or is far below the nominal one, so it is a coordinate or the deviation from a nominal length and not the length itself"
+                "{code}: {input} is a length without a sign, because the error of the instrument grows with it; this value is negative, has a negative limit or is far below the nominal one, so it is a coordinate or the deviation from a nominal length and not the length itself; import or measure the whole length, or declare the uncertainty with unc.declare_uncertainty@1"
             ),
             InputsError::UnitDiffers { input, characteristic } => write!(f, "{code}: {input} and {characteristic}"),
             InputsError::Result { characteristic, error: ResultsError::ResultNotFound } => write!(
@@ -381,6 +388,13 @@ pub fn inputs_for(
             .flat_map(|op| into_metres(op).map(|p| format!("{}.{}", op.id, p.name)))
             .collect(),
         deviations_as_lengths: deviations_as_lengths(model, &fixed, &inputs),
+        whole_lengths: model
+            .inputs()
+            .iter()
+            .zip(&inputs)
+            .filter(|(node, _)| node.quantity_kind == UNSIGNED_LENGTH)
+            .filter_map(|(node, i)| Some((node.id.clone(), i.measured.as_ref()?.characteristic.clone())))
+            .collect(),
         form_missing: model.operators().iter().filter(|op| needs_form(op)).map(|op| op.id.clone()).collect(),
         inputs,
     })
