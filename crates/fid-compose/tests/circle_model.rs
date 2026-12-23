@@ -24,7 +24,10 @@ const MAP: &str = r#"{"schema":"colmap@1","id":"example.results","version":"1.0.
 "dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},
 "columns":[{"field":"characteristic_id","header":"characteristic_id","required":true},
 {"field":"actual","header":"actual","required":true},{"field":"unit","header":"unit","required":true},
-{"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false}]}"#;
+{"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false},{"field":"nominal","header":"nominal","required":false}]}"#;
+
+/// A coordinate, and two deviations from a nominal length.
+const FILE: &str = "characteristic_id;actual;unit;lsl;usl;nominal\nX1;-300.001;mm;-301;-299;-300\nX2;0.004;mm;-0.005;0.005;\nX3;0.004;mm;0.001;0.005;300\n";
 
 fn s(t: &str) -> CValue {
     CValue::Str(t.into())
@@ -675,6 +678,9 @@ fn a_pair_that_nobody_can_say_anything_about_is_refused() {
     };
     no(&a, &plane, "unsupported_pair");
     no(&plane, &p.plane(c, 2.2e-3), "near_parallel");
+    // With this correlation it is 12 standard uncertainties, but the errors across the angle need not have it.
+    let linked = p.refused_by(ANGLE, &pair(&plane, &p.plane(c, 2.2e-3), &tilts(0.5)));
+    assert!(linked.contains("near_parallel"), "{linked}");
     no(&plane, &p.line(c, 2.2e-3), "near_parallel");
     no(&plane, &p.line(c, 90f64.to_radians() - 2.2e-3), "near_parallel");
     no(&line, &p.line(c, 0.1 + 2.2e-3), "near_parallel");
@@ -766,11 +772,7 @@ fn a_datasheet_that_says_too_little_is_refused() {
     // A coordinate can be negative, and its limit would shrink.
     assert_eq!(fid_unc_fit::cmm::UNSIGNED, fid_unc::inputs::UNSIGNED_LENGTH);
     std::fs::write(p.0.join("map.json"), MAP).unwrap();
-    std::fs::write(
-        p.0.join("one.csv"),
-        "characteristic_id;actual;unit;lsl;usl\nX1;-300.001;mm;-301;-299\nX2;0.004;mm;-0.005;0.005\n",
-    )
-    .unwrap();
+    std::fs::write(p.0.join("one.csv"), FILE).unwrap();
     let import = [
         ("source", s("root:in/one.csv")),
         ("map", s("root:in/map.json")),
@@ -782,10 +784,14 @@ fn a_datasheet_that_says_too_little_is_refused() {
     let made = p.done(false, CMM, &datasheet("1.5 + L/333", "length", &[]));
     let member = |k: &str| if let CValue::Obj(o) = &made { o[k].clone() } else { panic!() };
     p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
-    let bind = [("model", member("reference")), ("chars", CValue::Arr(vec![s("X1"), s("X2")])), ("map", member("map"))];
+    let bind = [
+        ("model", member("reference")),
+        ("chars", CValue::Arr(["X1", "X2", "X3"].map(s).to_vec())),
+        ("map", member("map")),
+    ];
     p.done(true, "unc.bind_model@1", &bind);
-    // X2 is a deviation from a nominal length, which its limits show.
-    for id in ["X1", "X2"] {
+    // X2 and X3 are deviations from a nominal length, which its limits or the nominal one show.
+    for id in ["X1", "X2", "X3"] {
         let e = p.call(false, "unc.propagate_auto@1", &[("result", s(id)), ("seed", n(7.0))]);
         assert!(format!("{e:?}").contains("value_negative"), "{e:?}");
     }

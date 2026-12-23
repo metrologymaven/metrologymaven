@@ -404,6 +404,7 @@ impl<'a> Transcribed<'a> {
             .number(row, &["as_reported", "lower_limit"])
             .and_then(|lower| Ok((lower, self.number(row, &["as_reported", "upper_limit"])?)));
         Ok(ResultFacts {
+            nominal: self.number(row, &["as_reported", "nominal"]).ok().flatten(),
             id: wide(&row.plan, row.id),
             digest: row.digest,
             known_as: self.known_as(row)?,

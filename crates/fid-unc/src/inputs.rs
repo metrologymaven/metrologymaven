@@ -41,6 +41,8 @@ use std::fmt;
 /// A measured value that an input gets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measured {
+    /// The value is a deviation from a nominal one ([`crate::results::ResultFacts::is_deviation`]).
+    pub deviation: bool,
     /// The characteristic, by its project-wide ID.
     pub characteristic: String,
     /// The result that the value comes from.
@@ -114,6 +116,8 @@ pub struct Inputs {
     pub operators: Vec<OperatorNote>,
     /// Where a factor of a sum turns another unit into metres: the operator and the port.
     pub into_metres: Vec<String>,
+    /// The products that take a deviation for a length, with the characteristic that it is the value of.
+    pub deviations_as_lengths: Vec<(String, String)>,
     /// The operators whose result depends on the form of the part, which is not in the model.
     pub form_missing: Vec<String>,
 }
@@ -157,11 +161,16 @@ impl Inputs {
                 "{id}: which points carry a minimum-zone, circumscribed or inscribed circle depends on the form of the part, and so does a roundness. The model starts from a perfect circle, so for a real part the uncertainty can be too small and the interval in the wrong place. Use the diameter of a least-squares circle (unc.derive_circle_model@1), or declare the uncertainty from another source"
             )
         }));
+        out.extend(self.deviations_as_lengths.iter().map(|(op, characteristic)| {
+            format!(
+                "{op}: the length in this product is the value of {characteristic}, which is a deviation from the nominal value and not the whole length. What grows with the length is then far too small: use the whole measured length"
+            )
+        }));
         if !self.into_metres.is_empty() {
             let some: Vec<&str> = self.into_metres.iter().take(3).map(String::as_str).collect();
             let more = if self.into_metres.len() > some.len() { " and others" } else { "" };
             out.push(format!(
-                "{}{more}: the factor turns another unit into a length. If the size of the part is in this number, it does not follow the part, and the uncertainty holds for that one size only: use a product with the measured length (unc.op.product@1.0.0). A sensitivity or an error limit of the instrument has no size in it",
+                "{}{more}: the factor turns another unit into a length. If the size of the part is in this number, it does not follow the part, and the uncertainty holds for that one size only: use a product (unc.op.product@1.0.0) with the whole measured length, not its deviation from the nominal one. Without the whole length keep the factor, and use the model only for parts of this size. A sensitivity or an error limit of the instrument has no size in it",
                 some.join(", ")
             ));
         }
@@ -234,7 +243,7 @@ impl fmt::Display for InputsError {
             }
             InputsError::ValueNegative { input } => write!(
                 f,
-                "{code}: {input} is a length without a sign, because the error of the instrument grows with it; this value or its lower limit is negative, so it is a coordinate or the deviation from a nominal length and not the length itself"
+                "{code}: {input} is a length without a sign, because the error of the instrument grows with it; this value is negative, has a negative limit or is far below the nominal one, so it is a coordinate or the deviation from a nominal length and not the length itself"
             ),
             InputsError::UnitDiffers { input, characteristic } => write!(f, "{code}: {input} and {characteristic}"),
             InputsError::Result { characteristic, error: ResultsError::ResultNotFound } => write!(
@@ -313,7 +322,8 @@ pub fn inputs_for(
                     value.map_err(|error| InputsError::Result { characteristic: characteristic.clone(), error })?;
                 // Limits below zero are those of a deviation from the nominal length, or of a coordinate.
                 let below = || matches!(&facts.limits, Ok((Some(lower), _)) if lower.nearest < 0.0);
-                if input.quantity_kind == UNSIGNED_LENGTH && (value.nearest < 0.0 || below()) {
+                let deviation = facts.is_deviation();
+                if input.quantity_kind == UNSIGNED_LENGTH && (value.nearest < 0.0 || below() || deviation) {
                     return Err(InputsError::ValueNegative { input: input.id.clone() });
                 }
                 let statement = declarations.statement_of(&facts).map_err(InputsError::Uncertainty)?;
@@ -328,6 +338,7 @@ pub fn inputs_for(
                     result: facts.id,
                     result_digest: facts.digest,
                     value: value.nearest,
+                    deviation,
                     own: is_own,
                     statement: statement.digest(),
                     uncertainty_unknown: !is_own,
@@ -369,6 +380,7 @@ pub fn inputs_for(
             .iter()
             .flat_map(|op| into_metres(op).map(|p| format!("{}.{}", op.id, p.name)))
             .collect(),
+        deviations_as_lengths: deviations_as_lengths(model, &fixed, &inputs),
         form_missing: model.operators().iter().filter(|op| needs_form(op)).map(|op| op.id.clone()).collect(),
         inputs,
     })
@@ -426,6 +438,15 @@ fn into_metres(op: &OperatorNode) -> impl Iterator<Item = &InPort> {
 /// goes through. One with the mean zero is a deviation and no length. A length can also be a number in another unit
 /// that a sum turns into metres, such as 25 with the factor 0.001.
 fn fixed_lengths<'a>(model: &'a UncertaintyModel, inputs: &[Input]) -> BTreeMap<&'a str, usize> {
+    lengths_from(model, inputs, &|_, input| input.measured.is_none() && input.mean != 0.0)
+}
+
+/// The nodes that a length reaches which comes from one of these inputs, with the input.
+fn lengths_from<'a>(
+    model: &'a UncertaintyModel,
+    inputs: &[Input],
+    from: &dyn Fn(&InputNode, &Input) -> bool,
+) -> BTreeMap<&'a str, usize> {
     let mut after: BTreeMap<&str, Vec<&Edge>> = BTreeMap::new();
     let mut before: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in model.edges() {
@@ -436,7 +457,7 @@ fn fixed_lengths<'a>(model: &'a UncertaintyModel, inputs: &[Input]) -> BTreeMap<
     // The lengths, and the other fixed values. What was reached before was followed before.
     let (mut lengths, mut others) = (BTreeMap::new(), BTreeMap::new());
     for (i, (node, input)) in model.inputs().iter().zip(inputs).enumerate() {
-        if input.measured.is_some() || input.mean == 0.0 {
+        if !from(node, input) {
             continue;
         }
         let mut open = vec![(node.id.as_str(), node.unit == UnitCode::Metre)];
@@ -501,6 +522,27 @@ fn length_inside(
         size: Some((input.id.clone(), input.mean)),
         corrects_value: false,
     })
+}
+
+/// The products that a length reaches which is measured as a deviation, such as `d alpha dT` with 4 um of 500 mm. Where
+/// a fixed length goes in with it, as in `(L + d) alpha dT`, the size is there and has a mark.
+fn deviations_as_lengths(
+    model: &UncertaintyModel,
+    fixed: &BTreeMap<&str, usize>,
+    inputs: &[Input],
+) -> Vec<(String, String)> {
+    let is_deviation =
+        |node: &InputNode, i: &Input| node.unit == UnitCode::Metre && i.measured.as_ref().is_some_and(|m| m.deviation);
+    let deviations = lengths_from(model, inputs, &is_deviation);
+    let of = |op: &OperatorNode| {
+        if length_inside(op, model, fixed, inputs).is_some() {
+            return None;
+        }
+        let (id, _) = length_inside(op, model, &deviations, inputs)?.size?;
+        let input = inputs.iter().find(|i| i.id == id)?;
+        Some((op.id.clone(), input.measured.as_ref()?.characteristic.clone()))
+    };
+    model.operators().iter().filter_map(of).collect()
 }
 
 fn declared(input: &InputNode) -> Result<(f64, f64), InputsError> {

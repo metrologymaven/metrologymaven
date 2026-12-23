@@ -149,6 +149,8 @@ pub struct ResultFacts {
     pub quantity: Option<Quantity>,
     /// The limits, lower and upper, or why one is no number.
     pub limits: Result<(Option<Si>, Option<Si>), ResultsError>,
+    /// The nominal value, if its source states one that is a number.
+    pub nominal: Option<Si>,
     /// The stored uncertainty statement.
     pub statement: Option<UncertaintyStatement>,
     /// The other statements there were for it, the oldest first: the one that came with it, and those that were attached
@@ -160,6 +162,18 @@ pub struct ResultFacts {
     pub missing: Uec0Reason,
     /// Where it comes from.
     pub basis: Basis,
+}
+
+impl ResultFacts {
+    /// Whether the value is a deviation from a nominal one and not the whole: it is less than half of a nominal value
+    /// that is known, or else its limits lie around zero.
+    pub fn is_deviation(&self) -> bool {
+        let Ok(value) = &self.value else { return false };
+        match &self.nominal {
+            Some(nominal) if nominal.nearest != 0.0 => 2.0 * value.nearest.abs() < nominal.nearest.abs(),
+            _ => matches!(&self.limits, Ok((Some(l), Some(u))) if l.nearest < 0.0 && u.nearest >= 0.0),
+        }
+    }
 }
 
 /// A result that was removed with its stage.
