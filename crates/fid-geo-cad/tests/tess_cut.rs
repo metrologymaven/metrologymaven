@@ -451,8 +451,8 @@ fn face(body: &Body, want: f64, name: &str) -> usize {
     m.cuts
 }
 
-/// A torus with windows and no other edge needs one cut each way round and one more for each window
-/// after the first.
+/// A torus with windows and no other edge needs one cut each way round. All windows but one
+/// are holes in what is cut open.
 #[test]
 fn tori_with_windows() {
     let windows = [
@@ -466,7 +466,8 @@ fn tori_with_windows() {
                 let body = torus_face(at, 30.0, 10.0, sense, &windows[..n], false).unwrap();
                 let less: f64 = windows[..n].iter().map(|w| patch(w.u, w.v)).sum();
                 let name = format!("{at:?} {n} {sense:?}");
-                assert_eq!(face(&body, patch([0.0, TAU], [0.0, TAU]) - less, &name), n + 1, "{name}");
+                // The two ways round; the other windows are holes.
+                assert_eq!(face(&body, patch([0.0, TAU], [0.0, TAU]) - less, &name), 2, "{name}");
             }
         }
     }
@@ -490,7 +491,12 @@ fn bands_of_a_torus() {
         for round in [0, 1] {
             for range in [[0.3, 1.4], [0.2, 6.2], [0.0, FRAC_PI_2], [-PI, 0.0]] {
                 for seam in [false, true] {
-                    for windows in [vec![], vec![[2.0, 2.9]]] {
+                    for windows in [
+                        vec![],
+                        vec![[2.0, 2.9]],
+                        vec![[2.0, 2.9], [3.0, 4.4]],
+                        vec![[0.9, 2.0], [2.5, 3.9], [4.0, 6.0]],
+                    ] {
                         let across = [range[0] + 0.3 * (range[1] - range[0]), range[0] + 0.6 * (range[1] - range[0])];
                         let order = |along: [f64; 2], across: [f64; 2]| {
                             if round == 1 {
@@ -513,10 +519,65 @@ fn bands_of_a_torus() {
                         let name = format!("{at:?} {band:?} {holes:?}");
                         let body = band_face(at, 30.0, 10.0, Sense::Same, band, &holes).unwrap();
                         let cuts = face(&body, want, &name);
-                        assert!(seam || cuts == 1 + holes.len(), "{name}: {cuts}");
+                        assert_eq!(cuts, usize::from(!seam), "{name}");
                     }
                 }
             }
         }
+    }
+}
+
+/// A ball of radius 17 bored through in several directions, without a seam: a circle at each end of a
+/// bore. Direction and radius of each bore.
+fn bored(at: Place, bores: &[(P3, f64)]) -> (Body, f64) {
+    let r = 17.0;
+    let mut b = BodyBuilder::new(*b"ball-bored-test0");
+    let mut area = 4.0 * PI * r * r;
+    let mut loops = Vec::new();
+    for &(d, bore) in bores {
+        let d = sc(d, 1.0 / len(d));
+        let side = if d[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let x = cross(d, side);
+        let x = sc(x, 1.0 / len(x));
+        let deep = f64::sqrt(r * r - bore * bore);
+        area -= 4.0 * PI * r * (r - deep);
+        for sign in [1.0, -1.0] {
+            let (axis, centre) = (sc(d, sign), sc(d, sign * deep));
+            let frame = Frame { origin: metres(at.point(centre)), axis: at.dir(axis), ref_dir: at.dir(x) };
+            let c = CurveDef::analytic(CurveParams::Circle { frame, radius: bore * 1e-3 }).unwrap();
+            let v = b.add_vertex(metres(at.point(add(centre, sc(x, bore)))), None);
+            let e = b.add_edge(Some(c), v, v, [0.0, TAU], None);
+            // Seen from outside the circle runs round what is bored away.
+            let c = b.add_coedge(e, Sense::Reversed, None, None);
+            loops.push(b.add_loop(vec![c], loops.is_empty(), None));
+        }
+    }
+    let frame =
+        Frame { origin: metres(at.point([0.0; 3])), axis: at.dir([0.0, 0.0, 1.0]), ref_dir: at.dir([1.0, 0.0, 0.0]) };
+    let s = SurfaceDef::analytic(SurfaceParams::Sphere { frame, radius: r * 1e-3 }).unwrap();
+    let f = b.add_face(s, Sense::Same, loops, None);
+    b.add_shell(vec![f], false);
+    (b.build().unwrap(), area * 1e-6)
+}
+
+#[test]
+fn bored_balls_without_a_seam() {
+    let mut rng = Rng::new("bored");
+    for at in places() {
+        // Along the axis of the surface, across it, beside the poles, and the rim through a pole.
+        for tilt in [0.0f64, 0.1, 0.3, 0.6, 1.0, FRAC_PI_2, 4f64.atan2(273f64.sqrt())] {
+            let (body, area) = bored(at, &[([tilt.sin(), 0.0, tilt.cos()], 4.0)]);
+            face(&body, area, &format!("{at:?} {tilt}"));
+        }
+        for k in 0..20 {
+            let d = [(); 3].map(|()| rng.within(-1.0, 1.0));
+            let bore = rng.within(0.5, 15.0);
+            let (body, area) = bored(at, &[(d, bore)]);
+            face(&body, area, &format!("{at:?} {k} {d:?} {bore}"));
+        }
+        // Three bores at right angles that stay apart.
+        let q = 1.0 / f64::sqrt(2.0);
+        let (body, area) = bored(at, &[([q, 0.0, q], 5.0), ([0.0, 1.0, 0.0], 6.0), ([q, 0.0, -q], 4.0)]);
+        face(&body, area, &format!("{at:?} three"));
     }
 }

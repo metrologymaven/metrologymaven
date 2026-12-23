@@ -1743,11 +1743,15 @@ fn run(
             let job = cut::Job { chart, trim: &trim, reversed, first_new, params };
             let mut open = cut::open(job, &loops, &mut work)?;
             // Moved by whole periods, the two sides of a slit may differ by rounding again.
-            cut::join_slits(s, &mut open.poly, false);
+            for p in core::iter::once(&mut open.poly).chain(&mut open.holes) {
+                cut::join_slits(s, p, false);
+            }
             new_points = open.new_points;
             cuts = open.cuts;
             notes.push(FaceNote::CutOpen { cuts });
-            vec![open.poly]
+            let mut polys = vec![open.poly];
+            polys.append(&mut open.holes);
+            polys
         }
     };
     let (lo, hi) = uv_box(polys.iter().flat_map(|p| p.0.iter().map(|b| b.uv)));

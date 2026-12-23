@@ -17,6 +17,11 @@
 //!    cut has joined yet. A loop that winds nothing leaves a torus two handles: there, cuts
 //!    between joined nodes are taken too when the closed path they make winds round the
 //!    surface, until two that are independent have been taken.
+//!    **Windows** (loops that wind nothing, with the face around them and a hole inside) need no cut: they are only in
+//!    the way of the others, and become holes of the polygon, moved into the copy that it holds.
+//!    On a torus with windows only, one of them is a node, each of the first [`BASES`] in turn. The
+//!    cut between two poles runs in the middle of the widest range of `u` without a window. Where
+//!    no cuts are found like this, all loops are nodes.
 //! 4. **The polygon** is walked along the loops, turning into every cut and coming back on its
 //!    other side; at a pole it moves one period along the pole's line. A cut's points therefore occur
 //!    twice, in two copies.
@@ -43,6 +48,12 @@ use std::collections::BTreeMap;
 
 /// Points from which cuts are tried first.
 const CUT_STARTS: usize = 128;
+
+/// Windows of a torus that are tried as its only node.
+const BASES: usize = 4;
+
+/// The node of a window that is left aside.
+const ASIDE: usize = usize::MAX;
 
 /// Points a cut is divided into, at most.
 const MAX_CUT_POINTS: usize = 4096;
@@ -157,6 +168,7 @@ pub(super) fn rewrite(s: Surf<'_>, loops: &mut [(Poly, [i64; 2])], points: &[[f6
 }
 
 /// A face to cut open.
+#[derive(Clone, Copy)]
 pub(super) struct Job<'a> {
     pub chart: Chart<'a>,
     pub trim: &'a TrimIndex,
@@ -344,7 +356,7 @@ impl Net<'_> {
         for (a, pa) in self.pts.iter().enumerate() {
             let node = self.node.get(a).copied().ok_or(Fail::Cut)?;
             let from_pole = self.pole.get(a).copied().flatten().is_some();
-            if !from_pole && a % stride != 0 {
+            if node == ASIDE || (!from_pole && a % stride != 0) {
                 continue;
             }
             // The best per node and copy next to the nearest one.
@@ -353,7 +365,7 @@ impl Net<'_> {
                 spend(work, 1, self.job.params.max_work)?;
                 let nb = self.node.get(b).copied().ok_or(Fail::Cut)?;
                 let to_pole = self.pole.get(b).copied().flatten().is_some();
-                if (from_pole && !to_pole) || (nb == node && (!handles || to_pole)) {
+                if nb == ASIDE || (from_pole && !to_pole) || (nb == node && (!handles || to_pole)) {
                     continue;
                 }
                 if to_pole {
@@ -530,9 +542,11 @@ impl Net<'_> {
 
     /// Walks round the cut face. Each step is a point, and how it was reached.
     fn walk(&self) -> Result<Vec<(At, Step)>, Fail> {
-        let steps = self.next.iter().flatten().count() + 2 * self.cuts.len();
+        let counts = |p: usize| self.node.get(p) != Some(&ASIDE);
+        let steps =
+            self.next.iter().enumerate().filter(|(p, n)| n.is_some() && counts(*p)).count() + 2 * self.cuts.len();
         // Start along a loop, or along the only cut between two poles.
-        let first = self.next.iter().position(|n| n.is_some());
+        let first = (0..self.next.len()).find(|&p| counts(p) && self.next.get(p).is_some_and(|n| n.is_some()));
         let start = first.or(self.cuts.first().map(|c| c.a)).ok_or(Fail::Cut)?;
         let mut at = At { p: start, k: [0, 0] };
         let mut way = match first {
@@ -637,6 +651,8 @@ enum Step {
 /// A face cut open: its polygon with cut points numbered from `first_new`, and those points.
 pub(super) struct Open {
     pub poly: Poly,
+    /// The windows in it.
+    pub holes: Vec<Poly>,
     pub new_points: Vec<[f64; 3]>,
     pub cuts: usize,
 }
@@ -830,10 +846,73 @@ pub(super) fn divide_pole_lines(s: Surf<'_>, poly: &mut Poly, x0: f64, w: f64, n
     }
 }
 
+/// Whether `q` is inside the polygon `c`; `None` when it is on it.
+fn holds(c: &[[f64; 2]], q: [f64; 2]) -> Option<bool> {
+    let mut inside = false;
+    for (a, b) in c.iter().zip(c.iter().skip(1).chain(c.first())) {
+        if a == b {
+            continue;
+        }
+        let side = orient(*a, *b, q)?;
+        if side == Ordering::Equal && (0..2).all(|i| (a[i] <= q[i] && q[i] <= b[i]) || (b[i] <= q[i] && q[i] <= a[i])) {
+            return None;
+        }
+        // Upwards with `q` on the left, or downwards with `q` on the right.
+        if (a[1] <= q[1]) != (b[1] <= q[1]) && (side == Ordering::Greater) == (a[1] <= q[1]) {
+            inside = !inside;
+        }
+    }
+    Some(inside)
+}
+
+/// The middle of the widest range of `u` that no polygon of `loops` reaches.
+fn free_meridian<'a>(loops: impl Iterator<Item = &'a Poly>, per: f64) -> Option<f64> {
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    for l in loops {
+        let (lo, hi) = uv_box(l.0.iter().map(|b| b.uv));
+        let from = lo[0] - (lo[0] / per).floor() * per;
+        spans.push((from, from + (hi[0] - lo[0])));
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let first = spans.first()?.0;
+    // What the spans before reach round the end of the period.
+    let mut to = spans.iter().fold(f64::NEG_INFINITY, |m, s| larger(m, s.1)) - per;
+    let mut best: Option<(f64, f64)> = None;
+    for (from, end) in spans.into_iter().chain([(first + per, 0.0)]) {
+        if from > to && best.is_none_or(|(w, _)| w < from - to) && to.is_finite() {
+            best = Some((from - to, to * 0.5 + from * 0.5));
+        }
+        to = larger(to, end);
+    }
+    best.map(|b| b.1)
+}
+
 /// Cuts the face open (module docs). `loops` are the boundary polygons, each with the periods it
 /// winds. The points on a cut have the seed spacing of the opened polygon; a cut from the apex
 /// of a cone is a straight line and has none.
 pub(super) fn open(job: Job<'_>, loops: &[(Poly, [i64; 2])], work: &mut u64) -> Result<Open, Fail> {
+    let window: Vec<bool> = loops.iter().map(|l| l.1 == [0, 0] && runs_round(&l.0 .0, !job.reversed)).collect();
+    let per = job.chart.s.periods();
+    let mut tries: Vec<Vec<bool>> = Vec::new();
+    if per[1].is_some() && window.iter().all(|&w| w) {
+        for base in 0..loops.len().min(BASES) {
+            tries.push((0..loops.len()).map(|j| j != base).collect());
+        }
+    } else {
+        tries.push(window);
+    }
+    tries.retain(|t| t.iter().any(|&w| w));
+    for aside in tries {
+        match open_with(job, loops, &aside, work) {
+            Err(Fail::Cut) => {}
+            x => return x,
+        }
+    }
+    open_with(job, loops, &vec![false; loops.len()], work)
+}
+
+/// [`open`], with the loops of `aside` left without a cut.
+fn open_with(job: Job<'_>, loops: &[(Poly, [i64; 2])], aside: &[bool], work: &mut u64) -> Result<Open, Fail> {
     let per = job.chart.s.periods();
     let (s, first_new, params) = (job.chart.s, job.first_new, job.params);
     let mut net = Net {
@@ -849,7 +928,8 @@ pub(super) fn open(job: Job<'_>, loops: &[(Poly, [i64; 2])], work: &mut u64) -> 
         job,
     };
     let mut new_points: Vec<[f64; 3]> = Vec::new();
-    for (j, ((poly, kinds), wind)) in loops.iter().enumerate() {
+    let mut nodes = 0;
+    for (((poly, kinds), wind), &aside) in loops.iter().zip(aside) {
         let (base, n) = (net.pts.len(), poly.len());
         if n < 2 {
             return Err(Fail::Cut);
@@ -862,15 +942,15 @@ pub(super) fn open(job: Job<'_>, loops: &[(Poly, [i64; 2])], work: &mut u64) -> 
             // `kinds[m]` is that of the segment that ends at `m`.
             let (k_on, k_back) = (kinds.get((m + 1) % n), kinds.get(m));
             net.pts.push(*p);
-            net.node.push(j);
+            net.node.push(if aside { ASIDE } else { nodes });
             net.pole.push(None);
             let (next, prev, kind) = if net.job.reversed { (back, on, k_back) } else { (on, back, k_on) };
             net.next.push(Some(next));
             net.prev.push(Some(prev));
             net.kind.push(kind.copied().unwrap_or(false));
         }
+        nodes += usize::from(!aside);
     }
-    let mut nodes = loops.len();
     // The poles inside the face; the one of the greater v lies above it.
     let mut poles = Vec::new();
     for (uv, at) in s.poles() {
@@ -884,6 +964,12 @@ pub(super) fn open(job: Job<'_>, loops: &[(Poly, [i64; 2])], work: &mut u64) -> 
         };
         if inside {
             poles.push((uv, at));
+        }
+    }
+    if let (Some(per), true) = (per[0], nodes == 0 && !aside.is_empty()) {
+        let u = free_meridian(loops.iter().map(|l| &l.0), per).ok_or(Fail::Cut)?;
+        for p in poles.iter_mut() {
+            p.0[0] = u;
         }
     }
     for (i, (uv, at)) in poles.iter().enumerate() {
@@ -928,6 +1014,30 @@ pub(super) fn open(job: Job<'_>, loops: &[(Poly, [i64; 2])], work: &mut u64) -> 
         corners.push((*at, uv, *step));
     }
     let (lo, hi) = uv_box(corners.iter().map(|c| c.1));
+    // The windows, in the copy inside.
+    let outline: Vec<[f64; 2]> = corners.iter().map(|c| c.1).collect();
+    let mut holes = Vec::new();
+    for ((poly, kinds), _) in loops.iter().zip(aside).filter(|(_, &aside)| aside).map(|x| x.0) {
+        let q = poly.first().ok_or(Fail::Cut)?.uv;
+        let copies = |i: usize| match per[i] {
+            Some(p) => ((lo[i] - q[i]) / p).floor() as i64..=((hi[i] - q[i]) / p).ceil() as i64,
+            None => 0..=0,
+        };
+        let to = |uv: [f64; 2], k: [i64; 2]| -> [f64; 2] {
+            core::array::from_fn(|i| per[i].map_or(uv[i], |p| uv[i] + k[i] as f64 * p))
+        };
+        let mut at = Vec::new();
+        for ku in copies(0) {
+            for kv in copies(1) {
+                spend(work, outline.len() as u64, params.max_work)?;
+                if holds(&outline, to(q, [ku, kv])).ok_or(Fail::Cut)? {
+                    at.push([ku, kv]);
+                }
+            }
+        }
+        let &[k] = at.as_slice() else { return Err(Fail::Cut) };
+        holes.push((poly.iter().map(|b| BPt { uv: to(b.uv, k), ..*b }).collect(), kinds.clone()));
+    }
     let metric = metric_at(s, lo, hi)?;
     let h = seed_grid(s, lo, hi, metric, params, None)?.spacing.map(|x| x.0);
     let apex = matches!(s, Surf::A(AnalyticSurface::Cone(_)));
@@ -1005,5 +1115,5 @@ pub(super) fn open(job: Job<'_>, loops: &[(Poly, [i64; 2])], work: &mut u64) -> 
         kinds.push(kind);
         last = uv;
     }
-    Ok(Open { poly: (poly, kinds), new_points, cuts: net.cuts.len() })
+    Ok(Open { poly: (poly, kinds), holes, new_points, cuts: net.cuts.len() })
 }
