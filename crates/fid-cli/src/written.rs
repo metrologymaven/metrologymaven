@@ -48,6 +48,33 @@ pub const WRITTEN: [(&str, &str, &str); 35] = [
     ("view.set_clip@1", "point", "metres"),
 ];
 
+/// The commands whose answer does not say with what length they worked.
+const SILENT: [(&str, &[&str]); 3] = [
+    ("geo.grow_selection@1", &["radius"]),
+    ("geo.query_radius@1", &["radius"]),
+    ("view.set_clip@1", &["centre", "half", "point"]),
+];
+
+/// The typed lengths of such a command, in metres, each with the name of its parameter: said back, so that a
+/// slip in the unit shows.
+pub(crate) fn understood(cmd: &str, typed: &BTreeSet<String>, params: &CValue) -> Vec<(&'static str, Vec<f64>)> {
+    let CValue::Obj(params) = params else { return Vec::new() };
+    let metres = |raw: &str| in_metres(raw.trim()).ok()?.parse::<f64>().ok();
+    let read = |v: &CValue| -> Option<Vec<f64>> {
+        match v {
+            CValue::Str(s) if cmd.starts_with("view.") => s.split(',').map(|x| x.trim().parse().ok()).collect(),
+            CValue::Str(s) => Some(vec![metres(s)?]),
+            CValue::Obj(o) => match (o.get("text").or(o.get("value")), o.get("unit")) {
+                (Some(CValue::Str(text)), Some(CValue::Str(unit))) => Some(vec![metres(&format!("{text}{unit}"))?]),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let names = SILENT.iter().filter(|(c, _)| *c == cmd).flat_map(|(_, names)| names.iter());
+    names.filter(|name| typed.contains(**name)).filter_map(|name| Some((*name, read(params.get(*name)?)?))).collect()
+}
+
 /// Whether the command takes such a text.
 pub(crate) fn takes(cmd: &str) -> bool {
     WRITTEN.iter().any(|(c, ..)| *c == cmd)

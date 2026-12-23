@@ -903,6 +903,12 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
             }
         }
     }
+    let units = (!flags.si).then_some(view.units);
+    for (name, metres) in crate::written::understood(id.as_str(), &flags.typed, &invocation.params) {
+        if let Some(said) = crate::units::lengths(&metres, units) {
+            Output::new(json, stdout, stderr).log(&format!("{name}: {said}"));
+        }
+    }
     let (given, tried) = (given(&invocation.params), is_trial(&invocation.params));
     let envelope = send(target, clock, keys, progress, invocation, timeout);
     let envelope = target.advice().on(envelope);

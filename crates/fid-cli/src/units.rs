@@ -144,6 +144,16 @@ pub(crate) fn typed(value: &CValue, schema: &CValue, root: &CValue, say: &Say<'_
     walk.typed(value, &walk.expand(vec![schema], value), say, 0)
 }
 
+/// Lengths in metres as a person reads them; without `units`, in metres with every digit.
+pub(crate) fn lengths(metres: &[f64], units: Option<Units>) -> Option<String> {
+    let si = Units { length: Unit::M, angle: Unit::Rad };
+    let walk = Walk { root: None, units: units.unwrap_or(si), people: true, whole: units.is_none() };
+    match metres {
+        [one] => walk.text(*one, Quantity::Length, 1.0),
+        all => walk.list(&all.iter().map(|x| (*x, Quantity::Length)).collect::<Vec<_>>(), 1.0),
+    }
+}
+
 const NO_SCALE: &str = "in units of the frame, whose scale is not known";
 
 struct Walk<'s> {

@@ -141,3 +141,32 @@ fn elements_are_deleted_by_their_names() {
     assert!(done.contains("2 things are out of the current state") && done.contains("undo"), "{done}");
     println!("{why}\n{shown}\n{done}");
 }
+
+/// A command whose answer does not have the length that was typed says it back, so that a slip shows.
+#[test]
+fn a_length_that_no_answer_has_is_said_back() {
+    let pc = Computer::with_project("said-back");
+    let top = points(&pc, "Top");
+    let near = |more: &[&str]| {
+        let args = ["geo", "query-radius", "--element", &top, "--points", "[0,0,0]", "--radius", "2in"];
+        pc.said_on_project(&[&args[..], more].concat()).1
+    };
+    assert_eq!(near(&["--json"]), "radius: 50.8 mm\n");
+    assert_eq!(near(&["--json", "--si"]), "radius: 0.0508 m\n");
+    let clip = [
+        "view",
+        "set-clip",
+        "--viewport",
+        "main",
+        "--op",
+        "add",
+        "--shape",
+        "plane",
+        "--normal",
+        "0,0,1",
+        "--point",
+        "0mm,1cm,2mm",
+    ];
+    let (_, said) = pc.said_on_project(&clip);
+    assert!(said.contains("point: [0, 10, 2] mm"), "{said}");
+}
