@@ -1,0 +1,18 @@
+# Not a member of the workspace of the repository. The paths are those of a checkout that this folder lies in; for
+# another one `oracle.py --checkout DIR` builds from a copy in which `../../..` is replaced by DIR.
+[package]
+name = "align-oracle-driver"
+version = "0.0.1"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[dependencies]
+fid-align = { path = "../../../crates/fid-align" }
+fid-canon = { path = "../../../crates/fid-canon" }
+fid-geo-frame = { path = "../../../crates/fid-geo-frame" }
+fid-geo-index = { path = "../../../crates/fid-geo-index" }
+fid-geo-types = { path = "../../../crates/fid-geo-types" }
+fid-uuid = { path = "../../../crates/fid-uuid" }
