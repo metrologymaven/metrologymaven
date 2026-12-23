@@ -66,7 +66,7 @@ The closed-form 3-2-1 alignment: a primary direction element locks three DoF (on
 - **AC-7** Given the faces z = 6, y = 0 and x = 80 mm of a block as planes, when the front is probed over its whole length or from 5 to 35 mm only, then the origin is the corner (80, 0, 6) both times.
 - **AC-8** Given every mix of plane, line, cylinder, cone, circle, sphere and point in the three roles that fixes a frame, each probed anywhere on its shape, then the planted frame is recovered within 1e-14 m.
 - **AC-9** Given the recorded project `fixtures/aln/model/recorded/runs-366946e56.jsonl`, then its 3-2-1 of three elements, what is placed by it and a frame taken from it carry `old_321_origin`, also after it is deleted, and the one of three points does not.
-- **AC-10** Given the recorded project `fixtures/aln/model/recorded/project-ae4b3fc4a`, whose comparison was made in a 3-2-1 of version 1.0.0, then reading that comparison and a new report of it say that the origin can be wrong, also after the alignment is deleted.
+- **AC-10** Given the recorded project `fixtures/aln/model/recorded/project-98f8ef799`, whose comparison was made in a 3-2-1 of version 1.0.0, then reading that comparison and a new report of it say that the origin can be wrong, also after the alignment is deleted.
 - **AC-11** Given the three planes of AC-7, then `doubts` is empty; given the back at 0.2 degrees to the front as the tertiary element, a cylinder as the primary element with a plane beside its axis, a circle as the primary element beside the origin, a line that passes at 0.5 mm, or a plane at 45 degrees, then `doubts` names it; and with `secondary_direction` that plane gives the same frame for a tilt of a millionth to either side.
 
 ## Design

@@ -4,6 +4,6 @@
 
 `rps-66993f337.jsonl` holds five events of the iterative 3-2-1 and the vector RPS, as commit 66993f337 wrote them: the calls that `crates/fid-align/tests/rps_run.rs` replays, and the last one without its iteration limit. They are version 1.0.0 of their algorithms, from before D-091.
 
-`project-ae4b3fc4a` is a whole project that the program of commit ae4b3fc4a made: three planes, a 3-2-1 of version 1.0.0 on them with the origin 24 and 20 mm from the corner, and a comparison of three points in it. `crates/fid-compose/tests/first_report.rs` copies and opens it.
+`project-98f8ef799` is a whole project that the program of commit 98f8ef799 made: three planes, a 3-2-1 of version 1.0.0 on them with the origin 24 and 20 mm from the corner, and a comparison of three points in it. `crates/fid-compose/tests/first_report.rs` copies and opens it.
 
 The files are never written again. They show that a project of that time still opens. All data is made up. CC-BY-4.0.
