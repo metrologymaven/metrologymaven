@@ -179,7 +179,12 @@ pub(crate) fn typed(
         let Some(CValue::Obj(root)) = schema else { continue };
         let Some(CValue::Obj(all)) = root.get("properties") else { continue };
         let (Some(own), Some(root)) = (all.get(name), schema) else { continue };
-        *value = crate::units::typed(value, own, root, &|v, kind, unit| say(name, v, kind, unit))?;
+        // `unit` is for the plain numbers in these.
+        let counted = in_unit && inside(name);
+        *value = crate::units::typed(value, own, root, &|v, kind, unit| match v {
+            CValue::Num(_) if counted => Ok(v.clone()),
+            v => say(name, v, kind, unit),
+        })?;
     }
     Ok(())
 }

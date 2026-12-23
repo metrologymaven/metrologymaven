@@ -157,14 +157,10 @@ pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), Bu
     match class_rule(kind, def.side_effect, def.human_only) {
         ClassRule::Allow => Ok(()),
         ClassRule::Refuse(reason) => {
-            // A person at the command line is a script to the bus, and has to learn why.
+            // A person at the command line is a script to the bus, and has to learn what to do.
             let way_on = match (reason, kind) {
                 (PolicyReason::HumanOnly, PrincipalKind::Script) if def.id == "journal.promote_branch" => {
-                    ", and this version cannot take that confirmation yet (docs/cli/connect-an-agent.md says what you \
-                     can do instead)"
-                }
-                (PolicyReason::HumanOnly, PrincipalKind::Script) => {
-                    ", and this version cannot take that confirmation yet"
+                    "; docs/cli/connect-an-agent.md says what you can do instead"
                 }
                 _ => "",
             };

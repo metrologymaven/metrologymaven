@@ -435,6 +435,10 @@ fn a_length_in_typed_json_has_its_unit() {
     assert!(why.contains(r#"Say the unit: "unit": {"literal": "mm"} beside it"#), "{why}");
     let with = format!("{},{}", literal("points", point), literal("unit", "\"mm\""));
     assert!(one("align.run_rps_vector", &with).is_ok());
+    // One with its own unit stands beside plain ones.
+    let both = with.replace("[0,0,5]", r#"[0,"1in",5]"#);
+    let both = one("align.run_rps_vector", &both).unwrap();
+    assert!(both.contains(r#"[0,{"unit":"in","value":"1"},5]"#), "{both}");
     let later = format!(r#"{},"unit":{{"expr":"u"}}"#, literal("points", point));
     assert!(one("align.run_rps_vector", &later).is_ok_and(|sent| sent.contains(r#""unit":{"expr":"u"}"#)));
     let plane = r#"{"placement":{"axis":[0,0,1],"origin":[0,0,1]},"type":"plane"}"#;
