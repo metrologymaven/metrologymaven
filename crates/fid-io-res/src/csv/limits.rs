@@ -33,6 +33,10 @@ enum Says {
     Either,
     /// The value is where limits would have it, which does not show that they are none of a deviation from zero.
     Fits,
+    /// The same for a value of 0, which also stands where nothing was measured.
+    Zero,
+    /// The value is a little beyond the numbers: a bad part, if other rows show that they are limits.
+    Beyond,
     Nothing,
 }
 
@@ -204,7 +208,7 @@ fn alone(numbers: &Numbers) -> Says {
                 Says::Either
             } else {
                 // 0.03 with an upper limit of 0.02 is a flatness that is out of tolerance.
-                Says::Nothing
+                Says::Beyond
             }
         }
     }
@@ -223,9 +227,11 @@ fn met(far: bool) -> Says {
 fn beside_zero(numbers: &Numbers) -> Says {
     let largest = [numbers.low, numbers.high].into_iter().flatten().map(f64::abs).reduce(f64::max);
     let (Some(largest), Some(v)) = (largest, numbers.value) else { return Says::Nothing };
+    // 2.9 with -0.3 and 0.
+    let other_side = [numbers.low, numbers.high].into_iter().flatten().all(|l| l * v <= 0.0);
     if v.abs() > 100.0 * largest {
         Says::Doubtful
-    } else if v.abs() > 10.0 * largest {
+    } else if v.abs() > 3.0 * largest || other_side && v.abs() > largest {
         Says::Either
     } else {
         Says::Nothing
@@ -241,8 +247,8 @@ pub(super) fn judge<'a>(data: impl Iterator<Item = &'a Row>, column: &dyn Fn(Fie
     let cell = |row: &Row, field: Field| -> String {
         column(field).and_then(|i| row.cells.get(&i)).map_or(String::new(), |c| c.trim().to_owned())
     };
-    // The characteristic and its limits, and how many of its values are between them and how many are not.
-    let mut same: BTreeMap<[String; 4], (usize, usize)> = BTreeMap::new();
+    // The characteristic and its limits, and how many of its values are between them, are not, and are 0.
+    let mut same: BTreeMap<[String; 4], (usize, usize, usize)> = BTreeMap::new();
     let key = |row: &Row| {
         [Field::CharacteristicId, Field::CharacteristicName, Field::LowerLimit, Field::UpperLimit].map(|f| cell(row, f))
     };
@@ -260,10 +266,15 @@ pub(super) fn judge<'a>(data: impl Iterator<Item = &'a Row>, column: &dyn Fn(Fie
             Some(_) => beside_zero(&numbers),
             None => alone(&numbers),
         };
-        let measured = numbers.value.filter(|v| *v != 0.0);
         let limited = numbers.low.or(numbers.high).is_some();
         let says = match says {
-            Says::Fits | Says::Nothing if limited && measured.is_some_and(|v| numbers.holds(v)) => Says::Fits,
+            Says::Fits | Says::Nothing if limited && numbers.value.is_some_and(|v| numbers.holds(v)) => {
+                if numbers.value == Some(0.0) {
+                    Says::Zero
+                } else {
+                    Says::Fits
+                }
+            }
             Says::Fits => Says::Nothing,
             says => says,
         };
@@ -272,7 +283,8 @@ pub(super) fn judge<'a>(data: impl Iterator<Item = &'a Row>, column: &dyn Fn(Fie
             match says {
                 Says::Fits | Says::Limits => seen.0 += 1,
                 Says::Far | Says::Doubtful | Says::Either => seen.1 += 1,
-                Says::Deviations | Says::Nothing => {}
+                Says::Zero => seen.2 += 1,
+                Says::Deviations | Says::Beyond | Says::Nothing => {}
             }
         }
         rows.push((row, nominal, says));
@@ -280,14 +292,18 @@ pub(super) fn judge<'a>(data: impl Iterator<Item = &'a Row>, column: &dyn Fn(Fie
     // The same characteristic is mostly between the same numbers: then this is a bad part.
     for (row, nominal, says) in &mut rows {
         let doubted = nominal.is_none_or(|n| n == 0.0) && matches!(says, Says::Far | Says::Doubtful);
-        if doubted && same.get(&key(row)).is_some_and(|(fit, not)| fit > not) {
+        if doubted && same.get(&key(row)).is_some_and(|(fit, not, zero)| holding(*fit, *zero) > *not) {
             *says = Says::Either;
         }
     }
     let line = |what: Says| rows.iter().find(|(_, _, says)| *says == what).map(|(row, _, _)| row.line);
     let many = |what: Says| rows.iter().filter(|(_, _, says)| *says == what).count();
+    // Without one row that holds its value, those a little beyond are in doubt as well.
+    let shown = many(Says::Fits) + many(Says::Limits) > 0;
     let doubtful = || {
-        let doubtful = rows.iter().filter(|(_, _, says)| matches!(says, Says::Doubtful | Says::Either));
+        let doubtful = rows
+            .iter()
+            .filter(|(_, _, says)| matches!(says, Says::Doubtful | Says::Either) || *says == Says::Beyond && !shown);
         doubtful.map(|(row, _, _)| row.line).collect::<Vec<usize>>()
     };
     // Far beyond its numbers: that is no bad part of a table that shows nothing.
@@ -298,10 +314,22 @@ pub(super) fn judge<'a>(data: impl Iterator<Item = &'a Row>, column: &dyn Fn(Fie
         (None, Some(limit)) => far.map_or_else(|| Judged::Limits(doubtful()), |far| Judged::Both(far, limit)),
         (None, None) => match far.or(line(Says::Doubtful)) {
             // Most rows hold their value between the numbers: a table of flatnesses with one bad part.
-            Some(_) if far.is_none() && many(Says::Fits) > many(Says::Doubtful) => Judged::Limits(doubtful()),
+            Some(_) if far.is_none() && holding(many(Says::Fits), many(Says::Zero)) > many(Says::Doubtful) => {
+                Judged::Limits(doubtful())
+            }
             Some(line) => Judged::Unclear(line),
             None => Judged::Limits(doubtful()),
         },
+    }
+}
+
+/// How many values are where limits would have them. Those that are 0 count beside others only: alone they can stand
+/// where nothing was measured.
+fn holding(fit: usize, zero: usize) -> usize {
+    if fit > 0 {
+        fit + zero
+    } else {
+        0
     }
 }
 

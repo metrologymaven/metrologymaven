@@ -1417,7 +1417,8 @@ fn what_is_in_doubt_is_never_kept_without_a_word() {
         (W, "Shaft;-0.05;0;9.97\nPin;-0.3;0;2.9", LeftOut),
         (W, "Bore;-0.05;0.05;3.01\nBore2;-0.05;0.05;4.01\nBore3;-0.05;0.05;4.5\nGap;-0.05;0.05;0.03", LeftOut),
         (W, "Bore;-0.05;0.05;3.01\nFlat;0;0.05;0.01", LeftOut),
-        (W, "Flat;0;0.02;0.05", Kept),
+        (W, "Flat;0;0.02;0.05", KeptAndSaid),
+        (W, "Flat;0;0.02;0.05\nFlat 2;0;0.02;0.01", Kept),
         (W, "Len;9.9;10.1;10.3", Kept),
         // Rows that sum up others say nothing, and a bad part does not take the limits from the good ones.
         (S, "1;Len;9.9;10.1;10.0\n1;Flat;0;0.02;0.01\nCount;Flat;0;0.02;5", Kept),
@@ -1455,6 +1456,15 @@ fn what_is_in_doubt_is_never_kept_without_a_word() {
         (S, "1;Bore;-0.05;0.05;10.01\n2;Bore;-0.05;0.05;0", LeftOut),
         (S, "1;Bore;0;0.05;10.01\n2;Bore;0;0.05;10.02\n3;Bore;0;0.05;0\n4;Bore;0;0.05;0", LeftOut),
         (W, "Len;9.9;10.1;0", Kept),
+        // The third look.
+        (N, "Shaft;0;-0.3;0;2.9", KeptAndSaid),
+        (N, "Shaft;0;-0.3;;2.9", KeptAndSaid),
+        (N, "Bore;0;-0.5;0.5;3.1", KeptAndSaid),
+        (N, "Pos;0;-0.1;0.1;0.15", Kept),
+        (W, "Weld;0;2;5.1\nWeld 2;0;2;4.6", KeptAndSaid),
+        (W, "Weld;;2;5.1", KeptAndSaid),
+        (S, "1;A;-0.1;0.1;0\n2;A;-0.1;0.1;0.06\n3;A;-0.1;0.1;0\n4;A;-0.1;0.1;0.2", KeptAndSaid),
+        (W, "M0;-0.1;0.1;0\nM1;-0.1;0.1;0\nZ;-40;85;147.5\nM2;;0.05;0.03", KeptAndSaid),
         // Both meanings fit.
         (N, "R;0.5;0;0.5;0.5", KeptAndSaid),
         (N, "Y;-0.1;-0.2;0;-0.15", KeptAndSaid),
