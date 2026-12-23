@@ -438,6 +438,12 @@ impl Store {
         &self.location
     }
 
+    /// Gives a project of an older layout the one of this build ([`crate::LAYOUT_VERSION`]). Whoever writes
+    /// what an older program cannot read calls it first (`CORE.STO.LAYOUT` REQ-015).
+    pub fn raise_layout(&self) -> Result<(), StoreError> {
+        self.location.raise_layout(self.lock.as_ref().ok_or(StoreError::LockLost)?)
+    }
+
     /// The project's blob store (reads; writes belong in a transaction).
     pub fn blobs(&self) -> &BlobStore {
         &self.blobs

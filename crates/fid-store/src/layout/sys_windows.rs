@@ -208,6 +208,12 @@ impl Dir {
         f.sync_all()
     }
 
+    /// Moves the file `name` of this directory to `to`, over the file of that name. The volume writes a
+    /// rename to its log in order, and a folder cannot be flushed here.
+    pub(super) fn move_over(&self, name: &str, to: &Dir) -> io::Result<()> {
+        fs::rename(self.path.join(name), to.path.join(name))
+    }
+
     pub(super) fn drive(&self) -> io::Result<Drive> {
         Ok(if self.is_network()? { Drive::OtherComputer } else { Drive::ThisComputer })
     }

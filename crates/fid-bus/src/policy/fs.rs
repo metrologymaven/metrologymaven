@@ -2095,8 +2095,9 @@ fn refuse_reparse_point(d: &Dir) -> Result<(), BusError> {
 /// Opens the existing folder `rel` below `dir` without following a link at the last component
 /// (REQ-009, REQ-013): a link or other reparse point there is `outside_root`, a missing entry
 /// `precondition/false`, and anything that is not a folder `bad_handle`. An entry that stops
-/// being a plain folder between the check and the open is `outside_root`.
-fn open_plain_folder(dir: &Dir, rel: &Path) -> Result<Dir, BusError> {
+/// being a plain folder between the check and the open is `outside_root`. `part` is what the folder is called
+/// if the user may not open it.
+fn open_plain_folder(dir: &Dir, rel: &Path, part: &'static str) -> Result<Dir, BusError> {
     match entry_state(dir, rel)? {
         None => return Err(missing("the folder does not exist")),
         Some(found) if !found.is_dir() => return Err(bad_handle("the handle does not name a folder")),
@@ -2113,7 +2114,7 @@ fn open_plain_folder(dir: &Dir, rel: &Path) -> Result<Dir, BusError> {
         {
             outside("the folder changed while it was opened")
         } else if e.kind() == io::ErrorKind::PermissionDenied && !is_escape(&e) {
-            missing(&StoreError::NotPermitted { part: "the folder", write: false }.to_string())
+            missing(&StoreError::NotPermitted { part, write: false }.to_string())
         } else {
             io_refusal(&e)
         }
@@ -2325,7 +2326,10 @@ impl FolderTarget {
     /// Opens the folder below the root capability without following a link at the last
     /// component.
     fn open_folder(&self) -> Result<Dir, BusError> {
-        open_plain_folder(&self.dir, &self.rel)
+        // Linux opens a folder that the user may not read, and the first look into it is refused. macOS refuses
+        // here, so both say the same.
+        let part = if self.folder_use == FolderUse::Open { "the project folder" } else { "the folder" };
+        open_plain_folder(&self.dir, &self.rel, part)
     }
 
     /// Creates the folder exclusively through the root capability (REQ-008): a link at the

@@ -37,6 +37,7 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(unix)]
 mod sys_unix;
@@ -52,8 +53,9 @@ pub use folder::{CopyTarget, FolderId, VerifiedFolder};
 mod copy;
 pub use copy::{set_copy_fault, set_copy_hook, CopyStep, Published, COPY_PREFIX};
 
-/// Layout version this build writes and the newest it can open.
-pub const LAYOUT_VERSION: u32 = 1;
+/// Layout version this build writes and the newest it can open. It rises with whatever this build may write
+/// and the build before it cannot read, as a new version of the entry header (D-134).
+pub const LAYOUT_VERSION: u32 = 2;
 /// Prefix of the first line of the `format` file.
 pub const FORMAT_TAG: &str = "fid-project-layout@";
 /// Layout marker file.
@@ -311,6 +313,13 @@ impl fmt::Display for StoreError {
                      Nothing was changed. Open it with a newer fid, or use a copy from before a newer fid opened it"
                 )
             }
+            // Only the database has a lower limit.
+            StoreError::PathTooLong { chars } if *chars <= MAX_PATH_CHARS => write!(
+                f,
+                "path_too_long: the path of project.db has {chars} characters, and this system takes {} bytes. Put \
+                 the project into a folder with a shorter path",
+                crate::schema::UNIX_MAX_DB_PATH_BYTES
+            ),
             StoreError::PathTooLong { chars } => {
                 write!(f, "path_too_long: {chars} characters, limit {MAX_PATH_CHARS}")
             }
@@ -482,7 +491,8 @@ fn read_format(dir: &sys::Dir) -> Result<(u32, String), StoreError> {
 pub struct ProjectLocation {
     root: PathBuf,
     uuid: String,
-    layout_version: u32,
+    /// [`ProjectLocation::raise_layout`] changes it.
+    layout_version: AtomicU32,
     dir: sys::Dir,
     /// Made by this process, which has still to put the schema into the empty database. A project that is
     /// opened with an empty one is an incomplete copy.
@@ -553,7 +563,8 @@ impl ProjectLocation {
             Ok(Some(0)) => return Err(StoreError::PartEmpty(DB_PART)),
             _ => {}
         }
-        let loc = ProjectLocation { root, uuid, layout_version, dir, created: false, absent };
+        let loc =
+            ProjectLocation { root, uuid, layout_version: AtomicU32::new(layout_version), dir, created: false, absent };
         let locked = match mode {
             OpenMode::Read => None,
             OpenMode::Write => Some(acquire_on_local_disk(&loc.dir)?),
@@ -639,7 +650,23 @@ impl ProjectLocation {
 
     /// Layout version from `format`.
     pub fn layout_version(&self) -> u32 {
-        self.layout_version
+        self.layout_version.load(Ordering::Acquire)
+    }
+
+    /// Gives a project of an older layout the one of this build, before something is written into it that an
+    /// older program cannot read (REQ-015). `lock` is the write lock of the project.
+    pub(crate) fn raise_layout(&self, lock: &Locked) -> Result<(), StoreError> {
+        if self.layout_version() >= LAYOUT_VERSION {
+            return Ok(());
+        }
+        lock.verify()?;
+        let tmp = self.dir.sub(TMP_DIR, true)?;
+        let text = format_text(LAYOUT_VERSION, &self.uuid);
+        tmp.write_file(FORMAT_FILE, text.as_bytes())
+            .map_err(|e| part_error(e, "the folder `tmp` of the project", true))?;
+        tmp.move_over(FORMAT_FILE, &self.dir).map_err(|e| part_error(e, FORMAT_PART, true))?;
+        self.layout_version.store(LAYOUT_VERSION, Ordering::Release);
+        Ok(())
     }
 
     /// `<per-user cache dir>/fiducial/cache/<project uuid>/` (not created). `None` if the
@@ -751,7 +778,8 @@ fn lay_out(root: PathBuf, dir: sys::Dir) -> Result<ProjectLocation, StoreError> 
     let uuid = new_uuid();
     // Written last: a folder without `format` is not a project.
     dir.write_file(FORMAT_FILE, format_text(LAYOUT_VERSION, &uuid).as_bytes())?;
-    Ok(ProjectLocation { root, uuid, layout_version: LAYOUT_VERSION, dir, created: true, absent: Vec::new() })
+    let layout_version = AtomicU32::new(LAYOUT_VERSION);
+    Ok(ProjectLocation { root, uuid, layout_version, dir, created: true, absent: Vec::new() })
 }
 
 #[cfg(test)]

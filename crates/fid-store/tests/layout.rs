@@ -131,9 +131,9 @@ fn ac1_create_makes_exactly_the_layout() {
     on_disk.sort();
     assert_eq!(on_disk, CREATED_ENTRIES.to_vec());
     let format = std::fs::read_to_string(root.join("format")).unwrap();
-    assert_eq!(format.lines().next(), Some("fid-project-layout@1"));
+    assert_eq!(format.lines().next(), Some("fid-project-layout@2"));
     assert!(is_uuid(loc.uuid()));
-    assert_eq!(loc.layout_version(), 1);
+    assert_eq!(loc.layout_version(), 2);
     for d in ["blobs", "kernels", "tmp"] {
         assert!(root.join(d).is_dir());
     }
@@ -340,12 +340,18 @@ fn what_a_user_may_not_open_is_no_damage() {
         mode(&root, 0o777);
         mode(&root.join(part), *bits);
     }
-    let mut child = Command::new(std::env::current_exe().unwrap());
+    // The build folder may be one that another user cannot reach.
+    let own = TempDir::new("ordinary-program");
+    let program = own.0.join("test");
+    std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    mode(&own.0, 0o755);
+    mode(&program, 0o755);
+    let mut child = Command::new(&program);
     child.args(["--exact", "child_ordinary_user", "--ignored", "--nocapture"]).env("FID_ORDINARY_USER", &t.0);
     if std::fs::metadata("/proc/self").map_or(1, |m| m.uid()) == 0 {
         child.uid(65534).gid(65534);
     }
-    let out = child.output().unwrap();
+    let out = child.output().expect("every user has to reach the temporary folder");
     for (name, ..) in &cases {
         mode(&t.0.join(name), 0o777);
     }
@@ -545,6 +551,24 @@ fn path_of_len(base: &Path, total: usize) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Writes a file in a folder whose path may be too long for one call: macOS takes 1,024 bytes at most, so the
+/// folder is opened one name at a time, as the store does it.
+fn write_at(root: &Path, name: &str, bytes: &[u8]) {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{open, openat, Mode, OFlags};
+        let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let mut at = open("/", folder, Mode::empty()).unwrap();
+        for part in root.components().skip(1) {
+            at = openat(&at, part.as_os_str(), folder, Mode::empty()).unwrap();
+        }
+        let to = openat(&at, name, OFlags::WRONLY | OFlags::TRUNC | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        std::io::Write::write_all(&mut std::fs::File::from(to), bytes).unwrap();
+    }
+    #[cfg(not(unix))]
+    std::fs::write(root.join(name), bytes).unwrap();
+}
+
 #[test]
 fn ac4_project_at_a_1024_character_path() {
     let t = TempDir::new("ac4");
@@ -557,7 +581,7 @@ fn ac4_project_at_a_1024_character_path() {
         lock.write_file(Area::Tmp, &[], &hex("0123"), b"tmp").unwrap();
         assert_eq!(loc.read_file(Area::Blobs, &[hex("ab")], &hex(&digest), 1024).unwrap(), b"long path blob");
         // A database for the layout, which does not read it: SQLite does not take a path of this length.
-        std::fs::write(root.join("project.db"), b"content").unwrap();
+        write_at(&root, "project.db", b"content");
     }
     let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
     let lock = lock.unwrap();
@@ -571,6 +595,21 @@ fn ac4_project_at_a_1024_character_path() {
     let (ro, none) = ProjectLocation::open(&root, OpenMode::Read).unwrap();
     assert!(none.is_none());
     assert_eq!(ro.read_file(Area::Tmp, &[], &hex("0123"), 16).unwrap(), b"tmp");
+}
+
+/// How long the path of a project with its database may be on Linux and macOS, which is less than the layout
+/// takes: SQLite opens `project.db` by its whole path.
+#[cfg(unix)]
+#[test]
+fn a_whole_project_has_a_path_of_at_most_493_bytes() {
+    let t = TempDir::new("ac4c");
+    let longest = path_of_len(&t.0, fid_store::schema::UNIX_MAX_DB_PATH_BYTES - "/project.db".len());
+    assert_eq!(longest.as_os_str().len(), 493);
+    drop(Store::create(&longest).unwrap());
+    drop(Store::open(&longest, OpenMode::Write).unwrap());
+    drop(Store::open(&longest, OpenMode::Read).unwrap());
+    let refused = Store::create(&path_of_len(&t.0, 494)).unwrap_err();
+    assert!(refused.to_string().contains("has 505 characters, and this system takes 504 bytes"), "{refused}");
 }
 
 #[test]
@@ -676,7 +715,7 @@ fn ac6_newer_layout_refuses_write_open() {
     let (_t, root) = new_project("ac6");
     std::fs::write(root.join("format"), b"fid-project-layout@99\n").unwrap();
     let err = ProjectLocation::open(&root, OpenMode::Write).unwrap_err();
-    assert!(matches!(err, StoreError::LayoutTooNew { found: 99, supported: 1 }), "{err:?}");
+    assert!(matches!(err, StoreError::LayoutTooNew { found: 99, supported: 2 }), "{err:?}");
     assert_eq!(err.code(), "layout_too_new");
     // The lock was not touched.
     assert_eq!(std::fs::read(root.join("lock")).unwrap(), b"");
@@ -700,7 +739,7 @@ fn format_parser_is_strict() {
         assert_eq!(parse_format(bad.as_bytes()).unwrap_err().code(), "not_a_project", "{bad:?}");
     }
     assert_eq!(parse_format(b"fid-project-layout@4294967296\n").unwrap_err().code(), "not_a_project");
-    assert_eq!(parse_format(b"fid-project-layout@2\nanything").unwrap_err().code(), "layout_too_new");
+    assert_eq!(parse_format(b"fid-project-layout@3\nanything").unwrap_err().code(), "layout_too_new");
 }
 
 #[test]

@@ -41,7 +41,7 @@
 //! rolled back into the database. Paths: on Windows the database is opened through SQLite's
 //! `win32-longpath` VFS with a `\\?\` path, so project roots up to
 //! [`crate::layout::MAX_PATH_CHARS`] characters work. SQLite's Unix VFS limits a path to
-//! [`UNIX_MAX_DB_PATH_BYTES`] bytes [unverified: SQLite `MAX_PATHNAME`]; a longer database path
+//! [`UNIX_MAX_DB_PATH_BYTES`] bytes; a longer database path
 //! fails with `path_too_long` before SQLite is called.
 //!
 //! Shared hardening: other crates that open a hostile SQLite file of their own (the results
@@ -116,9 +116,9 @@ pub const APPEND_ONLY: &str = "append_only";
 /// Companion files SQLite keeps next to `project.db`.
 pub const COMPANIONS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-/// Longest database path, in bytes, passed to SQLite's Unix VFS [unverified: SQLite's
-/// `MAX_PATHNAME` is 512 including the terminating NUL].
-pub const UNIX_MAX_DB_PATH_BYTES: usize = 511;
+/// Longest database path, in bytes, that SQLite's Unix VFS takes: its `MAX_PATHNAME` is 512, and it adds
+/// `-journal` to the path.
+pub const UNIX_MAX_DB_PATH_BYTES: usize = 504;
 
 /// How long a connection waits for a lock held by another connection.
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

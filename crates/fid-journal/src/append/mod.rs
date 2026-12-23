@@ -1588,6 +1588,8 @@ impl Core<'_> {
         self.at(CrashPoint::BatchTaken)?;
         // The write lock is verified by `Txn::commit`, under the store's commit mutex.
         self.at(CrashPoint::LockVerified)?;
+        // An older program must not take the new entry for damage.
+        self.store.raise_layout().map_err(|e| failed("raise the layout version", e))?;
         let mut txn = self.store.transaction();
         self.at(CrashPoint::Begun)?;
         let mut tail = read_tail(self.store, self.stream)?;

@@ -2030,3 +2030,89 @@ fn a_verified_entry_is_made_only_from_parts_that_a_journal_would_accept() {
     let e = VerifiedEntry::check(forged, other).unwrap_err();
     assert!(e.to_string().contains("not an array"), "{e}");
 }
+
+// ------------------------------------------------------------------ D-134, the layout number
+
+/// AC-12 of CORE.STO.LAYOUT: a program that finds something newer than it can read says so because of the
+/// number in `format`, and does not call the project damaged. If this fails, you have added a version of
+/// something in the journal or in the database: raise `LAYOUT_VERSION`, add the pair to the table in the node,
+/// and put it here. If it is the database schema, raise the number where the schema is migrated.
+#[test]
+fn a_new_version_of_what_is_stored_has_a_new_layout_number() {
+    let written = (
+        fid_journal::SCHEMA_VERSION,
+        fid_journal::LEDGER_SCHEMA_VERSION,
+        fid_journal::entry::REPLAY_RECORD_SCHEMA,
+        fid_journal::checkpoint::FORMAT_LINEAR_V1,
+        fid_store::schema::LATEST,
+    );
+    let pairs = [(2, (6, 1, "fid.replay-record/1", "linear-v1", 2))];
+    assert_eq!(pairs.last(), Some(&(fid_store::layout::LAYOUT_VERSION, written)));
+    let node = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/core/sto/layout/NODE.md"));
+    let row = format!("  | {} | {} |", fid_store::layout::LAYOUT_VERSION, fid_journal::SCHEMA_VERSION);
+    assert!(node.unwrap().contains(&row), "the table of the node lacks {row}");
+}
+
+/// AC-11 of CORE.STO.LAYOUT: only the first new entry raises the number, and the old program is then told so.
+#[test]
+fn the_first_new_entry_raises_the_layout_number() {
+    let (_t, root, j) = new_journal("layout");
+    let entries = chain_fixture();
+    put_blobs(&j, &entries[0]);
+    j.append(request(&entries[0])).unwrap();
+    drop(j);
+    let file = root.join("format");
+    let new = std::fs::read_to_string(&file).unwrap();
+    assert!(new.starts_with("fid-project-layout@2\nuuid="), "{new}");
+    let old = new.replace("@2", "@1");
+    std::fs::write(&file, &old).unwrap();
+    let now = || std::fs::read_to_string(&file).unwrap();
+
+    let (loc, _) = ProjectLocation::open(&root, OpenMode::Read).unwrap();
+    assert_eq!((loc.layout_version(), now()), (1, old.clone()));
+    let j = reopen(&root);
+    assert_eq!((j.location().layout_version(), now()), (1, old.clone()));
+    // What a replacement left that was interrupted is in the way of nobody.
+    std::fs::write(root.join("tmp").join("format"), b"fid-proj").unwrap();
+    put_blobs(&j, &entries[1]);
+    j.append(request(&entries[1])).unwrap();
+    assert_eq!((j.location().layout_version(), now()), (2, new.clone()));
+    assert!(!root.join("tmp").join("format").exists());
+    put_blobs(&j, &entries[2]);
+    j.append(request(&entries[2])).unwrap();
+    drop(j);
+    assert_eq!(reopen(&root).location().layout_version(), 2);
+
+    std::fs::write(&file, new.replace("@2", "@3")).unwrap();
+    for mode in [OpenMode::Read, OpenMode::Write] {
+        let refused = ProjectLocation::open(&root, mode).unwrap_err();
+        assert_eq!(refused.code(), "layout_too_new");
+        assert!(refused.to_string().contains("Open it with a newer fid"), "{refused}");
+    }
+}
+
+/// If the number cannot be raised, nothing is appended: an older program would take the entry for damage.
+#[test]
+fn no_entry_without_the_layout_number() {
+    let (_t, root, j) = new_journal("layout-fails");
+    let entries = chain_fixture();
+    put_blobs(&j, &entries[0]);
+    j.append(request(&entries[0])).unwrap();
+    drop(j);
+    let file = root.join("format");
+    let old = std::fs::read_to_string(&file).unwrap().replace("@2", "@1");
+    std::fs::write(&file, &old).unwrap();
+    let j = reopen(&root);
+    // A folder is in the place of the new file.
+    std::fs::create_dir(root.join("tmp").join("format")).unwrap();
+    put_blobs(&j, &entries[1]);
+    let refused = j.append(request(&entries[1])).unwrap_err();
+    assert!(refused.to_string().contains("layout"), "{refused}");
+    assert_eq!(
+        (j.list_entries(&Default::default()).unwrap().headers.len(), std::fs::read_to_string(&file).unwrap()),
+        (1, old)
+    );
+    std::fs::remove_dir(root.join("tmp").join("format")).unwrap();
+    put_blobs(&j, &entries[1]);
+    j.append(request(&entries[1])).unwrap();
+}
