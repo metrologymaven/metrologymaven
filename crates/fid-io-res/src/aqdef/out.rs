@@ -31,7 +31,36 @@ struct Lines<'a> {
     allowed: &'a BTreeSet<String>,
     output: Output,
 }
+/// The first characters of a text that fit into `max` bytes.
+fn cut(text: &str, max: usize) -> &str {
+    let end = (0..=max.min(text.len())).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
+    text.get(..end).unwrap_or_default()
+}
+
+/// The IDs as they stand in a field of `max` bytes. A program that reads the file matches characteristics by them, so
+/// that two which are the same in their first bytes get a number: `…~2`. The order of the IDs decides the numbers.
+fn short_ids<'a>(ids: impl Iterator<Item = &'a str> + Clone, max: usize) -> Result<BTreeMap<&'a str, String>> {
+    let mut taken: BTreeSet<String> = ids.clone().filter(|id| id.len() <= max).map(str::to_owned).collect();
+    let mut short = BTreeMap::new();
+    for id in ids.filter(|id| id.len() > max) {
+        let numbered = |n: usize| {
+            let end = if n == 1 { String::new() } else { format!("~{n}") };
+            format!("{}{end}", cut(id, max.saturating_sub(end.len())))
+        };
+        let free = (1..=taken.len() + 1).map(numbered).find(|text| !taken.contains(text));
+        let free = free.ok_or("characteristic_ids_not_distinct")?;
+        taken.insert(free.clone());
+        short.insert(id, free);
+    }
+    Ok(short)
+}
+
 impl Lines<'_> {
+    /// Names what a field could not hold.
+    fn cut(&mut self, k: &str, index: &str, whole: &str, written: &str) {
+        let whole: String = whole.chars().take(120).collect();
+        self.output.warnings.push(("kfield_truncated", format!("{k}{index}: {whole:?} is written as {written:?}")));
+    }
     fn put(&mut self, k: &str, index: &str, value: &str) -> Result<()> {
         if !self.allowed.contains(k) || value.is_empty() {
             return Ok(());
@@ -45,14 +74,8 @@ impl Lines<'_> {
             if r.kind != "text" {
                 return Err("kfield_value_too_long".into());
             }
-            let cut = text.char_indices().find_map(|(i, _)| (i >= r.max).then_some(i)).unwrap_or(r.max);
-            let end = if cut > r.max {
-                text.get(..cut).and_then(|v| v.char_indices().last()).map_or(0, |v| v.0)
-            } else {
-                cut
-            };
-            text = text.get(..end).ok_or("kfield_truncated")?;
-            self.output.warnings.push(("kfield_truncated", format!("{k}{index}")));
+            text = cut(text, r.max);
+            self.cut(k, index, value, text);
         }
         self.output.bytes.extend(format!("{k}{index} {text}\r\n").as_bytes());
         if self.output.bytes.len() > crate::exchange::MAX_INPUT {
@@ -129,12 +152,22 @@ pub fn render(rows: &[ResultRow], profile: &str) -> Result<Output> {
     writer.put("K1001", "", get(first, Field::PartId))?;
     writer.put("K1002", "", get(first, Field::PartId))?;
     writer.put("K1900", "", &format!("source_software=Metrology Maven | {}", kset::NOTICE))?;
+    let id_field = table.fields.values().find(|f| f.level == "char" && f.maps_to == Field::CharacteristicId.as_str());
+    let short = short_ids(by_char.keys().copied(), id_field.map_or(usize::MAX, |f| f.max))?;
     for (j, (key, r)) in by_char.iter().enumerate() {
         let index = format!("/{}", j + 1);
         indices.insert(*key, j + 1);
         for (k, row) in table.fields.iter().filter(|(_, r)| r.level == "char") {
             let field = Field::parse(&row.maps_to).ok_or("invalid_field")?;
-            writer.put(k, &index, get(r, field))?;
+            match short.get(*key).filter(|_| field == Field::CharacteristicId) {
+                Some(id) => {
+                    writer.put(k, &index, id)?;
+                    if allowed.contains(k) {
+                        writer.cut(k, &index, key, id);
+                    }
+                }
+                None => writer.put(k, &index, get(r, field))?,
+            }
         }
     }
     let mut stages = BTreeMap::new();
@@ -268,5 +301,30 @@ impl Writer for DfqWriter {
             report.lossy(&TypeName::new(Field::TimestampText.as_str()).map_err(|_| malformed("type"))?);
         }
         sink.write_bytes(&rendered.bytes)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_ids_stay_different() {
+        let long = "Housing left side, bore for the bearing, ";
+        let (a, b, c) = (format!("{long}diameter"), format!("{long}roundness"), format!("{}~2", &long[..38]));
+        let ids = [a.as_str(), b.as_str(), c.as_str(), "short"];
+        let short = short_ids(ids.into_iter(), 40).unwrap();
+        // One that fits keeps its text, and nobody else gets it.
+        assert_eq!((short.len(), short[a.as_str()].as_str()), (2, &long[..40]));
+        assert_eq!(short[b.as_str()], format!("{}~3", &long[..38]));
+        // Letters of several bytes are not cut in two.
+        let wide = "\u{e4}".repeat(30);
+        assert_eq!(short_ids([wide.as_str(), "x"].into_iter(), 41).unwrap()[wide.as_str()], "\u{e4}".repeat(20));
+        // As many as there are.
+        let many: Vec<String> = (0..500).map(|i| format!("{long}{i:04}")).collect();
+        let short = short_ids(many.iter().map(String::as_str), 40).unwrap();
+        assert_eq!(short.values().collect::<BTreeSet<_>>().len(), 500);
+        assert!(short.values().all(|id| id.len() <= 40));
     }
 }
