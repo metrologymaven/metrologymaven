@@ -17,7 +17,7 @@ use fid_geo_cmd::valued;
 use fid_kunc::contrib::pair::{self, clear_of_zero, follows_its_ends, spread, tilt_is_small};
 use fid_kunc::dist::UnitCode;
 use fid_kunc::model::UncertaintyModel;
-use fid_num::NumError;
+use fid_num::{red, NumError};
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
 use std::f64::consts::FRAC_PI_2;
@@ -42,10 +42,14 @@ pub const LINKED: &str = "The errors of the two features have the stated correla
 /// Said always.
 pub const ONLY_FEATURES: &str = "Only the errors of the two features are in this model. The temperature and other effects on the length between them are not.";
 /// Said for a plane with a lever.
-pub const CENTRE: &str = "The height of the plane at the centre of its points and its tilt are taken as independent, which holds for a least-squares plane whose points have independent errors of one size.";
+pub const CENTRE: &str = "The height of the plane at the centre of its points and its tilt are taken as independent, which holds for a least-squares plane whose points have independent errors of one size. The tilt is taken as independent of the other feature too, whatever correlation is stated.";
 /// Said if a tilt was given and does not count.
 pub const NO_TILT: &str =
     "The tilt of the plane is not in the model, because the plane is used at the centre of its points, where a small one does not change the distance.";
+/// Said of two planes.
+pub const AT_FIRST: &str = "The distance is that at the centre of the points of the first plane over the second one. With the planes the other way round it is that at the centre of the other one.";
+/// The part of the uncertainty that an unknown place of a circle along its axis may have.
+const DEPTH: f64 = 0.1;
 /// Two planes farther from parallel than this, in radians, have no distance that a model of it could be about.
 const PARALLEL: f64 = 1e-2;
 /// Said near a right angle.
@@ -63,6 +67,9 @@ struct Side {
     feature: FittedFeature,
     /// The centre of a circle in a plane, in space.
     centre: Option<V3>,
+    /// The axis of a circle in a plane, and how far its points lie from the middle one of their planes at most. The
+    /// fit does not see where along its axis the circle is, so its centre is no better known than that.
+    depth: Option<(V3, f64)>,
     /// The digest of the points that it was fitted to.
     points: Option<String>,
     /// A least-squares feature of all its points alike.
@@ -83,11 +90,21 @@ impl Side {
         };
         let (digest, value) = valued::current_value(view, &id, &kind, stage)?;
         let feature = shape::feature_of(member(value, &["feature"])).map_err(wrong)?;
+        let mut depth = None;
         let centre = match (&feature, member(value, &["frame"])) {
             (FittedFeature::Circle2 { c: [x, y], .. }, Some(CValue::Obj(frame))) => {
                 let axis = |key: &str| shape::vector::<3>(frame, key).map_err(wrong);
                 let ([ox, oy, oz], [ux, uy, uz], [vx, vy, vz]) = (axis("origin")?, axis("u")?, axis("v")?);
-                Some([ox + x * ux + y * vx, oy + x * uy + y * vy, oz + x * uz + y * vz])
+                // The plane of the fit goes through any point, so the points lie beside it by this much.
+                let off = |key: &str| match member(value, &["off_plane", key]) {
+                    Some(CValue::Num(x)) => Ok(*x),
+                    _ => Err(internal("a circle in a plane that does not say how far its points are from it")),
+                };
+                let (min, max) = (off("min")?, off("max")?);
+                let [wx, wy, wz] = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+                depth = Some(([wx, wy, wz], (max - min) / 2.0));
+                let h = min + (max - min) / 2.0;
+                Some([ox + x * ux + y * vx + h * wx, oy + x * uy + y * vy + h * wy, oz + x * uz + y * vz + h * wz])
             }
             (FittedFeature::Point { c } | FittedFeature::Circle3 { c, .. } | FittedFeature::Sphere { c, .. }, _) => {
                 Some(*c)
@@ -110,7 +127,7 @@ impl Side {
             Some(CValue::Str(d)) => Some(d.clone()),
             _ => None,
         };
-        Ok(Side { id, digest: digest.as_str().to_owned(), feature, centre, points, plain })
+        Ok(Side { id, digest: digest.as_str().to_owned(), feature, centre, depth, points, plain })
     }
 
     /// The centre of the points and the normal of a plane.
@@ -281,15 +298,18 @@ pub fn derive_distance_model(
         )
     };
     let mut between_planes = None;
+    let along;
     let foot = match ((&first, first.centre), (&second, second.centre)) {
         ((_, Some(a)), (_, Some(b))) => {
             if tilt.is_some() {
                 return Err(schema("bad_uncertainty: tilt is that of a plane, and neither feature is one"));
             }
+            along = [0, 1, 2].map(|k| b.get(k).zip(a.get(k)).map_or(0.0, |(b, a)| b - a));
             pair::Foot { distance: pair::between(a, b).map_err(numeric)?, lever: 0.0 }
         }
         ((_, Some(a)), (plane, None)) | ((plane, None), (_, Some(a))) => {
             let (centre, n) = plane.plane()?.ok_or_else(unsupported)?;
+            along = n;
             pair::over(a, centre, n).map_err(numeric)?
         }
         ((a, None), (b, None)) => {
@@ -302,6 +322,7 @@ pub fn derive_distance_model(
                 )));
             }
             between_planes = Some(apart);
+            along = n;
             pair::over(from, centre, n).map_err(numeric)?
         }
     };
@@ -336,6 +357,19 @@ pub fn derive_distance_model(
     if tilt.is_some_and(|t| !tilt_is_small(foot.distance, t, u)) {
         return Err(unmet("not_linear: with this tilt the distance no longer follows the plane in a straight line; check the unit of tilt"));
     }
+    for side in [&first, &second] {
+        let Some((axis, half)) = side.depth else { continue };
+        let part = red::dot(&axis, &along).map_err(numeric)?.abs() / red::norm2(&along).map_err(numeric)?;
+        let unknown = half * (part + tilt.unwrap_or(0.0));
+        if unknown > DEPTH * u {
+            return Err(unmet(&format!(
+                "depth_unknown: the points of the circle {} lie up to {half:.2e} m before and behind each other along \
+                 its axis, and the fit in a plane does not see where along it the circle is, so this distance is not \
+                 known better than {unknown:.1e} m. Fit a circle in space (fit.ls_circle3@1) to points of one height",
+                side.id
+            )));
+        }
+    }
     let mut answer = asked.answer(DERIVE_DISTANCE_MODEL, author, (&first, &second), &parts, UnitCode::Metre)?;
     if used.is_some() {
         answer.assumptions.push(CENTRE);
@@ -343,13 +377,17 @@ pub fn derive_distance_model(
         answer.assumptions.push(NO_TILT);
     }
     if let Some(apart) = between_planes {
-        // Over the ten millimetres that the points of the next measurement may lie elsewhere.
-        let change = apart * 0.01;
+        answer.assumptions.push(AT_FIRST);
+        // Over the ten millimetres that the points of the next measurement may lie elsewhere, or between the two
+        // places where the two planes were measured.
+        let over = if lever > 0.01 { lever } else { 0.01 };
+        let change = apart * over;
         if change > u {
             answer.doubts.push(format!(
-                "The planes are {apart:.2e} rad apart, so their distance changes by {change:.1e} m over 10 mm, more than \
-                 its standard uncertainty. It is that at the centre of the points of the first plane, and other points \
-                 give another one."
+                "The planes are {apart:.2e} rad apart, so their distance changes by {change:.1e} m over {:.0} mm, more \
+                 than its standard uncertainty. It is that at the centre of the points of the first plane, and other \
+                 points give another one, also those of the second plane.",
+                over * 1e3
             ));
         }
     }
@@ -390,7 +428,7 @@ pub fn derive_angle_model(
     let parts = [part(FIRST, t_first, 1.0), part(SECOND, t_second, -1.0)];
     let mut answer = asked.answer(DERIVE_ANGLE_MODEL, author, (&first, &second), &parts, UnitCode::Radian)?;
     if square {
-        answer.assumptions.push(THROUGH);
+        answer.doubts.push(THROUGH.to_owned());
     }
     answer.numbers = vec![("angle", angle), ("u_angle", u)];
     Ok(answer)

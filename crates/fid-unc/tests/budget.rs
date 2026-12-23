@@ -165,6 +165,22 @@ fn what_is_in_force_stands_beside_it() {
     assert_eq!(get(&got, "in_force_is_this"), &CValue::Bool(false));
     let table = printed(&w, "table");
     assert!(table.contains("in force now: U = 5.00 um, k = 2 (DECLARED, by alice)"), "{table}");
+    // Of an agent and of a script it says so, in both forms.
+    for (kind, words) in [
+        (fid_kunc::PrincipalKind::Agent, "by alice, an agent"),
+        (fid_kunc::PrincipalKind::Script, "by alice, a script"),
+    ] {
+        let mut other = sum();
+        other.declare("5");
+        let mut parts = other.declarations.get("C-1").unwrap().statement.to_parts();
+        (parts.provenance.principal_kind, parts.provenance.proposal) = (Some(kind), true);
+        other.declarations = Default::default();
+        other.statement = Some(fid_kunc::UncertaintyStatement::new(parts).unwrap());
+        for format in ["table", "csv"] {
+            let printed = printed(&other, format);
+            assert!(printed.contains(words), "{printed}");
+        }
+    }
     // The largest one of before and the warning are in it as well.
     w.declare("0.1");
     let (got, table, csv) = (show(&w), printed(&w, "table"), printed(&w, "csv"));
@@ -232,4 +248,92 @@ fn refusals() {
     let mut w = sum();
     w.cancelled = Box::new(|| true);
     assert_eq!(w.call(SHOW_BUDGET, &[("result", s("R-1"))]).unwrap_err(), PropagateError::Cancelled);
+}
+
+/// Every column and every line has its own number: a factor of 2, an angle with an arm, and a model that is not at the
+/// measured value.
+#[test]
+fn no_number_stands_in_the_place_of_another() {
+    use fid_kunc::contrib::linear::{LinearParams, Term};
+    let rad = |value| Quantity { value, unit: UnitCode::Radian };
+    let q = |value| Quantity { value, unit: M };
+    let turn = Distribution::normal(rad(0.0), rad(5e-6)).unwrap();
+    let tri = Distribution::tri(q(-1e-7), q(1e-7), q(0.0)).unwrap();
+    let mut parts = budget(&[("a", "length", normal(0.0, 3e-7, M)), ("t", "angle", turn), ("w", "length", tri)]);
+    let term = |port: &str, unit, factor| Term { port: port.into(), unit, factor };
+    let terms = vec![term("a", M, 2.0), term("t", UnitCode::Radian, 0.2), term("w", M, 1.0)];
+    parts.operators[0].params = LinearParams::new(terms, M).unwrap().to_json();
+    let w = World::new(parts, &["a"]);
+    let u_c = (0.36 + 1.0 + 0.01 / 6.0_f64).sqrt() * 1e-6;
+    let csv = printed(&w, "csv");
+    let row = |name: &str| csv.lines().map(|l| l.split(',').collect::<Vec<_>>()).find(|l| l[1] == name).unwrap();
+    let is =
+        |text: &str, want: f64| assert!((text.parse::<f64>().unwrap() / want - 1.0).abs() < 1e-12, "{text} {want}");
+    let (a, t, shape) = (row("a"), row("t"), row("w"));
+    (is(a[4], 3e-7), is(a[8], 2.0), is(a[9], 6e-7), is(a[10], 0.36e-12 / (u_c * u_c)));
+    (is(t[4], 5e-6), is(t[8], 0.2), is(t[9], 1e-6), is(t[10], 1e-12 / (u_c * u_c)));
+    assert_eq!(shape[5], "triangular");
+    (is(row("u_c")[2], u_c), is(row("k")[2], 2.0), is(row("U")[2], 2.0 * u_c));
+    (is(row("measured value")[2], 0.010004), is(row("model value")[2], 0.020008));
+    let table = printed(&w, "table");
+    let line = |start: &str| table.lines().find(|l| l.starts_with(start)).unwrap().to_owned();
+    for (start, parts) in [
+        ("t ", &["5.00 urad", "0.200 um/urad", "1.00 um"][..]),
+        ("a ", &["0.300 um", " 2.00 ", "0.600 um"]),
+        ("w ", &["triangular"]),
+        ("value of the model", &["20.008"]),
+        ("held back by", &["value_differs"]),
+        ("u_c = 1.17 um", &["U = 2.33 um"]),
+    ] {
+        assert!(parts.iter().all(|p| line(start).contains(p)), "{start}\n{table}");
+    }
+}
+
+/// Two inputs that cancel each other are not what matters, however large they are.
+#[test]
+fn the_largest_share_stands_first() {
+    let mut parts = budget(&[
+        ("a", "length", normal(0.0, 4e-6, M)),
+        ("b", "length", normal(0.0, 4e-6, M)),
+        ("c", "length", normal(0.0, 3e-7, M)),
+    ]);
+    let matrix = vec![vec![1.0, -0.999], vec![-0.999, 1.0]];
+    parts.correlations.push(CorrelationGroup { inputs: vec!["a".into(), "b".into()], matrix });
+    let got = show(&World::new(parts, &["a"]));
+    assert_eq!(ids(&got), ["c", "a", "b"]);
+    assert!(number(inputs(&got)[0], "share") > 0.7);
+}
+
+/// Each thing that a statement was made from has to be the same for it to be this one.
+#[test]
+fn a_statement_of_something_else_is_not_this_one() {
+    let mut w = sum();
+    let auto = w.call(PROPAGATE_AUTO, &[("result", s("R-1")), ("seed", CValue::Num(1.0))]).unwrap();
+    let digest = text(&auto, "statement_digest");
+    w.call(PROPAGATE_COMMIT, &[("result", s("R-1")), ("seed", CValue::Num(1.0)), ("statement", s(&digest))]).unwrap();
+    let own = w.committed.borrow().0[0].statement.clone();
+    type Change = fn(&mut fid_kunc::StatementParts);
+    let changes: [Change; 4] = [
+        |_| {},
+        |p| p.binding = Some("binding-2".into()),
+        |p| p.model.as_mut().unwrap().digest = fid_types::Digest::from_bytes([7; 32]),
+        |p| p.u_std = p.u_std.map(|u| u * 1.0000001),
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut parts = own.to_parts();
+        change(&mut parts);
+        w.statement = Some(fid_kunc::UncertaintyStatement::new(parts).unwrap());
+        assert_eq!(get(&show(&w), "in_force_is_this"), &CValue::Bool(i == 0), "{i}");
+    }
+}
+
+/// `csv-semicolon`: a decimal comma in the numbers and nowhere else.
+#[test]
+fn a_spreadsheet_with_a_decimal_comma_has_a_form_of_its_own() {
+    let w = sum();
+    let (point, comma) = (printed(&w, "csv"), printed(&w, "csv-semicolon"));
+    let a = comma.lines().map(|l| l.split(';').collect::<Vec<_>>()).find(|l| l[1] == "a").unwrap();
+    assert_eq!((a.len(), a[2], a[3], a[4], a[7]), (11, "0,010004", "si:m", "3e-7", "C-1"));
+    assert_eq!(point.lines().count(), comma.lines().count());
+    assert!(comma.contains("um:test@1.0.0") && comma.lines().all(|l| l.starts_with(char::is_alphabetic)));
 }
