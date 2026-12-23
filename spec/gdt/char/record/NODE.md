@@ -88,6 +88,12 @@ Synthetic JSON inputs and a UNC decision-rule stub defined in the test module; C
 
 ## Open questions
 
+- **False CONFORMS outside the assumptions (counted 2026-12-23).** `check.decide_result@1` works out the whole surface from its points under stated assumptions: between the points a face only leans, bows and twists, and a bore has no more than the stated number of waves and only taper and barrel. The search in `crates/fid-gdt/tests/conform/search.rs` makes synthetic parts with known shape. Counted with random numbers that were not used to work out the rule (`FID_SEED=4`):
+  - Within the assumptions, 120,000 parts: no false CONFORMS or NONCONFORMS, and no good part held back by the rule `points_not_smooth`.
+  - Beyond them, 120,000 parts of which 32,304 are bad: 69 false CONFORMS (50 with a dent, 16 with more waves, 3 of the third degree). The rule holds back 82 more, which passed before it. A stated size that is too small, tilted cuts and errors that lean gave none.
+  - In 53 of the 69, the best surface by least squares is within the stated error of every point, so the points do not show the fault. In 14 it is not, but the least error that the rule finds, less the terms of the second order that the calculation leaves out, is. In the last 2 the stated error of a point is 0 and 0.005 um, and what the points show (0.21 and 0.03 um) is hidden by those terms.
+  - The price: 5,145 good parts beyond the assumptions have no verdict because of the rule, more than half of those that passed before it. They have a dent, a wave or a cubic shape too, only within the tolerance.
+  - The decision names its assumptions in `holds_if`, and whoever shows the outcome shows them beside it. More points are the only help against a dent that no point lies in.
 - **Built flag taken back.** `fid` keeps one result of a whole run: it has no direct readings, no voiding and no result of a stage, which AC-8 to AC-10 ask for, and AC-6 needs a result, for which a person has to adopt the rules (D-072).
 - **Revise for D-035 (accepted 2026-11-17):** the ResultRecord **types** move to an L0 schema crate that every layer may use; this node keeps assembly and validation logic.
 - The exact sealed-type mechanism depends on how `UNC.DEC` exposes decisions; if it exposes a plain struct, this leaf needs a constructor token from UNC instead.
