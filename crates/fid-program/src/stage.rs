@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 102] = [
+const NEVER: [&str; 95] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -88,12 +88,7 @@ const NEVER: [&str; 102] = [
     "rdl.freeze_release",
     "rdl.run_suite",
     "registry.diff_manifests",
-    "report.export_csv",
-    "report.export_html",
-    "report.export_pdf",
-    "report.export_spreadsheet",
     "report.generate_ppap",
-    "report.generate_report",
     "request.file_request",
     "request.list_requests",
     "request.reject_request",
@@ -112,8 +107,6 @@ const NEVER: [&str; 102] = [
     "unc.import_instrument_model",
     "unc.propagate_auto",
     "unc.propagate_commit",
-    "unc.propagate_lpu",
-    "unc.propagate_mcm",
     "unc.show_statement",
     "unc.validate_model",
     "view.highlight",
@@ -129,7 +122,7 @@ const NEVER: [&str; 102] = [
 ];
 
 /// Commands that keep to the active stage in one form.
-pub const CONDITIONAL: [&str; 17] = [
+pub const CONDITIONAL: [&str; 22] = [
     "align.delete_alignment@1",
     "align.run_bestfit@1",
     "align.run_pick_pairs@1",
@@ -144,6 +137,11 @@ pub const CONDITIONAL: [&str; 17] = [
     "migrate.fill_form@1",
     "project.list_elements@1",
     "report.apply_template@1",
+    "report.export_csv@1",
+    "report.export_html@1",
+    "report.export_pdf@1",
+    "report.export_spreadsheet@1",
+    "report.generate_report@1",
     "report.save_style@1",
     "report.set_block_style@1",
     "report.show_template@1",
@@ -152,7 +150,7 @@ pub const CONDITIONAL: [&str; 17] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 159] = [
+pub const ALLOWED: [&str; 161] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -303,6 +301,8 @@ pub const ALLOWED: [&str; 159] = [
     "unc.bind_model@1",
     "unc.declare_uncertainty@1",
     "unc.list_contributor@1",
+    "unc.propagate_lpu@1",
+    "unc.propagate_mcm@1",
     "unc.show_contributor@1",
     "unc.show_instrument_model@1",
     "unc.show_model@1",
@@ -323,11 +323,6 @@ pub fn is_known(command: &str) -> bool {
     let name = command.split('@').next().unwrap_or_default();
     [&STAGE_COMMANDS[..], &NEVER].iter().any(|list| list.contains(&name))
         || [&CONDITIONAL[..], &ALLOWED].iter().any(|list| list.contains(&command))
-}
-
-/// Whether no program may hold the command `id`, named without its major.
-pub fn is_never(id: &str) -> bool {
-    NEVER.contains(&id)
 }
 
 /// An argument as far as it is known.
@@ -356,6 +351,14 @@ fn by_index(v: &CValue) -> bool {
     }
 }
 
+/// Whether no program may run the command `id`, given without its major version.
+pub fn is_never(id: &str) -> bool {
+    NEVER.contains(&id)
+}
+
+/// Commands that change only what a window shows. A person clicks them while recording; they are no step.
+pub const VIEW_ONLY: [&str; 3] = ["view.set_clip", "view.set_transparency", "view.set_visibility"];
+
 /// Why `command` with these arguments does not keep to the active stage; `None` when it does, or
 /// when an expression decides it. Of a command that nobody has looked at it knows nothing
 /// ([`is_known`]).
@@ -374,11 +377,27 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
     let range = |name: &str| matches!(arg(name), Given::Value(CValue::Str(s)) if s.contains(".."));
     let counted = |name: &str| matches!(arg(name), Given::Value(v) if by_index(v));
     let missing = |name: &str| matches!(arg(name), Given::Missing | Given::Value(CValue::Null));
+    let set = |name: &str| matches!(arg(name), Given::Value(CValue::Bool(true)));
     match command {
         "export.results_aqdef" | "export.results_piweb" if range("stages") => Some("stages names one stage, no range"),
         "migrate.check_form_map" | "migrate.fill_form" if !is("run", ACTIVE) => Some("run must be active"),
         "project.list_elements" if !is("state", "current") => Some("state must be current"),
         "report.apply_template" | "report.show_template" if missing("version") => Some("version must be given"),
+        "report.export_csv" | "report.export_html" | "report.export_pdf" | "report.export_spreadsheet" => {
+            let digest = |v: &CValue| matches!(v, CValue::Str(s) if s.starts_with("sha256:"));
+            if matches!(arg("resolved"), Given::Value(v) if digest(v)) {
+                Some("resolved must be the ID of a report: a digest is the report of one part")
+            } else if set("overwrite") {
+                Some("a run never replaces a file, so overwrite must not be set")
+            } else if set("preview") {
+                Some("preview writes no file, so the run would end without the report")
+            } else {
+                None
+            }
+        }
+        "report.generate_report" if ["head", "runs", "stages"].iter().any(|p| !missing(p)) => {
+            Some("a report in a run shows the part of the run, so head, runs and stages must not be given")
+        }
         "report.save_style" | "report.set_block_style" if missing("report") => Some("report must be given"),
         "align.run_bestfit" if COUNTED.iter().any(|p| !missing(p)) => Some(COUNTS),
         "align.run_prealign" if !missing("roi") => Some(COUNTS),
@@ -478,11 +497,26 @@ mod tests {
             ("report.apply_template", "version", "2", None),
             ("report.show_template", "version", "2", None),
             ("report.set_block_style", "report", "r", None),
+            ("report.export_pdf", "resolved", "r", Some("sha256:00")),
+            ("report.export_csv", "resolved", "r", Some("sha256:00")),
             ("align.delete_alignment", "mode", "reject", Some("cascade")),
             ("align.delete_alignment", "mode", "reject", Some("re_parent")),
         ] {
             assert!(is(command, name, Some(good)) && !is(command, name, bad), "{command} {bad:?}");
             assert!(unbound(command, &|_: &str| Given::Later).is_none(), "{command}: the run decides");
+        }
+        // A report shows the part of the run, and no run replaces the report of an earlier one.
+        for (command, name) in [
+            ("report.export_html", "overwrite"),
+            ("report.export_spreadsheet", "preview"),
+            ("report.generate_report", "stages"),
+            ("report.generate_report", "head"),
+        ] {
+            let yes = CValue::Bool(true);
+            let is = |v: Option<&'static str>| {
+                unbound(command, &|n: &str| if v == Some(n) { Given::Value(&yes) } else { Given::Missing })
+            };
+            assert!(is(Some(name)).is_some() && is(None).is_none(), "{command} {name}");
         }
         assert!(is("align.delete_alignment", "mode", None) && is("fit.ls_plane", "element", None));
     }

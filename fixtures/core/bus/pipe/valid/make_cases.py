@@ -1116,6 +1116,7 @@ REAL_CASES = [
     ("list_params_bad_state", "request.list_requests@1", "params", {"state": "open"}),
     ("list_params_extra", "request.list_requests@1", "params", {"state": "pending", "x": 1}),
     ("list_result_empty", "request.list_requests@1", "result", {"requests": []}),
+    ("list_result_hidden", "request.list_requests@1", "result", {"not_shown": 2, "requests": []}),
     ("list_result_record", "request.list_requests@1", "result", {"requests": [REC]}),
     (
         "list_result_resolved",

@@ -14,6 +14,7 @@
 
 use crate::compose::RECORD_STREAM;
 use crate::programs::meta_of;
+use crate::requests::{about, Requests};
 use fid_bus::error::{BusError, Detail, InternalReason};
 use fid_bus::pipeline::journal_error;
 use fid_canon::{CValue, Digest as EntryDigest};
@@ -45,6 +46,8 @@ struct Read {
     at: Option<(u64, EntryDigest)>,
     metas: Arc<BTreeMap<Digest, EntryMeta>>,
     runs: Arc<BTreeMap<Uuid7, RunRecord>>,
+    /// What was asked of a person; the error of the first entry that does not follow from the others.
+    requests: Result<Arc<Requests>, BusError>,
     branches: Option<Branches>,
     tree: Option<UndoTree>,
     /// The identities in each command that is not a run's own.
@@ -107,6 +110,11 @@ impl Seen {
         self.with(|r| Arc::clone(&r.runs))
     }
 
+    /// The requests of the project, on whichever branch they were filed.
+    pub(crate) fn requests(&self) -> Result<Arc<Requests>, BusError> {
+        self.with(|r| r.requests.clone())?
+    }
+
     /// The branch table; `None` when only a full read can say what is wrong with it.
     pub(crate) fn branches(&self) -> Option<Branches> {
         self.with(|r| r.branches.clone()).ok().flatten()
@@ -146,6 +154,7 @@ impl Read {
             at: None,
             metas: Arc::default(),
             runs: Arc::default(),
+            requests: Ok(Arc::default()),
             branches: Some(Branches::genesis(Digest::from_bytes(GENESIS_PREV.0))),
             tree: Some(UndoTree::new()),
             named: BTreeMap::new(),
@@ -188,6 +197,12 @@ impl Read {
                 self.named.insert(hash, own);
             }
             Arc::make_mut(&mut self.metas).insert(hash, meta);
+            if let Ok(book) = &mut self.requests {
+                // A copy is made only while somebody holds the book as it was.
+                if let Err(e) = about(e).map_or(Ok(()), |_| Arc::make_mut(book).note(e)) {
+                    self.requests = Err(e);
+                }
+            }
         }
         let tree = self.tree.take().filter(|_| e.header.seq <= MAX_TREE_ENTRIES);
         self.tree = tree.and_then(|mut tree| {
