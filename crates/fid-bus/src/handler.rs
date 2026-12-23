@@ -177,6 +177,12 @@ pub trait StateView {
     }
     /// The entity with this ID, if it exists.
     fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>>;
+    /// Whether `id` is an element of the project, of whatever type: `x-ref: element` accepts it. The kind
+    /// of an element is its type (`PointSet`), and the result of a scan command has no entity at all, so
+    /// neither says it.
+    fn is_element(&self, _id: &EntityId) -> bool {
+        false
+    }
     /// The hash of the branch head the call runs against.
     fn head(&self) -> Digest;
     /// The value of a project setting, if set.
