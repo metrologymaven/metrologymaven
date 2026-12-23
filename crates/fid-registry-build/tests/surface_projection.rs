@@ -8,10 +8,10 @@
 
 use fid_bus::policy::projection::mcp_projection;
 use fid_canon::{digest, to_canonical_bytes, CValue};
-use fid_registry::RESERVED_COMMANDS;
 use fid_registry::{
     is_reserved_command, CommandDef, FsEffect, Network, Projection as Declared, SideEffect as C, Surface,
 };
+use fid_registry::{Does, RESERVED_COMMANDS};
 use fid_registry_build::{build_workspace, test_support, workspace_catalogue};
 use fid_surface::hints::{is_additive, ADDITIVE, LEAVES_A_TRACE};
 use fid_surface::roots::is_root_config;
@@ -169,14 +169,33 @@ fn no_hint_understates_what_a_command_does() {
         let trace = LEAVES_A_TRACE.contains(&id.as_str());
         let changes = !matches!(d.side_effect, C::R0 | C::R1)
             || !d.effects.is_empty()
-            || d.fs_effect == FsEffect::WriteRoot
+            || d.all_it_does().contains(&Does::WriteFiles)
             || trace;
         assert_eq!(h.read_only, !changes, "{id}: read only");
         assert!(!(h.read_only && h.destructive), "{id}: both read only and destructive");
         assert_eq!(h.destructive, changes && !is_additive(&id) && !trace, "{id}: destructive");
-        let outside = d.network != Network::None || matches!(d.side_effect, C::X1 | C::D1 | C::I1 | C::M1);
+        let outside =
+            d.all_it_does().contains(&Does::LeavesComputer) || matches!(d.side_effect, C::X1 | C::D1 | C::I1 | C::M1);
         assert_eq!(h.open_world, outside, "{id}: leaves the computer");
     }
+}
+
+/// What a command declares in `does` counts, whatever its class and its lists say.
+#[test]
+fn what_a_command_declares_to_do_makes_its_hints_stronger() {
+    let defs: Vec<CommandDef> = all().into_iter().map(|(d, _)| d).collect();
+    let hints = |id: &str, does: &[Does]| {
+        let mut d = defs.iter().find(|d| d.id == id).unwrap().clone();
+        d.does = d.all_it_does().into_iter().chain(does.iter().copied()).collect();
+        let h = project(&manifest_of(&[d])).unwrap().commands[0].hints;
+        (h.read_only, h.destructive, h.open_world)
+    };
+    let (adds, reads) = ("project.create_group", "project.list_elements");
+    assert_eq!((hints(adds, &[]), hints(reads, &[])), ((false, false, false), (true, false, false)));
+    assert_eq!(hints(reads, &[Does::ReadFiles]), (true, false, false));
+    assert_eq!(hints(adds, &[Does::WriteFiles]), (false, true, false));
+    assert_eq!(hints(reads, &[Does::ReadFiles, Does::WriteFiles]), (false, true, false));
+    assert_eq!(hints(reads, &[Does::LeavesComputer]), (true, false, true));
 }
 
 /// The list of commands that only add something holds commands that exist, that change a working

@@ -53,7 +53,7 @@ pub const REQ001_FIELDS: [&str; 7] =
     ["id", "major", "params_schema", "result_schema", "side_effect", "mcp_projection", "determinism"];
 
 /// Fields of the DEF record that may be absent (they have defaults or are conditional).
-const OPTIONAL_FIELDS: [&str; 4] = ["human_only", "network", "web_note", "cli_bare"];
+const OPTIONAL_FIELDS: [&str; 5] = ["human_only", "network", "does", "web_note", "cli_bare"];
 
 /// JSON Schema type names.
 pub(crate) const TYPES: [&str; 7] = ["array", "boolean", "integer", "null", "number", "object", "string"];

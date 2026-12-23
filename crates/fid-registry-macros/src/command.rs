@@ -34,7 +34,7 @@ const REQUIRED: [&str; 16] = [
 ];
 
 /// Fields with a default (CORE.REG.DEF.FIELD), plus the optional type cross-checks.
-const OPTIONAL: [&str; 6] = ["human_only", "network", "web_note", "cli_bare", "params", "result"];
+const OPTIONAL: [&str; 7] = ["human_only", "network", "does", "web_note", "cli_bare", "params", "result"];
 
 /// Largest declared precondition step bound (`fid_registry::def::MAX_PRECONDITION_BOUND`).
 const MAX_BOUND: u32 = 1_000_000;
@@ -65,6 +65,7 @@ struct Args {
     web: Option<Ident>,
     human_only: Option<LitBool>,
     network: Option<Ident>,
+    does: Option<Vec<Ident>>,
     web_note: Option<Expr>,
     cli_bare: Option<LitBool>,
     params: Option<Type>,
@@ -149,6 +150,7 @@ fn parse_args(tokens: TokenStream) -> syn::Result<Args> {
             "undo" => a.undo = Some(v.parse()?),
             "web" => a.web = Some(v.parse()?),
             "network" => a.network = Some(v.parse()?),
+            "does" => a.does = Some(list(v, |s| s.parse::<Ident>())?),
             "human_only" => a.human_only = Some(v.parse()?),
             "cli_bare" => a.cli_bare = Some(v.parse()?),
             "web_note" => a.web_note = Some(v.parse()?),
@@ -343,6 +345,7 @@ pub fn expand_command(args: TokenStream, item: TokenStream) -> syn::Result<Token
         })
     });
     let exposure = args.exposure.iter().flatten().map(|s| quote_spanned! { s.span()=> #rt::Surface::#s });
+    let does = args.does.iter().flatten().map(|d| quote_spanned! { d.span()=> #rt::Does::#d });
     let lifecycle = args.lifecycle.iter().flatten().map(|(k, v)| {
         let k = k.unraw().to_string();
         quote_spanned! { v.span()=> (#rt::string(#k), #rt::text(&(#v))) }
@@ -384,6 +387,7 @@ pub fn expand_command(args: TokenStream, item: TokenStream) -> syn::Result<Token
                     lifecycle: [#(#lifecycle),*].into_iter().collect(),
                     human_only: #human_only,
                     network: #network,
+                    does: [#(#does),*].into_iter().collect(),
                     web: #web,
                     web_note: #web_note,
                     cli_bare: #cli_bare,
