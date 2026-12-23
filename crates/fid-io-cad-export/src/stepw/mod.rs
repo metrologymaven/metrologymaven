@@ -220,6 +220,7 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
         "elements".into(),
         Obj(BTreeMap::from([
             ("type".into(), Str("array".into())),
+            ("description".into(), Str("The elements to export.".into())),
             (
                 "items".into(),
                 Obj(BTreeMap::from([
@@ -235,10 +236,10 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
         "unit".into(),
         Obj(BTreeMap::from([
             ("type".into(), Str("string".into())),
+            ("description".into(), Str("The unit of the numbers in the file, which says it.".into())),
             ("enum".into(), Arr(["mm", "m", "inch"].into_iter().map(|s| Str(s.into())).collect())),
         ])),
     );
-    props.insert("frame".into(), prop("string"));
     let described = |schema: CValue, text: &str| match schema {
         Obj(mut o) => {
             o.insert("description".into(), Str(text.into()));
@@ -246,11 +247,15 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
         }
         other => other,
     };
+    let frame = "The coordinate system in which the file has the elements, by its ID (default: that of the project).";
+    props.insert("frame".into(), described(prop("string"), frame));
     let Obj(mut margin) = length() else { return Err(bad()) };
     margin.insert("minimum".into(), Num(0.0));
     props.insert("margin".into(), described(Obj(margin), MARGIN_TEXT));
     props.insert("extents".into(), described(map_of_bounds(length()), EXTENTS_TEXT));
-    props.insert("skip_unsupported".into(), prop("boolean"));
+    let skip = "Leave out elements that a STEP file cannot hold, and name them in the report. Without this they are \
+                a refusal.";
+    props.insert("skip_unsupported".into(), described(prop("boolean"), skip));
     // A quantity that is a plain number means metres on the bus, whatever `unit` says. Both lengths
     // are refused in that form: these see the value as it was entered.
     let only = |key: &str, schema: CValue| {
@@ -261,6 +266,13 @@ pub fn command_defs() -> std::result::Result<Vec<fid_registry::CommandDef>, fid_
         ("extents".to_string(), only("extents", map_of_bounds(prop("object")))),
     ]);
     schema.insert("dependentSchemas".into(), Obj(entered));
+    let example = [
+        ("elements", Arr(vec![Str("ELEMENT_ID".into())])),
+        ("target", Str("root:out/part.step".into())),
+        ("unit", Str("mm".into())),
+    ];
+    let example = Obj(example.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    schema.insert("examples".into(), Arr(vec![example]));
     schema.insert("required".into(), Arr(["elements", "unit", "target"].into_iter().map(|s| Str(s.into())).collect()));
     Ok(vec![def])
 }

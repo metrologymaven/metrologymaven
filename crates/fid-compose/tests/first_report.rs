@@ -790,7 +790,7 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     assert!(!last.contains("utdated") && !last.contains("OUTDATED"), "{last}");
 }
 
-/// The mesh `3mf-1-0` of a wedge and the points `scan` on it. Gives the ID of the points.
+/// The mesh `wedge`, named after its file, and the points `scan` on it. Gives the ID of the points.
 fn wedge(pc: &Computer) -> String {
     let wedge = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/bfit/icp/wedge.3mf");
     std::fs::copy(wedge, pc.base.join("in/wedge.3mf")).unwrap();
@@ -818,7 +818,7 @@ fn elements(pc: &Computer) -> Vec<String> {
 }
 
 const FIT: [&str; 8] =
-    ["align", "run-bestfit", "--measured", "scan", "--reference", "3mf-1-0", "--metric", "point_to_plane"];
+    ["align", "run-bestfit", "--measured", "scan", "--reference", "wedge", "--metric", "point_to_plane"];
 
 /// Imported values are in no alignment of the project, also when it has a best fit.
 #[test]
