@@ -1012,6 +1012,11 @@ impl HostTransport {
         self.project.as_mut().map_or(Ok(()), |project| project.checkpoint().map(|_| ()))
     }
 
+    /// Whether the project is damaged and only its history can be read.
+    pub(crate) fn is_unreadable(&self) -> bool {
+        self.warnings.is_unreadable()
+    }
+
     /// Whether the last commits of the project are lost with the log of its database.
     pub(crate) fn log_lost(&self) -> bool {
         self.warnings.log_lost()

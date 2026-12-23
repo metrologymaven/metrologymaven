@@ -300,3 +300,57 @@ fn a_program_with_files_replays_without_them() {
     }
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// Every file of a folder with its size and its time.
+fn files(dir: &Path, out: &mut BTreeMap<std::path::PathBuf, (u64, std::time::SystemTime)>) {
+    for e in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+        let (path, of) = (e.path(), e.metadata().unwrap());
+        if of.is_dir() {
+            files(&path, out);
+        } else {
+            out.insert(path, (of.len(), of.modified().unwrap()));
+        }
+    }
+}
+
+/// `program.check` reads a file and writes nothing: neither in a project that is open for writing, nor for a
+/// reader beside its writer, nor in one below a root for reading.
+#[test]
+fn a_check_of_a_file_leaves_no_copy() {
+    let base = temp_dir("replay-check");
+    new_project(&base);
+    let mut t = open(&base, false);
+    record(&mut t);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    let id = "0190d000-0000-7000-8000-000000000001";
+    let blobs = |of: &str| {
+        let mut out = BTreeMap::new();
+        files(&base.join(of).join("blobs"), &mut out);
+        out
+    };
+    let check = |t: &mut Track, name: &str| {
+        std::fs::write(base.join("in/mine.json"), written(id, name)).unwrap();
+        let checked = send(t, "program.check@1", obj(&[("program", s("root:in/mine.json"))]));
+        assert_eq!(checked.outcome, Outcome::Computed, "{checked:?}");
+    };
+    let before = blobs("p");
+    check(&mut t, "a");
+    assert_eq!(blobs("p"), before);
+    let reader = |handle: &str| {
+        let mut h = host(plain_host(), PortKind::Cli, both_roots(&base));
+        h.open_project(ProjectRef::Handle(handle.to_owned()), OpenMode::Read).unwrap();
+        tracker(h.into_transport())
+    };
+    check(&mut reader("root:work/p"), "b");
+    assert_eq!(blobs("p"), before);
+    done(send(&mut t, "project.close_project@1", obj(&[])));
+    drop(t);
+    std::fs::rename(base.join("p"), base.join("in/p")).unwrap();
+    let mut all = BTreeMap::new();
+    files(&base.join("in/p"), &mut all);
+    check(&mut reader("root:in/p"), "c");
+    let mut now = BTreeMap::new();
+    files(&base.join("in/p"), &mut now);
+    assert_eq!(now, all);
+    std::fs::remove_dir_all(&base).unwrap();
+}

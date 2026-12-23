@@ -49,15 +49,22 @@ struct Client {
 
 impl Client {
     fn start(base: &Path, args: &[&str]) -> Client {
-        let mut client = Client::without_handshake(base, args);
+        Client::with(agent(base, &options(args).agent_name), args)
+    }
+
+    fn with(host: InProcessHost, args: &[&str]) -> Client {
+        let mut client = Client::served(host, args);
         client.init = client.ask("initialize", r#"{"clientInfo":{"name":"human:root","version":"1"}}"#);
         client.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
         client
     }
 
     fn without_handshake(base: &Path, args: &[&str]) -> Client {
+        Client::served(agent(base, &options(args).agent_name), args)
+    }
+
+    fn served(host: InProcessHost, args: &[&str]) -> Client {
         let options = options(args);
-        let host = agent(base, &options.agent_name);
         let (input, to) = std::io::pipe().unwrap();
         let (from, mut output) = std::io::pipe().unwrap();
         let (input, stop) = stoppable(input).unwrap();
@@ -269,6 +276,38 @@ fn a_damaged_project_can_be_checked_by_an_agent() {
     assert!(message(&write).contains("damaged"), "{write:?}");
     c.end().unwrap();
     assert_eq!(journal_headers(&dir).len(), before);
+}
+
+/// REQ-AUTO.MCP.SESS-019: the same for a copy below a root for reading, whose history can be listed although its end
+/// is lost. The list says it as well.
+#[test]
+fn an_agent_is_told_of_a_damaged_copy_for_reading() {
+    let base = temp_dir("mcp-damaged-copy");
+    let dir = min_project(&base);
+    let (location, lock) = fid_store::ProjectLocation::open(&dir, OpenMode::Write).unwrap();
+    let db = fid_store::schema::open_write(&location, &lock.unwrap()).unwrap();
+    db.connection()
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF; DROP TRIGGER entries_no_delete; \
+             DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries); \
+             CREATE TRIGGER entries_no_delete BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'append_only'); END;",
+        )
+        .unwrap();
+    drop(db);
+    let root =
+        CValue::Arr(vec![obj(&[("id", s("copies")), ("kind", s("import")), ("path", s(base.to_str().unwrap()))])]);
+    let roots = fid_bus::policy::fs::Roots::from_value(&root).unwrap();
+    let mut c = Client::with(
+        InProcessHost::with_agent(plain_host(), "claude", roots, Composition::workspace().unwrap()).unwrap(),
+        &["--headless", "--project", "root:copies/min.fid"],
+    );
+    let told = text_at(&c.init, &["instructions"]).unwrap();
+    assert!(told.contains("The project of this session is damaged"), "{told}");
+    let listed = c.run("journal.list_entries@1", "{}");
+    assert_eq!(listed.outcome, Outcome::Computed, "{listed:?}");
+    let CValue::Obj(result) = listed.result.unwrap() else { panic!() };
+    assert!(result.contains_key("incomplete"), "{result:?}");
+    c.end().unwrap();
 }
 
 /// REQ-AUTO.MCP.SESS-019: an agent is told that the last changes of its project are lost, and of a sound project

@@ -27,7 +27,6 @@ use fid_journal::{parse_digest, EntryHeader, GENESIS_PREV};
 use fid_journal_cmd::{register_history, HistorySource};
 use fid_project::lifecycle::{IdentityReader, JournalEntry, PROJECT_COPIED_FROM, PROJECT_IDENTIFIED};
 use fid_project::Uuid;
-use fid_registry::{CommandDef, SideEffect};
 use fid_store::Store;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -214,7 +213,8 @@ impl Composition {
                 set.register(def.clone(), Box::new(Refused(Arc::clone(&reason))))?;
             }
         }
-        crate::observe::watch(&mut set, &[]);
+        crate::observe::watch(&mut set, &[], &|id| self.only_reads(id));
+        self.warnings().unreadable();
         let router = router_for(WORKING_BRANCH, None)?;
         let activity = ActivityLog::nowhere(self.manifests);
         let bus = self.bus(set, Arc::new(NoProjectJournal), None, router, activity)?;
@@ -602,11 +602,10 @@ pub(super) fn on_the_rest(set: &mut HandlerSet, left: &Arc<Left>) {
 
 /// Refuses every command of `set` that writes, but the one that accepts a loss: any other entry takes the place of
 /// the first lost one, and then nothing shows any more that there was one.
-pub(super) fn only_accepts_the_loss(set: &mut HandlerSet, defs: &BTreeMap<String, CommandDef>) {
+pub(super) fn only_accepts_the_loss(set: &mut HandlerSet, reads: &dyn Fn(&str) -> bool) {
     let accepts = format!("{}@1", fid_journal::verify::loss::ACCEPT_LOSS);
     set.wrap(&|id, handler| {
-        let reads = defs.get(id).is_some_and(|d| matches!(d.side_effect, SideEffect::R0 | SideEffect::R1));
-        if reads || id == accepts {
+        if reads(id) || id == accepts {
             return handler;
         }
         Arc::new(CoversTheLoss)
