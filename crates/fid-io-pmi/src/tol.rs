@@ -5,7 +5,7 @@
 //! made by [`MappedTolerance::characteristic`], which takes the answers to what the file does not
 //! say. The tables are provisional ([`INTERPRETATION`]).
 
-use crate::callouts::{self, raw};
+use crate::callouts::{self, lines, plain, raw};
 use crate::dat::{own, say, usable, BoxMember, DatMapOut, DatumBox, MappedSystem, ASPECT};
 use crate::dim::{
     authored, charge_texts, entity_id, is_qualifier, joined, model, param, ref_of, refuse, text_of, tie_remarks, types,
@@ -14,7 +14,7 @@ use crate::dim::{
 };
 use crate::read::Meter;
 use crate::texts::FaceTexts;
-use crate::{PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, PmiValue, ValueUnit, INDEX_COST};
+use crate::{PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, PmiText, PmiValue, ValueUnit, INDEX_COST};
 use fid_gdt::chars::dprof::CharId;
 use fid_gdt::chars::model::charac::Item;
 use fid_gdt::chars::model::enums::{ExtentValue, MaterialModifier, ReferencedComponent};
@@ -451,12 +451,17 @@ fn datums_with_texts(graph: &PmiGraph, datums: &DatMapOut, meter: &mut Meter) ->
             out.insert(d.entity);
         }
     }
+    let labels: BTreeSet<&str> = datums.datums.iter().map(|d| d.label.as_str()).collect();
     for s in &datums.systems {
         let parts = s.boxes.iter().flat_map(|b| b.members.iter().map(|m| m.entity).chain([b.entity]));
         let mut any = s.remarks.iter().any(text);
         for n in parts {
             meter.step(1)?;
-            any |= graph.texts.contains_key(&n);
+            let said = |p: &PmiText| {
+                let words = plain(&lines(&p.texts));
+                p.texts.is_empty() || !(words.is_empty() || labels.contains(words.as_str()))
+            };
+            any |= graph.texts.get(&n).is_some_and(|all| all.iter().any(said));
         }
         if any {
             meter.charge(INDEX_COST)?;

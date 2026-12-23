@@ -214,6 +214,10 @@ fn size_sign(rest: &str) -> Option<(&'static str, usize)> {
 fn code(rest: &str) -> Option<(String, &str)> {
     let end = |s: &str| s.find(char::is_whitespace).unwrap_or(s.len());
     let (word, tail) = rest.split_at_checked(end(rest))?;
+    // `45°30'` is read by nobody here.
+    if word.split_once('°').is_some_and(|(_, m)| m.starts_with(|c: char| c.is_ascii_digit())) {
+        return Some((word.to_string(), tail));
+    }
     let number = word.strip_prefix('M').is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()));
     if number {
         // `M3 x 0.5-6g`: the pitch is no size.
@@ -256,6 +260,12 @@ fn tokens(text: &str, frame: bool) -> Vec<Token> {
         }
         if digit(rest) || (c == '.' && digit(after)) {
             let whole = rest.bytes().take_while(u8::is_ascii_digit).count();
+            // `1,250.5`: the comma parts the thousands.
+            let group = rest.get(whole..).and_then(|t| t.strip_prefix(',')).filter(|t| {
+                t.bytes().take_while(u8::is_ascii_digit).count() == 3 && t.get(3..).is_some_and(|t| t.starts_with('.'))
+            });
+            let thousands = group.is_some();
+            let whole = if thousands { whole.saturating_add(4) } else { whole };
             let tail = rest.get(whole..).unwrap_or_default();
             // A decimal comma, but not that of a list.
             let point = tail.strip_prefix('.').or_else(|| tail.strip_prefix(',').filter(|t| digit(t)));
@@ -268,7 +278,11 @@ fn tokens(text: &str, frame: bool) -> Vec<Token> {
                 out.push(Token::Count);
                 rest = x;
             } else if let Some(word) = suffix(tail) {
-                out.push(Token::Number { sign, text: text.replace(',', "."), degrees: false });
+                out.push(Token::Number {
+                    sign,
+                    text: if thousands { text.replace(',', "") } else { text.replace(',', ".") },
+                    degrees: false,
+                });
                 out.push(Token::Word(word.to_string()));
                 rest = tail.get(word.len()..).unwrap_or_default();
             } else if tail.starts_with(is_letter) && !x.is_some_and(digit) {
@@ -278,7 +292,11 @@ fn tokens(text: &str, frame: bool) -> Vec<Token> {
                 rest = tail;
             } else {
                 let tail_after = tail.strip_prefix('°');
-                out.push(Token::Number { sign, text: text.replace(',', "."), degrees: tail_after.is_some() });
+                out.push(Token::Number {
+                    sign,
+                    text: if thousands { text.replace(',', "") } else { text.replace(',', ".") },
+                    degrees: tail_after.is_some(),
+                });
                 rest = tail_after.unwrap_or(tail);
             }
             sign = Sign::None;
@@ -487,8 +505,10 @@ fn dim_remarks(out: &mut DimMapOut, at: (u8, usize)) -> Option<(&mut Vec<Remark>
     }
 }
 
-/// The deviations of an entry, below and above.
-type Deviations = (Option<String>, Option<String>);
+/// A deviation: whether it is below zero, and its number.
+type Deviation = (bool, String);
+/// The deviations of a size in the order of the text. A missing one is zero.
+type Deviations = (Deviation, Option<Deviation>);
 
 /// A size of a callout with what belongs to it.
 #[derive(Debug, Default)]
@@ -502,7 +522,8 @@ struct Entry {
     /// A number that follows with a stroke: a second limit, or a deviation below.
     joined: Option<String>,
     deviations: Option<Deviations>,
-    fit: Option<String>,
+    /// The code of a fit, or those of the hole and the shaft.
+    fit: Vec<String>,
     /// `MAX` (true) or `MIN`.
     side: Option<bool>,
     brackets: bool,
@@ -521,8 +542,11 @@ struct Entries {
 impl Entries {
     /// Gives the last sizes the deviations that follow them. In a stacked callout several sizes
     /// come first and then the deviations of each.
-    fn give(&mut self, deviations: &mut Vec<Deviations>) {
-        let free = self.all.iter_mut().filter(|e| e.deviations.is_none() && e.joined.is_none());
+    fn give(&mut self, deviations: &mut Vec<Deviations>, brackets: bool) {
+        let is_free = |e: &Entry| e.deviations.is_none() && e.joined.is_none();
+        // Outside of brackets they belong to a size outside of brackets, if there is one.
+        let outside = !brackets && self.all.iter().any(|e| is_free(e) && !e.brackets);
+        let free = self.all.iter_mut().filter(|e| is_free(e) && !(outside && e.brackets));
         let mut free: Vec<&mut Entry> = free.collect();
         let from = free.len().saturating_sub(deviations.len());
         self.unknown |= free.len() < deviations.len();
@@ -532,20 +556,55 @@ impl Entries {
         deviations.clear();
     }
 
+    /// Adds a deviation to those that wait for their size.
+    fn deviation(&mut self, open: &mut Vec<Deviations>, new: Deviation) {
+        // `⌀20-0.1-0.2`: what looked like a second limit was the first of two deviations.
+        if let (true, Some(joined)) = (open.is_empty(), self.all.last_mut().and_then(|e| e.joined.take())) {
+            open.push(((true, joined), None));
+        }
+        let waiting = self.all.iter().filter(|e| e.deviations.is_none() && e.joined.is_none()).count();
+        let count = open.len();
+        match open.last_mut() {
+            // Two of one sign are a pair as well, if no other size waits for the second.
+            Some((first, second @ None)) if first.0 != new.0 || waiting <= count => *second = Some(new),
+            _ => open.push((new, None)),
+        }
+    }
+
     fn of(tokens: Vec<Token>) -> Entries {
         let mut out = Entries::default();
         let mut marks: VecDeque<Option<&'static str>> = VecDeque::new();
         let mut open: Vec<Deviations> = Vec::new();
         let (mut brackets, mut parentheses) = (false, false);
-        for t in tokens {
+        let mut before = None;
+        let mut tokens = tokens.into_iter().peekable();
+        while let Some(t) = tokens.next() {
+            // `⌀20 0/-0.1`: a zero with a signed number behind it is a deviation.
+            if t == Token::Symbol('/') && matches!(open.last(), Some((_, None))) {
+                continue;
+            }
+            let after = tokens.peek().is_some_and(|t| match t {
+                Token::Number { sign, .. } => matches!(sign, Sign::Plus | Sign::Minus | Sign::Joined),
+                Token::Symbol('/') => true,
+                _ => false,
+            });
+            let kind = match &t {
+                Token::Number { .. } => Some('0'),
+                Token::Symbol('/') if before == Some('H') => Some('/'),
+                Token::Word(w) if is_fit(w) => Some('H'),
+                _ => None,
+            };
+            let last = std::mem::replace(&mut before, kind);
             match t {
                 Token::Number { sign: Sign::None, text, degrees } => {
                     let zero = text.parse() == Ok(0.0f64);
                     match open.last_mut() {
-                        Some((low @ None, _)) if zero => *low = Some(text),
-                        Some((_, up @ None)) if zero => *up = Some(text),
+                        Some((_, second @ None)) if zero => *second = Some((false, text)),
+                        _ if zero && after && !out.all.is_empty() && marks.is_empty() => {
+                            open.push(((false, text), None))
+                        }
                         _ => {
-                            out.give(&mut open);
+                            out.give(&mut open, brackets);
                             let mark = marks.pop_front();
                             let depth = mark == Some(None);
                             let sign = mark.flatten();
@@ -561,40 +620,45 @@ impl Entries {
                         }
                     }
                 }
+                Token::Number { sign: Sign::Joined, text, .. } if matches!(open.last(), Some((_, None))) => {
+                    out.deviation(&mut open, (true, text));
+                }
                 Token::Number { sign: Sign::Joined, text, .. } => {
                     match out.all.last_mut().filter(|e| e.joined.is_none() && open.is_empty()) {
                         Some(e) => e.joined = Some(text),
                         None => out.unknown = true,
                     }
                 }
-                Token::Number { sign: Sign::Both, text, .. } => open.push((Some(text.clone()), Some(text))),
-                Token::Number { sign: Sign::Plus, text, .. } => match open.last_mut() {
-                    Some((Some(_), up @ None)) => *up = Some(text),
-                    _ => open.push((None, Some(text))),
-                },
-                Token::Number { sign: Sign::Minus, text, .. } => match open.last_mut() {
-                    Some((low @ None, _)) => *low = Some(text),
-                    _ => open.push((Some(text), None)),
-                },
+                Token::Number { sign: Sign::Both, text, .. } => open.push(((true, text.clone()), Some((false, text)))),
+                Token::Number { sign: Sign::Plus, text, .. } => out.deviation(&mut open, (false, text)),
+                Token::Number { sign: Sign::Minus, text, .. } => out.deviation(&mut open, (true, text)),
                 Token::Count => {}
                 Token::Size(s) => marks.push_back(Some(s)),
                 Token::Symbol('↧') => marks.push_back(None),
                 Token::Symbol('⌴' | '⌵' | '/') => {}
-                Token::Symbol(c @ ('[' | ']')) => brackets = c == '[',
+                Token::Symbol(c @ ('[' | ']')) => {
+                    out.give(&mut open, brackets);
+                    brackets = c == '[';
+                }
                 Token::Symbol(c @ ('(' | ')')) => parentheses = c == '(',
                 Token::Symbol('"' | '″') if !out.all.is_empty() => {
                     out.all.iter_mut().rev().take(1).for_each(|e| e.unit = Some(Unit::Length(LengthUnit::In)));
                 }
                 Token::Symbol(_) => out.unknown = true,
                 Token::Word(w) => {
-                    let last = out.all.last_mut();
-                    match (w.to_uppercase().trim_end_matches('.'), last) {
+                    // `↧THRU`: the word stands for the depth.
+                    if marks.back() == Some(&None) {
+                        marks.pop_back();
+                    }
+                    let fits: Vec<String> = w.split('/').map(str::to_owned).collect();
+                    let is_code = matches!(last, Some('0' | '/')) && fits.iter().all(|f| is_fit(f));
+                    match (w.to_uppercase().trim_end_matches('.'), out.all.last_mut()) {
                         ("X", Some(_)) => {}
                         ("MM", Some(e)) => e.unit = Some(Unit::Length(LengthUnit::Mm)),
                         ("IN", Some(e)) => e.unit = Some(Unit::Length(LengthUnit::In)),
                         ("MAX", Some(e)) if e.side.is_none() => e.side = Some(true),
                         ("MIN", Some(e)) if e.side.is_none() => e.side = Some(false),
-                        (_, Some(e)) if is_fit(&w) && e.fit.is_none() => e.fit = Some(w),
+                        (_, Some(e)) if is_code => e.fit.extend(fits),
                         _ => {
                             out.words.insert(w);
                         }
@@ -602,7 +666,7 @@ impl Entries {
                 }
             }
         }
-        out.give(&mut open);
+        out.give(&mut open, brackets);
         out.unknown |= !marks.is_empty();
         out
     }
@@ -623,7 +687,8 @@ fn is_entry(d: &Shown<'_>, e: &Entry, next: Option<&Entry>, dual: Option<Unit>) 
     };
     let round =
         matches!(d.kind, QifKind::Diameter | QifKind::Radius | QifKind::SphericalDiameter | QifKind::SphericalRadius);
-    if !sign || (e.depth && round) || e.fit != d.fit || (e.parentheses && !d.reference) {
+    let fit = d.fit.as_ref().map_or(e.fit.is_empty(), |f| e.fit.contains(f));
+    if !sign || (e.depth && round) || !fit || (e.parentheses && !d.reference) {
         return false;
     }
     if dual.is_none() && e.brackets && !d.basic {
@@ -657,8 +722,12 @@ fn is_entry(d: &Shown<'_>, e: &Entry, next: Option<&Entry>, dual: Option<Unit>) 
         _ => false,
     };
     if let Some(next) = next {
-        let bare = |e: &Entry| e.deviations.is_none() && e.joined.is_none() && e.side.is_none();
-        return bare(e) && bare(next) && next.sign.is_none() && !next.depth && both(exact, read(&next.text, false));
+        let bare = |e: &Entry| e.fit.is_empty() && e.deviations.is_none() && e.joined.is_none() && e.side.is_none();
+        return bare(e)
+            && bare(next)
+            && (next.sign.is_none() || next.sign == e.sign)
+            && !next.depth
+            && both(exact, read(&next.text, false));
     }
     if let Some(max) = e.side {
         return match (d.ends, max) {
@@ -672,17 +741,19 @@ fn is_entry(d: &Shown<'_>, e: &Entry, next: Option<&Entry>, dual: Option<Unit>) 
         let [low, up] = d.ends.map(|e| e.unwrap_or(0.0));
         return both(exact, read(j, false)) || (deviation && is(below(j), low) && up == 0.0);
     }
+    let signed = |d: &Deviation| if d.0 { below(&d.1) } else { read(&d.1, false) };
+    let pair = |(first, second): &Deviations| [signed(first), second.as_ref().map_or(Some((0.0, 0.0)), signed)];
     match (&e.deviations, d.as_limits, d.ends) {
         (None, _, [None, None]) => at_nominal,
-        (Some((low, up)), false, [Some(a), Some(b)]) => {
-            let zero = Some((0.0, 0.0));
-            let low = low.as_ref().map_or(zero, |t| below(t));
-            let up = up.as_ref().map_or(zero, |t| read(t, false));
-            at_nominal && is(low, a) && is(up, b)
+        // A second size beside the first one can stand without its deviations.
+        (None, false, _) if dual.is_some() => at_nominal,
+        (Some(both_ways), false, [Some(a), Some(b)]) => {
+            let [x, y] = pair(both_ways);
+            at_nominal && ((is(x, a) && is(y, b)) || (is(x, b) && is(y, a)))
         }
-        (Some((Some(low), Some(up))), true, _) => {
-            let add = |x: Option<(f64, f64)>| x.map(|(v, s)| (v + value, s));
-            both(add(below(low)), add(read(up, false)))
+        (Some(both_ways), true, _) => {
+            let [x, y] = pair(both_ways).map(|x| x.map(|(v, s)| (v + value, s)));
+            both(x, y)
         }
         _ => false,
     }
@@ -703,6 +774,10 @@ fn elsewhere(graph: &PmiGraph, c: &PmiCallout, tag: &str) -> bool {
 fn is_fit(word: &str) -> bool {
     let grade = word.trim_start_matches(|c: char| c.is_ascii_alphabetic());
     let letters = word.len().saturating_sub(grade.len());
+    // `20x15` are two sizes.
+    if word.starts_with(['x', 'X']) {
+        return false;
+    }
     let small = grade.bytes().all(|b| b.is_ascii_digit()) && grade.parse::<u8>().is_ok_and(|g| g <= 18);
     (1..=2).contains(&letters) && small
 }
@@ -732,21 +807,27 @@ fn compare_dimensions(
     for w in &read.words {
         more = more || !known.has(w, meter)?;
     }
-    let tries = read.all.len().saturating_mul(dims.len()).saturating_mul(8);
+    let tries = read.all.len().saturating_mul(dims.len()).saturating_mul(64);
     meter.step(u64::try_from(tries).unwrap_or(u64::MAX))?;
     let mut used: BTreeSet<usize> = BTreeSet::new();
     let alone = read.all.iter().all(|e| e.brackets);
     let mut there = Vec::new();
+    // The entries that a dimension has for itself, and the dimensions that share all of theirs.
+    let mut taken: BTreeSet<usize> = BTreeSet::new();
+    let mut shares = Vec::new();
     for d in dims {
         let mut any = false;
+        let mut own = None;
         for (i, e) in read.all.iter().enumerate() {
             let next = i.saturating_add(1);
             if is_entry(d, e, None, None) {
                 used.insert(i);
                 any = true;
+                own = own.or(Some(i).filter(|i| !taken.contains(i)));
             } else if read.all.get(next).is_some_and(|n| is_entry(d, e, Some(n), None)) {
                 used.extend([i, next]);
                 any = true;
+                own = own.or(Some(i).filter(|i| !taken.contains(i)));
             } else if e.brackets && !alone {
                 let other = match d.unit {
                     Unit::Length(LengthUnit::In) => LengthUnit::Mm,
@@ -757,9 +838,15 @@ fn compare_dimensions(
                 }
             }
         }
+        taken.extend(own);
+        shares.push(any && own.is_none());
         there.push(any);
     }
     let left = read.all.len().saturating_sub(used.len());
+    // Two dimensions of 20 beside `20 x 8`: one of them is not what the callout says.
+    if complete && left > there.iter().filter(|t| !**t).count() {
+        there.iter_mut().zip(&shares).filter(|(_, s)| **s).for_each(|(t, _)| *t = false);
+    }
     let missing = there.iter().filter(|t| !**t).count();
     // A size that is wrong for one dimension is not one too many as well.
     let more = complete && (more || read.unknown || left > missing);
@@ -1000,12 +1087,16 @@ fn rows(blocks: &[Block]) -> Vec<Row> {
         for (i, r) in b.rows.iter().enumerate() {
             let mut fields = r.as_slice();
             let mut unknown = false;
-            if let (0, Some((first, rest))) = (i, fields.split_first()) {
-                if !first.is_empty() {
-                    symbol = kinds(first);
-                    unknown = symbol.is_none();
+            if let Some((first, rest)) = fields.split_first() {
+                let known = kinds(first);
+                // Only the first row has a field for the symbol in any case.
+                if i == 0 || known.is_some() {
+                    if !first.is_empty() {
+                        symbol = known;
+                        unknown = symbol.is_none();
+                    }
+                    fields = rest;
                 }
-                fields = rest;
             }
             let Some((value, datums)) = fields.split_first() else { continue };
             let all = datums.iter().filter(|f| !f.is_empty());
@@ -1107,6 +1198,8 @@ struct Seen {
     segments: BTreeSet<u64>,
     /// By the place of the tolerance: a callout of its frame.
     frames: BTreeMap<usize, usize>,
+    /// By the place of the tolerance: a callout with a row that no segment has.
+    extra: BTreeMap<usize, usize>,
 }
 
 /// A part of a callout: the place of a tolerance, the tolerance, and one of its segments.
@@ -1132,12 +1225,15 @@ fn compare_tolerances(
         matches!(s.segment.extent, Some(Extent::Known(ExtentValue::AllAround)))
             || t.remarks.iter().any(|r| r.what == "all_around")
     };
+    let extent = |s: &MappedSegment| matches!(s.segment.extent, Some(Extent::Known(ExtentValue::AllAround)));
     let around = parts.iter().any(|(_, t, s, _)| all_around(t, s));
-    let marked = blocks.iter().any(|b| b.is("AAS"));
+    let in_words = |b: &Block| b.is_words() && plain(&b.words()) == "ALL AROUND";
+    let marked = blocks.iter().any(|b| b.is("AAS") || in_words(b));
     let mut more = marked && !around;
     for b in &blocks {
         let read = match b.tag {
             Some("FCF" | "AAS") => true,
+            _ if in_words(b) => true,
             Some(tag) => elsewhere(graph, c, tag),
             None => false,
         };
@@ -1145,19 +1241,25 @@ fn compare_tolerances(
     }
     let mut used: BTreeSet<usize> = BTreeSet::new();
     let mut found = Vec::new();
-    for (at, t, s, b) in parts {
+    // The segments that this callout does not show.
+    let mut missing: BTreeSet<u64> = BTreeSet::new();
+    for (at, t, s, _) in parts {
         let shown = |s: &MappedSegment, b: &[DatumBox]| -> Vec<usize> {
             let is = |(i, r): (usize, &Row)| (!r.unknown && shows(r, t, s, b)).then_some(i);
             rows.iter().enumerate().filter_map(is).collect()
         };
-        let mut ok = !shown(s, b).is_empty();
-        // An exporter can tie the callout of a composite frame to its first segment only.
+        // An exporter can tie the callout of a composite frame to any of its segments. Whether all are
+        // shown is known after the last callout.
+        let mut ok = true;
+        let mut any = false;
         let mut last = None;
         for s in &t.segments {
             let all = shown(s, boxes_of(s, boxes));
             if all.is_empty() {
+                missing.insert(s.entity);
                 continue;
             }
+            any = true;
             seen.segments.insert(s.entity);
             // The rows have to be in the order of the segments.
             match all.iter().find(|i| last.is_none_or(|l| **i > l)) {
@@ -1168,10 +1270,12 @@ fn compare_tolerances(
         }
         if !rows.is_empty() {
             seen.frames.entry(*at).or_insert(place);
-            ok &= marked || !all_around(t, s);
+            ok &= marked || !extent(s);
         }
+        ok &= any;
         // Something unknown in the only row that can be meant hides whether it is right.
         let unclear = !ok && rows.iter().any(|r| r.unknown && can_be(r, t, s));
+        let unclear = unclear || rows.iter().any(|r| r.unknown && t.segments.iter().any(|s| can_be(r, t, s)));
         if unclear {
             seen.segments.extend(t.segments.iter().map(|s| s.entity));
         }
@@ -1179,7 +1283,12 @@ fn compare_tolerances(
     }
     let unknown = rows.iter().any(|r| r.unknown);
     // A row that is wrong for one tolerance is not one too many as well.
-    let left = found.iter().all(|f| !f.differs) && used.len() < rows.len() && complete;
+    let extra = rows.len().saturating_sub(used.len());
+    let fine = found.iter().all(|f| !f.differs) && complete;
+    let left = fine && extra > missing.len();
+    if fine && extra > 0 && !left {
+        seen.extra.extend(parts.iter().map(|(at, ..)| (*at, place)));
+    }
     for f in &mut found {
         f.more = more || unknown || left;
     }
@@ -1248,16 +1357,20 @@ pub(crate) fn tolerances(
             out.callouts.push(c.entity);
         }
     }
-    // A segment that no callout of its frame shows.
-    for (i, place) in seen.frames {
-        let (Some(t), Some(c)) = (out.tolerances.get_mut(i), graph.callouts.get(place)) else { continue };
-        if t.segments.iter().all(|s| seen.segments.contains(&s.entity)) {
-            continue;
-        }
-        if !t.doubts.contains(&ToleranceDoubt::DiffersFromCallout) {
+    // A segment that no callout of its frame shows, or a row too many when all are shown.
+    for (i, frame) in seen.frames {
+        let Some(t) = out.tolerances.get_mut(i) else { continue };
+        let all = t.segments.iter().all(|s| seen.segments.contains(&s.entity));
+        let (place, doubt) = match (all, seen.extra.get(&i)) {
+            (true, None) => continue,
+            (true, Some(extra)) => (*extra, ToleranceDoubt::CalloutSaysMore),
+            (false, _) => (frame, ToleranceDoubt::DiffersFromCallout),
+        };
+        let Some(c) = graph.callouts.get(place).filter(|_| !t.doubts.contains(&doubt)) else { continue };
+        t.doubts.push(doubt);
+        if !t.remarks.iter().any(|r| r.what == REMARK && r.entity == c.entity) {
             meter.charge(TEXT_COST.saturating_mul(u64::try_from(c.text.len()).unwrap_or(u64::MAX)))?;
             t.remarks.push(remark(c));
-            t.doubts.push(ToleranceDoubt::DiffersFromCallout);
         }
     }
     Ok(())

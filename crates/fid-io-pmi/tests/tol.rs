@@ -920,6 +920,19 @@ fn ac19_callouts_of_presentations_and_composite_frames() {
     // In another order, and with a row less than the data has.
     assert_eq!(t(&[100, 110], "FCF\\w⌖\\w⌀0.2\\wA\\n⌀0.5\\wA\\wB\\wC"), [DIFFERS]);
     assert_eq!(t(&[100], "FCF\\w⌖\\w⌀0.5\\wA\\wB\\wC"), [DIFFERS]);
+    // Each segment in a callout of its own, whichever segment that is tied to.
+    let rows = ["FCF\\w⌖\\w⌀0.5\\wA\\wB\\wC", "FCF\\w⌖\\w⌀0.2\\wA", "FCF\\w⌖\\w⌀0.2\\wA\\n⌀0.05\\wA"];
+    let two = |on: [u64; 2], second: &str| {
+        let one = callout(on[0], &coded(rows[0]));
+        let other = callout(on[1], &coded(second)).replace("#15", "#17");
+        let both = one.replace("#103=", &other).replace("#103=", "#100=");
+        doubts(&only(&with(&text, &[("#100=", &both)])))
+    };
+    for on in [[100, 110], [110, 100], [100, 100], [110, 110]] {
+        assert_eq!(two(on, rows[1]), none, "{on:?}");
+        assert_eq!(two(on, rows[2]), [MORE], "{on:?}");
+        assert_eq!(two(on, rows[0]), [DIFFERS], "{on:?}");
+    }
     let left = |text: &str| {
         let g = graph(text);
         let (dims, datums) = (map_dimensions(&g, &DIGEST).unwrap(), map_datums(&g, &DIGEST).unwrap());

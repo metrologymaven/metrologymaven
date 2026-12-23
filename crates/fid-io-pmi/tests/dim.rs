@@ -1070,6 +1070,14 @@ fn a_callout_is_compared_with_the_dimension() {
         ("dim/fit_h7.stp", "DIM\\w⌀20", &[differs]),
         ("dim/basic_only.stp", "DIM\\w[25.]", &[]),
         ("dim/basic_only.stp", "DIM\\w25", &[]),
+        (pm, "DIM\\w⌀20.1\\u⌀19.95", &[]),
+        (pm, "DIM\\w⌀20 [.787] +0.1 -0.05", &[]),
+        (pm, "DIM\\w↧THRU ⌴⌀20 +0.1 -0.05", &[more]),
+        (pm, "DIM\\w⌀20 +0.1 -0.05 VIEW A1", &[more]),
+        (pm, "DIM\\w20x15 +0.1 -0.05", &[differs, more]),
+        (pm, "DIM\\w20 +0.1 -0.05x10 ±0.1", &[more]),
+        ("dim/fit_h7.stp", "DIM\\w⌀20 H7/g6", &[]),
+        ("dim/fit_h7.stp", "DIM\\w⌀20H7/g6", &[]),
         // The data has lost the tolerance.
         ("dim/basic_only.stp", "DIM\\w25 ±0.2", &[differs]),
     ];
@@ -1108,4 +1116,36 @@ fn a_callout_of_two_sizes_and_an_angle() {
     assert_eq!(made("⌀20 ±0.2 ↧50 +0.1 -0.05"), (differs.clone(), differs.clone()));
     assert_eq!(made("⌀50 ±0.2 ↧20 +0.1 -0.05"), (differs.clone(), differs.clone()));
     assert_eq!(made("⌀20 +0.1 -0.05 ↧50 ±0.3"), (none, differs));
+}
+
+#[test]
+fn deviations_that_are_not_plus_and_minus() {
+    let base = file("dim/dia_pm.stp");
+    let doubts = |low: &str, up: &str, text: &str| {
+        let coded = text.replace('⌀', "\\X2\\2300\\X0\\").replace('|', "\\\\u");
+        let more = format!(
+            "#150=PROPERTY_DEFINITION('pmi validation property','',#60);\n\
+             #151=PROPERTY_DEFINITION_REPRESENTATION(#150,#152);\n#152=REPRESENTATION('',(#153),#12);\n\
+             #153=DESCRIPTIVE_REPRESENTATION_ITEM('equivalent unicode string','DIM\\\\w{coded}');\n#60="
+        );
+        let changed = base
+            .replace("LENGTH_MEASURE(0.1)", &format!("LENGTH_MEASURE({up})"))
+            .replace("LENGTH_MEASURE(-5.E-02)", &format!("LENGTH_MEASURE({low})"))
+            .replacen("#60=", &more, 1);
+        said(&changed)
+    };
+    let right = [
+        ("-0.1", "0.", ["⌀20 0|-0.1", "⌀20 0/-0.1", "⌀20 0 -0.1", "⌀20 -0.1"]),
+        ("0.", "0.1", ["⌀20 0|+0.1", "⌀20 +0.1|0", "⌀20 +0.1/-0", "⌀20 +0.1"]),
+        ("-0.2", "-0.1", ["⌀20 -0.1|-0.2", "⌀20 -0.2/-0.1", "⌀20-0.1-0.2", "⌀19.8|19.9"]),
+        ("0.1", "0.2", ["⌀20 +0.2|+0.1", "⌀20 +0.1/+0.2", "⌀20+0.2+0.1", "⌀20.1-20.2"]),
+    ];
+    for (low, up, texts) in right {
+        for text in texts {
+            assert_eq!(doubts(low, up, text), [""; 0], "{low} {up} {text}");
+        }
+    }
+    for text in ["⌀20 0|-0.2", "⌀20 0|+0.1", "⌀20 -0.1|-0.2", "⌀20 0"] {
+        assert!(doubts("-0.1", "0.", text).contains(&"differs_from_callout"), "{text}");
+    }
 }
