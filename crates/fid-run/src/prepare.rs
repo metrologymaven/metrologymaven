@@ -34,7 +34,7 @@
 //!
 //! D0 apart from the run ID: the same inputs give the same record but for `run_id`.
 
-use crate::record::{InputDigest, Outcome, RunRecord};
+use crate::record::{InputDigest, NamesBefore, Outcome, RunRecord};
 use fid_bus::principal::Principal;
 use fid_program::{Binding, BindingError, BoundValue, Family, ParamType, Program, Uuid7};
 use fid_program_rec::life::{ArtifactId, LifeState, LifeStore, RunGate};
@@ -344,7 +344,7 @@ pub fn prepare_run(
         shared_files: BTreeMap::new(),
         step_files: BTreeMap::new(),
         same_files: Vec::new(),
-        serial_names: false,
+        names_before: NamesBefore::default(),
         part_names: BTreeSet::new(),
         notes: Vec::new(),
         unrecorded: BTreeSet::new(),

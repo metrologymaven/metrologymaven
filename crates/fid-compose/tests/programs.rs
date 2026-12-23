@@ -3967,7 +3967,7 @@ fn a_file_exported_by_hand_survives_a_resume() {
 #[cfg(unix)]
 #[test]
 fn a_resume_renames_no_file_of_somebody_else() {
-    for how in ["link", "later run", "edited", "name taken"] {
+    for how in ["link", "later run", "another folder", "by hand", "edited", "name taken"] {
         let base = two_parts("programs-not-mine");
         let archive = temp_dir("programs-not-mine-archive");
         let mut t = open(&base, true);
@@ -4000,6 +4000,36 @@ fn a_resume_renames_no_file_of_somebody_else() {
                 assert_eq!(std::fs::read(&file).unwrap(), was, "an export of the same part is the same file");
                 file.clone()
             }
+            // The same place through another approved folder, or the same name, written without any run.
+            "another folder" | "by hand" => {
+                std::fs::remove_file(&file).unwrap();
+                let row = |id: &str, kind: &str, path: &Path| {
+                    obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
+                };
+                let above = base.parent().unwrap();
+                let rows = [
+                    row("work", "export", &base),
+                    row("in", "import", &base.join("in")),
+                    row("above", "export", above),
+                ];
+                let roots = Roots::from_value(&CValue::Arr(rows.to_vec())).unwrap();
+                let mut h = host(plain_host(), PortKind::Cli, roots);
+                h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+                let mut t = tracker(h.into_transport());
+                let part = [
+                    ("create_missing", CValue::Bool(true)),
+                    ("map", s("root:in/map.json")),
+                    ("source", s("root:in/part2.csv")),
+                    ("source_software", s("C")),
+                ];
+                go(&mut t, "import.results_csv@1", &part);
+                let here = base.file_name().unwrap().to_str().unwrap();
+                let to =
+                    if how == "by hand" { "root:work/A.dfq".to_owned() } else { format!("root:above/{here}/A.dfq") };
+                go(&mut t, "export.results_aqdef@1", &[("stages", s("active")), ("target", s(&to))]);
+                assert_eq!(std::fs::read(&file).unwrap(), was, "an export of the same part is the same file");
+                file.clone()
+            }
             "edited" => {
                 std::fs::write(&file, "edited").unwrap();
                 file.clone()
@@ -4018,7 +4048,7 @@ fn a_resume_renames_no_file_of_somebody_else() {
         let told = text_in(&resumed, "warnings", "message").concat();
         let why = match how {
             "link" => "it is a link or a folder",
-            "later run" => "has written a file of this name since",
+            "later run" | "another folder" | "by hand" => "has written this file since",
             "edited" => "it is not what the interrupted run wrote",
             _ => "is taken",
         };
@@ -4103,7 +4133,7 @@ fn a_run_says_what_speaks_against_its_file() {
     // The name of the part alone: the kind of part, until a run has had its serial there.
     let mut run = |name: &str, value: &str, serial: &str| {
         let rows =
-            format!("K0100 1\nK1001 {name}\nK1900 source_software=C 1\nK2001/1 A\nK2142/1 mm\nK0001/1/1 {value}\n");
+            format!("K0100 1\nK1001 {name}\nK1900 source_software=C 1\nK2001/1 C01\nK2142/1 mm\nK0001/1/1 {value}\n");
         std::fs::write(base.join("in/k.dfq"), rows).unwrap();
         let own = ("inputs", obj(&[("input_1", s("root:in/k.dfq"))]));
         let ran = done(try_out(&mut t, &digest, &[own, ("serial", s(serial))]));
@@ -4115,6 +4145,53 @@ fn a_run_says_what_speaks_against_its_file() {
     assert_eq!(run("SN-22", "1,013", "SN-22"), "");
     assert!(run("SN-22", "1,014", "SN-23").contains("names the part SN-22, and the run was started for serial SN-23"));
     assert!(run("sn-24", "1,015", "SN-24").contains("as sn-24 and the run as SN-24"));
+    // The kind of part of the earlier runs is still no serial.
+    assert_eq!(run("Bracket", "1,016", "SN-25"), "");
+}
+
+/// D-125, 12: the runs of a program had one kind of part, so a file of another kind speaks against it each time, also
+/// without a serial, and one stray file does not make a serial of the kind. A file without any characteristic that
+/// the project knows is told too.
+#[test]
+fn a_run_says_that_its_file_is_of_another_kind_of_part() {
+    let base = two_parts("programs-other-kind");
+    let mut t = open(&base, true);
+    let main = format!(
+        r#"{{"args":{{"create_missing":{{"literal":true}},"source":{{"expr":"input_1"}}}},"command":"import.results_aqdef","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        written_step(1)
+    );
+    let param = r#"{"name":"input_1","required":true,"type":"data_handle"}"#;
+    let doc = format!(r#""meta":{{}},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let mut value = 0;
+    let mut run = |t: &mut Track, name: &str, characteristic: &str, serial: Option<&str>| {
+        value += 1;
+        let name = if name.is_empty() { String::new() } else { format!("K1001 {name}\n") };
+        let rows = format!(
+            "K0100 1\n{name}K1900 source_software=C 1\nK2001/1 {characteristic}\nK2142/1 mm\nK0001/1/1 1,{value:03}\n"
+        );
+        std::fs::write(base.join("in/k.dfq"), rows).unwrap();
+        let own = ("inputs", obj(&[("input_1", s("root:in/k.dfq"))]));
+        let serial = serial.map(|n| ("serial", s(n)));
+        let ran = done(try_out(t, &digest, &[own].into_iter().chain(serial).collect::<Vec<_>>()));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        text_in(&ran, "warnings", "message").concat()
+    };
+    // The first file has the serial in place of the kind.
+    assert_eq!(run(&mut t, "S-1", "A", Some("S-1")), "");
+    assert!(run(&mut t, "BRACKET", "A", Some("S-2")).contains("names the part BRACKET, and the run was started for"));
+    assert_eq!(run(&mut t, "BRACKET", "A", Some("S-3")), "");
+    assert_eq!(run(&mut t, "BRACKET", "A", None), "");
+    for serial in [Some("S-4"), Some("S-5"), None] {
+        let told = run(&mut t, "HOUSING", "A", serial);
+        assert!(told.contains("the part HOUSING"), "{serial:?}: {told}");
+    }
+    assert_eq!(run(&mut t, "BRACKET", "A", Some("S-6")), "");
+    // The project itself has a value of A, and the file has only B.
+    let part = [("create_missing", CValue::Bool(true)), ("source", s("root:in/k.dfq"))];
+    go(&mut t, "import.results_aqdef@1", &part);
+    let told = run(&mut t, "BRACKET", "B", Some("S-7"));
+    assert!(told.contains("has the characteristic B, and none that the project knows, such as A"), "{told}");
 }
 
 /// Without an ID, a resume takes the batch that was cut off, not a later one that ended with a
