@@ -27,5 +27,5 @@ pub const HOLLOWS: &[([u8; 3], f32)] = &[
     ([0x87, 0x27, 0x01], 0.62),
 ];
 
-/// Said in the key.
-pub const WORDS: &str = "A little darker in hollows";
+/// Said in the key, of the colours of a comparison.
+pub const WORDS: &str = "Colours not lit, darker in hollows";

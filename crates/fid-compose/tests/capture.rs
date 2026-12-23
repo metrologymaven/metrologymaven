@@ -1258,6 +1258,46 @@ fn the_realistic_look_keeps_the_colours_and_names_itself() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// `VIZ.RENDER.SHADE.MESH`: a scan of one side, seen from behind, has no colour of the comparison, and the key says how
+/// a back is drawn. Seen from the front, nothing is said.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn the_back_of_a_compared_surface_has_no_colour_of_the_legend() {
+    let base = temp_dir("capture-back");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    // The top is nowhere below the edges of the walls, so that no back stands out.
+    let strips = [0., 0.0001, 0.0002, 0.0003, 0.0008, 0.0015];
+    corner(&base.join("in/scan.3mf"), 25, |x, _| strips[((x / 0.04 * 6.) as usize).min(5)], [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    for look in ["measuring", "realistic"] {
+        for (view, back) in [("fit:bottom", true), ("fit:top", false)] {
+            let mut params = picture(Some(&field), true);
+            let V::Obj(p) = &mut params else { panic!() };
+            p.extend([("view".to_owned(), text(view)), ("look".to_owned(), text(look))]);
+            let e = send(&mut files(&base), SHOT, params);
+            assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+            let m = manifest(&dir, &e);
+            let V::Obj(legend) = &m["legend"] else { panic!() };
+            let said = legend.get("remarks").map(words).unwrap_or_default();
+            assert_eq!(said.iter().any(|w| w.contains("back of a surface")), back, "{look} {view}: {said:?}");
+            let png = object(&dir, &text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap());
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+            let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut rgba).unwrap();
+            // Right of the legend, so on the part.
+            let part = || rgba.chunks_exact(4).enumerate().filter(|(i, _)| i % 640 > 300).map(|(_, p)| p);
+            let coloured = part().filter(|p| p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) > 24).count();
+            assert_eq!(coloured > 200, !back, "{look} {view}: {coloured} pixels have a colour");
+            let first = &rgba[640 * 4 - 4..640 * 4 - 1];
+            assert!(part().filter(|p| &p[..3] != first).count() > 5000, "{look} {view}: the part is there");
+        }
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// The shadow below the part: where nobody chooses, a part alone has one and a comparison has none (the test above).
 /// A choice always counts, and the picture says the shadow whenever it has one. The measuring look never has it.
 #[test]

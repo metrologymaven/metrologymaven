@@ -1,8 +1,14 @@
 //! A surface is seen from both sides (VIZ.RENDER.SHADE.MESH): a scan of one side, triangles that are turned inwards,
 //! a part cut open. In as many triangles as are drawn in groups, because whole groups can be left out.
 #![allow(clippy::unwrap_used, clippy::panic)]
-use fid_render::headless::{HeadlessError, Options, Renderer};
-use fid_render_oracle::fixtures::ortho;
+use fid_render::{
+    headless::{HeadlessError, Options, Renderer},
+    shade::real::Look,
+};
+use fid_render_oracle::{
+    fixtures::ortho,
+    raster::{render, Path},
+};
 use fid_uuid::Uuid;
 use fid_view_state::{
     draw::*,
@@ -73,6 +79,48 @@ fn a_surface_is_seen_from_behind() {
     open.clips.push(ClipPlane { id: 1, normal: [0., 0., -1.], offset_m: 0. });
     let inside = ids(&ball(24, false), &open).0;
     assert!(inside.abs_diff(whole.0) < 100, "{inside}");
+}
+
+/// A back looks like a back: no colour of a legend is on it, whatever the paint, and its shape is still seen. The
+/// front is as it was. A second renderer draws the same.
+#[test]
+fn a_back_looks_like_a_back() {
+    let Some(mut r) = software() else { return };
+    let above = from([0., 0., 4.]);
+    let clear = Options { force_software: true, background: [0., 0., 0., 1.], ..Options::default() };
+    let red = [0.8, 0.05, 0.02];
+    // The middle of the ball, away from its outline.
+    let middle = |rgba: &[[u8; 4]]| -> Vec<[u8; 4]> {
+        (50..70).flat_map(|y| (70..90).map(move |x| y * SIZE[0] as usize + x)).map(|i| rgba[i]).collect()
+    };
+    let light = |p: &[[u8; 4]]| p.iter().map(|p| p[..3].iter().map(|&v| u32::from(v)).max().unwrap()).sum::<u32>();
+    for paint in [Paint::Lit, Paint::Metal, Paint::Flat, Paint::Hatched, Paint::NoData, Paint::Outside] {
+        let of = |turned| {
+            let mut scene = ball(24, turned);
+            scene.meshes[0].triangles.iter_mut().for_each(|t| (t.colour, t.paint) = (red, paint));
+            scene
+        };
+        let mut seen = |turned, look| r.render(&of(turned), &above, SIZE, Options { look, ..clear }).unwrap().rgba;
+        let back = seen(true, Look::Measuring);
+        let front = seen(false, Look::Measuring);
+        for (turned, image) in [(true, &back), (false, &front)] {
+            let other = render(&of(turned), &above, SIZE, Path::Mesh).unwrap().rgba;
+            let far = |(a, b): &(&[u8; 4], &[u8; 4])| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2);
+            let far = image.iter().zip(&other).filter(far).count();
+            assert!(far < 60, "{paint:?} {turned}: {far} pixels differ");
+        }
+        for look in [Look::Measuring, Look::Realistic] {
+            let back = seen(true, look);
+            if paint == Paint::Lit {
+                assert!(light(&middle(&back)) < light(&middle(&seen(false, look))) * 4 / 5, "{look:?}: not duller");
+                continue;
+            }
+            let grey = |p: &[u8; 4]| p[0].abs_diff(p[1]).max(p[1].abs_diff(p[2])) <= 1;
+            assert!(back.iter().all(grey), "{look:?} {paint:?}: a colour of the legend on a back");
+            let tones: std::collections::BTreeSet<_> = middle(&back).into_iter().collect();
+            assert!(tones.len() >= 4, "{look:?} {paint:?}: neither hatched nor shaded, {tones:?}");
+        }
+    }
 }
 
 /// What it costs that the far side of a closed part is drawn too. Run it alone on a quiet machine.

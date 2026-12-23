@@ -58,7 +58,15 @@ fn rim(v: Varying, n: vec3f) -> f32 {
     let line=smoothstep(0.5,3.,abs(facing)/max(fwidthFine(facing),0.0000001));
     return select(line,1.,abs(dot(face,eye))>0.2);
 }
-fn shade(v: Varying) -> vec4f {
+// The back of a surface: shaded like the front, but duller, and no colour of a legend. It is hatched against the
+// direction of a colour beyond its range.
+fn turned(v: Varying, rgb: vec3f, n: vec3f, unlit: bool) -> vec3f {
+    let hatch=(u32(v.pos.x)+8u-u32(v.pos.y)%8u)%8u<2u;
+    let grey=dot(rgb,vec3f(0.2126,0.7152,0.0722));
+    let own=0.5*mix(rgb,vec3f(grey),0.5);
+    return select(own,vec3f(select(0.3,0.12,hatch)),unlit)*(0.35+0.65*abs(n.z));
+}
+fn shade(v: Varying, front: bool) -> vec4f {
     let mode=v.info.z;
     let n=normalize(v.normal);
     let width=max(fwidthFine(v.coord),vec3f(0.0000001));
@@ -82,7 +90,9 @@ fn shade(v: Varying) -> vec4f {
     let dark=any(across<vec2u(2u));
     let light=any(across==vec2u(2u)) || any(across==vec2u(11u));
     if((v.info.w&64u)!=0u && (dark || light)) {rgb=select(vec3f(1.),vec3f(0.),dark);}
-    let lit=select(rgb*(0.35+0.65*max(0.,n.z)),rgb,unlit);
+    var lit=select(rgb*(0.35+0.65*max(0.,n.z)),rgb,unlit);
+    // Bit 9: data that is shown as a material.
+    if(!front) {lit=turned(v,v.rgb.xyz,n,unlit || (v.info.w&512u)!=0u);}
     switch mode {
         case 0u: {rgb=mix(vec3f(0.02),lit,min(edge,select(1.,rim(v,n),unlit)));}
         case 1u: {rgb=mix(vec3f(0.02),lit,min(edge,select(1.,rim(v,n),unlit)));}
@@ -97,8 +107,8 @@ fn shade(v: Varying) -> vec4f {
     return vec4f(rgb,v.rgb.a);
 }
 struct Result { @location(0) colour: vec4f, @location(1) id: vec2u }
-@fragment fn fs(v: Varying) -> Result {
-    let c=shade(v);
+@fragment fn fs(v: Varying, @builtin(front_facing) front: bool) -> Result {
+    let c=shade(v,front);
     if(!visible(v) || c.a<0.1){discard;}
     return Result(c,v.info.xy);
 }
@@ -113,8 +123,8 @@ fn occluded(v: Varying) -> bool {
 }
 @group(1) @binding(0) var previous_depth: texture_depth_2d;
 @group(1) @binding(5) var previous_id: texture_2d<u32>;
-@fragment fn peel(v: Varying) -> Result {
-    let c=shade(v);
+@fragment fn peel(v: Varying, @builtin(front_facing) front: bool) -> Result {
+    let c=shade(v,front);
     let depth=textureLoad(previous_depth,vec2i(v.pos.xy),0);
     let key=textureLoad(previous_id,vec2i(v.pos.xy),0).xy;
     // The initial zero key precedes every valid render ID, including
@@ -125,8 +135,8 @@ fn occluded(v: Varying) -> bool {
 }
 
 struct Weighted { @location(0) accum: vec4f, @location(1) reveal: vec4f }
-@fragment fn weighted(v: Varying) -> Weighted {
-    let c=shade(v);
+@fragment fn weighted(v: Varying, @builtin(front_facing) front: bool) -> Weighted {
+    let c=shade(v,front);
     if(!visible(v)){discard;}
     return weighted_colour(v.pos.z,c);
 }
@@ -137,8 +147,8 @@ fn weighted_colour(z:f32,c:vec4f) -> Weighted {
 
 @group(1) @binding(1) var<storage, read_write> layers: array<atomic<u32>>;
 @group(1) @binding(2) var<uniform> params: vec4u;
-@fragment fn gather(v: Varying) -> Weighted {
-    let c=shade(v);
+@fragment fn gather(v: Varying, @builtin(front_facing) front: bool) -> Weighted {
+    let c=shade(v,front);
     if(!visible(v) || occluded(v)){discard;}
     let base=(u32(v.pos.y)*params.x+u32(v.pos.x))*(1u+5u*params.y);
     let slot=atomicAdd(&layers[base],1u);
@@ -155,8 +165,8 @@ fn weighted_colour(z:f32,c:vec4f) -> Weighted {
     return weighted_colour(v.pos.z,c);
 }
 
-@fragment fn stochastic(v: Varying) -> @location(0) vec4f {
-    let c=shade(v);
+@fragment fn stochastic(v: Varying, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let c=shade(v,front);
     let x=(u32(v.pos.x)+v.info.x*3u)%8u;
     let y=(u32(v.pos.y)+v.info.x*5u)%8u;
     // Progressive, toroidally spaced 8x8 ranks for lightweight ghosts.
@@ -168,8 +178,8 @@ fn weighted_colour(z:f32,c:vec4f) -> Weighted {
 @group(1) @binding(3) var cap_mask: texture_2d<f32>;
 @fragment fn parity(v: Varying) -> @location(0) vec4f { return vec4f(0.); }
 @fragment fn coverage(v: Varying) -> @location(0) vec4f { return vec4f(1.); }
-@fragment fn cap(v: Varying) -> Result {
-    let c=shade(v);
+@fragment fn cap(v: Varying, @builtin(front_facing) front: bool) -> Result {
+    let c=shade(v,front);
     if(!visible(v) || textureLoad(cap_mask,vec2i(v.pos.xy),0).x<0.5){discard;}
     return Result(c,v.info.xy);
 }

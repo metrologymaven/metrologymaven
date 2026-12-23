@@ -66,6 +66,7 @@ impl Screenshot {
         if format.look == Look::Realistic {
             subject.realistic_in(std::slice::from_ref(&view), &format)?;
         }
+        subject.backs_in(std::slice::from_ref(&view), &|| ctx.cancel().is_cancelled())?;
         subject.place_labels(&view)?;
         if !name.starts_with("fit:") {
             // The panel has all its lines now.

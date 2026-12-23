@@ -65,11 +65,13 @@ pub fn notes(material: &Material, compared: bool, contact: bool) -> Vec<String> 
         out.push(SHADOW_WORDS);
     }
     if compared {
-        out.push("The colours are not lit");
+        out.push(UNLIT);
     }
     out.into_iter().map(str::to_owned).collect()
 }
 
+/// Said of the colours of a comparison.
+pub const UNLIT: &str = "The colours are not lit";
 pub const SHADOW_WORDS: &str = "Shadow below the part added";
 /// Whether a shadow that is asked for under the parts can be there: not from below, not where a part is cut, not
 /// over a transparent background and not under points, which keep no light off.
@@ -708,7 +710,7 @@ impl Store {
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         let mut bytes = 0;
         for (place, mesh) in scene.meshes.iter().enumerate().filter(|(i, _)| (*i >= over) == (of == Of::Writing)) {
-            let unlit = of == Of::Parts && mesh.triangles.iter().any(|t| t.paint != Paint::Lit);
+            let unlit = of == Of::Parts && mesh.triangles.iter().any(|t| !t.paint.is_lit());
             let features = if unlit && mesh.mode == MeshDisplayMode::ShadedEdges {
                 edges.edges_at(place, mesh)?.features.as_slice()
             } else {

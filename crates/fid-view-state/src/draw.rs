@@ -37,6 +37,15 @@ pub enum Paint {
     NoData = 5,
     /// Data outside its tolerance limits: the colour under crossed lines, [`outside_mark`].
     Outside = 9,
+    /// Data of one band that the realistic look shows as a material. Lit like [`Paint::Lit`], but its back is that of
+    /// data.
+    Metal = 64,
+}
+impl Paint {
+    /// Whether light falls on it.
+    pub fn is_lit(self) -> bool {
+        matches!(self, Self::Lit | Self::Metal)
+    }
 }
 
 /// The crossed lines of [`Paint::Outside`] at a pixel of the picture, as linear grey; none where the
