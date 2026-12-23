@@ -82,7 +82,7 @@ Project-generated files under `fixtures/io/cloud/las/cmd/` (CC-BY-4.0); `corpus/
 - A file can hold a WKT record and GeoKeys that contradict each other. Neither is taken for right [unverified: ASPRS gives WKT precedence only by a flag of the header]: the import fails with `unit_required` and says what each record says, and a `unit` that the file names is then used, with the warning `units_contradict`; any other unit is `unit_conflict`, also when this program does not know one of the two. The US survey foot is no `unit`, so the import option `us_survey_foot` gives it. Two units inside one WKT record stay an error whatever the caller says.
 - Heights in a system without a unit are read in the unit of the other directions, with the warning `vertical_unit_assumed`.
 - LAS has no field for whether points are the design or a measurement. An export of nominal points warns (`role_not_in_file`), and only the project that wrote the file recognises it, as long as it is unchanged (see IO.REG.ENV.IMPORT).
-- Until LAZ is built (IO.CLOUD.LAS.LAZ), a file named `.laz` is taken and read when it is uncompressed. A compressed one is refused with `container_unsupported` and the advice to convert it. The listings do not name the extension.
+- The import takes `.laz` files, compressed ones (IO.CLOUD.LAS.LAZ) and uncompressed ones that a program named so.
 
 ## Children
 
