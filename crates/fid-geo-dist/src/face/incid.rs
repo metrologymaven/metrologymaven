@@ -81,12 +81,15 @@
 //! [`Incid::signed`]. Where all edges lie on their faces within [`DEFAULT_TOL_M`] the list is that of
 //! [`Incid::incident_at`], unless its sign contradicts the faces.
 //!
-//! Near a sharp edge that lies off its faces the material (or the notch) is thinner than the gap, and the nearest
-//! place can be inside the face on its far side. A foot in the interior of a face within [`SHARP_REACH`] times
-//! `g / sin a` of such an edge, `a` the angle between the faces, is therefore held against the faces at the edge as
-//! well; `g` and `a` are the largest and the smallest at [`SHARP_PLACES`] places of the edge, \[unverified\] between
-//! them. Faces that meet in a vertex only are not held against each other: near the tip of a slender pyramid the
-//! side can be that of the far wall.
+//! Near a sharp edge or vertex that lies off its faces the material (or the notch) is thinner than the gap: the walls
+//! cross, and the nearest place can be on the part of a wall that the far wall cuts off. Such a place is behind the
+//! far wall, and so is the point: anything of the true surface between them would be nearer. A foot within
+//! [`CROSS_REACH`] times `g / sin a` of such an edge or vertex, `a` the least angle between two faces there, is
+//! therefore held against the surfaces of the other faces there, themselves and not their tangent planes: behind one
+//! of them at a convex edge or vertex the point is outside, at a concave one inside. Behind by more than twice the
+//! gaps is no crossing but a bent wall. Where edges of both kinds meet, or within the gap of a foot on an edge, there
+//! is no answer. `g` and `a` are the largest and the smallest at [`SHARP_PLACES`] places of the edge, \[unverified\]
+//! between them.
 //!
 //! **Nearer than the gap** to a face or an edge there is no sure side at all, because edges and faces do not agree on
 //! where the surface is. Such a point, with its foot on the edge or within [`SHARP_REACH`] gaps of it, has the
@@ -154,6 +157,10 @@ pub const GAP_REL: f64 = 1e-4;
 
 /// How many gaps from an edge off its faces a foot counts as beside it (module docs).
 pub const SHARP_REACH: f64 = 4.0;
+
+/// How many times `g / sin a` from a sharp edge or vertex off its faces a foot is held against the other walls there
+/// (module docs).
+pub const CROSS_REACH: f64 = 16.0;
 
 /// Places at which an edge is measured for that.
 pub const SHARP_PLACES: u32 = 33;
@@ -510,6 +517,8 @@ pub struct Incid<'b> {
 #[derive(Debug, Clone, Default)]
 struct LooseEdges {
     of_face: Vec<Vec<Loose>>,
+    /// The vertices of every face where faces can cross, and how far from there.
+    corners: Vec<Vec<(VertexIx, f64)>>,
     largest: f64,
 }
 
@@ -520,6 +529,14 @@ struct Loose {
     gap: f64,
     /// How far from the edge the faces may cross, when they meet at a sharp angle.
     crossing: Option<f64>,
+}
+
+/// What the walls around a foot say of it.
+enum Wall {
+    /// The foot lies outside (or inside) the material, because a wall there cuts its face off.
+    Crossed { outside: bool, around: Around },
+    /// That cannot be told.
+    Unclear,
 }
 
 /// What [`Incid::judged`] says of a point.
@@ -710,40 +727,105 @@ impl<'b> Incid<'b> {
     /// The faces that tell the side of `p` among those around its foot, and whether they do.
     fn telling(&self, p: V3, hit: &FaceHit, a: Around) -> Result<(Vec<Incident>, bool), Undefined> {
         let one = |a: &Around, k: usize| a.list.get(k).copied().into_iter().collect::<Vec<_>>();
-        if let (FaceFeature::Interior, [own]) = (&hit.feature, a.list.as_slice()) {
-            let own_side = dot3(sub3(p, hit.foot), own.normal);
-            let face = self.face_ix(&hit.face)?;
-            for e in self.loose_edges().of_face.get(face.index()).into_iter().flatten() {
+        let v = sub3(p, hit.foot);
+        let (list, clear) = if matches!(hit.feature, FaceFeature::Interior) && a.list.len() == 1 {
+            (a.list.clone(), true)
+        } else {
+            match a.judge(p, hit.foot) {
+                Judge::All => (a.list.clone(), true),
+                Judge::One(k) => (one(&a, k), true),
+                Judge::Unclear => (a.list.clone(), false),
+            }
+        };
+        let side = side::weighted(&list, v);
+        if !clear || side == 0.0 {
+            return Ok((list, clear));
+        }
+        match self.wall(hit.foot, &a.faces, a.gap())? {
+            None => Ok((list, true)),
+            Some(Wall::Unclear) => Ok((list, false)),
+            Some(Wall::Crossed { outside, .. }) if outside == (side > 0.0) => Ok((list, true)),
+            Some(Wall::Crossed { outside, around }) => {
+                let face = self.face_ix(&hit.face)?;
+                self.within(face, around.gap(), self.gap_limit_m)?;
+                let told = around.clearest(v, outside).map(|k| one(&around, k));
+                let clear = told.is_some();
+                let mut list = told.unwrap_or(around.list.clone());
+                list.iter_mut().for_each(|i| i.gap_m = around.gap());
+                Ok((list, clear))
+            }
+        }
+    }
+
+    /// Whether another wall cuts the faces `own` off at `foot`, a place on all of them (module docs).
+    fn wall(&self, foot: V3, own: &[FaceIx], own_gap: f64) -> Result<Option<Wall>, Undefined> {
+        let loose = self.loose_edges();
+        let mut unclear = false;
+        for &f in own {
+            for e in loose.of_face.get(f.index()).into_iter().flatten() {
                 let Some(reach) = e.crossing else { continue };
-                let Some((id, at, t)) = self.place_on(e.edge, reach, hit.foot)? else { continue };
-                let Ok(around) = self.at_edge(face, id, at, Some(t), f64::INFINITY) else {
-                    return Ok((a.list, false));
-                };
-                match around.outside(p, at) {
-                    Some(outside) if own_side != 0.0 && outside != (own_side > 0.0) => {
-                        self.within(face, around.gap(), self.gap_limit_m)?;
-                        let list = around.one_for(p, hit.foot, outside).map(|k| one(&around, k));
-                        let clear = list.is_some();
-                        let mut list = list.unwrap_or(around.list.clone());
-                        list.iter_mut().for_each(|i| i.gap_m = around.gap());
-                        return Ok((list, clear));
-                    }
-                    Some(_) => {}
-                    None => return Ok((around.list, false)),
+                let Some((id, at, t)) = self.place_on(e.edge, reach, foot)? else { continue };
+                match self.at_edge(f, id, at, Some(t), f64::INFINITY) {
+                    Ok(around) => match self.cut_off(foot, own, own_gap, around)? {
+                        Some(Wall::Unclear) => unclear = true,
+                        Some(w) => return Ok(Some(w)),
+                        None => {}
+                    },
+                    Err(_) => unclear = true,
                 }
             }
-            return Ok((a.list, true));
+            for &(v, reach) in loose.corners.get(f.index()).into_iter().flatten() {
+                if norm3(sub3(foot, self.vertex_point(v)?)).is_none_or(|d| d > reach) {
+                    continue;
+                }
+                let (id, face) = (self.vertex_id(v)?, self.surface(f)?.2);
+                match self.at_vertex(face, id) {
+                    Ok(around) => match self.cut_off(foot, own, own_gap, around)? {
+                        Some(Wall::Unclear) => unclear = true,
+                        Some(w) => return Ok(Some(w)),
+                        None => {}
+                    },
+                    Err(_) => unclear = true,
+                }
+            }
         }
-        Ok(match a.judge(p, hit.foot) {
-            Judge::All => (a.list, true),
-            Judge::One(k) => (one(&a, k), true),
-            Judge::Unclear => (a.list, false),
-        })
+        Ok(unclear.then_some(Wall::Unclear))
+    }
+
+    /// [`Incid::wall`] for the faces around one edge or vertex.
+    fn cut_off(&self, foot: V3, own: &[FaceIx], own_gap: f64, around: Around) -> Result<Option<Wall>, IncidError> {
+        // Walls that cross because of the gaps alone do not reach farther behind each other than that.
+        let deep = around.list.iter().fold(own_gap, |s, i| s + i.gap_m) * 2.0;
+        let sure = FOOT_ERROR_M + own_gap;
+        let normal_of = |f: FaceIx| around.faces.iter().position(|g| *g == f).and_then(|k| around.list.get(k));
+        let mut unclear = false;
+        for (&f, far) in around.faces.iter().zip(&around.list) {
+            if own.contains(&f) || !own.iter().filter_map(|o| normal_of(*o)).any(|n| dot3(n.normal, far.normal) < 0.0) {
+                continue;
+            }
+            let (surf, _, id) = self.surface(f)?;
+            let (uv, _) = self.inversion(&surf, id, foot)?;
+            let Some((n, _)) = self.outward(f, uv)? else { continue };
+            let s = dot3(sub3(foot, surf.point(uv)?), n);
+            if s.abs() > deep {
+                continue;
+            }
+            match around.cuts(s > 0.0) {
+                Some(false) => {}
+                Some(true) if s.abs() > sure => return Ok(Some(Wall::Crossed { outside: s > 0.0, around })),
+                _ if s.abs() > FOOT_ERROR_M => unclear = true,
+                _ => {}
+            }
+        }
+        Ok(unclear.then_some(Wall::Unclear))
     }
 
     fn loose_edges(&self) -> &LooseEdges {
         self.loose.get_or_init(|| {
-            let mut all = LooseEdges { of_face: vec![Vec::new(); self.body().faces().len()], largest: 0.0 };
+            let faces = self.body().faces().len();
+            let mut all =
+                LooseEdges { of_face: vec![Vec::new(); faces], corners: vec![Vec::new(); faces], largest: 0.0 };
+            let mut ends: Vec<(VertexIx, f64)> = Vec::new();
             for edge in self.body().edges() {
                 let Some((loose, faces)) = self.looseness(edge) else { continue };
                 all.largest = if loose.gap > all.largest { loose.gap } else { all.largest };
@@ -752,9 +834,39 @@ impl<'b> Incid<'b> {
                         list.push(loose);
                     }
                 }
+                for v in [edge.start(), edge.end()] {
+                    match ends.iter_mut().find(|x| x.0 == v) {
+                        Some(x) if x.1 >= loose.gap => {}
+                        Some(x) => x.1 = loose.gap,
+                        None => ends.push((v, loose.gap)),
+                    }
+                }
+            }
+            for (v, gap) in ends {
+                for (f, reach) in self.pointed(v, gap).into_iter().flatten() {
+                    if let Some(list) = all.corners.get_mut(f.index()) {
+                        list.push((v, reach));
+                    }
+                }
             }
             all
         })
+    }
+
+    /// The faces that meet at vertex `v` and how far from there they can cross, `gap` the largest of its edges;
+    /// `None` when no two of them face away from each other.
+    fn pointed(&self, v: VertexIx, gap: f64) -> Option<Vec<(FaceIx, f64)>> {
+        let id = self.vertex_id(v).ok()?;
+        let around = self.at_vertex(self.adj.faces_of_vertex(id).ok()?.first()?, id).ok()?;
+        let mut least: Option<f64> = None;
+        for (k, a) in around.list.iter().enumerate() {
+            for b in around.list.iter().skip(k + 1).filter(|b| dot3(a.normal, b.normal) < 0.0) {
+                let s = norm3(cross3(a.normal, b.normal))?;
+                least = if least.is_some_and(|l| l <= s) { least } else { Some(s) };
+            }
+        }
+        let reach = CROSS_REACH * gap / least.map(|s| if s > 1e-3 { s } else { 1e-3 })?;
+        Some(around.faces.iter().map(|f| (*f, reach)).collect())
     }
 
     /// How far `edge` lies off its two faces (module docs); `None` within [`DEFAULT_TOL_M`].
@@ -793,7 +905,7 @@ impl<'b> Incid<'b> {
                 (None, _) => least,
             };
         }
-        let crossing = least.map(|s| SHARP_REACH * gap / if s > 1e-3 { s } else { 1e-3 });
+        let crossing = least.map(|s| CROSS_REACH * gap / if s > 1e-3 { s } else { 1e-3 });
         (gap > DEFAULT_TOL_M)
             .then_some((Loose { edge: ix, gap, crossing }, [self.coedge(*a).ok()?.2, self.coedge(*b).ok()?.2]))
     }
@@ -874,6 +986,10 @@ impl<'b> Incid<'b> {
             (None, None) => return Err(IncidError::Eval),
         };
         Ok((s, face.sense(), face.id()))
+    }
+
+    fn vertex_id(&self, v: VertexIx) -> Result<&'b TopologyId, IncidError> {
+        self.body().vertex(v).map(|x| x.id()).ok_or(IncidError::Eval)
     }
 
     fn vertex_point(&self, v: VertexIx) -> Result<V3, IncidError> {
@@ -1237,7 +1353,8 @@ impl<'b> Incid<'b> {
         }
         match self.outward(f, uv)? {
             Some((normal, fallback)) => {
-                Ok(Around { list: vec![Incident { normal, angle: TAU, fallback, gap_m }], ..Around::default() })
+                let list = vec![Incident { normal, angle: TAU, fallback, gap_m }];
+                Ok(Around { list, faces: vec![f], ..Around::default() })
             }
             None => Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: id.clone() }),
         }
@@ -1297,6 +1414,7 @@ impl<'b> Incid<'b> {
                 return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: fid });
             };
             out.list.push(Incident { normal, angle: PI, fallback, gap_m });
+            out.faces.push(f);
             out.on.push(self.surface(f)?.0.point(uv)?);
             if let Some(along) = t.and_then(|t| self.tangent(c, t, foot).ok().flatten()) {
                 out.corners.push(Corner { face, from: cross3(normal, along), angle: None });
@@ -1396,6 +1514,7 @@ impl<'b> Incid<'b> {
                     return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: fid.clone() });
                 }
                 out.list.push(Incident { normal, angle, fallback, gap_m });
+                out.faces.push(f);
                 out.on.push(on);
             }
         }

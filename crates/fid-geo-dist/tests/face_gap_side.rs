@@ -191,9 +191,9 @@ fn nearer_than_the_gap_no_side_is_sure() {
 /// A point of a plane and its outward normal.
 type Plane = ([f64; 3], [f64; 3]);
 
-/// A pyramid on a square of 2 `half`, its tip at the origin, `height` along z, every side moved out by `off`.
+/// A pyramid on a square of 2 `half`, its tip at the origin, `height` along z, side `f` moved out by `off[f]`.
 /// The sides come first, then the base.
-fn pyramid(half: f64, height: f64, off: f64) -> (Body, Vec<Plane>) {
+fn pyramid(half: f64, height: f64, off: [f64; 4]) -> (Body, Vec<Plane>) {
     let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let cross =
@@ -231,7 +231,7 @@ fn pyramid(half: f64, height: f64, off: f64) -> (Body, Vec<Plane>) {
         let axis = unit(cross(along(edges[0]), along(edges[1])));
         let (x, start) = (unit(along(edges[0])), at[ends[edges[0].0].0]);
         let y = cross(axis, x);
-        let move_by = if f < 4 { off } else { 0.0 };
+        let move_by = off.get(f).copied().unwrap_or(0.0);
         let origin = std::array::from_fn(|k| start[k] + move_by * axis[k]);
         let mut members = Vec::new();
         for &(e, s) in edges {
@@ -254,33 +254,75 @@ fn pyramid(half: f64, height: f64, off: f64) -> (Body, Vec<Plane>) {
     (b.build().unwrap(), planes)
 }
 
-/// A limit of the rule (module docs of `incid`): the opposite sides of a slender pyramid meet in its tip only and
-/// are not held against each other. Near the tip, where the material is thinner than the gap, a point can get the
-/// side of the far wall. Nowhere else.
+/// The opposite sides of a slender pyramid meet in its tip only. Near the tip the material is thinner than the gap,
+/// and the nearest place can be on the far wall.
 #[test]
-fn faces_that_meet_in_a_vertex_only_are_a_limit() {
-    let gap = 1e-5;
-    let angle = 5f64.to_radians();
-    let (body, planes) = pyramid(0.1 * (angle / 2.0).tan(), 0.1, -gap);
-    let all: Vec<FaceIx> = body.shells().iter().flat_map(|s| s.faces().to_vec()).collect();
-    let set = FaceSetTarget::new(&body, FrameRef::from_bytes([7; 16]), &all).unwrap();
-    let mut rng = Rng(SEED);
-    let (mut wrong, mut farthest) = (0, 0.0f64);
-    for _ in 0..4000 {
-        let mut c = || 2.0 * rng.next() - 1.0;
-        // Beside two opposite sides, near the tip: there the sides are some micrometres wide.
-        let p = [2e-4 * c(), 1e-5 * c(), 4e-4 * (1.0 + c())];
-        let Ok(Projection::Hit(h)) = set.project(p, &ProjectionOptions::default()) else { panic!("{p:?}") };
-        let out = planes.iter().any(|(o, n)| (0..3).map(|k| (p[k] - o[k]) * n[k]).sum::<f64>() > 0.0);
-        let told = match h.sign {
-            HitSign::Cad(SignStatus::Outside) => true,
-            HitSign::Cad(SignStatus::Inside) => false,
-            _ => continue,
-        };
-        if told != out {
-            wrong += 1;
-            farthest = farthest.max((h.foot[0].powi(2) + h.foot[1].powi(2) + h.foot[2].powi(2)).sqrt());
+fn faces_that_meet_in_a_vertex_only() {
+    let g = 1e-5;
+    let mut sum = Count::default();
+    for degrees in [5.0f64, 10.0, 30.0, 80.0] {
+        let angle = degrees.to_radians();
+        for off in [[-g; 4], [g; 4], [-g, 0.0, 0.0, 0.0], [g, 0.0, -g, 0.0], [0.0, g, g, -g]] {
+            let (body, planes) = pyramid(0.1 * (angle / 2.0).tan(), 0.1, off);
+            let all: Vec<FaceIx> = body.shells().iter().flat_map(|s| s.faces().to_vec()).collect();
+            let set = FaceSetTarget::new(&body, FrameRef::from_bytes([7; 16]), &all).unwrap();
+            let mut rng = Rng(SEED);
+            for k in 0..1000 {
+                let mut c = || 2.0 * rng.next() - 1.0;
+                // Beside two opposite sides, near the tip, and all around it.
+                let p = match k % 2 {
+                    0 => [2e-4 * c(), 1e-5 * c(), 4e-4 * (1.0 + c())],
+                    _ => [5e-4 * c(), 5e-4 * c(), 5e-4 * c()],
+                };
+                sum.points += 1;
+                let Ok(Projection::Hit(h)) = set.project(p, &ProjectionOptions::default()) else { panic!("{p:?}") };
+                let out = planes.iter().any(|(o, n)| (0..3).map(|k| (p[k] - o[k]) * n[k]).sum::<f64>() > 0.0);
+                match h.sign {
+                    HitSign::Cad(s @ (SignStatus::Outside | SignStatus::Inside)) => {
+                        assert_eq!(s == SignStatus::Outside, out, "{degrees} {off:?} {p:?}: {h:?}");
+                    }
+                    _ if h.distance <= g => sum.near += 1,
+                    _ => sum.open += 1,
+                }
+            }
         }
     }
-    assert!(wrong > 0 && farthest <= 4.0 * gap / angle.sin(), "{wrong} {farthest}");
+    // All of these points are within a millimetre of a tip whose edges are 10 micrometres off.
+    assert!(sum.open * 40 <= sum.points, "{sum:?}");
+}
+
+/// Sides that bend much within the reach of the gap: the planes at the edge do not tell where such a wall is.
+#[test]
+fn strongly_bent_sides_open_faster_than_their_planes() {
+    let gap = 5e-6;
+    let mut sum = Count::default();
+    for degrees in [5.0f64, 10.0, 30.0] {
+        for r in [0.5e-3, 1e-3, 2e-3, 5e-3] {
+            for bent in [[true, true], [true, false], [false, true]] {
+                // Both corners beside the tip at a distance of r, where such an arc has turned by 30 degrees.
+                let a = (degrees + 30.0 * bent.iter().filter(|b| **b).count() as f64).to_radians();
+                let corners = vec![[r * a.cos(), r * a.sin()], [0.0, 0.0], [r, 0.0]];
+                let mut sides = vec![Side::Flat; 3];
+                for (s, b) in sides.iter_mut().zip(bent) {
+                    if b {
+                        *s = Side::Arc(r, false);
+                    }
+                }
+                for off in [[gap, 0.0, 0.0], [0.0, -gap, 0.0], [-gap, -gap, 0.0], [gap, gap, 0.0]] {
+                    let part = Part {
+                        corners: corners.clone(),
+                        sides: sides.clone(),
+                        off: off.to_vec(),
+                        cap: 0.0,
+                        notch: false,
+                    };
+                    let c = judge(&part, SEED, 400, 0.4 * r);
+                    assert_eq!((c.wrong, c.lost), (0, 0), "{degrees} {r} {bent:?} {off:?}: {c:?}");
+                    sum.points += c.points;
+                    sum.open += c.open;
+                }
+            }
+        }
+    }
+    assert!(sum.open * 200 <= sum.points, "{sum:?}");
 }
