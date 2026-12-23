@@ -46,6 +46,7 @@ Connects a validated Uncertainty Model version to the characteristics of a plan,
 - **REQ-UNC.MODEL.BIND-003** The system shall record and show which kind of principal made a model version and a binding, and shall treat those of an agent or a script like those of a person.
 - **REQ-UNC.MODEL.BIND-004** The command `unc.adopt_model@1` shall not refuse a caller for being no person, shall need the exact digest, and its event shall name the kind of an agent or a script.
 - **REQ-UNC.MODEL.BIND-005** When a binding is changed to a new model version, existing results shall keep their original model reference, and the new binding shall apply only to results computed after the change.
+- **REQ-UNC.MODEL.BIND-006** If a model is for one place of a scan (`UNC.XFM.PLACE`) and would be bound to several characteristics or to another one than before, then the binding shall fail with `one_place_only`.
 
 ## Acceptance criteria
 
