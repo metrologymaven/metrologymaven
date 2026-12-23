@@ -43,6 +43,7 @@ Lets a person state an uncertainty for a characteristic (for example from a gaug
 - **REQ-UNC.UEC.DECL-002** The source text shall be stored as an untrusted string of at most 2,000 characters and never interpreted.
 - **REQ-UNC.UEC.DECL-003** If U is not finite and positive, k is not finite and positive, or the unit is not a length, angle or dimensionless unit compatible with the characteristic, then the command shall fail with a typed error and commit nothing.
 - **REQ-UNC.UEC.DECL-004** When a declaration takes the place of another uncertainty, the system shall show that one with its author, whoever either is, and shall warn if the new standard uncertainty is less than half of it.
+- **REQ-UNC.UEC.DECL-007** If a declared U of a length is below 0.1 um [unverified], then the answer shall warn that length measuring machines do not reach it and that the unit has to be checked.
 - **REQ-UNC.UEC.DECL-005** When a declaration replaces an earlier one on the same characteristic, the system shall keep the earlier statement in the journal and reference it from the new one (`supersedes`).
 - **REQ-UNC.UEC.DECL-006** The declared statement shall carry a synthetic model reference `um:declared/<characteristic id>@1.0.0` whose digest is computed over the declared values, so that REQ-UNC.UEC.STMT-003 holds.
 
