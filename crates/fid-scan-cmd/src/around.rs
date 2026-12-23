@@ -861,8 +861,8 @@ impl Seen {
         let nearest = self.face.iter().map(beside).fold(f64::INFINITY, |a, b| if b < a { b } else { a });
         let around = if self.spacing.is_finite() { self.spacing } else { 0. };
         self.lost.iter().any(|(b, spacing)| {
-            let here = HERE * if around > *spacing { around } else { *spacing };
-            *b < spacing * spacing || (*b <= nearest && *b <= here * here)
+            let one = if around > *spacing { around } else { *spacing };
+            *b < one * one || (*b <= nearest && *b <= HERE * one * HERE * one)
         })
     }
     /// Counts a point; whether it is one of the face that was not left out.

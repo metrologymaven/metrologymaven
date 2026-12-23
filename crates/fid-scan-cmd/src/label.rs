@@ -244,7 +244,7 @@ impl Project {
             source: r.source,
             source_digest,
             edge_limited: r.get("edge_limited") == Some(&CValue::Bool(true)),
-            note: string("points_left_out").or_else(|| string("not_judged")).map(str::to_owned),
+            note: string("points_left_out").map(str::to_owned).or_else(|| why_empty(r, point.filter(|_| !stale))),
             stale,
             judged: point.filter(|_| !stale).and_then(Judged::of),
         })
@@ -300,6 +300,30 @@ fn label_value(
     value
 }
 
+/// Why a label has no value, in words; `None` where it has one. `place` is the result that it was read from. A label of
+/// an earlier version does not hold it, so it is worked out whenever the label is shown.
+fn why_empty(label: &Record, place: Option<&Record>) -> Option<String> {
+    if label.get("value") != Some(&CValue::Null) {
+        return None;
+    }
+    if let Some(CValue::Str(why)) = label.get("not_judged") {
+        return Some(why.clone());
+    }
+    let reason = place.and_then(|r| r.get("reason"));
+    let code = if let Some(CValue::Str(code)) = reason { code.as_str() } else { "" };
+    let known = told::AGAINST.iter().find(|row| row.0 == code).map(|row| row.1.to_owned());
+    Some(known.unwrap_or_else(|| "no deviation is known at this point".to_owned()))
+}
+/// The answer of a command that made a label: the label, and why it has no value.
+fn answer(made: &Element, place: Option<&Record>) -> CValue {
+    let Element::Record(r) = made else { return CValue::Null };
+    let mut value = r.value.clone();
+    if let (CValue::Obj(all), Some(why)) = (&mut value, why_empty(r, place).filter(|_| r.get("not_judged").is_none())) {
+        all.insert("no_value".into(), text(&why));
+    }
+    value
+}
+
 fn label(p: &Project, a: &Args) -> Result<Pending> {
     let id = a.id("source")?;
     if let Some(r) = p.record(id, point::POINT_RESULT) {
@@ -326,8 +350,9 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
             ("status", text(status.as_str())),
             ("value", value),
         ]);
-        let outputs = vec![Record::element("label", id, value.clone())?];
-        return Ok(Pending { inputs: vec![id], outputs, report: value, effect: None });
+        let made = Record::element("label", id, value)?;
+        let report = answer(&made, Some(r));
+        return Ok(Pending { inputs: vec![id], outputs: vec![made], report, effect: None });
     }
     let field = p.scalar(id).ok_or_else(missing)?;
     let at: [f64; 3] = a
@@ -360,7 +385,9 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
     let limited = hit.is_some_and(|(i, _)| field.marked.is_some_and(|m| m.get(i as usize) == Some(&true)));
     let value = label_value(p.field_kind(id)?, &anchor, Some((at, distance)), field.digest, hit, limited, lost);
     let inputs = vec![id, field.source];
-    Ok(Pending { inputs, outputs: vec![Record::element("label", id, value.clone())?], report: value, effect: None })
+    let made = Record::element("label", id, value)?;
+    let report = answer(&made, None);
+    Ok(Pending { inputs, outputs: vec![made], report, effect: None })
 }
 
 fn labels(p: &Project, a: &Args) -> Result<Pending> {

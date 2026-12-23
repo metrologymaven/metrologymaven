@@ -721,9 +721,13 @@ fn a_point_without_an_answer_is_told_as_not_judged() {
 #[test]
 fn a_dense_patch_elsewhere_does_not_hide_a_point_without_an_answer() {
     let top = |x: f64, y: f64| 0.018 - 100. * (x * x + y * y);
-    let run = |patch: bool, lost: bool| {
+    let run = |patch: bool, lost: bool, beside: bool| {
         let mut flat: Vec<[f64; 2]> = (0..121).map(|i| [f64::from(i % 11) - 5., f64::from(i / 11) - 5.]).collect();
         flat.retain(|q| *q != [0., 0.]);
+        if beside {
+            // Nearer to the place than the lost one, but that is still within one spacing.
+            flat.push([0.55, 0.]);
+        }
         if patch {
             flat.extend((0..441).map(|i| [4.05 + 0.1 * f64::from(i % 21), 0.1 * f64::from(i / 21) - 1.]));
         }
@@ -748,13 +752,12 @@ fn a_dense_patch_elsewhere_does_not_hide_a_point_without_an_answer() {
         row(&report, &point).clone()
     };
     for patch in [false, true] {
-        assert_ne!(field(&run(patch, false), "value"), &V::Null, "{patch}");
-        let r = run(patch, true);
-        assert_eq!(
-            (field(&r, "value"), string(field(&r, "reason"))),
-            (&V::Null, "points_not_judged"),
-            "{patch}: {r:?}"
-        );
+        assert_ne!(field(&run(patch, false, false), "value"), &V::Null, "{patch}");
+        for beside in [false, true] {
+            let r = run(patch, true, beside);
+            let got = (field(&r, "value"), string(field(&r, "reason")));
+            assert_eq!(got, (&V::Null, "points_not_judged"), "{patch} {beside}: {r:?}");
+        }
     }
 }
 
