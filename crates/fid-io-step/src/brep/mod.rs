@@ -16,6 +16,7 @@ mod body;
 mod edge;
 mod extent;
 mod meta;
+mod region;
 mod side;
 mod surface;
 mod trim;
@@ -272,6 +273,10 @@ pub struct StepBody {
     /// Faces of which the file contradicts itself about the side the material is on. A deviation from
     /// such a body can have the wrong sign, so nobody may measure on it when there are any.
     pub turned: BTreeSet<u64>,
+    /// Faces on a ball, a ring or a closed spline surface of which nothing in the shape says that the part
+    /// is meant that the file names: the larger one, or any when the shell is inside out. A deviation from
+    /// this body can have the wrong sign, or be measured to a surface that the part does not have.
+    pub unsure: BTreeSet<u64>,
     /// The defects GEO.CAD.TOPO.VALID found at `tolerance_m`; `Err` holds its code when it could
     /// not run.
     pub validation: Result<ValidationReport, &'static str>,
@@ -623,6 +628,7 @@ pub fn build_bodies(
                     extent_m: b.extent_m,
                     blind: b.blind,
                     turned: b.turned,
+                    unsure: b.unsure,
                     entity: root.entity,
                     kind: root.kind,
                     name: inst.map(name_of).unwrap_or_default(),

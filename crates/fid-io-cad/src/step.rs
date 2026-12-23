@@ -37,6 +37,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const FORMAT: &str = "cad-step";
+/// Most elements of one import. The record of an import names every one, and with some 80,000 it is larger than
+/// the project can store.
+const MAX_ELEMENTS: usize = 20_000;
 /// Stack of the thread that reads. The reader has no recursion whose depth the file decides.
 pub const STACK_BYTES: usize = 16 << 20;
 /// Namespace of the IDs of bodies.
@@ -257,6 +260,16 @@ impl Listed<'_> {
             );
             self.group("faces_turned", b.entity, &faces, &text)?;
         }
+        if !b.unsure.is_empty() {
+            let faces: Vec<u64> = b.unsure.iter().copied().collect();
+            let text = format!(
+                "of {} on a ball or a ring nothing in the file confirms which part of it is meant, and with one \
+                 wrong flag it would be the other one. Nothing can be measured against this body, because a \
+                 deviation could have the wrong sign: export the part again, or repair the file",
+                many(faces.len(), "of its faces")
+            );
+            self.group("faces_unsure", b.entity, &faces, &text)?;
+        }
         let mut blind: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
         b.blind.iter().for_each(|(face, why)| blind.entry(why).or_default().push(*face));
         for (why, faces) in blind {
@@ -270,7 +283,11 @@ impl Listed<'_> {
                 }
                 _ => ("face_not_comparable", "no closest point could be found on the surface"),
             };
-            let text = format!("a comparison with this body is refused, because of {n}: {reason}");
+            let text = format!(
+                "a comparison with this body is refused, because of {n}: {reason}. Compare with a mesh instead: \
+                 export the part from its CAD program as STL, OBJ or 3MF with a fine tolerance, and import that as \
+                 the nominal"
+            );
             self.group(what, b.entity, &faces, &text)?;
         }
         if !b.approximations.is_empty() {
@@ -315,7 +332,7 @@ impl Listed<'_> {
             *most = most.max(distance(d).unwrap_or(0.0));
         }
         for (name, (kind, at, most)) in &found {
-            let text = defect(*kind, at.len(), *most, !b.turned.is_empty());
+            let text = defect(*kind, at.len(), *most, !(b.turned.is_empty() && b.unsure.is_empty()));
             self.group(&words(name), b.entity, at, &text)?;
         }
         if checked.truncated > 0 {
@@ -444,8 +461,8 @@ fn defect(what: DefectKind, n: usize, most: f64, turned: bool) -> String {
              can be wrong"
         ),
         DefectKind::InconsistentOrientation if !turned => format!(
-            "{n} edges have faces whose outlines do not run as on a flat face. Seen from outside the body is the \
-             right way round"
+            "{n} edges have faces whose outlines do not run as on a flat face. That is usual where a face goes round \
+             a ball or a ring, and no face was found to be turned"
         ),
         DefectKind::InconsistentOrientation => {
             format!("{n} edges have two faces that do not agree about the side the material is on")
@@ -642,6 +659,16 @@ impl Reader for StepReader {
             listed.drop("cad.instance", s.occurrence, s.cause, &format!("{why}, so {bodies} missing here"))?;
         }
 
+        let elements: usize =
+            tree.instances.iter().filter_map(|i| tree.parts.get(&i.part)).map(|p| p.bodies.len()).sum();
+        if elements > MAX_ELEMENTS {
+            let why = format!(
+                "the assembly has {elements} bodies, and one import can take {MAX_ELEMENTS}. Export only the parts \
+                 that were measured, or a smaller assembly, and import that"
+            );
+            return Err(sink.reject("too_many_bodies", None, [why]));
+        }
+
         let mut stored: BTreeMap<u64, BlobRef> = BTreeMap::new();
         let mut counts = [0u64; 3];
         for b in &build.bodies {
@@ -677,13 +704,13 @@ impl Reader for StepReader {
                     path: i.path.clone(),
                     placement: Some(i.world).filter(|w| *w != Rigid::IDENTITY),
                     missing_faces: made.omitted.len() as u64,
-                    turned_faces: made.turned.len() as u64,
+                    turned_faces: made.turned.union(&made.unsure).count() as u64,
                 };
                 let payload = doc.to_bytes().ok_or(IoError::Malformed { at: end, reason: "cad_document" })?;
                 let name = name.unwrap_or_else(|| UntrustedText::new(""));
                 sink.add_entity(ELEMENT_TYPE, &name, &payload, end, listed.report)?;
                 sink.size_in_metres(sizes.of(made, &i.world));
-                if made.incomplete() || !made.turned.is_empty() || !made.blind.is_empty() {
+                if made.incomplete() || !(made.turned.is_empty() && made.unsure.is_empty() && made.blind.is_empty()) {
                     sink.not_comparable();
                 }
             }

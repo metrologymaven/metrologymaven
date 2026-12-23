@@ -36,6 +36,7 @@ pub(super) struct Made {
     pub extent_m: Option<([f64; 3], [f64; 3])>,
     pub blind: Vec<(u64, &'static str)>,
     pub turned: BTreeSet<u64>,
+    pub unsure: BTreeSet<u64>,
 }
 
 /// An edge of the file: its geometry and the vertices at the start and the end of its range.
@@ -649,23 +650,29 @@ pub(super) struct Source<'s> {
 /// Builds one body. `Err` holds the omissions when no face is left.
 ///
 /// A closed shell that shows its inside as a whole is turned round: what is outside of a closed surface
-/// does not depend on its flags.
+/// does not depend on its flags. That holds as long as the flags do not say which part of a ball a face is: one
+/// wrong flag there makes a sound body into another that is inside out.
 pub(super) fn build(
     run: &mut Run<'_>,
     source: &Source<'_>,
     omitted: &[Omitted],
     seen: &mut BTreeSet<u64>,
 ) -> Result<Result<Made, Vec<Omitted>>, BrepError> {
-    let (made, inside_out) = match build_once(run, source, omitted.to_vec(), seen)? {
+    let (mut made, inside_out, open) = match build_once(run, source, omitted.to_vec(), seen)? {
         Ok(m) => m,
         Err(left) => return Ok(Err(left)),
     };
     if inside_out.is_empty() || !made.turned.is_empty() {
-        let mut made = made;
         // Some faces are turned and the rest shows its inside: what is right cannot be told.
         made.turned.extend(
             source.shells.iter().filter(|s| inside_out.contains(&s.entity)).flat_map(|s| s.faces.iter().map(|f| f.0)),
         );
+        return Ok(Ok(made));
+    }
+    let turned = source.shells.iter().filter(|s| inside_out.contains(&s.entity));
+    let doubted: Vec<u64> = turned.flat_map(|s| s.faces.iter().map(|f| f.0)).filter(|f| open.contains(f)).collect();
+    if !doubted.is_empty() {
+        made.unsure.extend(doubted);
         return Ok(Ok(made));
     }
     let mut shells = source.shells.to_vec();
@@ -673,7 +680,7 @@ pub(super) fn build(
         s.faces.iter_mut().for_each(|f| f.1 = !f.1);
     }
     let again = Source { shells: &shells, ..*source };
-    let (mut made, left) = match build_once(run, &again, omitted.to_vec(), seen)? {
+    let (mut made, left, _) = match build_once(run, &again, omitted.to_vec(), seen)? {
         Ok(m) => m,
         Err(left) => return Ok(Err(left)),
     };
@@ -696,7 +703,7 @@ fn build_once(
     source: &Source<'_>,
     mut omitted: Vec<Omitted>,
     seen: &mut BTreeSet<u64>,
-) -> Result<Result<(Made, BTreeSet<u64>), Vec<Omitted>>, BrepError> {
+) -> Result<Result<(Made, BTreeSet<u64>, BTreeSet<u64>), Vec<Omitted>>, BrepError> {
     let Source { entity, shells, solid, tol, id } = *source;
     let mut work = Work {
         run,
@@ -784,11 +791,11 @@ fn build_once(
     let shell_at = |place: &usize| plan.shells.get(*place).map(|s| s.0);
     let mut turned = plan.faces_against();
     turned.append(&mut sides.turned);
-    if turned.is_empty() {
+    if turned.is_empty() && sides.unsure.is_empty() {
         turned.append(&mut sides.shown);
     }
     if turned.is_empty() {
-        for s in sides.unseen.iter().filter_map(shell_at) {
+        for s in sides.unseen.iter().filter_map(shell_at).chain(sides.half.iter().copied()) {
             work.note(AdjustmentCode::SideUnknown, s, None);
         }
     }
@@ -801,6 +808,17 @@ fn build_once(
     notes.dedup();
     let approximations = work.approximations;
     let blind = sides.blind;
-    let made = Made { body, faces, omitted, adjustments: notes, approximations, validation, extent_m, blind, turned };
-    Ok(Ok((made, inside_out)))
+    let made = Made {
+        body,
+        faces,
+        omitted,
+        adjustments: notes,
+        approximations,
+        validation,
+        extent_m,
+        blind,
+        turned,
+        unsure: sides.unsure,
+    };
+    Ok(Ok((made, inside_out, sides.open)))
 }

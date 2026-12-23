@@ -52,6 +52,9 @@ fn probe(path: &str, with_measure: bool) -> Result<String, String> {
         if !b.turned.is_empty() {
             codes.insert("turned".into(), b.turned.len() as u64);
         }
+        if !b.unsure.is_empty() {
+            codes.insert("unsure".into(), b.unsure.len() as u64);
+        }
         for o in &b.omitted {
             *codes.entry(format!("omitted {} {} {}", o.cause, o.detail, o.because_type)).or_insert(0) += 1;
         }
@@ -78,6 +81,9 @@ fn probe(path: &str, with_measure: bool) -> Result<String, String> {
             b.body.vertices().len(),
             b.tolerance_m
         );
+        if !b.unsure.is_empty() {
+            line += &format!(",\"unsure\":{:?}", b.unsure.iter().collect::<Vec<_>>());
+        }
         if with_measure {
             let origin = b.body.vertices().first().map_or([0.0; 3], |v| v.point());
             let m = measure::measure(&b.body, origin);
