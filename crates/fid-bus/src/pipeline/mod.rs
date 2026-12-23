@@ -300,8 +300,9 @@ pub enum CommandResult {
     Job { job_id: Uuid },
     /// A pending request was filed instead of running the command (REQ-003).
     Pending { request_id: RequestId, entry: EntryHash },
-    /// Dry run: the events a real run would commit (REQ-008).
-    DryRun { events: Vec<Event> },
+    /// Dry run: the events a real run would commit (REQ-008), and the answer of a handler that has one
+    /// for a dry run ([`crate::handler::Handler::answers_dry_run`]).
+    DryRun { events: Vec<Event>, answer: Option<CValue> },
     /// Dry run of a call that would file a pending request for `command`.
     WouldFile { command: CommandId },
 }
@@ -1611,6 +1612,18 @@ enum Stage3Exec {
 }
 
 impl Bus {
+    /// Whether the parameters say `dry_run: true` and the handler answers a dry run. It is the same request
+    /// as the one of the surface, and must not come back as committed.
+    pub(crate) fn asks_for_dry_run(&self, inv: &Invocation) -> bool {
+        matches!(&inv.params, CValue::Obj(p) if p.get("dry_run") == Some(&CValue::Bool(true)))
+            && self.handle.handlers.answers_dry_run(inv.command.as_str())
+    }
+
+    /// The answer of a dry run, if the handler has one that holds for it.
+    fn dry_answer(&self, inv: &Invocation, result: Option<CValue>) -> Option<CValue> {
+        result.filter(|_| self.handle.handlers.answers_dry_run(inv.command.as_str()))
+    }
+
     /// True only for an installed R0 handler in this exact bus. A caller that
     /// needs a read-only probe must check before dispatching.
     pub fn is_r0(&self, command: &CommandId) -> bool {
@@ -1917,7 +1930,7 @@ impl Bus {
                 GuardOutcome::Replay { entry, result, events } => {
                     self.handle.refuse_if_poisoned()?;
                     if inv.dry_run {
-                        return Ok(CommandResult::DryRun { events });
+                        return Ok(CommandResult::DryRun { events, answer: None });
                     }
                     return Ok(CommandResult::Done { result, events, entry: Some(entry), activity: None });
                 }
@@ -2117,7 +2130,7 @@ impl Bus {
                 }
                 if unchanged {
                     return Ok(if inv.dry_run {
-                        CommandResult::DryRun { events }
+                        CommandResult::DryRun { events, answer: self.dry_answer(inv, result) }
                     } else {
                         CommandResult::Done { result, events, entry: None, activity: None }
                     });
@@ -2150,7 +2163,7 @@ impl Bus {
                     }
                 }
             }
-            return Ok(CommandResult::DryRun { events });
+            return Ok(CommandResult::DryRun { events, answer: self.dry_answer(inv, result) });
         }
         let Some(mut target) = target else {
             let branch = self.handle.router.branch(&principal, call.channel, def)?;
