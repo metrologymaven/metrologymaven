@@ -28,7 +28,7 @@ jobs:
           $own = $env:USERPROFILE; $file = (Resolve-Path target/release/fid.exe).Path
           $script = 'Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "$($b.Width)x$($b.Height)"'
           foreach ($round in 1..8) {
-              foreach ($way in 'file', 'own') {
+              foreach ($way in 'own', 'file') {
                   $env:USERPROFILE = if ($way -eq 'own') { $own } else { $file }
                   $clock = [Diagnostics.Stopwatch]::StartNew()
                   $said = powershell -NoProfile -NonInteractive -Command $script
