@@ -9,10 +9,15 @@
 //! 0, 1/3, 2/3 and 1 stays, at [`CHECKS`] points between them, within `tol` of the edge, or
 //! within `tol` more than the edge itself is from the surface there. The largest distance
 //! measured is returned.
+//!
+//! Beside a narrow rounding the nearest place on the surface can jump from one side to the other
+//! while the edge goes on. No curve close to all these places can be cut with, so the rule is tried
+//! with the next larger one of [`TOLS_M`], until the curve goes round in pieces that
+//! GEO.CAD.TOPO.TRIM can turn into chords.
 
 use core::f64::consts::TAU;
 
-use fid_geo_cad::{Curve2, CurveDef, SurfaceDef};
+use fid_geo_cad::{Curve2, CurveDef, SurfaceDef, DEFAULT_TOL_M};
 use fid_geo_nurbs::{
     invert_surface, AnalyticSurface, Curve, InvertError, NurbsCurve, NurbsCurveParts, NurbsSurface, Surface,
     SurfaceDerivs, Uniqueness,
@@ -21,6 +26,14 @@ use fid_geo_nurbs::{
 use super::edge::dist;
 use crate::geom::place::{dot, sub};
 
+/// Largest distance of an edge from its surface at which it is still trimmed, metres. A larger
+/// one leaves the coedge without a trimming curve, which the validation reports.
+pub(super) const MAX_TRIM_M: f64 = 1e-4;
+/// How much further from the edge than the nearest place its trimming curve may lie, metres: that of
+/// a comparison, and more only where there is no curve with it.
+const TOLS_M: [f64; 5] = [DEFAULT_TOL_M, 1e-5, 3e-5, 1e-4, 2e-4];
+/// Steps along an edge at which its distance from the surface is looked at.
+const LOOKS: usize = 16;
 /// Pieces before any halving, and halvings of one of them.
 const PIECES: usize = 4;
 const MAX_DEPTH: u32 = 10;
@@ -34,6 +47,14 @@ const SEAM_REL: f64 = 1e-11;
 const SINGULAR2: f64 = 1e-20;
 /// A circle around a pole that is shorter than this, in metres, is the pole.
 const POLE_M: f64 = 1e-9;
+
+/// Farther than this, in metres, the foot is looked for on the whole surface again.
+const FAR_M: f64 = 5e-5;
+
+/// Halvings of a first piece that TRIM can make when it turns a trimming curve into chords: 16 chords
+/// for the whole and 12 halvings of each, and how near such a chord has to be, in metres (a little less).
+const CHORDS: u32 = 14;
+const FLAT_M: f64 = 2e-9;
 
 enum On<'a> {
     Analytic(&'a AnalyticSurface),
@@ -197,7 +218,14 @@ impl<'a> Trimmer<'a> {
         let q = self.edge(t)?;
         let mut f = match self.on {
             On::Analytic(_) => self.global(q)?,
-            On::Nurbs(n) => self.local(n, q, near)?,
+            On::Nurbs(n) => {
+                let f = self.local(n, q, near)?;
+                // Beside a narrow rounding the nearest place can be on its other side by now.
+                match (f.distance > FAR_M).then(|| self.global(q)).flatten() {
+                    Some(g) if g.distance < 0.9 * f.distance => g,
+                    _ => f,
+                }
+            }
         };
         for k in 0..2 {
             if f.free[k] {
@@ -243,15 +271,28 @@ fn bezier(b: &[[f64; 2]; 4], s: f64) -> [f64; 2] {
 }
 
 /// The trimming curve of `curve` over `range` on `surface`, with the largest distance between
+/// the two in space, as near to the edge as it can be had. `None` when the edge is farther than
+/// [`MAX_TRIM_M`] from the surface.
+pub(super) fn trim(surface: &SurfaceDef, curve: &CurveDef, range: [f64; 2]) -> Option<(Curve2, f64)> {
+    let [first, others @ ..] = TOLS_M;
+    if let Some(made) = within(surface, curve, range, first, MAX_TRIM_M) {
+        return Some(made);
+    }
+    // No tolerance helps an edge that is too far off somewhere.
+    let on = Trimmer::new(surface, curve)?;
+    for k in 0..=LOOKS {
+        let t = if k == LOOKS { range[1] } else { range[0] + (range[1] - range[0]) * k as f64 / LOOKS as f64 };
+        if on.global(on.edge(t)?)?.distance > MAX_TRIM_M {
+            return None;
+        }
+    }
+    others.iter().find_map(|&tol| within(surface, curve, range, tol, MAX_TRIM_M))
+}
+
+/// The trimming curve of `curve` over `range` on `surface`, with the largest distance between
 /// the two in space. `None` when it cannot be had with at most `MAX_DEPTH` halvings, or when the
 /// edge is farther than `limit` from the surface.
-pub(super) fn trim(
-    surface: &SurfaceDef,
-    curve: &CurveDef,
-    range: [f64; 2],
-    tol: f64,
-    limit: f64,
-) -> Option<(Curve2, f64)> {
+fn within(surface: &SurfaceDef, curve: &CurveDef, range: [f64; 2], tol: f64, limit: f64) -> Option<(Curve2, f64)> {
     let on = Trimmer::new(surface, curve)?;
     let [t0, t1] = range;
     let at = |k: usize| if k == PIECES { t1 } else { t0 + (t1 - t0) * k as f64 / PIECES as f64 };
@@ -314,6 +355,17 @@ pub(super) fn trim(
             if d > tol && d > on.foot(t, uv)?.distance + tol {
                 fits = false;
                 break;
+            }
+        }
+        if fits && here > DEFAULT_TOL_M {
+            // The foot jumps where the edge passes the middle of a rounding. A trimming curve that crosses
+            // it in no time would be none that a face can be cut with: TRIM halves it so often, not more.
+            let short = 1.0 / f64::from(1u32 << (CHORDS - depth.min(CHORDS)));
+            for part in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let from = part * (1.0 - short);
+                let [q0, q, q1] = [0.0, 0.5, 1.0].map(|x| bezier(&c, from + x * short));
+                let chord = on.eval([0, 1].map(|k| 0.5 * (q0[k] + q1[k])), 0)?.p;
+                fits &= dist(on.eval(q, 0)?.p, chord) <= FLAT_M;
             }
         }
         if fits {

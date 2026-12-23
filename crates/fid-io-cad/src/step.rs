@@ -282,6 +282,10 @@ impl Listed<'_> {
                 "surface_unsupported" => {
                     ("face_not_comparable", "the surface has a crease inside, for which there is no closest point yet")
                 }
+                "approximated_too_far" => (
+                    "face_not_comparable",
+                    "its surface could only be replaced by one that is too far off to measure on",
+                ),
                 _ => ("face_not_comparable", "no closest point could be found on the surface"),
             };
             let text = format!(

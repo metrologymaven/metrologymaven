@@ -10,7 +10,7 @@ use fid_geo_cad::{
 
 use fid_geo_nurbs::AnalyticSurface;
 
-use super::edge::{dist, hull, range, resolve, Range, Ranged};
+use super::edge::{along, dist, hull, range, resolve, Range, Ranged};
 use super::extent::reach;
 use super::side::{look, Sides};
 use super::trim::trim;
@@ -20,9 +20,9 @@ use crate::geom::read::{arg, boolean, get, reference, references};
 use crate::geom::{Approx, Fail, Units};
 use crate::Param;
 
-/// Largest distance of an edge from its surface at which it is still trimmed, metres. A larger
-/// one leaves the coedge without a trimming curve, which the validation reports.
-const MAX_TRIM_M: f64 = 1e-4;
+/// A face whose surface is replaced by one further off than this, in metres, is not one to measure on: more
+/// than a coordinate measuring machine tells \[unverified: a choice of this program\].
+const MAX_APPROX_M: f64 = 2e-6;
 /// Tracked memory of a face, a coedge and an edge.
 const FACE_BYTES: u64 = 2048;
 const COEDGE_BYTES: u64 = 256;
@@ -404,7 +404,16 @@ impl Work<'_, '_> {
             Err(c) => return Ok(Err((c, surface_n))),
         };
         let opts = &self.run.opts.geometry;
-        let surf = surface::surface(file, surface_n, units, &points, opts, &mut self.run.warnings);
+        let edges = &self.edges;
+        let bound = || {
+            let uses = loops.iter().flat_map(|l| &l.uses);
+            let ranged = uses.filter_map(|u| match edges.get(&u.edge) {
+                Some(Ok(EdgeIn { ranged: Some(r), .. })) => Some(r),
+                _ => None,
+            });
+            ranged.flat_map(|r| along(&r.curve, r.range)).collect()
+        };
+        let surf = surface::surface(file, surface_n, units, &points, &bound, opts, &mut self.run.warnings);
         let made = surf.and_then(|r| {
             let (flipped, approx) = (r.flipped, r.approx);
             Ok((r.definition(surface_n)?, flipped, approx))
@@ -692,7 +701,7 @@ fn trims(
             continue;
         }
         let Some(Ok(EdgeIn { ranged: Some(r), .. })) = work.edges.get(&u.edge) else { continue };
-        let made = trim(surface, &r.curve, r.range, DEFAULT_TOL_M, MAX_TRIM_M);
+        let made = trim(surface, &r.curve, r.range);
         let n = u.edge.number();
         if let Some((_, dev)) = &made {
             if *dev > DEFAULT_TOL_M {
@@ -946,7 +955,12 @@ fn build_once(
     notes.sort_by_key(|a| (a.code, a.entity));
     notes.dedup();
     let approximations = work.approximations;
-    let blind = sides.blind;
+    let mut blind = sides.blind;
+    let far =
+        approximations.iter().filter(|(_, a)| a.max_dev_m > MAX_APPROX_M).map(|(&n, _)| (n, "approximated_too_far"));
+    blind.extend(far);
+    blind.sort_unstable();
+    blind.dedup_by_key(|b| b.0);
     let made = Made {
         body,
         faces,
