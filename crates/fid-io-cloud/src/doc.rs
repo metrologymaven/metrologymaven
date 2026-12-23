@@ -199,6 +199,10 @@ fn store_error(e: OocError) -> IoError {
     layout_error(e, Position::byte(0))
 }
 
+/// Memory that is enough to load any cloud that an import takes: the largest scan of
+/// [`SinkConfig`](crate::stream::SinkConfig) and what is needed beside its points.
+pub const LOAD_BYTES: u64 = (2 << 30) + (1 << 28);
+
 /// The points of an imported cloud as the file holds them, in metres; every chunk is checked.
 pub fn points(doc: &CloudDoc, store: &dyn ChunkStore, memory: u64) -> Result<PointCloud, OocError> {
     let manifest = fid_geo_ooc::get_manifest(store, &doc.points.address.to_bytes(), doc.points.bytes)?;
@@ -281,6 +285,13 @@ pub fn stage(
     mut about: impl FnMut(ScanKey) -> Entity,
 ) -> Result<u64, IoError> {
     let at = Position::byte(sink.source().bytes_hashed());
+    if let Some([points, most]) = points.too_large() {
+        let why = format!(
+            "a scan has {points} points, and a command can work with {most} of this kind. Thin the scan out in the \
+             program that wrote the file, or divide it into several files, and import that"
+        );
+        return Err(sink.reject("scan_too_large", None, [why]));
+    }
     let needed = points.commit_memory();
     sink.source().budget_mut().charge_alloc(needed, at)?;
     let store = Parts(RefCell::new(sink), RefCell::new(None));

@@ -90,6 +90,11 @@ impl From<IoError> for Error {
     fn from(e: IoError) -> Self {
         match e {
             IoError::LimitExceeded { limit, .. } => Self::limit(limit.as_str()),
+            // The code goes in front of the text again.
+            IoError::Io { .. } => {
+                let text = e.to_string().strip_prefix("io: ").map(str::to_owned);
+                Self { code: e.code(), limit: None, text }
+            }
             _ => e.code().into(),
         }
     }
@@ -137,6 +142,9 @@ pub fn import_command() -> TmfResult<import::ImportCommand<Codec>> {
 pub fn export_command() -> TmfResult<export::ExportCommand<Codec>> {
     export::ExportCommand::new(Codec::new()?, &[]).map_err(|e| e.code().into())
 }
+/// Most meshes of one import: a plate of parts has fewer, and a small file can place one part any number of times.
+const MAX_ELEMENTS: usize = 1000;
+
 fn refusal(e: Error) -> IoError {
     bad(e.limit.unwrap_or(e.code))
 }
@@ -176,6 +184,14 @@ impl import::Reader for Codec {
         let caller = sink.caller_unit();
         let model = read(&data, caller, self.override_unit(opts), sink.source().budget_mut())
             .map_err(|e| sink.reject(e.code, None, e.limit.map(str::to_owned).or(e.text)))?;
+        if model.items.len() > MAX_ELEMENTS {
+            let why = format!(
+                "the file places its objects {} times. Every place becomes a mesh of its own, and one import takes \
+                 {MAX_ELEMENTS}. Export each part once, and import that",
+                model.items.len()
+            );
+            return Err(sink.reject("too_many_objects", None, [why]));
+        }
         sink.declare_unit(model.declared);
         sink.declare("model_unit", UntrustedText::new(model.declared.symbol()));
         if model.ignored_extensions > 0 {

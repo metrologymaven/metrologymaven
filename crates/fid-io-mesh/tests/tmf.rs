@@ -120,6 +120,7 @@ fn registered() {
     let mut roots = RootSet::new();
     roots.insert(RootId::new("in").unwrap(), RootAccess::Import, dir());
     roots.insert(RootId::new("out").unwrap(), RootAccess::Export, &out);
+    roots.insert(RootId::new("made").unwrap(), RootAccess::Import, &out);
     let mut types = ElementTypeRegistry::new();
     types
         .register(ElementTypeDef::new("geo.mesh", fid_canon::parse(br#"{"type":"object"}"#).unwrap(), "mesh").unwrap())
@@ -143,6 +144,12 @@ fn registered() {
     let error = reader.prepare(&env, &denied, None).unwrap_err();
     assert_eq!(error.code(), "limit_exceeded");
     assert!(error.to_string().contains("compression_ratio"));
+    let many = vec![load("cube_mm").unwrap().items.remove(0); 1001];
+    fs::write(out.join("many.3mf"), write(&many, Some(LengthUnit::Mm)).unwrap()).unwrap();
+    let many = fid_io_reg::env::import::ImportParams::from_value(&parse(r#"{"source":"root://made/many.3mf"}"#), false);
+    let error = reader.prepare(&env, &many.unwrap(), None).unwrap_err();
+    assert_eq!(error.code(), "too_many_objects");
+    assert!(error.to_string().contains("places its objects 1001 times"), "{error}");
     let plan = input(r#"{"source":"root:in/cube_mm.3mf","unit":"in","override_unit":true}"#).unwrap();
     assert!(String::from_utf8(plan.event().to_json().unwrap()).unwrap().contains("\"override\""));
     plan.commit(&mut tree.clone()).unwrap();

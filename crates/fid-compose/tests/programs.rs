@@ -4943,11 +4943,15 @@ fn a_program_compares_the_scan_file_of_each_part_with_one_design() {
     std::fs::write(base.join("in/scan.stl"), flat_scan(40.25)).unwrap();
     let mut t = open(&base, true);
     let nominal = send(&mut t, "import.cad_step@1", obj(&[("source", s("root:in/design.stp"))]));
-    let nominal = created(&done(nominal), "geo.cad_body").remove(0);
+    let first = |made: &CValue| {
+        let Some(CValue::Arr(ids)) = field(made, "elements") else { panic!("{made:?}") };
+        ids.first().and_then(|id| if let CValue::Str(id) = id { Some(id.clone()) } else { None }).unwrap()
+    };
+    let nominal = first(&done(nominal));
     let ask = [("role", s("actual")), ("source", s("root:in/part1.stl")), ("unit", s("mm"))];
     let e = send(&mut t, "import.mesh_stl@1", obj(&ask));
     let from = e.journal_entry_hash.clone().unwrap_or_else(|| panic!("{e:?}"));
-    let scan = created(&done(e), "geo.mesh").remove(0);
+    let scan = first(&done(e));
     let compare = |t: &mut Track, scan: &str| {
         let mut ask = vec![("actual", s(scan)), ("nominal", s(&nominal)), ("alignment", s("none"))];
         ask.extend([("max_angle", CValue::Num(1.0)), ("max_distance", CValue::Num(0.001)), ("method", s("shortest"))]);
