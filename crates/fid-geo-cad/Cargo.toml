@@ -17,8 +17,6 @@ repository.workspace = true
 # (GEO.CAD.ASSY.MODEL).
 [dependencies]
 fid-geo-frame = { path = "../fid-geo-frame" }
-# GEO.CAD.TESS.BODY gives a mesh of GEO.TYPES.
-fid-geo-types = { path = "../fid-geo-types" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-num = { path = "../fid-num" }
 fid-kci = { path = "../fid-kci" }

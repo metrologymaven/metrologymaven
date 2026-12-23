@@ -173,7 +173,7 @@ const WIDEN: f64 = 1.25;
 /// Cells of the seed grid per direction above which the grid is refused (2^24).
 const MAX_CELLS_PER_DIM: f64 = 16_777_216.0;
 /// No triangle slot or vertex number reaches this.
-pub(super) const NONE: u32 = u32::MAX;
+const NONE: u32 = u32::MAX;
 
 // ---------------------------------------------------------------- public types
 
@@ -342,7 +342,7 @@ pub enum VertexRef {
     /// face's chart (a seam sample appears once per chart side, with the same index).
     Boundary { index: u64, uv: [f64; 2] },
     /// An interior seed, a point of a cut or a pole inside the face: its uv and `S(u, v)`
-    /// (REQ-001), or one of GEO.CAD.TESS.REFINE. A cut point occurs once per side; see [`FaceMesh::twins`].
+    /// (REQ-001). A cut point occurs once per side; see [`FaceMesh::twins`].
     Interior { uv: [f64; 2], xyz: [f64; 3] },
 }
 
@@ -411,19 +411,14 @@ pub struct SeedReport {
 /// The mesh of one face (REQ-004: every triangle belongs to [`FaceMesh::face`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceMesh {
-    pub(super) face: TopologyId,
-    pub(super) face_ix: FaceIx,
-    pub(super) verts: Vec<VertexRef>,
-    /// Where each vertex is; of a boundary point this is its shared mesh point.
-    pub(super) places: Vec<[f64; 3]>,
-    pub(super) tris: Vec<[u64; 3]>,
-    /// The triangles left out at a pole, whose two boundary points are one point in space. The refinement
-    /// needs them as neighbours of the others.
-    pub(super) poles: Vec<[u64; 3]>,
-    pub(super) notes: Vec<FaceNote>,
-    pub(super) checks: FaceChecks,
-    pub(super) seeds: SeedReport,
-    pub(super) metric: [f64; 2],
+    face: TopologyId,
+    face_ix: FaceIx,
+    verts: Vec<VertexRef>,
+    tris: Vec<[u64; 3]>,
+    notes: Vec<FaceNote>,
+    checks: FaceChecks,
+    seeds: SeedReport,
+    metric: [f64; 2],
     twins: Vec<[u64; 2]>,
     deviation_m: f64,
 }
@@ -448,11 +443,6 @@ impl FaceMesh {
     /// The vertices the triangles use.
     pub fn verts(&self) -> &[VertexRef] {
         &self.verts
-    }
-
-    /// Where each vertex is, in the order of [`FaceMesh::verts`].
-    pub fn places(&self) -> &[[f64; 3]] {
-        &self.places
     }
 
     /// Triangles as positions in [`FaceMesh::verts`], oriented by the face sense.
@@ -505,7 +495,7 @@ pub(super) fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-pub(super) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
@@ -543,10 +533,10 @@ fn pow2_near(x: f64) -> Option<f64> {
 }
 
 /// `S`, `S_u`, `S_v` at one parameter.
-pub(super) type Derivs1 = ([f64; 3], [f64; 3], [f64; 3]);
+type Derivs1 = ([f64; 3], [f64; 3], [f64; 3]);
 
 /// `S`, `S_u`, `S_v` at `uv` (periodic NURBS coordinates reduced like GEO.CAD.TOPO.PCURVE).
-pub(super) fn eval1(s: Surf<'_>, uv: [f64; 2]) -> Result<Derivs1, Fail> {
+fn eval1(s: Surf<'_>, uv: [f64; 2]) -> Result<Derivs1, Fail> {
     let [u, v] = s.param(uv);
     let d = match s {
         Surf::A(a) => a.eval(u, v, 1),
@@ -658,22 +648,22 @@ fn pos(t: [u32; 3], v: u32) -> Option<usize> {
     t.iter().position(|&x| x == v)
 }
 
-pub(super) struct Cdt {
-    pub(super) pts: Vec<[f64; 2]>,
-    pub(super) tri: Vec<[u32; 3]>,
+struct Cdt {
+    pts: Vec<[f64; 2]>,
+    tri: Vec<[u32; 3]>,
     /// Neighbour across the edge opposite corner `i`.
-    pub(super) nbr: Vec<[u32; 3]>,
+    nbr: Vec<[u32; 3]>,
     /// The edge opposite corner `i` is a boundary segment.
-    pub(super) con: Vec<[bool; 3]>,
+    con: Vec<[bool; 3]>,
     /// A triangle incident to every vertex.
-    pub(super) vt: Vec<u32>,
-    pub(super) last: u32,
-    pub(super) work: u64,
-    pub(super) max_work: u64,
+    vt: Vec<u32>,
+    last: u32,
+    work: u64,
+    max_work: u64,
 }
 
 impl Cdt {
-    pub(super) fn tick(&mut self, n: u64) -> Result<(), Fail> {
+    fn tick(&mut self, n: u64) -> Result<(), Fail> {
         self.work = self.work.saturating_add(n);
         if self.work > self.max_work {
             return Err(Fail::Budget { what: "max_work" });
@@ -685,11 +675,11 @@ impl Cdt {
         self.pts.get(v as usize).copied().ok_or(Fail::Triangulation)
     }
 
-    pub(super) fn t(&self, t: u32) -> Result<[u32; 3], Fail> {
+    fn t(&self, t: u32) -> Result<[u32; 3], Fail> {
         self.tri.get(t as usize).copied().ok_or(Fail::Triangulation)
     }
 
-    pub(super) fn nb(&self, t: u32) -> Result<[u32; 3], Fail> {
+    fn nb(&self, t: u32) -> Result<[u32; 3], Fail> {
         self.nbr.get(t as usize).copied().ok_or(Fail::Triangulation)
     }
 
@@ -697,11 +687,11 @@ impl Cdt {
         self.con.get(t as usize).copied().ok_or(Fail::Triangulation)
     }
 
-    pub(super) fn orient(&self, a: u32, b: u32, c: u32) -> Result<Ordering, Fail> {
+    fn orient(&self, a: u32, b: u32, c: u32) -> Result<Ordering, Fail> {
         orient(self.p(a)?, self.p(b)?, self.p(c)?).ok_or(Fail::Triangulation)
     }
 
-    pub(super) fn incircle(&self, a: u32, b: u32, c: u32, d: u32) -> Result<Ordering, Fail> {
+    fn incircle(&self, a: u32, b: u32, c: u32, d: u32) -> Result<Ordering, Fail> {
         incircle(self.p(a)?, self.p(b)?, self.p(c)?, self.p(d)?).ok_or(Fail::Triangulation)
     }
 
@@ -717,7 +707,7 @@ impl Cdt {
         Err(Fail::Triangulation)
     }
 
-    pub(super) fn set_vt(&mut self, t: u32) -> Result<(), Fail> {
+    fn set_vt(&mut self, t: u32) -> Result<(), Fail> {
         let x = self.t(t)?;
         for v in x {
             let slot = self.vt.get_mut(v as usize).ok_or(Fail::Triangulation)?;
@@ -752,7 +742,7 @@ impl Cdt {
         Ok(())
     }
 
-    pub(super) fn push(&mut self, x: [u32; 3]) -> Result<u32, Fail> {
+    fn push(&mut self, x: [u32; 3]) -> Result<u32, Fail> {
         let t = u32::try_from(self.tri.len()).map_err(|_| Fail::Budget { what: "triangles" })?;
         if t == NONE {
             return Err(Fail::Budget { what: "triangles" });
@@ -820,7 +810,7 @@ impl Cdt {
     }
 
     /// Inserts vertex `p` (already in `pts`).
-    pub(super) fn insert(&mut self, p: u32) -> Result<(), Fail> {
+    fn insert(&mut self, p: u32) -> Result<(), Fail> {
         let t = self.locate(p)?;
         let x = self.t(t)?;
         let mut zeros = Vec::with_capacity(3);
@@ -1837,7 +1827,7 @@ fn run(
 
     // Output.
     let mut kept: Vec<[u32; 3]> = Vec::new();
-    let mut poles: Vec<[u32; 3]> = Vec::new();
+    let mut pole = 0usize;
     for (t, x) in cdt.tri.iter().enumerate() {
         if par.get(t) != Some(&1) {
             continue;
@@ -1855,15 +1845,14 @@ fn run(
         };
         let ixs = [shared(x[0]), shared(x[1]), shared(x[2])];
         let dup = (0..3).any(|k| matches!((ixs[k], ixs[(k + 1) % 3]), (Some(a), Some(b)) if a == b));
-        let x = if reversed { [x[0], x[2], x[1]] } else { *x };
         if dup {
-            poles.push(x);
-        } else {
-            kept.push(x);
+            pole += 1;
+            continue;
         }
+        kept.push(if reversed { [x[0], x[2], x[1]] } else { *x });
     }
-    if !poles.is_empty() {
-        notes.push(FaceNote::PoleTrianglesDropped { count: poles.len() });
+    if pole > 0 {
+        notes.push(FaceNote::PoleTrianglesDropped { count: pole });
     }
 
     // Vertices used, in point order.
@@ -1952,11 +1941,11 @@ fn run(
     let mut edge_list: Vec<(u32, u32)> = Vec::with_capacity(3 * kept.len());
     let mut directed: Vec<(Option<u64>, Option<u64>)> = Vec::with_capacity(3 * kept.len());
     // At a pole every chart point of the vertex is the same end of an edge.
-    let pole_places = s.poles();
+    let poles = s.poles();
     let mut at_pole: BTreeMap<u64, u32> = BTreeMap::new();
     let ends: Vec<u32> = (0..n_pts)
         .map(|v| match (v as usize).checked_sub(4).and_then(|k| bpts.get(k)) {
-            Some(b) if cut::at_pole(&pole_places, b.uv) => *at_pole.entry(b.ix).or_insert(v),
+            Some(b) if cut::at_pole(&poles, b.uv) => *at_pole.entry(b.ix).or_insert(v),
             _ => v,
         })
         .collect();
@@ -2046,17 +2035,11 @@ fn run(
         // Only reachable for a face whose every segment merged away: no mesh, with a reason.
         return Err(Fail::Triangulation);
     }
-    let numbered = |x: [u32; 3]| -> Option<[u64; 3]> {
-        let [a, b, c] = x.map(|v| number.get(v as usize).copied().filter(|n| *n != NONE as u64));
-        Some([a?, b?, c?])
-    };
     Ok(FaceMesh {
         face: f.id().clone(),
         face_ix: face,
         verts,
-        places: xyz,
         tris,
-        poles: poles.into_iter().filter_map(numbered).collect(),
         notes,
         checks,
         seeds: report,
