@@ -58,7 +58,9 @@ fn invalid() -> Error {
     Error::new("scan.mesh.invalid_parameter")
 }
 fn three(a: &Args, key: &str) -> Result<[f64; 3]> {
-    a.numbers(key).map_err(|_| invalid())?.try_into().map_err(|_| invalid())
+    a.numbers(key)?.try_into().map_err(|_| {
+        Error::with("scan.mesh.invalid_parameter", format!("--{} needs three numbers", key.replace('_', "-")))
+    })
 }
 fn verified(p: &Project, id: Uuid) -> Result<VerifiedMeshView<'_>> {
     let view = p.mesh(id)?;
@@ -79,14 +81,20 @@ fn bounds(a: &Args) -> Result<CutBox> {
     match given {
         [true, true, false, false, false] => Ok(CutBox::aligned(three(a, "min")?, three(a, "max")?)?),
         [false, false, true, true, true] => {
-            let t: [f64; 9] = a.numbers("rotation")?.try_into().map_err(|_| invalid())?;
+            let t: [f64; 9] = a
+                .numbers("rotation")?
+                .try_into()
+                .map_err(|_| Error::with("scan.mesh.invalid_parameter", "--rotation needs nine numbers".into()))?;
             let row = |k: usize| [t[3 * k], t[3 * k + 1], t[3 * k + 2]];
             let rigid =
                 fid_geo_frame::Rigid::new([row(0), row(1), row(2)], three(a, "translation")?).map_err(|_| invalid())?;
             let half = three(a, "half_extents")?;
             Ok(CutBox::oriented(rigid.r(), rigid.t(), half.map(|h| 0. - h), half)?)
         }
-        _ => Err(invalid()),
+        _ => Err(Error::with(
+            "scan.mesh.invalid_parameter",
+            "a box needs --min and --max, or --rotation, --translation and --half-extents".into(),
+        )),
     }
 }
 
@@ -97,7 +105,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         unique.sort_unstable();
         unique.dedup();
         if unique.len() != ids.len() {
-            return Err(invalid());
+            return Err(Error::with("scan.mesh.invalid_parameter", "a mesh is given twice".into()));
         }
         let views = ids.iter().map(|&id| verified(p, id)).collect::<Result<Vec<_>>>()?;
         let weld = if a.has("weld_tolerance") { a.num("weld_tolerance")? } else { 0. };
@@ -114,7 +122,10 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         let flat = a.numbers("polyline")?;
         let (points, rest) = flat.as_chunks::<3>();
         if !rest.is_empty() {
-            return Err(invalid());
+            return Err(Error::with(
+                "scan.mesh.invalid_parameter",
+                "--polyline needs three numbers for each corner".into(),
+            ));
         }
         let curve = Curve::new(points, three(a, "direction")?)?;
         let side = match a.string("side")? {

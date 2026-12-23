@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) type Facts = Vec<(String, String)>;
 
 /// Millimetres to 0.1 µm. `None` stands for a comparison without a compared point.
-fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
+pub(super) fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
     metres.map_or_else(|| Ok("none, because no point was compared".to_owned()), length)
 }
 
@@ -100,15 +100,29 @@ pub(super) struct Comparisons {
     pub all: Vec<Facts>,
     /// What is open about them, each with the number of the comparison, counted from 1.
     pub open: Vec<(Open, usize)>,
+    /// Results that cannot be read; each has a section of its own among `all`.
+    pub unread: Vec<Uuid>,
 }
 
 impl Comparisons {
     /// What a person must know before looking at the numbers, the worst first.
     pub fn first(&self) -> Vec<String> {
+        /// More names say nothing more.
+        const NAMES: usize = 5;
+        let named: Vec<String> = self.unread.iter().take(NAMES).map(Uuid::to_string).collect();
+        let more = self.unread.len().saturating_sub(NAMES);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        let missing = match self.unread.len() {
+            0 => None,
+            1 => Some("1 result of a scan command cannot be read and is not in this report".to_owned()),
+            n => Some(format!("{n} results of scan commands cannot be read and are not in this report")),
+        };
+        let missing = missing.map(|what| format!("{what}: {}{more}.", named.join(", ")));
         let numbers =
             |open: Open| self.open.iter().filter(|(o, _)| *o == open).map(|(_, n)| *n).collect::<Vec<usize>>();
         let found = Open::ALL.into_iter().map(|open| (open, numbers(open)));
-        found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers)).collect()
+        let open = found.filter(|(_, numbers)| !numbers.is_empty()).map(|(open, numbers)| open.said(&numbers));
+        missing.into_iter().chain(open).collect()
     }
 }
 
@@ -237,6 +251,14 @@ fn facts(
 /// What the report of a run says of a scan.
 type Remark<'a> = &'a dyn Fn(&Uuid) -> Option<String>;
 
+/// Which results a report shows, and what the report of a run says of the scans in them.
+pub(super) struct Wanted<'a> {
+    /// `None` for all.
+    pub only: Option<&'a BTreeSet<Uuid>>,
+    pub remark: Remark<'a>,
+    pub of_reference: Remark<'a>,
+}
+
 /// Every comparison at the head of `view`, in the order of their IDs, or those among `only`.
 pub(super) fn read(
     host: &crate::scan::Host,
@@ -244,14 +266,15 @@ pub(super) fn read(
     view: &dyn StateView,
     ctx: &HandlerCtx,
     tree: &Tree,
-    only: Option<&BTreeSet<Uuid>>,
-    [remark, of_reference]: [Remark<'_>; 2],
+    Wanted { only, remark, of_reference }: &Wanted<'_>,
+    points: &mut super::places::Points,
 ) -> Result<Comparisons, BusError> {
     let told = |e: HandlerError| match e {
         HandlerError::Refused(e) => e,
         _ => bad("the scans of the project cannot be read"),
     };
     let state = host.snapshot(view, ctx.cancel()).map_err(told)?;
+    points.fill(&state.project, *only);
     let elements = &state.project.elements;
     let fields = || {
         let of_run = elements.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id)));
@@ -288,6 +311,11 @@ pub(super) fn read(
         out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
         out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
+    }
+    // What could not be read is named, so that nobody takes the report for complete.
+    for (id, why) in state.unread.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id))) {
+        out.unread.push(*id);
+        out.all.push(vec![("Result".to_owned(), id.to_string()), ("Not shown".to_owned(), format!("{why}."))]);
     }
     Ok(out)
 }
@@ -332,7 +360,8 @@ mod tests {
 
     #[test]
     fn what_is_open_is_said_the_worst_first() {
-        let of = |open: &[(Open, usize)]| Comparisons { all: vec![vec![]; 3], open: open.to_vec() }.first();
+        let of =
+            |open: &[(Open, usize)]| Comparisons { all: vec![vec![]; 3], open: open.to_vec(), unread: vec![] }.first();
         assert!(of(&[]).is_empty());
         let one = "Scan comparison 2 is outdated: its alignment, or what went into it, has changed since. Do not use \
                    the deviations; compare again.";
