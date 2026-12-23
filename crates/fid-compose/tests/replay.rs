@@ -31,6 +31,22 @@ fn open(base: &Path, mode: OpenMode) -> Track {
     tracker(h.into_transport())
 }
 
+/// The report of the damaged project in `base` by the process that checks a journal from outside. A session that
+/// reads it says the same or, if it needs what is damaged to open it, that it is damaged (D-134).
+fn replay_damaged(base: &Path, params: &[(&str, CValue)]) -> CValue {
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", base)).reading_damaged();
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).unwrap();
+    let said = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(params));
+    let report = worker(&base.join("p"), &base.join(format!("fid-replay-{}", params.len())), params).unwrap();
+    let def = fid_journal::replay::command_defs().unwrap().remove(0);
+    assert!(conforms(&def.result_schema, &report), "{report:?}");
+    match said.error {
+        Some(e) => assert!(e.message.contains("the project is damaged"), "{e:?}"),
+        None => assert_eq!(at(&said.result.unwrap(), &["aggregate"]), at(&report, &["aggregate"])),
+    }
+    report
+}
+
 fn made(t: &mut Track, command: &str, params: &[(&str, CValue)]) -> String {
     let e = send(t, command, obj(params));
     assert_eq!(e.outcome, Outcome::Committed, "{command}: {e:?}");
@@ -691,7 +707,7 @@ fn an_entry_in_another_stream_is_named() {
     points(&mut open(&base, OpenMode::Write), "b", &ring(0.1));
     tamper(&dir, "UPDATE entries SET stream = 'other' WHERE seq = (SELECT max(seq) FROM entries)");
     for params in [vec![], vec![("branch", s("main"))]] {
-        let report = replay(&mut open(&base, OpenMode::Read), &params);
+        let report = replay_damaged(&base, &params);
         assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
         let [hidden] = list(&report, "other_branches") else { panic!("{report:?}") };
         assert_eq!(at(hidden, &["kind"]), "command in the stream other: the row does not fit its entry");
@@ -785,7 +801,7 @@ fn damage_that_is_covered_up_is_named() {
         let same = replay(&mut open(&copy, OpenMode::Read), &params);
         assert_eq!(at(&same, &["aggregate"]), "IDENTICAL", "{name}: {same:?}");
         change(&copy.join("p"));
-        let report = replay(&mut open(&copy, OpenMode::Read), &params);
+        let report = replay_damaged(&copy, &params);
         assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{name}: {report:?}");
         assert_eq!(at(&report, &["counts", "divergent"]), "0", "{name}: {report:?}");
         assert!(format!("{report:?}").contains(says), "{name}: {report:?}");
