@@ -61,6 +61,8 @@ $env:LOCALAPPDATA = "$env:USERPROFILE\AppData\Local"; $env:APPDATA = "$env:USERP
 $env:TEMP = $env:TMP = "$env:LOCALAPPDATA\Temp"
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 $env:PATH = [Environment]::GetEnvironmentVariable('PATH', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('PATH', 'User')
+# Not that of PowerShell 7, which started this one.
+$env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
 $folder = "$env:USERPROFILE\Meßraum 1"
 function Must([string]$What) { if ($LASTEXITCODE -ne 0) { throw "$What`: exit code $LASTEXITCODE" } }
 function Msi([string[]]$Words) {
