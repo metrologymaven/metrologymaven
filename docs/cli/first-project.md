@@ -102,7 +102,7 @@ In the file, write a path with two backslashes: `"path": "C:\\Users\\ada\\metrol
 
 Create the file there and do not move it there from another folder, because a moved file keeps the rights that it had. What was said above about making both anew holds on Windows too. A file in `C:\ProgramData` is not used, because ordinary users can put files there.
 
-If `fid` says that the folder belongs to a single user, it was made in another way, for example from Git Bash. If nobody else can have written there, correct it in a window that was opened with "Run as administrator":
+If `fid` says that users who are not administrators can change a folder that you made yourself, it was made in another way, for example from Git Bash, and belongs to your account alone. If nobody else can have written there, correct it in a window that was opened with "Run as administrator":
 
 ```bat
 icacls "C:\Program Files\Fiducial" /setowner *S-1-5-32-544 /T

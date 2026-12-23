@@ -142,6 +142,7 @@ fn geo_frame_alone_still_refuses_the_domain_kinds() {
             "project.show_value",
             "/result_schema/properties/value/anyOf/1/properties/tangent/anyOf/1/properties/objective/x-quantity",
         ),
+        unknown("unc.derive_circle_model", "/result_schema/properties/factor/x-quantity"),
         unknown("view.pick_point", "/result_schema/properties/uv/items/x-quantity"),
         unknown("view.resolve_lasso", "/params_schema/properties/polygon/items/items/x-quantity"),
         unknown("view.resolve_lasso", "/params_schema/properties/radius/x-quantity"),

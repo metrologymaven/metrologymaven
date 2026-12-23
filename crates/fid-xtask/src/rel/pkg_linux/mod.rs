@@ -160,7 +160,8 @@ fn system_tree(b: &Build, e: &Entry, m: &Meta, desk: Option<&Integration>) -> Re
     }
     let copyright = format!(
         "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\nUpstream-Name: {}\nSource: {}\n\n\
-         Files: *\nCopyright: {}\nLicense: {}\n The full texts are in /{root}/licences/.\n",
+         Files: *\nCopyright: {}\nLicense: {}\n The full texts are in /{root}/licences/.\n \
+         Those of the software of others in it are in THIRD-PARTY.txt there.\n",
         e.title(),
         m.homepage,
         m.vendor,

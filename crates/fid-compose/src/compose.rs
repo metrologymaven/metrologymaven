@@ -350,6 +350,9 @@ impl Composition {
             viewport: Arc::default(),
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
+            capture_policy: crate::capture::default_policy(),
+            video_encoder: None,
+            live: Default::default(),
             life: LifeParts::default(),
             settings: Default::default(),
             jobs: Default::default(),
@@ -453,6 +456,28 @@ impl Composition {
         self
     }
 
+    /// The org recording policy of this machine. Without this call the declared defaults hold.
+    pub fn with_capture_policy(mut self, policy: fid_capture::rec::policy::RecordingPolicy) -> Self {
+        self.free.capture_policy = policy;
+        self
+    }
+
+    /// The encoder for videos. Without one, a command that asks for video is refused.
+    pub fn with_video_encoder(mut self, encoder: crate::capture::VideoEncoder) -> Self {
+        self.free.video_encoder = Some(encoder);
+        self
+    }
+
+    /// Something that takes part in recordings, for a host that shows a viewport.
+    pub fn with_recording_observer(mut self, observer: Arc<dyn fid_capture::rec::session::SessionObserver>) -> Self {
+        self.free.live.observe(observer);
+        self
+    }
+
+    pub(crate) fn recording(&self) -> (&crate::capture::session::Live, &fid_capture::rec::policy::RecordingPolicy) {
+        (&self.free.live, &self.free.capture_policy)
+    }
+
     /// Where the user's recent projects are kept.
     pub(crate) fn set_recent_projects(&mut self, path: PathBuf) {
         self.free.life.warnings.remember_in(path.with_file_name(crate::lifecycle::DRIVES_FILE));
@@ -550,15 +575,14 @@ impl Composition {
         router: Arc<SessionRouter>,
         activity: ActivityLog,
     ) -> Result<Bus, BusError> {
-        // Recording is never switched on by this composition, so the Activity Log writes
-        // nothing and its folder is never created.
+        // Written only while a recording is active (`capture.start_recording@1`).
         let activity = Arc::new(activity);
         let mut bus = Bus::new(BusParts {
             table: Arc::clone(&self.table),
             handlers,
             router,
             journal,
-            streams: Streams::new(activity),
+            streams: Streams::with_flag(activity, Arc::clone(&self.free.live.flag)),
             env: Arc::new(SystemEnv),
             stream: RECORD_STREAM.to_string(),
             manifests: self.manifests,

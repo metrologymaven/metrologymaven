@@ -51,12 +51,13 @@ use fid_bus::principal::{
 };
 use fid_bus::route::{next_agent_branch_number, reduce_client_name};
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+use fid_capture::rec::policy::RecordingPolicy;
 use fid_cli::dispatch::Advice;
 use fid_cli::units::Units;
 use fid_journal::JournalError;
 use fid_store::cas::SHA256_DIR;
 use fid_store::layout::{BLOBS_DIR, CREATED_ENTRIES, DB_FILE};
-use fid_store::settings::user_config_dir;
+use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
@@ -278,6 +279,18 @@ pub fn open_json_input(handle: &str) -> Result<std::fs::File, String> {
         .map_err(|e| crate::lifecycle::with_first_root_hint(e, &roots).detail().as_untrusted_str().to_owned())
 }
 
+/// The recording policy of the machine's settings; everything is refused when they cannot be read.
+fn capture_policy(computer: &Administrator) -> RecordingPolicy {
+    if computer.stop.is_some() || computer.not_read {
+        return RecordingPolicy::default();
+    }
+    let Some(user) = user_config_dir(std::env::consts::OS, |k| std::env::var_os(k)) else {
+        return RecordingPolicy::default();
+    };
+    let Ok(user) = FileStore::new(Scope::User, user) else { return RecordingPolicy::default() };
+    RecordingPolicy::from_settings(&Sources { project: None, user: &user, machine: &computer.machine }).0
+}
+
 // ------------------------------------------------------------------ handles
 
 /// The channel of the principal that resolves `root:` handles: a fresh `cli` session of the
@@ -384,7 +397,8 @@ impl InProcessHost {
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
-        let mut composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
+        let mut composition =
+            Composition::workspace().map_err(|e| HostError::bus(&e))?.with_capture_policy(capture_policy(&computer));
         if kind == PortKind::Cli {
             composition.set_one_command();
         }
@@ -919,7 +933,15 @@ impl BusPort for ScopedPort {
                 ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()))
             });
         }
-        let reply = self.port.call(call);
+        let (live, policy) = self.composition.recording();
+        let reply = crate::capture::session::call(&mut self.port, live, policy, call);
+        let mut failed = Vec::new();
+        for next in crate::capture::attachments(call, &reply) {
+            if let ApiReply::Failed(error) = self.port.call(&next) {
+                failed.push(format!("{}: {}", error.reason(), error.detail()));
+            }
+        }
+        let reply = crate::capture::session::unattached(reply, &failed);
         if changes && !self.stays {
             // The next process may want the journal. If the port cannot go back now, the next call
             // says so: what this one did stays done.

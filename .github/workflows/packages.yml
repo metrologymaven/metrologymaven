@@ -421,9 +421,10 @@ jobs:
           cd "$share/work"
           packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz dist/*.dmg stub/*.tar.gz stub/*.dmg
           # Everybody with a GitHub account can download what is uploaded here. The app for macOS lacks licence
-          # texts (ci/licence-texts.txt), so its disk image stays on this machine.
+          # texts (ci/licence-texts.txt), so its disk image stays on this machine; and so does our tool, which has
+          # no notices either.
           rm dist/*.dmg
-          tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" -C "$share" work
+          tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" dist stub
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: for-macos-26
@@ -446,10 +447,17 @@ jobs:
     # The newest Tier 1 version, with the packages built on the oldest.
     needs: macos
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       actions: read
+      contents: read
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - name: The tool of the tests
+        run: cargo build --locked -p fid-xtask
       - name: Get the packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -457,7 +465,9 @@ jobs:
           set -euo pipefail
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name for-macos-26
           share=$(mktemp -d /tmp/mm-silent.XXXXXX)
-          tar -xzf macos-next.tar.gz -C "$share"
+          mkdir "$share/work"
+          tar -xzf macos-next.tar.gz -C "$share/work"
+          cp -R packaging platform target/debug/fid-xtask "$share/work"
           chmod -R a+rX "$share"
           echo "WORK=$share/work" >> "$GITHUB_ENV"
       - name: Install, run and remove as a user who is not an administrator

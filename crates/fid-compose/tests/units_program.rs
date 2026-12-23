@@ -161,7 +161,7 @@ fn exact_numbers_are_read_in_the_unit_of_the_user() {
     }
 }
 
-/// AUTO.CLI.OUT AC-10: a measured value, its nominal and its limits are compared by eye, so they have one unit.
+/// AUTO.CLI.OUT AC-22: a measured value, its nominal and its limits are compared by eye, so they have one unit.
 #[test]
 fn a_value_and_its_limits_have_one_unit() {
     let pc = Computer::with_project("one-unit");

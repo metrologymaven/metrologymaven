@@ -198,6 +198,7 @@ fn report_forms_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-hal-runtime` declares `device.show_devices@1` of HAL.ACQ.SESS.REG.
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA and the one of
 /// UNC.INST.MPE.DERIVE.
+/// `fid-unc-fit` declares `unc.derive_circle_model@1` of UNC.MODEL.CONTRIB.FEAT.
 /// `fid-rdl` declares the two dataset reads of UNC.RDL.FORMAT, the self-test of UNC.RDL.AST and the
 /// two release commands of UNC.RDL.FREEZE.CMD.
 /// `fid-dec` declares the seven decision commands of UNC.DEC.DEFAULT and UNC.DEC.BIND.
@@ -206,7 +207,7 @@ fn report_forms_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-run` declares `program.run@1` and `project.finalise_run@1` of AUTO.RUN.EXEC and the three
 /// batch commands of AUTO.RUN.BATCH.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 42] = [
+pub const SOURCES: [Source; 44] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -218,6 +219,7 @@ pub const SOURCES: [Source; 42] = [
         },
     },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
+    Source { krate: "fid-capture", defs: fid_view_defs::capture::command_defs },
     Source { krate: "fid-catalog", defs: fid_catalog::commands::definitions },
     Source {
         krate: "fid-construct-cmd",
@@ -276,6 +278,7 @@ pub const SOURCES: [Source; 42] = [
     Source { krate: "fid-stats-cmd", defs: fid_stats_cmd::command_defs },
     Source { krate: "fid-store", defs: store_defs },
     Source { krate: "fid-unc", defs: unc_defs },
+    Source { krate: "fid-unc-fit", defs: fid_unc_fit::command_defs },
     Source { krate: "fid-unc-inst", defs: fid_unc_inst::command_defs },
     Source { krate: "fid-view", defs: fid_view_defs::interaction::view_commands },
 ];

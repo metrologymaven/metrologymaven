@@ -23,13 +23,19 @@ fid-view = { path = "../fid-view" }
 fid-view-defs = { path = "../fid-view-defs" }
 fid-pick = { path = "../fid-pick" }
 # The project-owned scan adapter uses the native chunk store, kernels and display-only preview.
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-ooc = { path = "../fid-geo-ooc", features = ["store"] }
 fid-geo-types = { path = "../fid-geo-types" }
+fid-dep = { path = "../fid-dep" }
 fid-jobs = { path = "../fid-jobs" }
 fid-overlay = { path = "../fid-overlay" }
 fid-render = { path = "../fid-render" }
-fid-scan-cmd = { path = "../fid-scan-cmd" }
+# VIZ.CAPTURE: stills, scripted cameras, the recording policy and the video segments.
+fid-capture = { path = "../fid-capture" }
+fid-capture-video = { path = "../fid-capture-video" }
 fid-scan-cmp = { path = "../fid-scan-cmp" }
+fid-scan-cmd = { path = "../fid-scan-cmd" }
 fid-scan-preview = { path = "../fid-scan-preview" }
 serde_json = "1"
 base64 = "0.23"
@@ -41,8 +47,6 @@ fid-fit = { path = "../fid-fit" }
 # `fid doctor` and the two doctor commands (PLAT.DOCTOR.CMD), with live GPU probing.
 fid-doctor = { path = "../fid-doctor", features = ["gpu"] }
 fid-geo-cad = { path = "../fid-geo-cad" }
-fid-geo-frame = { path = "../fid-geo-frame" }
-fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-mesh = { path = "../fid-io-mesh" }
@@ -109,7 +113,6 @@ fid-kdec = { path = "../fid-kdec" }
 fid-kunc = { path = "../fid-kunc" }
 # Dependencies, requests, profile, signature meanings, qualification records and devices
 # (modules `depend`, `ledger` and `reads`).
-fid-dep = { path = "../fid-dep" }
 fid-esig = { path = "../fid-esig" }
 fid-hal-runtime = { path = "../fid-hal-runtime" }
 fid-profile-cmd = { path = "../fid-profile-cmd" }
@@ -119,6 +122,7 @@ fid-ors = { path = "../fid-ors" }
 fid-rdl = { path = "../fid-rdl" }
 fid-unc = { path = "../fid-unc" }
 fid-unc-inst = { path = "../fid-unc-inst" }
+fid-unc-fit = { path = "../fid-unc-fit" }
 
 # Scratch copies without a name of the files a program run reads. Already in the lock.
 tempfile = "3"
@@ -157,6 +161,8 @@ fid-uuid = { path = "../fid-uuid" }
 fid-hal-idl = { path = "../fid-hal-idl" }
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
+# Reads a stored frame back in tests/capture.rs.
+png = "0.18"
 
 [lints]
 workspace = true
