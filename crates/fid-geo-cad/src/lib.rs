@@ -99,4 +99,6 @@ pub use topo::{
     TopologyId, TrimClass, TrimCurve, TrimError, TrimIndex, TrimRule, TrimSeg, Undecidable, Vertex, VertexIx,
     DEFAULT_TOL_M,
 };
-pub use topo::{validate, Defect, DefectKind, Unchecked, ValidError, ValidationReport, DEFAULT_VALID_TOL_M};
+pub use topo::{
+    validate, validate_until, Defect, DefectKind, Unchecked, ValidError, ValidationReport, DEFAULT_VALID_TOL_M,
+};
