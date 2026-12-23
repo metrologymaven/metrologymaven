@@ -58,6 +58,8 @@ use core::mem::size_of;
 /// `lo < hi` are the edge's vertex indexes and `forward` is 1 when the triangle runs the
 /// edge from `lo` to `hi`. Sorted lexicographically, which is a total order.
 type HalfEdge = [u64; 3];
+/// Up to this size a group of half-edges is sorted in its place.
+const SMALL_GROUP: usize = 16;
 
 /// Budgeted bytes per half-edge: the record plus its merge-sort scratch copy.
 pub const HALF_EDGE_COST: u64 = 2 * size_of::<HalfEdge>() as u64;
@@ -275,7 +277,7 @@ impl Mesh {
         } else {
             TriIndex::U64(triangles)
         };
-        let facts = topology(&triangles, degenerate, needed)?;
+        let facts = topology(&triangles, n, degenerate, needed)?;
         Ok(Mesh { frame, vertices, vertex_attrs, triangles, triangle_attrs: options.triangle_attrs, facts })
     }
 
@@ -365,50 +367,56 @@ fn reserve<T>(v: &mut Vec<T>, n: usize, needed: u64) -> Result<(), GeoTypeError>
     v.try_reserve_exact(n).map_err(|_| GeoTypeError::AllocationFailed { needed })
 }
 
-/// The topology facts of validated triangles (`degenerate` already counted).
-fn topology(tris: &TriIndex, degenerate: u64, needed: u64) -> Result<TopologyFacts, GeoTypeError> {
+/// What is counted over the edges. The half-edges of one edge come together.
+struct Tally {
+    parent: Vec<usize>,
+    boundary: u64,
+    nonmanifold: u64,
+    misoriented: u64,
+}
+
+impl Tally {
+    /// One edge, with the tags of its half-edges.
+    fn edge(&mut self, tags: impl Iterator<Item = u64>) -> Result<(), GeoTypeError> {
+        let (mut count, mut first, mut same) = (0u64, 0, false);
+        for tag in tags {
+            if count == 0 {
+                first = tag;
+            } else {
+                same = (first & 1) == (tag & 1);
+                union(&mut self.parent, tri_of(first)?, tri_of(tag)?);
+            }
+            count += 1;
+        }
+        match count {
+            1 => self.boundary += 1,
+            2 => self.misoriented += u64::from(same),
+            _ => self.nonmanifold += 1,
+        }
+        Ok(())
+    }
+}
+
+/// Edges, connected parts and orientation of the live triangles. `vertices` is more than every index.
+fn topology(tris: &TriIndex, vertices: u64, degenerate: u64, needed: u64) -> Result<TopologyFacts, GeoTypeError> {
     let t_len = tris.len();
     let live = t_len.saturating_sub(usize::try_from(degenerate).unwrap_or(usize::MAX));
     let he_len = live.checked_mul(3).ok_or(GeoTypeError::AllocationFailed { needed })?;
-    let mut edges: Vec<HalfEdge> = Vec::new();
-    reserve(&mut edges, he_len, needed)?;
-    for (t, tri) in tris.iter().enumerate() {
-        if is_degenerate(tri) {
-            continue;
-        }
-        let tag = count_of(t).checked_mul(2).ok_or(GeoTypeError::AllocationFailed { needed })?;
-        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-            edges.push(if a < b { [a, b, tag | 1] } else { [b, a, tag] });
-        }
-    }
-    let mut scratch: Vec<HalfEdge> = Vec::new();
-    reserve(&mut scratch, edges.len(), needed)?;
-    scratch.extend_from_slice(&edges);
-    merge_sort(&mut edges, &mut scratch, needed)?;
-    drop(scratch);
-
     let mut parent: Vec<usize> = Vec::new();
     reserve(&mut parent, t_len, needed)?;
     parent.extend(0..t_len);
+    let mut tally = Tally { parent, boundary: 0, nonmanifold: 0, misoriented: 0 };
 
-    let (mut boundary, mut nonmanifold, mut misoriented) = (0u64, 0u64, 0u64);
-    for run in edges.chunk_by(|x, y| x[0] == y[0] && x[1] == y[1]) {
-        match run {
-            [_] => boundary += 1,
-            [x, y] => {
-                if (x[2] & 1) == (y[2] & 1) {
-                    misoriented += 1;
-                }
-            }
-            _ => nonmanifold += 1,
-        }
-        if let Some((first, rest)) = run.split_first() {
-            let a = tri_of(first)?;
-            for h in rest {
-                union(&mut parent, a, tri_of(h)?);
-            }
-        }
+    // The budget has the cost of the sort. The groups cost less, unless most vertices have no triangle.
+    let sort_cost = count_of(he_len).saturating_mul(HALF_EDGE_COST);
+    let group_cost = count_of(he_len).saturating_mul(16).saturating_add(vertices.saturating_mul(8));
+    if group_cost <= sort_cost {
+        by_group(tris, vertices, he_len, needed, &mut tally)?;
+    } else {
+        by_sort(tris, he_len, needed, &mut tally)?;
     }
+
+    let Tally { parent, boundary, nonmanifold, misoriented } = tally;
     let mut components = 0u64;
     for (t, tri) in tris.iter().enumerate() {
         if !is_degenerate(tri) && parent.get(t) == Some(&t) {
@@ -427,9 +435,84 @@ fn topology(tris: &TriIndex, degenerate: u64, needed: u64) -> Result<TopologyFac
     })
 }
 
+/// The half-edges of the live triangles, in triangle order: the lower and the higher vertex, and the tag,
+/// which is twice the triangle and one more when the triangle goes from the lower to the higher.
+fn half_edges(tris: &TriIndex) -> impl Iterator<Item = HalfEdge> + '_ {
+    tris.iter().zip(0u64..).filter(|(tri, _)| !is_degenerate(*tri)).flat_map(|([a, b, c], t)| {
+        [(a, b), (b, c), (c, a)].map(|(a, b)| if a < b { [a, b, 2 * t + 1] } else { [b, a, 2 * t] })
+    })
+}
+
+/// Sorts all half-edges.
+fn by_sort(tris: &TriIndex, he_len: usize, needed: u64, tally: &mut Tally) -> Result<(), GeoTypeError> {
+    let (mut edges, mut scratch): (Vec<HalfEdge>, Vec<HalfEdge>) = (Vec::new(), Vec::new());
+    reserve(&mut edges, he_len, needed)?;
+    edges.extend(half_edges(tris));
+    reserve(&mut scratch, edges.len(), needed)?;
+    scratch.extend_from_slice(&edges);
+    merge_sort(&mut edges, &mut scratch, needed)?;
+    drop(scratch);
+    for run in edges.chunk_by(|x, y| x[..2] == y[..2]) {
+        tally.edge(run.iter().map(|h| h[2]))?;
+    }
+    Ok(())
+}
+
+/// Puts the half-edges into one group for each lower vertex, in linear time, and sorts each group. A group
+/// has about three of them, so this is several times faster than one sort of all.
+fn by_group(tris: &TriIndex, vertices: u64, he_len: usize, needed: u64, tally: &mut Tally) -> Result<(), GeoTypeError> {
+    let failed = GeoTypeError::AllocationFailed { needed };
+    let n = usize::try_from(vertices).map_err(|_| failed.clone())?;
+    let place = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
+    // First the size of each group, then where it starts, and once it is filled where it ends.
+    let mut ends: Vec<usize> = Vec::new();
+    reserve(&mut ends, n, needed)?;
+    ends.resize(n, 0);
+    for [low, ..] in half_edges(tris) {
+        *ends.get_mut(place(low)).ok_or(failed.clone())? += 1;
+    }
+    let mut start = 0;
+    for end in &mut ends {
+        start += std::mem::replace(end, start);
+    }
+    let mut edges: Vec<[u64; 2]> = Vec::new();
+    reserve(&mut edges, he_len, needed)?;
+    edges.resize(he_len, [0; 2]);
+    for [low, high, tag] in half_edges(tris) {
+        let next = ends.get_mut(place(low)).ok_or(failed.clone())?;
+        *edges.get_mut(*next).ok_or(failed.clone())? = [high, tag];
+        *next += 1;
+    }
+    let mut scratch: Vec<[u64; 2]> = Vec::new();
+    let mut start = 0;
+    for end in ends {
+        let group = edges.get_mut(start..end).ok_or(failed.clone())?;
+        start = end;
+        if group.len() <= SMALL_GROUP {
+            for i in 1..group.len() {
+                for j in (1..=i).rev() {
+                    if group.get(j - 1) <= group.get(j) {
+                        break;
+                    }
+                    group.swap(j - 1, j);
+                }
+            }
+        } else {
+            scratch.clear();
+            scratch.try_reserve(group.len()).map_err(|_| failed.clone())?;
+            scratch.extend_from_slice(group);
+            merge_sort(group, &mut scratch, needed)?;
+        }
+        for run in group.chunk_by(|x, y| x[0] == y[0]) {
+            tally.edge(run.iter().map(|h| h[1]))?;
+        }
+    }
+    Ok(())
+}
+
 /// The triangle index of a half-edge, as a checked `usize` (32-bit targets included).
-fn tri_of(h: &HalfEdge) -> Result<usize, GeoTypeError> {
-    let t = h[2] >> 1;
+fn tri_of(tag: u64) -> Result<usize, GeoTypeError> {
+    let t = tag >> 1;
     usize::try_from(t).map_err(|_| GeoTypeError::IndexOutOfRange { triangle: t, index: t })
 }
 
@@ -467,7 +550,7 @@ fn union(parent: &mut [usize], a: usize, b: usize) {
 /// Stable bottom-up merge sort of `data`, using `scratch` (a copy of `data`, allocated
 /// by the caller) so that nothing allocates here. A scratch of the wrong length fails
 /// closed with `AllocationFailed { needed }` rather than allocating.
-fn merge_sort(data: &mut [HalfEdge], scratch: &mut [HalfEdge], needed: u64) -> Result<(), GeoTypeError> {
+fn merge_sort<T: Ord + Copy>(data: &mut [T], scratch: &mut [T], needed: u64) -> Result<(), GeoTypeError> {
     let n = data.len();
     if scratch.len() != n {
         return Err(GeoTypeError::AllocationFailed { needed });
@@ -477,8 +560,7 @@ fn merge_sort(data: &mut [HalfEdge], scratch: &mut [HalfEdge], needed: u64) -> R
     while width < n {
         let span = width.saturating_mul(2);
         {
-            let (src, dst): (&[HalfEdge], &mut [HalfEdge]) =
-                if in_data { (&*data, &mut *scratch) } else { (&*scratch, &mut *data) };
+            let (src, dst): (&[T], &mut [T]) = if in_data { (&*data, &mut *scratch) } else { (&*scratch, &mut *data) };
             for (s, d) in src.chunks(span).zip(dst.chunks_mut(span)) {
                 let (a, b) = s.split_at(if width < s.len() { width } else { s.len() });
                 merge(a, b, d);
@@ -495,7 +577,7 @@ fn merge_sort(data: &mut [HalfEdge], scratch: &mut [HalfEdge], needed: u64) -> R
 
 /// Merges sorted `a` and `b` into `out` (`a.len() + b.len() == out.len()`); ties take
 /// from `a`, which keeps the sort stable.
-fn merge(a: &[HalfEdge], b: &[HalfEdge], out: &mut [HalfEdge]) {
+fn merge<T: Ord + Copy>(a: &[T], b: &[T], out: &mut [T]) {
     let (mut i, mut j) = (0usize, 0usize);
     for o in out.iter_mut() {
         match (a.get(i), b.get(j)) {
@@ -520,6 +602,39 @@ fn merge(a: &[HalfEdge], b: &[HalfEdge], out: &mut [HalfEdge]) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    /// Both ways to put the half-edges together find the same, also with fans of many triangles, edges of
+    /// three and vertices without any.
+    #[test]
+    fn groups_and_sort_agree() {
+        let mut state = 1u64;
+        let mut random = |below: u64| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) % below
+        };
+        let mut seen = [false; 4];
+        for case in 0..400u64 {
+            let vertices = 4 + case % 60;
+            let mut triangles: Vec<[u64; 3]> =
+                (0..case % 90).map(|_| [random(vertices), random(vertices), random(vertices)]).collect();
+            triangles.extend((1..vertices / 2).map(|i| [0, i, i + 1]).filter(|_| case % 3 == 0));
+            let live = triangles.iter().filter(|t| !is_degenerate(**t)).count();
+            let small: Vec<[u32; 3]> = triangles.iter().map(|t| t.map(|i| u32::try_from(i).unwrap())).collect();
+            for index in [TriIndex::U64(triangles.clone()), TriIndex::U32(small)] {
+                let new =
+                    || Tally { parent: (0..triangles.len()).collect(), boundary: 0, nonmanifold: 0, misoriented: 0 };
+                let (mut a, mut b) = (new(), new());
+                by_sort(&index, live * 3, 0, &mut a).unwrap();
+                by_group(&index, vertices, live * 3, 0, &mut b).unwrap();
+                assert_eq!((a.boundary, a.nonmanifold, a.misoriented), (b.boundary, b.nonmanifold, b.misoriented));
+                let roots = |t: &mut Tally| (0..triangles.len()).map(|i| find(&mut t.parent, i)).collect::<Vec<_>>();
+                assert_eq!(roots(&mut a), roots(&mut b));
+                let found = [a.boundary > 0, a.nonmanifold > 0, a.misoriented > 0, live * 3 > 200];
+                seen.iter_mut().zip(found).for_each(|(s, f)| *s |= f);
+            }
+        }
+        assert_eq!(seen, [true; 4]);
+    }
 
     /// Allocation budgets: every per-item cost covers at least the item's size (the
     /// half-edge cost also covers its sort-scratch copy).
