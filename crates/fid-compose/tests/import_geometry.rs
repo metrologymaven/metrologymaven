@@ -1175,8 +1175,10 @@ fn a_dry_run_answers_with_the_report_and_changes_nothing() {
             for e in fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
                 match e.file_type().unwrap().is_dir() {
                     true => open.push(e.path()),
-                    // The lock says who has the project open.
-                    false if !e.file_name().to_string_lossy().contains("lock") => {
+                    // The lock and the index of a project are touched when it is opened, whatever is then asked.
+                    false
+                        if !["lock", "project.db"].iter().any(|own| e.file_name().to_string_lossy().contains(own)) =>
+                    {
                         all.push((e.path(), fs::read(e.path()).unwrap()))
                     }
                     false => {}
@@ -1186,15 +1188,7 @@ fn a_dry_run_answers_with_the_report_and_changes_nothing() {
         all.sort();
         all
     };
-    // The index of a project is touched when it is opened, whatever is then asked. All else stays.
     let (before, entries) = (files(), journal_headers(&base.join("p")).len());
-    let changed = || {
-        let now = files();
-        assert_eq!(now.len(), before.len());
-        now.into_iter().filter(|f| !before.contains(f)).map(|(path, _)| path).collect::<Vec<_>>()
-    };
-    assert_eq!(call(&base, "project.list_elements@1", &[]).outcome, Outcome::Computed);
-    let by_opening = changed();
     let role = ("role", s("nominal"));
     for (command, plain) in [
         ("import.mesh_stl@1", import(&[role.clone(), kept.clone()])),
@@ -1215,7 +1209,7 @@ fn a_dry_run_answers_with_the_report_and_changes_nothing() {
             let V::Obj(result) = answer.result.unwrap() else { panic!() };
             assert!(number(&result["answer"], "warnings_total") >= 0.0, "{command}");
         }
-        assert_eq!(changed(), by_opening, "{command}");
+        assert!(files() == before, "{command} changed a file");
         assert_eq!(journal_headers(&base.join("p")).len(), entries, "{command}");
     }
     fs::remove_dir_all(base).unwrap();
