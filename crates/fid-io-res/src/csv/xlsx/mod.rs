@@ -104,6 +104,11 @@ impl Cell {
             && self.format.as_ref().is_some_and(|f| shows_a_date(f.raw()))
             && self.value().is_ok_and(|v| v.trim().parse::<f64>().is_ok())
     }
+    /// What the sheet shows beside the number of this cell.
+    pub fn shows_more(&self) -> Option<String> {
+        let number = matches!(self.kind, Kind::Number | Kind::Formula);
+        self.format.as_ref().filter(|_| number).and_then(|f| shows_more(f.raw()))
+    }
     pub fn value(&self) -> std::result::Result<&str, &'static str> {
         if self.kind == Kind::Formula {
             self.cached.as_ref().map(XmlText::raw).ok_or("no_cached_value")
@@ -111,6 +116,61 @@ impl Cell {
             Ok(self.text.raw())
         }
     }
+}
+/// What a number format puts beside the number and a reader of the sheet sees: a percent sign, which also makes the
+/// number 100 times as large, or a text such as a unit.
+fn shows_more(format: &str) -> Option<String> {
+    let (mut quoted, mut seen, mut percent) = (false, String::new(), false);
+    let mut chars = format.chars();
+    // Only the part for positive numbers.
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => break,
+            '\\' if !quoted => seen.extend(chars.next()),
+            '%' if !quoted => percent = true,
+            _ if quoted => seen.push(c),
+            _ => {}
+        }
+    }
+    let seen = seen.trim().to_owned();
+    match (percent, seen.is_empty()) {
+        (true, _) => Some("%".to_owned()),
+        (false, false) => Some(seen),
+        (false, true) => None,
+    }
+}
+/// The number of a cell as a spreadsheet shows it: with at most 15 significant digits. A workbook stores the binary
+/// number, so that a typed 9.95 stands in the file as 9.949999999999999. `None` if it needs no change.
+pub(super) fn shown_number(stored: &str) -> Option<String> {
+    let text = stored.trim();
+    let mantissa = text.split(['e', 'E']).next().unwrap_or_default();
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    if digits.trim_start_matches('0').trim_end_matches('0').len() <= 15 {
+        return None;
+    }
+    let value = text.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    let rounded = format!("{value:.14e}");
+    let (mantissa, exponent) = rounded.split_once('e')?;
+    let exponent = exponent.parse::<i32>().ok()?;
+    let (sign, mantissa) = mantissa.strip_prefix('-').map_or(("", mantissa), |m| ("-", m));
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    if !(-30..=30).contains(&exponent) {
+        let (first, rest) = digits.split_at(1);
+        let point = if rest.is_empty() { "" } else { "." };
+        return Some(format!("{sign}{first}{point}{rest}e{exponent}"));
+    }
+    let whole = usize::try_from(exponent.saturating_add(1)).unwrap_or(0);
+    Some(if exponent < 0 {
+        format!("{sign}0.{}{digits}", "0".repeat(usize::try_from(-exponent - 1).unwrap_or(0)))
+    } else if digits.len() <= whole {
+        format!("{sign}{digits}{}", "0".repeat(whole - digits.len()))
+    } else {
+        let (whole, rest) = digits.split_at(whole);
+        format!("{sign}{whole}.{rest}")
+    })
 }
 /// Whether a number format has a part of a date or a time in it, outside of quoted text.
 fn shows_a_date(format: &str) -> bool {
@@ -143,6 +203,10 @@ pub struct Sheet {
     pub used: Option<(Address, Address)>,
     pub merged: Vec<(Address, Address)>,
     pub cells: BTreeMap<Address, Cell>,
+    /// The sheet itself, or some of its rows and columns, are not shown. A filter hides rows too.
+    pub hidden: bool,
+    pub hidden_rows: BTreeSet<u32>,
+    pub hidden_columns: Vec<(u32, u32)>,
 }
 impl Sheet {
     pub fn table(&self) -> BTreeMap<u32, BTreeMap<u32, &Cell>> {
@@ -218,6 +282,7 @@ fn read_styles(pkg: &Package<'_>, budget: Budget) -> Result<(Vec<Option<XmlText>
         return Ok((vec![], budget));
     }
     let mut formats = BTreeMap::from([("1".to_owned(), XmlText::new("0")), ("2".to_owned(), XmlText::new("0.00"))]);
+    formats.extend([("9".to_owned(), XmlText::new("0%")), ("10".to_owned(), XmlText::new("0.00%"))]);
     // The numbers of the built-in formats of dates and times, those of some languages among them. The file does
     // not say how they look.
     for id in (14..=17).chain(27..=31).chain([36]).chain(50..=58) {
@@ -308,6 +373,9 @@ pub(super) fn selected(data: &[u8], mut budget: Budget, selected: Option<&str>) 
                     used: None,
                     merged: vec![],
                     cells: BTreeMap::new(),
+                    hidden: attr(&e, "state").is_some_and(|s| s != "visible"),
+                    hidden_rows: BTreeSet::new(),
+                    hidden_columns: Vec::new(),
                 });
             }
             EventKind::Start(e) if e.name.local == "definedName" => {
@@ -360,6 +428,18 @@ pub(super) fn selected(data: &[u8], mut budget: Budget, selected: Option<&str>) 
             match ev {
                 EventKind::Start(e) => match e.name.local.as_str() {
                     "dimension" => sheet.used = Some(range(req(&e, "ref")?)?),
+                    "row" if attr(&e, "hidden").is_some_and(|v| matches!(v, "1" | "true")) => {
+                        let row = req(&e, "r")?.parse::<u32>().map_err(|_| BAD)?;
+                        if sheet.hidden_rows.len() < 200_000 {
+                            sheet.hidden_rows.insert(row);
+                        }
+                    }
+                    "col" if p == "cols" && attr(&e, "hidden").is_some_and(|v| matches!(v, "1" | "true")) => {
+                        let number = |key| req(&e, key)?.parse::<u32>().map_err(|_| BAD);
+                        if sheet.hidden_columns.len() < 16_384 {
+                            sheet.hidden_columns.push((number("min")?, number("max")?));
+                        }
+                    }
                     "mergeCell" => sheet.merged.push(range(req(&e, "ref")?)?),
                     "c" => {
                         count += 1;

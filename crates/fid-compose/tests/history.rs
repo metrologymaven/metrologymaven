@@ -658,3 +658,20 @@ fn a_shown_folder_can_be_stored_whatever_its_decimal_marks() {
         assert_eq!(files(&done, "imported"), ["a.csv", "e.csv"], "{seen:?}");
     }
 }
+
+/// The decimal comma of a second file and the units of all files stand in the answer.
+#[test]
+fn the_marks_and_units_of_later_tables_are_shown() {
+    let h = History::new("history-units");
+    h.write("a.csv", "Feature;Actual;Unit\nA;10;mm\n");
+    h.write("b.csv", "Feature;Actual;Unit\nB;1,5;mm\n");
+    h.write("c.csv", "Feature;Actual;Unit\nC;0,4;in\n");
+    let folder = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
+    let seen = h.0.ok("stats.import_history@1", &folder);
+    let kind = &list(&seen, &["readings"])[0];
+    let said = format!("{:?}", at(kind, &["warnings"]));
+    assert!(said.contains("b.csv: ") && said.contains("decimal comma, so 1,5 is 1.5"), "{said}");
+    assert!(said.contains("units: mm 2, in 1"), "{said}");
+    let rows = format!("{:?}", at(kind, &["as_it_would_be_stored"]));
+    assert!(rows.contains("c.csv, line 2: C: measured 0.4 in"), "{rows}");
+}

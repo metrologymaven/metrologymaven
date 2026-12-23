@@ -195,7 +195,15 @@ fn notices(result: &CValue, s: &mut String) {
     let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };
     for w in warnings.iter().take(MAX_WARNINGS) {
         let said = match w {
-            CValue::Obj(w) => text(w.get("message")).or_else(|| text(w.get("code"))),
+            CValue::Obj(w) => text(w.get("message")).or_else(|| {
+                let code = text(w.get("code"))?;
+                // The text of a warning of an import, which is one of a file.
+                let detail = match w.get("detail") {
+                    Some(CValue::Obj(d)) => text(d.get("text")),
+                    _ => None,
+                };
+                Some(detail.map_or_else(|| code.clone(), |detail| format!("{code}: {detail}")))
+            }),
             w => text(Some(w)),
         };
         let raw = || to_canonical_bytes(w).map(|b| sanitize(&String::from_utf8_lossy(&b))).unwrap_or_default();

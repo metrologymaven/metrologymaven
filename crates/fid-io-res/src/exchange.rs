@@ -64,6 +64,11 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
         "comma_beside_numbers" => {
             "the cell is a text and the others of the column are numbers, so 1,234 can be 1.234 or 1234. Type it as a number"
         }
+        "unit_unknown" => {
+            "this is no unit that the program knows. Correct it, or say with --map which column holds what: a map takes \
+             units as they are"
+        }
+        "unit_in_cell" | "unit_in_format" => "write one unit for the row, in the heading or in a column Unit",
         "limits_reversed" => "correct the row, or leave such rows out with --skip-bad-rows",
         "reading_of_another_file" => {
             "the file is not the one that this reading was shown for. Import it without --reading to see how it is read"
@@ -129,11 +134,31 @@ pub struct Shown {
     pub rows: Vec<String>,
     /// The one that deviates most and by how much. It can be among them.
     pub most: Option<(f64, String)>,
+    /// Its units, each with the number of its rows and the first of them.
+    pub units: BTreeMap<String, (usize, String)>,
+}
+/// How many results have which unit, if there are several.
+pub fn units_line(units: &BTreeMap<String, (usize, String)>) -> Option<String> {
+    let mut all: Vec<_> = units.iter().map(|(unit, (n, _))| (*n, unit.as_str())).collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    let name = |unit: &str| if unit.is_empty() { "without a unit".to_owned() } else { unit.chars().take(20).collect() };
+    let shown: Vec<String> = all.iter().take(8).map(|(n, unit)| format!("{} {n}", name(unit))).collect();
+    let more = if all.len() > 8 { ", ..." } else { "" };
+    (all.len() > 1).then(|| format!("units: {}{more}", shown.join(", ")))
 }
 impl Shown {
-    /// The rows to show: the first ones, and `most` if it is not one of them.
-    pub fn with(mut rows: Vec<String>, most: Option<(f64, String)>) -> Vec<String> {
-        rows.extend(most.map(|(_, row)| row).filter(|row| !rows.contains(row)));
+    /// The rows to show: the first ones, `most` and the first one of each unit, none of them twice.
+    pub fn with(
+        mut rows: Vec<String>,
+        most: Option<(f64, String)>,
+        units: &BTreeMap<String, (usize, String)>,
+    ) -> Vec<String> {
+        let units = units.values().map(|(_, row)| row.clone()).take(if units.len() > 1 { 8 } else { 0 });
+        for row in most.map(|(_, row)| row).into_iter().chain(units) {
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
         rows
     }
 }
@@ -176,6 +201,19 @@ fn result_name(r: &crate::trans::model::TranscribedResult) -> String {
     }
     name
 }
+/// Angles without a unit that are named one by one.
+const MAX_ANGLES: usize = 20;
+/// Which results got no unit because they are angles by their name, some in each line.
+fn angles_named(named: &[String]) -> Vec<Warning> {
+    let more = if named.len() > MAX_ANGLES { ", ..." } else { "" };
+    let shown = named.get(..named.len().min(MAX_ANGLES)).unwrap_or_default();
+    let last = shown.chunks(5).count();
+    let line = |(i, some): (usize, &[String])| {
+        let more = if i + 1 == last { more } else { "" };
+        ("angle_without_unit", format!("{}{more}", some.join(", ")))
+    };
+    shown.chunks(5).enumerate().map(line).collect()
+}
 impl Input<'_> {
     /// The unit that a row without one gets from the caller. A length is none for an angle.
     pub(crate) fn unit_for(&self, row: &SourceRow) -> Option<&str> {
@@ -191,6 +229,7 @@ impl Input<'_> {
         let mut rows = rows.to_vec();
         let total = rows.len();
         let (mut without, mut angles) = (0_usize, 0_usize);
+        let mut named: Vec<String> = Vec::new();
         for row in &mut rows {
             row.unit = row.unit.take().filter(|u| !u.trim().is_empty());
             if row.unit.is_none() {
@@ -199,7 +238,14 @@ impl Input<'_> {
                 let unit = self.unit_for(row);
                 row.unit = unit.map(str::to_owned);
                 row.unit_given = unit.is_some();
-                angles += usize::from(Self::is_angle(row));
+                if Self::is_angle(row) {
+                    angles += 1;
+                    let name = row.measurand.as_deref().or(row.characteristic.as_deref()).unwrap_or_default();
+                    let name: String = name.trim().chars().take(40).collect();
+                    if !named.contains(&name) && named.len() <= MAX_ANGLES {
+                        named.push(name);
+                    }
+                }
             }
         }
         let refused = |code, column: String| Err(Error { code, at: String::new(), column });
@@ -228,7 +274,8 @@ impl Input<'_> {
                     "{angles} of {total} results are angles by their name and have no unit: {unit} was not given to them, and \
                      they are not compared or averaged. State the unit in the file"
                 );
-                let said = if angles > 0 { vec![("unit_not_stated", text)] } else { Vec::new() };
+                let mut said = if angles > 0 { vec![("unit_not_stated", text)] } else { Vec::new() };
+                said.extend(angles_named(&named));
                 Ok((rows, Some(without.saturating_sub(angles)), said))
             }
             (None, _) if without == 0 => Ok((rows, None, Vec::new())),
@@ -249,7 +296,9 @@ impl Input<'_> {
                     "{without} of {total} results have no unit and are not compared or averaged: {why}, or leave them \
                      as they are"
                 );
-                Ok((rows, None, vec![("unit_not_stated", text)]))
+                let mut said = vec![("unit_not_stated", text)];
+                said.extend(angles_named(&named));
+                Ok((rows, None, said))
             }
         }
     }
@@ -487,7 +536,11 @@ impl import::Reader for Reader<'_> {
             };
             say(READING, &shown.reading.to_string())?;
             say("results", &results)?;
-            for row in &Shown::with(shown.rows.clone(), shown.most.clone()) {
+            if let Some(line) = units_line(&shown.units) {
+                let code = Code::new("units").map_err(|_| malformed("code"))?;
+                report.warn(&code, None, &UntrustedText::new(&line));
+            }
+            for row in &Shown::with(shown.rows.clone(), shown.most.clone(), &shown.units) {
                 let code = Code::new("as_it_would_be_stored").map_err(|_| malformed("code"))?;
                 report.warn(&code, None, &UntrustedText::new(row));
             }

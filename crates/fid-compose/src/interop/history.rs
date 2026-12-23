@@ -442,16 +442,23 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                         let Str(w) = &warning else { continue };
                         let (code, text) = w.split_once(": ").unwrap_or((w, ""));
                         // The columns are those of the first file. Whether `1,234` is a thousand is said once.
-                        let same = code == "columns_recognised" && (kind.thousands || !text.contains(THOUSANDS));
+                        let new = |mark: &str, seen: bool| text.contains(mark) && !seen;
+                        let tells = new(THOUSANDS, kind.thousands) || new(COMMA, kind.comma) || new(POINT, kind.point);
+                        let same = code == "columns_recognised" && !tells;
                         if same || kind.warnings.contains(&warning) {
                             continue;
                         }
                         kind.thousands |= text.contains(THOUSANDS);
+                        kind.comma |= text.contains(COMMA);
+                        kind.point |= text.contains(POINT);
                         if kind.later.len() < MAX_WARNINGS {
                             kind.later.push(Str(format!("{code}: {name}: {text}")));
                         } else {
                             kind.more += 1;
                         }
+                    }
+                    for (unit, (n, row)) in shown.units {
+                        kind.units.entry(unit).or_insert_with(|| (0, format!("{name}, {row}"))).0 += n;
                     }
                     let more = shown.most.map(|(by, row)| (by, format!("{name}, {row}")));
                     if more.as_ref().map(|m| m.0) > kind.most.as_ref().map(|m| m.0) {
@@ -465,7 +472,10 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                     results: read.results,
                     rows: shown.rows,
                     most: shown.most,
-                    thousands: read.warnings.iter().any(|w| matches!(w, Str(w) if w.contains(THOUSANDS))),
+                    thousands: says(&read.warnings, THOUSANDS),
+                    comma: says(&read.warnings, COMMA),
+                    point: says(&read.warnings, POINT),
+                    units: shown.units,
                     warnings: std::mem::take(&mut read.warnings),
                     later: Vec::new(),
                     more: 0,
@@ -573,11 +583,20 @@ struct Kind {
     more: usize,
     /// Whether one of them says how a number such as `1,234` is read.
     thousands: bool,
+    comma: bool,
+    point: bool,
+    units: BTreeMap<String, (usize, String)>,
 }
 /// What the recognition says of such a number.
 const THOUSANDS: &str = "not a number of thousands";
+const COMMA: &str = "decimal comma, so";
+const POINT: &str = "decimal point, so";
+fn says(warnings: &[CValue], what: &str) -> bool {
+    warnings.iter().any(|w| matches!(w, Str(w) if w.contains(what)))
+}
 impl Kind {
     fn answer(self) -> CValue {
+        let units = exchange::units_line(&self.units).map(Str);
         let more = match self.more {
             0 => None,
             n => Some(Str(format!(
@@ -589,8 +608,11 @@ impl Kind {
             ("first", Str(self.first)),
             ("files", count(self.files)),
             ("results", count(self.results)),
-            ("as_it_would_be_stored", Arr(Shown::with(self.rows, self.most).into_iter().map(Str).collect())),
-            ("warnings", Arr(self.warnings.into_iter().chain(self.later).chain(more).collect())),
+            (
+                "as_it_would_be_stored",
+                Arr(Shown::with(self.rows, self.most, &self.units).into_iter().map(Str).collect()),
+            ),
+            ("warnings", Arr(self.warnings.into_iter().chain(self.later).chain(units).chain(more).collect())),
         ])
     }
 }

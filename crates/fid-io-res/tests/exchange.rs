@@ -1074,3 +1074,111 @@ fn names_that_can_be_angles_say_their_unit() {
     assert_eq!(said("Feature;Actual\nPhi;30\n", &given).len(), 1);
     assert!(said("Feature;Actual;Unit\nPhi;30;deg\nPitch;1.5;mm\n", &shop()).is_empty());
 }
+
+fn typed(name: &str) -> std::result::Result<Batch, Error> {
+    csv::import(&data(&format!("csv/in/{name}")), None, None, false, &shop())
+}
+fn notes(batch: &Batch, code: &str) -> Vec<String> {
+    batch.warnings.iter().filter(|(c, _)| *c == code).map(|(_, t)| t.clone()).collect()
+}
+
+/// The outside review: a workbook stores binary numbers, and a person sees others.
+#[test]
+fn numbers_of_a_workbook_are_those_that_it_shows() {
+    let batch = typed("typed_binary.xlsx").unwrap();
+    let values: Vec<_> = batch.transcription.results().iter().map(|r| r.value().escaped()).collect();
+    assert_eq!(values, ["9.95", "0.3", "0.01"]);
+    let said = notes(&batch, "numbers_as_shown");
+    assert!(said.len() == 1 && said[0].contains("3 numbers") && said[0].contains("9.949999999999999 in"), "{said:?}");
+    assert!(notes(&typed("typed_right.xlsx").unwrap(), "numbers_as_shown").is_empty());
+}
+
+#[test]
+fn what_a_workbook_hides_or_shows_otherwise_is_said() {
+    let batch = typed("typed_hidden.xlsx").unwrap();
+    let hidden = notes(&batch, "hidden_cells").join("; ");
+    assert!(hidden.contains("the first is row 3") && hidden.contains("the first at B1"), "{hidden}");
+    let formats = notes(&batch, "cell_format");
+    assert!(
+        formats.len() == 1 && formats[0].contains("1 numbers") && formats[0].contains("shown with \"%\""),
+        "{formats:?}"
+    );
+    assert_eq!(typed("typed_inch.xlsx").unwrap_err().code, "unit_in_format");
+}
+
+#[test]
+fn a_part_before_the_value_can_be_the_whole_number() {
+    let e = by_headings("Characteristic,Part,Actual\nBore,10,01\n").unwrap_err();
+    assert!(e.contains("\"Part\" in front of \"Actual\""), "{e}");
+    by_headings("Characteristic,Part,Actual\nBore,10,1.0\n").unwrap();
+    by_headings("Characteristic;Part;Actual\nBore;10;1\n").unwrap();
+    by_headings("Char no,Actual\n5,10\n").unwrap();
+}
+
+#[test]
+fn units_of_a_column_are_counted_read_and_shown() {
+    let mut text = "Feature;Actual;Unit\n".to_owned();
+    for i in 0..9 {
+        text.push_str(&format!("M{i};1.5;mm\n"));
+    }
+    text.push_str("N;1.5;MM\nO;0.5;Inches\nP;8;micron\nQ;1;Millimeter\nR;30;N\u{b7}m\n");
+    let batch = csv::import(text.as_bytes(), None, None, false, &shop()).unwrap();
+    assert_eq!(notes(&batch, "units_read_as"), ["Inches as in, MM as mm, Millimeter as mm, micron as um"]);
+    let shown = batch.shown.unwrap();
+    assert_eq!(exchange_units(&shown).unwrap(), "units: mm 11, N\u{b7}m 1, in 1, um 1");
+    let rows = fid_io_res::exchange::Shown::with(shown.rows, shown.most, &shown.units);
+    for part in ["O: measured 0.5 in", "P: measured 8 um", "R: measured 30 N\u{b7}m"] {
+        assert!(rows.iter().any(|r| r.contains(part)), "{part}: {rows:?}");
+    }
+    let e = by_headings("Feature;Actual;Unit\nA;1;mm\nB;2;foo\n").unwrap_err();
+    assert!(e.contains("unit_unknown 3"), "{e}");
+}
+fn exchange_units(shown: &fid_io_res::exchange::Shown) -> Option<String> {
+    fid_io_res::exchange::units_line(&shown.units)
+}
+
+#[test]
+fn angles_without_a_unit_are_named_wherever_they_stand() {
+    let mut text = "Units: mm\nFeature;Actual\n".to_owned();
+    for i in 0..20 {
+        text.push_str(&format!("M{i};1.5\n"));
+    }
+    text.push_str("Angle 7;30\nCYL1 RX;1\nHole B;2\nTheta1;3\n");
+    let batch = csv::import(text.as_bytes(), None, None, false, &shop()).unwrap();
+    assert_eq!(notes(&batch, "angle_without_unit"), ["Angle 7"]);
+    let named = notes(&batch, "angle_or_length");
+    assert!(named.len() == 2 && named[0].starts_with("CYL1 RX in line 24 takes mm"), "{named:?}");
+    let given = Input { unit: Some("mm"), ..shop() };
+    let batch = csv::import(b"Feature;Actual\nPhi;30\n", None, None, false, &given).unwrap();
+    assert!(notes(&batch, "angle_or_length")[0].contains("the unit that you gave"));
+}
+
+#[test]
+fn a_line_about_units_that_is_not_read_is_quoted() {
+    let text = "All dimensions in inches unless noted\nFeature;Actual\nA;1.5\n";
+    let batch = csv::import(text.as_bytes(), None, None, false, &shop()).unwrap();
+    let said = notes(&batch, "lines_not_read").join("; ");
+    assert!(said.contains("\"All dimensions in inches unless noted\" in line 1 names a unit"), "{said}");
+}
+
+/// The tables that the CSV export of a report writes.
+#[test]
+fn tables_of_our_own_reports_can_be_read_again() {
+    let (rows, _) = by_headings(
+        "Characteristic,Value,Nominal,Deviation,Limits\n\"Bore, part 1\",5.01 mm,5 mm,0.01 mm,\"min 4.95 mm, max 5.05 mm\"\n\
+         \"Offset, part 1\",'-0.02 mm,0 mm,'-0.02 mm,none\n\"Flat, part 1\",0.017 mm,none,no nominal,max 0.03 mm\n",
+    )
+    .unwrap();
+    assert!(rows[0].starts_with("Bore, part 1 - 5.01 mm") && rows[1].contains("-0.02 mm"), "{rows:?}");
+    let (rows, _) = by_headings(
+        "Characteristic ID,Name,Nominal [mm],Lower Limit [mm],Upper Limit [mm],Stage 1 ID,Stage 1 Measured [mm]\n\
+         C1,Bore,5.00,4.95,5.05,x,5.01\n",
+    )
+    .unwrap();
+    assert!(rows[0].contains("5.01 mm") && rows[0].contains("4.95") && rows[0].contains("5.05"), "{rows:?}");
+    // The unit beside a number is that of its row, or the row is refused.
+    let e = by_headings("Feature;Nominal;Actual [mm]\nA;0.394 in;10\n").unwrap_err();
+    assert!(e.contains("unit_in_cell"), "{e}");
+    let e = by_headings("Feature;Nominal;Actual\nA;10 mm;10\n").unwrap_err();
+    assert!(e.contains("unit_in_cell"), "{e}");
+}

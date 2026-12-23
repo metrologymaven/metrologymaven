@@ -81,7 +81,7 @@ const NAMES: [(Name, &str); 20] = [
     ),
     (
         Name::Is(Field::CharacteristicName),
-        "characteristic|characteristic name|char|char name|dimension|dim|measurand|merkmal|merkmalname|merkmalsname|\
+        "characteristic|characteristic name|name|char|char name|dimension|dim|measurand|merkmal|merkmalname|merkmalsname|\
          merkmalsbezeichnung|pr\u{fc}fmerkmal|ma\u{df}|cote|caract\u{e9}ristique|caracteristica|caracter\u{ed}stica|\
          caratteristica",
     ),
@@ -139,13 +139,39 @@ fn name(words: &str) -> Option<Name> {
     // Forms number their columns, as in `5. Char No.`.
     let plain = words.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
     let words = if plain.is_empty() { words } else { plain };
+    // `Stage 1 Measured`, as the reports of this program have it.
+    let stage = words.strip_prefix("stage ").map(|w| w.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start());
+    let words = stage.filter(|w| !w.is_empty()).unwrap_or(words);
     let found = NAMES.iter().find(|(name, list)| *name != Name::Summary && is_one_of(words, list));
     found.map(|(name, _)| *name)
 }
 
+/// A cell of a column of numbers without what a report of this program puts around them: an apostrophe against
+/// formulas in front and a unit behind, as in `5.01 mm`. With the unit, if there is one.
+pub(super) fn measure(cell: &str) -> (&str, Option<&str>) {
+    let cell = cell.trim();
+    let bare = cell.strip_prefix('\'').filter(|rest| rest.starts_with(['+', '-'])).unwrap_or(cell);
+    let end = bare.find(|c: char| !matches!(c, '0'..='9' | '+' | '-' | '.' | ',')).unwrap_or(bare.len());
+    let (number, unit) = bare.split_at(end);
+    if number.contains(|c: char| c.is_ascii_digit()) && !unit.trim().is_empty() && is_unit(unit) {
+        (number, Some(unit.trim()))
+    } else {
+        (bare, None)
+    }
+}
+
+/// Whether a cell says in words that there is no nominal or no limit.
+pub(super) fn says_none(cell: &str) -> bool {
+    is_one_of(
+        &cell.trim().to_lowercase(),
+        "none|no nominal|no limit|no limits|n/a|na|-|--|keine|kein|\u{2013}|\u{2014}",
+    )
+}
+
 /// A number with a point or a comma, and which of them it has.
 fn number(cell: &str) -> Option<Option<char>> {
-    let digits = cell.trim().strip_prefix(['-', '+']).unwrap_or(cell.trim());
+    let (cell, _) = measure(cell);
+    let digits = cell.strip_prefix(['-', '+']).unwrap_or(cell);
     let digits = digits.split_once(['e', 'E']).map_or(digits, |(n, _)| n);
     let marks: Vec<char> = digits.chars().filter(|c| !c.is_ascii_digit()).collect();
     match marks.as_slice() {
@@ -277,6 +303,26 @@ pub(super) fn canonical(unit: &str) -> (String, bool) {
     }
 }
 
+/// A unit of a column of units as this program writes it: `MM` and `Millimeter` are mm, `Inches` is in. Other
+/// known units stay as they are. `None` for a word that is no unit.
+pub(super) fn unit_as_read(text: &str) -> Option<String> {
+    const OTHERS: &str =
+        "nm|dm|km|mrad|rad|grad|gon|sec|arcmin|arcsec|min|s|ms|h|g|kg|mg|t|n|kn|mn|n\u{b7}m|n*m|nm|ncm|\
+        pa|kpa|mpa|bar|mbar|psi|n/mm\u{b2}|n/mm2|mm\u{b2}|mm2|cm\u{b2}|cm2|m\u{b2}|m2|mm\u{b3}|mm3|cm\u{b3}|cm3|l|ml|\
+        %|\u{2030}|ppm|\u{b0}c|\u{b0}f|k|c|hrc|hrb|hra|hb|hbw|hv|db|db(a)|v|mv|a|ma|w|kw|hz|khz|rpm|1/min|j|pcs|pc|st|\
+        stk|ea|count|1|-|m/s|mm/s|m/s\u{b2}|lb|lbs|lbf|oz|in-lb|ft-lb|\u{b5}in|uin";
+    let text = text.trim();
+    let (length, is_length) = canonical(text);
+    let lower = text.trim_end_matches('.').to_lowercase();
+    if is_length {
+        Some(length)
+    } else if is_one_of(&lower, "\u{b0}|deg|degs|degree|degrees") {
+        Some("deg".to_owned())
+    } else {
+        is_one_of(&lower, OTHERS).then(|| text.to_owned())
+    }
+}
+
 /// The unit that a row names in place of a result.
 pub(super) fn unit_in(row: &Row) -> Option<String> {
     unit_above(std::slice::from_ref(row))
@@ -358,13 +404,15 @@ pub(crate) fn is_angle(characteristic: &str) -> bool {
 /// Whether a name can mean an angle and a length alike, so that the unit it takes from the table is worth a look.
 pub(super) fn may_be_angle(characteristic: &str) -> bool {
     const EITHER: &str =
-        "pitch|roll|yaw|phi|psi|theta|alpha|beta|gamma|cone|conicity|slope|helix|orientation|rotation|\
+        "pitch|roll|yaw|phi|psi|theta|alpha|beta|gamma|cone|conicity|slope|helix|orientation|rotation|rot|rotx|roty|rotz|\
                           taper|rx|ry|steigung|kegel|drehung|\u{3c6}|\u{3b1}|\u{3b2}|\u{3b3}|\u{3b8}";
     let name = characteristic.to_lowercase();
     let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    // `CYL1 A` is a feature and an axis that turns, and `Bore A` is a bore.
-    let axis = matches!(words.as_slice(), [.., "a" | "b" | "c" | "pa"] if words.len() > 1);
-    !is_angle(characteristic) && (axis || words.iter().any(|w| is_one_of(w, EITHER)))
+    // `CYL1 A` is a feature with its number and an axis that turns; `Datum A` and `Hole B` are none.
+    let axis = matches!(words.as_slice(), [.., feature, "a" | "b" | "c" | "pa" | "rx" | "ry" | "rz"]
+        if feature.ends_with(|c: char| c.is_ascii_digit()));
+    let either = |w: &&str| is_one_of(w.trim_end_matches(|c: char| c.is_ascii_digit()), EITHER);
+    !is_angle(characteristic) && (axis || words.iter().any(either))
 }
 
 /// Whether the row has the headings once more, and whether they are the same.
@@ -686,6 +734,27 @@ pub(super) fn recognise(
         }
     }
 
+    // `Bore,10,01` below Characteristic, Part and Actual: the part can be the whole number.
+    if let (map::Delimiter::Comma, true, Some(actual)) = (delimiter, marked.is_empty(), actual) {
+        let digits = |c: &str| c.trim().bytes().all(|b| b.is_ascii_digit());
+        let named = [Field::CharacteristicId, Field::CharacteristicName];
+        let is_name = |h: &Heading| {
+            named.iter().any(|f| columns.get(f).is_some_and(|n| n.column == h.column))
+                || together.is_some_and(|f| f.column == h.column)
+        };
+        let before =
+            headings.iter().find(|h| h.column + 1 == actual.column && !is_name(h) && !of_numbers.contains(&h.column));
+        let all = |h: &Heading| cells(h.column).next().is_some() && cells(h.column).all(digits);
+        if let Some(before) = before.filter(|h| !native && all(h) && all(actual)) {
+            return Err(refused(format!(
+                "no number has a decimal point, and \"{}\" in front of \"{}\" has only digits: together they can be one \
+                 number with a decimal comma.\nExport the table with semicolons between the columns, or write the \
+                 numbers with a point, such as 10.0",
+                before.text, actual.text
+            )));
+        }
+    }
+
     // `10,01` in a table with commas and an empty last cell that is not written has as many cells as headings.
     if delimiter == map::Delimiter::Comma && marked.is_empty() {
         let digits = |c: &str| c.bytes().all(|b| b.is_ascii_digit());
@@ -746,6 +815,16 @@ pub(super) fn recognise(
     );
     say("columns_unclear", not_read.into_iter().collect(), "several columns for the same, so none of them is read");
     let above = rows.iter().take(before).filter(|r| r.cells.values().any(|c| !c.trim().is_empty())).count();
+    // `All dimensions in inches unless noted` is no unit that can be read, and not to be passed over.
+    let named = rows.iter().take(before).filter(|r| unit_in(r).is_none());
+    let named = named.flat_map(|r| r.cells.values().map(move |c| (r.line, c.trim())));
+    for (line, text) in named.filter(|(_, c)| !lengths_in(c).is_empty()).take(5) {
+        let text: String = text.chars().take(120).collect();
+        said.push((
+            "lines_not_read",
+            format!("\"{text}\" in line {line} names a unit and is not read. Check the unit"),
+        ));
+    }
     if above > 0 {
         said.push(("lines_not_read", format!("{above} above the headings in line {}", row.line)));
     }

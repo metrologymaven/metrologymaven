@@ -6,17 +6,22 @@ here = Path(__file__).resolve().parent
 mod = runpy.run_path(str(here.parent / "xlsx/make_fixtures.py"))
 cell, NS = mod["cell"], mod["NS"]
 HEAD = cell("A1", "Merkmal") + cell("B1", "Istwert [mm]") + cell("C1", "Datum")
-# 0 General, 1 a day (built in), 2 a day (own), 3 a length with its unit, 4 a duration, 5 a red number, 6 a year.
-FORMATS = {164: "dd\\.mm\\.yyyy", 165: '0.000 "mm"', 166: "[h]:mm", 167: "[Red]0.00;[$-407]0.00", 168: "e"}
-STYLES = [0, 14, 164, 165, 166, 167, 168]
+# 0 General, 1 a day (built in), 2 a day (own), 3 a length with its unit, 4 a duration, 5 a red number, 6 a year,
+# 7 a percentage, 8 a length in inch.
+FORMATS = {164: "dd\\.mm\\.yyyy", 165: '0.000 "mm"', 166: "[h]:mm", 167: "[Red]0.00;[$-407]0.00", 168: "e", 169: "0.0%", 170: '0.000" in"'}
+STYLES = [0, 14, 164, 165, 166, 167, 168, 169, 170]
 
 
-def write(name, rows):
+def write(name, rows, hide=()):
     entries = mod["workbook"]({"Data": ([HEAD, *rows], [])})
     own = "".join(f'<numFmt numFmtId="{i}" formatCode="{code.replace(chr(34), "&quot;")}"/>' for i, code in FORMATS.items())
     xfs = "".join(f'<xf numFmtId="{i}"/>' for i in STYLES)
     entries["xl/styles.xml"] = (f'<styleSheet xmlns="{NS}"><numFmts count="{len(FORMATS)}">{own}</numFmts>'
                                 f'<cellXfs count="{len(STYLES)}">{xfs}</cellXfs></styleSheet>')
+    for old, new in hide:
+        (sheet,) = [n for n in entries if n.startswith("xl/worksheets/sheet")]
+        assert old in entries[sheet], (old, entries[sheet])
+        entries[sheet] = entries[sheet].replace(old, new, 1)
     mod["write"](here / name, entries)
 
 
@@ -52,3 +57,13 @@ write("typed_marks.xlsx", [
 mod["write"](here / "two_sheets.xlsx", mod["workbook"]({
     name: ([HEAD, cell("A2", "Bohrung") + styled("B2", value, 0)], []) for name, value in (("A", "10.01"), ("B", "99.0"))
 }))
+write("typed_binary.xlsx", [
+    cell("A2", "Bohrung") + styled("B2", "9.949999999999999", 0),
+    cell("A3", "Nut") + styled("B3", "0.30000000000000004", 0),
+    cell("A4", "Steg") + styled("B4", "1.0000000000000001E-2", 0),
+])
+write("typed_hidden.xlsx", [
+    cell("A2", "Bohrung") + styled("B2", "10.012", 3),
+    cell("A3", "Nut") + styled("B3", "0.25", 7),
+], [('<row r="3"', '<row r="3" hidden="1"'), ("<sheetData>", '<cols><col min="2" max="2" hidden="1"/></cols><sheetData>')])
+write("typed_inch.xlsx", [cell("A2", "Bohrung") + styled("B2", "0.394", 8)])
