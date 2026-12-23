@@ -1,5 +1,6 @@
 //! Resolve transcriptions and their immutable source identity at this head.
 use super::*;
+use fid_io_res::trans::model::compare::stored_outcome;
 pub(super) type Rows = BTreeMap<Uuid, Vec<ResultRow>>;
 
 /// The characteristics that the rows of a file can be linked to.
@@ -159,7 +160,8 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
         let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else { continue };
         for (stage, slot) in element.slots().iter().filter(|(s, _)| only.is_none_or(|o| o == *s)) {
             let Some(digest) = slot.digest else { continue };
-            let result = fields(payload(view, &digest)?)?;
+            let stored = payload(view, &digest)?;
+            let result = fields(stored)?;
             let value = fields(get(result, "value")?)?;
             let reported = fields(get(result, "as_reported")?)?;
             let rec = fields(get(result, "record")?)?;
@@ -172,7 +174,7 @@ fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Row
             let mut row = ResultRow::new(text(result, "id")?)
                 .with(Field::CharacteristicId, text(result, "characteristic")?)
                 .with(Field::Actual, text(value, "text")?)
-                .with(Field::Status, text(decision, "outcome")?)
+                .with(Field::Status, stored_outcome(stored).ok_or_else(|| failure("missing outcome"))?)
                 .with(Field::DecisionRule, text(decision, "rule")?)
                 .with(Field::Uec, "UEC-0")
                 .with(Field::RecordStatus, text(result, "status")?)

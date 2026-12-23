@@ -117,6 +117,7 @@ fn row_of(item: &CValue, n: usize) -> Result<SourceRow, TransError> {
         nominal: text(o, "nominal", at)?,
         lower_limit: text(o, "lower_limit", at)?,
         upper_limit: text(o, "upper_limit", at)?,
+        limits_are: None,
         measured_at: None,
         has_points: flag(o, "has_points", at)?,
         has_features: flag(o, "has_features", at)?,

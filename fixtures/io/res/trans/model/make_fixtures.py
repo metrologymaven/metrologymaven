@@ -46,7 +46,7 @@ DEC = re.compile(r"\A[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?\Z")
 EXP = re.compile(r"[eE][+-]?0*([0-9]*)\Z")
 ROW_FIELDS = [
     "characteristic", "part", "measurand", "value", "unit", "status_text", "uncertainty",
-    "decision_rule", "outcome", "lower_limit", "upper_limit",
+    "decision_rule", "outcome", "lower_limit", "upper_limit", "nominal",
 ]
 
 
@@ -134,7 +134,9 @@ def transcribe(doc):
             dropped.append({"row": str(n), "reason": "duplicate_row_key"})
             continue
         keys.add(key)
-        sd = side(g("value"), g("lower_limit"), g("upper_limit"))
+        # Of these rows only the marked one has a size beside deviations.
+        apart = g("characteristic") == "E25"
+        sd = side(g("value"), g("lower_limit"), g("upper_limit")) if not apart else "UNDECIDABLE"
         status = g("status")
         reason = None
         if status is None or (status in ("pass", "fail", "undecided") and blank(g("status_text"))):
@@ -144,6 +146,8 @@ def transcribe(doc):
         elif status == "pass":
             if sd in ("BELOW_LOWER", "ABOVE_UPPER"):
                 outcome, reason = "NOT_DECIDABLE", "pass_outside_limit"
+            elif apart:
+                outcome, reason = "NOT_DECIDABLE", "limits_not_comparable"
             else:
                 outcome = "CONFORMS"
         elif status == "fail":
@@ -179,6 +183,7 @@ def transcribe(doc):
                 "value": g("value"), "unit": g("unit"), "status": g("status_text"),
                 "uncertainty": g("uncertainty"), "decision_rule": g("decision_rule"),
                 "outcome": g("outcome"), "lower_limit": g("lower_limit"), "upper_limit": g("upper_limit"),
+                **({"nominal": g("nominal")} if g("nominal") is not None else {}),
             },
         })
     return {"schema": "transcription@1", "record": record, "results": results, "dropped": dropped}
@@ -205,7 +210,7 @@ BASIC = {
         {"characteristic": "C2", "measurand": "diameter", "value": "10.031", "unit": "mm",
          "status": "fail", "status_text": "NOK", "lower_limit": "9.98", "upper_limit": "10.02"},
         {"characteristic": "C3", "measurand": "position", "value": "0.048", "unit": "mm",
-         "status": "undecided", "status_text": "?", "upper_limit": "0.05"},
+         "status": "undecided", "status_text": "?", "nominal": "0", "upper_limit": "0.05"},
         {"characteristic": "C4", "measurand": "flatness", "value": "0.007", "unit": "mm"},
         {"characteristic": "C5", "measurand": "length", "value": "25.004", "unit": "mm",
          "status": "pass", "status_text": "OK", "has_points": True},
@@ -238,18 +243,18 @@ EDGE = {
          "lower_limit": "9.98", "upper_limit": "10.02"},
         # 9 pass but below the lower limit (only a lower limit).
         {"characteristic": "E10", "value": "-0.001", "unit": "mm", "status": "pass", "status_text": "OK",
-         "lower_limit": "0"},
+         "nominal": "0", "lower_limit": "0"},
         # 10 fail inside the limits stays NONCONFORMS (the source's claim, conservative).
         {"characteristic": "E11", "value": "10.000", "unit": "mm", "status": "fail", "status_text": "NOK",
          "lower_limit": "9.98", "upper_limit": "10.02"},
         # 11 pass, upper limit violated, lower limit unreadable: the violation is still shown.
         {"characteristic": "E12", "value": "50", "unit": "mm", "status": "pass", "status_text": "OK",
-         "lower_limit": "n/a", "upper_limit": "10"},
+         "nominal": "10", "lower_limit": "n/a", "upper_limit": "10"},
         # 12 inverted limits: the violated lower limit is shown; 13 unreadable limit, no violation.
         {"characteristic": "E13", "value": "5", "unit": "mm", "status": "pass", "status_text": "OK",
          "lower_limit": "6", "upper_limit": "4"},
         {"characteristic": "E13b", "value": "5", "unit": "mm", "status": "pass", "status_text": "OK",
-         "lower_limit": "n/a", "upper_limit": "10"},
+         "nominal": "8", "lower_limit": "n/a", "upper_limit": "10"},
         # 14 case-only duplicate of E1: dropped.
         {"characteristic": "e1", "value": "0.0100", "unit": "mm", "status": "pass"},
         # 15 same characteristic, other part: kept; 16 case-only duplicate part: dropped.
@@ -273,6 +278,9 @@ EDGE = {
         # 24 blank part is written as null; undecided with wording stays INDETERMINATE.
         {"characteristic": "E24", "part": "\t", "value": "2", "unit": "mm", "status": "undecided",
          "status_text": "CHECK"},
+        # 25 a size beside a deviation from the nominal: held against no limit.
+        {"characteristic": "E25", "value": "299.5", "unit": "mm", "status": "pass", "status_text": "OK",
+         "nominal": "300", "lower_limit": "-0.01"},
     ],
 }
 

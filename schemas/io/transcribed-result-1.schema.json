@@ -155,7 +155,8 @@
             null,
             "no_source_status",
             "status_unrecognized",
-            "pass_outside_limit"
+            "pass_outside_limit",
+            "limits_not_comparable"
           ]
         }
       }
@@ -248,6 +249,20 @@
         },
         "upper_limit": {
           "$ref": "#/$defs/opt_text"
+        },
+        "nominal": {
+          "$ref": "#/$defs/text"
+        },
+        "measured_at": {
+          "$ref": "#/$defs/text"
+        },
+        "limits_are": {
+          "enum": [
+            "sizes",
+            "deviations",
+            "form",
+            "format"
+          ]
         }
       }
     }

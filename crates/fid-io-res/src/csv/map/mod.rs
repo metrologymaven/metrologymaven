@@ -21,6 +21,9 @@
 //! }
 //! ```
 //!
+//! `"limits_are": "sizes"` beside them says that the limits of a table without nominals are sizes as its values are, and
+//! no deviations (`bad_limits_are`).
+//!
 //! Every key shown is required except a column's `header` and `index` (at least one of
 //! them); any other key, at any level, fails with `colmap_invalid{unknown_key}`. Values
 //! are matched exactly (case-sensitive, no trimming). Rules, each with its reason code:
@@ -67,6 +70,7 @@ pub use dialect::{
 };
 pub use field::{Field, FieldType, Scope, EVALUATION_BASIS_VALUES, STATUS_VALUES, UEC_VALUES};
 
+use crate::trans::model::compare::LimitsAre;
 use fid_canon::{CValue, CanonError};
 use fid_io_reg::{BoundedSource, Budget, IoError, LimitKind, LimitRequest, Position, Principal, UntrustedText};
 use std::collections::BTreeMap;
@@ -303,6 +307,7 @@ pub struct ColumnMap {
     headers: Vec<Option<String>>,
     digest: fid_types::Digest,
     origin: Origin,
+    limits_are: Option<LimitsAre>,
 }
 
 impl ColumnMap {
@@ -333,6 +338,10 @@ impl ColumnMap {
     /// SHA-256 of the RFC 8785 canonical form of the map JSON.
     pub fn digest(&self) -> fid_types::Digest {
         self.digest
+    }
+    /// What the limits of every row are, as far as the map says it.
+    pub fn limits_are(&self) -> Option<LimitsAre> {
+        self.limits_are
     }
     /// Built-in or user map.
     pub fn origin(&self) -> Origin {
@@ -431,7 +440,7 @@ fn from_json(bytes: &[u8], origin: Origin) -> Result<ColumnMap, ColMapError> {
     let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(&canonical).0);
 
     let top = as_obj(&value, None)?;
-    check_keys(top, &["columns", "dialect", "id", "layout", "schema", "version"], &[], None)?;
+    check_keys(top, &["columns", "dialect", "id", "layout", "schema", "version"], &["limits_are"], None)?;
 
     if as_str(get(top, "schema", None)?, None)? != SCHEMA {
         return Err(invalid("unsupported_schema"));
@@ -455,7 +464,13 @@ fn from_json(bytes: &[u8], origin: Origin) -> Result<ColumnMap, ColMapError> {
     let dialect = parse_dialect(get(top, "dialect", None)?)?;
     let (columns, headers) = parse_columns(get(top, "columns", None)?, &dialect, layout)?;
 
-    Ok(ColumnMap { id: id.to_owned(), version, layout, dialect, columns, headers, digest, origin })
+    let limits_are = match top.get("limits_are") {
+        None => None,
+        Some(word) if as_str(word, None)? == LimitsAre::Sizes.as_str() => Some(LimitsAre::Sizes),
+        Some(_) => return Err(invalid("bad_limits_are")),
+    };
+
+    Ok(ColumnMap { id: id.to_owned(), version, layout, dialect, columns, headers, digest, origin, limits_are })
 }
 
 fn parse_dialect(v: &CValue) -> Result<Dialect, ColMapError> {

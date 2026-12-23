@@ -173,7 +173,8 @@ pub fn import(
                 }
                 software = Some(name.clone())
             }
-            Ok(source_row(&fields, char_id))
+            Ok(crate::trans::model::SourceRow { limits_are: map.limits_are(), ..source_row(&fields, char_id) }
+                .into_form())
         };
         match parse() {
             Ok(r) => {
@@ -204,7 +205,7 @@ pub fn import(
     let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![], skipped)?;
     batch.map = Some(map.identity().to_cvalue());
     batch.dropped = dropped;
-    batch.warnings = warnings;
+    batch.warnings.splice(..0, warnings);
     batch.normalized = normalized;
     Ok(batch)
 }

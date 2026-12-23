@@ -164,7 +164,7 @@ fn ac5_incomplete_rows_dropped_and_the_rest_mapped() {
         ]
     );
     let rows: Vec<usize> = t.results().iter().map(|r| r.source_row()).collect();
-    assert_eq!(rows, [0, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 20, 21, 24]);
+    assert_eq!(rows, [0, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 20, 21, 24, 25]);
     assert_eq!(DropReason::RowIncomplete.as_str(), "row_incomplete");
 }
 
@@ -173,7 +173,7 @@ fn pinned_outcome_side_and_basis_rules() {
     let t = fixture("rows_edge");
     let by_row = |n: usize| t.results().iter().find(|r| r.source_row() == n).unwrap();
     use EvaluationBasis::{Features, Points, ResultsOnly};
-    use NotDecidableReason::{NoSourceStatus, PassOutsideLimit, StatusUnrecognized};
+    use NotDecidableReason::{LimitsNotComparable, NoSourceStatus, PassOutsideLimit, StatusUnrecognized};
     use Outcome::{Conforms, Indeterminate, Nonconforms, NotDecidable};
     let expect = [
         (0, NotDecidable, Side::Inside, Some(NoSourceStatus), ResultsOnly),
@@ -191,6 +191,7 @@ fn pinned_outcome_side_and_basis_rules() {
         (20, Conforms, Side::Undecidable, None, ResultsOnly),
         (21, NotDecidable, Side::Undecidable, Some(NoSourceStatus), ResultsOnly),
         (24, Indeterminate, Side::Undecidable, None, ResultsOnly),
+        (25, NotDecidable, Side::Undecidable, Some(LimitsNotComparable), ResultsOnly),
     ];
     for (row, outcome, side, reason, basis) in expect {
         let r = by_row(row);

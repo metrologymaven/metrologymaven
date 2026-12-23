@@ -24,6 +24,7 @@ use fid_bus::error::BusError;
 use fid_bus::handler::{EntityId, StateView};
 use fid_canon::CValue::{self, Null, Str};
 use fid_construct_cmd::relate::{RELATION_TYPES, RELATION_VALUE_KIND};
+use fid_io_res::trans::model::compare::{stored, stored_mismatch};
 use fid_io_res::trans::model::{decimal_places, transcribe, SourceInfo};
 use fid_num::kdec::Decimal;
 use fid_project::{uuid_v5, ElementState, IdService, ReplaySource, Tree, Uuid};
@@ -32,6 +33,7 @@ use fid_report::bind::{
     ResultItem, RunItem, StageItem, RESULT_RECORD_SCHEMA_V2,
 };
 use fid_report::fmt::{Characteristic, LimitSet, LimitUnit, SiValue, ValueKind};
+use fid_types::kinds::{Kinds, Mismatch};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +49,8 @@ pub(super) enum Place {
     NoLimits,
     /// The lower limit is above the upper one.
     Contradiction,
+    /// One of value and limits is a size and the other a deviation, or nothing shows which it is.
+    OtherKind(Mismatch),
     Unknown,
 }
 
@@ -80,6 +84,8 @@ pub(super) struct Value {
     pub origin: Origin,
     /// Of a value measured here: what was measured between which elements.
     pub how: Option<String>,
+    /// It is compared with its limits, and nothing in the file confirms that these are of its kind.
+    pub unconfirmed: bool,
     /// Whether the table of results has the value too.
     pub shown: bool,
 }
@@ -92,6 +98,9 @@ impl Place {
             Place::Below => "below the lower limit",
             Place::NoLimits => "no limits",
             Place::Contradiction => "limits contradict each other",
+            Place::OtherKind(Mismatch::LimitsAreDeviations) => "not comparable, the limits look like deviations",
+            Place::OtherKind(Mismatch::ValueIsDeviation) => "not comparable, the value looks like a deviation",
+            Place::OtherKind(Mismatch::Unclear) => "not comparable, these can be sizes or deviations",
             Place::Unknown => "cannot be compared",
         }
     }
@@ -291,7 +300,10 @@ fn quantity(result: &Fields, record: &Fields, name: &str, stage: Uuid) -> Result
     let Some((symbol, unit)) = optional(value, "unit").and_then(|s| Some((s, Unit::of(s)?))) else { return Ok(None) };
     let number = text(value, "text")?;
     let asked = ["nominal", "lower_limit", "upper_limit"].map(|key| optional(reported, key).map(str::to_owned));
-    if asked.iter().flatten().any(|n| unit.scaled(n).is_none()) || contradict(reported) {
+    if asked.iter().flatten().any(|n| unit.scaled(n).is_none())
+        || contradict(reported)
+        || stored_mismatch(&CValue::Obj(result.clone())).is_some()
+    {
         return Ok(None);
     }
     let Some(si) = unit.si(number) else { return Ok(None) };
@@ -442,6 +454,7 @@ fn measured(relation: &Relation, name: &str, how: String, stage: Uuid) -> Value 
         measured: None,
         origin: Origin::Measured,
         how: Some(how),
+        unconfirmed: false,
         shown: relation.asked.is_none(),
     }
 }
@@ -452,8 +465,14 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Val
     let unit = optional(value, "unit");
     let with_unit = |number: &str| with_unit(number, unit);
     let limits = limits(["lower_limit", "upper_limit"].map(|key| optional(reported, key).map(with_unit)));
+    let (other_kind, unconfirmed) = match stored(&CValue::Obj(result.clone())) {
+        Kinds::Different(why) => (Some(why), false),
+        found => (None, found == Kinds::Unsaid),
+    };
     let place = match (text(result, "side")?, limits.is_empty()) {
         _ if contradict(reported) => Place::Contradiction,
+        // Also of a project that an earlier version wrote, which compared such a value.
+        _ if other_kind.is_some() => other_kind.map_or(Place::Unknown, Place::OtherKind),
         ("INSIDE", _) => Place::Inside,
         ("ABOVE_UPPER", _) => Place::Above,
         ("BELOW_LOWER", _) => Place::Below,
@@ -479,6 +498,7 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Val
         measured: optional(reported, "measured_at").map(str::to_owned),
         origin: Origin::File(file),
         how: None,
+        unconfirmed: unconfirmed && matches!(place, Place::Inside | Place::Above | Place::Below),
         shown: false,
     })
 }
@@ -976,6 +996,29 @@ impl JournalReads for Data {
 
 #[cfg(test)]
 mod tests {
+    use fid_canon::CValue;
+
+    /// A size that an earlier version compared with deviations.
+    #[test]
+    fn a_stored_size_beside_deviations_is_not_inside() {
+        let place = |value: &str, side: &str, limits: &str| {
+            let text = format!(
+                r#"{{"value":{{"text":"{value}","unit":"mm"}},"side":"{side}","as_reported":{{"nominal":"300",{limits}}}}}"#
+            );
+            let Ok(CValue::Obj(result)) = fid_canon::parse(text.as_bytes()) else { return "no result" };
+            let stage = fid_project::Uuid::parse("018ee362-73fa-7000-8000-000000000001");
+            stage.ok().and_then(|s| super::imported(&result, 0, "Bore", s).ok()).map_or("refused", |i| i.place.words())
+        };
+        let both = r#""lower_limit":"-0.01","upper_limit":"0.01""#;
+        let limits = "not comparable, the limits look like deviations";
+        assert_eq!(place("299.5", "INSIDE", r#""lower_limit":"-0.01""#), limits);
+        assert_eq!(place("300.001", "ABOVE_UPPER", both), limits);
+        assert_eq!(place("0.004", "INSIDE", both), "inside");
+        let value = "not comparable, the value looks like a deviation";
+        assert_eq!(place("0.5", "INSIDE", r#""upper_limit":"300.01""#), value);
+        assert_eq!(place("300.02", "ABOVE_UPPER", r#""upper_limit":"300.01""#), "above the upper limit");
+    }
+
     #[test]
     fn a_deviation_is_the_exact_difference() {
         for (value, nominal, deviation) in [

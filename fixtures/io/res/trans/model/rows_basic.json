@@ -35,6 +35,7 @@
       "unit": "mm",
       "status": "undecided",
       "status_text": "?",
+      "nominal": "0",
       "upper_limit": "0.05"
     },
     {
