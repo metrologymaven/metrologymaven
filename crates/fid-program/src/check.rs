@@ -230,7 +230,9 @@ fn measured_here(v: &CValue) -> bool {
 /// nor one that writes a run's or a batch's own record.
 pub fn run_may_issue(name: &str) -> bool {
     let domain = name.split('.').next().unwrap_or_default();
-    let record = ["project.create_run", "project.finalise_run", "project.record_batch_run"].contains(&name);
+    let record =
+        ["project.create_run", "project.finalise_run", "project.record_batch_run", "project.record_run_inputs"]
+            .contains(&name);
     !(["journal", "program", "script"].contains(&domain) || record)
 }
 

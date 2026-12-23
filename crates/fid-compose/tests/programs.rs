@@ -3565,6 +3565,69 @@ fn the_results_of_a_run_can_be_read_after_it() {
     assert!(refused(none).1.contains("run_not_found"));
 }
 
+/// D-125, 14: a run on exactly the values that were there before still says which of them it was given. The report
+/// that a step makes says so too, though the run has no outcome then.
+#[test]
+fn a_run_on_the_recorded_values_says_what_it_was_given() {
+    let base = two_parts("programs-from-input");
+    let mut t = open(&base, true);
+    let typed = "0 0 0; 1 0 0; 0 1 0; 1 1 0";
+    for (name, points) in [("typed", typed), ("fixed", "0 0 5; 1 0 5; 0 1 5; 1 1 5")] {
+        let set = [("coordinates", s(points)), ("name", s(name)), ("unit", s("mm"))];
+        let made = text(&go(&mut t, "geo.create_point_set@1", &set).1, "element");
+        go(&mut t, "fit.ls_plane@1", &[("element", s(&made)), ("name", s(&format!("{name} face")))]);
+    }
+    let step = |n: u32, command: &str, args: &str| {
+        let id = written_step(n);
+        format!(
+            r#"{{"args":{{{args}}},"bind":"b{n}","command":"{command}","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        )
+    };
+    let points = |n: u32, name: &str, from: &str| {
+        let args = format!(r#""coordinates":{from},"name":{name},"unit":{{"literal":"mm"}}"#);
+        step(n, "geo.create_point_set", &args)
+    };
+    let fit = |n: u32, of: u32, name: &str| {
+        step(n, "fit.ls_plane", &format!(r#""element":{{"expr":"b{of}.element"}},"name":{{"literal":"{name}"}}"#))
+    };
+    let main = [
+        points(1, r#"{"literal":"run typed"}"#, r#"{"expr":"typed"}"#),
+        points(2, r#"{"expr":"called"}"#, r#"{"literal":"0 0 5; 1 0 5; 0 1 5; 1 1 5"}"#),
+        fit(3, 1, "run typed face"),
+        fit(4, 2, "run fixed face"),
+        step(
+            5,
+            "report.apply_template",
+            r#""template":{"literal":"tmpl:char-table"},"title":{"literal":"T"},"version":{"literal":"1"}"#,
+        ),
+        step(
+            6,
+            "report.export_html",
+            r#""name":{"literal":"r-{run}.html"},"resolved":{"expr":"b5.report_id"},"root":{"literal":"root:work"}"#,
+        ),
+    ];
+    let params = ["typed", "called"].map(|n| format!(r#"{{"name":"{n}","required":true,"type":"string"}}"#));
+    let (params, main) = (params.join(","), main.join(","));
+    let doc = format!(r#""meta":{{}},"params":[{params}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let binding = ("binding", obj(&[("called", s("run fixed")), ("typed", s(typed))]));
+    let ran = done(try_out(&mut t, &digest, &[binding]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let shown = done(send(&mut t, "program.show_results@1", obj(&[("run", s(&text(&ran, "run_id")))])));
+    let Some(CValue::Arr(elements)) = field(&shown, "elements") else { panic!() };
+    let outside = |name: &str| {
+        let of = elements.iter().find(|e| text_at(e, &["name", "text"]).as_deref() == Some(name));
+        field(of.unwrap_or_else(|| panic!("{name}: {elements:?}")), "same_outside")
+    };
+    let found = ["run typed", "run typed face", "run fixed", "run fixed face"].map(outside);
+    assert_eq!(found, [false, false, true, true].map(|b| Some(CValue::Bool(b))));
+    let shown = words_of(&std::fs::read(base.join(format!("r-{}.html", text(&ran, "run_id")))).unwrap());
+    let said = "Follows from values written into the program";
+    let (typed, fixed) = (shown.find("run typed face").unwrap(), shown.find("run fixed face").unwrap());
+    assert_eq!(shown.matches(said).count(), 1, "{shown}");
+    assert!((shown.find(said).unwrap() > fixed) && (fixed > typed || shown.find(said).unwrap() < typed), "{shown}");
+}
+
 /// A batch whose process ended in its first row: every command says the same of that row, with the reason.
 #[test]
 fn a_row_that_was_cut_off_is_shown_alike_everywhere() {

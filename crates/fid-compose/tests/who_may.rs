@@ -100,6 +100,7 @@ const NOT_ON_MCP: &[&str] = &[
     "project.finalise_run@1",
     "project.list_projects@1",
     "project.record_batch_run@1",
+    "project.record_run_inputs@1",
     "project.save_project_as@1",
     "stats.query_results@1",
     "stats.register_catalog@1",

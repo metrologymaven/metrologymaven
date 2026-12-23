@@ -23,6 +23,15 @@ pub(crate) fn elements(tree: &Tree, view: &dyn StateView, run: &OwnRun) -> Resul
         .elements()
         .flat_map(|e| e.slots().iter().filter(|(s, _)| *s != stage).filter_map(|(_, slot)| slot.digest))
         .collect();
+    // Two equal values do not say where they come from. The run does, unless an older build carried it out.
+    let from_input: BTreeSet<&str> = run
+        .record
+        .from_inputs()
+        .unwrap_or_default()
+        .iter()
+        .filter(|row| gives_values(&row.parameter))
+        .map(|row| row.element.as_str())
+        .collect();
     // Which elements each one is made from.
     let mut inputs: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut with_number: BTreeSet<String> = BTreeSet::new();
@@ -57,7 +66,8 @@ pub(crate) fn elements(tree: &Tree, view: &dyn StateView, run: &OwnRun) -> Resul
             name: e.name().as_untrusted_str().to_owned(),
             kind: e.type_id().to_owned(),
             origin,
-            same_outside: slot.digest.is_some_and(|d| outside.contains(&d)),
+            same_outside: slot.digest.is_some_and(|d| outside.contains(&d))
+                && !from_input.contains(e.id().to_string().as_str()),
             number_given: false,
             current: slot.digest.is_some() && slot.state.as_str() == "current",
             value,
@@ -83,6 +93,12 @@ pub(crate) fn elements(tree: &Tree, view: &dyn StateView, run: &OwnRun) -> Resul
         e.number_given = !e.same_outside && unmeasured.contains(&e.element);
     }
     Ok(elements)
+}
+
+/// Whether an input for this argument of a command makes the element one of this part. What it is called and what it
+/// should be do not.
+fn gives_values(parameter: &str) -> bool {
+    !["name", "label", "nominal", "upper_deviation", "lower_deviation", "tolerance", "unit"].contains(&parameter)
 }
 
 /// The scans that the events after the first `before` ones made, each with those it was made from, and the

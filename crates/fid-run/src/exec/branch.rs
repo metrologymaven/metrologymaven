@@ -360,6 +360,17 @@ impl RunTarget {
         })
     }
 
+    /// Notes which elements came from the inputs so far ([`crate::inputs`]), before a step that makes a report.
+    pub(crate) fn record_inputs(&self, bus: &dyn RunBus, rows: CValue) -> Result<(), ExecError> {
+        let id = command(crate::inputs::RECORD_INPUTS)
+            .map_err(|w| ExecError::Bus(BusError::NotFound(NotFoundReason::UnknownCommand, Detail::new(w))))?;
+        let run = CValue::Str(self.run_id.to_string());
+        let params = BTreeMap::from([("from_inputs".to_owned(), rows), ("run".to_owned(), run)]);
+        committed(self.send(bus, &Invocation::new(id, CValue::Obj(params)))?)
+            .map(|_| ())
+            .map_err(|w| ExecError::Bus(BusError::Internal(InternalReason::InvariantViolated, Detail::new(w))))
+    }
+
     fn send(&self, bus: &dyn RunBus, inv: &Invocation) -> Result<CommandResult, ExecError> {
         bus.execute(&self.principal, self.branch.as_str(), inv).map_err(ExecError::Bus)
     }
@@ -457,7 +468,7 @@ pub fn open_run_target(bus: &dyn RunBus, plan: &RunPlan, principal: &Principal) 
 /// Writes the run's final `outcome` to its Run entity on the run branch, once (module docs):
 /// `already_final` if the entity's outcome is not `pending`. Returns the entry hash.
 pub fn finalise(bus: &dyn RunBus, target: &RunTarget, outcome: FinalOutcome) -> Result<EntryHash, ExecError> {
-    finalise_with(bus, target, outcome, None, None)
+    finalise_with(bus, target, outcome, None, None, None)
 }
 
 /// [`finalise`] with the list of the steps that the run sent, or why there is none (decision D-109), and
@@ -467,6 +478,7 @@ pub(crate) fn finalise_with(
     target: &RunTarget,
     outcome: FinalOutcome,
     steps: Option<Result<&[SentStep], &str>>,
+    from_inputs: Option<CValue>,
     failure: Option<(&Said, Option<&StepKey>)>,
 ) -> Result<EntryHash, ExecError> {
     let branch = target.branch();
@@ -522,6 +534,7 @@ pub(crate) fn finalise_with(
         Some(Err(why)) => params.insert("steps_missing".to_owned(), CValue::Str(why.chars().take(500).collect())),
         None => None,
     };
+    params.extend(from_inputs.map(|rows| ("from_inputs".to_owned(), rows)));
     let params = CValue::Obj(params);
     let mut inv = Invocation::new(id, params);
     inv.expected_head = Some(head);

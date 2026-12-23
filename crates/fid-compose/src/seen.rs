@@ -27,6 +27,7 @@ use fid_program::interp::links::identities;
 use fid_program::Uuid7;
 use fid_program_rec::state::EntryMeta;
 use fid_run::bus::{fold_run, PROGRAM_RUN, RUN_EVENTS};
+use fid_run::inputs::RECORD_INPUTS;
 use fid_run::{RunRecord, FINALISE_RUN_COMMAND};
 use fid_store::Store;
 use fid_types::Digest;
@@ -194,7 +195,7 @@ impl Read {
         // The runs first: nothing else may stand when an entry is refused, for it is read again.
         if let HeaderBody::Command(c) = &e.header().body {
             let meta = meta_of(e.header(), c);
-            if [PROGRAM_RUN, FINALISE_RUN_COMMAND].contains(&meta.command.as_str()) {
+            if [PROGRAM_RUN, FINALISE_RUN_COMMAND, RECORD_INPUTS].contains(&meta.command.as_str()) {
                 self.add_run(e, &meta)?;
             }
             if !e.header().branch.starts_with("run/") {

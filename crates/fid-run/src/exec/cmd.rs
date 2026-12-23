@@ -38,6 +38,7 @@
 
 use super::branch::{finalise_with, ExecError, FinalOutcome, RunBus, RunTarget, UnrecordedFile};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
+use crate::inputs::FromInput;
 use crate::play::answer::OperatorStep;
 use crate::play::live::{BatchPlace, Live, Route, RunClosed, RunInfo, StepDone, StepNow};
 use crate::play::said::{refusal, said, Said};
@@ -49,6 +50,7 @@ use fid_bus::handler::{CancelToken, Event};
 use fid_bus::{CommandResult, Invocation};
 use fid_canon::CValue;
 use fid_journal::stream::ProgramStepRef;
+use fid_program::given::Inputs;
 use fid_program::interp::call::{Invocation as StepInvocation, RunScope};
 use fid_program::interp::engine::{RunEventKind, SharedCatalogue};
 use fid_program::interp::links::{identities, is_identity, texts, Elements, Link};
@@ -209,6 +211,11 @@ struct TargetBus<'a> {
     stage: OwnStage,
     /// The steps sent so far (decision D-109).
     sent: Vec<SentStep>,
+    /// The inputs that reach each argument of each step.
+    reaching: BTreeMap<Uuid7, BTreeMap<String, Inputs>>,
+    /// The elements that came from one, and how many of them the journal has; `None` before the first note.
+    from_inputs: BTreeSet<FromInput>,
+    noted: Option<usize>,
     /// The entry of the last of them, for who watches.
     wrote: Rc<RefCell<Option<(StepKey, Digest)>>>,
 }
@@ -300,6 +307,29 @@ pub(crate) struct Own {
     asked: BTreeSet<String>,
     /// Names steps of this run gave.
     names: BTreeSet<Name>,
+    /// What each input holds, by its name in [`FromInput::input`].
+    inputs: BTreeMap<String, Digest>,
+}
+
+/// 32 digits as an ID is written.
+fn dashes(digits: &str) -> String {
+    let parts = [0..8, 8..12, 12..16, 16..20, 20..32].map(|r| digits.get(r).unwrap_or_default());
+    parts.join("-")
+}
+
+/// The elements that an event lists as its outputs.
+fn outputs_in(v: &CValue, out: &mut BTreeSet<String>) {
+    let CValue::Obj(o) = v else { return };
+    match o.get("project_outputs") {
+        Some(CValue::Arr(rows)) => out.extend(rows.iter().filter_map(|row| match row {
+            CValue::Obj(row) => match row.get("element") {
+                Some(CValue::Str(id)) => Some(id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })),
+        _ => o.values().for_each(|v| outputs_in(v, out)),
+    }
 }
 
 fn digits(id: &str) -> String {
@@ -328,11 +358,47 @@ impl Own {
             given: elements.shared,
             asked: BTreeSet::new(),
             names: BTreeSet::new(),
+            inputs: BTreeMap::new(),
         };
+        if let CValue::Obj(binding) = fid_program::binding_to_value(record.binding()) {
+            let of = |name: &String, v: &CValue| match record.inputs().get(name) {
+                Some(file) => Some(file.sha256),
+                None => fid_canon::digest(v).ok().map(|d| Digest::from_bytes(d.0)),
+            };
+            own.inputs = binding.iter().filter_map(|(name, v)| Some((name.clone(), of(name, v)?))).collect();
+        }
+        // A variant gives values that were written with the program; only the files it leaves open are the run's.
+        if record.variant().is_some() {
+            own.inputs.retain(|name, _| record.inputs().contains_key(name));
+        }
         if let CValue::Obj(r) = record.to_value() {
             r.get("binding").into_iter().for_each(|b| own.give(b));
         }
         Ok(own)
+    }
+
+    /// An operator entered `answer` at `step`.
+    pub(crate) fn answered(&mut self, step: Uuid7, answer: &CValue) {
+        self.give(answer);
+        if let Ok(d) = fid_canon::digest(answer) {
+            self.inputs.insert(format!("answer:{step}"), Digest::from_bytes(d.0));
+        }
+    }
+
+    /// The elements that `events` made: what is named for the first time, and what the events of `step` name as made
+    /// although it was there, since some commands name an element by what it is computed from. Asked before
+    /// [`Own::entry`].
+    fn fresh(&self, step: Uuid7, events: &[CValue]) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = events.iter().flat_map(named).collect();
+        out.retain(|id| {
+            let known = digits(id);
+            !id.starts_with("sha256:") && !self.before.contains(&known) && !self.allowed.contains(&known)
+        });
+        out.extend(self.links.get(&step).into_iter().flatten().filter_map(|(_, l)| l.read(events)).map(str::to_owned));
+        events.iter().for_each(|e| outputs_in(e, &mut out));
+        // Some events write an ID without its dashes.
+        let dashed = |id: String| fid_project::Uuid::parse(&dashes(&digits(&id))).map_or(id, |u| u.to_string());
+        out.into_iter().map(dashed).collect()
     }
 
     /// A person or the caller named these.
@@ -396,6 +462,42 @@ impl StepBus for TargetBus<'_> {
 }
 
 impl TargetBus<'_> {
+    /// Before a step that makes a report the journal gets the elements that came from an input so far, as the report
+    /// asks for them.
+    fn note_inputs(&mut self, command: &str) -> Result<(), ExecError> {
+        const REPORTS: [&str; 2] = ["report.apply_template", "report.generate_report"];
+        if !REPORTS.contains(&command) || self.noted == Some(self.from_inputs.len()) {
+            return Ok(());
+        }
+        if let Some(rows) = self.rows() {
+            self.target.record_inputs(self.bus, rows)?;
+            self.noted = Some(self.from_inputs.len());
+        }
+        Ok(())
+    }
+
+    fn rows(&self) -> Option<CValue> {
+        let rows: Vec<FromInput> = self.from_inputs.iter().cloned().collect();
+        crate::inputs::member(&rows)
+    }
+
+    /// `step` wrote an entry with `events`: what it made came from the inputs that reached it.
+    fn came(&mut self, step: &StepInvocation, events: &[CValue]) {
+        let Some(args) = self.reaching.get(&step.step.step_id) else { return };
+        let made = self.elements.fresh(step.step.step_id, events);
+        for (parameter, inputs) in args {
+            for (input, digest) in inputs.iter().filter_map(|i| Some((i, self.elements.inputs.get(i)?))) {
+                self.from_inputs.extend(made.iter().map(|element| FromInput {
+                    element: element.clone(),
+                    step: step.step.step_id,
+                    parameter: parameter.clone(),
+                    input: input.clone(),
+                    digest: *digest,
+                }));
+            }
+        }
+    }
+
     /// Sends a step; `wrote` is the entry it wrote, also when the reply is a failure.
     fn send(&mut self, step: &StepInvocation, wrote: &mut Option<Digest>) -> StepReply {
         let key = CommandRef { id: step.command.name().to_owned(), major: step.command.major() };
@@ -412,6 +514,9 @@ impl TargetBus<'_> {
         if let Some(id) = foreign {
             let what = format!("{id} is neither made by this run nor shared, bound or answered");
             return StepReply::Failed { code: FOREIGN_ELEMENT.to_owned(), detail: message(&what) };
+        }
+        if let Err(e) = self.note_inputs(step.command.name()) {
+            return StepReply::Failed { code: e.code().to_owned(), detail: message(&e.to_string()) };
         }
         let mut inv = Invocation::new(step.command.clone(), sent.clone());
         inv.idempotency_key = (!self.reads(&step.command)).then(|| hex(&step.idem_key));
@@ -431,12 +536,15 @@ impl TargetBus<'_> {
                     let name = |(k, v): (&String, &CValue)| given_name(step.command.name(), k, v);
                     self.elements.names.extend(args.iter().filter_map(name));
                 }
-                self.elements.made(&result, entry.is_some());
                 let event = |e: &Event| {
                     let kind = CValue::Str(e.type_id().as_str().to_owned());
                     CValue::Obj(BTreeMap::from([("body".to_owned(), e.body().clone()), ("type".to_owned(), kind)]))
                 };
                 let events: Vec<CValue> = events.iter().map(event).collect();
+                if entry.is_some() {
+                    self.came(step, &events);
+                }
+                self.elements.made(&result, entry.is_some());
                 self.elements.entry(step.step.step_id, &events);
                 if self.stage.left(&events) {
                     let what = "the step wrote into a stage that is not the run's own";
@@ -547,7 +655,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     };
     let not_started = |desk: Desk<'_>, error: (String, CValue)| {
         let why = said(&error.0, &error.1);
-        if let Err(e) = finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])), Some((&why, None))) {
+        if let Err(e) = finalise_with(bus, target, FinalOutcome::Failed, Some(Ok(&[])), None, Some((&why, None))) {
             return Err(desk.broke(target.run_id(), 0, e));
         }
         let out = RunOutcome {
@@ -591,6 +699,8 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         Ok(run) => run,
         Err(e) => return not_started(desk, (e.code().to_owned(), start_detail(&e))),
     };
+    let bound: BTreeSet<String> = elements.inputs.keys().cloned().collect();
+    let reaching = Program::parse(program).map(|p| fid_program::given::reaching(&p, &bound)).unwrap_or_default();
     let mut port = TargetBus {
         bus,
         target,
@@ -599,6 +709,9 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         elements,
         stage,
         sent: Vec::new(),
+        reaching,
+        from_inputs: BTreeSet::new(),
+        noted: None,
         wrote,
     };
     let end = loop {
@@ -655,13 +768,13 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     let failure = error.as_ref().and(why.as_ref()).map(|w| (w, failed_step.as_ref()));
     // The outcome is written in any case. Without the list the run cannot be compared, and it says why.
     let listed = match listable(&port.sent) {
-        Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps)), failure),
+        Ok(steps) => finalise_with(bus, target, outcome, Some(Ok(steps)), port.rows(), failure),
         Err(why) => Err(ExecError::Bus(BusError::Precondition(PreconditionReason::False, Detail::new(&why)))),
     };
     let written = match listed {
         Err(ExecError::Bus(e @ (BusError::Precondition(..) | BusError::Validation(..)))) => {
             let why = e.detail().as_untrusted_str();
-            finalise_with(bus, target, outcome, Some(Err(why)), failure).map(|_| Some(why.to_owned()))
+            finalise_with(bus, target, outcome, Some(Err(why)), None, failure).map(|_| Some(why.to_owned()))
         }
         listed => listed.map(|_| None),
     };

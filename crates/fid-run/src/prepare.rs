@@ -354,6 +354,7 @@ pub fn prepare_run(
         last_row: None,
         failure: None,
         steps_missing: None,
+        from_inputs: None,
         use_recorded_inputs: false,
         trial: flags.trial,
         override_deprecated: flags.override_deprecated,

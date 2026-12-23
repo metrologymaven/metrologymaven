@@ -1186,6 +1186,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("program.unregister@1", PROGRAMS),
     ("project.finalise_run@1", PROGRAMS),
     ("project.record_batch_run@1", PROGRAMS),
+    ("project.record_run_inputs@1", PROGRAMS),
     ("script.adopt_version@1", PROGRAMS),
     ("script.deprecate@1", PROGRAMS),
     ("script.open_draft@1", PROGRAMS),

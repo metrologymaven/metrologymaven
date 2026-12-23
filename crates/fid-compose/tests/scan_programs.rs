@@ -397,6 +397,26 @@ fn imported(t: &mut Track, file: &str, known: &mut Vec<String>) -> (String, Stri
     (entry, new)
 }
 
+/// What the run of `branch` says came from its inputs: once before each report, and once with its outcome.
+fn from_inputs(dir: &Path, branch: &str) -> Vec<CValue> {
+    let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
+    let mut out = Vec::new();
+    fid_journal::Journal::visit_verified_store(&store, "record", |e| {
+        let events = e.payload().values.get(&fid_journal::Field::Events).filter(|_| e.header().branch == branch);
+        if let Some(CValue::Arr(events)) = events {
+            for event in events {
+                let CValue::Obj(event) = event else { panic!() };
+                let CValue::Obj(body) = &event["body"] else { panic!() };
+                out.extend(body.get("from_inputs").cloned());
+            }
+        }
+        Ok::<(), fid_bus::error::BusError>(())
+    })
+    .unwrap()
+    .unwrap();
+    out
+}
+
 /// From the file to the report: a scan is imported, aligned to the nominal and compared. The
 /// report of the run has the values of the next part and says nothing against where they come from.
 #[test]
@@ -463,6 +483,22 @@ fn the_report_of_a_scanned_part_has_its_own_values() {
     ];
     let ran = go(&mut t, "program.run@1", &ask);
     assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    // What was compared is the file that the run was given, and the run says so.
+    let branch = text(&ran, "branch");
+    let compared_on = made_on(&base.join("p"), &branch).remove(0).1;
+    let CValue::Obj(o) = &compared_on else { panic!() };
+    let own = text(&o["params"], "actual");
+    let told = from_inputs(&base.join("p"), &branch);
+    assert_eq!(told.len(), 2, "{told:?}");
+    for rows in told {
+        let CValue::Arr(rows) = rows else { panic!() };
+        let row = |r: &CValue| ["element", "parameter", "input", "digest"].map(|k| text(r, k));
+        let file = fid_types::Digest::from_bytes(
+            fid_canon::digest_bytes(&std::fs::read(base.join("in/part2.3mf")).unwrap()).0,
+        );
+        let want = [own.as_str(), "source", "input_1", file.as_str()].map(str::to_owned);
+        assert!(rows.iter().any(|r| row(r) == want), "{want:?}: {rows:?}");
+    }
     let (_, second) = imported(&mut t, "part2.3mf", &mut known);
     inspect(&mut t, &second, "second.html");
     drop(t);

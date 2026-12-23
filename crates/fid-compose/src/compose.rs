@@ -156,6 +156,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "program.release@1",
     "program.unregister@1",
     "RunFinished",
+    "RunInputsRecorded",
     "RunStarted",
     "script.adopt_version@1",
     "script.deprecate@1",

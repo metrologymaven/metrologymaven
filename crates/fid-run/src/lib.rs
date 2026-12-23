@@ -32,6 +32,7 @@
 pub mod batch;
 pub mod bus;
 pub mod exec;
+pub mod inputs;
 pub mod ledger;
 pub mod play;
 pub mod prepare;

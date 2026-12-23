@@ -120,7 +120,7 @@ impl OperatorStep<'_> {
         let mut entries = Entries { bus: self.bus, target: self.target };
         let who = self.target.principal().reference();
         self.run.submit_operator_input(self.key, &valid, &who, &mut entries)?;
-        self.elements.give(answer);
+        self.elements.answered(self.key.step_id, answer);
         Ok(())
     }
 }

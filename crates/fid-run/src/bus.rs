@@ -53,8 +53,8 @@ pub const PROGRAM_RUN: &str = "program.run@1";
 /// The event of `project.finalise_run@1`: `{"outcome", "run"}`, `steps` or
 /// `steps_missing` ([`crate::steps`]), and `unrecorded_files` if there are any.
 pub const RUN_FINISHED: &str = "RunFinished";
-/// The two event types the runs of a branch are folded from.
-pub const RUN_EVENTS: [&str; 2] = [RUN_FINISHED, RUN_STARTED];
+/// The event types the runs of a branch are folded from.
+pub const RUN_EVENTS: [&str; 3] = [RUN_FINISHED, crate::inputs::RUN_INPUTS_RECORDED, RUN_STARTED];
 /// The event that opens the run's stage, in the entry of [`RUN_STARTED`] (decision D-099).
 pub const RUN_STAGE_OPENED: &str = "RunStageOpened";
 
@@ -96,6 +96,7 @@ const FINALISE_DEF: &str = r#"{
  "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
   "failure":{"type":"object","additionalProperties":false,"required":["code","step","text"],"description":"Why the run failed and at which step; none if it failed before its first step or at its end.","properties":{"code":{"type":"string","minLength":1,"maxLength":200},"step":{"type":["string","null"]},"text":{"type":"string","minLength":1,"maxLength":500}}},
+  "from_inputs":{ROWS},
   "notes":{"type":"array","maxItems":50,"description":"What a person has to know of the run all the same: what an import warned of, or that a file names another part than the serial.","items":{"type":"object","additionalProperties":false,"required":["code","text"],"properties":{"code":{"enum":["algorithm_changed","import_warning","other_part"]},"text":{"type":"string","minLength":1,"maxLength":500}}}},
   "outcome":{"enum":["succeeded","failed","cancelled"],"description":"How the run ended."},
   "part_names":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":200},"description":"The names of parts and pieces in the results of the run, as its files write them."},
@@ -114,6 +115,7 @@ const FINALISE_DEF: &str = r#"{
 /// [`crate::play`].
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = own_defs()?;
+    defs.push(crate::inputs::command_def()?);
     defs.extend(crate::batch::command_defs()?);
     defs.extend([crate::play::answer::command_def()?, crate::play::select::command_def()?]);
     defs.extend([crate::play::results::command_def()?, crate::play::going::command_def()?]);
@@ -124,7 +126,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 fn own_defs() -> Result<Vec<CommandDef>, DefError> {
     [RUN_DEF, FINALISE_DEF]
         .into_iter()
-        .map(|t| crate::play::going::filled(&t.replace("{WARN}", crate::play::state::WARNINGS)))
+        .map(|t| {
+            crate::play::going::filled(
+                &t.replace("{WARN}", crate::play::state::WARNINGS).replace("{ROWS}", crate::inputs::ROWS),
+            )
+        })
         .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
         .collect()
 }
@@ -661,6 +667,16 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         return Ok(());
     }
     let id = text(body.get("run")).and_then(Uuid7::parse).ok_or_else(|| refuse("no run ID"))?;
+    let from_inputs = match body.get("from_inputs") {
+        None => None,
+        Some(rows) => Some(crate::inputs::FromInput::rows(rows).ok_or_else(|| refuse("an input does not read"))?),
+    };
+    if meta.command == crate::inputs::RECORD_INPUTS {
+        let pending = |r: &&mut RunRecord| r.outcome() == Outcome::Pending && r.principal().kind == meta.kind;
+        let run = runs.get_mut(&id).filter(pending).filter(|_| own(id) && from_inputs.is_some());
+        run.ok_or_else(|| refuse("the inputs do not follow from their entry"))?.from_inputs = from_inputs;
+        return Ok(());
+    }
     let outcome = text(body.get("outcome")).and_then(Outcome::parse).ok_or_else(|| refuse("no outcome"))?;
     if meta.command != crate::FINALISE_RUN_COMMAND || !own(id) || outcome == Outcome::Pending {
         return Err(refuse("the outcome does not follow from its entry"));
@@ -686,6 +702,7 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
         let wrote = |r: &&CValue| matches!(r, CValue::Obj(r) if matches!(r.get("entry"), Some(CValue::Str(_))));
         record.last_row = rows.iter().rfind(wrote).cloned();
     }
+    record.from_inputs = from_inputs;
     record.steps_missing = text(body.get("steps_missing")).map(str::to_owned);
     if let Some(CValue::Obj(f)) = body.get("failure") {
         let part = |k: &str| text(f.get(k)).map(str::to_owned).ok_or_else(|| refuse("a failure without its reason"));
@@ -699,13 +716,14 @@ pub fn fold_run(runs: &mut BTreeMap<Uuid7, RunRecord>, meta: &EntryMeta, body: &
 // ------------------------------------------------------------------ handlers
 
 /// The run ID of `run/<run_id>`.
-fn run_of(branch: &str) -> Option<Uuid7> {
+pub(crate) fn run_of(branch: &str) -> Option<Uuid7> {
     branch.strip_prefix("run/").and_then(Uuid7::parse)
 }
 
 /// The commands of a run's branch that are no step of its program: its start, an operator's answer, and a
 /// request that the bus files in place of a step.
-pub(crate) const NO_STEP: [&str; 3] = [PROGRAM_RUN, crate::play::answer::ANSWER_STEP, "request.file_request@1"];
+pub(crate) const NO_STEP: [&str; 4] =
+    [PROGRAM_RUN, crate::play::answer::ANSWER_STEP, crate::inputs::RECORD_INPUTS, "request.file_request@1"];
 
 /// The files of `record` that a run for another serial has read and finished with, or that an import before the
 /// run has read: at most one of each for a file. A trial counts for trials only: a part is measured after the
@@ -882,6 +900,7 @@ impl Finalise {
         result.remove("failure");
         result.remove("notes");
         result.remove("part_names");
+        result.remove("from_inputs");
         Ok((Event::new(EventType::new(RUN_FINISHED)?, params.clone()), CValue::Obj(result)))
     }
 
@@ -921,6 +940,8 @@ impl Handler for Finalise {
 /// Registers the handlers of this crate for the branch of `project`.
 pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(), BusError> {
     crate::batch::register(set, project)?;
+    let inputs = crate::inputs::command_def().map_err(|e| invariant(&e.to_string()))?;
+    set.register(inputs, Box::new(crate::inputs::Record(Arc::clone(project))))?;
     crate::play::state::register(set, project)?;
     crate::play::going::register(set)?;
     let def = |d: Result<CommandDef, DefError>| d.map_err(|e| invariant(&e.to_string()));

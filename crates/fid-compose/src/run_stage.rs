@@ -21,6 +21,7 @@ use fid_canon::CValue;
 use fid_project::{
     stage_list_id, ElementTypeRegistry, TreeError, TreeEvent, Uuid, ACTIVE_STAGE_SET, ELEMENT_SLOT_SET, STAGE_ADDED,
 };
+use fid_run::bus::RUN_EVENTS;
 use fid_run::bus::RUN_STAGE_OPENED;
 use fid_run::{run_stage, RunRecord, RUN_STARTED};
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,7 +129,12 @@ pub(crate) fn own_run(view: &dyn StateView, namespace: Uuid) -> Result<Option<Ow
     let Some(before) = events.iter().rposition(|(_, e)| e.type_id().as_str() == RUN_STARTED) else { return Ok(None) };
     let record = events.get(before).and_then(|(_, e)| member(e.body(), "record"));
     let record = RunRecord::from_value(record.ok_or_else(|| invariant("a run has no record"))?);
-    let record = record.map_err(|e| invariant(&format!("run record: {e}")))?;
+    let mut record = record.map_err(|e| invariant(&format!("run record: {e}")))?;
+    // What came from an input is written later: before a step that makes a report, and with the outcome.
+    let later = events.iter().skip(before).rfind(|(_, e)| RUN_EVENTS.contains(&e.type_id().as_str()));
+    if let Some((_, event)) = later {
+        record = record.with_inputs_of(event.body()).map_err(|e| invariant(&format!("run record: {e}")))?;
+    }
     let stage = Uuid::parse(&run_stage(namespace, record.run_id())).map_err(|_| invariant("the stage of a run"))?;
     Ok(Some(OwnRun { stage, record, before }))
 }

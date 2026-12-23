@@ -329,6 +329,8 @@ pub struct RunRecord {
     pub(crate) failure: Option<Failure>,
     /// Why its outcome has no list of steps; no member of the record either.
     pub(crate) steps_missing: Option<String>,
+    /// The elements that came from an input ([`crate::inputs`]); `None` if nobody recorded it.
+    pub(crate) from_inputs: Option<Vec<crate::inputs::FromInput>>,
     pub(crate) trial: bool,
     pub(crate) use_recorded_inputs: bool,
     pub(crate) override_deprecated: bool,
@@ -426,6 +428,20 @@ impl RunRecord {
     /// The row of the last step that wrote an entry, once the run has ended.
     pub fn last_row(&self) -> Option<&CValue> {
         self.last_row.as_ref()
+    }
+
+    /// The record with the elements that `event`, the last of the run so far, says came from an input.
+    pub fn with_inputs_of(mut self, event: &CValue) -> Result<RunRecord, RecordError> {
+        let CValue::Obj(event) = event else { return Err(RecordError("from_inputs")) };
+        let read = |rows| crate::inputs::FromInput::rows(rows).ok_or(RecordError("from_inputs"));
+        self.from_inputs = event.get("from_inputs").map(read).transpose()?;
+        Ok(self)
+    }
+
+    /// The elements that steps made from an input of the run; `None` for a run of an older build, which did not
+    /// record it, and for one with too many.
+    pub fn from_inputs(&self) -> Option<&[crate::inputs::FromInput]> {
+        self.from_inputs.as_deref()
     }
 
     /// Why the outcome does not list the steps, so that the run cannot be compared, if it says so.
@@ -664,6 +680,7 @@ impl RunRecord {
             last_row: None,
             failure: None,
             steps_missing: None,
+            from_inputs: None,
             trial: flag("trial")?,
             use_recorded_inputs: o.contains_key("use_recorded_inputs") && flag("use_recorded_inputs")?,
             override_deprecated: flag("override_deprecated")?,

@@ -203,7 +203,7 @@ impl RunBus for Session<'_> {
         let writes = def.is_none_or(|d| !matches!(d.side_effect, SideEffect::R0 | SideEffect::R1));
         self.pins.on(inv.program_step.as_ref().map(|at| (at.step.clone(), writes)));
         // What the host does for the run itself. No step can send these commands.
-        let own = matches!(name, "journal.create_branch" | "project.finalise_run");
+        let own = matches!(name, "journal.create_branch" | "project.finalise_run" | "project.record_run_inputs");
         // Only a step is stopped: a run that is cancelled still has to write how it ended.
         let reply = match inv.program_step {
             Some(_) => port.call_cancellable(&call, Arc::clone(&self.cancel)),
