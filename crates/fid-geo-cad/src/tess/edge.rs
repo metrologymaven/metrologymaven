@@ -37,8 +37,13 @@
 //! nor small against the tolerances ([`FINE`]), is halved up to [`LOOKS`] times. Steps
 //! below the rounding of the coordinates have no direction and do not count.
 //!
-//! **Corners.** A spline can have a corner at a knot that is repeated as often as its degree. The edge starts
-//! with a sample at each of these, and the segment before one ends with the tangent from before.
+//! The angular bound holds up to a right angle and is infinite above.
+//!
+//! **Corners and stops.** A spline can have a corner at a knot that is repeated as often as its degree, and at one where
+//! equal control points leave no derivative. It can also stand still for whole knot spans, where all
+//! control points are one point up to rounding. The edge starts with a sample at each corner and one,
+//! not two, for each stop; the segment before ends with the tangent from before, and the one after begins with the
+//! tangent from after. At a stop at an end of the edge the sample is that end.
 //!
 //! **Bisection.** The edge starts as the single segment `(t0, t1)` at depth 0, or with one between each two
 //! corners. Segments are
@@ -110,6 +115,8 @@ const NEAR: f64 = 1.0625;
 const FINE: f64 = 0.125;
 /// How often a piece of a spline is halved at most for a nearer bound.
 const LOOKS: u32 = 5;
+/// A turn at a knot by more than this is a corner, radians.
+const KINK: f64 = 1e-6;
 /// The rounding of a coordinate, as a part of the largest one.
 const ROUNDING: f64 = 1.0 / 35_184_372_088_832.0; // 2^-45
 /// REQ-003: an end vertex farther than this from its edge curve is reported, metres.
@@ -470,6 +477,15 @@ fn errors(l: &Pt, r: &Pt, qs: [&Pt; 3]) -> Result<(f64, f64), SampleError> {
     Ok((em, ea))
 }
 
+/// A corner of a spline (`from` and `to` are the same), or where it stands still.
+#[derive(Clone, Copy)]
+struct Stop {
+    from: f64,
+    to: f64,
+    before: Option<[f64; 3]>,
+    after: Option<[f64; 3]>,
+}
+
 /// A NURBS curve, looked at span by span.
 struct Spline<'a> {
     n: &'a NurbsCurve,
@@ -484,10 +500,39 @@ impl<'a> Spline<'a> {
         Spline { n, axis, size: n.ctrl().iter().flatten().fold(0.0, |m, &x| larger(m, abs(x))) }
     }
 
-    /// The knots strictly between `t0` and `t1` at which the curve can have a corner.
-    fn corners(&self, t0: f64, t1: f64) -> Vec<f64> {
-        let often = |&(t, m): &(f64, usize)| t0 < t && t < t1 && m >= self.n.degree();
-        self.n.knots().multiplicities().iter().filter(|x| often(x)).map(|x| x.0).collect()
+    /// Where the curve has a corner or stands still, in order; none when that cannot be told.
+    fn stops(&self) -> Vec<Stop> {
+        self.look_for_stops().unwrap_or_default()
+    }
+
+    fn look_for_stops(&self) -> Option<Vec<Stop>> {
+        let mut out = Vec::new();
+        let (mut before, mut still) = (None, None);
+        let (_, end) = self.n.domain();
+        for (k, w) in self.axis.knots.windows(2).enumerate().skip(self.axis.degree) {
+            let &[a, b] = w else { continue };
+            if a >= end {
+                break;
+            }
+            if a >= b {
+                continue;
+            }
+            let steps = self.steps(&self.piece(k, [a, b], [0.0; 3])?);
+            let (Some(&first), Some(&last)) = (steps.first(), steps.last()) else {
+                still = still.or(Some(a));
+                continue;
+            };
+            let often = self.n.knots().multiplicities().iter().any(|&(t, m)| t == a && m >= self.n.degree());
+            let turned = before.is_some_and(|d| angle(d, first) > KINK);
+            if still.is_some() || (before.is_some() && (often || turned)) {
+                out.push(Stop { from: still.take().unwrap_or(a), to: a, before, after: Some(first) });
+            }
+            before = Some(last);
+        }
+        if let Some(from) = still {
+            out.push(Stop { from, to: end, before, after: None });
+        }
+        Some(out)
     }
 
     /// The control points of the piece on `[a, b]` of the knot span `k`, relative to `from`.
@@ -541,11 +586,17 @@ impl<'a> Spline<'a> {
         out
     }
 
-    /// The tangent on the way to the corner `t`, from the part of the curve before it.
-    fn before(&self, t: f64) -> Option<[f64; 3]> {
-        let k = self.axis.knots.iter().take_while(|&&x| x < t).count().checked_sub(1)?;
-        let a = *self.axis.knots.get(k)?;
-        self.steps(&self.piece(k, [a, t], [0.0; 3])?).last().copied()
+    /// The tangent at `t` from the part of the curve before or after it, where that does not stand still.
+    fn beside(&self, t: f64, after: bool) -> Option<[f64; 3]> {
+        let count = self.axis.knots.iter().take_while(|&&x| if after { x <= t } else { x < t }).count();
+        let k = count.checked_sub(1)?;
+        let (a, b) = (*self.axis.knots.get(k)?, *self.axis.knots.get(k + 1)?);
+        let steps = self.steps(&self.piece(k, if after { [t, b] } else { [a, t] }, [0.0; 3])?);
+        if after {
+            steps.first().copied()
+        } else {
+            steps.last().copied()
+        }
     }
 
     /// Bounds on the chordal and the angular error of the segment `(l, r)`; infinite when there is none.
@@ -553,6 +604,7 @@ impl<'a> Spline<'a> {
         let mut look = Look { s: self, l, r, params, reached: (0.0, 0.0), out: (0.0, 0.0) };
         let all = self.axis.pieces(l.t, r.t).iter().try_for_each(|p| look.at(p.span, p.ends, 0));
         match all {
+            Some(()) if look.out.1 > core::f64::consts::FRAC_PI_2 => (look.out.0, f64::INFINITY),
             Some(()) if !(look.out.0.is_nan() || look.out.1.is_nan()) => look.out,
             _ => (f64::INFINITY, f64::INFINITY),
         }
@@ -611,25 +663,37 @@ pub fn sample_curve(curve: &CurveDef, range: [f64; 2], params: &EdgeTessParams) 
     let spline = curve.as_nurbs().map(Spline::of);
     let ellipse = matches!(curve.as_analytic(), Some(AnalyticCurve::Ellipse(_)));
     let mut stack: Vec<(Pt, Pt, u32)> = Vec::new();
-    let mut l = a;
-    for t in spline.iter().flat_map(|s| s.corners(t0, t1)) {
-        let m = point(curve, t)?;
-        let d = spline.as_ref().and_then(|s| s.before(t)).unwrap_or(m.d);
-        stack.push((l, Pt { d, ..m }, 0));
-        l = m;
+    let at = |t: f64, d: Option<[f64; 3]>| point(curve, t).map(|p| Pt { d: d.unwrap_or(p.d), ..p });
+    let beside = |t: f64, after: bool| spline.as_ref().and_then(|s| s.beside(t, after));
+    let mut l = Pt { d: beside(t0, true).unwrap_or(a.d), ..a };
+    let mut open = true;
+    for s in spline.iter().flat_map(|s| s.stops()) {
+        if s.to <= t0 || s.from >= t1 {
+            continue;
+        }
+        if s.from > t0 {
+            stack.push((l, at(s.from, s.before)?, 0));
+        }
+        if s.to >= t1 {
+            open = false;
+            break;
+        }
+        l = at(s.to, s.after)?;
     }
-    stack.push((l, b, 0));
+    if open {
+        stack.push((l, Pt { d: beside(t1, false).unwrap_or(b.d), ..b }, 0));
+    }
     stack.reverse();
     while let Some((l, r, depth)) = stack.pop() {
         let tm = (l.t + r.t) * 0.5;
         let m = point(curve, tm)?;
-        let q1 = point(curve, (l.t + tm) * 0.5)?;
-        let q3 = point(curve, (tm + r.t) * 0.5)?;
-        let (mut em, mut ea) = errors(&l, &r, [&q1, &m, &q3])?;
-        if let Some(s) = &spline {
-            let (far, turn) = s.errors(&l, &r, params);
-            (em, ea) = (larger(em, far), larger(ea, turn));
-        }
+        let (em, ea) = match &spline {
+            Some(s) => s.errors(&l, &r, params),
+            None => {
+                let (q1, q3) = (point(curve, (l.t + tm) * 0.5)?, point(curve, (tm + r.t) * 0.5)?);
+                errors(&l, &r, [&q1, &m, &q3])?
+            }
+        };
         let pass = em <= params.chordal_m && ea <= params.angular_rad && !(ellipse && ea > ELLIPSE_TURN);
         let splittable = l.t < tm && tm < r.t;
         if pass || depth >= params.max_depth || !splittable {
@@ -646,6 +710,16 @@ pub fn sample_curve(curve: &CurveDef, range: [f64; 2], params: &EdgeTessParams) 
         } else {
             stack.push((m, r, depth + 1));
             stack.push((l, m, depth + 1));
+        }
+    }
+    if !open {
+        // It stands still up to its end: the last sample is that end, or the whole edge is one point.
+        match (out.t.last_mut(), out.points.last_mut()) {
+            (Some(t), Some(p)) if *t > t0 => (*t, *p) = (t1, b.p),
+            _ => {
+                out.t.push(t1);
+                out.points.push(b.p);
+            }
         }
     }
     Ok(out)

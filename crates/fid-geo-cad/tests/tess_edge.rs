@@ -653,3 +653,52 @@ fn a_thin_ellipse_keeps_its_bound() {
         }
     }
 }
+
+/// Where a spline stands still it has no tangent; nothing is left to divide there, and no point comes twice.
+#[test]
+fn a_spline_that_stands_still_has_one_sample_there() {
+    let p = EdgeTessParams::new(1e-5, 0.2).unwrap();
+    let cm = |v: &[[f64; 2]]| v.iter().map(|q| [0.01 * q[0], 0.01 * q[1], 0.0]).collect::<Vec<_>>();
+    // Degree 1 with one point doubled.
+    let bent = cm(&[[0., 0.], [1., 0.], [2., 1.], [2., 1.], [3., 1.], [4., 0.]]);
+    let s = sampled(&spline(1, clamped(1, 5), bent, None), &p);
+    assert!(s.within_tolerance && s.achieved_m < 1e-16 && s.achieved_rad < 1e-9, "{s:?}");
+    assert_eq!(s.t, clamped(1, 5)[1..7].iter().copied().filter(|&t| t != 3.0 / 5.0).collect::<Vec<_>>());
+    for degree in [1, 2, 3] {
+        // Equal poles in the middle, at the start, at the end; so many that the curve stands still, and fewer.
+        for equal in 2..=degree + 2 {
+            for first in [0, 3, 8] {
+                let mut at = Vec::new();
+                for i in 0..9 {
+                    let q = [f64::from(i), f64::from(i * i % 5)];
+                    let times = if i == first { equal } else { 1 };
+                    at.extend(std::iter::repeat_n(q, times));
+                }
+                let n = at.len();
+                let c = spline(degree, clamped(degree, n - degree), cm(&at), None);
+                let s = sampled(&c, &p);
+                let name = format!("{degree} {equal} {first}");
+                assert!(s.within_tolerance && s.t.len() < 400, "{name}: {} {}", s.t.len(), s.achieved_rad);
+                assert_eq!((s.t[0], *s.t.last().unwrap()), (0.0, 1.0), "{name}");
+                assert!(s.t.is_sorted_by(|a, b| a < b), "{name}");
+                assert!(s.points.windows(2).all(|w| w[0] != w[1]), "{name}: a point twice");
+                let (far, _) = dense(&c, &s.t, 200);
+                assert!(far <= s.achieved_m * (1.0 + 1e-9) + 1e-16, "{name}: {far:e} {:e}", s.achieved_m);
+            }
+        }
+        // The whole edge is one point.
+        let c = spline(degree, clamped(degree, 4), cm(&vec![[3., 4.]; degree + 4]), None);
+        let s = sampled(&c, &p);
+        assert!(s.within_tolerance && s.achieved_m == 0.0, "{degree}");
+        assert_eq!(s.t, [0.0, 1.0], "{degree}");
+    }
+}
+
+/// Above a right angle the bound on the tangents says nothing, so none is given.
+#[test]
+fn no_angle_above_a_right_angle_is_reported() {
+    let p = EdgeTessParams::new(1.0, std::f64::consts::PI).unwrap();
+    let hook = vec![[0.0, 0.0, 0.0], [0.03, 0.0, 0.0], [0.03, 0.01, 0.0], [0.0, 0.01, 0.0]];
+    let s = sampled(&spline(3, clamped(3, 1), hook, None), &p);
+    assert!(s.within_tolerance && s.t.len() > 2 && s.achieved_rad <= std::f64::consts::FRAC_PI_2, "{s:?}");
+}
