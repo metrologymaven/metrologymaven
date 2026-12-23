@@ -2,8 +2,8 @@
 """Generate fixtures/core/bus/pol/proj/registry.json and cases.json (CORE.BUS.POL.PROJ).
 
 registry.json is a synthetic test registry: one command projected exposed, one
-request_only, one never, and one human_only W2 command (declared exposed, so the
-human_only rule alone makes it request-only on MCP), plus one exposed command
+request_only, one never, and one human_only W2 command (neither restricts anybody
+any more, D-072), plus one exposed command
 whose surfaces lack mcp. cases.json holds the expected outcomes, stated by hand
 from the rules of spec/core/bus/pol/proj/NODE.md (REQ-001, REQ-002, REQ-004) and
 CONSTITUTION section 3, and the parameters commitments (sha256 of the RFC 8785
@@ -74,14 +74,13 @@ REGISTRY = {
 }
 
 # Expected projection outcome per channel, by hand from REQ-001/REQ-002: off MCP every
-# command passes this check; on MCP exposed runs, request_only and human_only file a
-# pending request, never (or no mcp surface) is not_found/unknown_command,
-# exactly as a command that does not exist (D-035).
+# command passes this check; on MCP everything runs but never (or no mcp surface), which
+# is not_found/unknown_command, exactly as a command that does not exist (D-035, D-072).
 ON_MCP = {
     "test.run_exposed": "run",
-    "test.run_request": "pending",
+    "test.run_request": "run",
     "test.run_never": "not_found/unknown_command",
-    "test.adopt_human": "pending",
+    "test.adopt_human": "run",
     "test.run_local": "not_found/unknown_command",
 }
 MCP_CHANNELS = ["mcp", "server_mcp"]
@@ -111,7 +110,7 @@ PARAMS = [
 # against it, by hand from REQ-003/REQ-004.
 FILED = {"target": "plane-1", "count": 3}
 APPROVALS = [
-    {"name": "same parameters by a human", "approver": "gui", "command": "test.run_request@1",
+    {"name": "same parameters by a person", "approver": "gui", "command": "test.run_request@1",
      "params": {"count": 3, "target": "plane-1"}, "expect": "approve"},
     {"name": "one field differs", "approver": "gui", "command": "test.run_request@1",
      "params": {"target": "plane-2", "count": 3}, "expect": "policy/bad_approval"},
@@ -121,16 +120,16 @@ APPROVALS = [
      "params": {"target": "plane-1"}, "expect": "policy/bad_approval"},
     {"name": "other command same parameters", "approver": "gui", "command": "test.adopt_human@1",
      "params": {"target": "plane-1", "count": 3}, "expect": "policy/bad_approval"},
-    {"name": "agent sets approval_of", "approver": "mcp", "command": "test.run_request@1",
-     "params": {"target": "plane-1", "count": 3}, "expect": "policy/bad_approval"},
-    {"name": "server agent sets approval_of", "approver": "server_mcp", "command": "test.run_request@1",
-     "params": {"target": "plane-1", "count": 3}, "expect": "policy/bad_approval"},
-    {"name": "script sets approval_of", "approver": "cli", "command": "test.run_request@1",
-     "params": {"target": "plane-1", "count": 3}, "expect": "policy/bad_approval"},
-    {"name": "service sets approval_of", "approver": "service", "command": "test.run_request@1",
-     "params": {"target": "plane-1", "count": 3}, "expect": "policy/bad_approval"},
-    {"name": "server user sets approval_of", "approver": "server_session", "command": "test.run_request@1",
-     "params": {"target": "plane-1", "count": 3}, "expect": "policy/bad_approval"},
+    {"name": "agent approves", "approver": "mcp", "command": "test.run_request@1",
+     "params": {"target": "plane-1", "count": 3}, "expect": "approve"},
+    {"name": "server agent approves", "approver": "server_mcp", "command": "test.run_request@1",
+     "params": {"target": "plane-1", "count": 3}, "expect": "approve"},
+    {"name": "script approves", "approver": "cli", "command": "test.run_request@1",
+     "params": {"target": "plane-1", "count": 3}, "expect": "approve"},
+    {"name": "service approves a command that it may run", "approver": "service", "command": "test.run_request@1",
+     "params": {"target": "plane-1", "count": 3}, "expect": "approve"},
+    {"name": "server user approves", "approver": "server_session", "command": "test.run_request@1",
+     "params": {"target": "plane-1", "count": 3}, "expect": "approve"},
 ]
 
 REJECT_REASON = "wrong datum"

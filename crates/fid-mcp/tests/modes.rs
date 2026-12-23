@@ -335,7 +335,7 @@ fn workflows_and_domains_are_answered_by_the_server() {
         let tools = &PROFILE[PROFILE.find("front_door").unwrap()..PROFILE.find("\"align.set_datum").unwrap()];
         format!(
             "format = \"fid.mcp-profile\"\nversion = 1\nname = \"{served}\"\ntitle = \"F\"\n\
-             domains = [\"tools\", \"demo\"]\ncommands = []\n{tools}]\n"
+             domains = [\"tools\", \"demo\", \"request\"]\ncommands = []\n{tools}]\n"
         )
     };
     let manifest = fixture("manifest/guides.json");
@@ -351,7 +351,7 @@ fn workflows_and_domains_are_answered_by_the_server() {
     let result = ["result", "structuredContent", "result"];
     let bytes = |v: &CValue| String::from_utf8(to_canonical_bytes(v).unwrap()).unwrap();
     assert!(bytes(at(&replies[1], &result)).contains("demo.align_scan"));
-    assert!(bytes(at(&replies[2], &result)).contains("File a request for a human with `demo_release_plan`"));
+    assert!(bytes(at(&replies[2], &result)).contains("Call `demo_release_plan`"));
     for refused in &replies[3..5] {
         assert_eq!(text(refused, &["result", "structuredContent", "outcome"]), "failed");
     }

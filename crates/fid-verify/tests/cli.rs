@@ -98,11 +98,11 @@ fn ac4_every_surface_gives_the_same_report() {
 }
 
 #[test]
-fn ac1_replay_is_not_claimed() {
+fn ac1_a_replay_that_was_not_possible_does_not_pass() {
     let (package, root) = (f("pkg/golden/two-signatures.zip"), f("troot/roots/both.json"));
     let out = program(&[&package, "--trust-root", &root, "--replay", "--json"]);
     let report = parse(&out.stdout).unwrap();
-    assert_eq!((out.code, s(&report, "replay.status")), (8, "not_available"));
+    assert_eq!((out.code, s(&report, "replay.status")), (8, "NOT_REPLAYABLE"));
 }
 
 fn each_case(dir: &str) -> Vec<PathBuf> {
@@ -334,7 +334,7 @@ fn version_and_help() {
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(
         (out.code, text(&out.stdout)),
-        (0, &*format!("fid-verify {version}, report 1.0.0, package format 1.0.0\n"))
+        (0, &*format!("fid-verify {version}, report 1.2.0, package format 1.0.0\n"))
     );
     let v = parse(&program(&["--version", "--json"]).stdout).unwrap();
     assert_eq!(canon(at(&v, "package_format_versions")), "[\"1.0.0\"]");
@@ -372,5 +372,5 @@ fn mcp_parameters_are_checked() {
     assert_eq!(code(&format!(r#"{{"package":"{path}"}}"#)), "pkg.io");
     assert!(invoke_mcp(&handles, "verify_everything", br#"{"package":"p"}"#).is_err());
     let ok = invoke_mcp(&handles, MCP_TOOL, br#"{"package":"p","trust_root":"t","replay":true,"fail_fast":true}"#);
-    assert_eq!(s(&parse(&ok.unwrap()).unwrap(), "replay.status"), "not_available");
+    assert_eq!(s(&parse(&ok.unwrap()).unwrap(), "replay.status"), "NOT_REPLAYABLE");
 }

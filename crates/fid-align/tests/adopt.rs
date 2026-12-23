@@ -182,16 +182,16 @@ fn a_deletion_adopts_nothing() {
     assert!(!String::from_utf8_lossy(old.journal().last().unwrap()).contains("actor"));
 }
 
-/// AC-6, the rule that the bus applies to a call from MCP: an agent can only ask a person.
+/// AC-6, the rule that the bus applies to a call from MCP: it lets the adoption through like any other
+/// call (D-072).
 #[test]
-fn on_mcp_the_adoption_is_a_request() {
+fn on_mcp_the_adoption_is_a_call_like_any_other() {
     use fid_bus::{policy::projection::*, principal::ChannelKind};
     let defs = fid_align::runs::command_defs().unwrap();
     let of = |id: &str| defs.iter().find(|d| format!("{}@{}", d.id, d.major) == id).unwrap();
-    assert!(of(ADOPT_ALIGNMENT).human_only);
-    let asked = authorise_projection(ChannelKind::Mcp, of(ADOPT_ALIGNMENT));
-    assert!(matches!(asked, Ok(Projected::PendingRequest)));
-    assert!(matches!(authorise_projection(ChannelKind::Mcp, of(SET_MATRIX)), Ok(Projected::Run)));
+    for id in [ADOPT_ALIGNMENT, SET_MATRIX] {
+        authorise_projection(ChannelKind::Mcp, of(id)).unwrap();
+    }
 }
 
 /// REQ-003: a frame that locks are named in counts, so does a bad status, and nothing unknown looks released.

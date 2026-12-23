@@ -51,6 +51,10 @@ The registry command `sign.export_package@1`: takes an export selection and evid
 - **REQ-TRUST.PKG.EXPORT-005** If `<name>.fidpkg` already exists in the root, then the command shall fail with `pkg.exists` and leave the existing file unchanged.
 - **REQ-TRUST.PKG.EXPORT-006** When run with `--dry-run`, the command shall return the manifest it would write and shall write no file and append no journal entry.
 - **REQ-TRUST.PKG.EXPORT-007** When the command succeeds, it shall append one `sign.export_package@1` journal event whose result digest is the SHA-256 of the package's `statement.json`.
+- **REQ-TRUST.PKG.EXPORT-008** When `elements` names elements of the project instead of a selection, the command shall write a package of tier `points` with their values in the active stage in `results/values.json` (TRUST.REPLAY.VALUE) and no ResultRecord.
+- **REQ-TRUST.PKG.EXPORT-009** The journal segment of such a package shall hold every entry from the start that TRUST.PKG.CONTENT.JSEG chooses to the last entry of the stream, so that a later value cannot be left out.
+- **REQ-TRUST.PKG.EXPORT-010** The segment shall hold the events of its entries, and shall not hold who made them, why, or with which arguments.
+- **REQ-TRUST.PKG.EXPORT-011** If an element has no value in the active stage that a fit command made from points in the journal, then the command shall refuse, name the element and write nothing.
 
 ## Acceptance criteria
 
@@ -61,6 +65,9 @@ The registry command `sign.export_package@1`: takes an export selection and evid
 - **AC-5** (error path) Given an existing `plate.fidpkg`, when AC-1 runs again, then it fails with `pkg.exists` and the file's digest is unchanged.
 - **AC-6** (crash) Given a fault-injection hook that aborts after half the bytes are written, then no `plate.fidpkg` exists and only a temporary file remains, which the next export removes.
 - **AC-7** (replay) Given the journal from AC-1, when replayed in exact mode, then the outcome is `IDENTICAL`.
+- **AC-8** Given a new project with points and a fitted cylinder, all typed on the command line, when the cylinder is exported by its element ID, then `fid-verify replay` finds that its entry names no kernel (`KERNEL_UNNAMED`), and with the reference kernel as `--kernel` that the value is the same.
+- **AC-9** (privacy) Given AC-8, then no name of the user of the computer and no reason stands in the package.
+- **AC-10** (error path) Given an element that is no fitted feature, one that does not exist, and a file name that is taken, then the command refuses and writes nothing.
 
 ## Design
 
@@ -82,6 +89,10 @@ The registry command `sign.export_package@1`: takes an export selection and evid
 > In crate `fid-pkg`, add module `export` implementing registry command `sign.export_package@1` (side-effect class W1, `fs_effect: write_root`, CLI `fid sign export-package`, MCP `sign_export_package`). Parameters: `selection`, `tier` (`results|features|points`), `root` (an export-root handle, never a path), `name` (file stem, max 128 bytes, no separators, no `..`, no Windows device names), `dry_run`. Call the content assembler (`fid-pkg::content::assemble`) and the serialiser (`fid-pkg::manifest`), write to a temp file in the same root, flush durably, rename to `<name>.fidpkg`; refuse to overwrite (`pkg.exists`). Dry run returns the manifest and writes nothing. On success append one journal event `sign.export_package@1` whose result digest is the SHA-256 of `statement.json`. Errors: `pkg.bad_root`, `pkg.bad_name`, `pkg.exists`, `pkg.io`. Tests: the seven acceptance criteria (happy path with digest match, byte-identical second export, agent raw-path refusal over MCP, bad names, overwrite refusal, crash leaves no final file, exact replay `IDENTICAL`) on fixture `fixtures/projects/plate-3holes`. Constraints: CONSTITUTION §3 (W1, agents get handles only), §8 (no panics, no unwrap/expect, hostile input), determinism D0 for output bytes.
 
 ## Open questions
+
+- **First step (2026-12-22, D-127).** The command takes `elements`, `root` (`root:<id>`), `name` (a file name with `.fidpkg`) and `preview`, as the exports of reports do. `selection`, `tier` and result records come with TRUST.PKG.CONTENT.SELECT. A person will then pick the values of a report, not element IDs.
+- **What the package says of others.** The segment holds the events of all steps in its range, also of parts and names that have nothing to do with the exported value. Leaving them out would hide a later value. The help says so.
+- **Profile.** The package names the reserved digest of nothing as its profile until the journal has a field for it.
 
 - The `.fidpkg` extension uses the internal working name and is renamed with D-002.
 - The TRUST domain MCP pattern is `verify_*`; `sign_export_package` widens it (already raised in TRUST's open questions).

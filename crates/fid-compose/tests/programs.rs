@@ -205,6 +205,37 @@ fn steps_a_script_recorded_need_a_person_before_release() {
 
 // ------------------------------------------------------------------ D-080: which part a run works on
 
+/// An agent may ask for the release of its own program before a person has adopted the steps, because the adoption does
+/// not change the request. It may not ask for the release of what nobody has, or with another digest.
+#[test]
+fn an_agent_asks_for_the_release_of_its_program() {
+    let base = temp_dir("programs-ask");
+    new_project(&base);
+    let agent = |client: &str| {
+        let whole = fid_compose::Composition::workspace().unwrap();
+        fid_compose::InProcessHost::with_agent(plain_host(), client, both_roots(&base), whole).unwrap()
+    };
+    let mut h = agent("claude");
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    done(life(&mut t, "register", &id, &digest));
+    let nobody = "01900000-0000-7000-8000-000000000001";
+    let other = format!("sha256:{}", "ab".repeat(32));
+    let mut ask = |id: &str, digest: &str| {
+        let release = obj(&[("expected_digest", s(digest)), ("program", s(id))]);
+        send(&mut t, FILE_REQUEST, asked("program.release@1", release))
+    };
+    for (id, digest) in [(nobody, &digest), (id.as_str(), &other)] {
+        let refused = ask(id, digest);
+        assert_eq!((refused.outcome.clone(), refused.request_id.clone()), (Outcome::Failed, None), "{refused:?}");
+    }
+    let filed = ask(&id, &digest);
+    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+}
+
 /// Imports `source` and exports every mesh of it to `out.3mf`: the entry hashes.
 fn record_meshes(t: &mut Track, source: &str) -> (String, String) {
     let import = send(t, "import.mesh_3mf@1", obj(&[("source", s(&format!("root:in/{source}")))]));
@@ -1729,8 +1760,7 @@ fn an_operator_answers_and_every_answer_is_an_entry() {
     drop(t);
     // A script's run asks nobody, though a desk is there to answer.
     let (mut t, desk) = open_desk(&base, false, Script { answers: vec![obj(&[])], ..Script::default() });
-    let e = send(&mut t, "program.answer_step@1", given);
-    assert_eq!(detail(&e, "bus_reason").as_deref(), Some("human_only"));
+    assert!(refused(send(&mut t, "program.answer_step@1", given)).1.starts_with("not_waiting"));
     let ran = run_it(&mut t, READING);
     assert_eq!(text_at(&ran, &["error", "code"]).unwrap(), "human_required");
     assert_eq!(desk.lock().unwrap().answers.len(), 1);

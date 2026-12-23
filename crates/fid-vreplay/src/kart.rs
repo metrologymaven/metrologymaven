@@ -49,6 +49,8 @@ pub const NOTE_NO_WASM_ARTIFACT: &str = "no_wasm_artifact";
 pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum JSON nesting depth for `kernel/manifest.json`.
 pub const MAX_MANIFEST_DEPTH: usize = 32;
+/// Longest `core.semver`, as in the schema of the manifest.
+const MAX_SEMVER_BYTES: usize = 64;
 /// Default maximum WASM kernel artifact size read into memory (128 MiB).
 pub const DEFAULT_MAX_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
 /// Fixed streaming chunk size when reading files from disk (64 KiB).
@@ -95,11 +97,11 @@ impl KernelManifest {
             return Err(ManifestError { field: "core", detail: "missing `core` object".to_string() });
         };
         let semver = match core.get("semver") {
-            Some(CValue::Str(s)) if !s.is_empty() => s.clone(),
+            Some(CValue::Str(s)) if (1..=MAX_SEMVER_BYTES).contains(&s.len()) => s.clone(),
             _ => {
                 return Err(ManifestError {
                     field: "core.semver",
-                    detail: "missing non-empty `core.semver` string".to_string(),
+                    detail: "missing `core.semver`, a string of 1 to 64 bytes".to_string(),
                 });
             }
         };
@@ -169,15 +171,18 @@ pub enum Origin {
     Package,
     Bundled,
     Cache,
+    /// Named by the person who runs the replay, and not by the package.
+    Given,
 }
 
 impl Origin {
-    /// Wire name (`"package"`, `"bundled"`, or `"cache"`).
+    /// Wire name (`"package"`, `"bundled"`, `"cache"` or `"given"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Origin::Package => "package",
             Origin::Bundled => "bundled",
             Origin::Cache => "cache",
+            Origin::Given => "given",
         }
     }
 }

@@ -2,10 +2,10 @@
  "expect": "projection_too_loose",
  "decls": [
   {
-   "id": "record.release_fai",
+   "id": "record.sign_fai",
    "major": 1,
-   "title": "Fixture record.release_fai@1",
-   "description": "Fixture declaration for side-effect class W3.",
+   "title": "Fixture record.sign_fai@1",
+   "description": "Fixture declaration for side-effect class S1.",
    "params_schema": {
     "type": "object",
     "properties": {
@@ -30,7 +30,7 @@
      }
     }
    },
-   "side_effect": "W3",
+   "side_effect": "S1",
    "mcp_projection": "exposed",
    "determinism": "D0",
    "idempotency": "natural",

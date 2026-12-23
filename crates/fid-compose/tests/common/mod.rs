@@ -99,6 +99,14 @@ pub fn send(t: &mut Track, command: &str, params: CValue) -> Envelope {
     report.envelope
 }
 
+/// The command that leaves a call for somebody else to decide.
+pub const FILE_REQUEST: &str = "request.file_request@1";
+
+/// Its parameters, for a call of `command` with `params`.
+pub fn asked(command: &str, params: CValue) -> CValue {
+    obj(&[("command", CValue::Str(command.to_string())), ("params", params)])
+}
+
 /// `{"<k>": <v>, ...}`.
 pub fn obj(pairs: &[(&str, CValue)]) -> CValue {
     CValue::Obj(pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect())

@@ -79,18 +79,18 @@ fn ac2_motion_request_is_forbidden() {
     assert!(matches!(e, McpError::MotionToolForbidden { ref effect, .. } if effect == "run_ticket.create"));
 }
 
-/// AC-5 and REQ-004: every request-only tool ends with the fixed sentence; no direct tool has it.
+/// AC-5 and REQ-004: the request-only tool ends with the fixed sentence; no direct tool has it.
 #[test]
 fn ac5_request_only_sentence() {
-    let p = projection("fixtures/manifest/min-classes.json");
+    let mut p = projection("fixtures/manifest/min-classes.json");
+    p.commands.extend(projection("fixtures/mcp/calls.json").commands);
     let ts = tools(&p).unwrap();
-    let mut request_only = 0;
     for t in &ts {
         let c = p.commands.iter().find(|c| c.command_id == t.command).unwrap();
         match t.kind {
             ToolKind::RequestOnly => {
-                request_only += 1;
-                assert!(t.annotations.request_only);
+                assert_eq!(t.command.as_str(), fid_mcp::tools::FILE_REQUEST);
+                assert!(t.annotations.request_only && !t.annotations.destructive_hint);
                 assert_eq!(t.description, format!("{} {REQUEST_ONLY_SENTENCE}", c.help.description));
             }
             ToolKind::Direct => {
@@ -102,8 +102,8 @@ fn ac5_request_only_sentence() {
         // REQ-006: title and description come from the registry help text only.
         assert_eq!(t.title, c.help.title);
     }
-    // W3, X1, D1 and the human_only W2 adoption command.
-    assert_eq!(request_only, 4);
+    // Only the command that files requests is one; W3, X1, D1 and human_only commands are not (D-072).
+    assert_eq!(ts.iter().filter(|t| t.kind == ToolKind::RequestOnly).count(), 1);
 }
 
 /// Every generation case of the reference: the tool list (name and kind), or the error code
@@ -161,7 +161,10 @@ fn schema_shapes() {
     let props = get(&t.input_schema, "properties");
     let q = get(props, "offset");
     assert_eq!(st(q, "type"), "object");
-    assert_eq!(st(q, "description"), "A length quantity: the value as a decimal string and its unit.");
+    assert_eq!(
+        st(q, "description"),
+        "A quantity (length): the value as a decimal string and its unit. The unit is for example mm. 0 mm if omitted."
+    );
     assert!(matches!(q, CValue::Obj(o) if !o.contains_key("x-quantity")));
     assert_eq!(st(q, "x-unit"), "mm");
     assert_eq!(get(q, "additionalProperties"), &CValue::Bool(false));
@@ -195,4 +198,58 @@ fn optional_quantity() {
     let o = get(get(&out.tools[0].input_schema, "properties"), "o");
     assert_eq!(get(o, "type"), &CValue::Arr(vec![CValue::Str("null".into()), CValue::Str("object".into())]));
     assert_eq!(st(o, "x-unit"), "s");
+}
+
+/// AC-6: every form of a parameter's text and limits, as the reference generator writes them.
+#[test]
+fn ac6_parameter_texts_and_limits() {
+    let p = projection("fixtures/manifest/params-described.json");
+    let out = emit(&p).unwrap();
+    let CValue::Obj(mut g) = parse(&read("fixtures/mcp/params-described.tools.json")).unwrap() else { panic!() };
+    g.remove("_header").unwrap();
+    assert_eq!(out.bytes, to_canonical_bytes(&CValue::Obj(g)).unwrap());
+    let text = String::from_utf8(out.bytes).unwrap();
+    for hidden in ["x-ref", "x-untrusted", "x-ui", "x-extensions", "path_like", "x-quantity", "$ref"] {
+        assert!(!text.contains(hidden), "{hidden}");
+    }
+}
+
+/// AC-7: a literal says how to write it and its bounds with their unit; a number in a list says its unit.
+#[test]
+fn ac7_units_are_said() {
+    let p = projection("fixtures/manifest/params-described.json");
+    let ts = tools(&p).unwrap();
+    let props = get(&ts[0].input_schema, "properties");
+    assert_eq!(
+        st(get(props, "radius"), "description"),
+        "Fixed radius, positive. A quantity (length): the value as a decimal string and its unit. \
+         The unit is for example m. At least 0.00025 m. At most 1000000 m."
+    );
+    let coordinate = get(get(get(props, "points"), "items"), "items");
+    assert_eq!(st(coordinate, "type"), "number");
+    assert_eq!(st(coordinate, "description"), "A plain number in m (length).");
+    // No unit declared: none is made up.
+    let CValue::Obj(shift) = get(get(props, "shift"), "items") else { panic!() };
+    assert!(!shift.contains_key("description"));
+}
+
+/// AC-8: the fixtures hold each place where a forbidden character can stand, and one that no client is shown.
+#[test]
+fn ac8_characters_in_parameters() {
+    let CValue::Arr(cases) = parse(&read("fixtures/mcp/cases.json")).unwrap() else { panic!() };
+    for (name, code) in [
+        ("text-param-description", Some(0x202E)),
+        ("text-param-enum", Some(0x200B)),
+        ("text-param-member", Some(0x2066)),
+        ("text-param-quantity", Some(0x2028)),
+        ("text-param-hidden", None),
+    ] {
+        let case = cases.iter().find(|c| st(c, "name") == name).unwrap();
+        let got = match emit(&project(st(case, "manifest").as_bytes()).unwrap()) {
+            Err(McpError::ForbiddenCharacter { code_point, .. }) => Some(code_point),
+            Err(e) => panic!("{name}: {e}"),
+            Ok(_) => None,
+        };
+        assert_eq!(got, code, "{name}");
+    }
 }

@@ -36,7 +36,7 @@ use crate::pipeline::{
 use crate::policy::class::authorise_class;
 use crate::policy::projection::RequestId;
 use crate::principal::{
-    Channel, ChannelKind, ClientId, Identity, OsUser, PrincipalId, SessionId, SessionKey, SessionTable,
+    Channel, ChannelKind, ClientId, Identity, OsUser, PrincipalId, PrincipalRef, SessionId, SessionKey, SessionTable,
 };
 use crate::route::{BranchState, SessionRouter};
 use crate::validate::CommandTable;
@@ -286,8 +286,13 @@ impl RecordedRun {
     }
 
     fn channel<'a>(&'a self, caller: Caller, cancel: &'a CancelToken) -> Recorded<'a> {
-        let Caller { user, kind, agent } = caller;
-        let mut subject = Identity::new(PrincipalId::from(&user));
+        let Caller { user, kind, agent, named } = caller;
+        let account = PrincipalId::from(&user);
+        let mut subject = Identity::new(account.clone());
+        if let Some(name) = named {
+            subject.subject = name;
+            subject.acting_for = Some(PrincipalRef { kind: PrincipalKind::Human, id: account });
+        }
         subject.os_user = Some(user);
         subject.client_id = agent.map(|(client, _)| client);
         Recorded { kind, identity: subject, key: &self.key, cancel }
@@ -355,6 +360,8 @@ struct Caller {
     kind: ChannelKind,
     /// The name of an agent, as its branch has it, and that branch.
     agent: Option<(ClientId, BranchName)>,
+    /// The agent as the principal, which works for `user` (D-072).
+    named: Option<PrincipalId>,
 }
 
 fn caller(entry: &VerifiedEntry) -> Result<Caller, NotRun> {
@@ -363,8 +370,8 @@ fn caller(entry: &VerifiedEntry) -> Result<Caller, NotRun> {
     };
     let user = OsUser::new(identity).map_err(|e| NotRun::Never(format!("the recorded identity: {e}")))?;
     match entry.header().principal.kind {
-        PrincipalKind::Human => Ok(Caller { user, kind: ChannelKind::Gui, agent: None }),
-        PrincipalKind::Script => Ok(Caller { user, kind: ChannelKind::Cli, agent: None }),
+        PrincipalKind::Human => Ok(Caller { user, kind: ChannelKind::Gui, agent: None, named: None }),
+        PrincipalKind::Script => Ok(Caller { user, kind: ChannelKind::Cli, agent: None, named: None }),
         PrincipalKind::Agent => {
             let branch = &entry.header().branch;
             let bad = |why: &str| NotRun::Never(format!("an agent on the branch {branch}: {why}"));
@@ -376,7 +383,19 @@ fn caller(entry: &VerifiedEntry) -> Result<Caller, NotRun> {
             })?;
             let client = branch.split('/').nth(1).unwrap_or_default();
             let client = ClientId::new(client).map_err(|e| bad(&format!("{e:?}")))?;
-            Ok(Caller { user, kind: ChannelKind::Mcp, agent: Some((client, parsed)) })
+            // An agent works for an account. An entry from before D-072 has the account only.
+            let (user, named) = match entry.payload().values.get(&Field::OnBehalfOf) {
+                None => (user, None),
+                Some(CValue::Obj(o)) => match (o.get("kind"), o.get("id")) {
+                    (Some(CValue::Str(kind)), Some(CValue::Str(id))) if kind == PrincipalKind::Human.as_str() => {
+                        let name = PrincipalId::new(identity).map_err(|e| bad(&format!("{e:?}")))?;
+                        (OsUser::new(id).map_err(|e| bad(&format!("{e:?}")))?, Some(name))
+                    }
+                    _ => return Err(bad("for whom it worked cannot be read")),
+                },
+                Some(_) => return Err(bad("for whom it worked cannot be read")),
+            };
+            Ok(Caller { user, kind: ChannelKind::Mcp, agent: Some((client, parsed)), named })
         }
         other => Err(NotRun::Never(format!("a change of a {other} principal is not replayed yet"))),
     }

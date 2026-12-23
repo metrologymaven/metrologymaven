@@ -117,6 +117,17 @@ pub fn run_undo(
         None => source.default_branch(ctx).map_err(|e| invariant(&format!("default branch: {e}")))?,
     };
 
+    // A move of a head is an entry of its own on the branch that the session writes to.
+    if let Some(own) = ctx.commit_branch().filter(|_| op != UndoOp::ShowUndoTree) {
+        let refused = |why: String| BusError::Precondition(PreconditionReason::False, Detail::new(&why));
+        if own != branch && tree.head(&branch).is_some() {
+            return Err(refused(format!("this session writes to {own} and cannot move the head of {branch}")));
+        }
+        if own == branch && own.starts_with("agent/") && tree.head(own).is_none() {
+            return Err(refused(format!("this session has changed nothing yet on its branch {own}")));
+        }
+    }
+
     match op {
         UndoOp::Undo => {
             let steps = opt_u32(params, "steps")?.unwrap_or(1);

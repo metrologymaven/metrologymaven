@@ -155,12 +155,12 @@ pub(crate) fn cmp_command_id(a: &CommandId, b: &CommandId) -> Ordering {
 /// Returns `true` iff `entry` is visible to progressive disclosure under `profile`.
 ///
 /// Defence-in-depth gate enforcing every concealment rule (`REQ-AUTO.MCP.DISC-003`, `-004`,
-/// `AUTO.SURF.ROOTS` REQ-006, D-035): excludes `M1`/`S1`/`A0`, `mcp_projection == none`,
+/// `AUTO.SURF.ROOTS` REQ-006, D-035): excludes `M1`/`S1`, `mcp_projection == none`,
 /// non-`mcp` exposure, `decide(...) == None`, `is_root_config`, and commands outside
 /// `profile.served`.
 pub fn is_visible_entry(entry: &CatalogEntry, profile: &ResolvedProfile) -> bool {
     let sp = &entry.projection;
-    if matches!(sp.side_effect, SideEffect::M1 | SideEffect::S1 | SideEffect::A0) {
+    if matches!(sp.side_effect, SideEffect::M1 | SideEffect::S1) {
         return false;
     }
     if sp.mcp_projection == McpProjection::None {
@@ -181,7 +181,7 @@ pub fn is_visible_entry(entry: &CatalogEntry, profile: &ResolvedProfile) -> bool
 
 /// Resolves `raw_command` through the single shared D-035 visibility gate.
 ///
-/// Returns `None` for invalid `CommandId` syntax, unknown commands, `M1`/`S1`/`A0`, `Never`,
+/// Returns `None` for invalid `CommandId` syntax, unknown commands, `M1`/`S1`, `Never`,
 /// non-`mcp`, root-configuring commands, and commands served only by another profile.
 pub fn resolve_visible_command<'a>(
     catalog: &'a SessionCatalog,
@@ -806,6 +806,14 @@ fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|x| s(x)).collect())
 }
 
+/// What a command ID is, for a client that has not seen one.
+const COMMAND_TEXT: &str = "A command ID as tools_search_tools gives it, such as fit.ls_plane@1.";
+
+/// The schema of a parameter with what it means.
+fn told(description: &str, ty: CValue) -> CValue {
+    obj([("description", s(description)), ("type", ty)])
+}
+
 fn def_value(
     id: &str,
     title: &str,
@@ -845,9 +853,19 @@ fn search_tools_def() -> CValue {
         (
             "properties",
             obj([
-                ("cursor", obj([("type", strs(&["string", "null"]))])),
-                ("domain", obj([("type", strs(&["string", "null"]))])),
-                ("keyword", obj([("type", strs(&["string", "null"])), ("x-untrusted", CValue::Bool(true))])),
+                ("cursor", told("The `next` of the page before, for the same search.", strs(&["string", "null"]))),
+                ("domain", told("The first part of a command ID, such as fit in fit.ls_plane@1.", strs(&["string", "null"]))),
+                (
+                    "keyword",
+                    obj([
+                        (
+                            "description",
+                            s("One word, or a part of one, in the ID, title or description of a tool, such as cylinder."),
+                        ),
+                        ("type", strs(&["string", "null"])),
+                        ("x-untrusted", CValue::Bool(true)),
+                    ]),
+                ),
             ]),
         ),
         ("type", s("object")),
@@ -895,7 +913,7 @@ fn search_tools_def() -> CValue {
 fn describe_tool_def() -> CValue {
     let params_schema = obj([
         ("additionalProperties", CValue::Bool(false)),
-        ("properties", obj([("command", obj([("type", s("string"))]))])),
+        ("properties", obj([("command", told(COMMAND_TEXT, s("string")))])),
         ("required", strs(&["command"])),
         ("type", s("object")),
     ]);
@@ -916,11 +934,12 @@ fn describe_tool_def() -> CValue {
             "properties",
             obj([
                 ("destructive_hint", obj([("type", s("boolean"))])),
+                ("open_world_hint", obj([("type", s("boolean"))])),
                 ("read_only_hint", obj([("type", s("boolean"))])),
                 ("request_only", obj([("type", s("boolean"))])),
             ]),
         ),
-        ("required", strs(&["destructive_hint", "read_only_hint", "request_only"])),
+        ("required", strs(&["destructive_hint", "open_world_hint", "read_only_hint", "request_only"])),
         ("type", s("object")),
     ]);
     let command_schema = obj([
@@ -973,7 +992,13 @@ fn invoke_readonly_def() -> CValue {
         ("additionalProperties", CValue::Bool(false)),
         (
             "properties",
-            obj([("args", obj([("type", strs(&["object", "null"]))])), ("command", obj([("type", s("string"))]))]),
+            obj([
+                (
+                    "args",
+                    told("The command's own parameters, as tools_describe_tool shows them.", strs(&["object", "null"])),
+                ),
+                ("command", told(COMMAND_TEXT, s("string"))),
+            ]),
         ),
         ("required", strs(&["command"])),
         ("type", s("object")),
@@ -997,7 +1022,7 @@ fn enable_tools_def() -> CValue {
             obj([(
                 "commands",
                 obj([
-                    ("items", obj([("type", s("string"))])),
+                    ("items", told(COMMAND_TEXT, s("string"))),
                     ("maxItems", CValue::Num(MAX_ENABLE_BATCH_SIZE as f64)),
                     ("minItems", CValue::Num(1.0)),
                     ("type", s("array")),

@@ -141,7 +141,8 @@ fn actor(s: &str) -> Actor {
     match s {
         "human" => Actor::Human,
         "agent" => Actor::Agent,
-        "script" => Actor::Other,
+        "script" => Actor::Script,
+        "service" => Actor::Other,
         other => panic!("{other}"),
     }
 }
@@ -261,7 +262,7 @@ fn commitments_match_the_oracle() {
 fn promoted_copies_are_skipped() {
     let c = load("cases.json");
     for name in
-        ["promoted_copy_supersession_skipped", "promoted_copy_by_agent_skipped", "promoted_copy_release_skipped"]
+        ["promoted_copy_supersession_skipped", "promoted_copy_by_service_skipped", "promoted_copy_release_skipped"]
     {
         let case = arr(obj(&c), "folds").iter().map(obj).find(|c| st(c, "name") == name).unwrap();
         let list = entries(arr(case, "entries"));
@@ -412,7 +413,7 @@ fn the_event_is_reserved_and_declared() {
     let v = d.to_value();
     let o = obj(&v);
     assert_eq!(st(o, "side_effect"), "W3");
-    assert_eq!(st(o, "mcp_projection"), "request_only");
+    assert_eq!(st(o, "mcp_projection"), "exposed");
     assert_eq!(st(o, "determinism"), "D0");
     assert_eq!(st(o, "undo"), "not_undoable");
     assert_eq!(get(o, "effects"), &CValue::Arr(vec![CValue::Str(RECORD_SUPERSEDED.into())]));

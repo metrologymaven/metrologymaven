@@ -397,8 +397,8 @@ fn spoofed_kind_in_params_is_bad_params() {
     assert!(log.entries.is_empty());
 }
 
-/// Every non-human kind is refused by both commands, at the bus class check and in the
-/// handler, whatever the parameters say.
+/// Every non-human kind is refused by both commands in the handler, whatever the parameters say.
+/// The bus class check lets a script and an agent pass (D-072).
 #[test]
 fn every_non_human_kind_refused() {
     let ex = Expected::load();
@@ -416,7 +416,8 @@ fn every_non_human_kind_refused() {
         let who = principal_as(&mut table, *kind, &format!("who-{}", kind.as_str()));
         for d in &decls {
             let r = authorise_class(&who, &d.def);
-            assert_eq!(r.is_ok(), *kind == PrincipalKind::Human, "{kind:?} {}", d.def.id);
+            let same_steps = matches!(kind, PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script);
+            assert_eq!(r.is_ok(), same_steps, "{kind:?} {}", d.def.id);
         }
         if *kind == PrincipalKind::Human {
             continue;
@@ -753,7 +754,7 @@ fn declarations_are_human_only_w2_request_only() {
     for d in &decls {
         assert!(d.def.human_only, "{}", d.def.id);
         assert_eq!(d.def.side_effect.as_str(), "W2");
-        assert_eq!(d.def.effective_projection(), Projection::RequestOnly);
+        assert_eq!(d.def.mcp_projection, Projection::RequestOnly);
     }
     let raw: Vec<_> = decls.iter().map(|d| d.to_validation()).collect();
     assert_eq!(fid_registry::validate(&raw), vec![]);

@@ -84,7 +84,7 @@ impl ExitCode {
             ExitCode::Cancelled => "The command, or the program run it started, was cancelled (outcome `cancelled`, or `failed` with `cancelled`).",
             ExitCode::NotRun => "Timeout with outcome `not_run`: the command did not start.",
             ExitCode::NoReply => "Timeout with outcome `no_reply`: the command may or may not have run; check the journal.",
-            ExitCode::RequestFiled => "A request was filed for a human (outcome `request_filed`); the command has not run yet.",
+            ExitCode::RequestFiled => "A request was filed for somebody to decide (outcome `request_filed`); the command has not run yet.",
             ExitCode::ReplayDiffers => "`journal.replay_exact` or `journal.replay_verify` found an entry that comes out different, or a journal that does not end with the trusted head.",
             ExitCode::ReplayIncomplete => "`journal.replay_exact` or `journal.replay_verify` found no difference, but could not check every entry. This is not a success.",
         }

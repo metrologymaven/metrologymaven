@@ -6,10 +6,14 @@
 //! Commits go to a real `fid_journal::Journal`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
-use fid_bus::handler::{EntityId, EntityRef, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet};
+use fid_bus::error::{
+    BusError, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason, ValidationReason,
+};
+use fid_bus::handler::{
+    EntityId, EntityRef, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
+};
 use fid_bus::handler::{SettingKey, StateView, ValidParams};
-use fid_bus::pipeline::{AppendFailure, AppendOutcome};
+use fid_bus::pipeline::{AppendFailure, AppendOutcome, DecisionState};
 use fid_bus::pipeline::{
     Bus, BusEnv, BusParts, Call, CommandResult, CommitHook, CommitRecord, Invocation, OutputSource, RecordJournal,
     Router, SessionStart, Stage, StageProbe, StagedFold, SystemCall, Watch,
@@ -214,6 +218,17 @@ impl BusEnv for Env {
     }
 }
 
+/// The head of the state that a person decides on, where a test gives one.
+const DECISION_HEAD: Digest = Digest([7; 32]);
+
+struct OnMain;
+
+impl DecisionState for OnMain {
+    fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        Ok(Box::new(View { head: DECISION_HEAD }))
+    }
+}
+
 /// The probe handler: behaviour chosen by `target` (see the reference script).
 struct ProbeHandler {
     calls: Arc<AtomicUsize>,
@@ -237,7 +252,26 @@ fn event(t: &str, body: CValue) -> Event {
 }
 
 impl Handler for ProbeHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    /// A target that begins with `dry` stands for what may only be looked at.
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        let dry = matches!(obj(params.value()).get("target"), Some(CValue::Str(s)) if s.starts_with("dry"));
+        if dry && !(caps.dry_run() && ctx.before_request()) {
+            return Err(HandlerError::Refused(BusError::Validation(
+                ValidationReason::Schema,
+                Detail::new("this is no look before a request"),
+            )));
+        }
+        let (events, result) = self.run_with_result(view, params, ctx)?;
+        Ok(HandlerOutcome::with_result(events, result))
+    }
+
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if !self.emits {
             return Ok(Vec::new());
@@ -253,6 +287,17 @@ impl Handler for ProbeHandler {
                 PreconditionReason::False,
                 Detail::new("probe handler refuses"),
             ))),
+            Some("gone") => {
+                Err(HandlerError::Refused(BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("nowhere"))))
+            }
+            Some("forbidden") => {
+                Err(HandlerError::Refused(BusError::Policy(PolicyReason::HumanOnly, Detail::new("not for you"))))
+            }
+            Some("on-main") if view.head() != DECISION_HEAD => Err(HandlerError::Refused(BusError::NotFound(
+                NotFoundReason::UnknownEntity,
+                Detail::new("not on this branch"),
+            ))),
+            Some("cancelled") => Err(HandlerError::Cancelled),
             Some("undeclared") => Ok(vec![event("TestOther", CValue::Obj(body))]),
             _ => Ok(vec![event("TestWritten", CValue::Obj(body))]),
         }
@@ -566,7 +611,9 @@ struct Harness {
 fn table() -> Arc<CommandTable> {
     let catalogue =
         Catalogue::from_json(&std::fs::read(root().join("fixtures/core/bus/unit/catalogue.json")).unwrap()).unwrap();
-    let t = CommandTable::build(MANIFEST, defs(), catalogue, &ContextTypes::new()).unwrap();
+    let mut all = defs();
+    all.extend(fid_bus::policy::projection::command_defs().unwrap());
+    let t = CommandTable::build(MANIFEST, all, catalogue, &ContextTypes::new()).unwrap();
     assert!(t.compile_errors().is_empty(), "{:?}", t.compile_errors());
     Arc::new(t)
 }
@@ -651,6 +698,14 @@ impl Harness {
 
 fn write(target: &str, count: i64) -> Invocation {
     Invocation::new(cid("test.write@1"), json(&format!(r#"{{"target":"{target}","count":{count}}}"#)))
+}
+
+/// `inv` as the request to somebody else to make that call: `request.file_request@1`.
+fn asked(inv: &Invocation) -> Invocation {
+    let mut params = Obj::new();
+    params.insert("command".into(), CValue::Str(inv.command.as_str().into()));
+    params.insert("params".into(), inv.params.clone());
+    Invocation { command: cid("request.file_request@1"), params: CValue::Obj(params), ..inv.clone() }
 }
 
 fn done(r: CommandResult) -> (Vec<Event>, Option<EntryHash>) {
@@ -849,7 +904,7 @@ fn entries_have_a_replay_record_only_with_a_replay_context() {
         let (version, value) = last.unwrap();
         (version, value.map(|v| ReplayRecord::from_value(&v).unwrap()))
     };
-    let file = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":2}"#));
+    let file = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":2}"#)));
 
     let h = harness("record-none");
     // The request goes to a branch of the agent, which is empty like `main`.
@@ -883,17 +938,17 @@ fn entries_have_a_replay_record_only_with_a_replay_context() {
 
 // ------------------------------------------------------------------ AC-3
 
-/// AC-3: an MCP call to a request_only command appends exactly one pending-request entry and
-/// never calls the handler.
+/// AC-3: a request that an MCP caller files appends exactly one pending-request entry and never
+/// calls the handler.
 #[test]
-fn ac3_request_only_files_one_request() {
+fn ac3_a_filing_appends_one_request() {
     let mut h = harness("ac3");
     let hook = Counting::new(Watch::All);
     h.bus.register_hook(hook.clone());
     let c = cases();
     let r = obj(obj(&c).get("request").unwrap());
     let inv = Invocation::new(cid(st(r, "command")), r.get("params").unwrap().clone());
-    let out = h.run(st(r, "channel"), &inv).unwrap();
+    let out = h.run(st(r, "channel"), &asked(&inv)).unwrap();
     let CommandResult::Pending { entry, .. } = out else { panic!("not pending: {out:?}") };
     assert_eq!(h.probe.names(), strs(r, "ran"));
     assert_eq!(h.calls.load(Ordering::SeqCst), 0);
@@ -911,6 +966,54 @@ fn ac3_request_only_files_one_request() {
     assert_eq!(folds[0].header.ai_assistance, AiAssistance::Executed);
 }
 
+/// Only for a command that the program names, a dry run of the handler decides whether the parameters of a request rule
+/// it out. Then it is refused with the reason of the handler, and nothing is written.
+#[test]
+fn a_request_that_cannot_work_is_not_filed() {
+    let request = |target: &str| {
+        asked(&Invocation::new(cid("test.request@1"), json(&format!(r#"{{"target":"{target}","count":1}}"#))))
+    };
+    let named = |name: &str| {
+        let mut h = harness(name);
+        h.bus.check_before_filing(cid("test.request@1")).unwrap();
+        h
+    };
+    // Not named: filed without a look, as before.
+    let h = harness("cannot");
+    let filed = h.run("mcp", &request("gone")).unwrap();
+    assert!(matches!(filed, CommandResult::Pending { .. }), "{filed:?}");
+    assert_eq!((h.calls.load(Ordering::SeqCst), h.tail().unwrap().0), (0, 1));
+
+    let mut h = named("cannot-named");
+    let mut dry = request("gone");
+    dry.dry_run = true;
+    for refused in [request("gone"), dry, request("on-main")] {
+        assert_err(h.run("mcp", &refused), "not_found", "unknown_entity");
+    }
+    assert_err(h.run("mcp", &request("cancelled")), "cancelled", "requested");
+    assert_eq!(h.tail(), None);
+    // What only the state of the working branch has can be asked for; what neither has cannot.
+    h.bus.set_decision_state(Arc::new(OnMain));
+    assert_err(h.run("mcp", &request("gone")), "not_found", "unknown_entity");
+    assert_eq!(h.tail(), None);
+    let filed = h.run("mcp", &request("on-main")).unwrap();
+    assert!(matches!(filed, CommandResult::Pending { .. }), "{filed:?}");
+    assert_eq!(h.tail().unwrap().0, 1);
+
+    // One that can work; one that waits for something a person can do; one that only a person may make; and one whose
+    // handler complains unless the bus only looks.
+    for (i, target) in ["a", "refuse", "forbidden", "dry-run"].into_iter().enumerate() {
+        let h = named(&format!("cannot-{i}"));
+        let filed = h.run("mcp", &request(target)).unwrap();
+        assert!(matches!(filed, CommandResult::Pending { .. }), "{target}: {filed:?}");
+        assert_eq!((h.calls.load(Ordering::SeqCst), h.tail().unwrap().0), (1, 1), "{target}");
+    }
+    // The same words outside of a request.
+    assert_err(harness("not-dry").run("gui", &write("dry-run", 1)), "validation", "schema");
+    let unknown = named("cannot-unknown").bus.check_before_filing(cid("test.nothing@1")).unwrap_err();
+    assert_eq!((unknown.code().as_str(), unknown.reason()), ("internal", "invariant_violated"));
+}
+
 /// REQ-003 with CORE.BUS.POL.PROJ: a person approves the filed request; the commit carries the
 /// `RequestApproved` event and the request book (an origin-bound commit hook) folds it; a
 /// second approval is refused, so an approval cannot be replayed.
@@ -920,7 +1023,7 @@ fn approval_commits_once_through_the_request_hook() {
     let book = Arc::new(BookHook { book: Mutex::new(RequestBook::new()) });
     h.bus.register_hook(book.clone());
     let params = json(r#"{"target":"a","count":2}"#);
-    let filed = h.run("mcp", &Invocation::new(cid("test.request@1"), params.clone())).unwrap();
+    let filed = h.run("mcp", &asked(&Invocation::new(cid("test.request@1"), params.clone()))).unwrap();
     let CommandResult::Pending { request_id, entry } = filed else { panic!("{filed:?}") };
     assert_eq!(book.book.lock().unwrap().get(&request_id).unwrap().state(), RequestState::Pending);
     // The agent's request is on its own branch; main has not moved.
@@ -1121,7 +1224,7 @@ fn ac8_dry_run_returns_the_events_and_commits_nothing() {
     // A dry run of a call that would file a request files nothing. The agent's request goes
     // to its own agent branch, which is still empty.
     let agent_view = View { head: fid_journal::GENESIS_PREV };
-    let mut req = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let mut req = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     req.dry_run = true;
     let out = h.run_on("mcp", &agent_view, &req).unwrap();
     assert_eq!(out, CommandResult::WouldFile { command: cid("test.request@1") });
@@ -1136,7 +1239,7 @@ fn a_dry_run_filing_reports_the_route_conflicts_of_a_real_one() {
     let h = harness("dryfile");
     let agent_view = View { head: fid_journal::GENESIS_PREV };
     let stale_view = View { head: Digest([3; 32]) };
-    let base = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let base = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     let mut wrong_head = base.clone();
     wrong_head.expected_head = Some(Digest([9; 32]));
     let mut bad_key = base.clone();
@@ -1163,7 +1266,7 @@ fn a_dry_run_filing_reports_the_route_conflicts_of_a_real_one() {
     assert_eq!(h.run_on("mcp", &agent_view, &first).unwrap(), CommandResult::Pending { request_id: id1, entry: e1 });
     assert_eq!(h.tail().unwrap().0, 1);
 
-    let mut conflict = Invocation::new(cid("test.request@1"), json(r#"{"target":"b","count":2}"#));
+    let mut conflict = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"b","count":2}"#)));
     conflict.idempotency_key = Some("k1".into());
     let mut conflict_dry = conflict.clone();
     conflict_dry.dry_run = true;
@@ -1426,7 +1529,7 @@ fn the_entry_time_is_taken_under_the_commit_lock() {
     let filed = h.run_on(
         "mcp",
         &View { head: fid_journal::GENESIS_PREV },
-        &Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)),
+        &asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#))),
     );
     assert!(matches!(filed.unwrap(), CommandResult::Pending { .. }));
     let second = hook.folds.lock().unwrap()[1].header.time.mono_ns;
@@ -1467,7 +1570,7 @@ fn a_poisoned_bus_refuses_dry_runs_and_filings() {
     dry.dry_run = true;
     assert_err(h.run("gui", &dry), "internal", "invariant_violated");
     let agent_view = View { head: fid_journal::GENESIS_PREV };
-    let request = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let request = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     let mut dry_request = request.clone();
     dry_request.dry_run = true;
     let ids = h.env.mono.load(Ordering::SeqCst);
@@ -1547,7 +1650,7 @@ fn an_agent_never_writes_outside_an_agent_branch_whatever_the_router() {
     h.probe.clear();
     assert_err(h.run("mcp", &write("a", 1)), "policy", "agent_write_forbidden");
     assert_eq!(h.probe.names(), ["resolve", "validate", "authorise", "precondition", "route"]);
-    let request = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let request = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     assert_err(h.run("mcp", &request), "policy", "agent_write_forbidden");
     let mut dry = request.clone();
     dry.dry_run = true;
@@ -2263,8 +2366,9 @@ fn rebuild_hooks_rebuilds_atomically_on_reopen_and_rolls_back_on_refusal() {
     };
     // 2. Agent files a pending request on agent/claude.
     let req_inv = Invocation::new(cid("test.request@1"), json(r#"{"target":"b","count":2}"#));
-    let CommandResult::Pending { request_id, .. } =
-        bus.execute(&Call { sessions: &sessions, channel: &mcp, view: &v0, roots: &NoRoots }, &req_inv).unwrap()
+    let CommandResult::Pending { request_id, .. } = bus
+        .execute(&Call { sessions: &sessions, channel: &mcp, view: &v0, roots: &NoRoots }, &asked(&req_inv))
+        .unwrap()
     else {
         panic!()
     };
@@ -3313,6 +3417,20 @@ fn a_cancel_after_the_handler_commits_nothing() {
     assert_eq!(h.tail(), None);
 }
 
+/// The same for a request: one that is stopped before it is written is not filed.
+#[test]
+fn a_cancel_before_a_request_is_written_files_nothing() {
+    let mut h = harness("late-cancel-request");
+    let source = Arc::new(fid_bus::CancelSource::new());
+    h.bus.set_probe(Arc::new(AtCommit(Arc::clone(&source))));
+    let channel = StopsAtCommit { channel: &h.mcp, source };
+    let view = View { head: h.head() };
+    let call = Call { sessions: &h.sessions, channel: &channel, view: &view, roots: &NoRoots };
+    let request = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
+    assert_err(h.bus.execute(&call, &request), "cancelled", "requested");
+    assert_eq!(h.tail(), None);
+}
+
 struct CancellingTransport(Arc<AtomicUsize>);
 
 impl fid_bus::Transport for CancellingTransport {
@@ -3464,7 +3582,7 @@ impl StageProbe for StopAt {
 /// leave nothing.
 #[test]
 fn ac14_a_cancelled_call_or_request_commits_nothing() {
-    let request = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    let request = asked(&Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#)));
     for (at, wire, inv, runs) in [
         (Stage::Handler, "gui", &write("a", 1), 0),
         (Stage::Commit, "gui", &write("a", 1), 1),

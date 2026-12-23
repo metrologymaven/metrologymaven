@@ -486,10 +486,10 @@ fn an_agent_does_not_see_the_results_of_other_projects() {
     assert_eq!(send(&mut t, "project.create_group@1", obj(&[("name", s("g"))])).outcome, Outcome::Committed);
 }
 
-/// An agent asks with everything in order, and more than once, to adopt its own work into main: each
-/// call only files a request, and main stays where it is.
+/// Over `fid mcp`, an agent adopts into main what an earlier session of it did (D-072). That works once, the
+/// entry on main names the agent, and nothing else is written there.
 #[test]
-fn an_agent_cannot_adopt_its_own_work() {
+fn an_agent_adopts_its_own_earlier_work_once_and_is_named() {
     let base = temp_dir("mcp-adopt");
     let dir = new_project(&base);
     let script = || host(plain_host(), PortKind::Cli, roots("projects", "export", &base));
@@ -500,9 +500,9 @@ fn an_agent_cannot_adopt_its_own_work() {
     let diff = send(&mut t, "journal.diff_branch@1", sides).result.unwrap();
     drop(t);
     let head = |side: &str| text_at(&diff, &[side, "head"]).unwrap();
-    let digest = fid_canon::digest(&diff).unwrap();
+    // As an agent can: with what the diff says, and no digest of its own.
     let params = format!(
-        r#"{{"source":"agent/claude/1","target":"main","source_head":"{}","target_head":"{}","diff":"{digest}"}}"#,
+        r#"{{"source":"agent/claude/1","target":"main","source_head":"{}","target_head":"{}"}}"#,
         head("source"),
         head("target"),
     );
@@ -515,27 +515,28 @@ fn an_agent_cannot_adopt_its_own_work() {
         let reply = c.ask("tools/call", &format!(r#"{{"name":"{tool}","arguments":{params},{meta}}}"#));
         text_at(&reply, &["structuredContent", "outcome"]).unwrap()
     };
-    for _ in 0..3 {
-        assert_eq!(call("journal_promote_branch"), "request_filed");
-    }
+    let outcomes = [0; 3].map(|_| call("journal_promote_branch"));
+    assert_eq!(outcomes, ["committed", "failed", "failed"]);
     // Nor can this session speak for the branch of an earlier one.
     assert_eq!(call("journal_request_promote_branch"), "failed");
     c.end().unwrap();
-    // The session has a branch of its own; neither the target nor the source got an entry.
-    for entry in &journal_headers(&dir)[before..] {
-        assert_eq!(text_at(entry, &["branch"]).unwrap(), "agent/claude/2", "{entry:?}");
-    }
+    let after = journal_headers(&dir);
+    let at = |entry: &CValue, path: &[&str]| text_at(entry, path).unwrap();
+    let on_main: Vec<_> = after[before..].iter().filter(|e| at(e, &["branch"]) == "main").collect();
+    assert_eq!(on_main.len(), 1, "{after:?}");
+    assert_eq!(at(on_main[0], &["command", "id"]), "journal.promote_branch");
+    assert_eq!(at(on_main[0], &["principal", "kind"]), "agent");
+    assert!(after[before..].iter().all(|e| ["main", "agent/claude/2"].contains(&at(e, &["branch"]).as_str())));
 }
 
-/// Reading timings is for a person, so a call of an agent only files a request. One that names a file
-/// outside its root is not filed either: a person would be asked to approve it.
+/// A request that names a file outside its root is not filed: somebody would be asked to approve it.
 #[test]
 fn a_request_cannot_name_a_file_outside_its_root() {
     let base = temp_dir("mcp-request-path");
     let dir = new_project(&base);
     let mut t = open(agent(&base, "claude"), OpenMode::Write);
     let before = journal_headers(&dir).len();
-    let mut ask = |file: &str| send(&mut t, "accept.import_timing@1", obj(&[("source", s(file))]));
+    let mut ask = |file: &str| send(&mut t, FILE_REQUEST, asked("accept.import_timing@1", obj(&[("source", s(file))])));
     for out in ["root:projects/../times.json", "root:projects/a/../../times.json"] {
         assert_eq!(ask(out).error.unwrap().code, ErrorCode::RootEscape, "{out}");
     }

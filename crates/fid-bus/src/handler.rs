@@ -398,6 +398,7 @@ pub struct HandlerCtx {
     principal: Principal,
     review_branch: Option<fid_journal::branch::BranchName>,
     commit_branch: Option<String>,
+    before_request: bool,
     seed: u64,
     cancel: CancelToken,
     reservation: Arc<EntryReservation>,
@@ -426,6 +427,7 @@ impl HandlerCtx {
             cancel,
             review_branch: None,
             commit_branch: None,
+            before_request: false,
             reservation: Arc::default(),
             session: channel.session().number(),
             record: CallRecord::default(),
@@ -448,6 +450,7 @@ impl HandlerCtx {
             record: CallRecord::default(),
             acted: Arc::default(),
             inner: true,
+            before_request: self.before_request,
         }
     }
 
@@ -525,6 +528,18 @@ impl HandlerCtx {
     /// that is an agent branch its first entry has yet to create. `None` for a read.
     pub fn commit_branch(&self) -> Option<&str> {
         self.commit_branch.as_deref()
+    }
+
+    /// Whether the bus only wants to know if a person could approve this call (`Bus::check_before_filing`). It is a dry run, and its events and result are thrown away. The principal is the one who
+    /// asks, so a handler that allows only a person passes over that one check and makes every other. Never set when
+    /// something can be written.
+    pub fn before_request(&self) -> bool {
+        self.before_request
+    }
+
+    pub(crate) fn for_request(mut self) -> Self {
+        self.before_request = true;
+        self
     }
 
     pub(crate) fn with_commit_branch(mut self, branch: Option<&str>) -> Self {

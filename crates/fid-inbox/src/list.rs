@@ -149,7 +149,8 @@ impl Reviews {
             ("journal.promote_protected_branch", 1, SideEffect::W3) => PROTECTED_BRANCH_PROMOTED,
             _ => return Ok(()),
         };
-        if h.principal.kind != PrincipalKind::Human {
+        // Nobody else gets such an entry into the journal (D-072).
+        if !matches!(h.principal.kind, PrincipalKind::Human | PrincipalKind::Agent | PrincipalKind::Script) {
             return Err(journal_error());
         }
         let Some(CValue::Arr(events)) = e.payload().values.get(&Field::Events) else { return Err(journal_error()) };

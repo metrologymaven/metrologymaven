@@ -47,8 +47,8 @@ The logical side of the journal: named branches over the state DAG, entity-by-en
 - **REQ-CORE.JRN.BR-002** When `journal.diff_branch@1` compares two branches, the journal shall list added, removed and changed entities keyed by stable entity ID, with old and new output digests for each changed entity.
 - **REQ-CORE.JRN.BR-003** When the target head is an ancestor of the source head, promotion shall fast-forward the target head without re-executing commands.
 - **REQ-CORE.JRN.BR-004** When promotion is not a fast-forward, the journal shall record the re-executed entries on the target branch with a `promoted_from` reference to the source head.
-- **REQ-CORE.JRN.BR-005** `journal.promote_branch@1` shall be side-effect class W2, shall require a human principal, and shall refuse a protected target.
-- **REQ-CORE.JRN.BR-006** `journal.promote_protected_branch@1` shall be side-effect class W3 and shall commit only with a human principal and a valid human assertion.
+- **REQ-CORE.JRN.BR-005** `journal.promote_branch@1` shall be side-effect class W2 and shall refuse a protected target.
+- **REQ-CORE.JRN.BR-006** `journal.promote_protected_branch@1` shall be side-effect class W3 and shall need no confirmation by a person (D-072).
 - **REQ-CORE.JRN.BR-007** When an agent principal invokes `journal.request_promote_branch@1`, the journal shall append a W1 promotion-request entry naming source and target, and shall not move any head.
 - **REQ-CORE.JRN.BR-008** Marking a branch protected shall be a W3 command, and no command shall remove protection.
 
@@ -67,7 +67,7 @@ NAME (create, list, naming rules), DIFF (entity and result diff), PROMO (fast-fo
 - `VIZ.INBOX` asks who computes the "result diff"; this child offers output-digest diff per entity, and value-level deltas would come from `CORE.RPL.XVER`-style comparison. Confirm with VIZ.
 - The parent's interface listed one promote command at W2 or W3; this child splits it in two because a registry command has exactly one class.
 - Non-fast-forward promotion needs `CORE.RPL.RETGT`'s rebase, but `CORE.RPL` depends on `CORE.JRN`, so a code edge would form a cycle. `CORE.JRN.BR.PROMO` defines a `Rebaser` trait that the replay crate implements and the app wires at start-up; no `depends_on` is declared.
-- `journal.set_branch_coediting@1` (W2, `human_only`) is added in `CORE.JRN.BR.NAME` to record the human opt-in that `CORE.BUS.ROUTE` reads (REQ-CORE.BUS-006).
+- `journal.set_branch_coediting@1` (W2) is added in `CORE.JRN.BR.NAME` to record the opt-in that `CORE.BUS.ROUTE` reads (REQ-CORE.BUS-006).
 
 ## Children
 

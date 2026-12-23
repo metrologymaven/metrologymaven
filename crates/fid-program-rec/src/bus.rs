@@ -361,6 +361,8 @@ pub(crate) struct Call<'a> {
     principal: &'a Principal,
     /// The branch that the call commits to, which for an agent is its own; that of the bus otherwise.
     branch: &'a str,
+    /// See `HandlerCtx::before_request`.
+    before_request: bool,
     pub(crate) params: &'a CValue,
 }
 
@@ -386,7 +388,16 @@ impl Handler for Command {
         }
         let host = self.host.as_ref();
         let branch = ctx.commit_branch().or(ctx.review_branch()).unwrap_or(host.branch());
-        let call = Call { host, view, def: &self.def, principal: ctx.principal(), branch, params: params.value() };
+        let before_request = ctx.before_request();
+        let call = Call {
+            host,
+            view,
+            def: &self.def,
+            principal: ctx.principal(),
+            branch,
+            before_request,
+            params: params.value(),
+        };
         (self.run)(&call).map_err(HandlerError::Refused)
     }
 }
@@ -527,7 +538,7 @@ fn run_life(c: &Call<'_>) -> Reply {
     let call = call_of(&command, c.params).map_err(|e| from_life(&e))?;
     let checker = InForce(c.host);
     let view = View { store: state.life(), drafts: &state, provenance: state.provenance(), checker: &checker };
-    let (event, result) = plan(&view, c.principal, c.branch, &call).map_err(|e| from_life(&e))?;
+    let (event, result) = plan(&view, c.principal, c.branch, c.before_request, &call).map_err(|e| from_life(&e))?;
     Ok((vec![c.event(event.to_value())?], Some(result.to_value())))
 }
 

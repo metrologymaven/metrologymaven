@@ -55,8 +55,9 @@ OPTIONS:
 Without --project, --headless or --bridge, the running app is used if there is one, and otherwise
 the admin setting mcp.app_closed_action says what to do: headless, launch or refuse (the default).
 
-An agent writes only to its own branch. Releases, sending data out and motion are never run for
-it: at most it files a request that a person decides.
+An agent writes to a branch of its own. Every tool says what it does, and your AI client decides
+what it asks you. Some commands of this version still refuse an agent and say so. No tool moves a
+machine.
 ";
 
 impl McpTransport for HostTransport {
@@ -81,6 +82,11 @@ fn not_opened(e: &HostError, handle: &str) -> ModeFailure {
     const CREATE: &str = "`fid project create-project --target root:<root id>/<new name> --label <name>` creates one in an export folder";
     let told = failure(e);
     let (code, way_on) = match (e.code(), e.reason()) {
+        ("precondition", "false") if told.detail.ends_with("the approved root is not available") => {
+            let root = handle.split('/').next().unwrap_or(handle);
+            let way_on = "is its drive connected, and may you open it? If it has moved, an administrator has to approve the new place";
+            ("root_missing", format!("the folder that is approved as {root} cannot be reached; {way_on}"))
+        }
         ("precondition", "false") => ("not_a_project", format!("{handle} is no project that can be opened; {CREATE}")),
         ("policy", "bad_handle") => ("bad_handle", "write --project root:<root id>/<project>".to_string()),
         ("policy", "bad_root") if told.detail.contains(" is not configured; approved roots: ") => {

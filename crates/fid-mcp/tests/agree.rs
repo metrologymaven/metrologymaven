@@ -10,12 +10,12 @@ use common::{json, manifest_of, projection_of, read};
 use fid_bus::error::{BusError, Code};
 use fid_bus::handler::ValidParams;
 use fid_bus::policy::projection::{
-    authorise, authorise_projection, forbidden_in_reason, is_mcp_channel, Decision, Projected, RequestBook,
+    authorise, authorise_projection, forbidden_in_reason, is_mcp_channel, Ask, Decision, RequestBook,
     REASON_FORBIDDEN_RANGES,
 };
 use fid_bus::principal::{Channel, ChannelKind, Identity, OsUser, PrincipalId, SessionId, SessionKey, SessionTable};
 use fid_bus::validate::Compiled;
-use fid_canon::Digest;
+use fid_canon::{CValue, Digest};
 use fid_mcp::adapter::PRINCIPAL_KIND;
 use fid_mcp::text::{forbidden, FORBIDDEN_RANGES};
 use fid_mcp::tools::tool_for;
@@ -25,10 +25,9 @@ use fid_surface::DeclaredProjection;
 use fid_types::SideEffect;
 
 /// The bus's decision for an MCP call of `def`, as one word.
-fn bus_word(r: Result<Projected, BusError>) -> &'static str {
+fn bus_word(r: Result<(), BusError>) -> &'static str {
     match r {
-        Ok(Projected::Run) => "direct",
-        Ok(Projected::PendingRequest) => "request_only",
+        Ok(()) => "direct",
         Err(e) => {
             assert_eq!((e.code(), e.reason()), (Code::NotFound, "unknown_command"), "{e}");
             "none"
@@ -90,7 +89,7 @@ fn authorise_word(table: &SessionTable, ch: &TestChannel, def: &CommandDef) -> &
     let book = RequestBook::new();
     let view = book.view(Digest([0x77; 32]));
     let params = ValidParams::for_tests(json("{}"));
-    match authorise(table, ch, def, &params, None, &view) {
+    match authorise(table, ch, def, &params, Ask::Run, &view) {
         Ok(a) => {
             assert_eq!(a.principal().kind().as_str(), PRINCIPAL_KIND);
             match a.decision() {
@@ -173,7 +172,11 @@ fn whole_registry_agrees_with_the_bus() {
             Ok(p) => {
                 let sp = p.commands.first().unwrap();
                 let tool = tool_for(sp).unwrap_or_else(|e| panic!("{id}: {e}"));
-                assert_eq!(mcp_word(tool.as_ref().map(|t| t.kind)), bus, "{id}: emitter");
+                // The one tool that only files a request; to the bus that is a call like any other.
+                let kind = tool.as_ref().map(|t| t.kind);
+                let files = id == fid_mcp::tools::FILE_REQUEST;
+                assert_eq!(kind == Some(ToolKind::RequestOnly), files, "{id}");
+                assert_eq!(if files { "direct" } else { mcp_word(kind) }, bus, "{id}: emitter");
                 if let Some(t) = tool {
                     assert_eq!(t.name, sp.mcp_name, "{id}");
                     // The bus's own validator compiles both generated schemas.
@@ -206,7 +209,8 @@ fn whole_registry_agrees_with_the_bus() {
         let out = emit(&p).unwrap();
         for def in &defs {
             let listed = out.tools.iter().find(|t| t.command.name() == def.id && t.command.major() == def.major);
-            assert_eq!(mcp_word(listed.map(|t| t.kind)), mcp_decision(def), "{}@{}", def.id, def.major);
+            let kind = listed.map(|t| t.kind).map(|_| ToolKind::Direct);
+            assert_eq!(mcp_word(kind), mcp_decision(def), "{}@{}", def.id, def.major);
         }
     } else {
         assert!(!refused_by_surface.is_empty());
@@ -233,4 +237,102 @@ fn channel_and_principal_kind_are_the_bus_ones() {
     assert_eq!(kind, ChannelKind::Mcp);
     assert!(is_mcp_channel(kind));
     assert_eq!(kind.base_kind().as_str(), PRINCIPAL_KIND);
+}
+
+/// The units a number may be declared in: those in which a handler gets it. A bound or a plain number in any
+/// other unit would be shown as something it is not.
+const SI: [&str; 7] = ["1", "K", "m", "m^2", "m2", "rad", "s"];
+
+fn member<'a>(v: &'a CValue, k: &str) -> Option<&'a CValue> {
+    match v {
+        CValue::Obj(o) => o.get(k),
+        _ => None,
+    }
+}
+
+/// What is shown at one place against what is declared there; returns how many values were compared.
+fn same_place(shown: &CValue, declared: &CValue, top: bool, at: &str) -> usize {
+    let (CValue::Obj(s), CValue::Obj(d)) = (shown, declared) else {
+        assert_eq!(shown, declared, "{at}");
+        return 1;
+    };
+    let unit = d.get("x-unit").map(|u| match u {
+        CValue::Str(u) => u.as_str(),
+        _ => panic!("{at}: x-unit"),
+    });
+    assert!(unit.is_none_or(|u| SI.contains(&u)), "{at}: {unit:?} is not the unit a handler gets");
+    let says = match s.get("description") {
+        Some(CValue::Str(x)) => x.as_str(),
+        _ => "",
+    };
+    if let Some(CValue::Str(own)) = d.get("description") {
+        assert!(says.starts_with(own.as_str()), "{at}: the registry's text is missing");
+    }
+    if d.contains_key("x-quantity") {
+        assert_eq!(says.contains("The unit is ") || says.contains("plain number"), unit.is_some(), "{at}");
+        assert!(unit.is_none_or(|u| u == "1" || says.contains(&format!(" {u}"))), "{at}: {says}");
+    } else {
+        assert_eq!(s.get("description"), d.get("description"), "{at}: a text the registry does not have");
+    }
+    if top && d.contains_key("x-quantity") {
+        return 1; // The literal has members of its own; its words were checked above.
+    }
+    let mut n = 1;
+    for (key, value) in s {
+        let own = d.get(key);
+        match key.as_str() {
+            "description" => {}
+            "type" => {
+                let sorted = |v: &CValue| match v {
+                    CValue::Arr(items) => {
+                        items.iter().map(|x| format!("{x:?}")).collect::<std::collections::BTreeSet<_>>()
+                    }
+                    one => [format!("{one:?}")].into(),
+                };
+                assert_eq!(sorted(value), sorted(own.unwrap()), "{at}: type");
+            }
+            "items" | "additionalProperties" => n += same_place(value, own.unwrap(), false, &format!("{at}/{key}")),
+            "properties" => {
+                let (CValue::Obj(a), Some(CValue::Obj(b))) = (value, own) else { panic!("{at}/{key}") };
+                assert!(a.keys().eq(b.keys()), "{at}/{key}");
+                n += a.iter().map(|(k, v)| same_place(v, &b[k], false, &format!("{at}/{k}"))).sum::<usize>();
+            }
+            "anyOf" | "oneOf" | "allOf" | "prefixItems" => {
+                let (CValue::Arr(a), Some(CValue::Arr(b))) = (value, own) else { panic!("{at}/{key}") };
+                assert_eq!(a.len(), b.len(), "{at}/{key}");
+                n += a.iter().zip(b).map(|(x, y)| same_place(x, y, false, &format!("{at}/{key}"))).sum::<usize>();
+            }
+            _ => assert_eq!(Some(value), own, "{at}: {key}"),
+        }
+    }
+    // Every limit there is, is shown.
+    for key in ["enum", "const", "pattern", "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems"] {
+        assert_eq!(s.contains_key(key), d.contains_key(key), "{at}: {key}");
+    }
+    n
+}
+
+/// AC-9: in the workspace registry a tool shows what is declared at the same place, all of its limits, and no unit
+/// that is not declared.
+#[test]
+fn ac9_every_shown_limit_is_the_registrys() {
+    let defs: Vec<CommandDef> =
+        fid_registry_build::test_support::all_defs().unwrap().into_iter().map(|(_, d)| d).collect();
+    let (mut tools, mut places) = (0, 0);
+    for def in &defs {
+        let Ok(p) = projection_of(def) else { continue };
+        let Some(tool) = tool_for(p.commands.first().unwrap()).unwrap() else { continue };
+        tools += 1;
+        let declared = def.to_value();
+        let declared = member(&declared, "params_schema").unwrap();
+        let (CValue::Obj(shown), own) =
+            (member(&tool.input_schema, "properties").unwrap(), member(declared, "properties"))
+        else {
+            panic!("{}", def.id)
+        };
+        for (name, schema) in shown {
+            places += same_place(schema, member(own.unwrap(), name).unwrap(), true, &format!("{}/{name}", def.id));
+        }
+    }
+    assert!(tools >= 200 && places > 900, "{tools} tools, {places} places");
 }

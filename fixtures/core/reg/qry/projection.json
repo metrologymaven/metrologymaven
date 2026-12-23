@@ -40,7 +40,7 @@
    "declared": "request_only",
    "human_only": false,
    "on_mcp": true,
-   "expect": "never"
+   "expect": "exposed"
   },
   {
    "side_effect": "A0",
@@ -54,7 +54,7 @@
    "declared": "request_only",
    "human_only": true,
    "on_mcp": true,
-   "expect": "never"
+   "expect": "exposed"
   },
   {
    "side_effect": "A0",
@@ -68,7 +68,7 @@
    "declared": "exposed",
    "human_only": false,
    "on_mcp": true,
-   "expect": "never"
+   "expect": "exposed"
   },
   {
    "side_effect": "A0",
@@ -82,7 +82,7 @@
    "declared": "exposed",
    "human_only": true,
    "on_mcp": true,
-   "expect": "never"
+   "expect": "exposed"
   },
   {
    "side_effect": "D1",
@@ -124,7 +124,7 @@
    "declared": "request_only",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "D1",
@@ -138,7 +138,7 @@
    "declared": "request_only",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "D1",
@@ -152,7 +152,7 @@
    "declared": "exposed",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "D1",
@@ -166,7 +166,7 @@
    "declared": "exposed",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "I1",
@@ -208,7 +208,7 @@
    "declared": "request_only",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "I1",
@@ -222,7 +222,7 @@
    "declared": "request_only",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "I1",
@@ -250,7 +250,7 @@
    "declared": "exposed",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "M1",
@@ -376,7 +376,7 @@
    "declared": "request_only",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "R0",
@@ -390,7 +390,7 @@
    "declared": "request_only",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "R0",
@@ -418,7 +418,7 @@
    "declared": "exposed",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "R1",
@@ -460,7 +460,7 @@
    "declared": "request_only",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "R1",
@@ -474,7 +474,7 @@
    "declared": "request_only",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "R1",
@@ -502,7 +502,7 @@
    "declared": "exposed",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "S1",
@@ -628,7 +628,7 @@
    "declared": "request_only",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "W1",
@@ -642,7 +642,7 @@
    "declared": "request_only",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "W1",
@@ -670,7 +670,7 @@
    "declared": "exposed",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "W2",
@@ -712,7 +712,7 @@
    "declared": "request_only",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "W2",
@@ -726,7 +726,7 @@
    "declared": "request_only",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "W2",
@@ -754,7 +754,7 @@
    "declared": "exposed",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "W3",
@@ -796,7 +796,7 @@
    "declared": "request_only",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "W3",
@@ -810,7 +810,7 @@
    "declared": "request_only",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "W3",
@@ -824,7 +824,7 @@
    "declared": "exposed",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "W3",
@@ -838,7 +838,7 @@
    "declared": "exposed",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "X1",
@@ -880,7 +880,7 @@
    "declared": "request_only",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "X1",
@@ -894,7 +894,7 @@
    "declared": "request_only",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "X1",
@@ -908,7 +908,7 @@
    "declared": "exposed",
    "human_only": false,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   },
   {
    "side_effect": "X1",
@@ -922,7 +922,7 @@
    "declared": "exposed",
    "human_only": true,
    "on_mcp": true,
-   "expect": "request_only"
+   "expect": "exposed"
   }
  ]
 }

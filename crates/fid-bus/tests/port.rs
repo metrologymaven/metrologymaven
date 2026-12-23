@@ -807,9 +807,8 @@ fn ac7_each_failure_reports_its_stage() {
     let cases = [
         (call("test.nope@1", "{}"), ("not_found", "unknown_command", ApiStage::Resolve)),
         (call("test.write@1", r#"{"target":1,"count":1}"#), ("validation", "schema", ApiStage::Validate)),
-        // A script may not run W3 (CORE.BUS.POL.CLASS). The leaf's "W3 from an mcp port" files a
-        // request instead (CORE.BUS.POL.PROJ), checked below.
-        (call("test.release@1", release), ("policy", "class_forbidden", ApiStage::Authorise)),
+        // Only a person signs (CORE.BUS.POL.CLASS).
+        (call("test.sign@1", r#"{"target":"a","count":1}"#), ("policy", "class_forbidden", ApiStage::Authorise)),
         (call("test.write@1", r#"{"target":"a","count":0}"#), ("precondition", "false", ApiStage::Precondition)),
         (call("test.lookup@1", "{}"), ("not_found", "unknown_entity", ApiStage::Handler)),
         (
@@ -824,8 +823,8 @@ fn ac7_each_failure_reports_its_stage() {
     let e = failed(cli.call(&call("test.lookup@1", "{}")));
     assert_eq!(e.detail(), "no entity e-1", "detail unchanged");
 
-    // An agent's W3 call becomes a request; the session router refuses an agent's write to
-    // `main` at the route stage.
+    // An agent's W3 call goes as far as any other write; the session router of this test refuses
+    // an agent's write to `main` at the route stage.
     let e = failed(mcp.call(&call("test.release@1", release)));
     assert_eq!(parts(&e), ("policy", "agent_write_forbidden", ApiStage::Route));
 

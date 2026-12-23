@@ -431,6 +431,7 @@ mod tests {
             side_effect: fid_types::SideEffect::R0,
             determinism: fid_types::Determinism::D0,
             human_only: false,
+            hints: fid_surface::hints::hints(id, fid_types::SideEffect::R0, &[], false, false),
             params: Vec::new(),
             result: "object".to_string(),
             long_running: false,

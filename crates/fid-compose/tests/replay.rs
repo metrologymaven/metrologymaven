@@ -229,6 +229,45 @@ fn a_replay_acts_for_whoever_recorded_the_change() {
     assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{report:?}");
 }
 
+/// An entry of an agent from before D-072 names the account and not the agent, also in its event. It replays
+/// as it was written, and one that names an agent only in the event is found.
+#[test]
+fn an_older_entry_of_an_agent_replays_as_the_account() {
+    let base = temp_dir("replay-older");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    assert_eq!(send(&mut t, "project.create_part@1", obj(&[("label", s("P"))])).outcome, Outcome::Committed);
+    drop(t);
+    let like = entries(&dir, 1).pop().unwrap();
+    let made = {
+        let CValue::Arr(events) = &like.payload.as_ref().unwrap().values[&Field::Events] else { panic!() };
+        let CValue::Obj(event) = &events[0] else { panic!() };
+        text_at(&event["body"], &["id"]).unwrap()
+    };
+    let account = text_at(&obj(&[("id", like.payload.as_ref().unwrap().values[&Field::Identity].clone())]), &["id"]);
+    let account = account.unwrap();
+    let old = || PrincipalDraft { kind: PrincipalKind::Agent, identity: s(&account), on_behalf_of: None };
+    let agent = format!(r#"{{"id":"{account}","kind":"agent"}}"#);
+    let script = format!(r#"{{"id":"{account}","kind":"script"}}"#);
+    forge_as(&dir, &like, old(), |events| {
+        edit(events, &made, "0190a3b2-0000-7000-8000-000000000001");
+        edit(events, &script, &agent);
+    });
+    forge_as(&dir, &like, old(), |events| {
+        edit(events, &made, "0190a3b2-0000-7000-8000-000000000002");
+        edit(events, &script, r#"{"id":"claude","kind":"agent"}"#);
+    });
+    let report = replay(&mut open(&base, OpenMode::Read), &[]);
+    // The copies carry the outputs of the first part, whose ID is not theirs, so only their events are looked at.
+    let differ = |e: &CValue| {
+        let CValue::Obj(e) = e else { panic!() };
+        assert_eq!(e["events_compared"], CValue::Bool(true), "{e:?}");
+        e["events_differ"] == CValue::Bool(true)
+    };
+    let differ: Vec<bool> = list(&report, "entries").iter().map(differ).collect();
+    assert_eq!(differ, [false, false, true], "{report:?}");
+}
+
 /// A conversion names its output in the event only, and the next one reads that event. The result
 /// does not depend on where the replay begins.
 #[test]
@@ -264,8 +303,19 @@ fn forge(dir: &Path, like: &ReplayEntry, change: impl FnOnce(&mut CValue)) {
 }
 
 fn append(dir: &Path, branch: &str, like: &ReplayEntry, record: Option<&CValue>, change: impl FnOnce(&mut CValue)) {
-    let (kind, registry) = (PrincipalKind::Script, like.header.manifests.registry);
-    append_as(dir, branch, like, record, kind, registry, change);
+    let registry = like.header.manifests.registry;
+    append_as(dir, branch, like, record, by(PrincipalKind::Script, like), registry, change);
+}
+
+/// The identity of `like`, as a principal of `kind`.
+fn by(kind: PrincipalKind, like: &ReplayEntry) -> PrincipalDraft {
+    let identity = like.payload.as_ref().unwrap().values[&Field::Identity].clone();
+    PrincipalDraft { kind, identity, on_behalf_of: None }
+}
+
+fn forge_as(dir: &Path, like: &ReplayEntry, principal: PrincipalDraft, change: impl FnOnce(&mut CValue)) {
+    let record = like.payload.as_ref().unwrap().values.get(&Field::Replay);
+    append_as(dir, "main", like, record, principal, like.header.manifests.registry, change);
 }
 
 fn append_as(
@@ -273,7 +323,7 @@ fn append_as(
     branch: &str,
     like: &ReplayEntry,
     record: Option<&CValue>,
-    kind: PrincipalKind,
+    principal: PrincipalDraft,
     registry: fid_canon::Digest,
     change: impl FnOnce(&mut CValue),
 ) {
@@ -308,7 +358,7 @@ fn append_as(
         branch: branch.into(),
         logical_parent,
         time: host_time(),
-        principal: PrincipalDraft { kind, identity: payload.values[&Field::Identity].clone(), on_behalf_of: None },
+        principal,
         ai_assistance: AiAssistance::None,
         manifests: Manifests { registry, ..like.header.manifests },
         reason: None,
@@ -500,14 +550,14 @@ fn an_entry_that_its_principal_could_not_make_is_no_match() {
     let like = entries(&dir, last).pop().unwrap();
     let record = like.payload.as_ref().unwrap().values.get(&Field::Replay);
     let (now, other) = (like.header.manifests.registry, fid_canon::Digest([9; 32]));
-    append_as(&copies[0], "main", &like, record, PrincipalKind::Human, now, |_| {});
-    append_as(&copies[1], "main", &like, record, PrincipalKind::Script, now, |_| {});
-    append_as(&copies[2], "main", &like, record, PrincipalKind::Script, other, |_| {});
+    append_as(&copies[0], "main", &like, record, by(PrincipalKind::Human, &like), now, |_| {});
+    append_as(&copies[1], "main", &like, record, by(PrincipalKind::Script, &like), now, |_| {});
+    append_as(&copies[2], "main", &like, record, by(PrincipalKind::Script, &like), other, |_| {});
     let mut matrix = record.cloned().unwrap();
     let CValue::Obj(fields) = &mut matrix else { panic!() };
     let Some(CValue::Obj(context)) = fields.get_mut("context") else { panic!() };
     assert!(context.insert("policy".to_string(), s("other")).is_some());
-    append_as(&copies[3], "main", &like, Some(&matrix), PrincipalKind::Script, now, |_| {});
+    append_as(&copies[3], "main", &like, Some(&matrix), by(PrincipalKind::Script, &like), now, |_| {});
     let cases =
         [("same", "IDENTICAL"), ("script", "DIVERGENT"), ("older", "NOT_REPLAYABLE"), ("matrix", "NOT_REPLAYABLE")];
     for (name, outcome) in cases {

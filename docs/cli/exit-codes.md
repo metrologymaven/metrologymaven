@@ -20,6 +20,6 @@ with the outcome of the check. `fid doctor --help` lists its codes.
 | 5 | `cancelled` | The command, or the program run it started, was cancelled (outcome `cancelled`, or `failed` with `cancelled`). |
 | 6 | `not_run` | Timeout with outcome `not_run`: the command did not start. |
 | 7 | `no_reply` | Timeout with outcome `no_reply`: the command may or may not have run; check the journal. |
-| 8 | `request_filed` | A request was filed for a human (outcome `request_filed`); the command has not run yet. |
+| 8 | `request_filed` | A request was filed for somebody to decide (outcome `request_filed`); the command has not run yet. |
 | 9 | `replay_differs` | `journal.replay_exact` or `journal.replay_verify` found an entry that comes out different, or a journal that does not end with the trusted head. |
 | 10 | `replay_incomplete` | `journal.replay_exact` or `journal.replay_verify` found no difference, but could not check every entry. This is not a success. |

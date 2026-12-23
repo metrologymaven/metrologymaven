@@ -87,7 +87,7 @@ pub fn parse_params(op: PromoteOp, params: &CValue) -> Result<PromoteParams, Bus
         _ => Some(digest_param(params, "target_head")?),
     };
     let assertion = match op {
-        PromoteOp::Protected => Some(text(params, "assertion")?.to_string()),
+        PromoteOp::Protected => opt_text(params, "assertion")?,
         _ => None,
     };
     let note = match op {
@@ -99,7 +99,7 @@ pub fn parse_params(op: PromoteOp, params: &CValue) -> Result<PromoteParams, Bus
         source_head: digest_param(params, "source_head")?,
         target: text(params, "target")?.to_string(),
         target_head,
-        diff: digest_param(params, "diff")?,
+        diff: opt_text(params, "diff")?.map(|_| digest_param(params, "diff")).transpose()?,
         assertion,
         note,
     })

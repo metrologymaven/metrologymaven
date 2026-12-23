@@ -64,7 +64,16 @@
      "command": "demo.private",
      "major": 1,
      "pointer": "/human_only"
-    },
+    }
+   ],
+   "report": "{\"code\":\"human_only_changed\",\"command\":\"demo.private\",\"major\":1,\"pointer\":\"/human_only\"}\nregistry-gate: fail (1)\n"
+  },
+  {
+   "name": "projection_hidden",
+   "baseline": "baseline.json",
+   "current": "projection_hidden.json",
+   "exit": 1,
+   "failures": [
     {
      "code": "mcp_projection_changed",
      "command": "demo.private",
@@ -72,7 +81,7 @@
      "pointer": "/mcp_projection"
     }
    ],
-   "report": "{\"code\":\"human_only_changed\",\"command\":\"demo.private\",\"major\":1,\"pointer\":\"/human_only\"}\n{\"code\":\"mcp_projection_changed\",\"command\":\"demo.private\",\"major\":1,\"pointer\":\"/mcp_projection\"}\nregistry-gate: fail (2)\n"
+   "report": "{\"code\":\"mcp_projection_changed\",\"command\":\"demo.private\",\"major\":1,\"pointer\":\"/mcp_projection\"}\nregistry-gate: fail (1)\n"
   },
   {
    "name": "unclassified",

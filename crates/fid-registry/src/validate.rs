@@ -301,28 +301,56 @@ pub fn tool_name(id: &str, major: u32) -> String {
     }
 }
 
-/// The loosest projection a side-effect class allows (REQ-004).
+/// The loosest projection a side-effect class allows (REQ-004). The class says what a command
+/// does, not who may call it (D-072): only a command that moves a machine (M1) or signs in the
+/// name of a person (S1) is never on MCP.
 pub fn max_projection(class: SideEffect) -> Projection {
     match class {
-        SideEffect::R0 | SideEffect::R1 | SideEffect::I1 | SideEffect::W1 | SideEffect::W2 => Projection::Exposed,
-        SideEffect::W3 | SideEffect::X1 | SideEffect::D1 => Projection::RequestOnly,
-        SideEffect::M1 | SideEffect::S1 | SideEffect::A0 => Projection::Never,
+        SideEffect::R0
+        | SideEffect::R1
+        | SideEffect::I1
+        | SideEffect::W1
+        | SideEffect::W2
+        | SideEffect::W3
+        | SideEffect::X1
+        | SideEffect::D1
+        | SideEffect::A0 => Projection::Exposed,
+        SideEffect::M1 | SideEffect::S1 => Projection::Never,
     }
+}
+
+/// The commands `(id, major)` that stay closed whatever their class (CONSTITUTION §3): never on
+/// MCP and refused for every principal but a person, whatever their definition declares.
+///
+/// - `settings.set_admin_value`: what only the administrator of the computer decides (D-101,
+///   D-112). A command that changes machine-safety configuration belongs here as well; the
+///   product has none.
+/// - `settings.set_telemetry_consent`: a consent that a person gives in their own name, as a
+///   signature is.
+pub const RESERVED_COMMANDS: [(&str, u32); 2] =
+    [("settings.set_admin_value", 1), ("settings.set_telemetry_consent", 1)];
+
+/// Whether `id@major` is one of the [`RESERVED_COMMANDS`].
+pub fn is_reserved_command(id: &str, major: u32) -> bool {
+    RESERVED_COMMANDS.contains(&(id, major))
 }
 
 /// The projection MCP callers get for `def`, the one rule the bus enforces
 /// (`fid_bus::policy::projection` re-exports it, CORE.BUS.POL.PROJ) and the registry queries
-/// filter by (CORE.REG.QRY, D-035): the stricter of the declared projection (`human_only`
-/// clamped to `request_only`, D-031) and the ceiling of its class ([`max_projection`]), and
-/// `never` when `mcp` is not among its surfaces.
+/// filter by (CORE.REG.QRY, D-035): `never` when the definition declares it, when `mcp` is not
+/// among its surfaces, when its class is never on MCP ([`max_projection`]) or when it is one of
+/// the [`RESERVED_COMMANDS`]; otherwise `exposed`. A `request_only` declaration and
+/// `human_only` restrict nobody any more (D-072).
 pub fn mcp_projection(def: &CommandDef) -> Projection {
-    let declared = def.effective_projection();
-    let ceiling = max_projection(def.side_effect);
-    let p = if declared < ceiling { declared } else { ceiling };
-    if def.exposure.contains(&crate::def::Surface::Mcp) {
-        p
-    } else {
+    let on_mcp = def.exposure.contains(&crate::def::Surface::Mcp);
+    let closed = !on_mcp
+        || def.effective_projection() == Projection::Never
+        || max_projection(def.side_effect) == Projection::Never
+        || is_reserved_command(&def.id, def.major);
+    if closed {
         Projection::Never
+    } else {
+        Projection::Exposed
     }
 }
 
@@ -767,8 +795,13 @@ fn check_decl(v: &CValue, limits: &Limits, kinds: &dyn QuantityKinds, sink: &mut
     // REQ-004: projection not looser than the class maximum.
     if let (Some(class), Some(p)) = (side_effect, projection) {
         let max = max_projection(class);
+        let reserved = matches!((&id, major), (Some(id), Some(major)) if is_reserved_command(id, major));
         if p > max {
             let msg = format!("{} is projected {p}, looser than the class maximum {max}", class.as_str());
+            ctx.at(RuleCode::ProjectionTooLoose, "mcp_projection", msg);
+        } else if reserved && p != Projection::Never {
+            let msg =
+                format!("a command that is reserved to a person or the administrator is projected {p}, not never");
             ctx.at(RuleCode::ProjectionTooLoose, "mcp_projection", msg);
         }
     }

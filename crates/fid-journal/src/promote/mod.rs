@@ -1,7 +1,8 @@
-//! Branch promotion and promotion requests (spec node `CORE.JRN.BR.PROMO`): the person/agent
-//! gate, where work done on one branch (typically an agent's) is adopted onto a human branch.
+//! Branch promotion and promotion requests (spec node `CORE.JRN.BR.PROMO`): work done on one branch
+//! (typically an agent's) is adopted onto a branch that is not an agent's. No person has to do it (D-072);
+//! the entry names who did.
 //!
-//! [`plan`] checks one call of `journal.promote_branch@1` (W2, `human_only`),
+//! [`plan`] checks one call of `journal.promote_branch@1` (W2),
 //! `journal.promote_protected_branch@1` (W3) or `journal.request_promote_branch@1` (W1) and
 //! returns the one event to commit, or a [`PromoteError`] whose [`PromoteError::code`] and
 //! [`PromoteError::reason`] are a code and reason of the bus error catalogue (v3).
@@ -14,14 +15,13 @@
 //! # Pinned rules
 //!
 //! - **Who.** The caller is the [`Actor`] the bus derived from the call's principal; nothing in
-//!   the parameters names it. Only a human promotes: `promote_branch` refuses anyone else
-//!   with `policy/human_only` and `promote_protected_branch` with `policy/class_forbidden`.
-//!   Over MCP the bus turns an agent's call to either into a pending request
-//!   (`CORE.BUS.POL.PROJ`); an agent's own path is `request_promote_branch`, which moves no
-//!   head.
-//! - **Bound to one diff.** Every call names `source_head`, `target_head` (null for the empty
-//!   state) and `diff`, the SHA-256 of the canonical bytes of the `journal.diff_branch@1`
-//!   result it was approved against. The diff is recomputed from verified headers
+//!   the parameters names it. A person, an agent and a script promote (D-072), also their own
+//!   work. A service, a device and the system do not: `promote_branch` refuses them with
+//!   `policy/human_only` and `promote_protected_branch` with `policy/class_forbidden`.
+//!   `request_promote_branch` leaves the promotion to somebody else and moves no head.
+//! - **Bound to one diff.** Every call names `source_head` and `target_head` (null for the empty
+//!   state), which determine the diff, and may name `diff`, the SHA-256 of the canonical bytes of the `journal.diff_branch@1`
+//!   result it was approved against. The event always has it. The diff is recomputed from verified headers
 //!   (`CORE.JRN.BR.DIFF`); if either head differs the call is `conflict/expected_head_mismatch`
 //!   (compare-and-swap on both heads), if the digest differs
 //!   `conflict/expected_digest_mismatch`. A promotion that landed moved the target head, so
@@ -34,8 +34,9 @@
 //!   `policy/target_protected`, `promote_protected_branch` into an unprotected one
 //!   `precondition/false`); the diff, heads and digest; nothing to promote (equal heads, or the
 //!   source head is the ancestor: `precondition/false`); then the request event, or the
-//!   assertion (protected: none wired `precondition/capability_missing`, not confirmed over the
-//!   pre-image `policy/no_assertion`); then fast-forward or rebase.
+//!   assertion if a protected promotion names one (no check wired
+//!   `precondition/capability_missing`, not confirmed over the pre-image
+//!   `policy/no_assertion`); then fast-forward or rebase.
 //! - **Fast-forward** when the diff's ancestor is the target head: mode `fast_forward`, no
 //!   entries, the [`Rebaser`] is not called. **Otherwise** the Rebaser (none wired:
 //!   `precondition/capability_missing`): no steps `precondition/false`, more than
@@ -49,14 +50,14 @@
 //!   `{diff, source, source_head, target, target_head}`; the event carries it.
 //! - **Protection** is never weakened: no promotion event changes a protected flag; the fold
 //!   accepts `BranchPromoted` only into an unprotected target and `ProtectedBranchPromoted`
-//!   only into a protected one, from a W3 entry carrying a verified human assertion.
+//!   only into a protected one, from a W3 entry.
 //! - **Fold** ([`Promotions::apply_entry`]): an entry holds at most one promotion event;
-//!   `BranchPromoted` only from `journal.promote_branch@1`'s handler, human, W2;
-//!   `ProtectedBranchPromoted` only from `journal.promote_protected_branch@1`'s handler, human,
-//!   W3, naming as `assertion` the verified entry header's `human_assertion`
-//!   ([`EntryOrigin::human_assertion`]), with its pre-image recomputed from its binding and
+//!   `BranchPromoted` only from `journal.promote_branch@1`'s handler, W2;
+//!   `ProtectedBranchPromoted` only from `journal.promote_protected_branch@1`'s handler, W3,
+//!   with its pre-image recomputed from its binding; if it names an `assertion`, that is the
+//!   verified entry header's `human_assertion` ([`EntryOrigin::human_assertion`]) and is
 //!   confirmed again by the wired [`AssertionCheck`] (none wired: refused, since it cannot be
-//!   proved); either only on an entry of the target branch; `PromotionRequested` only from
+//!   proved); either only by a person, an agent or a script, and only on an entry of the target branch; `PromotionRequested` only from
 //!   `journal.request_promote_branch@1`'s handler, W1, any principal, on an entry of the source
 //!   branch (the requester is the entry's principal; its identity is the header's principal
 //!   commitment, REQ-005, and [`FoldedRequest`] keeps only its kind). Every event: a known
@@ -101,9 +102,9 @@ pub const MAX_ASSERTION_BYTES: usize = 4096;
 /// Why a call was refused, with its bus error (catalogue v3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromoteError {
-    /// Only a human may run this `human_only` command (`policy/human_only`).
+    /// Not for a service, a device or the system (`policy/human_only`).
     HumanOnly,
-    /// Only a human may run this W3 command (`policy/class_forbidden`).
+    /// Not for a service, a device or the system (W3, `policy/class_forbidden`).
     ClassForbidden,
     /// A parameter is malformed (`validation/schema`).
     Schema(String),
@@ -168,8 +169,10 @@ impl PromoteError {
     /// The detail text.
     pub fn detail(&self) -> String {
         match self {
-            PromoteError::HumanOnly => "only a human principal may promote a branch".into(),
-            PromoteError::ClassForbidden => "only a human principal may promote into a protected branch (W3)".into(),
+            PromoteError::HumanOnly => "a service, a device or the system may not promote a branch".into(),
+            PromoteError::ClassForbidden => {
+                "a service, a device or the system may not promote into a protected branch (W3)".into()
+            }
             PromoteError::Schema(d)
             | PromoteError::NotPromotable(d)
             | PromoteError::HeadMismatch(d)
@@ -177,7 +180,7 @@ impl PromoteError {
             | PromoteError::Rebase(d) => d.clone(),
             PromoteError::UnknownBranch(b) => format!("no branch named {b:?}"),
             PromoteError::TargetProtected(b) => {
-                format!("{b} is protected; use journal.promote_protected_branch@1 with a human assertion")
+                format!("{b} is protected; use journal.promote_protected_branch@1")
             }
             PromoteError::DigestMismatch => "the diff differs from the one the promotion was approved against".into(),
             PromoteError::CapabilityMissing(what) => format!("no {what} is wired"),
@@ -306,8 +309,9 @@ pub struct PromoteParams {
     pub source_head: Digest,
     pub target: String,
     pub target_head: Option<Digest>,
-    /// SHA-256 of the canonical bytes of the approved `journal.diff_branch@1` result.
-    pub diff: Digest,
+    /// SHA-256 of the canonical bytes of the approved `journal.diff_branch@1` result, if the caller
+    /// worked it out. The two heads already determine that result.
+    pub diff: Option<Digest>,
     /// `promote_protected_branch` only.
     pub assertion: Option<String>,
     /// `request_promote_branch` only; untrusted text.
@@ -387,8 +391,8 @@ pub struct Promotion {
     pub entries: Vec<RebaseStep>,
     /// Protected promotions only.
     pub pre_image: Option<Digest>,
-    /// Protected promotions only: the assertion reference, which must be the entry header's
-    /// `human_assertion`.
+    /// Protected promotions only, and only if somebody confirmed it: the reference of the
+    /// confirmation, which must be the entry header's `human_assertion`.
     pub assertion: Option<String>,
 }
 
@@ -459,6 +463,9 @@ impl PromoEvent {
         let keys: Vec<&str> = o.keys().map(String::as_str).collect();
         let want: &[&str] = match type_id {
             BRANCH_PROMOTED => &["diff", "entries", "mode", "source", "source_head", "target", "target_head"],
+            PROTECTED_BRANCH_PROMOTED if !o.contains_key("assertion") => {
+                &["diff", "entries", "mode", "pre_image", "source", "source_head", "target", "target_head"]
+            }
             PROTECTED_BRANCH_PROMOTED => {
                 &["assertion", "diff", "entries", "mode", "pre_image", "source", "source_head", "target", "target_head"]
             }
@@ -531,7 +538,7 @@ impl PromoEvent {
             });
         }
         let pre_image = if type_id == PROTECTED_BRANCH_PROMOTED { Some(digest("pre_image")?) } else { None };
-        let assertion = if type_id == PROTECTED_BRANCH_PROMOTED {
+        let assertion = if o.contains_key("assertion") {
             let a = s("assertion")?;
             if a.is_empty() || a.len() > MAX_ASSERTION_BYTES {
                 return Err(tampered("ProtectedBranchPromoted.assertion is empty or too long"));
@@ -578,8 +585,8 @@ pub fn plan(
     cancel: &dyn Fn() -> bool,
 ) -> Result<PromoEvent, PromoteError> {
     match op {
-        PromoteOp::Promote if actor != Actor::Human => return Err(PromoteError::HumanOnly),
-        PromoteOp::Protected if actor != Actor::Human => return Err(PromoteError::ClassForbidden),
+        PromoteOp::Promote if !actor.decides() => return Err(PromoteError::HumanOnly),
+        PromoteOp::Protected if !actor.decides() => return Err(PromoteError::ClassForbidden),
         _ => {}
     }
     if op == PromoteOp::Request {
@@ -596,7 +603,7 @@ pub fn plan(
     }
     if target.owner() == Owner::Agent {
         return Err(PromoteError::NotPromotable(format!(
-            "{}: promotion adopts work onto a human branch, not into an agent branch",
+            "{}: work is promoted into a branch outside agent/",
             target.name
         )));
     }
@@ -627,7 +634,8 @@ pub fn plan(
             p.target_head.map_or("the empty state".to_string(), |h| h.to_string())
         )));
     }
-    if diff_digest(&d)? != p.diff {
+    let diff = diff_digest(&d)?;
+    if p.diff.is_some_and(|approved| approved != diff) {
         return Err(PromoteError::DigestMismatch);
     }
     if p.target_head == Some(p.source_head) || d.ancestor == Some(p.source_head) {
@@ -638,25 +646,23 @@ pub fn plan(
         source_head: p.source_head,
         target: target.name.clone(),
         target_head: p.target_head,
-        diff: p.diff,
+        diff,
     };
     if op == PromoteOp::Request {
         return Ok(PromoEvent::Requested(Request { binding, note: p.note.clone() }));
     }
-    let (pre_image, assertion) = if op == PromoteOp::Protected {
+    let pre_image = (op == PromoteOp::Protected).then(|| binding.pre_image());
+    // Nobody has to confirm a promotion (D-072). A confirmation that a call names must hold all the same.
+    let assertion = p.assertion.clone().filter(|_| op == PromoteOp::Protected);
+    if let (Some(pi), Some(assertion)) = (&pre_image, &assertion) {
         let check = check.ok_or(PromoteError::CapabilityMissing("AssertionCheck"))?;
-        let assertion = p.assertion.as_deref().ok_or_else(|| PromoteError::Schema("missing assertion".into()))?;
         if assertion.is_empty() || assertion.len() > MAX_ASSERTION_BYTES {
             return Err(PromoteError::Schema(format!("assertion has 1 to {MAX_ASSERTION_BYTES} bytes")));
         }
-        let pi = binding.pre_image();
-        if !check.confirm(&pi, assertion) {
+        if !check.confirm(pi, assertion) {
             return Err(PromoteError::NoAssertion);
         }
-        (Some(pi), Some(assertion.to_string()))
-    } else {
-        (None, None)
-    };
+    }
     let protected = op == PromoteOp::Protected;
     if d.ancestor == p.target_head {
         return Ok(PromoEvent::Promoted(Promotion {
@@ -764,13 +770,13 @@ impl Promotions {
                     next.requests.push(FoldedRequest { requester: origin.kind, request: r.clone() });
                 }
                 PromoEvent::Promoted(p) => {
-                    let ok = if p.protected {
-                        Self::handler(origin, PROMOTE_PROTECTED_BRANCH, SideEffect::W3)
-                            && origin.kind == PrincipalKind::Human
-                            && asserted_by(origin, p, check)
-                    } else {
-                        Self::handler(origin, PROMOTE_BRANCH, SideEffect::W2) && origin.kind == PrincipalKind::Human
-                    };
+                    let ok = Actor::of(origin.kind).decides()
+                        && if p.protected {
+                            Self::handler(origin, PROMOTE_PROTECTED_BRANCH, SideEffect::W3)
+                                && asserted_by(origin, p, check)
+                        } else {
+                            Self::handler(origin, PROMOTE_BRANCH, SideEffect::W2)
+                        };
                     if !ok || origin.branch != p.binding.target.as_str() {
                         return Err(tampered(format!("{} from {}", e.type_id(), describe(origin))));
                     }
@@ -807,15 +813,17 @@ impl Promotions {
     }
 }
 
-/// A protected promotion is bound to its entry: the event names the verified header's
-/// `human_assertion`, its pre-image is the one its binding gives, and the wired
-/// AssertionCheck confirms that assertion over it again (none wired: not provable).
+/// A protected promotion is bound to its entry: its pre-image is the one its binding gives. A
+/// confirmation is in both the event and the verified header (`human_assertion`) or in neither, and
+/// the wired AssertionCheck confirms it over the pre-image again (none wired: not provable).
 fn asserted_by(origin: &EntryOrigin, p: &Promotion, check: Option<&dyn AssertionCheck>) -> bool {
     let pre = p.binding.pre_image();
-    match (&origin.human_assertion, &p.assertion, p.pre_image, check) {
-        (Some(header), Some(body), Some(pi), Some(check)) => header == body && pi == pre && check.confirm(&pi, body),
-        _ => false,
-    }
+    p.pre_image == Some(pre)
+        && match (&origin.human_assertion, &p.assertion, check) {
+            (None, None, _) => true,
+            (Some(header), Some(body), Some(check)) => header == body && check.confirm(&pre, body),
+            _ => false,
+        }
 }
 
 /// The event's heads are the heads before its entry: a replay, or a made-up or stale head,

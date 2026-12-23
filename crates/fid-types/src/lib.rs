@@ -14,6 +14,7 @@
 //! No dependencies, no serde: every type has `as_str` / `parse` over its wire string.
 //! Errors are one small enum, [`TypesError`], with stable codes.
 
+pub mod actor;
 mod class;
 mod command;
 mod digest;

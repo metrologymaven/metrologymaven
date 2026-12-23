@@ -202,7 +202,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 42] = [
+pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -210,7 +210,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     },
     src("fid-agent", crate::proposals::agent),
     src("fid-align", crate::inspection::align::register),
-    src("fid-bus", none),
+    src("fid-bus", crate::requests::register),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dec", crate::decisions::register),
@@ -230,6 +230,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     reads!("fid-ors", crate::uncertainty::suites),
     src("fid-overlay", crate::scan::overlay),
     src("fid-pick", crate::views::interactive::picks),
+    src("fid-pkg", crate::package::register),
     src("fid-profile-cmd", none),
     src("fid-program", crate::programs::check),
     src("fid-program-rec", crate::programs::records),
@@ -308,10 +309,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.set_view_block@1", "no project capture index and report backend adapter yet"),
     ("report.show_page_layout@1", "no handler in fid-report"),
     ("report.void_reading@1", "no handler in fid-report"),
-    ("request.file_request@1", "no handler in fid-bus"),
-    ("request.list_requests@1", "no handler in fid-bus"),
-    ("request.reject_request@1", "no request source adapter yet"),
-    ("request.withdraw_request@1", "no request source adapter yet"),
     ("settings.list_values@1", "no handler in fid-store"),
     ("settings.reset_value@1", "no handler in fid-store"),
     ("settings.set_admin_value@1", "no handler in fid-store"),

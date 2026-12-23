@@ -97,14 +97,14 @@ fid-qual = { path = "../fid-qual" }
 # bus-validation compile test (CORE.BUS.PIPE.VALID) and fid-mcp's registry walk.
 fid-gdt = { path = "../fid-gdt", optional = true }
 fid-io-reg = { path = "../fid-io-reg", optional = true }
-fid-pkg = { path = "../fid-pkg", optional = true }
+fid-pkg = { path = "../fid-pkg", features = ["export"] }
 fid-sign-core = { path = "../fid-sign-core", optional = true }
 fid-verify = { path = "../fid-verify", optional = true }
 
 [features]
 # `test_support::all_defs`: every declared command of the workspace. Only `[dev-dependencies]`
 # enable it.
-test-support = ["dep:fid-gdt", "dep:fid-io-reg", "dep:fid-pkg", "dep:fid-sign-core", "dep:fid-verify"]
+test-support = ["dep:fid-gdt", "dep:fid-io-reg", "dep:fid-sign-core", "dep:fid-verify"]
 
 [dev-dependencies]
 # Error values for the bus-catalogue mapping test of fid-geo-cmd's errors.

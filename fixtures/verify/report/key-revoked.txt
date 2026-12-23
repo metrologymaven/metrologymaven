@@ -1,4 +1,4 @@
-fid-verify 0.0.0-test, report 1.0.0
+fid-verify 0.0.0-test, report 1.2.0
 PASS (exit code 0)
 package     format 1.0.0, tier points, 3 files, intact
 signatures  12 of 12 valid and trusted
@@ -15,6 +15,7 @@ signatures  12 of 12 valid and trusted
   ... and 2 more
 chain       VALID, 12 entries verified, 3 of 3 results linked, 2 checkpoints
 replay      IDENTICAL, 3 results, REP-1 1.0.0
+  - of each result only value, uncertainty, decision and status were compared: not what was measured, from which inputs or by which standard; the points were taken as they are
 limitations
   - signing time is signer-asserted
   - a signing key was revoked after the signing time, which the signer wrote: ask the signer

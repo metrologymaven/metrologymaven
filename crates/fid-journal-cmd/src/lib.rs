@@ -28,8 +28,8 @@
 //!
 //! - [`PromoteHandler`], [`run_promote`] and [`register_promote`] (module `promote`):
 //!   `journal.promote_branch@1`, `journal.promote_protected_branch@1` and
-//!   `journal.request_promote_branch@1` (spec node `CORE.JRN.BR.PROMO`), the person/agent
-//!   gate; [`promote_bus_error`] maps their refusals (catalogue v3).
+//!   `journal.request_promote_branch@1` (spec node `CORE.JRN.BR.PROMO`);
+//!   [`promote_bus_error`] maps their refusals (catalogue v3).
 //!
 //! - [`SupersedeHandler`], [`run_supersede`] and [`register_supersede`] (module `supersede`):
 //!   `journal.supersede_record@1` (spec node `CORE.JRN.UNDO.SUPER`, W3), reading the folded
@@ -183,7 +183,7 @@ pub fn run(
         Op::List => return Ok((Vec::new(), b.to_value())),
         Op::Create => {
             let name = text(params, "name")?;
-            let planned = plan_create(&b, actor, name, text(params, "from")?, &is_head);
+            let planned = plan_create(&b, name, text(params, "from")?, &is_head);
             (Some(planned.map_err(|e| unread.take().unwrap_or_else(|| to_bus_error(&e)))?), name)
         }
         Op::Protect => {

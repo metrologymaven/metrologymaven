@@ -195,7 +195,11 @@ fn ac2_starts_at_the_session_header_without_a_checkpoint() {
 
 #[test]
 fn ac3_a_redacted_field_loses_its_body_and_salt_and_keeps_its_commitment() {
-    let gone = load("pkg/content/redacted/journal.jsonl");
+    // The body and the salt of one field are gone. The journal says that it was redacted; without that mark the same
+    // journal is a damaged one.
+    let mut gone = load("pkg/content/redacted/journal.jsonl");
+    rejected(&gone, &[23, 37], "entry 25: the body of reason is missing and not marked as redacted");
+    gone.entries[24].redacted.insert("reason".into());
     // The same journal when the redaction is only a mark and the body is still stored.
     let mut marked = small();
     marked.entries[24].redacted.insert("reason".into());

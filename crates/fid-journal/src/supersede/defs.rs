@@ -89,13 +89,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             "description",
             text(
                 "Records that a new released record replaces an old one on the branch, with a reason; the old \
-                 record's entry stays unchanged and visible. W3: a human only; an agent files a request.",
+                 record's entry stays unchanged and visible. Nothing is deleted.",
             ),
         ),
         ("params_schema", params_schema()),
         ("result_schema", result_schema()),
         ("side_effect", text("W3")),
-        ("mcp_projection", text("request_only")),
+        ("mcp_projection", text("exposed")),
         ("determinism", text("D0")),
         ("idempotency", text("none")),
         ("fs_effect", text("none")),

@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-24
+updated: 2026-12-22
 ---
 
 # TRUST.REPLAY.SELECT: Replayable-set selection and NOT_REPLAYABLE reasons
@@ -48,6 +48,8 @@ Decides, for each result in a package, whether the verifier can recompute it, an
 - **REQ-TRUST.REPLAY.SELECT-003** When a closure contains a class-N step (instrument reading, human text, external file) whose recorded output is packaged, the selector shall substitute the recorded output and not mark the result `NOT_REPLAYABLE`.
 - **REQ-TRUST.REPLAY.SELECT-004** The replay plan shall list kernel calls in journal order with algorithm ID, parameters, seed and input digests, and each call shall appear once even when several results depend on it.
 - **REQ-TRUST.REPLAY.SELECT-005** If the closure of a result exceeds 100,000 kernel calls, then the selector shall mark it `NOT_REPLAYABLE` with reason `PLAN_TOO_LARGE` [unverified limit].
+- **REQ-TRUST.REPLAY.SELECT-006** The selector shall read entries of every schema version that `schema/entry.schema.json` lists.
+- **REQ-TRUST.REPLAY.SELECT-007** If an entry has another schema version, or a member in its header, its command or its manifests that `schema/entry.schema.json` does not list, then the selector shall refuse the package as `pkg.malformed` and name the member.
 
 ## Acceptance criteria
 
@@ -56,6 +58,7 @@ Decides, for each result in a package, whether the verifier can recompute it, an
 - **AC-3** (error path) Given `fixtures/replay/select/missing-points.zip` (one point set removed and manifest re-signed with test keys), then that result is `POINTS_MISSING` and the others are replayable.
 - **AC-4** Given `fixtures/replay/select/constructed.zip` (a distance between two fitted circles), then the plan contains both fits before the distance, each once.
 - **AC-5** Given `fixtures/replay/select/unknown-algo.zip`, then `ALGORITHM_UNKNOWN`.
+- **AC-6** Given the lists of versions and members in `schema/entry.schema.json`, then the selector's lists equal them, so that a new version in the journal fails a test here. Given the same entry with version 1 and version 2, then both are read; given a version that is not listed, or a member such as `manifests.kernel_state`, then `pkg.malformed` names it.
 - **AC-H1** Hypothesis: the selector achieves 100 % agreement with the hand-labelled replayability and `NOT_REPLAYABLE` reason of every result in the frozen replay conformance corpus `fixtures/replay/corpus/<kernel-version>/` (TRUST.REPLAY.CORPUS) for the first released kernel version, with false-replayable rate 0, measured by comparing selector output to each package's `expect.json`; falsified if any result is misclassified or a result is marked replayable whose closure lacks an input.
 - **AC-H2** Hypothesis: the selector marks at least 95 % [unverified] of points-tier results replayable on the frozen replay conformance corpus `fixtures/replay/corpus/<kernel-version>/` (TRUST.REPLAY.CORPUS) for the first released kernel version, excluding cases built to be `NOT_REPLAYABLE`, measured by counting replayable results over eligible results; falsified if the share is below the threshold.
 
@@ -78,6 +81,8 @@ Decides, for each result in a package, whether the verifier can recompute it, an
 > Create crate `fid-vreplay` with module `select`. From a package (read via `fid-pkg::reader`), map each ResultRecord to the journal entries that produced it via entry hash and input/output digests, compute the dependency closure of kernel calls, substitute packaged recorded outputs for class-N steps, and produce an ordered, deduplicated `ReplayPlan` (algorithm ID, params, seed, input digests). Unreplayable results get one primary reason: `BASIS_RESULTS_ONLY`, `BASIS_DIRECT_READING`, `POINTS_MISSING`, `ENTRY_MISSING`, `ALGORITHM_UNKNOWN`, `KERNEL_UNAVAILABLE`, `NON_KERNEL_STEP`, `PLAN_TOO_LARGE` (over 100,000 calls). Ask an injected `ArtifactSource` trait (implemented by the KART module) whether the kernel artifact is available. Tests: the five acceptance criteria. Constraints: CONSTITUTION §8, D0, no std HashMap.
 
 ## Open questions
+
+- **A member that is not known is refused, not passed over.** A header may say something that changes what the entry is worth (D-128: that the kernel has not been released). A verifier that passes over it would call the entry better than it is.
 
 - `KERNEL_UNAVAILABLE` semantics depend on D-020 (artifact sourcing); the trait boundary keeps this leaf buildable.
 - Build status (2026-11-24, module `fid-vreplay::select`): not marked `built_in`. Covered: AC-1 to AC-5. AC-1 and AC-2 now run on the `TRUST.PKG.FIXTURE` golden packages `fixtures/pkg/golden/points.zip` and `results.zip` (opened with `fid_pkg::reader`), checked against `fixtures/replay/select/points.plan.json` and `results.plan.json`; the independent reference `fixtures/replay/select/make_cases.py` reads both golden packages with stdlib `zipfile`, applies its own rules and hand labels, and fails `--check` unless it gets exactly those two plans. The stand-in `points.zip` and `results.zip` stay for the variant plans (artifact unavailable, work budget 0). Open: AC-H1 and AC-H2, which need the frozen replay conformance corpus of `TRUST.REPLAY.CORPUS` (unbuilt; it depends on `TRUST.REPLAY.RUN`). The Design's performance budget (10,000 results under 1 s) is still unmeasured.
