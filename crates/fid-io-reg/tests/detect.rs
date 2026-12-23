@@ -398,6 +398,34 @@ fn stl_size_predicate() {
     assert_eq!(Predicate::from_wire("shell"), None);
 }
 
+/// A 3MF file is known by the names of its entries, wherever the first of them stand. Other ZIP archives
+/// are not taken for one.
+#[test]
+fn a_3mf_package_is_told_from_other_archives() {
+    let entry = |name: &str, size: usize| {
+        let mut e = b"PK\x03\x04".to_vec();
+        e.extend([0; 22]);
+        e.extend((name.len() as u16).to_le_bytes());
+        e.extend([0; 2]);
+        e.extend(name.as_bytes());
+        e.extend(vec![7; size]);
+        e
+    };
+    let p = Predicate::ThreeMfPackage;
+    let has = |names: &[&str]| p.eval(&names.iter().flat_map(|n| entry(n, 300)).collect::<Vec<_>>(), 1);
+    assert!(has(&["3D/3dmodel.model"]));
+    assert!(has(&["[Content_Types].xml", "_rels/.rels", "3d/part.model"]));
+    assert!(has(&["[Content_Types].xml", "Metadata/thumbnail.png"]));
+    assert!(has(&["[Content_Types].xml", "Models/cube.model"]));
+    assert!(!has(&["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "docProps/thumbnail.jpeg"]));
+    assert!(!has(&["notes/3D/readme.txt"]));
+    assert!(!p.eval(b"", 0) && !p.eval(b"PK\x03\x04", 4));
+    assert!(!p.eval(&[&b"x"[..], &entry("3D/a.model", 0)].concat(), 1));
+    // A name that goes on behind the prefix is no name.
+    let long = entry("3D/3dmodel.model", 0);
+    assert!(!p.eval(&long[..40], 900));
+}
+
 #[test]
 fn contains_signature_is_windowed() {
     let s = Signature::new(2, Matcher::Contains { needle: b"<Q".to_vec(), window: 8 }, 1).unwrap();

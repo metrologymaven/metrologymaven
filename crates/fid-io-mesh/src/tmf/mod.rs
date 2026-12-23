@@ -18,7 +18,7 @@ pub fn register(reg: &mut Registry) -> Result<(), IoError> {
         reg.register(FormatDescriptor::new(
             id.clone(),
             VersionRange::new("1", "1")?,
-            vec![],
+            vec![Signature::new(0, Matcher::Predicate(Predicate::ThreeMfPackage), 90)?],
             vec!["3mf".into()],
             Obj(BTreeMap::new()),
             Phase::new(1).ok_or_else(|| bad("phase"))?,

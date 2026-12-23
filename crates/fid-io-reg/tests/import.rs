@@ -1033,7 +1033,7 @@ fn double_import_is_refused() {
     // It names the element that is there, also after somebody has called it otherwise.
     let name = t.element(&there).unwrap().name().as_untrusted_str().to_string();
     let said = err.to_string();
-    for part in [format!("\"{name}\""), there.to_string(), "undo that import".into(), "another stage".into()] {
+    for part in [format!("\"{name}\""), there.to_string(), "With another unit".into(), "another stage".into()] {
         assert!(said.contains(&part), "{part}: {said}");
     }
     assert_eq!(digest(&t), before);
@@ -1074,6 +1074,43 @@ fn the_caller_can_name_the_element() {
     let said: Vec<_> = several.report().warnings().iter().filter(|w| w.code.as_str() == "name_not_for_all").collect();
     assert_eq!(said.len(), 1);
     assert!(said[0].detail.text().as_display().to_string().starts_with(&format!("{kept} of the 8 ")), "{said:?}");
+}
+
+/// A file that was imported with a wrong unit can be imported again with the right one, beside the first.
+/// With the same settings it is refused, whichever of the two imports it repeats.
+#[test]
+fn a_file_with_other_settings_becomes_a_second_element() {
+    let tmp = Tmp::new("again");
+    let (reg, roots, mut tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let with = |unit: Option<LengthUnit>| {
+        let mut p = ImportParams::new("root://in/unitless.ftp");
+        p.unit = unit;
+        p
+    };
+    let mut made = Vec::new();
+    for unit in [LengthUnit::Mm, LengthUnit::M, LengthUnit::In] {
+        let environment = env(&reg, &roots, &tree, Principal::Agent);
+        let p = cmd.prepare(&environment, &with(Some(unit)), None).unwrap();
+        assert_eq!(cmd.replay(&environment, p.event(), p.events()).unwrap(), ReplayOutcome::Identical);
+        let said: Vec<_> = p.report().warnings().iter().filter(|w| w.code.as_str() == "imported_again").collect();
+        assert_eq!(said.len(), usize::from(!made.is_empty()));
+        if let Some(w) = said.first() {
+            let text = w.detail.text().as_display().to_string();
+            assert!(text.contains("is in the project already") && text.contains("this is a second one"), "{text}");
+        }
+        made.extend(p.event().entities.clone());
+        let mut after = tree.clone();
+        p.commit(&mut after).unwrap();
+        tree = after;
+    }
+    assert_eq!(made.iter().collect::<std::collections::BTreeSet<_>>().len(), made.len());
+    for unit in [LengthUnit::Mm, LengthUnit::M, LengthUnit::In] {
+        let environment = env(&reg, &roots, &tree, Principal::Agent);
+        let e = cmd.prepare(&environment, &with(Some(unit)), None).unwrap_err();
+        assert_eq!(e.code(), "id_collision");
+        assert!(e.to_string().contains("With another unit"), "{e}");
+    }
 }
 
 /// Params and records are read strictly.

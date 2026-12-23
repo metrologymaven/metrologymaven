@@ -385,7 +385,9 @@ fn a_table_a_scanner_file_and_a_las_file_become_clouds() {
     commit(&base, "export.cloud_e57@1", &[("source", both), ("target", s("root:work/both.e57"))]);
     fs::copy(base.join("both.e57"), base.join("in/both.e57")).unwrap();
     let again = commit(&base, "import.cloud_e57@1", &[("source", s("root:src/both.e57"))]);
-    assert_eq!(created(&again, "geo."), created(&scans, "geo."));
+    // The names are taken, so each gets a number.
+    let numbered: Vec<String> = created(&scans, "geo.").iter().map(|name| format!("{name} 2")).collect();
+    assert_eq!(created(&again, "geo."), numbered);
     let V::Str(second) = &list(&again, "elements")[1] else { panic!() };
     commit(&base, "export.cloud_ascii@1", &in_mm(second, "turned-again.csv"));
     for (a, b) in turned.iter().flatten().zip(table(&base.join("turned-again.csv")).iter().flatten()) {
@@ -484,13 +486,14 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
     for (file, wanted) in [
         ("part.obj", "give the format: mesh-obj"),
         ("points.txt", "give the format: cloud-ascii"),
-        ("cube.3mf", "give the format: mesh-3mf"),
         ("table.csv", "give the format: cloud-ascii, or use import.results_csv@1"),
     ] {
         let answer = call(&base, "import.file@1", &[("source", s(&format!("root:src/{file}"))), ("unit", s("mm"))]);
         let said = refusal(answer);
         assert!(said.contains("format_unknown") && said.contains(wanted), "{file}: {said}");
     }
+    // A 3MF file says it by the names of its parts.
+    commit(&base, "import.file@1", &[("source", s("root:src/cube.3mf"))]);
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -715,7 +718,8 @@ fn a_face_that_cannot_be_compared_with_is_named_and_never_compared_with() {
     fs::remove_dir_all(base).unwrap();
 }
 
-/// A file comes into a stage once. The refusal says so, and says what to do: a wrong unit is undone.
+/// A file that came in with a wrong unit comes in again with the right one, beside the first, and the
+/// answer says so. With the settings of either it is refused, and the refusal says how to go on.
 #[test]
 fn a_second_import_of_a_file_says_how_to_go_on() {
     let base = start("import-again");
@@ -725,21 +729,35 @@ fn a_second_import_of_a_file_says_how_to_go_on() {
     commit(&base, "project.create_group@1", &[("name", s("parts"))]);
     let with = |unit: &str| [("source", s("root:src/part.stl")), ("unit", s(unit))];
     let wrong = imported(&commit(&base, "import.mesh_stl@1", &with("in")));
-    let refused = refusal(call(&base, "import.mesh_stl@1", &with("mm")));
-    for part in ["id_collision", "already", &wrong, "\"part\"", "undo", "stage"] {
-        assert!(refused.contains(part), "{part}: {refused}");
+    let again = commit(&base, "import.mesh_stl@1", &with("mm"));
+    let right = imported(&again);
+    assert_ne!(wrong, right);
+    assert_eq!(created(&again, "geo."), ["part 2"]);
+    let warnings = format!("{:?}", list(&again, "warnings"));
+    for part in ["imported_again", "in the project already", &wrong, "part", "second one", "undo"] {
+        assert!(warnings.contains(part), "{part}: {warnings}");
     }
+    for (unit, name) in [("in", "\"part\""), ("mm", "\"part 2\"")] {
+        let refused = refusal(call(&base, "import.mesh_stl@1", &with(unit)));
+        for part in ["id_collision", "already", name, "With another unit", "stage"] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+    }
+    // Both can be undone and done again.
     let mut undone = session(&base);
-    let answer = send(&mut undone, "journal.undo@1", obj(&[]));
-    assert_eq!(answer.outcome, Outcome::Committed, "{answer:?}");
+    for _ in 0..2 {
+        let answer = send(&mut undone, "journal.undo@1", obj(&[]));
+        assert_eq!(answer.outcome, Outcome::Committed, "{answer:?}");
+    }
     drop(undone);
-    commit(&base, "import.mesh_stl@1", &with("mm"));
+    let alone = commit(&base, "import.mesh_stl@1", &with("mm"));
+    assert!(list(&alone, "warnings").is_empty(), "{alone:?}");
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
     fs::copy(package, base.join("in/cube.3mf")).unwrap();
     let source = [("source", s("root:src/cube.3mf"))];
     let cube = imported(&commit(&base, "import.mesh_3mf@1", &source));
     let refused = refusal(call(&base, "import.mesh_3mf@1", &source));
-    for part in ["id_collision", "already", &cube, "undo", "stage"] {
+    for part in ["id_collision", "already", &cube, "stage"] {
         assert!(refused.contains(part), "{part}: {refused}");
     }
     fs::remove_dir_all(base).unwrap();

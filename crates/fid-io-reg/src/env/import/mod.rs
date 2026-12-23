@@ -137,6 +137,10 @@ pub const ENTITY_ID_KIND: &str = "io.reg.import.entity";
 /// `{"claimed": true, "evidence": <IO.REG.PROV evidence>, "provenance_sha256": <digest>}`.
 /// An imported value is claimed, never measured (VIZ.OVERLAY.STATUS REQ-007).
 pub const PROVENANCE_META_KEY: &str = "provenance";
+/// Key of the marker for the [`settings_digest`] of the import.
+pub const SETTINGS_META_KEY: &str = "settings_sha256";
+/// The warning about a file that is in the stage already with another unit, role or option.
+const IMPORTED_AGAIN: &str = "imported_again";
 /// Prefix of the placeholder name of an entity whose name is refused.
 pub const PLACEHOLDER_PREFIX: &str = "unnamed-";
 /// Warning code: a name holding a forbidden character.
@@ -292,8 +296,12 @@ fn io_bus_code(e: &IoError, from_reader: bool) -> (&'static str, &'static str) {
 const UNIT_HELP: &str = "the file does not say its unit of length. Give it as `unit`, for example `mm`";
 
 /// What to do about a second import of the same thing into the same stage.
-pub const REPEATED_IMPORT_HELP: &str = "To import it again, for example with another unit, undo that import first. \
-                                        To keep both, or when it can no longer be undone, import it into another stage";
+pub const REPEATED_IMPORT_HELP: &str = "It was imported with the same settings, so use that one. With another \
+                                        unit, role or option the file can be imported again; to have the same \
+                                        twice, import it into another stage";
+/// What to do with the first of two imports of one file.
+const REMOVE_FIRST: &str = "If the first was wrong, do not use it any more, or undo its import if nothing was made \
+                            from it";
 
 /// The most of an element's name that a sentence quotes.
 const MAX_NAME_IN_TEXT: usize = 80;
@@ -1647,11 +1655,20 @@ fn is_set(flag: Option<&AtomicBool>) -> bool {
     flag.is_some_and(|f| f.load(Ordering::SeqCst))
 }
 
-/// The ID of the entity at place `index` of the file `source`, imported into `stage`. It says what the
-/// element is and never how often or with which options it was imported: a second import of the same
-/// thing into the same stage is a conflict, not a silent copy or a replacement.
-pub fn entity_id(namespace: Uuid, source: &Digest, stage: &Uuid, index: u64) -> Result<Uuid, ImportError> {
+/// The ID of the entity at place `index` of the file `source`, imported into `stage`. A second import of
+/// the same thing into the same stage is a conflict, not a silent copy or a replacement. When the file is
+/// there with other settings, such as a wrong unit, `settings` ([`settings_digest`]) makes another ID.
+pub fn entity_id(
+    namespace: Uuid,
+    source: &Digest,
+    stage: &Uuid,
+    index: u64,
+    settings: Option<&Digest>,
+) -> Result<Uuid, ImportError> {
     let mut o = BTreeMap::new();
+    if let Some(settings) = settings {
+        o.insert("settings".to_string(), CValue::Str(settings.as_str().to_string()));
+    }
     o.insert("index".to_string(), CValue::U64(index));
     o.insert("kind".to_string(), CValue::Str(ENTITY_ID_KIND.to_string()));
     o.insert("source".to_string(), CValue::Str(source.as_str().to_string()));
@@ -1660,10 +1677,55 @@ pub fn entity_id(namespace: Uuid, source: &Digest, stage: &Uuid, index: u64) -> 
     Ok(fid_project::uuid_v5(&namespace, &bytes))
 }
 
+/// The digest of what decides how the content of a file is taken: the effective options, with the role,
+/// and the unit of its lengths.
+pub fn settings_digest(options: &CValue, unit: LengthUnit) -> Result<Digest, ImportError> {
+    let o = BTreeMap::from([
+        ("options".to_string(), options.clone()),
+        ("unit".to_string(), CValue::Str(unit.symbol().to_string())),
+    ]);
+    let bytes = fid_canon::to_canonical_bytes(&CValue::Obj(o)).map_err(|_| ImportError::Internal("settings"))?;
+    Ok(sha256_of(&bytes))
+}
+
+/// The [`settings_digest`] with which an element was imported. Older projects do not have it.
+fn settings_of(e: &fid_project::Element) -> Option<&str> {
+    let CValue::Obj(meta) = e.meta() else { return None };
+    let Some(CValue::Obj(marker)) = meta.get(PROVENANCE_META_KEY) else { return None };
+    if let Some(CValue::Str(s)) = marker.get(SETTINGS_META_KEY) {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+/// The IDs of the entities at `places` of a file. If the file is in the stage already with other settings,
+/// the entities get IDs of their own, and the first of those that are there is the second value.
+fn entity_ids<'a>(
+    env: &ImportEnv<'a>,
+    source: &Digest,
+    stage: &Uuid,
+    places: impl Iterator<Item = u64> + Clone,
+    settings: &Digest,
+) -> Result<(Vec<Uuid>, Option<&'a fid_project::Element>), ImportError> {
+    let all = |settings| {
+        places.clone().map(|i| entity_id(env.namespace, source, stage, i, settings)).collect::<Result<Vec<_>, _>>()
+    };
+    let there = |ids: &[Uuid]| ids.iter().find_map(|id| env.tree.element(id));
+    let (plain, own) = (all(None)?, all(Some(settings))?);
+    let (first, again) = (there(&plain), there(&own));
+    let other = |e: &fid_project::Element| settings_of(e).is_some_and(|s| s != settings.as_str());
+    if let Some(e) = again.or(first.filter(|e| !other(e))) {
+        return Err(ImportError::AlreadyImported { id: e.id(), name: e.name().as_untrusted_str().to_string() });
+    }
+    Ok(if first.is_some() { (own, first) } else { (plain, None) })
+}
+
 /// The provenance marker of an imported element's `meta` (see [`PROVENANCE_META_KEY`]). `file` is the
 /// name of the file, never with its folder, which can name a person or a customer.
-pub fn provenance_meta(evidence: &str, provenance_sha256: &Digest, file: Option<&str>) -> CValue {
+pub fn provenance_meta(evidence: &str, provenance_sha256: &Digest, settings: &Digest, file: Option<&str>) -> CValue {
     let mut marker = BTreeMap::new();
+    marker.insert(SETTINGS_META_KEY.to_string(), CValue::Str(settings.as_str().to_string()));
     marker.insert("claimed".to_string(), CValue::Bool(true));
     marker.insert("evidence".to_string(), CValue::Str(evidence.to_string()));
     marker.insert("provenance_sha256".to_string(), CValue::Str(provenance_sha256.as_str().to_string()));
@@ -1935,6 +1997,22 @@ fn prepare_with<R: Reader + ?Sized>(
     let provenance_value = fid_canon::parse_with_limits(&provenance.canonical_bytes()?, MAX_JSON_BYTES, MAX_JSON_DEPTH)
         .map_err(|_| ImportError::Internal("provenance does not read back"))?;
     let provenance_sha256 = provenance.digest()?;
+    let places: BTreeSet<u64> = entities.iter().map(|e| e.index).collect();
+    if places.len() != entities.len() {
+        return Err(ImportError::Internal("two entities at one place of the file"));
+    }
+    let settings = settings_digest(&options, length)?;
+    let (ids, first) = entity_ids(env, &digest.sha256(), &stage, entities.iter().map(|e| e.index), &settings)?;
+    if let Some(first) = first {
+        let code = Code::new(IMPORTED_AGAIN).map_err(|_| ImportError::Internal("warning code"))?;
+        let name: String = first.name().as_untrusted_str().chars().take(MAX_NAME_IN_TEXT).collect();
+        let said = format!(
+            "this file is in the project already, as \"{name}\" (element {}), imported with another unit, role or \
+             option. That one stays as it is, and this is a second one. {REMOVE_FIRST}",
+            first.id()
+        );
+        report.warn(&code, None, &UntrustedText::new(&said));
+    }
     let report = report.finish_import(format.clone(), location.clone(), dry_run);
     let report_sha256 = report_digest(&report)?;
     let payloads: Vec<Digest> = entities.iter().map(|e| e.payload).collect();
@@ -1946,14 +2024,6 @@ fn prepare_with<R: Reader + ?Sized>(
         Some(b) => b.put(&manifest)?,
         None => sha256_of(&manifest),
     };
-    let places: BTreeSet<u64> = entities.iter().map(|e| e.index).collect();
-    if places.len() != entities.len() {
-        return Err(ImportError::Internal("two entities at one place of the file"));
-    }
-    let ids = entities
-        .iter()
-        .map(|e| entity_id(env.namespace, &digest.sha256(), &stage, e.index))
-        .collect::<Result<Vec<_>, _>>()?;
     let event = ImportEvent {
         command: command.clone(),
         principal: auth.record_as,
@@ -1971,9 +2041,6 @@ fn prepare_with<R: Reader + ?Sized>(
         blob_manifest,
         blob_count: len64(payloads.len()),
     };
-    if let Some(e) = event.entities.iter().find_map(|id| env.tree.element(id)) {
-        return Err(ImportError::AlreadyImported { id: e.id(), name: e.name().as_untrusted_str().to_string() });
-    }
     // Every committed record must read back: check it now, on the bytes the journal keeps.
     let json = event.to_json()?;
     finished(env, budget.charge_alloc(len64(json.len()).saturating_mul(4), Position::byte(digest.bytes())))?;
@@ -1982,7 +2049,7 @@ fn prepare_with<R: Reader + ?Sized>(
         _ => return Err(ImportError::Internal("the record does not read back")),
     }
     drop(json);
-    let meta = provenance_meta(provenance.evidence().as_str(), &provenance_sha256, name.as_deref());
+    let meta = provenance_meta(provenance.evidence().as_str(), &provenance_sha256, &settings, name.as_deref());
     let mut events = entity_events(&env.tree.root(), &stage, &event.entities, &entities, &meta)?;
     drop(entities);
     events.push(event.tree_event());

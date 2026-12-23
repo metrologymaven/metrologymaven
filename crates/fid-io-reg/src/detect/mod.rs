@@ -211,16 +211,29 @@ pub enum Predicate {
     /// Binary STL size consistency: the prefix holds at least 84 bytes and the total length
     /// equals `84 + 50 * n`, where `n` is the little-endian `u32` at byte 80.
     StlBinarySize,
+    /// A ZIP archive with an entry in the prefix that is named as in a 3MF package: a `.model`, or
+    /// anything in `3D/` or in `Metadata/`, where slicers keep the pictures that they put in front of the
+    /// model. Office files, which are ZIP archives as well, have none of these.
+    ThreeMfPackage,
+}
+
+/// The names of the entries of a ZIP archive that start in `prefix`, from their local headers.
+fn zip_names(prefix: &[u8]) -> impl Iterator<Item = &[u8]> {
+    prefix.windows(30).enumerate().filter(|(_, header)| header.starts_with(b"PK\x03\x04")).filter_map(|(at, header)| {
+        let len = usize::from(u16::from_le_bytes([*header.get(26)?, *header.get(27)?]));
+        prefix.get(at + 30..)?.get(..len)
+    })
 }
 
 impl Predicate {
     /// Every predicate, in declaration order.
-    pub const ALL: &'static [Predicate] = &[Predicate::StlBinarySize];
+    pub const ALL: &'static [Predicate] = &[Predicate::StlBinarySize, Predicate::ThreeMfPackage];
 
     /// The stable wire name.
     pub fn as_str(self) -> &'static str {
         match self {
             Predicate::StlBinarySize => "stl_binary_size",
+            Predicate::ThreeMfPackage => "three_mf_package",
         }
     }
 
@@ -240,6 +253,13 @@ impl Predicate {
                 }
                 _ => false,
             },
+            Predicate::ThreeMfPackage => {
+                let ours = |name: &[u8]| {
+                    let name = name.to_ascii_lowercase();
+                    name.starts_with(b"3d/") || name.starts_with(b"metadata/") || name.ends_with(b".model")
+                };
+                prefix.starts_with(b"PK\x03\x04") && zip_names(prefix).any(ours)
+            }
         }
     }
 }
