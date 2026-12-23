@@ -143,6 +143,7 @@ pub(super) fn import(
             refused(e, file.and_then(|f| f.file.metadata().ok()).map(|m| m.len()))
         }
     })?;
+    super::blind::refuse(&plan)?;
     staged(view, &plan, &blobs)
 }
 

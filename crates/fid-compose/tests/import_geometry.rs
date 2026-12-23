@@ -783,42 +783,53 @@ fn a_body_without_one_of_its_faces_is_not_a_nominal() {
     fs::remove_dir_all(base).unwrap();
 }
 
-/// No closest point can be found on one face of this body, whose surface has a crease inside. The import
-/// names the face and offers no comparison, and one that is tried is refused.
-#[test]
-fn a_face_that_cannot_be_compared_with_is_named_and_never_compared_with() {
-    let base = start("import-undecided");
-    let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "brep/occt/revolve.stp"))]);
-    let named = |w: &&V| text_at(w, &["code"]).as_deref() == Some("face_not_comparable");
-    assert_eq!(list(&made, "warnings").iter().filter(named).count(), 1, "{made:?}");
-    let V::Obj(body) = &list(&made, "created")[0] else { panic!("{made:?}") };
-    assert_eq!(body.get("comparable"), Some(&V::Bool(false)));
-    let nominal = imported(&made);
-    // Two small squares on opposite sides of the body.
-    let mut points: Vec<Point> = Vec::new();
-    let mut triangles: Vec<[usize; 3]> = Vec::new();
-    for x in [25.0, -25.0] {
-        let a = points.len();
-        points.extend([[x, -1.0, -1.0], [x, 1.0, -1.0], [x, 1.0, 1.0], [x, -1.0, 1.0]]);
-        triangles.extend([[a, a + 1, a + 2], [a, a + 2, a + 3]]);
+/// The bodies of several STEP files in one file.
+fn together(files: &[&str]) -> String {
+    let mut data = String::new();
+    let mut around = None;
+    for (i, file) in files.iter().enumerate() {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/cad/step").join(file);
+        let text = fs::read_to_string(from).unwrap();
+        let (head, rest) = text.split_once("DATA;").unwrap();
+        let (part, tail) = rest.split_once("ENDSEC;").unwrap();
+        let mut numbers = part.split('#');
+        data.push_str(numbers.next().unwrap());
+        for n in numbers {
+            let digits = n.find(|c: char| !c.is_ascii_digit()).unwrap();
+            data.push_str(&format!("#{}{}", n[..digits].parse::<usize>().unwrap() + i * 1_000_000, &n[digits..]));
+        }
+        around.get_or_insert((head.to_string(), tail.to_string()));
     }
-    fs::write(base.join("in/sides.ply"), ply(&points, &triangles)).unwrap();
-    let mm = ("unit", s("mm"));
-    let actual = imported(&commit(&base, "import.mesh_ply@1", &[("source", s("root:src/sides.ply")), mm.clone()]));
-    let (still, triangles) = block(SIZE, 1);
-    fs::write(base.join("in/still.stl"), stl(&still, &triangles)).unwrap();
-    let still = commit(&base, "import.mesh_stl@1", &[("source", s("root:src/still.stl")), mm]);
-    let alignment = align(&base, &imported(&still));
-    let params = [
-        ("actual", s(&actual)),
-        ("nominal", s(&nominal)),
-        ("alignment", s(&alignment)),
-        ("method", s("shortest")),
-        ("max_distance", V::Num(0.05)),
-        ("max_angle", V::Num(90.0)),
-    ];
-    let answer = call(&base, "compare.surface_cad@1", &params);
-    assert_eq!(answer.outcome, Outcome::Failed, "{answer:?}");
+    let (head, tail) = around.unwrap();
+    format!("{head}DATA;{data}ENDSEC;{tail}")
+}
+
+/// No closest point can be found on one face of these bodies, whose surface has a crease inside. A stored body
+/// does not keep which face that is, so that the whole file is refused, whichever way it comes in.
+#[test]
+fn a_file_with_a_face_that_cannot_be_compared_with_is_not_imported() {
+    let base = start("import-undecided");
+    step_fixture(&base, "brep/occt/revolve.stp");
+    let three = ["brep/occt/box.stp", "brep/occt/revolve.stp", "brep/occt/ellipse_prism.stp"];
+    fs::write(base.join("in/three.stp"), together(&three)).unwrap();
+    fs::write(base.join("in/sound.stp"), together(&["brep/occt/box.stp", "brep/occt/bracket.stp"])).unwrap();
+    let before = journal_headers(&base.join("p")).len();
+    for command in ["import.cad_step@1", "import.file@1"] {
+        for dry_run in [true, false] {
+            for (file, more) in [("revolve", false), ("three", true)] {
+                let params = [("source", s(&format!("root:src/{file}.stp"))), ("dry_run", V::Bool(dry_run))];
+                let said = refusal(call(&base, command, &params));
+                for part in ["face_not_comparable: body #", "of its faces", "(#", "as a mesh", "Nothing of the file"] {
+                    assert!(said.contains(part), "{command} {file} {dry_run}: {part}: {said}");
+                }
+                assert_eq!(said.contains("The same is true of body #"), more, "{command} {file}: {said}");
+            }
+        }
+    }
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+    // The bodies that share a file with it are sound.
+    let made = commit(&base, "import.cad_step@1", &[("source", s("root:src/sound.stp"))]);
+    assert_eq!(created(&made, "geo.").len(), 2, "{made:?}");
     fs::remove_dir_all(base).unwrap();
 }
 

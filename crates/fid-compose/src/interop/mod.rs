@@ -1,6 +1,7 @@
 //! Adapters from approved bus capabilities to IO.REG. Readers prepare against
 //! the active head; only the staged journal hook changes the tree. Writers
 //! provide PreparedFile so a failed commit never publishes a destination.
+mod blind;
 mod files;
 pub(crate) mod formats;
 mod forms;
