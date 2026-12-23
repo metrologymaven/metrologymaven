@@ -1,5 +1,0 @@
-use fid_geo_cad::*; use fid_io_reg::{Budget, LimitRequest, Principal}; use fid_io_step::*;
-fn main(){ for p in std::env::args().skip(1){ let t=std::time::Instant::now(); let f=parse(&std::fs::read(&p).unwrap()).unwrap(); let h=resolve_header(&f,&HeaderOptions::default()).unwrap(); let mut bg=Budget::new(Principal::Script,&LimitRequest::default()).unwrap();
- let g=build_bodies(&f,&h,&BrepOptions::default(),&|_|[0;16],&mut bg,&||false).unwrap(); println!("{p} {} ms",t.elapsed().as_millis());
- for b in &g.bodies { let bd=&b.body; println!(" {:?} faces {} extent {:?}",b.kind,bd.faces().len(),b.extent_m); let p=derive_pcurves(bd,DEFAULT_TOL_M).unwrap(); let e=tessellate_edges(bd,&p,&EdgeTessParams::new(2e-5,0.15).unwrap()).unwrap(); let mut n=0; let mut un=0;
- for f in bd.faces(){ let Some(EntityIx::Face(ix))=bd.lookup(f.id()) else {continue}; if TrimIndex::build(bd,&p,ix).map_or(true,|t|t.undecidable().is_some()){un+=1;} if mesh_face(bd,&p,&e,ix,&FaceMeshParams::new(2e-5).unwrap()).is_err(){n+=1;} } println!(" unmeshed {n} undecidable {un}"); } } }

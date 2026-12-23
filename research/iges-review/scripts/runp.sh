@@ -1,1 +1,0 @@
-for n in $(ls pts); do for m in MM000 INCH100; do echo "$n $m"; done; done | xargs -P 3 -L 1 bash -c 'timeout 90 /home/user/mm-review-target/debug/p igs/$0-$1.igs pts/$0 2>&1 | cut -c1-700 || echo "TIMEOUT/ERR $0 $1"' > pres.txt
