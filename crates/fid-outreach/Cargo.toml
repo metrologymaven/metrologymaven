@@ -37,6 +37,10 @@ tempfile = "3"
 url = "2"
 fid-canon = { path = "../fid-canon" }
 fid-types = { path = "../fid-types" }
+# Finished video files (OUTR.CONTENT.VIDEO.REC-010): their form and the reduced comparison. png reads the
+# small pictures of the frames.
+fid-capture-video = { path = "../fid-capture-video" }
+png = "0.18"
 sha2 = "0.10"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
