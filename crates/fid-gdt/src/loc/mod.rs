@@ -47,7 +47,7 @@ use crate::chars::spec::SpecError;
 use crate::decide::{readable, DecideError};
 use crate::dim::linear::{echo, hex, is_id, obj, LinearStore};
 use crate::dmt_flow::status::Purpose;
-use crate::drf::build::{build_for, BuildError, BuildInputs, BuildRequest, DrfStore};
+use crate::drf::build::{axes_said, build_for, rounded, vector_said, BuildError, BuildInputs, BuildRequest, DrfStore};
 use crate::evidence::{enough, Spread, TooFew, SAME_PLACE};
 use crate::requirement::{located, material_sizes, Located, Zone};
 use crate::resolve::{resolve_chain, CharacteristicRef, CommandError, CHAR_SCHEMA};
@@ -357,6 +357,10 @@ pub struct Computed {
     /// Several planes fit the points of the only datum equally well: the least and the greatest value in metres
     /// over them. The value of the payload is that of one of them.
     pub other_datums: Option<[f64; 2]>,
+    /// The middle of the axis in the coordinates of the frame, across from the true position (position only).
+    pub axis_at: Option<V3>,
+    /// Which sign of the true position to look at again ([`sign_hint`]).
+    pub sign_hint: Option<String>,
 }
 
 /// Values that are no further apart (m) are not worth a word.
@@ -499,11 +503,55 @@ impl Evaluated {
             ("tolerance", readable_mm(p.stated + p.bonus.unwrap_or(0.0))),
         ]);
         fields.extend(p.bonus.map(|b| ("bonus", readable_mm(b))));
+        let mm = |v: V3| obj([("mm", CValue::Arr(v.map(|x| CValue::Num(x * 1e3 + 0.0)).to_vec()))]);
+        if let Frame::Drf(m) = &self.computed.frame {
+            let drf = &m.transform_used;
+            fields.push(("frame_axes", CValue::Str(axes_said(drf.axes(), drf.origin(), drf.free()))));
+        }
+        fields.extend(self.computed.axis_at.map(|v| ("axis_at", mm(v))));
+        fields.extend(self.computed.sign_hint.as_deref().map(|h| ("sign_hint", text(h))));
         if let Some(d) = p.dev_drf {
-            fields.push(("deviation", obj([("mm", CValue::Arr(d.map(|x| CValue::Num(x * 1e3 + 0.0)).to_vec()))])));
+            fields.push(("deviation", mm(d)));
         }
         CValue::Obj(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
     }
+}
+
+/// What is said if the true position has the sign of a coordinate the other way round than the frame: the value
+/// `found` is over the tolerance, and with other signs of the coordinates it would be a tenth of it or less. This
+/// changes nothing. `value` gives the value at a true position in millimetres.
+fn sign_hint(at_mm: V3, found: f64, limit: f64, axes: [V3; 3], value: impl Fn(V3) -> Option<f64>) -> Option<String> {
+    if found <= limit {
+        return None;
+    }
+    let mut best: Option<(f64, [bool; 3])> = None;
+    // Those that turn one sign come first, and one that turns more has to be better by more than rounding, which a
+    // coordinate along the axis never is.
+    for turned in [0b001u8, 0b010, 0b100, 0b011, 0b101, 0b110, 0b111] {
+        let turned = [0, 1, 2].map(|i| turned & (1 << i) != 0);
+        if (0..3).any(|i| turned[i] && at_mm[i] == 0.0) {
+            continue;
+        }
+        let Some(v) = value([0, 1, 2].map(|i| if turned[i] { -at_mm[i] } else { at_mm[i] })) else { continue };
+        if v <= 0.1 * found && best.is_none_or(|(b, _)| v < b - ONE_DATUM) {
+            best = Some((v, turned));
+        }
+    }
+    let (v, turned) = best?;
+    let of = |i: usize| ["x", "y", "z"][i];
+    let which: Vec<usize> = (0..3).filter(|i| turned[*i]).collect();
+    let instead: Vec<String> = which.iter().map(|&i| format!("{} = {} mm", of(i), rounded(-at_mm[i]))).collect();
+    let points: Vec<String> = which
+        .iter()
+        .map(|&i| format!("the axis {} of the frame points along {}", of(i), vector_said(axes[i])))
+        .collect();
+    Some(format!(
+        "With {} the value would be {} mm: in the coordinates of the project {}. Nothing was changed. Compare the signs \
+         of the true position with the drawing, and the directions that the datums were defined with.",
+        instead.join(" and "),
+        rounded(v * 1e3),
+        points.join(" and ")
+    ))
 }
 
 /// `1/|v| v`.
@@ -885,13 +933,22 @@ fn compute(
         bonus: None,
     };
     let mut other_datums = None;
+    let mut axis_at = None;
+    let mut mirrored = None;
     let zone;
     if let (Check::Position, Some(at)) = (check, req.true_position_mm) {
         let (Zone::Diametrical, Some((element, _))) = (asked.zone, &axis) else {
             return Err(EvalError::ZoneShape { hint: "only the position of an axis in a cylinder is evaluated" });
         };
-        let nominal = TruePosition { point: at.map(|x| x * 1e-3), direction: Some(direction) };
-        let value = position_rfs(element, &nominal, PosZone::Cylinder, drf, &ExactPose)?;
+        let value_at = |mm: V3| {
+            let nominal = TruePosition { point: mm.map(|x| x * 1e-3), direction: Some(direction) };
+            position_rfs(element, &nominal, PosZone::Cylinder, drf, &ExactPose)
+        };
+        let value = value_at(at)?;
+        axis_at = Some([0, 1, 2].map(|i| at[i] * 1e-3 + value.deviation[i]));
+        mirrored = Some(move |limit: f64| {
+            sign_hint(at, value.value_m, limit, drf.axes(), |mm| value_at(mm).ok().map(|v| v.value_m))
+        });
         payload.value_si = value.value_m;
         payload.dev_drf = Some(value.deviation);
         payload.dir_dev_rad = value.direction_rad;
@@ -941,8 +998,10 @@ fn compute(
         flags.extend(record.flags.iter().map(|f| f.as_str()));
         added = Some(record);
     }
+    let sign_hint = mirrored.and_then(|f| f(payload.stated + payload.bonus.unwrap_or(0.0)));
     let mobility = datum_mobility(built.id.as_str(), drf, drf, Envelope::Pose, None, None)?;
-    Ok(Computed { payload, frame: Frame::Drf(mobility), zone, bonus: added, flags, other_datums })
+    let frame = Frame::Drf(mobility);
+    Ok(Computed { payload, frame, zone, bonus: added, flags, other_datums, axis_at, sign_hint })
 }
 
 /// Commits the `ResultRecord` of an evaluation with its journal entry hash.
@@ -963,6 +1022,27 @@ pub fn commit(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Only a sign that makes the value small is named, with the fewest signs that do, and never for a good value.
+    #[test]
+    fn a_wrong_sign_is_named_and_nothing_else() {
+        let axes = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+        // A hole along z at (30, -20) mm: the coordinate z does not count.
+        let value = |at: V3| {
+            let (dx, dy) = (at[0] - 30.03, at[1] + 20.04);
+            Some(2e-3 * (dx * dx + dy * dy).sqrt())
+        };
+        let hint = |at: V3| sign_hint(at, value(at).unwrap(), 0.08e-3, axes, value);
+        let said = hint([30.0, 20.0, 5.0]).unwrap();
+        assert!(said.starts_with("With y = -20 mm the value would be 0.1 mm: "), "{said}");
+        assert!(said.contains("the axis y of the frame points along (0, -1, 0). Nothing was changed."), "{said}");
+        let said = hint([-30.0, 20.0, 0.0]).unwrap();
+        assert!(said.starts_with("With x = 30 mm and y = -20 mm the value would be 0.1 mm: "), "{said}");
+        // The right place, one that no sign brings near, and a value within its tolerance.
+        assert_eq!(hint([30.0, -20.0, 0.0]), None);
+        assert_eq!(hint([30.0, 25.0, 0.0]), None);
+        assert_eq!(sign_hint([30.0, 20.0, 0.0], 0.05, 0.1, axes, value), None);
+    }
 
     /// The basic angle is exact and the stated direction only says which way.
     #[test]

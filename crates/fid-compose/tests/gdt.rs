@@ -819,6 +819,28 @@ fn orientation_and_position_in_the_datum_frame() {
         let CValue::Num(got) = got else { panic!() };
         assert!((got - want).abs() < 1e-9, "{got} is not {want}");
     }
+    // The outside of face B points along -y of the part, so the frame does too. With the dimension of the drawing as the
+    // project has it, the answer says where the axis is and where y points.
+    let CValue::Arr(place) = member(&result, &["axis_at", "mm"]) else { panic!() };
+    for (got, want) in place.iter().zip([30.036, -20.048]) {
+        let CValue::Num(got) = got else { panic!() };
+        assert!((got - want).abs() < 1e-9, "{got} is not {want}");
+    }
+    let axes = id(&result, "frame_axes");
+    // The part stands turned in the project, by the 3-4-5 triangle of `world`.
+    let end = "points along (0.6, 0.8, 0), y along (0.8, -0.6, 0) and z along (0, 0, -1); its origin is at (500, -250, 125) mm.";
+    assert!(axes.ends_with(end), "{axes}");
+    let has_hint = |v: &CValue| matches!(v, CValue::Obj(o) if o.contains_key("sign_hint"));
+    assert!(!has_hint(&result));
+    // With the sign that the drawing has the value is 80 mm, and the answer names the sign without using it.
+    let mut wrong = params(&rfs);
+    wrong[3] = at([30.0, 20.0, 0.0]);
+    let result = ok(&mut t, "check.eval_position@1", &wrong);
+    measured(&result, 2.0 * f64::hypot(0.036, 40.048), "mm");
+    payload_is_valid(&result);
+    let hint = id(&result, "sign_hint");
+    assert!(hint.starts_with("With y = -20 mm the value would be 0.12 mm: "), "{hint}");
+    measured(&ok(&mut t, "check.eval_position@1", &params(&rfs)), 0.120, "mm");
     axis_open(&mut t, &rfs, 0.100);
 
     // At maximum material the hole is 0.020 mm larger than its smallest size, which is the bonus:

@@ -188,7 +188,7 @@ fn command_def(check: Check) -> Result<CommandDef, DefError> {
     let mut required = vec!["char", "points", "run"];
     match check {
         Check::Position => {
-            params.push(("true_position", place("A point of the true axis in the axes of the datum reference frame (gdt.build_drf shows them), which are the basic dimensions.")));
+            params.push(("true_position", place("A point of the true axis in the axes of the datum reference frame, which are the basic dimensions. An axis of the frame can point the other way than that of the project: the answer says where they point (frame_axes) and where the measured axis is (axis_at).")));
             required.push("true_position");
         }
         Check::Angularity => {
@@ -198,6 +198,7 @@ fn command_def(check: Check) -> Result<CommandDef, DefError> {
         Check::Parallelism | Check::Perpendicularity => {}
     }
     let result = vec![
+        ("axis_at", place("Where the middle of the measured axis is in the axes of the frame, across from the true position.")),
         ("bonus", measured_schema(&["object"], &["mm"])),
         ("branch", one_of(&["agent", "working"])),
         ("chain", ty("object")),
@@ -209,6 +210,7 @@ fn command_def(check: Check) -> Result<CommandDef, DefError> {
         ("evaluation_basis", one_of(&["POINTS"])),
         ("flags", obj([("items", ty("string")), ("type", text("array"))])),
         ("frame", one_of(&["drf"])),
+        ("frame_axes", obj([("description", text(crate::drf::build::command::FRAME_AXES)), ("type", text("string"))])),
         ("input_digests", obj([("items", ty("string")), ("type", text("array"))])),
         ("interpretation", ty("string")),
         ("label", ty("string")),
@@ -216,12 +218,17 @@ fn command_def(check: Check) -> Result<CommandDef, DefError> {
         ("points", ty("string")),
         ("run", ty("string")),
         ("schema", one_of(&[RESULT_SCHEMA])),
+        ("sign_hint", obj([("description", text("Only when the value is over the tolerance and would be small with another sign of one or more coordinates of the true position: which ones, and why that can be. Nothing was changed.")), ("type", text("string"))])),
         ("tolerance", measured_schema(&["object"], &["mm"])),
         ("unit", one_of(&[UNIT])),
         ("value_si", obj([("pattern", text("^0x[0-9a-f]{16}$")), ("type", text("string"))])),
         ("zone", ty("object")),
     ];
-    let always: Vec<&str> = result.iter().map(|(k, _)| *k).filter(|k| !["bonus", "deviation"].contains(k)).collect();
+    let always: Vec<&str> = result
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| !["axis_at", "bonus", "deviation", "sign_hint"].contains(k))
+        .collect();
     let (title, description, evaluation) = match check {
         Check::Parallelism => ("Evaluate parallelism", "Evaluates the parallelism of a surface or an axis in the datum reference frame of its characteristic.", ORIENT_ALG),
         Check::Perpendicularity => ("Evaluate perpendicularity", "Evaluates the perpendicularity of a surface or an axis in the datum reference frame of its characteristic.", ORIENT_ALG),

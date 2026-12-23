@@ -558,6 +558,7 @@ pub struct Built {
     doc: CValue,
     bytes: Vec<u8>,
     event: Option<DrfEvent>,
+    axes_said: String,
 }
 
 impl Built {
@@ -585,12 +586,13 @@ impl Built {
     pub fn event(&self) -> Option<&DrfEvent> {
         self.event.as_ref()
     }
-    /// The `--json` / MCP result: `{branch, drf, dry_run, id, label}`.
+    /// The `--json` / MCP result: `{branch, drf, dry_run, frame_axes, id, label}`.
     pub fn to_cvalue(&self) -> CValue {
         let mut m = BTreeMap::new();
         m.insert("branch".to_owned(), s(self.branch.as_str()));
         m.insert("drf".to_owned(), self.doc.clone());
         m.insert("dry_run".to_owned(), CValue::Bool(self.dry_run));
+        m.insert("frame_axes".to_owned(), s(&self.axes_said));
         m.insert("id".to_owned(), s(self.id.as_str()));
         m.insert("label".to_owned(), s(self.label()));
         CValue::Obj(m)
@@ -615,6 +617,33 @@ pub fn drf_label(bytes: &[u8]) -> &'static str {
 
 fn s(v: &str) -> CValue {
     CValue::Str(v.to_owned())
+}
+
+/// To four places, for a person; never a zero with a sign.
+pub(crate) fn rounded(x: f64) -> f64 {
+    (x * 1e4).round() / 1e4 + 0.0
+}
+
+/// `(x, y, z)`, [`rounded`].
+pub(crate) fn vector_said(v: [f64; 3]) -> String {
+    let [x, y, z] = v.map(rounded);
+    format!("({x}, {y}, {z})")
+}
+
+/// Where the axes of a frame point in the coordinates of the project, for a person who gives basic dimensions, and what
+/// the datums leave open.
+pub(crate) fn axes_said(axes: [[f64; 3]; 3], origin: [f64; 3], free: DofSet) -> String {
+    let [x, y, z] = axes.map(vector_said);
+    let mut said = format!(
+        "In the coordinates of the project the axis x of the datum reference frame points along {x}, y along {y} and z \
+         along {z}; its origin is at {} mm.",
+        vector_said(origin.map(|x| x * 1e3))
+    );
+    if !free.is_empty() {
+        let names: Vec<&str> = free.dofs().into_iter().map(Dof::name).collect();
+        said.push_str(&format!(" The datums do not fix {}, so there the program chose it.", names.join(", ")));
+    }
+    said
 }
 
 /// `0x` + 16 lowercase hex digits of the bits.
@@ -914,15 +943,16 @@ pub(crate) fn build_for(
     let id = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
     let branch = Branch::for_principal(principal);
     store.room(branch, id.as_str())?;
+    let axes_said = axes_said(drf.axes(), drf.origin(), drf.free());
     if dry_run {
-        return Ok(Built { id, branch, dry_run, doc, bytes, event: None });
+        return Ok(Built { id, branch, dry_run, doc, bytes, event: None, axes_said });
     }
     let refs_text: Vec<String> = refs.iter().map(DatumRef::text).collect();
     let digests: Vec<(String, Digest)> =
         defs.iter().zip(&measured).map(|(d, m)| (d.feature_ref().as_str().to_owned(), m.digest)).collect();
     let event = DrfEvent::new(principal, char, refs_text, digests, doc.clone(), id, block.pin);
     store.put(branch, id.as_str().to_owned(), bytes.clone());
-    Ok(Built { id, branch, dry_run, doc, bytes, event: Some(event) })
+    Ok(Built { id, branch, dry_run, doc, bytes, event: Some(event), axes_said })
 }
 
 /// `gdt.get_drf@1` (R0): the stored canonical bytes of DRF `id` as `principal` sees it,

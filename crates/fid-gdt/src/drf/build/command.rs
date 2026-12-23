@@ -195,6 +195,9 @@ pub fn invoke_cli(
     }
 }
 
+/// What the field `frame_axes` of a result is.
+pub(crate) const FRAME_AXES: &str = "Where the axes and the origin of the frame are in the coordinates of the project.";
+
 fn text(s: &str) -> CValue {
     CValue::Str(s.to_owned())
 }
@@ -476,11 +479,12 @@ pub fn build_command_def() -> Result<CommandDef, DefError> {
         (
             "result_schema",
             closed(
-                &["branch", "drf", "dry_run", "id", "label"],
+                &["branch", "drf", "dry_run", "frame_axes", "id", "label"],
                 obj([
                     ("branch", obj([("type", text("string")), ("enum", strs(&["agent", "working"]))])),
                     ("drf", drf_schema()),
                     ("dry_run", typed("boolean")),
+                    ("frame_axes", obj([("description", text(FRAME_AXES)), ("type", text("string"))])),
                     ("id", pattern(fid_types::Digest::PATTERN)),
                     (
                         "label",
