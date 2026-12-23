@@ -948,7 +948,15 @@ fn commands_on_clouds_and_meshes_replay_from_their_entries() {
     let normals = first(l.run("cloud.estimate_normals@1", &[of.clone(), ("k", n(8.0))]));
     scans[0] = normals.clone();
     let accept = ("accept_not_converged", Bool(true));
-    l.run("cloud.register_global@1", &[("scans", Arr(scans)), ("max_corr_distance", n(0.002)), accept]);
+    let pair = [("fixed", scans[0].clone()), ("moving", scans[1].clone()), accept.clone()];
+    l.run("cloud.register_pair@1", &pair);
+    let global = l.run("cloud.register_global@1", &[("scans", Arr(scans)), ("max_corr_distance", n(0.002)), accept]);
+    let Obj(global) = global else { panic!() };
+    let Arr(made) = &global["outputs"] else { panic!() };
+    let made = made.iter().map(|o| s(&text_at(o, &["element"]).unwrap())).collect();
+    let mut of_scans = vec![("scans", Arr(made)), ("resolution", n(0.001)), ("max_gap", n(0.002))];
+    of_scans.extend([("overlap_distance", n(0.0005)), ("rule", s("local_noise"))]);
+    l.run("mesh.polygonize_scans@1", &of_scans);
     let up = [("cloud", normals), ("mode", s("sensor_origin")), ("origin", nums(&[0.0, 0.0, 1.0]))];
     let normals = first(l.run("cloud.orient_normals@1", &up));
     let fine = [("cloud", normals), ("resolution", n(0.001)), ("max_gap", n(0.002))];
@@ -968,6 +976,93 @@ fn commands_on_clouds_and_meshes_replay_from_their_entries() {
     l.run("view.set_colormap@1", &[("field", field), ("spec", spec)]);
     assert_eq!(check(&lab), BTreeMap::new());
     fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// Everything else that is done with a mesh or a cloud: cuts, selections, repairs, sections and wall thickness.
+#[test]
+fn commands_that_change_meshes_and_measure_them_replay_from_their_entries() {
+    let mut lab = Lab::new("replay-mesh");
+    lab.fixture("io/mesh/tmf/cube_mm.3mf", "cube.3mf");
+    let l = &mut lab;
+    let first = |v: CValue| {
+        let Obj(o) = v else { panic!() };
+        let Arr(a) = &o["outputs"] else { panic!("{o:?}") };
+        s(&text_at(&a[0], &["element"]).unwrap())
+    };
+    let n = Num;
+    let mm = |v: f64| Num(v / 1000.0);
+    let at = |v: [f64; 3]| Arr(v.map(mm).to_vec());
+    let dir = |v: [f64; 3]| nums(&v);
+    // A cube of 1 mm.
+    let cube = s(&made_by_import(l, "root:src/cube.3mf"));
+    let of = ("mesh", cube.clone());
+    let fine = first(l.run("mesh.refine@1", &[of.clone(), ("max_edge", mm(0.2))]));
+    let fine_of = ("mesh", fine.clone());
+    l.run("mesh.thin@1", &[fine_of.clone(), ("max_deviation", mm(0.01))]);
+    l.run("mesh.invert_normals@1", &[of.clone()]);
+    l.run("mesh.merge_meshes@1", &[("meshes", Arr(vec![cube.clone(), fine.clone()]))]);
+    let half = [("normal", dir([0.0, 0.0, 1.0])), ("point", at([0.0, 0.0, 0.5]))];
+    let open = first(l.run("mesh.cut_plane@1", &[&[fine_of.clone(), ("side", s("positive"))][..], &half].concat()));
+    l.run("mesh.clip_halfspace@1", &[&[fine_of.clone()][..], &half].concat());
+    l.run("mesh.clip_box@1", &[fine_of.clone(), ("min", at([-1.0, -1.0, -1.0])), ("max", at([0.5, 0.5, 0.5]))]);
+    let line = [[0.2, 0.2, 1.0], [0.8, 0.2, 1.0], [0.8, 0.8, 1.0], [0.2, 0.8, 1.0], [0.2, 0.2, 1.0]].concat();
+    let line = ("polyline", Arr(line.into_iter().map(mm).collect()));
+    l.run("mesh.cut_curve@1", &[fine_of.clone(), line, ("direction", dir([0.0, 0.0, -1.0])), ("side", s("inside"))]);
+    l.run("mesh.close@1", &[("mesh", open.clone())]);
+    l.run("mesh.repair@1", &[("mesh", open)]);
+    let patch = [fine_of.clone(), ("seed_triangle", n(0.0)), ("max_dihedral", n(0.3))];
+    let face = first(l.run("mesh.select_patch@1", &patch));
+    l.run("mesh.select_curvature@1", &[fine_of.clone(), ("min", s("-1")), ("max", s("1"))]);
+    let near = [fine_of.clone(), ("reference", cube.clone()), ("distance", mm(0.1))];
+    let near = first(l.run("mesh.select_on_surface@1", &near));
+    let seen = [("direction", dir([0.0, 0.0, -1.0])), ("projection", s("orthographic")), ("selection", near)];
+    l.run("mesh.select_visible@1", &[&[fine_of.clone()][..], &seen].concat());
+    let picked = [fine_of.clone(), ("selection", face)];
+    l.run("mesh.cut_selection@1", &[&picked[..], &[("mode", s("remove"))]].concat());
+    l.run("mesh.delete_selection@1", &picked);
+    l.run("mesh.isolate_selection@1", &picked);
+
+    let wall = [("source", fine.clone()), ("max_thickness", mm(5.0))];
+    let field = first(l.run("compare.thickness_wall@1", &wall));
+    l.run("compare.thickness_stats@1", &[("field", field.clone()), ("min", mm(0.9)), ("max", mm(1.1))]);
+    let ends = [("field", field.clone()), ("count", n(1.0)), ("separation", mm(0.5))];
+    let ends = first(l.run("compare.extreme_search@1", &ends));
+    l.run("compare.point_add_labels_extremes@1", &[("extremes", ends)]);
+    l.run("compare.point_add_label@1", &[("source", field), ("at", at([0.5, 0.5, 1.0]))]);
+    let cut = ("definition", s("single:z=0.5mm"));
+    let section = [("actual", fine), ("nominal", cube), cut.clone()];
+    let section = first(l.run("compare.section_create@1", &section));
+    l.run("compare.section_compare@1", &[("section", section), ("spacing", mm(0.1)), ("max_distance", mm(0.5))]);
+
+    // A ring of points at the height of the section, for a slice and a circle through it.
+    let ring = |shift: f64| -> Vec<[f64; 3]> {
+        let turn = |i: i32| f64::from(i) * std::f64::consts::TAU / 48.0;
+        let height = |i: i32| 0.0005 + 0.00005 * f64::from(i % 3 - 1);
+        (0..144).map(|i| [shift + 0.01 * turn(i).cos(), 0.01 * turn(i).sin(), height(i)]).collect()
+    };
+    let clouds = [s(&l.points("ring", &ring(0.0))), s(&l.points("ring 2", &ring(0.0001)))];
+    let both = ("clouds", Arr(clouds.to_vec()));
+    l.run("cloud.group_clouds@1", &[both.clone(), ("name", s("Both"))]);
+    l.run("cloud.merge_clouds@1", &[both]);
+    l.run("cloud.split_cloud@1", &[("cloud", clouds[0].clone()), ("by", s("grid")), ("cell", mm(10.0))]);
+    let slice = [("cloud", clouds[0].clone()), cut, ("thickness", mm(0.5))];
+    let slice = first(l.run("compare.section_slice_cloud@1", &slice));
+    l.run("compare.section_fit_slice@1", &[("slice", slice), ("fit", s("fit.ls_circle2"))]);
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// The mesh that an import of `source` made.
+fn made_by_import(l: &mut Lab, source: &str) -> String {
+    let ids = |l: &Lab| -> BTreeSet<String> {
+        let listed = send(&mut open(&l.base), "project.list_elements@1", obj(&[]));
+        let Some(Obj(o)) = listed.result else { panic!() };
+        let Arr(all) = &o["elements"] else { panic!() };
+        all.iter().map(|e| text_at(e, &["id"]).unwrap()).collect()
+    };
+    let before = ids(l);
+    l.run("import.mesh_3mf@1", &[("source", s(source))]);
+    ids(l).difference(&before).next().unwrap().clone()
 }
 
 /// An import puts the name of its file and, in its report, the number of hard links in its event.
@@ -1152,6 +1247,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("geo.assign_group@1", NO_CAD),
     ("geo.assign_layer@1", NO_CAD),
     ("compare.surface_cad@1", NO_CAD),
+    ("compare.thickness_material@1", NO_CAD),
     ("report.set_header_ppap@1", "it needs the revisions of parts, which `fid` supplies to no project"),
     ("agent.attach_brief@1", NOBODY_LOOKED),
     ("journal.accept_loss@1", "it tells what the project lacked when it ran, which no later one can show"),
@@ -1176,38 +1272,6 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("script.release@1", PROGRAMS),
     ("script.unregister@1", PROGRAMS),
     ("view.reject_proposal@1", NOBODY_LOOKED),
-    ("mesh.invert_normals@1", NOBODY_LOOKED),
-    ("compare.section_create@1", NOBODY_LOOKED),
-    ("compare.section_compare@1", NOBODY_LOOKED),
-    ("compare.section_slice_cloud@1", NOBODY_LOOKED),
-    ("compare.section_fit_slice@1", NOBODY_LOOKED),
-    ("compare.thickness_wall@1", NOBODY_LOOKED),
-    ("compare.thickness_material@1", NOBODY_LOOKED),
-    ("compare.thickness_stats@1", NOBODY_LOOKED),
-    ("compare.extreme_search@1", NOBODY_LOOKED),
-    ("compare.point_add_label@1", NOBODY_LOOKED),
-    ("compare.point_add_labels_extremes@1", NOBODY_LOOKED),
-    ("mesh.cut_plane@1", NOBODY_LOOKED),
-    ("mesh.clip_halfspace@1", NOBODY_LOOKED),
-    ("mesh.clip_box@1", NOBODY_LOOKED),
-    ("mesh.merge_meshes@1", NOBODY_LOOKED),
-    ("mesh.cut_curve@1", NOBODY_LOOKED),
-    ("mesh.cut_selection@1", NOBODY_LOOKED),
-    ("mesh.select_patch@1", NOBODY_LOOKED),
-    ("mesh.select_curvature@1", NOBODY_LOOKED),
-    ("mesh.select_on_surface@1", NOBODY_LOOKED),
-    ("mesh.select_visible@1", NOBODY_LOOKED),
-    ("mesh.delete_selection@1", NOBODY_LOOKED),
-    ("mesh.isolate_selection@1", NOBODY_LOOKED),
-    ("mesh.thin@1", NOBODY_LOOKED),
-    ("mesh.refine@1", NOBODY_LOOKED),
-    ("mesh.repair@1", NOBODY_LOOKED),
-    ("mesh.close@1", NOBODY_LOOKED),
-    ("cloud.group_clouds@1", NOBODY_LOOKED),
-    ("cloud.split_cloud@1", NOBODY_LOOKED),
-    ("cloud.merge_clouds@1", NOBODY_LOOKED),
-    ("mesh.polygonize_scans@1", NOBODY_LOOKED),
-    ("cloud.register_pair@1", NOBODY_LOOKED),
     ("compare.edge_trim@1", NOBODY_LOOKED),
     ("unc.propagate_commit@1", NOBODY_LOOKED),
     ("request.file_request@1", NOBODY_LOOKED),
