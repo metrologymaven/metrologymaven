@@ -429,6 +429,12 @@ impl ResultRecord {
     pub fn stage(&self) -> Option<&StageId> {
         self.stage.as_ref()
     }
+    /// The same result as that of one stage of the run. An evaluator knows the elements that it was given, and
+    /// whoever commits its result knows the stage that they are in.
+    pub fn of_stage(mut self, stage: StageId) -> Result<ResultRecord, RecordError> {
+        self.stage = Some(stage);
+        self.sealed()
+    }
     /// The characteristic.
     pub fn characteristic(&self) -> &CharId {
         &self.characteristic
@@ -513,6 +519,14 @@ impl ResultRecord {
     /// SHA-256 of [`Self::canonical_json`].
     pub fn digest(&self) -> Digest {
         self.digest
+    }
+
+    /// The record with its canonical JSON and the digest of that.
+    fn sealed(mut self) -> Result<ResultRecord, RecordError> {
+        self.canonical =
+            fid_canon::to_canonical_bytes(&self.to_cvalue()).map_err(|_| RecordError::CanonicalEncoding)?;
+        self.digest = Digest::from_bytes(fid_canon::digest_bytes(&self.canonical).0);
+        Ok(self)
     }
 
     fn to_cvalue(&self) -> CValue {
@@ -929,7 +943,7 @@ impl ResultRecordBuilder<Interpreted> {
         }
         let primary = chain.as_ref().map(|c| (c.dmt_row.as_str(), c.operator_chain_digest));
         let block = self.interp.finish(primary, spec.defaults_profile())?;
-        let mut record = ResultRecord {
+        let record = ResultRecord {
             run: self.run,
             stage: self.stage,
             characteristic: self.characteristic,
@@ -952,10 +966,6 @@ impl ResultRecordBuilder<Interpreted> {
             canonical: Vec::new(),
             digest: Digest::TOMBSTONE,
         };
-        let canonical =
-            fid_canon::to_canonical_bytes(&record.to_cvalue()).map_err(|_| RecordError::CanonicalEncoding)?;
-        record.digest = Digest::from_bytes(fid_canon::digest_bytes(&canonical).0);
-        record.canonical = canonical;
-        Ok(record)
+        record.sealed()
     }
 }

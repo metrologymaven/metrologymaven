@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
-use fid_catalog::schema::{read_version, validate_plan, TABLES, V1_SQL, V2_SQL, V3_SQL};
+use fid_catalog::schema::{read_version, validate_plan, TABLES, V1_SQL, V2_SQL, V3_SQL, V4_SQL};
 use fid_catalog::{
     catalog_location, catalog_settings, configured_catalog_path, default_catalog_path, Availability, Catalog,
     CatalogEntryRow, CatalogError, CatalogText, DecisionOutcome, EntryStatus, EntryValue, EvaluationBasis,
@@ -248,7 +248,7 @@ fn ac1_missing_catalog_is_created_at_the_configured_location() {
 
     let cat = open_fixed(&path, Mode::ReadWrite, PLAN).unwrap();
     assert_eq!(cat.schema_version(), LATEST);
-    assert_eq!(LATEST, 3);
+    assert_eq!(LATEST, 4);
     let id = cat.catalog_id();
     assert_eq!(id.version(), 7);
     assert_eq!(id.variant_bits(), 0b10);
@@ -378,7 +378,7 @@ fn rows_of(conn: &Connection, sql: &str, n: usize) -> Vec<Vec<Value>> {
     rows.map(Result::unwrap).collect()
 }
 
-/// AC-2: the v1 fixture opened by this build migrates once, reads version 3 and keeps
+/// AC-2: the v1 fixture opened by this build migrates once, reads version 4 and keeps
 /// every v1 row (expected rows from the Python plan).
 #[test]
 fn ac2_v1_fixture_migrates_once_and_keeps_every_row() {
@@ -508,7 +508,7 @@ fn the_plan_is_contiguous_and_starts_with_v1() {
     );
     static NOT_V1: [Migration; 1] = [Migration { from: 0, to: 1, sql: V2_SQL }];
     assert!(validate_plan(&MigrationPlan { latest: 1, migrations: &NOT_V1 }).is_err());
-    assert!(validate_plan(&MigrationPlan { latest: 4, migrations: &MIGRATIONS }).is_err());
+    assert!(validate_plan(&MigrationPlan { latest: LATEST + 1, migrations: &MIGRATIONS }).is_err());
     assert!(validate_plan(&MigrationPlan { latest: 0, migrations: &[] }).is_err());
     // The expected objects of each version are what the DDL builds.
     assert!(
@@ -519,11 +519,12 @@ fn the_plan_is_contiguous_and_starts_with_v1() {
 
 // ---------------------------------------------------------------- AC-3
 
-static FUTURE: [Migration; 4] = [
+static FUTURE: [Migration; 5] = [
     Migration { from: 0, to: 1, sql: V1_SQL },
     Migration { from: 1, to: 2, sql: V2_SQL },
     Migration { from: 2, to: 3, sql: V3_SQL },
-    Migration { from: 3, to: 4, sql: "CREATE TABLE future_thing (x INTEGER) STRICT;" },
+    Migration { from: 3, to: 4, sql: V4_SQL },
+    Migration { from: 4, to: 5, sql: "CREATE TABLE future_thing (x INTEGER) STRICT;" },
 ];
 
 /// AC-3: a catalog whose version is newer than the build: both opens fail with
@@ -532,12 +533,12 @@ static FUTURE: [Migration; 4] = [
 fn ac3_a_newer_catalog_is_refused_and_left_unchanged() {
     let t = TempDir::new("ac3");
     let p = t.0.join("catalog.sqlite");
-    let future = MigrationPlan { latest: 4, migrations: &FUTURE };
-    assert_eq!(open_fixed(&p, Mode::ReadWrite, future).unwrap().schema_version(), 4);
+    let future = MigrationPlan { latest: 5, migrations: &FUTURE };
+    assert_eq!(open_fixed(&p, Mode::ReadWrite, future).unwrap().schema_version(), 5);
     let before = sha_file(&p);
     for mode in [Mode::ReadWrite, Mode::ReadOnly] {
         match open_existing(&p, mode, PLAN).unwrap_err() {
-            CatalogError::TooNew { found: 4, supported: 3 } => {}
+            CatalogError::TooNew { found: 5, supported: 4 } => {}
             other => panic!("{mode:?}: {other:?}"),
         }
         assert_eq!(sha_file(&p), before, "{mode:?}");
@@ -957,7 +958,7 @@ fn v2_migration_keeps_native_entries_tags_and_project_position() {
     let before = fid_catalog::content_digest(&cat).unwrap();
     drop(cat);
     let cat = open_existing(&p, Mode::ReadWrite, PLAN).unwrap();
-    assert_eq!(cat.schema_version(), 3);
+    assert_eq!(cat.schema_version(), LATEST);
     assert_eq!(cat.projects().unwrap(), [registered]);
     assert_eq!(cat.tags(&native.project_id, &native.record_id).unwrap(), [tag]);
     assert_eq!(fid_catalog::content_digest(&cat).unwrap(), before);

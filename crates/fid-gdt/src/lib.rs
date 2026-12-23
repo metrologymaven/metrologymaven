@@ -172,6 +172,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             };
             add_member(&mut def.result_schema, "part", member("The part that was measured, or: not known."), true);
             add_member(&mut def.result_schema, "result", member("The ID of the result; a dry run has none."), false);
+            for (k, v) in piece_schemas() {
+                add_member(&mut def.result_schema, k, v, true);
+            }
         }
         if def.id.starts_with("check.") {
             add_member(&mut def.result_schema, "changes", chars::changes::schema(), true);
@@ -184,7 +187,22 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.into_iter().map(|d| CommandDef::from_value(d.to_value())).collect()
 }
 
-/// What a check says when its characteristic already has a result in the run (D-105).
+/// The stage of a result and its name. Each stage is a piece with results of its own.
+pub(crate) fn piece_schemas() -> [(&'static str, CValue); 2] {
+    let text = |s: &str| CValue::Str(s.to_owned());
+    let member = |d: &str, t: CValue| {
+        CValue::Obj([("description", text(d)), ("type", t)].map(|(k, v)| (k.to_owned(), v)).into())
+    };
+    [
+        ("stage", member("The stage that the measured elements are in, which is one piece.", text("string"))),
+        (
+            "stage_label",
+            member("The name of that stage, such as Piece 1.", CValue::Arr(vec![text("string"), text("null")])),
+        ),
+    ]
+}
+
+/// What a check says when its characteristic already has a result for this piece in the run (D-105).
 fn repeated_schemas() -> [(&'static str, CValue); 2] {
     let text = |s: &str| CValue::Str(s.to_owned());
     let obj = |items: Vec<(&str, CValue)>| CValue::Obj(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
@@ -202,7 +220,7 @@ fn repeated_schemas() -> [(&'static str, CValue); 2] {
         ("type", nullable("object")),
     ]);
     let supersedes = obj(vec![
-        ("description", text("The journal entry of the earlier result that this one replaces, because something that it depends on has changed.")),
+        ("description", text("The journal entry of the earlier result for the same piece that this one replaces, because something that it depends on has changed.")),
         ("type", nullable("string")),
     ]);
     [("existing", existing), ("supersedes", supersedes)]

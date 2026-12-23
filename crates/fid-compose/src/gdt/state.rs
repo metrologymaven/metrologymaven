@@ -355,24 +355,42 @@ pub(crate) fn is_check(kind: &str) -> bool {
     kind.starts_with("check.eval_") && EVENTS.contains(&kind)
 }
 
-/// The check that gives the result of `char` in `run`, which is the last one: its place, its command
-/// and its journal entry.
-pub(super) fn find_check(
-    view: &dyn StateView,
-    run: &str,
-    char: &str,
-) -> Result<Option<(usize, String, Digest)>, BusError> {
-    for (i, (hash, event)) in view.project_events().iter().enumerate().rev() {
+/// What a result is of: its run, the stage of its piece, and its characteristic. Only a check with the same
+/// three replaces it.
+pub(super) type Piece = (String, String, String);
+
+/// The [`Piece`] of the check with this body.
+pub(super) fn piece_of(body: &CValue) -> Result<Piece, BusError> {
+    let (record, context) = unwrap(body)?;
+    let of = |v, k| text_of(v, k).map(str::to_owned).ok_or_else(|| failed("a check", &format!("no {k}")));
+    Ok((of(record, "run")?, of(context, "stage")?, of(record, "char")?))
+}
+
+/// The check that gives a result.
+pub(super) struct Found {
+    /// Its place in the events of the project.
+    pub at: usize,
+    pub command: String,
+    pub entry: Digest,
+    /// The stage that the measured elements are in.
+    pub stage: String,
+}
+
+/// The checks that give the results of `char` in `run`: the last one for each stage, in the order they ran.
+pub(super) fn find_checks(view: &dyn StateView, run: &str, char: &str) -> Result<Vec<Found>, BusError> {
+    let mut out: Vec<Found> = Vec::new();
+    for (at, (hash, event)) in view.project_events().iter().enumerate() {
         let kind = event.type_id().as_str();
         if !is_check(kind) {
             continue;
         }
-        let (record, _) = unwrap(event.body())?;
-        if text_of(record, "run") == Some(run) && text_of(record, "char") == Some(char) {
-            return Ok(Some((i, kind.to_owned(), Digest::from_bytes(hash.0))));
+        let (of, stage, what) = piece_of(event.body())?;
+        if of == run && what == char {
+            out.retain(|f| f.stage != stage);
+            out.push(Found { at, command: kind.to_owned(), entry: Digest::from_bytes(hash.0), stage });
         }
     }
-    Ok(None)
+    Ok(out)
 }
 
 /// The plan of each characteristic that a person created. A program could use the same imported ID in

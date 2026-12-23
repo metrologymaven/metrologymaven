@@ -14,6 +14,8 @@ mod datum_axis;
 mod decisions;
 #[path = "gdt/one_state.rs"]
 mod one_state;
+#[path = "gdt/pieces.rs"]
+mod pieces;
 
 use common::*;
 use fid_bus_api::PortKind;

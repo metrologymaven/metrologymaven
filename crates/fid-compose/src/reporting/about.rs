@@ -512,12 +512,15 @@ fn without_decisions(blocks: Vec<GeneratedBlock>, sentence: &GeneratedBlock) -> 
 fn check_table(checks: &Checks) -> (Vec<&'static str>, Vec<Vec<CValue>>) {
     let several = |of: fn(&super::checks::Check) -> &str| checks.all.iter().map(of).collect::<BTreeSet<_>>().len() > 1;
     let (part, run) = (several(|c| &c.part), several(|c| &c.run));
+    let piece = checks.pieces() > 1;
     let mut header = vec!["Characteristic"];
+    header.extend(piece.then_some("Piece"));
     header.extend(part.then_some("Part"));
     header.extend(run.then_some("Run"));
     header.extend(["Value", "Uncertainty U", "Limits", "Decision", "Why"]);
     let row = |c: &super::checks::Check| {
         let mut row = vec![strong(cell(&c.name))];
+        row.extend(piece.then(|| cell(&c.piece)));
         row.extend(part.then(|| cell(&c.part)));
         row.extend(run.then(|| cell(&c.run)));
         row.extend([

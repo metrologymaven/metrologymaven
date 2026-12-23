@@ -613,3 +613,85 @@ fn a_brief_comes_back_marked() {
     assert!(!steps.is_empty() && steps.iter().all(marked), "{steps:?}");
     c.end().unwrap();
 }
+
+/// An assistant plans, measures and decides on two pieces. Its values come in plain millimetres or with a unit of
+/// their own, and both give the same.
+#[test]
+fn an_agent_checks_two_pieces_in_units_of_its_own() {
+    let base = temp_dir("mcp-gdt");
+    new_project(&base);
+    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/p", "--server", "inspect"]);
+    let mut run = |command: &str, args: String| {
+        let e = c.run(command, &args);
+        assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{command} {args}: {e:?}");
+        e.result.unwrap()
+    };
+    // Text that somebody wrote is marked as such.
+    let get = |v: &CValue, k: &str| {
+        text_at(v, &[k]).or_else(|| text_at(v, &[k, "text"])).unwrap_or_else(|| panic!("no {k}: {v:?}"))
+    };
+    let part = get(&run("project.create_part@1", r#"{"label":"Housing"}"#.into()), "part");
+    let revision = run("project.create_revision@1", format!(r#"{{"part":"{part}","label":"A"}}"#));
+    let revision = get(&revision, "revision");
+    let plan = get(&run("project.create_plan@1", format!(r#"{{"revision":"{revision}"}}"#)), "plan");
+    let made = run("project.create_run@1", format!(r#"{{"plan":"{plan}","revision":"{revision}"}}"#));
+    let of_run = get(&made, "run");
+    let shown = run("gdt.show_rules@1", "{}".into());
+    let (table, profile) = (get(&shown, "table_digest"), get(&shown, "defaults_profile"));
+    run("gdt.adopt_rules@1", format!(r#"{{"table_digest":"{table}"}}"#));
+    let spec = r#""dialect":"ASME","standards":["std:asme:y14.5:2018"]"#;
+    run("gdt.set_plan_spec@1", format!(r#"{{"plan":"{plan}",{spec},"defaults_profile":"{profile}"}}"#));
+    let body = r#"{"definition":{},"fcf":{"segments":[{"tolerance":{"text":"0.040","unit":"mm"}}],"symbol":"Flatness"},"kind":{"qif":"Flatness"}}"#;
+    let made = run("gdt.create_characteristic@1", format!(r#"{{"plan":"{plan}","characteristic":{body}}}"#));
+    let CValue::Obj(made) = &made else { panic!() };
+    let char = get(&made["characteristic"], "id");
+    // The top of the first piece is 0.1 mm out of flat and that of the second 0.002 mm.
+    let plain = (r#"{"mm":100}"#, r#"{"mm":60}"#, r#"{"mm":0.002}"#, r#"{"mm":0.001}"#);
+    let own = (
+        r#"{"mm":{"value":"10","unit":"cm"}}"#,
+        r#"{"mm":{"value":"0.06","unit":"m"}}"#,
+        r#"{"mm":{"value":"2","unit":"um"}}"#,
+        r#"{"mm":{"value":"0.0001","unit":"cm"}}"#,
+    );
+    for (piece, high, want) in [("Piece 1", 1e-4, "NONCONFORMS"), ("Piece 2", 2e-6, "CONFORMS")] {
+        let stage = run("project.add_stage@1", format!(r#"{{"run":"{of_run}","label":"{piece}"}}"#));
+        run("project.set_active_stage@1", format!(r#"{{"stage":"{}"}}"#, get(&stage, "stage")));
+        let rows: Vec<String> = (0..9)
+            .map(|i| (f64::from(i % 3), f64::from(i / 3)))
+            .map(|(u, v)| format!("[{},{},{}]", 0.05 * u, 0.03 * v, high / 2.0 * (u - 1.0) * (v - 1.0)))
+            .collect();
+        let top = run("geo.create_point_set@1", format!(r#"{{"name":"{piece}","points":[{}]}}"#, rows.join(",")));
+        let (top, id) = (get(&top, "element"), format!(r#""char":"{char}","run":"{of_run}""#));
+        let answers = [plain, own].map(|(length, width, u, error)| {
+            let size = format!(r#"[{{"of":"points","length":{length},"width":{width}}}]"#);
+            let checked = run(
+                "check.eval_flatness@1",
+                format!(r#"{{{id},"points":"{top}","surfaces":{size},"one_setup":true}}"#),
+            );
+            assert_eq!(get(&checked, "stage_label"), piece);
+            let terms = format!(
+                r#""rule":"dr:simple-acceptance@1","expanded_uncertainty":{u},"coverage_factor":2,"basis":"certificate","uncertainty_of":"this_value","point_error":{error},"point_error_basis":"certificate of the machine""#
+            );
+            let kept = run("check.record_decision@1", format!("{{{id},{terms}}}"));
+            assert_eq!((get(&kept, "outcome"), get(&kept, "stage_label")), (want.to_owned(), piece.to_owned()));
+            assert_eq!(get(&kept, "interpretation"), "provisional");
+            let CValue::Obj(kept) = kept else { panic!() };
+            let CValue::Obj(checked) = checked else { panic!() };
+            // Everything but the word on whether it was stored before, and what is about the entry.
+            let apart = ["existing", "result", "stored", "stored_note", "supersedes"];
+            let rest = |mut o: BTreeMap<String, CValue>| {
+                o.retain(|k, _| !apart.contains(&k.as_str()));
+                o
+            };
+            (rest(kept), rest(checked))
+        });
+        assert_eq!(answers[0], answers[1]);
+    }
+    let all = run("gdt.list_results@1", "{}".into());
+    let CValue::Obj(all) = all else { panic!() };
+    let CValue::Arr(rows) = &all["results"] else { panic!() };
+    let of = |r: &CValue| ["stage_label", "status", "decision"].map(|k| get(r, k)).join(" ");
+    let rows: Vec<String> = rows.iter().map(of).filter(|r| r.contains("active")).collect();
+    assert_eq!(rows, ["Piece 1 active NONCONFORMS", "Piece 2 active CONFORMS"]);
+    c.end().unwrap();
+}

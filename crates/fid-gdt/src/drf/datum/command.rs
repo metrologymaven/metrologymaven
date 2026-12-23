@@ -266,7 +266,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
     let CValue::Obj(mut params) = definition_schema() else {
         return Err(DefError::BadType { field: "params_schema".into(), expected: "an object" });
     };
-    params.insert("replace".to_owned(), flag_schema("Replace an existing datum with this label."));
+    params.insert("replace".to_owned(), flag_schema("Replace an existing datum with this label. For the same datum on the next piece, in a stage of its own, it is not needed."));
     params.insert("dry_run".to_owned(), flag_schema("Validate only; change and journal nothing."));
     let def = obj([
         ("type", text("object")),

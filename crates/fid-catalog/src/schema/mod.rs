@@ -82,9 +82,11 @@ pub const V1_SQL: &str = include_str!("v1.sql");
 pub const V2_SQL: &str = include_str!("v2.sql");
 /// The v2 -> v3 migration adds transcription sources and release lookup.
 pub const V3_SQL: &str = include_str!("v3.sql");
+/// The v3 -> v4 migration gives each stage its own results back; no table changes.
+pub const V4_SQL: &str = include_str!("v4.sql");
 
 /// Newest schema version this build writes and the newest it opens.
-pub const LATEST: u32 = 3;
+pub const LATEST: u32 = 4;
 
 /// The tables of the latest schema, in DDL order.
 pub const TABLES: [&str; 6] = ["catalog_meta", "project", "entry", "entry_tag", "entry_output", "entry_transcription"];
@@ -99,10 +101,11 @@ pub const MAX_PAGE: usize = 10_000;
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The migrations compiled into this build: migration `i` goes from version `i` to `i + 1`.
-pub static MIGRATIONS: [Migration; 3] = [
+pub static MIGRATIONS: [Migration; 4] = [
     Migration { from: 0, to: 1, sql: V1_SQL },
     Migration { from: 1, to: 2, sql: V2_SQL },
     Migration { from: 2, to: 3, sql: V3_SQL },
+    Migration { from: 3, to: 4, sql: V4_SQL },
 ];
 
 /// This build's plan: [`MIGRATIONS`] up to [`LATEST`].

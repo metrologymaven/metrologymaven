@@ -435,8 +435,8 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
     ])
 }
 
-/// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label`, `run` and
-/// `point_error_basis`, and whether the decision is `stored`.
+/// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label`, `run`, `stage`, its
+/// label and `point_error_basis`, and whether the decision is `stored`.
 const RESULT: [(&str, &[&str]); 28] = [
     ("advice", &["string", "null"]),
     ("basis", &["string"]),
@@ -504,6 +504,7 @@ fn shaped(
         ("point_error_basis", words(MAX_BASIS_BYTES, "Where the error of a point comes from, for example the test certificate of the machine and the temperature during the measurement. A recorded decision needs it.")),
         ("rule", words(128, "The decision rule: dr:simple-acceptance@1 or dr:guard-band(r=1)@1. A rule on a probability gets no answer from a stated uncertainty.")),
         ("run", words(128, "The inspection run.")),
+        ("stage", words(128, "The stage whose result it is, which is one piece. It can be left out when one piece has a result, or for the active stage.")),
         (
             "uncertainty_of",
             obj([
@@ -535,13 +536,19 @@ fn shaped(
     let mut result: std::collections::BTreeMap<String, CValue> =
         RESULT.iter().map(|(k, t)| ((*k).to_owned(), of(k, t))).collect();
     result.extend(evidence::schemas().map(|(k, v)| (k.to_owned(), v)));
+    result.extend(crate::piece_schemas().map(|(k, v)| (k.to_owned(), v)));
     let result = CValue::Obj(result);
     definition(Shape {
         id,
         title,
         description,
         params: object(strs(&["basis", "char", "coverage_factor", "expanded_uncertainty", "rule", "run"]), params),
-        result: object(CValue::Arr(RESULT.iter().map(|(k, _)| text(k)).collect()), result),
+        result: object(
+            CValue::Arr(
+                RESULT.iter().map(|(k, _)| *k).chain(crate::piece_schemas().map(|(k, _)| k)).map(text).collect(),
+            ),
+            result,
+        ),
         class,
     })
 }

@@ -2154,7 +2154,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U a add alignment allowed_axes anchor angle_unit at b base basis binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset datums decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges element entry_status evaluation_basis expect expected_digest faces feature field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal nominals note number orientation pairs parent_alignment part part_rev parts payload plan plane point_error_basis points ppap primary project project_id property qpid radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary sections selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites surfaces symbol symmetry sync tag targets template tertiary title to tolerance translation unit until upper_deviation value values variant version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -3930,7 +3930,41 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 110] = [
+const ARGUMENTS: [(&str, &str); 132] = [
+    (
+        "check.decide_result",
+        r#"{"char":"$E","run":"active","basis":"certificate","coverage_factor":2,"expanded_uncertainty":{"mm":0.001},"rule":"dr:simple-acceptance@1"}"#,
+    ),
+    ("check.eval_angle", r#"{"a":"$PL","b":"$PM","char":"$E","run":"active"}"#),
+    ("check.eval_angularity", r#"{"basic_angle":{"deg":30},"char":"$E","run":"active","points":"$E"}"#),
+    ("check.eval_caliper", r#"{"char":"$E","run":"active","direction":[0,0,1],"points":"$E"}"#),
+    ("check.eval_cylindricity", r#"{"char":"$E","run":"active","points":"$E"}"#),
+    ("check.eval_deviation", r#"{"char":"$E","run":"active","feature":"$PL","frame":"world","nominal":"$PM"}"#),
+    ("check.eval_diameter", r#"{"char":"$E","run":"active","feature":"$C1"}"#),
+    ("check.eval_distance", r#"{"a":"$P1","b":"$P2","char":"$E","measurand":{"kind":"3d"},"run":"active"}"#),
+    (
+        "check.eval_flatness",
+        r#"{"char":"$E","run":"active","points":"$E","surfaces":[{"length":{"mm":20},"of":"points","width":{"mm":20}}]}"#,
+    ),
+    ("check.eval_parallelism", r#"{"char":"$E","run":"active","points":"$E"}"#),
+    ("check.eval_perpendicularity", r#"{"char":"$E","run":"active","points":"$E"}"#),
+    ("check.eval_position", r#"{"char":"$E","run":"active","points":"$E","true_position":{"mm":[0,0,0]}}"#),
+    ("check.eval_radius", r#"{"char":"$E","run":"active","feature":"$C1"}"#),
+    ("check.eval_roundness", r#"{"char":"$E","run":"active","points":"$E"}"#),
+    ("check.eval_scalar", r#"{"authored_unit":"mm","char":"$E","run":"active","element":"$PL","property":"length"}"#),
+    ("check.eval_straightness", r#"{"char":"$E","run":"active","points":"$E"}"#),
+    (
+        "check.record_decision",
+        r#"{"char":"$E","run":"active","basis":"certificate","coverage_factor":2,"expanded_uncertainty":{"mm":0.001},"rule":"dr:simple-acceptance@1"}"#,
+    ),
+    ("gdt.build_drf", r#"{"char":"$E","datums":["A"]}"#),
+    (
+        "gdt.create_characteristic",
+        r#"{"characteristic":{"definition":{},"fcf":{"segments":[{"tolerance":{"text":"0.04","unit":"mm"}}],"symbol":"Flatness"},"kind":{"qif":"Flatness"}},"plan":"$E"}"#,
+    ),
+    ("gdt.define_datum", r#"{"direction":[0,0,1],"feature":"$E","feature_type":"plane","label":"A"}"#),
+    ("gdt.get_drf", r#"{"id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#),
+    ("gdt.get_result", r#"{"char":"$E","run":"active"}"#),
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -4124,10 +4158,16 @@ fn given(args: &str, things: &[(String, String)]) -> CValue {
     fid_canon::parse(args.as_bytes()).unwrap()
 }
 
+/// What a check says to `run: active` in a project where nobody has made a stage.
+const NO_ACTIVE_RUN: &str = "run_not_found: no stage of a run is active";
+
 /// Those the check refuses with the arguments they get here, so that they never reach a run, and with what:
 /// they name a file or a thing that this project does not have.
-const NOT_SENT: [(&str, &str); 2] =
-    [("migrate.check_source", "bad_arguments"), ("report.apply_template", "not_stage_bound")];
+const NOT_SENT: [(&str, &str); 3] = [
+    ("gdt.get_drf", "foreign_element"),
+    ("migrate.check_source", "bad_arguments"),
+    ("report.apply_template", "not_stage_bound"),
+];
 
 /// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
 /// the working branch, which has other results.
@@ -4249,7 +4289,9 @@ fn every_command_inside_a_run(explicit: bool) {
             _ => {
                 let direct = send(&mut t, command, same);
                 let direct = (direct.outcome == Outcome::Failed).then(|| refused(direct).1);
-                if direct != why {
+                // Without stages there is no active run outside a program.
+                let no_run = !explicit && direct.as_deref().is_some_and(|w| w.starts_with(NO_ACTIVE_RUN));
+                if direct != why && !no_run {
                     broken.push(format!("{name}: {why:?} in the run, {direct:?} without one"));
                 }
             }
@@ -4916,4 +4958,121 @@ fn a_result_of_the_recorded_part_is_not_found_in_a_run() {
     let bound = ("binding", obj(&[("which", s(&recorded))]));
     let ran = done(try_out(&mut t, &digest, &[RECORDED, bound]));
     assert!(text(&ran, "outcome") == "failed" && format!("{ran:?}").contains("result_not_found"), "{ran:?}");
+}
+
+// ------------------------------------------------------------------ checks and decisions of this program (D-099)
+
+/// A recorded check with its decision runs on the next part. The points are bound by the caller, the datum is
+/// measured anew, and the decision is about the part of the run and never about the recorded one.
+#[test]
+fn a_recorded_check_decides_on_the_part_of_the_run() {
+    let base = temp_dir("programs-gdt");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let json = |t: &str| parse(t.as_bytes()).unwrap();
+    let mut ok = |command: &str, args: &str| go(&mut t, &format!("{command}@1"), &pairs(json(args)));
+    let part = text(&ok("project.create_part", r#"{"label":"Housing"}"#).1, "part");
+    let revision = ok("project.create_revision", &format!(r#"{{"part":"{part}","label":"A"}}"#));
+    let revision = text(&revision.1, "revision");
+    let plan = text(&ok("project.create_plan", &format!(r#"{{"revision":"{revision}"}}"#)).1, "plan");
+    let run = ok("project.create_run", &format!(r#"{{"plan":"{plan}","revision":"{revision}"}}"#));
+    let run = text(&run.1, "run");
+    let shown = ok("gdt.show_rules", "{}").1;
+    ok("gdt.adopt_rules", &format!(r#"{{"table_digest":"{}"}}"#, text(&shown, "table_digest")));
+    let spec = r#""dialect":"ASME","standards":["std:asme:y14.5:2018"]"#;
+    let profile = text(&shown, "defaults_profile");
+    ok("gdt.set_plan_spec", &format!(r#"{{"plan":"{plan}",{spec},"defaults_profile":"{profile}"}}"#));
+    let datum =
+        r#"{"datum":{"datum":{"component":"ACTUAL","label":"A","material":"NONE"}},"precedence":{"known":"PRIMARY"}}"#;
+    let zone = r#""material":"NONE","tolerance":{"text":"0.040","unit":"mm"},"zone_shape":{"planar":{}}"#;
+    let body = format!(
+        r#"{{"definition":{{}},"fcf":{{"segments":[{{"datums":[{datum}],{zone}}}],"symbol":"Parallelism"}},"kind":{{"qif":"Parallelism"}}}}"#
+    );
+    let made = ok("gdt.create_characteristic", &format!(r#"{{"plan":"{plan}","characteristic":{body}}}"#));
+    let char = text_at(&made.1, &["characteristic", "id"]).unwrap();
+    // A face of 100 x 60 mm at `z` that leans by `lean`, in millimetres, as text: a program can ask for that.
+    let face = |z: f64, lean: f64| {
+        let at = |i: i32| (f64::from(i % 3), f64::from(i / 3));
+        let row = |(u, v): (f64, f64)| format!("{} {} {}", 50.0 * u, 30.0 * v, z + lean / 2.0 * u);
+        (0..9).map(at).map(row).collect::<Vec<_>>().join("; ")
+    };
+    let stage = text(&ok("project.add_stage", &format!(r#"{{"run":"{run}","label":"Piece 1"}}"#)).1, "stage");
+    ok("project.set_active_stage", &format!(r#"{{"stage":"{stage}"}}"#));
+    // The recorded piece is good: its top leans by 0.002 mm.
+    let set = |name: &str, points: String| format!(r#"{{"name":"{name}","coordinates":"{points}","unit":"mm"}}"#);
+    let (from, low) = ok("geo.create_point_set", &set("low", face(0.0, 0.0)));
+    let top = ok("geo.create_point_set", &set("top", face(20.0, 2e-3))).1;
+    let (low, top) = (text(&low, "element"), text(&top, "element"));
+    let datum = r#""label":"A","feature_type":"plane","direction":[0,0,-1]"#;
+    ok("gdt.define_datum", &format!(r#"{{{datum},"feature":"{low}"}}"#));
+    let size =
+        |of: &str| format!(r#"{{"of":"{of}","length":{{"mm":100}},"width":{{"mm":{{"value":"6","unit":"cm"}}}}}}"#);
+    let id = format!(r#""char":"{char}","run":"{run}""#);
+    ok(
+        "check.eval_parallelism",
+        &format!(r#"{{{id},"points":"{top}","surfaces":[{},{}],"one_setup":true}}"#, size("points"), size("A")),
+    );
+    let terms = r#""rule":"dr:simple-acceptance@1","expanded_uncertainty":{"mm":{"value":"2","unit":"um"}},"coverage_factor":2,"basis":"certificate","uncertainty_of":"this_value","point_error":{"mm":0.001},"point_error_basis":"certificate""#;
+    let (to, kept) = ok("check.record_decision", &format!("{{{id},{terms}}}"));
+    assert_eq!(text(&kept, "outcome"), "CONFORMS");
+
+    // The characteristic and the run it is measured in are the same for every part.
+    let plan_items = [("shared", CValue::Arr(vec![s(&char), s(&run)]))];
+    let (program, digest) = program_of(&mut t, &from, &to, &plan_items);
+    let steps = items(&show(&mut t, &program, "command"));
+    let lift = [
+        ("arg", s("coordinates")),
+        ("expected_digest", s(&digest)),
+        ("name", s("top")),
+        ("program", s(&program)),
+        ("step", s(&text(&steps[1], "step_id"))),
+    ];
+    let digest = text(&go(&mut t, "program.lift_value@1", &lift).1, "draft_digest");
+    for (lean, want) in [(0.1, "NONCONFORMS"), (3e-3, "CONFORMS")] {
+        let bind = [("binding", obj(&[("top", s(&face(20.0, lean)))]))];
+        let ran = trial(&mut t, &program, &digest, &bind);
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        // Whoever started the run sees the verdict on this part, and what it holds under.
+        let shown = done(send(&mut t, "program.show_results@1", obj(&[("run", s(&text(&ran, "run_id")))])));
+        assert_eq!(text_in(&shown, "checks", "decision"), [want], "{shown:?}");
+        assert!(text_in(&shown, "checks", "holds_if")[0].contains("only lean, bow and twist"), "{shown:?}");
+        // What the run did stays on its branch.
+        let seen = done(send(&mut t, "gdt.list_results@1", obj(&[])));
+        assert_eq!(text_in(&seen, "results", "decision"), ["CONFORMS"]);
+    }
+    // Two pieces come into one run, a bad one first. It has one stage and cannot open another, so it stops at the
+    // second, and the verdict on the first stays.
+    let again = |points: &str| {
+        format!(r#"{{{id},"points":"{points}","surfaces":[{},{}],"one_setup":true}}"#, size("points"), size("A"))
+    };
+    let mut ok = |command: &str, args: &str| go(&mut t, &format!("{command}@1"), &pairs(json(args)));
+    let stage = text(&ok("project.add_stage", &format!(r#"{{"run":"{run}","label":"Piece 2"}}"#)).1, "stage");
+    ok("project.set_active_stage", &format!(r#"{{"stage":"{stage}"}}"#));
+    let (from, low) = ok("geo.create_point_set", &set("low 2", face(0.0, 0.0)));
+    ok("gdt.define_datum", &format!(r#"{{{datum},"feature":"{}"}}"#, text(&low, "element")));
+    let mut to = String::new();
+    for (name, lean, want) in [("bad", 0.1, "NONCONFORMS"), ("good", 3e-3, "CONFORMS")] {
+        let top = text(&ok("geo.create_point_set", &set(name, face(20.0, lean))).1, "element");
+        ok("check.eval_parallelism", &again(&top));
+        let (entry, kept) = ok("check.record_decision", &format!("{{{id},{terms}}}"));
+        assert_eq!(text(&kept, "outcome"), want);
+        to = entry;
+    }
+    let (two, both) = program_of(&mut t, &from, &to, &plan_items);
+    let ran = trial(&mut t, &two, &both, &[]);
+    assert_eq!(text(&ran, "outcome"), "failed", "{ran:?}");
+    let said = format!("{ran:?}");
+    assert!(said.contains("second_measurement_in_run"), "{said}");
+    let shown = done(send(&mut t, "program.show_results@1", obj(&[("run", s(&text(&ran, "run_id")))])));
+    assert_eq!(text_in(&shown, "checks", "decision"), ["NONCONFORMS"], "{shown:?}");
+    // A decision on another piece is not one of this run.
+    let patch = obj(&[("args", obj(&[("stage", obj(&[("literal", s("Piece 1"))]))]))]);
+    let last = text(steps.last().unwrap(), "step_id");
+    let edited = done(edit(&mut t, "update_step", &program, &digest, &[("patch", patch), ("step", s(&last))]));
+    assert!(text_in(&edited, "diagnostics", "code").contains(&"not_stage_bound".into()), "{edited:?}");
+}
+
+fn pairs(v: CValue) -> Vec<(&'static str, CValue)> {
+    let CValue::Obj(o) = v else { panic!() };
+    o.into_iter().map(|(k, v)| (&*k.leak(), v)).collect()
 }

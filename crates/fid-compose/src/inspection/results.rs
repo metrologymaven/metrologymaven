@@ -57,7 +57,10 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
                 let id =
                     Uuid::parse(text(response, "project_id").ok_or_else(|| bad("project id"))?).map_err(invalid)?;
                 let handle = text(params, "project").ok_or_else(|| bad("handle"))?;
-                registered.entry(id).or_insert_with(|| CatalogText::new(handle));
+                // The catalog keeps `root://id/..` and finds a project by nothing else; people write `root:id/..` too.
+                let short = handle.strip_prefix("root:").filter(|rest| !rest.starts_with("//"));
+                let kept = short.map_or_else(|| handle.to_owned(), |rest| format!("root://{rest}"));
+                registered.entry(id).or_insert_with(|| CatalogText::new(&kept));
                 handles.entry(id).or_insert(handle);
             }
             Some(UNREGISTER) => {

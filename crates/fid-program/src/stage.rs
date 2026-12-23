@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 93] = [
+const NEVER: [&str; 99] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -58,6 +58,12 @@ const NEVER: [&str; 93] = [
     "decide.set_default_rule",
     "doctor.run_check",
     "doctor.show_report",
+    "gdt.adopt_rules",
+    "gdt.edit_characteristic",
+    "gdt.list_characteristics",
+    "gdt.list_results",
+    "gdt.set_governing_spec",
+    "gdt.set_plan_spec",
     "mesh.check_defects",
     "mesh.clip_box",
     "mesh.clip_halfspace",
@@ -120,16 +126,19 @@ const NEVER: [&str; 93] = [
 ];
 
 /// Commands that keep to the active stage in one form.
-pub const CONDITIONAL: [&str; 22] = [
+pub const CONDITIONAL: [&str; 25] = [
     "align.delete_alignment@1",
     "align.run_bestfit@1",
     "align.run_pick_pairs@1",
     "align.run_point_pairs@1",
     "align.run_prealign@1",
     "align.run_rps@1",
+    "check.decide_result@1",
+    "check.record_decision@1",
     "compare.surface_cad@1",
     "export.results_aqdef@1",
     "export.results_piweb@1",
+    "gdt.get_result@1",
     "mesh.fill_hole@1",
     "migrate.check_form_map@1",
     "migrate.fill_form@1",
@@ -148,7 +157,7 @@ pub const CONDITIONAL: [&str; 22] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 161] = [
+pub const ALLOWED: [&str; 183] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -166,6 +175,21 @@ pub const ALLOWED: [&str; 161] = [
     "align.set_active@1",
     "align.set_matrix@1",
     "align.set_parent@1",
+    "check.eval_angle@1",
+    "check.eval_angularity@1",
+    "check.eval_caliper@1",
+    "check.eval_cylindricity@1",
+    "check.eval_deviation@1",
+    "check.eval_diameter@1",
+    "check.eval_distance@1",
+    "check.eval_flatness@1",
+    "check.eval_parallelism@1",
+    "check.eval_perpendicularity@1",
+    "check.eval_position@1",
+    "check.eval_radius@1",
+    "check.eval_roundness@1",
+    "check.eval_scalar@1",
+    "check.eval_straightness@1",
     "cloud.estimate_normals@1",
     "cloud.orient_normals@1",
     "cloud.register_global@1",
@@ -230,6 +254,13 @@ pub const ALLOWED: [&str; 161] = [
     "fit.tan_cylinder@1",
     "fit.tan_line2@1",
     "fit.tan_plane@1",
+    "gdt.build_drf@1",
+    "gdt.create_characteristic@1",
+    "gdt.define_datum@1",
+    "gdt.get_dmt_row@1",
+    "gdt.get_drf@1",
+    "gdt.resolve_chain@1",
+    "gdt.show_rules@1",
     "geo.assign_group@1",
     "geo.assign_layer@1",
     "geo.build_lod@1",
@@ -377,6 +408,11 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
     let missing = |name: &str| matches!(arg(name), Given::Missing | Given::Value(CValue::Null));
     let set = |name: &str| matches!(arg(name), Given::Value(CValue::Bool(true)));
     match command {
+        "check.decide_result" | "check.record_decision" | "gdt.get_result"
+            if !is("stage", ACTIVE) && !missing("stage") =>
+        {
+            Some("stage must be active, or left out")
+        }
         "export.results_aqdef" | "export.results_piweb" if range("stages") => Some("stages names one stage, no range"),
         "migrate.check_form_map" | "migrate.fill_form" if !is("run", ACTIVE) => Some("run must be active"),
         "project.list_elements" if !is("state", "current") => Some("state must be current"),

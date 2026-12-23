@@ -8,8 +8,8 @@
 //! so there is one form of a result and none of its fields is worked out again.
 
 use super::history::times;
-use super::state::{is_check, unwrap, who_did, State};
-use super::{accepted_by, asked, failed, lines, names_of, obj, refuse, text, text_of, Call, Reply};
+use super::state::{is_check, piece_of, unwrap, who_did, State};
+use super::{accepted_by, asked, failed, for_piece, lines, names_of, obj, refuse, text, text_of, Call, Reply};
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue;
@@ -28,10 +28,21 @@ use fid_inbox::EntrySource;
 use fid_num::kdec::Decimal;
 use fid_project::{Container, ContainerKind, Hierarchy, Uuid};
 use fid_project_cmd::BusView;
+use fid_run::play::results::Checked;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
 const TRANSCRIBED: &str = "results.transcribed_result";
+/// The member with the name of a stage.
+pub(super) const STAGE_LABEL: &str = "stage_label";
+
+/// The name of the stage with this ID. The implicit stage of a project has none.
+pub(super) fn stage_label(view: &dyn StateView, stage: &str) -> CValue {
+    let bus = BusView(view);
+    let found = Uuid::parse(stage).ok().and_then(|id| fid_project::ContainerView::entity(&bus, &id));
+    let label = found.filter(|(kind, _)| *kind == fid_project::STAGE_KIND).and_then(|(_, body)| text_of(body, "label"));
+    label.map_or(CValue::Null, text)
+}
 
 /// Where a result belongs.
 pub(super) struct Placement {
@@ -53,6 +64,11 @@ impl Placement {
             part = Some((revision.part, run.revision));
         }
         Ok(Placement { stage, plan: run.plan, part })
+    }
+
+    /// Whether the stage is one of the run, and so one of its pieces.
+    pub fn of_run(&self) -> bool {
+        self.part.is_some()
     }
 
     /// The part as people read it.
@@ -93,7 +109,8 @@ fn optional<'a>(v: &'a CValue, path: &[&str]) -> Option<Option<&'a str>> {
     }
 }
 
-/// The ID of the result that the check in this journal entry replaces.
+/// The ID of the result that the check in this journal entry replaces. Before each piece had results of its
+/// own it could be that of another piece, which counts all the same.
 pub(crate) fn replaced(body: &CValue) -> Option<&str> {
     str_at(unwrap(body).ok()?.1, &["replaces"])
 }
@@ -125,14 +142,13 @@ fn decision(body: &CValue, entry: Digest) -> Option<Decision> {
     Decision::read(record, entry, &who_did(context, by))
 }
 
-/// The decisions of the project by run and characteristic, in the order they were made.
-pub(super) fn decisions(view: &dyn StateView) -> Result<BTreeMap<(String, String), Vec<Decision>>, BusError> {
-    let mut out: BTreeMap<_, Vec<Decision>> = BTreeMap::new();
+/// The decisions of the project in the order they were made.
+pub(super) fn decisions(view: &dyn StateView) -> Result<Vec<Decision>, BusError> {
+    let mut out = Vec::new();
     for (hash, event) in view.project_events() {
         if is_decision(event.type_id().as_str()) {
             let decision = decision(event.body(), Digest::from_bytes(hash.0));
-            let decision = decision.ok_or_else(|| failed("event", "a decision that cannot be read"))?;
-            out.entry((decision.run.clone(), decision.char.clone())).or_default().push(decision);
+            out.push(decision.ok_or_else(|| failed("event", "a decision that cannot be read"))?);
         }
     }
     Ok(out)
@@ -240,8 +256,9 @@ pub struct ProjectResult {
     /// The plan and the run it belongs to. A result from a file has no plan here.
     pub plan: Option<String>,
     pub run: Option<String>,
-    /// The stage that the measured elements are in.
+    /// The stage that the measured elements are in, and its name. Each stage is a piece with results of its own.
     pub stage: String,
+    pub stage_label: Option<String>,
     /// The whole stored document: a ResultRecord as `gdt.get_result@1` gives it, or a transcription.
     pub record: CValue,
     /// Its digest.
@@ -263,8 +280,8 @@ pub struct ProjectResult {
     pub changed: bool,
     /// `active`, `voided` or `superseded`.
     pub status: &'static str,
-    /// Every recorded decision on this characteristic in this run, on whichever result, in the order
-    /// they were made.
+    /// Every recorded decision on this characteristic for this piece in this run, on whichever result, in the
+    /// order they were made.
     pub decisions: Vec<Decision>,
     /// The place in `decisions` of the one that counts for this result. Without one nothing is decided.
     pub in_force: Option<usize>,
@@ -308,6 +325,35 @@ pub fn project_results(
         all.rows.extend(imported(view, tree)?);
     }
     Ok(all)
+}
+
+/// The checks of the program run with the stage `stage` that count, for `program.show_results@1`.
+pub(crate) fn checks_of(
+    view: &dyn StateView,
+    entries: &dyn EntrySource,
+    stage: &Uuid,
+) -> Result<Vec<Checked>, BusError> {
+    let stage = stage.to_string();
+    let own = checked(view, entries)?.rows.into_iter().filter(|r| r.stage == stage && r.status == "active");
+    let one = |r: ProjectResult| {
+        let get = |k: &str| super::text_of(&r.row, k).map(str::to_owned);
+        Checked {
+            characteristic: get("characteristic").unwrap_or_default(),
+            name: get("label"),
+            kind: get("kind"),
+            value: get("value"),
+            unit: get("unit"),
+            lower_limit: get("lower"),
+            upper_limit: get("upper"),
+            uncertainty: get("uncertainty"),
+            coverage_factor: get("coverage_factor"),
+            decision: get("decision").unwrap_or_else(|| "NOT_EVALUATED".to_owned()),
+            holds_if: get("holds_if"),
+            reason: get("reason"),
+            provisional: matches!(&r.row, CValue::Obj(o) if o.get("provisional") == Some(&CValue::Bool(true))),
+        }
+    };
+    Ok(own.map(one).collect())
 }
 
 /// The one result with the ID `id` ([`project_results`]), or `result_not_found`. An import that is in
@@ -383,7 +429,7 @@ impl Call<'_> {
     }
 }
 
-/// The results of the checks. Of several for the same characteristic and run the last one counts.
+/// The results of the checks. Of several for the same characteristic, run and piece the last one counts.
 fn checked(view: &dyn StateView, entries: &dyn EntrySource) -> Result<ProjectResults, BusError> {
     let ended = Ended::read(view);
     let mut state = State::start(view)?;
@@ -393,9 +439,9 @@ fn checked(view: &dyn StateView, entries: &dyn EntrySource) -> Result<ProjectRes
     for (hash, event) in view.project_events() {
         let (kind, entry) = (event.type_id().as_str(), Digest::from_bytes(hash.0));
         if is_check(kind) {
-            let (record, context) = unwrap(event.body())?;
-            let of = |k| text_of(record, k).map(str::to_owned);
-            let before = last.insert((of("run"), of("char")), found.len());
+            let (_, context) = unwrap(event.body())?;
+            let piece = piece_of(event.body())?;
+            let before = last.insert(piece.clone(), found.len());
             if let Some((old, ..)) = before.and_then(|i| found.get_mut(i)) {
                 old.end("superseded");
             }
@@ -406,14 +452,17 @@ fn checked(view: &dyn StateView, entries: &dyn EntrySource) -> Result<ProjectRes
                 let then = asked(&state, &char, true);
                 found.push((result, char, then));
             } else {
-                last.remove(&(of("run"), of("char")));
+                last.remove(&piece);
                 unlisted += 1;
             }
         }
         state.take(event, entry)?;
     }
     let mut notice = state.history.joined();
-    let old = found.iter().filter(|(r, char, then)| r.status == "active" && asked(&state, char, true) != *then).count();
+    let changed = |r: &ProjectResult, char: &CharId, then: &CValue| {
+        for_piece(view, &r.stage, then, asked(&state, char, true)) != *then
+    };
+    let old = found.iter().filter(|(r, char, then)| r.status == "active" && changed(r, char, then)).count();
     if old > 0 {
         let which = if old == 1 { "one result was".to_owned() } else { format!("{old} results were") };
         notice.push(format!("{which} made with an old value; the check has to run again"));
@@ -428,16 +477,24 @@ fn checked(view: &dyn StateView, entries: &dyn EntrySource) -> Result<ProjectRes
     notice.extend(state.history.of(&names, entries)?.1);
     let unreleased = unreleased(entries)?;
     let decisions = decisions(view)?;
-    let written = times(decisions.values().flatten().map(|d| d.entry).collect(), entries)?;
+    let written = times(decisions.iter().map(|d| d.entry).collect(), entries)?;
+    // A decision names the result that it is about, and that is of one piece.
+    let stages: BTreeMap<Digest, String> = found.iter().map(|(r, ..)| (r.digest, r.stage.clone())).collect();
     let mut rows = Vec::with_capacity(found.len());
     for (mut result, char, then) in found {
-        result.changed = asked(&state, &char, true) != then;
+        result.changed = changed(&result, &char, &then);
         let changes = state.history.of(&names_of(&state, &char), entries)?.0;
         let members = [("changes", changes), ("outdated", CValue::Bool(result.changed))];
         result.row = placed(result.row, members);
-        if let Some(run) = &result.run {
-            result.decisions = decisions.get(&(run.clone(), char.as_str().to_owned())).cloned().unwrap_or_default();
-        }
+        let own = |d: &&Decision| {
+            result.run.as_deref() == Some(d.run.as_str())
+                && d.char == char.as_str()
+                && stages.get(&d.result).is_none_or(|s| *s == result.stage)
+        };
+        result.decisions = decisions.iter().filter(own).cloned().collect();
+        let label = stage_label(view, &result.stage);
+        result.stage_label = if let CValue::Str(s) = &label { Some(s.clone()) } else { None };
+        result.row = placed(result.row, [(STAGE_LABEL, label)]);
         result.in_force = decide_row(&mut result.row, &result.digest, &result.decisions, &written);
         let decision = result.in_force.and_then(|i| result.decisions.get(i)).map(|d| d.entry);
         let early = [Some(result.entry), decision].into_iter().flatten().any(|e| unreleased.contains(&e));
@@ -479,6 +536,7 @@ fn imported(view: &dyn StateView, tree: &crate::TreeSnapshot) -> Result<Vec<Proj
             let run = tree.stage(stage).filter(|_| *stage != default).map(|s| s.run().to_string());
             let (id, stage) = (id.to_string(), stage.to_string());
             let status = ended.status(&id, &digest);
+            let label = stage_label(view, &stage);
             let mut row = placed(
                 list::imported_row(body, digest),
                 [
@@ -497,6 +555,7 @@ fn imported(view: &dyn StateView, tree: &crate::TreeSnapshot) -> Result<Vec<Proj
                     (ACCEPTED_BY, CValue::Null),
                     ("run", run.as_deref().map_or(CValue::Null, text)),
                     ("stage", text(&stage)),
+                    (STAGE_LABEL, label.clone()),
                     ("status", text(status)),
                 ],
             );
@@ -507,6 +566,7 @@ fn imported(view: &dyn StateView, tree: &crate::TreeSnapshot) -> Result<Vec<Proj
                 plan: None,
                 run,
                 stage,
+                stage_label: if let CValue::Str(s) = label { Some(s) } else { None },
                 record: body.clone(),
                 digest,
                 one_setup_stated_by: None,
@@ -567,6 +627,7 @@ fn checked_row(
         plan: Some(plan),
         run: Some(run),
         stage,
+        stage_label: None,
         record,
         digest,
         entry,

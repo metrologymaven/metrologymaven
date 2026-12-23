@@ -193,9 +193,11 @@ pub const RECORDED_DATA: &str = "recorded_data";
 pub const REPORT_NOT_LAST: &str = "report_not_last";
 
 /// The parameters that take coordinates as they are, by command.
-const DATA: [(&str, &[&str]); 7] = [
+const DATA: [(&str, &[&str]); 9] = [
     ("align.run_321", &["points"]),
     ("align.set_matrix", &["matrix", "rotation", "translation"]),
+    ("check.decide_result", &["expanded_uncertainty", "point_error"]),
+    ("check.record_decision", &["expanded_uncertainty", "point_error"]),
     ("construct.build_point", &["x", "y", "z"]),
     ("geo.create_point_set", &["coordinates", "points"]),
     ("report.enter_reading", &["value"]),

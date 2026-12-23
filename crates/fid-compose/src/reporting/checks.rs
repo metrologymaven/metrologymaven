@@ -18,6 +18,8 @@ pub(super) struct Check {
     /// The name of the characteristic with its kind, such as `1 (Flatness)`.
     pub name: String,
     pub part: String,
+    /// The name of the piece, which is the stage that was measured.
+    pub piece: String,
     pub run: String,
     pub value: String,
     pub uncertainty: String,
@@ -26,6 +28,8 @@ pub(super) struct Check {
     pub outcome: String,
     /// What has to be true for the outcome, to be read after "if".
     pub holds_if: Option<String>,
+    /// Whether an earlier decision on this characteristic and piece was NONCONFORMS, and this one is not.
+    pub was_bad: bool,
     /// Why there is no decision, a sentence each.
     pub why: Vec<String>,
     /// What the value and the decision rest on, a sentence each.
@@ -106,7 +110,12 @@ fn rests(result: &ProjectResult) -> Vec<String> {
             out.push(format!("Source of the uncertainty, as stated: {basis}."));
         }
         if let Some(basis) = text(decision.answer(), "point_error_basis") {
-            out.push(format!("Source of the error of a point, as stated: {basis}."));
+            // To the picometre: what a unit was calculated into is no news.
+            let error = match get(decision.answer(), "point_error").and_then(|e| get(e, "mm")) {
+                Some(CValue::Num(mm)) => format!("{} mm, ", (mm * 1e9).round() / 1e9),
+                _ => String::new(),
+            };
+            out.push(format!("Error of a point, as stated: {error}from {basis}."));
         }
     }
     out.extend(sentences(row, "judged_on"));
@@ -152,14 +161,18 @@ impl Check {
             (Some(u), None) => u,
             (None, _) => "not stated".to_owned(),
         };
+        let outcome = text(row, "decision").unwrap_or_else(|| "NOT_EVALUATED".to_owned());
+        let bad = |outcome: Option<String>| outcome.as_deref() == Some("NONCONFORMS");
         Check {
+            was_bad: !bad(Some(outcome.clone())) && result.decisions.iter().any(|d| bad(text(d.answer(), "outcome"))),
+            piece: result.stage_label.clone().unwrap_or_else(|| "a piece without a name".to_owned()),
             name: text(row, "kind").map_or_else(|| name.clone(), |kind| format!("{name} ({kind})")),
             part: text(row, "part").map_or_else(String::new, |id| label(&id)),
             run: result.run.as_deref().map_or_else(String::new, label),
             value: with_unit("value").unwrap_or_else(|| "none".to_owned()),
             uncertainty,
             limits: limits(row),
-            outcome: text(row, "decision").unwrap_or_else(|| "NOT_EVALUATED".to_owned()),
+            outcome,
             holds_if: text(row, "holds_if"),
             why: why(result),
             rests: rests(result),
@@ -185,7 +198,7 @@ pub(super) fn read(view: &dyn StateView, entries: &dyn EntrySource, before: Opti
     };
     // They are about the whole project.
     let mut notes = if before.is_none() { std::mem::take(&mut found.notice) } else { vec![] };
-    for (status, says) in [("superseded", "replaced by a later check"), ("voided", "declared void")] {
+    for (status, says) in [("superseded", "replaced by a later check of the same piece"), ("voided", "declared void")] {
         match found.rows.iter().filter(|r| r.status == status).count() {
             0 => {}
             1 => notes.push(format!("1 value that was {says} is not shown.")),
@@ -200,21 +213,39 @@ pub(super) fn read(view: &dyn StateView, entries: &dyn EntrySource, before: Opti
 }
 
 impl Checks {
-    /// How many checks have which outcome, the worst first and one kind in a line.
+    /// How many pieces the checks are of.
+    pub fn pieces(&self) -> usize {
+        self.all.iter().map(|c| (&c.run, &c.piece)).collect::<BTreeSet<_>>().len()
+    }
+
+    /// How many checks have which outcome, the worst first and one kind in a line, with the pieces where there
+    /// are several. A check that was bad before and is not any more has a line of its own.
     pub fn first(&self) -> Vec<String> {
+        let pieces = self.pieces();
+        let named = |c: &Check| if pieces > 1 { format!("{} of {}", c.name, c.piece) } else { c.name.clone() };
+        let on = if pieces > 1 { format!(" on {pieces} pieces") } else { String::new() };
+        let checked = if self.all.len() == 1 { "check" } else { "checks" };
         let one = |[one, more]: [&str; 2], is: &dyn Fn(&str) -> bool| {
             let sure = |c: &Check| !is(&c.outcome) || c.holds_if.is_none();
             let and = if self.all.iter().all(sure) { "." } else { ". What has to be true for that is in the table." };
-            let names: Vec<&str> = self.all.iter().filter(|c| is(&c.outcome)).map(|c| c.name.as_str()).collect();
+            let names: Vec<String> = self.all.iter().filter(|c| is(&c.outcome)).map(named).collect();
             let says = if names.len() == 1 { one } else { more };
-            let checked = if self.all.len() == 1 { "check" } else { "checks" };
-            (!names.is_empty())
-                .then(|| format!("{} of {} {checked} {says}: {}{and}", names.len(), self.all.len(), names.join(", ")))
+            (!names.is_empty()).then(|| {
+                format!("{} of {} {checked}{on} {says}: {}{and}", names.len(), self.all.len(), names.join(", "))
+            })
         };
         let decided = ["CONFORMS", "NONCONFORMS"];
+        let bad: Vec<String> = self.all.iter().filter(|c| c.was_bad).map(named).collect();
+        let bad = (!bad.is_empty()).then(|| {
+            format!(
+                "Look at this: an earlier decision on {} was NONCONFORMS, and a later one replaced it.",
+                bad.join(", ")
+            )
+        });
         [
             one(["does not conform", "do not conform"], &|o| o == "NONCONFORMS"),
             one(["has no decision", "have no decision"], &|o| !decided.contains(&o)),
+            bad,
             one(["conforms", "conform"], &|o| o == "CONFORMS"),
         ]
         .into_iter()
@@ -232,6 +263,8 @@ mod tests {
         let check = |name: &str, outcome: &str| Check {
             name: name.to_owned(),
             part: String::new(),
+            piece: "Piece 1".to_owned(),
+            was_bad: false,
             run: String::new(),
             value: String::new(),
             uncertainty: String::new(),
@@ -248,13 +281,22 @@ mod tests {
             check("4", "INDETERMINATE"),
             check("5", "STALE"),
         ];
-        let said = Checks { all, notes: vec![] }.first();
+        let mut checks = Checks { all, notes: vec![] };
         let want = [
             "1 of 5 checks does not conform: 3.",
             "3 of 5 checks have no decision: 2, 4, 5.",
             "1 of 5 checks conforms: 1.",
         ];
-        assert_eq!(said, want);
+        assert_eq!(checks.first(), want);
+        checks.all[0].piece = "Piece 2".to_owned();
+        checks.all[0].was_bad = true;
+        let want = [
+            "1 of 5 checks on 2 pieces does not conform: 3 of Piece 1.",
+            "3 of 5 checks on 2 pieces have no decision: 2 of Piece 1, 4 of Piece 1, 5 of Piece 1.",
+            "Look at this: an earlier decision on 1 of Piece 2 was NONCONFORMS, and a later one replaced it.",
+            "1 of 5 checks on 2 pieces conforms: 1 of Piece 2.",
+        ];
+        assert_eq!(checks.first(), want);
         assert!(Checks::default().first().is_empty());
     }
 }

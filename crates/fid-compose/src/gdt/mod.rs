@@ -44,12 +44,12 @@ use fid_project_cmd::{BusView, SharedSource};
 use fid_types::Digest;
 use history::{char_name, datum_name, times};
 use results::Placement;
-use state::{find_check, journaled, one_layer, unwrap, State};
+use state::{find_checks, journaled, one_layer, unwrap, Found, State};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-pub(crate) use results::{catalog_row, decided_on, has_record, is_decision, replaced};
+pub(crate) use results::{catalog_row, checks_of, decided_on, has_record, is_decision, replaced};
 pub use results::{project_result, project_results, ProjectResult, ProjectResults};
 pub(crate) use state::{is_check, EVENTS};
 
@@ -80,6 +80,20 @@ const WHAT_IS_NEEDED: &str = "A check needs two things first: \
     the evaluation rules of the project (gdt.adopt_rules, after reading gdt.show_rules) and the standard that \
     the plan follows (gdt.set_plan_spec).";
 
+/// What to say when the accepted rules have nothing for a characteristic.
+const NO_RULE: &str =
+    "The accepted rules do not say how to evaluate this characteristic with these modifiers, so it gets no \
+value. The rules are listed by gdt.show_rules@1; there are none for straightness yet";
+/// What to say when the smallest cylinder around a datum was not found.
+const NO_CYLINDER: &str =
+    "The smallest cylinder around the points of this datum could not be proven, as it happens with a short \
+shaft that is oval. Measure it over a greater length, or take a face as the first datum and the shaft as the second";
+
+/// What to say when the points of a datum leave open where it is.
+const SEVERAL_FITS: &str =
+    "Several planes or cylinders fit the points of this datum about equally well, and none was proven to \
+be the one. Measure more points, spread over the whole feature";
+
 /// A refusal by a command of `fid-gdt`: a fault of the call, or of the state of the project. The
 /// message starts with the stable code.
 fn refuse(code: &str, e: &(impl fmt::Display + ?Sized)) -> BusError {
@@ -88,6 +102,16 @@ fn refuse(code: &str, e: &(impl fmt::Display + ?Sized)) -> BusError {
     if ["governing_spec_missing", "label_pattern_unavailable", "rules_not_adopted"].contains(&code) {
         detail.push_str(". ");
         detail.push_str(WHAT_IS_NEEDED);
+    }
+    for (says, what) in [
+        (code == "chain_not_resolved" && detail.contains("{UNRESOLVED}"), NO_RULE),
+        (code == "simulation_failed" && detail.contains(":solver}"), NO_CYLINDER),
+        (code == "flagged_fit", SEVERAL_FITS),
+    ] {
+        if says {
+            detail.push_str(". ");
+            detail.push_str(what);
+        }
     }
     let of_call = code.starts_with("bad_")
         || code.starts_with("malformed")
@@ -151,6 +175,21 @@ fn without_plan(view: &dyn StateView, params: &BTreeMap<String, CValue>) -> Resu
     Ok(Some(text(char)))
 }
 
+/// The run that `active` stands for: that of the active stage.
+fn active_run(
+    view: &dyn StateView,
+    namespace: Uuid,
+    params: &BTreeMap<String, CValue>,
+) -> Result<Option<CValue>, BusError> {
+    if params.get("run") != Some(&text("active")) {
+        return Ok(None);
+    }
+    let stages = StageListing::read(&BusView(view), namespace).map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?;
+    let found = stages.stages.iter().find(|s| s.id() == stages.active_stage);
+    let run = found.ok_or_else(|| refuse("run_not_found", "no stage of a run is active; name the run"))?.run();
+    Ok(Some(text(&run.to_string())))
+}
+
 /// Who makes a call, in words. The name of an assistant is what its program says of itself, and only
 /// letters, digits and `-` of it.
 fn who(principal: &fid_bus::Principal, kind: Principal) -> String {
@@ -186,6 +225,9 @@ struct Decided {
     notice: Vec<String>,
     /// The tolerance is not that of the check any more.
     changed: bool,
+    /// The check whose result it is, and the name of its stage.
+    found: Found,
+    piece: CValue,
 }
 
 impl Decided {
@@ -194,6 +236,7 @@ impl Decided {
         if let CValue::Obj(o) = &mut answer {
             o.insert("changes".to_owned(), self.changes);
             o.insert("notice".to_owned(), lines(&self.notice));
+            o.insert(results::STAGE_LABEL.to_owned(), self.piece);
             o.insert("stored".to_owned(), CValue::Bool(stored));
             o.insert("stored_note".to_owned(), text(note));
         }
@@ -249,6 +292,9 @@ impl Adapter {
             .ok_or_else(|| refuse("bad_principal", c.principal().kind().as_str()))?;
         if let Some(char) = without_plan(view, &params)? {
             params.insert("char".to_owned(), char);
+        }
+        if let Some(run) = active_run(view, self.namespace, &params)? {
+            params.insert("run".to_owned(), run);
         }
         let (ids, entries, tree) = (&self.ids, &*self.entries, self.tree.as_ref());
         let who = who(c.principal(), principal);
@@ -357,6 +403,12 @@ impl Call<'_> {
     fn stage(&self) -> Result<Uuid, BusError> {
         let listing = StageListing::read(&BusView(self.view), self.namespace);
         Ok(listing.map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?.active_stage)
+    }
+
+    /// The program run whose stage this is.
+    fn program_run(&self, stage: &Uuid) -> Option<String> {
+        let CValue::Str(label) = results::stage_label(self.view, &stage.to_string()) else { return None };
+        crate::run_stage::run_of(self.namespace, stage, &label)
     }
 
     fn show_rules(&self) -> Reply {
@@ -565,16 +617,35 @@ impl Call<'_> {
         let direction = direction.ok_or_else(|| refuse("bad_params", "direction must be three numbers, not all 0"))?;
         // Without a CAD model the nominal face has a name of its own and no geometry.
         let feature = self.str("feature")?;
-        params.entry("faces".to_owned()).or_insert_with(|| CValue::Arr(vec![text(&format!("{feature}:nominal"))]));
+        params.entry("faces".to_owned()).or_insert_with(|| CValue::Arr(vec![text(&nominal_face(feature))]));
         let params = CValue::Obj(params);
         let (feature, feature_type, faces) =
             state::feature_type_of(&params).ok_or_else(|| refuse("bad_params", "feature, feature_type and faces"))?;
         if feature_type == "cylinder" && !self.params.contains_key("side") {
             return Err(refuse("side_missing", SIDE_MISSING));
         }
-        if Element::get(self.view, &self.stage()?, feature)?.points().is_none() {
+        let stage = self.stage()?;
+        if Element::get(self.view, &stage, feature)?.points().is_none() {
             let m = format!("{feature} was built, not measured; a datum feature needs measured points");
             return Err(refuse("datum_feature_not_measured", &m));
+        }
+        // The same datum on the next piece takes the place of that of the piece before without being asked to.
+        let label = self.str("label")?;
+        let stated = CValue::Arr(direction.map(CValue::Num).to_vec());
+        let old = state.datums.get(&plan).and_then(|m| m.datum(Principal::Human, label)).map(|d| d.to_cvalue());
+        let given = |d: CValue, direction: &CValue| CValue::Arr(vec![d, direction.clone()]);
+        let next_piece = old.zip(state.direction(&plan, label)).is_some_and(|(old, along)| {
+            let new = |k: &str| if let CValue::Obj(o) = &params { o.get(k).cloned() } else { None };
+            let mut datum = BTreeMap::from([("targets".to_owned(), CValue::Arr(Vec::new()))]);
+            let keys = ["label", "feature", "faces", "feature_type", "targets", "side"];
+            datum.extend(keys.iter().filter_map(|k| Some(((*k).to_owned(), new(k)?))));
+            let elsewhere = text_of(&old, "feature").is_some_and(|f| !measured_in(self.view, &stage.to_string(), f));
+            let along = CValue::Arr(along.map(CValue::Num).to_vec());
+            elsewhere && same_but_feature(&given(old, &along), &given(CValue::Obj(datum), &stated))
+        });
+        let mut params = params.clone();
+        if let (true, CValue::Obj(o)) = (next_piece, &mut params) {
+            o.insert("replace".to_owned(), CValue::Bool(true));
         }
         let raw = to_canonical_bytes(&params).map_err(|e| failed("params", &e))?;
         let model = state.datums_of(&plan)?;
@@ -586,7 +657,7 @@ impl Call<'_> {
         if let CValue::Obj(o) = &mut result {
             o.insert("dry_run".to_owned(), CValue::Bool(self.dry_run));
         }
-        let context = obj([("direction", CValue::Arr(direction.map(CValue::Num).to_vec()))]);
+        let context = obj([("direction", stated)]);
         Ok((vec![self.journaled(DEFINE_COMMAND, &event, context)?], result))
     }
 
@@ -675,10 +746,10 @@ impl Call<'_> {
         let [judged_on, stated_by] = [JUDGED_ON, STATED_BY].map(|k| shown(k).unwrap_or(CValue::Null));
         let ground = [judged_on.clone(), stated_by.clone()];
         let inputs = self.inputs(&state, command, &stage, &char, &event, ground)?;
-        let earlier = match find_check(self.view, run, char.as_str())? {
-            Some((at, _, entry)) => self.view.project_events().get(at).map(|(_, e)| (e, entry)),
-            None => None,
-        };
+        // Of this piece: a check of the next piece leaves the result of this one as it is.
+        let own = stage.to_string();
+        let earlier = find_checks(self.view, run, char.as_str())?.into_iter().find(|f| f.stage == own);
+        let earlier = earlier.and_then(|f| Some((&self.view.project_events().get(f.at)?.1, f.entry)));
         let mut events = Vec::new();
         let (mut existing, mut supersedes) = (CValue::Null, CValue::Null);
         // The ID of the result: of the one that is there, or a new one that may replace another.
@@ -698,13 +769,25 @@ impl Call<'_> {
                 ]);
                 result_id = text_of(context, "id").map(str::to_owned);
             } else {
+                // A program run has one stage and cannot open another, so its next measurement may be of the
+                // next piece. The verdict on the first must not go under then.
+                if let (Some(run), true) = (self.program_run(&stage), measured_data(before) != measured_data(&event)) {
+                    let m = format!(
+                        "program run {run} has a result for {} already, from other points. A run measures one piece, \
+                         and its result is not replaced; run the program once for each piece",
+                        char.as_str()
+                    );
+                    return Err(refuse("second_measurement_in_run", &m));
+                }
                 supersedes = text(entry.as_str());
                 replaces = text_of(context, "id").map_or(CValue::Null, text);
             }
         }
         if existing == CValue::Null {
             // The hash of the entry is not known yet; whoever reads the entry has it.
-            let record = list::uncommitted(&(done.record)(Digest::TOMBSTONE)?).map_err(|e| failed("record", &e))?;
+            let record = (done.record)(Digest::TOMBSTONE)?;
+            let record = if place.of_run() { of_stage(record, &own)? } else { record };
+            let record = list::uncommitted(&record).map_err(|e| failed("record", &e))?;
             let id = {
                 let mut ids = self.ids.lock().map_err(|_| failed("ids", "the source of IDs is lost"))?;
                 let (ms, bits) = ids.draw_v7().map_err(|e| failed("ids", &e))?;
@@ -734,6 +817,8 @@ impl Call<'_> {
             o.insert("part".to_owned(), text(&place.part()));
             o.insert(rules::ACCEPTED_BY.to_owned(), accepted_by(&state));
             o.extend(result_id.map(|id| ("result".to_owned(), text(&id))));
+            o.insert("stage".to_owned(), text(&own));
+            o.insert(results::STAGE_LABEL.to_owned(), results::stage_label(self.view, &own));
             o.insert("supersedes".to_owned(), supersedes);
         }
         Ok((events, result))
@@ -750,14 +835,10 @@ impl Call<'_> {
         event: &CValue,
         ground: [CValue; 2],
     ) -> Result<Digest, BusError> {
-        let CValue::Obj(event) = event else { return Err(failed("event", "not an object")) };
-        // Each evaluator names what it measured under one of these.
-        let of = ["chain", "input_digest", "input_digests", "measurement", "source_digest"];
-        let data = event.iter().filter(|(k, _)| of.contains(&k.as_str()));
         let all = obj([
             ("asked", asked(state, char, true)),
             ("command", text(command)),
-            ("data", CValue::Obj(data.map(|(k, v)| (k.clone(), v.clone())).collect())),
+            ("data", measured_data(event).ok_or_else(|| failed("event", "not an object"))?),
             ("ground", CValue::Arr(ground.to_vec())),
             ("params", CValue::Obj(self.params.clone())),
             ("program", text(env!("CARGO_PKG_VERSION"))),
@@ -767,10 +848,56 @@ impl Call<'_> {
         Ok(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0))
     }
 
+    /// The check whose result a call means that names `run` and `char`: that of the stage which it names by ID or
+    /// label, else that of the active stage. Without an active stage of this run it is the only one. No result of
+    /// another piece is taken by chance.
+    fn found(&self, run: &str, char: &str) -> Result<Found, BusError> {
+        let mut all = find_checks(self.view, run, char)?;
+        if all.is_empty() {
+            return Err(refuse("result_not_found", &format!("run {run} has no result for {char}")));
+        }
+        let label = |stage: &str| match results::stage_label(self.view, stage) {
+            CValue::Str(label) => Some(label),
+            _ => None,
+        };
+        let name = |stage: &str| label(stage).map_or_else(|| stage.to_owned(), |l| format!("{l} ({stage})"));
+        let names = all.iter().map(|f| name(&f.stage)).collect::<Vec<_>>().join(", ");
+        let stages = StageListing::read(&BusView(self.view), self.namespace);
+        let stages = stages.map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?;
+        let active = stages.active_stage.to_string();
+        let named = self.params.contains_key("stage").then(|| self.str("stage")).transpose()?;
+        let of_run = stages.stages.iter().any(|s| s.id() == stages.active_stage && s.run().to_string() == run);
+        let wanted = match named {
+            Some("active") => active,
+            Some(stage) => {
+                let mut found = all.iter().filter(|f| f.stage == stage || label(&f.stage).as_deref() == Some(stage));
+                match (found.next(), found.next()) {
+                    (Some(one), None) => one.stage.clone(),
+                    _ => stage.to_owned(),
+                }
+            }
+            None if of_run || all.iter().any(|f| f.stage == active) => active,
+            None if all.len() == 1 => all.first().map(|f| f.stage.clone()).unwrap_or_default(),
+            None => {
+                let m = format!("run {run} has a result for {char} of each of these stages, name one: {names}");
+                return Err(refuse("stage_missing", &m));
+            }
+        };
+        let at = all.iter().position(|f| f.stage == wanted).ok_or_else(|| {
+            let m = format!("run {run} has no result for {char} in stage {}", name(&wanted));
+            refuse(
+                "result_not_found",
+                &format!("{m}. Name the stage to read another one; there are results of {names}"),
+            )
+        })?;
+        Ok(all.swap_remove(at))
+    }
+
     /// Runs a journaled check again on the state it ran on. It has to give the event it gave then.
-    fn again(&self, run: &str, char: &str) -> Result<(CValue, Evidence, record::ResultRecord), BusError> {
-        let missing = || refuse("result_not_found", &format!("run {run} has no result for {char}"));
-        let (at, command, entry) = find_check(self.view, run, char)?.ok_or_else(missing)?;
+    fn again(&self, found: &Found) -> Result<(CValue, Evidence, record::ResultRecord), BusError> {
+        let Found { at, command, entry, .. } = found;
+        let (at, entry) = (*at, *entry);
+        let missing = || failed("a check", "lost");
         let (_, event) = self.view.project_events().get(at).ok_or_else(missing)?;
         let (recorded, context) = unwrap(event.body())?;
         let part = |k: &str| if let CValue::Obj(o) = context { o.get(k) } else { None };
@@ -780,33 +907,37 @@ impl Call<'_> {
         let stage = Uuid::parse(stage).map_err(|e| failed("event", &e))?;
         let principal = text_of(recorded, "principal").and_then(parse_principal).ok_or_else(missing)?;
         let state = State::until(self.view, at)?;
-        let done =
-            Check { view: self.view, state: &state, stage, principal, command: &command }.run(params).map_err(|e| {
-                let m = "the stored check cannot be repeated, so its result cannot be read or decided on";
-                let next = "Run the check again, or measure the part again in a new run";
-                refuse("result_not_reproduced", &format!("{m}: {e}. {next}"))
-            })?;
+        let done = Check { view: self.view, state: &state, stage, principal, command }.run(params).map_err(|e| {
+            let m = "the stored check cannot be repeated, so its result cannot be read or decided on";
+            let next = "Run the check again, or measure the part again in a new run";
+            refuse("result_not_reproduced", &format!("{m}: {e}. {next}"))
+        })?;
         if one_layer(&parsed(&done.event)?).0 != one_layer(recorded).0 {
             let m = "the elements or the program changed since; the check no longer gives the recorded result";
             return Err(refuse("result_not_reproduced", m));
         }
-        Ok((done.result, done.evidence, (done.record)(entry)?))
+        // A result names its stage since each piece has its own; one that was stored before does not, and stays
+        // as it is.
+        let stored = part("record");
+        let staged = matches!(stored, Some(CValue::Obj(o)) if o.contains_key("stage"));
+        let record = (done.record)(entry)?;
+        Ok((done.result, done.evidence, if staged { of_stage(record, &found.stage)? } else { record }))
     }
 
     fn get_result(&self) -> Reply {
-        if self.params.contains_key("stage") {
-            return Err(refuse("result_not_found", "the results of this project are of whole runs"));
-        }
         let (run, char) = (self.str("run")?, self.str("char")?);
-        let (_, _, record) = self.again(run, char)?;
+        let found = self.found(run, char)?;
+        let (_, _, record) = self.again(&found)?;
+        let mut params = BTreeMap::from([("char".to_owned(), text(char)), ("run".to_owned(), text(run))]);
+        params.extend(record.stage().map(|s| ("stage".to_owned(), text(s.as_str()))));
+        let params = to_canonical_bytes(&CValue::Obj(params)).map_err(|e| failed("params", &e))?;
         let mut store = ResultStore::new();
         store.commit(self.principal, record).map_err(|e| refuse(e.code(), &e))?;
-        let bytes = record::invoke_mcp(&store, self.principal, GET_RESULT_MCP, &self.raw()?)
-            .map_err(|e| refuse(e.code(), &e))?;
+        let bytes =
+            record::invoke_mcp(&store, self.principal, GET_RESULT_MCP, &params).map_err(|e| refuse(e.code(), &e))?;
         // What the check stored about what its result rests on. The first checks did not store it.
         let mut result = parsed(&bytes)?;
-        let at = find_check(self.view, run, char)?.map(|(at, ..)| at);
-        let event = at.and_then(|at| self.view.project_events().get(at));
+        let event = self.view.project_events().get(found.at);
         if let (CValue::Obj(o), Some((_, event))) = (&mut result, event) {
             let (_, context) = unwrap(event.body())?;
             let stored = |k: &str| if let CValue::Obj(c) = context { c.get(k).cloned() } else { None };
@@ -819,9 +950,16 @@ impl Call<'_> {
     /// Refuses a result whose characteristic, datums or rules are others since. Only the limits may
     /// have changed: they are what a decision reads, and no value depends on them. Says whether they
     /// have.
-    fn unchanged(&self, state: &State, at: usize, id: &CharId) -> Result<bool, BusError> {
+    fn unchanged(&self, state: &State, at: usize, stage: &str, id: &CharId) -> Result<bool, BusError> {
         let then = State::until(self.view, at)?;
-        let (before, now) = (asked(&then, id, false), asked(state, id, false));
+        let now = |then: &State, limits| {
+            let before = asked(then, id, limits);
+            let now = for_piece(self.view, stage, &before, asked(state, id, limits));
+            (before, now)
+        };
+        let (before, after) = now(&then, true);
+        let limits = before != after;
+        let (before, now) = now(&then, false);
         let (CValue::Obj(before), CValue::Obj(now)) = (before, now) else { return Err(failed("inputs", "none")) };
         let other: Vec<&str> =
             now.iter().filter(|(k, v)| before.get(*k) != Some(*v)).map(|(k, _)| k.as_str()).collect();
@@ -829,7 +967,7 @@ impl Call<'_> {
             let m = format!("the result was made before a change of its {}; evaluate it again", other.join(" and "));
             return Err(refuse("characteristic_changed", &m));
         }
-        Ok(asked(&then, id, true) != asked(state, id, true))
+        Ok(limits)
     }
 
     /// The decision on a stored result, worked out anew ([`DECIDE_COMMAND`]).
@@ -839,16 +977,12 @@ impl Call<'_> {
         let id = CharId::parse(char).ok_or_else(|| refuse("bad_params", "char"))?;
         let stored = state.gdt.get(Branch::Working, &id).ok_or_else(|| refuse("not_found", char))?;
         let (changes, mut notice) = state.history.of(&names_of(&state, &id), self.entries)?;
-        let mut changed = false;
-        if let Some((at, command, _)) = find_check(self.view, run, char)? {
-            // What the characteristic asks for now has to be something that the check answers.
-            readable(stored.characteristic(), &command)?;
-            changed = self.unchanged(&state, at, &id)?;
-            if changed {
-                notice.push(
-                    "the tolerance was changed after the check; the decision is made with the new one".to_owned(),
-                );
-            }
+        let found = self.found(run, char)?;
+        // What the characteristic asks for now has to be something that the check answers.
+        readable(stored.characteristic(), &found.command)?;
+        let changed = self.unchanged(&state, found.at, &found.stage, &id)?;
+        if changed {
+            notice.push("the tolerance was changed after the check; the decision is made with the new one".to_owned());
         }
         if self.view.project_events().iter().any(|(_, e)| e.type_id().as_str().starts_with("decide.")) {
             notice.push(
@@ -856,7 +990,7 @@ impl Call<'_> {
                     .to_owned(),
             );
         }
-        let (result, proof, _) = self.again(run, char)?;
+        let (result, proof, _) = self.again(&found)?;
         let (value, _) = fid_gdt::value_of(&result).ok_or_else(|| failed("result", "no value"))?;
         let bonus = fid_gdt::loc::bonus_of(&result);
         let req = DecideRequest {
@@ -886,8 +1020,16 @@ impl Call<'_> {
             }
             o.insert(rules::ACCEPTED_BY.to_owned(), accepted_by(&state));
             o.insert("point_error_basis".to_owned(), basis.map_or(CValue::Null, text));
+            o.insert("stage".to_owned(), text(&found.stage));
         }
-        Ok(Decided { answer: out, changes, notice, changed })
+        let piece = results::stage_label(self.view, &found.stage);
+        let active = results::stage_label(self.view, &self.stage()?.to_string());
+        if let (CValue::Str(this), CValue::Str(active)) = (&piece, &active) {
+            if this != active {
+                notice.push(format!("this is about the result of {this}; the active stage is {active}"));
+            }
+        }
+        Ok(Decided { answer: out, changes, notice, changed, found, piece })
     }
 
     fn decide(&self) -> Reply {
@@ -897,7 +1039,6 @@ impl Call<'_> {
 
     /// Keeps the decision ([`RECORD_DECISION_COMMAND`]).
     fn record_decision(&self) -> Reply {
-        let (run, char) = (self.str("run")?, self.str("char")?);
         let decided = self.decision()?;
         if decided.changed {
             let m = "the tolerance was changed after the check; run the check again and decide on its result";
@@ -906,17 +1047,15 @@ impl Call<'_> {
         if self.params.contains_key("point_error") && !self.params.contains_key("point_error_basis") {
             return Err(refuse("bad_params", "say in point_error_basis where the error of a point comes from"));
         }
-        let missing = || refuse("result_not_found", &format!("run {run} has no result for {char}"));
-        let (at, command, entry) = find_check(self.view, run, char)?.ok_or_else(missing)?;
-        let (_, event) = self.view.project_events().get(at).ok_or_else(missing)?;
-        let Some((record, digest)) = results::stored_record(event.body(), entry) else {
+        let Found { at, command, entry, .. } = &decided.found;
+        let (_, event) = self.view.project_events().get(*at).ok_or_else(|| failed("a check", "lost"))?;
+        let Some((record, digest)) = results::stored_record(event.body(), *entry) else {
             let m = "an earlier version of the program made this result; run the check again and decide on its result";
             return Err(refuse("result_of_an_earlier_version", m));
         };
-        let body = wire(&decided::event(self.principal, &record, &digest, &command, decided.answer.clone()))?;
+        let body = wire(&decided::event(self.principal, &record, &digest, command, decided.answer.clone()))?;
         let all = results::decisions(self.view)?;
-        let of_this = all.get(&(run.to_owned(), char.to_owned())).map_or(&[][..], Vec::as_slice);
-        if of_this.last().is_some_and(|d| *d.body() == body) {
+        if all.iter().rev().find(|d| d.result == digest).is_some_and(|d| *d.body() == body) {
             return Ok((Vec::new(), decided.reply(true, "This decision was stored before, and no second one was added. For undo this call is a step of its own.")));
         }
         if self.dry_run {
@@ -928,12 +1067,25 @@ impl Call<'_> {
     }
 }
 
+/// `record` as that of the piece in this stage.
+fn of_stage(record: record::ResultRecord, stage: &str) -> Result<record::ResultRecord, BusError> {
+    record::StageId::parse(stage).and_then(|s| record.of_stage(s)).map_err(|e| failed("record", &e))
+}
+
 fn accepted_by(state: &State) -> CValue {
     state.rules_by.as_deref().map_or(CValue::Null, text)
 }
 
 fn lines(notice: &[String]) -> CValue {
     CValue::Arr(notice.iter().map(|l| text(l)).collect())
+}
+
+/// What a check measured. Each evaluator names it under one of these.
+fn measured_data(event: &CValue) -> Option<CValue> {
+    let CValue::Obj(event) = event else { return None };
+    let of = ["chain", "input_digest", "input_digests", "measurement", "source_digest"];
+    let data = event.iter().filter(|(k, _)| of.contains(&k.as_str()));
+    Some(CValue::Obj(data.map(|(k, v)| (k.clone(), v.clone())).collect()))
 }
 
 /// The record of a check without who made it.
@@ -971,6 +1123,59 @@ fn asked(state: &State, id: &CharId, limits: bool) -> CValue {
         ("rules", state.in_use.map_or(CValue::Null, |d| text(d.as_str()))),
         ("size characteristic", size.map_or(CValue::Null, |s| s.characteristic().to_value())),
     ])
+}
+
+/// Whether the element `id` was measured in `stage`. One that the project does not hold counts as measured, so that
+/// nothing which rests on it passes as unchanged.
+fn measured_in(view: &dyn StateView, stage: &str, id: &str) -> bool {
+    let entity = Uuid::parse(id).ok().and_then(|id| fid_bus::handler::EntityId::new(&id.to_string()).ok());
+    let Some(entity) = entity.and_then(|id| view.entity(&id)) else { return true };
+    let member = |v: &CValue, k: &str| if let CValue::Obj(o) = v { o.get(k).cloned() } else { None };
+    let slot = member(entity.body, "slots").and_then(|s| member(&s, stage));
+    slot.and_then(|s| member(&s, "digest")).is_some_and(|d| d != CValue::Null)
+}
+
+/// Whether two definitions of a datum, each with its direction, differ in the measured feature only. The nominal
+/// face goes by the name of the feature where nobody gave another.
+fn same_but_feature(a: &CValue, b: &CValue) -> bool {
+    let rest = |v: &CValue| {
+        let CValue::Arr(all) = v else { return v.clone() };
+        let [CValue::Obj(datum), direction] = all.as_slice() else { return v.clone() };
+        let mut datum = datum.clone();
+        if let Some(CValue::Str(feature)) = datum.remove("feature") {
+            if datum.get("faces") == Some(&CValue::Arr(vec![text(&nominal_face(&feature))])) {
+                datum.remove("faces");
+            }
+        }
+        CValue::Arr(vec![CValue::Obj(datum), direction.clone()])
+    };
+    rest(a) == rest(b)
+}
+
+/// The nominal face of a feature without a CAD model.
+fn nominal_face(feature: &str) -> String {
+    format!("{feature}:nominal")
+}
+
+/// What is asked `now` ([`asked`]), for the piece in `stage` whose check was asked `then`. A datum is measured on
+/// every piece anew: a definition that only names the feature of another piece changes nothing for this one.
+fn for_piece(view: &dyn StateView, stage: &str, then: &CValue, mut now: CValue) -> CValue {
+    let CValue::Obj(before) = then else { return now };
+    if let (CValue::Obj(now), Some(CValue::Obj(before))) = (&mut now, before.get("datums")) {
+        if let Some(CValue::Obj(datums)) = now.get_mut("datums") {
+            for (label, datum) in datums {
+                let feature = |v: &CValue| match v {
+                    CValue::Arr(all) => all.first().and_then(|d| text_of(d, "feature")).map(str::to_owned),
+                    _ => None,
+                };
+                let elsewhere = feature(datum).is_some_and(|f| !measured_in(view, stage, &f));
+                if let Some(own) = before.get(label).filter(|own| elsewhere && same_but_feature(own, datum)) {
+                    *datum = own.clone();
+                }
+            }
+        }
+    }
+    now
 }
 
 /// The names under which the history has a characteristic and everything that it refers to.

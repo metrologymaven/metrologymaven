@@ -29,6 +29,21 @@ pub enum Change {
     Decided(Digest),
     Void(CatalogText),
     Supersede(CatalogText),
+    /// `new` is a later result of the same characteristic. It supersedes `old` if both are of the same stage:
+    /// each stage is a piece, and a check of the next piece leaves the result of this one as it is.
+    Replace {
+        old: CatalogText,
+        new: CatalogText,
+    },
+    /// The project was taken back or forward to another state by undo or redo. Its entries are forgotten, and
+    /// the [`Change::At`] that follow bring in those of the new state.
+    Restart,
+    /// A change of the earlier journal entry at `position`, which the row keeps as its place.
+    At {
+        position: u64,
+        hash: Digest,
+        change: Box<Change>,
+    },
     Other,
 }
 pub struct JournalEntry {
@@ -106,11 +121,16 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
         hash = Some(e.hash);
         // Iterate, preserving event order even for multi-result imports. The
         // cursor is advanced once only after every action has been applied.
-        let mut pending = vec![e.change];
-        while let Some(change) = pending.pop() {
+        let mut pending = vec![(seq, e.hash, e.change)];
+        while let Some((seq, hash, change)) = pending.pop() {
             match change {
                 Change::Other => {}
-                Change::Batch(batch) => pending.extend(batch.into_iter().rev()),
+                Change::Batch(batch) => pending.extend(batch.into_iter().rev().map(|c| (seq, hash, c))),
+                Change::Restart => {
+                    let gone = tx.execute("DELETE FROM entry WHERE project_id=?", [&pid])?;
+                    result.updated += gone as u64;
+                }
+                Change::At { position, hash, change } => pending.push((position, hash, *change)),
                 Change::Output { record, digest } => {
                     if digest != Digest::TOMBSTONE {
                         tx.execute(
@@ -146,11 +166,11 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
                     )?;
                     result.updated += updated as u64;
                 }
-                Change::Commit(row) => insert(&tx, &mut result, *row, seq, e.hash)?,
+                Change::Commit(row) => insert(&tx, &mut result, *row, seq, hash)?,
                 Change::Transcribed(source) => {
                     let Transcription { row, document, digest, result_entity, source_entity, source_digest } = *source;
                     let key = row.record_id.clone();
-                    insert(&tx, &mut result, row, seq, e.hash)?;
+                    insert(&tx, &mut result, row, seq, hash)?;
                     tx.execute(
                         "INSERT INTO entry_transcription (project_id,record_id,document,result_entity,source_entity) VALUES(?1,?2,?3,?4,?5)",
                         params![&pid, key.raw(), document,result_entity.to_string(),source_entity.to_string()],
@@ -163,6 +183,15 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
                 }
                 Change::Void(id) => status(&tx, &mut result, id, RecordStatus::Voided)?,
                 Change::Supersede(id) => status(&tx, &mut result, id, RecordStatus::Superseded)?,
+                Change::Replace { old, new } => {
+                    let updated = tx.execute(
+                        "UPDATE entry SET record_status='superseded'
+                         WHERE project_id=?1 AND record_id=?2 AND record_status<>'superseded' AND
+                         stage=(SELECT stage FROM entry WHERE project_id=?1 AND record_id=?3)",
+                        params![&pid, old.raw(), new.raw()],
+                    )?;
+                    result.updated += updated as u64;
+                }
             }
         }
     }
