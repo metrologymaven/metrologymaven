@@ -137,8 +137,9 @@ pub fn surface(
             let (point, n) = positions.get(i).ok_or(PointError::Inconsistent)?;
             evaluate(point, n.as_ref(), &nominal, &params)
         })?;
-        for (i, r) in selected.into_iter().zip(results) {
+        for (i, (r, gap_m)) in selected.into_iter().zip(results) {
             builder.set(i, r).map_err(DevError::Field)?;
+            builder.loose(i, r, gap_m);
         }
     }
     builder.finish().map_err(DevError::Field)

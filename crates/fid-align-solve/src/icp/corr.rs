@@ -58,7 +58,9 @@
 //! - [`CorrReason::NoHit`]: no maximum distance is set and the search found no foot (not
 //!   expected: an empty reference or an empty patch list is refused before the search).
 //!
-//! For the last two every field but `reason` is a zero placeholder. [`CorrOutput::summary`]
+//! - [`CorrReason::NotJudged`]: the search on a CAD face ended without an answer.
+//!
+//! For the last three every field but `reason` is a zero placeholder. [`CorrOutput::summary`]
 //! counts each outcome, so nothing is dropped silently.
 //!
 //! # Ties (REQ-004)
@@ -90,8 +92,10 @@
 //!    (`query_out_of_range`).
 //!
 //! Then the points are searched. A search or normal computation that fails is an error of
-//! the whole call naming the lowest failing index (`Point`); a cancelled run returns
-//! `cancelled` and no results (REQ-006 below).
+//! the whole call naming the lowest failing index (`Point`), unless only that point has no answer
+//! ([`fid_geo_dist::BodyError::of_the_point`]): it then has no correspondence, and is counted and noted.
+//! More than one such point, and more than one in [`NOT_JUDGED_LIMIT`] of all, are refused
+//! (`not_judged`). A cancelled run returns `cancelled` and no results (REQ-006 below).
 //!
 //! # Determinism (D0, REQ-006, KNP-1)
 //!
@@ -117,7 +121,8 @@ use fid_geo_dist::batch::MAX_THREADS;
 use fid_geo_dist::mesh::COORD_LIMIT;
 use fid_geo_dist::{
     BodyError, DistError, FaceFeature, FaceHit, FaceSetTarget, Feature, Incid, IncidError, MeshHit, MeshProjection,
-    MeshQuery, ProjectionOptions, ProjectionTarget, SignTarget, SignUndefined, TriangleSubset, Undefined, FOOT_ERROR_M,
+    MeshQuery, ProjectionOptions, ProjectionTarget, SignTarget, SignUndefined, TriangleSubset, Unanswered, Undefined,
+    FOOT_ERROR_M, MAP_TOL_M,
 };
 use fid_geo_frame::{require_same_frame_ref, GeoError};
 use fid_geo_types::PointSet;
@@ -132,6 +137,10 @@ pub const BLOCK: usize = 1024;
 /// Smallest accepted maximum correspondence distance, metres: GEO.DIST.FACE's foot accuracy
 /// [`fid_geo_dist::FOOT_ERROR_M`] (1e-9 m \[unverified\] upstream).
 pub const MAX_DISTANCE_FLOOR_M: f64 = FOOT_ERROR_M;
+
+/// A search is refused when more than one point and more than one in this many are not judged
+/// ([`CorrReason::NotJudged`]): the rest would then stand for another surface than was asked for.
+pub const NOT_JUDGED_LIMIT: u64 = 20;
 
 // ------------------------------------------------------------------ references
 
@@ -243,21 +252,30 @@ impl Default for CorrOptions<'_> {
 }
 
 /// Why a point is listed in [`CorrOutput::notes`]: a valid correspondence whose normal came
-/// from a non-default rule upstream.
+/// from a non-default rule upstream, or a point that was not judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NoteKind {
     /// GEO.DIST.FACE.INCID gave the normal by its degenerate-normal fallback (a surface pole).
     NormalFallback,
     /// The foot lies on a NURBS seam: the normal combines both sides' normals.
     SeamCombined,
+    /// The point has no correspondence because the search ended without an answer
+    /// ([`CorrReason::NotJudged`]), and why.
+    NotJudged(Unanswered),
+    /// The foot lies on an edge that is this far off its face, in nanometres rounded up
+    /// ([`fid_geo_dist::Incident::gap_m`]): the distance is uncertain by as much. Told from
+    /// [`fid_geo_dist::MAP_TOL_M`] on, in place of the other notes on a normal.
+    LooseEdge { gap_nm: u64 },
 }
 
 impl NoteKind {
-    /// Stable code: `normal_fallback`, `seam_combined`.
+    /// Stable code: `normal_fallback`, `seam_combined`, `not_judged`, `loose_edge`.
     pub const fn code(self) -> &'static str {
         match self {
             NoteKind::NormalFallback => "normal_fallback",
             NoteKind::SeamCombined => "seam_combined",
+            NoteKind::NotJudged(_) => "not_judged",
+            NoteKind::LooseEdge { .. } => "loose_edge",
         }
     }
 }
@@ -284,6 +302,8 @@ pub struct CorrSummary {
     pub beyond_max_distance: u64,
     /// Points without a foot ([`CorrReason::NoHit`]).
     pub no_hit: u64,
+    /// Points whose search ended without an answer ([`CorrReason::NotJudged`]); the notes name them.
+    pub not_judged: u64,
 }
 
 /// The correspondences of one search with their counts and notes. The parts agree by
@@ -306,7 +326,7 @@ impl CorrOutput {
         self.summary
     }
 
-    /// Notes on valid correspondences, ascending index.
+    /// Notes, ascending index.
     pub fn notes(&self) -> &[CorrNote] {
         &self.notes
     }
@@ -384,6 +404,8 @@ pub enum CorrError {
     AllocationFailed { bytes: u64 },
     /// The search or normal of this point failed (the lowest such index).
     Point { index: u64, error: PointError },
+    /// The search ended without an answer for too many points ([`NOT_JUDGED_LIMIT`]); `first` is the lowest.
+    NotJudged { count: u64, points: u64, first: u64 },
     /// The cancellation flag was set. No results are returned.
     Cancelled,
     /// A worker thread or lock failed (never expected).
@@ -410,6 +432,7 @@ impl CorrError {
             CorrError::QueryOutOfRange { .. } => "query_out_of_range",
             CorrError::AllocationFailed { .. } => "allocation_failed",
             CorrError::Point { error, .. } => error.code(),
+            CorrError::NotJudged { .. } => "not_judged",
             CorrError::Cancelled => "cancelled",
             CorrError::WorkerFailed => "worker_failed",
             CorrError::CadReference(_) => "cad_reference",
@@ -435,6 +458,9 @@ impl fmt::Display for CorrError {
             CorrError::QueryOutOfRange { index } => write!(f, "measured point {index} exceeds 2^250 m"),
             CorrError::AllocationFailed { bytes } => write!(f, "allocation of {bytes} bytes failed"),
             CorrError::Point { index, error } => write!(f, "measured point {index}: {error}"),
+            CorrError::NotJudged { count, points, first } => {
+                write!(f, "the closest point was not found for {count} of {points} points, the first is point {first}")
+            }
             CorrError::Cancelled => f.write_str("correspondence search cancelled"),
             CorrError::WorkerFailed => f.write_str("a worker thread failed"),
             CorrError::CadReference(e) => write!(f, "CAD reference: {e}"),
@@ -458,6 +484,10 @@ struct Item {
 }
 
 impl Item {
+    fn not_judged(why: Unanswered) -> Item {
+        Item { reason: CorrReason::NotJudged(why), note: Some(NoteKind::NotJudged(why)), ..Item::EMPTY }
+    }
+
     const EMPTY: Item =
         Item { foot: [0.0; 3], normal: [0.0; 3], entity: 0, dist: 0.0, reason: CorrReason::NoHit, note: None };
 
@@ -585,9 +615,10 @@ impl Query<'_, '_, '_, '_> {
             }
             Reference::Cad(cad) => {
                 let opts = ProjectionOptions { max_distance: self.max_distance, subset: self.subset, direction: None };
-                let (ix, hit) = match cad.set.closest(p, &opts).map_err(PointError::Body)? {
-                    None => return Ok(Item::missing(self.max_distance)),
-                    Some(x) => x,
+                let (ix, hit) = match cad.set.closest(p, &opts) {
+                    Ok(None) => return Ok(Item::missing(self.max_distance)),
+                    Ok(Some(x)) => x,
+                    Err(e) => return e.of_the_point().map(Item::not_judged).ok_or(PointError::Body(e)),
                 };
                 if self.beyond(hit.distance) {
                     return Ok(Item::missing(self.max_distance));
@@ -600,7 +631,7 @@ impl Query<'_, '_, '_, '_> {
                     Err(Undefined::Sign { reason, .. }) => {
                         Ok(Item { reason: CorrReason::NormalUndefined(reason), ..base })
                     }
-                    Err(Undefined::Error(e)) => Err(PointError::Incid(e)),
+                    Err(Undefined::Error(e)) => e.of_the_point().map(Item::not_judged).ok_or(PointError::Incid(e)),
                 }
             }
         }
@@ -625,7 +656,10 @@ fn cad_normal(list: &[fid_geo_dist::Incident], base: Item) -> Item {
         }
     };
     let Some(normal) = unit(sum) else { return undefined };
-    let note = if fallback {
+    let gap = list.iter().fold(0.0, |g, i| if i.gap_m > g { i.gap_m } else { g });
+    let note = if gap > MAP_TOL_M {
+        Some(NoteKind::LooseEdge { gap_nm: (gap * 1e9).ceil() as u64 })
+    } else if fallback {
         Some(NoteKind::NormalFallback)
     } else if list.len() > 1 {
         Some(NoteKind::SeamCombined)
@@ -806,6 +840,7 @@ fn assemble(items: &[Item]) -> Result<CorrOutput, CorrError> {
     reserve(&mut corr.reason, n)?;
     let mut summary = CorrSummary { points: n as u64, ..CorrSummary::default() };
     let mut notes = Vec::new();
+    let mut first = None;
     for (i, it) in items.iter().enumerate() {
         corr.foot.push(it.foot);
         corr.normal.push(it.normal);
@@ -818,11 +853,21 @@ fn assemble(items: &[Item]) -> Result<CorrOutput, CorrError> {
             CorrReason::NormalUndefined(_) => summary.normal_undefined += 1,
             CorrReason::BeyondMaxDistance => summary.beyond_max_distance += 1,
             CorrReason::NoHit => summary.no_hit += 1,
+            CorrReason::NotJudged(_) => {
+                first.get_or_insert(i as u64);
+                summary.not_judged += 1;
+            }
         }
         if let Some(kind) = it.note {
             notes.try_reserve(1).map_err(|_| CorrError::AllocationFailed { bytes: 16 })?;
             notes.push(CorrNote { index: i as u64, kind });
         }
     }
-    Ok(CorrOutput { corr, summary, notes })
+    let CorrSummary { points, not_judged: count, .. } = summary;
+    match first {
+        Some(first) if count > 1 && count.saturating_mul(NOT_JUDGED_LIMIT) > points => {
+            Err(CorrError::NotJudged { count, points, first })
+        }
+        _ => Ok(CorrOutput { corr, summary, notes }),
+    }
 }

@@ -129,7 +129,7 @@ use fid_geo_index::{BvhError, PrimitiveBvh};
 use fid_geo_nurbs::{AnalyticCurve, AnalyticSurface, Curve, Placement};
 use fid_geo_types::{Aabb, FrameRef};
 
-use super::incid::{Incid, IncidError};
+use super::incid::{Incid, IncidError, Unanswered};
 use super::one::{cone_nappe, FaceError, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions};
 use crate::batch::{HitSign, ProjectError, Projection, ProjectionHit, ProjectionOptions, ProjectionTarget};
 use crate::mesh::COORD_LIMIT;
@@ -226,6 +226,21 @@ impl BodyError {
     /// A face search that ended without an answer, which a nearer bound may give.
     fn unconverged(&self) -> bool {
         matches!(self, BodyError::Face { error, .. } if matches!(**error, FaceError::NonConvergence { .. }))
+    }
+
+    /// The reason, when only this point has no answer. Every other error is one of the target or of the
+    /// query, and other points meet it too. A job over many points can go on without such a point, if it
+    /// says so.
+    pub fn of_the_point(&self) -> Option<Unanswered> {
+        match self {
+            BodyError::Incid(e) => e.of_the_point(),
+            BodyError::Face { error, .. } => match **error {
+                FaceError::NonConvergence { .. } => Some(Unanswered::Search),
+                FaceError::Side => Some(Unanswered::Narrow),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// A stable machine-readable code.

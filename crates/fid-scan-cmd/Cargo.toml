@@ -30,5 +30,9 @@ fid-geo-ooc = { path = "../fid-geo-ooc", default-features = false }
 # in Cargo.lock. The kernel only sees an abstract block store.
 tempfile = "3"
 
+[dev-dependencies]
+# The project-authored solids of fid-geo-cad's tests.
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+
 [lints]
 workspace = true

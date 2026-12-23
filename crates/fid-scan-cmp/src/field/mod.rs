@@ -43,9 +43,10 @@
 //! The golden vectors in `fixtures/scan/cmp/field_golden.json` come from the independent
 //! Python reference `fixtures/scan/cmp/make_field_golden.py`.
 
-use crate::dev::{DevResult, Method};
+use crate::dev::{DevResult, Method, NoMatchReason, LOOSE_EDGE_M, NOT_JUDGED_LIMIT};
 use crate::error::{FieldError, IncompleteKind};
 use crate::number::es_number;
+use fid_geo_dist::Unanswered;
 use fid_geo_types::ElementKind;
 use fid_kci::kci::json::{to_canonical, Json};
 use fid_kci::kci::Sha256;
@@ -202,6 +203,13 @@ pub struct DeviationField {
     provenance: FieldProvenance,
     provenance_json: Vec<u8>,
     digest: Digest,
+    not_judged: Vec<(u64, Unanswered)>,
+    loose: Vec<(u64, f64)>,
+}
+
+/// The most points without a judgement among `compared`: a single one, or one in [`NOT_JUDGED_LIMIT`].
+fn most_not_judged(compared: u64) -> u64 {
+    (compared / NOT_JUDGED_LIMIT).max(1)
 }
 
 impl DeviationField {
@@ -226,6 +234,24 @@ impl DeviationField {
     /// The status of point `i`; `None` out of range.
     pub fn status(&self, i: usize) -> Option<DevStatus> {
         self.status.get(i).copied()
+    }
+
+    /// The points whose closest point was not found ([`crate::NoMatchReason::NotJudged`]) and why, ascending.
+    /// Their status is `NO_MATCH`, and only that is in the layout and the digest. They are not within any
+    /// limits.
+    pub fn not_judged(&self) -> &[(u64, Unanswered)] {
+        &self.not_judged
+    }
+
+    /// The most points without a judgement that a comparison of this many ends with ([`NOT_JUDGED_LIMIT`]).
+    pub fn not_judged_limit(&self) -> u64 {
+        most_not_judged(self.status.iter().filter(|s| **s != DevStatus::Excluded).count() as u64)
+    }
+
+    /// The points with a value that is uncertain because the edge at their foot lies off its face by more
+    /// than [`crate::LOOSE_EDGE_M`], and by how much, ascending. Not in the layout and the digest.
+    pub fn at_loose_edges(&self) -> &[(u64, f64)] {
+        &self.loose
     }
 
     /// The value column (`+0.0` where the point is not `VALID`).
@@ -336,6 +362,8 @@ pub(crate) struct FieldBuilder {
     status: Vec<DevStatus>,
     /// Times each index was set: 0, 1, or 2 for "more than once".
     seen: Vec<u8>,
+    not_judged: Vec<(u64, Unanswered)>,
+    loose: Vec<(u64, f64)>,
 }
 
 impl FieldBuilder {
@@ -359,7 +387,15 @@ impl FieldBuilder {
         values.resize(n, 0.0);
         status.resize(n, DevStatus::NoMatch);
         seen.resize(n, 0);
-        Ok(FieldBuilder { provenance, provenance_json, values, status, seen })
+        Ok(FieldBuilder {
+            provenance,
+            provenance_json,
+            values,
+            status,
+            seen,
+            not_judged: Vec::new(),
+            loose: Vec::new(),
+        })
     }
 
     /// Records the result of point `index`. Fails `scan.cmp.field_index_out_of_range` for
@@ -386,15 +422,36 @@ impl FieldBuilder {
             *s = status;
             *v = value;
         }
+        if let DevResult::NoMatch(NoMatchReason::NotJudged(why)) = result {
+            self.not_judged.push((index as u64, why));
+        }
         Ok(())
+    }
+
+    /// Notes how far the edge at the foot of point `index` lies off its face.
+    pub(crate) fn loose(&mut self, index: usize, result: DevResult, gap_m: f64) {
+        if gap_m > LOOSE_EDGE_M && matches!(result, DevResult::Valid(_)) {
+            self.loose.push((index as u64, gap_m));
+        }
     }
 
     /// The finished field. Fails `scan.cmp.field_incomplete` naming the lowest index that
     /// is unset or was set more than once.
-    pub(crate) fn finish(self) -> Result<DeviationField, FieldError> {
+    ///
+    /// Fails `scan.cmp.not_judged` when too many points are ([`crate::NOT_JUDGED_LIMIT`]).
+    pub(crate) fn finish(mut self) -> Result<DeviationField, FieldError> {
         if let Some(i) = self.seen.iter().position(|&n| n != 1) {
             let kind = if self.seen[i] == 0 { IncompleteKind::Unset } else { IncompleteKind::SetTwice };
             return Err(FieldError::Incomplete { index: i as u64, kind });
+        }
+        self.not_judged.sort_unstable();
+        let compared = self.status.iter().filter(|s| **s != DevStatus::Excluded).count() as u64;
+        let count = self.not_judged.len() as u64;
+        self.loose.sort_unstable_by_key(|x| x.0);
+        if let Some(&(first, _)) = self.not_judged.first() {
+            if count > most_not_judged(compared) {
+                return Err(FieldError::NotJudged { count, compared, first });
+            }
         }
         let digest = layout_digest(&self.provenance_json, &self.status, &self.values);
         Ok(DeviationField {
@@ -403,6 +460,8 @@ impl FieldBuilder {
             provenance: self.provenance,
             provenance_json: self.provenance_json,
             digest,
+            not_judged: self.not_judged,
+            loose: self.loose,
         })
     }
 }

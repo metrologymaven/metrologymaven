@@ -58,8 +58,12 @@
 //! edge parameter is available (an edge without a 3-D curve, a coedge whose pcurve could not
 //! be derived), the foot is inverted onto the face surface: closed form for analytic
 //! surfaces, GEO.NURBS.INVERT for NURBS surfaces, accepted only when certified; an
-//! uncertified answer is [`IncidError::Inversion`], and an inverted `uv` still farther than
-//! [`MAP_TOL_M`] is [`IncidError::Mapping`]. No normal is ever taken at an unverified place.
+//! uncertified answer is [`IncidError::Inversion`].
+//!
+//! An edge of an imported body can lie some micrometres off its faces. The inverted place is then the point
+//! of the surface nearest to the foot, and how far that is from it is [`Incident::gap_m`]. It is accepted
+//! up to [`Incid::gap_limit_m`], which grows with the body ([`GAP_REL`]); farther is
+//! [`IncidError::Mapping`]. No normal is ever taken at an unverified place.
 //!
 //! # Degenerate normals (surface poles and apexes)
 //!
@@ -111,6 +115,10 @@ pub const FOOT_ERROR_M: f64 = FACE_REF_FOOT_TOL_M;
 /// foot or vertex (metres) \[unverified\]; a derived pcurve is within 1e-8 m of its edge.
 pub const MAP_TOL_M: f64 = 1e-6;
 
+/// How far an edge may lie off its face, as a part of the diagonal of the box of the body's vertices; at least
+/// [`MAP_TOL_M`] \[unverified\]: a chosen limit, 30 micrometres on a part of 300 mm.
+pub const GAP_REL: f64 = 1e-4;
+
 /// Parameter offset of the degenerate-normal fallback, relative to the domain width.
 pub const FALLBACK_REL: f64 = 1e-9;
 
@@ -148,6 +156,31 @@ pub struct Incident {
     pub angle: f64,
     /// The normal came from the degenerate-normal fallback.
     pub fallback: bool,
+    /// How far the foot is from the place of this face's surface where the normal is taken, metres: at an
+    /// edge how far that lies off the face there. The distance at such a foot is uncertain by this much.
+    pub gap_m: f64,
+}
+
+/// Why one point has no answer although the target and the query are sound: other points can have one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Unanswered {
+    /// The search for the nearest point of a face did not converge.
+    Search,
+    /// The face is too narrow at its boundary to tell which side the point is on.
+    Narrow,
+    /// The edge at the nearest point lies too far off a face ([`Incid::gap_limit_m`]).
+    EdgeOffFace,
+}
+
+impl Unanswered {
+    /// Stable code: `search`, `narrow_face`, `edge_off_face`.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Unanswered::Search => "search",
+            Unanswered::Narrow => "narrow_face",
+            Unanswered::EdgeOffFace => "edge_off_face",
+        }
+    }
 }
 
 /// Why the incident normals could not be computed.
@@ -167,7 +200,7 @@ pub enum IncidError {
     Adjacency(AdjError),
     /// The foot could not be inverted onto the face surface with a certified answer.
     Inversion { face: TopologyId },
-    /// No `uv` on the face reproduces the foot (or vertex) within [`MAP_TOL_M`].
+    /// No `uv` on the face reproduces the foot (or vertex) within [`Incid::gap_limit_m`].
     Mapping { face: TopologyId, deviation_m: f64 },
     /// A surface or curve evaluation failed or overflowed.
     Eval,
@@ -178,6 +211,15 @@ pub enum IncidError {
 }
 
 impl IncidError {
+    /// The reason, when only this point has no answer.
+    pub fn of_the_point(&self) -> Option<Unanswered> {
+        match self {
+            IncidError::Mapping { .. } => Some(Unanswered::EdgeOffFace),
+            IncidError::Inversion { .. } => Some(Unanswered::Search),
+            _ => None,
+        }
+    }
+
     /// Stable variant name.
     pub fn code(&self) -> &'static str {
         match self {
@@ -424,6 +466,7 @@ pub struct Incid<'b> {
     pcurves: Pcurves,
     /// Per face: the inversion of a NURBS surface.
     inverters: Vec<Option<SurfaceInverter<'b>>>,
+    gap_limit_m: f64,
 }
 
 /// A face's outward normal and whether the fallback gave it.
@@ -446,7 +489,57 @@ impl<'b> Incid<'b> {
             return Err(IncidError::BadPcurves);
         }
         let inverters = body.faces().iter().map(|f| f.surface().as_nurbs().map(SurfaceInverter::new)).collect();
-        Ok(Incid { adj, pcurves, inverters })
+        let mut size = 0.0;
+        if let Some(first) = body.vertices().first().map(|v| v.point()) {
+            let (mut lo, mut hi) = (first, first);
+            for p in body.vertices().iter().map(|v| v.point()) {
+                for k in 0..3 {
+                    lo[k] = if p[k] < lo[k] { p[k] } else { lo[k] };
+                    hi[k] = if p[k] > hi[k] { p[k] } else { hi[k] };
+                }
+            }
+            size = norm3(sub3(hi, lo)).filter(|x| x.is_finite()).unwrap_or(0.0);
+        }
+        let limit = GAP_REL * size;
+        let gap_limit_m = if limit > MAP_TOL_M { limit } else { MAP_TOL_M };
+        Ok(Incid { adj, pcurves, inverters, gap_limit_m })
+    }
+
+    /// How far an edge may lie off its face here (module docs, [`GAP_REL`]).
+    pub fn gap_limit_m(&self) -> f64 {
+        self.gap_limit_m
+    }
+
+    /// The largest distance of an edge from a face that it bounds, at five places of each edge, and that edge.
+    /// Larger than [`Incid::gap_limit_m`] means that points there have no answer. An edge without a 3-D
+    /// curve, or whose place on the face is not found, is left out.
+    pub fn largest_gap(&self) -> Option<(f64, TopologyId)> {
+        let body = self.body();
+        let mut most: Option<(f64, TopologyId)> = None;
+        for edge in body.edges() {
+            let Some(curve) = edge.curve() else { continue };
+            let [t0, t1] = edge.param_range();
+            for cid in self.adj.coedges_of_edge(edge.id()).unwrap_or_default() {
+                let Ok(c) = self.coedge_ix(&cid) else { continue };
+                for k in 0..5 {
+                    let t = t0 + (t1 - t0) * (f64::from(k) / 4.0);
+                    let at = match (curve.as_analytic(), curve.as_nurbs()) {
+                        (Some(a), _) => a.eval(t, 0).ok().map(|d| d.p),
+                        (None, Some(n)) => n.eval(t, 0).ok().map(|d| d.p),
+                        _ => None,
+                    };
+                    let gap = match at.map(|p| self.uv_on(c, Some(t), p)) {
+                        Some(Ok((_, gap))) => gap,
+                        Some(Err(IncidError::Mapping { deviation_m, .. })) => deviation_m,
+                        _ => continue,
+                    };
+                    if most.as_ref().is_none_or(|(m, _)| gap > *m) {
+                        most = Some((gap, edge.id().clone()));
+                    }
+                }
+            }
+        }
+        most
     }
 
     /// The body.
@@ -607,23 +700,25 @@ impl<'b> Incid<'b> {
 
     /// Verified parameters of `point` on the face of coedge `c`: the trim curve at `t` when
     /// given, else (or when that misses) the certified inversion (module docs).
-    fn uv_on(&self, c: CoedgeIx, t: Option<f64>, point: V3) -> Result<[f64; 2], IncidError> {
+    /// With them how far their point is from `point`.
+    fn uv_on(&self, c: CoedgeIx, t: Option<f64>, point: V3) -> Result<([f64; 2], f64), IncidError> {
         let (_, _, f) = self.coedge(c)?;
         let (surf, _, id) = self.surface(f)?;
         if let Some((uv, _)) = t.and_then(|t| self.trim_at(c, t)) {
-            if deviation(&surf, uv, point)? <= MAP_TOL_M {
-                return Ok(uv);
+            let dev = deviation(&surf, uv, point)?;
+            if dev <= MAP_TOL_M {
+                return Ok((uv, dev));
             }
         }
         self.verified_inversion(&surf, id, point)
     }
 
-    fn verified_inversion(&self, surf: &Surf<'_>, id: &TopologyId, point: V3) -> Result<[f64; 2], IncidError> {
+    fn verified_inversion(&self, surf: &Surf<'_>, id: &TopologyId, point: V3) -> Result<([f64; 2], f64), IncidError> {
         let inverter = self.inverters.get(self.face_ix(id)?.index()).and_then(Option::as_ref);
         let uv = surf.invert(point, id, inverter)?;
         let dev = deviation(surf, uv, point)?;
-        if dev <= MAP_TOL_M {
-            Ok(uv)
+        if dev <= self.gap_limit_m {
+            Ok((uv, dev))
         } else {
             Err(IncidError::Mapping { face: id.clone(), deviation_m: dev })
         }
@@ -853,11 +948,8 @@ impl<'b> Incid<'b> {
 
     fn interior(&self, f: FaceIx, id: &TopologyId, hit: &FaceHit) -> Result<Vec<Incident>, Undefined> {
         let (surf, _, _) = self.surface(f)?;
-        let uv = if deviation(&surf, hit.uv, hit.foot)? <= MAP_TOL_M {
-            hit.uv
-        } else {
-            self.verified_inversion(&surf, id, hit.foot)?
-        };
+        let dev = deviation(&surf, hit.uv, hit.foot)?;
+        let (uv, gap_m) = if dev <= MAP_TOL_M { (hit.uv, dev) } else { self.verified_inversion(&surf, id, hit.foot)? };
         if let Surf::Nurbs(_) = surf {
             // A seam of a NURBS face may be a crease: route a foot on it to the edge rule.
             for eid in self.adj.edges_of_face(id)? {
@@ -887,7 +979,7 @@ impl<'b> Incid<'b> {
             }
         }
         match self.outward(f, uv)? {
-            Some((normal, fallback)) => Ok(vec![Incident { normal, angle: TAU, fallback }]),
+            Some((normal, fallback)) => Ok(vec![Incident { normal, angle: TAU, fallback, gap_m }]),
             None => Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: id.clone() }),
         }
     }
@@ -937,10 +1029,10 @@ impl<'b> Incid<'b> {
         let t = t_hint.or_else(|| self.edge_param(edge, foot));
         let mut out = Vec::with_capacity(2);
         for (fid, c) in uses {
-            let uv = self.uv_on(c, t, foot)?;
+            let (uv, gap_m) = self.uv_on(c, t, foot)?;
             let (_, _, f) = self.coedge(c)?;
             match self.outward(f, uv)? {
-                Some((normal, fallback)) => out.push(Incident { normal, angle: PI, fallback }),
+                Some((normal, fallback)) => out.push(Incident { normal, angle: PI, fallback, gap_m }),
                 None => return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: fid }),
             }
         }
@@ -981,7 +1073,7 @@ impl<'b> Incid<'b> {
             let f = self.face_ix(fid)?;
             let corners = self.corners(f, fid, v)?;
             let mut face_normal: Option<(V3, bool)> = None;
-            let mut angle = 0.0;
+            let (mut angle, mut gap_m) = (0.0, 0.0);
             for &(c_in, c_out) in &corners {
                 let (co_out, e_out, _) = self.coedge(c_out)?;
                 let (co_in, e_in, _) = self.coedge(c_in)?;
@@ -990,7 +1082,8 @@ impl<'b> Incid<'b> {
                 let n = match face_normal {
                     Some(n) => n,
                     None => {
-                        let uv = self.uv_on(c_out, Some(ts_out), at)?;
+                        let (uv, gap) = self.uv_on(c_out, Some(ts_out), at)?;
+                        gap_m = gap;
                         match self.outward(f, uv)? {
                             Some(n) => {
                                 face_normal = Some(n);
@@ -1023,7 +1116,7 @@ impl<'b> Incid<'b> {
                 if !valid {
                     return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: fid.clone() });
                 }
-                out.push(Incident { normal, angle, fallback });
+                out.push(Incident { normal, angle, fallback, gap_m });
             }
         }
         if !fan.single() {
@@ -1091,7 +1184,7 @@ impl<'b> Incid<'b> {
                 (None, None) => return Err(IncidError::Eval),
             }
             .map_err(|_| IncidError::Eval)?;
-            let near = norm3(sub3(d.p, at)).is_some_and(|x| x <= MAP_TOL_M);
+            let near = norm3(sub3(d.p, at)).is_some_and(|x| x <= self.gap_limit_m);
             if near {
                 let d1 = d.d1.ok_or(IncidError::Eval)?;
                 let tan = scale3(d1, sign);
@@ -1109,7 +1202,7 @@ impl<'b> Incid<'b> {
         };
         let [p, su, sv] = surf.first(uv)?;
         let dev = norm3(sub3(p, at)).ok_or(IncidError::Eval)?;
-        if dev > MAP_TOL_M {
+        if dev > self.gap_limit_m {
             return Err(IncidError::Mapping { face: id.clone(), deviation_m: dev });
         }
         let tan: V3 = core::array::from_fn(|k| sign * (duv[0] * su[k] + duv[1] * sv[k]));

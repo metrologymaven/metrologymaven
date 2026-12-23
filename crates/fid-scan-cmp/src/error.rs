@@ -35,6 +35,9 @@ pub enum FieldError {
     /// The builder's columns could not be allocated; `needed` is their total size in
     /// bytes (`u64::MAX` if the size overflows). Code `scan.cmp.allocation_failed`.
     AllocationFailed { needed: u64 },
+    /// For too many of the compared points the closest point on the nominal was not found
+    /// ([`crate::NOT_JUDGED_LIMIT`]); `first` is the lowest such point. Code `scan.cmp.not_judged`.
+    NotJudged { count: u64, compared: u64, first: u64 },
 }
 
 impl FieldError {
@@ -46,6 +49,7 @@ impl FieldError {
             FieldError::IndexOutOfRange { .. } => "scan.cmp.field_index_out_of_range",
             FieldError::InvalidParameter { .. } => "scan.cmp.invalid_parameter",
             FieldError::AllocationFailed { .. } => "scan.cmp.allocation_failed",
+            FieldError::NotJudged { .. } => "scan.cmp.not_judged",
         }
     }
 }
@@ -63,6 +67,10 @@ impl fmt::Display for FieldError {
             FieldError::IndexOutOfRange { index, len } => write!(f, "{code}: index {index} not below {len}"),
             FieldError::InvalidParameter { name } => write!(f, "{code}: {name}"),
             FieldError::AllocationFailed { needed } => write!(f, "{code}: {needed} bytes"),
+            FieldError::NotJudged { count, compared, first } => write!(
+                f,
+                "{code}: the closest point was not found for {count} of {compared} compared points, the first is point {first}"
+            ),
         }
     }
 }
