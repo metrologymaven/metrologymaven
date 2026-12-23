@@ -115,6 +115,17 @@ pub(super) fn saved_report(view: &dyn StateView) -> Option<usize> {
     view.project_events().iter().rposition(|(_, event)| event.type_id().as_str().starts_with("report.export_"))
 }
 
+/// The unit in which each of these elements was read from its file, by its sign.
+pub(super) fn units(view: &dyn StateView, imported: impl Iterator<Item = Uuid>) -> BTreeMap<Uuid, String> {
+    let unit = |id: &Uuid| {
+        let element = view.entity(&EntityId::new(&id.to_string()).ok()?)?;
+        let digest = text(member(member(element.body, "meta")?, "provenance")?, "provenance_sha256")?;
+        let record = view.entity(&EntityId::new(digest).ok()?)?;
+        text(member(record.body, "provenance")?, "unit").map(str::to_string)
+    };
+    imported.filter_map(|id| Some((id, unit(&id)?))).collect()
+}
+
 /// The file that each element of the project was read from, by its name.
 pub(super) fn files(view: &dyn StateView, namespace: Uuid) -> Result<BTreeMap<Uuid, String>, BusError> {
     let file = |id: &Uuid| match view.entity(&crate::interop::source_file_key(id).ok()?)?.body {

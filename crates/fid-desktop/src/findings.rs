@@ -657,7 +657,7 @@ impl Session {
             if made.is_some_and(|m| m.alignment.is_none()) {
                 lines.push(say("desktop.findings.compared_no_fit", &Args::new()));
             } else if let Some(rms) = fit.and_then(|fit| fit.rms_m) {
-                let args = Args::new().with_text("rms", format!("{:.3}", rms * 1000.));
+                let args = Args::new().with_text("rms", f.text(rms).ok()?).with_text("unit", f.unit());
                 lines.push(say("desktop.findings.compared_fit", &args));
             }
             if frame.fits.iter().any(|fit| crate::fits::is_newer(frame, f, fit)) {

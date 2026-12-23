@@ -66,7 +66,7 @@ impl Extent {
 }
 
 /// A length to get an idea of the size: four digits, and no result.
-fn about_mm(m: f64) -> String {
+pub(crate) fn about_mm(m: f64) -> String {
     let mm = m * 1000.;
     let digits = (3. - mm.abs().max(1e-3).log10().floor()).clamp(0., 3.) as usize;
     let text = format!("{mm:.digits$}");

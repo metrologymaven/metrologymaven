@@ -5,8 +5,9 @@ use fid_bus::policy::fs::{is_handle, RootKind, Roots};
 use fid_store::layout::{DB_FILE, FORMAT_FILE};
 use std::path::{Path, PathBuf};
 
-/// Folders that are looked through in one approved folder.
+/// Folders that are looked through in one approved folder, and how deep.
 const MOST: usize = 5_000;
+const DEEP: usize = 4;
 
 #[derive(Debug, Clone)]
 struct Place {
@@ -44,27 +45,46 @@ impl Places {
         wanted.iter().chain(&other).find_map(of)
     }
 
+    /// Whether this is an approved folder itself.
+    pub fn is_place(&self, path: &Path) -> bool {
+        let Ok(real) = path.canonicalize() else { return false };
+        self.0.iter().any(|p| p.path.canonicalize().is_ok_and(|place| place == real))
+    }
+
     /// The place of an approved folder, by its name, to show it in the program of the system for files.
     pub fn folder(&self, name: &str) -> Option<&Path> {
         self.0.iter().find(|p| p.name == name).map(|p| p.path.as_path())
     }
 
-    /// The projects that lie in the folders for projects, by handle and by the name of their folder. It reads the
+    /// The projects that lie in the folders for projects, by handle and by the name of their folder, with the folders
+    /// between. It reads the
     /// disk, which can take a while on a drive that sleeps.
     pub fn projects(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for place in self.0.iter().filter(|p| p.kind == RootKind::Export) {
-            let Ok(entries) = std::fs::read_dir(&place.path) else { continue };
-            for entry in entries.flatten().take(MOST) {
-                // A link can lead anywhere, and is not followed.
-                if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    continue;
-                }
-                let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
-                let handle = format!("root:{}/{name}", place.name);
-                let has = |file: &str| entry.path().join(file).is_file();
-                if is_handle(&handle) && has(FORMAT_FILE) && has(DB_FILE) {
-                    out.push((handle, name));
+            let (mut left, mut open) = (MOST, std::collections::VecDeque::from([(place.path.clone(), Vec::new())]));
+            // The upper folders first, so that a large one does not hide those beside it.
+            while let Some((folder, above)) = open.pop_front() {
+                let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+                for entry in entries.flatten() {
+                    // A link can lead anywhere, and is not followed.
+                    if left == 0 || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                        continue;
+                    }
+                    left -= 1;
+                    let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+                    let within = [above.as_slice(), &[name]].concat();
+                    let handle = format!("root:{}/{}", place.name, within.join("/"));
+                    let has = |file: &str| entry.path().join(file).is_file();
+                    if !is_handle(&handle) {
+                        continue;
+                    }
+                    // Nothing in a project is another one.
+                    if has(FORMAT_FILE) && has(DB_FILE) {
+                        out.push((handle, within.join("/")));
+                    } else if within.len() < DEEP {
+                        open.push_back((entry.path(), within));
+                    }
                 }
             }
         }

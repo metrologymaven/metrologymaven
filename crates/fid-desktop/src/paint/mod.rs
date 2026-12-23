@@ -84,6 +84,8 @@ pub struct Frame {
     pub bounds: BTreeMap<String, Rect>,
     pub viewports: Vec<ViewportSlot>,
     pub panels: BTreeMap<PanelId, Placed>,
+    /// What stands in the hint beside the pointer.
+    pub hint: Option<String>,
     /// The widget with the keyboard focus, where it stands in its panel, also when it is scrolled away.
     focus: Option<(PanelId, Rect)>,
 }
@@ -255,6 +257,7 @@ struct Painter<'a> {
     /// What the hint under the pointer says, and where: a text that was cut, whole, and the technical words
     /// behind plain ones.
     cut: Vec<(Rect, String)>,
+    hinted: Option<String>,
 }
 
 impl Painter<'_> {
@@ -487,6 +490,7 @@ impl Painter<'_> {
 
     /// A text in a box below something, or above it where there is no room.
     fn hint(&mut self, text: &str, at: Rect, window: Rect) {
+        self.hinted = Some(text.to_string());
         let d = self.dims;
         let most = (window.w - 4. * d.pad).max(0.);
         let lines = self.fonts.lines(Face::Regular, d.font, text, most);
@@ -576,6 +580,7 @@ pub fn paint_window(
         wrong: BTreeSet::new(),
         signed: false,
         cut: Vec::new(),
+        hinted: None,
     };
     let mut area = window;
     if !top.is_empty() {
@@ -613,6 +618,7 @@ pub fn paint_window(
         bounds: p.bounds,
         viewports: p.viewports,
         panels: placed,
+        hint: p.hinted,
         focus: p.focus,
     })
 }

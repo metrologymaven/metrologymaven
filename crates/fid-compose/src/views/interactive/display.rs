@@ -23,6 +23,8 @@ pub struct DisplayFrame {
     pub fits: Arc<[Fit]>,
     /// The name of the file that each imported element was read from.
     pub files: Arc<BTreeMap<Uuid, String>>,
+    /// The unit in which it was read, by its sign, such as `in`.
+    pub units: Arc<BTreeMap<Uuid, String>>,
     /// The reports of the project with their titles, the newest last.
     pub reports: Arc<[(Uuid, String)]>,
     /// The normals of the clouds that have them, in the order of their points and as they were measured.
@@ -40,6 +42,7 @@ pub(super) struct Extras {
     pub made: Arc<[Made]>,
     pub fits: Arc<[Fit]>,
     pub files: Arc<BTreeMap<Uuid, String>>,
+    pub units: Arc<BTreeMap<Uuid, String>>,
     /// The reports of the project with their titles, the newest last.
     pub reports: Arc<[(Uuid, String)]>,
     /// The normals of the clouds that have them, in the order of their points and as they were measured.
@@ -66,7 +69,7 @@ fn compose(
     client: &str,
     viewport: &str,
     now: Duration,
-    Extras { mut table, fields, hidden, made, fits, files, reports, facings, saved }: Extras,
+    Extras { mut table, fields, hidden, made, fits, files, units, reports, facings, saved }: Extras,
 ) -> Result<Arc<DisplayFrame>, BusError> {
     let context = Context {
         store: &session.store,
@@ -93,6 +96,7 @@ fn compose(
         made,
         fits,
         files,
+        units,
         reports,
         facings,
         saved,

@@ -391,14 +391,16 @@ impl Dialogs {
         said.into_owned()
     }
 
-    /// A text of the program in plain words, with commands by their names.
-    pub(crate) fn plain(&self, said: &str, text: &dyn UiText) -> String {
+    /// A refusal in plain words, with commands by their names. `names` are those in the project.
+    pub(crate) fn plain(&self, said: &str, names: &[String], text: &dyn UiText) -> String {
         let title = |id: &str| {
             let command = CommandId::parse(id).ok()?;
             lock(&self.palette).index().get(&command)?;
             Some(self.title(&command, text))
         };
-        plain(said, &title)
+        let own = self.names.iter().map(|(_, name)| name.clone());
+        let names: Vec<String> = names.iter().cloned().chain(own).collect();
+        crate::plain::refusal(said, &names, &title)
     }
 
     /// The technical words behind the plain ones that the dialogs show now, for the hint under the pointer.
@@ -411,10 +413,10 @@ impl Dialogs {
     }
 
     /// Shows in the form why the bus refused it.
-    pub fn refused(&self, reply: &Envelope, text: &dyn UiText) {
+    pub fn refused(&self, reply: &Envelope, names: &[String], text: &dyn UiText) {
         let mut said = reply.clone();
         if let Some(error) = &mut said.error {
-            error.message = self.plain(&error.message, text);
+            error.message = self.plain(&error.message, names, text);
         }
         if let Some(form) = lock(&self.form).as_mut() {
             form.apply_bus_envelope(&said, text);

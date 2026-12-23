@@ -27,13 +27,23 @@ pub(crate) fn replaced(fits: &[Fit], made: &[Made]) -> BTreeSet<String> {
     fits.iter().enumerate().filter(is_old).map(|(_, f)| f.id.to_string()).collect()
 }
 
+/// Whether a part has to be fitted and compared: it was, or nothing says that it is a target.
+fn is_scan(was_measured: bool, targets: [&BTreeSet<Uuid>; 2], id: &Uuid) -> bool {
+    was_measured || !targets.iter().any(|all| all.contains(id))
+}
+
 /// What keeps the steps of the bar from being done although there is something of each. Every part that was brought in
 /// counts, by what it began as: with one alone there is nothing to compare; one that is no target is a scan, which has
 /// to be fitted, and compared after its last fit. A scan that was moved roughly after its last fit is not fitted any
 /// more, and one that was compared as it lies needs no fit. A report is done when it is in a file, and out of date after
-/// a later comparison. `parts` are the elements of the project that have a surface or points. With the steps come
+/// a later comparison. `parts` are the elements of the project that have a surface or points, `models` those of them
+/// that are CAD models. With the steps come
 /// the scans for which the fit and the comparison are still to do.
-pub(crate) fn behind(frame: &DisplayFrame, parts: &[Uuid]) -> (BTreeMap<String, StepState>, [Vec<Uuid>; 2]) {
+pub(crate) fn behind(
+    frame: &DisplayFrame,
+    parts: &[Uuid],
+    models: &BTreeSet<Uuid>,
+) -> (BTreeMap<String, StepState>, [Vec<Uuid>; 2]) {
     let from = beginnings(&frame.made);
     let start = |id: Uuid| from.get(&id).copied().unwrap_or(id);
     let of = |id: &Uuid| start(*id);
@@ -55,7 +65,8 @@ pub(crate) fn behind(frame: &DisplayFrame, parts: &[Uuid]) -> (BTreeMap<String, 
     let targets = frame.fits.iter().filter(|f| f.is_usable()).filter_map(|f| f.reference.as_ref());
     let targets: BTreeSet<Uuid> = targets.chain(compared().filter_map(|m| m.from.get(1))).map(of).collect();
     // A part that was a target only is no scan; without any target nobody knows yet which is which.
-    let is_scan = |id: &Uuid| last.contains_key(id) || measured.contains(id) || !targets.contains(id);
+    // A CAD model is never one.
+    let is_scan = |id: &Uuid| is_scan(last.contains_key(id) || measured.contains(id), [&targets, models], id);
     let scans: Vec<&Uuid> = roots.iter().filter(|id| !targets.is_empty() && is_scan(id)).collect();
 
     let compare = |scan: &&Uuid| {
@@ -268,6 +279,16 @@ pub(crate) fn told(frame: &DisplayFrame, fit: &Fit, tree: &ElementTree, text: &d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A second CAD model beside the one that was compared with is not waited for.
+    #[test]
+    fn a_model_is_no_scan() {
+        let [target, model, scan] = [1, 2, 3].map(Uuid::from_u128);
+        let (targets, models) = (BTreeSet::from([target]), BTreeSet::from([target, model]));
+        let counts = |was_measured, id| is_scan(was_measured, [&targets, &models], id);
+        assert_eq!([&target, &model, &scan].map(|id| counts(false, id)), [false, false, true]);
+        assert!(counts(true, &target));
+    }
 
     #[test]
     fn a_rough_move_is_measured_against_what_was_there_before() {

@@ -382,25 +382,28 @@ impl Session {
         }
         let Some((_, chosen)) = self.take_answer() else { return };
         let say = |id: &str, args: &Args| Some(names::say(self.words(), &format!("desktop.start.{id}"), args));
-        let path = match chosen {
+        let found = match chosen {
             FromDialog::Nothing => return,
             FromDialog::NoDialog => {
                 let said = say("no_dialog", &Args::new());
                 return lock(&self.start).say(said, None, None);
             }
-            FromDialog::These(paths) => paths.into_iter().next(),
+            FromDialog::These(all) => all.into_iter().next(),
         };
-        let Some(path) = path else { return };
-        if let Some(handle) = self.places.handle_of(&path) {
+        let Some(found) = found else { return };
+        if let Some(handle) = found.handle.filter(|_| !found.is_place) {
             let chosen = Chosen { handle, write: true, import: false };
             lock(&self.start).chosen = Some(chosen);
             return;
         }
-        // Only its name: where it lies is nobody's business but the person's.
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let all = lock(&self.start).places.join(", ");
-        let args = Args::new().with_text("name", name).with_text("places", &all);
-        let said = say(if all.is_empty() { "not_approved" } else { "elsewhere" }, &args);
+        let args = Args::new().with_text("name", found.name).with_text("places", &all);
+        let id = match (found.is_place, all.is_empty()) {
+            (true, _) => "itself",
+            (_, true) => "not_approved",
+            _ => "elsewhere",
+        };
+        let said = say(id, &args);
         lock(&self.start).say(said, None, None);
     }
 

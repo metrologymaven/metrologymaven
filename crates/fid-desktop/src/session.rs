@@ -207,6 +207,11 @@ impl Drop for Search {
     }
 }
 
+/// Whether elements of a kind are CAD models.
+fn is_cad(kind: &str) -> bool {
+    matches!(kind, "scan.cad" | "geo.cad_body")
+}
+
 /// The buttons of a key that show an extreme, after the ID of the key.
 const EXTREMES: [&str; 2] = ["_highest", "_lowest"];
 
@@ -479,6 +484,8 @@ pub struct Session {
     key_room: Option<KeyRoom>,
     /// The part of the width of the viewport that the colour key covers.
     key_share: f64,
+    /// The fields of the keys that were painted last.
+    keys_seen: BTreeSet<String>,
     /// The view as it was last fitted to what is shown. While nobody turned it since, it is fitted again
     /// when a key comes to cover a part of it.
     framed: Option<Camera>,
@@ -497,6 +504,8 @@ pub struct Session {
     mark: Option<Point>,
     /// The place that was clicked last, as it was read.
     clicked: Option<Read>,
+    /// A place was clicked, and nothing else since.
+    place_wanted: bool,
     /// Where in the 3D view the pointer rests, and what is said of that place.
     resting: Option<[f64; 2]>,
     rest: Option<(String, [f32; 2])>,
@@ -773,6 +782,7 @@ impl Session {
             uncovered: BTreeSet::new(),
             key_room: None,
             key_share: 0.,
+            keys_seen: BTreeSet::new(),
             framed: None,
             details,
             naming: None,
@@ -781,6 +791,7 @@ impl Session {
             unseen: false,
             mark: None,
             clicked: None,
+            place_wanted: false,
             resting: None,
             rest: None,
             aimed: false,
@@ -837,7 +848,8 @@ impl Session {
         };
         let parts = rows.iter().filter(|r| has_shape(&r.kind)).filter_map(|r| Uuid::parse(&r.entity_id).ok());
         let parts: Vec<Uuid> = parts.collect();
-        let (behind, waiting) = self.frame.as_ref().map(|f| fits::behind(f, &parts)).unwrap_or_default();
+        let models = rows.iter().filter(|r| is_cad(&r.kind)).filter_map(|r| Uuid::parse(&r.entity_id).ok()).collect();
+        let (behind, waiting) = self.frame.as_ref().map(|f| fits::behind(f, &parts, &models)).unwrap_or_default();
         // Which scans a step still waits for stands in the hint at its button.
         for (step, scans) in ["fit", "compare"].into_iter().zip(waiting) {
             let names: Vec<&str> =
@@ -887,7 +899,6 @@ impl Session {
                 || frame.hidden.keys().any(is)
         };
         let tree = lock(&self.tree);
-        let is_cad = |kind: &str| matches!(kind, "scan.cad" | "geo.cad_body");
         let has_shape = |kind: &str| is_cad(kind) || matches!(kind, "geo.mesh" | "scan.mesh" | "scan.cloud");
         let missing = tree.rows().filter(|r| has_shape(&r.kind) && r.visible && !drawn(&r.entity_id));
         let missing: Vec<&TreeRowModel> = missing.collect();
@@ -1417,6 +1428,7 @@ impl Session {
             self.brought = if beside { new.iter().cloned().collect() } else { BTreeSet::new() };
             self.publish();
         }
+        self.tell_unit(&new);
         // Who has just brought it in sees it, also where it lies far from the rest.
         if new.iter().any(|id| self.is_out_of_view(id)) {
             self.fit();
@@ -1426,6 +1438,34 @@ impl Session {
     /// Where a place of the project is in the 3D view, in its pixels; none for what lies behind the eye.
     pub fn place_in_view(&self, at: Point) -> Option<[f64; 2]> {
         crate::worst::pixel(&self.camera.live, at, self.viewport.map(f64::from))
+    }
+
+    /// The unit of the file that an element was read from, where it is another one than that of the window: its name
+    /// and how many millimetres it has.
+    fn unit_of_file(&self, id: &str) -> Option<(String, f64)> {
+        let units = [("in", 25.4), ("ft", 304.8), ("cm", 10.), ("m", 1000.), ("um", 0.001)];
+        let said = self.frame.as_ref()?.units.get(&Uuid::parse(id).ok()?)?;
+        let (sign, mm) = units.into_iter().find(|(sign, _)| sign == said)?;
+        Some((names::say(self.text.as_ref(), &format!("desktop.unit.{sign}"), &Args::new()), mm))
+    }
+    /// Says that the lengths of a file were converted, with one length of it in both units: a wrong unit in a file is
+    /// seen by its size, and by nothing else.
+    fn tell_unit(&mut self, new: &[String]) {
+        let Some((unit, mm)) = new.iter().find_map(|id| self.unit_of_file(id)) else { return };
+        let is_new = |id: &Uuid| new.contains(&id.to_string());
+        let of = |m: &fid_view::draw::Mesh| m.vertices.iter().map(|v| v.position).collect::<Vec<_>>();
+        let at = self.scene.meshes.iter().filter(|m| is_new(&m.entity)).flat_map(of);
+        let Some(extent) = details::Extent::of(at, None, None) else { return };
+        let longest = extent.size_m.into_iter().fold(0., f64::max);
+        let text = self.text.as_ref();
+        let name = new.first().and_then(|id| names::path(&lock(&self.tree), id)).unwrap_or_default();
+        let args = Args::new().with_text("name", name);
+        let args = args.with_text("unit", unit);
+        let args = args.with_text("own", details::about_mm(longest / mm)).with_text("mm", details::about_mm(longest));
+        let said = names::say(text, "desktop.import.converted", &args);
+        self.say(&said);
+        lock(&self.notice).outcome = true;
+        self.remark("import", &said);
     }
 
     /// Whether an element is drawn and nothing of it is within the view.
@@ -1566,7 +1606,7 @@ impl Session {
         }
         if let Some(error) = &mut said.error {
             let was = format!("{} {}: {}", reply.command_id, error.code.as_str(), error.message);
-            error.message = self.dialogs.plain(&error.message, text);
+            error.message = self.dialogs.plain(&error.message, &self.names, text);
             let args = Args::new().with_text("command", &said.command_id).with_text("code", error.code.as_str());
             let line = names::say(text, "problems.msg.bus_error", &args.with_text("detail", &error.message));
             lock(&self.originals).insert(line, was);
@@ -1753,7 +1793,12 @@ impl Session {
                     self.refresh();
                 }
             }
-            _ => self.say_result(reply),
+            _ => {
+                if reply.command_id.starts_with("import.") {
+                    self.forget_files();
+                }
+                self.say_result(reply);
+            }
         }
     }
 
@@ -1926,6 +1971,7 @@ impl Session {
             let name = self.dialogs.title(&waited.command, self.text.as_ref());
             let said = names::say(self.text.as_ref(), "desktop.view.cancelled", &Args::new().with_text("name", name));
             self.remark("cancelled", &said);
+            self.forget_files();
         }
         // Only what was written is news: a failure has its own row, and an answer changed nothing.
         if waited.cancelled && reply.outcome == Outcome::Committed {
@@ -1951,7 +1997,7 @@ impl Session {
             return self.offer("align.run_prealign@1", args);
         }
         if waited.form && failed && !unsure && self.dialog.is_none() {
-            self.dialogs.refused(reply, self.text.as_ref());
+            self.dialogs.refused(reply, &self.names, self.text.as_ref());
             self.show_dialog(dialog::FORM);
         } else if waited.form && self.dialog.is_none() {
             self.dialogs.close();
@@ -2079,12 +2125,18 @@ impl Session {
         }
     }
     fn unmark(&mut self) {
+        // What was asked about a place comes too late now.
+        self.place_wanted = false;
         (self.mark, self.search, self.clicked) = (None, None, None);
         let mut chrome = lock(&self.chrome);
         (chrome.hidden, chrome.searching) = (None, false);
     }
     pub fn fit(&mut self) {
         self.unmark();
+        self.fit_all();
+    }
+    /// The same without an end to what was asked about a place.
+    fn fit_all(&mut self) {
         if let Some(bounds) = self.bounds() {
             self.camera.fit_bounds(bounds, self.view_port(), false);
             self.fill_view();
@@ -2194,6 +2246,7 @@ impl Session {
         // The place of the last click is not the one of this.
         self.unmark();
         if let Some((entity, id)) = hit.filter(|_| mode == SelectMode::Replace) {
+            self.place_wanted = true;
             self.read_place(entity, id, at, What::Place);
         }
         match hit.map(|(entity, _)| entity.to_string()) {
@@ -2306,7 +2359,7 @@ impl Session {
     /// Takes what was read at a place: a ring marks it, a sentence says it, and the details keep it.
     fn placed(&mut self, reply: &Envelope) {
         // Another place was clicked since.
-        if self.waiting.iter().any(|w| w.what == What::Place) {
+        if !self.place_wanted || self.waiting.iter().any(|w| w.what == What::Place) {
             return;
         }
         if reply.outcome != Outcome::Computed {
@@ -2316,9 +2369,9 @@ impl Session {
         let Ok(entity) = Uuid::parse(&read.entity) else { return };
         let still = self.moves.as_ref().map_or(read.sample_m, |m| m.in_picture(&entity, read.sample_m));
         self.mark = Some(still);
-        // Without a deviation the click has selected the part, and that is all there is to say; whoever does not see
-        // that has asked with a key.
-        let by_key = self.focused_widget() == Some("viz.viewport/canvas");
+        // Beside colours a part without them raises the question why. Without any the click has selected the part, and
+        // that is all there is to say; whoever does not see that has asked with a key.
+        let by_key = self.focused_widget() == Some("viz.viewport/canvas") || !lock(&self.chrome).keys.is_empty();
         let plain = || {
             let name = names::path(&lock(&self.tree), &read.entity).unwrap_or_default();
             names::say(self.text.as_ref(), "desktop.place.not_compared", &Args::new().with_text("name", name))
@@ -2496,10 +2549,14 @@ impl Session {
             let right = key_bounds(&frame).map(Rect::right).fold(slot.rect.x, f32::max);
             let key = right - slot.rect.x;
             let share = f64::from((key / slot.rect.w).clamp(0., 1.));
-            let changed = (std::mem::replace(&mut self.key_share, share) - share).abs() > 0.02;
+            let grew = share - std::mem::replace(&mut self.key_share, share) > 0.02;
+            let keys: BTreeSet<String> = lock(&self.chrome).keys.iter().map(|k| k.field.clone()).collect();
+            let is_new = !keys.is_subset(&std::mem::replace(&mut self.keys_seen, keys.clone()));
             let ends = self.camera.anim.as_ref().map_or(&self.camera.live, |a| &a.end);
-            if changed && !self.unfitted && self.framed.as_ref() == Some(ends) {
-                self.fit();
+            if grew && is_new && !self.unfitted && self.framed.as_ref() == Some(ends) {
+                // From where the view is going to, and not from where it is on the way.
+                self.settle();
+                self.fit_all();
                 self.settle();
             }
             if self.unfitted && self.bounds().is_some() {
@@ -2611,6 +2668,7 @@ impl Session {
                 let said = names::say(self.text.as_ref(), "desktop.details.is_inside_out", &Args::new());
                 caveats.push(("inside_out", said));
             }
+            caveats.extend(self.unit_of_file(&row.entity_id).map(|(unit, _)| ("file_unit", unit)));
             caveats.extend(self.caveats(&tree, row, made.as_ref()));
             let extent = self.measured.as_ref().filter(|(id, _, _)| *id == row.entity_id);
             let extent = extent.and_then(|(_, _, e)| e.clone());
@@ -3559,13 +3617,19 @@ impl Session {
                 }
             }
             Ok(Step::Stay) => {}
-            Ok(Step::Close) => self.close_dialog(),
+            Ok(Step::Close) => {
+                self.close_dialog();
+                self.forget_files();
+            }
             // The start screen asks for less than their forms, and shows what there is.
             Ok(Step::Form(command)) if self.home.is_some() && crate::start::belongs_to_start(&command) => {
                 self.close_dialog();
                 self.leave(crate::start::Next::Start);
             }
-            Ok(Step::Form(command)) => self.open_form(&command, &BTreeMap::new()),
+            Ok(Step::Form(command)) => {
+                self.forget_files();
+                self.open_form(&command, &BTreeMap::new());
+            }
             Ok(Step::Focus(widget)) => {
                 self.focus_on(&widget);
                 self.dialogs.check(self.text.as_ref());

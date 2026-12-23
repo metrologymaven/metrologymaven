@@ -365,6 +365,7 @@ impl Interactive {
         }
         colours.files = origin::files(state, self.namespace)?;
         colours.reports = crate::inspection::list_reports(state)?;
+        colours.units = origin::units(state, colours.files.keys().copied());
         colours.saved = origin::saved_report(state);
         points::read(state, self.namespace, ctx, &mut elements)?;
         points::read_imported(state, self.namespace, ctx, &mut elements, &self.imported)?;
@@ -451,6 +452,7 @@ impl Interactive {
                 files,
                 reports,
                 facings,
+                units: Arc::new(mapped.units),
                 saved: mapped.saved,
             },
         ))

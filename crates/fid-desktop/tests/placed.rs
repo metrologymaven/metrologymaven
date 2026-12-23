@@ -617,3 +617,32 @@ fn the_steps_stay_where_they_are() {
     session.set_hover(Some(&button));
     keep("placed-still-hint", &still(&mut session, &mut View3d::cpu(), [1440, 900]));
 }
+
+/// A place that was clicked while the window goes on: what is asked for afterwards ends it, and a window of another
+/// size does not.
+#[test]
+fn a_late_answer_about_a_place_is_not_shown() {
+    use fid_shell::SelectMode;
+    let (_project, mut session, [block, scan, _]) = parts("placed-late");
+    let made = fit(&mut session, &scan, &block);
+    compare(&mut session, COMPARE, &scan, &block, &made);
+    session.activate("viz.viewport/key_highest");
+    session.settle();
+    let mut view = View3d::cpu();
+    let shown = still(&mut session, &mut view, [1280, 800]);
+    let slot = shown.frame.viewports[0].rect;
+    let middle = [f64::from(slot.w) / 2., f64::from(slot.h) / 2.];
+    session.run_in_background(|| {});
+    let place = |session: &mut Session, name: &str| see(session, name).get_str("viz.details/place").is_some();
+    session.pick(&mut view, middle, SelectMode::Replace).unwrap();
+    session.pick(&mut view, [2., 2.], SelectMode::Replace).unwrap();
+    session.finish();
+    session.activate(&format!("viz.tree/{scan}"));
+    assert!(!place(&mut session, "placed-late"));
+    session.pick(&mut view, middle, SelectMode::Replace).unwrap();
+    session.finish();
+    assert!(place(&mut session, "placed-in-time"));
+    still(&mut session, &mut view, [900, 700]);
+    still(&mut session, &mut view, [1440, 900]);
+    assert!(place(&mut session, "placed-other-size"));
+}

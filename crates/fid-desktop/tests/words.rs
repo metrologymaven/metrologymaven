@@ -142,7 +142,7 @@ fn every_form_is_in_plain_words() {
         session.activate(&format!("{FORM}/ctrl/more"));
         let ax = session.ax_tree(&frame).unwrap();
         for n in ax.iter().filter(|n| n.id.as_str().starts_with(FORM)) {
-            let texts = [Some(n.name.clone()), n.attrs.description.clone()];
+            let texts = [Some(n.name.clone()), n.value.clone(), n.attrs.description.clone()];
             all.extend(texts.into_iter().flatten().map(|t| (n.id.as_str().to_string(), t)));
         }
     }
@@ -165,4 +165,6 @@ fn the_technical_word_is_in_the_hint() {
     session.set_hover(Some(&hit));
     let shown = still(&mut session, &mut View3d::cpu(), [1440, 900]);
     keep("words-hint", &shown);
+    assert_eq!(before.frame.hint, None);
+    assert_eq!(shown.frame.hint.as_deref(), Some("Dry Run: Read and report only; commit nothing."));
 }

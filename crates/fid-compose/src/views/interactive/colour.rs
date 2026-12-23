@@ -214,6 +214,7 @@ pub(crate) struct Mapped {
     pub made: Vec<Made>,
     pub fits: Vec<Fit>,
     pub files: BTreeMap<Uuid, String>,
+    pub units: BTreeMap<Uuid, String>,
     pub reports: Vec<(Uuid, String)>,
     /// The place in the history of the project where a report was written into a file last.
     pub saved: Option<usize>,

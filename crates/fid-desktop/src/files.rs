@@ -475,21 +475,20 @@ impl Session {
         if self.is_start() {
             return false;
         }
-        let paths = match self.take_answer() {
+        let found = match self.take_answer() {
             None => return false,
             Some((_, FromDialog::Nothing)) => return true,
             Some((_, FromDialog::NoDialog)) => {
                 self.search_imports();
                 return true;
             }
-            Some((_, FromDialog::These(paths))) => paths,
+            Some((_, FromDialog::These(found))) => found,
         };
         let (mut handles, mut elsewhere) = (VecDeque::new(), Vec::new());
-        for path in &paths {
-            match self.places.handle_of(path) {
+        for one in found {
+            match one.handle {
                 Some(handle) => handles.push_back(handle),
-                // Only its name: where it lies is nobody's business but the person's.
-                None => elsewhere.extend(path.file_name().map(|n| n.to_string_lossy().into_owned())),
+                None => elsewhere.push(one.name),
             }
         }
         if !elsewhere.is_empty() {
@@ -520,13 +519,21 @@ impl Session {
             let args = Args::new().with_text("name", name);
             let said = names::say(self.words(), "desktop.files.no_reader", &args);
             self.say(&said);
-            return self.remark("import", &said);
+            self.remark("import", &said);
+            // The others can still be read.
+            return self.import_next();
         };
         self.import_with(&command, handle);
     }
-    /// After one that failed the person decides first.
+    /// After one that failed, or was not wanted, the person decides first. What was not brought in then is named.
     pub(crate) fn forget_files(&mut self) {
-        lock(&self.files).waiting.clear();
+        let left = std::mem::take(&mut lock(&self.files).waiting);
+        if left.is_empty() {
+            return;
+        }
+        let names: Vec<&str> = left.iter().filter_map(|h| h.rsplit('/').next()).collect();
+        let args = Args::new().with_text("name", names.join(", "));
+        self.remark("import", &names::say(self.words(), "desktop.files.left", &args));
     }
 
     /// Shows an approved folder; the one that is on show is listed again where the person is in it.

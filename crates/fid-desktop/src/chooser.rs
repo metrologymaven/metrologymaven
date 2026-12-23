@@ -27,13 +27,23 @@ const NEVER_SEEN: Duration = Duration::from_millis(250);
 pub(crate) struct Choosing {
     pub what: Choose,
     since: Instant,
-    answer: Arc<Mutex<Option<Vec<PathBuf>>>>,
+    answer: Arc<Mutex<Option<Vec<Found>>>>,
+}
+/// What was chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Found {
+    /// Its name without its place, which is nobody's business but the person's.
+    pub name: String,
+    /// Its handle, if it lies in an approved folder.
+    pub handle: Option<String>,
+    /// It is an approved folder itself.
+    pub is_place: bool,
 }
 pub(crate) enum Chosen {
     Nothing,
     /// The dialog did not open, as on a system without one.
     NoDialog,
-    These(Vec<PathBuf>),
+    These(Vec<Found>),
 }
 
 impl Session {
@@ -46,13 +56,19 @@ impl Session {
     /// Opens the dialog, if there is none open.
     pub(crate) fn choose(&mut self, what: Choose) {
         let Some(chooser) = self.chooser.clone().filter(|_| self.choosing.is_none()) else { return };
-        let answer: Arc<Mutex<Option<Vec<PathBuf>>>> = Arc::default();
-        let (to, wake) = (Arc::clone(&answer), self.wake.clone());
+        let answer: Arc<Mutex<Option<Vec<Found>>>> = Arc::default();
+        let (to, wake, places) = (Arc::clone(&answer), self.wake.clone(), self.places.clone());
         self.choosing = Some(Choosing { what: what.clone(), since: Instant::now(), answer });
         chooser(
             what,
-            Box::new(move |chosen| {
-                *lock(&to) = Some(chosen);
+            // The dialog answers on a thread of its own: a drive on the network can take long to say where a file lies.
+            Box::new(move |chosen: Vec<PathBuf>| {
+                let found = |path: &PathBuf| Found {
+                    name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    handle: places.handle_of(path),
+                    is_place: places.is_place(path),
+                };
+                *lock(&to) = Some(chosen.iter().map(found).collect());
                 wake.iter().for_each(|w| w());
             }),
         );
@@ -60,12 +76,12 @@ impl Session {
 
     /// What the dialog has given, once.
     pub(crate) fn take_answer(&mut self) -> Option<(Choose, Chosen)> {
-        let paths = lock(&self.choosing.as_ref()?.answer).take()?;
+        let found = lock(&self.choosing.as_ref()?.answer).take()?;
         let asked = self.choosing.take()?;
-        let chosen = match paths.is_empty() {
+        let chosen = match found.is_empty() {
             true if asked.since.elapsed() < NEVER_SEEN => Chosen::NoDialog,
             true => Chosen::Nothing,
-            false => Chosen::These(paths),
+            false => Chosen::These(found),
         };
         Some((asked.what, chosen))
     }

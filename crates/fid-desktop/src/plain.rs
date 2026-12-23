@@ -66,9 +66,19 @@ pub const WORDS: &[(&str, &str)] = &[
     ("manifests", "tables of contents"),
     ("manifest", "table of contents"),
     ("null", "nothing"),
+    ("major.minor.patch", "such as 1.4.0"),
     ("options schema", "options"),
     ("schemas", "rules"),
     ("schema", "rules"),
+];
+
+/// Words of the trade with a technical word in them, which stay.
+const TRADE: &[&str] = &["principal axes", "principal axis", "principal direction", "principal directions"];
+
+/// The areas of the specification, with which its references begin.
+const AREAS: &[&str] = &[
+    "AGENT", "ALN", "AUTO", "CAL", "CMM", "CORE", "ECO", "ENT", "FLOW", "GDT", "GEO", "HAL", "I18N", "IND", "IO",
+    "KRN", "LVM", "MIG", "OUTR", "PLAT", "QUAL", "RPT", "SCAN", "SURF", "TRUST", "UNC", "UX", "VIZ",
 ];
 
 /// The classes of side effects, which only stand in capitals.
@@ -99,8 +109,9 @@ fn pointer(rest: &str) -> Option<(String, usize)> {
     (whole && !name.is_empty()).then(|| (plain(&name.replace('_', " "), &|_| None), name.len() + 3))
 }
 
-/// What the text begins with, in plain words, and how many bytes that takes.
-fn word(before: &str, rest: &str) -> Option<(&'static str, usize)> {
+/// What the text begins with, in plain words, and how many bytes that takes. In a `refusal` a word that could be a name
+/// stays: one in capitals, or alone in a list.
+fn word(before: &str, rest: &str, refusal: bool) -> Option<(&'static str, usize)> {
     let is_whole = |len: usize| {
         let (mut back, mut on) = (before.chars().rev(), rest.get(len..).unwrap_or_default().chars());
         // Signs at an end of the entry itself need no space beside them.
@@ -108,8 +119,20 @@ fn word(before: &str, rest: &str) -> Option<(&'static str, usize)> {
         let starts = !is_letter(rest.chars().next()) || !joins(back.next(), back.next());
         starts && (!is_letter(rest.get(..len).and_then(|r| r.chars().last())) || !joins(on.next(), on.next()))
     };
-    let says = |w: &str| rest.get(..w.len()).is_some_and(|r| r.eq_ignore_ascii_case(w)) && is_whole(w.len());
-    let class = CLASSES.iter().find(|(w, _)| rest.starts_with(w) && is_whole(w.len()));
+    let lone = |len: usize| {
+        let ends = |c: Option<char>| c.is_none_or(|c| ",;:.".contains(c));
+        ends(before.trim_end().chars().last()) && ends(rest.get(len..).unwrap_or_default().trim_start().chars().next())
+    };
+    // An acronym is always written in the same way; nobody calls a part so.
+    let is_written = |w: &str, r: &str| r == w || (["uuid", "uuids", "uuidv7", "sha-256"].contains(&w));
+    let says = |w: &str| {
+        rest.get(..w.len()).is_some_and(|r| r.eq_ignore_ascii_case(w) && (!refusal || is_written(w, r)))
+            && is_whole(w.len())
+            && !(refusal && lone(w.len()))
+    };
+    let of_class = |len: usize| rest.get(len..).is_some_and(|r| r.starts_with(" command") || r.starts_with(" call"));
+    let class =
+        CLASSES.iter().find(|(w, _)| rest.starts_with(w) && is_whole(w.len()) && (!refusal || of_class(w.len())));
     let found = class.or_else(|| WORDS.iter().filter(|(w, _)| says(w)).max_by_key(|(w, _)| w.len()));
     found.map(|(w, plain)| (*plain, w.len()))
 }
@@ -127,7 +150,9 @@ fn reference(before: &str, rest: &str) -> Option<usize> {
     let token = rest.get(..end)?.trim_end_matches(['.', '-']);
     let numbered = token.strip_prefix("D-").is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()));
     let letters = |part: &str| part.len() > 1 && part.starts_with(|c: char| c.is_ascii_uppercase());
-    let node = token.contains('.') && token.split('.').all(letters);
+    let node = token.split('.').count() > 1
+        && token.split('.').all(letters)
+        && token.split('.').next().is_some_and(|area| AREAS.contains(&area));
     (numbered || node || token.starts_with("REQ-")).then_some(token.len())
 }
 
@@ -145,15 +170,70 @@ fn command(before: &str, rest: &str) -> Option<usize> {
     (digits > 0 && name.contains('.') && name.split('.').all(is_name)).then_some(name.len() + 1 + digits)
 }
 
-/// The text in plain words. What stands in quotes is a name or an entry and stays as it is. `title` gives the
-/// name of a command.
+/// Where names and files stand in a refusal. It often has them without quotes, and a name can be any word.
+fn names_in(text: &str, names: &[String]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    for name in names.iter().filter(|n| !n.is_empty()) {
+        out.extend(text.match_indices(name.as_str()).map(|(at, _)| at..at + name.len()));
+    }
+    // A handle can have spaces, so it goes on to the next sign that ends a part of the sentence.
+    let ends = [": ", "; ", ", "];
+    let part_end = |from: usize| {
+        let rest = text.get(from..).unwrap_or_default();
+        ends.iter().filter_map(|e| rest.find(e)).min().map_or(text.len(), |n| from + n)
+    };
+    for sign in ["root:", "/", "\\"] {
+        out.extend(text.match_indices(sign).map(|(at, _)| at..part_end(at)));
+    }
+    // So can the name of a file: all before its ending can belong to it.
+    let mut start = 0;
+    while start < text.len() {
+        let end = part_end(start);
+        let part = text.get(start..end).unwrap_or_default();
+        let is_ending = |e: &str| (1..=5).contains(&e.len()) && e.chars().all(char::is_alphanumeric);
+        let mut words = part
+            .split_whitespace()
+            .map(|w| w.trim_start_matches(['(', '"', '`', '\'']).trim_end_matches(['.', '"', '`', '\'', ')']));
+        let file = words.rfind(|w| w.rsplit_once('.').is_some_and(|(n, e)| !n.is_empty() && is_ending(e)));
+        if let Some(at) = file.filter(|w| reference("", w).is_none()).and_then(|w| part.rfind(w).map(|at| at + w.len()))
+        {
+            out.push(start..start + at);
+        }
+        start = end + 2;
+    }
+    out
+}
+
+/// A refusal in plain words. Names of the person stay as they are, wherever one can be recognised; where that is not
+/// certain, so does the word.
+pub(crate) fn refusal(text: &str, names: &[String], title: &dyn Fn(&str) -> Option<String>) -> String {
+    said(text, title, Some(&names_in(text, names)))
+}
+
+/// What a command says about itself, in plain words. What stands in quotes is an entry and stays as it is. `title`
+/// gives the name of a command.
 pub(crate) fn plain(text: &str, title: &dyn Fn(&str) -> Option<String>) -> String {
+    said(text, title, None)
+}
+
+fn said(text: &str, title: &dyn Fn(&str) -> Option<String>, names: Option<&[std::ops::Range<usize>]>) -> String {
     let mut out = String::with_capacity(text.len());
     let (mut at, mut quote) = (0, None);
     while let Some(c) = text.get(at..).and_then(|r| r.chars().next()) {
         let (before, rest) = text.split_at(at);
+        let name_end = names.iter().flat_map(|all| all.iter()).filter(|r| r.contains(&at)).map(|r| r.end).max();
+        if let Some(name) = name_end.and_then(|end| text.get(at..end)).filter(|_| quote.is_none()) {
+            out.push_str(name);
+            at += name.len();
+            continue;
+        }
+        if let Some(w) = TRADE.iter().find(|w| rest.starts_with(**w)) {
+            out.push_str(w);
+            at += w.len();
+            continue;
+        }
         if quote.is_none() {
-            if let Some((plain, len)) = word(before, rest) {
+            if let Some((plain, len)) = word(before, rest, names.is_some()) {
                 // "The digest" stays small, "Digest of" and "UUIDv7" at the start do not.
                 let starts = out.trim_end().is_empty() || out.trim_end().ends_with(['.', ':']);
                 let large = starts && c.is_uppercase();
@@ -173,7 +253,10 @@ pub(crate) fn plain(text: &str, title: &dyn Fn(&str) -> Option<String>) -> Strin
                 at += len;
                 continue;
             }
-            if let Some(len) = reference(before, rest) {
+            let told = |len: &usize| {
+                names.is_none() || before.ends_with('(') || rest.get(..*len).is_some_and(|r| r.split('.').count() > 2)
+            };
+            if let Some(len) = reference(before, rest).filter(told) {
                 // Alone in brackets it says nothing to the reader; in a sentence something has to stand there.
                 let alone = before.ends_with('(') && rest.get(len..).is_some_and(|r| r.starts_with(')'));
                 out.push_str(if alone { "" } else { "the specification" });
@@ -194,6 +277,12 @@ pub(crate) fn plain(text: &str, title: &dyn Fn(&str) -> Option<String>) -> Strin
         match quote {
             Some(end) if c == end => quote = None,
             None if ['`', '"'].contains(&c) && rest.get(1..).is_some_and(|r| r.contains(c)) => quote = Some(c),
+            None if c == '\''
+                && !before.ends_with(char::is_alphanumeric)
+                && rest.get(1..).is_some_and(|r| r.contains(c)) =>
+            {
+                quote = Some(c)
+            }
             _ => {}
         }
         out.push(c);
@@ -276,6 +365,7 @@ mod tests {
                 "The length unit, when the file declares none.",
             ),
             ("As D-108 says.", "As the specification says."),
+            ("Along the principal axes of ISO.GPS", "Along the principal axes of ISO.GPS"),
             (
                 "The run: run_id in the answer of program.list_runs@1.",
                 "The run: run_id in the answer of \"List runs\".",
@@ -309,6 +399,36 @@ mod tests {
         ];
         for text in same {
             assert_eq!(plain(text, &|_| None), text);
+            assert_eq!(refusal(text, &[], &|_| None), text);
+        }
+        // Most refusals have names without quotes, with spaces, and written in any way.
+        let names = ["stage one".to_string(), "flange digest".to_string()];
+        let same = [
+            "no definition RPS.MAIN; saved: Stage, W1, DATUM.AB",
+            "no definition a; saved: stage, payload, commit",
+            "root:work/BLOCK V2.STL is not the file",
+            "root:work/commit stage 2/BLOCK.STL: not found",
+            "cannot read Flange Stage 2.3mf",
+            "cannot read flange stage 2.3mf",
+            "the element stage one is not there",
+            "flange digest: it has no value",
+            "Stage 2 is not there",
+            "D-108 has no scan",
+            "ISO.GPS is no standard of this version",
+            "the part W3 has no scan",
+            "the principal axes are not known",
+            "'digest of stage' is taken",
+        ];
+        for text in same {
+            assert_eq!(refusal(text, &names, &|_| None), text);
+        }
+        for (from, to) in [
+            ("the active stage has no value (IO.REG.PROV)", "the active process step has no value"),
+            ("block.3mf: the payload is too large", "block.3mf: the content is too large"),
+            ("a W3 command is not allowed here", "a far-reaching command is not allowed here"),
+            ("the UUID is not known", "the ID is not known"),
+        ] {
+            assert_eq!(refusal(from, &names, &|_| None), to);
         }
     }
 }

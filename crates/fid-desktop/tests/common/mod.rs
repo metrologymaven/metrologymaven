@@ -225,6 +225,18 @@ fn shaped(file: &Path, place: impl Fn([f64; 3]) -> [f64; 3]) {
 }
 /// The same with only those triangles for which `keep` is true: the axis they face, whether up it, their middle.
 pub fn partial(file: &Path, keep: impl Fn(usize, bool, [f64; 3]) -> bool, place: impl Fn([f64; 3]) -> [f64; 3]) {
+    written(file, "millimeter", keep, place);
+}
+/// The block with its numbers in another unit, by the name that the format has for it.
+pub fn in_unit(file: &Path, unit: &str) {
+    written(file, unit, |_, _, _| true, |p| p);
+}
+fn written(
+    file: &Path,
+    unit: &str,
+    keep: impl Fn(usize, bool, [f64; 3]) -> bool,
+    place: impl Fn([f64; 3]) -> [f64; 3],
+) {
     let size = [60, 40, 20];
     let (mut points, mut index, mut faces) = (Vec::new(), std::collections::BTreeMap::new(), Vec::new());
     let mut at = |p: [i32; 3]| {
@@ -255,8 +267,8 @@ pub fn partial(file: &Path, keep: impl Fn(usize, bool, [f64; 3]) -> bool, place:
             faces.extend(two);
         }
     }
-    let mut model = String::from(
-        r#"<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>"#,
+    let mut model = format!(
+        r#"<?xml version="1.0"?><model unit="{unit}" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>"#,
     );
     for [x, y, z] in points.iter().map(|p| place(p.map(f64::from))) {
         model += &format!(r#"<vertex x="{x:.6}" y="{y:.6}" z="{z:.6}"/>"#);

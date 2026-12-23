@@ -1034,7 +1034,12 @@ fn a_folder_is_chosen_with_the_dialog_of_the_system() {
     drop(fid_store::Store::create(&base.0.join("Bracket")).unwrap());
     let mut session = start(&base.0);
     assert!(name(&seen(&mut session, "start-folder-none"), "choose").is_none(), "no dialog, no button");
-    let answers = Arc::new(std::sync::Mutex::new(vec![vec![base.0.join("Bracket")], vec![away.0.clone()], vec![]]));
+    let answers = Arc::new(std::sync::Mutex::new(vec![
+        vec![base.0.clone()],
+        vec![base.0.join("Bracket")],
+        vec![away.0.clone()],
+        vec![],
+    ]));
     let next = Arc::clone(&answers);
     session.set_chooser(Arc::new(move |what, answer| {
         assert_eq!(what, Choose::Project);
@@ -1052,6 +1057,8 @@ fn a_folder_is_chosen_with_the_dialog_of_the_system() {
     assert!(next.is_none() && said.contains("is not in a folder for projects") && said.ends_with(": work"), "{said}");
     let (next, _) = press(&mut session, "start-folder-opened");
     assert_eq!(next.unwrap().title(), "Bracket - Metrology Maven");
+    let (next, said) = press(&mut session, "start-folder-itself");
+    assert!(next.is_none() && said.contains("is the folder for projects itself"), "{said}");
 }
 
 /// Files are chosen in the dialog of the system, several at once. What cannot be read from there is said by its name.
@@ -1068,7 +1075,12 @@ fn files_are_chosen_with_the_dialog_of_the_system() {
     std::fs::write(folder.join("notes.txt"), "no part").unwrap();
     let mut session = base.with_part(&folder.to_string_lossy());
     let at = |names: &[&str]| names.iter().map(|n| folder.join(n)).collect::<Vec<_>>();
-    let answers = vec![at(&["notes.txt"]), vec![away.0.join("private.3mf")], at(&["nominal.3mf", "scan.3mf"])];
+    let answers = vec![
+        at(&["notes.txt", "more.3mf"]),
+        at(&["notes.txt"]),
+        vec![away.0.join("private.3mf")],
+        at(&["nominal.3mf", "scan.3mf"]),
+    ];
     let answers = Arc::new(std::sync::Mutex::new(answers));
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (next, noted) = (Arc::clone(&answers), Arc::clone(&asked));
@@ -1100,4 +1112,35 @@ fn files_are_chosen_with_the_dialog_of_the_system() {
     let said = import(&mut session, "start-files-unread");
     assert_eq!(said, "notes.txt: this version cannot import files with this ending");
     assert_eq!(labels(&session).len(), 2);
+    // One that cannot be read does not keep back the others.
+    block(&folder.join("more.3mf"), Some(0.1));
+    import(&mut session, "start-files-one-of-two");
+    assert_eq!(labels(&session), ["nominal.3mf", "scan.3mf", "more.3mf"]);
+}
+
+/// What was chosen after a file whose import was given up does not come in with a later one.
+#[test]
+fn files_after_one_that_was_given_up_are_named_and_left() {
+    let base = Project::new("start-files-left");
+    let folder = base.0.join("files");
+    std::fs::create_dir(&folder).unwrap();
+    block(&folder.join("scan.3mf"), None);
+    block(&folder.join("later.3mf"), Some(0.1));
+    // A table of results asks for more than the file.
+    std::fs::write(folder.join("table.csv"), "characteristic,value\nA,1\n").unwrap();
+    let mut session = base.with_part(&folder.to_string_lossy());
+    let chosen = [folder.join("table.csv"), folder.join("scan.3mf")].to_vec();
+    session.set_chooser(Arc::new(move |_, answer| answer(chosen.clone())));
+    session.open_files();
+    assert!(session.poll());
+    assert_eq!(session.dialog(), Some("viz.palette.form"));
+    session.key(Key::Escape, Mods::default());
+    let left = |session: &mut Session| {
+        let ax = seen(session, "start-files-left");
+        ax.iter().filter(|n| n.name.starts_with("scan.3mf: not imported, because the import before")).count()
+    };
+    assert!(left(&mut session) > 0);
+    commit(&mut session, "import.mesh_3mf@1", &[("source", s("root:part/later.3mf"))]);
+    let tree = session.tree();
+    assert_eq!(tree.rows().filter_map(|r| tree.label(&r.entity_id)).collect::<Vec<_>>(), ["later.3mf"]);
 }

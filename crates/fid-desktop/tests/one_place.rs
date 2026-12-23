@@ -798,3 +798,34 @@ fn the_place_under_a_resting_pointer_is_read() {
     session.open_form(&CommandId::parse(FIT).unwrap(), &BTreeMap::new());
     assert_eq!(rest(&mut session, "one-place-rest-form"), None);
 }
+
+/// A key that appears while the view turns to a standard one does not stop it halfway.
+#[test]
+fn a_key_does_not_stop_a_view_on_its_way() {
+    let (_project, mut session, [target, a]) = opened("one-place-on-its-way", ["block", "a"], |f| {
+        block(&f.join("block.3mf"), None);
+        block(&f.join("a.3mf"), Some(0.2));
+    });
+    let by = fit(&mut session, &a, &target);
+    still(&mut session, &mut View3d::cpu(), [1280, 720]);
+    session.activate("viz.viewport/top");
+    session.step(40.);
+    assert!(session.camera().anim.is_some());
+    compare(&mut session, &a, &target, &by);
+    still(&mut session, &mut View3d::cpu(), [1280, 720]);
+    session.settle();
+    let live = session.camera().live;
+    let way: [f64; 3] = std::array::from_fn(|k| live.eye_m[k] - live.target_m[k]);
+    assert!(way[0].hypot(way[1]) < 1e-9 * way[2], "{way:?}");
+}
+
+/// A file in inches is converted, and that is said with the longest side in both units.
+#[test]
+fn a_file_in_inches_is_told() {
+    let (_project, mut session, _) = opened("one-place-inches", ["part"], |f| in_unit(&f.join("part.3mf"), "inch"));
+    let said = said(&mut session, "one-place-inches", "the lengths in the file were read as inches");
+    assert!(said[0].starts_with("part.3mf: ") && said[0].contains("60 in the file and 1524 mm here"), "{said:?}");
+    assert_eq!(self::said(&mut session, "one-place-inches", "Unit of the file: inches, converted to mm").len(), 1);
+    let (_project, mut session, _) = opened("one-place-mm", ["part"], |f| block(&f.join("part.3mf"), None));
+    assert!(self::said(&mut session, "one-place-mm", "the lengths in the file").is_empty());
+}
