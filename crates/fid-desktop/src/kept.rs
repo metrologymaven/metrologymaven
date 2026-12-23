@@ -35,6 +35,21 @@ impl Kept {
         Self { file: folder.join(format!("{project}.txt")), held: None }
     }
 
+    /// The file beside it that is there while the realistic look is chosen.
+    fn look(&self) -> PathBuf {
+        self.file.with_extension("realistic")
+    }
+    pub(crate) fn has_look(&self) -> bool {
+        self.look().is_file()
+    }
+    pub(crate) fn keep_look(&self, on: bool) {
+        let file = self.look();
+        let _ = match (on, file.parent()) {
+            (true, Some(folder)) => std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&file, "")),
+            _ => std::fs::remove_file(&file),
+        };
+    }
+
     /// What was put in front when the project was open last, if nothing was fitted or compared since.
     pub(crate) fn read(&mut self, frame: &DisplayFrame) -> Vec<Uuid> {
         let is_small = std::fs::symlink_metadata(&self.file).is_ok_and(|m| m.is_file() && m.len() < 64 * 1024);
@@ -72,5 +87,24 @@ impl Kept {
             let _ = std::fs::remove_file(&new);
         }
         done
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_look_is_kept_for_one_project() {
+        let folder = std::env::temp_dir().join(format!("fid-desktop-kept-{}", std::process::id()));
+        let of = |n: u128| Kept::of(&folder, Uuid::from_u128(n));
+        assert!(!of(1).has_look());
+        of(1).keep_look(true);
+        assert!(of(1).has_look() && !of(2).has_look());
+        of(1).keep_look(false);
+        of(1).keep_look(false);
+        assert!(!of(1).has_look());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

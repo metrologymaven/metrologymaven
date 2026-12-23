@@ -4,6 +4,7 @@ use fid_render::frame::graph::{Backend, FrameGraph, FrameTargets, Rect as Pixels
 use fid_render::frame::tier::RenderInfo;
 use fid_render::headless::{HeadlessError, Options, Renderer};
 use fid_render::shade::oit::Quality;
+use fid_render::shade::real::{Instead, Look};
 use fid_render_oracle::raster;
 use fid_shell::Rgb8;
 use fid_view::draw::{Id, Scene};
@@ -28,6 +29,7 @@ struct Key {
     view: ViewState,
     size: [u32; 2],
     clear: [u8; 3],
+    look: Look,
 }
 
 enum Engine {
@@ -47,6 +49,7 @@ pub struct View3d {
     took: Duration,
     /// [`crate::Session::content`] of the last picture.
     content: Option<u64>,
+    look: Look,
 }
 
 /// What takes longer than this is felt as a wait.
@@ -86,6 +89,42 @@ impl View3d {
             metrics: Metrics::default(),
             took: Duration::ZERO,
             content: None,
+            look: Look::Measuring,
+        }
+    }
+
+    /// How the next pictures look (D-135). The CPU knows only the measuring look.
+    pub fn set_look(&mut self, look: Look) {
+        self.look = if self.is_cpu() { Look::Measuring } else { look };
+    }
+    /// Whether the last picture gets better when it is drawn again: the realistic look adds up light.
+    pub fn is_refining(&self) -> bool {
+        match &self.engine {
+            Engine::Gpu(r) => self.drawn.is_some() && r.progress().is_some_and(|p| p.is_refining()),
+            Engine::Cpu => false,
+        }
+    }
+    /// Why the last picture has the measuring look although the realistic one was asked for.
+    pub fn instead(&self) -> Option<Instead> {
+        match &self.engine {
+            Engine::Gpu(r) if self.look == Look::Realistic => r.instead(),
+            _ => None,
+        }
+    }
+    /// Whether a frame of the realistic look takes so long that turning the part would feel slow.
+    pub fn is_look_slow(&self) -> bool {
+        match &self.engine {
+            Engine::Gpu(r) => r.pace().is_some_and(|p| p > FELT),
+            Engine::Cpu => false,
+        }
+    }
+    fn options(&self) -> Options {
+        Options {
+            quality: Quality::REPORT,
+            read_ids: false,
+            look: self.look,
+            hollows: fid_overlay::cmap::hollow::HOLLOWS,
+            ..Options::default()
         }
     }
 
@@ -153,11 +192,11 @@ impl View3d {
         size: [u32; 2],
         clear: Rgb8,
     ) -> Result<Option<&FrameTargets>, DesktopError> {
+        let (opts, refines) = (self.options(), self.is_refining());
+        let key = Key { revision, view: view.clone(), size, clear: clear.to_array(), look: self.look };
         let Engine::Gpu(renderer) = &mut self.engine else { return Ok(None) };
-        let key = Key { revision, view: view.clone(), size, clear: clear.to_array() };
-        if self.drawn.as_ref() != Some(&key) {
+        if refines || self.drawn.as_ref() != Some(&key) {
             let [r, g, b] = key.clear.map(linear);
-            let opts = Options { quality: Quality::REPORT, read_ids: false, ..Options::default() };
             self.drawn = None;
             renderer.follow_scene(Some(revision));
             renderer.draw(scene, view, size, opts, wgpu::Color { r, g, b, a: 1. }).map_err(render)?;
@@ -222,13 +261,13 @@ impl View3d {
         size: [u32; 2],
         clear: Rgb8,
     ) -> Result<&[u8], DesktopError> {
-        let key = Key { revision, view: view.clone(), size, clear: clear.to_array() };
+        let opts = self.options();
+        let key = Key { revision, view: view.clone(), size, clear: clear.to_array(), look: self.look };
         if self.image.as_ref().is_none_or(|(k, _)| *k != key) {
             let started = std::time::Instant::now();
             let rgba = match &mut self.engine {
                 Engine::Gpu(renderer) => {
                     let [r, g, b] = key.clear.map(linear);
-                    let opts = Options { quality: Quality::REPORT, read_ids: false, ..Options::default() };
                     self.drawn = None;
                     renderer.follow_scene(Some(revision));
                     let image = renderer

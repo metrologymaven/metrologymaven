@@ -23,7 +23,9 @@ use fid_compose::{
     NEIGHBOUR_COLOUR, NO_DATA_COLOURS,
 };
 use fid_geo_frame::{FrameId, FrameTree};
+use fid_overlay::cmap::metal;
 use fid_render::scene::idtab::Slot;
+use fid_render::shade::real::{self, Instead, Look as Light};
 use fid_shell::{
     Args, AxTree, Catalog, CatalogSet, CatalogUiText, DockArea, DockHost, DockTree, ElementState, ElementTree,
     EntityRef, FixActivation, FixContext, LanguageTag, MessageId, PanelDecl, PanelHost, PanelId, PanelScaleContext,
@@ -105,6 +107,9 @@ struct ViewportChrome {
     neighbour: [bool; 2],
     /// The same for what is selected, which has a colour of its own.
     selected: bool,
+    /// The realistic look is chosen, why it is not drawn, and whether it waits until the part stands still.
+    realistic: bool,
+    look: (Option<&'static str>, bool),
     /// The viewport is too small for a key.
     key_missing: bool,
     /// How little of the keys is on show, see [`KEY_LEVELS`].
@@ -120,6 +125,8 @@ struct ViewportChrome {
 /// The key of a colour map.
 #[derive(Debug, Clone, PartialEq)]
 struct Key3d {
+    /// The realistic look may darken its colours a little where the sky is hidden.
+    hollows: bool,
     element: String,
     field: String,
     /// The names in the tree of the scan and of the field.
@@ -215,6 +222,9 @@ fn is_cad(kind: &str) -> bool {
     matches!(kind, "scan.cad" | "geo.cad_body")
 }
 
+/// So long after it was turned a part stands still.
+const STANDS: Duration = Duration::from_millis(250);
+
 /// The buttons of a key that show an extreme, after the ID of the key.
 const EXTREMES: [&str; 2] = ["_highest", "_lowest"];
 
@@ -296,6 +306,11 @@ struct ViewportText {
     cpu: MessageId,
     empty: MessageId,
     alone: MessageId,
+    realistic: MessageId,
+    /// What is said of a band that is metal, and of colours in hollows.
+    metal: MessageId,
+    hollows: MessageId,
+    look: MessageId,
     fault: MessageId,
     read_only: MessageId,
     stale: MessageId,
@@ -373,6 +388,12 @@ pub struct Session {
     moves: Option<Moves>,
     /// Shared with a search that runs beside the window.
     scene: Arc<Scene>,
+    /// The same with metal within its band, while the realistic look is asked for (D-135).
+    dressed: Option<Arc<Scene>>,
+    /// The look of the next picture: the measuring one while the part is turned and the other one is slow.
+    look: Light,
+    /// When a person or an animation turned the view last.
+    turned: Option<Instant>,
     revision: u64,
     /// Counts the changes of what the scene shows: other elements, or other colours. A highlight, the way
     /// a body is drawn and the camera change nothing of that.
@@ -653,7 +674,12 @@ impl Session {
         // A mapped surface is drawn unlit, so that it has the colours of the key. Its creases give it
         // shape.
         let mode = MeshDisplayMode::ShadedEdges;
-        let chrome = Arc::new(Mutex::new(ViewportChrome { mode, ..ViewportChrome::default() }));
+        let look_hint = names::say(text.as_ref(), "desktop.view.look_on", &Args::new());
+        let chrome = Arc::new(Mutex::new(ViewportChrome {
+            mode,
+            realistic: kept.as_ref().is_some_and(crate::kept::Kept::has_look),
+            ..ViewportChrome::default()
+        }));
         let mut dock = DockHost::new(1);
         let start = Arc::new(Mutex::new(crate::start::Start::default()));
         // The dock wants a main view: the 3D view of a project, or the start screen in its place.
@@ -719,6 +745,9 @@ impl Session {
             moves: None,
             fitted: None,
             scene: Arc::default(),
+            dressed: None,
+            look: Light::Measuring,
+            turned: None,
             revision: 0,
             content: 0,
             print: 0,
@@ -779,7 +808,7 @@ impl Session {
             imported: None,
             fit_is_usable: false,
             names: Vec::new(),
-            originals: Mutex::default(),
+            originals: Mutex::new(BTreeMap::from([("viz.viewport/realistic".to_string(), look_hint)])),
             show_folder: Arc::new(crate::system::show_folder),
             has_changed: false,
             met: BTreeSet::new(),
@@ -1509,6 +1538,31 @@ impl Session {
         self.place_rows();
     }
 
+    /// Makes the scene ready for the realistic look, or forgets that.
+    fn dress(&mut self) {
+        self.dressed = lock(&self.chrome).realistic.then(|| {
+            let mut scene = Scene::clone(&self.scene);
+            let maps = self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| (f.element, f.metal)).collect();
+            metal::dress(&mut scene, &maps);
+            Arc::new(scene)
+        });
+    }
+
+    /// Whether the part stands still after it was turned.
+    pub(crate) fn stands_still(&self) -> bool {
+        self.camera.anim.is_none() && self.turned.is_none_or(|t| t.elapsed() >= STANDS)
+    }
+
+    /// Chooses the look of the next picture and gives it to whoever draws. The realistic one, where it is chosen; but
+    /// while the part is turned the measuring one, if the other would hold the person up. Returns whether the
+    /// realistic look still has to come when the part stands still.
+    pub fn choose_look(&mut self, view: &mut View3d) -> bool {
+        let waits = self.dressed.is_some() && !self.stands_still() && view.is_look_slow();
+        self.look = if self.dressed.is_some() && !waits { Light::Realistic } else { Light::Measuring };
+        view.set_look(self.look);
+        waits
+    }
+
     /// Applies the display mode to the scene, which makes it a new one.
     fn restyle(&mut self) {
         let mut chrome = lock(&self.chrome);
@@ -1544,6 +1598,7 @@ impl Session {
                     unsigned_edge: f.unsigned_edge,
                     other_scale: false,
                     surface,
+                    hollows: surface && real::has_hollows(&self.scene, fid_overlay::cmap::hollow::HOLLOWS),
                     against_target: made.is_none_or(|m| !m.command.starts_with("compare.surface_actual")),
                     nominal: self.scene.lines.iter().any(|l| l.entity == f.element),
                     limits,
@@ -1596,6 +1651,7 @@ impl Session {
         chrome.alone = !chrome.empty && listed == 1;
         self.revision += 1;
         drop(chrome);
+        self.dress();
         self.end_rest();
         self.name_keys();
         self.extent = self.measure();
@@ -2214,6 +2270,7 @@ impl Session {
     /// Moves the camera with the pointer. Nothing is journaled (REQ-008).
     pub fn drag(&mut self, how: Drag, dx: f64, dy: f64) {
         self.give_up_search();
+        self.turned = Some(Instant::now());
         match how {
             Drag::Orbit => self.camera.orbit(dx / PIXELS_PER_RADIAN, dy / PIXELS_PER_RADIAN),
             Drag::Pan => self.camera.pan(dx, dy, self.view_port()),
@@ -2222,6 +2279,7 @@ impl Session {
     /// Zooms by wheel steps towards a point of the viewport in pixels.
     pub fn zoom(&mut self, steps: f64, at: Option<[f64; 2]>) {
         self.give_up_search();
+        self.turned = Some(Instant::now());
         let [w, h] = self.viewport.map(f64::from);
         let ndc = at.map(|[x, y]| [2. * x / w - 1., 1. - 2. * y / h]);
         self.camera.zoom(1.15_f64.powf(steps.clamp(-10., 10.)), ndc, self.view_port());
@@ -2237,7 +2295,8 @@ impl Session {
 
     /// The scene and its revision, and the view of it at a size.
     pub fn scene(&self) -> (&Scene, u64) {
-        (&self.scene, self.revision)
+        let dressed = self.dressed.as_ref().filter(|_| self.look == Light::Realistic);
+        (dressed.unwrap_or(&self.scene), 2 * self.revision + u64::from(dressed.is_some()))
     }
     /// The number of what the scene shows, for [`View3d::can_follow`].
     pub fn content(&self) -> u64 {
@@ -2519,7 +2578,16 @@ impl Session {
             info.triangles.displayed = info.triangles.total;
             lock(&self.status).apply_render_info(&info, now_ms)
         });
-        counted || before != view.is_cpu()
+        let instead = view.instead().map(|why| match why {
+            Instead::Transparent => "transparent",
+            Instead::Cut => "cut",
+            Instead::Room => "room",
+        });
+        let slow = view.is_look_slow();
+        let mut chrome = lock(&self.chrome);
+        let look = std::mem::replace(&mut chrome.look, (instead, slow));
+        let news = chrome.realistic && look != chrome.look;
+        counted || before != view.is_cpu() || news
     }
 
     fn scale_context(&self) -> PanelScaleContext {
@@ -2561,7 +2629,9 @@ impl Session {
                 [k.not_judged.is_some(), k.unsigned_edge, k.other_scale, k.outdated, k.newer_fit.is_some(), k.doubtful];
             format!("{} {} {} {notes:?}", k.field, k.rows.len(), k.scan)
         };
-        let keys = lock(&self.chrome).keys.iter().map(said).collect::<Vec<_>>();
+        // The realistic look has more to say.
+        let look = lock(&self.chrome).realistic.then(|| "realistic".to_string());
+        let keys = lock(&self.chrome).keys.iter().map(said).chain(look).collect::<Vec<_>>();
         if self.key_room.as_ref() != Some(&(room, keys.clone())) {
             self.key_room = Some((room, keys));
             if std::mem::replace(&mut lock(&self.chrome).key_level, 0) != 0 {
@@ -2934,11 +3004,17 @@ impl Session {
                 BTreeMap::new()
             };
             if meta.id.as_str() == VIEWPORT_PANEL_ID {
-                for (k, key) in lock(&self.chrome).keys.iter().enumerate() {
+                let chrome = lock(&self.chrome);
+                let is_realistic = chrome.realistic && !chrome.cpu && chrome.look.0.is_none();
+                for (k, key) in chrome.keys.iter().enumerate() {
                     let id = key_id(k);
                     for (i, r) in key.rows.iter().enumerate() {
                         let how = if r.hatched { Pattern::Hatched } else { Pattern::Plain };
-                        samples.extend(hex(r.colour).map(|c| (format!("viz.viewport/{id}_bin_{i}"), (c, how))));
+                        let as_metal = r.metal && is_realistic;
+                        samples.extend(
+                            hex(if as_metal { METAL } else { r.colour })
+                                .map(|c| (format!("viz.viewport/{id}_bin_{i}"), (c, how))),
+                        );
                     }
                     // As it is seen in the light of the view.
                     if let Some(yellow) = hex([222, 180, 47]) {
@@ -3209,6 +3285,10 @@ impl Session {
             "right" => return self.look_along(StdView::Right),
             "shaded" => MeshDisplayMode::Shaded,
             "edges" => MeshDisplayMode::ShadedEdges,
+            "realistic" => {
+                let on = !lock(&self.chrome).realistic;
+                return self.set_realistic(on);
+            }
             "reference" => {
                 let all: Vec<String> = self.behind.iter().cloned().collect();
                 let shown = self.uncovered.iter().any(|id| self.behind.contains(id));
@@ -3217,6 +3297,16 @@ impl Session {
             _ => return self.show_extreme(name),
         };
         lock(&self.chrome).mode = mode;
+        // The three ways to draw a part are one choice.
+        self.set_realistic(false);
+    }
+
+    /// Chooses the realistic look or the measuring one, and keeps that for the project on this computer.
+    pub fn set_realistic(&mut self, on: bool) {
+        lock(&self.chrome).realistic = on;
+        if let Some(kept) = &self.kept {
+            kept.keep_look(on);
+        }
         self.restyle();
     }
 
@@ -4030,6 +4120,10 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         cpu: msg("desktop.view.cpu")?,
         empty: msg("desktop.view.empty")?,
         alone: msg("desktop.view.alone")?,
+        realistic: msg("desktop.view.realistic")?,
+        metal: msg("desktop.key.metal")?,
+        hollows: msg("desktop.key.hollows")?,
+        look: msg("desktop.key.look")?,
         fault: msg("desktop.view.fault")?,
         stale: msg("desktop.view.stale")?,
         read_only: msg("desktop.read_only.sign")?,
@@ -4113,8 +4207,13 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         for (name, label) in text.buttons.iter().filter(|(name, _)| *name != "undo" || !chrome.read_only) {
             ui.button(name, label.clone(), None, "enabled");
         }
-        let modes = text.modes.iter().map(|(name, mode, label)| (*name, *mode == chrome.mode, label));
-        for (name, on, label) in modes.chain(chrome.reference.map(|on| ("reference", on, &text.reference))) {
+        let modes = text
+            .modes
+            .iter()
+            .map(|(name, mode, label)| (*name, *mode == chrome.mode && (!chrome.realistic || chrome.cpu), label));
+        let realistic = (!chrome.cpu).then_some(("realistic", chrome.realistic, &text.realistic));
+        let reference = chrome.reference.map(|on| ("reference", on, &text.reference));
+        for (name, on, label) in modes.chain(realistic).chain(reference) {
             let (ink, under) = if on {
                 (UiStyleToken::BrandOnAccent, UiStyleToken::BrandAccent)
             } else {
@@ -4122,6 +4221,12 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
             };
             let state = if on { "pressed" } else { "enabled" };
             ui.ax_button_described(name, label.clone(), None, None, None, ink, under, state);
+        }
+        // Why the measuring look is drawn although the other one was chosen.
+        if let Some(why) = chrome.look.0.filter(|_| chrome.realistic && !chrome.cpu) {
+            if let Ok(id) = MessageId::parse(&format!("desktop.view.look_{why}")) {
+                ui.text("look", id, UiStyleToken::TextSecondary, raised);
+            }
         }
         if let Some((name, seconds, can_cancel)) = &chrome.running {
             let seconds = UiNumber::Count(i64::try_from(*seconds).unwrap_or(i64::MAX));
@@ -4182,13 +4287,17 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         };
         let selected = chrome.selected && k + 1 == chrome.keys.len();
         let beside = [selected.then_some(&text.selected), beside];
-        draw_key(ui, text, key, &key_id(k), chrome.key_level, beside);
+        let realistic = chrome.realistic && !chrome.cpu && chrome.look.0.is_none();
+        draw_key(ui, text, key, &key_id(k), chrome.key_level, beside, realistic);
     }
 }
 
 fn hex([r, g, b]: [u8; 3]) -> Option<Rgb8> {
     Rgb8::parse_hex(&format!("#{r:02x}{g:02x}{b:02x}")).ok()
 }
+
+/// Metal in the key, as it is seen from the front in the middle of the light.
+const METAL: [u8; 3] = [0xa6, 0xa7, 0xa8];
 
 /// The most characters of a name in the title of a key.
 const KEY_NAME_CHARS: usize = 44;
@@ -4197,7 +4306,15 @@ const KEY_NAME_CHARS: usize = 44;
 /// short names; nothing but these bands, and a word where the rest is; and without that word.
 const KEY_LEVELS: u8 = 6;
 
-fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level: u8, beside: [Option<&MessageId>; 2]) {
+fn draw_key(
+    ui: &mut PanelUi,
+    text: &ViewportText,
+    key: &Key3d,
+    id: &str,
+    level: u8,
+    beside: [Option<&MessageId>; 2],
+    realistic: bool,
+) {
     let [title, above, at, below, up_to, between, counted, no_data] = &text.key;
     let small = &text.small;
     let (scan, name) = (&key.short_scan, &key.short_name);
@@ -4251,7 +4368,16 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
                 let args = Args::new().with_text("range", label.as_str()).with_ui_number("count", whole(count));
                 label = ui.message(counted, &args);
             }
+            if row.metal && realistic {
+                label = ui.message(&text.metal, &Args::new().with_text("range", label.as_str()));
+            }
             line(ui, &format!("{id}_bin_{i}"), label);
+        }
+        if realistic && level < 3 {
+            line(ui, &format!("{id}_look"), ui.message(&text.look, &Args::new()));
+        }
+        if realistic && key.hollows && level < 3 {
+            line(ui, &format!("{id}_hollows"), ui.message(&text.hollows, &Args::new()));
         }
         // Points that found nothing can be the worst of the part, so they are never left out.
         if let Some((count, limit)) = &key.not_judged {
@@ -4404,6 +4530,7 @@ mod tests {
     fn a_key_with_limits_counts_what_is_outside_and_shows_its_mark() {
         let mut session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
         lock(&session.chrome).keys = vec![Key3d {
+            hollows: false,
             element: String::new(),
             field: String::new(),
             scan: "Scan".into(),

@@ -409,7 +409,7 @@ fn highest_button(s: &[[u8; 3]]) -> (i16, i16) {
 
 /// Nothing runs: what does is named beside the tools of the view, for so many seconds.
 fn idle(s: &[[u8; 3]]) -> bool {
-    part(s, [1200, 85, 80, 18]).iter().all(|p| p.iter().all(|c| *c > 200))
+    part(s, [1245, 85, 100, 18]).iter().all(|p| p.iter().all(|c| *c > 200))
 }
 
 /// What the message after a fit that failed advises: the rough move, by the button in it, and then the fit again. The

@@ -97,6 +97,8 @@ struct App {
     pointer: Pointer,
     /// When the pointer moved last, until what is under it was read.
     moved_at: Option<Instant>,
+    /// The realistic look comes when the part stands still.
+    look_waits: bool,
     ticked: Instant,
     started: Instant,
     proxy: EventLoopProxy<Wake>,
@@ -144,6 +146,7 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
         mods: Mods::default(),
         pointer: Pointer::default(),
         moved_at: None,
+        look_waits: false,
         ticked: now,
         started: now,
         proxy: events.create_proxy(),
@@ -236,6 +239,7 @@ impl App {
         let millis = u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
         self.dirty |= self.session.set_renderer(&self.view, millis);
         let (scale, passes) = (self.scale(), self.view.metrics().passes);
+        self.look_waits = self.session.choose_look(&mut self.view);
         let mut drawing = now;
         let soon = self.dirty && !self.follows;
         self.follows = false;
@@ -319,7 +323,7 @@ impl App {
         if drawn && !self.view.is_cpu() {
             self.view.note(drawing.elapsed());
         }
-        if drawn || self.follows || self.session.camera().anim.is_some() {
+        if drawn || self.view.is_refining() || self.follows || self.session.camera().anim.is_some() {
             shown.window.request_redraw();
         }
         Ok(())
@@ -614,6 +618,10 @@ impl ApplicationHandler<Wake> for App {
             (_, true) => LOOK,
             _ => IDLE,
         };
+        if self.look_waits && self.session.stands_still() {
+            self.ask();
+        }
+        let next = if self.look_waits { next.min(TICK) } else { next };
         let next = self.rest().map_or(next, |left| next.min(left));
         events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + next));
     }

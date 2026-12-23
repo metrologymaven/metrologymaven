@@ -916,3 +916,60 @@ fn an_empty_project_says_what_comes_first() {
     assert_eq!(said(&mut session, "one-place-no-undo", "There is nothing to undo").len(), 1);
     assert!(said(&mut session, "one-place-no-undo", "sha256").is_empty());
 }
+
+/// The realistic look is a choice at the view (D-135). It changes the picture and nothing else: not the elements that
+/// are picked, not the numbers, not the project; colours outside the middle band are those of the key; and it is kept
+/// for the project. The measuring look is the same as before, to the pixel.
+#[test]
+fn the_realistic_look_is_a_choice_and_changes_the_picture_only() {
+    let Some(mut view) = gpu("VIZ.SHELL.DOCK.WINDOW, the realistic look") else { return };
+    let (project, mut session, [target, a]) = opened("one-place-look", ["block", "a"], |f| {
+        block(&f.join("block.3mf"), None);
+        block(&f.join("a.3mf"), Some(0.2));
+    });
+    let by = fit(&mut session, &a, &target);
+    compare(&mut session, &a, &target, &by);
+    let size = [1280, 800];
+    let mut take = |session: &mut Session, name: &str| {
+        // The adapter is known after the first picture.
+        still(session, &mut view, size);
+        session.set_renderer(&view, 0);
+        let shown = still(session, &mut view, size);
+        keep(name, &shown);
+        let slot = shown.frame.viewports[0].rect;
+        let at = [f64::from(slot.w) * 0.72, f64::from(slot.h) * 0.3];
+        (shown, session.element_at(&mut view, at).unwrap())
+    };
+    let (measuring, picked) = take(&mut session, "one-place-look-measuring");
+    assert_eq!(picked.as_ref(), Some(&a));
+    let entries = project.entries();
+    assert!(session.activate("viz.viewport/realistic"));
+    let (real, same) = take(&mut session, "one-place-look-realistic");
+    assert!(real.rgba != measuring.rgba);
+    assert_eq!((same, project.entries()), (picked, entries));
+    let ax = session.ax_tree(&real.frame).unwrap();
+    let name = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).map(|n| n.name.clone()).unwrap_or_default();
+    assert_eq!(name("key_look"), "Realistic view, material chosen");
+    assert!(session.hint("viz.viewport/realistic").unwrap().contains("the material is chosen"));
+    assert!(name("key_bin_4").ends_with(", shown as metal") && !name("key_bin_8").contains("metal"));
+    // The colour of the highest band stands on the part as it stands in the key.
+    let slot = real.frame.viewports[0].rect;
+    let key = real.frame.bounds["viz.viewport/key"];
+    let of = |s: &fid_desktop::still::Still, colour: [u8; 3]| {
+        let row = |y: usize| (key.right() as usize + 2..slot.right() as usize).map(move |x| (y * 1280 + x) * 4);
+        let all = (slot.y as usize..slot.bottom() as usize).flat_map(row);
+        all.filter(|at| s.rgba[*at..at + 3] == colour).count()
+    };
+    let highest = [0x87, 0x3d, 0x02];
+    let (before, after) = (of(&measuring, highest), of(&real, highest));
+    assert!(before > 1000 && after.abs_diff(before) < before / 5, "{before} {after}");
+
+    // Another way to draw the part ends it.
+    assert!(session.activate("viz.viewport/edges"));
+    let (again, _) = take(&mut session, "one-place-look-back");
+    let view_of = |s: &fid_desktop::still::Still| -> Vec<u8> {
+        let row = |y: usize| s.rgba[(y * 1280 + slot.x as usize) * 4..(y * 1280 + slot.right() as usize) * 4].to_vec();
+        (slot.y as usize..slot.bottom() as usize).flat_map(row).collect()
+    };
+    assert!(view_of(&again) == view_of(&measuring));
+}
