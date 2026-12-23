@@ -513,6 +513,8 @@ fn a_picture_without_room_is_not_the_realistic_one() {
     let most = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size) / 16;
     let side = (most as f64).sqrt() as u32 + 8;
     if side > limits.max_texture_dimension_2d {
+        // No picture is too large for this adapter, so there is nothing to see here.
+        fid_render_oracle::gate::unchecked("a picture without room in the realistic look").unwrap();
         return;
     }
     let clear = wgpu::Color::BLACK;

@@ -61,13 +61,14 @@ impl Screenshot {
             subject.look_for_strays();
         }
         let mut view = self.0.view(name, &store, std::slice::from_ref(&subject), size, false)?;
-        subject.place_labels(&view)?;
-        if !name.starts_with("fit:") {
-            subject.look_behind_panel(std::slice::from_ref(&view))?;
-        }
         format.background = super::background(args.text("background")?, subject.mapped)?;
         if format.look == Look::Realistic {
             subject.realistic_in(std::slice::from_ref(&view), &format)?;
+        }
+        subject.place_labels(&view)?;
+        if !name.starts_with("fit:") {
+            // The panel has all its lines now.
+            subject.look_behind_panel(std::slice::from_ref(&view))?;
         }
         subject.bind(&mut view)?;
         format.supersample = format.supersample.max(subject.supersample(&view, format.look)?);

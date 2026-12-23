@@ -1156,6 +1156,18 @@ fn a_transparent_part_has_no_realistic_picture() {
         assert!(refused.outcome == Outcome::Failed && said.contains("a part is transparent"), "{said}");
         assert!(said.contains("use the measuring look"), "{said}");
     }
+    // One such view in a film is enough, and it is known before anything is drawn.
+    let views = V::Arr(vec![text("fit:isometric"), text("main")]);
+    let film = [("views", views), ("frames_per_segment", n(3.)), ("width", n(320.)), ("height", n(240.))];
+    let film = obj(&[&film[..], &[("look", text("realistic"))]].concat());
+    let mut shot = picture(None, false);
+    let V::Obj(p) = &mut shot else { panic!() };
+    p.extend([("view".to_owned(), text("main")), ("look".to_owned(), text("realistic"))]);
+    for (command, params) in [(SHOT, shot), (RENDER, film)] {
+        let call = BusCall { command: CommandId::parse(command).unwrap(), params, dry_run: true };
+        let said = format!("{:?}", files_host(&base).into_port().call(&call));
+        assert!(said.contains("a part is transparent"), "{said}");
+    }
     assert_eq!(journal_headers(&dir).len(), entries, "nothing is journalled");
     std::fs::remove_dir_all(base).unwrap();
 }
