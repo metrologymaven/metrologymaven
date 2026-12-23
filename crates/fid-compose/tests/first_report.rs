@@ -810,6 +810,13 @@ fn wedge(pc: &Computer) -> String {
     element(pc, &["geo", "create-point-set", "--name", "scan", "--unit", "mm", "--coordinates", &on.join("; ")])
 }
 
+/// The IDs of all elements.
+fn elements(pc: &Computer) -> Vec<String> {
+    let CValue::Obj(list) = pc.done(&["project", "list-elements"]) else { panic!() };
+    let CValue::Arr(all) = &list["elements"] else { panic!() };
+    all.iter().map(|e| text(e, &["id"])).collect()
+}
+
 const FIT: [&str; 8] =
     ["align", "run-bestfit", "--measured", "scan", "--reference", "3mf-1-0", "--metric", "point_to_plane"];
 
@@ -1055,6 +1062,60 @@ fn a_wall_outside_its_limits_is_on_the_first_page() {
     let shown = first("bad");
     let at = shown.find(&told);
     assert!(at.is_some(), "{told}: {shown}");
+}
+
+/// A place of `nominal` that lies 0.1 mm below its limits on the mesh `actual`. Gives its ID.
+fn low_place(pc: &Computer, name: &str, [nominal, actual]: [&str; 2]) -> String {
+    let at = ["--position", "60mm", "--position", "35mm", "--position", "0mm"];
+    let out = ["--direction", "0", "--direction", "0", "--direction", "-1"];
+    let limits = ["--search-radius", "2mm", "--lower", "0.1mm", "--upper", "0.2mm", "--name", name];
+    let CValue::Obj(done) =
+        pc.done(&[&["compare", "point-create", "--nominal", nominal], &at[..], &out, &limits].concat())
+    else {
+        panic!()
+    };
+    let CValue::Arr(outputs) = &done["outputs"] else { panic!("{done:?}") };
+    let CValue::Str(id) = &outputs[0] else { panic!("{done:?}") };
+    pc.done(&["compare", "point-evaluate", "--points", id, "--actual", actual, "--alignment", "none"]);
+    id.clone()
+}
+
+/// A place on a scan is a value of the report: the first page says that it is outside its limits, also when the stage
+/// of its scan was removed. Neither its scan nor its nominal is named as unused.
+#[test]
+fn a_place_outside_its_limits_is_on_the_first_page() {
+    let pc = Computer::new("place-stages");
+    let id = |field: &str, argv: &[&str]| text(&pc.done(argv), &[field]);
+    let part = id("part", &["project", "create-part", "--label", "Wedge"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    let stages =
+        ["Op 10", "Op 20"].map(|label| id("stage", &["project", "add-stage", "--run", &run, "--label", label]));
+    pc.done(&["project", "set-active-stage", "--stage", &stages[0]]);
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    low_place(&pc, "Foot", [&mesh, &mesh]);
+    let report = new_report(&pc);
+    let shown = |name: &str| {
+        let file = format!("{name}.pdf");
+        pc.done(&["report", "export-pdf", "--resolved", &report, "--root", "root:out", "--name", &file]);
+        pdf_pages(&std::fs::read(pc.base.join("out").join(file)).unwrap())
+    };
+    let pages = shown("there");
+    assert!(pages[0].contains("1 of 1 place on a scan is outside its limits: Foot."), "{}", pages[0]);
+    let all = pages.join(" ");
+    assert!(all.contains("Foot at 60.000, 35.000, 0.000 mm") && all.contains("below the lower limit"), "{all}");
+    // The points of the wedge were used for nothing.
+    assert!(all.contains("1 scan or model is not in this report because no scan comparison used it: scan."), "{all}");
+    assert!(!all.contains("comparison point"), "{all}");
+
+    pc.done(&["project", "remove-stage", "--stage", &stages[0]]);
+    let pages = shown("gone");
+    let gone = "1 value is not in this report because its stage was removed: Foot (outside its limits in Op 10).";
+    assert!(pages[0].contains(gone), "{}", pages[0]);
+    let all = pages.join(" ");
+    assert!(!all.contains("Places on scans") && !all.contains("comparison point"), "{all}");
 }
 
 /// Another stage in use changes no result, and what was measured in a removed stage is named and not shown.

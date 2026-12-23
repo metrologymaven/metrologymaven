@@ -12,6 +12,7 @@ mod about;
 mod data;
 mod left_out;
 mod measured;
+mod places;
 mod refusals;
 mod run;
 mod scans;
@@ -251,15 +252,23 @@ impl Host {
         let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
         let own = crate::run_stage::own_run(view, self.namespace)?;
         let own = own.map(|run| run::RunPart::read(run, state.tree(), view)).transpose()?;
+        let mut points = places::Points::default();
         let comparisons = match &self.scan {
             Some(host) => {
                 let only = own.as_ref().map(|own| own.compared(view));
                 let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
                 let of_reference = |scan: &Uuid| own.as_ref()?.of_reference(scan).map(str::to_owned);
-                scans::read(host, &self.poses, view, ctx, state.tree(), only.as_ref(), [&remark, &of_reference])?
+                let wanted = scans::Wanted { only: only.as_ref(), remark: &remark, of_reference: &of_reference };
+                scans::read(host, &self.poses, view, ctx, state.tree(), &wanted, &mut points)?
             }
             None => scans::Comparisons::default(),
         };
+        if !points.is_empty() {
+            points.states = self.poses.states(view, ctx).map_err(|e| match e {
+                HandlerError::Refused(e) => e,
+                _ => bad("the alignments of the project cannot be read"),
+            })?;
+        }
         let only = own.as_ref().map(|own| &own.of_run);
         let mut data =
             Data::read(view, state.tree(), &at.head, self.namespace, self.project, &comparisons.elements, only)?;
@@ -296,7 +305,7 @@ impl Host {
             }
             _ => None,
         };
-        about::add(report, of, &data, &comparisons, own.as_ref(), view, &at, self.namespace)
+        about::add(report, of, &data, (&comparisons, &points), own.as_ref(), view, &at, self.namespace)
     }
 
     /// The report that `resolved` names, and its content if the journal does not have it yet.

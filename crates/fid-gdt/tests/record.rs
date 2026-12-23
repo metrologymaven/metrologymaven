@@ -283,41 +283,20 @@ fn bound_rule_without_unc_decision_is_unc_no_decision() {
     assert!(r.decision().unc().is_none());
 }
 
-/// AC-11: a doubt withholds a decision, and nothing else passes for one.
+/// AC-11: a command that only describes a sampled surface gives no decision, and nothing else passes for that.
 #[test]
-fn ac11_a_doubt_is_not_decidable_and_names_the_rule() {
+fn ac11_a_place_of_a_sampled_surface_is_not_decided() {
     let o = inputs();
     let stmt = statement(s(&o, "uncertainty_statement"));
     let rule = stub_rule(&o);
     let base = || builder_with(&o, "decision", Some(Uncertainty::of(&stmt)), None, None);
-    let mut sentences = Vec::new();
-    for (reason, wire) in [
-        (NotDecidableReason::ShapeChanged, "shape_changed"),
-        (NotDecidableReason::DoubtfulRegistration, "doubtful_registration"),
-        (NotDecidableReason::PointsOutsideTolerance, "points_outside_tolerance"),
-        (NotDecidableReason::PointsNotChecked, "points_not_checked"),
-        (NotDecidableReason::TooFewPointsLeft, "too_few_points_left"),
-        (NotDecidableReason::ExclusionNotAccepted, "exclusion_not_accepted"),
-        (NotDecidableReason::SideNotMeasured, "side_not_measured"),
-        (NotDecidableReason::PointsSwapped, "points_swapped"),
-        (NotDecidableReason::DecisionNotReleased, "decision_not_released"),
-    ] {
-        let r = base().doubt(&rule, reason).finish().unwrap();
-        assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some(wire)));
-        assert_eq!((r.decision().rule(), r.decision().gdt_reason()), (Some(&rule), Some(reason)));
-        assert!(r.decision().unc().is_none() && r.decision().basis().is_none());
-        assert!(String::from_utf8_lossy(r.canonical_json()).contains(&format!(r#""reason":"{wire}""#)));
-        assert!(base().doubt(&rule, reason).bind_decision(Some(&rule), None).finish().is_err());
-        sentences.push(fid_types::reason_text(wire).unwrap());
-    }
-    let all = sentences.len();
-    sentences.sort_unstable();
-    sentences.dedup();
-    assert!(sentences.len() == all && NotDecidableReason::ALL.len() == all + 2);
-    for reason in [NotDecidableReason::NoRuleBound, NotDecidableReason::UncNoDecision] {
-        let e = base().doubt(&rule, reason).finish().unwrap_err();
-        assert_eq!(e, RecordError::InvalidDecision { reason: "doubt" });
-    }
+    let r = base().sampled_only().finish().unwrap();
+    assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some("sampled_only")));
+    assert_eq!((r.decision().rule(), r.decision().gdt_reason()), (None, Some(NotDecidableReason::SampledOnly)));
+    assert!(r.decision().unc().is_none() && r.decision().basis().is_none());
+    assert!(String::from_utf8_lossy(r.canonical_json()).contains(r#""reason":"sampled_only""#));
+    assert!(base().sampled_only().bind_decision(Some(&rule), None).finish().is_err());
+    assert_eq!(NotDecidableReason::ALL.len(), 3);
 }
 
 /// AC-12: what was left out stands in the record, and a record without that has the bytes it always had.
