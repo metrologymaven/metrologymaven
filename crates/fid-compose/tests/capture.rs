@@ -1773,21 +1773,12 @@ fn the_best_corner_shows_the_front() {
     let (m, result, _) = shot("fit:isometric");
     assert!(!m.contains_key("direction") && find(&result, "direction").is_none());
     assert!(explains(&m));
-    // The same comparison as the window shows it.
+    // The window shows each element where it was measured, not where the comparison placed it.
     let mut params = picture(None, false);
     let V::Obj(p) = &mut params else { panic!() };
     p.insert("view".to_owned(), text("fit:best"));
     let e = send(&mut files(&base), SHOT, params);
-    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
-    let shown = e.result.unwrap();
-    let direction = find(&shown, "direction").unwrap();
-    assert_eq!(text_at(direction, &["from"]).as_deref(), Some("-x-y+z"));
-    // The nominal is in this picture too, and it lies over the dent.
-    let V::Arr(places) = find(direction, "places").unwrap() else { panic!() };
-    assert_eq!(places.iter().map(of).collect::<Vec<_>>(), [(false, "hidden".into()), (true, "seen".into())]);
-    if let Ok(to) = std::env::var("BEST_PNG") {
-        std::fs::write(format!("{to}.all.png"), object(&dir, &text_at(&shown, &["image_digest"]).unwrap())).unwrap();
-    }
+    assert!(format!("{e:?}").contains("fit:best needs field where a comparison is shown"), "{e:?}");
     if let Ok(to) = std::env::var("BEST_PNG") {
         std::fs::write(to, png).unwrap();
     }
@@ -1910,8 +1901,11 @@ fn what_is_below_nominal_can_have_lines() {
             // The realistic look has a limit of size on a computer without a graphics card.
             for look in ["measuring", "realistic"].into_iter().take(if w > 4000. { 1 } else { 2 }) {
                 let size = [("width", n(w)), ("height", n(h)), ("view", text("fit:isometric")), ("look", text(look))];
-                std::fs::write(format!("{to}-{i}-{look}.png"), shot(true, &[&[mark.clone()], &size[..]].concat()).1)
-                    .unwrap();
+                std::fs::write(
+                    format!("{to}-{i}-{look}.png"),
+                    shot(true, &[std::slice::from_ref(&mark), &size[..]].concat()).1,
+                )
+                .unwrap();
             }
         }
     }
