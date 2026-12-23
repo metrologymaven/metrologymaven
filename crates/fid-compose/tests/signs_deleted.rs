@@ -30,12 +30,9 @@ fn copy(from: &Path, to: &Path) {
         }
     }
 }
-/// The older project, or an empty one; none where the program cannot delete elements yet.
-fn opened(name: &str, older: bool) -> Option<Computer> {
+/// The older project, or an empty one.
+fn opened(name: &str, older: bool) -> Computer {
     let pc = Computer::new(name);
-    let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
-    let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
-    manifest.commands.values().find(|d| d.id == "project.delete_element")?;
     let (work, given) = (pc.base.join("work"), pc.base.join("in"));
     pc.approve(&[("work", "export", &work), ("in", "import", &given)]);
     if older {
@@ -43,7 +40,7 @@ fn opened(name: &str, older: bool) -> Option<Computer> {
     } else {
         pc.done(None, &["project", "create-project", "--target", "root:work/signs", "--label", "signs"]);
     }
-    Some(pc)
+    pc
 }
 fn of<'a>(v: &'a V, key: &str) -> &'a V {
     let V::Obj(o) = v else { panic!("{key}: {v:?}") };
@@ -83,7 +80,7 @@ fn undo(pc: &Computer, steps: &str) {
 
 #[test]
 fn the_sentence_comes_back_with_a_deleted_comparison() {
-    let Some(pc) = opened("signs-undone", true) else { return };
+    let pc = opened("signs-undone", true);
     let (field, high, doubt) = compare(&pc, POINT, INSIDE_OUT);
     assert!(high > 49. && doubt && said(&pc, &field));
     delete(&pc, &[&field]);
@@ -99,7 +96,7 @@ fn the_sentence_comes_back_with_a_deleted_comparison() {
 /// The same file imported again gives the same ID and, now that an import turns it round, another content.
 #[test]
 fn another_mesh_with_the_id_of_a_deleted_one_is_looked_at_itself() {
-    let Some(pc) = opened("signs-same-id", true) else { return };
+    let pc = opened("signs-same-id", true);
     let list = pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;
     let old: Vec<String> = items(of(&list, "scan_results"), "results").iter().map(|r| text(r, "id")).collect();
     let (field, _, doubt) = compare(&pc, POINT, INSIDE_OUT);
@@ -120,7 +117,7 @@ fn another_mesh_with_the_id_of_a_deleted_one_is_looked_at_itself() {
 /// What was decided with `flip` holds for the mesh of that import.
 #[test]
 fn a_decision_goes_with_the_mesh_that_it_was_made_for() {
-    let Some(pc) = opened("signs-decided", false) else { return };
+    let pc = opened("signs-decided", false);
     let hollow = import(&pc, "block_inside_out.3mf", &["--flip", "false"]);
     let point = import(&pc, "point_inside.3mf", &[]);
     let (field, high, doubt) = compare(&pc, &point, &hollow);
