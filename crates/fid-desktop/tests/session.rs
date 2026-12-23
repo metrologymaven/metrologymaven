@@ -413,7 +413,7 @@ fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
     let ax = session.ax_tree(&shown.frame).unwrap();
     let name = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
     assert_eq!(name("key"), "Scan: Deviation from Nominal (mm)");
-    assert_eq!(name("key_limits"), "No tolerance given: no decision");
+    assert_eq!(name("key_limits"), "No fit was used, no tolerance given: no decision");
     assert_eq!(name("key_sign"), "Plus: outside the other scan. Minus: inside");
     assert_eq!(name("key_worst"), "A triangle shows its worst corner");
     // cmap-5bin has its edges at -0.5, -0.2, 0.2 and 0.5 mm.

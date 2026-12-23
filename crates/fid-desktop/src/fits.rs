@@ -16,6 +16,12 @@ pub(crate) fn replaced(fits: &[Fit], made: &[Made]) -> BTreeSet<String> {
     let is_fit = |f: &Fit| f.status == "ok" && !f.coarse;
     let is_old = |(i, f): &(usize, &Fit)| match f.status.as_str() {
         "ok" => f.coarse,
+        // A rough move that found no place has moved nothing, so an earlier fit still holds.
+        _ if f.command.starts_with("align.run_prealign")
+            && fits.iter().take(*i).any(|earlier| is_fit(earlier) && same(earlier, f)) =>
+        {
+            true
+        }
         _ => fits.iter().skip(i + 1).any(|later| is_fit(later) && same(later, f)),
     };
     fits.iter().enumerate().filter(is_old).map(|(_, f)| f.id.to_string()).collect()

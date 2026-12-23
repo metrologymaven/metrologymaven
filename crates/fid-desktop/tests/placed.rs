@@ -292,6 +292,10 @@ fn a_fit_that_succeeded_stands_for_one_that_failed_before() {
     fit(&mut session, &scan, &block);
     assert!(session.problems().is_empty());
     assert!(state(&mut session, "placed-rail").ends_with("Done, an earlier one failed"));
+    // A rough move that finds no place now has moved nothing: the fit still holds.
+    commit(&mut session, "align.run_prealign@1", &[("measured", s(&scan)), ("reference", s(&block))]);
+    assert!(state(&mut session, "placed-rail-still").ends_with("Done, an earlier one failed"));
+    assert!(session.problems().is_empty());
 }
 
 /// One colour then means two things in one picture.

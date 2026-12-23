@@ -341,7 +341,15 @@ fn the_next_step_means_the_part_that_was_just_imported() {
 #[test]
 fn a_comparison_is_not_done_while_a_fitted_scan_has_none() {
     use fid_shell::StepState::{Done, Outdated, Todo};
-    let (_project, mut session, [block, a, b]) = opened("one-place-done", ["block", "a", "b"], blocks);
+    // With steps, so that it lies on itself in one way only and a rough move finds its place.
+    let make = |folder: &Path| {
+        for (file, degrees, shift, bump) in
+            [("block", 0., [0.; 3], 0.), ("a", 0.5, [0.6, -0.4, 0.3], 0.2), ("b", 0.5, [0.6, -0.4, 0.3], 0.35)]
+        {
+            stepped(&folder.join(format!("{file}.3mf")), degrees, shift, bump);
+        }
+    };
+    let (_project, mut session, [block, a, b]) = opened("one-place-done", ["block", "a", "b"], make);
     let session = &mut session;
     let step = |session: &Session| session.rail().statuses().get(3).map(|s| (s.state, s.partly)).unwrap();
     let by = fit(session, &a, &block);
