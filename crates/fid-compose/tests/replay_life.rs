@@ -20,7 +20,7 @@ use fid_replay::run::{ReplayEntry, Span, SpanSource, StoreSpanSource};
 use fid_store::{OpenMode, ProjectLocation, Store};
 use fid_surface::Outcome;
 use fid_types::SideEffect;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn s(text: &str) -> CValue {
     CValue::Str(text.to_string())
@@ -839,6 +839,78 @@ fn new_projects_and_copies_name_the_profile() {
         }
     }
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// The files that use the version of their crate, which rises with a release, and why that is in no entry and in
+/// no digest that is compared later. An audited command takes it from `observe::program_version`, which a replay
+/// answers with the recorded one; the version of a calculation is a constant of its own.
+const USES_THE_VERSION: &[(&str, &str)] = &[
+    ("fid-app-manifest/src/export.rs", "a tool of the build"),
+    ("fid-compose/src/bin/fid.rs", "what `fid --version` says"),
+    ("fid-compose/src/compose.rs", "what `observe::program_version` starts from"),
+    ("fid-compose/src/doctor.rs", "the check of an installation"),
+    ("fid-compose/src/package.rs", "`sign.export_package` is not audited"),
+    ("fid-compose/src/quality.rs", "`accept.evaluate_gate` commits nothing"),
+    ("fid-compose/src/unreleased.rs", "a check that leaves the version of the program open"),
+    ("fid-desktop/src/a11y.rs", "the window"),
+    ("fid-project-cmd/src/lifecycle.rs", "the session header, which says who wrote"),
+    ("fid-eval-board/src/main.rs", "a tool"),
+    ("fid-eval-harness/src/main.rs", "a tool"),
+    ("fid-eval-harness/src/run/mod.rs", "a tool"),
+    ("fid-eval-redteam/src/main.rs", "a tool"),
+    ("fid-eval-suite/src/main.rs", "a tool"),
+    ("fid-gdt/src/dim/angle/mod.rs", "no command of `fid` commits it"),
+    ("fid-gdt/src/dim/linear/mod.rs", "no command of `fid` commits it"),
+    ("fid-gdt/src/dim/ptdev/mod.rs", "no command of `fid` commits it"),
+    ("fid-gdt/src/dim/radial/mod.rs", "no command of `fid` commits it"),
+    ("fid-gdt/src/dim/scalar/mod.rs", "no command of `fid` commits it"),
+    ("fid-gdt/src/form/mod.rs", "no command of `fid` commits it"),
+    ("fid-knp1-lint/src/cli.rs", "a tool"),
+    ("fid-mcp/src/session/mod.rs", "what a server says of itself"),
+    ("fid-net/src/https.rs", "what a request says of itself"),
+    ("fid-qif-gen/src/emit_rust.rs", "a tool of the build"),
+    ("fid-rdl-gen/src/ls/mod.rs", "a tool"),
+    ("fid-report/src/balloon/entry/command.rs", "no command of `fid` commits it"),
+    ("fid-scan-cpt/src/eval.rs", "no command of `fid` commits it"),
+    ("fid-shell/src/a11y/tree.rs", "the window"),
+    ("fid-slice/src/lib.rs", "a program of its own"),
+    ("fid-stats-cmd/src/analysis.rs", "no command of `fid` commits it"),
+    ("fid-stats-cmd/src/chart.rs", "no command of `fid` commits it"),
+    ("fid-stats-cmd/src/compare.rs", "no command of `fid` commits it"),
+    ("fid-stats-cmd/src/control.rs", "no command of `fid` commits it"),
+    ("fid-stats/src/control.rs", "no command of `fid` commits it"),
+    ("fid-verify/src/report.rs", "what the verifier says of itself"),
+];
+
+/// REQ-023: a version in a digest makes every project unreadable, or every replay a difference, for the next
+/// release. Whoever uses it in another file says here why it does not.
+#[test]
+fn the_version_of_the_program_is_in_no_new_place() {
+    fn look(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            if entry.is_dir() {
+                look(&entry, found);
+            } else if entry.extension().is_some_and(|e| e == "rs")
+                && std::fs::read_to_string(&entry).unwrap().contains("env!(\"CARGO_PKG_VERSION\")")
+            {
+                found.push(entry);
+            }
+        }
+    }
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&crates).unwrap().map(|e| e.unwrap().path().join("src")).filter(|p| p.is_dir()) {
+        look(&entry, &mut found);
+    }
+    let name = |p: &PathBuf| p.strip_prefix(&crates).unwrap().to_str().unwrap().replace('\\', "/");
+    let found: std::collections::BTreeSet<String> = found.iter().map(name).collect();
+    // The command line and the tools of the repository say it to people only.
+    let found: std::collections::BTreeSet<_> = found
+        .iter()
+        .map(String::as_str)
+        .filter(|f| !f.starts_with("fid-cli/") && !f.starts_with("fid-xtask/"))
+        .collect();
+    assert_eq!(found, USES_THE_VERSION.iter().map(|(file, _)| *file).collect());
 }
 
 /// RPL.EXEC.REPORT REQ-023, AC-17: a report names the version of the program that made it. Another version that

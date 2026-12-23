@@ -374,7 +374,7 @@ pub(super) fn surface_field(
                 actual_selection: selection_digest(selected),
                 nominal_selection: selection_digest(target_sel),
                 algorithm_id: fid_kci::AlgorithmId::parse(method.algorithm()).map_err(|_| invalid())?,
-                kernel_version: env!("CARGO_PKG_VERSION").into(),
+                kernel_version: crate::FIELD_VERSION.into(),
             };
             let place = alignment.transform;
             let field = surface(
