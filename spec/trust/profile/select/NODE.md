@@ -86,6 +86,7 @@ The two commands that choose and display the tenant's active profile: `sign.set_
 ## Open questions
 
 - REQ-TRUST.PROFILE.SELECT-001 needs a human principal; with D-012 open, a CLI caller is `script` today, so `set-profile` works only from the GUI admin screen until D-012 is decided.
+- **Open: scripts and agents.** Decided by the coordinating session on 2026-12-23 and not built: `set-profile` becomes open to scripts and agents, if four conditions hold. A profile that the administrator of the computer set cannot be changed from inside. The entry says who changed it, from which profile to which, and every later release and report under a weaker profile than an earlier one says so in one sentence. It holds from then on and never backwards. No agent makes a signature in the name of a person; a missing one stays missing, and that is said. REQ-TRUST.PROFILE.SELECT-001 and D-072 change with it. Until then the command stays closed to them.
 
 ## Children
 
