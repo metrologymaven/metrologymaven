@@ -35,13 +35,13 @@ Somebody who makes a report has reasons to leave a result out: a reading taken w
 **Out:**
 - Leaving a record out of a data set for statistics (`RPT.STATS.DSET.EXCL`)
 - Rows and files that an import left out (`IO.RES.CSV.IN`, `RPT.CATALOG.IMPORT.BATCH`)
-- Exports that exchange results with other programs, such as `export.results_csv@1`: they write every result (Open questions)
+- What the exports for exchange write, such as `export.results_csv@1`: every result. Only their answer changes (REQ-016)
 
 ## Requirements
 
 - **REQ-RPT.MODEL.EXCL-001** When `report.exclude_result@1` runs, the system shall leave the named results out of every later report of the project, in every stage and format, as one journaled W2 command, and not change the results.
 - **REQ-RPT.MODEL.EXCL-002** A result shall be named by its ID or by the name that the project shows for it.
-- **REQ-RPT.MODEL.EXCL-003** If a name fits no result or several, an ID is not that of a result, a result is left out already, or more than 1,000 results are named, then the command shall journal nothing and name what does not fit; for a name that fits several it gives the IDs of the first ten and the number of all.
+- **REQ-RPT.MODEL.EXCL-003** If a name fits no result or several, an ID is not that of a result, a result is left out already, or more than 1,000 results are named, then the command shall journal nothing and name what does not fit; for a name that fits several it gives the number of all and, for the first ten, the ID with what tells them apart: value, part, stage and time.
 - **REQ-RPT.MODEL.EXCL-004** The reason shall be optional untrusted text of at most 500 characters; where it is missing or blank, the answers and the reports say "no reason given".
 - **REQ-RPT.MODEL.EXCL-005** When `report.include_result@1` runs, the system shall put the named results back into the later reports as one journaled W2 command; if one of them is not left out, it shall journal nothing and name it.
 - **REQ-RPT.MODEL.EXCL-006** Both commands shall be open to a person, a script and an agent alike, and the entry, the answers and the reports shall name the true actor (D-072).
@@ -54,6 +54,7 @@ Somebody who makes a report has reasons to leave a result out: a reading taken w
 - **REQ-RPT.MODEL.EXCL-013** If a result that is left out is gone from the project, then the report shall not count it; when it comes back, by redo or by an import that gives it the same ID, it is left out again.
 - **REQ-RPT.MODEL.EXCL-014** A place of a scan comparison shall be a result with an ID of its own, and leaving it out shall not change the numbers by which the report names the others.
 - **REQ-RPT.MODEL.EXCL-015** When a stored report is exported again, it shall show what it showed when it was made.
+- **REQ-RPT.MODEL.EXCL-016** When an export for exchange with another program writes results that are left out of the reports, its answer shall say how many, and the file shall be the same as without the exclusion.
 
 ## Acceptance criteria
 
@@ -68,6 +69,7 @@ Somebody who makes a report has reasons to leave a result out: a reading taken w
 - **AC-9** Given a result that is left out and whose import is undone, then the list has it as gone and the report does not count it; after redo it is left out again.
 - **AC-10** (replay) Given the journal of AC-1 and AC-3, when it is replayed, then the state is the same and the reports are `IDENTICAL`.
 - **AC-11** Given a report that was stored before AC-1, when it is exported with `--resolved` after it, then it is the same file as before.
+- **AC-12** Given AC-1, when `fid export results-csv` runs, then the file has all five results and is the same as before AC-1, and the answer says that it contains 2 results that are left out of the reports.
 
 ## Design
 
@@ -79,7 +81,7 @@ Somebody who makes a report has reasons to leave a result out: a reading taken w
 - **Events:** the command ID with the IDs in the order of the call, and the reason. The actor and the time are those of the entry. A program that does not know the events must refuse the project or open it without damage; which of the two the last shared version does is to be tried and written here before the leaf is built.
 - **Algorithm:** fold the events into a map from ID to (reason, entry). The host asks this map for each result while it collects what a report shows; a result in it goes with its name, value, limits and outcome into the list of what is left out instead. The sentence and the table are made beside the ones about the source files, after the template is applied.
 - **Names:** as `project.list_elements@1` shows them, compared after Unicode normalisation and without outer blanks. An argument that is a UUID is an ID and nothing else.
-- **Wording, first page:** "2 results of this project are not in this report, 1 of them outside its limits." With results that cannot be compared: "..., 1 of them outside its limits and 1 not compared with limits." With all: "All 5 results of this project are left out of this report, ...". Heading of the table: "Left out of this report".
+- **Wording, first page:** "2 results of this project are not in this report, 1 of them outside its limits." With results that cannot be compared: "..., 1 of them outside its limits and 1 not compared with limits." With all: "All 5 results of this project are left out of this report, ...". Heading of the table: "Left out of this report". In the answer of an export: "contains 3 results that are left out of the reports" (`results_left_out_of_reports`).
 - **Errors:** `report.result_unknown`, `report.result_ambiguous`, `report.already_excluded`, `report.not_excluded`, `report.too_many_results`, `report.reason_too_long`.
 - **Determinism:** D0; no arithmetic.
 - **Crate:** `fid-report` (commands, events, state), `fid-compose` (handlers, reports).
@@ -90,11 +92,10 @@ Somebody who makes a report has reasons to leave a result out: a reading taken w
 
 ## Build prompt
 
-> In crate `fid-report`, module `excl`, declare `report.exclude_result@1`, `report.include_result@1` (W2) and `report.list_excluded_results@1` (R0) and implement the pure part: check the arguments, build the event, fold events into `Excluded` by ID. In `fid-compose`, module `reporting::excluded`, resolve names and IDs against the results of the project, serve the three commands, and take the results in the map out of the data of every report; add the sentence of the first page and the last table of REQ-008 and REQ-009 where no template can take them away. The reason is untrusted text (C6). CONSTITUTION §8: no panics, no unwrap, bounded inputs. Do not declare `human_only`. Tests AC-1 to AC-11, each format. Spec: `spec/rpt/model/excl/NODE.md`.
+> In crate `fid-report`, module `excl`, declare `report.exclude_result@1`, `report.include_result@1` (W2) and `report.list_excluded_results@1` (R0) and implement the pure part: check the arguments, build the event, fold events into `Excluded` by ID. In `fid-compose`, module `reporting::excluded`, resolve names and IDs against the results of the project, serve the three commands, and take the results in the map out of the data of every report; add the sentence of the first page and the last table of REQ-008 and REQ-009 where no template can take them away. The reason is untrusted text (C6). CONSTITUTION §8: no panics, no unwrap, bounded inputs. Do not declare `human_only`. The exports of results (`export.results_csv@1`, QIF, DFQ, and those that come later) take the number from the same map for their answer. Tests AC-1 to AC-12, each format. Spec: `spec/rpt/model/excl/NODE.md`.
 
 ## Open questions
 
-- Exports for exchange (`export.results_csv@1`, QIF, DFQ) are data and not reports, and write every result. Whether they should say which ones the reports leave out is open.
 - Statistics keep an excluded result, because leaving a value out of a capability needs a decision of its own with a reason (`RPT.STATS.DSET.EXCL`). A chart in a report over such a data set therefore still has it; REQ-011 needs either a refusal or a sentence there when charts can be placed in reports.
 
 ## Children
