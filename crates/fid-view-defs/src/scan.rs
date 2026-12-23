@@ -104,6 +104,13 @@ pub fn colormap() -> Result<Vec<CommandDef>, DefError> {
             &["field", "spec"],
             [("field", ty("string")), ("spec", obj([("type", s("object")), ("description", s(SPEC))]))],
         ),
-        rec(&["spec_id", "digest"], [("spec_id", ty("string")), ("digest", ty("string")), ("attention", ty("array"))]),
+        rec(
+            &["spec_id", "digest"],
+            [
+                ("spec_id", ty("string")),
+                ("digest", ty("string")),
+                ("attention", obj([("type", s("array")), ("items", ty("string"))])),
+            ],
+        ),
     )?])
 }
