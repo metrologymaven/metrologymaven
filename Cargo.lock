@@ -1661,6 +1661,7 @@ dependencies = [
  "fid-esig",
  "fid-fit",
  "fid-fit-cmd",
+ "fid-gdt",
  "fid-geo-cad",
  "fid-geo-cmd",
  "fid-geo-frame",
@@ -1710,9 +1711,11 @@ dependencies = [
  "fid-run",
  "fid-scan-cmd",
  "fid-scan-cmp",
+ "fid-scan-cpt",
  "fid-scan-preview",
  "fid-store",
  "fid-surface",
+ "fid-testkit",
  "fid-types",
  "fid-unc",
  "fid-unc-fit",
@@ -1840,6 +1843,7 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-design-pkg",
+ "fid-overlay",
  "fid-types",
  "regex",
  "toml",
@@ -1954,6 +1958,7 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-eval-pred",
+ "fid-testkit",
  "fid-types",
 ]
 
@@ -2412,6 +2417,7 @@ dependencies = [
  "libc",
  "regex",
  "sha2 0.10.9",
+ "winx",
 ]
 
 [[package]]
@@ -3035,6 +3041,7 @@ dependencies = [
  "fid-report-out",
  "fid-run",
  "fid-scan-cmd",
+ "fid-scan-cpt",
  "fid-sign-core",
  "fid-stats-cmd",
  "fid-store",
@@ -3172,6 +3179,7 @@ dependencies = [
  "fid-store",
  "fid-types",
  "sha2 0.10.9",
+ "unicode-normalization",
 ]
 
 [[package]]

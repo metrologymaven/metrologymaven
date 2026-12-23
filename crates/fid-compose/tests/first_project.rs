@@ -330,6 +330,8 @@ fn a_creation_without_room_leaves_nothing() {
     let pc = Computer::new("full");
     let work = pc.base.join("work");
     pc.approve(&[("work", "export", &work)]);
+    // `tmpfs` in the remounts: without a source, `mount` repeats the options the folder has, and the
+    // `uid=` among them is refused to a user who is not root.
     let script = r#"
         mount --bind "$1/etc" /etc && mount -t tmpfs -o size=1m tmpfs "$1/work" || exit 90
         create() { "$2" project create-project --target root:work/p --label P --json; echo "exit $?"; }
@@ -337,8 +339,8 @@ fn a_creation_without_room_leaves_nothing() {
         create "$@"
         ls -A "$1/work"
         rm "$1/work/filler"
-        mount -o remount,ro "$1/work" && create "$@"
-        mount -o remount,rw,size=64m "$1/work"
+        mount -o remount,ro tmpfs "$1/work" && create "$@"
+        mount -o remount,rw,size=64m tmpfs "$1/work"
         ls -A "$1/work"
         create "$@"
         ls -A "$1/work"

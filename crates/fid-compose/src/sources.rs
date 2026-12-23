@@ -173,7 +173,10 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 /// (`CORE.PRJ.CONT.LIFE`).
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     let origin = Arc::new(crate::shown::Origin(Arc::clone(&parts.geometry)));
-    fid_project_cmd::register_with(set, parts.namespace, &parts.ids, origin)?;
+    let scans = parts.scan.clone().map(|host| -> fid_project_cmd::query::ScanResults {
+        Arc::new(move |view, check, ctx| crate::scan::list(&host, view, check, ctx.cancel()))
+    });
+    fid_project_cmd::register_with(set, parts.namespace, &parts.ids, scans, Some(origin))?;
     crate::delete::register(set, parts)?;
     crate::lifecycle::project(set, parts)
 }
@@ -214,7 +217,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 44] = [
+pub const HANDLER_SOURCES: [HandlerSource; 45] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -260,6 +263,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 44] = [
     src("fid-report-out", crate::reporting::exports),
     src("fid-run", crate::programs::runs),
     src("fid-scan-cmd", crate::scan::commands),
+    src("fid-scan-cpt", crate::scan::points::commands),
     src("fid-scan-preview", crate::scan::preview),
     src("fid-stats-cmd", none),
     HandlerSource { krate: "fid-store", project: crate::settings::project, free: Some(crate::settings::free) },

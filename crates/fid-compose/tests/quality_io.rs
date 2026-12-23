@@ -453,10 +453,9 @@ fn an_own_export_that_comes_back_is_recognised() {
     let foreign = "imported from cube_mm.3mf, earlier processing unknown, nothing changed since";
     let own =
         "imported from back.3mf, which this project itself wrote: it is no new measurement, nothing changed since";
-    // Alone it is a file like any other but for these words; beside what it was written from it has the
-    // history of that.
+    // It has the history of what it was written from, also when a command does not name that.
     let alone = obj(&[("source", s(&back)), ("max_thickness", CValue::Num(0.1))]);
-    assert_eq!(origins("compare.thickness_wall@1", alone), [own]);
+    assert_eq!(origins("compare.thickness_wall@1", alone), [own, foreign]);
     assert_eq!(compare(&first, &back), [own, foreign]);
     assert_eq!(compare(&back, &first), [own, foreign]);
     fs::remove_dir_all(base).unwrap();

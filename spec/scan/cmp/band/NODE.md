@@ -82,7 +82,7 @@ Assigns every value of a deviation field (or thickness field) to a band from a s
 ## Open questions
 
 - VIZ.OVERLAY owns ColorMapSpec; this node assumes the mapping ColorMapSpec → `BandSet` lives in VIZ and that VIZ requests binning through this command (VIZ.OVERLAY open question on who owns kernel-side binning is answered here: SCAN for fields).
-- As built: `summary_only` (default false) leaves `bins` out of the result, for people and for reports that need only the shares. The summary is the same with and without it.
+- As built: `summary_only` (default true) leaves `bins` out of the result: people and reports need only the shares, and a real scan has millions of points. `summary_only` false adds `bins` for a field of up to 1 000 000 points and is refused with `scan.cmp.too_many_points` above, because a result on the bus holds about a million values. The viewer gets the bins of any field through the typed call and not as a result document. The summary is the same with and without them.
 - GD&T zone colouring at characteristic level stays with GDT.
 
 ## Children

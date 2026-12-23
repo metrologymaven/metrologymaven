@@ -563,7 +563,9 @@ fn a_report_says_what_was_deleted_until_it_is_back() {
         .unwrap();
     let html = |name: &str| {
         p.done("report.export_html@1", &format!(r#"{{"resolved":"$R","root":"root:work","name":"{name}.html"}}"#));
-        std::fs::read_to_string(p.base.join(format!("{name}.html"))).unwrap()
+        // A number and its unit stay on one line, in a tag of their own.
+        let page = std::fs::read_to_string(p.base.join(format!("{name}.html"))).unwrap();
+        page.replace("<span class=\"w\">", "").replace("</span>", "")
     };
     assert!(!html("before").contains("deleted"));
     p.done(DELETE, &format!(r#"{{"ids":["{bad}"],"reason":"<b>wrong</b> probe"}}"#));

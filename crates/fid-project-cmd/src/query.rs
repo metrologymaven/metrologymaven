@@ -82,15 +82,23 @@ pub fn run_query(op: QueryOp, view: &dyn StateView, params: &CValue, namespace: 
 
 // ------------------------------------------------------------------ handlers
 
+/// Lists what the scan commands made, which is not in the element tree. With `true` it says of each result whether
+/// it can still be read.
+pub type ScanResults =
+    std::sync::Arc<dyn Fn(&dyn StateView, bool, &HandlerCtx) -> Result<CValue, HandlerError> + Send + Sync>;
+/// The parameter that asks for that.
+const CHECK: &str = "check_scan_results";
+
 /// Bus handler for one `CORE.PRJ.TREE.QUERY` read command (`R0`).
 pub struct QueryHandler {
     op: QueryOp,
     namespace: Uuid,
+    scans: Option<ScanResults>,
 }
 
 impl QueryHandler {
     pub fn new(op: QueryOp, namespace: Uuid) -> Self {
-        QueryHandler { op, namespace }
+        QueryHandler { op, namespace, scans: None }
     }
 
     pub fn op(&self) -> QueryOp {
@@ -120,7 +128,20 @@ impl Handler for QueryHandler {
             return Err(HandlerError::Cancelled);
         }
         let answer = match self.op {
-            QueryOp::ListElements => list_result(view, params.value(), self.namespace)?,
+            QueryOp::ListElements => {
+                let mut asked = params.value().clone();
+                let (mut check, mut whole) = (false, false);
+                if let CValue::Obj(o) = &mut asked {
+                    check = o.remove(CHECK) == Some(CValue::Bool(true));
+                    // A page further on and a part of the tree do not repeat them.
+                    whole = !["page_token", "group", "type", "state", "stage"].iter().any(|k| o.contains_key(*k));
+                }
+                let mut answer = list_result(view, &asked, self.namespace)?;
+                if let (Some(scans), CValue::Obj(o), true) = (&self.scans, &mut answer, whole || check) {
+                    o.insert("scan_results".to_owned(), scans(view, check, ctx)?);
+                }
+                answer
+            }
             QueryOp::DescribeElement => describe_result(view, params.value())?,
         };
         Ok((Vec::new(), Some(answer)))
@@ -129,11 +150,16 @@ impl Handler for QueryHandler {
 
 /// Registers both query handlers (`project.list_elements@1`, `project.describe_element@1`).
 pub fn register(set: &mut HandlerSet, namespace: Uuid) -> Result<(), BusError> {
+    register_with(set, namespace, None)
+}
+
+/// [`register`], and the list says as well what the scan commands made.
+pub fn register_with(set: &mut HandlerSet, namespace: Uuid, scans: Option<ScanResults>) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| {
         BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("query definitions: {e}")))
     })?;
     for (op, def) in QueryOp::ALL.into_iter().zip(defs) {
-        set.register(def, Box::new(QueryHandler::new(op, namespace)))?;
+        set.register(def, Box::new(QueryHandler { op, namespace, scans: scans.clone() }))?;
     }
     Ok(())
 }
@@ -212,9 +238,53 @@ pub fn element_list_schema() -> CValue {
             ("visible", obj([("type", text("boolean")), ("description", text("Saved element visibility."))])),
         ]),
     );
+    let scan_result = object(
+        &["id", "made_by", "readable"],
+        obj([
+            ("id", id_schema("ID of the result.")),
+            ("made_by", obj([("type", text("string")), ("description", text("The command that made it."))])),
+            (
+                "readable",
+                obj([
+                    ("type", text("string")),
+                    ("enum", strs(&["yes", "no", "not_checked", "made_by_another_version"])),
+                    (
+                        "description",
+                        text("Whether it can still be read. Only check_scan_results finds out; a result that another version of the program made may not be readable."),
+                    ),
+                ]),
+            ),
+            ("why", obj([("type", text("string")), ("description", text("Why it cannot be read."))])),
+        ]),
+    );
     object(
         &["elements", "next"],
         obj([
+            (
+                "scan_results",
+                object(
+                    &["cannot_be_read", "count", "results"],
+                    obj([
+                        (
+                            "cannot_be_read",
+                            obj([
+                                ("type", strs(&["integer", "null"])),
+                                ("description", text("How many cannot be read; null when that was not checked.")),
+                            ]),
+                        ),
+                        ("count", obj([("type", text("integer")), ("description", text("How many there are."))])),
+                        (
+                            "results",
+                            obj([
+                                ("type", text("array")),
+                                ("maxItems", CValue::Num(MAX_PAGE_SIZE as f64)),
+                                ("items", scan_result),
+                                ("description", text("Results of scan commands, the oldest first.")),
+                            ]),
+                        ),
+                    ]),
+                ),
+            ),
             (
                 "elements",
                 obj([
@@ -308,6 +378,16 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let list_params = object(
         &[],
         obj([
+            (
+                CHECK,
+                obj([
+                    ("type", text("boolean")),
+                    (
+                        "description",
+                        text("Computes every result of a scan command again and says which cannot be read. With large scans this takes minutes. Default: false."),
+                    ),
+                ]),
+            ),
             ("group", id_schema("Optional group ID to filter by.")),
             (
                 "page_size",
