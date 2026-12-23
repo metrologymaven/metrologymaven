@@ -18,6 +18,7 @@ disallowed-methods = [
     { path = "fid_bus::unit::Normalised::si", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_gdt::chars::record::Quantity::value", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_gdt::dim::radial::event::RadialEvent::value", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_gdt::loc::bonus_of", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_io_reg::prov::UnitResolution::to_metres", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_io_reg::prov::to_metres", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kdec::eval::DecisionRecord::expanded_u", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },

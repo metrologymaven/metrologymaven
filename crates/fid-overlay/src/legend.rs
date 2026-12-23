@@ -6,6 +6,7 @@
 //! percentages, the histogram and the IDs of palette and formatter of `VIZ.OVERLAY.LEGEND` are not built: a
 //! visitor of a published picture cannot make anything of an ID, and the manifest has them.
 use crate::cmap::{
+    metal::Metal,
     shade::{Class, Limits, Shade, Shading, NO_DATA_COLOURS},
     spec::{self, ColorMapSpec, Mode},
 };
@@ -51,6 +52,8 @@ pub struct Row {
     pub lower: Option<String>,
     pub upper: Option<String>,
     pub count: u64,
+    /// Drawn as metal in place of the colour, in the realistic look.
+    pub metal: bool,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Legend {
@@ -71,6 +74,8 @@ pub struct Legend {
     pub notes: Vec<String>,
     /// Said below the facts, for example what a mark means.
     pub remarks: Vec<String>,
+    /// The edges of the rows in metres.
+    pub edges_m: Vec<[Option<f64>; 2]>,
 }
 
 /// Points that a comparison did not judge.
@@ -78,19 +83,23 @@ pub struct Legend {
 pub struct Unjudged {
     /// Those with no nominal surface within the search distance...
     pub far: u64,
-    /// ...of them the distance of the furthest, zero without any, and the search distance, in metres.
-    pub farthest_m: f64,
+    /// ...of them the distance of the furthest, `None` where it is not known, zero without any, and the search distance, in metres.
+    pub farthest_m: Option<f64>,
+    /// What that distance is at least: the largest one that is known, or the search distance if none is.
+    pub least_m: f64,
     pub radius_m: f64,
     /// Those with a surface within that distance that does not match: it faces another way, ends there, or has
     /// no certain side.
     pub unmatched: u64,
+    /// Those for which the search for the nearest nominal point had no answer: how far they are is not known.
+    pub no_answer: u64,
 }
 impl Unjudged {
     /// What a person can do about those that are too far away.
     pub const COMPARE_AGAIN: &str = "compare again with a larger search distance";
 
     pub fn count(&self) -> u64 {
-        self.far.saturating_add(self.unmatched)
+        self.far.saturating_add(self.unmatched).saturating_add(self.no_answer)
     }
     /// To be drawn as what is doubtful: a missing area can be the worst one. Short, so that small pictures hold
     /// them; the largest distance is in the manifest.
@@ -105,6 +114,9 @@ impl Unjudged {
         }
         if self.unmatched > 0 {
             out.push(format!("{}: no matching surface there", points(self.unmatched)));
+        }
+        if self.no_answer > 0 {
+            out.push(format!("{}: deviation not found", points(self.no_answer)));
         }
         Ok(out)
     }
@@ -159,7 +171,8 @@ impl Facts {
                         ("count".into(), V::Str(u.count().to_string())),
                         ("too_far".into(), V::Str(u.far.to_string())),
                         ("unmatched".into(), V::Str(u.unmatched.to_string())),
-                        ("largest_distance_m".into(), V::Num(u.farthest_m)),
+                        ("no_answer".into(), V::Str(u.no_answer.to_string())),
+                        ("largest_distance_m".into(), u.farthest_m.map_or(V::Null, V::Num)),
                         ("search_radius_m".into(), V::Num(u.radius_m)),
                     ]))
                 }),
@@ -173,6 +186,8 @@ impl Facts {
         let judged = self.total.saturating_sub(self.no_data);
         let judged = |n: u64| match self.unjudged {
             Some(_) => format!("{} of {} judged", grouped(n), grouped(judged)),
+            // Points that were left out by a selection were not compared.
+            None if self.no_data > 0 => format!("{} of {} compared", grouped(n), grouped(judged)),
             None => of(n),
         };
         let mut out = vec![match self.outside {
@@ -340,7 +355,7 @@ impl Legend {
         for (i, band) in shading.key.iter().enumerate() {
             let lower = i.checked_sub(1).and_then(|k| edges.get(k)).cloned();
             let count = band.count.ok_or(Error::Mode)?;
-            rows.push(Row { colour: band.colour, lower, upper: edges.get(i).cloned(), count });
+            rows.push(Row { colour: band.colour, lower, upper: edges.get(i).cloned(), count, metal: false });
         }
         rows.reverse();
         let mut content = spec.content_json().map_err(|_| Error::Stale)?;
@@ -365,7 +380,17 @@ impl Legend {
             facts: Facts::of(&shading.samples, shading.limits, surface),
             notes: Vec::new(),
             remarks: Vec::new(),
+            edges_m: shading.key.iter().rev().map(|b| [b.from, b.to]).collect(),
         })
+    }
+
+    /// Says which band is metal in the realistic look. The words name the band and judge nothing.
+    pub fn show_metal(&mut self, metal: Metal) -> Result<(), Error> {
+        for (row, edges) in self.rows.iter_mut().zip(&self.edges_m) {
+            row.metal = metal.has_band(row.colour, *edges);
+        }
+        self.remarks.extend(metal_words(metal, &self.rows, &self.edges_m, self.unit)?);
+        Ok(())
     }
 
     pub fn to_value(&self) -> V {
@@ -376,12 +401,16 @@ impl Legend {
             .rows
             .iter()
             .map(|r| {
-                V::Obj(BTreeMap::from([
+                let mut row = BTreeMap::from([
                     ("colour".into(), hex(r.colour)),
                     ("lower".into(), opt(&r.lower)),
                     ("upper".into(), opt(&r.upper)),
                     ("count".into(), V::Str(r.count.to_string())),
-                ]))
+                ]);
+                if r.metal {
+                    row.insert("shown_as".into(), text("metal"));
+                }
+                V::Obj(row)
             })
             .collect();
         let mut out = BTreeMap::from([
@@ -415,6 +444,51 @@ impl Legend {
         let bytes = to_canonical_bytes(&self.to_value()).map_err(|_| Error::Stale)?;
         Ok(Digest::from_bytes(digest_bytes(&bytes).0))
     }
+}
+
+/// "Within -0.02 to +0.02 mm: shown as metal".
+fn metal_words(
+    metal: Metal,
+    rows: &[Row],
+    edges_m: &[[Option<f64>; 2]],
+    unit: LengthUnit,
+) -> Result<Option<String>, Error> {
+    let limit = |x: Option<f64>| -> Result<_, Error> {
+        let Some(metres) = x else { return Ok(None) };
+        let (text, unit) = length(metres, unit)?;
+        let short = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { &text };
+        Ok(Some(format!("{}{short} {}", if metres > 0. { "+" } else { "" }, unit.symbol())))
+    };
+    let what = match metal {
+        Metal::Limits(l, _) => match (limit(l.lower)?, limit(l.upper)?) {
+            (Some(a), Some(b)) => format!("the limits {a} to {b}"),
+            (Some(a), None) => format!("the lower limit {a}"),
+            (None, Some(b)) => format!("the upper limit {b}"),
+            (None, None) => return Ok(None),
+        },
+        Metal::Band(colour) => match rows.iter().find(|r| r.colour == colour) {
+            Some(row) => format!("{} {}", row.label(), unit.symbol()),
+            None => return Ok(None),
+        },
+        Metal::Nothing => return Ok(None),
+    };
+    let scale = if metal.ends_with_scale(edges_m) { " and the scale" } else { "" };
+    Ok(Some(format!("Within {what}{scale}: shown as metal")))
+}
+/// The same words for a picture without a legend.
+pub fn metal_line(metal: Metal, spec: &ColorMapSpec, shading: &Shading) -> Result<Option<String>, Error> {
+    let input = spec.input();
+    let edges = input.edges_m.iter().map(|e| edge(e, input.display_unit)).collect::<Result<Vec<_>, _>>()?;
+    let row = |(i, b): (usize, &crate::cmap::shade::KeyBand)| Row {
+        colour: b.colour,
+        lower: i.checked_sub(1).and_then(|k| edges.get(k)).cloned(),
+        upper: edges.get(i).cloned(),
+        count: b.count.unwrap_or(0),
+        metal: false,
+    };
+    let rows: Vec<Row> = shading.key.iter().enumerate().map(row).collect();
+    let edges: Vec<_> = shading.key.iter().map(|b| [b.from, b.to]).collect();
+    metal_words(metal, &rows, &edges, input.display_unit)
 }
 
 /// The digest of what is shown: where each sample is, its value and its status, and the corners of the
@@ -651,6 +725,15 @@ impl NotePanel {
     }
 }
 
+/// A field that looks like metal: grey, with a bright streak across.
+fn sheen(panel: &mut Panel, [left, top, wide, high]: [f64; 4]) {
+    const STRIPES: [u8; 12] = [0x6c, 0x78, 0x8a, 0xa2, 0xc4, 0xee, 0xf6, 0xd0, 0xac, 0x92, 0x80, 0x72];
+    let each = wide / STRIPES.len() as f64;
+    for (i, grey) in STRIPES.iter().enumerate() {
+        panel.rect([left + i as f64 * each, top, each, high], linear([*grey; 3]));
+    }
+}
+
 impl Row {
     /// A band holds its upper edge and not its lower one.
     fn label(&self) -> String {
@@ -737,7 +820,11 @@ impl<'a> Layout<'a> {
         y += size * 0.7;
         let count = Look { right: true, ..PLAIN };
         for row in &legend.rows {
-            panel.rect([inner, y, size * 1.7, step], linear(row.colour));
+            if row.metal {
+                sheen(&mut panel, [inner, y, size * 1.7, step]);
+            } else {
+                panel.rect([inner, y, size * 1.7, step], linear(row.colour));
+            }
             let base = y + step / 2. + label * 0.35;
             pen.write(&mut panel, &row.label(), [inner + size * 2.4, base], label, PLAIN)?;
             pen.write(&mut panel, &grouped(row.count), [right, base], label, count)?;

@@ -22,7 +22,7 @@ use fid_gdt::chars::interp::RegisterView;
 use fid_gdt::chars::model::Characteristic;
 use fid_gdt::chars::record::{get_result, EvaluationBasis, Quantity, RecordError, ResultStore, RunId, StageId};
 use fid_gdt::chars::spec::load_project;
-use fid_gdt::dmt_flow::roster::{Date, PrincipalIdentity};
+use fid_gdt::dmt_flow::roster::Date;
 use fid_gdt::dmt_flow::status::{JournalExtract, Utc};
 use fid_io_reg::Principal;
 use fid_kdec::{Catalog, Decision, EvidenceBasis, NotDecidableReason, Outcome, RuleRef};
@@ -31,8 +31,8 @@ use fid_registry::{Catalogue, SideEffect};
 use fid_replay::ReplayOutcome;
 use fid_report::balloon::char as from_balloon;
 use fid_report::balloon::entry::{
-    command_defs, commit_reading, execute_enter, execute_list, execute_void, replay, Entered, EntryEnv, EntryError,
-    Reading, ReadingId, ReadingStore, ReadingUnc, RecordedEntry, RunStages, Stamp, StatedByPerson, Voided,
+    command_defs, commit_reading, execute_enter, execute_list, execute_void, replay, Actor, Entered, EntryEnv,
+    EntryError, Reading, ReadingId, ReadingStore, ReadingUnc, RecordedEntry, RunStages, Stamp, Stated, Voided,
 };
 use fid_report::balloon::gauge::{GaugeRecordView, GaugeRegister, GaugeStatus, ModelLink, Resolution};
 use fid_report::balloon::sheet::{DrawingRevId, SheetId, SheetInfo};
@@ -166,7 +166,7 @@ struct Unc {
     ruled: CharId,
     outcome: Outcome,
     silent: bool,
-    /// Whether the person stated the value for the whole feature.
+    /// Whether whoever entered it stated the value for the whole feature.
     stated: bool,
 }
 
@@ -193,8 +193,8 @@ impl ReadingUnc for Unc {
         (Some(rule), Some(Decision::new(Some(&resolved), outcome, basis).unwrap()))
     }
 
-    fn rests_on(&self, _: &Characteristic, operator: &PrincipalIdentity) -> Option<StatedByPerson> {
-        self.stated.then(|| StatedByPerson::new(operator))
+    fn rests_on(&self, _: &Characteristic, operator: &Actor) -> Option<Stated> {
+        self.stated.then(|| Stated::by(operator))
     }
 }
 
@@ -214,7 +214,7 @@ struct Project {
     units: Catalogue,
     unc: Unc,
     register: RegisterView,
-    operator: PrincipalIdentity,
+    operator: Actor,
     steps: Vec<Map>,
     readings: ReadingStore,
     results: ResultStore,
@@ -245,7 +245,7 @@ impl Project {
             units: Catalogue::geo_frame().unwrap(),
             unc: Unc { ruled, outcome: Outcome::Conforms, silent: false, stated: true },
             register: RegisterView::none(&journal),
-            operator: PrincipalIdentity::parse(st(&obj(&f)["operator"])).unwrap(),
+            operator: Actor::parse(st(&obj(&f)["operator"])).unwrap(),
             steps,
             readings: ReadingStore::new(),
             results: ResultStore::new(),
@@ -275,20 +275,29 @@ impl Project {
         journal_entry
     }
 
+    /// The person of the fixture, or an agent or a script.
+    fn actor(&self, who: Principal) -> Actor {
+        match who {
+            Principal::Human => self.operator.clone(),
+            Principal::Agent => Actor::parse("agent:Assistant 1").unwrap(),
+            Principal::Script => Actor::parse("script:nightly").unwrap(),
+        }
+    }
+
     fn run(&mut self, who: Principal, step: &Map) -> Result<Done, EntryError> {
         let dry_run = step["dry_run"] == CValue::Bool(true);
         let at = Utc::parse(st(&step["at"])).unwrap();
-        let operator = self.operator.clone();
+        let operator = self.actor(who);
         if st(&step["command"]) == "void" {
             let (readings, results) = (&mut self.readings, &mut self.results);
-            let done = execute_void(readings, results, who, operator, at, &step["params"], dry_run)?;
+            let done = execute_void(readings, results, operator, at, &step["params"], dry_run)?;
             if let Some(e) = done.event() {
                 self.journal(e.canonical_bytes().unwrap());
             }
             return Ok(Done::Voided(Box::new(done)));
         }
         let stamp = Stamp { id: ReadingId::parse(st(&step["id"])).unwrap(), operator, at };
-        let entered = execute_enter(&self.readings, &self.results, self.env(), who, stamp, &step["params"], dry_run)?;
+        let entered = execute_enter(&self.readings, &self.results, self.env(), stamp, &step["params"], dry_run)?;
         let Some(event) = entered.event().unwrap() else { return Ok(Done::Entered(Box::new((entered, None)))) };
         let entry = self.journal(event.canonical_bytes().unwrap());
         let stored = commit_reading(&mut self.readings, &mut self.results, &entered, entry)?.clone();
@@ -376,9 +385,9 @@ fn every_step_gives_what_the_reference_says() {
 }
 
 /// The answer of the kernel for a typed number is no proof about the part: nothing is decided until a
-/// person states what the number stands for.
+/// somebody states what the number stands for, and it says who that was (D-072).
 #[test]
-fn a_decision_needs_the_statement_of_a_person() {
+fn a_decision_needs_a_statement_and_names_who_made_it() {
     for outcome in [Outcome::Conforms, Outcome::Nonconforms] {
         let mut p = Project::new();
         p.unc = Unc { outcome, stated: false, ..p.unc };
@@ -389,8 +398,12 @@ fn a_decision_needs_the_statement_of_a_person() {
         p.unc = Unc { outcome, ..p.unc };
         assert_ne!(p.enter("ac1").1.record().decision().outcome(), "NOT_DECIDABLE");
     }
-    // An agent has no identity that could state it.
-    assert!(PrincipalIdentity::parse("agent:helper").is_err());
+    for (who, by) in
+        [("human:kim", "a person"), ("agent:helper", "the assistant helper"), ("script:nightly", "a script")]
+    {
+        let said = Stated::by(&Actor::parse(who).unwrap()).text();
+        assert_eq!(said, format!("stated by {by}, not checked by the program"));
+    }
 }
 
 /// AC-1: the record of the first reading, and how the command shows it.
@@ -436,29 +449,34 @@ fn the_uncertainty_and_the_decision_are_not_made_here() {
 
 /// AC-5: the bus refuses an agent and a script because of the definitions, and the handlers too.
 #[test]
-fn ac5_only_a_person_enters_or_voids() {
+fn ac5_everybody_enters_and_voids_and_it_says_who() {
     let defs = command_defs().unwrap();
     let names: Vec<&str> = defs.iter().map(|d| d.id.as_str()).collect();
     let all = ["report.enter_reading", "report.void_reading", "report.list_reading", "report.enter_series_reading"];
     assert_eq!(names, all);
-    for (d, human_only) in defs.iter().zip([true, true, false, true]) {
-        assert_eq!(d.human_only, human_only, "{}", d.id.as_str());
-        assert_eq!(d.side_effect, if human_only { SideEffect::W2 } else { SideEffect::R0 });
-        for kind in [PrincipalKind::Agent, PrincipalKind::Script] {
-            let refused = !matches!(class_rule(kind, d.side_effect, d.human_only), ClassRule::Allow);
-            assert_eq!(refused, human_only, "{} {kind:?}", d.id.as_str());
+    for (d, writes) in defs.iter().zip([true, true, false, true]) {
+        assert_eq!(d.side_effect, if writes { SideEffect::W2 } else { SideEffect::R0 });
+        for kind in [PrincipalKind::Human, PrincipalKind::Agent, PrincipalKind::Script] {
+            let allowed = matches!(class_rule(kind, d.side_effect, d.human_only), ClassRule::Allow);
+            assert!(allowed, "{} {kind:?}", d.id.as_str());
         }
     }
-    let mut p = Project::new();
-    p.enter("ac1");
-    let before = p.state();
-    for who in [Principal::Agent, Principal::Script] {
-        for name in ["last_day", "ac6_void"] {
-            let step = p.step(name);
-            assert_eq!(p.run(who, &step).unwrap_err(), EntryError::HumanRequired);
-        }
+    for (who, name) in [(Principal::Agent, "agent:Assistant 1"), (Principal::Script, "script:nightly")] {
+        let mut p = Project::new();
+        let Done::Entered(done) = p.run(who, &p.step("ac1")).unwrap() else { panic!("voided") };
+        let (entered, stored) = *done;
+        assert_eq!(st(&obj(&entered.reading().to_value())["operator"]), name);
+        // The result is where everybody finds it, and somebody else can void the reading.
+        let r = entered.reading();
+        assert_eq!(p.results.get(Principal::Human, &r.run, &r.characteristic).unwrap(), stored.unwrap().record());
+        let Done::Voided(done) = p.run(who, &p.step("ac6_void")).unwrap() else { panic!("entered") };
+        assert_eq!(st(&obj(&obj(&done.reading().to_value())["void"])["by"]), name);
+        let out = replay(&p.journal, p.env());
+        assert_eq!((out.outcome, out.readings), (ReplayOutcome::Identical, p.readings.clone()));
     }
-    assert_eq!(p.state(), before);
+    for wrong in ["", "alice", "human:", "robot:x", "human:a\nb"] {
+        assert_eq!(Actor::parse(wrong), None, "{wrong:?}");
+    }
 }
 
 /// AC-6: a voided reading is listed with its reason and is no longer the result.

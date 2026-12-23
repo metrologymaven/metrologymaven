@@ -41,7 +41,7 @@ use fid_report::fmt::{
     LimitSet, LimitUnit, LocaleRules, SiValue, UnitOverride, ValueKind, ValueRecord,
 };
 use fid_report_out::balloon_pack::{check, form3_csv, prepare, BalloonPackError, BalloonPackResult, PackRequest};
-use fid_report_out::{ExportError, ExportSink};
+use fid_report_out::ExportSink;
 use fid_types::Digest;
 
 const STARTER: &str = include_str!("../../../fixtures/rpt/balloon/auto/export/form3-starter.csv");
@@ -438,7 +438,7 @@ fn ac3_only_a_local_export_root_is_written_to() {
     }
     for base in ["../x", "a/b", "", ".x", "C:"] {
         let e = p.run(&[("base", text(base))]).unwrap_err();
-        assert_eq!(e, BalloonPackError::Export(ExportError::NameInvalid.into()), "{base}");
+        assert!(e.to_string().contains("report.export_name_invalid: "), "{base}: {e}");
         assert_eq!(p.files(), [], "{base}");
     }
 }

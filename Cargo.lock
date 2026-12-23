@@ -1707,6 +1707,7 @@ dependencies = [
  "fid-run",
  "fid-scan-cmd",
  "fid-scan-cmp",
+ "fid-scan-cpt",
  "fid-scan-preview",
  "fid-store",
  "fid-surface",
@@ -1838,6 +1839,7 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-design-pkg",
+ "fid-overlay",
  "fid-types",
  "regex",
  "toml",
@@ -3036,6 +3038,7 @@ dependencies = [
  "fid-report-out",
  "fid-run",
  "fid-scan-cmd",
+ "fid-scan-cpt",
  "fid-sign-core",
  "fid-stats-cmd",
  "fid-store",
@@ -3173,6 +3176,7 @@ dependencies = [
  "fid-store",
  "fid-types",
  "sha2 0.10.9",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -3256,6 +3260,7 @@ dependencies = [
  "fid-geo-dist",
  "fid-geo-frame",
  "fid-geo-index",
+ "fid-geo-nurbs",
  "fid-geo-types",
  "fid-kci",
  "fid-num",

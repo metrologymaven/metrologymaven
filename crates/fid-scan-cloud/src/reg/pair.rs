@@ -177,13 +177,20 @@ pub struct PairRegistered {
     /// largest standard deviation of a placed point over the RMS residual. `None` when the system fixes
     /// too little to say.
     pub leverage: Option<f64>,
-    /// `leverage` times the RMS residual in metres: the predicted standard deviation of the point of the
-    /// moving scan that the pose places worst, if the residuals are independent noise.
-    pub pose_uncertainty: Option<f64>,
-    /// The weak pose in words, with the place and the direction it is weak in.
+    /// `leverage` times the RMS residual in metres: the standard deviation of the point of the moving scan that
+    /// the pose places worst, if the residuals are independent noise. Real errors are larger, because residuals
+    /// of neighbouring points are not independent and the scans have errors of their own: 3 to 9 times this was
+    /// seen in good registrations. So it is a lower bound and no uncertainty.
+    pub pose_uncertainty_at_least: Option<f64>,
+    /// The weak pose in words, with the place and the direction it is weak in; or the direction that few points hold.
     pub weakness: Option<String>,
 }
 
+/// The warning that few of the points used face the direction that the pose is held worst in, although the scan has
+/// more points.
+pub const FEW_POINTS: &str = "few_points_hold";
+/// Fewer than so many count as few [unverified: a choice of this program].
+pub const FEW: f64 = 100.;
 /// The warning that a point of the moving scan can be further off than the residuals show.
 pub const WEAK_POSE: &str = "weak_pose";
 /// The `leverage` from which it is given [unverified: a choice of this program].
@@ -332,6 +339,10 @@ pub fn register_pair(
     if weak {
         warnings.push(WEAK_POSE);
     }
+    let few = if cloud.len() > params.max_samples { few_hold(&rows, &pose, &target, limit, params)? } else { None };
+    if few.is_some() {
+        warnings.push(FEW_POINTS);
+    }
     Ok(PairRegistered {
         report,
         versions,
@@ -341,8 +352,8 @@ pub fn register_pair(
         first_run_warnings,
         condition_number: seen.condition_number(),
         leverage,
-        pose_uncertainty: leverage.map(|l| l * residuals.rms_m),
-        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage)),
+        pose_uncertainty_at_least: leverage.map(|l| l * residuals.rms_m),
+        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage)).or(few),
     })
 }
 
@@ -362,7 +373,7 @@ impl Weakest {
     fn words(&self, leverage: Option<f64>) -> String {
         let list = |v: &[f64; 3], digits: usize| v.map(|x| format!("{:.digits$}", x + 0.)).join(", ");
         let how = match leverage {
-            Some(l) => format!("can be off by {l:.1} times the residual"),
+            Some(l) => format!("can be off by {l:.1} times the residual or more"),
             None => "is not held at all".to_string(),
         };
         format!(
@@ -371,6 +382,50 @@ impl Weakest {
             list(&self.point, 4)
         )
     }
+}
+
+/// Says so when few of the points used hold the pose in one direction: the sum over them of the squared cosine
+/// between the surface and the direction that has the least of it. Locked shifts count as held.
+fn few_hold(
+    rows: &[[f64; 3]],
+    pose: &Rigid,
+    target: &OrientedCloudTarget,
+    limit: f64,
+    params: &Params,
+) -> Result<Option<String>, PairError> {
+    if params.metric == Metric::PointToPoint || Dof::ALL.iter().take(3).any(|d| params.locks.is_locked(*d)) {
+        return Ok(None);
+    }
+    let place = Transform::Rigid(*pose);
+    let opts = ProjectionOptions { max_distance: Some(limit), ..Default::default() };
+    let (mut sum, mut used) = ([[0.; 3]; 3], 0u64);
+    for p in rows {
+        let q = place.apply_point(p).map_err(|_| RegError::Inconsistent)?;
+        let hit = OrientedCloudTarget::closest(target, q, &opts).map_err(|_| RegError::Inconsistent)?;
+        let CloudProjection::Hit(h) = hit else { continue };
+        let n = target.normal_at(h.entity_id).ok_or(RegError::Inconsistent)?;
+        used += 1;
+        for i in 0..3 {
+            for j in 0..3 {
+                sum[i][j] += n[i] * n[j];
+            }
+        }
+    }
+    let least = || {
+        let eig = fid_num::la::sym_eig(&fid_num::la::Mat::from_rows(&sum).ok()?, 1e-12).ok()?;
+        let v: Vec<f64> = (0..3).map(|k| eig.vectors().get(k, 0).ok()).collect::<Option<_>>()?;
+        Some((eig.values().first().copied()?, <[f64; 3]>::try_from(v).ok()?))
+    };
+    let Some((held, v)) = least() else { return Ok(None) };
+    if held >= FEW {
+        return Ok(None);
+    }
+    let largest = v.iter().copied().fold(0., |m: f64, x| if x.abs() > m.abs() { x } else { m });
+    let along = v.map(|x| format!("{:.2}", if largest < 0. { 0. - x } else { x } + 0.)).join(", ");
+    Ok(Some(format!(
+        "little holds the pose along ({along}): only about {held:.0} of the {used} points used lie on faces that point \
+         that way. Use more points with --max-samples"
+    )))
 }
 
 /// See [`PairRegistered::leverage`]. The free motions are shifts along and turns about the axes of the

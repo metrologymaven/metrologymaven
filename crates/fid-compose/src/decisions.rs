@@ -705,6 +705,40 @@ fn committed(view: &dyn StateView, wanted: fn(&str) -> bool) -> Result<Vec<Vec<u
         .collect()
 }
 
+/// The transcribed results that somebody gave an uncertainty in this project, one declared for the characteristic or a
+/// calculated one attached to the result.
+pub(crate) struct Uncertain {
+    plans: BTreeMap<Uuid, Uuid>,
+    /// With their plan.
+    characteristics: BTreeSet<String>,
+    /// With their plan, and the stage.
+    results: BTreeSet<(String, String)>,
+}
+
+impl Uncertain {
+    pub(crate) fn read(tree: &fid_project::Tree, view: &dyn StateView) -> Result<Uncertain, BusError> {
+        let mut out =
+            Uncertain { plans: plans(tree, view)?, characteristics: BTreeSet::new(), results: BTreeSet::new() };
+        for (_, event) in view.project_events() {
+            let of = |path: &[&str]| text(event.body(), path).map(str::to_owned);
+            match event.type_id().as_str() {
+                DECLARE_UNCERTAINTY => out.characteristics.extend(of(&["declared", "characteristic"])),
+                PROPAGATE_COMMIT => out.results.extend(of(&["result"]).zip(of(&["measurement"]))),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether the result `id` of `characteristic` in `stage` is one of them.
+    pub(crate) fn has(&self, stage: &Uuid, characteristic: &str, id: &str) -> bool {
+        self.plans.get(stage).is_some_and(|plan| {
+            self.characteristics.contains(&wide(plan, characteristic))
+                || self.results.contains(&(wide(plan, id), stage.to_string()))
+        })
+    }
+}
+
 fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
     // Each statement is built again from the values as they were declared.
     let events = committed(view, |kind| kind == DECLARE_UNCERTAINTY)?;

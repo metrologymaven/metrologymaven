@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-report-out]
 built_pr: 790
-updated: 2026-12-13
+updated: 2026-12-23
 ---
 
 # RPT.OUTPUT.SHEET.CELL: Table-to-cell model, unit headers and formula-injection neutralisation
@@ -46,8 +46,12 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **REQ-RPT.OUTPUT.SHEET.CELL-008** An angle in degrees, minutes and seconds (unit `dms`) shall become a text cell with the display string and the unit, because it is no decimal number.
 - **REQ-RPT.OUTPUT.SHEET.CELL-009** If a stage's cell has a status beside a result, a cell names another stage than its column, or a value has a unit that the formatter does not know, then the conversion shall fail with error `report.unsupported_block`.
 - **REQ-RPT.OUTPUT.SHEET.CELL-010** When the formatter found a value outside its limits, the notes of the row shall say on which side.
-- **REQ-RPT.OUTPUT.SHEET.CELL-011** When a report has a table with rows, the conversion shall leave out its tables without rows.
+- **REQ-RPT.OUTPUT.SHEET.CELL-011** When a report has a table with rows, the conversion shall leave out its tables without rows, except one that has a word for that, such as `none`: this word shall be its only row.
 - **REQ-RPT.OUTPUT.SHEET.CELL-012** If a text has a character that changes the direction of text, then the cell model shall put U+FFFD in its place, as the HTML export does (D-102); the original stays in the cell's untrusted source field.
+- **REQ-RPT.OUTPUT.SHEET.CELL-013** When a table has the look of a form with a heading, every row shall have this heading in a first column `Table`.
+- **REQ-RPT.OUTPUT.SHEET.CELL-014** When a table signs its texts itself, the notes of a row shall be in the notes column of this row, and a table in which one sign could have two meanings shall be refused.
+- **REQ-RPT.OUTPUT.SHEET.CELL-015** When a report with a table has the block `rpt.about.left_out`, the conversion shall add its lines as the rows of a last table `not_in_this_report`, so that a workbook has a sheet and a CSV export a file of its own for what the report does not show. Each row shall have the digest of the report and that of the state of the project, since the file can stay beside those of a later export.
+- **REQ-RPT.OUTPUT.SHEET.CELL-016** Where a table without stages has a title for a column, a cell of the kind `source_value` with a plain decimal number, alone or followed by a blank and a unit of the formatter other than `dms`, shall become a numeric cell as in REQ-001, with the digits as they stand. So a negative number of another file is a number and no text with an apostrophe.
 
 ## Acceptance criteria
 
@@ -58,6 +62,8 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **AC-5** Given a value with a tie marker, then its cell is text with the marker; given labels (`claimed`), then they are in the notes of the row.
 - **AC-6** Given a report with a value above its limit, then the notes of its row have "above max"; given a table without rows beside one with rows, then only the second is converted.
 - **AC-7** (CELL-012) Given the text `1.5`, U+202E, `9.8`, then the cell has U+FFFD between the two numbers.
+- **AC-8** (CELL-015) Given a report that says in two lines what it does not show, then the last CSV file and the last sheet before the metadata have these two lines, and the other tables are as without them.
+- **AC-9** (CELL-016) Given the cells `-0.012 mm`, `none` and `20.05 mm` of the kind `source_value` or `text` in the column `Deviation`, then the column is `Deviation [mm]` with the numbers -0.012 and 20.05 and the text `none`; the text `-x` still gets its apostrophe.
 
 ## Design
 

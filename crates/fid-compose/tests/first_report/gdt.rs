@@ -126,7 +126,15 @@ fn points_become_a_flatness_a_position_and_a_report() {
         let other = ["2 (Position)", "0.1 mm", "at most 0.08 mm", "NOT_DECIDABLE (not decided)"];
         let rests =
             ["Decided by a script with the rule dr:simple-acceptance@1.", "provisional", "certificate of the machine"];
-        for part in one.iter().chain(&other).chain(&rests).copied().chain(gaps.iter().map(String::as_str)) {
+        // A table for a spreadsheet has the unit above the numbers, so that they are numbers there.
+        let (mut one, mut other) = (one.map(str::to_owned), other.map(str::to_owned));
+        let sep = if format == "CSV" { "," } else { " " };
+        if ["CSV", "XLSX"].contains(&format) {
+            assert!(shown.contains("Value [mm]"), "{format}: {shown}");
+            one[1] = ["1 (Flatness)", "0.002", "0.004 mm (k = 2)", "at most 0.05 mm"].join(sep);
+            other[1] = ["2 (Position)", "0.1", "0.004 mm (k = 2)", "at most 0.08 mm"].join(sep);
+        }
+        for part in one.iter().chain(&other).map(String::as_str).chain(rests).chain(gaps.iter().map(String::as_str)) {
             assert!(shown.contains(&plain(part)), "{format} without {part:?}: {shown}");
         }
         for wrong in ["This project has no results", "Nothing was decided", "Uncertainty was not evaluated"] {

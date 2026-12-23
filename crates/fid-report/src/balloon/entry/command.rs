@@ -2,7 +2,7 @@
 
 use super::error::EntryError;
 use super::event::{EnterEvent, VoidEvent};
-use super::model::{text, ManualReading, ReadingFlag, ReadingId, VoidInfo};
+use super::model::{text, Actor, ManualReading, ReadingFlag, ReadingId, VoidInfo};
 use super::store::{reading_value, Reading, ReadingStore};
 use super::{MAX_REMARK_BYTES, MAX_VALUE_BYTES};
 use crate::balloon::gauge::{self, Calibration, GaugeRegister, GaugeStatus, GaugeUncertainty};
@@ -10,6 +10,7 @@ use crate::balloon::sheet::digest_bytes;
 use crate::doc::model::obj;
 use crate::doc::text::{Text, Untrusted};
 use crate::fmt::GaugeId;
+use fid_bus::principal::PrincipalKind;
 use fid_bus::unit::{normalise, AuthoredLiteral};
 use fid_canon::CValue;
 use fid_gdt::chars::cmds::GdtState;
@@ -21,7 +22,7 @@ use fid_gdt::chars::record::{
     ResultRecordBuilder, ResultStore, RunId, StageId, Uncertainty,
 };
 use fid_gdt::chars::spec::SpecError;
-use fid_gdt::dmt_flow::roster::{Date, PrincipalIdentity};
+use fid_gdt::dmt_flow::roster::Date;
 use fid_gdt::dmt_flow::status::Utc;
 use fid_io_reg::Principal;
 use fid_kdec::{Decision, Outcome, RuleRef};
@@ -30,21 +31,27 @@ use fid_registry::QuantityCatalogue;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What a decision on a typed value rests on: a person states that this value is that of the whole
+/// What a decision on a typed value rests on: whoever entered it states that this value is that of the whole
 /// feature. The program sees no points of it and cannot check that. The kernel says only on which side
 /// of a limit a number is, so its answer alone is no basis (`fid_gdt::conform`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StatedByPerson(());
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stated(Actor);
 
-impl StatedByPerson {
-    /// For a value that this person stated for the whole feature. Only a person has such an identity.
-    pub fn new(_operator: &PrincipalIdentity) -> StatedByPerson {
-        StatedByPerson(())
+impl Stated {
+    /// For a value that `who` stated for the whole feature: a person, an agent or a script (D-072).
+    pub fn by(who: &Actor) -> Stated {
+        Stated(who.clone())
     }
 
-    /// What has to stand beside the decision wherever it is shown.
-    pub const fn text(self) -> &'static str {
-        "stated by a person, not checked by the program"
+    /// What has to stand beside the decision wherever it is shown. An assistant gives its name itself.
+    pub fn text(&self) -> String {
+        let who = match self.0 .0.kind {
+            PrincipalKind::Human => "a person".to_owned(),
+            PrincipalKind::Agent => format!("the assistant {}", self.0 .0.id),
+            PrincipalKind::Script => "a script".to_owned(),
+            other => format!("a {}", other.as_str()),
+        };
+        format!("stated by {who}, not checked by the program")
     }
 }
 
@@ -67,7 +74,7 @@ pub trait ReadingUnc {
 
     /// What a decision on this value rests on. Whoever forwards the answer of the kernel has nothing to
     /// give here.
-    fn rests_on(&self, characteristic: &Characteristic, operator: &PrincipalIdentity) -> Option<StatedByPerson>;
+    fn rests_on(&self, characteristic: &Characteristic, operator: &Actor) -> Option<Stated>;
 }
 
 /// What [`enter_reading`] reads.
@@ -89,11 +96,15 @@ pub trait RunStages {
     fn contains(&self, run: &RunId, stage: &StageId) -> bool;
 }
 
+/// Where `fid-gdt` looks up the characteristics and keeps the results of readings: what everybody sees. The reading
+/// itself says who entered it.
+pub(super) const PROJECT: Principal = Principal::Human;
+
 /// What the bus knows about a call: who acts, when, and the ID for a new reading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stamp {
     pub id: ReadingId,
-    pub operator: PrincipalIdentity,
+    pub operator: Actor,
     pub at: Utc,
 }
 
@@ -254,21 +265,17 @@ fn flags(checked: &gauge::GaugeCheckResult, literal: &AuthoredLiteral, day: Date
 
 /// Plans `report.enter_reading@1` (`REQ-001` to `REQ-007`) and changes nothing.
 ///
-/// Checks, in this order: a person; the note; the characteristic, as a person sees it; the value and
+/// Everybody can enter one, and it says who did (D-072). Checks, in this order: the note; the characteristic; the value and
 /// its unit; the gauge on the UTC day of the entry; no result for the characteristic in this run;
 /// then the governing spec and the record itself.
 pub fn enter_reading(
     readings: &ReadingStore,
     results: &ResultStore,
     env: EntryEnv<'_>,
-    principal: Principal,
     stamp: Stamp,
     req: EnterReading,
     dry_run: bool,
 ) -> Result<Entered, EntryError> {
-    if principal != Principal::Human {
-        return Err(EntryError::HumanRequired);
-    }
     plan((readings, results), env, stamp, req, None, dry_run)
 }
 
@@ -280,11 +287,11 @@ pub(super) fn check_shared(
     gauge: Option<&GaugeId>,
     at: &Utc,
 ) -> Result<(), EntryError> {
-    let branch = Branch::for_principal(Principal::Human);
+    let branch = Branch::for_principal(PROJECT);
     let stored = env.gdt.get(branch, characteristic).ok_or(EntryError::NotFound("characteristic"))?;
     quantity(stored.characteristic())?;
     usable(env, gauge.ok_or(EntryError::WithoutGauge)?, day_of(at)?)?;
-    let spec = env.gdt.specs.require_governing_spec(Principal::Human, characteristic.as_str(), &env.gdt.dprof)?;
+    let spec = env.gdt.specs.require_governing_spec(PROJECT, characteristic.as_str(), &env.gdt.dprof)?;
     env.gdt.dprof.resolve(branch, spec.defaults_profile()).map_err(SpecError::from)?;
     Ok(())
 }
@@ -302,7 +309,7 @@ fn usable(env: EntryEnv<'_>, gauge: &GaugeId, day: Date) -> Result<(), EntryErro
     Ok(())
 }
 
-/// [`enter_reading`] by a person, for a stage of the run if one is given. Whether the stage is one of
+/// [`enter_reading`] for a stage of the run if one is given. Whether the stage is one of
 /// the run is not checked here.
 pub(super) fn plan(
     (readings, results): (&ReadingStore, &ResultStore),
@@ -312,7 +319,7 @@ pub(super) fn plan(
     stage: Option<StageId>,
     dry_run: bool,
 ) -> Result<Entered, EntryError> {
-    let principal = Principal::Human;
+    let principal = PROJECT;
     let note = req.note.as_deref().map(remark).transpose()?;
     let branch = Branch::for_principal(principal);
     let stored = env.gdt.get(branch, &req.characteristic).ok_or(EntryError::NotFound("characteristic"))?;
@@ -394,7 +401,7 @@ pub fn commit_reading<'s>(
         return Err(EntryError::Event("the reading ID is taken"));
     }
     let record = entered.builder.clone().journal_entry(journal_entry).finish()?;
-    results.commit(Principal::Human, record.clone())?;
+    results.commit(PROJECT, record.clone())?;
     readings.push(Reading { reading: entered.reading.clone(), record, void: None })?;
     readings.get(id).ok_or(EntryError::NotFound("reading"))
 }
@@ -436,22 +443,18 @@ impl Voided {
 pub fn void_reading(
     readings: &mut ReadingStore,
     results: &mut ResultStore,
-    principal: Principal,
-    by: PrincipalIdentity,
+    by: Actor,
     at: Utc,
     req: &VoidReading,
     dry_run: bool,
 ) -> Result<Voided, EntryError> {
-    if principal != Principal::Human {
-        return Err(EntryError::HumanRequired);
-    }
     let void = VoidInfo { reason: remark(&req.reason)?, by, at };
     let stored = readings.get_mut(req.reading).ok_or(EntryError::NotFound("reading"))?;
     if stored.void.is_some() {
         return Err(EntryError::AlreadyVoided(req.reading));
     }
     let (run, characteristic) = (stored.record.run(), stored.record.characteristic());
-    let current = results.get_stage(principal, run, characteristic, stored.record.stage())?;
+    let current = results.get_stage(PROJECT, run, characteristic, stored.record.stage())?;
     if current.digest() != stored.record.digest() {
         return Err(EntryError::Event("another result is in its place"));
     }
@@ -459,7 +462,7 @@ pub fn void_reading(
     let mut reading = stored.clone();
     reading.void = Some(void);
     if !dry_run {
-        results.void(principal, &stored.record)?;
+        results.void(PROJECT, &stored.record)?;
         *stored = reading.clone();
     }
     Ok(Voided { reading, event, dry_run })
@@ -519,20 +522,18 @@ pub fn execute_enter(
     readings: &ReadingStore,
     results: &ResultStore,
     env: EntryEnv<'_>,
-    principal: Principal,
     stamp: Stamp,
     params: &CValue,
     dry_run: bool,
 ) -> Result<Entered, EntryError> {
-    enter_reading(readings, results, env, principal, stamp, EnterReading::from_value(params)?, dry_run)
+    enter_reading(readings, results, env, stamp, EnterReading::from_value(params)?, dry_run)
 }
 
 /// The wire form of [`void_reading`]: `{reading, reason}`.
 pub fn execute_void(
     readings: &mut ReadingStore,
     results: &mut ResultStore,
-    principal: Principal,
-    by: PrincipalIdentity,
+    by: Actor,
     at: Utc,
     v: &CValue,
     dry_run: bool,
@@ -540,7 +541,7 @@ pub fn execute_void(
     let m = params(v, &["reading", "reason"])?;
     let reading = ReadingId::parse(required(m, "reading")?).ok_or(EntryError::BadParams("reading"))?;
     let req = VoidReading { reading, reason: required(m, "reason")?.to_string() };
-    void_reading(readings, results, principal, by, at, &req, dry_run)
+    void_reading(readings, results, by, at, &req, dry_run)
 }
 
 /// `report.list_reading@1`: `{run?, char?}`, at least one of them.
