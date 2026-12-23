@@ -30,6 +30,9 @@ pub const LENGTH_TERM: [&str; 3] = ["E0,MPE", "2_2009.3.6", "ISO 10360-2:2009, 3
 pub const SIZE_TERM: [&str; 3] = ["P_Size.SS,MPE", "5_2020.3.24", "ISO 10360-5:2020, 3.24"];
 
 const INDICATION: &str = "indication";
+/// The kind of the indication: a value below zero is refused for it (`fid_unc::inputs::UNSIGNED_LENGTH`), because the
+/// limit would shrink.
+pub const UNSIGNED: &str = "unsigned_length";
 const LENGTH_ERROR: &str = "length_error";
 const SIZE_ERROR: &str = "size_error";
 const GROWTH: &str = "growth";
@@ -42,7 +45,11 @@ const CLAIM: &str = "The limits are those of the datasheet and the machine is ta
 const EVEN: &str =
     "An error is taken to lie anywhere within its limit alike (rectangular). No expert has reviewed this assumption.";
 const LEFT_OUT: &str = "The temperature and the expansion of the part, the form of the part between the points, stylus offsets, extensions and probe changes are not in this model.";
+const REPEATED: &str = "The repeatability is added although the length error of the datasheet contains one, seen on an ideal length. On a real part it can be larger, so this is on the safe side.";
 const TWICE: &str = "The size error of the probe is added to the length error although a part of it is in there already, which is on the safe side.";
+
+/// Largest repeatability and size error, in metres: beyond is a slip in the unit.
+const MOST_METRES: f64 = 1e-3;
 
 /// The length error of a datasheet, in metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,10 +67,22 @@ fn decimal(s: &str) -> Option<f64> {
 }
 
 impl LengthError {
-    /// Reads `A`, `A + L/K` or `A + B L/K`, in um with L in mm.
+    /// Reads `A`, `A + L/K` or `A + B L/K`, in um with L in mm, also in brackets, with a sign for both sides and with
+    /// the unit behind it.
     pub fn parse(s: &str) -> Option<LengthError> {
-        let s: String = s.chars().filter(|c| *c != ' ').collect();
+        // A blank inside a number could be a lost decimal point, or a separator of thousands.
+        let numeric = |w: &str, end: bool| {
+            let c = if end { w.chars().next_back() } else { w.chars().next() };
+            c.is_some_and(|c| c.is_ascii_digit() || c == '.')
+        };
+        let words: Vec<&str> = s.split(' ').filter(|w| !w.is_empty()).collect();
+        if words.windows(2).any(|w| matches!(w, [a, b] if numeric(a, true) && numeric(b, false))) {
+            return None;
+        }
+        let s = words.concat();
         let s = ["um", "\u{b5}m", "\u{3bc}m"].iter().find_map(|unit| s.strip_suffix(unit)).unwrap_or(&s);
+        let s = ["\u{b1}", "+-", "+/-"].iter().find_map(|sign| s.strip_prefix(sign)).unwrap_or(s);
+        let s = s.strip_prefix('(').and_then(|s| s.strip_suffix(')')).unwrap_or(s);
         let (a, growth) = s.split_once('+').map_or((s, None), |(a, g)| (a, Some(g)));
         let slope = match growth {
             None => 0.0,
@@ -84,6 +103,21 @@ impl LengthError {
     }
 }
 
+impl std::fmt::Display for LengthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} um", tidy(self.a * 1e6))?;
+        if self.slope > 0.0 {
+            write!(f, " + {} um for each metre", tidy(self.slope * 1e6))?;
+        }
+        Ok(())
+    }
+}
+
+/// Six significant digits without zeros at the end.
+fn tidy(x: f64) -> f64 {
+    format!("{x:.5e}").parse().unwrap_or(x)
+}
+
 struct Built<'a> {
     name: &'a str,
     semver: &'a str,
@@ -97,6 +131,7 @@ impl Built<'_> {
     fn model(self) -> Result<UncertaintyModel, BusError> {
         let (m, one) = (UnitCode::Metre, UnitCode::One);
         let kind = |unit| if unit == m { "length" } else { "ratio" }.to_owned();
+        let named = |id: &str, unit| if id == INDICATION { UNSIGNED.to_owned() } else { kind(unit) };
         let at = |node: &str, port: &str| Endpoint { node: node.into(), port: port.into() };
         let within = || {
             let end = |value| Quantity { value, unit: one };
@@ -111,10 +146,10 @@ impl Built<'_> {
             rows.push((SIZE_ERROR, one, within()?, p));
         }
         let (mut inputs, mut edges, mut ports, mut terms) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let port = |name: &str, unit| InPort { name: name.into(), quantity_kind: kind(unit), unit, arity: 1 };
+        let port = |name: &str, unit| InPort { name: name.into(), quantity_kind: named(name, unit), unit, arity: 1 };
         for (id, unit, distribution, factor) in rows {
             let source = Some(self.source.clone());
-            inputs.push(InputNode { id: id.into(), quantity_kind: kind(unit), unit, distribution, source });
+            inputs.push(InputNode { id: id.into(), quantity_kind: named(id, unit), unit, distribution, source });
             edges.push(Edge { from: at(id, "value"), to: at(TOTAL, id) });
             ports.push(port(id, unit));
             terms.push(Term { port: id.into(), unit, factor });
@@ -175,6 +210,13 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     })?;
     let u_repeat = needed(params, "u_repeat")?;
     let size = uncertainty(params, "p_size")?;
+    for (key, u) in [("u_repeat", Some(u_repeat)), ("p_size", size)] {
+        if u.is_some_and(|u| u > MOST_METRES) {
+            return Err(schema(&format!(
+                "bad_uncertainty: {key} is a length in metres and more than 1 mm; 0.2 um is 0.0000002"
+            )));
+        }
+    }
     match (must("task")?, size) {
         ("length", None) | ("diameter", Some(_)) => {}
         ("length", Some(_)) => {
@@ -194,7 +236,7 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     let term = |[symbol, _, clause]: [&str; 3], limit: &str| {
         format!("{symbol} ({clause}) = {limit}: rectangular within the limit, provisional")
     };
-    let mut terms = vec![term(LENGTH_TERM, &format!("{written} um, L in mm"))];
+    let mut terms = vec![term(LENGTH_TERM, &e0.to_string())];
     terms.extend(size.map(|p| term(SIZE_TERM, &format!("{p:e} m"))));
 
     let semver = said("semver")?.unwrap_or(DEFAULT_SEMVER);
@@ -219,7 +261,7 @@ pub fn derive_cmm_model(params: &CValue, author: &str) -> Result<(Answer, Vec<St
     }
     let mut map = vec![format!("{INDICATION}:value"), format!("{LENGTH_ERROR}:model")];
     map.extend(size.map(|_| format!("{SIZE_ERROR}:model")));
-    let mut assumptions = vec![CLAIM, EVEN, LEFT_OUT];
+    let mut assumptions = vec![CLAIM, EVEN, LEFT_OUT, REPEATED];
     assumptions.extend(size.map(|_| TWICE));
     Ok((Answer { model, map, assumptions, doubts: Vec::new(), numbers }, terms))
 }
@@ -237,6 +279,8 @@ mod tests {
             ("2.5 + L / 300 um", 2.5, 1.0 / 300.0),
             ("2.5 + 4 * L/1000 \u{b5}m", 2.5, 0.004),
             ("1.9", 1.9, 0.0),
+            ("\u{b1}(1.5 + L/333) um", 1.5, 1.0 / 333.0),
+            ("+-1.5 + L / 333", 1.5, 1.0 / 333.0),
         ] {
             let read = LengthError::parse(s).unwrap();
             assert!((read.a / (a * 1e-6) - 1.0).abs() < 1e-15 && (read.slope - k * 1e-3).abs() < 1e-18, "{s} {read:?}");
@@ -258,6 +302,11 @@ mod tests {
             "1.5 + 100L/3",
             "1.5.2",
             "inf",
+            "1 5 + L/333",
+            "1.5 + L/3 33",
+            "1. 5",
+            "(1.5 + L/333",
+            "1.5 + L/1 000",
             ".",
         ] {
             assert_eq!(LengthError::parse(s), None, "{s}");

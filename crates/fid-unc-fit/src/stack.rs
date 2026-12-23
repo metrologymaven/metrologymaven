@@ -6,7 +6,7 @@ use fid_bus::error::BusError;
 use fid_bus::handler::HandlerError;
 use fid_canon::CValue;
 use fid_fit_cmd::{num, nums, obj, text};
-use fid_kunc::stack::{outside, range, sums, trials, Dimension, Range, Shape, StackError};
+use fid_kunc::stack::{outside, range, range_scatter, sums, trials, Dimension, Range, Shape, StackError};
 
 /// The command.
 pub const COMPUTE_STACK: &str = "unc.compute_stack@1";
@@ -38,8 +38,23 @@ impl Unit {
         x * self.times / self.over
     }
 
-    fn show(&self, metres: f64) -> String {
-        format!("{:.4}", metres / self.times * self.over)
+    /// With so many decimals.
+    fn show(&self, metres: f64, decimals: usize) -> String {
+        let s = format!("{:.decimals$}", metres / self.times * self.over);
+        // No minus before a zero.
+        if s.bytes().all(|b| matches!(b, b'-' | b'0' | b'.')) {
+            s.trim_start_matches('-').to_owned()
+        } else {
+            s
+        }
+    }
+
+    /// Decimals that show three digits of the smallest tolerance, at least three and at most twelve.
+    fn decimals(&self, chain: &[Dimension]) -> usize {
+        let halves = chain.iter().map(|d| d.half() / self.times * self.over);
+        let places = halves.filter_map(|h| format!("{h:.2e}").split_once('e').and_then(|(_, e)| e.parse::<i32>().ok()));
+        let least = places.min().unwrap_or(0);
+        usize::try_from((2 - least).clamp(3, 12)).unwrap_or(3)
     }
 }
 
@@ -118,9 +133,10 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
 
     let written = said("chain")?.ok_or_else(|| schema("chain must be given"))?;
     let (mut names, mut chain): (Vec<String>, Vec<Dimension>) = (Vec::new(), Vec::new());
-    let lines = written.split(['\n', ';']).map(str::trim).filter(|l| !l.is_empty());
-    for (i, l) in lines.enumerate() {
-        if i == MAX_DIMENSIONS {
+    // Empty lines count, so that a number is that of the line in a file.
+    let lines = written.split(['\n', ';']).map(str::trim).enumerate().filter(|(_, l)| !l.is_empty());
+    for (i, l) in lines {
+        if chain.len() == MAX_DIMENSIONS {
             return Err(schema(&format!("too_many: a chain has at most {MAX_DIMENSIONS} dimensions")).into());
         }
         let (name, dimension) = line(l, &unit, shape).ok_or_else(|| {
@@ -148,12 +164,24 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
     let sorted = trials(&chain, seed, count, go_on).map_err(failed)?;
     let spread = range(&sorted).ok_or_else(|| internal("no trials"))?;
     let limited = lower.is_some() || upper.is_some();
-    let within = |[low, high]: Range| lower.is_none_or(|l| low >= l) && upper.is_none_or(|u| high <= u);
+    let within = |[low, high]: Range| {
+        lower.is_none_or(|l| low >= l - s.rounding) && upper.is_none_or(|u| high <= u + s.rounding)
+    };
+    // The ends of the trials scatter with the seed. Within is said if they are at their widest, and beyond if they are
+    // not even at their narrowest.
+    let [low_end, high_end] = range_scatter(&sorted).ok_or_else(|| internal("no trials"))?;
+    let of_trials = match (within([low_end[0], high_end[1]]), within([low_end[1], high_end[0]])) {
+        (true, _) => Some(true),
+        (_, false) => Some(false),
+        _ => None,
+    };
 
     let ways =
         [("worst_case", "worst case", s.worst), ("rss", "root sum of squares", s.rss), ("trials", "trials", spread)];
+    let places = unit.decimals(&chain);
+    let show = |x| unit.show(x, places);
     let mut table = vec![
-        format!("nominal {} {}, middle of the tolerances {}", unit.show(s.nominal), unit.name, unit.show(s.middle)),
+        format!("nominal {} {}, middle of the tolerances {}", show(s.nominal), unit.name, show(s.middle)),
         format!("{:<20} {:>12} {:>12}", unit.name, "lowest", "highest"),
     ];
     let mut out = std::collections::BTreeMap::new();
@@ -161,10 +189,16 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
         let mut row = std::collections::BTreeMap::from([("high".to_owned(), num(high)), ("low".to_owned(), num(low))]);
         let mut said = String::new();
         if limited {
-            row.insert("within_limits".to_owned(), CValue::Bool(within([low, high])));
-            said = if within([low, high]) { "  within the limits" } else { "  beyond the limits" }.to_owned();
+            let verdict = if key == "trials" { of_trials } else { Some(within([low, high])) };
+            row.extend(verdict.map(|v| ("within_limits".to_owned(), CValue::Bool(v))));
+            said = match verdict {
+                Some(true) => "  within the limits",
+                Some(false) => "  beyond the limits",
+                None => "  too close to a limit for this number of trials",
+            }
+            .to_owned();
         }
-        table.push(format!("{name:<20} {:>12} {:>12}{said}", unit.show(low), unit.show(high)));
+        table.push(format!("{name:<20} {:>12} {:>12}{said}", show(low), show(high)));
         out.insert(key.to_owned(), CValue::Obj(row));
     }
     if limited {
@@ -173,11 +207,19 @@ pub fn compute_stack(params: &CValue, go_on: &dyn Fn() -> bool) -> Result<CValue
             // Three events are what a mean of three leaves out in 5 % of the cases.
             let bound = 3.0 / count as f64;
             out.insert("outside_at_most".to_owned(), num(bound));
-            format!("none of {count} trials is outside the limits: at most {bound:.0e} of the sums (95 %)")
+            // Rounded up.
+            format!("none of {count} trials is outside the limits: at most {:.2e} of the sums (95 %)", bound * 1.005)
         } else {
             let part = bad as f64 / count as f64;
             out.insert("outside".to_owned(), num(part));
-            format!("{bad} of {count} trials are outside the limits: {:.3} %", part * 100.0)
+            let scatter = fid_num::f::sqrt(part * (1.0 - part) / count as f64).map_err(|_| internal("the scatter"))?;
+            out.insert("outside_u".to_owned(), num(scatter));
+            let percent = |x: f64| if x < 1e-4 { format!("{:.1e}", x * 100.0) } else { format!("{:.3}", x * 100.0) };
+            format!(
+                "{bad} of {count} trials are outside the limits: {} % with a standard uncertainty of {} %",
+                percent(part),
+                percent(scatter)
+            )
         };
         table.push(sentence);
     }
@@ -216,6 +258,55 @@ mod tests {
         compute_stack(&params, &|| true)
     }
 
+    fn printed(v: &CValue) -> String {
+        let Some(CValue::Arr(lines)) = member(v, &["printout"]) else { return String::new() };
+        lines.iter().filter_map(|l| if let CValue::Str(s) = l { Some(format!("{s}\n")) } else { None }).collect()
+    }
+
+    /// A limit that is the end of the worst case is met, in every unit and for every decimal.
+    #[test]
+    fn a_limit_at_the_worst_case_is_met() {
+        let chain = "+ housing 50 +0.2 -0; - ring 20 +-0.1; - shaft 29.5 +-0.1";
+        let inside = |v: &CValue, way: &str| member(v, &[way, "within_limits"]).cloned();
+        for unit in ["mm", "um", "m", "in"] {
+            let at = |l: &str, u: &str| {
+                let more = [("lower", text(l)), ("upper", text(u)), ("unit", text(unit))];
+                inside(&ask(chain, &more).unwrap(), "worst_case")
+            };
+            assert_eq!(at("0.3", "0.9"), Some(CValue::Bool(true)), "{unit}");
+            assert_eq!(at("0.3000001", "0.9"), Some(CValue::Bool(false)), "{unit}");
+        }
+        for i in 1..400 {
+            let (nominal, t) = (f64::from(i) * 0.37, f64::from(i % 17 + 1) * 0.013);
+            let line = format!("+ a {nominal:.2} +-{t:.3}");
+            let of = |sign: f64| {
+                let whole = (nominal * 100.0).round() * 10.0 + sign * (t * 1000.0).round();
+                text(&format!("{:.3}", whole / 1000.0))
+            };
+            let made = ask(&line, &[("lower", of(-1.0)), ("upper", of(1.0))]).unwrap();
+            assert_eq!(inside(&made, "worst_case"), Some(CValue::Bool(true)), "{line}");
+        }
+    }
+
+    /// What is small is shown, what is close is not decided by the seed, and nothing is zero that is not.
+    #[test]
+    fn the_table_does_not_mislead() {
+        let small = "+ a 0.05 +0.00002 -0.00002; - b 0.04999 +-0.00002";
+        let made = printed(&ask(small, &[("unit", text("m"))]).unwrap());
+        assert!(made.contains("nominal 0.0000100 m") && made.contains("-0.0000300    0.0000500"), "{made}");
+        let four = "+ a 1 +-0.1; - b 1 +-0.1; + c 1 +-0.1; - d 1 +-0.1";
+        for seed in 1..6 {
+            let made = ask(four, &[("upper", text("0.2")), ("seed", num(f64::from(seed)))]).unwrap();
+            assert_eq!(member(&made, &["trials", "within_limits"]), None);
+            assert!(printed(&made).contains("too close to a limit"));
+        }
+        let rare = ask(four, &[("upper", text("0.3")), ("trials", num(1e6))]).unwrap();
+        let said = printed(&rare);
+        assert!(member(&rare, &["outside"]).is_some() && !said.contains(" 0.000 %"), "{said}");
+        let none = printed(&ask("+ a 1 +-0.1", &[("upper", text("2")), ("trials", num(21e3))]).unwrap());
+        assert!(none.contains("at most 1.44e-4"), "{none}");
+    }
+
     #[test]
     fn lines_are_read_or_named() {
         let good = "+ housing 50 +0.2 -0; - ring 20 +-0.1\n - shaft 29.5 \u{b1}0.1 rectangular;";
@@ -231,6 +322,7 @@ mod tests {
         for (chain, code) in [
             ("+ a 1,5 +-0.1", "bad_line 1"),
             ("+ a 1 +-0.1; + b 2", "bad_line 2"),
+            ("+ a 1 +-0.1\n\n+ b 2", "bad_line 3"),
             ("+ a 1 +0.1 +0.2", "bad_line 1"),
             ("+ a 1 0.2 0.1", "bad_line 1"),
             ("+ a 1 +-0", "bad_line 1"),

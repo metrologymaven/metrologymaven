@@ -208,7 +208,7 @@ fn stack_params() -> CValue {
 
 fn stack_result() -> CValue {
     let range = |d: &str| {
-        let within = described("boolean", "Whether the whole range is within the limits. Missing without limits.");
+        let within = described("boolean", "Whether the whole range is within the limits. Missing without limits, and for trials that are too close to a limit to say.");
         let ends = vec![
             ("high", saying(length(), "The highest value.")),
             ("low", saying(length(), "The lowest value.")),
@@ -258,6 +258,7 @@ fn stack_result() -> CValue {
                 "outside_at_most",
                 saying(ratio(), "If no trial is outside: the bound that their number allows, at 95 %."),
             ),
+            ("outside_u", saying(ratio(), "The standard uncertainty of that part, from the number of trials.")),
             ("printout", list("The answer as a table in the unit of the call.")),
             ("rss", range("By root sum of squares.")),
             ("seed", described("integer", "The seed of the trials.")),

@@ -761,6 +761,27 @@ fn a_datasheet_that_says_too_little_is_refused() {
     let mut silent = datasheet("1.5", "length", &[]);
     silent[3].1 = n(0.0);
     no(&silent, "bad_uncertainty");
+    no(&datasheet("1 5 + L/333", "length", &[]), "bad_e0");
+    no(&datasheet("1.5 + L/333", "diameter", &[("p_size", n(1.9))]), "more than 1 mm");
+    // A coordinate can be negative, and its limit would shrink.
+    assert_eq!(fid_unc_fit::cmm::UNSIGNED, fid_unc::inputs::UNSIGNED_LENGTH);
+    std::fs::write(p.0.join("map.json"), MAP).unwrap();
+    std::fs::write(p.0.join("one.csv"), "characteristic_id;actual;unit;lsl;usl\nX1;-300.001;mm;-301;-299\n").unwrap();
+    let import = [
+        ("source", s("root:in/one.csv")),
+        ("map", s("root:in/map.json")),
+        ("source_software", s("Other CMM")),
+        ("source_version", s("1")),
+        ("create_missing", CValue::Bool(true)),
+    ];
+    p.done(false, "import.results_csv@1", &import);
+    let made = p.done(false, CMM, &datasheet("1.5 + L/333", "length", &[]));
+    let member = |k: &str| if let CValue::Obj(o) = &made { o[k].clone() } else { panic!() };
+    p.done(false, "unc.create_model@1", &[("inline", member("model"))]);
+    let bind = [("model", member("reference")), ("chars", CValue::Arr(vec![s("X1")])), ("map", member("map"))];
+    p.done(true, "unc.bind_model@1", &bind);
+    let e = p.call(false, "unc.propagate_auto@1", &[("result", s("X1")), ("seed", n(7.0))]);
+    assert!(format!("{e:?}").contains("value_negative"), "{e:?}");
     // The terms are those of the table that the program ships, with the same clauses.
     let table = fid_unc_inst::mpe::shipped(fid_unc_fit::cmm::TABLE).unwrap();
     assert!(fid_unc_inst::mpe::lint(table.as_bytes()).is_empty());

@@ -64,6 +64,9 @@ impl Dimension {
     }
 }
 
+/// How many standard deviations of their number the trials beyond an end of the range may be off.
+const SPREAD: f64 = 3.0;
+
 /// Lowest and highest value.
 pub type Range = [f64; 2];
 
@@ -78,6 +81,8 @@ pub struct Sums {
     pub worst: Range,
     /// By root sum of squares.
     pub rss: Range,
+    /// What the sums of the decimal inputs can be off by in binary numbers. A limit that is closer is met.
+    pub rounding: f64,
     /// The part of each dimension in the width of the worst case.
     pub worst_parts: Vec<f64>,
     /// The part of each dimension in the variance, with its own distribution.
@@ -121,6 +126,8 @@ pub fn sums(chain: &[Dimension]) -> Result<Sums, StackError> {
     let middle = nominal + red::sum(&all(&|d| d.sign() * d.middle()))?;
     let halves = all(&Dimension::half);
     let (width, root) = (red::sum(&halves)?, red::norm2(&halves)?);
+    // A few units in the last place of everything that is added.
+    let size = red::sum(&all(&|d| d.nominal.abs() + d.lower.abs() + d.upper.abs()))?;
     let mut deviations = Vec::with_capacity(chain.len());
     for d in chain {
         deviations.push(about_the_middle(d)?.std_uncertainty()?);
@@ -131,6 +138,7 @@ pub fn sums(chain: &[Dimension]) -> Result<Sums, StackError> {
         middle,
         worst: [middle - width, middle + width],
         rss: [middle - root, middle + root],
+        rounding: size * 8.0 * f64::EPSILON,
         worst_parts: halves.iter().map(|h| h / width).collect(),
         variance_parts: deviations.iter().map(|s| (s / total) * (s / total)).collect(),
     })
@@ -162,6 +170,18 @@ pub fn range(sorted: &[f64]) -> Option<Range> {
     // Below 2^53 trials the product is far from any integer that matters: the count of trials outside.
     let out = (sorted.len() as f64 * TAIL) as usize;
     Some([*sorted.get(out)?, *sorted.get(last.checked_sub(out)?)?])
+}
+
+/// Between which sums the lower and the upper end of [`range`] lie for another seed: the count of trials beyond an end
+/// scatters like its root.
+pub fn range_scatter(sorted: &[f64]) -> Option<[Range; 2]> {
+    let last = sorted.len().checked_sub(1)?;
+    let mean = sorted.len() as f64 * TAIL;
+    let around = SPREAD * fid_num::f::sqrt(mean).ok()?;
+    let (few, many) = (if mean > around { mean - around } else { 0.0 } as usize, (mean + around) as usize + 1);
+    let from = |i: usize| sorted.get(i).copied();
+    let back = |i: usize| last.checked_sub(i).and_then(from);
+    Some([[from(few)?, from(many)?], [back(many)?, back(few)?]])
 }
 
 /// How many of the sums in ascending order are below `lower` or above `upper`.
@@ -221,5 +241,14 @@ mod tests {
         let [low, high] = range(&trials(&alone, 1, 200_000, &yes).unwrap()).unwrap();
         near(high - low, 0.2 * 0.9973, 0.0002);
         assert_eq!(range(&[]), None);
+
+        // The ends of other seeds lie where the scatter says, and it is not wider than it has to be.
+        let few = trials(&chain, 1, 10_000, &yes).unwrap();
+        let [low_end, high_end] = range_scatter(&few).unwrap();
+        for seed in 2..40 {
+            let [l, h] = range(&trials(&chain, seed, 10_000, &yes).unwrap()).unwrap();
+            assert!(l > low_end[0] - 0.01 && l < low_end[1] + 0.01 && h > high_end[0] - 0.01 && h < high_end[1] + 0.01);
+        }
+        assert!(high_end[1] - high_end[0] < 0.1 && range_scatter(&few[..100]).is_some());
     }
 }

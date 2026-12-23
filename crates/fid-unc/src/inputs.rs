@@ -163,6 +163,9 @@ impl Inputs {
     }
 }
 
+/// The quantity kind of an input that is the size of a length and never negative.
+pub const UNSIGNED_LENGTH: &str = "unsigned_length";
+
 /// Why there are no inputs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputsError {
@@ -176,6 +179,8 @@ pub enum InputsError {
     OneSidedMapped { input: String },
     /// The value has an uncertainty of its own, and the model does not say what to do with it.
     ValueUncertaintyUnresolved { input: String, characteristic: String },
+    /// The value is negative, and the input is a length without a sign ([`UNSIGNED_LENGTH`]).
+    ValueNegative { input: String },
     /// The value is in another unit than the input.
     UnitDiffers { input: String, characteristic: String },
     /// A result cannot be read, or there is none, or there are several.
@@ -195,6 +200,7 @@ impl InputsError {
             InputsError::ValueUsedTwice { .. } => "value_used_twice",
             InputsError::OneSidedMapped { .. } => ONE_SIDED,
             InputsError::ValueUncertaintyUnresolved { .. } => "value_uncertainty_unresolved",
+            InputsError::ValueNegative { .. } => "value_negative",
             InputsError::UnitDiffers { .. } => "unit_differs",
             InputsError::Result { error, .. } => error.code(),
             InputsError::Uncertainty(e) => e.code(),
@@ -215,6 +221,10 @@ impl fmt::Display for InputsError {
             InputsError::ValueUncertaintyUnresolved { input, characteristic } => {
                 write!(f, "{code}: {input} gets the value of {characteristic}, which has an uncertainty that the model does not take over")
             }
+            InputsError::ValueNegative { input } => write!(
+                f,
+                "{code}: {input} is a length without a sign, because the error of the instrument grows with it; this value is negative, such as a coordinate, and the model is not for it"
+            ),
             InputsError::UnitDiffers { input, characteristic } => write!(f, "{code}: {input} and {characteristic}"),
             InputsError::Result { characteristic, error: ResultsError::ResultNotFound } => write!(
                 f,
@@ -290,6 +300,9 @@ pub fn inputs_for(
                 let value = facts.value.clone();
                 let value =
                     value.map_err(|error| InputsError::Result { characteristic: characteristic.clone(), error })?;
+                if input.quantity_kind == UNSIGNED_LENGTH && value.nearest < 0.0 {
+                    return Err(InputsError::ValueNegative { input: input.id.clone() });
+                }
                 let statement = declarations.statement_of(&facts).map_err(InputsError::Uncertainty)?;
                 let is_own = characteristic == evaluated;
                 // What a file reports of an uncertainty counts, though nothing reads its number.
