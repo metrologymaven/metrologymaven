@@ -80,7 +80,7 @@ fn reading_schema() -> CValue {
         &["at", "by", "reason"],
         obj([
             ("at", string("UTC time.")),
-            ("by", string("Who did it: human:, agent: or script: and the name.")),
+            ("by", string("Who did it: the kind, such as human, agent or script, and the name behind a colon.")),
             ("reason", marked("The reason.")),
         ]),
     );
@@ -95,7 +95,10 @@ fn reading_schema() -> CValue {
             ("gauge", string("The gauge.")),
             ("id", id("Reading ID (UUIDv7).")),
             ("note", or_null(marked("The note."))),
-            ("operator", string("Who entered it: human:, agent: or script: and the name.")),
+            (
+                "operator",
+                string("Who entered it: the kind, such as human, agent or script, and the name behind a colon."),
+            ),
             ("result", result_schema()),
             ("run", pattern(CHAR_PATTERN, "The run.")),
             ("stage", pattern(CHAR_PATTERN, "The stage of the run; only in a series.")),

@@ -272,20 +272,31 @@ impl Project {
         journal_entry
     }
 
+    /// The operator, or another one of this kind.
+    fn acts(&self, who: Principal) -> Actor {
+        let kind = match who {
+            Principal::Human => PrincipalKind::Human,
+            Principal::Agent => PrincipalKind::Agent,
+            Principal::Script => PrincipalKind::Script,
+        };
+        let own = Some(&self.operator).filter(|o| o.principal() == who).cloned();
+        own.unwrap_or_else(|| Actor::new(kind, "x").unwrap())
+    }
+
     fn run(&mut self, who: Principal, step: &Map) -> Result<Done, EntryError> {
         let dry_run = step["dry_run"] == CValue::Bool(true);
         let at = Utc::parse(st(&step["at"])).unwrap();
-        let operator = self.operator.clone();
+        let operator = self.acts(who);
         if st(&step["command"]) == "void" {
             let (readings, results) = (&mut self.readings, &mut self.results);
-            let done = execute_void(readings, results, who, operator, at, &step["params"], dry_run)?;
+            let done = execute_void(readings, results, operator, at, &step["params"], dry_run)?;
             if let Some(e) = done.event() {
                 self.journal(e.canonical_bytes().unwrap());
             }
             return Ok(Done::Voided(Box::new(done)));
         }
         let stamp = Stamp { id: ReadingId::parse(st(&step["id"])).unwrap(), operator, at };
-        let entered = execute_enter(&self.readings, &self.results, self.env(), who, stamp, &step["params"], dry_run)?;
+        let entered = execute_enter(&self.readings, &self.results, self.env(), stamp, &step["params"], dry_run)?;
         let Some(event) = entered.event().unwrap() else { return Ok(Done::Entered(Box::new((entered, None)))) };
         let entry = self.journal(event.canonical_bytes().unwrap());
         let stored = commit_reading(&mut self.readings, &mut self.results, &entered, entry)?.clone();
@@ -413,9 +424,9 @@ fn the_uncertainty_and_the_decision_are_not_made_here() {
     assert_eq!(p.state(), before);
 }
 
-/// AC-5: the bus refuses an agent and a script because of the definitions, and the handlers too.
+/// AC-5: the bus and the handlers let everybody in, and the reading names who it was.
 #[test]
-fn ac5_only_a_person_enters_or_voids() {
+fn ac5_anybody_enters_and_voids_under_their_own_name() {
     let defs = command_defs().unwrap();
     let names: Vec<&str> = defs.iter().map(|d| d.id.as_str()).collect();
     let all = ["report.enter_reading", "report.void_reading", "report.list_reading", "report.enter_series_reading"];
@@ -436,7 +447,7 @@ fn ac5_only_a_person_enters_or_voids() {
         p.run(who, &p.step("ac6_void")).unwrap();
         let [reading] = p.readings.readings() else { panic!("one reading") };
         assert_eq!(reading.void().unwrap().by.as_str(), name);
-        assert_eq!(replay(&p.journal, p.env(), who).outcome, ReplayOutcome::Identical);
+        assert_eq!(replay(&p.journal, p.env()).outcome, ReplayOutcome::Identical);
     }
     for none in ["Claude", "robot:x", "agent:", "agent: ", "human:a\u{1b}b"] {
         assert_eq!(Actor::parse(none), None, "{none:?}");
@@ -514,7 +525,7 @@ fn ac7_the_journal_replays() {
     for step in p.steps.clone() {
         let _ = p.run(Principal::Human, &step);
     }
-    let out = replay(&p.journal, p.env(), Principal::Human);
+    let out = replay(&p.journal, p.env());
     assert_eq!((out.outcome, out.steps.len()), (ReplayOutcome::Identical, p.journal.len()));
     assert_eq!(out.readings, p.readings);
     for r in p.readings.readings() {
@@ -546,10 +557,29 @@ fn ac7_the_journal_replays() {
     ] {
         let mut journal = p.journal.clone();
         journal[0].event = changed.clone().into_bytes();
-        let out = replay(&journal, p.env(), Principal::Human);
+        let out = replay(&journal, p.env());
         assert_eq!(out.steps, [ReplayOutcome::Divergent], "{changed}");
     }
     // A void whose reading is not there.
-    let out = replay(&p.journal[1..], p.env(), Principal::Human);
+    let out = replay(&p.journal[1..], p.env());
     assert_eq!(out.outcome, ReplayOutcome::Divergent);
+}
+
+/// A journal in which several act replays as it was, whoever did which step.
+#[test]
+fn a_journal_of_several_actors_replays() {
+    let mut p = Project::new();
+    let step = p.step("ac1");
+    p.run(Principal::Script, &step).unwrap();
+    let mut second = step.clone();
+    second.insert("id".into(), CValue::Str("019a9f00-0000-7000-8000-0000000000ff".into()));
+    p.run(Principal::Human, &second).unwrap();
+    assert_eq!(replay(&p.journal, p.env()).outcome, ReplayOutcome::Identical);
+    // What a trial says holds: nobody voids on a branch that is not their own.
+    let mut void = p.step("ac6_void");
+    for dry in [true, false] {
+        void.insert("dry_run".into(), CValue::Bool(dry));
+        let before = p.state();
+        assert!(p.run(Principal::Script, &void).is_ok() || p.state() == before);
+    }
 }

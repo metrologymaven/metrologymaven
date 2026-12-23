@@ -233,20 +233,21 @@ fn flags(checked: &gauge::GaugeCheckResult, literal: &AuthoredLiteral, day: Date
 
 /// Plans `report.enter_reading@1` (`REQ-001` to `REQ-007`) and changes nothing.
 ///
-/// `principal` says whose view of the project counts; who acts is in `stamp`, and anybody may (D-072).
+/// Anybody may (D-072). Whose view of the project counts follows from `stamp.operator`, so that nobody can enter
+/// under another kind.
 ///
-/// Checks, in this order: the note; the characteristic, as `principal` sees it; the value and
+/// Checks, in this order: the note; the characteristic, as the operator sees it; the value and
 /// its unit; the gauge on the UTC day of the entry; no result for the characteristic in this run;
 /// then the governing spec and the record itself.
 pub fn enter_reading(
     readings: &ReadingStore,
     results: &ResultStore,
     env: EntryEnv<'_>,
-    principal: Principal,
     stamp: Stamp,
     req: EnterReading,
     dry_run: bool,
 ) -> Result<Entered, EntryError> {
+    let principal = stamp.operator.principal();
     plan((readings, results), env, principal, stamp, req, None, dry_run)
 }
 
@@ -413,12 +414,12 @@ impl Voided {
 pub fn void_reading(
     readings: &mut ReadingStore,
     results: &mut ResultStore,
-    principal: Principal,
     by: Actor,
     at: Utc,
     req: &VoidReading,
     dry_run: bool,
 ) -> Result<Voided, EntryError> {
+    let principal = by.principal();
     let void = VoidInfo { reason: remark(&req.reason)?, by, at };
     let stored = readings.get_mut(req.reading).ok_or(EntryError::NotFound("reading"))?;
     if stored.void.is_some() {
@@ -432,8 +433,11 @@ pub fn void_reading(
     let event = VoidEvent { reading: req.reading, void: void.clone() };
     let mut reading = stored.clone();
     reading.void = Some(void);
+    // Also a trial says so if the results refuse it.
+    let mut after = results.clone();
+    after.void(principal, &stored.record)?;
     if !dry_run {
-        results.void(principal, &stored.record)?;
+        *results = after;
         *stored = reading.clone();
     }
     Ok(Voided { reading, event, dry_run })
@@ -493,19 +497,17 @@ pub fn execute_enter(
     readings: &ReadingStore,
     results: &ResultStore,
     env: EntryEnv<'_>,
-    principal: Principal,
     stamp: Stamp,
     params: &CValue,
     dry_run: bool,
 ) -> Result<Entered, EntryError> {
-    enter_reading(readings, results, env, principal, stamp, EnterReading::from_value(params)?, dry_run)
+    enter_reading(readings, results, env, stamp, EnterReading::from_value(params)?, dry_run)
 }
 
 /// The wire form of [`void_reading`]: `{reading, reason}`.
 pub fn execute_void(
     readings: &mut ReadingStore,
     results: &mut ResultStore,
-    principal: Principal,
     by: Actor,
     at: Utc,
     v: &CValue,
@@ -514,7 +516,7 @@ pub fn execute_void(
     let m = params(v, &["reading", "reason"])?;
     let reading = ReadingId::parse(required(m, "reading")?).ok_or(EntryError::BadParams("reading"))?;
     let req = VoidReading { reading, reason: required(m, "reason")?.to_string() };
-    void_reading(readings, results, principal, by, at, &req, dry_run)
+    void_reading(readings, results, by, at, &req, dry_run)
 }
 
 /// `report.list_reading@1`: `{run?, char?}`, at least one of them.

@@ -184,11 +184,11 @@ pub fn enter_series(
     readings: &ReadingStore,
     results: &ResultStore,
     env: EntryEnv<'_>,
-    principal: Principal,
     stamp: SeriesStamp,
     req: &EnterSeries,
     dry_run: bool,
 ) -> Result<EnteredSeries, SeriesError> {
+    let principal = stamp.operator.principal();
     match req.values.len() {
         0 => return Err(EntryError::BadParams("values").into()),
         n if n > MAX_SERIES => return Err(SeriesError::TooLong(n)),
@@ -269,10 +269,9 @@ pub fn execute_series(
     readings: &ReadingStore,
     results: &ResultStore,
     env: EntryEnv<'_>,
-    principal: Principal,
     stamp: SeriesStamp,
     v: &CValue,
     dry_run: bool,
 ) -> Result<EnteredSeries, SeriesError> {
-    enter_series(readings, results, env, principal, stamp, &EnterSeries::from_value(v)?, dry_run)
+    enter_series(readings, results, env, stamp, &EnterSeries::from_value(v)?, dry_run)
 }

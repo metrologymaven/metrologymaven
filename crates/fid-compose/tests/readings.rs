@@ -24,7 +24,6 @@ fn writes() -> [(&'static str, Vec<(&'static str, CValue)>); 3] {
     ]
 }
 
-/// The way of a script or an agent ends at the bus, and nothing is written.
 /// D-072: nobody is refused because of who asks. What is missing is said to everybody.
 #[test]
 fn a_script_is_told_the_same_as_a_person() {

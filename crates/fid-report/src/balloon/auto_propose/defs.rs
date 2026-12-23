@@ -228,7 +228,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         title: "Propose balloons for a drawing",
         description: "Finds the dimensions and tolerance frames in the text of a drawing revision and gives each a \
                       number, a free place for its balloon and, if it is clear, a ready characteristic. It changes \
-                      no balloon; a person adopts the proposals.",
+                      no balloon: report.add_char_balloon places the ones that are wanted.",
         params: params(),
         result,
         write: true,

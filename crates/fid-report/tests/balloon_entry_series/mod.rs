@@ -38,8 +38,8 @@ impl Project {
         ids: Vec<ReadingId>,
     ) -> Result<(EnteredSeries, Vec<Reading>), SeriesError> {
         let dry_run = step["dry_run"] == CValue::Bool(true);
-        let stamp = SeriesStamp { ids, operator: self.operator.clone(), at: Utc::parse(st(&step["at"])).unwrap() };
-        let entered = execute_series(&self.readings, &self.results, self.env(), who, stamp, &step["params"], dry_run)?;
+        let stamp = SeriesStamp { ids, operator: self.acts(who), at: Utc::parse(st(&step["at"])).unwrap() };
+        let entered = execute_series(&self.readings, &self.results, self.env(), stamp, &step["params"], dry_run)?;
         let Some(event) = entered.event().unwrap() else { return Ok((entered, Vec::new())) };
         let entry = self.journal(event.canonical_bytes().unwrap());
         let stored = commit_series(&mut self.readings, &mut self.results, &entered, entry)?.to_vec();
@@ -197,7 +197,7 @@ fn ac3_at_most_500_readings() {
         event.readings.extend(once.iter().cloned());
     }
     assert_eq!(event.canonical_bytes(), Err(EntryError::Event("longer than a replay reads")));
-    let out = replay(&p.journal, p.env(), Principal::Human);
+    let out = replay(&p.journal, p.env());
     assert_eq!((out.outcome, out.readings), (ReplayOutcome::Identical, p.readings));
 }
 
@@ -209,7 +209,7 @@ fn ac4_anybody_enters_a_series() {
         let step = p.step("ac1");
         let (entered, stored) = p.series(who, &step).unwrap();
         assert_eq!(entered.readings().len(), stored.len());
-        assert_eq!(replay(&p.journal, p.env(), who).outcome, ReplayOutcome::Identical);
+        assert_eq!(replay(&p.journal, p.env()).outcome, ReplayOutcome::Identical);
     }
 }
 
@@ -258,8 +258,7 @@ fn a_series_is_committed_whole_or_not_at_all() {
         at: Utc::parse(st(&step["at"])).unwrap(),
     };
     let plan = |params: &CValue, first: usize, dry_run: bool| {
-        let human = Principal::Human;
-        execute_series(&p.readings, &p.results, p.env(), human, stamp(first), params, dry_run).unwrap()
+        execute_series(&p.readings, &p.results, p.env(), stamp(first), params, dry_run).unwrap()
     };
     let (late, dry) = (plan(&step["params"], 0, false), plan(&step["params"], 0, true));
     let mut last = step.clone();
@@ -267,7 +266,7 @@ fn a_series_is_committed_whole_or_not_at_all() {
     let last = {
         let mut stamp = stamp(5);
         stamp.ids.truncate(1);
-        execute_series(&p.readings, &p.results, p.env(), Principal::Human, stamp, &last["params"], false).unwrap()
+        execute_series(&p.readings, &p.results, p.env(), stamp, &last["params"], false).unwrap()
     };
     let (mut readings, mut results) = (ReadingStore::new(), ResultStore::new());
     let refused = commit_series(&mut readings, &mut results, &dry, Digest::TOMBSTONE).map(<[Reading]>::len);
@@ -327,7 +326,7 @@ fn ac5_the_journal_replays() {
     let mut p = project();
     p.up_to("s3_once_more");
     assert_eq!(p.journal.len(), 7);
-    let out = replay(&p.journal, p.env(), Principal::Human);
+    let out = replay(&p.journal, p.env());
     assert_eq!((out.outcome, out.steps.len()), (ReplayOutcome::Identical, 7));
     assert_eq!(out.readings, p.readings);
     for r in p.readings.readings() {
@@ -363,12 +362,12 @@ fn ac5_the_journal_replays() {
     ] {
         let mut journal = p.journal.clone();
         journal[0].event = changed.clone().into_bytes();
-        let out = replay(&journal, p.env(), Principal::Human);
+        let out = replay(&journal, p.env());
         assert_eq!(out.steps, [ReplayOutcome::Divergent], "{changed}");
     }
     // Another order is another event, which replays as itself.
     let mut journal = p.journal.clone();
     journal.truncate(1);
     journal[0].event = with(turned).into_bytes();
-    assert_eq!(replay(&journal, p.env(), Principal::Human).outcome, ReplayOutcome::Identical);
+    assert_eq!(replay(&journal, p.env()).outcome, ReplayOutcome::Identical);
 }

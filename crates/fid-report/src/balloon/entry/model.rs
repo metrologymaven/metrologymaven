@@ -9,6 +9,7 @@ use fid_canon::CValue;
 use fid_gdt::chars::dprof::CharId;
 use fid_gdt::chars::record::{RunId, StageId};
 use fid_gdt::dmt_flow::status::Utc;
+use fid_io_reg::Principal;
 use fid_project::Uuid;
 use fid_types::PrincipalKind;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +56,22 @@ impl Actor {
         let (kind, name) = s.split_once(':')?;
         let known = PrincipalKind::parse(kind).is_ok();
         let fits = !name.trim().is_empty() && s.chars().count() <= Actor::MAX_CHARS;
-        (known && fits && !s.chars().any(char::is_control)).then(|| Actor(s.to_owned()))
+        // Nothing that is not seen or turns the text: it could make a name look like another one.
+        let hidden = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        };
+        (known && fits && !s.chars().any(hidden)).then(|| Actor(s.to_owned()))
+    }
+
+    /// Whose work it is for the stores of `GDT`: a person writes the working branch, everybody else their own.
+    pub fn principal(&self) -> Principal {
+        match self.0.split_once(':').and_then(|(kind, _)| PrincipalKind::parse(kind).ok()) {
+            Some(PrincipalKind::Human) => Principal::Human,
+            Some(PrincipalKind::Agent) => Principal::Agent,
+            _ => Principal::Script,
+        }
     }
 
     pub fn as_str(&self) -> &str {

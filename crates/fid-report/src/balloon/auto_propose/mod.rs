@@ -2,8 +2,8 @@
 //!
 //! `report.propose_balloons@1` (`W1`) reads the text of a drawing revision, finds the callouts and
 //! gives each a number, a place for its balloon and, if the callout is clear, a ready
-//! characteristic. It changes no balloon and no characteristic. A person looks at the list, and
-//! [`adopt`] runs `report.add_char_balloon@1` for what they accept (CONSTITUTION C5).
+//! characteristic. It changes no balloon and no characteristic. [`adopt`] runs
+//! `report.add_char_balloon@1` for what was accepted of the list, by whoever may write (D-072).
 //!
 //! An OCR or vision program can give texts that it read from an image. They are untrusted, go
 //! through the same parser and are marked.
