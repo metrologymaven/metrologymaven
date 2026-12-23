@@ -597,8 +597,9 @@ impl Run<'_, '_> {
         }
         let (bodies, _) = {
             let (file, header, origin) = g.finish(self.tolerance());
-            let made =
-                build_bodies(&file, &header, &self.brep(), &|_| [0; 16], self.reader.budget, self.reader.cancel)?;
+            // The joined body is looked at; here only its faces are wanted.
+            let only = BrepOptions { check: false, ..self.brep() };
+            let made = build_bodies(&file, &header, &only, &|_| [0; 16], self.reader.budget, self.reader.cancel)?;
             for o in &made.empty {
                 // The shell itself says only that it has no face.
                 if o.detail == "no_face" || o.type_name.ends_with("SHELL") {
@@ -749,11 +750,13 @@ impl Run<'_, '_> {
             let volume =
                 members().map(|(i, l)| Some(l.volume? * if turned(i) { -1.0 } else { 1.0 })).sum::<Option<f64>>();
             let area: f64 = members().map(|(_, l)| l.area).sum();
-            let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-            for (lo, hi) in members().filter_map(|(_, l)| l.alone.extent_m.or(l.alone.at_least_m)) {
-                grow(&mut bounds, lo);
-                grow(&mut bounds, hi);
+            let mut boxes = [[[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]]; 2];
+            for (_, l) in members() {
+                for (all, one) in boxes.iter_mut().zip([l.alone.at_least_m, l.alone.at_most_m]) {
+                    one.iter().flat_map(|(lo, hi)| [lo, hi]).for_each(|p| grow(all, *p));
+                }
             }
+            let [bounds, most] = boxes;
             // A face that lost a loop is another face, whatever closes round it.
             let whole = members().all(|(i, l)| j.loops.get(i).is_some_and(|n| n.len() == l.face.loops.len()));
             let volume = volume.filter(|v| part.closed && whole && v.abs() > tol * area);
@@ -782,6 +785,7 @@ impl Run<'_, '_> {
                 inward: volume.is_some_and(|v| v < 0.0),
                 volume: volume.map_or(0.0, f64::abs),
                 bounds,
+                most,
                 inside: Vec::new(),
                 tol,
                 gap: j.gap,
@@ -801,8 +805,8 @@ impl Run<'_, '_> {
         for (a, outer) in g.shells.iter().enumerate().filter(|(_, s)| closed(s)) {
             let mut skin = None;
             for (b, inner) in g.shells.iter().enumerate().filter(|(_, s)| closed(s)) {
-                let within = (0..3)
-                    .all(|k| inner.bounds[0][k] >= outer.bounds[0][k] && inner.bounds[1][k] <= outer.bounds[1][k]);
+                let within =
+                    (0..3).all(|k| inner.bounds[0][k] >= outer.most[0][k] && inner.bounds[1][k] <= outer.most[1][k]);
                 if a == b || !within || inner.volume >= outer.volume {
                     continue;
                 }
@@ -966,6 +970,12 @@ impl Run<'_, '_> {
         let (off, farthest) = edges_off(&built);
         if wrong + off > 0 {
             self.warn("edges_off_surface", Some(entity), vec![(wrong + off) as f64, farthest]);
+        }
+        let off: Vec<f64> =
+            built.approximations.values().filter(|a| a.max_dev_m > a.tolerance_m).map(|a| a.max_dev_m).collect();
+        if !off.is_empty() {
+            let farthest = off.iter().fold(0.0, |m, &x| if x > m { x } else { m });
+            self.warn("approximated", Some(entity), vec![off.len() as f64, farthest]);
         }
         if open > 0 || wrong > 0 || !built.omitted.is_empty() {
             built.kind = BodyKind::SurfaceModel;
@@ -1184,7 +1194,9 @@ struct Shell {
     /// Its faces as joined look inwards.
     inward: bool,
     volume: f64,
+    /// The box around its edges, and the one that it cannot leave.
     bounds: [P3; 2],
+    most: [P3; 2],
     /// The closed shells that it lies in.
     inside: Vec<usize>,
     tol: f64,

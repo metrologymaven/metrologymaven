@@ -269,7 +269,7 @@ fn part_of(body: &Body, index: &TrimIndex, face: FaceIx) -> Option<f64> {
 pub(super) fn regions(
     body: &Body,
     pcurves: &Pcurves,
-    indexes: &BTreeMap<FaceIx, TrimIndex>,
+    indexes: &BTreeMap<FaceIx, &TrimIndex>,
     known: &BTreeSet<FaceIx>,
     off: f64,
 ) -> Regions {

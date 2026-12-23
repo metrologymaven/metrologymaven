@@ -57,6 +57,10 @@ pub struct BrepOptions {
     /// round (REQ-010, REQ-014). Without it the body is as the file says and the faces are named; for a
     /// caller that decides the sides itself.
     pub turn: bool,
+    /// Whether each body is validated and its sides and its extent are found. Without it a body is only
+    /// built, for a caller that wants its faces: `validation` is `Err("not_checked")`, and there is no
+    /// `extent_m`.
+    pub check: bool,
 }
 
 impl Default for BrepOptions {
@@ -66,6 +70,7 @@ impl Default for BrepOptions {
             max_faces: DEFAULT_MAX_FACES,
             max_coedges: DEFAULT_MAX_COEDGES,
             turn: true,
+            check: true,
         }
     }
 }
@@ -284,8 +289,12 @@ pub struct StepBody {
     /// The box around what is known of it, also where there is no `extent_m`: it reaches at least so far.
     /// Never to be shown as its size.
     pub at_least_m: Option<([f64; 3], [f64; 3])>,
+    /// The box that it cannot leave, as far as it can be told: that of the whole surfaces where a boundary
+    /// is not known.
+    pub at_most_m: Option<([f64; 3], [f64; 3])>,
     /// Faces that no point can be compared with, by entity number, with the reason:
-    /// `boundary_undecided`, `surface_unsupported`, `no_closest_point` or `not_evaluated`.
+    /// `boundary_undecided`, `surface_unsupported`, `no_closest_point`, `not_evaluated` or
+    /// `approximated_too_far`.
     pub blind: Vec<(u64, &'static str)>,
     /// Faces of which the file contradicts itself about the side the material is on. A deviation from
     /// such a body can have the wrong sign, so nobody may measure on it when there are any.
@@ -645,6 +654,7 @@ pub fn build_bodies(
                 out.bodies.push(StepBody {
                     extent_m: b.extent_m,
                     at_least_m: b.at_least_m,
+                    at_most_m: b.at_most_m,
                     blind: b.blind,
                     turned: b.turned,
                     unsure: b.unsure,

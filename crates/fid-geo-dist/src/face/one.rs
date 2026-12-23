@@ -595,10 +595,20 @@ fn pole_lines(n: &NurbsSurface, trim: &TrimIndex) -> Result<Vec<Pole>, FaceError
 }
 
 impl<'a> FaceProjector<'a> {
+    /// The trimming of the face.
+    pub fn index(&self) -> &TrimIndex {
+        &self.trim
+    }
+
     /// Prepares `face` of `body`, whose pcurves [`derive_pcurves`] gave as `pcurves`.
     pub fn new(body: &'a Body, pcurves: &Pcurves, face: FaceIx) -> Result<FaceProjector<'a>, FaceError> {
+        body.face(face).ok_or(FaceError::UnknownFace)?;
+        FaceProjector::with_index(body, face, TrimIndex::build(body, pcurves, face)?)
+    }
+
+    /// As [`FaceProjector::new`], with the index of this very face that the caller has built already.
+    pub fn with_index(body: &'a Body, face: FaceIx, trim: TrimIndex) -> Result<FaceProjector<'a>, FaceError> {
         let f = body.face(face).ok_or(FaceError::UnknownFace)?;
-        let trim = TrimIndex::build(body, pcurves, face)?;
         let surf = match (f.surface().as_analytic(), f.surface().as_nurbs()) {
             (Some(a), _) => SurfRef::Analytic(a),
             (None, Some(n)) => SurfRef::Nurbs(n),

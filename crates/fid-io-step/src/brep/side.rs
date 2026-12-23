@@ -24,7 +24,7 @@ use fid_geo_cad::{
 use fid_geo_dist::{FaceError, FaceHit, FaceProjection, FaceProjector, FaceQueryOptions, Incid, SignStatus};
 use fid_geo_nurbs::{AnalyticSurface, Curve, Surface};
 
-use super::extent::Corners;
+use super::extent::{Corners, Indexes};
 use super::region::{regions, Regions};
 use super::{BrepError, Run};
 use crate::geom::place::{dot, sub};
@@ -196,11 +196,11 @@ pub(super) fn look(
     (lo, hi): Corners,
     outer: usize,
     entity: u64,
+    mut indexes: Indexes,
     off: f64,
 ) -> Result<Sides, BrepError> {
     let mut out = Sides::default();
     let mut ready: Vec<(FaceIx, FaceProjector<'_>)> = Vec::new();
-    let mut indexes: BTreeMap<FaceIx, TrimIndex> = BTreeMap::new();
     let mut against: BTreeSet<FaceIx> = BTreeSet::new();
     for f in body.faces() {
         run.step(number(f.id()).unwrap_or(entity), 0)?;
@@ -209,7 +209,11 @@ pub(super) fn look(
         let at = point_of(body, f);
         // A little beside the surface, as a measured point is.
         let probe = at.map(|p| [p[0] + 1e-5, p[1] - 0.7e-5, p[2] + 0.4e-5]);
-        let tried = FaceProjector::new(body, pcurves, ix).and_then(|to| {
+        let made = match indexes.remove(&ix) {
+            Some(index) => FaceProjector::with_index(body, ix, index),
+            None => FaceProjector::new(body, pcurves, ix),
+        };
+        let tried = made.and_then(|to| {
             if let Some(p) = probe {
                 to.project(p, FaceQueryOptions::default())?;
             }
@@ -217,20 +221,18 @@ pub(super) fn look(
         });
         match tried {
             Ok(to) => {
-                ready.push((ix, to));
-                if let Ok(index) = TrimIndex::build(body, pcurves, ix) {
-                    if contradicts(f, &index) == Some(true) {
-                        out.turned.insert(n);
-                        against.insert(ix);
-                    }
-                    indexes.insert(ix, index);
+                if contradicts(f, to.index()) == Some(true) {
+                    out.turned.insert(n);
+                    against.insert(ix);
                 }
+                ready.push((ix, to));
             }
             Err(e) => out.blind.push((n, reason(&e))),
         }
     }
     run.step(entity, 0)?;
-    let Regions { turned, proven, open, large, half } = regions(body, pcurves, &indexes, &against, off);
+    let known: BTreeMap<FaceIx, &TrimIndex> = ready.iter().map(|(ix, to)| (*ix, to.index())).collect();
+    let Regions { turned, proven, open, large, half } = regions(body, pcurves, &known, &against, off);
     let numbers = |set: BTreeSet<FaceIx>| -> Vec<u64> {
         set.into_iter().filter_map(|ix| Some(body.face(ix).map(|f| number(f.id()))?.unwrap_or(entity))).collect()
     };

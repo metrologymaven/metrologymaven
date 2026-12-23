@@ -10,8 +10,8 @@ use fid_geo_cad::{
 
 use fid_geo_nurbs::AnalyticSurface;
 
-use super::edge::{dist, hull, range, resolve, Range, Ranged};
-use super::extent::reach;
+use super::edge::{along, dist, hull, range, resolve, Range, Ranged};
+use super::extent::{indexes, reach, Indexes};
 use super::side::{look, Sides};
 use super::trim::trim;
 use super::{is, omission, surface, Adjustment, AdjustmentCode, BrepError, Cause, Omitted, Run, ShellIn};
@@ -20,6 +20,9 @@ use crate::geom::read::{arg, boolean, get, reference, references};
 use crate::geom::{Approx, Fail, Units};
 use crate::Param;
 
+/// A face whose surface is replaced by one further off than this, in metres, is not one to measure on: more
+/// than a coordinate measuring machine tells \[unverified: a choice of this program\].
+const MAX_APPROX_M: f64 = 2e-6;
 /// Tracked memory of a face, a coedge and an edge.
 const FACE_BYTES: u64 = 2048;
 const COEDGE_BYTES: u64 = 256;
@@ -34,6 +37,7 @@ pub(super) struct Made {
     pub validation: Result<ValidationReport, &'static str>,
     pub extent_m: Option<([f64; 3], [f64; 3])>,
     pub at_least_m: Option<([f64; 3], [f64; 3])>,
+    pub at_most_m: Option<([f64; 3], [f64; 3])>,
     pub blind: Vec<(u64, &'static str)>,
     pub turned: BTreeSet<u64>,
     pub unsure: BTreeSet<u64>,
@@ -402,7 +406,16 @@ impl Work<'_, '_> {
             Err(c) => return Ok(Err((c, surface_n))),
         };
         let opts = &self.run.opts.geometry;
-        let surf = surface::surface(file, surface_n, units, &points, opts, &mut self.run.warnings);
+        let edges = &self.edges;
+        let bound = || {
+            let uses = loops.iter().flat_map(|l| &l.uses);
+            let ranged = uses.filter_map(|u| match edges.get(&u.edge) {
+                Some(Ok(EdgeIn { ranged: Some(r), .. })) => Some(r),
+                _ => None,
+            });
+            ranged.flat_map(|r| along(&r.curve, r.range)).collect()
+        };
+        let surf = surface::surface(file, surface_n, units, &points, &bound, opts, &mut self.run.warnings);
         let made = surf.and_then(|r| {
             let (flipped, approx) = (r.flipped, r.approx);
             Ok((r.definition(surface_n)?, flipped, approx))
@@ -887,48 +900,57 @@ fn build_once(
             return Ok(Err(omitted));
         }
     };
-    let check = |body: &Body| validate(body, tol, None).map_err(|e| e.code());
-    let mut validation = check(&body);
-    // What the validation could not trim: an apex or a pole that the digits of the file put a
-    // little aside, or an edge off its surface.
-    let mut failed: BTreeSet<usize> = validation
-        .iter()
-        .flat_map(|v| v.defects.iter())
-        .filter_map(|d| match d {
+    let opts = work.run.opts.clone();
+    let check =
+        |body: &Body| if opts.check { validate(body, tol, None).map_err(|e| e.code()) } else { Err("not_checked") };
+    // A comparison trims within its own tolerance, which is closer than that of the file.
+    let mut pcurves = derive_pcurves(&body, DEFAULT_TOL_M);
+    work.run.step(entity, 0)?;
+    // What is not trimmed by that: an apex or a pole that the digits of the file put a little aside, or an
+    // edge off its surface.
+    let mut failed: BTreeSet<usize> =
+        pcurves.iter().flat_map(|p| p.curves.iter().enumerate()).filter(|(_, c)| c.is_err()).map(|(i, _)| i).collect();
+    let mut validation = Err("not_checked");
+    for _ in 0..2 {
+        if !failed.is_empty() {
+            let before = cut.len();
+            trims(&mut work, &plan, |i, _| failed.contains(&i), &mut cut)?;
+            if cut.len() > before {
+                if let Ok(b) = plan.builder(id, &work, &cut, &mut Vec::new()).build() {
+                    body = b;
+                    pcurves = derive_pcurves(&body, DEFAULT_TOL_M);
+                }
+            }
+        }
+        validation = check(&body);
+        // What fails only within the tolerance of the file.
+        let more = validation.iter().flat_map(|v| v.defects.iter()).filter_map(|d| match d {
             Defect::PcurveFailed { coedge, .. } => match body.lookup(coedge) {
                 Some(EntityIx::Coedge(c)) => Some(c.index()),
                 _ => None,
             },
             _ => None,
-        })
-        .collect();
-    // A comparison trims within its own tolerance, which is closer than that of the file.
-    let derive = |body: &Body| derive_pcurves(body, DEFAULT_TOL_M);
-    let mut pcurves = derive(&body);
-    work.run.step(entity, 0)?;
-    failed.extend(pcurves.iter().flat_map(|p| p.curves.iter().enumerate()).filter(|(_, c)| c.is_err()).map(|(i, _)| i));
-    if !failed.is_empty() {
-        let before = cut.len();
-        trims(&mut work, &plan, |i, _| failed.contains(&i), &mut cut)?;
-        if cut.len() > before {
-            if let Ok(b) = plan.builder(id, &work, &cut, &mut Vec::new()).build() {
-                body = b;
-                validation = check(&body);
-                pcurves = derive(&body);
-            }
+        });
+        failed = more.filter(|c| !failed.contains(c)).collect();
+        if failed.is_empty() {
+            break;
         }
     }
     let mut sides = Sides::default();
-    let (mut extent_m, mut at_least_m) = (None, None);
+    let (mut extent_m, mut at_least_m, mut at_most_m) = (None, None, None);
     if let Ok(pcurves) = &pcurves {
-        let first = shells.first().map(|s| s.entity) == plan.shells.first().map(|s| s.0);
-        let outer = if solid { usize::from(first) } else { plan.shells.len() };
-        if let Some((known, at_most)) = reach(&body, pcurves) {
-            let trimmed = work.notes.iter().filter(|a| a.code == AdjustmentCode::TrimmedAtTolerance);
-            let off = trimmed.filter_map(|a| a.value).fold(0.0, |m, v| if v > m { v } else { m });
-            sides = look(work.run, &body, pcurves, at_most, outer, entity, off)?;
-            extent_m = (known == at_most).then_some(known);
+        let indexes = if opts.check { indexes(&body, pcurves) } else { Indexes::new() };
+        if let Some((known, at_most)) = reach(&body, &indexes) {
+            if opts.check {
+                let first = shells.first().map(|s| s.entity) == plan.shells.first().map(|s| s.0);
+                let outer = if solid { usize::from(first) } else { plan.shells.len() };
+                let trimmed = work.notes.iter().filter(|a| a.code == AdjustmentCode::TrimmedAtTolerance);
+                let off = trimmed.filter_map(|a| a.value).fold(0.0, |m, v| if v > m { v } else { m });
+                sides = look(work.run, &body, pcurves, at_most, outer, entity, indexes, off)?;
+                extent_m = (known == at_most).then_some(known);
+            }
             at_least_m = Some(known);
+            at_most_m = Some(at_most);
         }
     }
     let shell_at = |place: &usize| plan.shells.get(*place).map(|s| s.0);
@@ -950,7 +972,12 @@ fn build_once(
     notes.sort_by_key(|a| (a.code, a.entity));
     notes.dedup();
     let approximations = work.approximations;
-    let blind = sides.blind;
+    let mut blind = sides.blind;
+    let far =
+        approximations.iter().filter(|(_, a)| a.max_dev_m > MAX_APPROX_M).map(|(&n, _)| (n, "approximated_too_far"));
+    blind.extend(far);
+    blind.sort_unstable();
+    blind.dedup_by_key(|b| b.0);
     let made = Made {
         body,
         faces,
@@ -960,6 +987,7 @@ fn build_once(
         validation,
         extent_m,
         at_least_m,
+        at_most_m,
         blind,
         turned,
         unsure: sides.unsure,

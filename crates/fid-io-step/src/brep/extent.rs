@@ -8,10 +8,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::BTreeMap;
 
-use fid_geo_cad::{
-    classify_uv, Body, CurveDef, CurveParams, EdgeIx, EntityIx, FaceIx, Pcurves, SurfaceDef, TrimClass, TrimIndex,
-    DEFAULT_TOL_M,
-};
+use fid_geo_cad::{inside_uv, Body, CurveDef, CurveParams, EdgeIx, EntityIx, FaceIx, Pcurves, SurfaceDef, TrimIndex};
 use fid_geo_nurbs::{AnalyticSurface, Curve, NurbsCurve, NurbsSurface, Surface};
 
 /// Samples per knot span of a curve and per direction of a surface.
@@ -46,15 +43,28 @@ impl Extent {
 /// `(min, max)` in metres. `None` when nothing could be evaluated, or when a face whose boundary is not
 /// known could reach further than all that is known.
 pub fn extent(body: &Body, pcurves: &Pcurves) -> Option<Corners> {
-    let (known, at_most) = reach(body, pcurves)?;
+    let (known, at_most) = reach(body, &indexes(body, pcurves))?;
     (known == at_most).then_some(known)
+}
+
+/// The trimming of the faces of a body.
+pub(super) type Indexes = BTreeMap<FaceIx, TrimIndex>;
+
+pub(super) fn indexes(body: &Body, pcurves: &Pcurves) -> Indexes {
+    let ix = body.faces().iter().filter_map(|f| match body.lookup(f.id()) {
+        Some(EntityIx::Face(ix)) => Some(ix),
+        _ => None,
+    });
+    ix.filter_map(|ix| Some((ix, TrimIndex::build(body, pcurves, ix).ok()?))).collect()
 }
 
 /// The smallest and the largest coordinates.
 pub type Corners = ([f64; 3], [f64; 3]);
 
 /// The box around what is known of a body, and the one around all that could belong to it.
-pub(super) fn reach(body: &Body, pcurves: &Pcurves) -> Option<(Corners, Corners)> {
+///
+/// `indexes` has the trimming of the faces; one that is not there counts as not known.
+pub(super) fn reach(body: &Body, indexes: &Indexes) -> Option<(Corners, Corners)> {
     let mut out = Extent { lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3] };
     for v in body.vertices() {
         out.add(v.point());
@@ -71,11 +81,11 @@ pub(super) fn reach(body: &Body, pcurves: &Pcurves) -> Option<(Corners, Corners)
     let mut doubt = Vec::new();
     for f in body.faces().iter().filter(|f| round(f.surface())) {
         let Some(EntityIx::Face(ix)) = body.lookup(f.id()) else { continue };
-        let index = TrimIndex::build(body, pcurves, ix).ok().filter(|i| i.undecidable().is_none());
+        let index = indexes.get(&ix).filter(|i| i.undecidable().is_none());
         if index.is_none() && !whole(body, ix) {
             unknown.push(f.surface());
         } else {
-            face(index.as_ref(), f.surface(), &mut out, &mut doubt);
+            face(index, f.surface(), &mut out, &mut doubt);
         }
     }
     let known = (out.lo, out.hi);
@@ -186,7 +196,7 @@ fn face(index: Option<&TrimIndex>, s: &SurfaceDef, out: &mut Extent, doubt: &mut
         }
     }
     let inside = |u: f64, v: f64| match index {
-        Some(i) => classify_uv(i, u, v, DEFAULT_TOL_M).ok().map(|c| c != TrimClass::Outside),
+        Some(i) => inside_uv(i, u, v).ok(),
         None => Some(true),
     };
     if let Some(a) = s.as_analytic() {

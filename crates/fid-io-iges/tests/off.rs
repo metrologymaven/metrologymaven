@@ -25,6 +25,10 @@ fn id(n: u64) -> [u8; 16] {
 
 /// The bodies of a file, and the number and distance of its warning `edges_off_surface`.
 fn read(path: &Path) -> (Vec<StepBody>, Option<Vec<f64>>) {
+    read_for(path, "edges_off_surface")
+}
+
+fn read_for(path: &Path, code: &str) -> (Vec<StepBody>, Option<Vec<f64>>) {
     let bytes = std::fs::read(path).unwrap();
     let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
     if path.extension().unwrap() == "stp" {
@@ -36,7 +40,7 @@ fn read(path: &Path) -> (Vec<StepBody>, Option<Vec<f64>>) {
     let f = fid_io_iges::parse(&bytes).unwrap();
     let b = build(&f, &EntOptions::default(), &|n| id(u64::from(n)), &mut budget, &|| false).unwrap();
     assert!(b.left_out.is_empty(), "{path:?}: {:?}", b.left_out);
-    let off = b.warnings.iter().find(|w| w.code == "edges_off_surface").map(|w| w.values.clone());
+    let off = b.warnings.iter().find(|w| w.code == code).map(|w| w.values.clone());
     (b.bodies.into_iter().map(|b| b.built).collect(), off)
 }
 
@@ -184,4 +188,57 @@ fn a_size_that_is_not_known_is_not_told() {
         }
     }
     assert!(unknown > 0);
+}
+
+/// IO.CAD.IGES.ENT REQ-017 and IO.CAD.STEP.GEOM REQ-004, -006: an offset surface is replaced by one within a
+/// tenth of a micrometre where it can be, and where it folds the face is none to measure on, with a word.
+#[test]
+fn offset_surfaces_are_close_or_named() {
+    let dir = folder().join("../offset");
+    let truth = fid_canon::parse(&std::fs::read(dir.join("truth.json")).unwrap()).unwrap();
+    for kind in ["stp", "igs"] {
+        let (bodies, warned) = read_for(&dir.join(format!("sheet_2.{kind}")), "approximated");
+        let [b] = &bodies[..] else { panic!("{kind}") };
+        assert_eq!((b.kind, warned), (BodyKind::Solid, None), "{kind}");
+        assert!(b.blind.is_empty());
+        let [a] = b.approximations.values().collect::<Vec<_>>()[..] else { panic!("{kind}") };
+        assert!(a.max_dev_m <= 1e-7, "{:e}", a.max_dev_m);
+        let target = BodyTarget::new(&b.body, FrameRef::from_bytes([3; 16])).unwrap();
+        let options = ProjectionOptions { max_distance: Some(2e-3), subset: None, direction: None };
+        for p in list(at(&truth, "sheet_2")) {
+            let v: Vec<f64> = list(p).iter().map(|x| num(x) * 1e-3).collect();
+            let Ok(Projection::Hit(h)) = target.project([v[0], v[1], v[2]], &options) else { panic!("{kind} {v:?}") };
+            let d: f64 = Option::from(h.signed_distance).unwrap();
+            assert!((d - v[3]).abs() < 3e-7, "{kind} {v:?}: {d:e}");
+        }
+    }
+    // The base with one inner control point far away: it folds, and its normal turns round. The boundary stays.
+    let text = std::fs::read_to_string(dir.join("sheet_2.stp")).unwrap().replace(['\n', '\r'], "");
+    let mut records: Vec<String> = text.split(';').map(String::from).collect();
+    let refs = |r: &str| -> Vec<String> {
+        r.split('#').skip(1).map(|n| n.chars().take_while(char::is_ascii_digit).collect()).collect()
+    };
+    let find = |records: &[String], n: &str| records.iter().position(|r| r.starts_with(&format!("#{n} ="))).unwrap();
+    let base = refs(records.iter().find(|r| r.contains("OFFSET_SURFACE")).unwrap())[1].clone();
+    let points = refs(&records[find(&records, &base)]);
+    let far = find(&records, &points[points.len() / 2]);
+    let end = records[far].rfind("))").unwrap();
+    let start = records[far].rfind("(").unwrap() + 1;
+    records[far].replace_range(start..end, "-60.,90.,0.");
+    let f = fid_io_step::parse(records.join(";\n").as_bytes()).unwrap();
+    let h = resolve_header(&f, &HeaderOptions::default()).unwrap();
+    let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+    let b = build_bodies(&f, &h, &BrepOptions::default(), &id, &mut budget, &|| false).unwrap();
+    let (n, a) = b.bodies[0].approximations.iter().next().unwrap();
+    assert!(a.max_dev_m > 2e-6, "{:e}", a.max_dev_m);
+    assert!(b.bodies[0].blind.contains(&(*n, "approximated_too_far")), "{:?}", b.bodies[0].blind);
+    // What is above the tolerance is said in IGES too.
+    let mut options = EntOptions::default();
+    options.brep.geometry.max_approx_samples = 120_000;
+    let f = fid_io_iges::parse(&std::fs::read(dir.join("sheet_2.igs")).unwrap()).unwrap();
+    let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+    let b = build(&f, &options, &|n| id(u64::from(n)), &mut budget, &|| false).unwrap();
+    let most = b.bodies[0].built.approximations.values().next().unwrap().max_dev_m;
+    let said = b.warnings.iter().find(|w| w.code == "approximated").map(|w| w.values.clone());
+    assert_eq!(said, Some(vec![1.0, most]));
 }
