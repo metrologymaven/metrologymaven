@@ -57,6 +57,10 @@ impl Client {
     fn without_handshake(base: &Path, args: &[&str]) -> Client {
         let options = options(args);
         let host = agent(base, &options.agent_name);
+        Client::over(host, options)
+    }
+
+    fn over(host: InProcessHost, options: Options) -> Client {
         let (input, to) = std::io::pipe().unwrap();
         let (from, mut output) = std::io::pipe().unwrap();
         let (input, stop) = stoppable(input).unwrap();
@@ -612,5 +616,62 @@ fn a_brief_comes_back_marked() {
     assert!(marked(&brief["goal"]) && marked(&brief["model"]), "{brief:?}");
     let CValue::Arr(steps) = &brief["rationale"] else { panic!() };
     assert!(!steps.is_empty() && steps.iter().all(marked), "{steps:?}");
+    c.end().unwrap();
+}
+
+/// AUTO.RUN.PLAY.ANSWER AC-5 over the protocol: an agent brings a program, tries it out, gets what the program asks
+/// with unit and limits, and has the result with its answer.
+#[test]
+fn an_agent_runs_a_program_that_asks() {
+    let base = temp_dir("mcp-program");
+    min_project(&base);
+    let step = "0190d000-0000-7000-8000-000000000101";
+    let program = format!(
+        r#"{{"format":"fid-program","format_version":1,"program_id":"0190d000-0000-7000-8000-000000000100",
+        "meta":{{"title":"Gap"}},"params":[],"subroutines":[],"variables":[],"main":[
+          {{"kind":"operator","step_id":"{step}","descriptor":{{"format":"operator-v1","prompt":"Read the gap.","fields":[
+            {{"name":"gap","response":"quantity","quantity_kind":"length","unit":"mm","rules":{{"min":"18","max":"22"}}}}]}}}},
+          {{"kind":"invoke","step_id":"0190d000-0000-7000-8000-000000000102","command":"project.create_group","major":1,
+            "args":{{"name":{{"literal":"measured"}}}}}}]}}"#
+    );
+    let input = base.join("in");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::write(input.join("gap.json"), program).unwrap();
+    let row = |id: &str, kind: &str, path: &Path| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(&path.to_string_lossy()))])
+    };
+    let roots = CValue::Arr(vec![row("projects", "export", &base), row("in", "import", &input)]);
+    let roots = fid_bus::policy::fs::Roots::from_value(&roots).unwrap();
+    let whole = Composition::workspace().unwrap();
+    let host = InProcessHost::with_agent(plain_host(), "claude", roots, whole).unwrap();
+    let args = ["--headless", "--project", "root:projects/min.fid", "--agent-name", "claude"];
+    let mut c = Client::over(host, options(&args));
+    c.ask("initialize", r#"{"clientInfo":{"name":"claude","version":"1"}}"#);
+    c.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    let value = |e: Envelope, path: &[&str]| {
+        assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{e:?}");
+        text_at(e.result.as_ref().unwrap(), path)
+            .or_else(|| text_at(e.result.as_ref().unwrap(), &[path, &["text"]].concat()))
+            .unwrap_or_else(|| panic!("{path:?}: {e:?}"))
+    };
+    let made = c.run("program.import_draft@1", r#"{"source":"root:in/gap.json"}"#);
+    let id = value(made, &["program_id"]);
+    let ran = c.run("program.run@1", &format!(r#"{{"program":"{id}","trial":true}}"#));
+    assert_eq!(value(ran.clone(), &["going", "question", "prompt"]), "Read the gap.");
+    // The words of the program's author are marked as such, and what to do next is the product's own.
+    let result = ran.result.clone().unwrap();
+    assert!(text_at(&result, &["going", "question", "prompt", "text"]).is_some(), "{result:?}");
+    assert!(text_at(&result, &["going", "next"]).unwrap().contains("program.answer_step"), "{result:?}");
+    let run = value(ran, &["run_id"]);
+    let answer = |v: &str| {
+        let gap = format!(r#"{{"gap":{{"unit":"mm","value":"{v}"}}}}"#);
+        format!(r#"{{"answer":{gap},"iteration_path":[],"run":"{run}","step_id":"{step}"}}"#)
+    };
+    assert!(message(&c.run("program.answer_step@1", &answer("99"))).contains("above_max"));
+    let state = c.run("program.get_run_state@1", &format!(r#"{{"run":"{run}"}}"#));
+    assert_eq!(value(state, &["state"]), "running");
+    assert_eq!(value(c.run("program.answer_step@1", &answer("20.0")), &["result", "outcome"]), "succeeded");
+    let state = c.run("program.get_run_state@1", &format!(r#"{{"run":"{run}"}}"#));
+    assert_eq!(value(state, &["state"]), "succeeded");
     c.end().unwrap();
 }

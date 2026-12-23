@@ -47,6 +47,8 @@ What an operator (and any other client) sees and controls of a running program b
 - **REQ-AUTO.RUN.PLAY.STATE-004** If a principal other than the run's own principal, and not human, requests pause or resume, then the command shall refuse with `not_own_run`.
 - **REQ-AUTO.RUN.PLAY.STATE-005** If a paused run is cancelled, then it shall end `cancelled` without running another step.
 - **REQ-AUTO.RUN.PLAY.STATE-006** After an application restart, `program.get_run_state@1` for a run interrupted mid-way shall report the last committed step from the run branch, so that a client can show where the run stopped.
+- **REQ-AUTO.RUN.PLAY.STATE-007** While a run that an agent started is going on, the call that started it, `program.get_run_state@1` and `program.answer_step@1` shall answer after 20 s at the latest with the step, the count of steps and the question the run waits with ([D-099](../../../../../decisions/D-099-one-stage-per-program-run.md), consequences).
+- **REQ-AUTO.RUN.PLAY.STATE-008** When `program.cancel_run@1` is sent for a run that is going on in the session, the run shall end `cancelled` before its next step, and if no run is going on, then the command shall refuse with `not_running`.
 
 ## Acceptance criteria
 
@@ -56,6 +58,8 @@ What an operator (and any other client) sees and controls of a running program b
 - **AC-4** (error path) Given a run started by human H, when an agent principal sends `program.pause_run@1`, then `not_own_run`.
 - **AC-5** Given a paused run, when its job is cancelled, then it ends `cancelled` and step 4 never runs.
 - **AC-6** Given a run killed by the test harness after step 5 and the app restarted, then `get_run_state` reports state `failed` with reason `interrupted` and last committed step 5 with its entry hash.
+- **AC-7** Given a program with an operator step that an agent runs through the MCP server, then the answer of `program.run@1` holds the question with unit and limits; a command for anything else is refused with `run_going`; after `program.answer_step@1` the result of the run is returned.
+- **AC-8** Given a run that waits with a question, when `program.cancel_run@1` is sent or the session ends, then the outcome `cancelled` is written.
 
 ## Design
 

@@ -25,17 +25,17 @@ pub const CANCEL_RUN: &str = "program.cancel_run@1";
 
 /// The JSON Schema of [`going`].
 pub(crate) const GOING: &str = r#"{"type":["object","null"],"additionalProperties":false,"required":["next","question","row","run_id","step","steps","title"],"description":"Only while the run has not ended: how far it is, and what it asks.","properties":{
-  "next":{"type":"string","description":"What to do now."},
+  "next":{"x-untrusted":false,"type":"string","description":"What to do now."},
   "question":{"type":["object","null"],"additionalProperties":false,"required":["fields","image","iteration_path","prompt","step_id","warning"],"description":"What the run asks before it goes on.","properties":{
    "fields":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","required","type"],"properties":{
-    "choices":{"type":"array","items":{"type":"string"}},"default":{},"kind":{"type":"string","description":"The kind of quantity."},"label":{"type":"string"},"max":{"type":"string"},"max_length":{"type":"integer"},"min":{"type":"string"},"name":{"type":"string"},"required":{"type":"boolean"},"type":{"type":"string"},"unit":{"type":"string","description":"The unit in which a quantity is given, and min and max are."}}}},
+    "choices":{"type":"array","items":{"type":"string"}},"default":{},"kind":{"x-untrusted":false,"type":"string","description":"The kind of quantity."},"label":{"type":"string"},"max":{"x-untrusted":false,"type":"string"},"max_length":{"type":"integer"},"min":{"x-untrusted":false,"type":"string"},"name":{"type":"string"},"required":{"type":"boolean"},"type":{"x-untrusted":false,"type":"string"},"unit":{"x-untrusted":false,"type":"string","description":"The unit in which a quantity is given, and min and max are."}}}},
    "image":{"type":["string","null"],"description":"A picture that shows what is meant, as a handle."},
-   "iteration_path":{"type":"array","items":{"type":"integer"}},"prompt":{"type":"string"},"step_id":{"type":"string"},
+   "iteration_path":{"type":"array","items":{"type":"integer"}},"prompt":{"type":"string"},"step_id":{"x-untrusted":false,"type":"string"},
    "warning":{"type":["string","null"],"description":"What can hurt somebody at this step."}}},
   "row":{"type":["integer","null"],"description":"The row of the batch that runs, from 1."},
-  "run_id":{"type":"string"},
+  "run_id":{"x-untrusted":false,"type":"string"},
   "step":{"type":["integer","null"],"description":"The place of the step that runs, from 1."},"steps":{"type":"integer","description":"How many steps the program has. A loop repeats some, a condition leaves some out."},
-  "title":{"type":["string","null"]}}}"#;
+  "title":{"x-untrusted":false,"type":["string","null"]}}}"#;
 
 /// The JSON Schema of the member `result` of a command that carries a run on to its end.
 pub(crate) const ENDED: &str = r#"{"type":["object","null"],"description":"Once the run or batch has ended: the result of the command that started it."}"#;
@@ -44,7 +44,8 @@ const DEF: &str = r#"{
  "id":"program.cancel_run","major":1,"title":"Cancel run",
  "description":"Ends the program run that is going on in this session, before its next step. What it did stays on its branch, with the outcome cancelled. A batch ends with it and can be resumed.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["run"],"properties":{
-  "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The run, by its run_id."}}},
+  "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The run, by its run_id."}},
+  "examples":[{"run":"0193a5b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"}]},
  "result_schema":{"type":"object","additionalProperties":false,"required":["run"],"properties":{"going":{GOING},"result":{ENDED},"run":{"type":"string"}}},
  "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":[],"algorithms":[],"exposure":["cli","gui","mcp"],

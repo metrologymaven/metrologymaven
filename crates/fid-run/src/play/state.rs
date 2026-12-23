@@ -56,7 +56,7 @@ pub(crate) fn command_defs() -> Result<Vec<CommandDef>, DefError> {
  "result_schema":{{"type":"object","additionalProperties":false,"required":["last_committed",{RUN_KEYS}],"properties":{{
   "last_committed":{{"type":["object","null"],"additionalProperties":false,"required":["command","entry","iteration_path","step"],"properties":{{
    "command":{{"type":"string"}},"entry":{{"type":"string"}},"iteration_path":{{"type":["array","null"],"items":{{"type":"integer"}}}},"step":{{"type":["string","null"]}}}}}},
-  "going":{{GOING}},"whereabouts":{{"type":"string","description":"Where the results are, and how they get into main."}},
+  "going":{{GOING}},"whereabouts":{{"x-untrusted":false,"type":"string","description":"Where the results are, and how they get into main."}},
   {RUN}}}}},{REST}}}"#
     );
     let list = format!(

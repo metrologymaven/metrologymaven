@@ -85,7 +85,7 @@ const RUN_DEF: &str = r#"{
   "steps_run":{"type":"integer","minimum":0},
   "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}},
   "warnings":{WARN},
-  "whereabouts":{"type":"string","description":"Where the results are, and how they get into main."}}},
+  "whereabouts":{"x-untrusted":false,"type":"string","description":"Where the results are, and how they get into main."}}},
  "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","gui","mcp"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
