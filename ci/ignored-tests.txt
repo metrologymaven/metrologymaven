@@ -3,7 +3,8 @@
 #
 #   <weekly|normal|never> | <file> | <test> | <what it takes, or why it never runs by itself>
 #
-# weekly: tools/slow_tests.py runs it in a release build on Linux, 30 minutes at most (.github/workflows/slow-tests.yml).
+# weekly: meant for a weekly run: tools/slow_tests.py runs it in a release build on Linux, 30 minutes at most. So far
+# .github/workflows/slow-tests.yml is only started by hand.
 # normal: every ordinary run includes it, only one system does not.
 # Sorted by file and test. A time or a memory is that of a machine with 4 cores.
 weekly | crates/fid-align-solve/tests/bfit_bench.rs | every_case_is_recovered_point_to_plane | 16 s

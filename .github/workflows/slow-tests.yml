@@ -1,9 +1,7 @@
 name: slow-tests
 # The tests with #[ignore] that can run on a machine of GitHub (ci/ignored-tests.txt, `weekly`), in a release build.
-# Once a week on the default branch, and by hand before a release. Not on pushes or pull requests, and not required.
+# Started by hand, before a release at the latest. A weekly run is proposed to the owner and not set up.
 on:
-  schedule:
-    - cron: "23 2 * * 0"
   workflow_dispatch:
 permissions:
   contents: read
