@@ -1253,6 +1253,41 @@ fn the_realistic_look_keeps_the_colours_and_names_itself() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// The shadow below the part: where nobody chooses, a part alone has one and a comparison has none (the test above).
+/// A choice always counts, and the picture says the shadow whenever it has one. The measuring look never has it.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_part_alone_has_a_shadow_unless_it_is_chosen_away() {
+    let base = temp_dir("capture-shadow");
+    let dir = new_project(&base);
+    let shot = |look: &str, chosen: Option<bool>| {
+        let mut p = shot("fit:isometric", 640., 480.);
+        let V::Obj(o) = &mut p else { panic!() };
+        o.insert("look".into(), text(look));
+        o.extend(chosen.map(|c| ("contact_shadow".to_owned(), V::Bool(c))));
+        let e = send(&mut session(&base, None), SHOT, p);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let m = manifest(&dir, &e);
+        let says = m.get("facts").is_some_and(|f| words(f).iter().any(|w| w.contains("below the part")));
+        (says, text_at(e.result.as_ref().unwrap(), &["image_digest"]).unwrap())
+    };
+    let [silent, on, off] = [None, Some(true), Some(false)].map(|c| shot("realistic", c));
+    assert_eq!((silent.0, on.0, off.0), (true, true, false));
+    assert!(silent.1 == on.1 && on.1 != off.1);
+    assert!(!shot("measuring", None).0);
+    // A film of the same part.
+    let film = |more: &[(&str, V)]| {
+        let more = [&[("look", text("realistic"))], more].concat();
+        let e = send(&mut session(&base, None), RENDER, turntable(2., &more));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        manifest(&dir, &e)["frames"].clone()
+    };
+    let (silent, on, off) =
+        (film(&[]), film(&[("contact_shadow", V::Bool(true))]), film(&[("contact_shadow", V::Bool(false))]));
+    assert!(silent == on && on != off);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// What cannot be is refused before anything is drawn.
 #[test]
 fn a_realistic_picture_has_to_have_room_for_its_words() {

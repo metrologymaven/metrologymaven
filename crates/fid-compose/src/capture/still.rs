@@ -41,7 +41,7 @@ impl Screenshot {
             supersample: args.count("supersample")?.unwrap_or(1),
             look: args.look()?,
             hollows: HOLLOWS,
-            contact_shadow: args.contact_shadow()?,
+            contact_shadow: args.contact_shadow(false)?,
         };
         let all_colours = args.all_colours(format.look)?;
         let none = BTreeMap::new();
@@ -62,6 +62,7 @@ impl Screenshot {
         }
         let mut view = self.0.view(name, &store, std::slice::from_ref(&subject), size, false)?;
         format.background = super::background(args.text("background")?, subject.mapped)?;
+        format.contact_shadow = args.contact_shadow(subject.mapped)?;
         if format.look == Look::Realistic {
             subject.realistic_in(std::slice::from_ref(&view), &format)?;
         }

@@ -130,7 +130,8 @@ fn look() -> [(&'static str, V); 3] {
             field(
                 "boolean",
                 "With look realistic: a faint shadow on the background under the part. It is not in the data, and the \
-                 picture says so. None from below, over a transparent background or where a part is cut.",
+                 picture says so. Default: on for a part alone, off where deviations are shown. None from below, \
+                 over a transparent background or where a part is cut.",
             ),
         ),
     ]

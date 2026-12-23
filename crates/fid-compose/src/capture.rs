@@ -181,10 +181,13 @@ impl<'a> Args<'a> {
             Some(_) => Err(bad("InvalidParams")),
         }
     }
-    fn contact_shadow(&self) -> Result<bool, BusError> {
-        match (self.flag("contact_shadow")?, self.look()?) {
-            (true, Look::Measuring) => Err(bad("contact_shadow needs look realistic")),
-            (on, _) => Ok(on),
+    /// Whether the realistic look has a shadow below the part. Where nobody chooses, a part alone has one, and
+    /// beside the values of a comparison nothing is added.
+    fn contact_shadow(&self, mapped: bool) -> Result<bool, BusError> {
+        let chosen = self.0.contains_key("contact_shadow").then(|| self.flag("contact_shadow")).transpose()?;
+        match (chosen, self.look()?) {
+            (Some(true), Look::Measuring) => Err(bad("contact_shadow needs look realistic")),
+            (chosen, look) => Ok(chosen.unwrap_or(look == Look::Realistic && !mapped)),
         }
     }
     /// Whether the realistic look has all colours of the key, and no metal within the middle band.
@@ -990,7 +993,7 @@ impl Animation {
             supersample: args.count("supersample")?.unwrap_or(1),
             look: args.look()?,
             hollows: HOLLOWS,
-            contact_shadow: args.contact_shadow()?,
+            contact_shadow: args.contact_shadow(false)?,
         };
         let all_colours = args.all_colours(format.look)?;
         if !size.iter().all(|v| shot::SIDE_PX.contains(v)) {
@@ -1081,6 +1084,8 @@ impl Animation {
             }
         };
         format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
+        // The same in the whole film, also when only one of its parts is compared.
+        format.contact_shadow = args.contact_shadow(parts.iter().any(|p| p.mapped))?;
         if format.look == Look::Realistic {
             for (i, part) in parts.iter_mut().enumerate() {
                 let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
