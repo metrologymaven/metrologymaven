@@ -953,6 +953,13 @@ impl Animation {
                 anim::path(&views, each.unwrap_or(2), around).map_err(Refusal::from)?
             }
         };
+        format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
+        if format.look == Look::Realistic {
+            for (i, part) in parts.iter_mut().enumerate() {
+                let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
+                part.realistic_in(cameras.get(begin(i)..end).unwrap_or_default(), &format)?;
+            }
+        }
         let named = match &path {
             None => !framed,
             Some(names) => names.iter().any(|n| !n.starts_with("fit:")),
@@ -961,13 +968,6 @@ impl Animation {
             for (i, part) in parts.iter_mut().enumerate() {
                 let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
                 part.look_behind_panel(cameras.get(begin(i)..end).unwrap_or_default())?;
-            }
-        }
-        format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
-        if format.look == Look::Realistic {
-            for (i, part) in parts.iter_mut().enumerate() {
-                let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
-                part.realistic_in(cameras.get(begin(i)..end).unwrap_or_default(), &format)?;
             }
         }
         for (part, view) in parts.iter().flat_map(|p| cameras.first().map(|v| (p, v))) {
