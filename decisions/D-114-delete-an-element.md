@@ -70,7 +70,7 @@ Space is not freed. That and the erasing of personal data belong to retention, w
 - An element that is current only in another stage blocks too, and the refusal names the stage.
 - An agent's branch with a fit on points that were deleted on the main branch is not promoted.
 - After the deletion the journal verifies, and an older state still shows the element and its value.
-- A dry run of a refused list names the list that would work.
+- A dry run of a refused list names the list that would work. (Built as: the refusal has it, up to 20 IDs, and the read `project.show_uses@1` has all of it, because a dry run on the bus answers with events only.)
 - One of fifty imported results: without a reason it is refused; with one it is deleted, and the summary, the capability and the report of the data set say that 1 result was deleted. An undo takes that sentence away again.
 - A result in a saved data set and on a dashboard: both are named, in the refusal and in the dry run.
 

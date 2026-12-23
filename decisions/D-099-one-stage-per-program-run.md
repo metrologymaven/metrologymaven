@@ -68,6 +68,7 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `align.list_alignments`, `align.list_frames` | List what every part has | No |
 | `doctor.run_check`, `doctor.show_report`, `rdl.run_suite` | Examine this computer or this build and not a part | No |
 | `accept.show_study`, `accept.evaluate_gate`, `stats.query_results`, `view.list_views`, `view.list_proposals`, `view.show_proposal` | Collect over the project or over projects | No |
+| `project.delete_element`, `project.show_uses` | Take elements out of every stage; look for what needs them in every stage | No |
 | `project.show_dependencies`, `project.set_recompute_mode` | Follow the inputs through every stage; set how the whole project is recomputed | No |
 | `geo.set_transform` | Moves a frame, and with it what every part has in it | No |
 | `geo.create_selection`, `geo.resolve_selection` | Name points by their numbers, or by a view on the recorded part | No; a query finds them anew |

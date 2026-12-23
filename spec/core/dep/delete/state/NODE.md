@@ -55,7 +55,7 @@ One event takes elements out of everything that is folded from the journal, and 
 
 ## Design
 
-- **Data structures:** `ElementsDeleted { "ids": [sorted], "reason": text or null }`; `Tree::deleted(): &BTreeSet<Uuid>`.
+- **Data structures:** `ElementsDeleted { "elements", "scans", "selections": lists of IDs, "reason": text or null }`, one list for each layer that folds it; `Tree::deleted()` has each deleted element, as it was, with the reason.
 - **Algorithm:** the tree takes the elements out, with a rollback like every other event, and lowers the count of data in the default stage; creation takes an ID out of the set of deleted ones. The geometry drops placement, edges, states, selections and queries. Scan results are folded in the order of the entries: what is deleted is marked and dropped at the end unless it was made again. An alignment looks its recorded input up by digest when the tree has no such element.
 - **Errors:** `not_found`, `schema`; a broken entry stops the opening.
 - **Determinism:** D0.
@@ -68,7 +68,7 @@ None; the tests make projects.
 
 ## Build prompt
 
-> In `fid-project`, add the core event `ElementsDeleted` with `ids` (sorted, unique, at most 10,000) and `reason`, with rollback, and the set of deleted IDs. In `fid-geo-cmd`, take the same IDs out of placement, edges, states, selections, queries and entities. In `fid-compose`, add the event to the lists of events of the tree and the geometry, fold deletions of scan results in the order of the entries, and let `inspection::elements` load a recorded input by its digest when the element is gone. Tests: AC-1..AC-6. Constraints: CONSTITUTION §8 (no panic), D0; an event that no fold knows must be refused and not skipped.
+> In `fid-project`, add the core event `ElementsDeleted` with the lists `elements`, `scans` and `selections` (no ID twice, at most 10,000 each) and `reason`, with rollback, and the deleted elements. In `fid-geo-cmd`, take the same IDs out of placement, edges, states, selections, queries and entities. In `fid-compose`, add the event to the lists of events of the tree and the geometry, fold deletions of scan results in the order of the entries, and let `inspection::elements` load a recorded input by its digest when the element is gone. Tests: AC-1..AC-6. Constraints: CONSTITUTION §8 (no panic), D0.
 
 ## Open questions
 
