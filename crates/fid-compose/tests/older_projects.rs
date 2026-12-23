@@ -271,6 +271,7 @@ fn what_is_computed_differently_now_has_a_way_forward() {
             assert!(why.contains("Run that command again to replace them, and then make again what was"), "{why}");
         } else {
             assert!(why.contains("gives new results, and the old ones stay in the list"), "{why}");
+            assert!(why.contains("until project delete-element --ids takes them out"), "{why}");
         }
         let label = command == "compare.point_add_label@1";
         assert!(!label || why.contains(&format!("they were made from {field} as it was recorded")), "{why}");
@@ -285,6 +286,10 @@ fn what_is_computed_differently_now_has_a_way_forward() {
     let V::Obj(list) = &list else { panic!() };
     let made = items(&list["scan_results"], "results").iter().map(|r| text(r, "made_by"));
     assert_eq!(made.filter(|by| by == "compare.point_add_label@1").count(), 2);
+    // And what cannot be read any more goes as the sentence says.
+    let gone: Vec<String> = after.iter().map(|r| r[1].clone()).collect();
+    pc.done(PROJECT, &["project", "delete-element", "--ids", &gone.join(",")]);
+    assert!(lost(&pc).is_empty(), "{:?}", lost(&pc));
 }
 
 /// Of places that are evaluated differently now the sentence gives the names and the command, and that helps.

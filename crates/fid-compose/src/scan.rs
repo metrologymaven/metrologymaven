@@ -370,8 +370,8 @@ fn unread(command: &str, made: &[Uuid], from: Option<&Uuid>, e: HandlerError) ->
         return format!(
             "the results {ids} of {command} cannot be read: they were made from {from} as it was recorded, and that \
              cannot be computed so any more. Run the command of {from} again if you have not yet, then this one: it \
-             gives new results, and the old ones stay in the list as not readable. The rest of the project is not \
-             affected."
+             gives new results, and the old ones stay in the list as not readable until project delete-element --ids \
+             takes them out. The rest of the project is not affected."
         );
     }
     format!(
