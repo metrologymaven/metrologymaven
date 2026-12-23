@@ -364,27 +364,36 @@ impl fmt::Debug for InProcessHost {
     }
 }
 
+/// The shipped composition.
+fn shipped() -> Result<Composition, HostError> {
+    Composition::workspace().map_err(|e| HostError::bus(&e))
+}
+
 impl InProcessHost {
     /// The host of this process (REQ-007, REQ-008, REQ-016): the OS user of the process, the
     /// provider [`PRESENCE_PROVIDERS`] lists for the platform (none today), the shipped
     /// [`Composition`], the approved roots of the settings, and one port of `kind` on the
     /// no-project bus, labelled `fid/<process id>`.
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
-        InProcessHost::of_process(kind, None)
+        InProcessHost::of_process(kind, None, shipped()?)
     }
 
     /// The host of a process that serves the agent `client`, as the person who configured it named
     /// it: [`InProcessHost::for_process`] with an `mcp` port whose commits go to
     /// `agent/<client>/<n>` (CORE.BUS.ROUTE).
     pub fn for_agent(client: &str) -> Result<InProcessHost, HostError> {
-        InProcessHost::of_process(PortKind::Mcp, Some(client))
+        InProcessHost::for_agent_over(client, shipped()?)
     }
 
-    fn of_process(kind: PortKind, agent: Option<&str>) -> Result<InProcessHost, HostError> {
+    /// [`InProcessHost::for_agent`] over a composition that is made already.
+    pub(crate) fn for_agent_over(client: &str, composition: Composition) -> Result<InProcessHost, HostError> {
+        InProcessHost::of_process(PortKind::Mcp, Some(client), composition)
+    }
+
+    fn of_process(kind: PortKind, agent: Option<&str>, composition: Composition) -> Result<InProcessHost, HostError> {
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
-        let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
         let mut session = InProcessHost::build(Arc::new(host), kind, agent, roots_from_settings(), composition)?;
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);

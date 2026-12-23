@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::{HostError, HostTransport, InProcessHost, ProjectRef};
+use crate::{Composition, HostError, HostTransport, InProcessHost, ProjectRef};
 
 /// The help text of `fid mcp`.
 pub const HELP: &str = "\
@@ -269,11 +269,14 @@ fn action_of(user: Result<FileStore, String>, machine: Result<FileStore, String>
 
 fn serve(args: &[String]) -> Result<(), ModeFailure> {
     let options = Options { watch: ClientWatch::stdout(), ..Options::parse(args)? };
+    let target = app_target();
+    // The two long parts of the start need nothing of each other. The host is made ahead only where no app can be used.
+    let ahead = (options.headless || target.is_none()).then(|| std::thread::spawn(Composition::workspace));
     let surface = served_surface()?;
     crate::leftover::check();
     // A usage error is reported before an app or a project is looked for.
     surface.profile(options.server.as_deref())?;
-    let mut probe = AppProbe(app_target(), &surface);
+    let mut probe = AppProbe(target, &surface);
     let choice = resolve_mode(&options, &mut probe, configured_action, &NoLauncher, Limits::default())?;
     let (mode, reason) = choice.describe();
     let _ = writeln!(std::io::stderr(), "fid mcp: {mode} mode ({reason})");
@@ -293,7 +296,13 @@ fn serve(args: &[String]) -> Result<(), ModeFailure> {
     match choice {
         ModeChoice::Bridge { app, reason } => bridge::run(app, &surface, &options, reason, input, &mut stdout),
         ModeChoice::Headless { reason } => {
-            let host = InProcessHost::for_agent(&options.agent_name).map_err(|e| failure(&e))?;
+            let made = match ahead.map(std::thread::JoinHandle::join) {
+                Some(Ok(made)) => made,
+                Some(Err(_)) => return Err(io(&"the composition of the program panicked")),
+                None => Composition::workspace(),
+            };
+            let made = made.map_err(|e| failure(&HostError::bus(&e)))?;
+            let host = InProcessHost::for_agent_over(&options.agent_name, made).map_err(|e| failure(&e))?;
             headless::run(AgentHost::new(host), &surface, &options, reason, input, &mut stdout)
         }
     }
