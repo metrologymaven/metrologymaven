@@ -409,9 +409,23 @@ pub(super) fn is_size(text: &str) -> bool {
         && matches!(read(text), Some(Unit::Size(_)))
 }
 
-/// Whether two units measure the same in another size, so that one could be taken for the other: mm and inch, N and kN.
-pub(super) fn differs(a: &str, b: &str) -> bool {
-    matches!((read(a), read(b)), (Some(Unit::Size(a)), Some(Unit::Size(b))) if a.of == b.of && !a.same(b))
+/// A unit that was read once, to be held against many.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Known(Unit);
+
+impl Known {
+    pub(super) fn read(text: &str) -> Option<Known> {
+        read(text).map(Known)
+    }
+
+    /// Whether both measure the same in another size, so that one could be taken for the other: mm and inch, N and kN.
+    pub(super) fn differs(&self, other: &Known) -> bool {
+        matches!((&self.0, &other.0), (Unit::Size(a), Unit::Size(b)) if a.of == b.of && !a.same(*b))
+    }
+
+    pub(super) fn is(&self, other: &Known) -> bool {
+        one(&self.0, &other.0)
+    }
 }
 
 /// How numbers in one unit go with a row in another one.

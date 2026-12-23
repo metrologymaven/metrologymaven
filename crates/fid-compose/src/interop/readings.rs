@@ -108,7 +108,8 @@ pub(super) fn with_command<'a>(
     let fits = |other: &[(&'static str, &str)]| {
         other == said || of_folder && keys(other) == keys(&said) && !keys(other).contains(&"unit".to_owned())
     };
-    if messages.any(|other| words(other).is_some_and(|other| !fits(&other))) {
+    // One of them asks something that no parameter answers: a command for the others would answer it, too.
+    if messages.any(|other| words(other).is_none_or(|other| !fits(&other))) {
         return message;
     }
     for (_, value) in said.iter_mut().filter(|(key, _)| of_folder && *key == "limit_unit") {
@@ -123,7 +124,7 @@ pub(super) fn with_command<'a>(
     let next = format!("If that is right: {line} (as a call: {})", members.join(", "));
     // An answer holds 2000 characters, and the command is what a person needs of a long one.
     if message.chars().count() + next.chars().count() < 1900 {
-        return format!("{message}. {next}");
+        return format!("{}. {next}", message.trim_end_matches('.'));
     }
     let (code, text) = message.split_once(' ').unwrap_or((&message, ""));
     format!("{code} {next}. {text}")

@@ -3,7 +3,9 @@ use crate::trans::model::{SourceRow, SourceStatus};
 use crate::{
     csv::{
         headings::{self, canonical},
-        limit_unit::{named_in, Asked, Headings, Judged as Judging, Mention, RowSays, Value, ANOTHER, VALUES},
+        limit_unit::{
+            is_unit_cell, Asked, Headings, Judged as Judging, Mention, Mentions, RowSays, Value, ANOTHER, VALUES,
+        },
         limits::{self, Judged},
         map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
         out,
@@ -54,8 +56,6 @@ pub struct Plan {
 }
 /// Names that can be angles and are named one by one.
 const MAX_ANGLES: usize = 10;
-/// Units beside the headings that are looked at.
-const MAX_MENTIONS: usize = 200;
 /// Rows that an answer shows first.
 const SHOWN: usize = 3;
 /// The map of a user says which line end the file has.
@@ -548,12 +548,10 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let found = reading.map(|reading| reading.found(&rows)).transpose()?;
     let map = map.or(found.as_ref().map(|f| &f.map)).ok_or("colmap_required")?;
     let before = found.as_ref().map_or(0, |f| f.before);
-    let of_line = |line: usize, text: &str| {
-        let place = format!("line {line}");
-        named_in(text).into_iter().map(move |unit| Mention::new(&unit, &place))
-    };
-    let above = rows.iter().take(before).flat_map(|row| row.cells.values().map(move |cell| (row.line, cell)));
-    let mut beside: Vec<Mention> = above.flat_map(|(line, cell)| of_line(line, cell)).take(MAX_MENTIONS).collect();
+    let mut beside = Mentions::default();
+    for row in rows.iter().take(before) {
+        row.cells.values().for_each(|cell| beside.add(cell, || format!("line {}", row.line)));
+    }
     let unit_above = found.is_some() && headings::unit_above(rows.get(..before).unwrap_or_default()).is_some();
     if let (Some(reading), Some(found)) = (reading, &found) {
         if let Some(why) =
@@ -615,13 +613,18 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let is_value = |cell: &str| {
         cell.trim().trim_start_matches(['+', '-', '\'', '.', ',']).starts_with(|c: char| c.is_ascii_digit())
     };
+    let numbers: Vec<usize> =
+        slots.iter().filter(|(c, _)| c.field.field_type() == FieldType::Decimal).map(|(_, i)| *i).collect();
     for row in rows.iter().filter(|row| !row.cells.get(&value_at).is_some_and(|cell| is_value(cell))) {
-        let cells = row.cells.iter().filter(|(i, _)| Some(**i) != unit_at);
-        let room = MAX_MENTIONS.saturating_sub(beside.len());
-        beside.extend(cells.flat_map(|(_, cell)| of_line(row.line, cell)).take(room));
-        if room == 0 {
-            break;
+        // The unit of a row whose value cannot be read is that of this row. A line without any number is a remark.
+        let is_row = numbers.iter().any(|i| row.cells.get(i).is_some_and(|cell| is_value(cell)));
+        for (_, cell) in row.cells.iter().filter(|(i, _)| !is_row || Some(**i) != unit_at) {
+            beside.add(cell, || format!("line {}", row.line));
         }
+    }
+    // `Name (limits um)`.
+    for (_, i) in slots.iter().filter(|(c, i)| c.field.field_type() != FieldType::Decimal && Some(*i) != unit_at) {
+        beside.add(header(*i).unwrap_or_default(), || format!("the heading {:?}", shown(*i)));
     }
     // A column of units that is not read can be that of the limits.
     let mut unread_cells: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
@@ -630,9 +633,9 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     }
     unread_cells.retain(|i, cells| {
         states_units(header(*i), cells.iter().copied())
-            || cells.iter().all(|cell| units::is_size(cell) || units::says_none(cell))
+            || cells.iter().all(|cell| is_unit_cell(cell) || units::says_none(cell))
             || header(*i).is_some_and(|h| states_units(Some(h), ["mm"].into_iter()))
-                && cells.iter().any(|c| units::is_size(c))
+                && cells.iter().any(|c| is_unit_cell(c))
     });
     let unit_columns: Vec<(usize, String)> =
         unread_cells.keys().map(|i| (*i, format!("the column {:?}", shown(*i)))).collect();
@@ -1049,7 +1052,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             let unit = stated.or(of_table_too).or(input.unit.filter(|_| !no_unit));
             let row_mentions: Vec<Mention> = unit_columns
                 .iter()
-                .filter_map(|(i, place)| Some((row.cells.get(i).filter(|cell| units::is_size(cell))?, place)))
+                .filter_map(|(i, place)| Some((row.cells.get(i).filter(|cell| is_unit_cell(cell))?, place)))
                 .map(|(cell, place)| Mention::new(cell, place))
                 .collect();
             let row_says = RowSays {

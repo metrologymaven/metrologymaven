@@ -225,19 +225,22 @@ fn a_line_above_the_table_holds_for_every_reading() {
             vec!["Bore", "5.1", "1", "10", "OK"],
         ]
     };
-    let expected = [INSIDE[0], INSIDE[1], INSIDE[2], INSIDE[3], INSIDE[4], INSIDE[4]];
+    // `Units: Hundertstel` says that the numbers are no millimetres.
+    let expected = [INSIDE[0], INSIDE[1], INSIDE[2], INSIDE[3], INSIDE[4], "refused"];
     for make in [text as fn(&[Vec<&str>]) -> Vec<u8>, book] {
         let reading =
             |unit| csv::import(&make(&table(unit)), None, None, false, &input).unwrap().shown.unwrap().reading;
         for (unit, expected) in UNITS.into_iter().zip(expected) {
             let bytes = make(&table(unit));
             assert_eq!(said(csv::import(&bytes, None, None, false, &input)), expected, "{unit}");
-            assert_eq!(said(csv::read(&bytes, csv::How::Reading(&reading(unit)), None, false, &input)), expected);
+            if expected != "refused" {
+                assert_eq!(said(csv::read(&bytes, csv::How::Reading(&reading(unit)), None, false, &input)), expected);
+            }
             // That of the table in mm, for every table with these headings.
             let any = Reading { file: None, ..reading("mm") };
             let got = said(csv::read(&bytes, csv::How::Reading(&any), None, false, &input));
             // A line that names no unit says nothing, and the reading says mm.
-            let want = if ["mm", "", "Hundertstel"].contains(&unit) { INSIDE[0] } else { "refused" };
+            let want = if ["mm", ""].contains(&unit) { INSIDE[0] } else { "refused" };
             assert_eq!(got, want, "{unit}");
         }
     }

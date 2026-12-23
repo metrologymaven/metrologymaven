@@ -609,3 +609,68 @@ fn a_unit_anywhere_is_held_against_the_rows() {
     is("MN", said(by_map(&force("MN", "mN"), &later)), "limit_unit_unknown");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The third round: many lines, headings that name another size, and measurements that are no units.
+#[test]
+fn what_names_a_unit_is_counted_once_and_a_measurement_is_none() {
+    let mut wrong = Vec::new();
+    let mut is = |what: &str, got: String, want: &str| {
+        if got != want {
+            wrong.push(format!("{what:?}: {got}, not {want}"));
+        }
+    };
+    let shown = |text: &str, input: &Input<'_>| csv::import(text.as_bytes(), None, None, false, input);
+    let mapped = |text: &str, input: &Input<'_>| csv::import(text.as_bytes(), Some(&map()), None, false, input);
+    let table = |above: &str, below: &str| {
+        format!("{above}Characteristic;Actual;Unit;LSL;USL;Status\nBore;5.1;mm;1;10;OK\n{below}")
+    };
+    // The last of many lines, and more units than are kept.
+    is(
+        "many lines",
+        said(shown(&table("", &format!("{}Limits: um\n", "Note: all in mm\n".repeat(300))), &input())),
+        "limit_unit_unknown",
+    );
+    let forces: String =
+        (1..150).map(|i| format!("Load in 1/{i} N{}", if i % 15 == 14 { "\n" } else { ";" })).collect::<String>()
+            + "\n";
+    // Rows as wide as the headings, or the comma between the columns would be in doubt.
+    let wide = "Characteristic;Actual;Unit;LSL;USL;Status;a;b;c;d;e;f;g;h;i\nBore;5.1;mm;1;10;OK\n";
+    is("many units", said(shown(&format!("{forces}{wide}"), &input())), "limit_unit_unknown");
+    // A line without a number has its unit in any column.
+    let text = table("", "Limits;;um;;;\n");
+    is("remark", said(csv::import(text.as_bytes(), Some(&map()), None, true, &input())), "limit_unit_unknown");
+    // A heading that names another size holds against the unit that is given for the rows, and no command is offered.
+    let given = Input { unit: Some("mm"), ..input() };
+    for (head, unit) in [("USL (\u{b5}m abs)", "mm"), ("USL [1/100 mm]", "mm"), ("USL [MN]", "mN")] {
+        let text = format!("Characteristic;Actual;Unit;LSL;{head};Status\nBore;5.1;{unit};1;10;OK\n");
+        is(
+            head,
+            said(mapped(&text, &Input { unit: given.unit.filter(|given| *given == unit), ..input() })),
+            "limit_unit_unknown",
+        );
+        let error = mapped(&text, &input()).err().unwrap();
+        assert!(
+            !error.column.contains(fid_io_res::exchange::SAY) && error.column.contains("--limit-unit row"),
+            "{error:?}"
+        );
+    }
+    is(
+        "no other size",
+        said(mapped("Characteristic;Actual;Unit;LSL;USL (max);Status\nB;5.1;mm;1;10;OK\n", &given)),
+        JUDGED,
+    );
+    for above in
+        ["Limits in Hundertstel\n", "Limits in Hundertstel mm\n", "Limits_um\n", "Limits 'um'\n", "Limits in <um>\n"]
+    {
+        is(above, said(shown(&table(above, ""), &input())), "limit_unit_unknown");
+    }
+    // Harmless.
+    for above in ["MPE_E = 0.9 + L/350 um\n", "Probe 3 um\n", "Stylus ruby 3 mm x 50 mm\n"] {
+        is(above, said(shown(&table(above, ""), &input())), JUDGED);
+    }
+    for cell in ["0.1 mm", "3 um", "-0.02 mm"] {
+        let text = format!("Characteristic;Actual;Unit;LSL;USL;Deviation;Status\nBore;5.1;mm;1;10;{cell};OK\n");
+        is(cell, said(shown(&text, &input())), JUDGED);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
