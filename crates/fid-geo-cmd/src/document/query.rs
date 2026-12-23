@@ -664,6 +664,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     );
     let CValue::Obj(mut made) = made else { return Ok(Vec::new()) };
     made.insert("$defs".to_string(), obj([("expression", query_schema())]));
+    let mm = |s: &str| obj([("text", text(s)), ("unit", text("mm"))]);
+    let sphere = obj([("centre", CValue::Arr(vec![mm("10"), mm("0"), mm("2.5")])), ("radius", mm("5"))]);
+    let asked = obj([("domain", text("triangles")), ("v", CValue::Num(1.0)), ("where", obj([("in_sphere", sphere)]))]);
+    let example = obj([("query", asked), ("target", text("0193f0b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b"))]);
+    made.insert("examples".to_string(), CValue::Arr(vec![example]));
     let again = object(
         &["selection"],
         obj([
@@ -675,6 +680,12 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             ("target", entity("Another element of the same kind, such as the next part; the same one if omitted.")),
         ]),
     );
+    let CValue::Obj(mut again) = again else { return Ok(Vec::new()) };
+    let example = obj([
+        ("selection", text("0193f0b0-1c2d-7e3f-8a4b-5c6d7e8f9a0c")),
+        ("target", text("0193f0b0-1c2d-7e3f-8a4b-5c6d7e8f9a0d")),
+    ]);
+    again.insert("examples".to_string(), CValue::Arr(vec![example]));
     let result = || {
         object(
             &["count", "domain", "index_digest", "query_digest", "selection", "target", "target_digest"],
@@ -707,7 +718,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             "W2",
             "head_move",
             &[SELECTION_CREATED],
-            again,
+            CValue::Obj(again),
             result(),
         )?,
     ])

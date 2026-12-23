@@ -55,6 +55,13 @@ fn uses(description: &str) -> CValue {
     list(one, MAX_NAMED_USES, description)
 }
 
+/// `params` with an example, which the help shows.
+fn with_example(params: CValue, example: CValue) -> CValue {
+    let CValue::Obj(mut o) = params else { return params };
+    o.insert("examples".to_owned(), CValue::Arr(vec![example]));
+    CValue::Obj(o)
+}
+
 fn ids_param(description: &str) -> CValue {
     let id = obj([
         ("type", text("string")),
@@ -111,6 +118,7 @@ fn def(spec: Spec) -> Result<CommandDef, DefError> {
 
 /// The two definitions: the deletion, and the read.
 pub fn command_defs() -> Result<[CommandDef; 2], DefError> {
+    let ids = || ("ids", CValue::Arr(vec![text("0193f0b0-1c2d-7e3f-8a4b-5c6d7e8f9a0b")]));
     let reason = obj([
         ("type", text("string")),
         ("minLength", CValue::Num(1.0)),
@@ -143,7 +151,10 @@ pub fn command_defs() -> Result<[CommandDef; 2], DefError> {
             title: "Delete elements",
             description: "Takes elements out of the current state, in every stage. Refused while something else \
                           needs one. The history keeps them, and an undo brings them back.",
-            params: object(&["ids"], obj([("ids", ids_param(what)), ("reason", reason)])),
+            params: with_example(
+                object(&["ids"], obj([("ids", ids_param(what)), ("reason", reason)])),
+                obj([ids(), ("reason", text("measured twice"))]),
+            ),
             result: object(&["deleted", "ids", "note"], deleted),
             writes: true,
         })?,
@@ -151,7 +162,10 @@ pub fn command_defs() -> Result<[CommandDef; 2], DefError> {
             id: SHOW_USES,
             title: "Show what needs an element",
             description: "What would be in the way of deleting these elements, and the list that can be deleted.",
-            params: object(&["ids"], obj([("ids", ids_param("The elements that are asked about."))])),
+            params: with_example(
+                object(&["ids"], obj([("ids", ids_param("The elements that are asked about."))])),
+                obj([ids()]),
+            ),
             result: object(&["note", "outdated", "total", "uses", "would_work"], shown),
             writes: false,
         })?,
