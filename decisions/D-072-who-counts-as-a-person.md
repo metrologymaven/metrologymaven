@@ -248,3 +248,11 @@ A yes to these three alone is useful: a person can adopt the work of an agent th
 If accepted: change CONSTITUTION §3, `CORE.BUS.PRIN` and `CORE.JRN.BR.PROMO`, add one leaf for each platform under `PLAT`, and try each on a real computer, once with a person and once with an agent that has a shell and tries to get past it.
 
 **Checked and not checked.** Read in excerpts: Microsoft's pages on [UserConsentVerifier](https://learn.microsoft.com/en-us/uwp/api/windows.security.credentials.ui.userconsentverifier) and [IUserConsentVerifierInterop](https://learn.microsoft.com/en-us/windows/win32/api/userconsentverifierinterop/nn-userconsentverifierinterop-iuserconsentverifierinterop) (a window is needed, and Windows build 22000), and [polkit(8)](https://manpages.debian.org/unstable/polkitd/polkit.8.en.html). That neither macOS nor Windows reports the method, and what the hardened runtime protects, was confirmed from Apple's and Microsoft's pages in the review of this proposal. The two-step use of polkit is not checked [unverified]. Nothing was tried on a device.
+
+## Exceptions that came with the settings, the jobs and the governance profile (2026-12-23)
+
+None of them waits for a person; each is listed with its reason in `crates/fid-compose/tests/who_may.rs` or in its node.
+
+- **Settings of the user:** an agent changes the settings of its project only (REQ-CORE.STO.SET-009). A script changes those of the user too. The policy for recordings is read from the settings of the user, among others.
+- **Jobs:** a job is seen and cancelled by whoever started it, and by a person who has confirmed (REQ-CORE.JOB-008). To be opened with the work on jobs of several agents.
+- **`sign.set_profile@1`:** only a person who has confirmed, until the conditions in `TRUST.PROFILE.SELECT` (Open questions) are built.
