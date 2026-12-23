@@ -41,7 +41,7 @@ use fid_report::fmt::{
     LimitSet, LimitUnit, LocaleRules, SiValue, UnitOverride, ValueKind, ValueRecord,
 };
 use fid_report_out::balloon_pack::{check, form3_csv, prepare, BalloonPackError, BalloonPackResult, PackRequest};
-use fid_report_out::{ExportError, ExportSink};
+use fid_report_out::ExportSink;
 use fid_types::Digest;
 
 const STARTER: &str = include_str!("../../../fixtures/rpt/balloon/auto/export/form3-starter.csv");

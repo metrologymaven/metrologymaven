@@ -5,7 +5,7 @@ use fid_canon::CValue;
 use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
 use fid_report::bind::ResolvedReport;
 use fid_report_out::html::{check, html, prepare, HtmlRequest};
-use fid_report_out::{ExportError, ExportSink};
+use fid_report_out::ExportSink;
 use fid_report_pdf::layout::{lay_out, Item, Setup};
 use fid_report_pdf::text::FontSet;
 use std::collections::BTreeSet;

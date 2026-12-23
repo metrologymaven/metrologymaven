@@ -1051,12 +1051,20 @@ fn a_report_has_the_file_name_that_was_asked_for() {
             assert_eq!(code, 0, "{command} {name}: {said:?}");
             assert!(pc.base.join(format!("out/{name}{written}")).is_file(), "{command} {name}");
         }
-        for (name, why) in [("a:b", "the character :"), (" a", "cannot start with a blank"), ("CON", "the name CON")] {
+        for (name, why) in [
+            ("a:b", "the character :"),
+            (" a", "cannot start with a blank"),
+            ("CON", "the name CON"),
+            ("a\u{ff1a}b", "the character \u{ff1a} (U+FF1A)"),
+            ("REPORT~1", "a ~ with a digit"),
+        ] {
             let (code, said) = export(command, option, &format!("{name}{ending}"));
             let said = said.error.map(|e| e.message).unwrap_or_default();
             assert!(code != 0 && said.contains(why), "{command} {name}: {said}");
         }
     }
+    let (code, said) = export("export-pdf", "--name", "Block");
+    assert!(code != 0 && format!("{said:?}").contains("has to end with .pdf"), "{said:?}");
     // The same letters, composed in another way: the file is there already.
     let (code, said) = export("export-pdf", "--name", "Pru\u{308}f block.pdf");
     assert!(code != 0 && format!("{said:?}").contains("report.export_exists"), "{said:?}");

@@ -39,7 +39,7 @@ use fid_report::bind::{
 use fid_report::doc::{show_report, ShowReport};
 use fid_report::fmt::{Catalog, DefaultDecimals};
 use fid_report_out::sheet::{command::ExportResult, csv, xlsx};
-use fid_report_out::{commands, html, pdf, ExportReceipt, ExportSink};
+use fid_report_out::{commands, html, pdf, ExportName, ExportReceipt, ExportSink};
 use fid_report_pdf::layout::{LayoutWarning, Setup};
 use fid_store::Store;
 use fid_types::Digest;
@@ -117,6 +117,25 @@ struct Host {
     namespace: Uuid,
     project: Uuid,
     undo: Arc<dyn UndoSource>,
+}
+
+/// Why the bus refuses the name of a file that an export would take: a character that looks like one that no file name
+/// can have, or what could be the short name of another file.
+fn not_for_every_computer(name: &str) -> Option<String> {
+    if fs::plain_segment(name) {
+        return None;
+    }
+    let strange = name.chars().find(|c| !fs::plain_segment(&format!("-{c}-")));
+    Some(match strange {
+        Some(c) => format!(
+            "a file name cannot have the character {c} (U+{:04X}) in it: it looks like one that no file name can have.",
+            u32::from(c)
+        ),
+        None => {
+            "a file name cannot have a ~ with a digit behind it: Windows shortens the names of other files to that."
+                .to_owned()
+        }
+    })
 }
 
 struct Placed<T, E>(T, fn(T) -> Result<(), E>);
@@ -315,6 +334,17 @@ impl Host {
         let id = given.trim_start_matches("root:").trim_start_matches('/');
         let (root, overwrite) = (format!("root://{id}"), flag(args, "overwrite"));
         let name = text(args, "name").or_else(|_| text(args, "base"))?;
+        let name = match self.def.id.as_str() {
+            "report.export_pdf" => ExportName::ending(name, ".pdf"),
+            "report.export_html" => ExportName::ending(name, ".html"),
+            "report.export_spreadsheet" => ExportName::ending(name, ".xlsx"),
+            _ => ExportName::parse(name),
+        };
+        let name = name.map_err(|e| refused(&report, e))?;
+        let name = name.as_str();
+        if let Some(why) = not_for_every_computer(name) {
+            return Err(bad(format!("report.export_name_invalid: {why}")));
+        }
         // The policy of the bus: the folder is approved for exports and takes this kind of file.
         let first = if self.def.id == trimmed(csv::EXPORT_CSV) { format!("{name}-meta.json") } else { name.to_owned() };
         match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {

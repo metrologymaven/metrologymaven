@@ -4573,7 +4573,8 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
     };
     let hand = [plane(&mut t, "Hand top", &points("20.031")), plane(&mut t, "Hand floor", floor)];
     go(&mut t, "construct.relate_elements@1", &limits("Hand height", [&hand[0], &hand[1]]));
-    let report = text(&go(&mut t, "report.apply_template@1", &[("template", s("tmpl:char-table"))]).1, "report_id");
+    let template = [("template", s("tmpl:char-table")), ("title", s("Block"))];
+    let report = text(&go(&mut t, "report.apply_template@1", &template).1, "report_id");
 
     let step = |n: u32, command: &str, args: &str, bind: &str| {
         let id = written_step(n);
