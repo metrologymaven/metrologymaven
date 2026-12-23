@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fid_geo_cad::{
-    derive_pcurves, validate, Body, BodyBuilder, Curve2, Defect, EntityIx, Sense, SurfaceDef, ValidationReport,
-    DEFAULT_TOL_M,
+    derive_pcurves, validate, Body, BodyBuilder, Curve2, Defect, EntityIx, Sense, SurfaceDef, TopologyId,
+    ValidationReport, DEFAULT_TOL_M,
 };
 
 use fid_geo_nurbs::AnalyticSurface;
@@ -20,6 +20,8 @@ use crate::geom::read::{arg, boolean, get, reference, references};
 use crate::geom::{Approx, Fail, Units};
 use crate::Param;
 
+/// An edge that lies off a face by more than the digits of a file explain, in metres.
+const ASIDE_M: f64 = 1e-6;
 /// A face whose surface is replaced by one further off than this, in metres, is not one to measure on: more
 /// than a coordinate measuring machine tells \[unverified: a choice of this program\].
 const MAX_APPROX_M: f64 = 2e-6;
@@ -838,6 +840,36 @@ fn bounds_turned(
     Ok(Some(made))
 }
 
+/// Faces whose bounds cross once their edges, which lie off them, are trimmed where they lie: a slot that is
+/// narrower than its edges are aside. What is left between such bounds is another face.
+fn crossed(
+    body: &Body,
+    validation: &Result<ValidationReport, &'static str>,
+    notes: &[Adjustment],
+) -> Vec<(u64, &'static str)> {
+    let aside = |a: &&Adjustment| a.code == AdjustmentCode::TrimmedAtTolerance && a.value.is_some_and(|v| v > ASIDE_M);
+    let aside: BTreeSet<String> = notes.iter().filter(aside).map(|a| format!("#{}", a.entity)).collect();
+    let mut out = Vec::new();
+    for d in validation.iter().flat_map(|v| &v.defects) {
+        let Defect::SelfIntersectingLoop { r#loop } = d else { continue };
+        let Some(EntityIx::Loop(l)) = body.lookup(r#loop) else { continue };
+        let Some(face) = body.r#loop(l).and_then(|l| body.face(l.face())) else { continue };
+        let edges = face.loops().iter().filter_map(|&l| body.r#loop(l)).flat_map(|l| l.coedges());
+        let mut edges = edges.filter_map(|&c| body.edge(body.coedge(c)?.edge()));
+        if edges.any(|e| imported(e.id()).is_some_and(|n| aside.contains(n))) {
+            out.extend(imported(face.id()).and_then(|n| Some((n.strip_prefix('#')?.parse().ok()?, "bounds_cross"))));
+        }
+    }
+    out
+}
+
+fn imported(id: &TopologyId) -> Option<&str> {
+    match id {
+        TopologyId::Imported(label) => Some(label.as_str()),
+        _ => None,
+    }
+}
+
 /// A body and what is known of its sides.
 struct Built {
     made: Made,
@@ -976,6 +1008,7 @@ fn build_once(
     let far =
         approximations.iter().filter(|(_, a)| a.max_dev_m > MAX_APPROX_M).map(|(&n, _)| (n, "approximated_too_far"));
     blind.extend(far);
+    blind.extend(crossed(&body, &validation, &notes));
     blind.sort_unstable();
     blind.dedup_by_key(|b| b.0);
     let made = Made {

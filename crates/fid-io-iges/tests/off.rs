@@ -242,3 +242,32 @@ fn offset_surfaces_are_close_or_named() {
     let said = b.warnings.iter().find(|w| w.code == "approximated").map(|w| w.values.clone());
     assert_eq!(said, Some(vec![1.0, most]));
 }
+
+/// IO.CAD.STEP.BREP AC-14: what can be read is, and what cannot be compared with has a name.
+#[test]
+fn parts_of_a_review_come_in_or_are_named() {
+    let one = |name: &str| {
+        let (mut b, _) = read(&folder().join("review").join(name));
+        assert_eq!(b.len(), 1, "{name}");
+        b.remove(0)
+    };
+    let boss = one("boss__0.001.stp");
+    assert_eq!(boss.kind, BodyKind::Solid);
+    assert!(boss.turned.is_empty() && boss.unsure.is_empty() && boss.blind.is_empty() && boss.omitted.is_empty());
+    assert!(boss.adjustments.iter().any(|a| a.code == AdjustmentCode::BoundsTurned));
+    let slot = one("slot__0.01.stp");
+    assert!(!slot.blind.is_empty() && slot.blind.iter().all(|b| b.1 == "bounds_cross"), "{:?}", slot.blind);
+    let wall = one("wall__0.4.stp");
+    let of_defect = |d: &Defect| {
+        let Defect::PcurveFailed { coedge, .. } = d else { return None };
+        let Some(fid_geo_cad::EntityIx::Coedge(c)) = wall.body.lookup(coedge) else { return None };
+        let face = wall.body.r#loop(wall.body.coedge(c)?.r#loop())?.face();
+        wall.body.face(face)?.id().to_string().trim_matches('"').strip_prefix('#')?.parse::<u64>().ok()
+    };
+    let lost: Vec<u64> = wall.validation.as_ref().unwrap().defects.iter().filter_map(of_defect).collect();
+    assert!(lost.len() > 3);
+    assert!(lost.iter().all(|f| wall.blind.contains(&(*f, "boundary_undecided"))), "{lost:?} {:?}", wall.blind);
+    let shim = one("shim__0.stp");
+    let x = shim.extent_m.unwrap().1[0];
+    assert!((x - 20.0199e-3).abs() < 1e-7, "{x}");
+}

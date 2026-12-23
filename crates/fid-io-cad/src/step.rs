@@ -281,6 +281,10 @@ impl Listed<'_> {
                 "surface_unsupported" => {
                     ("face_not_comparable", "the surface has a crease inside, for which there is no closest point yet")
                 }
+                "bounds_cross" => (
+                    "face_inside_undecided",
+                    "its edges lie so far off it that its bounds cross, as with a slot that is narrower than that",
+                ),
                 "approximated_too_far" => (
                     "face_not_comparable",
                     "its surface could only be replaced by one that is too far off to measure on",

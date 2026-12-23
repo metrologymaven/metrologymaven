@@ -213,6 +213,11 @@ pub(super) fn look(
             Some(index) => FaceProjector::with_index(body, ix, index),
             None => FaceProjector::new(body, pcurves, ix),
         };
+        // A point beside the boundary can have an answer though nobody knows what the face is.
+        if made.as_ref().is_ok_and(|to| to.index().undecidable().is_some()) {
+            out.blind.push((n, "boundary_undecided"));
+            continue;
+        }
         let tried = made.and_then(|to| {
             if let Some(p) = probe {
                 to.project(p, FaceQueryOptions::default())?;

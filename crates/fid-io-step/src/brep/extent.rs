@@ -147,38 +147,42 @@ fn spline(n: &NurbsCurve, t0: f64, t1: f64, out: &mut Extent) {
     at.extend(knots.iter().copied().filter(|&k| k > t0 && k < t1));
     at.dedup();
     at.push(t1);
-    let mut best: [[(f64, f64); 2]; 3] = [[(f64::INFINITY, t0), (f64::NEG_INFINITY, t0)]; 3];
+    let mut seen: Vec<(f64, [f64; 3])> = Vec::with_capacity(CURVE_SAMPLES * at.len());
     for w in at.windows(2) {
         let [a, b] = [w[0], w[1]];
         for i in 0..=CURVE_SAMPLES {
             let t = if i == CURVE_SAMPLES { b } else { a + (b - a) * i as f64 / CURVE_SAMPLES as f64 };
             let Ok(d) = n.eval(t, 0) else { continue };
             out.add(d.p);
-            for (k, b) in best.iter_mut().enumerate() {
-                if d.p[k] < b[0].0 {
-                    b[0] = (d.p[k], t);
-                }
-                if d.p[k] > b[1].0 {
-                    b[1] = (d.p[k], t);
-                }
-            }
+            seen.push((t, d.p));
         }
     }
-    for (k, b) in best.iter().enumerate() {
-        for &(_, start) in b {
-            let mut t = start;
-            for _ in 0..STEPS {
-                let Ok(d) = n.eval(t, 2) else { break };
-                out.add(d.p);
-                let (Some(d1), Some(d2)) = (d.d1, d.d2) else { break };
-                if d2[k] == 0.0 {
-                    break;
+    // From every sample that no neighbour passes, and that could reach further than what is known: with an
+    // extreme just before the end of a closed curve the best sample is its beginning.
+    for k in 0..3 {
+        for up in [false, true] {
+            let high = |p: [f64; 3]| if up { p[k] } else { -p[k] };
+            let slack = seen.windows(2).map(|w| (w[0].1[k] - w[1].1[k]).abs()).fold(0.0f64, f64::max);
+            for (i, &(start, p)) in seen.iter().enumerate() {
+                let known = if up { out.hi[k] } else { -out.lo[k] };
+                let beside = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|j| seen.get(j));
+                if high(p) + slack < known || beside.into_iter().any(|q| high(q.1) > high(p)) {
+                    continue;
                 }
-                let next = (t - d1[k] / d2[k]).clamp(t0, t1);
-                if next == t || !next.is_finite() {
-                    break;
+                let mut t = start;
+                for _ in 0..STEPS {
+                    let Ok(d) = n.eval(t, 2) else { break };
+                    out.add(d.p);
+                    let (Some(d1), Some(d2)) = (d.d1, d.d2) else { break };
+                    if d2[k] == 0.0 {
+                        break;
+                    }
+                    let next = (t - d1[k] / d2[k]).clamp(t0, t1);
+                    if next == t || !next.is_finite() {
+                        break;
+                    }
+                    t = next;
                 }
-                t = next;
             }
         }
     }

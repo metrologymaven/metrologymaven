@@ -32,6 +32,8 @@ pub const MAX_TRIM_M: f64 = 2.5e-4;
 /// How much further from the edge than the nearest place its trimming curve may lie, metres: that of
 /// a comparison, and more only where there is no curve with it.
 const TOLS_M: [f64; 5] = [DEFAULT_TOL_M, 1e-5, 3e-5, 1e-4, 2e-4];
+/// Steps along an edge at which its distance from the surface is looked at.
+const LOOKS: usize = 16;
 /// Pieces before any halving, and halvings of one of them.
 const PIECES: usize = 4;
 const MAX_DEPTH: u32 = 10;
@@ -272,7 +274,19 @@ fn bezier(b: &[[f64; 2]; 4], s: f64) -> [f64; 2] {
 /// the two in space, as near to the edge as it can be had. `None` when the edge is farther than
 /// [`MAX_TRIM_M`] from the surface.
 pub(super) fn trim(surface: &SurfaceDef, curve: &CurveDef, range: [f64; 2]) -> Option<(Curve2, f64)> {
-    TOLS_M.iter().find_map(|&tol| within(surface, curve, range, tol, MAX_TRIM_M))
+    let [first, others @ ..] = TOLS_M;
+    if let Some(made) = within(surface, curve, range, first, MAX_TRIM_M) {
+        return Some(made);
+    }
+    // No tolerance helps an edge that is too far off somewhere.
+    let on = Trimmer::new(surface, curve)?;
+    for k in 0..=LOOKS {
+        let t = if k == LOOKS { range[1] } else { range[0] + (range[1] - range[0]) * k as f64 / LOOKS as f64 };
+        if on.global(on.edge(t)?)?.distance > MAX_TRIM_M {
+            return None;
+        }
+    }
+    others.iter().find_map(|&tol| within(surface, curve, range, tol, MAX_TRIM_M))
 }
 
 /// The trimming curve of `curve` over `range` on `surface`, with the largest distance between
