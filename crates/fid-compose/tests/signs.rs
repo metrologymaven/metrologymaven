@@ -13,6 +13,7 @@ const PROJECT: Option<&str> = Some("root:work/signs");
 /// The meshes of the older project.
 const POINT: &str = "6e7f711e-480c-51cb-9d47-33e7cfde0d1d";
 const LOOSE: &str = "207ffbba-0a7c-563a-a567-4b62ea4cae94";
+const REVERSED: &str = "every sign of this result is the opposite of";
 const INSIDE_OUT: &str = "d52a4d3a-4315-517f-8105-cbfec49ba3a2";
 
 fn fixtures(path: &str) -> PathBuf {
@@ -73,12 +74,34 @@ fn a_wrong_sign_of_an_earlier_version_is_told_and_can_be_put_right() {
     let pc = opened("signs-older");
     let old = results(&pc);
     assert_eq!(old.len(), 2);
+    // The one with the block that is inside out keeps its value, and wherever it is shown the sentence is beside it.
+    let list = pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;
+    let rows = format!("{:?}", of(&list, "scan_results"));
+    assert_eq!(rows.matches(REVERSED).count(), 1, "{rows}");
     let lost: Vec<_> = old.iter().filter(|r| !r.1.is_empty()).collect();
     assert_eq!(lost.len(), 1, "{old:?}");
     assert!(lost[0].1.contains("Run that command again"), "{old:?}");
     let bin = |field: &str| pc.done(PROJECT, &["compare", "surface-bin", "--field", field, "--bands", "0mm"]).1;
     let kept = old.iter().find(|r| r.1.is_empty()).unwrap();
-    assert!(!items(&bin(&kept.0), "summary").is_empty());
+    let bins = bin(&kept.0);
+    assert!(!items(&bins, "summary").is_empty() && format!("{bins:?}").contains(REVERSED), "{bins:?}");
+    let search = ["compare", "extreme-search", "--field", &kept.0, "--count", "1", "--separation", "3mm"];
+    let found = pc.done(PROJECT, &search).1;
+    assert!(format!("{found:?}").contains(REVERSED), "{found:?}");
+    let extremes = text(&items(&found, "outputs")[0], "element");
+    let labelled = pc.done(PROJECT, &["compare", "point-add-labels-extremes", "--extremes", &extremes]).1;
+    assert!(format!("{labelled:?}").contains(REVERSED), "{labelled:?}");
+    let made = ["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Signs"];
+    let report = text(&pc.done(PROJECT, &made).1, "report_id");
+    let to = ["--root", "root:work", "--name", "signs.html"];
+    pc.done(PROJECT, &[&["report", "export-html", "--resolved", &report], &to[..]].concat());
+    let page = std::fs::read_to_string(pc.base.join("work/signs.html")).unwrap();
+    assert!(page.contains(REVERSED) && page.contains("wrong if its reference is a body"), "{page}");
+    // What the sentence says to do gives the right sign, and nothing is said of that.
+    let made = pc.done(PROJECT, &["mesh", "invert-normals", "--mesh", INSIDE_OUT]).1;
+    let turned = text(&items(&made, "outputs")[0], "element");
+    let (low, high, attention) = compare(&pc, POINT, &turned, "shortest");
+    assert!(near(low, -50.) && high < -49. && attention.is_empty(), "{low} {high} {attention}");
 
     for method in ["shortest", "normal"] {
         let (low, high, attention) = compare(&pc, POINT, LOOSE, method);
@@ -91,24 +114,47 @@ fn a_wrong_sign_of_an_earlier_version_is_told_and_can_be_put_right() {
     std::fs::remove_dir_all(&pc.base).unwrap();
 }
 
-#[test]
-fn both_files_give_the_right_sign_when_they_are_imported_now() {
-    let pc = opened("signs-now");
+/// A project of this version, without anything in it.
+fn empty(name: &str) -> Computer {
+    let pc = opened(name);
     pc.done(None, &["project", "create-project", "--target", "root:work/new", "--label", "new"]);
     std::fs::remove_dir_all(pc.base.join("work/signs")).unwrap();
     std::fs::rename(pc.base.join("work/new"), pc.base.join("work/signs")).unwrap();
-    let import = |name: &str| {
-        std::fs::copy(fixtures(&format!("io/mesh/tmf/{name}")), pc.base.join("in").join(name)).unwrap();
-        let before = meshes(&pc);
-        let made = pc.done(PROJECT, &["import", "mesh-3mf", "--source", &format!("root:in/{name}")]).1;
-        let id = meshes(&pc).into_iter().find(|id| !before.contains(id)).unwrap();
-        (id, format!("{:?}", of(&made, "warnings")))
-    };
-    let (loose, said) = import("block_loose.3mf");
+    pc
+}
+
+/// The mesh that an import made, and what the import said.
+fn import(pc: &Computer, name: &str, more: &[&str]) -> (String, String) {
+    std::fs::copy(fixtures(&format!("io/mesh/tmf/{name}")), pc.base.join("in").join(name)).unwrap();
+    let before = meshes(pc);
+    let source = format!("root:in/{name}");
+    let made = pc.done(PROJECT, &[&["import", "mesh-3mf", "--source", &source], more].concat()).1;
+    let id = meshes(pc).into_iter().find(|id| !before.contains(id)).unwrap();
+    (id, format!("{:?}", of(&made, "warnings")))
+}
+
+/// Taken as a hollow, the same triangles are right: the point lies outside the material. Nobody is told to turn round
+/// what somebody decided.
+#[test]
+fn a_hollow_that_was_imported_as_one_is_not_called_wrong() {
+    let pc = empty("signs-hollow");
+    let (hollow, _) = import(&pc, "block_inside_out.3mf", &["--flip", "false"]);
+    let (point, _) = import(&pc, "point_inside.3mf", &[]);
+    let (low, high, attention) = compare(&pc, &point, &hollow, "shortest");
+    assert!(near(high, 50.) && low > 49. && attention.is_empty(), "{low} {high} {attention}");
+    let list = pc.done(PROJECT, &["project", "list-elements", "--check-scan-results", "true"]).1;
+    assert!(!format!("{list:?}").contains(REVERSED), "{list:?}");
+    std::fs::remove_dir_all(&pc.base).unwrap();
+}
+
+#[test]
+fn both_files_give_the_right_sign_when_they_are_imported_now() {
+    let pc = empty("signs-now");
+    let (loose, said) = import(&pc, "block_loose.3mf", &[]);
     assert!(!said.contains("mesh_turned"), "{said}");
-    let (turned, said) = import("block_inside_out.3mf");
+    let (turned, said) = import(&pc, "block_inside_out.3mf", &[]);
     assert!(said.contains("mesh_turned"), "{said}");
-    let (point, _) = import("point_inside.3mf");
+    let (point, _) = import(&pc, "point_inside.3mf", &[]);
     for block in [&loose, &turned] {
         for method in ["shortest", "normal"] {
             let (low, high, attention) = compare(&pc, &point, block, method);
