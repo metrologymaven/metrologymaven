@@ -234,7 +234,7 @@ fn not_ok(i: &Value) -> bool {
 
 /// Whether the value is not between its limits, or has none that can be right.
 fn misplaced(i: &Value) -> bool {
-    matches!(i.place, Place::Above | Place::Below | Place::Contradiction)
+    matches!(i.place, Place::Above | Place::Below | Place::Contradiction | Place::OtherKind(_))
 }
 
 /// Whether a person should look at the value first.
@@ -444,6 +444,30 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
         ["has limits that cannot be read", "have limits that cannot be read"],
         &bad,
     );
+    let apart: Vec<&Value> = all.iter().filter(|i| matches!(i.place, Place::OtherKind(_))).collect();
+    if !apart.is_empty() {
+        let [has, them, are] = match apart.len() {
+            1 => ["its limits", "it", "It is only in the tables of the source file and not counted as an outcome"],
+            _ => ["their limits", "them", "They are only in the tables of the source file and not counted as outcomes"],
+        };
+        let names = names(apart.iter().map(|i| (Some(i.name.as_str()), bad(i))), apart.len());
+        lines.push(format!(
+            "{} cannot be compared with {has}, because one is a size and the other a deviation from the nominal, or \
+             nothing shows which it is: {names}.",
+            how_many(apart.len(), lines.is_empty())
+        ));
+        lines.push(format!(
+            "{are}. To compare {them}, write the limits themselves and the measured values into \
+             the file, with the nominals, and import it again."
+        ));
+    }
+    let unconfirmed = all.iter().filter(|i| i.unconfirmed).count();
+    if unconfirmed > 0 {
+        lines.push(format!(
+            "The limits of {} are taken as they stand: nothing in the file confirms that they are of the kind of the value, a size or a deviation.",
+            count(unconfirmed, "value")
+        ));
+    }
     if all.is_empty() && !files.is_empty() {
         lines.push("No value was imported.".to_owned());
     }
@@ -466,8 +490,10 @@ fn first_facts(all: &[Value], files: &[SourceFile]) -> Vec<String> {
         lines.push(format!("{} {are}.", how_many(inside, lines.is_empty())));
     }
     // These are in one of the lines above as well.
-    let hidden: Vec<&Value> =
-        all.iter().filter(|i| !i.shown && i.imported() && i.place != Place::Contradiction).collect();
+    let hidden: Vec<&Value> = all
+        .iter()
+        .filter(|i| !i.shown && i.imported() && !matches!(i.place, Place::Contradiction | Place::OtherKind(_)))
+        .collect();
     if !hidden.is_empty() {
         let what = if hidden.len() == 1 {
             "has a unit or a number that the other tables cannot show, so it is only in the tables of the source \
@@ -721,7 +747,7 @@ pub(super) fn add(
     // What is outside of its limits comes first, so that no number of other words can push it off the page.
     out.sort_by_key(|i| !misplaced(i));
     if !out.is_empty() {
-        let title = "Outside the limits, or with another status than OK in the source file";
+        let title = "Outside the limits, not comparable with them, or with another status than OK in the source file";
         blocks.add_text("out.heading", if imported { title } else { "Outside the limits" })?;
         let (header, rows) = source_table(out.iter().copied().take(MAX_FIRST), stages, false, data);
         blocks.add_table("out", &header, rows)?;
@@ -915,6 +941,7 @@ mod tests {
             measured: None,
             origin: Origin::File(0),
             how: None,
+            unconfirmed: false,
             shown: true,
         }
     }

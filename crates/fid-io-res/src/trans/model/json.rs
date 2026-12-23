@@ -150,6 +150,9 @@ fn as_reported(a: &AsReported) -> CValue {
         ("upper_limit", opt(a.upper_limit.as_ref())),
     ]);
     if let CValue::Obj(fields) = &mut value {
+        if let Some(limits) = a.limits_are {
+            fields.insert("limits_are".into(), s(limits.as_str()));
+        }
         for (key, stated) in [("nominal", &a.nominal), ("measured_at", &a.measured_at)] {
             if let Some(stated) = stated {
                 fields.insert(key.into(), t(stated));

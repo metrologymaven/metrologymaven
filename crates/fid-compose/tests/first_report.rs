@@ -515,6 +515,35 @@ fn a_row_with_contradicting_limits_does_not_stop_the_report() {
     }
 }
 
+/// A size beside allowed deviations is neither inside nor outside in any format, and the page says what to do.
+#[test]
+fn a_size_beside_deviations_is_not_judged() {
+    let pc = Computer::new("other-kind");
+    let rows = [
+        "Bad,300,299.5,-0.01,,mm,OK",
+        "Good,300,300.001,-0.01,0.01,mm,OK",
+        "Delta,300,0.5,,300.01,mm,OK",
+        "Fine,300,300.002,299.99,300.01,mm,OK",
+    ];
+    write_file(&pc, "kinds", &rows.map(str::to_owned));
+    import(&pc, "kinds", &[]);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "kinds") {
+        assert!(shown.contains("not comparable, the limits look"), "{format}: {shown}");
+        assert!(shown.contains("not comparable, the value looks"), "{format}: {shown}");
+        assert!(!shown.contains("above") && !shown.contains("below"), "{format}: {shown}");
+        if matches!(format, "PDF" | "HTML") {
+            for fact in [
+                "3 of 4 values cannot be compared with their limits, because one is a size and the other a deviation \
+                 from the nominal, or nothing shows which it is: Bad, Delta, Good.",
+                "write the limits themselves and the measured values into the file, with the nominals, and import it again.",
+                "1 value is inside its limits.",
+            ] {
+                assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+            }
+        }
+    }
+}
+
 /// A part that its file calls bad never reads as fine, also where there are no limits to compare with.
 #[test]
 fn a_bad_part_without_limits_does_not_read_as_fine() {

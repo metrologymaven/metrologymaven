@@ -52,6 +52,7 @@
 //!   `Deref`, no `Display`; [`SourceText::escaped`] is the only view for people, and the
 //!   canonical JSON writer escapes control characters (RFC 8785).
 
+pub mod compare;
 mod decimal;
 mod json;
 mod rows;
@@ -239,6 +240,9 @@ pub enum NotDecidableReason {
     StatusUnrecognized,
     /// The source says pass but the value lies outside its own limits.
     PassOutsideLimit,
+    /// The source passes a value, and one of value and limits is a size and the other a deviation, or it cannot be
+    /// known ([`compare`]).
+    LimitsNotComparable,
 }
 
 impl NotDecidableReason {
@@ -248,6 +252,7 @@ impl NotDecidableReason {
             NotDecidableReason::NoSourceStatus => "no_source_status",
             NotDecidableReason::StatusUnrecognized => "status_unrecognized",
             NotDecidableReason::PassOutsideLimit => "pass_outside_limit",
+            NotDecidableReason::LimitsNotComparable => "limits_not_comparable",
         }
     }
 }
@@ -283,6 +288,8 @@ pub struct SourceRow {
     pub lower_limit: Option<String>,
     /// Upper limit as the source states it (decimal text, the row's unit).
     pub upper_limit: Option<String>,
+    /// What the limits are, if it is known without the numbers.
+    pub limits_are: Option<compare::LimitsAre>,
     /// When the value was measured, as the source writes it.
     pub measured_at: Option<String>,
     /// The source also holds this value's measured points.
@@ -471,6 +478,8 @@ pub struct AsReported {
     pub nominal: Option<SourceText>,
     pub lower_limit: Option<SourceText>,
     pub upper_limit: Option<SourceText>,
+    /// Absent from the canonical JSON if nothing is known.
+    pub limits_are: Option<compare::LimitsAre>,
     /// Absent from the canonical JSON if the source states none.
     pub measured_at: Option<SourceText>,
 }
@@ -666,6 +675,20 @@ fn key_form(s: &str) -> String {
     s.trim().to_ascii_lowercase()
 }
 
+impl SourceRow {
+    /// What decides whether its value and its limits can be compared.
+    pub(crate) fn numbers(&self) -> compare::Numbers<'_> {
+        compare::Numbers {
+            value: self.value.as_deref().unwrap_or_default(),
+            nominal: self.nominal.as_deref(),
+            lower: self.lower_limit.as_deref(),
+            upper: self.upper_limit.as_deref(),
+            limits_are: self.limits_are,
+            value_calculated: false,
+        }
+    }
+}
+
 fn side_of(value: &Decimal, lower: &Option<String>, upper: &Option<String>) -> Side {
     let parse = |s: &Option<String>| s.as_deref().map(Decimal::parse);
     let (lo, hi) = (parse(lower), parse(upper));
@@ -815,7 +838,8 @@ pub fn transcribe_with_fields(
             dropped.push(drop(DropReason::DuplicateRowKey));
             continue;
         }
-        let side = side_of(&value, &row.lower_limit, &row.upper_limit);
+        let other_kind = compare::mismatch(row.numbers()).is_some();
+        let side = if other_kind { Side::Undecidable } else { side_of(&value, &row.lower_limit, &row.upper_limit) };
         let worded = !blank(&row.status_text);
         let not_decidable = |r| (Outcome::NotDecidable, Some(r));
         let (outcome, reason) = match row.status {
@@ -825,6 +849,7 @@ pub fn transcribe_with_fields(
             }
             SourceStatus::Unrecognized => not_decidable(NotDecidableReason::StatusUnrecognized),
             SourceStatus::Pass if side.is_violation() => not_decidable(NotDecidableReason::PassOutsideLimit),
+            SourceStatus::Pass if other_kind => not_decidable(NotDecidableReason::LimitsNotComparable),
             SourceStatus::Pass => (Outcome::Conforms, None),
             SourceStatus::Fail => (Outcome::Nonconforms, None),
             SourceStatus::Undecided => (Outcome::Indeterminate, None),
@@ -866,6 +891,7 @@ pub fn transcribe_with_fields(
                 nominal: text(&row.nominal),
                 lower_limit: text(&row.lower_limit),
                 upper_limit: text(&row.upper_limit),
+                limits_are: row.limits_are,
                 measured_at: text(&row.measured_at),
             },
         });

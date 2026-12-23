@@ -83,11 +83,18 @@ impl Input<'_> {
         let mut replay = ReplaySource::new(vec![]);
         let existing = Vec::new();
         let ids = IdService::new(self.project, &mut replay, &existing);
-        let transcription = transcribe_with_fields(rows, &source, &ids, raw, skipped).map_err(|e| e.code())?;
+        let table = format == "results_csv";
+        let mut rows = rows.to_vec();
+        // DFQ defines what stands there as limits.
+        for row in rows.iter_mut().filter(|_| !table) {
+            row.limits_are = row.limits_are.or(Some(compare::LimitsAre::Format));
+        }
+        let warnings = compare::warnings(&rows, table);
+        let transcription = transcribe_with_fields(&rows, &source, &ids, raw, skipped).map_err(|e| e.code())?;
         if let Some(drop) = transcription.dropped().first() {
             return Err(Error::malformed(drop.row + 1, drop.reason.as_str()));
         }
-        Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings: vec![], map: None })
+        Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings, map: None })
     }
 }
 pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: String) -> SourceRow {
