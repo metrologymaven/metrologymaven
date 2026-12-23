@@ -66,7 +66,7 @@ case("accepted", env("accepted", job_id="job-7"), 1, human=["accepted", "job-7"]
 case("not_run timeout", env("not_run"), 6, human=["not_run"])
 case("no_reply timeout", env("no_reply"), 7, human=["no_reply"])
 case("request filed", env("request_filed", request_id="req-42"), 8, human=["request_filed", "req-42"])
-# REQ-AUTO.CLI.OUT-005: the report of a replay decides. 9 differs, 10 not everything checked.
+# REQ-AUTO.CLI.OUT-018: the report of a replay decides. 9 differs, 10 not everything checked.
 for name, aggregate, code in [
     ("replay identical", "IDENTICAL", 0),
     ("replay differs", "DIVERGENT", 9),

@@ -371,7 +371,7 @@ fn guided_fixes_preserve_diagnostics_and_use_the_check_status() {
     }
 }
 
-/// REQ-AUTO.CLI.OUT-005: only a replay that checked everything and found it the same is a success.
+/// REQ-AUTO.CLI.OUT-018: only a replay that checked everything and found it the same is a success.
 #[test]
 fn a_replay_report_decides_the_exit_code() {
     let code = |aggregate: &str, trusted_head: &str, signature: &str, cancelled: bool| {
