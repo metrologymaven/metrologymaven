@@ -621,7 +621,7 @@ impl StatusBar {
         self.bump_epoch();
     }
 
-    /// Leaves the fields without a source out of [`StatusBar::render_ui`], for a host whose readers have
+    /// Leaves the fields without a source and the counts of what is drawn whole out of [`StatusBar::render_ui`], for a host whose readers have
     /// no use for them.
     pub fn set_known_only(&mut self, on: bool) {
         self.known_only = on;
@@ -1217,7 +1217,9 @@ impl StatusBar {
                 if all || self.model.tier.is_some() {
                     self.render_tier_widget(ui);
                 }
-                if all || self.valid_counts().is_some() {
+                // A number of triangles tells whoever measures nothing, unless some are missing.
+                let is_reduced = self.valid_counts().is_some_and(|c| c.is_points_reduced() || c.is_triangles_reduced());
+                if all || is_reduced {
                     self.render_counts_widgets(ui);
                 }
                 if all || self.model.recording.active {

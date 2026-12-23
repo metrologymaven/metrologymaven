@@ -194,6 +194,8 @@ fn the_details_name_the_size_and_nothing_that_is_not_known() {
     let line = |ax: &AxTree, key: &str| ax.get_str(&format!("viz.details/{key}")).map(|n| n.name.clone());
     assert_eq!(line(&ax, "size").as_deref(), Some("Size: about 23 x 23 x 2.3 mm (x, y, z)"));
     assert_eq!(line(&ax, "triangles"), None);
+    // How much the renderer drew is nobody's question while nothing is missing.
+    assert!(!ax.iter().any(|n| n.name.contains("drawn: ")));
     let unknown = ["unavailable", "Not recording"];
     assert!(!ax.iter().any(|n| unknown.iter().any(|word| n.name.contains(word))));
     // An imported part has its numbers.
