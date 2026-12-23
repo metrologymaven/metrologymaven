@@ -157,10 +157,12 @@ impl Method {
     }
 
     /// The IDs that fields of earlier versions carry. Most of their values are the same.
-    pub fn earlier(self) -> [&'static str; 2] {
+    pub fn earlier(self) -> [&'static str; 3] {
         match self {
-            Method::Normal => ["scan.cmp_dev.normal@1.0.0", "scan.cmp_dev.normal@1.0.1"],
-            Method::Shortest => ["scan.cmp_dev.shortest@1.0.0", "scan.cmp_dev.shortest@1.0.1"],
+            Method::Normal => ["scan.cmp_dev.normal@1.0.0", "scan.cmp_dev.normal@1.0.1", "scan.cmp_dev.normal@1.0.2"],
+            Method::Shortest => {
+                ["scan.cmp_dev.shortest@1.0.0", "scan.cmp_dev.shortest@1.0.1", "scan.cmp_dev.shortest@1.0.2"]
+            }
         }
     }
 }
