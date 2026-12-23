@@ -121,8 +121,8 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 /// Human-readable rendering of an envelope (REQ-AUTO.CLI.OUT-004). Deterministic (D0).
 ///
 /// Lines: `<command_id>: <outcome>`, then `journal entry: <hash>` when committed,
-/// `error[<code>]: <message>` when failed, `job:` / `request:` when present, one line for each
-/// project that the result is about, and the result as canonical JSON. What a person must not miss in
+/// `error[<code>]: <message>` when failed, `job:` / `request:` when present, the summary of a replay, one line for
+/// each project that the result is about, and the result as canonical JSON. What a person must not miss in
 /// the result follows on lines of its own ([`notices`]). Control characters in text from the bus are
 /// replaced.
 pub fn render_human(env: &Envelope) -> String {
@@ -140,6 +140,9 @@ pub fn render_human(env: &Envelope) -> String {
         s.push_str(&format!("request: {}\n", sanitize(r)));
     }
     if let Some(r) = &env.result {
+        if let Some(CValue::Str(summary)) = replay_summary(r) {
+            s.push_str(&format!("summary: {}\n", sanitize(summary)));
+        }
         for line in project_lines(r) {
             s.push_str(&format!("{}\n", sanitize(&line)));
         }
@@ -149,6 +152,12 @@ pub fn render_human(env: &Envelope) -> String {
         notices(r, &mut s);
     }
     s
+}
+
+/// What a replay report says of its outcome in words. It stands before the report, which is long.
+fn replay_summary(result: &CValue) -> Option<&CValue> {
+    let CValue::Obj(o) = result else { return None };
+    o.get("summary").filter(|_| o.contains_key("aggregate"))
 }
 
 /// The ID, folder and name of the project in a result, or of each one in its list of `projects`. The ID is
@@ -227,4 +236,21 @@ fn sanitize(s: &str) -> String {
     let turns =
         |c| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
     s.chars().map(|c| if c.is_control() || turns(c) { '\u{fffd}' } else { c }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn the_summary_of_a_replay_comes_before_its_report() {
+        let text = |s: &str| CValue::Str(s.to_owned());
+        let of = |members: &[(&str, &str)]| {
+            CValue::Obj(members.iter().map(|(k, v)| ((*k).to_owned(), text(v))).collect::<BTreeMap<_, _>>())
+        };
+        let report = of(&[("aggregate", "NOT_REPLAYABLE"), ("summary", "This program cannot repeat 3 entries")]);
+        assert_eq!(replay_summary(&report), Some(&text("This program cannot repeat 3 entries")));
+        assert_eq!(replay_summary(&of(&[("summary", "of something else")])), None);
+    }
 }

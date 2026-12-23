@@ -38,6 +38,10 @@ const MAX_META_BYTES: u64 = 1 << 20;
 fn table_file(n: usize) -> String {
     format!("-{n:02}.csv")
 }
+/// Whether `ending` is what comes after the base in the name of the file of a table.
+pub fn is_table_ending(ending: &str) -> bool {
+    ending == LEFT_OUT_FILE || (1..=MAX_TABLES).any(|n| ending == table_file(n))
+}
 
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
 const RENDERER: (&str, &str) = ("csv", "1.4.0");

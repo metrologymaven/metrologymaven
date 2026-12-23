@@ -1,8 +1,11 @@
-//! What makes the entry of an exported report differ although nothing speaks against it: the name of a file that was in
-//! the export folder, and another version of the layout of reports.
+//! What makes an entry differ although nothing speaks against it: another form of the scan reports, the name of a file
+//! that was in the export folder, and another version of the layout of reports (`CORE.RPL.EXEC.REPORT` REQ-024 to
+//! REQ-026). Each is an excuse for what it explains and for nothing else in the entry. The caller has seen that the
+//! decisions are the same.
 
 use fid_canon::CValue;
-use fid_report_out::sheet::csv::{EXPORT_CSV, META_FILE};
+use fid_journal::OutputDigest;
+use fid_report_out::sheet::csv::{is_table_ending, EXPORT_CSV, META_FILE};
 use fid_report_out::ExportName;
 
 fn member<'a>(v: &'a CValue, key: &str) -> Option<&'a CValue> {
@@ -56,12 +59,41 @@ fn composed(events: &[CValue]) -> Vec<CValue> {
     events
 }
 
+/// Whether two entries of a scan command differ only in what the form of its reports can change: the results and their
+/// digests, and not what the command was given or what it made.
+pub(super) fn only_the_results(
+    recorded: (Option<&CValue>, &[OutputDigest]),
+    made: (&[CValue], &[OutputDigest]),
+) -> bool {
+    let (Some(CValue::Arr(events)), outputs) = recorded else { return false };
+    let names = |outputs: &[OutputDigest]| outputs.iter().map(|o| o.entity.clone()).collect::<Vec<_>>();
+    let ([was], [is]) = (events.as_slice(), made.0) else { return false };
+    names(outputs) == names(made.1) && without_results(was) == without_results(is)
+}
+
+fn without_results(event: &CValue) -> CValue {
+    let mut event = event.clone();
+    let Some(CValue::Obj(body)) = member_mut(&mut event, "body") else { return event };
+    for key in ["result_digest", "manifest", "blob_refs", crate::scan::POINTS_EVENT] {
+        body.remove(key);
+    }
+    if let Some(CValue::Arr(rows)) = body.get_mut("project_outputs") {
+        for row in rows {
+            if let CValue::Obj(row) = row {
+                row.remove("digest");
+            }
+        }
+    }
+    event
+}
+
 /// Why a difference says nothing, if it is only that an earlier program took the name of a file that was in the export
 /// folder: the replay has another folder.
 pub(super) fn respelled(command: &str, recorded: Option<&CValue>, made: &[CValue]) -> Option<String> {
     let Some(CValue::Arr(recorded)) = recorded else { return None };
     data_of(command, recorded)?;
-    (composed(recorded) == made).then(|| {
+    let composed = composed(recorded);
+    (composed != *recorded && composed == made).then(|| {
         "the export took the name of a file that was in the folder, which is composed in another way than the name it \
          was given, and the entry does not hold what was in the folder"
             .to_owned()
@@ -78,7 +110,8 @@ pub(super) fn other_layout(command: &str, recorded: Option<&CValue>, made: &[CVa
         Some((word(renderer, "id")?, word(renderer, "version")?))
     };
     let ((format, old), (now, new)) = (by(was)?, by(is)?);
-    if format != now || !came_before(old, new) || apart_from_layout(was) != apart_from_layout(is) {
+    let (was_apart, is_apart) = (apart_from_layout(was)?, apart_from_layout(is)?);
+    if format != now || !came_before(old, new) || was_apart != is_apart {
         return None;
     }
     let same = member(was, "report") == member(is, "report");
@@ -110,36 +143,64 @@ fn came_before(old: &str, new: &str) -> bool {
     matches!((middle(old), middle(new)), (Some(old), Some(new)) if old < new)
 }
 
-/// What an export says apart from the report, the version of its layout and what is in its files.
-fn apart_from_layout(data: &CValue) -> CValue {
+/// What an export says apart from the report, the version of its layout and what is in its files. `None` if that is
+/// nothing that an export writes.
+fn apart_from_layout(data: &CValue) -> Option<CValue> {
     let mut data = data.clone();
-    if let CValue::Obj(o) = &mut data {
-        o.remove("report");
-        o.remove("content");
+    let CValue::Obj(o) = &mut data else { return None };
+    o.remove("content");
+    let report = o.remove("report")?;
+    let CValue::Obj(export) = o.get_mut("export")? else { return None };
+    // The export names the report too.
+    if export.remove("report")? != report || !is_digest(&report) {
+        return None;
     }
-    let Some(export) = member_mut(&mut data, "export") else { return data };
-    let tables = word(export, "type") == Some(EXPORT_CSV);
-    if let CValue::Obj(o) = export {
-        o.remove("report");
-        if let Some(CValue::Obj(renderer)) = o.get_mut("renderer") {
-            renderer.remove("version");
+    let tables = export.get("type") == Some(&CValue::Str(EXPORT_CSV.to_owned()));
+    let CValue::Obj(renderer) = export.get_mut("renderer")? else { return None };
+    renderer.remove("version");
+    let CValue::Arr(files) = export.get_mut("files")? else { return None };
+    for file in files.iter_mut() {
+        let CValue::Obj(file) = file else { return None };
+        let size = file.remove("bytes")?;
+        if !is_size(&size) || !is_digest(&file.remove("sha256")?) {
+            return None;
         }
-        if let Some(CValue::Arr(files)) = o.get_mut("files") {
-            for file in files.iter_mut() {
-                // Which tables there are belongs to the layout. The record beside them has the name that was asked for.
-                let table = tables && word(file, "name").is_some_and(|name| !name.ends_with(META_FILE));
-                if let CValue::Obj(file) = file {
-                    file.remove("bytes");
-                    file.remove("sha256");
-                    if table {
-                        file.remove("name");
-                    }
-                }
+    }
+    if tables {
+        // Which tables there are belongs to the layout, but not what their files are called. The record beside them has
+        // the name that was asked for and comes last.
+        let record = files.pop()?;
+        let base = word(&record, "name")?.strip_suffix(META_FILE)?;
+        let mut names = std::collections::BTreeSet::new();
+        for file in files.iter() {
+            let name = word(file, "name")?;
+            let ending = name.strip_prefix(base)?;
+            let members = if let CValue::Obj(o) = file { o.len() } else { 0 };
+            if !is_table_ending(ending)
+                || !names.insert(name)
+                || members != 2
+                || member(file, "root") != member(&record, "root")
+            {
+                return None;
             }
-            files.dedup();
         }
+        *files = vec![record];
     }
-    data
+    Some(data)
+}
+
+fn is_digest(v: &CValue) -> bool {
+    matches!(v, CValue::Str(s) if fid_types::Digest::parse(s).is_ok())
+}
+
+/// A journal that was read holds a number for the size, and a handler an integer.
+fn is_size(v: &CValue) -> bool {
+    match v {
+        CValue::U64(_) => true,
+        CValue::Num(n) => *n >= 0. && n.fract() == 0.,
+        CValue::Str(s) => s.parse::<u64>().is_ok(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

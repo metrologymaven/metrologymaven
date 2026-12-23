@@ -1433,6 +1433,13 @@ fn forge(dir: &Path, like: &VerifiedEntry, change: impl FnOnce(&mut fid_journal:
             replay: Some(Box::new(record_of(like))),
         }),
     };
+    // The command would have read the journal as it is here.
+    let DraftBody::Command(CommandDraft { replay: Some(record), .. }) = &mut draft.body else { panic!() };
+    for o in &mut record.observations {
+        if let (true, ObservedInput::Inline { value, .. }) = (o.kind() == JOURNAL_TAIL, &mut *o) {
+            *value = s(&draft.logical_parent.unwrap().to_string());
+        }
+    }
     change(&mut draft);
     let mut salts = payload.recorded_salts();
     if draft.reason.is_some() {
@@ -1584,6 +1591,15 @@ fn no_file_of_a_project_holds_the_folders_of_a_person() {
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
+fn command_of(draft: &mut fid_journal::EntryDraft) -> &mut fid_journal::CommandDraft {
+    let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
+    c
+}
+
+fn forged_output() -> fid_journal::OutputDigest {
+    fid_journal::OutputDigest { entity: Some("forged".into()), digest: fid_canon::Digest([7; 32]) }
+}
+
 /// The body of the first event of a draft.
 fn event_body(draft: &mut fid_journal::EntryDraft) -> &mut BTreeMap<String, CValue> {
     let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
@@ -1618,6 +1634,17 @@ fn outcomes(base: &Path) -> Vec<(String, String)> {
     let has = |outcome: &str| all.iter().any(|(o, _)| o == outcome);
     let whole = ["DIVERGENT", "NOT_REPLAYABLE"].into_iter().find(|o| has(o)).unwrap_or("IDENTICAL");
     assert_eq!(text_at(&report, &["aggregate"]).unwrap(), whole);
+    // Who sees no DIVERGENT reads in the first sentence how much was not checked.
+    let summary = text_at(&report, &["summary"]).unwrap();
+    let n = |outcome: &str| all.iter().filter(|(o, _)| o == outcome).count();
+    let entries = |n: usize| if n == 1 { "1 entry".to_owned() } else { format!("{n} entries") };
+    let first = match whole {
+        "DIVERGENT" => format!("{} came out differently", entries(n("DIVERGENT"))),
+        "NOT_REPLAYABLE" => format!("This program cannot repeat {}; ", entries(n("NOT_REPLAYABLE"))),
+        _ => format!("{} came out the same", entries(all.len())),
+    };
+    assert!(summary.starts_with(&first), "{first}: {summary}");
+    assert!(summary.contains(&entries(n("IDENTICAL"))), "{summary}");
     all
 }
 
@@ -1650,6 +1677,23 @@ fn another_form_of_the_scan_reports_alone_is_no_difference() {
     // It excuses nothing else that is wrong with the entry.
     let header = last("header", &|d| (elsewhere(d), old(d, form), result(d), d.agent_coedited = true).3);
     assert!(header.0 == "DIVERGENT" && header.1.contains("agent_coedited"), "{header:?}");
+    // Nor does it explain what the command was given, what it decided, or that it made something else as well.
+    let given = |d: &mut fid_journal::EntryDraft| {
+        let Some(Obj(params)) = event_body(d).get_mut("params") else { panic!() };
+        params.insert("max_edge".into(), Num(0.5));
+    };
+    for (name, change) in [
+        ("given", &given as &dyn Fn(&mut fid_journal::EntryDraft)),
+        ("decided", &|d| command_of(d).replay.as_mut().unwrap().decisions.push("forged".into())),
+        ("made", &|d| (command_of(d).outputs.push(forged_output()), result(d)).1),
+        ("two-events", &|d| {
+            let event = command_of(d).events[0].clone();
+            command_of(d).events.push(event);
+        }),
+    ] {
+        let other = last(name, &|d| (elsewhere(d), old(d, form), change(d)).2);
+        assert_eq!(other.0, "DIVERGENT", "{name}: {other:?}");
+    }
     // With its own form it is a finding, and so it is if the entry names the registry of this program or a text that
     // is no form, which is not repeated.
     for (name, change) in [
@@ -1661,6 +1705,68 @@ fn another_form_of_the_scan_reports_alone_is_no_difference() {
         let other = last(name, change);
         assert_eq!(other.0, "DIVERGENT", "{name}: {other:?}");
         assert!(!other.1.contains("ignore"), "{name}: {other:?}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// REPORT-024: a result that cannot be read excuses a change of a view only if that change uses it.
+#[test]
+fn a_view_is_excused_only_by_what_it_uses() {
+    let mut lab = Lab::new("replay-view-unread");
+    lab.fixture("io/mesh/tmf/cube_mm.3mf", "cube.3mf");
+    let cube = made_by_import(&mut lab, "root:src/cube.3mf");
+    let Obj(made) = lab.run("mesh.refine@1", &[("mesh", s(&cube)), ("max_edge", Num(0.0002))]) else { panic!() };
+    let Arr(made) = &made["outputs"] else { panic!() };
+    let fine = text_at(&made[0], &["element"]).unwrap();
+    let main = ("viewport", s("main"));
+    let of = |key: &'static str, what: CValue| {
+        let opacity = if key == "query" { "0.6" } else { "0.5" };
+        [main.clone(), ("opacity", s(opacity)), (key, what)]
+    };
+    lab.run("view.set_transparency@1", &of("entities", list(&[&cube])));
+    lab.run("view.set_transparency@1", &of("entities", list(&[&fine])));
+    lab.run("view.set_transparency@1", &of("query", s(&format!("id = {cube}, {fine}"))));
+    lab.run("view.set_visibility@1", &[main.clone(), ("op", s("hide")), ("entities", list(&[&cube]))]);
+    let steps = lab.steps.len();
+    // Another transparency than the command gives, in each entry on its own.
+    fn forged(v: &mut CValue) -> usize {
+        match v {
+            Obj(o) => {
+                let own = o.contains_key("alpha") as usize;
+                o.entry("alpha".into()).and_modify(|a| *a = Num(0.9));
+                own + o.values_mut().map(forged).sum::<usize>()
+            }
+            Arr(items) => items.iter_mut().map(forged).sum(),
+            _ => 0,
+        }
+    }
+    let all = entries(&lab.base.join("p"));
+    let commands: Vec<_> = all.iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_))).collect();
+    let replayed = |name: &str, wrong: usize| {
+        let copy = changed(&lab, steps - 5, name, |draft| {
+            let Some(Arr(rows)) = event_body(draft).get_mut("project_outputs") else { panic!() };
+            let Obj(row) = &mut rows[0] else { panic!() };
+            row.insert("digest".into(), s(&format!("sha256:{}", "7".repeat(64))));
+        });
+        for (n, entry) in commands.iter().enumerate().skip(steps - 4) {
+            forge(&copy.join("p"), entry, |draft| {
+                if n == wrong {
+                    let body = event_body(draft);
+                    assert!(body.values_mut().map(forged).sum::<usize>() > 0);
+                }
+            });
+        }
+        outcomes(&copy).split_off(steps - 4)
+    };
+    let (beside, named, query, hidden) = (steps - 4, steps - 3, steps - 2, steps - 1);
+    let right = replayed("right", usize::MAX);
+    assert_eq!(right[0].0, "IDENTICAL", "{right:?}");
+    assert_eq!(right[named - beside].0, "NOT_REPLAYABLE", "{right:?}");
+    assert_eq!(right[query - beside].0, "NOT_REPLAYABLE", "{right:?}");
+    assert_eq!(right[hidden - beside].0, "IDENTICAL", "{right:?}");
+    for wrong in [beside, hidden] {
+        let got = replayed(&format!("wrong-{wrong}"), wrong);
+        assert_eq!(got[wrong - beside].0, "DIVERGENT", "{got:?}");
     }
     fs::remove_dir_all(&lab.base).unwrap();
 }
@@ -1683,6 +1789,64 @@ fn an_export_is_not_excused_by_the_form_of_the_scan_reports() {
     });
     let forged = outcomes(&copy).pop().unwrap();
     assert_eq!(forged.0, "DIVERGENT", "{forged:?}");
+    // Nor with an event of a scan command beside its own, or in its place.
+    lab.run("project.create_group@1", &[("name", s("A"))]);
+    for beside in [true, false] {
+        let copy = changed(&lab, 3, &format!("event-{beside}"), |draft| {
+            draft.manifests.registry = fid_canon::Digest([5; 32]);
+            let words =
+                [("domain", s("scan@1")), ("command", s("project.create_group@1")), ("reports", s("2026-12-22.7"))];
+            let event = obj(&[("type", s("ProjectOperation")), ("body", obj(&words))]);
+            let events = &mut command_of(draft).events;
+            if beside {
+                events.push(event);
+            } else {
+                *events = vec![event];
+            }
+        });
+        let forged = outcomes(&copy).pop().unwrap();
+        assert_ne!(forged.0, "IDENTICAL", "{beside}: {forged:?}");
+        assert!(!forged.1.contains("another form"), "{beside}: {forged:?}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// The chain covers the header with the registry that the entry names: to name another one in a journal, somebody has to
+/// write the journal anew from there on, or it is damage and excuses nothing.
+#[test]
+fn another_registry_in_a_header_is_damage() {
+    let mut lab = Lab::new("replay-registry");
+    lab.run("project.create_group@1", &[("name", s("A"))]);
+    lab.run("project.create_group@1", &[("name", s("B"))]);
+    let project = lab.base.join("p");
+    let all = entries(&project);
+    let own = all.last().unwrap().header().manifests.registry.to_string();
+    let first = all.iter().find(|e| matches!(e.header().body, HeaderBody::Command(_))).unwrap().header().seq;
+    {
+        let (location, lock) = fid_store::ProjectLocation::open(&project, OpenMode::Write).unwrap();
+        let db = fid_store::schema::open_write(&location, &lock.unwrap()).unwrap();
+        let c = db.connection();
+        let sql: Vec<String> = {
+            let mut st =
+                c.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entries'").unwrap();
+            let rows = st.query_map([], |r| r.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        let mut st =
+            c.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entries'").unwrap();
+        let names: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        drop(st);
+        names.iter().for_each(|name| c.execute_batch(&format!("DROP TRIGGER {name}")).unwrap());
+        let other = format!("sha256:{}", "5".repeat(64));
+        let change = "UPDATE entries SET header = CAST(replace(CAST(header AS TEXT), ?1, ?2) AS BLOB) WHERE seq = ?3";
+        assert_eq!(c.execute(change, (own, other, first as i64)).unwrap(), 1);
+        sql.iter().for_each(|sql| c.execute_batch(sql).unwrap());
+    }
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &lab.base)).reading_damaged();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let answer = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[]));
+    let said = answer.error.unwrap_or_else(|| panic!("{:?}", answer.result)).message;
+    assert!(said.contains(&format!("entry {first} (hash/hash_mismatch)")), "{said}");
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
@@ -1768,10 +1932,11 @@ fn an_export_with_an_earlier_layout_is_not_accused() {
             elsewhere(d);
             layout(d, "1.0.0");
             data(d).insert("report".into(), s(&wrong));
+            export(d).insert("report".into(), s(&wrong));
         });
         assert_eq!(another.0, "NOT_REPLAYABLE", "{another:?}");
         assert!(another.1.contains("the values in it were not checked"), "{another:?}");
-        let forged: [(&str, Change); 7] = [
+        let forged: [(&str, Change); 15] = [
             ("same-layout", &|d| (elsewhere(d), bytes(d)).1),
             ("same-registry", &|d| (layout(d, "1.0.0"), bytes(d)).1),
             ("no-such-layout", &|d| (elsewhere(d), layout(d, "1.99.0"), bytes(d)).2),
@@ -1783,6 +1948,31 @@ fn an_export_with_an_earlier_layout_is_not_accused() {
             }),
             ("root", &|d| (elsewhere(d), layout(d, "1.0.0"), file(d, "root", "root://other")).2),
             ("header", &|d| (elsewhere(d), layout(d, "1.0.0"), bytes(d), d.agent_coedited = true).3),
+            ("outputs", &|d| (elsewhere(d), layout(d, "1.0.0"), command_of(d).outputs.push(forged_output())).2),
+            ("own-outputs", &|d| command_of(d).outputs.push(forged_output())),
+            ("own-decisions", &|d| command_of(d).replay.as_mut().unwrap().decisions.push("forged".into())),
+            ("no-digest", &|d| (elsewhere(d), layout(d, "1.0.0"), file(d, "sha256", "not a digest")).2),
+            ("no-size", &|d| (elsewhere(d), layout(d, "1.0.0"), file(d, "bytes", "-5")).2),
+            ("two-reports", &|d| {
+                elsewhere(d);
+                layout(d, "1.0.0");
+                export(d).insert("report".into(), s(&wrong));
+            }),
+            ("a-file-twice", &|d| {
+                elsewhere(d);
+                layout(d, "1.0.0");
+                let Some(Arr(files)) = export(d).get_mut("files") else { panic!() };
+                files.push(files.last().unwrap().clone());
+            }),
+            ("another-table", &|d| {
+                elsewhere(d);
+                layout(d, "1.0.0");
+                let Some(Arr(files)) = export(d).get_mut("files") else { panic!() };
+                let mut other = files.last().unwrap().clone();
+                let Obj(file) = &mut other else { panic!() };
+                file.insert("name".into(), s("..\\evil0.exe"));
+                files.insert(0, other);
+            }),
         ];
         for (name, change) in forged {
             let other = last(n, &format!("{name}-{n}"), change);

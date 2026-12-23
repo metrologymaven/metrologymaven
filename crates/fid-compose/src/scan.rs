@@ -326,6 +326,7 @@ fn named(params: &V) -> Vec<&V> {
 }
 
 pub(crate) use fid_scan_cmd::REPORTS;
+pub(crate) use points::EVENT as POINTS_EVENT;
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.

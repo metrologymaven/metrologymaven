@@ -40,6 +40,57 @@ pub struct NotShown {
     pub copied: Option<u64>,
 }
 
+/// What came of the entries of a span, for [`summary`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Outcomes {
+    /// The aggregate is `IDENTICAL`.
+    pub whole: bool,
+    pub identical: u64,
+    pub divergent: u64,
+    pub not_replayable: u64,
+    pub skipped: u64,
+    /// The check of the journal came to its end and found it sound.
+    pub sound: bool,
+    pub cancelled: bool,
+    /// The caller trusts another head than the one that was reached.
+    pub other_head: bool,
+}
+
+/// The outcome in one paragraph, the worst first (REQ-027). Who sees no `DIVERGENT` must not take that for all being
+/// right, so the number of what was not checked is in it.
+pub fn summary(of: &Outcomes) -> String {
+    let Outcomes { whole, identical, divergent, not_replayable, skipped, sound, cancelled, other_head } = *of;
+    let entries = |n: u64| if n == 1 { "1 entry".to_string() } else { format!("{n} entries") };
+    let mut out = Vec::new();
+    if divergent > 0 {
+        out.push(format!("{} came out differently (DIVERGENT).", entries(divergent)));
+    }
+    if not_replayable > 0 {
+        let whose = if not_replayable == 1 { "its" } else { "their" };
+        out.push(format!(
+            "This program cannot repeat {}; {whose} values were not checked (NOT_REPLAYABLE).",
+            entries(not_replayable)
+        ));
+    }
+    if other_head {
+        out.push("The last entry is not the one with the trusted hash.".to_string());
+    }
+    if skipped > 0 {
+        out.push(format!("{} with a change were skipped or not reached, and not checked.", entries(skipped)));
+    }
+    if !sound {
+        out.push("The journal is damaged or was not checked to its end.".to_string());
+    }
+    if cancelled {
+        out.push("The replay was cancelled before its end.".to_string());
+    }
+    if !whole && out.is_empty() {
+        out.push("Not everything was checked; the report says what.".to_string());
+    }
+    out.push(format!("{} came out the same (IDENTICAL).", entries(identical)));
+    out.join(" ")
+}
+
 /// What the outcome of a replay does not show, in words for its report (REQ-018).
 pub fn does_not_show(of: &NotShown) -> Vec<String> {
     let NotShown { checked, stopped, part, after, whole, copied } = *of;
@@ -246,6 +297,7 @@ fn result() -> CValue {
             "trusted_head",
             "journal",
             "does_not_show",
+            "summary",
             "recorded_by",
             "aggregate",
             "cancelled",
@@ -343,6 +395,10 @@ fn result() -> CValue {
                         ),
                     ]),
                 ),
+            ),
+            (
+                "summary",
+                string("The outcome in words, the worst first, with the number of the entries that were not checked."),
             ),
             ("does_not_show", list("What the outcome does not show.", string("One sentence or two."))),
             (

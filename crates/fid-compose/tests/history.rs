@@ -293,7 +293,7 @@ fn a_step_that_the_disk_refused_can_be_sent_again() {
     std::fs::write(&blobs, "in the way").unwrap();
     let refused = group(&mut t, "again");
     let said = refused.error.as_ref().unwrap_or_else(|| panic!("{refused:?}")).message.clone();
-    assert!(said.contains("this step was not saved") && said.contains("send the step again"), "{said}");
+    assert!(said.contains("this step was not saved") && said.contains("the step can be made again"), "{said}");
     let read = send(&mut t, LIST, obj(&[]));
     assert_eq!(read.outcome, Outcome::Computed, "{read:?}");
     std::fs::remove_file(&blobs).unwrap();

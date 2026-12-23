@@ -197,14 +197,15 @@ impl Interactive {
             .ok_or_else(|| invalid("UnknownBranch"))
     }
 
-    /// The drawable elements of a revision, their colours and the entities of its document.
+    /// The drawable elements of a revision, their colours and the entities of its document, and the results that it
+    /// lacks because they cannot be read. A caller that uses all of them says so ([`Interactive::whole`]).
     fn read(
         &self,
         active: &dyn StateView,
         ctx: &HandlerCtx,
         source: Option<Digest>,
         views: &[&ViewState],
-    ) -> Result<(BTreeMap<Uuid, GeometryElement>, colour::Mapped, document::Document), HandlerError> {
+    ) -> Result<(BTreeMap<Uuid, GeometryElement>, colour::Mapped, document::Document, Unread), HandlerError> {
         let revision = source
             .map(|head| self.revisions.as_ref().ok_or_else(|| invalid("UnknownRevision"))?.revision(head))
             .transpose()?;
@@ -221,8 +222,10 @@ impl Interactive {
             }
         }
         let mut colours = colour::Mapped::default();
+        let mut unread = Unread::new();
         if let Some(host) = &self.scan {
-            let snapshot = host.snapshot(state, ctx.cancel())?;
+            let mut snapshot = host.snapshot_for_some(state, ctx.cancel())?;
+            unread = std::mem::take(&mut snapshot.unread);
             colours = colour::of(&snapshot, &|| ctx.cancel().is_cancelled())?;
             colours.made = colour::made(&snapshot.project);
             colour::follow(&mut colours.made, &crate::scan::alignment_records(state), || {
@@ -240,6 +243,21 @@ impl Interactive {
         }
         points::read(state, self.namespace, ctx, &mut elements)?;
         let document = document::Document::read(state, self.namespace, ctx, &elements, views)?;
+        Ok((elements, colours, document, unread))
+    }
+
+    /// [`Interactive::read`] for a picture, which lacks everything that cannot be read.
+    fn whole(
+        &self,
+        active: &dyn StateView,
+        ctx: &HandlerCtx,
+        source: Option<Digest>,
+        views: &[&ViewState],
+    ) -> Result<(BTreeMap<Uuid, GeometryElement>, colour::Mapped, document::Document), HandlerError> {
+        let (elements, colours, document, unread) = self.read(active, ctx, source, views)?;
+        if let Some(why) = unread.values().next() {
+            crate::observe::cannot_read(why);
+        }
         Ok((elements, colours, document))
     }
 
@@ -251,7 +269,7 @@ impl Interactive {
         source: Option<Digest>,
         view: &ViewState,
     ) -> Result<(Targets, colour::Mapped, BTreeMap<Uuid, String>), HandlerError> {
-        let (elements, colours, document) = self.read(active, ctx, source, &[view])?;
+        let (elements, colours, document) = self.whole(active, ctx, source, &[view])?;
         let hidden = document.hidden(view);
         Ok((shown(elements, &hidden, ctx)?, colours, hidden))
     }
@@ -265,7 +283,7 @@ impl Interactive {
         views: &[ViewState],
     ) -> Result<(Targets, colour::Colours), HandlerError> {
         let views: Vec<_> = views.iter().collect();
-        let (elements, mapped, document) = self.read(active, ctx, None, &views)?;
+        let (elements, mapped, document) = self.whole(active, ctx, None, &views)?;
         let mut hidden = views.iter().map(|v| document.hidden(v));
         let first = hidden.next().unwrap_or_default();
         if hidden.any(|other| other != first) {
@@ -298,6 +316,20 @@ impl Interactive {
         Ok((working, display::Extras { table, fields: fields.into(), hidden: hidden.into(), made }))
     }
 }
+/// The results that cannot be read, with the reason.
+type Unread = BTreeMap<Uuid, String>;
+
+/// Why a change of a view cannot use something, if it uses a result of `unread`: it names that, or it writes down what a
+/// query finds. The visibility keeps a query as it is.
+fn uses<'a>(tool: &str, params: &CValue, unread: &'a Unread) -> Option<&'a str> {
+    let CValue::Obj(args) = params else { return None };
+    if tool == "view_set_transparency" && args.contains_key("query") {
+        return unread.values().next().map(String::as_str);
+    }
+    let Some(CValue::Arr(entities)) = args.get("entities") else { return None };
+    let named = |id: &CValue| if let CValue::Str(id) = id { unread.get(&Uuid::parse(id).ok()?) } else { None };
+    entities.iter().find_map(named).map(String::as_str)
+}
 impl Interactive {
     /// Runs a command that changes one view, and gives the members of its result.
     fn edit(
@@ -326,7 +358,10 @@ impl Interactive {
             }
         }
         let source = self.source(store, viewport, heads)?;
-        let (_, _, document) = self.read(state, c, source, &[&*next, &asked])?;
+        let (_, _, document, unread) = self.read(state, c, source, &[&*next, &asked])?;
+        if let Some(why) = uses(&self.tool, params, &unread) {
+            crate::observe::cannot_read(why);
+        }
         if self.tool == "view_set_transparency" {
             transp::set_transparency(next, &document.facts(), params).map_err(|e| fault(&e))?;
             return Ok(BTreeMap::new());

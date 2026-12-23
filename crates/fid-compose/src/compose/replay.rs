@@ -50,7 +50,7 @@ use fid_store::Value;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-mod exports;
+mod excuses;
 // Its callers come with the interface of `fid_journal::promote` (D-126), and until then only its tests are some.
 #[cfg_attr(not(test), allow(dead_code))]
 mod rebase;
@@ -773,7 +773,11 @@ impl<'a> Replay<'a> {
         let version = session_of(&self.sessions, seq).and_then(|session| session.version.clone());
         // An entry that names the registry of this program has the form of this program.
         let elsewhere = entry.header().manifests.registry != self.composition.manifests.registry;
-        let reports = events.iter().find_map(|e| other_scan_reports(e, command.as_str())).filter(|_| elsewhere);
+        let of_a_scan = def.effects.iter().any(|effect| effect == crate::scan::OPERATION);
+        let reports = match events.as_slice() {
+            [event] if elsewhere && of_a_scan => other_scan_reports(event, command.as_str()),
+            _ => None,
+        };
         let roots = self.roots(steps, def, &ctx.call.args)?;
         let outside = Outside { files, roots, version, reports, ..Outside::default() };
         // Where the program and the entry cannot be compared, a difference is no finding.
@@ -806,13 +810,17 @@ impl<'a> Replay<'a> {
             return Err(header_differs(&made.differs));
         }
         if !same {
-            if let Some(why) = excuse() {
+            let events = entry.payload().values.get(&Field::Events);
+            let decided = made.decisions == record.decisions;
+            // The form of the reports explains other results, and nothing else that differs.
+            let results =
+                || decided && excuses::only_the_results((events, &recorded.outputs), (&made.events, &made.outputs));
+            if let Some(why) = excuse().filter(|_| other.is_none() || results()) {
                 return Err(cannot(format!("{why}: the events, outputs or decisions are not the same")));
             }
-            let recorded = entry.payload().values.get(&Field::Events);
-            let layout =
-                || elsewhere.then(|| exports::other_layout(command.as_str(), recorded, &made.events)).flatten();
-            if let Some(why) = exports::respelled(command.as_str(), recorded, &made.events).or_else(layout) {
+            let layout = || elsewhere.then(|| excuses::other_layout(command.as_str(), events, &made.events)).flatten();
+            let export = || excuses::respelled(command.as_str(), events, &made.events).or_else(layout);
+            if let Some(why) = (decided && made.outputs == recorded.outputs).then(export).flatten() {
                 return Err(cannot(why));
             }
         }
@@ -1882,6 +1890,17 @@ impl Replayer {
             kernel.push(("development", all(&found.unreleased)));
             kernel.push(("note", text(fid_journal::replay::UNRELEASED_KERNEL)));
         }
+        let how_many = |outcome| found.items.values().filter(|(o, _)| *o == outcome).count() as u64;
+        let summary = fid_journal::replay::summary(&fid_journal::replay::Outcomes {
+            whole: aggregate == ReplayOutcome::Identical,
+            identical: how_many(ReplayOutcome::Identical),
+            divergent: how_many(ReplayOutcome::Divergent),
+            not_replayable: how_many(ReplayOutcome::NotReplayable),
+            skipped: found.skipped.len() as u64,
+            sound: found.proof.holds(),
+            cancelled: found.cancelled,
+            other_head: trusted == "other",
+        });
         let first = found.items.iter().find(|(_, (o, _))| *o == ReplayOutcome::Divergent).map(|(seq, _)| *seq);
         let mut report = vec![
             ("schema", text(REPORT_SCHEMA)),
@@ -1905,6 +1924,7 @@ impl Replayer {
             ("does_not_show", found.proof.limits(query, (trusted == "same").then_some(seq))),
             ("recorded_by", recorded_by),
             ("aggregate", text(aggregate.as_str())),
+            ("summary", text(&summary)),
             ("cancelled", CValue::Bool(found.cancelled)),
             ("counts", counts),
             ("entries", CValue::Arr(found.items.into_values().map(|(_, item)| item).collect())),

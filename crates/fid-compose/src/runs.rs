@@ -392,10 +392,22 @@ fn batch(
         }
         now.broke(refusal(&e));
         desk.show(Live::Batch(now));
-        return Err(e);
+        return Err(cut_short(id, e));
     }
     let (batch, runs) = read()?;
     Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs, true)) })
+}
+
+/// `e`, which ended the batch `id` between its first and its last step. It speaks of the step that it refused, and who
+/// reads it asked for the batch: what was done is saved, and the same call would begin another batch.
+fn cut_short(id: Uuid7, e: BusError) -> BusError {
+    let BusError::Internal(reason, detail) = &e else { return e };
+    let text = format!(
+        "the batch {id} was cut short; what it did before is saved. When the cause is gone, go on with \
+         `fid program resume-batch --batch {id}` and do not start it again. The step that failed: {}",
+        detail.as_untrusted_str()
+    );
+    BusError::Internal(*reason, Detail::new(&text))
 }
 
 /// Runs the open `entries` of `batch` in order, and keeps `now` and the screen up to date.

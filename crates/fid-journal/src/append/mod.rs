@@ -334,7 +334,7 @@ pub(crate) const MAKE_ROOM: &str = "If the disk is full, make room on it";
 /// detail: nobody reads out of them what became of the step.
 pub(crate) fn not_saved(what: &str, e: impl fmt::Display) -> JournalError {
     JournalError::NotSaved(format!(
-        "this step was not saved; every step saved before it is still there. {MAKE_ROOM}, then send the step again ({what}: {e})"
+        "this step was not saved; every step saved before it is still there. {MAKE_ROOM}, and the step can be made again ({what}: {e})"
     ))
 }
 
