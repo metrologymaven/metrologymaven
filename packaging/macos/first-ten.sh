@@ -56,8 +56,13 @@ unpack "$old" old
 note old sh
 say 'installed'
 ! window 'command -v fid' >/dev/null || fail 'a new terminal knew fid before the note told it; then the note says too much'
+# People have lines there, and the last one need not end with a new line.
+# shellcheck disable=SC2016 # for the other shell
+printf '%s' 'eval "$(echo export MM_BEFORE=1)"' >"$HOME/.zprofile"
 note old 'sh path'
 note old 'sh path'
+# shellcheck disable=SC2016
+window '[ "$MM_BEFORE" = 1 ]' || fail 'the line that was there before is damaged'
 [ "$(grep -c '\.local/bin' "$HOME/.zprofile")" -eq 1 ] || fail 'the line is there twice'
 before=$(window 'fid --version')
 say "a new terminal knows it: $before"

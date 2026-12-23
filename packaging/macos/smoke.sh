@@ -86,7 +86,8 @@ else
     echo old >"$HOME/.local/opt/$package/old.txt"
     offline sh -eu "$work/install"
     [ ! -e "$HOME/.local/opt/$package/old.txt" ]
-    [ ! -e "$HOME/.local/opt/$package.new" ] && [ ! -e "$HOME/.local/opt/$package.old" ]
+    update="$HOME/.local/opt/.$package-update"
+    [ ! -e "$update" ]
     # One that does not start replaces nothing.
     (
         mkdir "$work/broken" && cp -R . "$work/broken" && cd "$work/broken"
@@ -94,6 +95,15 @@ else
         ! offline sh -eu "$work/install"
     )
     offline "$HOME/.local/bin/$program" "$check"
+    [ ! -e "$update" ]
+    # An update that was interrupted between its two moves, and then again with one that does not start.
+    mkdir "$update" && mv "$HOME/.local/opt/$package" "$update/old"
+    (cd "$work/broken" && ! offline sh -eu "$work/install")
+    offline "$HOME/.local/bin/$program" "$check"
+    [ ! -e "$update" ]
+    # Outside the unpacked folder nothing happens.
+    (cd "$HOME" && ! offline sh -eu "$work/install")
+    [ ! -e "$update" ]
     # A `fid` that has the doctor must find its own install as the archive shipped it. (The exit
     # code also judges the computer, so the report is what counts.)
     if offline "$HOME/.local/bin/$program" doctor --help >/dev/null 2>&1; then

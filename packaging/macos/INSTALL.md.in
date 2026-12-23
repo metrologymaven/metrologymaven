@@ -4,14 +4,17 @@ There is nothing to run as an administrator and no install script. Copy these li
 folder. The same lines update an older version:
 
 ```sh
-app=~/.local/opt/@PACKAGE@ link=~/.local/bin/@BINARY@
-mkdir -p ~/.local/opt ~/.local/bin
-if test "$(readlink "$link")" = "$app/bin/@BINARY@" ||
-  { test ! -e "$link" && test ! -L "$link" && test ! -e "$app"; }; then
-  rm -rf "$app.new" "$app.old" && cp -R . "$app.new" && "$app.new/bin/@BINARY@" --version &&
-    { test ! -e "$app" || mv "$app" "$app.old"; } && mv "$app.new" "$app" &&
-    ln -sfn "$app/bin/@BINARY@" "$link" && rm -rf "$app.old" && echo "Installed: $link" ||
-    { rm -rf "$app.new"; echo "Not installed: the new version did not start or could not be copied"; false; }
+app=~/.local/opt/@PACKAGE@ link=~/.local/bin/@BINARY@ work=~/.local/opt/.@PACKAGE@-update
+back() { test -e "$app" || test ! -e "$work/old" || mv "$work/old" "$app"; }
+if test ! -x bin/@BINARY@; then
+  echo "Nothing was changed: go to the unpacked folder first, with cd"
+  false
+elif test "$(readlink "$link")" = "$app/bin/@BINARY@" ||
+  { test ! -e "$link" && test ! -L "$link" && { test ! -e "$app" || test -x "$app/bin/@BINARY@"; }; }; then
+  back && rm -rf "$work" && mkdir -p "$work" ~/.local/bin && cp -R . "$work/new" &&
+    "$work/new/bin/@BINARY@" --version && { test ! -e "$app" || mv "$app" "$work/old"; } &&
+    mv "$work/new" "$app" && ln -sfn "$app/bin/@BINARY@" "$link" && rm -rf "$work" && echo "Installed: $link" ||
+    { back && rm -rf "$work"; echo "Not installed: the new version did not start or could not be copied"; false; }
 else
   echo "Nothing was changed: $link or $app is there and is not from this package"
   false
@@ -19,7 +22,8 @@ fi
 ```
 
 It worked if the last line begins with `Installed`. A new version is tried before it takes the place of the old one, so if
-it does not start, the old one stays. If something else has the name `@BINARY@` there, nothing is changed.
+it does not start, the old one stays. If the update was interrupted, copy the lines in again: the old one is put back
+first. If something else has the name `@BINARY@` there, nothing is changed.
 
 An update replaces the whole folder `~/.local/opt/@PACKAGE@`, so keep nothing of yours in it. Your projects and settings
 are elsewhere and stay.
@@ -30,7 +34,7 @@ A new Mac does not look for programs in `~/.local/bin`. Type this once, and open
 `@BINARY@` is enough:
 
 ```sh path
-grep -qs '/.local/bin' ~/.zprofile || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+grep -qs '^[^#]*/\.local/bin' ~/.zprofile || printf '\n%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
 ```
 
 ## To remove it
