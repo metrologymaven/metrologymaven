@@ -50,7 +50,9 @@ pub(crate) fn params(cmd: &CliCommand, major: &CliMajor, schema: &CValue) -> Str
     for p in required.iter().chain(&optional) {
         out.push_str(&heading(p));
         let schema = of(p).map(|s| resolve(s, root));
-        wrap(&mut out, 8, schema.and_then(|s| meaning(s, root)).unwrap_or(NO_TEXT));
+        // What stands beside a reference is about this parameter, and what it names about its type.
+        let own = of(p).and_then(|s| text(s, "description"));
+        wrap(&mut out, 8, own.or_else(|| schema.and_then(|s| meaning(s, root))).unwrap_or(NO_TEXT));
         if let Some(s) = schema {
             details(&mut out, 8, s, root, 0);
         }
@@ -118,9 +120,11 @@ fn details(out: &mut String, indent: usize, schema: &Obj, root: &Obj, depth: usi
     if let Some(fields) = schema.get("properties").and_then(object) {
         let required = schema.get("required").map(texts).unwrap_or_default();
         for (name, field) in fields {
-            let Some(field) = object(field).map(|f| resolve(f, root)) else { continue };
+            let Some(own) = object(field) else { continue };
+            let field = resolve(own, root);
             let must = if required.contains(name) { ", required" } else { "" };
-            let what = meaning(field, root).map(|t| format!(": {t}")).unwrap_or_default();
+            let what =
+                text(own, "description").or_else(|| meaning(field, root)).map(|t| format!(": {t}")).unwrap_or_default();
             wrap(out, indent, &format!("{name} ({}{must}){what}", kind(field, root)));
             details(out, indent + 4, field, root, depth + 1);
         }
@@ -415,6 +419,7 @@ mod tests {
             "b":{"type":"array","items":{"type":"string","x-ref":"feature"},"description":"The features."},
             "c":{"anyOf":[{"$ref":"#/$defs/D","description":"unused"},{"type":"null"}],"description":"Where."},
             "d":{"oneOf":[{"type":"string","enum":["root"],"description":"The top."},{"type":"string","x-ref":"group"}]},
+            "e":{"$ref":"#/$defs/D","description":"The end."},
             "project":{"type":"string","description":"The project."}},
             "examples":[{"b":["id-1","id-2"],"a":"one"}]}"##,
         );
@@ -440,6 +445,10 @@ Parameters:
           - string: The top.
               One of: root.
           - ID
+    --e (any)
+        The end.
+        x (string, required): The place.
+        y (integer)
 
 Example:
     fid x y --a one --b id-1 --b id-2
