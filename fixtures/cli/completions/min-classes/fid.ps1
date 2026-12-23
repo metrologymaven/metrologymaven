@@ -34,12 +34,12 @@ Register-ArgumentCompleter -Native -CommandName fid, fid.exe -ScriptBlock {
             'align run-bestfit --project' { return }
             'align set-datum --angle' { $units = @('arcmin', 'arcsec', 'deg', 'gon', 'rad') }
             'align set-datum --major' { $values = @('1') }
+            'align set-datum --mode' { $values = @('fast', 'exact') }
             'align set-datum --offset' { $units = @('cm', 'ft', 'in', 'm', 'mm', 'nm', 'thou', 'um') }
             'align set-datum --params' { $values = @('-') }
             'align set-datum --project' { return }
             'align set-datum --source' { return }
             'align set-datum --frame' { return }
-            'align set-datum --mode' { return }
             'align set-datum --note' { return }
             'egress send --major' { $values = @('1') }
             'egress send --params' { $values = @('-') }

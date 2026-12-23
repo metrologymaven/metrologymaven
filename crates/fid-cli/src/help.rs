@@ -402,6 +402,7 @@ mod tests {
             accepts: JsonTypes::from_names(["string"]).unwrap(),
             items: None,
             presets: Vec::new(),
+            choices: Vec::new(),
             array_input: None,
         };
         let major = CliMajor {

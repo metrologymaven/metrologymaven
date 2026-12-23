@@ -57,6 +57,9 @@ def value_of(p: dict):
         return ("files", None)
     if [t for t in src["accepts"] if t != "null"] == ["boolean"]:
         return ("words", ["false", "true"])
+    choices = [c for c in p.get("choices", []) if PLAIN.fullmatch(c) and c[0] not in "+."]
+    if choices:
+        return ("words", choices)
     return ("free", None)
 
 

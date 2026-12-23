@@ -53,6 +53,8 @@ pub struct CliParam {
     pub items: Option<ItemSpec>,
     /// String enum options of a string-or-structure schema.
     pub presets: Vec<String>,
+    /// The only texts it may have, when the schema lists them; empty otherwise.
+    pub choices: Vec<String>,
     pub array_input: Option<ArrayInput>,
 }
 
@@ -69,6 +71,7 @@ impl CliParam {
             accepts: spec.accepts,
             items: spec.items.clone(),
             presets: spec.presets.clone(),
+            choices: spec.choices.clone(),
             array_input: spec.array_input,
         }
     }
@@ -78,8 +81,10 @@ impl CliParam {
         if let Some(input) = self.array_input {
             o.insert("array_input".into(), CValue::Str(input.as_str().into()));
         }
-        if !self.presets.is_empty() {
-            o.insert("presets".into(), CValue::Arr(self.presets.iter().cloned().map(CValue::Str).collect()));
+        for (key, texts) in [("choices", &self.choices), ("presets", &self.presets)] {
+            if !texts.is_empty() {
+                o.insert(key.into(), CValue::Arr(texts.iter().cloned().map(CValue::Str).collect()));
+            }
         }
         o.insert("accepts".to_string(), self.accepts.to_value());
         o.insert("items".to_string(), self.items.as_ref().map_or(CValue::Null, ItemSpec::to_value));
@@ -115,25 +120,38 @@ impl CliParam {
             }
             _ => return Err(CliTreeError::Parse(format!("{at}: items must be an object or null"))),
         };
-        let invalid = || CliTreeError::Parse(format!("{at}: presets must be a string array"));
-        let presets = match o.get("presets") {
-            None => vec![],
-            Some(CValue::Arr(values)) => values
-                .iter()
-                .map(|value| match value {
-                    CValue::Str(name) => Ok(name.clone()),
-                    _ => Err(invalid()),
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            _ => return Err(invalid()),
+        let texts = |key: &str| {
+            let invalid = || CliTreeError::Parse(format!("{at}: {key} must be a string array"));
+            match o.get(key) {
+                None => Ok(vec![]),
+                Some(CValue::Arr(values)) => values
+                    .iter()
+                    .map(|value| if let CValue::Str(text) = value { Ok(text.clone()) } else { Err(invalid()) })
+                    .collect::<Result<Vec<_>, _>>(),
+                _ => Err(invalid()),
+            }
         };
+        let (presets, choices) = (texts("presets")?, texts("choices")?);
         let array_input = match opt_str_val(o, "array_input", at)?.as_deref() {
             None => None,
             Some(key) => {
                 Some(ArrayInput::parse(key).ok_or_else(|| CliTreeError::Parse(format!("{at}: bad array input")))?)
             }
         };
-        Ok(Self { name, ty, quantity_kind, unit, default, required, path_like, accepts, items, presets, array_input })
+        Ok(Self {
+            name,
+            ty,
+            quantity_kind,
+            unit,
+            default,
+            required,
+            path_like,
+            accepts,
+            items,
+            presets,
+            choices,
+            array_input,
+        })
     }
 }
 
@@ -651,7 +669,7 @@ pub fn resolve_args(tree: &CliTree, args: &[String]) -> ResolveOutcome {
         let suggestion = nearest_match(domain, &candidates);
         let message = match &suggestion {
             Some(s) => format!("unknown command `{domain}`; did you mean `{s}`?"),
-            None => format!("unknown command `{domain}`"),
+            None => format!("unknown command `{domain}`; `fid --help` lists the commands"),
         };
         return ResolveOutcome::UsageError { message, suggestion, json };
     }
@@ -669,7 +687,9 @@ pub fn resolve_args(tree: &CliTree, args: &[String]) -> ResolveOutcome {
         let suggestion = nearest_match(verb, &candidates);
         let message = match &suggestion {
             Some(s) => format!("unknown command `{domain} {verb}`; did you mean `{s}`?"),
-            None => format!("unknown command `{domain} {verb}`"),
+            None => {
+                format!("unknown command `{domain} {verb}`; `fid {domain} --help` lists the commands of `{domain}`")
+            }
         };
         return ResolveOutcome::UsageError { message, suggestion, json };
     };

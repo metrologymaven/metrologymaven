@@ -104,6 +104,22 @@ def type_names(types):
     return sorted(names)
 
 
+def choices_of(schema, defs):
+    """The texts that the schema lists as the only ones besides null, in its order, or None."""
+    if "enum" in schema or "const" in schema:
+        values = [v for v in schema.get("enum", [schema.get("const")]) if v is not None]
+        return values if all(isinstance(v, str) for v in values) else None
+    if schema.get("type") == "null":
+        return []
+    if "$ref" in schema:
+        name = schema["$ref"].removeprefix("#/$defs/")
+        return choices_of(defs[name], defs) if name in defs else None
+    if "anyOf" not in schema and "oneOf" not in schema:
+        return None
+    parts = [choices_of(s, defs) for s in schema.get("anyOf", schema.get("oneOf"))]
+    return None if None in parts else [v for part in parts for v in part]
+
+
 def items_of(schema, defs):
     """What the elements hold, if the parameter is an array or null; else None."""
     if accepts(schema, defs) - {"null"} != {"array"}:
@@ -199,8 +215,10 @@ def build_tree_object(manifest_bytes: bytes) -> tuple[str, dict]:
         params = []
         for pname in sorted(props.keys()):
             ps = props[pname]
+            choices = list(dict.fromkeys(choices_of(ps, defs) or []))
             params.append(
                 {
+                    **({"choices": choices} if choices else {}),
                     "accepts": type_names(accepts(ps, defs)),
                     "default": ps["default"] if "default" in ps else None,
                     "items": items_of(ps, defs),
@@ -279,6 +297,8 @@ def render_help(tree: dict, domain: str, verb: str, major: int | None = None) ->
                 meta.append(f"quantity={p['quantity_kind']}")
             if p["unit"] is not None:
                 meta.append(f"unit={p['unit']}")
+            if p.get("choices"):
+                meta.append("choices=" + "|".join(p["choices"]))
             if p["required"]:
                 meta.append("required")
             if p["default"] is not None:

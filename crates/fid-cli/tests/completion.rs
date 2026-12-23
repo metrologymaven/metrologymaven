@@ -144,11 +144,13 @@ fn values_follow_the_declaration() {
     for flag in ["--file", "--other-file", "--project"] {
         assert!(files.contains(&format!("'demo set-offset {flag}'")), "{flag}");
     }
+    // The texts that the schema of the parameter lists.
+    assert!(bash.contains("'demo set-offset --mode') COMPREPLY=($(compgen -W 'fast exact' -- \"$cur\")); return 0 ;;"));
     // `--params` takes `-` or a handle, never a path.
     assert!(!files.contains("--params"));
     assert!(bash.contains("'demo set-offset --params') COMPREPLY=($(compgen -W '-' -- \"$cur\")); return 0 ;;"));
     let free = bash.lines().find(|l| l.ends_with(") return 0 ;;")).unwrap();
-    for flag in ["--load", "--mode", "--label", "--count", "--ratio", "--share"] {
+    for flag in ["--load", "--label", "--count", "--ratio", "--share"] {
         assert!(free.contains(&format!("'demo set-offset {flag}'")), "{flag}");
     }
     let fish = script(&all, FISH_FILE);
@@ -235,6 +237,56 @@ fn ac3_bash_offers_the_length_units() {
         bash_complete(script(&all, BASH_FILE), &["fid", "demo", "set-offset", "--project", "root", ":", ""]).is_empty()
     );
     assert_eq!(bash_complete(script(&all, BASH_FILE), &["fid", "demo", "set-offset", "--params", ""]), ["-"]);
+}
+
+/// A parameter whose schema lists its texts completes to those that no shell has to quote.
+#[cfg(target_os = "linux")]
+#[test]
+fn bash_offers_the_listed_texts() {
+    let mut tree = tree_of("fixtures/manifest/cli-args.json");
+    let mode = ["fid", "demo", "set-offset", "--mode", ""];
+    assert_eq!(bash_complete(script(&scripts(&tree).unwrap(), BASH_FILE), &mode), ["fast", "exact"]);
+    let command = &mut tree.domains.get_mut("demo").unwrap()[0];
+    let param = command.majors[0].params.iter_mut().find(|p| p.name == "mode").unwrap();
+    param.choices = ["fast", "$(x)", "a b", ".b", ""].map(String::from).to_vec();
+    assert_eq!(bash_complete(script(&scripts(&tree).unwrap(), BASH_FILE), &mode), ["fast"]);
+}
+
+/// The budget of the Design: with 5,000 commands, bash answers within 100 ms. The best of ten counts, because
+/// the machine may be doing other work.
+#[cfg(target_os = "linux")]
+#[test]
+fn bash_answers_within_the_budget() {
+    let mut tree = tree_of("fixtures/manifest/cli-args.json");
+    let one = tree.find("demo", "set-offset").unwrap().clone();
+    for domain in 0..50 {
+        let name = format!("d{domain:02}");
+        let commands = (0..100).map(|n| {
+            let mut command = one.clone();
+            command.path = vec!["fid".to_string(), name.clone(), format!("set-offset-{n:02}")];
+            command
+        });
+        tree.domains.insert(name.clone(), commands.collect());
+    }
+    let mut script = script(&scripts(&tree).unwrap(), BASH_FILE).replace("_fid() {", "_slow() {");
+    // What `bash_complete` calls: the function ten times, and then the best time in microseconds.
+    script.push_str(
+        "_fid() {\n    local best=9999999 i t\n    for i in 1 2 3 4 5 6 7 8 9 10; do\n        \
+         t=${EPOCHREALTIME/[.,]/}; _slow; t=$(( ${EPOCHREALTIME/[.,]/} - t ))\n        \
+         (( t < best )) && best=$t\n    done\n    COMPREPLY=($best \"${COMPREPLY[@]}\")\n}\n",
+    );
+    for (words, offered) in [
+        (&["fid", "d49", "set-offset-99", "--offset", "3"][..], "3mm"),
+        (&["fid", "d49", "set-offset-99", "--"], "--offset"),
+        (&["fid", "d49", "set-offset-9"], "set-offset-99"),
+        (&["fid", "d4"], "d49"),
+    ] {
+        let found = bash_complete(&script, words);
+        assert!(found.iter().any(|w| w == offered), "{words:?}: {found:?}");
+        let micros: u64 = found[0].parse().unwrap();
+        println!("{words:?}: {micros} us");
+        assert!(micros < 100_000, "{words:?} took {micros} us");
+    }
 }
 
 /// AC-2 and AC-3 in Windows PowerShell, through its own `TabExpansion2`.
