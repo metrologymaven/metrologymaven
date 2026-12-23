@@ -42,7 +42,7 @@ interpretation: provisional
 - **REQ-UNC.MODEL.CONTRIB.PAIR-005** If a standard uncertainty is missing or not greater than zero, or the correlation is not between -1 and 1, then the command shall be refused.
 - **REQ-UNC.MODEL.CONTRIB.PAIR-006** The answer shall have the distance or the angle that it was made for, and shall say what the model takes for granted.
 - **REQ-UNC.MODEL.CONTRIB.PAIR-007** If both features were fitted to the same points and the correlation is given as zero, then the answer shall say that this contradicts itself.
-- **REQ-UNC.MODEL.CONTRIB.PAIR-009** If two planes are more than 0.01 rad from parallel, then their distance shall be refused; if their distance changes over 10 mm by more than its standard uncertainty, then the answer shall say so.
+- **REQ-UNC.MODEL.CONTRIB.PAIR-009** If two planes are more than 0.01 rad from parallel, then their distance shall be refused; if their distance changes over 10 mm by more than its standard uncertainty, then the answer shall say so, and `fid` shall print it on a line of its own.
 - **REQ-UNC.MODEL.CONTRIB.PAIR-008** The commands shall store nothing.
 
 ## Acceptance criteria

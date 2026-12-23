@@ -33,7 +33,7 @@ Owns the **Uncertainty Model** (`um:<name>@x.y.z`): an explicit, content-address
 - Contributor model plug-in contract and the non-instrument contributor library
 - Model templates and binding a model to a characteristic in a plan
 - ISO 15530-3 substitution: inputs (calibrated workpiece value and U, repeated runs, production runs) and the component breakdown
-- Agent-drafted models as proposals requiring human adoption
+- Models that an agent drafts, named as such, which count like those of a person (D-072)
 
 **Out** (and which node owns it instead):
 - Evaluating a model by LPU or Monte Carlo (owned by `UNC.PROP`)
