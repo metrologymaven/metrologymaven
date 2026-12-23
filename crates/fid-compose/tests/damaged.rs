@@ -601,12 +601,27 @@ fn other_damage_is_no_lost_end() {
 #[test]
 fn a_wrong_row_of_the_head_cache_closes_no_project() {
     let lab = Lab::new("damaged-cache");
-    lab.changed("cache", |p| {
-        sql(p, "INSERT INTO heads SELECT 'other', hash FROM entries WHERE branch = 'main' ORDER BY seq DESC LIMIT 1");
-    });
-    assert_eq!(damage(&verify(&lab.base, "cache")), ["link/head_branch@"]);
-    elements(&mut session(&lab.base, Some(("cache", OpenMode::Read))));
-    run(&mut session(&lab.base, Some(("cache", OpenMode::Write))), "project.create_group@1", &[("name", s("on"))]);
+    // The right digest with another type tells of nothing lost either.
+    lab.changed("typed", |p| sql(p, "UPDATE heads SET entry_hash = CAST(entry_hash AS BLOB)"));
+    run(&mut session(&lab.base, Some(("typed", OpenMode::Write))), "project.create_group@1", &[("name", s("on"))]);
+    let typed = rows(&lab.base.join("typed"), "SELECT count(*), 'x' FROM heads WHERE typeof(entry_hash) <> 'text'");
+    assert_eq!(typed[0].0, 0);
+    let of_main = "FROM entries WHERE branch = 'main' ORDER BY seq DESC LIMIT 1";
+    for (name, change) in [
+        ("cache", format!("INSERT INTO heads SELECT 'other', hash {of_main}")),
+        ("renamed", "UPDATE heads SET branch = 'zz' WHERE branch = 'main'".to_owned()),
+        ("empty", "UPDATE heads SET branch = '' WHERE branch = 'main'".to_owned()),
+        ("blob", format!("INSERT INTO heads SELECT x'6f', hash {of_main}")),
+        ("digest", format!("INSERT INTO heads SELECT 'other', CAST(hash AS BLOB) {of_main}")),
+    ] {
+        lab.changed(name, |p| sql(p, &change));
+        assert_eq!(damage(&verify(&lab.base, name)), ["link/head_branch@"], "{name}");
+        elements(&mut session(&lab.base, Some((name, OpenMode::Read))));
+        assert_eq!(damage(&verify(&lab.base, name)), ["link/head_branch@"], "a reader changes nothing: {name}");
+        run(&mut session(&lab.base, Some((name, OpenMode::Write))), "project.create_group@1", &[("name", s("on"))]);
+        // The next writing has put it right.
+        assert_eq!(member(&verify(&lab.base, name), &["ok"]), &CValue::Bool(true), "{name}");
+    }
 }
 
 /// A loss of many entries can be accepted as well as one of few.
@@ -635,10 +650,7 @@ fn a_reader_is_told_of_a_lost_log() {
     let lab = Lab::new("damaged-log");
     let mut writer = session(&lab.base, Some(("p", OpenMode::Write)));
     run(&mut writer, "project.create_group@1", &[("name", s("in the log"))]);
-    for (name, mode, says) in [
-        ("read", OpenMode::Read, "put it back before anybody writes"),
-        ("write", OpenMode::Write, "Do not put that file back now"),
-    ] {
+    for (name, mode) in [("read", OpenMode::Read), ("write", OpenMode::Write)] {
         let to = lab.base.join(name);
         copy_dir(&lab.base.join("p"), &to);
         std::fs::remove_file(to.join("project.db-wal")).unwrap();
@@ -647,7 +659,43 @@ fn a_reader_is_told_of_a_lost_log() {
         let mut h = new_host(&lab.base);
         h.open_project(handle(name), mode).unwrap();
         let said = h.into_transport().take_warnings().join("\n");
-        assert!(said.contains("the last changes of this project are lost") && said.contains(says), "{name}: {said}");
+        assert!(said.contains("the last changes of this project are lost"), "{name}: {said}");
+        // It is said before anybody knows whether the command writes.
+        assert!(said.contains("put the file back, but only if nothing has been written"), "{name}: {said}");
+    }
+    // Also when the first to open it is the catalog of the user, or the command that checks a project.
+    for (name, command, key, root) in [
+        ("catalog", "stats.register_catalog@1", "project", "root://work/"),
+        ("checked", "project.open_project@1", "source", "root:work/"),
+    ] {
+        let to = lab.base.join(name);
+        copy_dir(&lab.base.join("p"), &to);
+        std::fs::remove_file(to.join("project.db-wal")).unwrap();
+        let _ = std::fs::remove_file(to.join("lock"));
+        let mut t = tracker(new_host(&lab.base).with_catalog_settings(lab.base.join("settings")).into_transport());
+        let done = send(&mut t, command, obj(&[(key, s(&format!("{root}{name}")))]));
+        assert!(matches!(done.outcome, Outcome::Committed | Outcome::Computed), "{name}: {done:?}");
+        let said = t.transport().take_warnings().join("\n");
+        assert!(said.contains("the last changes of this project are lost"), "{name}: {said}");
+    }
+}
+
+/// A project that has lost its end is not called sound by the command that checks a project (D-134, 15).
+#[test]
+fn a_lost_end_is_no_sound_project() {
+    let lab = Lab::new("damaged-open");
+    lab.changed("end", |p| sql(p, "DELETE FROM entries WHERE seq = (SELECT max(seq) FROM entries)"));
+    for (name, sound) in [("p", true), ("end", false)] {
+        let mut t = tracker(new_host(&lab.base).into_transport());
+        let opened = send(&mut t, "project.open_project@1", obj(&[("source", s(&format!("root:work/{name}")))]));
+        assert_eq!(opened.outcome == Outcome::Computed, sound, "{name}: {opened:?}");
+        if !sound {
+            let said = opened.error.unwrap().message;
+            assert!(
+                said.contains("the last entries of the project are lost") && said.contains("accept-loss"),
+                "{said}"
+            );
+        }
     }
 }
 

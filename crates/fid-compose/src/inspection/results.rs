@@ -31,7 +31,7 @@ fn send(
     parse(&serde_json::to_vec(&value).map_err(invalid)?).map_err(invalid)
 }
 pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerCtx, preview: bool) -> Reply {
-    let fallback = CatalogHost::new(Arc::new(super::registered::Approved(a.roots.clone())));
+    let fallback = CatalogHost::new(Arc::new(super::registered::Approved(a.roots.clone(), a.warnings.clone())));
     let host = a.inputs.catalog.as_ref().unwrap_or(&fallback);
     let cmd = a.command.as_str();
     let actor = match c.principal().kind() {

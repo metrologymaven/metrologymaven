@@ -60,6 +60,16 @@ what it asks you. Some commands of this version still refuse an agent and say so
 machine.
 ";
 
+/// What an agent is told of a project that is damaged or has lost its end. Its answers cannot say it.
+const DAMAGED: &str =
+    "The project of this session is damaged. Only its history can be read, and a list of it may lack \
+entries without saying so: do not take it for complete. journal.verify_chain@1 names what is damaged. Tell the person \
+who started you.";
+/// What an agent is told of a project whose last changes are lost with the log of its database.
+const LOG_LOST: &str = "The last changes of the project of this session are lost: a file in its folder was missing \
+when it was opened. What is there is sound. Tell the person who started you before you change anything; `fid mcp` has \
+written on its standard error how the file can be put back.";
+
 impl McpTransport for HostTransport {
     fn principal_kind(&self) -> PrincipalKind {
         HostTransport::principal_kind(self)
@@ -116,6 +126,7 @@ impl HeadlessHost for AgentHost {
     fn open(self, project: Option<&str>, agent: &str) -> Result<Opened<HostTransport>, ModeFailure> {
         let AgentHost(mut host) = self;
         let mut access = Access::Bus;
+        let mut damaged = false;
         if let Some(name) = project {
             let failure = |e: &HostError| not_opened(e, name);
             let handle = ProjectRef::Handle(name.to_string());
@@ -134,6 +145,7 @@ impl HeadlessHost for AgentHost {
                 Err(e) if e.code() == "internal" || e.code() == "chain_invalid" => {
                     host.open_project(handle, OpenMode::Read).map_err(|_| failure(&e))?;
                     access = Access::ReadOnly { reason: e.to_string() };
+                    damaged = true;
                 }
                 Err(e) => return Err(failure(&e)),
             }
@@ -145,11 +157,15 @@ impl HeadlessHost for AgentHost {
             (Access::Bus, Err(e)) => return Err(failure(&e)),
         };
         let transport = host.into_transport();
+        let notice = match damaged {
+            true => Some(DAMAGED),
+            false => transport.log_lost().then_some(LOG_LOST),
+        };
         // Standard output belongs to the client, and an answer has no place for what a person has to know.
         for warning in transport.take_warnings() {
             eprintln!("warning: {}", warning.replace(char::is_control, " "));
         }
-        Ok(Opened { transport, access, branch_index })
+        Ok(Opened { transport, access, branch_index, notice })
     }
 }
 

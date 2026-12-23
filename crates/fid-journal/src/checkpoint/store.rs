@@ -41,7 +41,7 @@ use super::{format_time, verify, Checkpoint, CheckpointError, Coverage, Format, 
 use crate::append::{failed, guard, read_tail, Core, Journal, JournalError};
 use crate::entry::parse_digest;
 use fid_canon::Digest;
-use fid_store::Value;
+use fid_store::{Value, STRAY_HEADS};
 
 /// Most branches the head cache holds.
 pub const MAX_BRANCHES: usize = 65_536;
@@ -78,7 +78,9 @@ type HeadRow = (String, i64, String, Option<String>);
 const HAS_ENTRY: &str = "SELECT 1 FROM entries WHERE hash = ?1";
 
 /// The last entry of every branch, with the cache row joined.
-const HEADS_SQL: &str = "SELECT e.branch, e.seq, e.hash, h.entry_hash FROM entries e \
+/// The entry that a row of the cache names; a value of another type than text names none and is written again.
+const HEADS_SQL: &str = "SELECT e.branch, e.seq, e.hash, \
+     CASE WHEN typeof(h.entry_hash) IN ('text', 'null') THEN h.entry_hash ELSE '' END FROM entries e \
      JOIN (SELECT max(seq) AS m FROM entries GROUP BY branch) t ON e.seq = t.m \
      LEFT JOIN heads h ON h.branch = e.branch ORDER BY e.branch LIMIT ?1";
 
@@ -105,7 +107,9 @@ impl Core<'_> {
                     conn.prepare("SELECT seq, hash FROM entries WHERE branch = ?1 ORDER BY seq DESC LIMIT 1")?;
                 let mut rows = st.query_map([branch], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
                 let journal = rows.next().transpose()?;
-                let mut st = conn.prepare("SELECT entry_hash FROM heads WHERE branch = ?1")?;
+                let mut st = conn.prepare(
+                    "SELECT CASE typeof(entry_hash) WHEN 'text' THEN entry_hash ELSE '' END FROM heads WHERE branch = ?1",
+                )?;
                 let mut rows = st.query_map([branch], |r| r.get::<_, String>(0))?;
                 let cached = rows.next().transpose()?;
                 Ok((journal, cached))
@@ -162,7 +166,7 @@ impl Core<'_> {
         self.check_poison()?;
         let rows = self.read_heads()?;
         let stale = rows.iter().any(|(_, _, hash, cached)| cached.as_deref() != Some(hash.as_str()));
-        if stale {
+        if stale || self.has_stray_heads()? {
             self.write_heads(false)?;
         }
         rows.into_iter().map(|(branch, seq, hash, _)| branch_head(branch, seq, &hash)).collect()
@@ -175,6 +179,12 @@ impl Core<'_> {
         }
         let there = self.store.read(|conn| conn.prepare(HAS_ENTRY)?.exists([hash]));
         there.map(|there| !there).map_err(|e| failed("read head cache", e))
+    }
+
+    /// Whether the cache has rows that no entry can put right (D-134, 15).
+    fn has_stray_heads(&self) -> Result<bool, JournalError> {
+        let found = self.store.read(|conn| conn.prepare(&format!("SELECT 1 {STRAY_HEADS} LIMIT 1"))?.exists([]));
+        found.map_err(|e| failed("read head cache", e))
     }
 
     fn read_heads(&self) -> Result<Vec<HeadRow>, JournalError> {
@@ -226,7 +236,10 @@ impl Core<'_> {
         self.check_poison()?;
         let rows = self.read_heads()?;
         let mut txn = self.store.transaction();
-        let mut behind = false;
+        let mut behind = self.has_stray_heads()?;
+        if behind {
+            txn.drop_stray_heads();
+        }
         for (branch, seq, hash, cached) in &rows {
             // Checked before writing: the cache only ever names well-formed rows.
             branch_head(branch.clone(), *seq, hash)?;

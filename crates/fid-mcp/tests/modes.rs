@@ -115,7 +115,7 @@ impl HeadlessHost for FakeHost {
     type Transport = FakeBus;
     fn open(self, _: Option<&str>, _: &str) -> Result<Opened<FakeBus>, ModeFailure> {
         let transport = FakeBus { seen: self.seen, kind: self.kind, events: VecDeque::new(), running: None };
-        Ok(Opened { transport, access: self.access, branch_index: 3 })
+        Ok(Opened { transport, access: self.access, branch_index: 3, notice: None })
     }
 }
 

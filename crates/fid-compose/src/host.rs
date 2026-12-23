@@ -1002,6 +1002,11 @@ impl HostTransport {
         self.project.as_mut().map_or(Ok(()), |project| project.checkpoint().map(|_| ()))
     }
 
+    /// Whether the last commits of the project are lost with the log of its database.
+    pub(crate) fn log_lost(&self) -> bool {
+        self.warnings.log_lost()
+    }
+
     /// What the user has to know and no answer says, each once: that the lock of a program that did not
     /// close a project was taken over, or that the project is on a drive of an unknown kind.
     pub fn take_warnings(&self) -> Vec<String> {

@@ -100,7 +100,11 @@ pub(crate) fn tell(store: &Store, e: BusError, rest: &Rest) -> BusError {
     }
     let lost = lost_end(store, RECORD_STREAM);
     if let Err(ReadError::InputLimit(why)) = &lost {
-        let text = format!("the last entries of the project are lost, and they cannot be accepted: {why}");
+        let text = format!(
+            "the last entries of the project are lost, and they cannot be accepted: {why}. Nothing was changed. The \
+             way back is a sound copy of the project; with --damaged, a reading command of fid shows what is left of \
+             this one"
+        );
         return BusError::Internal(InternalReason::InvariantViolated, Detail::new(&text));
     }
     let report = verify_whole_store(store, RECORD_STREAM, &VerifyOptions::default());

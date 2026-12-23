@@ -254,6 +254,9 @@ fn a_damaged_project_can_be_checked_by_an_agent() {
     std::fs::write(dir.join("blobs/sha256").join(&hex[..2]).join(&hex[2..4]).join(hex), b"{").unwrap();
     let before = journal_headers(&dir).len();
     let mut c = Client::start(&base, &["--headless", "--project", "root:projects/min.fid"]);
+    // It is told so before its first call: a list of the history does not say that it lacks something.
+    let told = text_at(&c.init, &["instructions"]).unwrap();
+    assert!(told.contains("is damaged") && told.contains("journal.verify_chain@1"), "{told}");
     let checked = c.run("journal.verify_chain@1", "{}");
     assert_eq!(checked.outcome, Outcome::Computed, "{checked:?}");
     let result = checked.result.unwrap();
@@ -266,6 +269,37 @@ fn a_damaged_project_can_be_checked_by_an_agent() {
     assert!(message(&write).contains("damaged"), "{write:?}");
     c.end().unwrap();
     assert_eq!(journal_headers(&dir).len(), before);
+}
+
+/// REQ-AUTO.MCP.SESS-019: an agent is told that the last changes of its project are lost, and of a sound project
+/// nothing of the kind.
+#[test]
+fn an_agent_is_told_of_a_lost_log() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            let at = to.join(e.file_name());
+            if e.path().is_dir() {
+                copy(&e.path(), &at);
+            } else if !["lock", "project.db-wal"].iter().any(|n| e.file_name() == *n) {
+                std::fs::copy(e.path(), at).unwrap();
+            }
+        }
+    }
+    let base = temp_dir("mcp-log");
+    let dir = min_project(&base);
+    let mut h = agent(&base, "claude");
+    h.open_project(ProjectRef::Handle("root:projects/min.fid".to_string()), OpenMode::Write).unwrap();
+    let mut writer = tracker(h.into_transport());
+    group(&mut writer, "in the log");
+    copy(&dir, &base.join("cut.fid"));
+    drop(writer);
+    for (name, lost) in [("cut", true), ("min", false)] {
+        let c = Client::start(&base, &["--headless", "--project", &format!("root:projects/{name}.fid")]);
+        let told = text_at(&c.init, &["instructions"]).unwrap();
+        assert_eq!(told.contains("The last changes of the project of this session are lost"), lost, "{name}: {told}");
+        c.end().unwrap();
+    }
 }
 
 /// REQ-006 without a client that leaves: a stop from outside ends the session and frees the lock.

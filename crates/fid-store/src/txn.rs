@@ -130,7 +130,15 @@ pub enum RowOp {
     Insert { table: String, values: Vec<(String, Value)> },
     /// Insert, or update the non-key columns if a row with this key exists. Mutable tables only.
     Upsert { table: String, key: Vec<(String, Value)>, values: Vec<(String, Value)> },
+    /// Deletes the rows of the head cache that [`STRAY_HEADS`] finds. No other rows are ever deleted (D-134, 15).
+    DropStrayHeads,
 }
+
+/// The rows of `heads` that there is nothing to put right from: their branch has no entry. One that names an entry
+/// which is not there is not among them, for it can be all that tells of a lost one.
+pub const STRAY_HEADS: &str = "FROM heads WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.branch = heads.branch) \
+     AND (EXISTS (SELECT 1 FROM entries e WHERE e.hash = heads.entry_hash) OR typeof(entry_hash) <> 'text' \
+     OR length(entry_hash) <> 71 OR substr(entry_hash, 1, 7) <> 'sha256:' OR substr(entry_hash, 8) GLOB '*[^0-9a-f]*')";
 
 /// A blob waiting for the commit.
 #[derive(Debug, Clone)]
@@ -400,7 +408,7 @@ impl Store {
     fn finish_open(location: ProjectLocation, mut lock: Option<Locked>, mode: OpenMode) -> Result<Store, TxnError> {
         // Before SQLite looks at the files, for it leaves no trace of this.
         let lost = !location.created() && crate::lost_log::is_lost(&location.root().join(crate::layout::DB_FILE));
-        let found = if lost { vec![StoreWarning::LogLost { writes: mode == OpenMode::Write }] } else { Vec::new() };
+        let found = if lost { vec![StoreWarning::LogLost] } else { Vec::new() };
         let db = match (mode, lock.as_ref()) {
             (OpenMode::Write, Some(l)) => schema::open_write(&location, l)?,
             (OpenMode::Write, None) => return Err(StoreError::LockLost.into()),
@@ -669,6 +677,12 @@ impl Txn<'_> {
         self
     }
 
+    /// Adds the deletion of the rows that [`STRAY_HEADS`] finds.
+    pub fn drop_stray_heads(&mut self) -> &mut Self {
+        self.rows.push(RowOp::DropStrayHeads);
+        self
+    }
+
     /// The pending blobs, in put order.
     pub fn pending_blobs(&self) -> &[PendingBlob] {
         &self.blobs
@@ -810,6 +824,7 @@ fn statement(op: &RowOp) -> Result<(String, Vec<&Value>), TxnError> {
     let quote = |c: &str| format!("\"{c}\"");
     let placeholders = |n: usize| (1..=n).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
     match op {
+        RowOp::DropStrayHeads => Ok((format!("DELETE {STRAY_HEADS}"), Vec::new())),
         RowOp::Insert { table, values } => {
             check_table(table)?;
             let cols = check_columns(table, values.iter().map(|(c, _)| c.as_str()))?;
@@ -855,6 +870,7 @@ fn referenced_blobs(rows: &[RowOp]) -> Result<BTreeSet<Digest>, TxnError> {
     let mut out = BTreeSet::new();
     for op in rows {
         let (table, cols): (&str, Vec<&(String, Value)>) = match op {
+            RowOp::DropStrayHeads => continue,
             RowOp::Insert { table, values } => (table.as_str(), values.iter().collect()),
             RowOp::Upsert { table, key, values } => (table.as_str(), key.iter().chain(values.iter()).collect()),
         };

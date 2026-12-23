@@ -13,7 +13,8 @@ use fid_store::{OpenMode, Store};
 use fid_types::Digest;
 use std::{path::Path, sync::Arc};
 
-pub(super) struct Approved(pub Arc<Roots>);
+/// The approved roots, and where to say what is found when a project is opened: nothing shows it afterwards.
+pub(super) struct Approved(pub Arc<Roots>, pub crate::lifecycle::Warnings);
 struct Snapshot {
     id: Uuid,
     store: Store,
@@ -45,6 +46,7 @@ impl Approved {
 impl Sources for Approved {
     fn open_approved(&self, handle: &str) -> Option<Box<dyn JournalView + '_>> {
         let store = self.open(handle)?;
+        self.1.lock_taken(store.location().uuid(), store.lock_warnings());
         let last = crate::compose::last_row(&store, None).ok()?;
         let (head, hash) = match last {
             Some((seq, value)) => (u64::try_from(seq).ok()?, Some(Digest::parse(&value).ok()?)),

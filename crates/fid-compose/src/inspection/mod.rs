@@ -119,6 +119,7 @@ struct Adapter {
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
     catalog_path: Option<std::path::PathBuf>,
+    warnings: crate::lifecycle::Warnings,
     execute: Execute,
 }
 impl Adapter {
@@ -177,6 +178,7 @@ fn register(
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
                 catalog_path: p.free.catalog_path.clone(),
+                warnings: p.free.life.warnings.clone(),
                 execute,
             }),
         )?;

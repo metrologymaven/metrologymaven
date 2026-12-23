@@ -581,17 +581,15 @@ pub fn lock_warning(w: &StoreWarning) -> String {
         StoreWarning::CutLockTaken => "a program on this computer ended while it opened this project, as when the \
                                        power fails; its lock was taken over"
             .to_owned(),
-        StoreWarning::LogLost { writes } => format!(
+        StoreWarning::LogLost => {
             "the last changes of this project are lost: the file project.db-wal, in which they were, is missing or \
              was cut. It belongs to the project as long as a program has it open or ended without closing it, so \
-             copy the whole folder. What is there is sound. {}",
-            if *writes {
-                "Do not put that file back now: the project has been opened for writing without it, and the old file \
-                 would damage it. If you still have it, put it into a copy of the folder from before"
-            } else {
-                "If you still have that file, put it back before anybody writes to the project"
-            }
-        ),
+             copy the whole folder. What is there is sound. If you still have that file, end every program that has \
+             the project open and put the file back, but only if nothing has been written to the project since: this \
+             command must have changed nothing either. Otherwise the old file would damage the project; put it into \
+             a copy of the folder from before"
+                .to_owned()
+        }
     }
 }
 

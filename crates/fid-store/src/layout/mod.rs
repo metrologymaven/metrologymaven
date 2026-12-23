@@ -161,9 +161,9 @@ pub enum StoreWarning {
     /// A folder beside a new project has the name of a leftover copy, and holds something that the store did
     /// not put there. It was left as it is. Carries its name.
     ForeignFolder(String),
-    /// The write-ahead log of the database was lost, and with it the last commits. `writes` says whether the
-    /// project was opened for writing: then it has a new log now, and the old one fits no more.
-    LogLost { writes: bool },
+    /// The write-ahead log of the database was lost, and with it the last commits. It can be put back until
+    /// something is committed; then it fits no more.
+    LogLost,
     /// The lock file held a record that was not written to its end, as after a power cut, and it is of this
     /// computer or no byte of it reached the disk. The lock was taken over.
     CutLockTaken,
@@ -176,7 +176,7 @@ impl StoreWarning {
             StoreWarning::UnknownDrive(_) => "unknown_drive",
             StoreWarning::ForeignFolder(_) => "foreign_folder",
             StoreWarning::KernelsMade => "kernels_made",
-            StoreWarning::LogLost { .. } => "log_lost",
+            StoreWarning::LogLost => "log_lost",
             StoreWarning::CutLockTaken => "cut_lock_taken",
         }
     }

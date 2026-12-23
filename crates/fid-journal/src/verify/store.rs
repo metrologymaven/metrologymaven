@@ -326,7 +326,7 @@ const HASH_AT_SQL: &str = "SELECT substr(CAST(hash AS BLOB), 1, 72) FROM entries
 /// Every head with the branch of the entry that it names.
 const HEAD_ENTRIES_SQL: &str = concat!(
     "SELECT substr(CAST(h.branch AS BLOB), 1, 1048577), substr(CAST(e.branch AS BLOB), 1, 1048577), ",
-    "substr(CAST(h.entry_hash AS BLOB), 1, 72) FROM heads h LEFT JOIN entries e ON e.hash = h.entry_hash ORDER BY h.branch"
+    "substr(CAST(h.entry_hash AS BLOB), 1, 72) FROM heads h LEFT JOIN entries e ON e.hash = CAST(h.entry_hash AS TEXT) ORDER BY h.branch"
 );
 
 /// [`verify_store`] that does not end with the first failure: the report names everything that is damaged, what
@@ -446,7 +446,7 @@ pub(super) fn checkpoint_rows(store: &Store) -> Result<Vec<CheckpointRow>, TxnEr
 /// At most `max` and one more of the hashes that a row names and that no entry has, each once.
 pub(super) fn orphans(store: &Store, max: usize) -> Result<Vec<[u8; 32]>, TxnError> {
     let one = |table: &str| {
-        format!("SELECT entry_hash AS h FROM {table} t WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.hash = t.entry_hash)")
+        format!("SELECT entry_hash AS h FROM {table} t WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.hash = CAST(t.entry_hash AS TEXT))")
     };
     let tables: Vec<String> = NAMING.iter().map(|(table, _)| *table).chain(["heads"]).map(one).collect();
     let sql = format!("SELECT DISTINCT substr(CAST(h AS BLOB), 1, 72) FROM ({}) LIMIT ?1", tables.join(" UNION ALL "));

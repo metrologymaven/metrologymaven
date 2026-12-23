@@ -352,7 +352,7 @@ impl HeadlessHost for Host {
     type Transport = Bus;
 
     fn open(self, _project: Option<&str>, _agent: &str) -> Result<Opened<Bus>, ModeFailure> {
-        Ok(Opened { transport: self.0, access: Access::Bus, branch_index: 1 })
+        Ok(Opened { transport: self.0, access: Access::Bus, branch_index: 1, notice: None })
     }
 }
 

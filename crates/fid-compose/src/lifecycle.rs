@@ -96,6 +96,8 @@ struct Found {
     /// Each text, with its line in [`DRIVES_FILE`] if it is shown only once per project.
     texts: Vec<(String, Option<String>)>,
     drives: Option<PathBuf>,
+    /// Whether the last commits of a project are lost with its log.
+    log_lost: bool,
 }
 
 impl Warnings {
@@ -113,16 +115,23 @@ impl Warnings {
                 | StoreWarning::ForeignFolder(_)
                 | StoreWarning::KernelsMade
                 | StoreWarning::CutLockTaken
-                | StoreWarning::LogLost { .. } => None,
+                | StoreWarning::LogLost => None,
             };
             (life::lock_warning(w), once)
         });
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.extend(texts);
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.log_lost |= found.contains(&StoreWarning::LogLost);
+        all.texts.extend(texts);
     }
 
     /// Adds what is damaged in the project that is open.
     pub fn damaged(&self, said: String) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.push((said, None));
+    }
+
+    /// Whether a project was opened whose last commits are lost with its log.
+    pub fn log_lost(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).log_lost
     }
 
     /// What to show now. A text that is shown once per project counts as shown from here on.
@@ -368,6 +377,13 @@ impl Lifecycle {
             self.manifests()?,
         )?;
         self.parts.warnings.lock_taken(session.store().location().uuid(), session.store().lock_warnings());
+        // What is there can be sound and still not be all: every other command refuses such a project.
+        let lost = fid_journal::verify::loss::lost_end(session.store(), crate::RECORD_STREAM);
+        if !matches!(lost, Ok(None)) {
+            let why = lost.err().map_or_else(|| "the last entries are lost".to_owned(), |e| e.to_string());
+            let rest = crate::compose::damaged::Rest::Unsaid;
+            return Err(crate::compose::damaged::tell(session.store(), invariant(&why), &rest));
+        }
         drop(session);
         // The list is of what the user opened.
         if !agent {

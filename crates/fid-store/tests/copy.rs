@@ -1012,7 +1012,7 @@ fn an_own_store_needs_no_special_rename() {
 }
 
 fn is_lost(w: &StoreWarning) -> bool {
-    matches!(w, StoreWarning::LogLost { .. })
+    matches!(w, StoreWarning::LogLost)
 }
 
 /// CORE.STO.LAYOUT, REQ-016: a folder that was copied without its log opens, and the person is told that the
