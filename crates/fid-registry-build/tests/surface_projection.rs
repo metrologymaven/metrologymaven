@@ -11,9 +11,9 @@ use fid_canon::{digest, to_canonical_bytes, CValue};
 use fid_registry::{
     is_reserved_command, CommandDef, FsEffect, Network, Projection as Declared, SideEffect as C, Surface,
 };
-use fid_registry::{Does, RESERVED_COMMANDS};
+use fid_registry::{Does, Undo, RESERVED_COMMANDS};
 use fid_registry_build::{build_workspace, test_support, workspace_catalogue};
-use fid_surface::hints::{is_additive, ADDITIVE, LEAVES_A_TRACE};
+use fid_surface::hints::{is_additive, ADDITIVE, LEAVES_A_TRACE, TAKES_BACK};
 use fid_surface::roots::is_root_config;
 use fid_surface::{project, McpProjection, SurfaceProjection};
 use std::collections::BTreeMap;
@@ -173,10 +173,15 @@ fn no_hint_understates_what_a_command_does() {
             || trace;
         assert_eq!(h.read_only, !changes, "{id}: read only");
         assert!(!(h.read_only && h.destructive), "{id}: both read only and destructive");
-        assert_eq!(h.destructive, changes && !is_additive(&id) && !trace, "{id}: destructive");
         let outside =
             d.all_it_does().contains(&Does::LeavesComputer) || matches!(d.side_effect, C::X1 | C::D1 | C::I1 | C::M1);
         assert_eq!(h.open_world, outside, "{id}: leaves the computer");
+        // Only what the journal brings back, or what adds, takes nothing away: never a file, never a controlled record
+        // or a setting, and nothing that left the computer.
+        let kept = d.undo == Undo::HeadMove || is_additive(&id) || TAKES_BACK.contains(&id.as_str());
+        let harmless =
+            matches!(d.side_effect, C::W1 | C::W2) && !d.all_it_does().contains(&Does::WriteFiles) && !outside && kept;
+        assert_eq!(h.destructive, changes && !harmless && !trace, "{id}: destructive");
     }
 }
 
@@ -196,6 +201,17 @@ fn what_a_command_declares_to_do_makes_its_hints_stronger() {
     assert_eq!(hints(adds, &[Does::WriteFiles]), (false, true, false));
     assert_eq!(hints(reads, &[Does::ReadFiles, Does::WriteFiles]), (false, true, false));
     assert_eq!(hints(reads, &[Does::LeavesComputer]), (true, false, true));
+}
+
+/// Undo and redo take back each other, so they are the only ones of the journal on their list.
+#[test]
+fn what_takes_back_exists_and_declares_no_undo_of_its_own() {
+    let all = all();
+    for id in TAKES_BACK {
+        let (d, sp) = all.iter().find(|(_, sp)| sp.command_id.as_str() == *id).unwrap();
+        assert_eq!((d.side_effect, d.undo), (C::W2, Undo::NotUndoable), "{id}");
+        assert!(!sp.hints.destructive && !sp.hints.read_only, "{id}");
+    }
 }
 
 /// The list of commands that only add something holds commands that exist, that change a working

@@ -14,7 +14,7 @@
 //! processed in (name bytes, major) order and the first error in that order is reported, so the
 //! error is as deterministic as the output.
 
-use crate::hints::{hints, Hints};
+use crate::hints::{hints, Declared, Hints};
 use crate::names::{derive, DerivedNames};
 use crate::value_types::{ItemSpec, JsonTypes};
 use fid_canon::{digest as canon_digest, digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
@@ -632,6 +632,7 @@ struct Def {
     human_only: bool,
     writes_files: bool,
     network: bool,
+    undoable: bool,
     effects: Vec<String>,
     exposure: Vec<String>,
     lifecycle: Option<String>,
@@ -693,6 +694,7 @@ fn read_def(index: usize, mut o: BTreeMap<String, CValue>, definition_digest: Di
     };
     let writes_files = word(o.get("fs_effect"), &["none", "read_root"]);
     let network = word(o.get("network"), &["none"]);
+    let undoable = matches!(o.get("undo"), Some(CValue::Str(s)) if s == "head_move");
     // What a command declares to do beyond that; a word that is not known here counts as both.
     let does = |known: &[&str]| match o.get("does") {
         None => false,
@@ -738,6 +740,7 @@ fn read_def(index: usize, mut o: BTreeMap<String, CValue>, definition_digest: Di
         human_only,
         writes_files,
         network,
+        undoable,
         effects,
         exposure,
         lifecycle,
@@ -871,7 +874,16 @@ pub fn project(manifest: &[u8]) -> Result<Projection, ProjError> {
             side_effect: def.side_effect,
             determinism: def.determinism,
             human_only: def.human_only,
-            hints: hints(id.as_str(), def.side_effect, &def.effects, def.writes_files, def.network),
+            hints: hints(
+                id.as_str(),
+                def.side_effect,
+                &Declared {
+                    effects: &def.effects,
+                    writes_files: def.writes_files,
+                    network: def.network,
+                    undoable: def.undoable,
+                },
+            ),
             params,
             result,
             long_running: false,

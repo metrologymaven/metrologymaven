@@ -208,7 +208,7 @@ fn make_surface_projection(
         mcp_projection,
         side_effect,
         determinism: Determinism::D0,
-        hints: fid_surface::hints::hints(cmd, side_effect, &[], false, false),
+        hints: fid_surface::hints::hints(cmd, side_effect, &fid_surface::hints::Declared::default()),
         human_only,
         params: required_params
             .iter()

@@ -232,7 +232,7 @@ mod tests {
                 side_effect,
                 determinism: Determinism::D0,
                 human_only: false,
-                hints: fid_surface::hints::hints(cmd.as_str(), side_effect, &[], false, false),
+                hints: fid_surface::hints::hints(cmd.as_str(), side_effect, &fid_surface::hints::Declared::default()),
                 params: Vec::new(),
                 result: "object".to_string(),
                 long_running: false,
