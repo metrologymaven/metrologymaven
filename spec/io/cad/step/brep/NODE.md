@@ -60,6 +60,7 @@ Builds GEO CAD bodies from STEP topology: one body per solid or shell, with face
 - **REQ-IO.CAD.STEP.BREP-012** The builder shall project a point onto every face with the projection that comparisons use, and name each face that takes none with the reason.
 - **REQ-IO.CAD.STEP.BREP-013** If a face whose boundary is not known, or a place of a face of which it cannot be told whether it belongs to the face, could reach further than all that is known of the body, then the body shall have no extent, and the box around what is known shall be given as what the body reaches at least, under a name of its own.
 - **REQ-IO.CAD.STEP.BREP-014** If the bounds of faces on spheres and tori in a closed shell run against those of all their neighbours, and running them the other way round makes a body that meets every rule about sides and has no orientation defect, and each of these faces by itself, by its own seam or by the end of its tube, cannot be the part of its surface that the file names, then the builder shall run the bounds the other way round and record the adjustment `bounds_turned` for each face.
+- **REQ-IO.CAD.STEP.BREP-016** If the surface of a face could only be replaced by one that is more than 2e-6 m off [unverified: a choice of this program], then the builder shall name the face as one that nothing can be compared with, with the reason `approximated_too_far`.
 
 ## Acceptance criteria
 
