@@ -406,7 +406,41 @@ fn an_inverted_scan_is_no_second_surface() {
     // The next right one takes its place as well, and nothing is said twice.
     fit(session, &b, &block);
     assert_eq!(drawn(session, [&a, &b, &x]), [false, true, false]);
-    assert!(said(session, "one-place-inverted-last", "inside out").is_empty());
+    assert!(said(session, "one-place-inverted-last", "Check x.3mf").is_empty());
+    assert_eq!(
+        said(session, "one-place-inverted-last", "This scan is inside out, so its values can be wrong").len(),
+        1
+    );
+    assert!(!said(session, "one-place-inverted-last", "x.3mf was compared although it is inside out").is_empty());
+}
+
+/// The way out of a scan that is inside out: one press turns it, the turned one is what the next steps mean, and its
+/// comparison has no doubt that the first one did not have.
+#[test]
+fn an_inverted_scan_is_turned_and_compared() {
+    let make = |folder: &Path| {
+        block(&folder.join("block.3mf"), None);
+        inverted(&folder.join("x.3mf"), 0.3);
+    };
+    let (_project, mut session, [block, x]) = opened("one-place-turned", ["block", "x"], make);
+    let session = &mut session;
+    let by = fit(session, &x, &block);
+    assert_eq!(said(session, "one-place-turned-fitted", "Check x.3mf: it is inside out.").len(), 1);
+    click(session, &mut View3d::cpu(), [1280, 800], "viz.notice/next");
+    assert_eq!(value(session, "mesh"), Some("x.3mf".into()));
+    session.key(Key::Enter, Default::default());
+    assert_eq!(session.dialog(), None);
+    let turned = "x.3mf / With its faces outwards";
+    let selected = session.selection().iter().next().cloned().unwrap();
+    assert_eq!(drawn(session, [&x, &selected]), [false, true]);
+    let filled = entries(session, COMPARE, ["actual", "nominal", "alignment"]);
+    assert_eq!(filled, [Some(turned.into()), Some("block.3mf".into()), Some("x.3mf / Fitted to block.3mf".into())]);
+    compare(session, &selected, &block, &by);
+    let told = |session: &mut Session, words: &str| said(session, "one-place-turned", words).len();
+    assert_eq!((told(session, "Doubtful alignment"), told(session, "inside out, so its values")), (0, 0));
+    session.activate(&format!("viz.tree/{selected}"));
+    assert_eq!(told(session, "Doubts about the alignment: none recorded"), 1);
+    assert_eq!(told(session, "Inside out: "), 0);
 }
 
 /// A new scale for one comparison goes for all with the same target, and the window names the others.
@@ -915,4 +949,168 @@ fn an_empty_project_says_what_comes_first() {
     session.activate("viz.viewport/undo");
     assert_eq!(said(&mut session, "one-place-no-undo", "There is nothing to undo").len(), 1);
     assert!(said(&mut session, "one-place-no-undo", "sha256").is_empty());
+}
+
+fn backdrop(session: &Session) -> fid_shell::Rgb8 {
+    session.theme().active_tokens().unwrap().color_of(fid_shell::UiStyleToken::SurfaceSunken)
+}
+
+/// The pixels of the view of a still.
+fn view_pixels(s: &fid_desktop::still::Still) -> Vec<u8> {
+    let slot = s.frame.viewports[0].rect;
+    let width = s.frame.canvas.width() as usize;
+    let row = |y: usize| s.rgba[(y * width + slot.x as usize) * 4..(y * width + slot.right() as usize) * 4].to_vec();
+    (slot.y as usize..slot.bottom() as usize).flat_map(row).collect()
+}
+
+/// Where the realistic look is chosen and cannot be drawn, the picture is that of the measuring one to the pixel, and
+/// the key does not speak of metal (D-135).
+#[test]
+fn what_is_drawn_in_place_of_the_realistic_look_is_the_measuring_picture() {
+    let (_project, mut session, [target, a]) = opened("one-place-no-look", ["block", "a"], |f| {
+        block(&f.join("block.3mf"), None);
+        block(&f.join("a.3mf"), Some(0.2));
+    });
+    let by = fit(&mut session, &a, &target);
+    compare(&mut session, &a, &target, &by);
+    let size = [1280, 800];
+    let take = |session: &mut Session, view: &mut View3d, name: &str| {
+        still(session, view, size);
+        session.set_renderer(view, 0);
+        let shown = still(session, view, size);
+        keep(name, &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let said = |what: &str| ax.iter().any(|n| n.id.to_string().contains("viewport/key") && n.name.contains(what));
+        (view_pixels(&shown), said("metal") || said("Realistic"))
+    };
+    let mut cpu = View3d::cpu();
+    session.set_realistic(false);
+    let (measuring, _) = take(&mut session, &mut cpu, "one-place-no-look-cpu-measuring");
+    session.set_realistic(true);
+    let (chosen, metal) = take(&mut session, &mut cpu, "one-place-no-look-cpu");
+    assert!(chosen == measuring && !metal);
+
+    let Some(mut view) = gpu("VIZ.SHELL.DOCK.WINDOW, the look drawn in place of the realistic one") else { return };
+    let of = fid_canon::CValue::Arr(vec![s(&a)]);
+    let faint = obj(&[("viewport", s("main")), ("entities", of), ("opacity", s("0.5"))]);
+    session.submit("view.set_transparency@1", faint).unwrap();
+    session.set_realistic(false);
+    let picture = |session: &mut Session, view: &mut View3d| {
+        session.choose_look(view);
+        let state = session.view_state([640, 480]);
+        view.pixels(session.scene(), &state, [640, 480], backdrop(session)).unwrap().to_vec()
+    };
+    let measuring = picture(&mut session, &mut view);
+    session.set_realistic(true);
+    assert!(picture(&mut session, &mut view) == measuring);
+    let (_, metal) = take(&mut session, &mut view, "one-place-no-look-faint");
+    assert!(!metal);
+}
+
+/// A comparison that is not in the view takes the metal from nothing that is, and in a small view the key still says
+/// how the colours are shown.
+#[test]
+fn the_realistic_look_minds_only_what_is_in_the_view() {
+    let Some(mut view) = gpu("VIZ.SHELL.DOCK.WINDOW, the realistic look of what is shown") else { return };
+    let (_project, mut session, [target, a, b]) = opened("one-place-look-aside", ["block", "a", "b"], |f| {
+        block(&f.join("block.3mf"), None);
+        block(&f.join("a.3mf"), Some(0.2));
+        block(&f.join("b.3mf"), Some(0.1));
+    });
+    let by = fit(&mut session, &a, &target);
+    compare(&mut session, &a, &target, &by);
+    session.set_realistic(true);
+    fit(&mut session, &b, &target);
+    session.settle();
+    assert!(session.scene().0.meshes.iter().all(|m| m.entity.to_string() != a));
+    still(&mut session, &mut view, [1280, 800]);
+    let shown = still(&mut session, &mut view, [1280, 800]);
+    keep("one-place-look-aside", &shown);
+    // Lit metal has many shades. What stands beside colours has one, which then covers the whole part.
+    let mut count = BTreeMap::<[u8; 3], usize>::new();
+    let ground = backdrop(&session).to_array();
+    // Below the message, which has a ground of its own.
+    let skip = (shown.frame.viewports[0].rect.w * 180.) as usize;
+    view_pixels(&shown).chunks(4).skip(skip).for_each(|c| *count.entry([c[0], c[1], c[2]]).or_default() += 1);
+    count.remove(&ground);
+    let (most, all) = (count.values().max().copied().unwrap_or(0), count.values().sum::<usize>());
+    assert!(all > 30_000 && most * 4 < all, "{most} of {all}");
+}
+
+#[test]
+fn a_small_key_still_says_how_the_colours_are_shown() {
+    let Some(mut view) = gpu("VIZ.SHELL.DOCK.WINDOW, the key of the realistic look in a small view") else { return };
+    let (_project, mut session, [target, a]) = opened("one-place-look-small", ["block", "a"], |f| {
+        block(&f.join("block.3mf"), None);
+        block(&f.join("a.3mf"), Some(0.2));
+    });
+    let by = fit(&mut session, &a, &target);
+    compare(&mut session, &a, &target, &by);
+    session.set_realistic(true);
+    for size in [[1280, 800], [1024, 768], [1024, 640]] {
+        still(&mut session, &mut view, size);
+        session.set_renderer(&view, 0);
+        let shown = still(&mut session, &mut view, size);
+        keep(&format!("one-place-look-small-{}-{}", size[0], size[1]), &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let look = ax.get_str("viz.viewport/key_look").map(|n| n.name.clone());
+        assert!(look.as_deref().is_some_and(|l| l.starts_with("Realistic")), "{size:?} {look:?}");
+    }
+}
+
+/// The realistic look is a choice at the view (D-135). It changes the picture and nothing else: not the elements that
+/// are picked, not the numbers, not the project; colours outside the middle band are those of the key; and it is kept
+/// for the project. The measuring look is the same as before, to the pixel.
+#[test]
+fn the_realistic_look_is_a_choice_and_changes_the_picture_only() {
+    let Some(mut view) = gpu("VIZ.SHELL.DOCK.WINDOW, the realistic look") else { return };
+    let (project, mut session, [target, a]) = opened("one-place-look", ["block", "a"], |f| {
+        block(&f.join("block.3mf"), None);
+        block(&f.join("a.3mf"), Some(0.2));
+    });
+    let by = fit(&mut session, &a, &target);
+    compare(&mut session, &a, &target, &by);
+    let size = [1280, 800];
+    let mut take = |session: &mut Session, name: &str| {
+        // The adapter is known after the first picture.
+        still(session, &mut view, size);
+        session.set_renderer(&view, 0);
+        let shown = still(session, &mut view, size);
+        keep(name, &shown);
+        let slot = shown.frame.viewports[0].rect;
+        let at = [f64::from(slot.w) * 0.72, f64::from(slot.h) * 0.3];
+        (shown, session.element_at(&mut view, at).unwrap())
+    };
+    let (measuring, picked) = take(&mut session, "one-place-look-measuring");
+    assert_eq!(picked.as_ref(), Some(&a));
+    let entries = project.entries();
+    assert!(session.activate("viz.viewport/realistic"));
+    let (real, same) = take(&mut session, "one-place-look-realistic");
+    assert!(real.rgba != measuring.rgba);
+    assert_eq!((same, project.entries()), (picked, entries));
+    let ax = session.ax_tree(&real.frame).unwrap();
+    let name = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).map(|n| n.name.clone()).unwrap_or_default();
+    assert_eq!(name("key_look"), "Realistic view, material chosen");
+    assert!(session.hint("viz.viewport/realistic").unwrap().contains("the material is chosen"));
+    assert!(name("key_bin_4").ends_with(", shown as metal") && !name("key_bin_8").contains("metal"));
+    // The colour of the highest band stands on the part as it stands in the key.
+    let slot = real.frame.viewports[0].rect;
+    let key = real.frame.bounds["viz.viewport/key"];
+    let of = |s: &fid_desktop::still::Still, colour: [u8; 3]| {
+        let row = |y: usize| (key.right() as usize + 2..slot.right() as usize).map(move |x| (y * 1280 + x) * 4);
+        let all = (slot.y as usize..slot.bottom() as usize).flat_map(row);
+        all.filter(|at| s.rgba[*at..at + 3] == colour).count()
+    };
+    let highest = [0x87, 0x3d, 0x02];
+    let (before, after) = (of(&measuring, highest), of(&real, highest));
+    assert!(before > 1000 && after.abs_diff(before) < before / 5, "{before} {after}");
+
+    // Another way to draw the part ends it.
+    assert!(session.activate("viz.viewport/edges"));
+    let (again, _) = take(&mut session, "one-place-look-back");
+    let view_of = |s: &fid_desktop::still::Still| -> Vec<u8> {
+        let row = |y: usize| s.rgba[(y * 1280 + slot.x as usize) * 4..(y * 1280 + slot.right() as usize) * 4].to_vec();
+        (slot.y as usize..slot.bottom() as usize).flat_map(row).collect()
+    };
+    assert!(view_of(&again) == view_of(&measuring));
 }

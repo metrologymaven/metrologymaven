@@ -639,6 +639,9 @@ impl Session {
                 }
                 _ => say("desktop.findings.compared_nothing", &Args::new()),
             }];
+            if self.is_inside_out(&f.element.to_string()) {
+                lines.insert(0, say("desktop.findings.inside_out", &Args::new()));
+            }
             if f.no_data > 0 {
                 let count = UiNumber::Count(i64::try_from(f.no_data).unwrap_or(i64::MAX));
                 lines.push(say("desktop.findings.compared_no_value", &Args::new().with_ui_number("count", count)));

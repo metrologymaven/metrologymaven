@@ -5,6 +5,7 @@ use crate::scan::Snapshot;
 use fid_geo_frame::{units::LengthUnit, Transform};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_overlay::cmap::{
+    metal::Metal,
     rebin::Command as _,
     shade::{shade_field, Class, KeyBand, Limits, Pattern, Shade, NO_DATA_POINT},
     spec::{to_band_set, Catalogue, ColorMapSpec, Resolution},
@@ -47,6 +48,8 @@ pub struct MappedField {
     pub limits: Limits,
     /// Samples outside those limits; none when no tolerance was given.
     pub outside: Option<u64>,
+    /// What of the element is metal in the realistic look (D-135).
+    pub metal: Metal,
     /// The highest and the lowest deviation and their places.
     pub extremes: Vec<Extreme>,
 }
@@ -64,6 +67,8 @@ pub struct KeyRow {
     pub count: Option<u64>,
     /// Beyond the range of a continuous map: the surface is hatched there.
     pub hatched: bool,
+    /// The realistic look draws this band as metal.
+    pub metal: bool,
 }
 
 impl MappedField {
@@ -103,7 +108,8 @@ impl MappedField {
         };
         let row = |b: &KeyBand| {
             let hatched = b.pattern == Pattern::Beyond;
-            Ok(KeyRow { colour: b.colour, from: text(b.from)?, to: text(b.to)?, count: b.count, hatched })
+            let metal = self.metal.has_band(b.colour, [b.from, b.to]);
+            Ok(KeyRow { colour: b.colour, from: text(b.from)?, to: text(b.to)?, count: b.count, hatched, metal })
         };
         self.bands.iter().map(row).collect()
     }
@@ -278,6 +284,8 @@ pub(crate) fn of(snapshot: &Snapshot, cancelled: &dyn Fn() -> bool) -> Result<Ma
         let extremes = extreme::find(field.values(), &shading.samples);
         let outside = shading.samples.iter().filter(|s| s.class == Class::OutsideLimits).count() as u64;
         let outside = shading.limits.are_known().then_some(outside);
+        let surface = matches!(snapshot.project.elements.get(actual), Some(Element::Mesh(_) | Element::DerivedMesh(_)));
+        let metal = Metal::of(&shading, surface);
         out.colours.insert(*actual, shading.samples);
         out.fields.retain(|f| f.element != *actual);
         out.fields.push(MappedField {
@@ -295,6 +303,7 @@ pub(crate) fn of(snapshot: &Snapshot, cancelled: &dyn Fn() -> bool) -> Result<Ma
             samples,
             limits: shading.limits,
             outside,
+            metal,
             extremes,
         });
     }

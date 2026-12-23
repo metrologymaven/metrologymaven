@@ -45,6 +45,10 @@ const NOT_IN_THE_WINDOW: &[&str] = &[
     "r0",
     "r1",
     "null",
+    "nul",
+    "utf-8",
+    "untrusted",
+    "maxlength",
     "enum",
 ];
 

@@ -36,6 +36,7 @@ pub fn compose_with(
     soon: bool,
 ) -> Result<(Still, bool), DesktopError> {
     let mut follows = false;
+    session.choose_look(view);
     let frame = session.paint(fonts, size, scale)?;
     let clear = session.backdrop()?;
     let mut rgba = frame.canvas.rgba().to_vec();
