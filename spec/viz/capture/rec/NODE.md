@@ -66,6 +66,15 @@ SESSION (start, stop, state), POLICY, INDIC (indicator), AGENTREQ (proposal path
 - Split: policy (data), session (commands and the Activity Log recording flag, CONSTITUTION Â§3 D-031), indicator (UI rule) and redaction (frame rule) are independent and each testable alone. Agent start requests use `human_only` and the generic pending-request path (`CORE.BUS.POL.PROJ`), approved in `VIZ.INBOX.ACTIONS.REQS`. D-072 lets agents start most commands; whether that holds for recording what a person does is a safeguard that only the owner of the product can lift, and it is an open question. The same holds for stopping one. Media leaves the machine only through `egress.send@1` (CONSTITUTION Â§3.1).
 - `VIZ.SHELL.DOCK` must expose a reserved per-window draw layer and per-frame layout snapshots (requested by INDIC and REDACT).
 
+### Design note: a person records in the app (2026-12-23, plan, nothing of it is built)
+
+- **On hold.** Two questions are with the owner of the product: who may record at all, and how a person is confirmed. No program has a provider of `HumanPresence`, so every session is a script and nobody can start a recording. Nobody builds a provider before that is answered, because it decides about every `human_only` command. The choices are a dialog of the app that only real input of its window answers (another program of the same user can fake that) or a check by the operating system (stronger, and separate work for each system).
+- **Sign.** The app draws `IndicatorState` last in every window and implements `RecordingSign`. What a system tells about a covered window has to be tried; where it does not tell, the app does not claim to know.
+- **First source: the view track.** The window puts its present view into a shared cell, a small thread samples it, so drawing never waits. The app asks for the status every 2 s, so that segments are attached while nobody does anything.
+- **No video in the product.** It has no encoder (D-073), so `viewport_video` and `window_video` stay `SourceUnavailable`.
+- **Next after it:** `VIZ.CAPTURE.TRACK.REPLAY`, without which a recording cannot be watched.
+- **Closing the window** while a recording runs: the app asks the person to stop first; else the recording is interrupted and a person closes it later.
+
 ## Children
 
 | ID | Title | Satisfies | Covers |
