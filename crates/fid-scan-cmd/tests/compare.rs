@@ -58,6 +58,9 @@ fn references_share_a_field_schema_and_replay() {
             assert!((field.value(k).unwrap() - expected).abs() < 1e-10);
         }
         let prov = std::str::from_utf8(field.provenance_json()).unwrap();
+        // Part of the stored form: it may not follow the version of the program, or a release would make every
+        // comparison of before unreadable.
+        assert_eq!(field.provenance().kernel_version, "0.0.1");
         assert!(prov.contains(r#""nominal_kind":"actual""#));
         if i == 2 {
             assert!(prov.contains("reference_normal"));
