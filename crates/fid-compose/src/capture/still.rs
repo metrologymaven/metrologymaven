@@ -70,7 +70,7 @@ impl Screenshot {
             // The panel has all its lines now.
             subject.look_behind_panel(std::slice::from_ref(&view))?;
         }
-        subject.has_to_be_seen(std::slice::from_ref(&view), None)?;
+        subject.has_to_be_seen(std::slice::from_ref(&view), None, &|| ctx.cancel().is_cancelled())?;
         subject.bind(&mut view)?;
         format.supersample = format.supersample.max(subject.supersample(&view, format.look)?);
         let notes = super::notes_of([&subject]);
@@ -83,6 +83,9 @@ impl Screenshot {
         subject.draw_legend(&view)?;
         let mut renderer = Renderer::new(false).map_err(|e| Refusal::from(ShotError::Render(e)))?;
         let still = shot::still(&mut renderer, &subject.scene, over, &view, format).map_err(Refusal::from)?;
+        if !still.shows_parts {
+            return Err(missing(&format!("nothing to show: {}", super::EDGE)).into());
+        }
         let png = shot::png(&still).map_err(Refusal::from)?;
         let blobs = host.store().blobs();
         let put = |bytes: &[u8]| blobs.put_blob(bytes).map(Digest::from_bytes).map_err(|_| storage("StorageFull"));

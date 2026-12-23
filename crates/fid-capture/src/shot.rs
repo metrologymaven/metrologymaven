@@ -74,6 +74,8 @@ pub struct Still {
     pub render: ImageManifest,
     /// Of a picture in the realistic look: how much light it has.
     pub light: Option<Progress>,
+    /// Whether any pixel shows the scene itself, not only the writing over it.
+    pub shows_parts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,7 +178,7 @@ pub fn still(
     let size = [format.width, format.height].map(|v| v * format.supersample);
     let options = Options {
         quality: Quality::REPORT,
-        read_ids: false,
+        read_ids: true,
         background: format.background.clear(),
         look: format.look,
         hollows: format.hollows,
@@ -191,12 +193,24 @@ pub fn still(
     if let Some(why) = renderer.instead() {
         return Err(ShotError::NotRealistic(why));
     }
+    let parts = scene.meshes.get(..over).unwrap_or(&scene.meshes);
+    let mut of_parts: Vec<u32> = parts.iter().filter_map(|m| m.triangles.first().map(|t| t.id[0])).collect();
+    of_parts.extend(parts.iter().filter_map(|m| m.cap_id));
+    of_parts.extend(scene.points.iter().filter_map(|(_, all)| all.first().map(|p| p.id[0])));
+    let shows_parts = image.ids.iter().any(|id| of_parts.contains(&id[0]));
     let rgba = if format.supersample == 1 {
         image.rgba.concat()
     } else {
         reduce(&image.rgba, format.width as usize, format.height as usize, format.supersample as usize)
     };
-    Ok(Still { width: format.width, height: format.height, rgba, light: renderer.progress(), render: image.manifest })
+    Ok(Still {
+        width: format.width,
+        height: format.height,
+        rgba,
+        light: renderer.progress(),
+        render: image.manifest,
+        shows_parts,
+    })
 }
 
 /// PNG with fixed settings and no text or time in it: the same pixels give the same bytes.
