@@ -158,7 +158,7 @@ pub(crate) fn named(tree: &Tree, view: &dyn StateView, stage: &Uuid) -> Result<c
         let Some(digest) = element.slots().get(stage).and_then(|slot| slot.digest) else { continue };
         let result = fields(payload(view, &digest)?)?;
         if let Some(Str(part)) = result.get("part") {
-            out.parts.insert(part.clone());
+            out.parts.extend(Some(part.trim().to_owned()).filter(|name| !name.is_empty()));
         }
         let record = fid_types::Digest::parse(text(fields(get(result, "record")?)?, "digest")?).map_err(bad)?;
         if !read.insert(record) {

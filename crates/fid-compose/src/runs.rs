@@ -25,7 +25,7 @@
 
 use crate::compose::{Composition, ForkedBus, OpenProject};
 use crate::control::CallControl;
-use crate::leftovers::{left, settle, written, Later, Left};
+use crate::leftovers::{left, settle, written, Later, Left, Written};
 use crate::pins::Pins;
 use crate::programs::place as place_of;
 use fid_bus::error::{
@@ -579,27 +579,34 @@ fn free_names(
     let (manifest, metas) = (host.parsed_manifest()?, host.metas()?);
     let roots = &place.composition.free_parts().roots;
     // The history of a branch has what came before it too: only the entries on it are its own.
-    let since = |branch: &str, after: u64| -> Result<BTreeMap<String, fid_types::Digest>, BusError> {
-        let mut done = host.history(branch)?;
-        done.retain(|c| metas.get(&c.entry).is_some_and(|m| m.branch == branch && m.seq > after));
-        Ok(written(&done, &manifest))
+    let since = |branch: &str, after: u64| -> Result<BTreeMap<String, Written>, BusError> {
+        let mut out: BTreeMap<String, Written> = BTreeMap::new();
+        for c in host.history(branch)? {
+            let Some(seq) = metas.get(&c.entry).filter(|m| m.branch == branch).map(|m| m.seq) else { continue };
+            if seq <= after {
+                continue;
+            }
+            for (file, digest) in written(std::slice::from_ref(&c), &manifest) {
+                if out.get(&file).is_none_or(|w| w.seq < seq) {
+                    out.insert(file, Written { digest, seq });
+                }
+            }
+        }
+        Ok(out)
     };
     let attempts: BTreeSet<String> = own.iter().map(|run| run_branch(*run)).collect();
     // The last attempt first: a file is of the one that wrote it last.
     for run in cut.into_iter().rev() {
         let branch = run_branch(run.run_id());
         let mine = since(&branch, 0)?;
-        let Some(last) = metas.values().filter(|m| m.branch == branch).map(|m| m.seq).max() else { continue };
-        if mine.is_empty() {
-            continue;
-        }
-        // Whatever was journaled after it may have written a file: a run, an agent, or a person by hand.
-        let others: BTreeSet<&str> = metas.values().filter(|m| m.seq > last).map(|m| m.branch.as_str()).collect();
+        let Some(first) = mine.values().map(|w| w.seq).min() else { continue };
+        // Whatever was journaled after its first file may have written one: a run, an agent, or a person by hand.
+        let others: BTreeSet<&str> = metas.values().filter(|m| m.seq > first).map(|m| m.branch.as_str()).collect();
         let mut later = Vec::new();
         for other in others.into_iter().filter(|b| !attempts.contains(*b)) {
             let by = other.strip_prefix("run/").map_or_else(|| format!("a command on {other}"), |r| format!("run {r}"));
-            let files = since(other, last)?.into_keys();
-            later.extend(files.map(|file| Later::new(roots, file, by.clone())));
+            let files = since(other, first)?.into_iter();
+            later.extend(files.map(|(file, written)| Later::new(roots, file, written, by.clone())));
         }
         settle(&left(&run.run_id().to_string(), mine, roots, &later), note, &Left::rename)?;
     }

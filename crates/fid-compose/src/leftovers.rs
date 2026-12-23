@@ -4,9 +4,10 @@
 //! No export replaces a file, so the names have to be free. A file gets another name only if the run itself says
 //! that it wrote it: an entry of its own names the file with the digest of its content, the content is still that,
 //! and nothing that was journaled after the run says that it wrote this file. Two names can lead to one file, on a
-//! disk that makes no difference between `A` and `a` or through two approved folders of which one holds the other,
-//! so files are compared by their identity on the disk and never by what they are called. When in doubt the file
-//! stays, and the batch says why.
+//! disk that makes no difference between `A` and `a` or through two approved folders of which one holds the other.
+//! And a folder or a link may have moved since, or a disk may number its files by their names or not at all. So a
+//! later entry counts for this file if it wrote the content that the file has, and either the disk says that the two
+//! are one file or they have the same name but for its case. When in doubt the file stays, and the batch says why.
 //!
 //! It stays in its folder, and its new name says what it is. The folder is opened once, inside the approved one,
 //! and everything happens in what was opened. Nothing is deleted or replaced, and a link is no file that an export
@@ -28,6 +29,14 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+
+/// What an entry says of a file that it wrote.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Written {
+    pub digest: Digest,
+    /// The place of the entry in the journal.
+    pub seq: u64,
+}
 
 /// Every file that `v` names as written: `{"name", "root", "sha256"}` of an export of a report.
 fn receipts(v: &CValue, out: &mut BTreeMap<String, Digest>) {
@@ -114,35 +123,40 @@ fn identity(dir: &Dir, name: &str) -> std::io::Result<FolderId> {
 /// The longest name of a file on common disks, in bytes.
 const MAX_NAME: usize = 255;
 
-/// A file that something journaled after the run says it wrote.
+/// A file that something journaled later says it wrote.
 pub(crate) struct Later {
     file: String,
     /// Who wrote it, for a person.
     by: String,
-    /// `Ok(None)`: there is no such file now. `Err`: nobody can tell.
-    is: Result<Option<FolderId>, ()>,
+    written: Written,
+    /// What is at that place now, if it can be looked at.
+    is: Option<FolderId>,
 }
 
 impl Later {
-    pub(crate) fn new(roots: &Roots, file: String, by: String) -> Later {
-        let is = match lies(roots, &file) {
-            None => Err(()),
-            Some((dir, _, name)) => match identity(&dir, &name) {
-                Ok(id) => Ok(Some(id)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(_) => Err(()),
-            },
-        };
-        Later { file, by, is }
+    pub(crate) fn new(roots: &Roots, file: String, written: Written, by: String) -> Later {
+        let is = lies(roots, &file).and_then(|(dir, _, name)| identity(&dir, &name).ok());
+        Later { file, by, written, is }
     }
 
-    /// Whether it is the file with the identity `id`, which is called `name`; if nobody can tell, whether it could be.
-    fn may_be(&self, id: FolderId, name: &str) -> bool {
-        match self.is {
-            Ok(is) => is == Some(id),
-            Err(()) => self.file.rsplit('/').next().is_some_and(|n| n.to_lowercase() == name.to_lowercase()),
+    /// Why the file `from` of `dir`, with the identity `id` and the content that `mine` had, is not the run's.
+    fn against(&self, dir: &Dir, from: &str, id: FolderId, mine: Written) -> Option<String> {
+        if self.written.seq < mine.seq || self.written.digest != mine.digest {
+            return None;
         }
+        if self.is == Some(id) {
+            return Some(format!("{} has written this file since", self.by));
+        }
+        let name = self.file.rsplit('/').next()?;
+        // Where the folder lists both, `A` and `a` are two files.
+        let doubt = name == from || (name.to_lowercase() == from.to_lowercase() && !lists(dir, name));
+        doubt.then(|| format!("{} has written a file of this name and content since, and this may be it", self.by))
     }
+}
+
+/// Whether `dir` lists a file under exactly this name.
+fn lists(dir: &Dir, name: &str) -> bool {
+    dir.entries().is_ok_and(|all| all.flatten().any(|e| e.file_name().to_str() == Some(name)))
 }
 
 /// A file to rename, in the folder that was opened for it.
@@ -150,56 +164,74 @@ struct Held {
     dir: Dir,
     from: String,
     to: String,
-    id: FolderId,
     digest: Digest,
 }
 
-/// Gives `from` the name `to` in one step that fails if there is a file of that name.
-fn step(dir: &Dir, from: &str, to: &str) -> std::io::Result<()> {
+/// Gives `from` the name `to` in one step that fails if there is a file of that name. `false`: this disk or this
+/// system has no such step, and nothing has happened.
+fn in_one_step(dir: &Dir, from: &str, to: &str) -> std::io::Result<bool> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use rustix::fs::{renameat_with, RenameFlags};
         use rustix::io::Errno;
         match renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE) {
-            Ok(()) => return Ok(()),
-            // This disk does not know such a step.
-            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {}
-            Err(e) => return Err(e.into()),
+            Ok(()) => Ok(true),
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => Ok(false),
+            Err(e) => Err(e.into()),
         }
     }
-    // A hard link fails if there is a file of the new name, a plain rename would replace it. A disk that has none
-    // either, such as a FAT stick on some systems, keeps the file as it is.
-    dir.hard_link(from, dir, to)?;
-    one_name(dir, from, to)
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (dir, from, to);
+        Ok(false)
+    }
 }
 
-/// Takes the name `from` away from a file that has the name `to` as well.
-fn one_name(dir: &Dir, from: &str, to: &str) -> std::io::Result<()> {
-    if identity(dir, from)? == identity(dir, to)? {
-        dir.remove_file(from)
-    } else {
-        Err(std::io::Error::other("somebody else has put a file there"))
-    }
+/// Somebody else was at the file while it got its name.
+fn changed() -> std::io::Error {
+    std::io::Error::other("somebody has just changed it")
 }
 
 impl Held {
+    /// Whether the file `name` has the content that the run wrote. Not by its identity, which some disks make from
+    /// the name.
     fn is_mine(&self, name: &str) -> bool {
-        let file = opened(&self.dir, name).ok().filter(|f| FolderId::of(f).ok() == Some(self.id));
-        file.and_then(|f| fid_run::sha256_stream(f).ok()) == Some(self.digest)
+        opened(&self.dir, name).ok().and_then(|f| fid_run::sha256_stream(f).ok()) == Some(self.digest)
+    }
+
+    /// Takes the old name away where the new one has the same content too.
+    fn one_name(&self) -> std::io::Result<()> {
+        if self.is_mine(&self.from) && self.is_mine(&self.to) {
+            self.dir.remove_file(&self.from)
+        } else {
+            Err(changed())
+        }
     }
 
     fn rename(&self) -> std::io::Result<()> {
         // A resume that was cut off between the two halves of the step leaves the file with both names.
-        if identity(&self.dir, &self.to).is_ok_and(|id| id == self.id) {
-            return one_name(&self.dir, &self.from, &self.to);
-        }
-        step(&self.dir, &self.from, &self.to)?;
         if self.is_mine(&self.to) {
-            return Ok(());
+            return self.one_name();
         }
-        // Somebody has changed it or put another in its place since it was looked at.
-        step(&self.dir, &self.to, &self.from)?;
-        Err(std::io::Error::other("somebody has just changed it"))
+        if in_one_step(&self.dir, &self.from, &self.to)? {
+            if self.is_mine(&self.to) {
+                return Ok(());
+            }
+            // Somebody has changed it or put another in its place since it was looked at.
+            in_one_step(&self.dir, &self.to, &self.from)?;
+            return Err(changed());
+        }
+        self.in_two_halves()
+    }
+
+    /// A hard link fails if there is a file of the new name, a plain rename would replace it. A disk that has none
+    /// either, such as a FAT stick on some systems, keeps the file as it is.
+    fn in_two_halves(&self) -> std::io::Result<()> {
+        if !self.is_mine(&self.from) {
+            return Err(changed());
+        }
+        self.dir.hard_link(&self.from, &self.dir, &self.to)?;
+        self.one_name()
     }
 }
 
@@ -217,23 +249,24 @@ impl Left {
     }
 }
 
-/// What is there of the files that the run `run` has `written`. `later` are the files that were written after it.
-pub(crate) fn left(run: &str, written: BTreeMap<String, Digest>, roots: &Roots, later: &[Later]) -> Vec<Left> {
-    let one = |(file, digest): (String, Digest)| {
+/// What is there of the files that the run `run` has `written`. `later` are the files that others wrote.
+pub(crate) fn left(run: &str, written: BTreeMap<String, Written>, roots: &Roots, later: &[Later]) -> Vec<Left> {
+    let one = |(file, mine): (String, Written)| {
         let (dir, folder, from) = lies(roots, &file)?;
         dir.symlink_metadata(&from).ok()?;
         let to = aside(&folder.join(&from), run)?.file_name()?.to_str()?.to_owned();
         let looked = opened(&dir, &from).and_then(|f| Ok((FolderId::of(&f)?, fid_run::sha256_stream(f))));
-        let mut id = None;
         let name = match looked {
             Err(_) => Err("it is a link or a folder, or nobody may read it".to_owned()),
             Ok((is, content)) => {
-                id = Some(is);
-                let taken = || dir.symlink_metadata(&to).is_ok() && identity(&dir, &to).ok() != Some(is);
-                if let Some(other) = later.iter().find(|l| l.may_be(is, &from)) {
-                    Err(format!("{} has written this file since", other.by))
-                } else if content.ok() != Some(digest) {
+                let taken = || {
+                    let other = opened(&dir, &to).ok().and_then(|f| fid_run::sha256_stream(f).ok());
+                    dir.symlink_metadata(&to).is_ok() && other != Some(mine.digest)
+                };
+                if content.ok() != Some(mine.digest) {
                     Err("it is not what the interrupted run wrote".to_owned())
+                } else if let Some(why) = later.iter().find_map(|l| l.against(&dir, &from, is, mine)) {
+                    Err(why)
                 } else if to.len() > MAX_NAME {
                     Err("its new name would be too long".to_owned())
                 } else if taken() {
@@ -243,7 +276,7 @@ pub(crate) fn left(run: &str, written: BTreeMap<String, Digest>, roots: &Roots, 
                 }
             }
         };
-        let held = id.filter(|_| name.is_ok()).map(|id| Held { dir, from, to, id, digest });
+        let held = name.is_ok().then_some(Held { dir, from, to, digest: mine.digest });
         Some(Left { file, name, held })
     };
     written.into_iter().filter_map(one).collect()
@@ -338,9 +371,8 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("a"), "a").unwrap();
         let dir = Dir::open_ambient_dir(&base, ambient_authority()).unwrap();
-        let id = identity(&dir, "a").unwrap();
         let digest = fid_run::sha256_stream(&b"a"[..]).unwrap();
-        (base, Held { dir, from: "a".into(), to: "b".into(), id, digest })
+        (base, Held { dir, from: "a".into(), to: "b".into(), digest })
     }
 
     fn read(base: &Path, name: &str) -> Option<Vec<u8>> {
@@ -387,17 +419,48 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
-    /// One file under two names, as a disk without upper case and two nested folders have it, is one file. What
-    /// cannot be looked at is taken for it if it has the same name but for its case.
+    /// Where a disk has no such step, the file gets its name in two halves, and still nothing is replaced or lost.
     #[test]
-    fn a_later_file_is_known_by_its_identity() {
+    fn a_rename_in_two_halves_replaces_no_file() {
+        let (base, held) = folder("halves");
+        std::fs::write(base.join("b"), "b").unwrap();
+        assert!(held.in_two_halves().is_err() && held.one_name().is_err());
+        assert_eq!((read(&base, "a"), read(&base, "b")), (Some(b"a".to_vec()), Some(b"b".to_vec())));
+        std::fs::remove_file(base.join("b")).unwrap();
+        std::fs::write(base.join("a"), "edited").unwrap();
+        assert!(held.in_two_halves().is_err());
+        assert_eq!((read(&base, "a"), read(&base, "b")), (Some(b"edited".to_vec()), None));
+        std::fs::write(base.join("a"), "a").unwrap();
+        held.in_two_halves().unwrap();
+        assert_eq!((read(&base, "a"), read(&base, "b")), (None, Some(b"a".to_vec())));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// One file under two names, as a disk without upper case and two nested folders have it, is one file. So may be
+    /// what has the same name and content, if its folder has moved or the disk numbers files by their names.
+    #[test]
+    fn a_later_file_is_known_by_what_it_is_and_in_doubt_by_its_name() {
         let (base, held) = folder("later");
-        let is = |file: &str, is| Later { file: file.into(), by: "run 2".into(), is }.may_be(held.id, "A.dfq");
-        assert!(is("root:x/other.dfq", Ok(Some(held.id))));
         std::fs::write(base.join("c"), "a").unwrap();
-        assert!(!is("root:x/A.dfq", Ok(Some(identity(&held.dir, "c").unwrap()))));
-        assert!(!is("root:x/A.dfq", Ok(None)));
-        assert!(is("root:x/a.dfq", Err(())) && !is("root:x/b.dfq", Err(())));
+        let (id, other) = (identity(&held.dir, "a").unwrap(), identity(&held.dir, "c").unwrap());
+        let mine = Written { digest: held.digest, seq: 5 };
+        let at = |file: &str, is, written| {
+            Later { file: file.into(), by: "run 2".into(), written, is }.against(&held.dir, "a", id, mine)
+        };
+        let since = Written { seq: 6, ..mine };
+        assert!(at("root:x/other", Some(id), since).unwrap().contains("this file since"));
+        for is in [None, Some(other)] {
+            assert!(at("root:x/a", is, since).unwrap().contains("may be it"));
+            assert!(at("root:x/A", is, since).unwrap().contains("may be it"));
+            assert_eq!(at("root:x/b", is, since), None);
+        }
+        // Written before, or with another content, which this file does not have.
+        assert_eq!(at("root:x/a", Some(id), Written { seq: 4, ..mine }), None);
+        let content = fid_run::sha256_stream(&b"b"[..]).unwrap();
+        assert_eq!(at("root:x/a", Some(id), Written { digest: content, seq: 6 }), None);
+        // Both are there, so they are two. A disk without upper case has the one name only.
+        std::fs::write(base.join("A"), "a").unwrap();
+        assert_eq!(at("root:x/A", Some(other), since).is_none(), lists(&held.dir, "A"));
         std::fs::remove_dir_all(base).unwrap();
     }
 }
