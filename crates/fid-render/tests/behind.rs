@@ -94,7 +94,8 @@ fn a_back_looks_like_a_back() {
         (50..70).flat_map(|y| (70..90).map(move |x| y * SIZE[0] as usize + x)).map(|i| rgba[i]).collect()
     };
     let light = |p: &[[u8; 4]]| p.iter().map(|p| p[..3].iter().map(|&v| u32::from(v)).max().unwrap()).sum::<u32>();
-    for paint in [Paint::Lit, Paint::Metal, Paint::Flat, Paint::Hatched, Paint::NoData, Paint::Outside] {
+    let all = [Paint::Lit, Paint::Metal, Paint::Flat, Paint::Hatched, Paint::NoData, Paint::Outside];
+    for paint in all.into_iter().chain([Paint::Below, Paint::OutsideBelow]) {
         let of = |turned| {
             let mut scene = ball(24, turned);
             scene.meshes[0].triangles.iter_mut().for_each(|t| (t.colour, t.paint) = (red, paint));

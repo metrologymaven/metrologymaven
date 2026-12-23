@@ -5,6 +5,7 @@ pub mod capture;
 pub mod edits;
 mod inbox;
 pub mod interaction;
+pub mod labels;
 pub mod named;
 pub mod pick;
 #[cfg(feature = "settings")]

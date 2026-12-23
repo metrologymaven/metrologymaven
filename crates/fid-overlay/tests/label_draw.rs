@@ -300,6 +300,53 @@ fn twenty_labels_are_all_in_the_picture() {
     }
 }
 
+/// AC-5: twenty labels against a stored picture. A second renderer, on the processor, makes the stored one again pixel by
+/// pixel. The graphics card may put an edge of a letter one pixel beside it, because it rounds corners, but every pixel
+/// has the colour that the stored picture has there or right beside. To make the picture anew after a change that is
+/// meant: `FID_REGEN_LABELS="why" cargo test -p fid-overlay --test label_draw`.
+#[test]
+fn twenty_labels_are_drawn_as_in_the_stored_picture() {
+    use fid_render_oracle::{gate, raster};
+    let registry =
+        "[[path]]\nid = \"part20\"\nfixture = \"part20\"\nmodule = \"labels\"\nmode = \"shaded\"\nsize = [1600, 900]\n\
+                    tol_rgba = [2, 2, 2, 0]\nexclude = []\n";
+    let entry = gate::registry(registry, "module = []").unwrap().remove(0);
+    let pen = Pen::new().unwrap();
+    let view = view(entry.size);
+    let ends = [[-0.05, 0.], [0.05, 0.], [0., -0.05], [0., 0.05]].map(|[x, y]| project(&view, [x, y, 0.]).unwrap());
+    let edge = |k: usize, pick: fn(f64, f64) -> f64| ends.iter().map(|p| p[k]).reduce(pick).unwrap();
+    let (x, y) = (edge(0, f64::min), edge(1, f64::min));
+    let part = Rect { x, y, w: edge(0, f64::max) - x, h: edge(1, f64::max) - y };
+    let placed = Placed::new(contents(), &|_| None, &pen, &view, 18., vec![], Some(part)).unwrap();
+    assert_eq!(placed.hidden().count(), 0);
+    let mesh = placed.draw(&pen, &view, Uuid::from_u128(99), &mut IdTable::new()).unwrap();
+    let scene = Scene { meshes: vec![mesh], points: vec![] };
+    let stored = raster::render(&scene, &view, entry.size, raster::Path::Mesh).unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/viz/labels/goldens");
+    if let Ok(why) = std::env::var("FID_REGEN_LABELS") {
+        gate::regen(&root, &entry, &stored, &why).unwrap();
+    }
+    gate::verify(&root, &entry, &stored).unwrap();
+    let mut gpu = match Renderer::new(true) {
+        Ok(gpu) => gpu,
+        Err(HeadlessError::NoAdapter) => return gate::unchecked("the stored picture of twenty labels").unwrap(),
+        Err(e) => panic!("{e:?}"),
+    };
+    let drawn = gpu.render(&scene, &view, entry.size, Options::default()).unwrap();
+    let [w, h] = entry.size.map(|v| v as usize);
+    let like = |a: [u8; 4], b: [u8; 4]| (0..4).all(|k| a[k].abs_diff(b[k]) <= entry.tol_rgba[k]);
+    let mut beside = 0;
+    for (i, p) in drawn.rgba.iter().enumerate().filter(|(i, p)| !like(**p, stored.rgba[*i])) {
+        let (x, y) = (i % w, i / w);
+        let near = |v: usize, max: usize| v.saturating_sub(1)..(v + 2).min(max);
+        let found = near(y, h).any(|y| near(x, w).any(|x| like(*p, stored.rgba[y * w + x])));
+        assert!(found, "pixel {x}, {y} is {p:?}, and nothing like it is in the stored picture there");
+        beside += 1;
+    }
+    println!("{beside} of {} pixels have the colour of the one beside", w * h);
+    assert!(beside * 200 < w * h, "{beside} pixels are not where they are in the stored picture");
+}
+
 /// Boxes that a person put over each other: only the front one has text, and the others are reported.
 #[test]
 fn half_a_number_is_never_shown() {

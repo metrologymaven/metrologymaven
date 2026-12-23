@@ -84,6 +84,12 @@ fn shade(v: Varying, front: bool) -> vec4f {
     // Bit 5: no data, chequered.
     let blank=(v.info.w&32u)!=0u && (u32(v.pos.x)/4u+u32(v.pos.y)/4u)%2u==0u;
     rgb=select(rgb,vec3f(0.11697067),blank); // NO_DATA_SECOND of fid-view-state
+    // Bit 10: data below nominal, under level lines, black on a light colour and white on a dark one (level_mark of fid-view-state).
+    // They are as far apart as the size of the picture asks for (level_px of headless/upload.rs).
+    let step=max(u32(camera.eye_offset.w),1u);
+    let level=(v.info.w&1024u)!=0u && (u32(v.pos.y)/step)%7u<2u;
+    let tone=dot(rgb,vec3f(0.2126,0.7152,0.0722));
+    rgb=select(rgb,vec3f(select(0.,1.,tone<0.16)),level);
     // Bit 6: outside the tolerance limits, under crossed lines (outside_mark of fid-view-state).
     let x=u32(v.pos.x)%12u;
     let y=u32(v.pos.y)%12u;

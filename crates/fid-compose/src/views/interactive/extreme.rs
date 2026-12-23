@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn the_extremes_are_the_first_of_their_value_and_never_a_sample_without_data() {
-        let shade = |class| Shade { colour: [0; 3], pattern: Pattern::Plain, class, distance: 0., clamped: false };
+        let shade = |class| Shade { colour: [0; 3], pattern: Pattern::Plain, class, value: 0., clamped: false };
         let found = |values: &[f64], missing: usize| -> Vec<(usize, f64)> {
             let shades: Vec<_> =
                 (0..values.len()).map(|i| shade(if i == missing { Class::NoData } else { Class::Within })).collect();

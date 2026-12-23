@@ -93,6 +93,15 @@ fn contour_step(view: &ViewState, height: u32) -> [f32; 2] {
 fn vector(p: Point, w: f32) -> [f32; 4] {
     [p[0] as f32, p[1] as f32, p[2] as f32, w]
 }
+/// Half the width of a level line of `Paint::Below` in rendered pixels; the lines are 3.5 widths apart. In a picture that
+/// is printed 16 cm wide that is about 0.6 mm, and in one of 1600 pixels a dent of 20 has at least two. A line is never
+/// narrower than a pixel of the picture.
+fn level_px(rendered: u32, picture: u32) -> u32 {
+    const WIDTH_PX: u32 = 1600;
+    let by_width = rendered.saturating_add(WIDTH_PX / 2) / WIDTH_PX;
+    by_width.max((rendered / picture.max(1)).div_ceil(2)).max(1)
+}
+
 pub(crate) fn camera(view: &ViewState, size: [u32; 2], origin: Point, control: bool) -> Uniform {
     let c = view.camera;
     let forward = unit(sub(c.target_m, c.eye_m));
@@ -109,7 +118,7 @@ pub(crate) fn camera(view: &ViewState, size: [u32; 2], origin: Point, control: b
     }
     let eye_offset = if control { c.eye_m.map(|v| -(v as f32)) } else { prec::relative(origin, c.eye_m) };
     Uniform {
-        eye_offset: [eye_offset[0], eye_offset[1], eye_offset[2], 0.],
+        eye_offset: [eye_offset[0], eye_offset[1], eye_offset[2], level_px(size[0], view.viewport.width_px) as f32],
         right: vector(right, 0.),
         up: vector(up, 0.),
         forward: vector(forward, 0.),
@@ -424,4 +433,21 @@ fn caps(mesh: &Mesh, view: &ViewState, size: [u32; 2], id: u32, draw: &mut Draw)
         draw.caps.push(batches);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Lines are 7 of these apart and 2 wide, and any 20 pixels of a picture as a report has it hold two of them.
+    #[test]
+    fn level_lines_fit_the_picture() {
+        let at = |rendered, picture| super::level_px(rendered, picture);
+        assert_eq!([at(320, 320), at(1600, 1600), at(1890, 1890), at(4096, 4096), at(8192, 8192)], [1, 1, 1, 3, 5]);
+        // Twice as large and averaged down, the lines are as wide as before or a pixel at least.
+        assert_eq!([at(640, 320), at(3200, 1600), at(1280, 320), at(0, 0)], [1, 2, 2, 1]);
+        for first in 0..7 {
+            let begins = (first..first + 20).filter(|y| y % 7 == 0).count();
+            let whole = (first..first + 19).filter(|y| y % 7 == 0).count();
+            assert!(begins >= 2 && whole >= 2, "{first}");
+        }
+    }
 }

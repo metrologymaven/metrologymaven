@@ -148,41 +148,43 @@ fn the_measuring_look_is_the_same_before_and_after() {
 #[test]
 fn a_measured_colour_is_never_lit() {
     let Some(mut r) = software() else { return };
-    let paints = [Paint::Flat, Paint::Hatched, Paint::NoData, Paint::Outside, Paint::Flat, Paint::Flat];
-    // Colours of a key are sRGB codes.
-    let linear = |c: u8| {
-        let x = f64::from(c) / 255.;
-        (if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }) as f32
-    };
-    let codes = [[135, 61, 2], [245, 245, 245], [0, 0, 0], [1, 70, 140], [173, 206, 241], [201, 103, 12]];
-    let colours = codes.map(|c: [u8; 3]| c.map(linear));
-    let mut parts = Vec::new();
-    for (i, (paint, colour)) in (0..).zip(paints.into_iter().zip(colours)) {
-        let mut part = square(10 + i, 0.4, 0.);
-        let shift = [f64::from(i % 3) - 1., f64::from(i / 3) - 0.5, 0.];
-        // Each leans another way, so that light would change it.
-        for v in &mut part.vertices {
-            v.position[2] += v.position[0] * f64::from(i) * 0.3;
-            v.position = std::array::from_fn(|k| v.position[k] + shift[k]);
+    use Paint::{Below, Flat, Hatched, NoData, Outside, OutsideBelow};
+    for paints in [[Flat, Hatched, NoData, Outside, Flat, Flat], [Flat, Below, OutsideBelow, Below, Below, Flat]] {
+        // Colours of a key are sRGB codes.
+        let linear = |c: u8| {
+            let x = f64::from(c) / 255.;
+            (if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }) as f32
+        };
+        let codes = [[135, 61, 2], [245, 245, 245], [0, 0, 0], [1, 70, 140], [173, 206, 241], [201, 103, 12]];
+        let colours = codes.map(|c: [u8; 3]| c.map(linear));
+        let mut parts = Vec::new();
+        for (i, (paint, colour)) in (0..).zip(paints.into_iter().zip(colours)) {
+            let mut part = square(10 + i, 0.4, 0.);
+            let shift = [f64::from(i % 3) - 1., f64::from(i / 3) - 0.5, 0.];
+            // Each leans another way, so that light would change it.
+            for v in &mut part.vertices {
+                v.position[2] += v.position[0] * f64::from(i) * 0.3;
+                v.position = std::array::from_fn(|k| v.position[k] + shift[k]);
+            }
+            for t in &mut part.triangles {
+                (t.paint, t.colour) = (paint, colour);
+            }
+            parts.push(part);
         }
-        for t in &mut part.triangles {
-            (t.paint, t.colour) = (paint, colour);
+        // Something above them that takes their light away.
+        parts.push(square(20, 0.1, 1.));
+        let (scene, view) = (scene(parts), ortho(SIZE[0], SIZE[1]));
+        let measuring = r.render(&scene, &view, SIZE, Options { look: Look::Measuring, ..REAL }).unwrap();
+        for rough in [0.2, 0.9] {
+            let material = Material { rough, ..REAL.material };
+            let real = r.render(&scene, &view, SIZE, Options { material, ..REAL }).unwrap();
+            let mut compared = 0;
+            for i in inner(&measuring, 3).into_iter().filter(|i| (10..16).contains(&measuring.ids[*i][0])) {
+                assert_eq!(measuring.rgba[i], real.rgba[i], "{:?}", measuring.ids[i]);
+                compared += 1;
+            }
+            assert!(compared > 2000, "{compared}");
         }
-        parts.push(part);
-    }
-    // Something above them that takes their light away.
-    parts.push(square(20, 0.1, 1.));
-    let (scene, view) = (scene(parts), ortho(SIZE[0], SIZE[1]));
-    let measuring = r.render(&scene, &view, SIZE, Options { look: Look::Measuring, ..REAL }).unwrap();
-    for rough in [0.2, 0.9] {
-        let material = Material { rough, ..REAL.material };
-        let real = r.render(&scene, &view, SIZE, Options { material, ..REAL }).unwrap();
-        let mut compared = 0;
-        for i in inner(&measuring, 3).into_iter().filter(|i| (10..16).contains(&measuring.ids[*i][0])) {
-            assert_eq!(measuring.rgba[i], real.rgba[i], "{:?}", measuring.ids[i]);
-            compared += 1;
-        }
-        assert!(compared > 2000, "{compared}");
     }
 }
 
@@ -702,5 +704,37 @@ fn time_per_frame() {
             "{} triangles: ms per frame {times:?}, {of} frames in all; measuring look {other:?}",
             scene.meshes[0].triangles.len()
         );
+    }
+}
+
+/// Level lines on what is below nominal: they leave the colour between them as it is, are dark on a light colour and
+/// light on a dark one, and are seen in a picture without colour.
+#[test]
+fn lines_below_nominal() {
+    let Some(mut r) = software() else { return };
+    let linear = |c: u8| (f64::from(c) / 255.).powf(2.2) as f32;
+    let view = ortho(SIZE[0], SIZE[1]);
+    for code in [[135, 61, 2], [245, 245, 245], [1, 70, 140], [173, 206, 241], [201, 103, 12], [10, 10, 40]] {
+        let mut of = |paint, times: u32| {
+            let mut part = square(10, 0.8, 0.);
+            part.triangles.iter_mut().for_each(|t| (t.paint, t.colour) = (paint, code.map(linear)));
+            let size = SIZE.map(|s| s * times);
+            let image = r.render(&scene(vec![part]), &view, size, Options { look: Look::Measuring, ..REAL }).unwrap();
+            // Down the middle of the part.
+            let middle = (size[0] / 2 + 3) as usize;
+            let rows = (size[1] * 2 / 5) as usize..(size[1] * 3 / 5) as usize;
+            rows.map(|y| (y, image.rgba[y * size[0] as usize + middle])).collect::<Vec<_>>()
+        };
+        for (times, half) in [(1, 1), (2, 1), (4, 2)] {
+            let (flat, below) = (of(Paint::Flat, times), of(Paint::Below, times));
+            let grey = |p: [u8; 4]| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
+            for ((y, plain), (_, lined)) in flat.into_iter().zip(below) {
+                if y / half % 7 < 2 {
+                    assert!((grey(plain) - grey(lined)).abs() > 50., "{code:?} {times} {y}: {plain:?} {lined:?}");
+                } else {
+                    assert_eq!(plain, lined, "{code:?} {times} {y}");
+                }
+            }
+        }
     }
 }

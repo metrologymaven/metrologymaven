@@ -52,8 +52,8 @@ pub struct Shade {
     pub colour: [u8; 3],
     pub pattern: Pattern,
     pub class: Class,
-    /// Distance from nominal in metres, zero without data.
-    pub distance: f64,
+    /// Deviation in metres, zero without data.
+    pub value: f64,
     /// Beyond the range of a continuous map, whose end colour alone would look like a value within it.
     pub clamped: bool,
 }
@@ -62,9 +62,9 @@ impl Shade {
     /// Two that are equally far on both sides of nominal are told apart by their colour, so the order
     /// of the samples never counts.
     pub fn worst(samples: impl IntoIterator<Item = Self>) -> Option<Self> {
-        samples
-            .into_iter()
-            .max_by(|a, b| a.class.cmp(&b.class).then(a.distance.total_cmp(&b.distance)).then(a.colour.cmp(&b.colour)))
+        samples.into_iter().max_by(|a, b| {
+            a.class.cmp(&b.class).then(a.value.abs().total_cmp(&b.value.abs())).then(a.colour.cmp(&b.colour))
+        })
     }
 }
 
@@ -143,13 +143,7 @@ pub fn shade_field(
     for (&bin, &v) in binned.bins.iter().zip(values) {
         if bin == NO_DATA {
             let colour = NO_DATA_COLOURS[0];
-            samples.push(Shade {
-                colour,
-                pattern: Pattern::NoData,
-                class: Class::NoData,
-                distance: 0.,
-                clamped: false,
-            });
+            samples.push(Shade { colour, pattern: Pattern::NoData, class: Class::NoData, value: 0., clamped: false });
             continue;
         }
         if !v.is_finite() {
@@ -173,7 +167,7 @@ pub fn shade_field(
                 _ => Pattern::Plain,
             },
             class,
-            distance: v.abs(),
+            value: v,
             clamped: beyond && !stepped,
         });
     }

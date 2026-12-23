@@ -1,5 +1,6 @@
-//! `LabelSet` document entity, templates, placements and the three W2 label commands
-//! (`view.add_label@1`, `view.edit_label@1`, `view.remove_label@1`; spec node
+//! `LabelSet` document entity, templates, placements and the four W2 label commands
+//! (`view.add_label@1`, `view.edit_label@1`, `view.remove_label@1`, `view.layout_labels@1`; spec nodes
+//! `VIZ.OVERLAY.LABEL.LAYOUT` and
 //! `VIZ.OVERLAY.LABEL.MODEL`, REQ-VIZ.OVERLAY.LABEL.MODEL-001 .. -005).
 //!
 //! # Presentation-only boundary (REQ-001)
@@ -20,11 +21,13 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use fid_canon::{digest as canon_digest, to_canonical_bytes, CValue};
-use fid_project::container::ID_PATTERN;
 use fid_project::{IdError, IdIndex, IdService, ObservationSource, Tree, Uuid};
-use fid_registry::{CommandDef, DefError};
 use fid_types::text::is_forbidden_char;
 use fid_types::{Digest, SideEffect};
+pub use fid_view_defs::labels::{
+    command_defs, ADD_LABEL, EDIT_LABEL, LABELS_LAID_OUT, LABEL_ADDED, LABEL_EDITED, LABEL_REMOVED, LAYOUT_LABELS,
+    REMOVE_LABEL,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -33,22 +36,10 @@ pub const LABEL_SET_SCHEMA: u32 = 1;
 /// Element type ID for registering `LabelSet` in `CORE.PRJ.TREE.MODEL`.
 pub const LABEL_SET_ELEMENT_TYPE: &str = "viz.label_set";
 
-/// Registry command names (major 1).
-pub const ADD_LABEL: &str = "view.add_label";
-pub const EDIT_LABEL: &str = "view.edit_label";
-pub const REMOVE_LABEL: &str = "view.remove_label";
-
-/// Journal event types emitted by the three W2 commands.
-pub const LABEL_ADDED: &str = "LabelAdded";
-pub const LABEL_EDITED: &str = "LabelEdited";
-pub const LABEL_REMOVED: &str = "LabelRemoved";
-
 /// Bounded limits.
 pub const MAX_LABELS: usize = 10_000;
 pub const MAX_PLACEMENTS_PER_LABEL: usize = 256;
 pub const MAX_VIEW_KEY_CHARS: usize = 128;
-
-const LIFECYCLE_SINCE: &str = "2026-11-22";
 
 /// Stable element type IDs that may be targeted by a label (REQ-003).
 pub const TYPE_DEVIATION_LABEL: &str = "scan.deviation_label";
@@ -71,6 +62,8 @@ pub enum LabelError {
     /// Source does not exist or is not a deviation label, comparison point, characteristic or
     /// dimension (REQ-003).
     NotLabelable { source: String },
+    /// The source has a label already. One label shows one source.
+    AlreadyLabelled { label: LabelId },
     /// Label ID does not exist in the target `LabelSet`.
     UnknownLabel { label: LabelId },
     /// Template is empty, has duplicate fields or names an unknown field.
@@ -96,6 +89,7 @@ impl LabelError {
     pub fn code(&self) -> &'static str {
         match self {
             LabelError::NotLabelable { .. } => "NotLabelable",
+            LabelError::AlreadyLabelled { .. } => "AlreadyLabelled",
             LabelError::UnknownLabel { .. } => "UnknownLabel",
             LabelError::BadTemplate { .. } => "BadTemplate",
             LabelError::PlacementOutOfRange { .. } => "PlacementOutOfRange",
@@ -114,6 +108,9 @@ impl fmt::Display for LabelError {
         match self {
             LabelError::NotLabelable { source } => {
                 write!(f, "NotLabelable: source {source:?} does not exist or is not a labelable element")
+            }
+            LabelError::AlreadyLabelled { label } => {
+                write!(f, "AlreadyLabelled: label {label} shows this source; change it with view.edit_label")
             }
             LabelError::UnknownLabel { label } => write!(f, "UnknownLabel: no label {label}"),
             LabelError::BadTemplate { reason } => write!(f, "BadTemplate: {reason}"),
@@ -357,6 +354,8 @@ fn norm_coord(v: f64) -> f64 {
 pub struct Placement {
     at: (f64, f64),
     pinned: bool,
+    made_for: Option<Digest>,
+    laid_out: Option<Digest>,
 }
 
 impl Placement {
@@ -365,7 +364,29 @@ impl Placement {
         if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
             return Err(LabelError::PlacementOutOfRange { x, y });
         }
-        Ok(Self { at: (norm_coord(x), norm_coord(y)), pinned })
+        Ok(Self { at: (norm_coord(x), norm_coord(y)), pinned, made_for: None, laid_out: None })
+    }
+
+    /// The same place, kept with what it was made for: the digest of the camera, the size and all else that decides
+    /// where the part and its labels are in the picture.
+    pub fn with_made_for(self, made_for: Option<Digest>) -> Self {
+        Self { made_for, ..self }
+    }
+
+    /// The same place as one of a layout, kept with the digest of all that the layout depended on beside the picture:
+    /// the labels, their sizes and the places that a person chose.
+    pub fn with_laid_out(self, laid_out: Option<Digest>) -> Self {
+        Self { laid_out, ..self }
+    }
+
+    /// What the layout depended on that gave the place; `None` when a person gave it.
+    pub fn laid_out(&self) -> Option<Digest> {
+        self.laid_out
+    }
+
+    /// What the place was made for. In any other picture it means nothing.
+    pub fn made_for(&self) -> Option<Digest> {
+        self.made_for
     }
 
     /// View-relative coordinates `(x, y)` in `0.0..=1.0`.
@@ -379,32 +400,34 @@ impl Placement {
     }
 
     fn to_value(self) -> CValue {
-        obj([
-            ("at", CValue::Arr(vec![CValue::Num(self.at.0), CValue::Num(self.at.1)])),
-            ("pinned", CValue::Bool(self.pinned)),
-        ])
+        let mut m = BTreeMap::from([
+            ("at".to_string(), CValue::Arr(vec![CValue::Num(self.at.0), CValue::Num(self.at.1)])),
+            ("pinned".to_string(), CValue::Bool(self.pinned)),
+        ]);
+        for (key, digest) in [("laid_out", self.laid_out), ("made_for", self.made_for)] {
+            if let Some(d) = digest {
+                m.insert(key.to_string(), text(d.as_str()));
+            }
+        }
+        CValue::Obj(m)
     }
 
     fn from_value(v: &CValue) -> Result<Self, LabelError> {
         let CValue::Obj(m) = v else {
             return Err(LabelError::Schema { reason: "placement must be an object".into() });
         };
-        if m.len() != 2 || !m.contains_key("at") || !m.contains_key("pinned") {
+        let (made_for, laid_out) = (digest_of(m, "made_for")?, digest_of(m, "laid_out")?);
+        if m.len() != 2 + usize::from(made_for.is_some()) + usize::from(laid_out.is_some())
+            || !m.contains_key("at")
+            || !m.contains_key("pinned")
+        {
             return Err(LabelError::Schema { reason: "placement must have exactly keys `at`, `pinned`".into() });
         }
-        let Some(CValue::Arr(coords)) = m.get("at") else {
-            return Err(LabelError::Schema { reason: "placement `at` must be [x, y]".into() });
-        };
-        if coords.len() != 2 {
-            return Err(LabelError::Schema { reason: "placement `at` must have 2 coordinates".into() });
-        }
-        let (CValue::Num(x), CValue::Num(y)) = (&coords[0], &coords[1]) else {
-            return Err(LabelError::Schema { reason: "placement coordinates must be numbers".into() });
-        };
+        let (x, y) = at_of(m)?;
         let Some(CValue::Bool(pinned)) = m.get("pinned") else {
             return Err(LabelError::Schema { reason: "placement `pinned` must be a boolean".into() });
         };
-        Placement::new(*x, *y, *pinned)
+        Ok(Placement::new(x, y, *pinned)?.with_made_for(made_for).with_laid_out(laid_out))
     }
 }
 
@@ -452,6 +475,11 @@ impl Label {
     /// Whether `view` is pinned (either on the view placement itself or at label level).
     pub fn is_pinned_in(&self, view: &ViewKey) -> bool {
         self.pinned || self.placements.get(view).is_some_and(Placement::pinned)
+    }
+
+    /// Whether the label has a place in `view` that no layout may change.
+    pub fn keeps_place_in(&self, view: &ViewKey) -> bool {
+        self.placements.contains_key(view) && self.is_pinned_in(view)
     }
 
     /// Canonical `CValue` representation (sorted keys, no numeric values of the source).
@@ -602,14 +630,21 @@ impl LabelSet {
     /// Updates a placement from automatic layout (`VIZ.OVERLAY.LABEL.LAYOUT`), refusing to
     /// move any pinned placement (REQ-004: a pinned placement changes only through
     /// `view.edit_label@1`).
-    pub fn set_unpinned_placement(&mut self, label: LabelId, view: ViewKey, x: f64, y: f64) -> Result<(), LabelError> {
+    pub fn set_unpinned_placement(
+        &mut self,
+        label: LabelId,
+        view: ViewKey,
+        [x, y]: [f64; 2],
+        [made_for, laid_out]: [Option<Digest>; 2],
+    ) -> Result<(), LabelError> {
         let Some(lbl) = self.labels.iter_mut().find(|l| l.id == label) else {
             return Err(LabelError::UnknownLabel { label });
         };
-        if lbl.is_pinned_in(&view) {
+        // A label that is pinned as a whole and has no place in this view gets its first one.
+        if lbl.keeps_place_in(&view) {
             return Err(LabelError::PlacementPinned { label, view: view.as_str().to_string() });
         }
-        let pl = Placement::new(x, y, false)?;
+        let pl = Placement::new(x, y, false)?.with_made_for(made_for).with_laid_out(laid_out);
         if !lbl.placements.contains_key(&view) && lbl.placements.len() >= MAX_PLACEMENTS_PER_LABEL {
             return Err(LabelError::LimitExceeded { what: "placements", max: MAX_PLACEMENTS_PER_LABEL });
         }
@@ -621,12 +656,30 @@ impl LabelSet {
     /// [`remove_label`], verifying the resulting [`LabelSet::digest`] matches the event's
     /// recorded `label_set_digest` (REQ-002, REQ-005). All-or-nothing: on error `self` is unchanged.
     pub fn apply_event(&mut self, event: &LabelEvent) -> Result<(), LabelError> {
+        let mut next = self.clone();
+        next.change(event)?;
+        next.has_digest(event.label_set_digest)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn has_digest(&self, expected: Digest) -> Result<(), LabelError> {
+        let actual = self.digest()?;
+        if actual == expected {
+            return Ok(());
+        }
+        let [expected, actual] = [expected, actual].map(|d| d.as_str().to_string());
+        Err(LabelError::DigestMismatch { expected, actual })
+    }
+
+    /// The change of an event alone, without a look at its digest. An error can leave a part of it done.
+    fn change(&mut self, event: &LabelEvent) -> Result<(), LabelError> {
         if event.label_set_id != self.id {
             return Err(LabelError::Schema {
                 reason: format!("event targets LabelSet {}, expected {}", event.label_set_id, self.id),
             });
         }
-        let mut next = self.clone();
+        let next = self;
         match &event.kind {
             LabelEventKind::Added { label } => {
                 if next.labels.len() >= MAX_LABELS {
@@ -637,7 +690,7 @@ impl LabelSet {
                 }
                 next.labels.push(label.clone());
             }
-            LabelEventKind::Edited { label, template, pinned, view, at } => {
+            LabelEventKind::Edited { label, template, pinned, view, at, made_for } => {
                 let Some(existing) = next.labels.iter_mut().find(|l| l.id == *label) else {
                     return Err(LabelError::UnknownLabel { label: *label });
                 };
@@ -646,7 +699,7 @@ impl LabelSet {
                 }
                 match (view, at, pinned) {
                     (Some(vk), Some((x, y)), _) => {
-                        let pl = Placement::new(*x, *y, true)?;
+                        let pl = Placement::new(*x, *y, true)?.with_made_for(*made_for);
                         if !existing.placements.contains_key(vk)
                             && existing.placements.len() >= MAX_PLACEMENTS_PER_LABEL
                         {
@@ -685,14 +738,6 @@ impl LabelSet {
             }
         }
 
-        let actual = next.digest()?;
-        if actual != event.label_set_digest {
-            return Err(LabelError::DigestMismatch {
-                expected: event.label_set_digest.as_str().to_string(),
-                actual: actual.as_str().to_string(),
-            });
-        }
-        *self = next;
         Ok(())
     }
 }
@@ -773,6 +818,8 @@ pub struct EditLabelParams {
     pub pinned: Option<bool>,
     pub view: Option<ViewKey>,
     pub at: Option<(f64, f64)>,
+    /// What a manual place is made for ([`Placement::made_for`]).
+    pub made_for: Option<Digest>,
 }
 
 /// Parameters of `view.remove_label@1`.
@@ -793,6 +840,7 @@ pub enum LabelEventKind {
         pinned: Option<bool>,
         view: Option<ViewKey>,
         at: Option<(f64, f64)>,
+        made_for: Option<Digest>,
     },
     Removed {
         label: LabelId,
@@ -825,7 +873,7 @@ impl LabelEvent {
                 m.insert("source".to_string(), text(&label.source.to_string()));
                 m.insert("template".to_string(), label.template.to_value());
             }
-            LabelEventKind::Edited { template, pinned, view, at, .. } => {
+            LabelEventKind::Edited { template, pinned, view, at, made_for, .. } => {
                 if let Some(t) = template {
                     m.insert("template".to_string(), t.to_value());
                 }
@@ -834,6 +882,9 @@ impl LabelEvent {
                 }
                 if let Some(vk) = view {
                     m.insert("view".to_string(), text(vk.as_str()));
+                }
+                if let Some(d) = made_for {
+                    m.insert("made_for".to_string(), text(d.as_str()));
                 }
                 if let Some((x, y)) = at {
                     m.insert("at".to_string(), CValue::Arr(vec![CValue::Num(*x), CValue::Num(*y)]));
@@ -895,6 +946,10 @@ pub fn add_label(
     };
     if LabelableKind::from_element_type(&type_id).is_none() {
         return Err(LabelError::NotLabelable { source: params.source.display_text() });
+    }
+
+    if let Some(label) = label_set.of_source(element_id) {
+        return Err(LabelError::AlreadyLabelled { label: label.id });
     }
 
     let mut ids = IdService::new(namespace, obs, label_set);
@@ -963,7 +1018,7 @@ pub fn edit_label(label_set: &LabelSet, params: &EditLabelParams) -> Result<Labe
     }
     match (&params.view, normalized_at, effective_pinned) {
         (Some(vk), Some((x, y)), _) => {
-            let pl = Placement::new(x, y, true)?;
+            let pl = Placement::new(x, y, true)?.with_made_for(params.made_for);
             if !lbl.placements.contains_key(vk) && lbl.placements.len() >= MAX_PLACEMENTS_PER_LABEL {
                 return Err(LabelError::LimitExceeded { what: "placements", max: MAX_PLACEMENTS_PER_LABEL });
             }
@@ -1001,6 +1056,7 @@ pub fn edit_label(label_set: &LabelSet, params: &EditLabelParams) -> Result<Labe
             pinned: effective_pinned,
             view: params.view.clone(),
             at: normalized_at,
+            made_for: params.made_for.filter(|_| normalized_at.is_some()),
         },
     };
     let result = LabelCommandResult { label: params.label, set: label_set.id, label_set_digest: digest };
@@ -1030,35 +1086,224 @@ pub fn remove_label(label_set: &LabelSet, params: &RemoveLabelParams) -> Result<
     Ok(LabelCommandOutput { event, result })
 }
 
-// ------------------------------------------------------------------ registry definitions
+// ------------------------------------------------------------------ layout
+
+/// The place that a layout gave a label, and that of a label that it added first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout {
+    pub view: ViewKey,
+    /// What all these places are made for ([`Placement::made_for`]).
+    pub made_for: Digest,
+    /// What the layout depended on ([`Placement::laid_out`]).
+    pub laid_out: Digest,
+    pub added: Vec<Label>,
+    pub placed: Vec<(LabelId, [f64; 2])>,
+    /// Labels that found no place. A place from an earlier layout for this view is taken away.
+    pub hidden: Vec<LabelId>,
+}
+
+impl Label {
+    /// A label that no command has changed yet.
+    pub fn new(id: LabelId, source: ElementRef, template: Template) -> Self {
+        Self { id, source, template, pinned: false, placements: BTreeMap::new() }
+    }
+}
+
+impl LabelSet {
+    /// The label that shows `source`; of several the first one.
+    pub fn of_source(&self, source: ElementRef) -> Option<&Label> {
+        self.labels.iter().find(|l| l.source == source)
+    }
+
+    /// Stores a layout (`view.layout_labels@1`). A place that a person chose is never changed.
+    pub fn lay_out(&mut self, layout: &Layout) -> Result<(), LabelError> {
+        let mut next = self.clone();
+        next.place_all(layout)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn place_all(&mut self, layout: &Layout) -> Result<(), LabelError> {
+        let next = self;
+        for label in &layout.added {
+            if next.labels.len() >= MAX_LABELS {
+                return Err(LabelError::LimitExceeded { what: "labels", max: MAX_LABELS });
+            }
+            if next.contains_id(&label.id) {
+                return Err(LabelError::Id(IdError::IdCollision(label.id)));
+            }
+            next.labels.push(label.clone());
+        }
+        for (id, at) in &layout.placed {
+            next.set_unpinned_placement(*id, layout.view.clone(), *at, [Some(layout.made_for), Some(layout.laid_out)])?;
+        }
+        for id in &layout.hidden {
+            let label = next.labels.iter_mut().find(|l| l.id == *id);
+            let label = label.ok_or(LabelError::UnknownLabel { label: *id })?;
+            if label.keeps_place_in(&layout.view) {
+                return Err(LabelError::PlacementPinned { label: *id, view: layout.view.as_str().to_string() });
+            }
+            label.placements.remove(&layout.view);
+        }
+        Ok(())
+    }
+
+    /// The set after these entries of a journal, each with its type and its body. Each digest is that of the whole set,
+    /// so the last one proves all; when it does not hold, the first entry that is wrong is looked for. The error has the
+    /// place of the entry in the list.
+    pub fn folded<'a>(
+        id: LabelSetId,
+        entries: impl Iterator<Item = (&'a str, &'a CValue)> + Clone,
+    ) -> Result<Self, (usize, LabelError)> {
+        let count = entries.clone().count();
+        let fold = |each: bool| {
+            let mut set = Self::empty(id);
+            for (i, (event_type, body)) in entries.clone().enumerate() {
+                set.fold(event_type, body, each || i + 1 == count).map_err(|e| (i, e))?;
+            }
+            Ok(set)
+        };
+        fold(false).or_else(|e| fold(true).and(Err(e)))
+    }
+
+    /// Applies the body of a journal entry of one of the four commands, and checks the digest that it names when `prove`
+    /// is set.
+    fn fold(&mut self, event_type: &str, body: &CValue, prove: bool) -> Result<(), LabelError> {
+        let CValue::Obj(m) = body else {
+            return Err(LabelError::Schema { reason: "the entry must be an object".into() });
+        };
+        let after = digest_of(m, "label_set_digest")?;
+        let after = after.ok_or(LabelError::Schema { reason: "the entry has no `label_set_digest`".into() })?;
+        if event_type == LABELS_LAID_OUT {
+            self.place_all(&Layout::from_body(m)?)?;
+        } else {
+            self.change(&Self::event_of(event_type, m, after)?)?;
+        }
+        if prove {
+            self.has_digest(after)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn event_of(event_type: &str, m: &BTreeMap<String, CValue>, after: Digest) -> Result<LabelEvent, LabelError> {
+        let label = parse_uuid_field(m.get("label"), "label")?;
+        let template = m.get("template").map(Template::from_value).transpose()?;
+        let pinned = match m.get("pinned") {
+            None => None,
+            Some(CValue::Bool(p)) => Some(*p),
+            Some(_) => return Err(LabelError::Schema { reason: "`pinned` must be a boolean".into() }),
+        };
+        let (command, event_type, kind) = match event_type {
+            LABEL_ADDED => {
+                let source = parse_uuid_field(m.get("source"), "source")?;
+                let template = template.ok_or(LabelError::Schema { reason: "`template` is missing".into() })?;
+                let label = Label { pinned: pinned.unwrap_or(false), ..Label::new(label, source, template) };
+                (ADD_LABEL, LABEL_ADDED, LabelEventKind::Added { label })
+            }
+            LABEL_EDITED => {
+                let view = match m.get("view") {
+                    None => None,
+                    Some(CValue::Str(v)) => Some(ViewKey::new(v.clone())?),
+                    Some(_) => return Err(LabelError::Schema { reason: "`view` must be text".into() }),
+                };
+                let at = if m.contains_key("at") { Some(at_of(m)?) } else { None };
+                let made_for = digest_of(m, "made_for")?;
+                (EDIT_LABEL, LABEL_EDITED, LabelEventKind::Edited { label, template, pinned, view, at, made_for })
+            }
+            LABEL_REMOVED => (REMOVE_LABEL, LABEL_REMOVED, LabelEventKind::Removed { label }),
+            other => return Err(LabelError::Schema { reason: format!("no label entry: {other}") }),
+        };
+        Ok(LabelEvent {
+            command,
+            major: 1,
+            side_effect: SideEffect::W2,
+            event_type,
+            label_set_id: parse_uuid_field(m.get("set"), "set")?,
+            label_id: label,
+            label_set_digest: after,
+            kind,
+        })
+    }
+}
+
+impl Layout {
+    /// The body of its journal entry, with the digest of the set after it.
+    pub fn body(&self, set: LabelSetId, after: Digest, size_px: [u32; 2]) -> CValue {
+        let ids = |all: &[LabelId]| CValue::Arr(all.iter().map(|id| text(&id.to_string())).collect());
+        let place = |(id, at): &(LabelId, [f64; 2])| {
+            obj([
+                ("at", CValue::Arr(at.map(|v| CValue::Num(norm_coord(v))).to_vec())),
+                ("label", text(&id.to_string())),
+            ])
+        };
+        obj([
+            ("added", CValue::Arr(self.added.iter().map(Label::to_value).collect())),
+            ("hidden", ids(&self.hidden)),
+            ("label_set_digest", text(after.as_str())),
+            ("laid_out", text(self.laid_out.as_str())),
+            ("made_for", text(self.made_for.as_str())),
+            ("placed", CValue::Arr(self.placed.iter().map(place).collect())),
+            ("set", text(&set.to_string())),
+            ("size_px", CValue::Arr(size_px.map(|v| CValue::Num(f64::from(v))).to_vec())),
+            ("view", text(self.view.as_str())),
+        ])
+    }
+
+    fn from_body(m: &BTreeMap<String, CValue>) -> Result<Self, LabelError> {
+        let list = |key: &str| match m.get(key) {
+            Some(CValue::Arr(all)) => Ok(all),
+            _ => Err(LabelError::Schema { reason: format!("`{key}` must be a list") }),
+        };
+        let need =
+            |key: &str| digest_of(m, key)?.ok_or_else(|| LabelError::Schema { reason: format!("`{key}` is missing") });
+        let Some(CValue::Str(view)) = m.get("view") else {
+            return Err(LabelError::Schema { reason: "`view` must be text".into() });
+        };
+        let place = |v: &CValue| {
+            let CValue::Obj(p) = v else {
+                return Err(LabelError::Schema { reason: "`placed` must have objects".into() });
+            };
+            let (x, y) = at_of(p)?;
+            Ok((parse_uuid_field(p.get("label"), "label")?, [x, y]))
+        };
+        Ok(Self {
+            view: ViewKey::new(view.clone())?,
+            made_for: need("made_for")?,
+            laid_out: need("laid_out")?,
+            added: list("added")?.iter().map(Label::from_value).collect::<Result<_, _>>()?,
+            placed: list("placed")?.iter().map(place).collect::<Result<_, _>>()?,
+            hidden: list("hidden")?.iter().map(|v| parse_uuid_field(Some(v), "hidden")).collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+// ------------------------------------------------------------------ values
 
 fn text(s: &str) -> CValue {
     CValue::Str(s.to_string())
-}
-
-fn strs(items: &[&str]) -> CValue {
-    CValue::Arr(items.iter().map(|s| text(s)).collect())
 }
 
 fn obj<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
     CValue::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-fn id_schema(description: &str) -> CValue {
-    obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(description))])
+fn digest_of(m: &BTreeMap<String, CValue>, key: &str) -> Result<Option<Digest>, LabelError> {
+    match m.get(key) {
+        None => Ok(None),
+        Some(CValue::Str(d)) => Digest::parse(d).map(Some).map_err(|e| LabelError::Schema { reason: format!("{e}") }),
+        Some(_) => Err(LabelError::Schema { reason: format!("`{key}` must be a digest") }),
+    }
 }
 
-fn digest_schema(description: &str) -> CValue {
-    obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(description))])
-}
-
-fn object_schema(required: &[&str], properties: CValue) -> CValue {
-    obj([
-        ("type", text("object")),
-        ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(required)),
-        ("properties", properties),
-    ])
+fn at_of(m: &BTreeMap<String, CValue>) -> Result<(f64, f64), LabelError> {
+    match m.get("at") {
+        Some(CValue::Arr(at)) => match at.as_slice() {
+            [CValue::Num(x), CValue::Num(y)] => Ok((*x, *y)),
+            _ => Err(LabelError::Schema { reason: "`at` must have 2 numbers".into() }),
+        },
+        _ => Err(LabelError::Schema { reason: "`at` must be [x, y]".into() }),
+    }
 }
 
 fn parse_uuid_field(v: Option<&CValue>, key: &str) -> Result<Uuid, LabelError> {
@@ -1066,136 +1311,6 @@ fn parse_uuid_field(v: Option<&CValue>, key: &str) -> Result<Uuid, LabelError> {
         return Err(LabelError::Schema { reason: format!("`{key}` must be a UUID string") });
     };
     Uuid::parse(s).map_err(|_| LabelError::Schema { reason: format!("`{key}` is not a valid UUID") })
-}
-
-/// Declares the three W2 registry commands `view.add_label@1`, `view.edit_label@1` and
-/// `view.remove_label@1` (CLI `fid view add-label|edit-label|remove-label`, MCP
-/// `view_add_label|view_edit_label|view_remove_label`).
-pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    let field_enum = strs(&["name", "nominal", "actual", "deviation", "tolerance", "uncertainty", "status"]);
-    let template_schema = obj([
-        ("type", text("array")),
-        ("minItems", CValue::Num(1.0)),
-        ("maxItems", CValue::Num(7.0)),
-        ("uniqueItems", CValue::Bool(true)),
-        ("items", obj([("type", text("string")), ("enum", field_enum)])),
-        ("description", text("Ordered subset of label template fields to display.")),
-    ]);
-    let at_schema = obj([
-        ("type", text("array")),
-        ("minItems", CValue::Num(2.0)),
-        ("maxItems", CValue::Num(2.0)),
-        (
-            "items",
-            obj([
-                ("type", text("number")),
-                ("x-quantity", text("dimensionless")),
-                ("minimum", CValue::Num(0.0)),
-                ("maximum", CValue::Num(1.0)),
-            ]),
-        ),
-        ("description", text("Manual placement [x, y] in 0..1 view-relative units; pins the view key.")),
-    ]);
-    let result_schema = object_schema(
-        &["label", "label_set_digest", "set"],
-        obj([
-            ("label", id_schema("The label UUIDv7.")),
-            ("label_set_digest", digest_schema("RFC 8785 SHA-256 digest of the LabelSet after the change.")),
-            ("set", id_schema("The LabelSet UUID.")),
-        ]),
-    );
-
-    let add_params = object_schema(
-        &["source", "template"],
-        obj([
-            ("set", id_schema("Optional target LabelSet UUID; defaults to the active LabelSet.")),
-            (
-                "source",
-                obj([
-                    ("type", text("string")),
-                    ("x-untrusted", CValue::Bool(true)),
-                    (
-                        "description",
-                        text("Source element UUID or name (deviation label, comparison point, characteristic or dimension)."),
-                    ),
-                ]),
-            ),
-            ("template", template_schema.clone()),
-        ]),
-    );
-
-    let edit_params = object_schema(
-        &["label"],
-        obj([
-            ("at", at_schema),
-            ("label", id_schema("Label UUIDv7 to edit.")),
-            ("pinned", obj([("type", text("boolean")), ("description", text("Pinned state."))])),
-            ("template", template_schema),
-            (
-                "view",
-                obj([
-                    ("type", text("string")),
-                    ("x-untrusted", CValue::Bool(true)),
-                    ("description", text("View key (viewport ID or NamedView ID) for placement or pin.")),
-                ]),
-            ),
-        ]),
-    );
-
-    let remove_params = object_schema(&["label"], obj([("label", id_schema("Label UUIDv7 to remove."))]));
-
-    let specs = [
-        (
-            ADD_LABEL,
-            "Add label",
-            "Adds a presentation label targeting a deviation label, comparison point, characteristic or dimension; fails with NotLabelable otherwise.",
-            add_params,
-            LABEL_ADDED,
-        ),
-        (
-            EDIT_LABEL,
-            "Edit label",
-            "Edits a label's template, pinned flag, or manual placement in view-relative 0..1 units (manual placement pins that view key).",
-            edit_params,
-            LABEL_EDITED,
-        ),
-        (
-            REMOVE_LABEL,
-            "Remove label",
-            "Removes a label from the LabelSet and records the updated LabelSet digest.",
-            remove_params,
-            LABEL_REMOVED,
-        ),
-    ];
-
-    specs
-        .into_iter()
-        .map(|(id, title, description, params, effect)| {
-            CommandDef::from_value(obj([
-                ("id", text(id)),
-                ("major", CValue::Num(1.0)),
-                ("title", text(title)),
-                ("description", text(description)),
-                ("params_schema", params),
-                ("result_schema", result_schema.clone()),
-                ("side_effect", text("W2")),
-                ("mcp_projection", text("exposed")),
-                ("determinism", text("D0")),
-                ("idempotency", text("none")),
-                ("fs_effect", text("none")),
-                ("undo", text("head_move")),
-                ("preconditions", CValue::Arr(Vec::new())),
-                ("effects", strs(&[effect])),
-                ("algorithms", CValue::Arr(Vec::new())),
-                ("exposure", strs(&["cli", "mcp"])),
-                ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),
-                ("human_only", CValue::Bool(false)),
-                ("network", text("none")),
-                ("web", text("available")),
-                ("cli_bare", CValue::Bool(false)),
-            ]))
-        })
-        .collect()
 }
 
 #[cfg(test)]

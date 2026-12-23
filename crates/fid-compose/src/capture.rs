@@ -5,8 +5,10 @@
 //! field every colour comes from the committed field, the committed colour map and the kernel's
 //! own band result for the two; nothing is coloured by hand. Images are illustrations bound to
 //! those digests by the manifest, never values of record (C2).
+pub(crate) mod best;
 mod export;
 mod framing;
+mod label_set;
 mod labels;
 mod maps;
 mod placed;
@@ -48,9 +50,13 @@ use fid_overlay::{
         hollow::{self, HOLLOWS},
         metal::{self, Metal},
         shade::{shade_field, Limits, Shade, Shading, MAP_BACKGROUND},
+        side::{self, Below, Unmarked},
         spec::{self, Catalogue, Mode, Resolution},
     },
-    label::draw::{mark, project, written},
+    label::{
+        draw::{mark, project, written},
+        model::{LabelSet, ViewKey},
+    },
     legend::{self, Facts, Legend, NotePanel, Pen, Unjudged},
 };
 use fid_pick::Target;
@@ -233,12 +239,18 @@ struct Subject {
     notes: Option<Notes>,
     /// What of each coloured element is metal in the realistic look, and the words for it.
     metal: BTreeMap<Uuid, Metal>,
+    /// What of each coloured element lies below nominal.
+    below: BTreeMap<Uuid, Result<Below, Unmarked>>,
     metal_words: Vec<String>,
     about: BTreeMap<String, V>,
     /// Whether it shows a colour map.
     mapped: bool,
     /// Said in the answer of the command and not in the picture.
     hints: Vec<String>,
+    /// The comparison that was asked for by name.
+    fields: Vec<Uuid>,
+    /// What `fit:best` found, where it was asked for.
+    corner: Option<best::Corner>,
     /// The labels on what it shows, when they are asked for.
     labels: Option<labels::Labels>,
 }
@@ -430,12 +442,70 @@ impl Subject {
         drawn.iter().chain(&self.hints)
     }
 
+    /// Finds the corner if the view is `fit:best`, and gives what the references of the comparisons said. `read` is the
+    /// project that this was made from.
+    fn find_corner(
+        &mut self,
+        view: &str,
+        read: Option<&Snapshot>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<best::Facing>, HandlerError> {
+        if view.strip_prefix("fit:") != Some(best::NAME) {
+            return Ok(None);
+        }
+        if self.mapped && self.fields.is_empty() {
+            // It shows each element where it was measured, and the reference is asked where the comparison placed it.
+            return Err(bad("fit:best needs field where a comparison is shown: name the comparison").into());
+        }
+        let facing = match read {
+            Some(s) => best::Facing::of(&s.project, &self.fields, &self.scene, cancelled),
+            None => Some(best::Facing::default()),
+        };
+        let facing = facing.ok_or(HandlerError::Cancelled)?;
+        self.corner = facing.corner(&self.scene, cancelled).ok_or(HandlerError::Cancelled)?;
+        Ok(Some(facing))
+    }
+
+    /// The corner that `fit:best` took and how the largest deviations are seen in this view, for the answer and the
+    /// manifest. What is not seen is said, and so is a scan that faces inwards.
+    fn tell_corner(&mut self, facing: &best::Facing, view: &ViewState) -> Result<Option<V>, Refusal> {
+        let Some(from) = self.corner.as_ref().map(|c| c.name) else { return Ok(None) };
+        let eye = best::Eye::new(view, &self.scene);
+        let sights: Vec<_> = facing.extremes.iter().map(|e| (e, eye.sight(&e.place))).collect();
+        let mut told = Vec::new();
+        for (extreme, sight) in sights {
+            told.push(obj([
+                ("deviation_m", V::Num(extreme.deviation_m)),
+                ("field", text(&extreme.field.to_string())),
+                ("sight", text(sight.as_str())),
+            ]));
+            let side = if extreme.deviation_m > 0. { "above" } else { "below" };
+            match sight {
+                best::Sight::Seen => {}
+                best::Sight::FarSide => {
+                    self.hint(&format!("the largest deviation {side} nominal is on the far side of the part"));
+                }
+                best::Sight::Hidden => {
+                    self.hint(&format!("something stands in front of the largest deviation {side} nominal"));
+                }
+            }
+        }
+        if let Some([what, cure]) = facing.reversal() {
+            self.remark_if_room(what, std::slice::from_ref(view))?;
+            self.hint(&format!("{what}: {cure}"));
+        }
+        let direction = obj([("from", text(from)), ("places", V::Arr(told))]);
+        self.about.insert("direction".into(), direction.clone());
+        Ok(Some(direction))
+    }
+
     /// Finds the places of the labels in this view, and says in the picture which are not shown.
-    fn place_labels(&mut self, view: &ViewState) -> Result<(), Refusal> {
+    fn place_labels(&mut self, view: &ViewState, key: Option<&ViewKey>) -> Result<(), Refusal> {
         let points = self.points();
         let left = self.reserved([view.viewport.width_px, view.viewport.height_px]);
         let Some(labels) = &mut self.labels else { return Ok(()) };
-        let missing = labels.place(view, &self.scene, &points, left)?;
+        let missing = labels.place(view, key, &self.scene, &points, left)?;
+        let elsewhere = labels.moved_elsewhere(key);
         self.about.insert("labels".into(), labels.record());
         self.about.insert("label_counts".into(), labels.counts());
         if labels.any_behind() {
@@ -444,6 +514,11 @@ impl Subject {
                 (None, Some(notes)) => notes.facts.push(labels::OPEN_MARK.to_owned()),
                 (None, None) => {}
             }
+        }
+        if elsewhere > 0 {
+            self.hint(&format!(
+                "{elsewhere} labels were put in place for another camera or size of this view, not for this one"
+            ));
         }
         if let Some(why) = missing {
             match (&mut self.legend, &mut self.notes) {
@@ -456,6 +531,27 @@ impl Subject {
             self.about.insert("legend".into(), legend.to_value());
             self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
         }
+        Ok(())
+    }
+
+    /// Puts lines on what is below nominal, on the part and in the key. What the realistic look has as metal is metal by
+    /// now and gets none.
+    fn mark_below(&mut self) -> Result<(), Refusal> {
+        if !self.mapped {
+            return Err(Refusal(bad("mark_below_nominal needs a comparison: nothing here is above or below nominal")));
+        }
+        let maps = std::mem::take(&mut self.below).into_iter().map(|(id, b)| b.map(|b| (id, b)));
+        let maps: BTreeMap<_, _> = maps.collect::<Result<_, _>>().map_err(|e| Refusal(missing(&e.to_string())))?;
+        side::dress(&mut self.scene, &maps);
+        if let Some((legend, _)) = &mut self.legend {
+            maps.values().for_each(|b| legend.show_below(b));
+            self.about.insert("legend".into(), legend.to_value());
+            self.about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
+        } else if let Some(notes) = &mut self.notes {
+            notes.facts.extend(side::words(maps.values()));
+        }
+        let said = side::words(maps.values());
+        self.about.insert("below_nominal".into(), V::Arr(said.iter().map(|w| text(w)).collect()));
         Ok(())
     }
 
@@ -529,14 +625,19 @@ impl Subject {
             is_seen = is_seen || back::has_border(part, cancelled).ok_or(HandlerError::Cancelled)?;
         }
         if is_seen {
-            // A picture that has room for its key without this line is not refused for it.
-            let fits = |s: &Self| views.first().is_none_or(|v| s.panel(v).is_ok());
-            let had_room = fits(self);
-            self.remark(back::WORDS)?;
-            if had_room && !fits(self) {
-                self.take_back_remark()?;
-                self.hint(&format!("no room in the key to say \"{}\"; a larger picture says it", back::WORDS));
-            }
+            self.remark_if_room(back::words(&self.scene.meshes), views)?;
+        }
+        Ok(())
+    }
+
+    /// One more line in the key. A picture that has room for its key without this line is not refused for it.
+    fn remark_if_room(&mut self, line: &str, views: &[ViewState]) -> Result<(), Refusal> {
+        let fits = |s: &Self| views.first().is_none_or(|v| s.panel(v).is_ok());
+        let had_room = fits(self);
+        self.remark(line)?;
+        if had_room && !fits(self) {
+            self.take_back_remark()?;
+            self.hint(&format!("no room in the key to say \"{line}\"; a larger picture says it"));
         }
         Ok(())
     }
@@ -619,7 +720,7 @@ impl Subject {
 fn field_subject(
     id: Uuid,
     with_legend: bool,
-    with_labels: bool,
+    with_labels: Option<LabelSet>,
     state: &Snapshot,
     placed: Placed,
     cancelled: &dyn Fn() -> bool,
@@ -666,7 +767,7 @@ fn mapped_subject(
     let mut legend = Legend::new(map, &binned, &shading, field.digest(), samples, surface)?;
     legend.facts.unjudged = state.unjudged.get(&id).copied();
     let shown = maps::record([actual, &id], field.digest(), map, &shading, &legend.facts, &state.project);
-    let metal = Metal::of(&shading, surface);
+    let (metal, below) = (Metal::of(&shading, surface), Below::of(&shading, surface));
     let metal_words = legend::metal_line(metal, map, &shading)?.into_iter().collect();
     let mut said = placed.notes;
     let mut hints = Vec::new();
@@ -690,8 +791,8 @@ fn mapped_subject(
         ("alignment".to_owned(), placed.record),
         ("maps".to_owned(), V::Arr(vec![shown.ok_or_else(|| refuse("unknown_color_map"))?])),
     ]);
-    let labels = with_labels.then(|| {
-        labels::Labels::of(id, state.project.labels(), input.display_unit, &|p| {
+    let labels = with_labels.map(|set| {
+        labels::Labels::of(id, state.project.labels(), set, input.display_unit, &|p| {
             Transform::Rigid(placed.pose).apply_point(&p).ok()
         })
     });
@@ -717,10 +818,13 @@ fn mapped_subject(
         legend,
         notes,
         metal: BTreeMap::from([(*actual, metal)]),
+        below: BTreeMap::from([(*actual, below)]),
         metal_words,
         about,
         mapped: true,
         hints: Vec::new(),
+        fields: vec![id],
+        corner: None,
         labels,
     };
     hints.iter().for_each(|h| subject.hint(h));
@@ -915,9 +1019,8 @@ impl Shared {
             if !placed::is_current(field, snapshot, state)? {
                 return Err(missing(CHANGED).into());
             }
-            return Ok(field_subject(field, with_legend, with_labels, snapshot, placed, &|| {
-                ctx.cancel().is_cancelled()
-            })?);
+            let set = with_labels.then(|| label_set::of(state)).transpose()?;
+            return Ok(field_subject(field, with_legend, set, snapshot, placed, &|| ctx.cancel().is_cancelled())?);
         }
         if with_legend {
             return Err(bad("legend needs field").into());
@@ -942,6 +1045,7 @@ impl Shared {
         let mapped = colours.iter().any(|c| shown(&c));
         let (mut notes, mut hints) = (None, Vec::new());
         let (mut metal, mut metal_words) = (BTreeMap::new(), Vec::new());
+        let mut below = BTreeMap::new();
         if let (Some(host), true) = (&self.scan, mapped) {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             let (mut said, records) = placed::of_all(&snapshot, &coloured, &self.poses, state, ctx)?;
@@ -963,6 +1067,7 @@ impl Shared {
                 }
                 let of = Metal::of(&shading, surface);
                 metal.insert(*id, of);
+                below.insert(*id, Below::of(&shading, surface));
                 words.push(legend::metal_line(of, map, &shading).map_err(Refusal::from)?);
             }
             about.insert("maps".to_owned(), V::Arr(maps));
@@ -992,10 +1097,13 @@ impl Shared {
             legend: None,
             notes,
             metal,
+            below,
             metal_words,
             about,
             mapped,
             hints: Vec::new(),
+            fields: vec![],
+            corner: None,
             labels: None,
         };
         hints.iter().for_each(|h| subject.hint(h));
@@ -1014,8 +1122,15 @@ impl Shared {
     ) -> Result<ViewState, BusError> {
         let subject = parts.first().ok_or_else(|| missing(&format!("nothing to show: {NOTHING}")))?;
         let mut view = if let Some(which) = name.strip_prefix("fit:") {
-            let which = StdView::ALL.into_iter().find(|v| v.as_str() == which).ok_or_else(|| bad("UnknownView"))?;
-            fitted(which.local_dir_and_up(), parts, size, loose)?
+            let (dir, up) = if which == best::NAME {
+                let corner = subject.corner.as_ref();
+                let corner = corner.ok_or_else(|| bad("fit:best is for one picture; a film names its views"))?;
+                (corner.looks, [0., 0., 1.])
+            } else {
+                let which = StdView::ALL.into_iter().find(|v| v.as_str() == which);
+                which.ok_or_else(|| bad("UnknownView"))?.local_dir_and_up()
+            };
+            fitted((dir, up), parts, size, loose)?
         } else {
             views::interactive::view_state(store, &obj([("view", text(name))]))?.1
         };
@@ -1138,6 +1253,9 @@ impl Animation {
             .collect::<Result<Vec<_>, _>>()?;
         if format.look == Look::Realistic {
             parts.iter_mut().try_for_each(|p| p.realistic(all_colours))?;
+        }
+        if args.flag("mark_below_nominal")? {
+            parts.iter_mut().try_for_each(Subject::mark_below)?;
         }
         let framed = match &path {
             None => args.text("start_view")?.is_some_and(|n| n.starts_with("fit:")),
@@ -1485,6 +1603,7 @@ impl Handler for Verify {
 }
 
 pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    label_set::register(set, parts)?;
     for def in fid_view_defs::capture::command_defs().map_err(|_| bad("capture declarations"))? {
         let id = format!("{}@{}", def.id, def.major);
         let handler: Box<dyn Handler> = if id == ATTACH_SEGMENT {
@@ -1570,13 +1689,66 @@ mod tests {
             legend: None,
             notes,
             metal: BTreeMap::new(),
+            below: BTreeMap::new(),
             metal_words: vec![],
             about: BTreeMap::new(),
             mapped: false,
             hints: vec![],
+            fields: vec![],
+            corner: None,
             labels: None,
         }
     }
+    /// What the best corner cannot show is said, above and below nominal each by its name.
+    #[test]
+    fn what_the_best_corner_does_not_show_is_said() {
+        let down = |h: f64, z: f64| [[-h, -h, z], [h, -h, z], [0., h, z]];
+        let mut s = shown(&[down(1., 0.), down(1., 1.)], &[], false);
+        let place = |z: f64| best::Place { at: [0.1, 0., z], outward: Some([0., 0., 1.]) };
+        let mut facing = best::Facing::default();
+        let extreme = |place, deviation_m| best::Extreme { place, deviation_m, field: Uuid::from_u128(9) };
+        let away = best::Place { outward: Some([0., 0., -1.]), ..place(1.) };
+        facing.extremes = vec![extreme(place(0.), -0.003), extreme(away, 0.002), extreme(place(1.), 0.001)];
+        let view = from_above(5., Projection::Ortho { height_m: 6. });
+        assert!(s.tell_corner(&facing, &view).unwrap().is_none(), "nobody asked for the best corner");
+        s.corner = facing.corner(&s.scene, &|| false).unwrap();
+        let V::Obj(told) = s.tell_corner(&facing, &view).unwrap().unwrap() else { panic!() };
+        let V::Arr(places) = &told["places"] else { panic!() };
+        let sight = |p: &V| if let V::Obj(p) = p { p["sight"].clone() } else { panic!() };
+        assert_eq!(places.iter().map(sight).collect::<Vec<_>>(), ["hidden", "far_side", "seen"].map(text));
+        assert_eq!(
+            s.hints,
+            [
+                "something stands in front of the largest deviation below nominal",
+                "the largest deviation above nominal is on the far side of the part",
+            ]
+        );
+    }
+
+    /// Points are too small for lines: they stay as they are, and the picture says so. Colours that stand on both sides
+    /// of nominal are refused.
+    #[test]
+    fn a_picture_says_that_points_have_no_lines() {
+        use fid_overlay::cmap::shade::{KeyBand, Pattern};
+        let band = |c, from, to| KeyBand { colour: [c; 3], from, to, count: Some(1), pattern: Pattern::Plain };
+        let map = |last| {
+            let key = vec![band(10, None, Some(-0.1)), band(90, Some(-0.1), Some(0.1)), band(last, Some(0.1), None)];
+            Below::of(&Shading { samples: vec![], key, no_data: 0, limits: Limits::default() }, false)
+        };
+        let cloud = Uuid::from_u128(8);
+        let mut s = shown(&[], &[[0.; 3]], true);
+        (s.mapped, s.below) = (true, BTreeMap::from([(cloud, map(200))]));
+        assert!(s.mark_below().is_ok());
+        assert_eq!(s.notes.unwrap().facts, [side::POINTS]);
+        let mut s = shown(&[], &[[0.; 3]], true);
+        (s.mapped, s.below) = (true, BTreeMap::from([(cloud, map(10))]));
+        let why = format!("{:?}", s.mark_below().unwrap_err());
+        assert!(why.contains("same colour above and below nominal"), "{why}");
+        // What has no values cannot be above or below.
+        let why = format!("{:?}", shown(&[], &[[0.; 3]], true).mark_below().unwrap_err());
+        assert!(why.contains("mark_below_nominal needs a comparison"), "{why}");
+    }
+
     /// Looks down at the plane z = 0 from `up` metres.
     fn from_above(up: f64, projection: Projection) -> ViewState {
         let mut view = default_view_state(800, 600);
@@ -1741,7 +1913,7 @@ mod tests {
         let view = default_view_state(1600, 900);
         let hints = |view: &ViewState| {
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
-            let mut subject = field_subject(field, true, false, &state, placed, &|| false).unwrap();
+            let mut subject = field_subject(field, true, None, &state, placed, &|| false).unwrap();
             subject.look_behind_panel(std::slice::from_ref(view)).unwrap();
             subject.hints.len()
         };
@@ -1820,7 +1992,9 @@ mod tests {
         for (name, cloud, ortho) in [("plate", false, false), ("plate-ortho", false, true), ("cloud", true, false)] {
             let (state, field) = plate(cloud);
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
-            let mut subject = field_subject(field, true, true, &state, placed, &|| false).unwrap();
+            let mut subject =
+                field_subject(field, true, Some(LabelSet::empty(Uuid::from_u128(1))), &state, placed, &|| false)
+                    .unwrap();
             let size = [1600, 900];
             let mut view = default_view_state(size[0], size[1]);
             let points = subject.points();
@@ -1835,7 +2009,7 @@ mod tests {
                 let free = reserved(std::slice::from_ref(&subject), size).unwrap();
                 framing::closer(&mut view.camera, &seen, &framing::Cloud::of(points.into_iter()), size, free);
             }
-            subject.place_labels(&view).unwrap();
+            subject.place_labels(&view, None).unwrap();
             subject.bind(&mut view).unwrap();
             subject.look_behind_panel(std::slice::from_ref(&view)).unwrap();
             // Only the parallel view was not framed beside the legend.
@@ -1889,7 +2063,7 @@ mod tests {
             let (window, _) = views::interactive::scene(&alone(scan, (**mesh).clone()), &colours).unwrap();
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
             let shown =
-                field_subject(field, true, false, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
+                field_subject(field, true, None, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
             assert_eq!(look(&shown.scene), look(&window), "{order:?}");
             assert_eq!(shown.scene.meshes[0].mode, window.meshes[0].mode);
             let (legend, _) = shown.legend.as_ref().unwrap();
@@ -1945,7 +2119,7 @@ mod tests {
             let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
             shape::READS.set(0);
             let shown =
-                field_subject(field, true, false, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
+                field_subject(field, true, None, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
             assert_eq!(shape::READS.get(), 1, "{} points", side * side);
             assert_eq!(shown.scene.meshes[0].triangles.len(), 2 * (side - 1) * (side - 1));
         }

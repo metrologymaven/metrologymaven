@@ -371,7 +371,12 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                 };
                 // The front of a triangle runs against the clock, and rows count downwards.
                 let back = (area > 0.).then_some((x + 8 - y % 8) % 8 < 2);
-                let mark = (t.paint == Paint::Outside).then(|| outside_mark(x as u32, y as u32)).flatten();
+                // Pictures of tests are small, so a line has its least width.
+                let level = matches!(t.paint, Paint::Below | Paint::OutsideBelow);
+                let mark = level.then(|| level_mark(y as u32, 1, t.colour)).flatten();
+                let colour = mark.map_or(colour, |grey| [grey; 3]);
+                let crossed = matches!(t.paint, Paint::Outside | Paint::OutsideBelow);
+                let mark = crossed.then(|| outside_mark(x as u32, y as u32)).flatten();
                 let colour = mark.map_or(colour, |grey| [grey; 3]);
                 let mut curve = 0.;
                 let mut dist = f64::INFINITY;
