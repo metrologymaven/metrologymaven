@@ -780,7 +780,7 @@ fn deleted_with(body: &V) -> Vec<Uuid> {
 }
 
 /// Whether a scan command made the element `id` and no deletion took it along.
-pub(crate) fn made(events: &[(fid_types::Digest, Arc<Event>)], id: &Uuid) -> bool {
+pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)], id: &Uuid) -> bool {
     let of = |body: &V| {
         let rows = member(body, "project_outputs").filter(|_| string(body, "domain").ok() == Some(DOMAIN));
         let Some(V::Arr(rows)) = rows else { return false };
