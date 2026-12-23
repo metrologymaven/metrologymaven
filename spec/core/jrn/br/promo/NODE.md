@@ -33,7 +33,7 @@ Moves work from a source branch onto a target branch. A fast-forward moves the t
 
 ## Requirements
 
-- **REQ-CORE.JRN.BR.PROMO-001** When the target head is an ancestor of the source head, promotion shall move the target head to the source head with one `head_move` entry and re-execute nothing.
+- **REQ-CORE.JRN.BR.PROMO-001** When the state at which the target is, after any undo or redo on it, is an ancestor of the source head, promotion shall move the target head to the source head with one `head_move` entry and re-execute nothing.
 - **REQ-CORE.JRN.BR.PROMO-002** When promotion is not a fast-forward, the journal shall obtain re-executed entries from the wired `Rebaser`, append them on the target branch in order, each with `promoted_from` naming the source head, and append nothing if any step's outcome is not `IDENTICAL` or `EQUIVALENT`.
 - **REQ-CORE.JRN.BR.PROMO-003** `journal.promote_branch@1` shall be side-effect class W2, and if the target is protected, then it shall return `policy` with reason `target_protected`.
 - **REQ-CORE.JRN.BR.PROMO-004** `journal.promote_protected_branch@1` shall be side-effect class W3 and need no confirmation (D-072); if the call names an assertion that the wired `AssertionCheck` does not confirm over the promotion's pre-image, then it shall return `policy` with reason `no_assertion` and commit nothing.
@@ -51,6 +51,7 @@ Moves work from a source branch onto a target branch. A fast-forward moves the t
 - **AC-4** Given a protected target, then `promote_branch` returns `policy` / `target_protected` (error path), and `promote_protected_branch` of a person, an agent or a script promotes; with an assertion that is not confirmed it returns `policy` / `no_assertion`.
 - **AC-5** Given an MCP agent, when it calls `journal_request_promote_branch`, then one W1 entry is appended and no head moves; when it calls `journal_promote_branch` for its own branch, then the target's head moves, the entry on the target names the agent, and the next commit of that session begins a new branch from the target. A service, a device and the system get `policy` / `human_only`.
 - **AC-6** (replay) Given the journal of AC-1 and AC-2, when replayed in exact mode, then the outcome is `IDENTICAL`.
+- **AC-7** Given a target on which work was done and undone again, when a branch that began at that state is promoted, also one that itself began with an undo, then it is a fast-forward and the `Rebaser` is not called; after an undo of the promotion the same branch can be promoted again.
 
 ## Design
 
