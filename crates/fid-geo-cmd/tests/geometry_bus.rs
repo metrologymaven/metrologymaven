@@ -295,3 +295,17 @@ fn all_collection_commands_replay_exactly_and_bad_proposals_do_not_publish() {
     assert_eq!(reopened.tree.len(), 1);
     assert!(reopened.document.journal.iter().all(|entry| entry.principal.principal_id() == "desk"));
 }
+
+/// `all` through the schema, in the form that `--faces all` of the terminal has.
+#[test]
+fn every_face_can_be_named_with_one_word() {
+    let mut p = Project::new();
+    let id = p.body(unit_cube());
+    let bus = Bus::new(p);
+    let run = |faces: &str| bus.invoke("extract_nominal", &format!(r#"{{"body":"{id}","faces":{faces}}}"#));
+    let (events, result) = run(r#"["all"]"#).unwrap();
+    assert_eq!((events.len(), rows(field(&result, "created")).len()), (1, 6));
+    for refused in [r#""all""#, r#"["all","all"]"#, r#"["every"]"#] {
+        assert!(run(refused).is_err(), "{refused}");
+    }
+}

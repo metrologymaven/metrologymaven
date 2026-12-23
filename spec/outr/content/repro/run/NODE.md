@@ -82,6 +82,11 @@ Synthetic fixtures under `fixtures/outr/repro/`: a stub `fid` script per platfor
 
 ## Open questions
 
+- **The command to call.** `CORE.RPL.EXEC.REPORT` specifies `fid journal replay-exact` (`journal.replay_exact@1`) for replaying a project's own journal; it is not built yet. The default above, `replay-cross-version`, compares two kernels and is the wrong command. Changing the name alone is not enough, because `replay-exact` takes a project and a branch and no journal file:
+  - RUN-001 asks for every journal that a manifest names. The project's branch may hold another one, so the tool has to compare the head in the report with the head of the named journal.
+  - The specified report names its overall result `aggregate`, and `--json` puts it inside an answer whose own `outcome` is about the call. This tool reads `outcome` at the top level.
+  - The stub programs in the fixtures choose their answer by the name of the journal file.
+  So template, reading and fixtures change together when `replay-exact` exists. Until then no published video can be shown to replay.
 - Whether `EQUIVALENT` counts as current for tutorials with exact expected outputs is for maintainers (carried from OUTR.CONTENT.REPRO); this leaf treats it as current, and TUT.CHECK compares outputs after normalisation.
 - If CORE.RPL fixes exact mode (not cross-version) as the right mode for journals recorded on an earlier release, only the default template changes.
 

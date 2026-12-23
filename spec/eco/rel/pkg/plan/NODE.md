@@ -81,6 +81,7 @@ Decides, from the support matrix, the app list and the app status data, exactly 
 
 - The branding slot's exact field (`placeholder = true`) belongs to `ECO.APPS.MANIFEST`, which is still open; the fixture fixes the field name until then.
 - **More arguments (2026-12-22).** `rel pkg-gate` also needs `--matrix`, `--apps`, `--status` and `--phase`. It makes the plan again and refuses a different one (`PLAN-MISMATCH`), else a plan with a platform left out would pass. `gate.json` names the `release`, and `release/gates.toml` compares it, so the verdict of an older release cannot pass.
+- **The files themselves (2026-12-23).** A build result has the SHA-256 of every file it made (`files`), and `rel pkg-gate --packages <dir>` compares them with the files that are to be released. Another file is refused (`PKG-CHANGED`, exit 1), and a `success` without `files` is an input error. A package for a test, or one made with `--metadata`, is recorded as `not_for_release` and counts as missing.
 
 ## Children
 

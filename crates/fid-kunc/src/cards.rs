@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 14] = [
+pub const CARDS: [&str; 15] = [
     r#"# Spec card (UNC.MODEL.CONTRIB.STYLUS). Cite designators and clause numbers only; never paste standards text.
 id = "unc.contrib.stylus_radius@1.0.0"
 title = "Stylus tip radius uncertainty from a probe qualification"
@@ -133,11 +133,28 @@ failure_modes = [
 ]
 validation = "Reproduces the 50 seeded SPD 3x3 cases of fixtures/unc/weight/spd_cases.json (seed 0x57454947, condition 1 to 1e8) within 1e-12 relative entrywise of the 50-digit exact inverse and with ||W S - I||_max <= 1e-12 cond, the invalid_covariance cases of indefinite.json, the rank-2 case of rank2.json under both policies, and the edge cases of edge_cases.json, with the bit patterns predicted by the independent Python model on x86-64, ARM64 and wasm32. The accuracy bounds are checked against exact rational references by a seeded random search."
 "#,
+    r#"# Spec card (UNC.MODEL.CONTRIB.CIRC). Cite designators and clause numbers only; never paste standards text.
+id = "unc.op.fit_circle@1.0.0"
+title = "Change of the diameter or roundness of a fitted circle with the deviations of its points"
+method = "The circle to first order: moved by (a, b) and larger by r it is a x + b y + r further out in the direction (x, y), and the residual of a point is e_i = d_i - (a x_i + b y_i + r). ls: least sum of squares, by the normal equations with partial pivoting; the diameter is the sum of 2 w_i d_i by fid-num red::dot. mz: least largest |e_i|; mc: least r with every e_i <= 0; mi: largest r with every e_i >= 0; these three by the dual simplex method on an active set, from points spread around the circle, ending if no point is beyond by more than 2^-44 of the largest deviation. Output 2 r, or the largest e_i less the smallest. No FMA."
+applicability = "Budgets for a circle measured with 3 to 64 points whose deviations are small beside the radius; what is left out is about d^2 / R. The deviations count as they are given: errors of points that go together have to be stated by the model. At deviations of zero the operator starts from a perfect circle, so for a part that is not round it does not give the uncertainty of a roundness, nor that of a minimum-zone, circumscribed or inscribed diameter: the form decides which points carry the circle. Only the least-squares diameter does not depend on it."
+references = [
+  "ISO 12181-1:2011 (reference circles for roundness) [unverified: clause numbering]",
+]
+determinism = "D0"
+input_arity = "3..=64"
+failure_modes = [
+  "Parameters that are not an object of exactly the keys directions, method and output, an unknown method or output, fewer than 3 or more than 64 directions (4 for mz), a direction that is no unit vector to 1e-9, the roundness with mc or mi, which the first order does not decide, neighbours less than 0.01 rad apart with mz, a gap of half a circle or more with mc or mi, and directions that do not determine the circle return invalid_params with the reason.",
+  "Another number of values than of directions returns input_count, a value that is not a finite number not_finite, a search of more than 1000 steps no_convergence, an overflow numeric.",
+  "A derivative of anything but the least-squares diameter returns no_derivative.",
+]
+validation = "The cases of fixtures/unc/model/contrib/circle_cases.json, even and uneven, lie within 1e-12 of the largest deviation of the exact solution in rational arithmetic, where the minima are found by trying every vertex of the linear program. Evenly spread points give 2/n for each derivative of the least-squares diameter."
+"#,
     r#"# Spec card (UNC.MODEL.CONTRIB.LIN). Cite designators and clause numbers only; never paste standards text.
 id = "unc.op.linear@1.0.0"
 title = "Weighted sum of the values of a budget"
 method = "y = c_1 * x_1 + ... + c_n * x_n for 1 to 64 terms in the order of the parameters. Every product is rounded once, and the products are added by the fixed compensated rule of fid-num red::dot, without FMA. The parameters give for each term the input port, the unit of x_i and the factor c_i, which carries the unit of y over that unit, and the unit of y. The partial derivatives are the factors."
-applicability = "Joins a measured value and the deviations of a budget into the reported quantity. Whether terms go together is said by the correlation groups of the model and not by this operator. Where terms cancel, the relative error of y is not bounded; the bound is relative to the sum of the sizes of the terms."
+applicability = "Joins a measured value and the deviations of a budget into the reported quantity. Whether terms go together is said by the correlation groups of the model and not by this operator. A factor is a fixed number: if the size of the part is in it, such as an expansion per kelvin, the model is for that size only, and no mark says so. Where terms cancel, the relative error of y is not bounded; the bound is relative to the sum of the sizes of the terms."
 references = [
   "JCGM 100:2008, clause 5.1 (functional relationship, uncorrelated inputs) [unverified: clause numbering]",
   "JCGM 100:2008, clause 5.2 (correlated inputs) [unverified: clause numbering]",
