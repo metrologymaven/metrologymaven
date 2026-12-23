@@ -41,6 +41,7 @@ pub use command::{ADOPT_RULE, BIND_RULE, CHANGE_RULE, EVALUATE_RULE, EXPLAIN_DEC
 pub use store::{replay, DecEvent, Rules};
 
 use fid_kdec::DecError as RuleError;
+use fid_types::kinds::Mismatch;
 use fid_unc::results::ResultsError;
 use fid_unc::uec::UecError;
 use std::fmt;
@@ -72,6 +73,13 @@ pub enum DecError {
     TooManyResults,
     /// The rule cannot be evaluated on this result; the code of the kernel.
     NotEvaluable { code: &'static str },
+    /// The value and its limits do not belong together: one is a size and the other a deviation.
+    Mismatch {
+        /// The characteristic.
+        characteristic: String,
+        /// Which is which.
+        which: Mismatch,
+    },
     /// The journal did not take the event.
     Journal(String),
     /// Recorded bytes do not hold together.
@@ -97,6 +105,7 @@ impl DecError {
             DecError::NotAProposal => "not_a_proposal",
             DecError::TooManyResults => "too_many_results",
             DecError::NotEvaluable { .. } => "not_evaluable",
+            DecError::Mismatch { which, .. } => which.code(),
             DecError::Journal(_) => "journal_failed",
             DecError::BadEvent(_) => "bad_event",
             DecError::Internal(_) => "internal",
@@ -120,6 +129,33 @@ impl fmt::Display for DecError {
             },
             DecError::ResultsExist { characteristic } => {
                 write!(f, "{code}: {characteristic} has results, or had some in a stage that was removed; decide.change_rule@1 changes its rule")
+            }
+            DecError::Mismatch { characteristic, which } => {
+                let (looks, instead) = match which {
+                    Mismatch::LimitsAreDeviations => (
+                        "the value looks like a size and the limits like deviations from the nominal value",
+                        "with limits as sizes, the nominal value with each deviation added, such as 299.99 and 300.01 \
+                         for 300 +-0.01",
+                    ),
+                    Mismatch::ValueIsDeviation => (
+                        "the limits look like sizes and the value like a deviation from the nominal value",
+                        "with the measured size, the nominal value with the deviation added, or with limits as \
+                         deviations",
+                    ),
+                    Mismatch::Unclear => (
+                        "the file does not say whether value and limits are both sizes or both deviations, and with \
+                         the wrong guess a bad part would be good",
+                        "with the nominal size of each row and limits that are sizes, if the value is a size. If this \
+                         is a form such as flatness, or a deviation, and its limit is one for that form or \
+                         deviation, put 0 into the nominal column",
+                    ),
+                };
+                write!(
+                    f,
+                    "{code}: {characteristic}: {looks}, so nothing is decided. Undo the import (journal.undo@1, first for \
+                     what came after it) or take a new project, and import the file {instead}. With both files in one \
+                     project nothing of it can be released"
+                )
             }
             DecError::Journal(x) => write!(f, "{code}: {x}"),
             _ => f.write_str(code),

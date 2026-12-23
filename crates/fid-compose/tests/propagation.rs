@@ -185,7 +185,8 @@ const MAP: &str = r#"{"schema":"colmap@1","id":"example.results","version":"1.0.
 "dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},
 "columns":[{"field":"characteristic_id","header":"characteristic_id","required":true},
 {"field":"actual","header":"actual","required":true},{"field":"unit","header":"unit","required":true},
-{"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false}]}"#;
+{"field":"lower_limit","header":"lsl","required":false},{"field":"upper_limit","header":"usl","required":false},
+{"field":"nominal","header":"nominal","required":false}]}"#;
 
 struct Project(PathBuf);
 
@@ -214,8 +215,8 @@ impl Project {
 
     /// Imports a file with these values, in mm, into the active stage.
     fn import(&self, file: &str, values: &[(&str, &str)]) {
-        let rows: String = values.iter().map(|(c, v)| format!("{c};{v};mm;9.99;10.01\n")).collect();
-        let text = format!("characteristic_id;actual;unit;lsl;usl\n{rows}");
+        let rows: String = values.iter().map(|(c, v)| format!("{c};{v};mm;9.99;10.01;10\n")).collect();
+        let text = format!("characteristic_id;actual;unit;lsl;usl;nominal\n{rows}");
         std::fs::write(self.0.join(format!("in/{file}.csv")), text).unwrap();
         let source = format!("root:in/{file}.csv");
         let params = [

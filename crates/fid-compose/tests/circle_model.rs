@@ -1006,6 +1006,77 @@ fn a_datasheet_that_says_too_little_is_refused() {
     }
 }
 
+/// `UNC.DEC.DEFAULT`: a size beside limits that are deviations, and the other way round. Compared as they stand, X5 and
+/// X7 would be rejected and are good, and L1 and D1 would be accepted and are bad. The way out that the refusal names
+/// leads to a decision that can be released.
+#[test]
+fn a_size_is_not_compared_with_deviations() {
+    let p = Project::new("dec-mismatch");
+    std::fs::write(p.0.join("map.json"), MAP).unwrap();
+    let import = |rows: &str| {
+        let head = "characteristic_id;actual;unit;lsl;usl;nominal\n";
+        std::fs::write(p.0.join("one.csv"), format!("{head}{rows}")).unwrap();
+        let import = [
+            ("source", s("root:in/one.csv")),
+            ("map", s("root:in/map.json")),
+            ("source_software", s("Other CMM")),
+            ("source_version", s("1")),
+            ("create_missing", CValue::Bool(true)),
+        ];
+        p.done(false, "import.results_csv@1", &import);
+    };
+    // The first step of a project cannot be undone.
+    p.points(&[[0.0; 3]]);
+    let ids = ["X5", "X7", "L1", "L2", "D1", "C1", "Z1", "S1", "S2", "S3"];
+    let decide = |id: &str| [("result", s(id))];
+    let certify = || {
+        for id in ids {
+            let cert = [("char", s(id)), ("U", s("0.001")), ("unit", s("mm")), ("source", s("cert"))];
+            p.done(false, "unc.declare_uncertainty@1", &cert);
+        }
+        let chars = CValue::Arr(ids.map(s).to_vec());
+        let rule = [("chars", chars), ("rule", s("dr:guard-band(r=1)@1")), ("reason", s("drawing"))];
+        p.done(false, "decide.change_rule@1", &rule);
+    };
+    import("X5;300.001;mm;-0.01;0.01;300\nX7;300.001;mm;-0.01;0.01;\nL1;299.5;mm;-0.01;;300\nL2;299.5;mm;-0.01;;\nD1;0.5;mm;;300.01;300\nC1;0.45;mm;0;0.5;0.5\nZ1;0.5;mm;;300.01;0\nS1;299.5;mm;299.99;;300\nS2;300.001;mm;299.99;300.01;300\nS3;300.001;mm;299.99;300.01;\n");
+    certify();
+    for (id, code, helps) in [
+        ("X5", "limits_are_deviations", "299.99 and 300.01"),
+        ("X7", "size_or_deviation", "put 0 into the nominal column"),
+        ("L1", "limits_are_deviations", "299.99 and 300.01"),
+        ("L2", "size_or_deviation", "a bad part would be good"),
+        ("D1", "value_is_deviation", "with the measured size"),
+        // A chamfer of 0.5 with +0.5 and 0.
+        ("C1", "size_or_deviation", "/C1: the file does not say"),
+    ] {
+        for command in ["decide.evaluate_rule@1", "decide.explain_decision@1"] {
+            let why = p.refused_by(command, &decide(id));
+            assert!(why.contains(code) && why.contains(helps) && why.contains("journal.undo@1"), "{id} {why}");
+        }
+    }
+    for (id, want, warnings) in
+        [("Z1", "CONFORMS", 1), ("S1", "NONCONFORMS", 0), ("S2", "CONFORMS", 0), ("S3", "CONFORMS", 1)]
+    {
+        let d = p.done(false, "decide.evaluate_rule@1", &decide(id));
+        assert_eq!(text_at(&d, &["outcome"]).as_deref(), Some(want), "{d:?}");
+        assert_eq!(texts(&d, "warnings").len(), warnings, "{d:?}");
+    }
+    // The declarations and the rule came after the import, so they are undone before it.
+    for _ in 0..ids.len() + 2 {
+        p.done(true, "journal.undo@1", &[]);
+    }
+    import("X5;300.001;mm;299.99;300.01;300\nX7;300.001;mm;299.99;300.01;300\nL1;299.5;mm;299.99;;300\nL2;299.5;mm;299.99;;300\nD1;300.5;mm;;300.01;300\nC1;0.45;mm;0.5;1;0.5\nZ1;300.5;mm;;300.01;300\nS1;299.5;mm;299.99;;300\nS2;300.001;mm;299.99;300.01;300\nS3;300.001;mm;299.99;300.01;300\n");
+    certify();
+    for (id, want) in
+        [("X5", "CONFORMS"), ("X7", "CONFORMS"), ("L1", "NONCONFORMS"), ("D1", "NONCONFORMS"), ("C1", "NONCONFORMS")]
+    {
+        let d = p.done(false, "decide.evaluate_rule@1", &decide(id));
+        assert_eq!(text_at(&d, &["outcome"]).as_deref(), Some(want), "{d:?}");
+        let CValue::Obj(o) = &d else { panic!() };
+        assert_eq!(o["releasable"], CValue::Bool(true), "{d:?}");
+    }
+}
+
 /// UNC.PROP.STACK as a person types it: the answer fits its schema, has the table, and leaves nothing behind.
 #[test]
 fn a_stack_is_added_up_from_the_command_line() {
