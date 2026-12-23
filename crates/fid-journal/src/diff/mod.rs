@@ -293,6 +293,11 @@ pub struct BranchDiff {
     pub added: Vec<EntityDelta>,
     pub removed: Vec<EntityDelta>,
     pub changed: Vec<EntityDelta>,
+    /// Whether the target is at the ancestor: after it there are only undos and redos on the target, which led
+    /// back to it. Then the source can be taken over as it is. Not part of the result document.
+    pub target_at_ancestor: bool,
+    /// The same of the source, which then has nothing that the ancestor lacks. Not part of the document.
+    pub source_at_ancestor: bool,
 }
 
 impl BranchDiff {
@@ -471,6 +476,26 @@ impl Walk {
             at = next;
         }
         Ok(out)
+    }
+
+    /// The command that left the state that `head` is, below the undos and redos that led back to it. `None`
+    /// for the empty state.
+    fn stands_for(&self, head: Option<usize>, budget: &mut Budget) -> Result<Option<usize>, DiffError> {
+        let mut at = head;
+        while let Some(i) = at {
+            budget.charge(PATH_COST, 0)?;
+            let node = self.node(i)?;
+            if node.command.is_some() {
+                break;
+            }
+            // A session header has the state before it, and a head move the one that it goes to.
+            let next = if node.state == Some(i) { node.parent } else { node.state };
+            if next.is_some_and(|p| p >= i) {
+                return Err(tampered("a logical parent is not below its child"));
+            }
+            at = next;
+        }
+        Ok(at)
     }
 
     /// Folds the path slice `nodes` (head first, so strictly decreasing; folded from its end,
@@ -708,7 +733,10 @@ where
     }
     let hash_of =
         |i: Option<usize>| -> Result<Option<Digest>, DiffError> { i.map(|i| w.node(i).map(|n| n.hash)).transpose() };
+    let at = w.stands_for(ancestor, &mut budget)?;
     Ok(BranchDiff {
+        target_at_ancestor: w.stands_for(th, &mut budget)? == at,
+        source_at_ancestor: w.stands_for(sh, &mut budget)? == at,
         ancestor: hash_of(ancestor)?,
         source: BranchSide { branch: src.name.as_str().to_string(), head: hash_of(sh)?, owner: src.owner() },
         target: BranchSide { branch: tgt.name.as_str().to_string(), head: hash_of(th)?, owner: tgt.owner() },

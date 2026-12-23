@@ -54,6 +54,8 @@ impl Port {
             added: vec![],
             changed: vec![],
             removed: vec![],
+            target_at_ancestor: true,
+            source_at_ancestor: false,
         }
     }
     fn new(source: &Arc<Source>, kind: PrincipalKind, fail: Option<Digest>) -> Self {

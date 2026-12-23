@@ -106,6 +106,10 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
     let mut expected_stream: Option<&str> = None;
     let mut last: Option<(u64, fid_canon::Digest)> = None;
     let mut last_state: Option<fid_canon::Digest> = None;
+    // The entries after the last state. A session or a confirmation changes no state, but the work that
+    // follows can start from any of them: others may have come and gone since, as an agent does whose work
+    // is on a branch of its own (CORE.BUS.ROUTE).
+    let mut since_state: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut seen_hashes: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut saw_head_move = false;
 
@@ -196,7 +200,7 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
                 let lp_ok = if saw_head_move {
                     seen_hashes.contains(&lp.0)
                 } else if let Some(last_st) = last_state {
-                    lp == last_st || lp == prev_hash
+                    lp == last_st || lp == prev_hash || since_state.contains(&lp.0)
                 } else if started_at_genesis {
                     seen_hashes.contains(&lp.0)
                 } else {
@@ -231,6 +235,9 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
         seen_hashes.insert(hdr.hash.0);
         if matches!(hdr.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_)) {
             last_state = Some(hdr.hash);
+            since_state.clear();
+        } else if hdr.body.says_who_works() {
+            since_state.insert(hdr.hash.0);
         }
         last = Some((hdr.seq, hdr.hash));
     }

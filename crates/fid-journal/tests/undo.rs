@@ -681,3 +681,86 @@ fn ac7_redo_begins_before_the_exports_at_the_head() {
     let last = tree(&[export(5, 1), undo(6, 5, 1)]);
     assert_eq!(last.plan_redo("main", None, 1).unwrap().to, hash(2));
 }
+
+/// An entry `n` whose hash is `n` in every byte.
+fn numbered(n: u8, branch: &str, parent: Option<u8>, kind: UndoEntryKind) -> UndoEntry {
+    let hash = |n: u8| Digest::from_bytes([n; 32]);
+    UndoEntry { seq: u64::from(n), hash: hash(n), branch: branch.into(), logical_parent: parent.map(hash), kind }
+}
+
+fn called(command: &str, class: SideEffect) -> UndoEntryKind {
+    UndoEntryKind::Command { command: command.into(), major: 1, class, undoable: true }
+}
+
+/// AC-8, REQ-011: an undo of a promotion takes all of it back, to the head that the branch had, and stops at
+/// what cannot be undone in it; the request for the promotion is no such thing.
+#[test]
+fn ac8_an_undo_takes_a_whole_promotion_back() {
+    let at = |n: u8| Digest::from_bytes([n; 32]);
+    let write = || called("t.write", SideEffect::W2);
+    let journal = |released: bool| {
+        let class = if released { SideEffect::W3 } else { SideEffect::W2 };
+        UndoTree::fold(&[
+            numbered(1, "main", None, write()),
+            numbered(2, "main", Some(1), write()),
+            numbered(3, "agent/a/1", Some(2), called("t.release", class)),
+            numbered(4, "agent/a/1", Some(3), write()),
+            numbered(5, "agent/a/1", Some(4), called("journal.request_promote_branch", SideEffect::W1)),
+            numbered(6, "main", Some(5), called("journal.promote_branch", SideEffect::W2)),
+            numbered(7, "main", Some(6), write()),
+        ])
+        .unwrap()
+    };
+    let tree = journal(false);
+    assert_eq!(tree.plan_undo("main", 1).unwrap().to, at(6));
+    assert_eq!(tree.plan_undo("main", 2).unwrap().to, at(2), "not a state of the agent");
+    assert_eq!(tree.plan_undo("main", 3).unwrap().to, at(1));
+    // On its own branch the work of the agent is undone one by one, and never past where it began.
+    assert_eq!(tree.plan_undo("agent/a/1", 2).unwrap().to, at(3));
+    let released = journal(true);
+    assert_eq!(released.plan_undo("main", 1).unwrap().to, at(6));
+    assert_eq!(released.plan_undo("main", 2).unwrap_err().bus_code(), ("precondition", "released_record"));
+
+    let mut back = tree.clone();
+    back.apply(&numbered(8, "main", Some(2), UndoEntryKind::HeadMove { from: at(7), to: at(2) })).unwrap();
+    assert_eq!(back.plan_redo("main", None, 1).unwrap().to, at(6));
+    assert_eq!(back.plan_redo("main", None, 2).unwrap().to, at(7));
+    assert_eq!(back.plan_redo("main", Some(at(6)), 2).unwrap().to, at(7));
+    assert_eq!(back.plan_redo("main", Some(at(3)), 1).unwrap_err().bus_code(), ("precondition", "nothing_to_redo"));
+}
+
+/// AC-9, REQ-012: redo goes only to states of its own branch, whatever was visited last.
+#[test]
+fn ac9_a_redo_stays_on_its_branch() {
+    let at = |n: u8| Digest::from_bytes([n; 32]);
+    let write = || called("t.write", SideEffect::W2);
+    let none = ("precondition", "nothing_to_redo");
+    let mut tree = UndoTree::fold(&[
+        numbered(1, "main", None, write()),
+        numbered(2, "agent/a/1", Some(1), write()),
+        numbered(3, "agent/a/1", Some(2), write()),
+    ])
+    .unwrap();
+    assert_eq!(tree.plan_redo("main", None, 1).unwrap_err().bus_code(), none);
+    assert_eq!(tree.plan_redo("main", Some(at(2)), 1).unwrap_err().bus_code(), none);
+    // An undo on main, and then the agent works on: what main had comes back all the same.
+    for entry in [
+        numbered(4, "main", Some(1), write()),
+        numbered(5, "main", Some(1), UndoEntryKind::HeadMove { from: at(4), to: at(1) }),
+        numbered(6, "agent/a/1", Some(1), UndoEntryKind::HeadMove { from: at(3), to: at(1) }),
+        numbered(7, "agent/a/1", Some(2), UndoEntryKind::HeadMove { from: at(1), to: at(2) }),
+    ] {
+        tree.apply(&entry).unwrap();
+    }
+    assert_eq!(tree.plan_redo("main", None, 1).unwrap().to, at(4));
+    assert_eq!(tree.plan_redo("agent/a/1", None, 1).unwrap().to, at(3));
+    // A branch that begins where main was goes over the states before it as well.
+    let trial = [
+        numbered(8, "trial", Some(4), write()),
+        numbered(9, "trial", Some(1), UndoEntryKind::HeadMove { from: at(8), to: at(1) }),
+    ];
+    for entry in &trial {
+        tree.apply(entry).unwrap();
+    }
+    assert_eq!(tree.plan_redo("trial", None, 2).unwrap().to, at(8));
+}

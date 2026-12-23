@@ -725,7 +725,8 @@ impl<'a> Replay<'a> {
         let counts = |d: &fid_types::Digest| !tree.node(d).is_some_and(|n| n.passed_over);
         let state = |d: &Digest| fid_types::Digest::from_bytes(d.0);
         let (from, to) = (state(&moved.from), state(&moved.to));
-        let path = |d| tree.path(d).map_err(|e| cannot(e.detail()));
+        // An undo of a promotion goes to the head that the branch had before it.
+        let path = |d| tree.way_back(d).map_err(|e| cannot(e.detail()));
         let (back, forth) = (path(&from)?, path(&to)?);
         let mut params = vec![("branch", text(&entry.header.branch))];
         // An undo goes back along the way to where it starts; a redo is the other way round.
@@ -744,6 +745,8 @@ impl<'a> Replay<'a> {
             }
             // The first one is named, and so it counts whatever it is.
             1 + forth.iter().skip(at + 2).filter(|d| counts(d)).count()
+        } else if tree.path(&from).is_ok_and(|p| p.contains(&to)) || tree.path(&to).is_ok_and(|p| p.contains(&from)) {
+            return Err(cannot("an earlier version of the program moved the head by other rules for promotions"));
         } else {
             return Err(differs("head_move", "the head moved to a state that no undo or redo leads to"));
         };

@@ -638,7 +638,7 @@ pub fn plan(
     if p.diff.is_some_and(|approved| approved != diff) {
         return Err(PromoteError::DigestMismatch);
     }
-    if p.target_head == Some(p.source_head) || d.ancestor == Some(p.source_head) {
+    if p.target_head == Some(p.source_head) || d.source_at_ancestor {
         return Err(PromoteError::NotPromotable(format!("{} has nothing {} lacks", source.name, target.name)));
     }
     let binding = Binding {
@@ -664,7 +664,8 @@ pub fn plan(
         }
     }
     let protected = op == PromoteOp::Protected;
-    if d.ancestor == p.target_head {
+    // After an undo the head is an entry that stands for an earlier state, and that is what counts.
+    if d.target_at_ancestor {
         return Ok(PromoEvent::Promoted(Promotion {
             protected,
             binding,
