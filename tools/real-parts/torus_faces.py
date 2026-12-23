@@ -49,16 +49,22 @@ def reference(path):
     return found
 
 
+def apart(points, corners):
+    """How far the farthest of `points` is from its nearest corner."""
+    if not points or not corners:
+        return math.inf
+    return max(min(math.dist(p, q) for q in corners) for p in points)
+
+
 def pairs(ours, theirs):
     """`{face: reference or None}`: the reference face with the same corners; of several, the next one in the file."""
     left, out = list(theirs), {}
     for k, r in ours.items():
         points = r.get("starts_mm", [])
-        apart = lambda t: max((min(math.dist(p, q) for q in t[2]) for p in points), default=math.inf) if t[2] else math.inf
-        best = min(left, key=apart, default=None)
-        out[k] = best if best is not None and apart(best) < 0.2 else None
+        off, at = min(((apart(points, t[2]), n) for n, t in enumerate(left)), default=(math.inf, 0))
+        out[k] = left[at] if off < 0.2 else None
         if out[k] is not None:
-            left.remove(best)
+            left.pop(at)
     return out, left
 
 
