@@ -39,6 +39,11 @@
 //!    [`UNSURE_MAX_M`] (below that the sign of `(a - f) . n_f` is used, which is wrong by at
 //!    most twice that distance), or the mesh's side is undefined at a near tie of closest points.
 //!
+//! [`NoMatchReason::NotJudged`] is another matter: the search for the closest point on a CAD face ended
+//! without an answer ([`fid_geo_dist::BodyError::of_the_point`]). The point may well have a deviation, so
+//! [`DeviationField::not_judged`] names every such point and says why. A batch with more than one such
+//! point, and more than one in [`NOT_JUDGED_LIMIT`] of its compared points, is refused.
+//!
 //! **Method `shortest` on an open boundary** returns the distance without a sign, so never a
 //! negative value: a border has no inside. That holds for a set of some of a body's faces too.
 //! At its border the body's own sign rule cannot be used, because it is only proved for the
@@ -51,6 +56,13 @@
 //! both the end of the face and the foot of the perpendicular) counts as on the border for a
 //! mesh and as inside the face for CAD. CAD keeps the foot inside the face for points up to
 //! about 1e-12 m beyond the rim (the side band of GEO.DIST.FACE.ONE).
+//!
+//! # Edges off their faces
+//!
+//! An edge of an imported body can lie some micrometres off a face it bounds. A deviation with its foot there is
+//! uncertain by that distance. [`DeviationField::at_loose_edges`] names every point with a value where it
+//! is more than [`LOOSE_EDGE_M`]. Where it is too large ([`fid_geo_dist::Incid::gap_limit_m`]) the point is
+//! not judged.
 //!
 //! # Angle
 //!
@@ -84,7 +96,7 @@ use fid_geo_dist::batch::{map_indexed, BatchConfig, MapError};
 use fid_geo_dist::mesh::COORD_LIMIT;
 use fid_geo_dist::{
     cad_sign, FaceFeature, FaceHit, FaceSetTarget, Feature, MeshHit, MeshProjection, MeshQuery, ProjectionOptions,
-    ProjectionTarget, SignStatus, SignTarget, SignUndefined, Undefined, FOOT_ERROR_M,
+    ProjectionTarget, SignStatus, SignTarget, SignUndefined, Unanswered, Undefined, FOOT_ERROR_M, MAP_TOL_M,
 };
 use fid_geo_frame::require_same_frame_ref;
 use fid_geo_index::RayShear;
@@ -100,6 +112,14 @@ type V3 = [f64; 3];
 /// change the sign (method `shortest`). Ten times the accuracy of a CAD foot
 /// ([`FOOT_ERROR_M`]), so that points on a CAD face keep their value.
 pub const UNSURE_MAX_M: f64 = 1e-8;
+
+/// A field is refused when more than one point and more than one in this many of the compared points are not judged
+/// ([`NoMatchReason::NotJudged`]): its statistics would then stand for another surface than was asked for.
+pub const NOT_JUDGED_LIMIT: u64 = 20;
+
+/// An edge that lies farther than this off a face it bounds makes the deviations measured to it uncertain
+/// enough to be told, metres.
+pub const LOOSE_EDGE_M: f64 = MAP_TOL_M;
 
 /// How a deviation is measured (REQ-SCAN.CMP.DEV-001). Its wire name is recorded in the
 /// field provenance.
@@ -151,6 +171,8 @@ pub enum NoMatchReason {
     OffEdge,
     /// The nominal has no certain outward side at the foot point.
     NoSide,
+    /// The search for the closest point ended without an answer, and why.
+    NotJudged(Unanswered),
 }
 
 /// The result of the deviation primitive for one actual point: a signed deviation in
@@ -331,6 +353,9 @@ fn mesh_side(t: &SignTarget<'_>, hit: &MeshHit) -> Result<Side, PointError> {
 /// The incident faces' unit normals and angles at a CAD foot.
 type Incidents = Vec<(V3, f64)>;
 
+/// A result, and how far the edge at the foot lies off its faces ([`fid_geo_dist::Incident::gap_m`]).
+type Judged = (DevResult, f64);
+
 fn weighted(list: &[(V3, f64)]) -> Option<V3> {
     let mut s = [0.0; 3];
     for (n, a) in list {
@@ -358,24 +383,28 @@ fn touches_other_face(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<bool, Poin
     Ok(false)
 }
 
-fn cad_side(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<(Side, Incidents), PointError> {
+fn cad_side(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<(Side, Incidents, f64), PointError> {
     let incid = c.incidence();
-    let list = |h: &FaceHit| -> Result<Result<Incidents, SignUndefined>, PointError> {
+    let mut gap = 0.0;
+    let mut list = |h: &FaceHit| -> Result<Result<Incidents, SignUndefined>, PointError> {
         match incid.incident_at(h) {
-            Ok(v) => Ok(Ok(v.iter().map(|i| (i.normal, i.angle)).collect())),
+            Ok(v) => {
+                gap = v.iter().fold(gap, |g, i| if i.gap_m > g { i.gap_m } else { g });
+                Ok(Ok(v.iter().map(|i| (i.normal, i.angle)).collect()))
+            }
             Err(Undefined::Sign { reason, .. }) => Ok(Err(reason)),
             Err(Undefined::Error(e)) => Err(PointError::Incid(e)),
         }
     };
     match list(hit)? {
-        Ok(v) if !touches_other_face(c, hit)? => Ok((weighted(&v).map_or(Side::None, Side::Normal), v)),
+        Ok(v) if !touches_other_face(c, hit)? => Ok((weighted(&v).map_or(Side::None, Side::Normal), v, gap)),
         Ok(_) | Err(SignUndefined::Boundary) => {
             // The hit face's own normal at the foot: the same query for an interior foot.
             let inner = FaceHit { feature: FaceFeature::Interior, ..hit.clone() };
             let face = list(&inner)?.ok().and_then(|v| weighted(&v));
-            Ok((face.map_or(Side::None, Side::Border), Vec::new()))
+            Ok((face.map_or(Side::None, Side::Border), Vec::new(), gap))
         }
-        Err(_) => Ok((Side::None, Vec::new())),
+        Err(_) => Ok((Side::None, Vec::new(), gap)),
     }
 }
 
@@ -435,17 +464,20 @@ fn evaluate(
     normal: Option<&V3>,
     nominal: &NominalRef<'_, '_>,
     params: &DevParams,
-) -> Result<DevResult, PointError> {
-    evaluate_at(p, normal, nominal, params).map(|(result, _)| result)
+) -> Result<Judged, PointError> {
+    evaluate_at(p, normal, nominal, params).map(|(result, _, gap_m)| (result, gap_m))
 }
 
+/// [`evaluate`] with the outward normal at the foot, where there is one.
 fn evaluate_at(
     p: &V3,
     normal: Option<&V3>,
     nominal: &NominalRef<'_, '_>,
     params: &DevParams,
-) -> Result<AtFoot, PointError> {
-    let beyond = (DevResult::NoMatch(NoMatchReason::BeyondDistance), None);
+) -> Result<(DevResult, Option<V3>, f64), PointError> {
+    let beyond = (DevResult::NoMatch(NoMatchReason::BeyondDistance), None, 0.0);
+    let not_judged = |why| (DevResult::NoMatch(NoMatchReason::NotJudged(why)), None, 0.0);
+    let mut gap_m = 0.0;
     let (result, n_f) = match nominal {
         NominalRef::OrientedCloud(c) => c.compare(p, normal, params)?,
         NominalRef::PlanarCurve(c) => c.compare(p, normal, params)?,
@@ -472,8 +504,16 @@ fn evaluate_at(
         }
         NominalRef::Cad(c) => {
             let opts = ProjectionOptions { max_distance: Some(params.max_distance), ..ProjectionOptions::default() };
-            let Some((_, hit)) = c.closest(*p, &opts).map_err(PointError::Body)? else { return Ok(beyond) };
-            let (side, list) = cad_side(c, &hit)?;
+            let (_, hit) = match c.closest(*p, &opts) {
+                Ok(Some(x)) => x,
+                Ok(None) => return Ok(beyond),
+                Err(e) => return e.of_the_point().map(not_judged).ok_or(PointError::Body(e)),
+            };
+            let (side, list, gap) = match cad_side(c, &hit) {
+                Ok(found) => found,
+                Err(e) => return e.of_the_point().map(not_judged).ok_or(e),
+            };
+            gap_m = gap;
             let foot = Foot { point: hit.foot, distance: hit.distance, side };
             at_foot(p, normal, &foot, params, || {
                 cad_sign(*p, hit.foot, FOOT_ERROR_M, &list).map(|s| s.status).map_err(PointError::Sign)
@@ -485,7 +525,7 @@ fn evaluate_at(
         DevResult::Valid(0.0) => DevResult::Valid(0.0),
         r => r,
     };
-    Ok((result, n_f))
+    Ok((result, n_f, gap_m))
 }
 
 fn in_range(p: &V3) -> bool {
@@ -508,7 +548,7 @@ pub fn deviation(
 ) -> Result<DevResult, DevError> {
     params.check()?;
     check_point(point, normal)?;
-    evaluate(&point, normal.as_ref(), &nominal, params).map_err(|error| DevError::of_point(0, error))
+    evaluate(&point, normal.as_ref(), &nominal, params).map(|r| r.0).map_err(|error| DevError::of_point(0, error))
 }
 
 fn check_point(point: V3, normal: Option<V3>) -> Result<(), DevError> {
@@ -586,7 +626,9 @@ pub fn deviation_vector(
         NominalRef::ActualMesh(m) => NominalRef::Mesh(m),
         other => other,
     };
-    let at = evaluate_at(&point, Some(&direction), &actual, params).map_err(|error| DevError::of_point(0, error))?;
+    let (value, side, _) =
+        evaluate_at(&point, Some(&direction), &actual, params).map_err(|error| DevError::of_point(0, error))?;
+    let at = (value, side);
     if let (NominalRef::OrientedCloud(c), (DevResult::Valid(v), _)) = (&actual, &at) {
         if c.is_beside(&point, *v).map_err(|error| DevError::of_point(0, error))? {
             return Ok(Err(NoMatchReason::OffEdge));
@@ -640,7 +682,7 @@ pub(crate) fn deviation_batch(
             None => return Err(DevError::WorkerFailed),
         }
     }
-    let each = |i: usize| -> Result<DevResult, PointError> {
+    let each = |i: usize| -> Result<Judged, PointError> {
         let p = points.point(i as u64).ok_or(PointError::Inconsistent)?;
         evaluate(&p, points.attributes().normal_at(i as u64).as_ref(), &nominal, &params)
     };
@@ -649,8 +691,9 @@ pub(crate) fn deviation_batch(
     if let Some(rule) = nominal.sign_rule() {
         builder.actual(rule).map_err(DevError::Field)?;
     }
-    for (i, r) in results.into_iter().enumerate() {
+    for (i, (r, gap_m)) in results.into_iter().enumerate() {
         builder.set(i, r).map_err(DevError::Field)?;
+        builder.loose(i, r, gap_m);
     }
     Ok(builder)
 }
@@ -680,9 +723,9 @@ fn evaluate_batch(
     n: usize,
     config: &BatchConfig,
     cancel: &AtomicBool,
-    each: impl Fn(usize) -> Result<DevResult, PointError> + Sync,
-) -> Result<Vec<DevResult>, DevError> {
-    map_indexed(n, DevResult::Excluded, config, cancel, each).map_err(|e| match e {
+    each: impl Fn(usize) -> Result<Judged, PointError> + Sync,
+) -> Result<Vec<Judged>, DevError> {
+    map_indexed(n, (DevResult::Excluded, 0.0), config, cancel, each).map_err(|e| match e {
         MapError::InvalidThreads { .. } => DevError::InvalidParameter { name: "threads" },
         MapError::InvalidBlockSize { .. } => DevError::InvalidParameter { name: "block" },
         MapError::AllocationFailed { bytes } => DevError::AllocationFailed { needed: bytes },

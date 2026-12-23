@@ -13,6 +13,9 @@
 //! - AC-4 compares the search with itself on 1, 2 and 8 threads, which is what it states.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::needless_range_loop)]
 
+#[path = "../../fid-geo-cad/tests/common/solids.rs"]
+mod solids;
+
 use core::sync::atomic::AtomicBool;
 
 use fid_align_solve::{
@@ -20,7 +23,9 @@ use fid_align_solve::{
     MAX_DISTANCE_FLOOR_M,
 };
 use fid_geo_cad::{Body, BodyBuilder, CurveDef, CurveParams, EntityIx, Frame, Sense, SurfaceDef, SurfaceParams};
-use fid_geo_dist::{BodyError, BodyTarget, FaceSetTarget, FaceTarget, MeshTarget, SignTarget, SignUndefined};
+use fid_geo_dist::{
+    BodyError, BodyTarget, FaceSetTarget, FaceTarget, MeshTarget, SignTarget, SignUndefined, Unanswered,
+};
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::{FrameRef, Mesh, PointSet};
 
@@ -797,4 +802,30 @@ fn empty_references_are_refused() {
     let own = [ft.set().faces()[0].index() as u64];
     let o = CorrOptions { patches: Some(&own), ..CorrOptions::default() };
     assert!(correspond(&p, Reference::Cad(&cad), &o, &go).is_ok());
+}
+
+/// A point whose closest point is not found has no correspondence and a note; the others keep theirs.
+/// On the axis below a dome `z = 18 - 0.03 r^2` mm a whole circle of it is equally near.
+#[test]
+fn a_lost_point_takes_no_other_with_it() {
+    let body = solids::Shape::Dome(11.0, 18.0, 0.03, 16.0).body(solids::IDENTITY).unwrap().body;
+    let dome = body.faces().iter().find(|f| f.surface().as_nurbs().is_some()).unwrap();
+    let Some(EntityIx::Face(dome)) = body.lookup(dome.id()) else { panic!() };
+    let set = FaceSetTarget::new(&body, frame(), &[dome]).unwrap();
+    let cad = CadReference::new(&set).unwrap();
+    let lost = [0.0, 0.0, -1e-3];
+    let mut ps = vec![[0.0, 0.0, 19e-3]; 40];
+    (ps[7], ps[30]) = (lost, lost);
+    let out = run(&ps, Reference::Cad(&cad), &CorrOptions::default());
+    let s = out.summary();
+    assert_eq!((s.points, s.hits, s.not_judged), (40, 38, 2));
+    let notes: Vec<_> = out.notes().iter().map(|n| (n.index, n.kind.code())).collect();
+    assert_eq!(notes, [(7, "not_judged"), (30, "not_judged")]);
+    let c = out.correspondences();
+    assert_eq!((c.reason[7], c.valid[7]), (CorrReason::NotJudged(Unanswered::Search), false));
+    assert!((c.dist[0] - 1e-3).abs() < 1e-9);
+    // More than one in 20.
+    ps.pop();
+    let e = correspond(&points(&ps), Reference::Cad(&cad), &CorrOptions::default(), &AtomicBool::new(false));
+    assert_eq!(e, Err(CorrError::NotJudged { count: 2, points: 39, first: 7 }));
 }

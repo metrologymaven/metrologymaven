@@ -1,7 +1,10 @@
 //! Resolve immutable targets and provenance, then invoke the CPU primitives.
 use super::*;
 use fid_geo_cad::EntityIx;
-use fid_geo_dist::{BatchConfig, FaceSetTarget, MeshTarget, SignTarget};
+use fid_geo_dist::{
+    places::{places, Place},
+    BatchConfig, FaceSetTarget, MeshTarget, SignTarget, Unanswered,
+};
 use fid_geo_frame::{Rigid, Transform};
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::{FrameRef, Mesh, PointBuffer, PointSource};
@@ -10,7 +13,7 @@ use fid_scan_cmp::DevStatus;
 use fid_scan_cmp::{
     band,
     dev::stream::{surface, Actual, Alignment, OrientedCloud},
-    FieldProvenance, Method, NominalRef,
+    DeviationField, FieldProvenance, Method, NominalRef,
 };
 use std::{num::NonZeroUsize, sync::atomic::AtomicBool};
 
@@ -65,6 +68,8 @@ pub struct Scalar<'a> {
     pub status: &'a [fid_scan_cmp::DevStatus],
     /// Points kept out of the bands, for a field that can have them.
     pub marked: Option<&'a [bool]>,
+    /// Points where the comparison had no answer, and why.
+    pub not_judged: &'a [(u64, Unanswered)],
 }
 pub const SURFACE_BIN: &str = "compare.surface_bin@1";
 impl Project {
@@ -76,6 +81,7 @@ impl Project {
                 values: field.values(),
                 status: field.statuses(),
                 marked: None,
+                not_judged: field.not_judged(),
             }),
             Element::Thickness { source, field } => Some(Scalar {
                 source: *source,
@@ -84,6 +90,7 @@ impl Project {
                 status: field.statuses(),
                 marked: (field.provenance().definition == fid_scan_thk::Definition::Sphere)
                     .then_some(field.edge_limited()),
+                not_judged: &[],
             }),
             _ => None,
         }
@@ -137,6 +144,16 @@ fn bin(p: &Project, a: &Args, cancel: &dyn Fn() -> bool) -> Result<Pending> {
         p.compare_surface_bin(id, scalar.digest, &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
     let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
     let mut report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
+    let chosen = |i: u64| selected.is_none_or(|s| s.get(i as usize) == Some(&true));
+    let lost = scalar.not_judged.iter().filter(|x| chosen(x.0)).count() as u64;
+    if let (CValue::Obj(entries), true) = (&mut report, lost > 0) {
+        let sentence = format!(
+            "{lost} of the points without data were not judged: the search for the nearest point of the nominal \
+             had no answer there. They are in no bin, within no limits, and not part of the fractions."
+        );
+        entries.insert("attention".into(), CValue::Arr(vec![text(&sentence)]));
+        entries.insert("not_judged".into(), num(lost));
+    }
     if let (true, CValue::Obj(members)) = (a.flag("summary_only"), &mut report) {
         members.remove("bins");
     }
@@ -262,6 +279,118 @@ pub(super) fn run_target<T>(
     }
 }
 
+/// An object of any number of entries.
+fn object(entries: Vec<(&str, CValue)>) -> CValue {
+    CValue::Obj(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
+}
+
+/// How many points or places of one kind the report lists.
+const LISTED: usize = 20;
+
+/// Points without a judgement nearer than this part of the diagonal of the box of all of them, or than a millimetre,
+/// are told as one place.
+const PLACE_REL: f64 = 0.01;
+
+fn num(x: u64) -> CValue {
+    CValue::Num(x as f64)
+}
+
+fn vector(p: [f64; 3]) -> CValue {
+    CValue::Arr(p.map(CValue::Num).to_vec())
+}
+
+/// Why a point has no answer.
+fn in_words(why: Unanswered) -> &'static str {
+    match why {
+        Unanswered::Search => "the search for the nearest point of a face did not come to an end",
+        Unanswered::Narrow => "a face is too narrow there",
+        Unanswered::EdgeOffFace => "an edge of the nominal lies too far off its faces",
+    }
+}
+
+/// The sentence and the numbers for the points where the search for the nearest point had no answer.
+fn no_answer(field: &DeviationField, compared: u64, place: impl Fn(u64) -> Option<[f64; 3]>) -> (String, CValue) {
+    let lost = field.not_judged();
+    let limit = field.not_judged_limit();
+    let share = lost.len() as f64 / compared.max(1) as f64;
+    let mut why: Vec<(Unanswered, u64)> = Vec::new();
+    for &(_, w) in lost {
+        match why.iter_mut().find(|x| x.0 == w) {
+            Some(x) => x.1 += 1,
+            None => why.push((w, 1)),
+        }
+    }
+    let at: Vec<(u64, [f64; 3])> = lost.iter().filter_map(|&(i, _)| Some((i, place(i)?))).collect();
+    let whole = places(at.iter().copied(), f64::MAX).first().map_or(0.0, Place::size);
+    let reach = if whole * PLACE_REL > 1e-3 { whole * PLACE_REL } else { 1e-3 };
+    let found = places(at.iter().copied(), reach);
+    let mut sentence = format!(
+        "{} of {compared} points ({:.2} %) were not judged: {}. No deviation is known there and they are within no \
+         limits. More than {limit} would have ended the comparison.",
+        lost.len(),
+        share * 100.0,
+        why.iter().map(|(w, n)| format!("{} ({n})", in_words(*w))).collect::<Vec<_>>().join(", ")
+    );
+    if let Some(most) = found.first() {
+        let [x, y, z] = most.centre().map(|c| c * 1e3);
+        sentence.push_str(&format!(
+            " Places: {}; the one with the most points has {}, is {:.3} mm wide, and lies at \
+             ({x:.3}, {y:.3}, {z:.3}) mm in the coordinates of the nominal.",
+            found.len(),
+            most.count,
+            most.size() * 1e3
+        ));
+    }
+    let points = lost.iter().take(LISTED).map(|&(i, why)| {
+        let mut row = vec![("index", num(i)), ("reason", text(why.code()))];
+        row.extend(place(i).map(|p| ("point", vector(p))));
+        object(row)
+    });
+    let list = found.iter().take(LISTED).map(|p| {
+        obj([
+            ("centre", vector(p.centre())),
+            ("count", num(p.count)),
+            ("first", num(p.first)),
+            ("size", CValue::Num(p.size())),
+        ])
+    });
+    let told = obj([
+        ("count", num(lost.len() as u64)),
+        ("limit", num(limit)),
+        ("places", CValue::Arr(list.collect())),
+        ("points", CValue::Arr(points.collect())),
+        ("reasons", object(why.iter().map(|&(w, n)| (w.code(), num(n))).collect())),
+        ("share", CValue::Num(share)),
+    ]);
+    (sentence, told)
+}
+
+/// The same for deviations measured to edges that lie off their faces; `most` is the largest distance of any
+/// edge of the nominal.
+fn loose_edges(field: &DeviationField, most: Option<f64>) -> Option<(String, CValue)> {
+    let loose = field.at_loose_edges();
+    let largest = loose.iter().map(|x| x.1).max_by(f64::total_cmp)?;
+    let most = most.filter(|m| *m > largest).unwrap_or(largest);
+    let sentence = format!(
+        "{} deviations were measured to edges that lie off their faces in the nominal, by {:.4} mm at most: they \
+         are uncertain by that much. The largest such distance found in the nominal is {:.4} mm.",
+        loose.len(),
+        largest * 1e3,
+        most * 1e3
+    );
+    // The most uncertain first.
+    let mut worst = loose.to_vec();
+    worst.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let points = worst.iter().take(LISTED).map(|&(i, off)| obj([("index", num(i)), ("off", CValue::Num(off))]));
+    let told = obj([
+        ("count", num(loose.len() as u64)),
+        ("largest", CValue::Num(largest)),
+        ("nominal", CValue::Num(most)),
+        ("points", CValue::Arr(points.collect())),
+    ]);
+    Some((sentence, told))
+}
+
 pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn PointSource>) -> Result<Pending> {
     if id == "compare.surface_bin" {
         return bin(p, a, &|| false);
@@ -355,7 +484,8 @@ pub(super) fn surface_field(
         )
     };
     let method = if a.string("method")? == "normal" { Method::Normal } else { Method::Shortest };
-    let (field, (far, farthest)) = run_target(
+    let aligned = alignment.transform;
+    let (field, (far, farthest), edges_off) = run_target(
         p,
         nominal,
         target_sel,
@@ -376,7 +506,10 @@ pub(super) fn surface_field(
                 algorithm_id: fid_kci::AlgorithmId::parse(method.algorithm()).map_err(|_| invalid())?,
                 kernel_version: env!("CARGO_PKG_VERSION").into(),
             };
-            let place = alignment.transform;
+            let edges = match target {
+                NominalRef::Cad(c) => Some(c.incidence()),
+                _ => None,
+            };
             let field = surface(
                 Actual { source, normal: &normal, included: &included, alignment },
                 target,
@@ -385,23 +518,59 @@ pub(super) fn surface_field(
                 &stop,
             )
             .map_err(|e| Error::with(e.code(), e.to_string()))?;
-            let far = beyond(p, &field, positions, &place, target, a.num("max_distance")?)?;
-            Ok((field, far))
+            let far = beyond(p, &field, positions, &aligned, target, a.num("max_distance")?)?;
+            let told = !field.at_loose_edges().is_empty();
+            let off = edges.filter(|_| told).and_then(|c| c.largest_gap()).map(|g| g.0);
+            Ok((field, far, off))
         },
     )?;
     if actual == nominal {
         return Err(refused(format!("--actual and --{role} are the same element")));
     }
     let stats = field.stats().map_err(|e| Error::new(e.code()))?;
-    let report = obj([
+    let mut entries = vec![
         ("valid", CValue::Num(stats.valid as f64)),
         ("min", sect::optional(stats.min)),
         ("max", sect::optional(stats.max)),
         ("mean", sect::optional(stats.mean)),
         ("excluded", CValue::Num(stats.excluded as f64)),
         ("no_match", CValue::Num(stats.no_match as f64)),
-        ("not_judged", not_judged(far, farthest)),
-    ]);
+    ];
+    // Where the point lies on the nominal, not where the scanner had it.
+    let place = |i: u64| {
+        let point = match element {
+            Element::Cloud(c) => c.data.point(i),
+            _ => p.mesh(actual).ok().and_then(|m| m.mesh().vertex(i)),
+        };
+        aligned.apply_point(&point?).ok()
+    };
+    let mut attention = Vec::new();
+    // What was always sound gets the report it always had, so a journal of before can be replayed.
+    let mut told = not_judged(far, farthest);
+    if !field.not_judged().is_empty() {
+        let compared = stats.valid + stats.no_match;
+        let (sentence, lost) = no_answer(&field, compared, place);
+        attention.push(sentence);
+        let count = field.not_judged().len() as u64;
+        let mut all = vec![
+            ("count", num(count + far)),
+            ("no_answer", lost),
+            ("note", text("no_answer says where and why no deviation is known; the others are too far away")),
+        ];
+        if far > 0 {
+            all.push(("largest_distance", CValue::Num(farthest)));
+        }
+        told = object(all);
+    }
+    entries.push(("not_judged", told));
+    if let Some((text, told)) = loose_edges(&field, edges_off) {
+        attention.push(text);
+        entries.push(("loose_edges", told));
+    }
+    if !attention.is_empty() {
+        entries.push(("attention", CValue::Arr(attention.iter().map(|t| text(t)).collect())));
+    }
+    let report = object(entries);
     Ok(Pending { inputs, outputs: vec![Element::Field { actual, field: Box::new(field) }], report, effect: None })
 }
 /// Of the points without a match those that are further from the nominal than `limit`, and the largest

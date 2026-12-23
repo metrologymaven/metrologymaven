@@ -43,6 +43,8 @@ fid-solv = { path = "../fid-solv" }
 fid-types = { path = "../fid-types" }
 
 [dev-dependencies]
+# The project-authored solids of fid-geo-cad's tests.
+fid-geo-nurbs = { path = "../fid-geo-nurbs" }
 # Test-support only (never in the kernel graph): the workspace root for fixture paths.
 fid-testkit = { path = "../fid-testkit" }
 # ALN.BFIT.ICP.CORR tests: the B-rep builder for the CAD cube (the mesh hierarchy, fid-geo-index,
