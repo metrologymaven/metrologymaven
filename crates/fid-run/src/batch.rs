@@ -363,22 +363,35 @@ impl Batch {
         });
         // Two rows of this batch with one file are told above.
         let here: BTreeSet<Uuid7> = entries.iter().flat_map(|e| e.attempts.iter().chain(&e.run_id)).copied().collect();
-        let noted = entries.iter().flat_map(|e| {
+        // What is true of many rows is told once.
+        let mut noted: Vec<((String, String, Vec<String>), Vec<usize>)> = Vec::new();
+        for e in &entries {
             let row = e.index.saturating_add(1);
             let run = e.run_id.and_then(|r| runs.get(&r));
             let same: Vec<SameFile> = run.map(RunRecord::same_files).unwrap_or_default().to_vec();
             let same: Vec<SameFile> = same.into_iter().filter(|f| f.run.is_none_or(|r| !here.contains(&r))).collect();
             let notes = run.map(RunRecord::notes).unwrap_or_default();
-            let files: Vec<CValue> = same.iter().take(SHOWN).map(|f| s(&f.file)).collect();
-            remarks((&same, notes), None, 0).into_iter().map(move |(code, text)| {
+            let files: Vec<String> = same.iter().take(SHOWN).map(|f| f.file.clone()).collect();
+            for (code, text) in remarks((&same, notes), None, 0) {
                 let files = if code == "same_file" { files.clone() } else { Vec::new() };
-                obj([
-                    ("code", s(code)),
-                    ("files", CValue::Arr(files)),
-                    ("message", s(&format!("row {row}: {text}"))),
-                    ("rows", CValue::Arr(vec![CValue::Num(row as f64)])),
-                ])
-            })
+                let what = (code.to_owned(), text, files);
+                match noted.iter_mut().find(|(told, _)| *told == what) {
+                    Some((_, rows)) => rows.push(row),
+                    None => noted.push((what, vec![row])),
+                }
+            }
+        }
+        let noted = noted.into_iter().map(|((code, text, files), rows)| {
+            let first: Vec<String> = rows.iter().take(SHOWN).map(usize::to_string).collect();
+            let more = rows.len().saturating_sub(SHOWN);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            let which = if rows.len() == 1 { "row" } else { "rows" };
+            obj([
+                ("code", s(&code)),
+                ("files", CValue::Arr(files.iter().map(|f| s(f)).collect())),
+                ("message", s(&format!("{which} {}{more}: {text}", first.join(", ")))),
+                ("rows", CValue::Arr(rows.into_iter().map(|r| CValue::Num(r as f64)).collect())),
+            ])
         });
         // Whoever finds two files of a part has to know which of them counts.
         let moved = entries.iter().filter_map(|e| {

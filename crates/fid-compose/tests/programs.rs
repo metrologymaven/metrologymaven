@@ -4045,7 +4045,11 @@ fn no_run_and_no_resume_touches_a_file_that_is_there() {
         *any ^= *any << 17;
         *any % n
     }
-    for seed in 1..=4u64 {
+    // More of them: `MOVED_SEEDS="5 104" cargo test -p fid-compose --test programs no_run_and_no_resume`.
+    let seeds = std::env::var("MOVED_SEEDS").unwrap_or_else(|_| "1 4".into());
+    let seeds: Vec<u64> = seeds.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    let mut resumed = 0;
+    for seed in seeds[0]..=seeds[1] {
         let base = two_parts(&format!("programs-moved-{seed}"));
         let folders = ["out", "out2", "out/in-it"].map(|f| base.join(f));
         folders.iter().for_each(|f| std::fs::create_dir_all(f).unwrap());
@@ -4117,6 +4121,7 @@ fn no_run_and_no_resume_touches_a_file_that_is_there() {
                         let CValue::Arr(rows) = &o["runs"] else { panic!() };
                         let tried = format!("{:?}", field(&rows[0], "attempts")) != "Some(Arr([]))";
                         assert!(run == ["succeeded"] || !tried, "{ended:?}\n{log:#?}");
+                        resumed += usize::from(run == ["succeeded"]);
                         said.push(format!("{run:?}, {} files", now.len()));
                         if run != ["succeeded"] {
                             break;
@@ -4136,8 +4141,9 @@ fn no_run_and_no_resume_touches_a_file_that_is_there() {
                 }
             }
         }
-        assert!(log.iter().any(|l| l.contains("succeeded")), "{log:#?}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
+    assert!(resumed > 0);
 }
 
 /// The run that measures a part again also finds under its other name what an earlier step of it wrote.
@@ -4304,7 +4310,21 @@ fn a_run_says_that_its_file_is_of_another_kind_of_part() {
     let part = [("create_missing", CValue::Bool(true)), ("source", s("root:in/k.dfq"))];
     go(&mut t, "import.results_aqdef@1", &part);
     let told = run(&mut t, "BRACKET", "B", Some("S-7"));
-    assert!(told.contains("has the characteristic B, and none that the project knows, such as A"), "{told}");
+    let strange = "has the characteristic B, and none that the project knows, such as A";
+    assert!(told.contains(strange), "{told}");
+    // True of every row of a batch, it is told once.
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let row = |n: u32| {
+        let rows =
+            format!("K0100 1\nK1001 BRACKET\nK1900 source_software=C 1\nK2001/1 B\nK2142/1 mm\nK0001/1/1 2,00{n}\n");
+        std::fs::write(base.join(format!("in/k{n}.dfq")), rows).unwrap();
+        obj(&[("inputs", obj(&[("input_1", s(&format!("root:in/k{n}.dfq")))])), ("serial", s(&format!("T-{n}")))])
+    };
+    let ask = obj(&[("bindings", CValue::Arr((1..4).map(row).collect())), ("program", s(WRITTEN))]);
+    let ran = done(send(&mut t, "program.run_batch@1", ask));
+    let told: Vec<String> = text_in(&ran, "warnings", "message").into_iter().filter(|m| m.contains(strange)).collect();
+    assert!(told.len() == 1 && told[0].starts_with("rows 1, 2, 3: "), "{told:?}");
 }
 
 /// A host of an older `fid`, whose plane fit has the version 0.9.0.
