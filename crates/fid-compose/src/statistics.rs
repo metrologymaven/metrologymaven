@@ -20,7 +20,7 @@ use fid_stats_cmd::definition::DataSetSource;
 use fid_stats_cmd::dispatch::{DispatchError, StatsSession, WriteContext};
 use fid_stats_cmd::stored::STORED;
 use snapshot::Project;
-pub(crate) use snapshot::{files_missing, mark_of, FILES_LEFT_OUT, IMPORTS};
+pub(crate) use snapshot::{files_missing, mark_of, mark_of_content, FILES_LEFT_OUT, IMPORTS};
 use std::collections::BTreeMap;
 
 use crate::sources::{FreeParts, ProjectParts};

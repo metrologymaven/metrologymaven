@@ -176,6 +176,15 @@ fn a_remembered_word_takes_in_no_file_that_says_something_else() {
     let done = h.0.ok(command, &[&folder[..], &[("reading", CValue::Arr(readings))]].concat());
     assert_eq!(files(&done, "imported"), ["a.csv"]);
     assert_eq!(files(&done, "faulty"), ["b.csv", "c.csv"]);
+
+    // Where one file says something else, no command is offered that would answer it with the others.
+    let fresh = History::new("history-asked");
+    fresh.write("a.csv", &table("", "P1"));
+    let why = fresh.0.refused(command, &folder[..2]);
+    assert!(why.contains("If that is right: fid stats import-history") && why.contains("--limit-unit row"), "{why}");
+    fresh.write("b.csv", &table("Limits: um\n", "P2"));
+    let why = fresh.0.refused(command, &folder[..2]);
+    assert!(why.contains("line 1 names um") && !why.contains("If that is right"), "{why}");
 }
 
 /// More bad files than an entry names count no more when they have come in.
@@ -230,6 +239,39 @@ fn files_that_were_left_out_come_in_later() {
     h.write("lost.csv", &table("P200", &["1"]));
     h.take(&[]);
     assert_eq!(left_out(), 1.0);
+    // Other readings under a name that is in: they are not imported, and not passed over.
+    h.write("good.csv", &table("P204", &["2"]));
+    h.write("next.csv", &table("P205", &["2"]));
+    for _ in 0..2 {
+        assert_eq!(files(&h.take(&[]), "changed"), ["good.csv"]);
+        assert_eq!(left_out(), 2.0);
+    }
+    let single =
+        [("source", s("root:src/history/good.csv")), ("map", s("root:src/map.json")), ("source_software", s("CMM"))];
+    h.0.ok("import.results_csv@1", &[&single[..], &[("create_missing", Bool(true))]].concat());
+    assert_eq!(left_out(), 1.0);
+}
+
+/// Bad files beside so many good ones that an entry is full are counted once.
+#[test]
+fn a_full_entry_has_room_for_what_was_left_out() {
+    let h = History::new("history-full-entry");
+    let good = |i: usize| table(&format!("P{i}"), &vec!["1"; 1][..]);
+    for i in 0..2100 {
+        h.write(
+            &format!("{i}.csv"),
+            &if i % 7 == 0 { "part;char;value;unit\nP;Bore;;mm\n".to_owned() } else { good(i) },
+        );
+    }
+    let skip = [("skip_faulty", Bool(true))];
+    let mut calls = 0;
+    while at(&h.take(&skip), &["next"]) != &Null {
+        calls += 1;
+    }
+    assert!(calls > 0);
+    let set = text_at(&h.0.ok("stats.save_dataset@1", &[("name", s("n")), ("order", s("part-sequence"))]), &["id"]);
+    let data = h.0.ok("stats.compute_dataset@1", &[("dataset", s(&set.unwrap()))]);
+    assert_eq!(at(&data, &["chars", "0", "files_left_out"]), &CValue::Num(300.0));
 }
 
 #[test]

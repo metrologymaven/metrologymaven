@@ -274,6 +274,11 @@ pub(crate) fn mark_of(place: &str) -> String {
     digest.hex().get(..12).unwrap_or_default().to_owned()
 }
 
+/// The same for one content of a file, so that an earlier one under the same name does not stand for it.
+pub(crate) fn mark_of_content(place: &str, content: &Digest) -> String {
+    mark_of(&format!("{place}\u{1f}{}", content.as_str()))
+}
+
 /// The files that were left out at the imports into each of these stages and have not come in since under the same
 /// name, by their marks, and how many more there are of which nothing was kept. A file that was deleted since is
 /// missing all the same.
@@ -293,7 +298,9 @@ pub(crate) fn files_missing(
         if !wanted(&stage) {
             continue;
         }
-        imported.insert(mark_of(text(body, &["record", "source"]).ok_or_else(broken)?));
+        let source = text(body, &["record", "source"]).ok_or_else(broken)?;
+        let content = text(body, &["record", "provenance", "sha256"]).and_then(|d| Digest::parse(d).ok());
+        imported.extend([mark_of(source), mark_of_content(source, &content.ok_or_else(broken)?)]);
         let CValue::Obj(fields) = body else { return Err(broken()) };
         let Some(CValue::Obj(left)) = fields.get(FILES_LEFT_OUT) else { continue };
         let Some(CValue::Arr(files)) = left.get("files") else { return Err(broken()) };

@@ -500,7 +500,9 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                     faulty.push((name.clone(), why));
                     continue;
                 }
-                Ok((event, bytes)) if left == 0 && (events.is_empty() || size + bytes <= imports::MAX_BODY) => {
+                Ok((event, bytes))
+                    if left == 0 && (events.is_empty() || size + bytes <= imports::MAX_BODY - LEFT_OUT_BYTES) =>
+                {
                     size += bytes;
                     results += read.results;
                     filled += read.filled;
@@ -527,7 +529,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     }
     faulty.sort_by(by_name_of);
     if !faulty.is_empty() && !flag("skip_faulty") {
-        let reasons = faulty.iter().map(|(_, why)| why.as_str()).filter(|why| why.contains(exchange::SAY));
+        let reasons = faulty.iter().map(|(_, why)| why.as_str()).filter(|why| why.contains("unit_unknown"));
         let text = refusal(&faulty);
         return Err(bad(readings::with_command(host, args, ("stats import-history", "folder"), text, reasons)));
     }
@@ -549,15 +551,26 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let all = project().map(|handle| [again(args, "folder"), vec![("project".to_owned(), handle)]].concat());
         all.and_then(|all| command_line(&all)).map_or_else(same_again, Str)
     };
-    if let Some(first) = events.first_mut().filter(|_| !faulty.is_empty()) {
+    // One that was changed under the name of an imported file holds readings that are not in the project either.
+    let marks =
+        changed.iter().filter_map(|name| Some(crate::statistics::mark_of_content(&place_of(name), digests.get(name)?)));
+    let marks: Vec<String> = marks.collect();
+    let mut all_kept = (!events.is_empty()).then_some(true);
+    if let Some(first) = events.first_mut().filter(|_| !faulty.is_empty() || !marks.is_empty()) {
         let room = LEFT_OUT_BYTES.min(imports::MAX_BODY.saturating_sub(size));
-        *first = with_left_out(first, &faulty, &place_of, &digests, room)?;
+        // A file that nearly fills the entry alone can leave too little room for the others.
+        let (event, all) = with_left_out(first, &faulty, &marks, &place_of, &digests, room)?;
+        *first = event;
+        all_kept = Some(all);
     }
-    let kept = !events.is_empty() || {
+    let kept = if let Some(all) = all_kept {
+        all
+    } else {
         let live = tree.live_stages();
         let missing = crate::statistics::files_missing(view, &|stage| live.contains(stage))?;
-        let marks: BTreeSet<&String> = missing.values().flat_map(|(marks, _)| marks).collect();
-        faulty.iter().all(|(name, _)| marks.contains(&crate::statistics::mark_of(&place_of(name))))
+        let known: BTreeSet<&String> = missing.values().flat_map(|(marks, _)| marks).collect();
+        let bad = faulty.iter().map(|(name, _)| crate::statistics::mark_of(&place_of(name)));
+        bad.chain(marks.iter().cloned()).all(|mark| known.contains(&mark))
     };
     let answer = obj([
         ("dry_run", Bool(dry || shows)),
@@ -577,14 +590,16 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     Ok(HandlerOutcome::with_result(events, Some(answer)))
 }
 
-/// The import with the files of the folder that were left out beside it, so that the statistics can say so later.
+/// The import with the files of the folder that were left out beside it, so that the statistics can say so later,
+/// and whether every one of them had room.
 fn with_left_out(
     event: &Event,
     faulty: &[(String, String)],
+    changed: &[String],
     place_of: &dyn Fn(&str) -> String,
     digests: &BTreeMap<String, Digest>,
     room: usize,
-) -> Result<Event, BusError> {
+) -> Result<(Event, bool), BusError> {
     let mut size = 0;
     let one = |(name, why): &(String, String)| {
         let digest = digests.get(name).map_or(CValue::Null, |d| Str(d.as_str().to_owned()));
@@ -596,12 +611,13 @@ fn with_left_out(
     let files: Vec<CValue> = faulty.iter().take(LEFT_OUT).map_while(one).collect();
     // The others by a mark of their place.
     let rest = room.saturating_sub(size) / 16;
-    let marks = faulty.iter().skip(files.len()).take(rest).map(|(name, _)| crate::statistics::mark_of(&place_of(name)));
-    let marks: Vec<CValue> = marks.map(Str).collect();
+    let marks = faulty.iter().skip(files.len()).map(|(name, _)| crate::statistics::mark_of(&place_of(name)));
+    let marks: Vec<CValue> = marks.chain(changed.iter().cloned()).take(rest).map(Str).collect();
+    let all = files.len() + marks.len() == faulty.len() + changed.len();
     let mut body = fields(event.body())?.clone();
-    let left = obj([("count", count(faulty.len())), ("files", Arr(files)), ("more", Arr(marks))]);
+    let left = obj([("count", count(faulty.len() + changed.len())), ("files", Arr(files)), ("more", Arr(marks))]);
     body.insert(crate::statistics::FILES_LEFT_OUT.to_owned(), left);
-    Ok(Event::new(event.type_id().clone(), Obj(body)))
+    Ok((Event::new(event.type_id().clone(), Obj(body)), all))
 }
 
 fn by_name_of(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
