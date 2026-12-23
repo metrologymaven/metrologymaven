@@ -4936,19 +4936,18 @@ fn a_program_compares_the_scan_file_of_each_part_with_one_design() {
     let base = temp_dir("programs-scan-file");
     let dir = new_project(&base);
     std::fs::create_dir_all(base.join("in")).unwrap();
-    let design = "v 0 0 0\nv 40 0 0\nv 0 30 0\nv 40 30 0\nf 1 2 3\nf 2 4 3\n";
-    std::fs::write(base.join("in/design.obj"), design).unwrap();
-    std::fs::write(base.join("in/part1.stl"), flat_scan(0.1)).unwrap();
-    std::fs::write(base.join("in/scan.stl"), flat_scan(0.25)).unwrap();
+    // A block of 100 x 60 x 40 mm, whose top the scans see.
+    let design = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/io/cad/step/cmd/block.stp");
+    std::fs::copy(design, base.join("in/design.stp")).unwrap();
+    std::fs::write(base.join("in/part1.stl"), flat_scan(40.1)).unwrap();
+    std::fs::write(base.join("in/scan.stl"), flat_scan(40.25)).unwrap();
     let mut t = open(&base, true);
-    let import = |t: &mut Track, command: &str, file: &str, role: &str| {
-        let source = s(&format!("root:in/{file}"));
-        let e = send(t, command, obj(&[("role", s(role)), ("source", source), ("unit", s("mm"))]));
-        let entry = e.journal_entry_hash.clone();
-        (entry.unwrap_or_else(|| panic!("{e:?}")), created(&done(e), "geo.mesh").remove(0))
-    };
-    let (_, nominal) = import(&mut t, "import.mesh_obj@1", "design.obj", "nominal");
-    let (from, scan) = import(&mut t, "import.mesh_stl@1", "part1.stl", "actual");
+    let nominal = send(&mut t, "import.cad_step@1", obj(&[("source", s("root:in/design.stp"))]));
+    let nominal = created(&done(nominal), "geo.cad_body").remove(0);
+    let ask = [("role", s("actual")), ("source", s("root:in/part1.stl")), ("unit", s("mm"))];
+    let e = send(&mut t, "import.mesh_stl@1", obj(&ask));
+    let from = e.journal_entry_hash.clone().unwrap_or_else(|| panic!("{e:?}"));
+    let scan = created(&done(e), "geo.mesh").remove(0);
     let compare = |t: &mut Track, scan: &str| {
         let mut ask = vec![("actual", s(scan)), ("nominal", s(&nominal)), ("alignment", s("none"))];
         ask.extend([("max_angle", CValue::Num(1.0)), ("max_distance", CValue::Num(0.001)), ("method", s("shortest"))]);
@@ -4983,8 +4982,8 @@ fn a_program_compares_the_scan_file_of_each_part_with_one_design() {
     };
     // The heights in the binary file that each run wrote, in metres: an export without a unit writes them.
     let height = |stl: Vec<u8>| f32::from_le_bytes(stl[84 + 12 + 8..84 + 12 + 12].try_into().unwrap());
-    assert!((height(run()) - 0.25e-3).abs() < 1e-9);
+    assert!((height(run()) - 40.25e-3).abs() < 1e-8);
     // The next part: the scanner writes to the same name.
-    std::fs::write(base.join("in/scan.stl"), flat_scan(-0.4)).unwrap();
-    assert!((height(run()) + 0.4e-3).abs() < 1e-9);
+    std::fs::write(base.join("in/scan.stl"), flat_scan(39.6)).unwrap();
+    assert!((height(run()) - 39.6e-3).abs() < 1e-8);
 }
