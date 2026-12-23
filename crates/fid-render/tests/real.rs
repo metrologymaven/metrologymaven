@@ -503,6 +503,39 @@ fn ids_and_depth_are_those_of_the_measuring_look() {
     }
 }
 
+/// A surface is seen from both sides: a scan of one side, triangles that are turned inwards, a part cut open. In both
+/// looks, and in as many triangles as are drawn in groups.
+#[test]
+fn a_surface_is_seen_from_behind() {
+    let Some(mut r) = software() else { return };
+    let side = 24;
+    let points: Vec<Point> = (0..=side)
+        .flat_map(|j| (0..=side).map(move |i| [f64::from(i) / 12. - 1., f64::from(j) / 12. - 1., 0.]))
+        .collect();
+    let at = |i: u32, j: u32| j * (side + 1) + i;
+    let cells = (0..side).flat_map(|j| (0..side).map(move |i| (i, j)));
+    let quad = |(i, j)| [[at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]];
+    let sheet = scene(vec![mesh(1, &points, &cells.flat_map(quad).collect::<Vec<_>>())]);
+    let mut turned = scene(vec![sphere(24)]);
+    turned.meshes[0].triangles.iter_mut().for_each(|t| t.corners.swap(1, 2));
+    let whole = scene(vec![sphere(24)]);
+    let (above, mut below) = (ortho(SIZE[0], SIZE[1]), ortho(SIZE[0], SIZE[1]));
+    eye(&mut below, [0.5, 0.3, -4.]);
+    let mut cut = above.clone();
+    cut.clips.push(ClipPlane { id: 1, normal: [0., 0., -1.], offset_m: 0. });
+    for look in [Look::Measuring, Look::Realistic] {
+        let mut covered = |scene: &Scene, view: &ViewState| {
+            let image = r.render(scene, view, SIZE, Options { look, ..REAL }).unwrap();
+            (image.ids.iter().filter(|id| id[0] != 0).count(), image.ids)
+        };
+        let ball = covered(&whole, &above);
+        assert!(ball.0 > 3000);
+        assert!(covered(&sheet, &below).0 > 3000, "{look:?}: a sheet from below");
+        assert_eq!(covered(&turned, &above).1, ball.1, "{look:?}: turned inwards");
+        assert_eq!(covered(&whole, &cut).0, ball.0, "{look:?}: into an open half");
+    }
+}
+
 /// ACCUM, errors: a picture without room on the card is drawn in the measuring look, and what comes after is right.
 #[test]
 fn a_picture_without_room_is_not_the_realistic_one() {
