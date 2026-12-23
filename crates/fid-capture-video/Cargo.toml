@@ -1,0 +1,17 @@
+[package]
+name = "fid-capture-video"
+description = "Metrology Maven capture video: the encoder interface, ten-second segments and their manifests (VIZ.CAPTURE.VIDEO.PIPE)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Segment manifests: canonical JSON (model) and the shared digest (num).
+fid-canon = { path = "../fid-canon" }
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true

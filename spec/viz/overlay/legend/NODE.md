@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid view set-legend]
 mcp: [view_set_legend]
 journal: [view.set_legend@1]
-updated: 2026-11-22
+updated: 2026-12-22
 ---
 
 # VIZ.OVERLAY.LEGEND: Kernel legend display and placement
@@ -37,8 +37,9 @@ Draw the legend object the kernel emits (bin edges, counts, percentages, statist
 - **REQ-VIZ.OVERLAY.LEGEND-002** The legend's displayed content, serialised canonically, shall be byte-identical to the kernel legend for the same ColorMapSpec digest and deviation-field digest.
 - **REQ-VIZ.OVERLAY.LEGEND-003** `view.set_legend@1` shall set legend visibility, anchor corner, orientation and size for a viewport and shall be journaled.
 - **REQ-VIZ.OVERLAY.LEGEND-004** If the kernel legend digest does not match the active ColorMapSpec and field digests, then the legend shall show an "updating" badge and shall not show counts from the stale legend.
-- **REQ-VIZ.OVERLAY.LEGEND-005** The legend shall show the colour-map palette ID, the display unit and the formatter ID.
+- **REQ-VIZ.OVERLAY.LEGEND-005** The drawn legend shall show the display unit, but no palette ID and no formatter ID.
 - **REQ-VIZ.OVERLAY.LEGEND-006** The legend shall optionally render an embedded deviation distribution histogram alongside each bin scaled directly from the kernel legend's bin percentages, and hovering or focusing a bin row shall emit a display-only bin-isolation mask to `VIZ.RENDER.LOD.ATTR` without mutating document state.
+- **REQ-VIZ.OVERLAY.LEGEND-007** The legend object shall hold the palette ID and the formatter ID, so that the manifest of a picture and the details of a page or report can give them.
 
 ## Acceptance criteria
 
@@ -69,6 +70,8 @@ Draw the legend object the kernel emits (bin edges, counts, percentages, statist
 
 ## Open questions
 
+- REQ-001 forbids rounding. In units that are a power of ten of the metre an edge is the decimal of the colour map with the point moved. An inch is not: there an edge is rounded to a millionth of an inch by the formatter of the kernel, where that changes an edge the legend object says `edges_rounded`, and edges that would then be written as zero or alike are refused. The object also has the exact edges in metres. Proposed for REQ-001, not decided: "with no recomputation; where the display unit cannot hold an edge exactly, the legend shows the text of the kernel's formatter, says that it is rounded, and the legend object has the exact edge". The drawn legend says "Edges rounded to 0.000001 in"; edges that were typed in inches are exact and say nothing.
+- REQ-007 is new, and REQ-005 asked until 2026-12-22 for the palette ID and the formatter ID in the drawn legend. They mean nothing to the reader of a picture and take room from the values. Whoever wants to check a picture finds them in its manifest.
 - Tagged P1b with VIZ.OVERLAY.CMAP and SCAN.CMP.
 - Whether legend layout belongs to the NamedView (VIZ.VIEW) or to the viewport only; this leaf stores it per viewport and lets NamedView reference it.
 

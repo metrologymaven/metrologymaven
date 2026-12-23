@@ -5,8 +5,10 @@
 //!   out-of-tolerance pattern definitions (`VIZ.OVERLAY.STATUS`).
 //! - [`label`]: the `LabelSet` document entity, templates, placements and label commands
 //!   (`VIZ.OVERLAY.LABEL.MODEL`).
+//! - [`legend`]: the drawn legend of a colour-mapped field, for captures.
 
 pub mod label;
+pub mod legend;
 pub mod status;
 
 pub mod cmap;

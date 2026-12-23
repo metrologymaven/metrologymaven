@@ -21,6 +21,7 @@ pub(crate) fn alias<'a>(
         ("mesh.polygonize_cloud@1", "--smoothing" | "--sharp-edges")
         | ("cloud.register_global@1", "--accept-not-converged")
         | ("cloud.orient_normals@1", "--outward")
+        | ("capture.render_animation@1", "--turntable" | "--legend")
             if inline.is_none() && next.is_none_or(|s| s.starts_with("--")) =>
         {
             (flag, Some("true"))

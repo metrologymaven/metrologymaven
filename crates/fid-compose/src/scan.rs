@@ -27,6 +27,7 @@ use fid_io_reg::env::{
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
+use fid_overlay::legend::Unjudged;
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
 use fid_registry::{CommandDef, DefError};
@@ -100,6 +101,8 @@ pub struct Snapshot {
     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
     /// The mapped fields in the order in which their maps were set, the last one last.
     pub map_order: Vec<Uuid>,
+    /// The points that a comparison did not judge, by its field. A field without any is not here.
+    pub unjudged: BTreeMap<Uuid, Unjudged>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
     /// Results that are left out, because computed again they are not what the project recorded, each with a
@@ -157,7 +160,7 @@ impl Snapshot {
 }
 
 impl Host {
-    pub(crate) fn store(&self) -> &Store {
+    pub(crate) fn store(&self) -> &Arc<Store> {
         &self.store
     }
 
@@ -179,6 +182,7 @@ impl Host {
             project: state.project,
             color_maps: state.maps,
             map_order: state.map_order,
+            unjudged: state.unjudged,
             chunks: state.chunks.versions,
             unread: state.unread,
         })
@@ -203,6 +207,7 @@ impl Host {
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
             map_order: Vec::new(),
+            unjudged: BTreeMap::new(),
             poses: BTreeMap::new(),
             points: GdtState::default(),
             unread: BTreeMap::new(),
@@ -310,7 +315,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-23.7";
+const REPORTS: &str = "2026-12-23.11";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -363,6 +368,7 @@ struct Projection<'a> {
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
     map_order: Vec<Uuid>,
+    unjudged: BTreeMap<Uuid, Unjudged>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
     /// The definitions of the comparison points.
@@ -577,6 +583,26 @@ impl Projection<'_> {
         Ok(())
     }
 
+    /// The report of a comparison says how many points it did not judge, and why; the field does not.
+    fn keep_unjudged(&mut self, result: &V) {
+        let number = |v: Option<&V>| if let Some(V::Num(n)) = v { Some(*n) } else { None };
+        let Some(V::Arr(rows)) = member(result, "outputs") else { return };
+        let report = member(result, "report");
+        let of_far = |key: &str| report.and_then(|r| member(r, "not_judged")).and_then(|f| number(member(f, key)));
+        let all = report.and_then(|r| number(member(r, "no_match"))).filter(|n| *n > 0.);
+        let (far, farthest_m) = (of_far("count").unwrap_or(0.), of_far("largest_distance").unwrap_or(0.));
+        for made in rows.iter().filter_map(|r| id(r, "element").ok()) {
+            // Made again, the field may have none any more.
+            self.unjudged.remove(&made);
+            let (Some(all), Some(Element::Field { field, .. })) = (all, self.project.elements.get(&made)) else {
+                continue;
+            };
+            let radius_m = field.provenance().max_distance_m;
+            let unjudged = Unjudged { far: far as u64, farthest_m, radius_m, unmatched: (all - far).max(0.) as u64 };
+            self.unjudged.insert(made, unjudged);
+        }
+    }
+
     /// Computes one recorded scan command again.
     fn again(&mut self, view: &dyn StateView, body: &V) -> Result<(), HandlerError> {
         let command = string(body, "command")?;
@@ -594,7 +620,9 @@ impl Projection<'_> {
         }
         let params = member(body, "params").ok_or_else(mismatch)?;
         let result = self.apply(command, params, false, member(body, "manifest"))?;
-        same_result(body, &result)
+        same_result(body, &result)?;
+        self.keep_unjudged(&result);
+        Ok(())
     }
 
     /// Computes the recorded scan commands again, with `call` those that it depends on. One that does not give
@@ -630,6 +658,7 @@ impl Projection<'_> {
                         self.project.elements.remove(i);
                         self.project.selections.remove(i);
                         self.project.effects.remove(i);
+                        self.unjudged.remove(i);
                     }
                     let command = string(body, "command")?;
                     if let (COLORMAP, Some(Ok(field))) = (command, member(body, "params").map(|p| id(p, "field"))) {
@@ -654,6 +683,7 @@ impl Projection<'_> {
                 self.project.elements.remove(&gone);
                 self.maps.remove(&gone);
                 self.unread.remove(&gone);
+                self.unjudged.remove(&gone);
             }
         }
         Ok(())
@@ -1131,6 +1161,7 @@ impl Command {
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
+                unjudged: BTreeMap::new(),
                 poses: BTreeMap::new(),
                 points: GdtState::default(),
                 unread: BTreeMap::new(),
@@ -1295,5 +1326,78 @@ mod tests {
             assert_eq!(refusal.contains("not damaged"), earlier);
             assert_eq!(refusal.contains("scan.replay_mismatch"), !earlier);
         }
+    }
+
+    struct Journal(Vec<(fid_canon::Digest, Arc<Event>)>);
+    impl StateView for Journal {
+        fn project_events(&self) -> &[(fid_canon::Digest, Arc<Event>)] {
+            &self.0
+        }
+        fn entity(&self, _: &EntityId) -> Option<fid_bus::handler::EntityRef<'_>> {
+            None
+        }
+        fn head(&self) -> fid_canon::Digest {
+            fid_canon::Digest([0; 32])
+        }
+        fn setting(&self, _: &fid_bus::handler::SettingKey) -> Option<V> {
+            None
+        }
+    }
+
+    /// A comparison that is left out takes along what it said of the points that it did not judge, also what an
+    /// earlier run of the same comparison said, and one that is read keeps it.
+    #[test]
+    fn a_left_out_comparison_leaves_no_unjudged_points() {
+        let dir = std::env::temp_dir().join(format!("fid-scan-unjudged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Store::create(&dir).unwrap());
+        let [namespace, nominal, scan] = [1, 2, 3].map(Uuid::from_u128);
+        let frame = FrameRef::from_bytes([1; 16]);
+        let mut project = Project { namespace, ..Default::default() };
+        let corners = [[0., 0., 0.], [0.2, 0., 0.], [0.2, 0.1, 0.], [0., 0.1, 0.]];
+        let mesh = Mesh::from_points(frame, &corners, &[[0, 1, 2], [0, 2, 3]]).unwrap();
+        project.elements.insert(nominal, Element::Mesh(Box::new(mesh)));
+        // One point on the face, and two that are further away than anything is looked for.
+        let cloud = [[0.01, 0.025, 1e-4], [0.03, 0.025, 0.05], [0.04, 0.025, 0.07]];
+        let cloud = Cloud::new(PointCloud::from_points(frame, &cloud).unwrap());
+        project.elements.insert(scan, Element::Cloud(Box::new(cloud)));
+        let geometry = Arc::new(GeometryState::new(namespace));
+        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store).unwrap();
+        let id = |id: Uuid| text(&id.to_string());
+        let params = obj([
+            ("actual", id(scan)),
+            ("nominal", id(nominal)),
+            ("alignment", text(NONE)),
+            ("method", text("normal")),
+            ("max_distance", V::Num(0.01)),
+            ("max_angle", V::Num(1.)),
+        ]);
+        let (command, cancel) = ("compare.surface_cad@1", CancelToken::never());
+        let mut state = host.project(&Journal(Vec::new()), &cancel, None).unwrap();
+        let result = state.apply(command, &params, false, None).unwrap();
+        let event = |differs: bool| {
+            let digest = if differs { text("another") } else { digest(&result).unwrap() };
+            let body = obj([
+                ("bindings", obj([])),
+                ("command", text(command)),
+                ("domain", text(DOMAIN)),
+                ("params", params.clone()),
+                ("project_outputs", output_rows(&result)),
+                ("reports", text(REPORTS)),
+                ("result_digest", digest),
+            ]);
+            (fid_canon::Digest([0; 32]), Arc::new(Event::new(EventType::new(OPERATION).unwrap(), body)))
+        };
+        let read = |all: &[bool]| {
+            let journal = Journal(all.iter().map(|differs| event(*differs)).collect());
+            let s = host.snapshot(&journal, &cancel).unwrap();
+            (s.unjudged.values().map(|u| u.far).collect::<Vec<_>>(), s.unread.len())
+        };
+        assert_eq!(read(&[false]), (vec![2], 0));
+        assert_eq!(read(&[true]), (vec![], 1));
+        assert_eq!(read(&[false, true]), (vec![], 1));
+        assert_eq!(read(&[true, false]), (vec![2], 0));
+        drop(host);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

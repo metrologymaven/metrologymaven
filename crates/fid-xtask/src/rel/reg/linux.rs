@@ -27,11 +27,17 @@ fn desktop(path: &Path, exe: &str) -> Check<()> {
         }
     }
     let get = |k: &str| fields.get(k).copied();
-    let exec = get("Exec").and_then(|s| s.strip_suffix(" %f")).ok_or_else(|| format!("{FIELD} Exec"))?;
+    // An app that opens files says so in both places; one that does not in none.
+    let command = get("Exec").ok_or_else(|| format!("{FIELD} Exec"))?;
+    let file = command.strip_suffix(" %f");
+    let exec = file.unwrap_or(command);
+    let types = get("MimeType");
+    let opens = types.is_some_and(|s| s.split(';').any(|t| t == "application/x-metrologymaven-project"));
     if get("Type") != Some("Application")
         || get("Name").is_none_or(str::is_empty)
         || get("Hidden") == Some("true")
-        || !get("MimeType").is_some_and(|s| s.split(';').any(|t| t == "application/x-metrologymaven-project"))
+        || opens != file.is_some()
+        || opens != types.is_some()
         || !(exec == format!("\"{exe}\"") || (exec == exe && !exe.contains(' ')))
     {
         return Err(format!("{FIELD} desktop {}", path.display()));
