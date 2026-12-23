@@ -484,12 +484,12 @@ fn only_files_that_the_export_before_wrote_are_named() {
         [("../a-03.csv", &b"x"[..]), ("a-03.csv", b"x"), ("bracket-05.csv", b"gone"), ("bracket-1.csv", b"x")];
     fs::write(root.dir.join("a-03.csv"), b"x").unwrap();
     fs::write(root.dir.join("bracket-1.csv"), b"x").unwrap();
-    let files =
-        old.iter().chain(&strange).chain(&[("bracket-01.csv", &b"first"[..])]).map(|(name, bytes)| ExportedFile {
-            name: (*name).to_owned(),
-            bytes: bytes.len() as u64,
-            sha256: Digest::from_bytes(fid_canon::digest_bytes(bytes).0),
-        });
+    let first = [("bracket-01.csv", &b"first"[..])];
+    let files = old.iter().chain(&strange).chain(&first).map(|(name, bytes)| ExportedFile {
+        name: (*name).to_owned(),
+        bytes: bytes.len() as u64,
+        sha256: Digest::from_bytes(fid_canon::digest_bytes(bytes).0),
+    });
     let renderer = RendererVersion::new("csv", "1.3.0").unwrap();
     let record = ExportMeta::new(&report, renderer).with_files(files.collect());
     fs::write(&meta, record.to_canonical_bytes().unwrap()).unwrap();

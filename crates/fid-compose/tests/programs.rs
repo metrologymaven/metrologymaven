@@ -4372,7 +4372,10 @@ fn stages(t: &mut Track) -> Vec<(String, String)> {
 /// The words of an HTML report, one text after the other.
 fn words_of(html: &[u8]) -> String {
     let html = String::from_utf8(html.to_vec()).unwrap();
-    let body = html.split_once("<body>").unwrap().1;
+    // A span keeps some letters of one text together.
+    let body = html.split_once("<body>").unwrap().1.replace("</span>", "");
+    let body: String =
+        body.split("<span").enumerate().map(|(i, s)| if i == 0 { s } else { &s[s.find('>').unwrap() + 1..] }).collect();
     body.split('<').filter_map(|part| part.split_once('>')).map(|(_, text)| text).collect::<Vec<_>>().join("|")
 }
 
@@ -4559,7 +4562,7 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
     };
     let limits = |name: &str, of: [&str; 2]| {
         [
-            ("angular_threshold", s("0.1 deg")),
+            ("angular_threshold", CValue::Num(0.002)),
             ("inputs", CValue::Arr(of.map(s).to_vec())),
             ("lower_deviation", s("-0.05 mm")),
             ("name", s(name)),
@@ -4582,7 +4585,7 @@ fn every_part_that_a_program_measures_has_its_own_values_in_its_report() {
         format!(r#""coordinates":{{{from}}},"name":{{"literal":"{name}"}},"unit":{{"literal":"mm"}}"#)
     };
     let fit = |name: &str, of: &str| format!(r#""element":{{"expr":"{of}.element"}},"name":{{"literal":"{name}"}}"#);
-    let height = r#""angular_threshold":{"literal":"0.1 deg"},"inputs":{"expr":"[top.element, floor.element]"},"lower_deviation":{"literal":"-0.05 mm"},"name":{"literal":"Height"},"nominal":{"literal":"20 mm"},"upper_deviation":{"literal":"0.05 mm"},"variant":{"literal":"plane_plane_distance"}"#;
+    let height = r#""angular_threshold":{"literal":0.002},"inputs":{"expr":"[top.element, floor.element]"},"lower_deviation":{"literal":"-0.05 mm"},"name":{"literal":"Height"},"nominal":{"literal":"20 mm"},"upper_deviation":{"literal":"0.05 mm"},"variant":{"literal":"plane_plane_distance"}"#;
     let export = |name: &str| {
         format!(
             r#""{name}":{{"literal":"{{serial}}"}},"resolved":{{"literal":"{report}"}},"root":{{"literal":"root:work"}}"#

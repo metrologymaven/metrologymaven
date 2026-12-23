@@ -989,8 +989,8 @@ fn stages_with_the_same_name_have_the_end_of_their_id() {
             let name =
                 ends.into_iter().find(|name| shown.contains(name)).unwrap_or_else(|| panic!("{format}: {shown}"));
             assert!(shown.contains(&whole(&format!("ID of {name}"))), "{format}: {shown}");
-            // The whole ID is there once.
-            assert_eq!(shown.matches(stage).count(), 1, "{format}: {shown}");
+            // Nobody has to compare whole IDs to see which stage a value is of.
+            assert!(!shown.contains(&format!("Finished{stage}")), "{format}: {shown}");
         }
     }
 }
