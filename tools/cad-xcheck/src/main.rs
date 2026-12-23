@@ -49,6 +49,10 @@ fn run(r: &mut report::Report) {
     }
     step(r, "beside the dome", solid::beside_the_dome);
     step(r, "turned bodies", solid::turned_bodies);
+    step(r, "flat cones and ball ends", solid::flat_cones_and_ball_ends);
+    step(r, "special positions", solid::special_positions);
+    step(r, "faces cut open", solid::cut_open);
+    step(r, "torus with a window", solid::torus_window);
     step(r, "grazing rays", solid::grazing);
 }
 

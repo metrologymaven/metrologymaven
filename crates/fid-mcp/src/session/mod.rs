@@ -2549,6 +2549,10 @@ fn mcp_wire_tool(tool: &McpTool) -> CValue {
     CValue::Obj(obj)
 }
 
+/// Before the answer of a call that filed a request. A model that reads only `request_filed` may report the work as
+/// done. The third sentence goes when requests can be approved (D-072).
+const REQUEST_FILED_TEXT: &str = "Nothing has changed: a person has to decide on this request first. If it is approved, everything is checked again. This version cannot approve requests yet, so tell the person what you asked for.\n";
+
 /// Formats an MCP `CallToolResult` with `AUTO.MCP.TAINT` untrusted-content marking,
 /// `isError`, `structuredContent`, `content`, and optional `_meta.warnings`.
 fn format_call_tool_result(envelope: &Envelope, result_schema: Option<&CValue>, warnings: &[String]) -> CValue {
@@ -2588,7 +2592,8 @@ fn format_call_tool_result(envelope: &Envelope, result_schema: Option<&CValue>, 
         }
         out
     } else {
-        match tainted.text {
+        let filed = if tainted.envelope.outcome == Outcome::RequestFiled { REQUEST_FILED_TEXT } else { "" };
+        let said = match tainted.text {
             Some(text) => text,
             None => {
                 let raw = to_canonical_bytes(&structured)
@@ -2597,7 +2602,8 @@ fn format_call_tool_result(envelope: &Envelope, result_schema: Option<&CValue>, 
                     .unwrap_or_else(|| format!("outcome={}", tainted.envelope.outcome.as_str()));
                 escape_delimiters(&raw)
             }
-        }
+        };
+        format!("{filed}{said}")
     };
 
     let mut content = Vec::new();

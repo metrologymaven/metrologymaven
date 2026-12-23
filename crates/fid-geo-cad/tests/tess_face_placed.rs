@@ -47,11 +47,9 @@ fn turned_solids() {
     check(Shape::Sphere(17.0));
 }
 
-/// The triangles at the apex have no normal of their own, so the side of a pointed cone is a
-/// documented refusal (module docs of `tess::face`): it must stay one, not a wrong mesh.
+/// The triangles of a pointed cone meet at the apex; `tess_cut.rs` checks the mesh itself.
 #[test]
-fn a_pointed_cone_is_refused_by_the_orientation_check() {
-    let bad = faults(Shape::Cone(9.0, 0.0, 14.0), 1);
-    assert_eq!(bad.len(), 3, "{bad:?}");
-    assert!(bad.iter().all(|b| b.ends_with("OrientationMismatch")), "{bad:?}");
+fn pointed_cones() {
+    check(Shape::Cone(9.0, 0.0, 14.0));
+    check(Shape::HalfCone(9.0, 14.0));
 }

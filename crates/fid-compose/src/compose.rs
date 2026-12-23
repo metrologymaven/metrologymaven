@@ -36,8 +36,8 @@ use crate::sources::{
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{EntityId, EntityRef, Event, HandlerCtx, HandlerSet, SettingKey, StateView};
 use fid_bus::pipeline::{
-    journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, OutputSource,
-    RecordJournal, StagedFold, Watch,
+    journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, DecisionState,
+    OutputSource, RecordJournal, StagedFold, Watch,
 };
 use fid_bus::policy::fs::ReadGuard;
 use fid_bus::policy::projection::RequestId;
@@ -74,6 +74,7 @@ use fid_registry::manifest::ManifestInForce;
 use fid_registry::{Catalogue, CommandDef, FsEffect, PredContext, Undo};
 use fid_run::bus::RUN_STAGE_OPENED;
 use fid_store::{OpenMode, ProjectLocation, Store, StoreWarning};
+use fid_types::{CommandId, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -540,6 +541,9 @@ impl Composition {
             stream: RECORD_STREAM.to_string(),
             manifests: self.manifests,
         });
+        for (id, _) in &self.unwired {
+            bus.no_requests_for(CommandId::parse(id).map_err(|e| invariant(&e.to_string()))?);
+        }
         if let Some(table) = branches {
             bus.register_hook(Arc::clone(&table) as Arc<dyn CommitHook>);
             bus.set_branch_state(table);
@@ -748,6 +752,11 @@ impl Composition {
             namespace: open.namespace,
         }));
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
+        // An agent that asks for one of these files a request, and a person should not find some that cannot work.
+        bus.set_decision_state(Arc::clone(&state) as Arc<dyn DecisionState>);
+        for (id, _) in self.defs.iter().filter(|(_, def)| def.side_effect == SideEffect::W3) {
+            bus.check_before_filing(CommandId::parse(id).map_err(|e| invariant(&e.to_string()))?)?;
+        }
         let parts: Arc<dyn CallParts> = state.clone();
         Ok((Arc::new(LocalBus::new(bus, parts, upgrades)), state))
     }
@@ -1814,6 +1823,12 @@ impl GeometryHost for ProjectState {
             Some(held) => Ok(Arc::clone(&held.geometry)),
             None => Err(BusError::Conflict(ConflictReason::HeadMoved, Detail::new("geometry snapshot has changed"))),
         }
+    }
+}
+
+impl DecisionState for ProjectState {
+    fn view(&self) -> Result<Box<dyn StateView>, BusError> {
+        ProjectState::view(self)
     }
 }
 

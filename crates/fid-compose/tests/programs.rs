@@ -213,6 +213,33 @@ fn steps_a_script_recorded_need_a_person_before_release() {
 
 // ------------------------------------------------------------------ D-080: which part a run works on
 
+/// An agent may ask for the release of its own program before a person has adopted the steps, because the adoption does
+/// not change the request. It may not ask for the release of what nobody has, or with another digest.
+#[test]
+fn an_agent_asks_for_the_release_of_its_program() {
+    let base = temp_dir("programs-ask");
+    new_project(&base);
+    let agent = |client: &str| {
+        let whole = fid_compose::Composition::workspace().unwrap();
+        fid_compose::InProcessHost::with_agent(plain_host(), client, both_roots(&base), whole).unwrap()
+    };
+    let mut h = agent("claude");
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    done(life(&mut t, "register", &id, &digest));
+    let nobody = "01900000-0000-7000-8000-000000000001";
+    let other = format!("sha256:{}", "ab".repeat(32));
+    for (id, digest) in [(nobody, &digest), (id.as_str(), &other)] {
+        let refused = life(&mut t, "release", id, digest);
+        assert_eq!((refused.outcome.clone(), refused.request_id.clone()), (Outcome::Failed, None), "{refused:?}");
+    }
+    let filed = life(&mut t, "release", &id, &digest);
+    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+}
+
 /// Imports `source` and exports every mesh of it to `out.3mf`: the entry hashes.
 fn record_meshes(t: &mut Track, source: &str) -> (String, String) {
     let import = send(t, "import.mesh_3mf@1", obj(&[("source", s(&format!("root:in/{source}")))]));

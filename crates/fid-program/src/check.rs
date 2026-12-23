@@ -54,7 +54,7 @@
 //! reported, and a root schema that does not compile is `(arguments)` `unchecked`. When some
 //! argument is an expression the document is not known statically, so a root keyword other than
 //! `type`, `properties`, `required`, `additionalProperties` and the non-asserting `$defs`,
-//! `$schema`, `$id`, `$comment`, `title`, `description` makes `(arguments)` `unchecked`. All
+//! `$schema`, `$id`, `$comment`, `title`, `description`, `examples` makes `(arguments)` `unchecked`. All
 //! offending parameters of one step are one `bad_arguments` (error), names sorted by byte order,
 //! each named once.
 //!

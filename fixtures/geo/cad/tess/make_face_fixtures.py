@@ -22,14 +22,11 @@ here by explicit loops of + - * / on exact inputs (so CPython's IEEE arithmetic 
 bits on every platform; no libm function is called) or a hand-written constant.
 
 The expectations are labelled from the spec, not computed by a mesher:
-- A face is meshable when GEO.CAD.TOPO.TRIM can decide it. Its module documentation says a
-  doubly periodic face with a seam is undecidable (`DoublyPeriodicSeam`), so the analytic
-  set's torus (one loop of a u and a v seam circle, each used twice) must fail with
-  `FaceFailed { reason: Trim }`. The plate whose hole circle lies 1e-6 m above its plane
+- A face is meshable when GEO.CAD.TOPO.TRIM can decide it. The plate whose hole circle lies 1e-6 m above its plane
   (written for GEO.CAD.TOPO.TESS.EDGE's gap report) has a hole edge that GEO.CAD.TOPO.PCURVE
   cannot invert within its 1e-8 m tolerance (`PcurveFailed`), so TRIM cannot decide it and it
-  must fail the same way. Every other face (planes, the washer's cylinders, the sphere) must
-  be meshed. These two faces are the AC-1 gap the leaf records under Open questions.
+  must fail with `FaceFailed { reason: Trim }`. Every other face (planes, the washer's
+  cylinders, the sphere, the torus) must be meshed.
 - AC-2: the washer's planar faces have a hole of radius 8 mm about the z axis.
 - AC-3: no triangle of the stretched patch has a 3-D angle below 5 degrees.
 - AC-4: the bow tie gives `SelfIntersectingBoundary`.
@@ -198,7 +195,7 @@ def expected():
             "washer": {"meshed": ["f-bottom", "f-inner-cyl", "f-outer-cyl", "f-top"], "failed": {}},
             "washer_reversed": {"meshed": ["f-bottom", "f-inner-cyl", "f-outer-cyl", "f-top"], "failed": {}},
             "sphere": {"meshed": ["f-sphere"], "failed": {}},
-            "torus": {"meshed": [], "failed": {"f-torus": {"reason": "Trim", "undecidable": "DoublyPeriodicSeam"}}},
+            "torus": {"meshed": ["f-torus"], "failed": {}},
             "plate_offset": {"meshed": [], "failed": {"f-plate": {"reason": "Trim", "undecidable": "PcurveFailed"}}},
         },
         "ac2": {"body": "washer", "faces": ["f-bottom", "f-top"], "hole_radius_m": 0.008, "outer_radius_m": 0.02},

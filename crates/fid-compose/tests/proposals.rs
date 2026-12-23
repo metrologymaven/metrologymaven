@@ -300,3 +300,40 @@ fn an_empty_impact_does_not_hide_other_changes() {
     // The group, the element of the point set, and its value, which is an entity of its own.
     assert_eq!(impact(&mut t), (none, CValue::Num(3.0)));
 }
+
+/// No request for what this program cannot run: of every command that an agent may only ask for, each has an adapter or
+/// is refused with the words for a command that does not exist. Nothing is written either way.
+#[test]
+fn an_agent_asks_only_for_commands_that_there_are() {
+    let base = temp_dir("asks-what-runs");
+    new_project(&base);
+    let mut t = agent(&base, "claude");
+    let words = |t: &mut Track, id: &str| {
+        let e = send(t, id, obj(&[]));
+        let error = e.error.unwrap_or_else(|| panic!("{id}: {:?}", e.outcome));
+        (error.message.replace(id.split_once('@').unwrap().0, "<name>"), e.request_id)
+    };
+    let absent = words(&mut t, "demo.nothing@1");
+    assert!(absent.0.contains("unknown command"), "{absent:?}");
+    let without: Vec<&str> = fid_compose::UNWIRED.iter().map(|(id, _)| *id).collect();
+    let before = journal_headers(&base.join("p")).len();
+    let (mut asked, mut refused) = (0, Vec::new());
+    for def in fid_registry_build::SOURCES.iter().flat_map(|s| (s.defs)().unwrap()) {
+        if fid_bus::policy::projection::mcp_projection(&def) != fid_registry::Projection::RequestOnly {
+            continue;
+        }
+        let id = format!("{}@{}", def.id, def.major);
+        if without.contains(&id.as_str()) {
+            assert_eq!(words(&mut t, &id), absent, "{id}");
+            refused.push(id);
+        } else {
+            // It gets as far as the parameters, of which there are none here, or is asked for without any.
+            let e = send(&mut t, &id, obj(&[("no_such_parameter", CValue::Bool(true))]));
+            let message = e.error.map(|e| e.message).unwrap_or_default();
+            assert!(!message.is_empty() && !message.contains("unknown command"), "{id}: {message}");
+            asked += 1;
+        }
+    }
+    assert!(asked > 5 && refused.contains(&"journal.supersede_record@1".to_string()), "{asked} {refused:?}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+}
