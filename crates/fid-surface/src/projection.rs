@@ -526,12 +526,18 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             }
         }
         let items = (accepts.without_null().names() == ["array"]).then(|| ItemSpec::of(p, schema));
-        let array_input = if let (Some(item), Some(CValue::Obj(hints))) = (&items, p.get("x-ui")) {
-            let input = match hints.get("cli_array") {
-                Some(CValue::Str(s)) => ArrayInput::parse(s),
+        let array_input = if let Some(item) = &items {
+            let input = match p.get("x-ui") {
+                Some(CValue::Obj(hints)) => match hints.get("cli_array") {
+                    Some(CValue::Str(s)) => ArrayInput::parse(s),
+                    _ => None,
+                },
                 _ => None,
             };
+            // A comma can stand in no number, so a list of numbers needs no hint.
+            let numbers = matches!(item.accepts.names().as_slice(), ["number"] | ["integer"]);
             match (input, item.accepts.names().as_slice()) {
+                _ if numbers => Some(ArrayInput::Csv),
                 (Some(ArrayInput::Csv), ["string"]) | (Some(ArrayInput::JsonFile), ["array"]) if !path_like => input,
                 _ => None,
             }

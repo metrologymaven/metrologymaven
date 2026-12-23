@@ -1592,6 +1592,7 @@ mod tests {
         let map = maps.get(&field.to_string()).unwrap().clone();
         (
             Snapshot {
+                buried: BTreeMap::new(),
                 project,
                 color_maps: [(field, map)].into(),
                 map_order: vec![field],
@@ -1704,6 +1705,7 @@ mod tests {
         let color_maps = [(field, maps.get(&field.to_string()).unwrap().clone())].into();
         (
             Snapshot {
+                buried: BTreeMap::new(),
                 project,
                 color_maps,
                 map_order: vec![field],

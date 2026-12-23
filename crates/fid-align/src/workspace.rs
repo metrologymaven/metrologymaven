@@ -102,8 +102,14 @@ pub const WITH_UNIT: [&str; 3] = ["align.create_frame@1", crate::rps_run::ITERAT
 /// that differs from what the values state, is refused: one of the two is a mistake.
 pub(crate) fn unit_for<'a>(p: &'a Fields, values: impl IntoIterator<Item = &'a V>) -> R<&'a str> {
     let Some(unit) = p.get("unit").map(string).transpose()? else { return Ok("m") };
+    // Zero is the same in every unit.
+    let zero = |v: Option<&V>| match v {
+        Some(V::Num(x)) => *x == 0.0,
+        Some(V::Str(x)) => x.parse::<f64>().is_ok_and(|x| x == 0.0),
+        _ => false,
+    };
     let stated = |v: &V| match v {
-        V::Obj(o) => o.get("unit") != Some(&text(unit)),
+        V::Obj(o) => o.get("unit") != Some(&text(unit)) && !zero(o.get("value")),
         _ => false,
     };
     let (mut differs, mut plain) = (false, false);
@@ -114,7 +120,7 @@ pub(crate) fn unit_for<'a>(p: &'a Fields, values: impl IntoIterator<Item = &'a V
     if differs && !plain {
         let why = format!(
             "every length has its own unit, and it is not the {unit} that `unit` names; leave `unit` out, or give \
-             the lengths as plain numbers in {unit}"
+             the lengths in {unit}"
         );
         return Err(EditError::with("unit_conflict", text(&why)));
     }
@@ -128,8 +134,8 @@ pub(crate) fn lengths(v: &V, u: &str, conversions: &mut Vec<V>) -> R<[f64; 3]> {
     }
     for (dest, x) in t.iter_mut().zip(a) {
         let q = length(x, u)?;
-        *dest = q.si();
-        conversions.push(fid_canon::parse(q.to_record_json().as_bytes()).map_err(graph)?);
+        *dest = crate::matrix::unsigned(q.si());
+        conversions.push(crate::matrix::ConversionRecord::of(&q));
     }
     Ok(t)
 }
@@ -152,12 +158,16 @@ fn same_but_for_zeros(a: &V, b: &V) -> bool {
     const ZEROS: [&str; 2] = ["0x0000000000000000", "0x8000000000000000"];
     let zero = |o: &Fields| {
         let is = |k: &str, any: [&str; 2]| matches!(o.get(k), Some(V::Str(s)) if any.contains(&s.as_str()));
-        o.len() == 3 && is("si_hex", ["0000000000000000", "8000000000000000"]) && is("text", ["0", "-0"])
+        o.len() == 3 && is("si_hex", ["0000000000000000", "8000000000000000"])
     };
     match (a, b) {
         (V::Str(x), V::Str(y)) => x == y || [x, y].iter().all(|s| ZEROS.contains(&s.as_str())),
         (V::Arr(x), V::Arr(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_but_for_zeros(x, y)),
-        (V::Obj(x), V::Obj(y)) if zero(x) && zero(y) => x.get("unit") == y.get("unit"),
+        // A number that came as `-0.0` was written as `-0`; a text is the same in both, whatever its spelling.
+        (V::Obj(x), V::Obj(y)) if zero(x) && zero(y) => {
+            let plain = |o: &Fields| matches!(o.get("text"), Some(V::Str(s)) if s == "0" || s == "-0");
+            x.get("unit") == y.get("unit") && (x.get("text") == y.get("text") || (plain(x) && plain(y)))
+        }
         (V::Obj(x), V::Obj(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|((k, x), (l, y))| k == l && same_but_for_zeros(x, y))
         }
@@ -254,6 +264,10 @@ impl Workspace {
     pub fn frames(&self) -> impl Iterator<Item = (&Uuid, &NamedFrame)> {
         self.frames.iter()
     }
+    /// Every group with its ID.
+    pub fn groups(&self) -> impl Iterator<Item = (&Uuid, &AlignmentGroup)> {
+        self.groups.iter()
+    }
     pub fn group(&self, key: Uuid) -> Option<&AlignmentGroup> {
         self.groups.get(&key)
     }
@@ -306,6 +320,19 @@ impl Workspace {
         let from = self.contents_of(on);
         self.lineage.take(result, from);
         self.set_edges(result, [on])
+    }
+    /// Forgets a result that was registered by [`Workspace::add_result`] and is deleted; anything else is
+    /// left as it is.
+    pub fn remove_result(&mut self, result: Uuid) -> R<()> {
+        let own = self.model.get(&result).is_some()
+            || self.frames.contains_key(&result)
+            || self.groups.contains_key(&result)
+            || self.edges.inputs_of(&result).is_none_or(BTreeSet::is_empty);
+        if !own && self.edges.remove_leaf(&result).map_err(graph)? {
+            self.states.remove(&result);
+            self.lineage.forget(result);
+        }
+        Ok(())
     }
     pub fn source_changed(&self, key: Uuid) -> R<bool> {
         let f = self.frame(key).ok_or_else(missing)?;
@@ -805,5 +832,5 @@ pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::Def
     };
     let mut defs = defs.into_iter().map(CommandDef::from_value).collect::<Result<Vec<_>, _>>()?;
     defs.extend(crate::runs::command_defs()?);
-    Ok(defs)
+    Ok(defs.into_iter().map(fid_registry::say_units).collect())
 }

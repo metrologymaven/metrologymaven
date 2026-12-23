@@ -83,18 +83,18 @@ _fid() {
         ('trust sign-record --project') _files; return ;;
     esac
     case "$words[2] $words[3]" in
-        ('align adopt-alignment') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --version ;;
-        ('align run-bestfit') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
-        ('align set-datum') compadd -- --angle --app --confirm-human --dry-run --frame --help --json --major --mode --note --offset --params --project --source --version ;;
-        ('egress send') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
-        ('motion move-axis') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
-        ('plugin install-pack') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
-        ('probe read-temperature') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
-        ('program save-draft') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
-        ('project list-features') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
-        ('rpt release-report') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
-        ('sim run-program') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
-        ('trust sign-record') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --tolerance --version ;;
+        ('align adopt-alignment') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --version ;;
+        ('align run-bestfit') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
+        ('align set-datum') compadd -- --angle --app --confirm-human --dry-run --frame --help --json --major --mode --note --offset --params --project --show-ids --si --source --version ;;
+        ('egress send') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
+        ('motion move-axis') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
+        ('plugin install-pack') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
+        ('probe read-temperature') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
+        ('program save-draft') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
+        ('project list-features') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
+        ('rpt release-report') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
+        ('sim run-program') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
+        ('trust sign-record') compadd -- --app --confirm-human --dry-run --help --json --major --params --project --show-ids --si --tolerance --version ;;
     esac
 }
 

@@ -23,7 +23,7 @@ use fid_fit::tan_plane::{fit_tan_plane, Optimality, TanPlaneParams, DEFAULT_STAR
 use fid_fit::tan_rock::{MaterialSide, RockReport, TanVariant};
 use fid_project::TreeError;
 
-use crate::defs::{described, length, limited, object, ratio, saying, strs, three};
+use crate::defs::{area, described, length, limited, object, ratio, saying, strs, three};
 use crate::more::{given, within};
 use crate::shape::{exactly, number, text, vector, wrong, Members};
 use crate::{num, nums, obj, schema};
@@ -305,19 +305,35 @@ pub(crate) fn result(p: Primitive) -> (&'static str, CValue) {
             ),
         ];
     }
-    let t = object(
-        &needed,
-        [more, vec![
+    // What the objective is depends on the variant: for squares it is an area.
+    let l2 = TanVariant::ConstrainedL2.slug();
+    let branch = |objective: CValue, variants: Vec<&str>| {
+        let mut variant = described("string", "The variant.");
+        if let CValue::Obj(o) = &mut variant {
+            o.insert("enum".to_string(), strs(&variants));
+        }
+        let own = vec![
+            ("objective", objective),
+            ("optimality", CValue::Obj(optimality.clone())),
+            face.clone(),
             (
-                "objective",
-                saying(length(), "The largest depth, or the sum of the depths; for `constrained_l2` the sum of their squares, in square metres."),
+                "sets",
+                saying(
+                    sets.clone(),
+                    "The contact sets that are equally good, the result's first; with two or more the result rocks.",
+                ),
             ),
-            ("optimality", CValue::Obj(optimality)),
-            face,
-            ("sets", saying(sets, "The contact sets that are equally good, the result's first; with two or more the result rocks.")),
-            ("variant", described("string", "The variant.")),
-        ]]
-        .concat(),
-    );
+            ("variant", variant),
+        ];
+        object(&needed, [more.clone(), own].concat())
+    };
+    let others = slugs().into_iter().filter(|v| *v != l2).collect();
+    let t = obj([(
+        "anyOf",
+        CValue::Arr(vec![
+            branch(saying(length(), "The largest depth, or the sum of the depths, in metres."), others),
+            branch(saying(area(), "The sum of the squares of the depths, in square metres."), vec![l2]),
+        ]),
+    )]);
     ("tangent", saying(t, "How the result rests on the points."))
 }

@@ -53,8 +53,8 @@ Reduces measurement noise on a mesh while bounding how far any vertex may move, 
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/mesh_sphere_noisy` (radius 50 mm, 0.02 mm normal noise, seed 19), when `fid mesh smooth --max-displacement 0.00005 --iterations 10 --json` runs, then every vertex moved ≤ 50 µm (checked independently), the residual RMS to the true sphere drops by at least 40 %, and the fitted radius changes by less than 2 µm.
-- **AC-2** Given fixture `fixtures/scan/mesh_plane_spikes` (planar grid with 25 vertices raised 1 mm, seed 23), when `fid mesh remove-spikes --threshold 0.0002` runs, then exactly 25 vertices are relocated, all lie within 1e-9 m of the plane, and their incident triangles are flagged synthesized.
+- **AC-1** Given fixture `fixtures/scan/mesh_sphere_noisy` (radius 50 mm, 0.02 mm normal noise, seed 19), when `fid mesh smooth --max-displacement 0.05mm --iterations 10 --json` runs, then every vertex moved ≤ 50 µm (checked independently), the residual RMS to the true sphere drops by at least 40 %, and the fitted radius changes by less than 2 µm.
+- **AC-2** Given fixture `fixtures/scan/mesh_plane_spikes` (planar grid with 25 vertices raised 1 mm, seed 23), when `fid mesh remove-spikes --threshold 0.2mm` runs, then exactly 25 vertices are relocated, all lie within 1e-9 m of the plane, and their incident triangles are flagged synthesized.
 - **AC-3** Given fixture `fixtures/scan/mesh_with_debris` (one main body and 40 components under 50 triangles), when `fid mesh remove-noise --min-triangles 50` runs, then 40 components are deleted and the main body is unchanged.
 - **AC-4** Given `fixtures/scan/mesh_open_cube`, smoothing leaves every boundary vertex in place.
 - **AC-5** (error path) Given `--max-displacement 0`, the command fails with `scan.mesh.invalid_parameter` and journals nothing.

@@ -57,7 +57,7 @@ fn typed(base: &Path, more: &[&str]) -> (ExitCode, Envelope) {
 fn described(t: &mut Track, id: &str) -> Option<(String, Vec<String>)> {
     let envelope = send(t, "project.describe_element@1", obj(&[("id", s(id))]));
     if envelope.outcome == Outcome::Failed {
-        assert_eq!(envelope.error.unwrap().code, ErrorCode::NotFound);
+        assert_eq!(envelope.error.unwrap().code, ErrorCode::ValidationError);
         return None;
     }
     let CValue::Obj(result) = envelope.result.unwrap() else { panic!() };

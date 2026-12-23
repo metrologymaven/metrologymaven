@@ -17,6 +17,8 @@ fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 # AUTO.CTRL.CLIENT: the control-channel client behind `fid ctrl status` and `fid ctrl ping`.
 fid-ctrl = { path = "../fid-ctrl" }
+# Units of the readable output: the digits of `KRN.NUM.FMT`.
+fid-num = { path = "../fid-num" }
 fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
 

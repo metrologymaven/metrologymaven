@@ -18,8 +18,8 @@ use fid_project_cmd::BusView;
 use fid_types::Digest;
 
 pub(crate) const MESH_TYPE: &str = "geo.mesh";
-/// Kind of a value that an import brought in.
-pub(crate) const VALUE_KIND: &str = "ImportedValue";
+/// Kind of the value of an imported mesh.
+pub(crate) use crate::interop::BYTES_KIND as VALUE_KIND;
 
 fn bad(reason: &str) -> BusError {
     BusError::Validation(ValidationReason::Schema, Detail::new(reason))

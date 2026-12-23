@@ -17,6 +17,8 @@ fid-canon = { path = "../fid-canon" }
 fid-program = { path = "../fid-program" }
 # Command declarations through the registry macros (CORE.REG.DEF.MACRO). Layer model.
 fid-registry = { path = "../fid-registry" }
+# What a number without a unit was read as (`plain`). Layer services.
+fid-surface = { path = "../fid-surface" }
 # Exact-replay outcome classes (CORE.RPL). Layer engine.
 fid-replay = { path = "../fid-replay" }
 # Shared `sha256:` digests (AGENTS.md rule 14). Layer num.

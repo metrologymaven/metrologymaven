@@ -216,6 +216,23 @@ pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>, roots: &A
     )
 }
 
+// ------------------------------------------------------------------ devices
+
+/// `fid-hal-runtime`: the sources of measurements this process serves. Nothing in this program
+/// registers one yet, so the list is empty.
+pub(crate) fn devices(set: &mut HandlerSet) -> Result<(), BusError> {
+    use fid_hal_runtime::registry::{command_defs, run_show_devices, DeviceRegistry, NoSessions, SHOW_DEVICES};
+    let show = |params: &CValue, _: &Principal| {
+        let mut shown = run_show_devices(&DeviceRegistry::new(), &NoSessions, params).map_err(|e| bad_params(&e))?;
+        if let CValue::Obj(o) = &mut shown {
+            let why = "this program connects to no device, simulator or recording yet, so there is none to show";
+            o.insert("note".to_string(), CValue::Str(why.to_string()));
+        }
+        Ok(shown)
+    };
+    register(set, command_defs().map_err(|e| failed(&e))?, vec![(SHOW_DEVICES, Box::new(show))])
+}
+
 // ------------------------------------------------------------------ uncertainty contributors
 
 fn library() -> Result<&'static ContributorLibrary, BusError> {

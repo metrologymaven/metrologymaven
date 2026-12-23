@@ -134,6 +134,8 @@ pub(super) struct Data {
     pub stages: Vec<(Uuid, String)>,
     pub values: Vec<Value>,
     pub files: Vec<SourceFile>,
+    /// The results that were deleted and not imported again, with the reason (D-114).
+    pub deleted: Vec<(Value, String)>,
     pub left_out: Vec<LeftOut>,
     /// What the report is of: `this project`, or `this run` on the branch of a program run.
     pub here: &'static str,
@@ -607,6 +609,7 @@ impl Data {
             stages: labels,
             values: vec![],
             files: vec![],
+            deleted: vec![],
             left_out: vec![],
             here: if only.is_some() { "this run" } else { "this project" },
             evaluated: BTreeSet::new(),
@@ -688,6 +691,14 @@ impl Data {
         for (one, _) in &mut found {
             while !taken.insert((one.stage, one.requirement.clone())) {
                 one.requirement.copy += 1;
+            }
+        }
+        for gone in crate::delete::results(tree) {
+            for (stage, slot) in gone.element().slots() {
+                let Some(digest) = slot.digest.filter(|_| live.contains(stage)) else { continue };
+                let result = fields(payload(view, &digest)?)?;
+                let one = imported(result, 0, &name(result)?, *stage)?;
+                self.deleted.push((one, gone.reason().unwrap_or("none was given").to_owned()));
             }
         }
         // All values of a row get the same decimals. Where that is more digits than a binary number gives

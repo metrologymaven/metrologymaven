@@ -12,7 +12,11 @@ mod points;
 #[cfg(feature = "settings")]
 mod redaction;
 #[cfg(feature = "settings")]
+mod units;
+#[cfg(feature = "settings")]
 pub use points::point_settings;
+#[cfg(feature = "settings")]
+pub use units::unit_settings;
 
 pub use inbox::command_defs as inbox_commands;
 #[cfg(feature = "settings")]

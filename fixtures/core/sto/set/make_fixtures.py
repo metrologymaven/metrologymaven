@@ -31,7 +31,7 @@ SCOPES = ["project", "user", "machine"]
 # ------------------------------------------------------------------ golden schemas
 
 SCOPE = {"type": "string", "enum": ["project", "user", "machine"]}
-SOURCE = {"type": "string", "enum": ["project", "user", "machine", "default"]}
+SOURCE = {"type": "string", "enum": ["managed", "project", "user", "machine", "default"]}
 VALUE = {"description": "A JSON value; checked against the declared schema of the key."}
 KEY = {"type": "string", "pattern": KEY_PATTERN, "maxLength": 128}
 
@@ -51,6 +51,27 @@ LISTED = obj(
         "default": VALUE,
         "allowed_scopes": {"type": "array", "items": SCOPE, "minItems": 1, "maxItems": 3},
         "admin": {"type": "boolean"},
+        "ignored": {
+            "type": "array",
+            "items": obj(
+                {
+                    "scope": SCOPE,
+                    "reason": {"type": "string", "maxLength": 32},
+                    "detail": {"type": "string", "maxLength": 1024},
+                },
+                ["scope", "reason"],
+            ),
+            "minItems": 1,
+            "maxItems": 3,
+        },
+        "journal": {"type": "string", "maxLength": 16},
+        "locked_by": obj(
+            {
+                "file": {"type": "string", "maxLength": 1024},
+                "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            },
+            ["file", "sha256"],
+        ),
     },
     ["key", "value", "source_scope", "default", "allowed_scopes", "admin"],
 )
@@ -164,6 +185,15 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def with_ignored(rows, warnings):
+    """Each row says which stored values of its key were not used."""
+    for row in rows:
+        ignored = [{"reason": w["reason"], "scope": w["scope"]} for w in warnings if w["key"] == row["key"]]
+        if ignored:
+            row["ignored"] = ignored
+    return rows
+
+
 def outputs():
     decls = load("decls.json")["settings"]
     user_ac2 = load("user_ac2.json")["values"]
@@ -192,7 +222,7 @@ def outputs():
     assert w == []
     out["expected/list_ac2_outside.json"] = outside
     bad, w = listing(decls, {"user": user_bad})
-    out["expected/list_ac3.json"] = bad
+    out["expected/list_ac3.json"] = with_ignored(bad, w)
     out["expected/warnings_ac3.json"] = w
 
     # AC-6: a project-scope set on branch main by a human, then a user-scope set by a script.

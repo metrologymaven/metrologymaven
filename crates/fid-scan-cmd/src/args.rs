@@ -5,6 +5,7 @@ use fid_geo_cmd::{
     AuthoredLength,
 };
 use fid_geo_frame::{AngleUnit, AuthoredQuantity, Unit};
+use fid_num::kdec::Decimal;
 pub struct Spec {
     pub id: &'static str,
     pub title: &'static str,
@@ -145,6 +146,25 @@ impl<'a> Args<'a> {
         Ok(ids)
     }
 }
+/// An area as it is written, `2mm2` or `0.1 in2`, in square metres. A number alone is in square metres already.
+pub fn area(s: &str) -> Result<f64> {
+    const SQUARE_METRES: [(&str, &str); 6] = [
+        ("cm2", "0.0001"),
+        ("mm2", "0.000001"),
+        ("um2", "0.000000000001"),
+        ("in2", "0.00064516"),
+        ("ft2", "0.09290304"),
+        ("m2", "1"),
+    ];
+    let s = &s.trim().replace(['\u{b5}', '\u{3bc}'], "u").replace('\u{b2}', "2");
+    if let Ok(x) = s.parse::<f64>() {
+        return Ok(x);
+    }
+    let split = SQUARE_METRES.iter().find_map(|(unit, factor)| Some((s.strip_suffix(unit)?.trim_end(), factor)));
+    let (value, factor) = split.ok_or_else(bad)?;
+    let exact = |x: &str| Decimal::parse(x).map_err(|_| bad());
+    exact(value)?.mul(&exact(factor)?).and_then(|x| x.to_f64()).map_err(|_| bad())
+}
 pub fn quantity(key: &str, s: &str) -> Result<f64> {
     if let Ok(x) = s.parse::<f64>() {
         return Ok(x);
@@ -270,4 +290,28 @@ pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
         }
     }
     Ok(CValue::Obj(map))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::area;
+
+    #[test]
+    fn an_area_has_its_unit_or_is_in_square_metres() {
+        for (text, metres) in [
+            ("2mm2", 2e-6),
+            ("2", 2.0),
+            ("1e-6", 1e-6),
+            (" 1 cm2 ", 1e-4),
+            ("1in2", 0.00064516),
+            ("3m2", 3.0),
+            ("2mm\u{b2}", 2e-6),
+        ] {
+            assert_eq!(area(text).unwrap(), metres, "{text}");
+        }
+        for bad in ["", "mm2", "2mm", "2 mm 2", "2deg", "2,5mm2", "x"] {
+            assert!(area(bad).is_err(), "{bad}");
+        }
+    }
 }

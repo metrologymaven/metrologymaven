@@ -11,6 +11,7 @@ use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_gdt::chars::cmds::GdtState;
 use fid_geo_cmd::{
     cad_topo::load_body,
+    document::deleted::Gone,
     geometry::bus::GeometryState,
     given::{points_of, POINT_SET_TYPE, POINT_SET_VALUE_KIND},
     ooc_cmds::{self, Clouds, Job, Version, BUILD_LOD, CONVERT, VERIFY},
@@ -24,11 +25,11 @@ use fid_io_reg::env::{
     export::{ExportEvent, SourceRef},
     import::ImportEvent,
 };
-use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
+use fid_jobs::{commands::Caller, JobId, JobOpts, JobState, Jobs, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
 use fid_overlay::legend::Unjudged;
-use fid_project::{StageListing, Uuid};
+use fid_project::{StageListing, Uuid, ELEMENTS_DELETED};
 use fid_project_cmd::BusView;
 use fid_registry::{CommandDef, DefError};
 use fid_render::frame::graph::{Backend, FrameGraph, WgpuSource};
@@ -89,6 +90,8 @@ pub struct Host {
     inputs: Inputs,
     geometry: Arc<GeometryState>,
     store: Arc<Store>,
+    /// Where its jobs run, unless the importer brought a scheduler.
+    pool: crate::JobPool,
 }
 
 /// Measurements, CPU-derived geometry and presentation state reconstructed
@@ -107,6 +110,8 @@ pub struct Snapshot {
     pub reversed: BTreeMap<Uuid, Arc<str>>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
+    /// What was deleted, by ID and content, for entries before the deletion.
+    pub buried: BTreeMap<(Uuid, Digest), Element>,
     /// Results that are left out, because computed again they are not what the project recorded, each with a
     /// sentence that names the command. Running the command again replaces them.
     pub unread: BTreeMap<Uuid, String>,
@@ -187,6 +192,7 @@ impl Host {
             unjudged: state.unjudged,
             reversed: state.reversed,
             chunks: state.chunks.versions,
+            buried: state.buried,
             unread: state.unread,
         })
     }
@@ -206,7 +212,7 @@ impl Host {
             head: view.head(),
             cancel,
             project: self.inputs.project.clone(),
-            principal: PrincipalKind::Script,
+            owner: None,
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
             map_order: Vec::new(),
@@ -215,6 +221,9 @@ impl Host {
             facing: BTreeMap::new(),
             facing_decided: BTreeSet::new(),
             poses: BTreeMap::new(),
+            buried: BTreeMap::new(),
+            gone: BTreeSet::new(),
+            map_ids: BTreeMap::new(),
             points: GdtState::default(),
             unread: BTreeMap::new(),
         };
@@ -227,11 +236,12 @@ impl Host {
         inputs: Inputs,
         geometry: Arc<GeometryState>,
         store: Arc<Store>,
+        pool: crate::JobPool,
     ) -> Result<Self, BusError> {
         if inputs.project.namespace != namespace || !inputs.project.journal.is_empty() {
             return Err(invariant("scan importer must supply base elements in this project only"));
         }
-        Ok(Self { inputs, geometry, store, display: Mutex::new(None) })
+        Ok(Self { inputs, geometry, store, pool, display: Mutex::new(None) })
     }
 }
 
@@ -401,7 +411,8 @@ struct Projection<'a> {
     host: &'a Host,
     cancel: &'a CancelToken,
     project: Project,
-    principal: PrincipalKind,
+    /// Who the jobs of this call belong to; a history fold submits none.
+    owner: Option<Caller>,
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
     map_order: Vec<Uuid>,
@@ -413,6 +424,11 @@ struct Projection<'a> {
     facing_decided: BTreeSet<Uuid>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
+    buried: BTreeMap<(Uuid, Digest), Element>,
+    /// What was deleted by itself and not made again. The definition of a point is kept beside its element.
+    gone: BTreeSet<Uuid>,
+    /// The ID of the map that each field has.
+    map_ids: BTreeMap<Uuid, Uuid>,
     /// The definitions of the comparison points.
     points: GdtState,
     /// Results that could not be computed again as they were recorded, each with a sentence.
@@ -650,6 +666,26 @@ impl Projection<'_> {
         })
     }
 
+    /// Takes deleted elements out. An older entry of another domain may still name one by its content.
+    fn bury(&mut self, gone: &BTreeSet<Uuid>) {
+        for id in gone {
+            if let Some(element) = self.project.forget(*id) {
+                self.buried.insert((*id, element.digest()), element);
+            }
+            self.chunks.versions.remove(id);
+            self.unjudged.remove(id);
+            self.reversed.remove(id);
+            // Another mesh can get the ID later.
+            self.facing.remove(id);
+            self.facing_decided.remove(id);
+            self.unread.remove(id);
+        }
+        // The ID is that of the field or of its map.
+        self.map_ids.retain(|field, map| !gone.contains(field) && !gone.contains(map));
+        self.maps.retain(|field, _| self.map_ids.contains_key(field));
+        self.map_order.retain(|field| self.map_ids.contains_key(field));
+    }
+
     /// The report of a comparison says how many points it did not judge, and why; the field does not.
     fn keep_unjudged(&mut self, result: &V) {
         let number = |v: Option<&V>| if let Some(V::Num(n)) = v { Some(*n) } else { None };
@@ -745,8 +781,23 @@ impl Projection<'_> {
     fn restore(&mut self, view: &dyn StateView, call: Option<&Call>) -> Result<(), HandlerError> {
         let events: Vec<&V> =
             view.project_events().iter().map(|(_, e)| e.as_ref()).filter(of_scans).map(Event::body).collect();
-        let needed = call.map(|call| needed::events(events.iter().copied(), &call.names, &call.replaces));
-        for (k, body) in events.into_iter().enumerate() {
+        let needed = call.map(|call| needed::events(events.into_iter(), &call.names, &call.replaces));
+        let mut place = 0;
+        for (_, event) in view.project_events() {
+            // At its place: what came before may use what it deletes, and what comes after may make the same again.
+            if event.type_id().as_str() == ELEMENTS_DELETED {
+                let gone = Gone::of(event.body())?.all();
+                self.bury(&gone);
+                self.gone.extend(gone);
+                continue;
+            }
+            // With an alignment goes what was measured in it. A point keeps its definition and can be measured again.
+            self.bury(&deleted_with(event.body()).into_iter().collect());
+            if !of_scans(&event.as_ref()) {
+                continue;
+            }
+            let (k, body) = (place, event.body());
+            place += 1;
             if needed.as_ref().is_some_and(|(events, _)| events.get(k) != Some(&true)) {
                 continue;
             }
@@ -770,6 +821,7 @@ impl Projection<'_> {
                         && uuids(params).any(|i| self.facing_decided.contains(&i));
                     for i in &made {
                         self.unread.remove(i);
+                        self.gone.remove(i);
                         // Made again, it may be right now.
                         self.reversed.remove(i);
                         self.reversed.extend(said.iter().map(|said| (*i, Arc::clone(said))));
@@ -793,6 +845,7 @@ impl Projection<'_> {
                     let command = string(body, "command")?;
                     if let (COLORMAP, Some(Ok(field))) = (command, member(body, "params").map(|p| id(p, "field"))) {
                         self.maps.remove(&field);
+                        self.map_ids.remove(&field);
                         self.map_order.retain(|of| *of != field);
                     }
                     let mut names = BTreeSet::new();
@@ -810,16 +863,6 @@ impl Projection<'_> {
             let why = self.unread.iter().find(|(i, _)| stops(i)).map(|(_, why)| why);
             if let Some(why) = why {
                 return Err(refused(why));
-            }
-        }
-        // At the end, because an event before the deletion may use what it deleted.
-        for (_, event) in view.project_events() {
-            for gone in deleted_with(event.body()) {
-                self.project.elements.remove(&gone);
-                self.maps.remove(&gone);
-                self.unread.remove(&gone);
-                self.unjudged.remove(&gone);
-                self.reversed.remove(&gone);
             }
         }
         Ok(())
@@ -987,13 +1030,7 @@ impl Projection<'_> {
         };
         let jobs = match &self.host.inputs.scheduler {
             Some(pool) => pool.clone(),
-            None => Arc::new(
-                Jobs::new(
-                    JobsConfig { max_running: 1, timer_poll: None, ..Default::default() },
-                    Arc::new(NullLifecycleSink),
-                )
-                .map_err(|_| refused("scheduler_unavailable"))?,
-            ),
+            None => self.host.pool.jobs()?,
         };
         let state = Arc::new(Mutex::new(ooc_cmds::JobState {
             project: std::mem::take(&mut self.chunks),
@@ -1021,9 +1058,13 @@ impl Projection<'_> {
             }
         })
         .map_err(|_| invalid())?;
-        let jid = jobs
-            .submit(work, JobOpts { principal: self.principal, ..Default::default() })
-            .map_err(|e| refused(e.code()))?;
+        let owner = self.owner.as_ref().ok_or_else(invalid)?;
+        let jid = if self.host.inputs.scheduler.is_some() {
+            jobs.submit(work, JobOpts { principal: owner.kind, ..Default::default() })
+        } else {
+            self.host.pool.service()?.submit_as(owner, work, JobOpts::default())
+        }
+        .map_err(|e| refused(e.code()))?;
         if let Some(listener) = &self.host.inputs.chunk_observer {
             listener.submitted(&jobs, jid);
         }
@@ -1100,6 +1141,7 @@ impl Projection<'_> {
         let entry = maps.invoke_mcp("view_set_colormap", raw).map_err(|e| refused(&format!("{e:?}")))?;
         self.map_order.retain(|f| *f != key);
         self.map_order.push(key);
+        self.map_ids.insert(key, entry.spec_id);
         self.maps.insert(key, maps.get(&entry.field).ok_or_else(mismatch)?.clone());
         Ok(obj([("spec_id", text(&entry.spec_id.to_string())), ("digest", text(entry.digest.as_str()))]))
     }
@@ -1154,9 +1196,9 @@ pub(crate) fn list(host: &Host, view: &dyn StateView, check: bool, stop: &Cancel
             order.push(made);
             rows.insert(made, V::Obj(row));
         }
-        for gone in deleted_with(body) {
-            order.retain(|i| *i != gone);
-        }
+        let deleted = event.type_id().as_str() == ELEMENTS_DELETED;
+        let gone = if deleted { Gone::of(body)?.scans.into_iter().collect() } else { deleted_with(body) };
+        order.retain(|i| !gone.contains(i));
     }
     let count = |n: usize| V::Num(n as f64);
     let left_out = unread.as_ref().map_or(V::Null, |u| count(order.iter().filter(|i| u.contains_key(i)).count()));
@@ -1274,7 +1316,56 @@ pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
 }
 
 /// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
-fn deleted_with(body: &V) -> Vec<Uuid> {
+/// The kind of what a scan command made, for the bus.
+pub(crate) const MADE_KIND: &str = "scan.result";
+
+/// What the scan commands in `events` made and no later one deleted, by ID, with its digest. The values are
+/// computed again only when a command needs them.
+pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<EntityId, V> {
+    let mut out = BTreeMap::new();
+    for (_, event) in events {
+        let body = event.body();
+        if event.type_id().as_str() == ELEMENTS_DELETED {
+            for gone in Gone::of(body).into_iter().flat_map(|gone| gone.scans) {
+                if let Ok(id) = EntityId::new(&gone.to_string()) {
+                    out.remove(&id);
+                }
+            }
+        }
+        for gone in deleted_with(body) {
+            if let Ok(id) = EntityId::new(&gone.to_string()) {
+                out.remove(&id);
+            }
+        }
+        if string(body, "domain").ok() != Some(DOMAIN) {
+            continue;
+        }
+        let Some(V::Arr(outputs)) = member(body, "project_outputs") else { continue };
+        for output in outputs {
+            if let Some(id) = string(output, "element").ok().and_then(|id| EntityId::new(id).ok()) {
+                out.insert(id, output.clone());
+            }
+        }
+    }
+    out
+}
+
+/// That the results of scan commands which `event` deletes are there after `events`.
+pub(crate) fn check_deleted(events: &[(fid_canon::Digest, Arc<Event>)], event: &Event) -> Result<(), BusError> {
+    let gone = Gone::of(event.body())?.scans;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let made = made(events);
+    for id in gone {
+        if !made.contains_key(&EntityId::new(&id.to_string())?) {
+            return Err(invariant(&format!("the scan result {id} that is deleted does not exist")));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn deleted_with(body: &V) -> Vec<Uuid> {
     let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));
     match data.and_then(|d| member(d, "result")).and_then(|r| member(r, "deleted")) {
         Some(V::Arr(list)) => {
@@ -1367,7 +1458,7 @@ impl Command {
                 head: view.head(),
                 cancel: ctx.cancel(),
                 project: Project { namespace: host.inputs.project.namespace, ..Default::default() },
-                principal: PrincipalKind::Script,
+                owner: None,
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
@@ -1376,6 +1467,9 @@ impl Command {
                 facing: BTreeMap::new(),
                 facing_decided: BTreeSet::new(),
                 poses: BTreeMap::new(),
+                buried: BTreeMap::new(),
+                gone: BTreeSet::new(),
+                map_ids: BTreeMap::new(),
                 points: GdtState::default(),
                 unread: BTreeMap::new(),
             }
@@ -1385,11 +1479,7 @@ impl Command {
             let call = Call { names: V::Arr(vec![params.clone(), bindings]), replaces };
             host.project(view, ctx.cancel(), Some(&call))?
         };
-        state.principal = match ctx.principal().kind() {
-            fid_types::PrincipalKind::Human => PrincipalKind::Human,
-            fid_types::PrincipalKind::Agent => PrincipalKind::Agent,
-            _ => PrincipalKind::Script,
-        };
+        state.owner = Some(crate::job_owner(ctx.principal())?);
         if self.id == VERIFY {
             let report = state.verify_target(view, params)?;
             state.poll()?;
@@ -1688,7 +1778,8 @@ mod tests {
         let cloud = Cloud::new(PointCloud::from_points(frame, &cloud).unwrap());
         project.elements.insert(scan, Element::Cloud(Box::new(cloud)));
         let geometry = Arc::new(GeometryState::new(namespace));
-        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store).unwrap();
+        let host = Host::new(namespace, Inputs { project, ..Default::default() }, geometry, store, Default::default())
+            .unwrap();
         let id = |id: Uuid| text(&id.to_string());
         let params = obj([
             ("actual", id(scan)),

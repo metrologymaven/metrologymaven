@@ -43,7 +43,7 @@ The two registry commands that move a camera on purpose. `view.set_camera@1` wri
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/viz/golden-cube`, when `fid view set-camera --viewport main --eye 1,1,1 --target 0,0,0 --up 0,0,1 --perspective-fov-deg 45 --json` runs, then the result digest equals the journal entry's digest and the ViewState camera holds exactly those f64 values.
+- **AC-1** Given fixture `fixtures/viz/golden-cube`, when `fid view set-camera --viewport main --eye 1m,1m,1m --target 0,0,0 --up 0,0,1 --perspective-fov-deg 45 --json` runs, then the result digest equals the journal entry's digest and the ViewState camera holds exactly those f64 values.
 - **AC-2** (replay) Given the journal from AC-1, when replayed in exact mode, then the outcome is `IDENTICAL`.
 - **AC-3** (error path) Given `--eye 0,0,0 --target 0,0,0`, then the command fails with `DegenerateCamera` and journals nothing.
 - **AC-4** Given `fid view fly-to --entity <face-id> --json` twice from the same start, then both returned cameras are bit-identical and the journal head is unchanged.

@@ -484,3 +484,35 @@ fn ac5_ac6_uniform_scale_and_reference_to_data_inverse() {
     let prod = c_inv.alignment.transform().compose(c_fwd.alignment.transform()).unwrap();
     assert!(prod.approx_eq(&Transform::IDENTITY, 1e-15), "inverse * forward must be identity");
 }
+
+/// A text `-0` is a zero like any other in what a matrix is made of.
+#[test]
+fn a_zero_of_a_matrix_has_no_sign() {
+    for call in [
+        r#"{"direction":"data_to_reference","form":"trs","length_unit":"mm","translation":["-0","1","0"],"rotation":{"kind":"quaternion","w":"1","x":"-0","y":"0","z":"0"}}"#,
+        r#"{"direction":"data_to_reference","form":"matrix4","order":"row_major","length_unit":"mm","matrix":["1","-0","0","-0","-0","1","0","0","-0","0","1","0","0","0","0","1"]}"#,
+        r#"{"direction":"data_to_reference","form":"trs","length_unit":"mm","translation":["-0","1","0"],"rotation":{"kind":"axis_angle","axis":["-0","0","1"],"angle":"-0","angle_unit":"deg"}}"#,
+    ] {
+        let (mut model, mut edges, mut reports) = Default::default();
+        let (mut src, existing) = (make_src(4), BTreeSet::new());
+        let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+        let actor = ("alice", PrincipalKind::Human);
+        let made = invoke_set_matrix_mcp(
+            &mut model,
+            &mut edges,
+            &mut reports,
+            &mut ids,
+            actor,
+            MCP_SET_MATRIX,
+            call.as_bytes(),
+        )
+        .unwrap();
+        let of = |r: &fid_align::ConversionRecord| r.si_hex.clone();
+        assert!(made.event.conversions.iter().map(of).all(|si| si != "8000000000000000"), "{call}");
+        let t = format!("{:?}", made.alignment.transform());
+        assert!(!t.contains("-0.0"), "{t}");
+        let entry = made.event.to_canonical_bytes().unwrap();
+        let (mut model, mut edges, mut reports) = Default::default();
+        replay_set_matrix(&mut model, &mut edges, &mut reports, &entry).unwrap();
+    }
+}

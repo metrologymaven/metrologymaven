@@ -233,7 +233,7 @@ pub fn project_points(input: &ProjectionInputs<'_>, params: &V) -> Result<Projec
 
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let points = obj([
-        ("oneOf", V::Arr(vec![ty("string"), array_of(array_of(length_schema()))])),
+        ("oneOf", V::Arr(vec![entity(), array_of(array_of(length_schema()))])),
         (
             "description",
             text("Point element or selection UUID, or at most 10,000 points in metres in the target frame."),
@@ -243,13 +243,19 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
         &["points", "target"],
         obj([
             ("points", points),
-            ("target", ty("string")),
+            ("target", entity()),
             ("max_distance", ty("string")),
             ("direction", array_of(scalar_schema())),
-            ("subset", ty("string")),
+            ("subset", entity()),
             ("summary", ty("boolean")),
         ]),
     );
+    let counts = obj([
+        ("hits", ty("integer")),
+        ("no_hits", ty("integer")),
+        ("points", ty("integer")),
+        ("sign_undefined", ty("integer")),
+    ]);
     let described = |mut schema: V, what: &str| {
         if let V::Obj(fields) = &mut schema {
             fields.insert("description".to_owned(), text(what));
@@ -276,7 +282,10 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     );
     let result = schema(
         &["summary"],
-        obj([("summary", ty("object")), ("results", array_of(obj([("oneOf", V::Arr(vec![hit, ty("string")]))])))]),
+        obj([
+            ("summary", lengths(&["max_signed", "mean_signed", "min_signed"], &[], counts)),
+            ("results", array_of(obj([("oneOf", V::Arr(vec![hit, ty("string")]))]))),
+        ]),
     );
     Ok(vec![build_cmd(PROJECT_POINTS,"Project points","Project points onto a mesh or CAD body. Return foot points and signed distances, or a summary for large inputs.","R1","not_undoable",&[],params,result)?])
 }

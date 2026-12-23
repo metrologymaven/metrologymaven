@@ -50,7 +50,7 @@ Material thickness when only one side of a sheet part was scanned: the distance 
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/thk_step_plate_onesided` (top-side cloud of the stepped plate with 5 µm noise, CAD, alignment, seed 67), when `fid compare thickness-material --source top --opposite-faces bottom --alignment a1 --method normal --max-thickness 0.01 --json` runs, then the region means are 2.000, 3.000 and 4.000 mm within 6 µm.
+- **AC-1** Given fixture `fixtures/scan/thk_step_plate_onesided` (top-side cloud of the stepped plate with 5 µm noise, CAD, alignment, seed 67), when `fid compare thickness-material --source top --opposite-faces bottom --alignment a1 --method normal --max-thickness 10mm --json` runs, then the region means are 2.000, 3.000 and 4.000 mm within 6 µm.
 - **AC-2** Given the top cloud shifted +0.05 mm along +z before comparison (simulating thicker material), means increase by 0.050 mm ± 6 µm.
 - **AC-3** Given an opposite-face selection that excludes the 4 mm region's bottom face, those points are `NO_MATCH`.
 - **AC-4** (error path) Given an alignment in a different frame chain, the command fails with `geo.frame.mismatch` and journals nothing.
