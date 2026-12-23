@@ -38,7 +38,7 @@ The first thing that a person looks for in the report of a scan: the part in the
 - **REQ-RPT.MODEL.BLOCKS.CMPVIEW-001** When a report lists a scan comparison with at least one compared point, the system shall put a `picture` block between the heading and the table of the comparison, unless the caller set `pictures` to false.
 - **REQ-RPT.MODEL.BLOCKS.CMPVIEW-002** The picture shall show the compared scan from the isometric side, as large as its frame allows, in the colours of the map that the project has for the comparison, with the key of the map and the counts of the points that were not judged.
 - **REQ-RPT.MODEL.BLOCKS.CMPVIEW-003** If the project has no stepped map for the comparison, then the system shall choose a symmetric scale with a round step that has at most 1 % of the compared points beyond its outer edges, and the block shall say that the report chose the scale and that it is no tolerance.
-- **REQ-RPT.MODEL.BLOCKS.CMPVIEW-004** The picture shall mark the places of the largest and of the smallest deviation as `A` and `B` with their values, and the table of the comparison shall name the two letters.
+- **REQ-RPT.MODEL.BLOCKS.CMPVIEW-004** The picture shall mark the places of the largest and of the smallest deviation as `A` and `B` with their values, and the table of the comparison shall name the two letters. It shall also show the labels that the project has on the comparison. If one of them is at the place of `A` or `B`, one mark shall stand there and the table shall name both. A report shall add no label to the project.
 - **REQ-RPT.MODEL.BLOCKS.CMPVIEW-005** If the scan hides one of the two places in the first picture, then the system shall add a second picture from a side where it can be seen, and if there is no such side among those that it tries, the block shall say that the place is hidden.
 - **REQ-RPT.MODEL.BLOCKS.CMPVIEW-006** The payload `resolved_picture@1` shall hold the digest, width and height of the PNG, a description in words and the lines below the picture, and no byte of the image and no JSON number.
 - **REQ-RPT.MODEL.BLOCKS.CMPVIEW-007** When an export that is no preview has written a report, the store shall hold every picture of it, and the journal entry of the export shall name each by its digest.
@@ -57,6 +57,7 @@ The first thing that a person looks for in the report of a scan: the part in the
 - **AC-6** (REQ-010) Given the files of AC-4, when PDF and HTML are opened by independent programs, then the decoded pixels are those of the stored PNG; `report.export_csv@1` names the digest.
 - **AC-7** (REQ-011) Given a scan of 300,000 points, then the picture is at least 1339 pixels wide and the pictures of the comparison have at most 2 MB; the time is recorded in the pull request.
 - **AC-8** (REQ-001) Given `--pictures false`, or a comparison without a compared point, then the report has no `picture` block and says nothing about one.
+- **AC-9** (REQ-004) Given a comparison with labels at its extremes, when a report is exported, then one mark stands at each of the two places, the table names the letter and says that the project has a label there, and the project has as many labels as before.
 
 ## Design
 
