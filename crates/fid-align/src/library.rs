@@ -479,13 +479,13 @@ mod tests {
             (ITERATIVE, rps_run::ITER_ALGORITHM),
         ] {
             assert!(available(command, algorithm), "{command}");
-            assert!(!available(command, &algorithm.replace("@1.0.0", "@1.0.1")), "{command}");
+            assert!(!available(command, &format!("{algorithm}1")), "{command}");
         }
         assert!(!available("align.run_other@1", fid_align_solve::RPS321_ALGORITHM_ID));
         let definition = AlignmentDefinition {
             name: "old".into(),
             command: crate::RUN_321.into(),
-            algorithm: fid_align_solve::RPS321_ALGORITHM_ID.replace("@1.0.0", "@0.9.0"),
+            algorithm: fid_align_solve::RPS321_ALGORITHM_ID.replace("@1.1.0", "@0.9.0"),
             params: V::Null,
             inputs: vec![],
             parent: None,

@@ -1,0 +1,7 @@
+A made-up flanged hub, compared with a simulated scan.
+
+The dark orange spot is a planted bump, 0.18 mm high.
+
+Orange is above nominal, blue below, white within 0.02 mm.
+
+A script ran the software. The colours are its result.

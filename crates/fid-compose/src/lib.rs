@@ -25,6 +25,7 @@
 //! listed presence provider and a `principal_upgrade` entry on the open project's journal.
 
 pub mod app;
+mod capture;
 mod cli;
 mod compose;
 mod decisions;

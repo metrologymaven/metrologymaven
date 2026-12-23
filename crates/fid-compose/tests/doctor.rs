@@ -15,8 +15,9 @@ use fid_doctor::cmd::{run_check, Install, Options};
 use fid_doctor::probe::FakeEnv;
 use fid_doctor::report::{DoctorReport, Identity, InstallSection, InstallUnknown};
 use fid_surface::{ErrorCode, Outcome};
+use fid_testkit::spawn_new_program;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn plat(name: &str) -> PathBuf {
@@ -138,15 +139,33 @@ fn ac5_the_commands_are_on_both_surfaces() {
 }
 
 fn fid(program: &Path, home: &Path, args: &[&str]) -> Output {
-    Command::new(program)
-        .args(args)
+    let mut c = Command::new(program);
+    c.args(args)
         .current_dir(home)
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("USER", "doctor-test-user")
         .env("USERNAME", "doctor-test-user")
-        .output()
-        .unwrap()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn_new_program(&mut c).unwrap().wait_with_output().unwrap()
+}
+
+/// Everything below `folder`, with the size of each file.
+fn below(folder: &Path) -> Vec<(PathBuf, u64)> {
+    let (mut found, mut folders) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            let folder = entry.file_type().unwrap().is_dir();
+            if folder {
+                folders.push(entry.path());
+            }
+            found.push((entry.path(), if folder { 0 } else { entry.metadata().unwrap().len() }));
+        }
+    }
+    found.sort();
+    found
 }
 
 /// AC-3 on this machine: the installed program answers in its own folder layout, inside the budget,
@@ -160,6 +179,12 @@ fn ac3_the_program_checks_this_machine_and_writes_nothing() {
     let program = root.join("bin").join(format!("fid{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_fid"), &program).unwrap();
     let home = temp_dir("doctor-home");
+    if cfg!(windows) {
+        // Every home folder of Windows has these; the test is about what comes to them.
+        std::fs::create_dir_all(home.join("AppData/Roaming")).unwrap();
+        std::fs::create_dir_all(home.join("AppData/Local")).unwrap();
+    }
+    let before = below(&home);
     let start = Instant::now();
     let run = fid(&program, &home, &["doctor", "--json"]);
     assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
@@ -168,7 +193,8 @@ fn ac3_the_program_checks_this_machine_and_writes_nothing() {
     assert_eq!(report.to_json().unwrap(), run.stdout);
     assert!(run.stderr.is_empty(), "{}", String::from_utf8_lossy(&run.stderr));
     assert!(report.redacted && !String::from_utf8_lossy(&run.stdout).contains("doctor-test-user"));
-    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "the home folder was written to");
+    let after = below(&home);
+    assert_eq!(after, before, "the home folder was written to");
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
     let text = fid(&program, &home, &["doctor"]);
     assert!(String::from_utf8_lossy(&text.stdout).starts_with("Metrology Maven doctor report\n"));

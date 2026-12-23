@@ -25,7 +25,8 @@ fn phase(name: &str) -> Result<usize, String> {
         .ok_or_else(|| "invalid phase".into())
 }
 
-pub(super) fn target(os: &str, arch: &str) -> Result<String, String> {
+/// The build target of a system and architecture.
+pub(in crate::rel) fn target(os: &str, arch: &str) -> Result<String, String> {
     if !matches!(arch, "x86_64" | "aarch64") {
         return Err("invalid architecture".into());
     }

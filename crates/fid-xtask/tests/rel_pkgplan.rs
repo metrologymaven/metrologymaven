@@ -38,6 +38,18 @@ impl Scratch {
         }
         Ok(results)
     }
+
+    /// A fresh copy of the packages.
+    fn packages(&self) -> TestResult<PathBuf> {
+        let packages = self.0.join("files");
+        let _ = fs::remove_dir_all(&packages);
+        fs::create_dir(&packages)?;
+        for entry in fs::read_dir(basic("packages"))? {
+            let entry = entry?;
+            fs::copy(entry.path(), packages.join(entry.file_name()))?;
+        }
+        Ok(packages)
+    }
 }
 
 impl Drop for Scratch {
@@ -88,12 +100,23 @@ fn gate_plan(plan: &Path, out: &Path, results: &Path, channel: &str, branding: &
         .arg(plan)
         .arg("--results")
         .arg(results)
+        .arg("--packages")
+        .arg(basic("packages"))
         .args(["--channel", channel])
         .arg("--branding")
         .arg(basic(branding))
         .arg("--out")
         .arg(out)
         .output()?)
+}
+
+/// The gate for `stable`, about the files in `packages`.
+fn gate_files(out: &Path, results: &Path, packages: &Path) -> TestResult<Output> {
+    let mut cmd = rel("pkg-gate");
+    sources(&mut cmd, &basic("apps-status.json"));
+    cmd.arg("--plan").arg(basic("expected-plan.json")).arg("--results").arg(results);
+    cmd.arg("--packages").arg(packages).args(["--channel", "stable", "--branding"]).arg(basic("branding.toml"));
+    Ok(cmd.arg("--out").arg(out).output()?)
 }
 
 fn diagnostic(result: &Output, code: i32, message: &str) {
@@ -158,10 +181,16 @@ fn ac3_tier_two_failure_or_missing_build_is_only_a_release_note() -> TestResult 
         &cli,
         r#"{"os":"ubuntu","arch":"aarch64","package":"fid","status":"failed","reason":"failed placeholder test"}"#,
     )?;
-    let run = gate(&work.0, &results, "stable", "branding.toml")?;
+    let packages = work.packages()?;
+    let file = "metrologymaven-fid-0.0.1-ubuntu-aarch64.tar.gz";
+    // What a failed build left would be released with the others.
+    let run = gate_files(&work.0, &results, &packages)?;
+    verdict(&work.0, run, false, &[&format!("unnamed file {file}")], &["ubuntu/aarch64/fid"])?;
+    fs::remove_file(packages.join(file))?;
+    let run = gate_files(&work.0, &results, &packages)?;
     verdict(&work.0, run, false, &[], &["ubuntu/aarch64/fid"])?;
     fs::remove_file(&cli)?;
-    let run = gate(&work.0, &results, "stable", "branding.toml")?;
+    let run = gate_files(&work.0, &results, &packages)?;
     verdict(&work.0, run, false, &[], &["ubuntu/aarch64/fid"])
 }
 
@@ -176,10 +205,9 @@ fn ac4_placeholder_branding_and_package_metadata_gate_public_channels() -> TestR
         let blocked: &[&str] = if matches!(channel, "stable" | "lts") { &["placeholder_name"] } else { &[] };
         verdict(&work.0, run, true, blocked, &[])?;
     }
-    fs::write(
-        results.join("ubuntu-aarch64-report.json"),
-        r#"{"package":"report","os":"ubuntu","arch":"aarch64","status":"success","version":"0.0.1","metadata":{"description":"Preview PLACEHOLDER name"}}"#,
-    )?;
+    let report = results.join("ubuntu-aarch64-report.json");
+    let more = r#"{"metadata":{"description":"Preview PLACEHOLDER name"},"#;
+    fs::write(&report, fs::read_to_string(&report)?.replacen('{', more, 1))?;
     let run = gate(&work.0, &results, "lts", "branding.toml")?;
     verdict(&work.0, run, true, &["placeholder_name"], &[])
 }
@@ -268,6 +296,8 @@ fn app_branding_flag_blocks_stable_even_with_clean_product_and_build_metadata() 
         .arg(work.0.join("package-plan.json"))
         .arg("--results")
         .arg(basic("results"))
+        .arg("--packages")
+        .arg(basic("packages"))
         .args(["--channel", "stable", "--branding"])
         .arg(basic("branding.toml"))
         .arg("--out")
@@ -329,6 +359,69 @@ fn success_requires_evidence_for_this_release() -> TestResult {
     fs::write(&path, by_file)?;
     let run = gate(&work.0, &results, "stable", "branding.toml")?;
     verdict(&work.0, run, false, &[], &[])
+}
+
+/// A package that was made anew, changed or lost after its build is not the one that the record speaks of; and a
+/// record for a test does not count.
+#[test]
+fn a_success_is_that_of_the_file_that_is_released() -> TestResult {
+    let work = Scratch::new()?;
+    let results = work.builds()?;
+    let packages = work.packages()?;
+    let run = |packages: &Path| gate_files(&work.0, &results, packages);
+    verdict(&work.0, run(&packages)?, false, &[], &[])?;
+    for name in ["metrologymaven-fid-0.0.1-windows-x86_64.msi", "metrologymaven-fid-0.0.1-ubuntu-aarch64.tar.gz"] {
+        fs::write(packages.join(name), "another")?;
+        diagnostic(&run(&packages)?, 1, &format!("PKG-CHANGED {name}"));
+        assert!(!work.0.join("packages/gate.json").exists());
+        fs::remove_file(packages.join(name))?;
+        diagnostic(&run(&packages)?, 1, &format!("PKG-CHANGED {name}"));
+        work.packages()?;
+    }
+    let path = results.join("windows-x86_64-fid.json");
+    let record = fs::read_to_string(&path)?;
+    let file = "metrologymaven-fid-0.0.1-windows-x86_64.msi";
+    for invalid in
+        [record.replace("\"files\"", "\"other\""), record.replace(file, "another.msi"), record.replace(file, "../x")]
+    {
+        fs::write(&path, invalid)?;
+        diagnostic(&run(&packages)?, 2, "INPUT-PARSE");
+    }
+    fs::write(&path, record.replace("success", "not_for_release"))?;
+    verdict(&work.0, run(&packages)?, false, &["windows/x86_64/fid"], &[])?;
+    // What no build names is not released with the others, whatever it is; the records may be in the same folder.
+    fs::write(&path, &record)?;
+    for name in ["a-tool.exe", "metrologymaven-fid-0.0.2-windows-x86_64.msi"] {
+        fs::write(packages.join(name), "x")?;
+        verdict(&work.0, run(&packages)?, false, &[&format!("unnamed file {name}")], &[])?;
+        work.packages()?;
+    }
+    fs::create_dir(packages.join("results"))?;
+    verdict(&work.0, run(&packages)?, false, &["unnamed file results"], &[])?;
+    fs::remove_dir(packages.join("results"))?;
+    let results = packages.join("results");
+    fs::rename(work.0.join("builds"), &results)?;
+    verdict(&work.0, gate_files(&work.0, &results, &packages)?, false, &[], &[])
+}
+
+/// A link is not the file that was built, even if it leads to the same bytes.
+#[cfg(unix)]
+#[test]
+fn a_link_is_no_package() -> TestResult {
+    let work = Scratch::new()?;
+    let results = work.builds()?;
+    let packages = work.packages()?;
+    let linked = work.0.join("linked");
+    std::os::unix::fs::symlink(&packages, &linked)?;
+    let run = |packages: &Path| gate_files(&work.0, &results, packages);
+    verdict(&work.0, run(&packages)?, false, &[], &[])?;
+    assert!(!run(&linked)?.status.success());
+    let name = "metrologymaven-fid-0.0.1-windows-x86_64.msi";
+    fs::remove_file(packages.join(name))?;
+    std::os::unix::fs::symlink(basic("packages").join(name), packages.join(name))?;
+    diagnostic(&run(&packages)?, 1, &format!("PKG-CHANGED {name}"));
+    assert!(!work.0.join("packages/gate.json").exists());
+    Ok(())
 }
 
 #[test]

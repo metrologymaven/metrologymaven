@@ -128,6 +128,10 @@ impl ColorMapSpec {
     pub fn digest(&self) -> Digest {
         self.digest
     }
+    /// The canonical content without the field that the map belongs to, so without any ID.
+    pub fn content_json(&self) -> Result<Vec<u8>> {
+        canonical("", &self.input)
+    }
     pub fn canonical_json(&self) -> &[u8] {
         &self.canonical
     }

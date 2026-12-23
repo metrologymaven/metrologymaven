@@ -21,8 +21,9 @@ If the terminal does not know `fid`, open a new one. On Linux and macOS, `~/.loc
 ## 2. Allow two folders (once, as administrator)
 
 `fid` reads and writes only in folders that an administrator of the computer has allowed. Make a folder for this
-work, and in it the folders `projects` and `incoming`. Then an administrator saves this text in the settings file,
-with the path of your folder in place of `<folder>`:
+work, and in it the folders `projects` and `incoming`. Do that with your own account, for example in your user folder,
+so that you may write there. Only the settings file needs an administrator, who saves this text in it, with the path of
+your folder in place of `<folder>`:
 
 ```json settings
 {
@@ -38,12 +39,18 @@ with the path of your folder in place of `<folder>`:
 
 | System | Settings file |
 |---|---|
-| Windows | `%ProgramData%\fiducial\settings.json` |
+| Windows | `C:\Program Files\Fiducial\settings.json` |
 | Linux | `/etc/fiducial/settings.json` |
 | macOS | `/Library/Application Support/fiducial/settings.json` |
 
 Write the path with `/`, on Windows too: `C:/Users/ada/metrology/projects`. If the file is there already, add the two
 lines to its list. No `fid` command can change this list.
+
+If the administrator makes the folder, you need the right to write in it. A new folder directly on drive `C:` normally
+gives that to everybody with an account on the computer. On Linux and macOS the administrator has to give the folder to
+you: `sudo chown -R <your name> <folder>`.
+
+After this step nothing here needs an administrator.
 
 `fid` writes to an `export` folder and only reads from an `import` folder. From now on `root:work/` means the first
 one and `root:in/` the second.
@@ -57,6 +64,7 @@ fid project create-project --target root:work/block --label "Block"
 ```text
 project.create_project@1: committed
 journal entry: sha256:…
+project <project> in root:work/block: Block
 result: {…"project":"<project>"}
 ```
 
@@ -298,9 +306,8 @@ journal entry: sha256:…
 result: {"dropped":[],…"entity_counts":{"results.transcribed_result":"3","results.transcription_record":"1"},…"warnings":[],…}
 ```
 
-All three rows are in the project and nothing was dropped. `fid` does not say that the width is wrong: 60.14 is more
-than the 60.1 that the table allows. Look at your limits yourself for now. **This version cannot show the imported values again**, so
-keep your table.
+All three rows are in the project and nothing was dropped. This answer does not compare them with their limits. The
+report in step 9 does.
 
 ## 8. Take something back, and check the record
 
@@ -339,8 +346,40 @@ result: {…"ok":true}
 
 ## 9. The report
 
-**Comes with the next version.** The report commands are in the program, but they do not work from the command line
-yet. Until then, `fid project show-value` gives you each value for a report of your own.
+Make a report from a template that lists every characteristic:
+
+```sh
+fid report apply-template --template tmpl:char-table --title "Block"
+```
+
+```text
+report.apply_template@1: committed
+journal entry: sha256:…
+result: {…"report_id":"<report>"…}
+```
+
+Write it as a PDF into the folder `projects`:
+
+```sh
+fid report export-pdf --root root:work --name block.pdf --resolved <report>
+```
+
+```text
+report.export_pdf@1: committed
+journal entry: sha256:…
+result: {…"name":"block.pdf"…"warning_count":0…}
+```
+
+Open `block.pdf`. It says that 1 of 3 values is outside its limits: the width, 60.14 mm, where 60.1 mm is the most
+that is allowed. The other two are inside.
+
+What the report does not do yet:
+
+- **It holds only the values you brought in from the table in step 7.** The height that `fid` measured itself in
+  step 6 is not in it.
+- It does not decide whether the block is good, because the uncertainty of the values is not known.
+
+For a table that a spreadsheet can open, use `fid report export-csv --root root:work --base block --resolved <report>`.
 
 ## When something does not work
 

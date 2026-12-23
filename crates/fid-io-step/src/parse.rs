@@ -31,7 +31,13 @@ struct Frame {
     at: usize,
 }
 
+/// Types that hold nothing but a list, and that exporters write without its brackets.
+const BARE_LISTS: &[&str] = &["COMMON_DATUM_LIST"];
+
 pub(crate) struct Parser<'s, 'b> {
+    /// The instance being read; 0 for a header record.
+    current: u64,
+    bare_lists: Vec<u64>,
     src: &'s [u8],
     pos: usize,
     budget: &'b mut Budget,
@@ -45,7 +51,18 @@ pub(crate) struct Parser<'s, 'b> {
 impl<'s, 'b> Parser<'s, 'b> {
     pub(crate) fn new(src: &'s [u8], budget: &'b mut Budget, opts: &'b ParseOptions) -> Self {
         let max_depth = opts.max_depth.min(budget.limits().depth());
-        Parser { src, pos: 0, budget, opts, names: BTreeMap::new(), max_depth, deepest: 0, instances: 0 }
+        Parser {
+            src,
+            pos: 0,
+            budget,
+            opts,
+            names: BTreeMap::new(),
+            max_depth,
+            deepest: 0,
+            instances: 0,
+            current: 0,
+            bare_lists: Vec::new(),
+        }
     }
 
     // ----- small helpers -------------------------------------------------------------
@@ -261,7 +278,8 @@ impl<'s, 'b> Parser<'s, 'b> {
         }
 
         let dangling = dangling(&data);
-        let report = ParseReport { dangling, instances: self.instances, max_depth: self.deepest };
+        let report =
+            ParseReport { dangling, instances: self.instances, max_depth: self.deepest, bare_lists: self.bare_lists };
         let names = self.names.into_values().collect();
         Ok(P21File { header, data, report, names })
     }
@@ -300,6 +318,7 @@ impl<'s, 'b> Parser<'s, 'b> {
         let start = self.pos;
         self.pos += 1;
         let number = self.entity_number()?;
+        self.current = number;
         self.expect(b'=', "expected_equals")?;
         self.skip_ws()?;
         let mut parts = Vec::new();
@@ -380,7 +399,9 @@ impl<'s, 'b> Parser<'s, 'b> {
             } else {
                 match c {
                     b',' => {
-                        if matches!(stack.last().map(|f| &f.kind), Some(FrameKind::Typed(_))) {
+                        let one_only =
+                            |k: &FrameKind| matches!(k, FrameKind::Typed(n) if !BARE_LISTS.contains(&n.as_str()));
+                        if stack.last().is_some_and(|f| one_only(&f.kind)) {
                             return Err(Self::malformed_at(at, "typed_arity"));
                         }
                         self.pos += 1;
@@ -402,6 +423,14 @@ impl<'s, 'b> Parser<'s, 'b> {
                 let param = match frame.kind {
                     FrameKind::Record => return Ok(frame.items),
                     FrameKind::List => Param::List(frame.items),
+                    FrameKind::Typed(name) if frame.items.len() > 1 && BARE_LISTS.contains(&name.as_str()) => {
+                        self.budget.charge_elements(1, pos(at))?;
+                        self.budget.charge_alloc(PARAM_SIZE, pos(at))?;
+                        if self.bare_lists.last() != Some(&self.current) {
+                            self.bare_lists.push(self.current);
+                        }
+                        Param::Typed(name, Box::new(Param::List(frame.items)))
+                    }
                     FrameKind::Typed(name) => {
                         let mut it = frame.items.into_iter();
                         match (it.next(), it.next()) {

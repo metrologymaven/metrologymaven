@@ -68,7 +68,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
   - *Other faces.* With no periodic direction, use the even-odd ray `+u`. With two periodic directions, use even-odd over chart copies; a winding loop or seam there is `Undecidable`.
   - *Undecidable.* A face whose pcurves failed, whose loop is incomplete, whose NURBS pcurve does not flatten, or which is otherwise undecidable returns a typed `Undecidable` error and never a guess.
   - *Flattening.* Imported NURBS pcurves are flattened at `tol_m / 4` for each query tolerance.
-  - *Band.* The band is a branch and bound with per-surface Lipschitz bounds. Its guard is a stated forward-error bound on evaluation, distance, uv rounding and period drift. Every point within `tol_m` is `OnBoundary`, and the band is closed outward by at most `tol_m·2⁻¹³` plus the guard.
+  - *Band.* The band is a branch and bound with per-surface Lipschitz bounds. On a NURBS surface the bound takes each difference of neighbouring control points with only the control points that count where it does, not the size of the whole net. Its guard is a stated forward-error bound on evaluation, distance, uv rounding and period drift. Every point within `tol_m` is `OnBoundary`, and the band is closed outward by at most `tol_m·2⁻¹³` plus the guard.
   - *Copy limit.* A periodic coordinate more than 2²⁰ periods from the chart is `OutsideDomain`.
 - **Amendment (corrections after the D-075 cross-check, 2026-12-22).** These rules replace the parts of the amendment above that they cover.
   - *Far end.* It is decided by the whole boundary, not by its topmost vertex, whose neighbourhood is decided by rounding: by the net winding of the loops where that is not zero, otherwise by the sign of the signed area. When the area is no larger than the error that curves off by their tolerance can cause, the face is refused (`FarEnd`).
@@ -79,6 +79,11 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
   - *Two periodic directions with a seam or a winding loop.* The point is compared with a reference point whose side follows from the direction of the curves next to it: a path between them that crosses the boundary an odd number of times changes sides. The reference lies in the middle of the widest gaps between the curves. A face whose curves lie closer together than their tolerance allows is refused (`FarEnd`), and so is one whose windings do not add up to zero (`Winding`).
   - *Half turns.* At a pole or an apex a loop can go on down the opposite side, half a period away. Such a step goes to the side where the material lies, not to the side that rounding picks. With one periodic direction the winding is that of this chain, closing step included.
   - *Seam lift.* Coincident uses on a period line are a seam only when the loop passes a pole or an apex between them; otherwise they are a slit. The period added at a seam is carried along the loop as far as the pole or apex where it is taken back.
+- **Amendment (sides of faces on closed surfaces, 2026-12-23).** Found with bodies cut from tori and balls by an independent program.
+  - *Pieces of the boundary.* Where the two uses of a seam are left out of the counted boundary, the rest falls into pieces, each in the chart copy of its coedges. With two periodic directions the pieces are first joined into closed curves, each piece moved by the whole periods that let it begin where the one before it ends. Counted piece by piece, a torus whose seam is cut away in part had points of the material outside and points of the missing part inside.
+  - *Loops far apart.* With one periodic direction the loops of a sound face can be written so many periods apart that the face is wider than the limit of two periods. They are then moved by whole periods next to the widest of them, not refused (`ChartExtent`).
+  - *Loops that contradict each other.* On a surface that is closed by itself (a sphere, a torus, a NURBS surface that ends in points or in itself) nothing but the direction of the loops says which side is the face. Along a line through a loop the boundary must enter and leave the material by turns. If it does not, the face is refused (`LoopsDisagree`, with the loop) and no side is guessed, above all not the smaller one. Loops so close together that their curve tolerance hides the order of the crossings are not compared; then the rule of the far end and its refusal (`FarEnd`) stand alone. On an open surface the material has an end, so the count alone decides, as before.
+  - *Spline surfaces without edges.* A face without loops on a NURBS surface is the whole surface, closed or not.
 - **Errors:** `BadTolerance`, `OutsideDomain`, `Undecidable`.
 - **Determinism:** D0.
 - **Performance budget:** median 2 µs per classification on a face with 200 boundary segments [unverified].
@@ -87,6 +92,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 ## Test fixtures
 
 - `plate_with_hole.json`, `cylinder_window.json`, `trim_polygons.json`, `sphere_seam_closed.json`, `sphere_cap.json` (with PCURVE's `cylinder_band.json` and `cylinder_capped.json`): analytic faces with exact-rational or closed-form answers from `make_trim_fixtures.py`. CC-BY-4.0.
+- `sides.json` from `make_side_fixtures.py`: 33 own shapes with faces on balls, tori, cylinders and cones, and the seven tori of `tools/real-parts/tori`, cut and measured by an independent program (Open CASCADE, a tool, never linked). `tests/topo_side.rs` holds the areas that TRIM gives against its areas. `tests/topo_trim_notch.rs` holds TRIM against the closed form of a torus with a notch over its seams, and `tools/cad-xcheck` does so for distances too. These are the checks that do not rest on TRIM: a distance, a mesh or a section asks TRIM itself, so its agreement with TRIM proves nothing about the side. CC-BY-4.0.
 
 ## Build prompt
 
@@ -94,7 +100,8 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 
 ## Open questions
 
-- **Build status (2026-12-22).** `built_in` (first set by PR 295) was removed for a while: a review found points of whole balls classified outside, where the seam runs through a pole of the surface. The corrections of the second amendment are in `fid-geo-cad` and an independent review has confirmed them (1.4 million distance queries on turned bodies, none wrong). AC-5 is checked by the CI targets, not yet on this change.
+- **Build status (2026-12-22).** `built_in` (first set by PR 295) was removed for a while: a review found points of whole balls classified outside, where the seam runs through a pole of the surface. The corrections of the second amendment are in `fid-geo-cad` and an independent review has confirmed them (1.4 million distance queries on turned bodies, none wrong). AC-5 is checked by the CI targets, not yet on this change. A torus whose seam is cut away in part was still on the wrong side until the amendment of 2026-12-23.
+- **A face without an end (2026-12-23).** Loops that run the wrong way round on a cylinder or a cone leave the rest of an endless surface as the material. TRIM says so and refuses nothing; the mesher refuses the face (`Cut`) and GEO.CAD.TOPO.VALID reports it, but a distance to it is a distance to a surface without an end.
 - None; pcurves are primary (GEO.CAD.TOPO.PCURVE) and pcurve disagreement is reported by GEO.CAD.TOPO.VALID, as the parent's open question proposed.
 
 ## Children

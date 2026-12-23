@@ -1,7 +1,7 @@
 //! Who can change the machine settings on Windows (decisions/D-101): the check of owner and access list in
 //! `fid-ctrl-acl` and the reading by `fid-store`, on real folders. Run alone with
 //! `cargo test -p fid-store --test windows_machine_settings`. `READ_ON_WINDOWS` in `settings/machine.rs` may
-//! only be turned on after this file has passed on a real Windows with nothing skipped.
+//! only stay on while this file passes on a real Windows with nothing skipped.
 //!
 //! **Administrator rights:** most tests need an elevated process, because only that can give a folder to the
 //! group Administrators. Without it each such test prints on stderr that it was skipped, and why, and
@@ -64,9 +64,18 @@ impl System {
             skipped("needs administrator rights to give a folder to the group Administrators");
             return None;
         }
-        let mut grant = vec!["/inheritance:r", "/grant:r"];
-        grant.extend(AS_PROGRAM_FILES);
-        assert!(icacls(&system.0, &grant));
+        // One after the other: in one call the full control of the account that made the folder stays, and
+        // what is made in the folder inherits it.
+        assert!(icacls(&system.0, &["/inheritance:r"]));
+        assert!(icacls(&system.0, &[&["/grant:r"][..], &AS_PROGRAM_FILES].concat()));
+        for sid in
+            entries(&system.0).iter().filter(|e| !AS_PROGRAM_FILES.iter().any(|w| w.starts_with(&format!("*{e}:"))))
+        {
+            assert!(icacls(&system.0, &["/remove", &format!("*{sid}")]));
+        }
+        let mut wanted: Vec<_> = AS_PROGRAM_FILES.iter().map(|e| e[1..].split(':').next().unwrap()).collect();
+        wanted.sort_unstable();
+        assert_eq!(entries(&system.0), wanted, "the rights of Program Files and no others");
         Some(system)
     }
 
@@ -107,6 +116,24 @@ impl Drop for System {
 
 fn icacls(path: &Path, args: &[&str]) -> bool {
     Command::new("icacls").arg(path).args(args).output().unwrap().status.success()
+}
+
+/// Whom the access list of `path` names, as SIDs in order, each entry once.
+fn entries(path: &Path) -> Vec<String> {
+    let list = "(Get-Acl -LiteralPath $env:FID_PATH).GetAccessRules($true, $true, \
+                [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value }";
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", list])
+        .env("FID_PATH", path)
+        // If PowerShell 7 started this test, its modules do not load in Windows PowerShell.
+        .env_remove("PSModulePath")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let mut sids: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).collect();
+    sids.retain(|s| !s.is_empty());
+    sids.sort_unstable();
+    sids
 }
 
 fn handle(path: &Path) -> File {

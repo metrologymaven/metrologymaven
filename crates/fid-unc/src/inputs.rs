@@ -20,7 +20,8 @@
 //! - correlated inputs that are not normal: the Monte Carlo engine cannot draw them, so nothing can check the normal
 //!   distribution that the limits of linear propagation rest on (D-118);
 //! - an operator that corrects the value, because no result says which corrections it has already (rule 1),
-//!   or that is made for one size (rule 6). One that this program does not know counts as both;
+//!   or that is made for one size (rule 6), also as a product with a length that the model has. One that this program
+//!   does not know counts as both;
 //! - a moved distribution that reaches below zero (rule 5). Only this mark lets a result be released.
 
 use crate::model_bind::{Bound, Path};
@@ -28,12 +29,13 @@ use crate::results::{Results, ResultsError};
 use crate::uec::{Declarations, UecError};
 use fid_kci::kci::json::Json;
 use fid_kunc::contrib::operators::{traits, Operator};
-use fid_kunc::dist::Params;
-use fid_kunc::model::{InputNode, InputSourceKind, OperatorNode, UncertaintyModel};
+use fid_kunc::contrib::product::ProductParams;
+use fid_kunc::dist::{Params, UnitCode};
+use fid_kunc::model::{Edge, InPort, InputNode, InputSourceKind, OperatorNode, UncertaintyModel};
 use fid_kunc::prop::estimates::{reaches_below_zero, ONE_SIDED};
 use fid_kunc::{EvidenceClass, Mark};
 use fid_types::Digest;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// A measured value that an input gets.
@@ -110,6 +112,10 @@ pub struct Inputs {
     pub correlated_shapes: Vec<String>,
     /// The operators that hold a size or correct the value, in the order of the model.
     pub operators: Vec<OperatorNote>,
+    /// Where a factor of a sum turns another unit into metres: the operator and the port.
+    pub into_metres: Vec<String>,
+    /// The operators whose result depends on the form of the part, which is not in the model.
+    pub form_missing: Vec<String>,
 }
 
 impl Inputs {
@@ -120,6 +126,7 @@ impl Inputs {
             Mark::CorrelationNotDeclared => !self.correlation_not_declared.is_empty(),
             Mark::CorrectionsUnknown => self.operators.iter().any(|o| o.corrects_value),
             Mark::DofUnknown => !self.dof_unknown.is_empty(),
+            Mark::FormNotInModel => !self.form_missing.is_empty(),
             Mark::ShapeNotChecked => !self.correlated_shapes.is_empty(),
             Mark::OperatorSizeFixed => self.operators.iter().any(|o| o.holds_size),
             Mark::PartUnclear => self.part_unclear,
@@ -143,6 +150,19 @@ impl Inputs {
             out.push(format!(
                 "{}: correlated and not normal, which the Monte Carlo method cannot draw yet; so linear propagation is the only method, and its limits rest on a normal distribution that nothing has checked",
                 self.correlated_shapes.join(", ")
+            ));
+        }
+        out.extend(self.form_missing.iter().map(|id| {
+            format!(
+                "{id}: which points carry a minimum-zone, circumscribed or inscribed circle depends on the form of the part, and so does a roundness. The model starts from a perfect circle, so for a real part the uncertainty can be too small and the interval in the wrong place. Use the diameter of a least-squares circle (unc.derive_circle_model@1), or declare the uncertainty from another source"
+            )
+        }));
+        if !self.into_metres.is_empty() {
+            let some: Vec<&str> = self.into_metres.iter().take(3).map(String::as_str).collect();
+            let more = if self.into_metres.len() > some.len() { " and others" } else { "" };
+            out.push(format!(
+                "{}{more}: the factor turns another unit into a length. If the size of the part is in this number, it does not follow the part, and the uncertainty holds for that one size only: use a product with the measured length (unc.op.product@1.0.0). A sensitivity or an error limit of the instrument has no size in it",
+                some.join(", ")
             ));
         }
         out
@@ -314,17 +334,28 @@ pub fn inputs_for(
             }
         }
     }
+    let fixed = fixed_lengths(model, &inputs);
     Ok(Inputs {
         result: own.id,
         characteristic: evaluated,
         binding: bound.id.clone(),
         model: model.digest(),
-        inputs,
         correlation_not_declared,
         part_unclear: part_unclear || parts.len() > 1,
         dof_unknown: model.inputs().iter().filter(|i| without_dof(i)).map(|i| i.id.clone()).collect(),
         correlated_shapes: correlated_shapes(model),
-        operators: model.operators().iter().filter_map(note).collect(),
+        operators: model
+            .operators()
+            .iter()
+            .filter_map(|op| note(op).or_else(|| length_inside(op, model, &fixed, &inputs)))
+            .collect(),
+        into_metres: model
+            .operators()
+            .iter()
+            .flat_map(|op| into_metres(op).map(|p| format!("{}.{}", op.id, p.name)))
+            .collect(),
+        form_missing: model.operators().iter().filter(|op| needs_form(op)).map(|op| op.id.clone()).collect(),
+        inputs,
     })
 }
 
@@ -357,6 +388,103 @@ fn note(op: &OperatorNode) -> Option<OperatorNote> {
         holds_size: known.holds_size,
         size,
         corrects_value: known.corrects_value,
+    })
+}
+
+/// Whether the result of the operator depends on the form of the part, which the model does not have.
+fn needs_form(op: &OperatorNode) -> bool {
+    is(op, Operator::FitCircle) && fid_kunc::contrib::circle::needs_form(&op.params)
+}
+
+/// Whether the operator is this one.
+fn is(op: &OperatorNode, which: Operator) -> bool {
+    Operator::find(&format!("{}@{}", op.algorithm_id, op.algorithm_version)) == Some(which)
+}
+
+/// The ports where a sum turns a value in another unit into metres, by its factor.
+fn into_metres(op: &OperatorNode) -> impl Iterator<Item = &InPort> {
+    let turns = is(op, Operator::Linear) && op.ports_out.iter().all(|p| p.unit == UnitCode::Metre);
+    op.ports_in.iter().filter(move |p| turns && p.unit != UnitCode::Metre)
+}
+
+/// The nodes that a length of the model reaches which stays as the model has it, with that input, whatever operators it
+/// goes through. One with the mean zero is a deviation and no length. A length can also be a number in another unit
+/// that a sum turns into metres, such as 25 with the factor 0.001.
+fn fixed_lengths<'a>(model: &'a UncertaintyModel, inputs: &[Input]) -> BTreeMap<&'a str, usize> {
+    let mut after: BTreeMap<&str, Vec<&Edge>> = BTreeMap::new();
+    let mut before: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for e in model.edges() {
+        after.entry(&e.from.node).or_default().push(e);
+        before.entry(&e.to.node).or_default().push(&e.from.node);
+    }
+    let operators: BTreeMap<&str, &OperatorNode> = model.operators().iter().map(|op| (op.id.as_str(), op)).collect();
+    // The lengths, and the other fixed values. What was reached before was followed before.
+    let (mut lengths, mut others) = (BTreeMap::new(), BTreeMap::new());
+    for (i, (node, input)) in model.inputs().iter().zip(inputs).enumerate() {
+        if input.measured.is_some() || input.mean == 0.0 {
+            continue;
+        }
+        let mut open = vec![(node.id.as_str(), node.unit == UnitCode::Metre)];
+        while let Some((node, length)) = open.pop() {
+            if (if length { &mut lengths } else { &mut others }).insert(node, i).is_some() {
+                continue;
+            }
+            for e in after.get(node).into_iter().flatten() {
+                let to = e.to.node.as_str();
+                let mut next = |length: bool| {
+                    if !(if length { &lengths } else { &others }).contains_key(to) {
+                        open.push((to, length));
+                    }
+                };
+                let Some(op) = operators.get(to).filter(|_| !length) else {
+                    if length {
+                        next(true);
+                    }
+                    continue;
+                };
+                if is(op, Operator::Linear) {
+                    next(into_metres(op).any(|p| p.name == e.to.port));
+                } else if is(op, Operator::Product) {
+                    // Fixed only if everything in it is.
+                    if before.get(to).into_iter().flatten().all(|n| others.contains_key(n)) {
+                        next(false);
+                    }
+                }
+            }
+        }
+    }
+    lengths
+}
+
+/// A product with a length of the model in it, such as `L alpha dT` with L as an input that stays as the model has it:
+/// made for one size like an operator that holds it as a parameter. It does not matter how the model is written:
+///
+/// - through which operators L goes into the product,
+/// - whether a measured length goes in with it: in `(L + d) alpha dT` with a measured deviation d it is still L that
+///   makes the size, however small or large L is. A small one gets no exception: a length that is added to the measured
+///   value as well makes the value of the model another one, which is held back anyway.
+///
+/// A product of one length alone is a factor and no size.
+fn length_inside(
+    op: &OperatorNode,
+    model: &UncertaintyModel,
+    fixed: &BTreeMap<&str, usize>,
+    inputs: &[Input],
+) -> Option<OperatorNote> {
+    if !is(op, Operator::Product) {
+        return None;
+    }
+    if ProductParams::from_json(&op.params).is_ok_and(|p| matches!(p.terms(), [only] if only.power == 1)) {
+        return None;
+    }
+    let mut sources = model.edges().iter().filter(|e| e.to.node == op.id).map(|e| e.from.node.as_str());
+    let input = sources.find_map(|node| inputs.get(*fixed.get(node)?))?;
+    Some(OperatorNote {
+        id: op.id.clone(),
+        algorithm: format!("{}@{}", op.algorithm_id, op.algorithm_version),
+        holds_size: true,
+        size: Some((input.id.clone(), input.mean)),
+        corrects_value: false,
     })
 }
 

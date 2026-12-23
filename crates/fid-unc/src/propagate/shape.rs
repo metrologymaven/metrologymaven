@@ -10,6 +10,11 @@
 //! `6 sqrt(r / 2)`. At the limit of `linear_adequate`, 0.01, that is 0.42, and U = 2 u is a tenth too small on one
 //! side.
 //!
+//! **The mean moves as well.** For `x + s_1 x_1^2 + ... + s_n x_n^2` it moves by `s_1 + ... + s_n`, all to one side,
+//! while the variance changes by `2 (s_1^2 + ... + s_n^2) = r`. So the shift is up to `sqrt(n r / 2)`: many small terms
+//! that nothing shows one by one can move the interval by more than the tolerance. For fourth powers it is less, so the
+//! same limit holds [unverified for other functions].
+//!
 //! It only chooses a method and is in no result. For one rectangle it gives 0.08 where 0.31 is true, so it is a sign
 //! and no measure of the error [unverified for other shapes]. Nothing cancels, because the higher terms, which are left
 //! out, do not: a rectangle and a t distribution can have an excess of zero together.
@@ -57,6 +62,7 @@ pub(super) fn off_normal(model: &UncertaintyModel, parts: &[f64], u_c: f64, curv
     if no_trials {
         return 0.0;
     }
+    let shift = (model.inputs().len() as f64 * curved / 2.0).sqrt();
     let (mut skew, mut excess) = (leaning, 0.0);
     for (input, part) in model.inputs().iter().zip(parts) {
         let share = (part / u_c).abs();
@@ -67,7 +73,7 @@ pub(super) fn off_normal(model: &UncertaintyModel, parts: &[f64], u_c: f64, curv
             excess += share * share * share * share * if e > 0.0 { OF_LONG_TAILS * e } else { -OF_EXCESS * e };
         }
     }
-    OF_SKEW * skew + excess
+    OF_SKEW * skew + excess + shift
 }
 
 #[cfg(test)]

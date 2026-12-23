@@ -130,6 +130,7 @@ fn an_instrument_model_is_imported_shown_after_reopening_and_undone() {
     let arm = arm.unwrap_or_else(|| "im:arm-example@1.0.0".into());
     let (code, why) = refused(ask(&mut t, "unc.show_instrument_model@1", &[("id", &arm)]));
     assert_eq!(code, ErrorCode::NotFound, "{why}");
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -152,6 +153,7 @@ fn a_model_file_comes_only_from_an_approved_root() {
         assert!(!why.contains(&raw), "{why}");
     }
     assert_eq!(journal_headers(&base.join("p")).len(), before);
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -360,11 +362,12 @@ fn an_instrument_model_is_derived_from_a_datasheet() {
     let bind = obj(&[("model", CValue::Str(text(&made, "model"))), ("project", CValue::Bool(true))]);
     done(send(&mut t, "unc.bind_instrument_model@1", bind), &Outcome::Committed);
     assert_eq!(refused(derive(&mut t, "example", "datasheet_example.json")).0, ErrorCode::NotFound);
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 
 /// `UNC.MODEL.BIND` on a real project: a stored model, a result of the characteristic it names, the
-/// binding, and the adoption a person gives. The model is a script's, so it is a proposal.
+/// binding, and its adoption, which is a record and nothing waits for.
 #[test]
 fn a_stored_model_is_bound_to_a_characteristic_and_adopted() {
     let base = project("unc-bind-model", &[MODEL_FILE]);
@@ -394,10 +397,9 @@ fn a_stored_model_is_bound_to_a_characteristic_and_adopted() {
     let whole = [&inputs[..], &["tilt:model"]].concat();
     let bound = done(bind(&mut t, &whole), &Outcome::Committed);
     assert_eq!(text(&bound, "model_digest"), text(&stored, "digest"));
-    assert!(matches!(&bound, CValue::Obj(o) if o["model_releasable"] == CValue::Bool(false)), "{bound:?}");
+    assert_eq!((text(&bound, "author_kind"), text(&bound, "model_author_kind")), ("script".into(), "script".into()));
     let exact = format!("um:bore-ls@1.0.0#{}", text(&stored, "digest"));
-    let (code, why) = refused(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]));
-    assert_eq!(code, ErrorCode::PolicyRefused, "{why}");
+    done(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]), &Outcome::Committed);
     drop(t);
 
     // A person, in a session of their own. The binding came back from the journal.
@@ -409,9 +411,9 @@ fn a_stored_model_is_bound_to_a_characteristic_and_adopted() {
     let mut t = tracker(h.into_transport());
     let (_, why) = refused(bind(&mut t, &whole));
     assert!(why.contains("binding_unchanged"), "{why}");
-    done(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]), &Outcome::Committed);
     let (_, why) = refused(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]));
     assert!(why.contains("not_a_proposal"), "{why}");
+    drop(t);
     std::fs::remove_dir_all(base).unwrap();
 }
 

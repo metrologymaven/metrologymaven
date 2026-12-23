@@ -3,6 +3,7 @@
 //!
 //! - [`Determinism`] and [`SideEffect`]: the closed classes of CONSTITUTION §4 and §3;
 //! - [`PrincipalKind`]: the six principal kinds a bus session runs as (CORE.BUS.PRIN);
+//! - [`is_principal_id`]: which texts can be the ID of a principal, a SID of Windows among them;
 //! - [`Digest`]: `sha256:` followed by 64 lowercase hex digits;
 //! - [`CommandName`] and [`CommandId`]: registry command IDs `name@major` (CONSTITUTION §3);
 //! - [`text`]: the code points untrusted display text may not hold (one table for the bus and
@@ -18,6 +19,7 @@ mod class;
 mod command;
 mod digest;
 mod error;
+mod principal;
 mod reason;
 pub mod text;
 mod untrusted;
@@ -26,5 +28,6 @@ pub use class::{Determinism, PrincipalKind, SideEffect};
 pub use command::{CommandId, CommandName};
 pub use digest::Digest;
 pub use error::TypesError;
+pub use principal::{is_principal_id, MAX_PRINCIPAL_ID_BYTES};
 pub use reason::{reason_text, REASONS, UNKNOWN_REASON};
 pub use untrusted::Untrusted;

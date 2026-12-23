@@ -1,5 +1,7 @@
 //! `view.set_visibility@1` on the 16 entities of `fixtures/viz/scene-doc-small` (`VIZ.VIEW.VISIB.CMD`).
 //! The project bus, the command line and the application are tested in `fid-compose` and `fid-desktop`.
+// `fid_view::edit` is on the bus, which is not built for WebAssembly.
+#![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use fid_bus::handler::Event;
 use fid_canon::CValue as V;

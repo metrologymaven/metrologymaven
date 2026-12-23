@@ -556,9 +556,15 @@ fn ac4_project_at_a_1024_character_path() {
         lock.write_file(Area::Blobs, &[hex("ab")], &hex(&digest), b"long path blob").unwrap();
         lock.write_file(Area::Tmp, &[], &hex("0123"), b"tmp").unwrap();
         assert_eq!(loc.read_file(Area::Blobs, &[hex("ab")], &hex(&digest), 1024).unwrap(), b"long path blob");
-        // A database for the layout, which does not read it: SQLite does not take a path of this length.
-        std::fs::write(root.join("project.db"), b"content").unwrap();
     }
+    // A database for the layout, which does not read it: SQLite does not take a path of this length, and macOS
+    // takes none in a call either. So it is written while a folder further up has a short name.
+    let top = root.strip_prefix(&t.0).unwrap().components().next().unwrap();
+    let (long, short) = (t.0.join(top), t.0.join("s"));
+    std::fs::rename(&long, &short).unwrap();
+    let file = short.join(root.strip_prefix(&long).unwrap()).join("project.db");
+    std::fs::write(file, b"content").unwrap();
+    std::fs::rename(&short, &long).unwrap();
     let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
     let lock = lock.unwrap();
     assert!(lock.warnings().is_empty());
@@ -978,7 +984,7 @@ fn junctioned_area_is_refused() {
     std::fs::write(outside.join("ab"), b"outside").unwrap();
     let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
     let lock = lock.unwrap();
-    std::fs::remove_dir(root.join("blobs")).unwrap();
+    std::fs::remove_dir_all(root.join("blobs")).unwrap();
     junction(&root.join("blobs"), &outside);
     let err = lock.write_file(Area::Blobs, &[], &hex("cd"), b"x").unwrap_err();
     assert_eq!(err.code(), "symlink_refused", "{err:?}");

@@ -15,7 +15,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REG = "registry+https://github.com/rust-lang/crates.io-index"
-TEXT = "Copyright (c) 2020 The numbers authors\n\nPermission is granted for the purposes of this fixture.\n"
+# As long as a short real licence; a shorter file only points to one.
+TEXT = "Copyright (c) 2020 The numbers authors\n\n" + "Permission is granted for the purposes of this fixture.\n" * 9
 
 # name -> (version, licence, repository, kind, normal and build dependencies); licence None: the project's
 CRATES = {

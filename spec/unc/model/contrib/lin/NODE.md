@@ -70,7 +70,7 @@ The operator `unc.op.linear@1.0.0`, `y = c_1 x_1 + ... + c_n x_n`. It joins a me
 
 ## Open questions
 
-- **The factors are fixed numbers.** A sensitivity that depends on the size of the part, such as an expansion per kelvin, holds for one size only. The table says that the operator holds no size, because it cannot know what a factor stands for. A model author has to use `unc.contrib.thermal@1.0.0` or make a model for each size [the consequence is not visible in a result].
+- **The factors are fixed numbers.** A sensitivity that depends on the size of the part, such as an expansion per kelvin, holds for one size only. The table says that the operator holds no size, because it cannot know what a factor stands for. A model author has to use `unc.contrib.thermal@1.0.0` or a product with the measured length (`UNC.MODEL.CONTRIB.PROD`), or make a model for each size. Where a factor turns another unit into metres, the `advice` of the answer says so. No mark holds the result back, because such a factor can be a true sensitivity of the instrument.
 
 ## Children
 
