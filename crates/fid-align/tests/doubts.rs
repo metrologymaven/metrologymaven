@@ -919,68 +919,49 @@ fn how_far_a_sheet_can_slide_is_said() {
     assert_eq!(slides(1e-5).0, "few_points_hold");
 }
 
-/// A curved panel of 1.2 m, scanned in lines from one side, with some points at its rim. Its mesh is coarse for the curve,
-/// so the fit goes along the panel by more than a millimetre. It has to warn, and not only to note it.
-#[test]
-fn a_curved_panel_that_can_move_along_itself_says_so() {
-    let (off, said) = curved_panel(16);
-    assert!(off > 1e-3, "off by {off}");
-    let (code, text) = said.iter().find(|(code, _)| !is_note(code)).expect("a warning");
-    assert!(code == "can_slide" && text.contains("The scan does not fix") && !text.contains(" mm"), "{said:?}");
+/// How high a panel of 1.2 by 0.8 m with a crease lies.
+fn height(x: f64, y: f64) -> f64 {
+    0.09 * (1.0 - ((x - 0.56) / 0.7).powi(2)) * (1.0 - 0.5 * ((y - 0.42) / 0.5).powi(2))
+        + 0.006 * ((y - 0.3 - 0.1 * x) / 0.025).tanh()
 }
 
-/// How far the fit of that panel is off with a mesh of `n` by `n` places, and its doubts, each with its text.
-fn curved_panel(n: usize) -> (f64, Vec<(String, String)>) {
-    let height = |x: f64, y: f64| {
-        0.09 * (1.0 - ((x - 0.56) / 0.7).powi(2)) * (1.0 - 0.5 * ((y - 0.42) / 0.5).powi(2))
-            + 0.006 * ((y - 0.3 - 0.1 * x) / 0.025).tanh()
+/// That panel, 1.2 mm thick, as a mesh of `n` by `n` places.
+fn panel(n: usize) -> Surface {
+    let side = |low: f64| {
+        (0..=n * n + 2 * n).map(move |i| {
+            let (x, y) = (1.2 * (i % (n + 1)) as f64 / n as f64, 0.8 * (i / (n + 1)) as f64 / n as f64);
+            [x, y, height(x, y) - low]
+        })
     };
-    let panel = || {
-        let side = |low: f64| {
-            (0..=n * n + 2 * n).map(move |i| {
-                let (x, y) = (1.2 * (i % (n + 1)) as f64 / n as f64, 0.8 * (i / (n + 1)) as f64 / n as f64);
-                [x, y, height(x, y) - low]
-            })
-        };
-        let v: Vec<P3> = side(0.0).chain(side(0.0012)).collect();
-        let (row, under) = (n as u64 + 1, (n as u64 + 1).pow(2));
-        let mut f = Vec::new();
-        for (i, j) in (0..n as u64).flat_map(|j| (0..n as u64).map(move |i| (i, j))) {
-            let (a, b, c, d) = (j * row + i, j * row + i + 1, (j + 1) * row + i + 1, (j + 1) * row + i);
-            f.extend([[a, b, c], [a, c, d], [a + under, c + under, b + under], [a + under, d + under, c + under]]);
-        }
-        let mut wall = |a: u64, b: u64| f.extend([[b, a, a + under], [b, a + under, b + under]]);
-        let last = n as u64 * row;
-        for k in 0..n as u64 {
-            wall(k, k + 1);
-            wall(last + k + 1, last + k);
-            wall((k + 1) * row, k * row);
-            wall(k * row + n as u64, (k + 1) * row + n as u64);
-        }
-        surface(&v, &f)
-    };
-    let mut c = Cursor::new(Address { seed: 45, stream: 9 }, 0);
-    let mut seen: Vec<P3> = Vec::new();
-    for line in 0..40 {
-        for _ in 0..90 {
-            let (x, y) = (0.015 + 0.03 * f64::from(line), 0.8 * c.uniform_f64());
-            seen.push([x, y, height(x, y) + 5e-5 * (2.0 * c.uniform_f64() - 1.0)]);
-        }
+    let v: Vec<P3> = side(0.0).chain(side(0.0012)).collect();
+    let (row, under) = (n as u64 + 1, (n as u64 + 1).pow(2));
+    let mut f = Vec::new();
+    for (i, j) in (0..n as u64).flat_map(|j| (0..n as u64).map(move |i| (i, j))) {
+        let (a, b, c, d) = (j * row + i, j * row + i + 1, (j + 1) * row + i + 1, (j + 1) * row + i);
+        f.extend([[a, b, c], [a, c, d], [a + under, c + under, b + under], [a + under, d + under, c + under]]);
     }
-    // Some points at its rim, on the thickness of the sheet.
-    for k in 0..24 {
-        let (at, low) = (c.uniform_f64(), 0.0012 * c.uniform_f64());
-        let (x, y) = [(0.0, 0.8 * at), (1.2, 0.8 * at), (1.2 * at, 0.0), (1.2 * at, 0.8)][k % 4];
-        seen.push([x, y, height(x, y) - low]);
+    let mut wall = |a: u64, b: u64| f.extend([[b, a, a + under], [b, a + under, b + under]]);
+    let last = n as u64 * row;
+    for k in 0..n as u64 {
+        wall(k, k + 1);
+        wall(last + k + 1, last + k);
+        wall((k + 1) * row, k * row);
+        wall(k * row + n as u64, (k + 1) * row + n as u64);
     }
+    surface(&v, &f)
+}
+
+/// The case of the review of 2026-12-23: a scan in lines of that panel, made by its script. The fit is 1.2 mm off along the
+/// panel, by a turn together with a shift, and once only noted it.
+#[test]
+fn the_panel_that_slid_in_the_review_is_a_warning() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/aln/parts/scan-panel.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    let mm: Vec<f64> = text.split_whitespace().skip(1).map(|x| x.parse().unwrap()).collect();
+    let seen: Vec<P3> = mm.chunks_exact(3).map(|p| [p[0] / 1e3, p[1] / 1e3, p[2] / 1e3]).collect();
+    assert_eq!(seen.len(), 3712);
     let mut w = Workspace::default();
-    let made = run(&mut w, BESTFIT_CMD, 0x10, "", &project(panel(), &seen));
-    assert_eq!(string(&made, "status"), "ok");
-    let pose = fid_align::compose_to_root(&w.model, key(0x10)).unwrap();
-    let off = |p: &P3| {
-        let q = pose.apply_point(p).unwrap();
-        (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>().sqrt()
-    };
-    let said = list(&made, "doubts").iter().map(|d| (string(d, "code").to_owned(), string(d, "text").to_owned()));
-    (seen.iter().map(off).fold(0.0, f64::max), said.collect())
+    let made = run(&mut w, BESTFIT_CMD, 0x10, "", &project(panel(100), &seen));
+    assert_eq!((string(&made, "status"), codes(&made)), ("ok", vec!["can_slide"]), "{made:?}");
+    assert_eq!(w.stamp(key(0x10)).unwrap().warnings(), ["can_slide"]);
 }
