@@ -105,9 +105,8 @@
 use core::fmt;
 
 use fid_geo_nurbs::{
-    curve_geometry, surface_curvature, AnalyticCurve, AnalyticError, AnalyticSurface, Circle, Cone, Curvature, Curve,
-    CurveDerivs, Cylinder, EvalError, Line, NurbsCurve, NurbsSurface, Placement, Plane, Sphere, Surface, SurfaceDerivs,
-    Torus,
+    curve_geometry, AnalyticCurve, AnalyticError, AnalyticSurface, Circle, Cone, Curvature, Curve, CurveDerivs,
+    Cylinder, EvalError, Line, NurbsCurve, NurbsSurface, Placement, Plane, Sphere, Surface, SurfaceDerivs, Torus,
 };
 
 use super::direct::{map_edge, map_face, DirectError};
@@ -729,12 +728,7 @@ fn centre_sample(grid: &[GridSample], n: u32) -> Option<(usize, usize)> {
 }
 
 fn curvature_of(d: &SurfaceDerivs) -> Option<Curvature> {
-    match (d.su, d.sv, d.suu, d.suv, d.svv) {
-        (Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) => {
-            surface_curvature(su, sv, suu, suv, svv).ok().flatten()
-        }
-        _ => None,
-    }
+    d.curvature().ok().flatten()
 }
 
 /// `(small |k|, its direction, large |k|, its direction, tie)`.

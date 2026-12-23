@@ -95,7 +95,7 @@ Evaluates B-spline and NURBS curves and surfaces at a parameter: position, first
 
 ## Open questions
 
-- None.
+- **REQ-003 and rounding (2026-12-22).** At a pole of a rational surface `S_u` is zero in exact arithmetic, but in binary64 it is rounding noise of some 1e-16 of the control net. The relative test of REQ-003 passes such noise and returned a unit normal of random direction. The evaluator now also returns `Degenerate` when `S_u x S_v` is no larger than a bound on its own rounding error. REQ-003 should say so. The tangent of a rational curve at coincident control points has the same weakness and is not corrected yet.
 
 ## Children
 

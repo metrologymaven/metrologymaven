@@ -420,7 +420,10 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     env.result = Some(parse(br#"{"doubts":["not\u001b parallel"],"warnings":["w"]}"#).unwrap());
     assert!(render_human(&env).ends_with("\nwarning: w\ndoubt: not\u{fffd} parallel\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
-    assert_eq!(render_human(&env).lines().count(), 2);
+    assert!(render_human(&env).ends_with("\noutcome: succeeded\n"));
+    let coded = br#"{"warnings":[{"code":"notice","detail":{"text":"not certified","truncated":false}}]}"#;
+    env.result = Some(parse(coded).unwrap());
+    assert!(render_human(&env).ends_with("\nwarning: notice: not certified\n"));
 }
 
 /// Lines that a command made for a person stand on lines of their own, and forge no others.

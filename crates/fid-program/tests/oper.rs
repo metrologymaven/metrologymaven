@@ -256,7 +256,7 @@ fn oracle_invalid_descriptors() {
             n += 1;
         }
     }
-    assert_eq!(n, 32);
+    assert_eq!(n, 36);
 }
 
 /// Every answer case gives exactly the oracle's result.

@@ -97,10 +97,15 @@ pub(crate) fn planned(
 }
 
 pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> {
+    rows_in(tree, view, None)
+}
+
+/// [`rows`], of one stage only if `only` names one: what is wrong in another stage is not its business.
+fn rows_in(tree: &Tree, view: &dyn StateView, only: Option<&Uuid>) -> Result<Rows, BusError> {
     let mut rows = Rows::new();
     for id in tree.tree_order() {
         let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcribed_result") else { continue };
-        for (stage, slot) in element.slots() {
+        for (stage, slot) in element.slots().iter().filter(|(s, _)| only.is_none_or(|o| o == *s)) {
             let Some(digest) = slot.digest else { continue };
             let result = fields(payload(view, &digest)?)?;
             let value = fields(get(result, "value")?)?;
@@ -142,6 +147,29 @@ pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> 
     }
     Ok(rows)
 }
+/// The results of `stage`, for whoever shows them ([`fid_run::play::results`]).
+pub(crate) fn measured(
+    tree: &Tree,
+    view: &dyn StateView,
+    stage: &Uuid,
+) -> Result<Vec<fid_run::play::results::Measured>, BusError> {
+    let one = |r: ResultRow| {
+        let get = |f: Field| r.get(f).map(str::to_owned);
+        fid_run::play::results::Measured {
+            characteristic: get(Field::CharacteristicId).unwrap_or_default(),
+            name: get(Field::CharacteristicName),
+            part: get(Field::PartId),
+            value: get(Field::Actual).unwrap_or_default(),
+            unit: get(Field::Unit),
+            lower_limit: get(Field::LowerLimit),
+            upper_limit: get(Field::UpperLimit),
+            reported_outcome: get(Field::Status),
+            source_software: get(Field::SourceSoftware),
+        }
+    };
+    Ok(rows_in(tree, view, Some(stage))?.remove(stage).unwrap_or_default().into_iter().map(one).collect())
+}
+
 pub(super) fn stages<'a>(
     namespace: Uuid,
     tree: &'a Tree,

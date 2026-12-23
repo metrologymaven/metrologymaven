@@ -22,7 +22,7 @@ use fid_project::{
     stage_list_id, ElementTypeRegistry, TreeError, TreeEvent, Uuid, ACTIVE_STAGE_SET, ELEMENT_SLOT_SET, STAGE_ADDED,
 };
 use fid_run::bus::RUN_STAGE_OPENED;
-use fid_run::{run_stage, RunRecord};
+use fid_run::{run_stage, RunRecord, RUN_STARTED};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
@@ -111,6 +111,27 @@ pub(crate) const SHAREABLE: &[&str] = &[
     "feature.sphere",
     "geo.mesh",
 ];
+
+/// The program run whose branch a state is on, and the stage where its results are.
+pub(crate) struct OwnRun {
+    pub stage: Uuid,
+    pub record: RunRecord,
+    /// How many events of the project the run found when it started: the others are its own.
+    pub before: usize,
+}
+
+/// The run whose branch the state `view` is on, or `None` on every other branch. What came into the
+/// project before is another part's, so a command that collects shows on this branch the run's own.
+pub(crate) fn own_run(view: &dyn StateView, namespace: Uuid) -> Result<Option<OwnRun>, BusError> {
+    // On no other branch is there such an event: the first entry of the run's own has it.
+    let events = view.project_events();
+    let Some(before) = events.iter().rposition(|(_, e)| e.type_id().as_str() == RUN_STARTED) else { return Ok(None) };
+    let record = events.get(before).and_then(|(_, e)| member(e.body(), "record"));
+    let record = RunRecord::from_value(record.ok_or_else(|| invariant("a run has no record"))?);
+    let record = record.map_err(|e| invariant(&format!("run record: {e}")))?;
+    let stage = Uuid::parse(&run_stage(namespace, record.run_id())).map_err(|_| invariant("the stage of a run"))?;
+    Ok(Some(OwnRun { stage, record, before }))
+}
 
 /// The event that opens the stage of `record`'s run at the state `view`.
 pub(crate) fn open(

@@ -149,6 +149,7 @@ impl<'a> Transcribed<'a> {
         tree: &'a fid_project::Tree,
         view: &'a dyn StateView,
         ctx: &'a HandlerCtx,
+        namespace: Uuid,
     ) -> Result<Transcribed<'a>, BusError> {
         let mut out = Transcribed {
             rows: Vec::new(),
@@ -164,9 +165,11 @@ impl<'a> Transcribed<'a> {
             ctx,
         };
         let active = tree.active_stage();
+        // In a program run only its own results are there: an ID never finds one of the recorded part.
+        let own = crate::run_stage::own_run(view, namespace)?.map(|run| run.stage);
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == TRANSCRIBED) else { continue };
-            for (stage, slot) in element.slots() {
+            for (stage, slot) in element.slots().iter().filter(|(stage, _)| own.is_none_or(|own| own == **stage)) {
                 let Some(digest) = slot.digest else { continue };
                 // The data of a removed stage stays in the project, but it is no result any more.
                 let live = out.plans.get(stage).copied();
@@ -283,6 +286,18 @@ impl<'a> Transcribed<'a> {
         rows.into_iter().flatten().filter_map(|i| self.rows.get(*i)).collect()
     }
 
+    /// The rows with this ID in every plan.
+    fn rows_of(&self, id: &str) -> impl Iterator<Item = &Row<'a>> {
+        self.by_id.get(id).into_iter().flat_map(|p| p.values()).flatten().filter_map(|i| self.rows.get(*i))
+    }
+
+    /// Whether a result of this stage is stored with this digest.
+    fn is_stored(&self, stage: Uuid, id: &str, digest: &Digest) -> bool {
+        let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
+        let rows = place.map(|p| self.rows_at(&self.by_id, p)).unwrap_or_default();
+        rows.iter().any(|r| r.stage == stage && r.digest == *digest)
+    }
+
     fn quantity(&self, row: &Row<'_>) -> Option<Quantity> {
         text(row.body, &["value", "unit"]).and_then(|u| Quantity::of_unit(u, self.catalogue))
     }
@@ -300,23 +315,34 @@ impl<'a> Transcribed<'a> {
         &self,
         row: &Row<'_>,
     ) -> Result<(Option<UncertaintyStatement>, Vec<UncertaintyStatement>), ResultsError> {
-        let is_stored = |id: &str, digest: &Digest| {
-            let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
-            let rows = place.map(|p| self.rows_at(&self.by_id, p)).unwrap_or_default();
-            rows.iter().any(|r| r.stage == row.stage && r.digest == *digest)
-        };
+        let is_stored = |id: &str, digest: &Digest| self.is_stored(row.stage, id, digest);
         let (id, measurement) = (wide(&row.plan, row.id), row.stage.to_string());
+        let mut earlier = self.attached_elsewhere(row)?;
         match self.attached.of(&id, &measurement, &is_stored) {
             Err(why) => Err(ResultsError::Host(format!("the uncertainty attached to {}: {why}", row.id))),
             Ok(Some(attached)) => {
                 // One of the file that cannot be read is no reason to withhold what is in force.
-                let mut earlier: Vec<_> = self.statement(row).ok().flatten().into_iter().collect();
+                earlier.extend(self.statement(row).ok().flatten());
                 let history = self.attached.history(&id, &measurement, &is_stored);
                 earlier.extend(history.into_iter().filter(|s| s != attached));
                 Ok((Some(attached.clone()), earlier))
             }
-            Ok(None) => Ok((self.statement(row)?, Vec::new())),
+            Ok(None) => Ok((self.statement(row)?, earlier)),
         }
+    }
+
+    /// What was attached to the same measurement in another stage: the same file, imported there again (D-118).
+    fn attached_elsewhere(&self, row: &Row<'_>) -> Result<Vec<UncertaintyStatement>, ResultsError> {
+        let measured = Self::measured(row)?;
+        let mut out = Vec::new();
+        for other in self.rows_of(row.id).filter(|r| r.stage != row.stage) {
+            if Self::measured(other)? != measured {
+                continue;
+            }
+            let is_stored = |id: &str, digest: &Digest| self.is_stored(other.stage, id, digest);
+            out.extend(self.attached.history(&wide(&other.plan, other.id), &other.stage.to_string(), &is_stored));
+        }
+        Ok(out)
     }
 
     /// The statement that came with a result.
@@ -770,6 +796,7 @@ struct Adapter {
     tree: Option<TreeSnapshot>,
     inspection: Arc<crate::inspection::Inputs>,
     working: String,
+    namespace: Uuid,
     run: Run,
 }
 
@@ -785,7 +812,7 @@ impl Adapter {
             return Err(HandlerError::Cancelled);
         }
         let tree = self.tree.as_ref().ok_or_else(|| not_now("no project tree"))?(view)?;
-        let results = Transcribed::read(tree.tree(), view, ctx)?;
+        let results = Transcribed::read(tree.tree(), view, ctx, self.namespace)?;
         let call = Call {
             id: &self.id,
             view,
@@ -979,6 +1006,7 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
             tree: parts.tree.clone(),
             inspection: Arc::clone(&parts.free.inspection),
             working: parts.branch.clone(),
+            namespace: parts.namespace,
             run,
         };
         set.register(def, Box::new(adapter))?;
