@@ -45,6 +45,7 @@ mod quality_io;
 mod reads;
 mod refdata;
 mod reporting;
+mod requests;
 mod run_stage;
 mod runs;
 pub mod scan;

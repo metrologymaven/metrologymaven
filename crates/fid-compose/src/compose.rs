@@ -750,6 +750,10 @@ impl Composition {
             initial: Arc::clone(&self.free.viewport),
             namespace: open.namespace,
         }));
+        if open.journal.is_some() {
+            let entries = Arc::clone(&open.history) as Arc<dyn fid_inbox::EntrySource>;
+            bus.register_hook(Arc::new(crate::requests::Answers(entries)));
+        }
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
         // An agent that asks for one of these files a request, and a person should not find some that cannot work.
         bus.set_decision_state(Arc::clone(&state) as Arc<dyn DecisionState>);

@@ -295,6 +295,95 @@
    "target": "result"
   },
   {
+   "case": "list_result_with_params",
+   "command": "request.list_requests@1",
+   "document": {
+    "requests": [
+     {
+      "command": "align.run_321@1",
+      "filed_at_head": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "params": {
+       "untrusted": {
+        "name": "x"
+       }
+      },
+      "params_commitment": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "requester": {
+       "id": "agent-1",
+       "kind": "agent"
+      },
+      "seq": 1,
+      "state": "pending"
+     }
+    ]
+   },
+   "expect": {
+    "outcome": "ok"
+   },
+   "target": "result"
+  },
+  {
+   "case": "list_result_params_unmarked",
+   "command": "request.list_requests@1",
+   "document": {
+    "requests": [
+     {
+      "command": "align.run_321@1",
+      "filed_at_head": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "params": {
+       "name": "x"
+      },
+      "params_commitment": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "requester": {
+       "id": "agent-1",
+       "kind": "agent"
+      },
+      "seq": 1,
+      "state": "pending"
+     }
+    ]
+   },
+   "expect": {
+    "code": "validation",
+    "keyword": "required",
+    "outcome": "error",
+    "pointer": "/requests/0/params",
+    "reason": "schema"
+   },
+   "target": "result"
+  },
+  {
+   "case": "list_result_params_text",
+   "command": "request.list_requests@1",
+   "document": {
+    "requests": [
+     {
+      "command": "align.run_321@1",
+      "filed_at_head": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "params": "x",
+      "params_commitment": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "request": "0190a1b2-c3d4-7e5f-8a6b-7c8d9e0f1a2b",
+      "requester": {
+       "id": "agent-1",
+       "kind": "agent"
+      },
+      "seq": 1,
+      "state": "pending"
+     }
+    ]
+   },
+   "expect": {
+    "code": "validation",
+    "keyword": "type",
+    "outcome": "error",
+    "pointer": "/requests/0/params",
+    "reason": "schema"
+   },
+   "target": "result"
+  },
+  {
    "case": "withdraw_ok",
    "command": "request.withdraw_request@1",
    "document": {
@@ -731,6 +820,19 @@
          "description": "Branch head when the request was filed.",
          "pattern": "^sha256:[0-9a-f]{64}$",
          "type": "string"
+        },
+        "params": {
+         "additionalProperties": false,
+         "properties": {
+          "untrusted": {
+           "description": "What the command is to be called with, as the requester gave it.",
+           "type": "object"
+          }
+         },
+         "required": [
+          "untrusted"
+         ],
+         "type": "object"
         },
         "params_commitment": {
          "description": "Digest of the request's canonical parameters.",

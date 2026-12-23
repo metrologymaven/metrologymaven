@@ -1326,6 +1326,19 @@ fn record_schema() -> CValue {
             ("seq", obj([("type", text("integer")), ("minimum", CValue::Num(1.0))])),
             ("command", obj([("type", text("string")), ("pattern", text(CommandId::PATTERN))])),
             ("params_commitment", digest_schema("Digest of the request's canonical parameters.")),
+            (
+                "params",
+                object(
+                    &["untrusted"],
+                    obj([(
+                        "untrusted",
+                        obj([
+                            ("type", text("object")),
+                            ("description", text("What the command is to be called with, as the requester gave it.")),
+                        ]),
+                    )]),
+                ),
+            ),
             ("requester", principal_schema("Who filed the request.")),
             ("filed_at_head", digest_schema("Branch head when the request was filed.")),
             ("state", state_schema()),
@@ -1408,8 +1421,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         Spec {
             name: LIST_REQUESTS,
             title: "List pending requests",
-            description: "Lists the requests that were left for somebody to decide, by filing sequence, optionally \
-                          only those in one state.",
+            description: "Lists the requests that were left for somebody to decide, in the order in which they were \
+                          filed, optionally only those in one state. To do what one asks for, run its command \
+                          with its parameters, then withdraw the request.",
             params: example(object(&[], obj([("state", state_param())])), obj([("state", text("pending"))])),
             result: object(
                 &["requests"],
