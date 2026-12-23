@@ -266,7 +266,8 @@ def half(axis, centre):
 
 # The motions, besides none, that map a part exactly onto itself. The plain shaft is handled in judge.py: any turn.
 SYMMETRIES = dict(shaft_hole=[half(0, [0, 0, 0])], groove_sym=[half(2, [60, 40, 0])], ringseg=[half(0, [0, 0, 15])],
-                  perforated=[half(0, [0, 50, 1.5])], nearsquare=[half(k, [50, 49.5, 4]) for k in range(3)])
+                  perforated=[half(0, [0, 50, 1.5])], nearsquare=[half(k, [50, 49.5, 4]) for k in range(3)],
+                  knob=[half(0, [0, 0, 9])])
 # Turns (axis, degrees) and shifts (axis, mm) after which a part nearly fits. All of them are wrong places.
 TURNS = dict(blk_hole=[(0, 180), (1, 180), (2, 180)], blk_chamfer=[(0, 180), (1, 180), (2, 180)], flange=[(2, 60), (2, 120), (2, 180)],
              gear=[(2, 18), (2, 90), (2, 180)], nearsquare=[(2, 90)], perforated=[(2, 180)], groove_off=[(2, 180)],
