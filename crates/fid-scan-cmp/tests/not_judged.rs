@@ -180,7 +180,7 @@ fn a_lost_point_is_named_and_the_others_are_compared() {
     points[30] = lost;
     assert_eq!(field(&set, &points).unwrap().not_judged(), [(7, WHY), (30, WHY)]);
     points.pop();
-    let refused = DevError::Field(FieldError::NotJudged { count: 2, compared: 39, first: 7 });
+    let refused = DevError::Field(FieldError::NotJudged { count: 2, compared: 39, first: 7, why: WHY });
     assert_eq!(field(&set, &points), Err(refused));
     assert_eq!(field(&set, &[lost]).unwrap().not_judged(), [(0, WHY)]);
 }
@@ -221,7 +221,12 @@ fn too_many_lost_points_end_the_comparison_early() {
     for threads in [1, 2, 5] {
         for block in [64, 1024] {
             // One in 20 is reached in the fourth part of 1,000 points.
-            let refused = DevError::Field(FieldError::NotJudged { count: 1333, compared: 20_000, first: 1 });
+            let refused = DevError::Field(FieldError::NotJudged {
+                count: 1333,
+                compared: 20_000,
+                first: 1,
+                why: Unanswered::EdgeOffFace,
+            });
             assert_eq!(field_with(&set, &points, &BatchConfig { threads, block }), Err(refused));
         }
     }

@@ -362,7 +362,7 @@ impl<'a> Site<'a> {
             .map_err(cmp)
     }
     /// Whether a point of the nominal is one of that face and not one behind it.
-    /// `None` where the search did not come to an end.
+    /// `None` where the search has no answer.
     fn is_face(&self, foot: V3, normal: V3) -> Result<Option<bool>> {
         let (beside, up) = self.seen(foot);
         if dot(normal, self.probe.direction) < self.least || up.abs() > self.probe.search_radius {
@@ -416,7 +416,7 @@ impl<'a> Site<'a> {
                     Some(true) => return Ok((n.foot, Of::Face(d, out))),
                     Some(false) => {}
                     // It may be one of the face, and outside the limits: never one of another face.
-                    None => return Ok((at, Of::Nothing(off))),
+                    None => return Ok((at, Of::NoAnswer)),
                 }
             }
         }
@@ -427,7 +427,7 @@ impl<'a> Site<'a> {
                 && match self.face(beside, self.probe.search_radius)? {
                     Crossing::At(t) => (height - t).abs() > near && off > BESIDE * (height - t).abs(),
                     Crossing::Nothing => false,
-                    Crossing::Unknown => true,
+                    Crossing::Unknown => return Ok((at, Of::NoAnswer)),
                 };
             return Ok((at, if astray { Of::Nothing(off) } else { Of::Another }));
         }
@@ -437,7 +437,7 @@ impl<'a> Site<'a> {
         let below = match self.face(beside, self.probe.search_radius)? {
             Crossing::At(t) => height < t,
             Crossing::Nothing => true,
-            Crossing::Unknown => false,
+            Crossing::Unknown => return Ok((at, Of::NoAnswer)),
         };
         Ok((at, if d > 0. && below { Of::Behind(d) } else { Of::Nothing(off) }))
     }
@@ -732,7 +732,7 @@ impl Project {
                             of => of,
                         };
                         if matches!(of, Of::NoAnswer) && !left_out(i) {
-                            seen.doubt(&site, foot, usual);
+                            seen.lost(&site, foot, usual);
                         }
                         let id = (*root, i);
                         let share = if let Of::Face(_, n) = of { Site::share(allowed, n) } else { 1. };
@@ -841,6 +841,13 @@ impl Seen {
         let ([u, v], up) = site.seen(at);
         let here = HERE * spacing;
         self.doubtful |= u * u + v * v <= here * here && up.abs() <= site.probe.search_radius;
+    }
+    /// Notes a point without an answer: at the place it takes the value away at any height, as on the bottom of a
+    /// deep hole, because the value would be read from the points beside it.
+    fn lost(&mut self, site: &Site<'_>, at: V3, spacing: f64) {
+        let ([u, v], _) = site.seen(at);
+        let here = HERE * spacing;
+        self.doubtful |= u * u + v * v <= here * here;
     }
     /// Counts a point; whether it is one of the face that was not left out.
     fn take(&mut self, by: &Judge<'_>, foot: V3, of: Of, (root, index): (Uuid, u64), left_out: bool) -> bool {

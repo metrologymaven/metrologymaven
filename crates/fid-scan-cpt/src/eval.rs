@@ -489,6 +489,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             o.nothing_here && (o.unplaced + o.no_answer > 0 || (o.left_out == 0 && within(v)))
         };
         let value = value.filter(|v| !around.as_ref().is_some_and(|o| withheld(o, v)));
+        let lost = around.as_ref().is_some_and(|o| o.nothing_here && o.no_answer > 0);
         let statement = match env.statements.get(&q.id) {
             Some(s) => s.clone(),
             None => {
@@ -523,7 +524,12 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             record: None,
             limits: [q.point.lower, q.point.upper],
             outcome: "NOT_DECIDABLE".into(),
-            reason: if value.is_some() { NotDecidableReason::SampledOnly.wire() } else { "no_match" }.into(),
+            reason: match value {
+                Some(_) => NotDecidableReason::SampledOnly.wire(),
+                None if lost => "points_not_judged",
+                None => "no_match",
+            }
+            .into(),
             trial: None,
             displaced,
             told: Told {
