@@ -687,8 +687,8 @@ fn picked(p: [f64; 3]) -> String {
     format!("[{x},{y},{z}]")
 }
 
-/// The report says in words which alignment a comparison was made in, that nobody has adopted it, and first of
-/// all when it has changed since.
+/// The report says in words which alignment a comparison was made in and who made it, and first of all when it has
+/// changed since. That an agent made it counts at once and is no doubt (D-072).
 #[test]
 fn a_comparison_in_an_outdated_alignment_is_named_first() {
     let pc = Computer::new("aligned-report");
@@ -730,19 +730,13 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
         pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", &name]);
         html_texts(&std::fs::read_to_string(pc.base.join("out").join(name)).unwrap()).join(" ")
     };
-    let told =
-        format!("Alignment by picked point pairs ({on}). Only proposed: an agent or a script made or changed it");
+    let told = format!("Alignment by picked point pairs ({on}). Made by \"");
     let now = shown("now");
-    for fact in [&told, "It was made from numbers only", "Largest deviation 0.0150 mm"] {
+    for fact in [&told, "\", an agent or a script.", "It was made from numbers only", "Largest deviation 0.0150 mm"] {
         assert!(now.contains(fact), "{fact}: {now}");
     }
     assert!(!now.contains("utdated") && !now.contains("OUTDATED"), "{now}");
-    // Nothing has changed, but nobody has adopted what an agent aligned: that stands at the start too.
-    let proposed = "The alignment of scan comparison 1 is only proposed: an agent or a script made or changed it, and \
-                    nobody has adopted it.";
-    let at = now.find(proposed);
-    assert!(at.is_some() && at < now.find("Uncertainty was not evaluated"), "{now}");
-    assert!(at < now.find("Scan comparison 1 of 1"), "{now}");
+    assert!(!now.contains("proposed") && !now.contains("adopted"), "{now}");
 
     pc.done(&["align", "set-parent", "--alignment", &on, "--parent", "root"]);
     let later = shown("later");
@@ -752,7 +746,6 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     assert!(outdated < later.find("Uncertainty was not evaluated"), "{later}");
     let told = format!("Alignment OUTDATED: it, or what went into it, has changed since this comparison. {told}");
     assert!(later.contains(&told), "{later}");
-    assert!(outdated < later.find(proposed) && later.find(proposed) < table, "{later}");
 
     pc.done(&["align", "delete-alignment", "--alignment", &on, "--mode", "re_parent"]);
     let last = shown("last");

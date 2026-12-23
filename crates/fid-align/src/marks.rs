@@ -69,11 +69,13 @@ impl Workspace {
             (doubt.poor_fit, POOR_FIT),
             (self.fits_another_way(key), crate::FITS_ANOTHER_WAY),
             (doubt.old_origin, OLD_321_ORIGIN),
-        ];
+        ]
+        .into_iter()
+        .chain(crate::doubts::CARRIED.map(|c| (self.has_doubt(key, c), c)));
         let mut out = self.marks(key);
         out.insert("digest".into(), self.frame_digest(key).map_or(V::Null, |d| text(d.as_str())));
         out.insert("custody".into(), self.shown_custody(key));
-        out.insert("warnings".into(), V::Arr(warnings.into_iter().filter(|w| w.0).map(|w| text(w.1)).collect()));
+        out.insert("warnings".into(), V::Arr(warnings.filter(|w| w.0).map(|w| text(w.1)).collect()));
         out
     }
 

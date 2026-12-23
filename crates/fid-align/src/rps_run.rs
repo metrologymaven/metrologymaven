@@ -235,6 +235,49 @@ fn flattened<'a>(cmd: &str, p: &'a Fields) -> R<Vec<(&'static str, &'a Fields)>>
     }
     Ok(out)
 }
+/// Refuses nominal points that lie much further from each other, or much nearer, than the measured ones do: then one of
+/// the two is in another unit, and the fit would settle all the same, 80 m off. Not for what is recorded already.
+fn units_fit(cmd: &str, p: &Fields, sources: &Sources) -> R<()> {
+    /// No part is that far from its drawing, and the units in use differ by 10 at least.
+    const FACTOR: f64 = 5.0;
+    let rows = flattened(cmd, p)?;
+    let nominals = rows.iter().filter_map(|(_, row)| row.get("nominal")).filter_map(|v| arr(v).ok()).flatten();
+    let unit = w::unit_for(p, nominals.chain(p.get("threshold")).chain(p.get("search_length")))?;
+    let (mut given, mut measured) = (Vec::new(), Vec::new());
+    for (_, row) in &rows {
+        let source = match row.get("source") {
+            Some(V::Obj(s)) => match s.get("Hit") {
+                Some(V::Obj(hit)) => hit.get("element"),
+                _ => None,
+            },
+            _ => row.get("point"),
+        };
+        let hit = source.and_then(|v| id(v).ok()).and_then(|k| sources.touch(&k));
+        if let (Some(v), Some((_, hit, _))) = (row.get("nominal"), hit) {
+            given.push(lengths(v, unit, &mut Vec::new())?);
+            measured.push(hit);
+        }
+    }
+    let (given, measured) = (across(&given), across(&measured));
+    if given > 0.0 && measured > 0.0 && (given > FACTOR * measured || measured > FACTOR * given) {
+        let why = format!(
+            "the nominal points lie up to {:.6} mm from each other and the measured ones {:.6} mm, so one of the two is in \
+             another unit. A plain number is in metres here; for millimetres give `--unit mm`",
+            1e3 * given,
+            1e3 * measured
+        );
+        return Err(EditError::said("unit_mismatch", &why));
+    }
+    Ok(())
+}
+/// The longest side of the box around the points.
+fn across(points: &[Point]) -> f64 {
+    let side = |k: usize| {
+        let of = points.iter().map(|p| p[k]);
+        of.clone().fold(f64::NEG_INFINITY, f64::max) - of.fold(f64::INFINITY, f64::min)
+    };
+    (0..3).map(side).fold(0.0, f64::max)
+}
 fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform, earlier: bool) -> R<Prepared> {
     let iterative = cmd == ITERATIVE;
     let Transform::Rigid(start) = parent else { return Err(EditError::new("non_rigid_parent")) };
@@ -451,6 +494,9 @@ impl Workspace {
         if let V::Obj(p) = v {
             let parent = optional(p.get("parent"))?.map(|k| usable_parent(&self.model, &self.edges, k));
             parent.transpose().map_err(|e| self.no_parent(e))?;
+        }
+        if let V::Obj(p) = v {
+            units_fit(cmd, p, sources)?;
         }
         let mut result = self.run_recorded(cmd, key, v, sources, actor, (false, Some(name)))?;
         // Not in the event, which older projects have without it.

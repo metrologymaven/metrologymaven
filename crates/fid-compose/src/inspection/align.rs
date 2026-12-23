@@ -361,7 +361,8 @@ impl Poses {
             let poor = doubt.poor_fit.then_some(runs::POOR_FIT);
             let twice = ws.fits_another_way(id).then_some(fid_align::FITS_ANOTHER_WAY);
             let old = doubt.old_origin.then_some(fid_align::OLD_321_ORIGIN);
-            (pose, None, rough.into_iter().chain(poor).chain(twice).chain(old).collect())
+            let more = fid_align::doubts::CARRIED.into_iter().filter(|c| ws.has_doubt(id, c));
+            (pose, None, rough.into_iter().chain(poor).chain(twice).chain(old).chain(more).collect())
         } else {
             return Ok(None);
         };

@@ -99,7 +99,11 @@ pub(crate) fn length(v: &V, u: &str) -> R<AuthoredQuantity> {
         },
         _ => return Err(invalid()),
     };
-    AuthoredQuantity::parse(&s, unit).map_err(|_| invalid())
+    AuthoredQuantity::parse(&s, unit).map_err(|_| {
+        let why = "is no number. A length is a plain number, or states its unit as in {\"value\":\"70\",\"unit\":\"mm\"}. For \
+                   plain numbers in millimetres give `--unit mm`";
+        EditError::said("invalid_params", &format!("\"{}\" {why}", s.chars().take(40).collect::<String>()))
+    })
 }
 /// Refuses a `unit` that is no unit of length, also when the call has no length for it.
 pub fn known_unit(params: &V) -> R<()> {
@@ -218,6 +222,8 @@ pub struct Workspace {
     pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
     pub(crate) recipes: BTreeMap<Uuid, crate::runs::Recipe>,
     pub(crate) names: BTreeMap<Uuid, String>,
+    /// The doubts of the runs that were judged; a run of an earlier version is not there.
+    pub(crate) judged: BTreeMap<Uuid, Vec<V>>,
     /// Every run there was, also of alignments that are deleted.
     pub(crate) past: BTreeMap<Uuid, crate::statement::Past>,
     pub(crate) definitions: BTreeMap<String, crate::library::AlignmentDefinition>,

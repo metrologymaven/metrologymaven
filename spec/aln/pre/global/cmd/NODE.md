@@ -39,6 +39,7 @@ The registry command `align.run_prealign@1` (GOM automatic prealignment) and the
 - **REQ-ALN.PRE.GLOBAL.CMD-004** Errors from any stage (including `insufficient_data`, `no_candidate_matches_hints`, `candidate_out_of_range`) shall pass through, and the command shall then create and journal nothing.
 - **REQ-ALN.PRE.GLOBAL.CMD-005** With `--dry-run`, the command shall run as R1 and return the candidate set, journaling nothing.
 - **REQ-ALN.PRE.GLOBAL.CMD-006** The R1 function `prealign` shall return the same candidate set as the command's dry-run for the same inputs.
+- **REQ-ALN.PRE.GLOBAL.CMD-007** The command shall state in `doubts` and in the event whether the scan lies on its reference in the pose taken (`poor_fit`, `fit_not_checked`), and `covers_part` when less than 40 % [unverified] of the reference has a measured sample within two voxels ([D-131](../../../../../decisions/D-131-settled-is-not-right.md)).
 
 ## Acceptance criteria
 
@@ -47,6 +48,7 @@ The registry command `align.run_prealign@1` (GOM automatic prealignment) and the
 - **AC-3** Given `--candidate-index 1` on AC-2, then the second candidate is used and outcome `chosen_by_user` is recorded.
 - **AC-4** (error path) Given 50 measured points, then the command fails with `insufficient_data` and journals nothing.
 - **AC-5** (replay) Exact replay of AC-1 gives `IDENTICAL`.
+- **AC-6** Given a scan of a fifth of a part, then `doubts` has `covers_part`, and a best-fit with this alignment as its parent still carries it.
 
 ## Design
 

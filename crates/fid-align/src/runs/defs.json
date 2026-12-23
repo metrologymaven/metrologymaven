@@ -183,6 +183,10 @@
       "+Z",
       "-Z"
      ]
+    },
+    "origin_from": {
+     "type": "string",
+     "description": "Which element gives which part of the origin, in words."
     }
    }
   },
@@ -432,6 +436,13 @@
        "type": "string"
       }
      }
+    },
+    "doubts": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "What is doubtful although the status can be ok, each with code, figures and text: poor_fit (the scan does not lie on its reference as a scan of the part would), weakly_held (a motion that the points hardly hold, with the lock for it), covers_part (a scan of a small part of the reference), fit_not_checked (too few points to tell). Empty when nothing was found."
     }
    }
   },
@@ -1231,6 +1242,13 @@
     },
     "coarse": {
      "type": "boolean"
+    },
+    "doubts": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "What is doubtful although the status can be ok, each with code, figures and text: poor_fit (the scan does not lie on its reference as a scan of the part would), weakly_held (a motion that the points hardly hold, with the lock for it), covers_part (a scan of a small part of the reference), fit_not_checked (too few points to tell). Empty when nothing was found."
     }
    }
   },

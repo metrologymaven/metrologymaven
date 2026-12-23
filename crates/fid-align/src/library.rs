@@ -379,7 +379,20 @@ impl Workspace {
             if let [key] = found[..] {
                 return Some(key);
             }
-            failed.push(obj([("role", text(role)), ("selector", text(&label)), ("found", V::Num(found.len() as f64))]));
+            let why = match found.len() {
+                0 if role != PARENT && !is_reference(role) && id(&text(&label)).is_ok() => {
+                    "belongs to one part: name the one of this part"
+                }
+                0 => "is not in the project",
+                _ => "is there more than once",
+            };
+            failed.push(if role == PARENT {
+                format!(
+                    "the alignment below it, saved as \"{label}\", {why}: recall that method first, or give `--parent`"
+                )
+            } else {
+                format!("`{role}`, saved as {label}, {why}")
+            });
             None
         };
         let mut elements = BTreeMap::new();
@@ -399,7 +412,19 @@ impl Workspace {
             (None, None) => None,
         };
         if !failed.is_empty() {
-            return Err(EditError::with("selector_unresolved", V::Arr(failed)));
+            let example = d
+                .inputs
+                .iter()
+                .map(|(r, _)| r.as_str())
+                .find(|r| failed.iter().any(|f| f.starts_with(&format!("`{r}`"))));
+            let next = example.map_or_else(String::new, |role| {
+                format!(
+                    ". Import what is missing, and name each element that is to take the place, for example \
+                     `--bindings '{{\"role\":\"{role}\",\"element\":\"ID or name\"}}'`. `fid project list-elements` shows them"
+                )
+            });
+            let why = format!("the saved method \"{name}\" does not find what it needs: {}{next}", failed.join("; "));
+            return Err(EditError::said("selector_unresolved", &why));
         }
         let mut used = d.params.clone();
         each_element(&mut used, "", &mut |role, v| {
@@ -429,7 +454,7 @@ impl Workspace {
         let name = asked.get("new_name").map(string).transpose()?;
         let name = &stage.new_name(name, command, Some(string(field(asked, "name")?)?))?;
         let run = if runs::is_run(command) {
-            let named = runs::Recorded { name: Some(name), ..Default::default() };
+            let named = runs::Recorded::new(name);
             stage.run_named(command, key, params, sources, actor, named)?
         } else {
             stage.run_rps_named(command, key, params, sources, actor, name)?

@@ -39,6 +39,7 @@ The registry command `align.run_bestfit@1` for global and local surface best-fit
 - **REQ-ALN.BFIT.ICP.CMD-004** When the solver returns `not_converged`, the command shall create the alignment with that status and reason.
 - **REQ-ALN.BFIT.ICP.CMD-005** With `--dry-run`, the command shall run as R1, return the would-be transform, status and residual summary, and journal nothing.
 - **REQ-ALN.BFIT.ICP.CMD-006** The command shall register the solver with `ALN.MODEL.ELEM` so that a change to measured data, reference, selection, parameter or parent recomputes the alignment, and the manifest entry shall declare the stop-criteria names, units and defaults.
+- **REQ-ALN.BFIT.ICP.CMD-007** When a fit ends, the command shall state in `doubts` and in the event whether the scan lies on its reference as a scan of the part would (`poor_fit`, `fit_not_checked`) and whether a motion is weakly held (`weakly_held`, with the lock that holds it), by the limits of [D-131](../../../../../decisions/D-131-settled-is-not-right.md).
 
 ## Acceptance criteria
 
@@ -48,6 +49,7 @@ The registry command `align.run_bestfit@1` for global and local surface best-fit
 - **AC-4** Given `--dry-run`, then no element and no journal event are created.
 - **AC-5** (replay) Exact replay of the AC-1 journal gives `IDENTICAL`.
 - **AC-6** Given an agent principal over MCP, then the alignment is created on the agent branch and `custody` names the agent.
+- **AC-7** Given a scan half a turn off on which the fit settles with `ok`, then `doubts` has `poor_fit`; given the same scan in its place with a dent of 1 mm, a hole or a warp, then `doubts` is empty; given a shaft with 180 facets, then `weakly_held` names its axis, and with that lock `doubts` is empty.
 
 ## Design
 

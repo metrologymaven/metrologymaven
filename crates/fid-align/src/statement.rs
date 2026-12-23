@@ -7,10 +7,11 @@
 //! journal has recorded; nothing is added to an event, and a search of an earlier version has it as well.
 
 use crate::{
+    doubts,
     element::{id_value, obj},
     rps_run::{ITERATIVE, VECTOR},
     runs::PREALIGN_CMD,
-    runs::{BESTFIT_CMD, ELEMENTS_CMD, FEATURES_CMD},
+    runs::{BESTFIT_CMD, ELEMENTS_CMD, FEATURES_CMD, POOR_FIT},
     workspace::{optional, text, vector, Fields, Workspace},
 };
 use fid_align_solve::pre_ambig::{
@@ -38,6 +39,8 @@ pub(crate) struct Past {
     /// What the search found, for a search. `Some(None)` when its list is not known any more.
     search: Option<Option<Search>>,
     warnings: Vec<String>,
+    /// The doubts, when the run was judged.
+    doubts: Option<Vec<V>>,
 }
 
 /// Another position that a search found.
@@ -193,12 +196,15 @@ impl Workspace {
         let follows = parent.filter(|_| search.is_none() && (starts || self.keeps_its_parent(key)));
         // When it runs again, what moved it since still has a part in its place.
         let follows = self.past.get(&key).map_or_else(|| follows.into_iter().collect(), |p| p.follows.clone());
-        self.past.insert(key, Past { follows, search, warnings });
+        self.past.insert(key, Past { follows, search, warnings, doubts: self.judged.get(&key).cloned() });
     }
 
     /// The same for a frame that was taken from or hangs on `follows`.
     pub(crate) fn remember_frame(&mut self, key: Uuid, follows: impl IntoIterator<Item = Uuid>) {
-        self.past.insert(key, Past { follows: follows.into_iter().collect(), search: None, warnings: Vec::new() });
+        self.past.insert(
+            key,
+            Past { follows: follows.into_iter().collect(), search: None, warnings: Vec::new(), doubts: None },
+        );
     }
 
     /// `key` was put below another parent, which places it now.
@@ -219,6 +225,28 @@ impl Workspace {
             }
         }
         out
+    }
+
+    /// Whether `key`, an alignment or a frame, has the doubt `code`: its own, or that of something it takes its place from.
+    /// A best-fit that was judged and lies well clears a poor fit before it, and one that is held well a weak one.
+    /// Nothing clears the others.
+    pub fn has_doubt(&self, key: Uuid, code: &str) -> bool {
+        let clears = [POOR_FIT, doubts::WEAKLY_HELD, doubts::NOT_CHECKED].contains(&code);
+        let (mut next, mut seen) = (vec![key], BTreeSet::new());
+        while let Some(k) = next.pop() {
+            let Some(past) = self.past.get(&k).filter(|_| seen.insert(k)) else { continue };
+            let own = past.doubts.iter().flatten().any(|d| doubts::code(d) == code);
+            if own || past.warnings.iter().any(|w| w == code) {
+                return true;
+            }
+            // Where locks or a move keep some of the place, what is there stays doubtful.
+            let judged =
+                past.doubts.is_some() && past.search.is_none() && !self.keeps_its_parent(k) && !self.was_moved(k);
+            if !(clears && judged) {
+                next.extend(&past.follows);
+            }
+        }
+        false
     }
 
     /// The search that says most about `behind`: one that found another way before others.
@@ -270,7 +298,16 @@ impl Workspace {
         };
         let old = self.has_old_origin(key).then_some((crate::OLD_321_ORIGIN, key));
         let said = behind.iter().flat_map(|(k, p)| p.warnings.iter().map(move |w| (w.as_str(), *k)));
+        let said = said.filter(|(code, _)| *code != POOR_FIT || self.has_doubt(key, POOR_FIT));
         let another = found.filter(|(_, s)| s.is_some_and(Search::another)).map(|(k, _)| (FITS_ANOTHER_WAY, k));
+        let doubts = behind.iter().flat_map(|(k, p)| p.doubts.iter().flatten().map(move |d| (d, *k)));
+        // A poor start that a better fit has left behind is no doubt any more.
+        let doubts = doubts.filter(|(d, _)| self.has_doubt(key, doubts::code(d))).filter_map(|(d, by)| {
+            let V::Arr(mut one) = doubts::shown(std::slice::from_ref(d)) else { return None };
+            let V::Obj(mut o) = one.pop()? else { return None };
+            o.insert("alignment".into(), id_value(&by));
+            Some(V::Obj(o))
+        });
         let warning = |(code, by): (&str, Uuid)| {
             obj([
                 ("code", text(code)),
@@ -283,7 +320,7 @@ impl Workspace {
             ("other_poses", other_poses),
             // No method of this version states one, and the residuals of a fit are none.
             ("uncertainty", obj([("state", text("not_stated"))])),
-            ("warnings", V::Arr(another.into_iter().chain(old).chain(said).map(warning).collect())),
+            ("warnings", V::Arr(another.into_iter().chain(old).chain(said).map(warning).chain(doubts).collect())),
         ])
     }
 }

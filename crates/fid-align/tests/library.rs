@@ -227,8 +227,15 @@ fn refusals_store_nothing() {
     two.names = vec!["top", "side", "side"];
     let e = recall(&mut w, &two, 2, r#"{"name":"block321"}"#).unwrap_err();
     assert_eq!(e.code, "selector_unresolved");
-    let roles: Vec<_> = arr(&e.detail).iter().map(|x| (at(x, "selector").clone(), at(x, "found").clone())).collect();
-    assert_eq!(roles, [(V::Str("side".into()), V::Num(2.0)), (V::Str("end".into()), V::Num(0.0))]);
+    let V::Str(why) = &e.detail else { panic!("{e:?}") };
+    for said in [
+        "`secondary`, saved as side, is there more than once",
+        "`tertiary`, saved as end, is not in the project",
+        r#"`--bindings '{"role":"secondary","element":"ID or name"}'`"#,
+    ] {
+        assert!(why.contains(said), "{said}: {why}");
+    }
+    assert!(e.said && !why.contains("primary`"), "{why}");
     // AC-4.
     assert_eq!(save(&mut w, &one, 1, "block321").unwrap_err().code, "name_exists");
     for (name, code) in [("", "invalid_name"), ("a b", "invalid_name"), ("root", "invalid_name")] {

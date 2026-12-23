@@ -38,6 +38,7 @@ pub mod command;
 pub mod compare;
 pub mod datum_gate;
 pub mod diagnostics;
+pub mod doubts;
 pub mod element;
 mod error;
 pub mod hier;

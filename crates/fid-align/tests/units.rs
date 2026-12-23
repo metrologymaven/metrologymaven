@@ -83,7 +83,7 @@ fn a_length_with_a_unit_is_converted_once() {
             let made = if command == "align.create_frame@1" {
                 w.execute_by(&command, Some(id), &call, Some(&actor), &Default::default())
             } else {
-                w.run_rps(&command, Some(id), &call, &sources(), actor)
+                w.run_rps(&command, Some(id), &call, &sources(), actor.clone())
             };
             if made.is_ok() {
                 let mut again = before;
@@ -146,4 +146,46 @@ fn a_length_with_a_unit_is_converted_once() {
     }
     found.sort();
     assert_eq!(found, WITH_UNIT);
+}
+
+/// Plain numbers are metres. Millimetres that nobody named as such made a fit that settled 80 m off; now the distances
+/// between the nominal points are held against those between the measured ones.
+#[test]
+fn nominal_points_in_another_unit_are_refused() {
+    let actor = Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
+    let run = |command: &str, factor: f64, more: &str| {
+        let row = |i: usize| {
+            let n = HITS[i].0.map(|x| x * factor);
+            let v = HITS[i].1;
+            if command == ITERATIVE {
+                return format!(r#"{{"point":"{}","nominal":{n:?},"direction":{v:?}}}"#, key(i));
+            }
+            let source = format!(r#"{{"Hit":{{"element":"{}"}}}}"#, key(i));
+            format!(r#"{{"name":"p{i}","nominal":{n:?},"vector":{v:?},"locked":true,"source":{source}}}"#)
+        };
+        let rows = |of: std::ops::Range<usize>| of.map(row).collect::<Vec<_>>().join(",");
+        let points = if command == ITERATIVE {
+            format!(r#""primary":[{}],"secondary":[{}],"tertiary":[{}]"#, rows(0..3), rows(3..5), rows(5..6))
+        } else {
+            format!(r#""points":[{}]"#, rows(0..6))
+        };
+        Workspace::default().run_rps(
+            command,
+            Some(key(200)),
+            &json(&format!("{{{points}{more}}}")),
+            &sources(),
+            actor.clone(),
+        )
+    };
+    for command in [ITERATIVE, VECTOR] {
+        run(command, 1.0, "").unwrap();
+        run(command, 1000.0, r#","unit":"mm""#).unwrap();
+        for (factor, more) in [(1000.0, ""), (1.0, r#","unit":"mm""#), (1.0 / 0.0254, "")] {
+            let e = run(command, factor, more).unwrap_err();
+            assert_eq!(e.code, "unit_mismatch", "{command} {factor} {more}");
+            assert!(format!("{e:?}").contains("--unit mm"));
+        }
+        let e = run(command, 1.0, r#","search_length":"70mm""#).unwrap_err();
+        assert!(e.code == "invalid_params" && format!("{e:?}").contains("--unit mm"), "{e:?}");
+    }
 }

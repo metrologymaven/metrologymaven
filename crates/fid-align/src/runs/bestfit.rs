@@ -15,8 +15,8 @@ use crate::{
     AlignmentStatus, ElementRef, ParamSet,
 };
 use fid_align_solve::{
-    bestfit, validate, BestfitOutput, BestfitParams, CadReference, FitStatus, FrameContext, Metric, Reference,
-    StopCriteria, Threshold, WeightSpec,
+    bestfit, validate, BestfitOutput, BestfitParams, CadReference, FitStatus, FrameContext, LoopWarning, Metric,
+    Reference, StopCriteria, Threshold, WeightSpec,
 };
 use fid_canon::CValue as V;
 use fid_filter::policy::{OutlierPolicy, PolicySpec, ScaleEstimator, Side, DEFAULT_MAX_EXCLUDED_FRACTION};
@@ -165,6 +165,9 @@ fn outlier(p: &Fields) -> R<Option<PolicySpec>> {
     }))
 }
 
+/// The part of the objective by which a position has to be better than the last one to be worth a warning.
+const PASSED_BETTER: f64 = 0.01;
+
 fn with_reference<T>(sources: &Sources, key: Uuid, run: impl FnOnce(Reference<'_, '_, '_>, FrameRef) -> R<T>) -> R<T> {
     if let Some(cad) = sources.bodies.get(&key) {
         let faces: Vec<_> = cad
@@ -265,7 +268,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     .map_err(|e| refused(e.code(), &e.to_string()))?;
     let max_corr_distance = number(p, "max_corr_distance")?;
     let workers = std::thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS);
-    let out = with_reference(call.sources, reference, |target, frame| {
+    let (out, pose, looked) = with_reference(call.sources, reference, |target, frame| {
         let params = BestfitParams {
             frame,
             scope: scope.bestfit_scope(),
@@ -277,13 +280,28 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
             threads: workers,
             cond_threshold: Threshold::default(),
         };
-        bestfit(&cloud.points, target, &params, call.sources.stop_flag()).map_err(|e| refused(e.code(), &e.to_string()))
+        let stop = call.sources.stop_flag();
+        let out = bestfit(&cloud.points, target, &params, stop).map_err(|e| refused(e.code(), &e.to_string()))?;
+        let pose = out.final_pose().or_else(|| out.not_converged_pose()).ok_or_else(invalid)?.pose();
+        // Settled is not the same as right.
+        let looked = call.judged.then(|| {
+            let (of, on) = (scope.measured_indices(), scope.reference_patches());
+            super::fitted::look((&cloud.points, of), (target, frame, on), &pose, stop)
+        });
+        Ok((out, pose, looked.transpose()?))
     })?;
-    let pose = out.final_pose().or_else(|| out.not_converged_pose()).ok_or_else(invalid)?.pose();
     let digests = [text(constraints.locks_digest().as_str()), text(constraints.weights_digest().as_str())];
     let record = record(call, &scope, &stop, &out, digests);
     let provisional = out.provisional().iter().map(|r| text(r.code())).collect();
-    let warnings = out.warnings().iter().map(|w| text(w.code())).collect();
+    // A position that the run passed and that was hardly better is no news; most good fits pass one.
+    let last = out.iterations().iter().find(|s| s.iteration == out.pose_iteration()).map_or(0.0, |s| s.objective);
+    let passed = |w: &&LoopWarning| match w {
+        LoopWarning::ConvergedAboveBest { best_objective, .. } => {
+            !call.judged || last - best_objective > PASSED_BETTER * last
+        }
+        LoopWarning::FinalStateUnobservable { .. } => true,
+    };
+    let warnings = out.warnings().iter().filter(passed).map(|w| text(w.code())).collect();
     let names = ["tx", "ty", "tz", "rx", "ry", "rz"];
     let held = names.iter().zip(out.held_params()).map(|(d, x)| ((*d).to_string(), V::Num(x))).collect();
     let mut result = Fields::from([
@@ -297,6 +315,10 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("provisional".into(), V::Arr(provisional)),
     ]);
     result.extend(super::nearness(out.rest(), out.advice()));
+    if let Some(looked) = looked {
+        let doubts = [crate::doubts::of_fit(&looked), crate::doubts::of_hold(out.diagnostics())];
+        result.insert("doubts".into(), V::Arr(doubts.into_iter().flatten().collect()));
+    }
     Ok(Solved {
         algorithm: out.algorithm_id(),
         inputs: vec![ElementRef { id: measured, digest: cloud.digest }, ElementRef { id: reference, digest: known }],

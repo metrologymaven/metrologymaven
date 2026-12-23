@@ -100,6 +100,16 @@ fn doubt(code: &str) -> String {
     match code {
         "coarse_alignment" => "It is only a rough one.".to_owned(),
         "poor_fit" => "The parts fit badly in it.".to_owned(),
+        fid_align::doubts::NOT_CHECKED => {
+            "The scan has too few points to tell whether it lies on the right faces of the part.".to_owned()
+        }
+        fid_align::doubts::WEAKLY_HELD => {
+            "The points hardly hold the part in one direction, so its position in that direction says little."
+                .to_owned()
+        }
+        fid_align::doubts::COVERS_PART => {
+            "The scan covers a small part of the reference, which can fit in several places.".to_owned()
+        }
         "fits_another_way" => {
             "The part fits in another way about as well, so good distances do not show that this one is right."
                 .to_owned()

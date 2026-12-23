@@ -17,6 +17,7 @@ mod bestfit;
 mod closed;
 mod elements;
 mod features;
+pub mod fitted;
 mod locks;
 mod pick;
 mod prealign;
@@ -80,6 +81,8 @@ pub(crate) struct Call<'a> {
     pub p: &'a Fields,
     pub sources: &'a Sources,
     pub place: Place,
+    /// Whether to look at how the scan lies, too. An event of an earlier version did not.
+    pub judged: bool,
 }
 
 /// Where a run stands in the frames of the project. It is recorded with the run: a frame that moves
@@ -152,11 +155,18 @@ pub(crate) struct Solved {
 }
 
 /// What an event has besides the parameters.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct Recorded<'a> {
     /// The name of the alignment. An event of an earlier version has none.
     pub name: Option<&'a str>,
     pub lock_frame_adopted: Option<&'a V>,
+    /// Whether the event is of a version that judges a fit. All new ones are.
+    pub judged: bool,
+}
+impl<'a> Recorded<'a> {
+    pub fn new(name: &'a str) -> Self {
+        Recorded { name: Some(name), lock_frame_adopted: None, judged: true }
+    }
 }
 const LOCK_FRAME_ADOPTED: &str = "lock_frame_adopted";
 
@@ -369,7 +379,7 @@ impl Workspace {
     ) -> R<V> {
         let (asked, params) = crate::names::split(params)?;
         let name = self.new_name(asked.as_deref(), command, None)?;
-        self.run_named(command, key, &params, sources, actor, Recorded { name: Some(&name), ..Recorded::default() })
+        self.run_named(command, key, &params, sources, actor, Recorded::new(&name))
     }
 
     /// The same with `name` apart from the parameters. An event of an earlier version has none.
@@ -390,9 +400,15 @@ impl Workspace {
         let place = Place { parent: self.composed(above)?, lock: lock.map(|l| l.1) };
         let lock = lock.map(|l| l.0);
         let doubt = self.lock_frame_doubt(lock)?;
-        let solved = solve(command, &Call { p, sources, place })?;
+        let solved = solve(command, &Call { p, sources, place, judged: recorded.judged })?;
         let report = report_reference(&solved.report, solved.diagnostics.as_ref());
         let mut result = solved.result;
+        // Beside the result in the event, as the name is.
+        let origin_from = result.remove("origin_from").map(|t| ("origin_from".to_string(), t));
+        let doubts = match result.remove("doubts") {
+            Some(V::Arr(d)) => Some(d),
+            _ => None,
+        };
         for (k, v) in quality(&solved.report) {
             result.entry(k.to_string()).or_insert(v);
         }
@@ -413,7 +429,11 @@ impl Workspace {
         };
         result.insert("root_transform".into(), shown(&root));
         result.insert("report_digest".into(), text(report.digest.as_str()));
-        let Some(key) = key else { return Ok(V::Obj(result)) };
+        let Some(key) = key else {
+            result.extend(origin_from);
+            result.extend(doubts.map(|d| ("doubts".to_string(), crate::doubts::shown(&d))));
+            return Ok(V::Obj(result));
+        };
 
         if parse_id(&key.to_string()).is_none() || self.edges.contains(&key) || self.model.get(&key).is_some() {
             return Err(EditError::new("id_collision"));
@@ -449,6 +469,7 @@ impl Workspace {
             ("alignment".into(), alignment.to_value()),
         ]);
         event.extend(recorded.name.map(|n| ("name".to_string(), text(n))));
+        event.extend(doubts.clone().map(|d| ("doubts".to_string(), V::Arr(d))));
         event.extend(actor.members());
         let bytes = to_canonical_bytes(&V::Obj(event.clone())).map_err(graph)?;
         let mut stage = self.clone();
@@ -463,6 +484,7 @@ impl Workspace {
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), result.clone()));
         stage.takes_name(key, &event, command)?;
+        stage.judged.extend(doubts.clone().map(|d| (key, d)));
         stage.made(key, lock);
         stage.journal.push(bytes);
         *self = stage;
@@ -470,6 +492,10 @@ impl Workspace {
         self.answer_name(key, &mut result);
         if command == BESTFIT_CMD {
             self.answer_other_poses(key, &mut result);
+        }
+        if let V::Obj(o) = &mut result {
+            o.extend(origin_from);
+            o.extend(doubts.map(|d| ("doubts".to_string(), crate::doubts::shown(&d))));
         }
         Ok(result)
     }
@@ -510,6 +536,9 @@ impl Workspace {
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
         stage.takes_name(key, &o, command)?;
+        if let Some(d) = o.get("doubts") {
+            stage.judged.insert(key, arr(d)?.to_vec());
+        }
         // The frame has its name still: this is where the run was in the journal.
         let lock = self.lock_frame_of(p)?.map(|l| l.0);
         stage.made(key, lock);
@@ -610,6 +639,13 @@ impl Workspace {
             _ => None,
         };
         let said = advice.map_or_else(String::new, |a| format!(": {a}"));
+        // A lock helps where the points do not hold a motion; more steps or larger tolerances do not.
+        let weak =
+            self.judged.get(&key).into_iter().flatten().find(|d| crate::doubts::code(d) == crate::doubts::WEAKLY_HELD);
+        if let (AlignmentStatus::NotConverged, Some(V::Obj(d))) = (status, weak) {
+            let why = crate::doubts::words(d).unwrap_or_default();
+            return Some(format!("it is not_converged: the fit did not settle. {why}. Then run `{typed}` again"));
+        }
         // What the solver says comes first. Larger tolerances help where it has nothing better, or says so itself.
         let fit = command.is_some_and(|c| c == BESTFIT_CMD || c == FEATURES_CMD)
             && advice.is_none_or(|a| a.contains("tolerance") || a.contains("max_iterations"));
@@ -676,12 +712,10 @@ impl Workspace {
     }
 
     /// Whether `key` stands on a search whose best pose left the scan far from its reference.
+    ///
+    /// A best-fit is judged itself. Any other alignment has the doubt of what it was made from, until a fit clears it.
     pub fn is_poor_fit(&self, key: Uuid) -> bool {
-        self.what_places(key).into_iter().any(|k| {
-            let warned = |o: &Fields| matches!(o.get("warnings"), Some(V::Arr(w)) if w.contains(&text(POOR_FIT)));
-            self.rough.get(&k).is_some_and(|d| d.poor_fit)
-                || matches!(self.runs.get(&k), Some((_, _, V::Obj(result))) if warned(result))
-        })
+        self.has_doubt(key, POOR_FIT) || self.rough.get(&key).is_some_and(|d| d.poor_fit)
     }
 
     /// Whether the place of `key` comes from a 3-2-1 whose version put the origin where the elements were probed. Which
@@ -745,6 +779,7 @@ impl Workspace {
                     V::Obj(r) => r.get(LOCK_FRAME_ADOPTED),
                     _ => None,
                 },
+                judged: o.contains_key("doubts"),
             },
         )?;
         if stage.journal.last().map(Vec::as_slice) != Some(event) {
@@ -770,7 +805,7 @@ impl Workspace {
             let why = format!("made by {made}, now there is {}; run it again to see its residuals", now.join(" and "));
             return Err(EditError::with("algorithm_changed", text(&why)));
         }
-        let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place })?;
+        let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place, judged: false })?;
         if report_reference(&solved.report, solved.diagnostics.as_ref()) != report {
             return Err(EditError::said(
                 "report_changed",
@@ -832,6 +867,10 @@ impl Workspace {
             // The figures of the first run are not those of this one. What it was stays.
             if let Some((_, _, V::Obj(result))) = stage.runs.get_mut(&item.id) {
                 result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings"));
+            }
+            // Nobody has looked at the new place.
+            if let Some(judged) = stage.judged.get_mut(&item.id) {
+                *judged = vec![crate::doubts::solved_again()];
             }
             // Neither are the other poses of a search.
             stage.remember(item.id);
@@ -900,6 +939,7 @@ impl AlignmentSolver for Recipes {
                 parent: parent.copied(),
                 lock: lock_frame(&recipe.params, &self.tree).map_err(|e| SolverError::from_run(&e.code))?,
             },
+            judged: false,
         };
         let solved = solve(&recipe.command, &call).map_err(|e| SolverError::from_run(&e.code))?;
         if solved.inputs != inputs || solved.params != *params {

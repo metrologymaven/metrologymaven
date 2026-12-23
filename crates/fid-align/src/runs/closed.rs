@@ -21,6 +21,46 @@ fn refused(code: &str, message: &str) -> EditError {
     EditError::with(code, text(message))
 }
 
+/// Where the origin of a 3-2-1 comes from, in words: a drawing can mean another reading. See
+/// [`fid_align_solve::rps321`] for the rule.
+fn origin_from(elements: &rps321::Rps321Elements, mode: &rps321::Run321Mode) -> String {
+    use fid_align_solve::RpsElement::{Circle, Cone, Cylinder, Line, Plane, Point, Sphere};
+    let rps321::Run321Mode::Elements { primary, secondary, tertiary } = mode else {
+        return "The origin is the first point.".into();
+    };
+    let on = match elements.get(primary) {
+        Some(Line { .. } | Cylinder { .. } | Cone { .. }) => {
+            return format!(
+                "The origin is on the axis of the primary element, at the place that the tertiary element gives{}. The \
+                 secondary element gives its direction only, not where it lies.",
+                centre(elements.get(tertiary))
+            );
+        }
+        Some(Plane { .. }) => "in the primary plane",
+        Some(Circle { .. } | Point { .. } | Sphere { .. }) | None => {
+            "at the height of the centre of the primary element"
+        }
+    };
+    let second = match elements.get(secondary) {
+        Some(Plane { .. }) => "in the secondary plane".to_string(),
+        Some(Line { .. } | Cylinder { .. } | Cone { .. }) => "level with the axis of the secondary element".into(),
+        Some(Circle { .. } | Point { .. } | Sphere { .. }) | None => {
+            "level with the centre of the secondary element".into()
+        }
+    };
+    let last = centre(elements.get(tertiary));
+    format!("The origin is {on} and {second}. The tertiary element gives the place that is left{last}.")
+}
+/// By what the tertiary element gives a place.
+fn centre(element: Option<&fid_align_solve::RpsElement>) -> &'static str {
+    use fid_align_solve::RpsElement::{Cone, Cylinder, Line, Plane};
+    match element {
+        Some(Plane { .. }) => ", at its plane",
+        Some(Line { .. } | Cylinder { .. } | Cone { .. }) => ", at its axis",
+        _ => ", at its centre",
+    }
+}
+
 pub(super) fn run_321(call: &Call<'_>) -> R<Solved> {
     let fail = |e: rps321::Run321Error| refused(e.code(), &e.to_string());
     let params = rps321::parse_params_value(&V::Obj(call.p.clone()), NOBODY.0, NOBODY.1).map_err(fail)?;
@@ -39,11 +79,14 @@ pub(super) fn run_321(call: &Call<'_>) -> R<Solved> {
         }
     }
     let solution = rps321::solve(&elements, &params).map_err(fail)?;
-    let result = Fields::from([
+    let mut result = Fields::from([
         ("origin_world".into(), V::Arr(solution.origin_world.iter().map(|x| V::Num(*x)).collect())),
         ("primary_axis".into(), text(params.primary_axis.as_str())),
         ("secondary_axis".into(), text(params.secondary_axis.as_str())),
     ]);
+    if call.judged {
+        result.insert("origin_from".into(), text(&origin_from(&elements, &params.mode)));
+    }
     Ok(Solved {
         algorithm: RPS321_ALGORITHM_ID,
         inputs,
@@ -140,4 +183,32 @@ pub(super) fn point_pairs(call: &Call<'_>) -> R<Solved> {
     let (solution, _) = pairs::solve(&tree, &params).map_err(fail)?;
     let pose = relative(call.place.parent.as_ref(), solution.transform)?;
     Ok(Solved { local: pose, ..super::pick::solved(PAIRS_ALGORITHM_ID, inputs, solution) })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use fid_align_solve::RpsElement;
+
+    #[test]
+    fn a_321_says_where_its_origin_comes_from() {
+        let mut e = rps321::Rps321Elements::new();
+        let (at, z) = ([0.0; 3], [0.0, 0.0, 1.0]);
+        e.insert("bore", RpsElement::Cylinder { point: at, axis: z }).unwrap();
+        e.insert("face", RpsElement::Plane { point: at, normal: z }).unwrap();
+        e.insert("ball", RpsElement::Sphere { center: at }).unwrap();
+        let said = |a: &str, b: &str, c: &str| {
+            let [primary, secondary, tertiary] = [a, b, c].map(String::from);
+            origin_from(&e, &rps321::Run321Mode::Elements { primary, secondary, tertiary })
+        };
+        let below = said("bore", "face", "ball");
+        assert!(below.contains("on the axis of the primary") && below.contains("its direction only"), "{below}");
+        let block = said("face", "bore", "ball");
+        assert_eq!(
+            block,
+            "The origin is in the primary plane and level with the axis of the secondary element. The tertiary element \
+             gives the place that is left, at its centre."
+        );
+    }
 }

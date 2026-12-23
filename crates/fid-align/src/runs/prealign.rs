@@ -11,7 +11,11 @@
 //! The result rests on starting values that are not tuned yet (interpretation: provisional
 //! `[unverified]`), which the member `provisional` says.
 
-use super::{count, number, relative, value_digest, Call, Solved};
+use super::{
+    count,
+    fitted::{look, Fitted},
+    number, relative, value_digest, Call, Solved,
+};
 use crate::{
     element::{id_value, obj},
     rps_run::Surface,
@@ -30,7 +34,8 @@ use fid_align_solve::{
 use fid_canon::CValue as V;
 use fid_geo_dist::{MeshTarget, SignTarget};
 use fid_geo_frame::{Rigid, Transform};
-use fid_geo_types::PointSet;
+use fid_geo_index::PointIndex;
+use fid_geo_types::{PointBuffer, PointSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Registry command ID of the automatic prealignment.
@@ -109,6 +114,9 @@ pub struct CandidateSet {
     pub refused_late: usize,
     /// The distances of the measured samples to the reference at the pose that was taken.
     pub report: ResidualReport,
+    /// How the scan lies at that pose, and the part of the reference that it covers.
+    pub fitted: Fitted,
+    pub covered: f64,
 }
 
 impl CandidateSet {
@@ -165,6 +173,29 @@ fn distances(
         report.push(entry, disposition).map_err(rejected)?;
     }
     report.finish().map_err(rejected)
+}
+
+/// The part of the samples of the reference that have one of the scan within two voxels.
+fn covered(scan: &SampledCloud, reference: &SampledCloud, pose: &Rigid) -> R<f64> {
+    let failed = |_| EditError::new("nan_input");
+    let mut moved = Vec::with_capacity(scan.samples().len());
+    for s in scan.samples() {
+        moved.push(Transform::Rigid(*pose).apply_point(&s.position()).map_err(failed)?);
+    }
+    let points = PointBuffer::from_points(&moved);
+    let index = PointIndex::build(&points, 1).map_err(|e| refused("not_judged", &e.to_string()))?;
+    let near = 2.0 * scan.voxel_size();
+    let mut found = 0usize;
+    for s in reference.samples() {
+        let nearest = index.knn(s.position(), 1).map_err(|e| refused("not_judged", &e.to_string()))?;
+        let p = nearest.first().and_then(|n| points.point(n.index));
+        let q = s.position();
+        found += usize::from(p.is_some_and(|p| {
+            let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= near * near
+        }));
+    }
+    Ok(found as f64 / reference.samples().len().max(1) as f64)
 }
 
 /// Finds the pose that brings `measured` onto `reference` without a start (module docs). Class D2: the seed
@@ -245,6 +276,8 @@ pub fn prealign(
     if rms > POOR_RMS * a.voxel_size() {
         warnings.push(POOR_FIT);
     }
+    let fitted = look((points, None), (target, reference.frame, None), &taken.candidate.pose, cancel)?;
+    let covered = covered(&a, &b, &taken.candidate.pose)?;
     let samples = (a.samples().len(), b.samples().len());
     let (voxel_size_m, inlier_radius_m) = (a.voxel_size(), inlier_factor * a.voxel_size());
     Ok(CandidateSet {
@@ -257,6 +290,8 @@ pub fn prealign(
         warnings,
         refused_late,
         report,
+        fitted,
+        covered,
     })
 }
 
@@ -394,6 +429,11 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("coarse".into(), V::Bool(true)),
         ("provisional".into(), V::Bool(true)),
     ]);
+    let mut result = result;
+    if call.judged {
+        let doubts = [crate::doubts::of_fit(&set.fitted), crate::doubts::of_cover(set.covered)];
+        result.insert("doubts".into(), V::Arr(doubts.into_iter().flatten().collect()));
+    }
     let status = match outcome.kind() {
         AmbigKind::Ambiguous => AlignmentStatus::Ambiguous,
         AmbigKind::Unique | AmbigKind::ChosenByUser => AlignmentStatus::Ok,
