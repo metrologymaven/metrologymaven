@@ -22,4 +22,8 @@ These are the control points of the hodograph, so for weights that are all equal
 
 with `A'` and `w'` by the same formula. The question asked of `Lu` stays the same: does this direction collapse here, seen against how fast the surface runs elsewhere.
 
-What to look at: a true pole (a spline ball, a cone apex as a spline) must still be near-degenerate; there `|Su|` goes to 0 while `Lu` stays of the size of the surface. A surface whose parameter runs very unevenly (a long and a very short patch with equal knots) has `|Su|` small on the short patch without being degenerate; 1e-6 leaves room for that. I have not tried any of this in code.
+What to look at: a true pole (a spline ball, a cone apex as a spline) must still be near-degenerate; there `|Su|` goes to 0 while `Lu` stays of the size of the surface. A surface whose parameter runs very unevenly (a long and a very short patch with equal knots) has `|Su|` small on the short patch without being degenerate; 1e-6 leaves room for that.
+
+## Tried
+
+`incid-scale.patch` (against 3b9b05e80) is the proposal for `incid.rs` alone. With it every sign on `b4m3_2.0`, `c1`, `cross1_0.5`, `rat3_0.5`, `re3`, `re3big` and `manyspan` is there and right (52, 160, 52, 52, 160, 160 and 52 points off the surface; before: none but on `re3` and `re3big`), with the fit as it now is in my work tree. All tests of `fid-geo-dist` pass with it. Nobody has read it, and I have not looked for a surface that it calls regular though it is not. `one.rs` has the same bound under the same name for the search of the closest point: a smaller true bound there would leave fewer pieces to look at. Not tried.

@@ -1,0 +1,105 @@
+diff --git a/crates/fid-geo-dist/src/face/incid.rs b/crates/fid-geo-dist/src/face/incid.rs
+index b91b9adda..310a50bef 100644
+--- a/crates/fid-geo-dist/src/face/incid.rs
++++ b/crates/fid-geo-dist/src/face/incid.rs
+@@ -1260,8 +1260,8 @@ impl<'b> Incid<'b> {
+             Surf::Nurbs(n) => {
+                 let w = n.weights();
+                 (
+-                    nurbs_lip(n.degree_u(), n.knots_u().as_slice(), n.ctrl(), w)?,
+-                    nurbs_lip(n.degree_v(), n.knots_v().as_slice(), n.ctrl(), w)?,
++                    speed(n.degree_u(), n.knots_u().as_slice(), n.ctrl(), w, n.shape(), true)?,
++                    speed(n.degree_v(), n.knots_v().as_slice(), n.ctrl(), w, n.shape(), false)?,
+                 )
+             }
+         })
+@@ -1741,10 +1741,19 @@ enum Seam {
+     Unsure,
+ }
+ 
+-/// Lipschitz bound `2 p (w_max / w_min) diam / dmin` of one direction of a NURBS surface
+-/// (`diam` the diagonal of the control points' box, `dmin` the least positive
+-/// `knot[i + p] - knot[i]`), inflated by `1 + 2^-20`.
+-fn nurbs_lip(degree: usize, knots: &[f64], ctrl: &[[f64; 3]], weights: Option<&[f64]>) -> Result<f64, IncidError> {
++/// Bound of the first derivative of a NURBS surface in one direction, by the control points of the
++/// derivative, inflated by `1 + 2^-20`. With `A` the numerator taken from the middle `o` of the control
++/// points, `r` the largest distance of a control point from `o` and `w` the denominator it is
++/// `(max |A'| + r max |w'|) / w_min`; `A'` and `w'` have the control points
++/// `p (a[i + 1] - a[i]) / (t[i + p + 1] - t[i + 1])`.
++fn speed(
++    degree: usize,
++    knots: &[f64],
++    ctrl: &[[f64; 3]],
++    weights: Option<&[f64]>,
++    (n_u, n_v): (usize, usize),
++    along_u: bool,
++) -> Result<f64, IncidError> {
+     let mut lo = [f64::INFINITY; 3];
+     let mut hi = [f64::NEG_INFINITY; 3];
+     for c in ctrl {
+@@ -1757,29 +1766,46 @@ fn nurbs_lip(degree: usize, knots: &[f64], ctrl: &[[f64; 3]], weights: Option<&[
+             }
+         }
+     }
+-    let diam = norm3(sub3(hi, lo)).ok_or(IncidError::Eval)?;
+-    let mut dmin = f64::INFINITY;
+-    for i in 0..knots.len().saturating_sub(degree) {
+-        let (Some(&a), Some(&b)) = (knots.get(i), knots.get(i + degree)) else { continue };
+-        let d = b - a;
+-        if d > 0.0 && d < dmin {
+-            dmin = d;
+-        }
+-    }
+-    let (mut wmin, mut wmax) = (1.0, 1.0);
+-    if let Some(ws) = weights {
+-        wmin = f64::INFINITY;
+-        wmax = 0.0;
+-        for &w in ws {
+-            if w < wmin {
+-                wmin = w;
++    let o = [0, 1, 2].map(|k| lo[k] + (hi[k] - lo[k]) * 0.5);
++    let size = |v: V3| norm3(v).ok_or(IncidError::Eval);
++    let weight = |k: usize| weights.map_or(Some(1.0), |w| w.get(k).copied());
++    let (mut far, mut wmin) = (0.0, f64::INFINITY);
++    for (k, c) in ctrl.iter().enumerate() {
++        let d = size(sub3(*c, o))?;
++        if d > far {
++            far = d;
++        }
++        let w = weight(k).ok_or(IncidError::Eval)?;
++        if w < wmin {
++            wmin = w;
++        }
++    }
++    let (steps, rows, one) = if along_u { (n_u, n_v, n_v) } else { (n_v, n_u, 1) };
++    let (mut fast, mut turn) = (0.0, 0.0);
++    for i in 0..steps.saturating_sub(1) {
++        let (Some(&a), Some(&b)) = (knots.get(i + 1), knots.get(i + degree + 1)) else { continue };
++        let span = b - a;
++        if span <= 0.0 {
++            continue;
++        }
++        let f = degree as f64 / span;
++        for j in 0..rows {
++            let k = if along_u { i * n_v + j } else { j * n_v + i };
++            let at = |k: usize| Some((ctrl.get(k).copied()?, weight(k)?));
++            let ((p, v), (q, w)) = at(k).zip(at(k + one)).ok_or(IncidError::Eval)?;
++            let (p, q) = (sub3(p, o), sub3(q, o));
++            let d = size([0, 1, 2].map(|c| q[c] * w - p[c] * v))? * f;
++            if d > fast {
++                fast = d;
+             }
+-            if w > wmax {
+-                wmax = w;
++            let t = (w - v) * f;
++            let t = if t < 0.0 { 0.0 - t } else { t };
++            if t > turn {
++                turn = t;
+             }
+         }
+     }
+-    let l = ((2.0 * degree as f64) * (wmax / wmin)) * (diam / dmin);
++    let l = (fast + far * turn) / wmin;
+     if l.is_finite() && l > 0.0 {
+         Ok(l * LIPSCHITZ_INFLATE)
+     } else {
