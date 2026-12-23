@@ -19,7 +19,7 @@ use fid_bus::handler::{
     Event, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_gdt::chars::cmds::{self, CreateEnv, PlanIndex};
+use fid_gdt::chars::cmds::{self, CreateEnv, GdtState, PlanIndex};
 use fid_gdt::chars::dprof::store::parse_principal;
 use fid_gdt::chars::dprof::{Branch, CharId, ProfileRef};
 use fid_gdt::chars::list::LIST_CHARACTERISTICS_COMMAND;
@@ -77,8 +77,9 @@ fn text_of<'a>(v: &'a CValue, k: &str) -> Option<&'a str> {
 
 /// What every check needs first, for whoever is refused without it.
 const WHAT_IS_NEEDED: &str = "A check needs two things first: \
-    the evaluation rules of the project (gdt.adopt_rules, after reading gdt.show_rules) and the standard that \
-    the plan follows (gdt.set_plan_spec).";
+    the evaluation rules of the project and the standard that the plan follows. gdt.set_plan_spec with the plan and \
+    accept_rules gives both, with ASME Y14.5-2018 and the draft rules of this program that gdt.show_rules lists; \
+    gdt.adopt_rules takes the rules alone.";
 
 /// What to say when the accepted rules have nothing for a characteristic.
 const NO_RULE: &str =
@@ -122,6 +123,28 @@ fn refuse(code: &str, e: &(impl fmt::Display + ?Sized)) -> BusError {
     } else {
         BusError::Precondition(PreconditionReason::False, Detail::new(&detail))
     }
+}
+
+/// What a value of a characteristic is stored under, as the project has it now ([`tolerances`]).
+#[derive(Debug, Clone)]
+pub struct Tolerances {
+    /// The characteristics, with the standard of each and the defaults that it is bound to. Whoever asks reads
+    /// the same.
+    pub gdt: GdtState,
+    /// The evaluation rules that the project uses, with their register.
+    pub rules: RuleSet,
+}
+
+/// The characteristics of the project and the rules that it uses, rebuilt from its events. For values that no
+/// check of the program made, such as a reading typed in by hand: `gdt.specs.require_governing_spec` and
+/// `rules.register()` give what a record needs. `char` is the characteristic of the value; without rules or
+/// without a standard for it the refusal names the one command that gives both.
+pub fn tolerances(view: &dyn StateView, char: &str) -> Result<Tolerances, BusError> {
+    let state = State::read(view)?;
+    state.need_rules()?;
+    let found = state.gdt.specs.require_governing_spec(Principal::Human, char, &state.gdt.dprof);
+    found.map_err(|e| refuse(e.code(), &e))?;
+    Ok(Tolerances { gdt: state.gdt, rules: state.rules })
 }
 
 /// What cannot happen in a sound project.
@@ -437,10 +460,30 @@ impl Call<'_> {
     /// `gdt.set_governing_spec@1`, and `gdt.set_plan_spec@1` when `of_plan`.
     fn set_spec(&self, of_plan: bool) -> Reply {
         let mut state = State::read(self.view)?;
+        let mut events = Vec::new();
+        if self.params.get(plan::ACCEPT_RULES) == Some(&CValue::Bool(true)) && state.in_use.is_none() {
+            let shipped = RuleSet::shipped().map_err(|e| failed("rules", &e))?;
+            let digest = shipped.table().digest();
+            let event = rules::adopt(self.principal, digest.as_str(), None).map_err(|e| refuse(e.code(), &e))?;
+            let set = rules::adopted(&event).map_err(|e| failed("rules", &e))?;
+            set.install(&mut state.gdt.dprof).map_err(|e| refuse(e.code(), &e))?;
+            let bytes = to_canonical_bytes(&event).map_err(|e| failed("event", &e))?;
+            events.push(self.journaled(rules::ADOPT_COMMAND, &bytes, obj([]))?);
+            (state.rules, state.in_use, state.rules_by) = (set, Some(digest), Some(self.who.clone()));
+        }
         state.need_rules()?;
         // The digest of a profile is for programs. A person may leave it out: the project holds one
         // profile of each version.
-        let given = self.str("defaults_profile")?;
+        let of_rules = state.rules.profile();
+        let given = if self.params.contains_key("defaults_profile") {
+            self.str("defaults_profile")?.to_owned()
+        } else {
+            of_rules.reference().to_string()
+        };
+        let given = given.as_str();
+        // An edition is written `y14.5-2018` in a profile and `y14.5:2018` in the name of a standard.
+        let usual = of_rules.profile().edition().as_str().replacen('-', ":", 1);
+        let usual = format!("std:asme:{usual}");
         let full = match ProfileRef::parse(given) {
             Some(_) => given.to_owned(),
             None => {
@@ -456,12 +499,13 @@ impl Call<'_> {
             Some(CValue::Arr(a)) => {
                 a.iter().filter_map(|s| if let CValue::Str(s) = s { Some(s.as_str()) } else { None }).collect()
             }
+            None => vec![usual.as_str()],
             _ => return Err(refuse("bad_params", "standards must be a list")),
         };
         let (key, command) = if of_plan { ("plan", plan::SET_PLAN_COMMAND) } else { ("char", SET_COMMAND) };
         let id = self.str(key)?;
-        let req =
-            SetRequest { char: id, dialect: self.str("dialect")?, standards: &standards, defaults_profile: &full };
+        let dialect = if self.params.contains_key("dialect") { self.str("dialect")? } else { "ASME" };
+        let req = SetRequest { char: id, dialect, standards: &standards, defaults_profile: &full };
         let refused = |e: fid_gdt::chars::spec::SpecError| refuse(e.code(), &e);
         let event = if of_plan {
             if !is_container(&BusView(self.view), id, ContainerKind::Plan) {
@@ -485,9 +529,11 @@ impl Call<'_> {
             ("branch", text(Branch::for_principal(self.principal).as_str())),
             ("dry_run", CValue::Bool(self.dry_run)),
             ("governing_spec", spec.unwrap_or(CValue::Null)),
+            (rules::ACCEPTED_BY, accepted_by(&state)),
             (key, text(id)),
         ]);
-        Ok((vec![self.journaled(command, &event, obj([]))?], result))
+        events.push(self.journaled(command, &event, obj([]))?);
+        Ok((events, result))
     }
 
     fn create(&self) -> Reply {

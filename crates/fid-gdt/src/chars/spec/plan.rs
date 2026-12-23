@@ -1,18 +1,23 @@
 //! `gdt.set_plan_spec@1` (D-071): the governing spec that new characteristics of a plan take over,
 //! and that the datum labels of the plan are read with. [`SpecState::set_plan_default`] holds the
-//! rules; this is its command, event and replay. Only a person can set it, as `set_plan_default`
-//! asks. The definition of `gdt.set_governing_spec@1` is here too, because both take the same spec.
+//! rules; this is its command, event and replay. The definition of `gdt.set_governing_spec@1` is here too, because
+//! both take the same spec.
 
 use super::state::{requested, SetRequest};
 use super::types::{dialect_wire, opt_cvalue, GoverningSpec, PlanId, MAX_STANDARDS};
 use super::{SpecError, SpecState, SET_COMMAND};
 use crate::chars::dprof::store::parse_principal;
 use crate::chars::dprof::{Branch, DprofState};
-use crate::rules::{definition, Shape};
+use crate::rules::{accepted_by_schema, definition, Shape, ACCEPTED_BY, ADOPT_COMMAND};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_registry::{CommandDef, DefError};
 use std::collections::BTreeMap;
+
+/// The parameter with which a call accepts the rules too, if the project has none.
+pub const ACCEPT_RULES: &str = "accept_rules";
+/// The event types of the two commands besides their own: the rules, if they were accepted with them.
+const ALSO: &[&str] = &[ADOPT_COMMAND];
 
 /// Command ID and event type.
 pub const SET_PLAN_COMMAND: &str = "gdt.set_plan_spec@1";
@@ -92,23 +97,30 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 "properties",
                 obj([
                     (
+                        ACCEPT_RULES,
+                        obj([
+                            ("description", text("Also accepts the draft evaluation rules of this program for the project, as gdt.adopt_rules does, if it has none yet.")),
+                            ("type", text("boolean")),
+                        ]),
+                    ),
+                    (
                         "defaults_profile",
                         obj([
                             (
                                 "description",
-                                text("The defaults profile, as gdt.show_rules prints it; the digest can be left out."),
+                                text("The defaults profile, as gdt.show_rules prints it; the digest can be left out. Without it, the one of the rules of the project."),
                             ),
                             ("maxLength", CValue::Num(256.0)),
                             ("type", text("string")),
                         ]),
                     ),
-                    ("dialect", obj([("enum", strs(&["ASME", "ISO"])), ("type", text("string"))])),
+                    ("dialect", obj([("description", text("ASME if it is left out. The rules of this version have no profile for ISO.")), ("enum", strs(&["ASME", "ISO"])), ("type", text("string"))])),
                     (
                         "standards",
                         obj([
                             (
                                 "description",
-                                text("The standards with their editions, for example std:asme:y14.5:2018."),
+                                text("The standards with their editions, for example std:asme:y14.5:2018, which is used if it is left out."),
                             ),
                             ("items", obj([("maxLength", CValue::Num(128.0)), ("type", text("string"))])),
                             ("maxItems", CValue::Num(MAX_STANDARDS as f64)),
@@ -119,7 +131,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     (what, id(doc)),
                 ]),
             ),
-            ("required", strs(&["defaults_profile", "dialect", "standards", what])),
+            ("required", strs(&[what])),
             ("type", text("object")),
         ])
     };
@@ -132,10 +144,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     ("branch", obj([("enum", strs(&["agent", "working"])), ("type", text("string"))])),
                     ("dry_run", obj([("type", text("boolean"))])),
                     ("governing_spec", obj([("type", text("object"))])),
+                    (ACCEPTED_BY, accepted_by_schema(false)),
                     (what, obj([("type", text("string"))])),
                 ]),
             ),
-            ("required", strs(&["branch", "dry_run", "governing_spec", what])),
+            ("required", strs(&["branch", "dry_run", "governing_spec", ACCEPTED_BY, what])),
             ("type", text("object")),
         ])
     };
@@ -147,6 +160,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: params("char", "The characteristic."),
             result: result("char"),
             class: "W2",
+            also: ALSO,
         })?,
         definition(Shape {
             id: SET_PLAN_COMMAND,
@@ -155,6 +169,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: params("plan", "The plan."),
             result: result("plan"),
             class: "W2",
+            also: ALSO,
         })?,
     ])
 }

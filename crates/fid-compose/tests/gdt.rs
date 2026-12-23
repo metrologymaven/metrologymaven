@@ -5,6 +5,8 @@
 //! turn about z and a shift), so every expected value is known by hand.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "gdt/by_hand.rs"]
+mod by_hand;
 mod common;
 #[path = "gdt/counterexamples.rs"]
 mod counterexamples;
@@ -163,6 +165,32 @@ fn part(t: &mut Track) -> Part {
     let plan = id(&ok(t, "project.create_plan@1", &[("revision", s(&revision))]), "plan");
     let run = id(&ok(t, "project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))]), "run");
     Part { plan, revision, run }
+}
+
+/// A new plan needs one command before its first check. It says what it chose, and one undo takes all of it back.
+#[test]
+fn one_command_gives_a_plan_its_standard_and_the_rules() {
+    let base = temp_dir("gdt-one-command");
+    new_project(&base);
+    let mut t = open(&base, false);
+    let plan = part(&mut t).plan;
+    let of_plan = [("plan", s(&plan))];
+    refused(&mut t, "gdt.set_plan_spec@1", &of_plan, "rules_not_adopted");
+    let with_rules = [("plan", s(&plan)), ("accept_rules", CValue::Bool(true))];
+    let set = ok(&mut t, "gdt.set_plan_spec@1", &with_rules);
+    let said = format!("{:?}", member(&set, &["governing_spec"]));
+    for part in ["std:asme:y14.5:2018", "asme-y14.5-2018"] {
+        assert!(said.to_lowercase().contains(part), "{part}: {said}");
+    }
+    let who = member(&ok(&mut t, "gdt.show_rules@1", &[]), &["rules_accepted_by"]);
+    assert_eq!(who, member(&set, &["rules_accepted_by"]));
+    assert_ne!(who, CValue::Null);
+    ok(&mut t, "gdt.set_plan_spec@1", &of_plan);
+    let iso = [("plan", s(&plan)), ("dialect", s("ISO"))];
+    refused(&mut t, "gdt.set_plan_spec@1", &iso, "mismatch");
+    let steps = [("steps", CValue::Num(2.0))];
+    ok(&mut t, "journal.undo@1", &steps);
+    assert_eq!(member(&ok(&mut t, "gdt.show_rules@1", &[]), &["adopted"]), CValue::Bool(false));
 }
 
 /// Reads the rules, adopts them and gives the plan its governing spec.

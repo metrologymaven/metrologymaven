@@ -80,5 +80,6 @@ pub fn command_def() -> Result<CommandDef, DefError> {
             ("notice", notice_schema()),
         ]),
         class: "R0",
+        also: &[],
     })
 }

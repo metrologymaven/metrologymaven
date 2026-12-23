@@ -33,12 +33,8 @@ fn points_become_a_flatness_a_position_and_a_report() {
     let plan = id(&pc, "plan", &["project", "create-plan", "--revision", &revision]);
     let run = id(&pc, "run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
 
-    // The rules and the standard of the plan. The project says that a script accepted the rules.
-    let shown = pc.done(&["gdt", "show-rules"]);
-    pc.done(&["gdt", "adopt-rules", "--table-digest", &text(&shown, &["table_digest"])]);
-    let profile = text(&shown, &["defaults_profile"]);
-    let standard = ["--standards", "std:asme:y14.5:2018", "--dialect", "ASME", "--defaults-profile", &profile];
-    pc.done(&[&["gdt", "set-plan-spec", "--plan", &plan], &standard[..]].concat());
+    // One command for the rules and the standard of the plan. The project says that a script accepted the rules.
+    pc.done(&["gdt", "set-plan-spec", "--plan", &plan, "--accept-rules"]);
     assert_eq!(text(&pc.done(&["gdt", "show-rules"]), &["rules_accepted_by"]), "a script");
 
     // The bottom is off by 1 um in a chequerboard, so its flatness is 2 um.

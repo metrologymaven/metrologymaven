@@ -554,6 +554,7 @@ fn shaped(
             result,
         ),
         class,
+        also: &[],
     })
 }
 

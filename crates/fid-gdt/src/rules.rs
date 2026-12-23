@@ -343,6 +343,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: object(&[], obj([])),
             result: show,
             class: "R0",
+            also: &[],
         })?,
         definition(Shape {
             id: ADOPT_COMMAND,
@@ -351,6 +352,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: adopt_params,
             result: adopt,
             class: "W2",
+            also: &[],
         })?,
     ])
 }
@@ -363,6 +365,8 @@ pub(crate) struct Shape {
     pub params: CValue,
     pub result: CValue,
     pub class: &'static str,
+    /// The events that it can make besides the one of its own name.
+    pub also: &'static [&'static str],
 }
 
 /// The registry definition of `s`: exact, no files, no network, on the CLI and MCP. A W2 command
@@ -374,7 +378,7 @@ pub(crate) fn definition(s: Shape) -> Result<CommandDef, DefError> {
         ("cli_bare", CValue::Bool(false)),
         ("description", text(s.description)),
         ("determinism", text("D0")),
-        ("effects", if writes { strs([s.id]) } else { CValue::Arr(Vec::new()) }),
+        ("effects", if writes { strs(s.also.iter().copied().chain([s.id])) } else { CValue::Arr(Vec::new()) }),
         ("exposure", strs(["cli", "mcp"])),
         ("fs_effect", text("none")),
         ("human_only", CValue::Bool(false)),
