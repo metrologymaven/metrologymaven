@@ -147,6 +147,7 @@
 //! order, vectors only (no hash containers), every loop bounded by the body's size. Nothing
 //! panics.
 
+mod corner;
 mod side;
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -162,6 +163,7 @@ use fid_geo_nurbs::{invert_curve, invert_surface, AnalyticSurface, Curve, NurbsS
 use super::one::{normals_of, ConeNormals, FaceFeature, FaceHit};
 use crate::sign::{cad_sign, SignError, SignStatus, SignUndefined, Signed};
 use crate::FACE_REF_FOOT_TOL_M;
+use corner::Part;
 use side::{Around, Corner, Joint, Judge, Knife};
 
 type V3 = [f64; 3];
@@ -475,7 +477,10 @@ impl<'a> Surf<'a> {
             Surf::Nurbs(n) => {
                 let ((u0, u1), (v0, v1)) = n.domain();
                 let fit = |x: f64, lo: f64, hi: f64, periodic: bool| -> f64 {
-                    if periodic {
+                    if (lo..=hi).contains(&x) {
+                        // Both ends of a period stay as they are: the surface can have a corner there.
+                        x
+                    } else if periodic {
                         let w = hi - lo;
                         let y = x - w * ((x - lo) / w).floor();
                         clamp(y, lo, hi)
@@ -1182,10 +1187,11 @@ impl<'b> Incid<'b> {
         if let Some((uv, _)) = t.and_then(|t| self.trim_at(c, t)) {
             let dev = deviation(&surf, uv, point)?;
             if dev <= MAP_TOL_M {
-                return Ok((uv, dev));
+                return Ok((self.own_end(c, t, point, uv).unwrap_or(uv), dev));
             }
         }
-        self.inversion(&surf, id, point)
+        let (uv, dev) = self.inversion(&surf, id, point)?;
+        Ok((self.own_end(c, t, point, uv).unwrap_or(uv), dev))
     }
 
     fn inversion(&self, surf: &Surf<'_>, id: &TopologyId, point: V3) -> Result<([f64; 2], f64), IncidError> {
@@ -1649,41 +1655,29 @@ impl<'b> Incid<'b> {
         for fid in &faces {
             let f = self.face_ix(fid)?;
             let corners = self.corners(f, fid, v)?;
-            let mut face_normal: Option<(V3, bool)> = None;
-            let (mut angle, mut gap_m, mut on) = (0.0, 0.0, at);
-            let entry = out.list.len();
+            let first = out.list.len();
+            // One, or one for every part where the face has a corner at its own seam.
+            let mut parts: Vec<Part> = Vec::new();
             for &(c_in, c_out) in &corners {
                 let (co_out, e_out, _) = self.coedge(c_out)?;
                 let (co_in, e_in, _) = self.coedge(c_in)?;
                 let (ts_out, _) = coedge_params(co_out, e_out);
                 let (_, te_in) = coedge_params(co_in, e_in);
-                let n = match face_normal {
-                    Some(n) => n,
-                    None => {
-                        let (uv, gap) = self.uv_on(c_out, Some(ts_out), at)?;
-                        gap_m = gap;
-                        on = self.surface(f)?.0.point(uv)?;
-                        match self.outward(f, uv)? {
-                            Some(n) => {
-                                face_normal = Some(n);
-                                n
-                            }
-                            None => {
-                                return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: fid.clone() })
-                            }
-                        }
-                    }
+                let Some(k) = self.part_of(f, &mut parts, (c_in, te_in), (c_out, ts_out), at)? else {
+                    return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: fid.clone() });
                 };
+                let part = parts.get_mut(k).ok_or(IncidError::Eval)?;
+                let entry = first + k;
                 let d_out = self.tangent(c_out, ts_out, at)?;
                 let d_in = self.tangent(c_in, te_in, at)?;
                 let theta = match (d_out, d_in) {
-                    (Some(a), Some(b)) => corner_angle(n.0, b, a)?,
+                    (Some(a), Some(b)) => corner_angle(part.normal, b, a)?,
                     _ => None,
                 };
                 let Some(theta) = theta else {
                     return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: id.clone() });
                 };
-                angle += theta;
+                part.angle += theta;
                 if let (Some(from), Some(into)) = (d_out, d_in) {
                     out.corners.push(Corner { face: entry, from, angle: Some(theta) });
                     ways.push((co_out.edge(), co_out.sense() == Sense::Same, entry, from, true));
@@ -1695,7 +1689,7 @@ impl<'b> Incid<'b> {
                     fan.join(ia, ib);
                 }
             }
-            if let Some((normal, fallback)) = face_normal {
+            for Part { normal, fallback, angle, gap_m, on } in parts {
                 let valid = angle > 0.0 && angle <= TAU;
                 if !valid {
                     return Err(Undefined::Sign { reason: SignUndefined::Degenerate, entity: fid.clone() });
