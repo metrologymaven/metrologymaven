@@ -8,6 +8,7 @@ domains = [
   "accept",
   "agent",
   "align",
+  "capture",
   "cloud",
   "compare",
   "construct",

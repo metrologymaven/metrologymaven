@@ -141,6 +141,7 @@ fn animation() -> Spec {
                         ("items", field("string", "Viewport, named view or fit:<standard view>.")),
                         ("minItems", V::Num(2.)),
                         ("maxItems", V::Num(64.)),
+                        ("description", s("The views the camera flies through, in this order.")),
                     ]),
                 ),
                 ("frames_per_segment", count(2., 1e9, "Frames from one view of the path to the next.")),
@@ -513,9 +514,47 @@ fn export() -> Spec {
         ),
     }
 }
+/// A first call of the command, for its help. The words in capitals stand for the caller's own values.
+/// Those that no surface offers have none.
+fn example(id: &str) -> Option<V> {
+    let size = || [("width", V::Num(1280.)), ("height", V::Num(720.))].map(|(k, v)| (k.to_owned(), v));
+    let mut call = std::collections::BTreeMap::new();
+    let mut set = |name: &str, v: V| call.insert(name.to_owned(), v);
+    match id {
+        "capture.take_screenshot" => {
+            set("view", s("fit:isometric"));
+        }
+        "capture.render_animation" => {
+            set("views", list(&["fit:front", "fit:isometric"]));
+            set("frames_per_segment", V::Num(48.));
+        }
+        "capture.start_recording" => {
+            set("sources", list(&["view_track"]));
+        }
+        "capture.verify_media" => {
+            set("recording", s("RECORDING_ID"));
+        }
+        "capture.export_media" => {
+            set("root", s("EXPORT_ROOT"));
+            set("items", s("all"));
+        }
+        "capture.stop_recording" | "capture.get_recording_status" => {}
+        _ => return None,
+    }
+    if ["capture.take_screenshot", "capture.render_animation"].contains(&id) {
+        call.extend(size());
+    }
+    Some(V::Obj(call))
+}
+
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     [animation(), attach(), export(), screenshot(), verify(), attach_track(), start(), stop(), status()]
         .into_iter()
-        .map(def)
+        .map(|mut spec| {
+            if let (V::Obj(params), Some(example)) = (&mut spec.params, example(spec.id)) {
+                params.insert("examples".to_owned(), V::Arr(vec![example]));
+            }
+            def(spec)
+        })
         .collect()
 }

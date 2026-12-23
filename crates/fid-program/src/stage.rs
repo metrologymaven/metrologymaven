@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 97] = [
+const NEVER: [&str; 106] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -34,6 +34,15 @@ const NEVER: [&str; 97] = [
     "align.list_frames",
     "align.recall_alignment",
     "align.save_alignment",
+    "capture.attach_segment",
+    "capture.attach_track_segment",
+    "capture.export_media",
+    "capture.get_recording_status",
+    "capture.render_animation",
+    "capture.start_recording",
+    "capture.stop_recording",
+    "capture.take_screenshot",
+    "capture.verify_media",
     "cloud.group_clouds",
     "cloud.merge_clouds",
     "cloud.register_pair",

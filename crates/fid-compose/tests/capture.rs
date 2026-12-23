@@ -876,6 +876,33 @@ fn a_picture_leaves_out_what_its_view_hides() {
     assert!(format!("{reply:?}").contains("the views hide different elements"), "{reply:?}");
     std::fs::remove_dir_all(base).unwrap();
 }
+/// What the help shows as a first call of a picture command is one that this build accepts as it stands.
+#[test]
+fn the_example_pictures_can_be_made() {
+    let base = temp_dir("capture-examples");
+    new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    corner(&base.join("in/scan.3mf"), 21, |_, _| 0.0002, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    field_in(&base, (&scan, &nominal), "none", 0.001);
+    let mut tried = 0;
+    for def in fid_view_defs::capture::command_defs().unwrap() {
+        let command = format!("{}@{}", def.id, def.major);
+        if ![RENDER, SHOT].contains(&command.as_str()) {
+            continue;
+        }
+        let Some(V::Arr(examples)) = find(&def.params_schema, "examples") else { panic!("{command}") };
+        for params in examples {
+            let call = BusCall { command: CommandId::parse(&command).unwrap(), params: params.clone(), dry_run: true };
+            let reply = files_host(&base).into_port().call(&call);
+            assert!(matches!(reply, ApiReply::DryRun { .. }), "{command}: {reply:?}");
+            tried += 1;
+        }
+    }
+    assert_eq!(tried, 2);
+    std::fs::remove_dir_all(base).unwrap();
+}
 fn notes(base: &Path, what: &[(&str, V)]) -> Vec<String> {
     let mut shown = vec![("start_view", text("fit:top"))];
     shown.extend(what.iter().cloned());
