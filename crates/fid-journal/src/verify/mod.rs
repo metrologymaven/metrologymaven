@@ -109,11 +109,11 @@ pub(crate) mod store;
 
 #[cfg(feature = "store")]
 pub use store::{
-    command_defs, damage_beside_newer, list_store, verify_store, verify_store_with, verify_whole_store, LIST_ENTRIES,
-    VERIFY_CHAIN,
+    command_defs, damage_beside_newer, list_store, read_damaged_store, verify_store, verify_store_with,
+    verify_whole_store, LIST_ENTRIES, VERIFY_CHAIN,
 };
 
-pub use damage::{damage_of_rows, Damage, Named};
+pub use damage::{damage_of_rows, Damage, Named, Reading, Standing};
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
@@ -663,7 +663,7 @@ pub struct VerifyReport {
     pub checked: Checked,
     /// Everything that is damaged or cannot be read, if it was asked for (`verify_whole_store`) and there is
     /// something.
-    pub damage: Option<Damage>,
+    pub damage: Option<Box<Damage>>,
 }
 
 impl VerifyReport {

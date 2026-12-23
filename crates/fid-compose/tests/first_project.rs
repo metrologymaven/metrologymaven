@@ -637,6 +637,44 @@ fn a_project_that_does_not_open_says_why() {
     sh("chmod -R u+rwX .");
 }
 
+/// AUTO.CLI.TARGET.HEADLESS, AC-9: the program reads what is left of a damaged project if it is asked to, and
+/// says on standard error that something is missing.
+#[test]
+fn a_damaged_project_is_read_with_the_flag_and_a_warning() {
+    let pc = Computer::new("damaged");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    let p = Some("root:work/p");
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    let cloud = |name: &str| {
+        let points = "0 0 0; 1 0 0; 0 1 0; 1 1 0.5";
+        text(&pc.done(p, &["geo", "create-point-set", "--name", name, "--points", points]).1, "element")
+    };
+    let (first, second) = (cloud("first"), cloud("second"));
+    let find = r#"grep -l "$0" -r p/blobs/sha256 | xargs truncate -s -1"#;
+    let done = Command::new("sh").args(["-c", find, &first]).current_dir(&work).status().unwrap();
+    assert!(done.success());
+
+    let list = ["project", "list-elements"];
+    let (code, envelope, _) = pc.fid_with_messages(p, &list);
+    assert_ne!(code, 0);
+    assert!(envelope.error.unwrap().message.contains("with --damaged"));
+    let (code, envelope, warned) = pc.fid_with_messages(p, &["project", "list-elements", "--damaged"]);
+    assert_eq!(code, 0, "{envelope:?}");
+    let listed: Vec<String> =
+        items(envelope.result.as_ref().unwrap(), "elements").iter().map(|e| text(e, "id")).collect();
+    assert_eq!(listed, [second]);
+    assert!(warned.contains("damaged") && warned.contains("fid journal verify-chain"), "{warned}");
+    let (_, said) = pc.refused(p, &["project", "describe-element", "--id", &first, "--damaged"]);
+    assert!(said.contains("which is left out"), "{said}");
+    for more in [&["--damaged"][..], &[]] {
+        let write = [&["project", "create-part", "--label", "No"], more].concat();
+        assert!(pc.refused(p, &write).1.contains("damaged"));
+    }
+    let (_, checked) = pc.done(p, &["journal", "verify-chain"]);
+    assert!(matches!(&checked, CValue::Obj(o) if o["ok"] == CValue::Bool(false)), "{checked:?}");
+}
+
 /// The results of a user are in one store and one catalog beside it, which the first command makes. Commands
 /// at the same time wait for each other, and a store that an interruption left half made says what to do.
 #[test]

@@ -35,6 +35,7 @@
 //! `AUTO.SURF.INPROC` transport over the port, then the project guard. Dropping it closes the
 //! port first and then releases the project and its lock (REQ-013).
 
+use crate::compose::damaged::tell;
 use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use crate::lifecycle::Warnings;
 use crate::runs::{Quiet, RunDesk};
@@ -138,7 +139,7 @@ impl HostError {
     /// The same with what is damaged in the journal in `store`, if this is such an error.
     pub(crate) fn about_damage(mut self, store: &Store) -> HostError {
         if let HostError::Store { detail, .. } = &mut self {
-            *detail = crate::compose::damaged::tell(store, invariant(detail)).detail().as_untrusted_str().to_string();
+            *detail = tell(store, invariant(detail), false).detail().as_untrusted_str().to_string();
         }
         self
     }
@@ -345,6 +346,17 @@ pub enum ProjectRef {
     RawPath(PathBuf),
 }
 
+/// What a session does with a project that is damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Damaged {
+    /// It does not open.
+    Refused,
+    /// Its history can be looked at.
+    History,
+    /// What is left of it can be read.
+    Rest,
+}
+
 /// The session host, the one port and, once opened, the project of a process (module docs).
 pub struct InProcessHost {
     /// `None` once the port was closed because it could not leave a released project's bus.
@@ -359,7 +371,7 @@ pub struct InProcessHost {
     roots: Roots,
     catalog_settings: Option<PathBuf>,
     desk: Box<dyn RunDesk>,
-    reads_damaged: bool,
+    damaged: Damaged,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -416,8 +428,15 @@ impl InProcessHost {
     /// Opens a project for reading also if its state cannot be read because it is damaged. The history can then
     /// be checked and listed, and every other command that needs the project says what is damaged (D-134).
     pub fn reading_damaged(mut self) -> InProcessHost {
-        self.reads_damaged = true;
+        self.damaged = Damaged::History;
         self
+    }
+
+    /// Reads what is left of a damaged project (D-134, part 3). Only for somebody who has asked for it and is
+    /// told what [`HostTransport::take_warnings`] says: the answers themselves do not say that something is
+    /// missing.
+    pub fn reading_the_rest(&mut self) {
+        self.damaged = Damaged::Rest;
     }
 
     /// A host over a given session host, roots and composition, with one port of `kind` on the
@@ -479,7 +498,7 @@ impl InProcessHost {
             roots,
             catalog_settings: None,
             desk: Box::new(Quiet),
-            reads_damaged: false,
+            damaged: Damaged::Refused,
         })
     }
 
@@ -615,11 +634,20 @@ impl InProcessHost {
         let (uuid, found) = opened.lock_warnings();
         self.composition.warnings().lock_taken(uuid, found);
         let store = opened.scan_store();
-        let composed = self.composition.compose_project(opened).or_else(|e| {
-            if self.reads_damaged && mode == OpenMode::Read {
-                return self.composition.unreadable_project(store, e);
+        let read = (mode == OpenMode::Read).then_some(self.damaged);
+        let composed = self.composition.compose_project(opened).or_else(|e| match read {
+            Some(Damaged::Rest) if matches!(e, BusError::Internal(..)) => {
+                match self.composition.rest_of(Arc::clone(&store)) {
+                    Ok((composed, said)) => {
+                        self.composition.warnings().damaged(said);
+                        Ok(composed)
+                    }
+                    // Then its history is all that is left.
+                    Err(_) => self.composition.unreadable_project(store, e, false),
+                }
             }
-            Err(crate::compose::damaged::tell(&store, e))
+            Some(Damaged::History | Damaged::Rest) => self.composition.unreadable_project(store, e, true),
+            _ => Err(tell(&store, e, false)),
         });
         let (bus, guard) = composed.map_err(|e| HostError::bus(&e))?.into_parts();
         let Some(port) = self.port.as_mut() else { return Err(HostError::Bus(self.closed.clone())) };

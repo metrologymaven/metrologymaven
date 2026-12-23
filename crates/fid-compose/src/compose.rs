@@ -632,7 +632,11 @@ impl Composition {
     /// journal on the working branch; a read-only one gets none, so nothing can be recorded on
     /// it. Refused when the working branch holds events this composition cannot fold.
     pub fn compose_project(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
-        let Composed { open, held, at, hold } = self.open_with(project, None)?;
+        self.compose_as(self.open_with(project, None)?)
+    }
+
+    fn compose_as(&self, composed: Composed) -> Result<ComposedProject, BusError> {
+        let Composed { open, held, at, hold } = composed;
         let (bus, state) = self.branch_bus(&open, WORKING_BRANCH, held, at, None)?;
         // Set once, here: the cell is new.
         let _ = open.working.set(state);
@@ -645,22 +649,17 @@ impl Composition {
     /// Reads `project`; with `again` it is the scratch project of a replay.
     fn open_with(&self, project: OpenedProject, again: Option<replay::Again>) -> Result<Composed, BusError> {
         let scan = project.scan_store();
-        self.read_project(project, again).map_err(|e| crate::newer::or(&scan, e))
+        self.read_project(project, again, false).map_err(|e| crate::newer::or(&scan, e))
     }
 
-    fn read_project(&self, project: OpenedProject, again: Option<replay::Again>) -> Result<Composed, BusError> {
+    /// With `rest`, a damaged project is read as far as it can be ([`damaged::Left`]).
+    fn read_project(
+        &self,
+        project: OpenedProject,
+        again: Option<replay::Again>,
+        rest: bool,
+    ) -> Result<Composed, BusError> {
         let scan = project.scan_store();
-        // Read first: what is written during the fold moves the head on.
-        let at = head_of(&scan, WORKING_BRANCH)?;
-        let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
-        let (namespace, project_id, identified) = match &again {
-            Some(a) => (a.namespace, a.project, a.identified),
-            None => {
-                let (namespace, id) = identity_of(&scan, folded.identified)?;
-                (namespace, id, folded.identified)
-            }
-        };
-        let root = scan.location().root().to_path_buf();
         // No state comes before the entry that made the project, whatever its definition says.
         let undoable: BTreeSet<String> = self
             .defs
@@ -668,16 +667,44 @@ impl Composition {
             .filter(|(id, def)| def.undo == Undo::HeadMove && id.as_str() != "project.create_project@1")
             .map(|(id, _)| id.clone())
             .collect();
+        let base_of = |namespace: Uuid| -> Result<Arc<GeometryState>, BusError> {
+            let mut base = GeometryState::new(namespace);
+            if let Some(load) = &self.geometry_loader {
+                load(namespace, &mut base)?;
+            }
+            Ok(Arc::new(base))
+        };
+        let (at, held, base, (namespace, project_id, identified), left) = if rest {
+            let read = |namespace, payloads| fold(&scan, payloads)?.held(namespace, base_of(namespace)?);
+            let (left, held) = self.left(&scan, &undoable, &read)?;
+            let base = base_of(left.namespace)?;
+            (left.head(WORKING_BRANCH), held, base, (left.namespace, left.project, true), Some(Arc::new(left)))
+        } else {
+            // Read first: what is written during the fold moves the head on.
+            let at = head_of(&scan, WORKING_BRANCH)?;
+            let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
+            let identity = match &again {
+                Some(a) => (a.namespace, a.project, a.identified),
+                None => {
+                    let (namespace, id) = identity_of(&scan, folded.identified)?;
+                    (namespace, id, folded.identified)
+                }
+            };
+            let base = base_of(identity.0)?;
+            (at, folded.held(identity.0, Arc::clone(&base))?, base, identity, None)
+        };
+        let root = scan.location().root().to_path_buf();
         // What only writes a file to an export folder changes nothing in the project.
         let exports = self.defs.iter().filter(|(_, def)| replay::only_exports(def)).map(|(id, _)| id.clone()).collect();
         let writable = matches!(project.inner, Inner::Writable { .. });
+        let tree = again.as_ref().map(|a| Arc::clone(&a.tree));
         let history = Arc::new(History {
             store: Arc::clone(&scan),
             seen: Mutex::new(None),
             folds: Arc::new(crate::seen::Seen::new(Arc::clone(&scan), undoable.clone(), writable)),
             undoable,
             exports,
-            tree: again.as_ref().map(|a| Arc::clone(&a.tree)),
+            tree: tree.or_else(|| left.as_ref().map(|left| Arc::new(Mutex::new(left.tree.clone())))),
         });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
         // damage the fold above does not meet, as on another branch, still opens that way, so that
@@ -686,18 +713,12 @@ impl Composition {
             Inner::Writable { .. } => Some(Arc::new(BranchHook::new(history.branches()?))),
             Inner::ReadOnly { .. } => None,
         };
-        let mut base = GeometryState::new(namespace);
-        if let Some(load) = &self.geometry_loader {
-            load(namespace, &mut base)?;
-        }
         let mut inputs = crate::scan::Inputs::default();
         inputs.project.namespace = namespace;
         if let Some(load) = &self.scan_loader {
             load(namespace, &mut inputs)?;
         }
-        let base = Arc::new(base);
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
-        let held = folded.held(namespace, Arc::clone(&base))?;
         let opening = match &project.inner {
             Inner::Writable { journal, .. } => {
                 Some(Arc::new(Opening::new(Arc::clone(journal), self.manifests, self.profile, &self.free.version)?))
@@ -720,7 +741,11 @@ impl Composition {
                 (journal.clone(), Some((JournalId::fresh()?, Arc::clone(&journal))), ProjectHold::Writable(journal))
             }
             Inner::ReadOnly { store } => {
-                (Arc::new(ReadOnlyJournal(Arc::clone(&store))), None, ProjectHold::ReadOnly(store))
+                let record: Arc<dyn RecordJournal> = match &left {
+                    Some(left) => Arc::new(damaged::LeftJournal(Arc::clone(left))),
+                    None => Arc::new(ReadOnlyJournal(Arc::clone(&store))),
+                };
+                (record, None, ProjectHold::ReadOnly(store))
             }
         };
         let open = Arc::new(OpenProject {
@@ -740,6 +765,7 @@ impl Composition {
             ids: crate::observe::source(),
             working: OnceLock::new(),
             replays: again.is_some(),
+            left,
         });
         Ok(Composed { open, held, at, hold })
     }
@@ -769,6 +795,10 @@ impl Composition {
         let (handlers, state) = self.branch_parts(open, branch, held, at, pins, Arc::clone(&router))?;
         let activity =
             ActivityLog::new(open.root.join("tmp").join("activity"), ActivityLogConfig::default(), self.manifests);
+        let mut handlers = handlers;
+        if let Some(left) = &open.left {
+            damaged::on_the_rest(&mut handlers, left);
+        }
         let mut bus = self.bus(handlers, Arc::clone(&open.record), open.table.clone(), router, activity)?;
         bus.register_hook(Arc::new(StateHook {
             state: Arc::clone(&state),
@@ -809,6 +839,7 @@ impl Composition {
             project: open.project,
             identified: open.identified,
             base: Arc::clone(&open.base),
+            left: open.left.clone(),
         };
         let state = Arc::new(ProjectState {
             cell: Mutex::new(Cell { held, pending: 0, at, agents: BTreeMap::new() }),
@@ -943,6 +974,8 @@ pub(crate) struct OpenProject {
     working: OnceLock<Arc<ProjectState>>,
     /// This is the scratch project of a replay.
     replays: bool,
+    /// What is left of a damaged project, if that is what is open.
+    left: Option<Arc<damaged::Left>>,
 }
 
 impl OpenProject {
@@ -1105,7 +1138,11 @@ impl OpenedProject {
 
     /// The read-only form of an already opened store.
     pub(crate) fn read_only(store: Store) -> OpenedProject {
-        OpenedProject { inner: Inner::ReadOnly { store: Arc::new(store) }, lock_warnings: Vec::new() }
+        OpenedProject::of_store(Arc::new(store))
+    }
+
+    fn of_store(store: Arc<Store>) -> OpenedProject {
+        OpenedProject { inner: Inner::ReadOnly { store }, lock_warnings: Vec::new() }
     }
 
     /// The UUID in the `format` file, and what was found when the write lock was taken.
@@ -1847,12 +1884,30 @@ struct Past {
     /// The ID that names the project to people.
     project: Uuid,
     identified: bool,
+    left: Option<Arc<damaged::Left>>,
 }
 
 impl Past {
+    fn tree(&self) -> Result<UndoTree, BusError> {
+        self.left.as_ref().map_or_else(|| undo_tree(&self.store), |left| Ok(left.tree.clone()))
+    }
+
+    fn payloads_of(&self, path: &[fid_types::Digest]) -> Result<Vec<(String, String)>, BusError> {
+        let all = payloads_of(&self.store, path)?;
+        Ok(self.left.as_ref().map_or(all.clone(), |left| left.of(all)))
+    }
+
+    fn head_payloads(&self, branch: &str) -> Result<Vec<(String, String)>, BusError> {
+        let Some(left) = &self.left else { return head_payloads(&self.store, branch) };
+        match left.tree.head(branch) {
+            Some(head) => self.payloads_of(&left.tree.path(&head).map_err(|e| undo_bus_error(&e))?),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// The project at the head of `branch`.
     fn now(&self, branch: &str) -> Result<Held, BusError> {
-        let folded = fold(&self.store, head_payloads(&self.store, branch)?)?;
+        let folded = fold(&self.store, self.head_payloads(branch)?)?;
         if folded.identified != self.identified {
             return Err(BusError::Conflict(
                 ConflictReason::HeadMoved,
@@ -1864,7 +1919,7 @@ impl Past {
 
     /// The project after the commands of `path`, from the first one on.
     fn along(&self, path: &[fid_types::Digest]) -> Result<Held, BusError> {
-        fold(&self.store, payloads_of(&self.store, path)?)?.held(self.namespace, Arc::clone(&self.base))
+        fold(&self.store, self.payloads_of(path)?)?.held(self.namespace, Arc::clone(&self.base))
     }
 
     /// The project at the entry `head`, whichever branch that is on.
@@ -1873,9 +1928,9 @@ impl Past {
             Vec::new()
         } else {
             let head = fid_types::Digest::from_bytes(head.0);
-            undo_tree(&self.store)?.entry_path(head).map_err(|e| undo_bus_error(&e))?
+            self.tree()?.entry_path(head).map_err(|e| undo_bus_error(&e))?
         };
-        let folded = fold(&self.store, payloads_of(&self.store, &path)?)?;
+        let folded = fold(&self.store, self.payloads_of(&path)?)?;
         if folded.identified != self.identified {
             return Err(invariant("a branch of the project differs from the working branch in having an identity"));
         }
@@ -1900,13 +1955,13 @@ impl Past {
     /// The project after the move `from` one state `to` another on `branch`, read again from the
     /// first command on. The caller holds the commit lock, so the journal stands still.
     fn after(&self, branch: &str, from: &Digest, to: &Digest) -> Result<Held, BusError> {
-        let tree = undo_tree(&self.store)?;
+        let tree = self.tree()?;
         let state = |d: &Digest| fid_types::Digest::from_bytes(d.0);
         if tree.head(branch) != Some(state(from)) {
             return Err(invariant(&format!("{from} is not the state at the head of {branch}")));
         }
         let path = tree.path(&state(to)).map_err(|e| undo_bus_error(&e))?;
-        let folded = fold(&self.store, payloads_of(&self.store, &path)?)?;
+        let folded = fold(&self.store, self.payloads_of(&path)?)?;
         if folded.identified != self.identified {
             return Err(BusError::Precondition(
                 PreconditionReason::False,

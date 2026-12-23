@@ -82,6 +82,10 @@ impl Connector for HostConnector {
         self.host.confirm_human()
     }
 
+    fn read_damaged(&mut self) {
+        self.host.reading_the_rest();
+    }
+
     fn runs_without_project(&self, command: &CommandId) -> bool {
         self.free.contains(command.as_str())
     }

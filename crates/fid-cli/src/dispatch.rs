@@ -50,8 +50,18 @@ use crate::tree::{nearest_match, resolve_args, CliCommand, CliMajor, CliParam, C
 
 /// Flags every major shares (REQ-003). A property whose flag would equal one has no flag and is
 /// given through `--params`.
-pub const RESERVED_FLAGS: [&str; 9] =
-    ["--json", "--dry-run", "--major", "--help", "--params", "--project", "--app", "--confirm-human", "--version"];
+pub const RESERVED_FLAGS: [&str; 10] = [
+    "--json",
+    "--dry-run",
+    "--major",
+    "--help",
+    "--params",
+    "--project",
+    "--app",
+    "--confirm-human",
+    "--damaged",
+    "--version",
+];
 
 /// Reserved flags that take a value.
 const VALUE_FLAGS: [&str; 2] = ["--params", "--project"];
@@ -388,7 +398,7 @@ impl BusTransport for Lend<'_> {
 // ------------------------------------------------------------------ pre-send
 
 /// The reserved flags found after the command path. `--major` and `--help` are consumed by
-/// the tree; `--project`, `--app` and `--confirm-human` are for `AUTO.CLI.TARGET.SELECT`.
+/// the tree; `--project`, `--app`, `--damaged` and `--confirm-human` are for `AUTO.CLI.TARGET.SELECT`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReservedFlags {
     pub json: bool,
@@ -397,6 +407,8 @@ pub struct ReservedFlags {
     pub project: Option<String>,
     pub app: bool,
     pub confirm_human: bool,
+    /// Read what is left of a damaged project.
+    pub damaged: bool,
     pub version: bool,
 }
 
@@ -507,6 +519,7 @@ fn map_flags(
                 "--dry-run" => reserved.dry_run = true,
                 "--app" => reserved.app = true,
                 "--confirm-human" => reserved.confirm_human = true,
+                "--damaged" => reserved.damaged = true,
                 "--version" => reserved.version = true,
                 // `--major` and `--help` were consumed by the tree's resolution.
                 _ => {}

@@ -198,7 +198,7 @@ fn verify_results_validate_against_the_published_schema() {
         damage_of_rows(STREAM, &VerifyOptions::default(), tampered.into_iter().map(Ok), &mut Blobs(Vec::new()));
     let damage = damage.unwrap();
     assert_eq!((damage.count, damage.without_payload.count, damage.dependants.count), (1, 4, 0));
-    let whole = VerifyReport { failure: damage.first.first().cloned(), damage: Some(damage), ..got };
+    let whole = VerifyReport { failure: damage.first.first().cloned(), damage: Some(Box::new(damage)), ..got };
     assert_valid(&result, &whole.to_value(), "a list of damage");
 
     // Both anchors, and every pinned reason with and without a sequence and with any row id.

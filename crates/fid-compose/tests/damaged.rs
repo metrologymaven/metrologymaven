@@ -354,3 +354,149 @@ fn a_row_that_names_no_entry_is_damage() {
         assert!(damage(&v).iter().any(|d| d == want), "{name}: {:?}", damage(&v));
     }
 }
+
+// ------------------------------------------------------------------ what is left (part 3)
+
+/// A session of somebody who asked for what is left of `name`, and what a warning says of it.
+fn rest(base: &Path, name: &str) -> (Track, String) {
+    let mut h = new_host(base);
+    h.reading_the_rest();
+    h.open_project(handle(name), OpenMode::Read).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let transport = h.into_transport();
+    let said = transport.take_warnings().join("\n");
+    (tracker(transport), said)
+}
+
+/// The elements that a session lists, by ID.
+fn elements(t: &mut Track) -> std::collections::BTreeMap<String, CValue> {
+    let e = send(t, "project.list_elements@1", obj(&[]));
+    assert_eq!(e.outcome, Outcome::Computed, "{e:?}");
+    let result = e.result.unwrap();
+    items(&result, &["elements"]).iter().map(|e| (text(e, &["id"]), e.clone())).collect()
+}
+
+/// A project with two clouds and a circle on each, a mesh between them, one circle undone and another in its
+/// place. Its elements, and the one that was undone as it was before.
+fn measured(base: &Path) -> (Vec<String>, CValue) {
+    let cloud = |t: &mut Track, name: &str, x: f64| {
+        let row = |i: u32| {
+            let a = f64::from(i) * 0.26;
+            CValue::Arr([x + 0.01 * a.cos(), 0.01 * a.sin(), 1e-7 * f64::from(i % 3)].map(CValue::Num).to_vec())
+        };
+        let points = CValue::Arr((0..24).map(row).collect());
+        text(&run(t, "geo.create_point_set@1", &[("name", s(name)), ("points", points)]), &["element"])
+    };
+    let circle = |t: &mut Track, on: &str, name: &str| {
+        text(&run(t, "fit.ls_circle3@1", &[("element", s(on)), ("name", s(name))]), &["element"])
+    };
+    std::fs::create_dir(base.join("in")).unwrap();
+    let mesh = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+    run(&mut session(base, None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("P"))]);
+    let mut t = session(base, Some(("p", OpenMode::Write)));
+    let a = cloud(&mut t, "a", 0.0);
+    let on_a = circle(&mut t, &a, "on a");
+    run(&mut t, "import.mesh_3mf@1", &[("source", s("root:src/cube.3mf"))]);
+    let b = cloud(&mut t, "b", 0.1);
+    let undone = circle(&mut t, &b, "undone");
+    let undone = elements(&mut t).remove(&undone).unwrap();
+    run(&mut t, "journal.undo@1", &[]);
+    let on_b = circle(&mut t, &b, "on b");
+    (vec![a, on_a, b, on_b], undone)
+}
+
+/// AC-9 of AUTO.CLI.TARGET.HEADLESS: what names a lost element is missing too, the rest is as it was, and the
+/// person is told.
+#[test]
+fn what_does_not_depend_on_the_damage_can_be_read() {
+    let base = temp_dir("damaged-rest");
+    let (named, _) = measured(&base);
+    let [a, on_a, b, on_b] = &named[..] else { panic!() };
+    let lab = Lab { at: commands(&base.join("p")).into_iter().map(|(seq, _)| seq).collect(), base };
+    let whole = elements(&mut session(&lab.base, Some(("p", OpenMode::Read))));
+    assert_eq!(whole.len(), 5, "{whole:?}");
+
+    // A sound project says nothing.
+    let (mut t, said) = rest(&lab.base, "p");
+    assert_eq!((elements(&mut t), said.as_str()), (whole.clone(), ""));
+
+    let of_a = lab.at[1];
+    lab.changed("cut", |p| cut(&blob(p, of_a, "payload")));
+    let refused = send(&mut session(&lab.base, Some(("cut", OpenMode::Read))), "project.list_elements@1", obj(&[]));
+    assert!(refused.error.unwrap().message.contains("--damaged"));
+    let (mut t, said) = rest(&lab.base, "cut");
+    assert!(said.contains(&format!("entry {of_a} (blob/corrupt)")) && said.contains("without 2 entries"), "{said}");
+    let left = elements(&mut t);
+    let without: Vec<&String> = whole.keys().filter(|id| !left.contains_key(*id)).collect();
+    let mut want = [a, on_a];
+    want.sort();
+    assert_eq!(without, want);
+    assert!(left.iter().all(|(id, e)| whole[id] == *e), "{left:?}");
+    // The values of what is left are those that were recorded.
+    let describe = |t: &mut Track, id: &str| send(t, "project.describe_element@1", obj(&[("id", s(id))]));
+    let mut sound = session(&lab.base, Some(("p", OpenMode::Read)));
+    for id in [b, on_b] {
+        let (was, is) = (describe(&mut sound, id), describe(&mut t, id));
+        assert_eq!(is.outcome, Outcome::Computed, "{is:?}");
+        assert_eq!(is.result, was.result);
+    }
+    let lost = describe(&mut t, a).error.unwrap().message;
+    assert!(lost.contains(&format!("written by entry {of_a}")), "{lost}");
+    // The history says all of it, and a list of the whole is not made.
+    let checked = send(&mut t, VERIFY, obj(&[])).result.unwrap();
+    assert_eq!(damage(&checked), [format!("blob/corrupt@{of_a}")]);
+    let replayed = send(&mut t, "journal.replay_verify@1", obj(&[]));
+    assert_ne!(replayed.result.map(|r| text_at(&r, &["verdict"])), Some(Some("BIT_IDENTICAL".to_string())));
+
+    // A file that was read is no part of the state: what was recorded from it stands.
+    lab.changed("source", |p| std::fs::remove_file(blob(p, lab.at[3], "source")).unwrap());
+    assert_eq!(elements(&mut rest(&lab.base, "source").0), whole);
+}
+
+type Change<'a> = (&'static str, Box<dyn Fn(&Path) + 'a>);
+
+/// Whatever is damaged, what is shown is a part of what was there, with the values that were recorded.
+#[test]
+fn what_is_left_is_always_a_part_of_what_was_there() {
+    let base = temp_dir("damaged-part");
+    let (_, undone) = measured(&base);
+    let lab = Lab { at: Vec::new(), base };
+    let whole = elements(&mut session(&lab.base, Some(("p", OpenMode::Read))));
+    let last = rows(&lab.base.join("p"), "SELECT max(seq), '' FROM entries")[0].0;
+    let (mut read, mut refused) = (0, 0);
+    for seq in 1..=last {
+        let changes: [Change<'_>; 3] = [
+            ("cut", Box::new(|p: &Path| cut(&blob(p, seq, "payload")))),
+            ("head", Box::new(|p: &Path| break_header(p, seq))),
+            ("row", Box::new(|p: &Path| sql(p, &format!("DELETE FROM entries WHERE seq = {seq}")))),
+        ];
+        for (what, change) in changes {
+            let name = format!("{what}{seq}");
+            let root = lab.changed(&name, change);
+            let mut h = new_host(&lab.base);
+            h.reading_the_rest();
+            h.open_project(handle(&name), OpenMode::Read).unwrap();
+            let transport = h.into_transport();
+            let said = transport.take_warnings().join("\n");
+            let mut t = tracker(transport);
+            let e = send(&mut t, "project.list_elements@1", obj(&[]));
+            let Some(result) = e.result else {
+                assert!(e.error.unwrap().message.contains("damaged"), "{name}");
+                refused += 1;
+                continue;
+            };
+            read += 1;
+            let left = items(&result, &["elements"]);
+            // If the header of an entry is lost, the state is the one before it, also before the undo.
+            let known = |e: &CValue| whole.get(&text(e, &["id"])) == Some(e) || (what != "cut" && *e == undone);
+            assert!(left.iter().all(known), "{name}: {left:?}");
+            // The last entry can be gone without a trace but for the head, which the state does not need.
+            let quiet = what == "row" && seq == last;
+            assert!(quiet || said.contains("damaged") || left.len() == whole.len(), "{name}: {said:?} {left:?}");
+            drop(t);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+    println!("{read} read and {refused} refused of {} entries", last);
+    assert!(read > refused, "{read} read, {refused} refused");
+}

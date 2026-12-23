@@ -34,7 +34,7 @@
 //!   A bounded-window verification that releases the lock between windows is a follow-up.
 //! - **Branch.** A `branch` filter naming no entry is `not_found/unknown_branch`.
 
-use super::damage::{self, Damage, MAX_NAMED};
+use super::damage::{self, Damage, Reading, MAX_NAMED};
 use super::{
     check_heads, is_stream_name, list_rows, plan_list, resolve_start, BlobSource, BlobState, CancelFlag, CheckpointRow,
     CheckpointScan, FailureKind, Found, ListPage, ListQuery, ReadError, StoredEntry, VerifyOptions, VerifyReport,
@@ -303,7 +303,7 @@ pub fn verify_whole_store(store: &Store, stream: &str, opts: &VerifyOptions) -> 
     }
     let mut damage = Damage::new();
     if !report.ok() || report.checked.without_payload > 0 {
-        match walk_all(store, stream, opts, &mut damage) {
+        match walk_all(store, stream, opts, &mut damage, None) {
             Ok(()) => {}
             Err(ReadError::Cancelled) => return Err(ReadError::Cancelled),
             // The failure that is known stays the answer.
@@ -315,12 +315,26 @@ pub fn verify_whole_store(store: &Store, stream: &str, opts: &VerifyOptions) -> 
         report.failure = damage.first.first().cloned();
     }
     let said = damage.count > 0 || damage.without_payload.count > 0;
-    report.damage = said.then_some(damage);
+    report.damage = said.then(|| Box::new(damage));
     Ok(report)
 }
 
+/// Reads the entries of a damaged journal for `reading` ([`Reading`]). The damage comes back as in
+/// [`verify_whole_store`], for the entries only.
+pub fn read_damaged_store(store: &Store, stream: &str, reading: &mut Reading<'_>) -> Result<Damage, ReadError> {
+    let mut damage = Damage::new();
+    walk_all(store, stream, &VerifyOptions::default(), &mut damage, Some(reading))?;
+    Ok(damage)
+}
+
 /// The entries, for [`verify_whole_store`].
-fn walk_all(store: &Store, stream: &str, opts: &VerifyOptions, damage: &mut Damage) -> Result<(), ReadError> {
+fn walk_all(
+    store: &Store,
+    stream: &str,
+    opts: &VerifyOptions,
+    damage: &mut Damage,
+    reading: Option<&mut Reading<'_>>,
+) -> Result<(), ReadError> {
     let mut blobs = StoreBlobs { store, cancel: opts.cancel.clone() };
     let header_cap = to_i64(u64::try_from(MAX_HEADER_BYTES).unwrap_or(1 << 20));
     let max_entries = to_i64(opts.max_entries.saturating_add(1));
@@ -338,7 +352,7 @@ fn walk_all(store: &Store, stream: &str, opts: &VerifyOptions, damage: &mut Dama
                 .map_err(|e| storage("read entry_blobs", e))?;
             Ok(row)
         });
-        Ok(damage::walk(stream, opts, rows, &mut blobs, damage))
+        Ok(damage::walk(stream, opts, rows, &mut blobs, damage, reading))
     });
     walked.map_err(|e| storage("verify", e))?
 }

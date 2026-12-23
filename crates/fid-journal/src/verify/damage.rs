@@ -16,11 +16,11 @@
 //! on another branch. If an entry is gone, nobody knows its branch, and every later entry counts.
 
 use super::{
-    cancelled, check_blobs, check_header, check_row, echo, header_text, located, names_before, placed, BlobSource,
-    Checked, Failure, FailureKind, Found, Obj, ReadError, StoredEntry, VerifyOptions,
+    cancelled, check_blobs, check_header, check_row, echo, header_text, located, names_before, payload_matches, placed,
+    BlobSource, Checked, Failure, FailureKind, Found, Obj, ReadError, StoredEntry, VerifyOptions, Walked,
 };
 use crate::entry::{parse_digest, FIRST_SEQ, GENESIS_PREV};
-use fid_canon::{parse_with_limits, CValue, Digest, MAX_DEPTH};
+use fid_canon::{digest_bytes, parse_with_limits, CValue, Digest, MAX_DEPTH};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most failures, dependants and entries without payload that are named; all are counted.
@@ -91,12 +91,36 @@ impl Damage {
     }
 }
 
+/// What an entry with a sound header is worth to somebody who reads the state of the project ([`Reading`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// It can be read, and it names nothing that is lost.
+    Sound,
+    /// Its content is damaged or gone, or it names something that is lost.
+    Lost,
+    /// It follows from an entry whose header is lost, so nobody knows what came before it.
+    Adrift,
+}
+
+/// What the walk tells somebody who reads the state of a damaged project. A file that an entry only refers to
+/// is no part of the state: what was recorded from it stands.
+pub struct Reading<'a> {
+    /// Entries that nobody can apply although they can be read, by sequence. What they wrote is lost.
+    pub unusable: &'a BTreeSet<u64>,
+    /// Gets each entry with a sound header, in order.
+    pub each: &'a mut dyn FnMut(Walked<'_>, Standing),
+    /// The IDs and digests of what is lost, each with the entry that wrote it.
+    pub lost: BTreeMap<String, u64>,
+    /// Entries of which not even the header is left.
+    pub unknown: u64,
+}
+
 /// What is lost with the damaged entries so far.
 #[derive(Default)]
 struct Lost {
     everything: bool,
-    /// The IDs of what was written, and the digests of what it was.
-    names: BTreeSet<String>,
+    /// The IDs of what was written, and the digests of what it was, with the entry that wrote it.
+    names: BTreeMap<String, u64>,
     branches: BTreeSet<String>,
     /// The entries on those branches, which one on another branch may follow.
     entries: BTreeSet<[u8; 32]>,
@@ -114,12 +138,22 @@ impl Lost {
         self.grown();
     }
 
+    /// Whether the entry with the header `o` follows from one whose header is lost.
+    fn follows(&self, o: &Obj) -> bool {
+        let parent = matches!(o.get("logical_parent"), Some(CValue::Str(p))
+            if parse_digest(p).is_some_and(|p| self.entries.contains(&p.0)));
+        parent || self.branches.contains(header_text(o, "branch"))
+    }
+
+    /// Whether nobody knows what came before the entry with the header `o`.
+    fn adrift(&self, o: &Obj) -> bool {
+        self.everything || self.follows(o)
+    }
+
     /// Whether the entry with the header `o` and the payload `payload` depends on it. What it wrote is then
     /// lost as well.
-    fn takes(&mut self, o: &Obj, hash: Digest, payload: Option<&Obj>) -> bool {
-        let follows = matches!(o.get("logical_parent"), Some(CValue::Str(p))
-            if parse_digest(p).is_some_and(|p| self.entries.contains(&p.0)));
-        let on_lost_branch = follows || self.branches.contains(header_text(o, "branch"));
+    fn takes(&mut self, o: &Obj, hash: Digest, seq: u64, payload: Option<&Obj>) -> bool {
+        let on_lost_branch = self.follows(o);
         let takes = self.everything
             || on_lost_branch
             || (!self.names.is_empty()
@@ -128,7 +162,7 @@ impl Lost {
                         ["args", "events"].iter().any(|k| p.get(*k).is_some_and(|v| self.named_in(v)))
                     })));
         if takes {
-            self.wrote(o);
+            self.wrote(o, seq);
         }
         if on_lost_branch && !self.everything {
             self.branches.insert(header_text(o, "branch").to_string());
@@ -151,11 +185,11 @@ impl Lost {
     /// Whether the text `s` holds an ID or a digest that is lost, also as a part, as in a path of IDs.
     fn named(&self, s: &str) -> bool {
         let words = s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
-        words.filter(|w| w.len() == UUID_LEN || w.len() == HEX_LEN).any(|w| self.names.contains(w))
+        words.filter(|w| w.len() == UUID_LEN || w.len() == HEX_LEN).any(|w| self.names.contains_key(w))
     }
 
     /// The results of the entry with the header `o` are lost.
-    fn wrote(&mut self, o: &Obj) {
+    fn wrote(&mut self, o: &Obj, seq: u64) {
         if self.everything {
             return;
         }
@@ -165,7 +199,7 @@ impl Lost {
             let CValue::Obj(output) = output else { continue };
             for (member, prefix) in [("entity", ""), ("digest", "sha256:")] {
                 if let Some(CValue::Str(name)) = output.get(member) {
-                    self.names.insert(name.strip_prefix(prefix).unwrap_or(name).to_string());
+                    self.names.entry(name.strip_prefix(prefix).unwrap_or(name).to_string()).or_insert(seq);
                 }
             }
         }
@@ -196,7 +230,7 @@ where
     B: BlobSource + ?Sized,
 {
     let mut damage = Damage::new();
-    walk(stream, opts, rows, blobs, &mut damage)?;
+    walk(stream, opts, rows, blobs, &mut damage, None)?;
     Ok(damage)
 }
 
@@ -207,6 +241,7 @@ pub(super) fn walk<R, B>(
     rows: R,
     blobs: &mut B,
     damage: &mut Damage,
+    mut reading: Option<&mut Reading<'_>>,
 ) -> Result<(), ReadError>
 where
     R: IntoIterator<Item = Result<StoredEntry, ReadError>>,
@@ -217,7 +252,8 @@ where
     let mut before = Some(vec![GENESIS_PREV]);
     // The entry before, if a newer version of the program wrote it.
     let mut newer: Option<(u64, StoredEntry)> = None;
-    let (mut lost, mut seen) = (Lost::default(), BTreeSet::new());
+    // What depends on any damage, and what the state lacks.
+    let (mut lost, mut gone, mut seen) = (Lost::default(), Lost::default(), BTreeSet::new());
     let mut walked: u64 = 0;
     for row in rows {
         if cancelled(opts) {
@@ -239,7 +275,10 @@ where
                 located(stream, Some(position), super::found(FailureKind::Sequence, "gap", detail)),
                 col - position,
             );
-            (lost.everything, before) = (true, None);
+            (lost.everything, gone.everything, before) = (true, true, None);
+            if let Some(reading) = &mut reading {
+                reading.unknown = reading.unknown.saturating_add(col - position);
+            }
         }
         position = col.checked_add(1).ok_or_else(|| ReadError::InputLimit("sequence overflow".into()))?;
         // An entry that claims to be of a newer version is damage itself if this one does not follow from it.
@@ -248,6 +287,7 @@ where
             let f = super::found(FailureKind::Link, "broken", "the entry after it does not follow from it");
             damage.add(located(stream, Some(*at), f), 1);
             lost.header(claims);
+            gone.header(claims);
         }
         let (sound, broken) = match check_row(&row, col, stream) {
             Ok(sound) => (Some(sound), None),
@@ -275,6 +315,10 @@ where
         let Some((o, hash)) = sound else {
             before = Some(claimed(&row));
             lost.header(&row);
+            gone.header(&row);
+            if let Some(reading) = &mut reading {
+                reading.unknown = reading.unknown.saturating_add(1);
+            }
             damage.add(located(stream, Some(col), broken.unwrap_or_else(unknown)), 1);
             continue;
         };
@@ -287,27 +331,61 @@ where
             let reason = if col == FIRST_SEQ { "genesis" } else { "broken" };
             failure = Some(super::found(FailureKind::Link, reason, detail));
         }
-        let mut checked = Checked::default();
-        let mut payload = None;
-        if failure.is_none() {
+        // An entry in the wrong place is not read, whatever it says.
+        let placed_wrong = failure.is_some();
+        let (mut checked, mut content, mut refs) = (Checked::default(), None, BTreeSet::new());
+        if !placed_wrong {
             match check_blobs(&row, col, &o, opts, blobs, &mut seen, &mut checked)? {
-                Ok((content, _)) => payload = content,
-                Err(f) => failure = Some(f),
+                Ok((payload, named)) => (content, refs) = (payload, named),
+                Err(f) => {
+                    content = own_payload(&row, &o, blobs)?;
+                    failure = Some(f);
+                }
             }
         }
         if checked.without_payload > 0 && failure.is_none() {
             damage.without_payload.add(col);
         }
         if failure.is_some() || checked.without_payload > 0 {
-            lost.wrote(&o);
-        } else if lost.takes(&o, hash, payload.as_ref()) {
+            lost.wrote(&o, col);
+        } else if lost.takes(&o, hash, col, content.as_ref()) {
             damage.dependants.add(col);
+        }
+        if let Some(reading) = &mut reading {
+            let adrift = gone.adrift(&o);
+            let takes = gone.takes(&o, hash, col, content.as_ref());
+            let standing = match (adrift, takes || content.is_none() || reading.unusable.contains(&col)) {
+                (true, _) => Standing::Adrift,
+                (_, true) => Standing::Lost,
+                _ => Standing::Sound,
+            };
+            if standing == Standing::Lost && !takes {
+                gone.wrote(&o, col);
+            }
+            let (branch, kind) = (header_text(&o, "branch"), header_text(&o, "kind"));
+            let entry = Walked { header: &o, seq: col, branch, kind, payload: content.as_ref(), refs: &refs };
+            (reading.each)(entry, standing);
         }
         if let Some(f) = failure {
             damage.add(located(stream, Some(col), f), 1);
         }
     }
+    if let Some(reading) = reading {
+        reading.lost = gone.names;
+    }
     Ok(())
+}
+
+/// The payload of the entry in `row` with the header `o`, if it is whole.
+fn own_payload<B: BlobSource + ?Sized>(row: &StoredEntry, o: &Obj, blobs: &mut B) -> Result<Option<Obj>, ReadError> {
+    let mut of_role = row.refs.iter().filter(|(role, _)| role == super::ROLE_PAYLOAD);
+    let (Some((_, digest)), None) = (of_role.next(), of_role.next()) else { return Ok(None) };
+    let Some(digest) = parse_digest(digest) else { return Ok(None) };
+    let Some(bytes) = blobs.payload(&digest)? else { return Ok(None) };
+    if bytes.len() > super::MAX_PAYLOAD_BYTES || digest_bytes(&bytes) != digest {
+        return Ok(None);
+    }
+    Ok(payload_matches(o, &bytes).ok().map(|(content, _)| content))
 }
 
 /// Never used: a row without a sound header has a failure.

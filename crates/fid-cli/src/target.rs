@@ -178,6 +178,9 @@ pub trait Connector {
     fn principal_kind(&self) -> PrincipalKind;
     /// Asks the system to confirm that a person is present. Who is asked is the bus's choice.
     fn confirm_human(&mut self) -> Result<(), ApiError>;
+    /// The next project may be read although it is damaged, without what is lost (D-134). What is missing is
+    /// told as a warning.
+    fn read_damaged(&mut self) {}
     /// Whether the command can run without a project.
     fn runs_without_project(&self, command: &CommandId) -> bool;
     /// Opens the project and moves the session to it. Dropping the transport closes the session and
@@ -285,6 +288,9 @@ fn connect(
             return Err(Box::new(RootError::RawPathRefused { kind, param }.to_envelope(id)));
         }
     };
+    if flags.damaged {
+        connector.read_damaged();
+    }
     if flags.confirm_human {
         connector
             .confirm_human()

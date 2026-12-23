@@ -35,6 +35,7 @@ complete -c fid -n '__fid_at 2 sim' -a 'run-program'
 complete -c fid -n '__fid_at 2 trust' -a 'sign-record'
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l app
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l confirm-human
+complete -c fid -n '__fid_cmd "align adopt-alignment"' -l damaged
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l dry-run
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l help
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l json
@@ -44,6 +45,7 @@ complete -c fid -n '__fid_cmd "align adopt-alignment"' -l project -r -F
 complete -c fid -n '__fid_cmd "align adopt-alignment"' -l version
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l app
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l confirm-human
+complete -c fid -n '__fid_cmd "align run-bestfit"' -l damaged
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l dry-run
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l help
 complete -c fid -n '__fid_cmd "align run-bestfit"' -l json
@@ -55,6 +57,7 @@ complete -c fid -n '__fid_cmd "align run-bestfit"' -l version
 complete -c fid -n '__fid_cmd "align set-datum"' -l angle -x -a '(__fid_quantity arcmin arcsec deg gon rad)'
 complete -c fid -n '__fid_cmd "align set-datum"' -l app
 complete -c fid -n '__fid_cmd "align set-datum"' -l confirm-human
+complete -c fid -n '__fid_cmd "align set-datum"' -l damaged
 complete -c fid -n '__fid_cmd "align set-datum"' -l dry-run
 complete -c fid -n '__fid_cmd "align set-datum"' -l frame -x
 complete -c fid -n '__fid_cmd "align set-datum"' -l help
@@ -69,6 +72,7 @@ complete -c fid -n '__fid_cmd "align set-datum"' -l source -r -F
 complete -c fid -n '__fid_cmd "align set-datum"' -l version
 complete -c fid -n '__fid_cmd "egress send"' -l app
 complete -c fid -n '__fid_cmd "egress send"' -l confirm-human
+complete -c fid -n '__fid_cmd "egress send"' -l damaged
 complete -c fid -n '__fid_cmd "egress send"' -l dry-run
 complete -c fid -n '__fid_cmd "egress send"' -l help
 complete -c fid -n '__fid_cmd "egress send"' -l json
@@ -79,6 +83,7 @@ complete -c fid -n '__fid_cmd "egress send"' -l tolerance -x -a '(__fid_quantity
 complete -c fid -n '__fid_cmd "egress send"' -l version
 complete -c fid -n '__fid_cmd "motion move-axis"' -l app
 complete -c fid -n '__fid_cmd "motion move-axis"' -l confirm-human
+complete -c fid -n '__fid_cmd "motion move-axis"' -l damaged
 complete -c fid -n '__fid_cmd "motion move-axis"' -l dry-run
 complete -c fid -n '__fid_cmd "motion move-axis"' -l help
 complete -c fid -n '__fid_cmd "motion move-axis"' -l json
@@ -89,6 +94,7 @@ complete -c fid -n '__fid_cmd "motion move-axis"' -l tolerance -x -a '(__fid_qua
 complete -c fid -n '__fid_cmd "motion move-axis"' -l version
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l app
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l confirm-human
+complete -c fid -n '__fid_cmd "plugin install-pack"' -l damaged
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l dry-run
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l help
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l json
@@ -99,6 +105,7 @@ complete -c fid -n '__fid_cmd "plugin install-pack"' -l tolerance -x -a '(__fid_
 complete -c fid -n '__fid_cmd "plugin install-pack"' -l version
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l app
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l confirm-human
+complete -c fid -n '__fid_cmd "probe read-temperature"' -l damaged
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l dry-run
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l help
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l json
@@ -109,6 +116,7 @@ complete -c fid -n '__fid_cmd "probe read-temperature"' -l tolerance -x -a '(__f
 complete -c fid -n '__fid_cmd "probe read-temperature"' -l version
 complete -c fid -n '__fid_cmd "program save-draft"' -l app
 complete -c fid -n '__fid_cmd "program save-draft"' -l confirm-human
+complete -c fid -n '__fid_cmd "program save-draft"' -l damaged
 complete -c fid -n '__fid_cmd "program save-draft"' -l dry-run
 complete -c fid -n '__fid_cmd "program save-draft"' -l help
 complete -c fid -n '__fid_cmd "program save-draft"' -l json
@@ -119,6 +127,7 @@ complete -c fid -n '__fid_cmd "program save-draft"' -l tolerance -x -a '(__fid_q
 complete -c fid -n '__fid_cmd "program save-draft"' -l version
 complete -c fid -n '__fid_cmd "project list-features"' -l app
 complete -c fid -n '__fid_cmd "project list-features"' -l confirm-human
+complete -c fid -n '__fid_cmd "project list-features"' -l damaged
 complete -c fid -n '__fid_cmd "project list-features"' -l dry-run
 complete -c fid -n '__fid_cmd "project list-features"' -l help
 complete -c fid -n '__fid_cmd "project list-features"' -l json
@@ -129,6 +138,7 @@ complete -c fid -n '__fid_cmd "project list-features"' -l tolerance -x -a '(__fi
 complete -c fid -n '__fid_cmd "project list-features"' -l version
 complete -c fid -n '__fid_cmd "rpt release-report"' -l app
 complete -c fid -n '__fid_cmd "rpt release-report"' -l confirm-human
+complete -c fid -n '__fid_cmd "rpt release-report"' -l damaged
 complete -c fid -n '__fid_cmd "rpt release-report"' -l dry-run
 complete -c fid -n '__fid_cmd "rpt release-report"' -l help
 complete -c fid -n '__fid_cmd "rpt release-report"' -l json
@@ -139,6 +149,7 @@ complete -c fid -n '__fid_cmd "rpt release-report"' -l tolerance -x -a '(__fid_q
 complete -c fid -n '__fid_cmd "rpt release-report"' -l version
 complete -c fid -n '__fid_cmd "sim run-program"' -l app
 complete -c fid -n '__fid_cmd "sim run-program"' -l confirm-human
+complete -c fid -n '__fid_cmd "sim run-program"' -l damaged
 complete -c fid -n '__fid_cmd "sim run-program"' -l dry-run
 complete -c fid -n '__fid_cmd "sim run-program"' -l help
 complete -c fid -n '__fid_cmd "sim run-program"' -l json
@@ -149,6 +160,7 @@ complete -c fid -n '__fid_cmd "sim run-program"' -l tolerance -x -a '(__fid_quan
 complete -c fid -n '__fid_cmd "sim run-program"' -l version
 complete -c fid -n '__fid_cmd "trust sign-record"' -l app
 complete -c fid -n '__fid_cmd "trust sign-record"' -l confirm-human
+complete -c fid -n '__fid_cmd "trust sign-record"' -l damaged
 complete -c fid -n '__fid_cmd "trust sign-record"' -l dry-run
 complete -c fid -n '__fid_cmd "trust sign-record"' -l help
 complete -c fid -n '__fid_cmd "trust sign-record"' -l json

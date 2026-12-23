@@ -22,7 +22,7 @@ pub(super) enum Chain {
     NotChecked,
     /// It could not be checked to its end.
     Unknown(String),
-    Checked(VerifyReport),
+    Checked(Box<VerifyReport>),
 }
 
 /// The check of the whole journal, for the replay of a span.
@@ -200,7 +200,7 @@ impl Proof {
                 if let Some((seq, why)) = report.failure.as_ref().and_then(|f| Some((f.seq?, f.to_string()))) {
                     proof.lost.entry(seq).or_insert_with(|| format!("damaged: {why}"));
                 }
-                Chain::Checked(report)
+                Chain::Checked(Box::new(report))
             }
             Err(ReadError::Cancelled) => Chain::Unknown("the replay was cancelled".to_string()),
             Err(ReadError::InputLimit(why)) => Chain::Unknown(format!(

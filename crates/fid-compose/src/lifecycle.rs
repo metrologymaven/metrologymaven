@@ -116,6 +116,11 @@ impl Warnings {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.extend(texts);
     }
 
+    /// Adds what is damaged in the project that is open.
+    pub fn damaged(&self, said: String) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).texts.push((said, None));
+    }
+
     /// What to show now. A text that is shown once per project counts as shown from here on.
     pub fn take(&self) -> Vec<String> {
         let mut found = self.0.lock().unwrap_or_else(PoisonError::into_inner);

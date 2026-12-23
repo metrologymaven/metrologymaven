@@ -1644,7 +1644,7 @@ impl Replayer {
         let base = Arc::new(GeometryState::new(namespace));
         Replayer {
             composition,
-            past: Past { base, store, namespace, project, identified },
+            past: Past { base, store, namespace, project, identified, left: None },
             scratch: None,
             max_reread: MAX_REREAD,
             unread,
