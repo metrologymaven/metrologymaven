@@ -1584,3 +1584,132 @@ fn no_file_of_a_project_holds_the_folders_of_a_person() {
     }
     fs::remove_dir_all(&lab.base).unwrap();
 }
+
+/// Changes the body of the scan event of a draft.
+fn scan_body(draft: &mut fid_journal::EntryDraft, change: impl FnOnce(&mut BTreeMap<String, CValue>)) {
+    let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
+    let Obj(event) = &mut c.events[0] else { panic!() };
+    let Some(Obj(body)) = event.get_mut("body") else { panic!() };
+    assert_eq!(body["domain"], s("scan@1"));
+    change(body);
+}
+
+/// A copy of the project `like` before its step `n`, with that entry as `change` has it.
+fn changed(lab: &Lab, n: usize, name: &str, change: impl FnOnce(&mut BTreeMap<String, CValue>)) -> PathBuf {
+    let commands = entries(&lab.base.join("p"));
+    let like = commands.iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_))).nth(n).unwrap();
+    let copy = lab.base.join(name);
+    copy_dir(&lab.steps[n].before.join("p"), &copy.join("p"));
+    copy_dir(&lab.base.join("p/blobs"), &copy.join("p/blobs"));
+    fs::create_dir(copy.join("in")).unwrap();
+    fs::create_dir(copy.join("piweb")).unwrap();
+    forge(&copy.join("p"), like, |draft| scan_body(draft, change));
+    copy
+}
+
+/// The outcome of every entry of the project in `base`, with its reason.
+fn outcomes(base: &Path) -> Vec<(String, String)> {
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+    let Obj(fields) = &report else { panic!() };
+    let Arr(items) = &fields["entries"] else { panic!() };
+    let of = |i: &CValue| (text_at(i, &["outcome"]).unwrap(), text_at(i, &["reason"]).unwrap_or_default());
+    items.iter().map(of).collect()
+}
+
+/// REPORT-024: a project of a program whose scan reports had another form is not accused for that.
+#[test]
+fn another_form_of_the_scan_reports_alone_is_no_difference() {
+    let mut lab = Lab::new("replay-reports");
+    lab.fixture("io/mesh/tmf/cube_mm.3mf", "cube.3mf");
+    let cube = s(&made_by_import(&mut lab, "root:src/cube.3mf"));
+    lab.run("mesh.refine@1", &[("mesh", cube), ("max_edge", Num(0.0002))]);
+    let n = lab.steps.len() - 1;
+    let wrong = s(&format!("sha256:{}", "7".repeat(64)));
+    let last = |base: PathBuf| outcomes(&base).pop().unwrap();
+
+    let old = last(changed(&lab, n, "old", |body| drop(body.insert("reports".into(), s("2026-12-22.7")))));
+    assert_eq!(old.0, "IDENTICAL", "{old:?}");
+    // With another result nobody can say whether the form is the reason.
+    let both = last(changed(&lab, n, "both", |body| {
+        body.insert("reports".into(), s("2026-12-22.7"));
+        body.insert("result_digest".into(), wrong.clone());
+    }));
+    assert_eq!(both.0, "NOT_REPLAYABLE", "{both:?}");
+    assert!(both.1.contains("2026-12-22.7") && both.1.contains("another form"), "{both:?}");
+    // With its own form it is a finding.
+    let other = last(changed(&lab, n, "other", |body| drop(body.insert("result_digest".into(), wrong.clone()))));
+    assert_eq!(other.0, "DIVERGENT", "{other:?}");
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// REPORT-024: a command that used a result which this program computes in another way is not accused for that.
+#[test]
+fn what_was_made_on_a_result_that_cannot_be_read_is_not_accused() {
+    let mut lab = Lab::new("replay-on-unread");
+    lab.fixture("io/mesh/tmf/cube_mm.3mf", "cube.3mf");
+    let cube = s(&made_by_import(&mut lab, "root:src/cube.3mf"));
+    let Obj(made) = lab.run("mesh.refine@1", &[("mesh", cube.clone()), ("max_edge", Num(0.0002))]) else { panic!() };
+    let Arr(made) = &made["outputs"] else { panic!() };
+    let fine = s(&text_at(&made[0], &["element"]).unwrap());
+    lab.run("mesh.invert_normals@1", &[("mesh", fine)]);
+    // This one does not need it.
+    lab.run("mesh.invert_normals@1", &[("mesh", cube)]);
+    let n = lab.steps.len() - 3;
+    let copy = changed(&lab, n, "unread", |body| {
+        let Some(Arr(rows)) = body.get_mut("project_outputs") else { panic!() };
+        let Obj(row) = &mut rows[0] else { panic!() };
+        row.insert("digest".into(), s(&format!("sha256:{}", "7".repeat(64))));
+    });
+    let all = entries(&lab.base.join("p"));
+    let commands: Vec<_> = all.iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_))).collect();
+    forge(&copy.join("p"), commands[n + 1], |_| {});
+    forge(&copy.join("p"), commands[n + 2], |_| {});
+    let got = outcomes(&copy);
+    let [.., refined, on_it, beside] = got.as_slice() else { panic!() };
+    assert_eq!(refined.0, "DIVERGENT", "{refined:?}");
+    assert_eq!(on_it.0, "NOT_REPLAYABLE", "{on_it:?}");
+    assert!(on_it.1.contains("cannot be read") && on_it.1.contains("mesh.refine"), "{on_it:?}");
+    assert_eq!(beside.0, "IDENTICAL", "{beside:?}");
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// REPORT-025: the name of a file that was in the export folder comes from outside the project.
+#[test]
+fn an_export_onto_a_name_that_is_composed_in_another_way_is_a_gap() {
+    let mut lab = Lab::new("replay-spelling");
+    let project = Store::open(&lab.base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
+    let made = lab.run("report.create_report@1", &[("title", s("A")), ("project", s(&project))]);
+    let report = s(&text_at(&made, &["report_id"]).unwrap());
+    lab.run("report.add_page@1", &[("report", report.clone())]);
+    let exports = [
+        ("report.export_html@1", "name", "Pr\u{fc}fung.html", "Pru\u{308}fung.html"),
+        ("report.export_pdf@1", "name", "Pr\u{fc}fung.pdf", "Pru\u{308}fung.pdf"),
+        ("report.export_spreadsheet@1", "name", "Pr\u{fc}fung.xlsx", "Pru\u{308}fung.xlsx"),
+        ("report.export_csv@1", "base", "Pr\u{fc}fung", "Pru\u{308}fung-meta.json"),
+    ];
+    let params = |key: &'static str, name: &str| {
+        [("resolved", report.clone()), ("root", s("root:work")), (key, s(name)), ("overwrite", Bool(true))]
+    };
+    for (command, key, name, _) in exports {
+        lab.run(command, &params(key, name));
+    }
+    let (first, there) = (outcomes(&lab.base), lab.steps.len());
+    assert!(first.iter().all(|(outcome, _)| outcome == "IDENTICAL"), "{first:?}");
+    for (command, key, name, other) in exports {
+        fs::read_dir(&lab.base).unwrap().map(|f| f.unwrap()).for_each(|f| {
+            if f.file_name().to_str().unwrap().starts_with("Pr") {
+                fs::remove_file(f.path()).unwrap();
+            }
+        });
+        fs::write(lab.base.join(other), "x").unwrap();
+        lab.run(command, &params(key, name));
+        assert!(lab.base.join(other).metadata().unwrap().len() > 1, "{command} took another name");
+    }
+    for (outcome, reason) in &outcomes(&lab.base)[there..] {
+        assert_eq!(outcome, "NOT_REPLAYABLE", "{reason}");
+        assert!(reason.contains(fid_compose::observe::EXPORT_SPELLING), "{reason}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}

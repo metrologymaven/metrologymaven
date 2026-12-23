@@ -758,6 +758,7 @@ impl Composition {
             folds: Arc::new(crate::seen::Seen::new(Arc::clone(&scan), undoable.clone(), writable)),
             undoable,
             exports,
+            damaged: left.is_some(),
             tree: tree.or_else(|| left.as_ref().map(|left| Arc::new(Mutex::new(left.tree.clone())))),
         });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
@@ -1659,6 +1660,8 @@ struct History {
     tree: Option<Arc<Mutex<UndoTree>>>,
     /// The commands that an undo passes over without counting them.
     exports: BTreeSet<String>,
+    /// The project is damaged, and this is what is left of it.
+    damaged: bool,
 }
 
 impl History {
@@ -1767,17 +1770,18 @@ impl HistorySource for History {
     }
 
     fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError> {
+        let incomplete = self.damaged.then_some(damaged::INCOMPLETE);
         match list_store(&self.store, RECORD_STREAM, query) {
             // The library knows the branches that have an entry; a new one has none.
             Err(ReadError::UnknownBranch(name)) => {
                 let exists = query.branch.as_ref().is_some_and(|b| self.branches().is_ok_and(|t| t.get(b).is_some()));
                 if exists {
-                    Ok(ListPage { headers: Vec::new(), next: None, incomplete: None })
+                    Ok(ListPage { headers: Vec::new(), next: None, incomplete })
                 } else {
                     Err(ReadError::UnknownBranch(name))
                 }
             }
-            page => page,
+            page => page.map(|page| ListPage { incomplete, ..page }),
         }
     }
 }
