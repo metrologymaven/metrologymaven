@@ -2,7 +2,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "common/solids.rs"]
-#[allow(dead_code)]
 mod solids;
 
 use fid_geo_cad::{classify_uv, derive_pcurves, TrimIndex, TrimSeg};
