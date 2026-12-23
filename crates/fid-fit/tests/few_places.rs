@@ -108,6 +108,29 @@ fn a_direction_hides_nothing() {
     }
 }
 
+/// Seven places on a hole of 4.6 mm, one of them 0.4 mm off: nothing is left over to find it, and the lowest cylinder has
+/// 2.6 mm. No diameter is given.
+#[test]
+fn seven_places_and_a_stray_one() {
+    let mut u = Rng(88_172_645_463_325_252);
+    let mut refused = 0;
+    for _ in 0..200 {
+        let (phase, arc, length) = (u.next(), 0.5 + 0.5 * u.next(), 1.0 + 3.0 * u.next());
+        let points: Vec<V3> = (0..7)
+            .map(|i| {
+                let t = core::f64::consts::TAU * (phase + arc * f64::from(i % 3) / 3.0);
+                let r = 2.3 + 0.01 * (u.next() - 0.5) + if i == 3 { 0.4 } else { 0.0 };
+                [r * t.cos(), r * t.sin(), length * f64::from(i / 3) / 2.0]
+            })
+            .collect();
+        match ls(&points, None) {
+            Ok((d, diameter)) => assert!(d[2].abs() > 0.8 && (diameter - 4.6).abs() < 2.0, "{diameter} {d:?}"),
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(refused > 190, "{refused}");
+}
+
 /// Eight places, each touched eight times, are eight places.
 #[test]
 fn touches_are_not_places() {

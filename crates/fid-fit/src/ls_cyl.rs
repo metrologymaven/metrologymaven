@@ -2115,8 +2115,14 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
         },
     });
     match made {
-        // Such a fit has a flag or was refused before anything was compared.
-        Err(FitError::FlaggedFit { .. } | FitError::ImplausibleFit { .. }) => fit_any_cylinder(pts, params, seed),
+        // Whoever calls this gets the fit with its flags.
+        Err(FitError::FlaggedFit { local_optimum_only, suspect_axis, .. }) => {
+            let mut made = fit_any_cylinder(pts, params, seed)?;
+            made.local_optimum_only |= local_optimum_only;
+            made.suspect_axis |= suspect_axis;
+            Ok(made)
+        }
+        Err(FitError::ImplausibleFit { .. }) => fit_any_cylinder(pts, params, seed),
         made => made,
     }
 }
@@ -2521,7 +2527,9 @@ pub fn cylinders_through(pts: &PointsView<'_>) -> Result<Vec<Candidate>, FitErro
     let lp = FitParams::new(Method::LeastSquares);
     let own = candidate(pts, &fit_any_cylinder(pts, &lp, None)?)?;
     let mut out = vec![own];
-    out.extend(rivals::others(pts, &lp.thresholds, (None, None), &own)?);
+    if let rivals::Found::Others(more) = rivals::others(pts, &lp.thresholds, (None, None), &own)? {
+        out.extend(more);
+    }
     Ok(out)
 }
 
@@ -2553,7 +2561,9 @@ pub fn check_one_axis(pts: &PointsView<'_>, params: &FitParams, axis: V3) -> Res
         Err(e) => return Err(e),
     };
     let near = params.near_axis_direction();
-    let others = rivals::others(pts, &lp.thresholds, (radius, near), &own)?;
+    let rivals::Found::Others(others) = rivals::others(pts, &lp.thresholds, (radius, near), &own)? else {
+        return Err(FitError::FlaggedFit { local_optimum_only: true, suspect_axis: true, rms_ratio: 0.0 });
+    };
     if others.is_empty() {
         return Ok(());
     }

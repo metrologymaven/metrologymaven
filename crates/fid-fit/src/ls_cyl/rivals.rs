@@ -17,6 +17,8 @@
 //!    Near a direction that the caller knows there are few others, and [`NEAR_PART`] takes the place of [`PART`].
 //!    More than [`EACH`] places do not lie on a wrong cylinder by chance: there it must not have more than [`WORSE`] times
 //!    the RMS of the answer either.
+//!    The answer itself has to be within the usual limit there if no direction is known: a larger RMS is the only sign of
+//!    a stray point ([`Found::Stray`]).
 //! 4. **Another one.** Its axis is more than 30 degrees away, or its diameter differs by more than the form of the
 //!    answer and the limit. With more than [`EACH`] places only the axis counts: that the diameter of a flat arc moves
 //!    with each point is its uncertainty, not another cylinder.
@@ -115,15 +117,23 @@ fn through(
     Ok(farthest)
 }
 
-/// The cylinders other than `own` that the points allow, the one with the lowest RMS first. `radius` and `near` are what
+/// What [`others`] says of an answer.
+pub(super) enum Found {
+    /// The points allow these too, the one with the lowest RMS first; none in most cases.
+    Others(Vec<Candidate>),
+    /// So few places are so far from the answer that one of them can be a stray one, and nothing is left over to tell.
+    Stray,
+}
+
+/// The cylinders other than `own` that the points allow. `radius` and `near` are what
 /// the caller knows: only cylinders with that radius, and within 30 degrees of that direction, are looked at.
 pub(super) fn others(
     pts: &PointsView<'_>,
     thresholds: &Thresholds,
     (radius, near): (Option<f64>, Option<V3>),
     own: &Candidate,
-) -> Result<Vec<Candidate>, FitError> {
-    let Some(places) = places(pts)? else { return Ok(Vec::new()) };
+) -> Result<Found, FitError> {
+    let Some(places) = places(pts)? else { return Ok(Found::Others(Vec::new())) };
     let asked = (thresholds, radius, near.map(unit_direction).transpose()?);
     let (mut sc, mut all) = (EvalScratch::new(), Vec::new());
     let farthest = through(&places, None, asked, &mut sc, &mut all)?;
@@ -151,14 +161,12 @@ pub(super) fn others(
         Ok(apart(unit_direction(a.direction)?, unit_direction(b.direction)?)? || 2.0 * (a.radius - b.radius).abs() > by)
     };
     let by = if places.len() > EACH { f64::INFINITY } else { f::total_max(own.form, within(usual, own.radius)?)? };
-    let mut most = f64::INFINITY;
-    if places.len() > EACH {
-        let mut off = Vec::new();
-        for q in &places {
-            off.push(Candidate::distance(own.point, own.direction, q)? - own.radius);
-        }
-        most = WORSE * (red::norm2(&off)? / f::sqrt(off.len() as f64)?);
+    let mut off = Vec::new();
+    for q in &places {
+        off.push(Candidate::distance(own.point, own.direction, q)? - own.radius);
     }
+    let own_rms = red::norm2(&off)? / f::sqrt(off.len() as f64)?;
+    let most = if places.len() > EACH { WORSE * own_rms } else { f64::INFINITY };
     let mut any = false;
     let mut out: Vec<Candidate> = Vec::new();
     for (rms, c) in &all {
@@ -175,5 +183,9 @@ pub(super) fn others(
             out.push(Candidate::of(pts, c.point, c.direction, c.radius)?);
         }
     }
-    Ok(if any { out } else { Vec::new() })
+    if any {
+        return Ok(Found::Others(out));
+    }
+    let stray = places.len() < LEAVE && near.is_none() && own_rms > within(PART, own.radius)?;
+    Ok(if stray { Found::Stray } else { Found::Others(Vec::new()) })
 }
