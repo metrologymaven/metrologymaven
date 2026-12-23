@@ -131,3 +131,19 @@ fn rows_that_are_left_out_stand_above_the_question() {
     assert!(code == 0 && left_out < screen.find("Store ").unwrap(), "{screen}");
     assert!(screen.contains("broken") || screen.contains("line 3"), "{screen}");
 }
+
+/// Each value states its own unit, so the first row does not speak for the file.
+#[test]
+fn a_table_can_begin_with_a_value_that_is_no_length() {
+    let lab = Lab::new("table-first-unit");
+    for (i, first) in ["30;deg", "5.1;MM", "7;N", "5.1;Hundertstel", "5.1;"].into_iter().enumerate() {
+        let table = format!("Characteristic;Part;Actual;Unit\nFirst;{i};{first}\nBore;{i};10.01;mm\n");
+        std::fs::write(lab.0.join("in/t.csv"), table).unwrap();
+        lab.store(IMPORT, &call(&[("create_missing", Bool(true))]));
+    }
+    let all = lab.ok("project.list_elements@1", &[]);
+    let of = |name: &str| {
+        list(&all, &["elements"]).iter().filter(|e| format!("{:?}", at(e, &["name"])).contains(name)).count()
+    };
+    assert_eq!((of("First, part"), of("Bore, part")), (5, 5), "{all:?}");
+}
