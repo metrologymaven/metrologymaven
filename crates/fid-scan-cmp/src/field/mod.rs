@@ -448,9 +448,9 @@ impl FieldBuilder {
         let compared = self.status.iter().filter(|s| **s != DevStatus::Excluded).count() as u64;
         let count = self.not_judged.len() as u64;
         self.loose.sort_unstable_by_key(|x| x.0);
-        if let Some(&(first, _)) = self.not_judged.first() {
+        if let Some(&(first, why)) = self.not_judged.first() {
             if count > most_not_judged(compared) {
-                return Err(FieldError::NotJudged { count, compared, first });
+                return Err(FieldError::NotJudged { count, compared, first, why });
             }
         }
         let digest = layout_digest(&self.provenance_json, &self.status, &self.values);
