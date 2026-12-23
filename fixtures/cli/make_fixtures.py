@@ -284,6 +284,13 @@ def render_help(tree: dict, domain: str, verb: str, major: int | None = None) ->
             if p["default"] is not None:
                 meta.append("default=" + canon(p["default"]).decode("utf-8"))
             lines.append(f"    --{p['name'].replace('_', '-')} ({', '.join(meta)})")
+    if any(p["quantity_kind"] in ("length", "area", "angle") for p in sel["params"]):
+        # AUTO.CLI.ARGS: whoever types one says its unit.
+        lines += [
+            "",
+            "A length, area or angle needs its unit, such as 0.1mm or 0.1in, 0.1m2, 0.1deg or 0.1rad; only 0",
+            "may stand alone, also in JSON that you type. In a file, as for --params, it is in SI: m, m2 or rad.",
+        ]
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
