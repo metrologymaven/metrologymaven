@@ -74,6 +74,15 @@ On Linux use `apt` or `dnf`, not `dpkg` or `rpm`: they also fetch the libraries 
 The app needs a folder for projects, which an administrator allows once for the computer:
 see [step 2 of the first report](../cli/first-report.md#2-allow-two-folders-once-as-administrator).
 
+## The licences of the software in it
+
+Every program contains software of others. `THIRD-PARTY.txt` lists it with the full texts, next to our own licences:
+
+- **Windows:** in the folder of the program, for example `%LOCALAPPDATA%\Programs\Fiducial\fid\licences`.
+- **Ubuntu and Fedora:** `/opt/metrologymaven/fid/licences`.
+- **Linux and macOS, from the `.tar.gz`:** the folder `licences` in what you unpacked and in the installed program.
+- **The app on macOS:** right-click it in Applications, choose Show Package Contents, then `Contents/Resources/licences`.
+
 ## Check the computer and the install
 
 ```sh
