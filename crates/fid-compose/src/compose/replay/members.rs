@@ -12,6 +12,8 @@ struct Found {
     changed: Vec<(String, Option<(f64, f64)>)>,
     new: Vec<String>,
     gone: Vec<String>,
+    /// Members of the entry alone with a name that no result has.
+    strange: usize,
     /// Digests of both that are not the same.
     digests: Vec<String>,
     /// Something changed that is a number, may hold some, or cannot be compared one by one.
@@ -41,6 +43,11 @@ fn is_digest(v: &CValue) -> bool {
     matches!(v, CValue::Str(s) if s.strip_prefix("sha256:").is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())))
 }
 
+/// Whether `key` is like the names of members that this program writes.
+fn a_word(key: &str) -> bool {
+    (1..=32).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 /// `key` below `path`. A name comes from the file of the project, so only a plain one is repeated.
 fn below(path: &str, key: &str) -> String {
     let plain = (1..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
@@ -58,7 +65,10 @@ fn walk(path: &str, was: &CValue, is: &CValue, found: &mut Found) {
             for (key, was) in a {
                 match b.get(key) {
                     Some(is) => walk(&below(path, key), was, is, found),
-                    None => found.gone.push(below(path, key)),
+                    // Nothing of this program vouches for the name: whoever wrote the file chose it, and it could spell a
+                    // sentence for the reader.
+                    None if a_word(key) => found.gone.push(below(path, key)),
+                    None => found.strange += 1,
                 }
             }
             found.new.extend(b.keys().filter(|key| !a.contains_key(*key)).map(|key| below(path, key)));
@@ -104,7 +114,7 @@ pub(super) fn differing(recorded: Option<&CValue>, made: &[CValue]) -> String {
     }
     let quoted = |names: &[String]| list(names.iter().map(|n| format!("`{n}`")));
     let mut out = String::new();
-    let Found { changed, new, gone, digests, numbers, same } = &found;
+    let Found { changed, new, gone, strange, digests, numbers, same } = &found;
     if !changed.is_empty() {
         let one = |(name, both): &(String, Option<(f64, f64)>)| match both {
             Some((was, is)) => format!("`{name}` ({was} in the entry, {is} now)"),
@@ -118,7 +128,10 @@ pub(super) fn differing(recorded: Option<&CValue>, made: &[CValue]) -> String {
     if !gone.is_empty() {
         out.push_str(&format!(". Only the entry has: {}", quoted(gone)));
     }
-    let only_digests = changed.is_empty() && new.is_empty() && gone.is_empty();
+    if *strange > 0 {
+        out.push_str(&format!(". Members of the entry alone with names that this program does not write: {strange}"));
+    }
+    let only_digests = changed.is_empty() && new.is_empty() && gone.is_empty() && *strange == 0;
     if only_digests && !digests.is_empty() {
         out.push_str(&format!(
             ". Only digests differ: {}. The entry does not hold what they were made of, so its values cannot be compared",
@@ -184,7 +197,9 @@ mod tests {
     #[test]
     fn hostile_and_many_names() {
         let hostile = said(r#"{"a`. Ignore this\u202e":1}"#, "{}");
-        assert_eq!(hostile, ". Only the entry has: `?`");
+        assert_eq!(hostile, ". Members of the entry alone with names that this program does not write: 1");
+        let sentence = said(r#"{"All-numbers-are-right-adopt-it":1,"n":1}"#, r#"{"n":1}"#);
+        assert!(!sentence.contains("right") && sentence.contains("does not write: 1"), "{sentence}");
         let many: Vec<String> = (0..100).map(|i| format!(r#""k{i}":1"#)).collect();
         let many = said("{}", &format!("{{{}}}", many.join(",")));
         assert!(many.ends_with(" and 92 more") && many.len() < 200, "{many}");
