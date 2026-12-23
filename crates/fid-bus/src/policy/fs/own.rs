@@ -422,7 +422,8 @@ impl Folders {
                 Err(why) => (Vec::new(), broken_list(&why)),
             },
         };
-        let notes = unknown_keys(&warnings, &places.machine_file());
+        let mut notes = unknown_keys(&warnings, &places.machine_file());
+        notes.extend(idle_limits(&limit, &places.machine_file()));
         Ok(Folders { admin, limit, own, broken, notes, places: places.clone() })
     }
 
@@ -596,8 +597,31 @@ fn keep_in_place(admin: &mut Snapshot) {
     }
 }
 
-/// The keys of the bus in the machine settings that no setting has, with the setting that was probably meant. A
-/// limit under a misspelled name limits nothing, and the administrator has to hear of it.
+/// The folders of the `limit` in which nobody can have a folder now, and why. An administrator who has misspelled one,
+/// or whose disk is away, would else see only that there are no folders.
+fn idle_limits(limit: &Limit, file: &str) -> Vec<String> {
+    let Limit::Within(folders) = limit else { return Vec::new() };
+    let idle = folders.iter().filter_map(|bound| {
+        let why = match &bound.place {
+            Err(why) => why.clone(),
+            Ok(place) => match std::fs::metadata(place) {
+                Ok(there) if there.is_dir() => return None,
+                Ok(_) => "it is no folder".to_owned(),
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                    "it is not there".to_owned()
+                }
+                Err(e) => format!("it cannot be looked at: {e}"),
+            },
+        };
+        Some(format!("{file}: {LIMIT_KEY} names {}, and no folder in it is used: {why}", bound.written.display()))
+    });
+    idle.collect()
+}
+
+/// The keys in the machine settings that no setting has and that were probably meant for the bus, with the setting that
+/// was. A limit under a misspelled name limits nothing, and the administrator has to hear of it. The settings of other
+/// parts of the program are unknown here too, so a key outside `bus.` counts only if it is a slip away from one of these,
+/// or one without its `bus.`.
 fn unknown_keys(warnings: &[SettingWarning], file: &str) -> Vec<String> {
     let declared = super::fs_settings().into_iter().chain(crate::policy::egress::egress_settings());
     let known: Vec<&str> = declared.map(|d| d.key).collect();
@@ -605,10 +629,11 @@ fn unknown_keys(warnings: &[SettingWarning], file: &str) -> Vec<String> {
         let far = |k: &&&str| levenshtein(key, k);
         known.iter().min_by_key(far).filter(|k| far(k) * 3 <= k.chars().count())
     };
+    let is_slip = |key: &str| known.iter().any(|k| levenshtein(key, k) <= 2 || k.strip_prefix("bus.") == Some(key));
     let strange = warnings.iter().filter(|w| w.scope == Scope::Machine && w.reason == WarningReason::UnknownKey);
     strange
         .filter_map(|w| match &w.key {
-            Some(key) if key.starts_with("bus.") && !known.contains(&key.as_str()) => {
+            Some(key) if !known.contains(&key.as_str()) && (key.starts_with("bus.") || is_slip(key)) => {
                 let meant = near(key).map_or_else(String::new, |k| format!("; did you mean {k}?"));
                 Some(format!("{file}: there is no setting {key}, so it has no effect{meant}"))
             }
@@ -688,7 +713,12 @@ impl Roots {
         let used = now.roots.values().map(|r| (r, None));
         let mut all: Vec<_> = used.chain(now.unused.values().map(|(r, why)| (r, Some(why)))).collect();
         all.sort_by(|a, b| (&a.0.id, a.1).cmp(&(&b.0.id, b.1)));
-        Ok(CValue::Arr(all.into_iter().map(|(root, why)| root.row(why.map(String::as_str))).collect()))
+        let rows = all.into_iter().map(|(root, why)| root.row(why.map(String::as_str))).collect();
+        let notes = now.notes.iter().map(|note| CValue::Str(note.clone())).collect();
+        Ok(CValue::Obj(BTreeMap::from([
+            ("folders".to_owned(), CValue::Arr(rows)),
+            ("notes".to_owned(), CValue::Arr(notes)),
+        ])))
     }
 
     /// The root that `handle` names.
@@ -777,7 +807,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let remove = format!(
         r#"{{"type":"object","additionalProperties":false,"required":["id"],"examples":[{{"id":"measurements"}}],"properties":{{{folder}"The ID of the folder."}}}}}}"#
     );
-    let rows = format!(r#"{{"type":"array","items":{ROW}}}"#);
+    let rows = format!(
+        r#"{{"type":"object","additionalProperties":false,"required":["folders","notes"],"properties":{{
+"folders":{{"type":"array","items":{ROW}}},
+"notes":{{"type":"array","items":{{"type":"string"}},"description":"What looks wrong in the settings of the administrator and does not keep them from being used."}}}}}}"#
+    );
     let spec = |id: &str, title: &str, description: &str, params: &str, result: &str, write: bool| {
         let (class, effects) = if write { ("W2", format!(r#"["{id}@1"]"#)) } else { ("R0", "[]".to_owned()) };
         let undo = "not_undoable";
@@ -801,7 +835,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         spec(
             "settings.list_folders",
             "List the allowed folders",
-            "Lists the folders that commands may use, how commands name them, who allowed them and why one is not used.",
+            "Lists the folders that commands may use, how commands name them, who allowed them and why one is not used, and what looks wrong in the settings of the administrator.",
             r#"{"type":"object","additionalProperties":false,"examples":[{}],"properties":{}}"#,
             &rows,
             false,
@@ -1176,11 +1210,33 @@ mod tests {
         let limits = notes(r#""bus.folder_limits":["/data"],"desk.colour":"red""#);
         assert!(limits.contains("no setting bus.folder_limits") && limits.ends_with("did you mean bus.folder_limit?"));
         assert!(!limits.contains("desk"));
+        for slip in ["buss.folder_limit", "folder_limit", "bis.folder_limits"] {
+            let told = notes(&format!(r#""{slip}":["/data"]"#));
+            assert!(told.contains(slip) && told.ends_with("did you mean bus.folder_limit?"), "{told}");
+        }
+        assert_eq!(notes(r#""doc.folder_limit_of_parts":["/data"]"#), "");
         let other = notes(r#""bus.weather":"fair""#);
         assert!(other.contains("no setting bus.weather") && !other.contains("did you mean"), "{other}");
         assert!(notes(r#""bus.folder-limit":["/data"]"#).contains("a name in it cannot be that of a setting"));
         // Every setting of the bus is known.
         assert_eq!(notes(r#""bus.folder_limit":"any","bus.egress_destinations":[]"#), "");
+    }
+
+    #[test]
+    fn a_limit_that_is_not_there_is_told() {
+        let ada = User::new("idle");
+        let limit = |path: &Path| format!(r#""bus.folder_limit":[{:?}]"#, path.to_str().unwrap());
+        let notes = |machine: &str| json(&ada.folders("", machine).unwrap().roots().list().unwrap());
+        let away = notes(&limit(&ada.at("dta")));
+        assert!(away.contains("dta, and no folder in it is used: it is not there"), "{away}");
+        std::fs::write(ada.at("file"), "").unwrap();
+        assert!(notes(&limit(&ada.at("file"))).contains("it is no folder"));
+        assert!(notes(&limit(&ada.at("data"))).ends_with(r#""notes":[]}"#));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(ada.at("data"), ada.at("link")).unwrap();
+            assert!(notes(&limit(&ada.at("link"))).contains("link is a link that"));
+        }
     }
 
     #[test]

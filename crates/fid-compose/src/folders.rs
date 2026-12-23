@@ -25,7 +25,7 @@ use fid_bus::policy::fs::{
 use fid_canon::CValue;
 use fid_store::settings::{documents_dir, machine_config_dir, user_config_dir, FileStore, Scope, Sources};
 
-use crate::lifecycle::{text, Warnings};
+use crate::lifecycle::text;
 use crate::sources::{FreeParts, ProjectParts};
 
 /// The two commands of the user's journal.
@@ -214,7 +214,6 @@ struct FolderCommand {
     id: &'static str,
     roots: Arc<Roots>,
     files: Arc<FolderFiles>,
-    warnings: Warnings,
 }
 
 impl fmt::Debug for FolderCommand {
@@ -226,7 +225,6 @@ impl fmt::Debug for FolderCommand {
 impl FolderCommand {
     fn answer(&self, params: &CValue, ctx: &HandlerCtx, dry_run: bool) -> Result<HandlerOutcome, BusError> {
         if self.id == LIST_FOLDERS {
-            self.roots.notes().iter().for_each(|note| self.warnings.note(note.clone()));
             return Ok(HandlerOutcome::with_result(Vec::new(), Some(self.roots.list()?)));
         }
         let folders = read(self.files.user.as_deref(), self.files.machine).map_err(|why| {
@@ -297,12 +295,7 @@ fn register(set: &mut HandlerSet, ids: &[&'static str], parts: &FreeParts) -> Re
     let defs = command_defs()
         .map_err(|e| BusError::Internal(InternalReason::InvariantViolated, Detail::new(&e.to_string())))?;
     for id in ids {
-        let handler = FolderCommand {
-            id,
-            roots: Arc::clone(&parts.roots),
-            files: Arc::clone(&parts.folders),
-            warnings: parts.life.warnings.clone(),
-        };
+        let handler = FolderCommand { id, roots: Arc::clone(&parts.roots), files: Arc::clone(&parts.folders) };
         set.register(crate::reads::definition(&defs, id)?, Box::new(handler))?;
     }
     Ok(())

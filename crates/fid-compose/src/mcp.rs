@@ -190,10 +190,11 @@ pub fn served_surface() -> Result<EmbeddedSurface, ModeFailure> {
     let unwired =
         unwired.collect::<Result<_, _>>().map_err(|e| ModeFailure::new("embedded_manifest", 1, &e.to_string()))?;
     surface.leave_out(&unwired);
-    let of_the_user = crate::folders::WRITES.iter().map(|id| fid_types::CommandId::parse(id));
-    let of_the_user =
-        of_the_user.collect::<Result<_, _>>().map_err(|e| ModeFailure::new("embedded_manifest", 1, &e.to_string()))?;
-    surface.write_elsewhere(of_the_user);
+    let elsewhere = crate::folders::WRITES.iter().chain(&crate::lifecycle::OTHER_PROJECTS);
+    let elsewhere = elsewhere.map(|id| fid_types::CommandId::parse(id));
+    let elsewhere =
+        elsewhere.collect::<Result<_, _>>().map_err(|e| ModeFailure::new("embedded_manifest", 1, &e.to_string()))?;
+    surface.write_elsewhere(elsewhere);
     Ok(surface)
 }
 

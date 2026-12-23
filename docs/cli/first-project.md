@@ -68,7 +68,7 @@ What is in the settings file of the computer holds for everybody who uses it:
 
 Write the place itself in both settings. `fid` follows a link in such a path only if the link and every folder above it belong to `root` and nobody else can write to these folders, as with `/tmp` on macOS. On Windows it follows none. With any other link the folder allows nothing, because whoever can change the link could move your limit; the refusal names the link. For `bus.fs_roots` that holds unless `bus.folder_limit` is `"any"`.
 
-A name that no setting has, such as `bus.folder_limits`, has no effect. `fid settings list-folders` and `fid doctor` warn about it.
+A name that no setting has, such as `bus.folder_limits`, has no effect, and in a folder of the limit that is not there nobody can have one. `fid settings list-folders`, under `notes`, and `fid doctor` say so.
 
 `fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes these settings.
 

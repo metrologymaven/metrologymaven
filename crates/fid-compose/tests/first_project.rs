@@ -185,8 +185,7 @@ fn a_new_user_needs_no_setup() {
     let (_, templates) = pc.done(None, &["project", "list-templates"]);
     assert!(items(&templates, "root_errors").is_empty(), "{templates:?}");
     let (_, folders) = pc.done(None, &["settings", "list-folders"]);
-    let CValue::Arr(folders) = folders else { panic!("{folders:?}") };
-    let told: Vec<_> = folders.iter().map(|f| (text(f, "handle"), text(f, "allowed_by"))).collect();
+    let told: Vec<_> = items(&folders, "folders").iter().map(|f| (text(f, "handle"), text(f, "allowed_by"))).collect();
     assert_eq!(told, [("root:incoming/", "program"), ("root:projects/", "program")].map(|(a, b)| (a.into(), b.into())));
     assert!(below(&home).is_empty() && !home.join(USER_SETTINGS).exists(), "{:?}", below(&home));
 
@@ -351,16 +350,24 @@ fn a_link_does_not_move_the_administrators_limit() {
 #[test]
 fn a_misspelled_limit_is_told() {
     let pc = Computer::administered("misspelled");
-    let text = r#"{"format":"fid-settings/1","values":{"bus.folder_limits":["/data"]}}"#;
+    let text = r#"{"format":"fid-settings/1","values":{"bus.folder_limits":["/not-there"]}}"#;
     std::fs::write(pc.settings(), text).unwrap();
     mode(&pc.settings(), 0o644);
     let told = "there is no setting bus.folder_limits, so it has no effect; did you mean bus.folder_limit?";
-    let (code, envelope, messages) = pc.fid_with_messages(None, &["settings", "list-folders"]);
-    assert!(code == 0 && envelope.error.is_none(), "{envelope:?}");
-    assert!(messages.contains(told) && messages.contains("/etc/fiducial/settings.json"), "{messages}");
+    let notes = |pc: &Computer| format!("{:?}", items(&pc.done(None, &["settings", "list-folders"]).1, "notes"));
+    assert!(notes(&pc).contains(told) && notes(&pc).contains("/etc/fiducial/settings.json"), "{}", notes(&pc));
     let doctor = |args: &[&str]| String::from_utf8(pc.program(args).output().unwrap().stderr).unwrap();
     assert!(doctor(&["doctor", "--json"]).contains(told));
     assert!(!doctor(&["doctor", "--help"]).contains(told));
+    // An assistant sees it too, and with a slip in the first part of the name.
+    std::fs::write(pc.settings(), text.replace("bus.folder_limits", "buss.folder_limit")).unwrap();
+    let mut session = Session::start(&pc, r#"["settings.list_folders@1"]"#);
+    let list = session.call("settings_list_folders", "{}");
+    assert!(list.contains("there is no setting buss.folder_limit") && list.contains("did you mean"), "{list}");
+    // The only folder of the limit is not there.
+    std::fs::write(pc.settings(), text.replace("bus.folder_limits", "bus.folder_limit")).unwrap();
+    let told = "bus.folder_limit names /not-there, and no folder in it is used: it is not there";
+    assert!(notes(&pc).contains(told) && doctor(&["doctor", "--json"]).contains(told), "{}", notes(&pc));
 }
 
 /// A settings file of the user that is damaged: `list-folders` says so and does not show an empty list, and
@@ -388,8 +395,7 @@ fn a_damaged_settings_file_has_a_way_out() {
         assert!(messages.contains("was damaged. It is kept as") && messages.contains("starts anew"), "{messages}");
         assert!(kept.parent() == Some(&folder) && std::fs::read_to_string(&kept).unwrap() == damaged);
         let rows = pc.done(None, &["settings", "list-folders"]).1;
-        let CValue::Arr(rows) = rows else { panic!("{rows:?}") };
-        let ids: Vec<String> = rows.iter().map(|row| text(row, "id")).collect();
+        let ids: Vec<String> = items(&rows, "folders").iter().map(|row| text(row, "id")).collect();
         assert_eq!(ids, ["incoming", "projects", "work"]);
         // What could be read in it stays.
         assert_eq!(std::fs::read_to_string(&file).unwrap().contains("desk.colour"), damaged == list);
@@ -542,7 +548,7 @@ fn a_running_session_sees_a_new_folder() {
 fn a_session_that_only_reads_still_allows_folders() {
     let pc = Computer::new("second-session");
     pc.done(None, &["project", "create-project", "--target", "root:projects/p", "--label", "P"]);
-    let commands = r#"["settings.add_folder@1","settings.remove_folder@1","project.create_part@1"]"#;
+    let commands = r#"["settings.add_folder@1","settings.remove_folder@1","project.create_part@1","project.create_project@1","project.open_project@1"]"#;
     let project = ["--project", "root:projects/p"];
     let _first = Session::start_with(&pc, commands, &project);
     let mut second = Session::start_with(&pc, commands, &project);
@@ -552,6 +558,12 @@ fn a_session_that_only_reads_still_allows_folders() {
     assert!(added.contains("committed") && added.contains("root:in/"), "{added}");
     let removed = second.call("settings_remove_folder", r#"{"id":"in"}"#);
     assert!(removed.contains("committed"), "{removed}");
+    // Nor is another project.
+    let made = second.call("project_create_project", r#"{"target":"root:projects/q","label":"Q"}"#);
+    assert!(made.contains("root:projects/q") && !made.contains("read-only"), "{made}");
+    let opened = second.call("project_open_project", r#"{"source":"root:projects/q"}"#);
+    assert!(opened.contains("branches"), "{opened}");
+    assert!(second.call("project_create_part", r#"{"label":"No"}"#).contains("project_locked"));
 }
 
 /// A session that has changed the user's settings does not keep them from the others, and no change is lost:

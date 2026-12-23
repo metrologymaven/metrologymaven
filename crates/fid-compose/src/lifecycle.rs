@@ -54,6 +54,9 @@ pub const RECENT_FILE: &str = "recent-projects.json";
 /// The projects that the user was told are on a drive of an unknown kind, beside [`RECENT_FILE`]: a line
 /// each, of the UUID of the project and the name of the file system.
 pub(crate) const DRIVES_FILE: &str = "unknown-drives.txt";
+/// The commands that write only in the project that their handle names. The open one is not touched, so a session that
+/// can only read it has them too.
+pub(crate) const OTHER_PROJECTS: [&str; 2] = ["project.create_project@1", "project.open_project@1"];
 /// Longest recent-projects file read: 100 entries of a handle, a label, an ID and a time.
 const MAX_RECENT_BYTES: u64 = 1024 * 1024;
 /// Longest wait for another process that writes the list.
