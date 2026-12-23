@@ -287,9 +287,9 @@ pub(crate) fn notices(result: &CValue, s: &mut String) {
         let Some(CValue::Arr(all)) = o.get(key) else { continue };
         // A printout that has it already says it once.
         let printed = |t: &str| match o.get("printout") {
-            Some(CValue::Arr(lines)) => {
-                lines.iter().any(|l| matches!(l, CValue::Str(l) if sanitize(l).ends_with(t) && !t.is_empty()))
-            }
+            Some(CValue::Arr(lines)) => lines.iter().any(
+                |l| matches!(l, CValue::Str(l) if { let l = sanitize(l); l == t || l.ends_with(&format!(": {t}")) }),
+            ),
             _ => false,
         };
         for w in all.iter().take(MAX_WARNINGS) {

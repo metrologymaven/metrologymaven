@@ -464,11 +464,17 @@ fn a_frame_in_a_frame_says_whose_units_these_are() {
 /// a file is that and nothing else, also at a terminal.
 #[test]
 fn a_printout_is_the_answer_at_a_terminal() {
-    let table = r#"{"printout":["a | b","1 | 2"],"rows":[{"a":1,"b":2}],"advice":["do x"],"doubts":["why"]}"#;
+    let table = r#"{"printout":["a | b","1 | 2"],"rows":[{"a":1,"b":2}],"advice":["do x"],"doubts":["why","2"],"interpretation":"provisional"}"#;
     let text = shown(&computed(table), 80, false, None);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[..2], ["a | b", "1 | 2"], "{text}");
-    assert!(lines[2].contains("--json") && !text.contains("Rows"), "{text}");
+    assert_eq!(lines[2], "Interpretation: provisional", "{text}");
+    assert_eq!(
+        lines.iter().filter(|l| l.ends_with(": 2")).count(),
+        1,
+        "a line that ends alike is not the same: {text}"
+    );
+    assert!(lines[3].contains("--json") && !text.contains("Rows"), "{text}");
     assert!(text.contains("do x") && text.contains("why"), "{text}");
     let file = r#"{"printout":["a,b","1,2"],"printout_only":true,"doubts":["why"]}"#;
     assert_eq!(shown(&computed(file), 80, false, None), "a,b\n1,2\n");

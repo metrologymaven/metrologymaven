@@ -609,3 +609,42 @@ fn what_cannot_be_read_can_be_deleted() {
         assert_eq!(scans(&shop), want);
     }
 }
+
+/// The alignment was wrong: it is deleted with what was measured in it, and the same place is measured again. The new
+/// value is there for every command and stays, also when the project is opened again and after an undo and a redo.
+#[test]
+fn a_place_is_measured_again_after_its_alignment_was_deleted() {
+    let mut shop = Shop::open("scan-order-aligned-again");
+    let (nominal, scan) = (shop.nominal.clone(), shop.imported[0].clone());
+    let at = ["--position", "30mm,40mm,0mm", "--direction", "0,0,1", "--name", "Q"];
+    let limits = ["--upper", "0.1mm", "--lower", "-0.1mm", "--search-radius", "8mm"];
+    let what = ["compare", "point-create", "--nominal", &nominal];
+    let place = shop.run(&[&what[..], &at, &limits].concat()).expect("a place");
+    let align = |shop: &Shop, by: &str| {
+        let matrix = format!("1,0,0,0,0,1,0,0,0,0,1,{by},0,0,0,1");
+        let form = ["--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+        let what = ["align", "set-matrix", "--direction", "data_to_reference", "--matrix", &matrix];
+        text(&shop.pc.done(PROJECT, &[&what[..], &form].concat()).1, "alignment")
+    };
+    let measure = |shop: &mut Shop, alignment: &str| {
+        let read = ["compare", "point-evaluate", "--points", &place, "--actual", &scan, "--alignment", alignment];
+        shop.made(&read).expect("a value");
+    };
+    let label = |shop: &Shop| shop.pc.fid(PROJECT, &["compare", "point-add-label", "--source", &place]).0;
+    let first = align(&shop, "0.25");
+    measure(&mut shop, &first);
+    assert_eq!(label(&shop), 0);
+    shop.pc.done(PROJECT, &["align", "delete-alignment", "--alignment", &first, "--mode", "cascade"]);
+    assert_ne!(label(&shop), 0, "its value went with the alignment");
+    let second = align(&shop, "0.01");
+    for alignment in [second.as_str(), "none"] {
+        measure(&mut shop, alignment);
+        assert_eq!(label(&shop), 0, "{alignment}");
+    }
+    for step in ["undo", "redo"] {
+        shop.pc.done(PROJECT, &["journal", step]);
+    }
+    assert_eq!(label(&shop), 0);
+    // It is an element of the project like any other.
+    shop.pc.done(PROJECT, &["project", "show-dependencies", "--element", &place]);
+}

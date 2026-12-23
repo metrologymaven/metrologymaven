@@ -399,7 +399,7 @@ struct Projection<'a> {
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
     buried: BTreeMap<(Uuid, Digest), Element>,
-    /// What was deleted and not made again. The definition of a point is kept beside its element.
+    /// What was deleted by itself and not made again. The definition of a point is kept beside its element.
     gone: BTreeSet<Uuid>,
     /// The ID of the map that each field has.
     map_ids: BTreeMap<Uuid, Uuid>,
@@ -624,7 +624,6 @@ impl Projection<'_> {
             self.unjudged.remove(id);
             self.unread.remove(id);
         }
-        self.gone.extend(gone);
         // The ID is that of the field or of its map.
         self.map_ids.retain(|field, map| !gone.contains(field) && !gone.contains(map));
         self.maps.retain(|field, _| self.map_ids.contains_key(field));
@@ -731,9 +730,13 @@ impl Projection<'_> {
         for (_, event) in view.project_events() {
             // At its place: what came before may use what it deletes, and what comes after may make the same again.
             if event.type_id().as_str() == ELEMENTS_DELETED {
-                self.bury(&Gone::of(event.body())?.all());
+                let gone = Gone::of(event.body())?.all();
+                self.bury(&gone);
+                self.gone.extend(gone);
                 continue;
             }
+            // With an alignment goes what was measured in it. A point keeps its definition and can be measured again.
+            self.bury(&deleted_with(event.body()).into_iter().collect());
             if !of_scans(&event.as_ref()) {
                 continue;
             }
@@ -788,15 +791,6 @@ impl Projection<'_> {
             let why = self.unread.iter().find(|(i, _)| stops(i)).map(|(_, why)| why);
             if let Some(why) = why {
                 return Err(refused(why));
-            }
-        }
-        // At the end, because an event before the deletion may use what it deleted.
-        for (_, event) in view.project_events() {
-            for gone in deleted_with(event.body()) {
-                self.project.elements.remove(&gone);
-                self.maps.remove(&gone);
-                self.unread.remove(&gone);
-                self.unjudged.remove(&gone);
             }
         }
         Ok(())
@@ -1249,7 +1243,6 @@ pub(crate) const MADE_KIND: &str = "scan.result";
 /// computed again only when a command needs them.
 pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<EntityId, V> {
     let mut out = BTreeMap::new();
-    let bodies = || events.iter().map(|(_, event)| event.body());
     for (_, event) in events {
         let body = event.body();
         if event.type_id().as_str() == ELEMENTS_DELETED {
@@ -1257,6 +1250,11 @@ pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<Entit
                 if let Ok(id) = EntityId::new(&gone.to_string()) {
                     out.remove(&id);
                 }
+            }
+        }
+        for gone in deleted_with(body) {
+            if let Ok(id) = EntityId::new(&gone.to_string()) {
+                out.remove(&id);
             }
         }
         if string(body, "domain").ok() != Some(DOMAIN) {
@@ -1267,11 +1265,6 @@ pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<Entit
             if let Some(id) = string(output, "element").ok().and_then(|id| EntityId::new(id).ok()) {
                 out.insert(id, output.clone());
             }
-        }
-    }
-    for gone in bodies().flat_map(deleted_with) {
-        if let Ok(id) = EntityId::new(&gone.to_string()) {
-            out.remove(&id);
         }
     }
     out

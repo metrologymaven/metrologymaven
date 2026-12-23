@@ -108,6 +108,9 @@ pub(crate) fn answer(env: &Envelope, result: Option<&CValue>, people: &People) -
         None | Some(CValue::Null) => {}
         Some(_) if !printed.is_empty() => {
             out.push_str(&printed);
+            if let Some(CValue::Str(how)) = member("interpretation") {
+                out.push_str(&format!("Interpretation: {}\n", sanitize(how)));
+            }
             out.push_str("This is a summary for reading. The whole result: the same command with --json\n");
         }
         Some(CValue::Obj(o)) if written(o).is_none() => {
