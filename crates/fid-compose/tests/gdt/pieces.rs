@@ -149,6 +149,18 @@ fn copied(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
+/// A copy of a project and a catalog that an older program made.
+fn older(name: &str, fixture: &str) -> std::path::PathBuf {
+    let base = temp_dir(name);
+    let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(fixture);
+    copied(&old.join("p"), &base.join("p"));
+    for empty in ["kernels", "tmp"] {
+        std::fs::create_dir_all(base.join("p").join(empty)).unwrap();
+    }
+    std::fs::copy(old.join("catalog.sqlite"), base.join("settings.sqlite")).unwrap();
+    base
+}
+
 /// Asks a catalog command, with the settings and the catalog in `base`.
 fn ask(base: &std::path::Path, command: &str, params: &[(&str, CValue)]) -> CValue {
     let host = host(plain_host(), PortKind::Cli, roots("work", "export", base));
@@ -160,13 +172,7 @@ fn ask(base: &std::path::Path, command: &str, params: &[(&str, CValue)]) -> CVal
 /// show the bad first piece again, and nobody has to ask for that.
 #[test]
 fn a_project_of_an_older_program_shows_the_first_piece_again() {
-    let base = temp_dir("gdt-pieces-old");
-    let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/gdt/old_project");
-    copied(&old.join("p"), &base.join("p"));
-    for empty in ["kernels", "tmp"] {
-        std::fs::create_dir_all(base.join("p").join(empty)).unwrap();
-    }
-    std::fs::copy(old.join("catalog.sqlite"), base.join("settings.sqlite")).unwrap();
+    let base = older("gdt-pieces-old", "gdt/old_project");
     let mut t = open(&base, true);
     let both = [("active 0.1 NONCONFORMS Piece 1".to_owned(), 1), ("active 0.002 CONFORMS Piece 2".to_owned(), 1)];
     assert_eq!(rows(&mut t), both);
@@ -179,6 +185,41 @@ fn a_project_of_an_older_program_shows_the_first_piece_again() {
     assert_eq!(seen(), ["active", "active"]);
     ask(&base, "stats.reindex_catalog@1", &[]);
     assert_eq!(seen(), ["active", "active"]);
+}
+
+/// The catalog of the shared version before schema 4 (54f4681a3), with imported results. The first command makes
+/// the new one of it, and it says the same of every result.
+#[test]
+fn a_catalog_of_schema_3_is_converted_by_the_first_command() {
+    use fid_catalog::{Catalog, Mode};
+    use fid_project::Uuid;
+    let base = older("gdt-catalog-3", "rpt/catalog/schema_v3");
+    let path = base.join("settings.sqlite");
+    let e = Catalog::open(&path, Mode::ReadOnly).unwrap_err();
+    assert!(e.to_string().contains("schema version 3"), "{e}");
+    let done = ask(&base, "stats.register_catalog@1", &[("project", s("root:work/p"))]);
+    let project = Uuid::parse(&id(&done, "project_id")).unwrap();
+    assert_eq!(Catalog::open(&path, Mode::ReadOnly).unwrap().schema_version(), 4);
+    let seen = || {
+        let all = array(&ask(&base, "stats.query_results@1", &[]), "entries");
+        let one = |e: &CValue| ["characteristic", "record_status", "record_id"].map(|k| id(e, k));
+        all.iter().map(one).collect::<Vec<_>>()
+    };
+    let first = seen();
+    assert_eq!(
+        first.iter().map(|[c, st, _]| format!("{c} {st}")).collect::<Vec<_>>().join(", "),
+        "C01 active, C01 active, C02 active, C02 active"
+    );
+    ask(&base, "stats.reindex_catalog@1", &[]);
+    assert_eq!(seen(), first);
+    // The results are those that the older program had.
+    let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rpt/catalog/schema_v3");
+    let copy = base.join("again.sqlite");
+    std::fs::copy(old.join("catalog.sqlite"), &copy).unwrap();
+    let c = Catalog::open(&copy, Mode::ReadWrite).unwrap();
+    for [_, _, record] in &first {
+        assert!(c.entry(&project, &fid_catalog::CatalogText::new(record)).unwrap().is_some(), "{record}");
+    }
 }
 
 /// The catalog says what the project says, also after an undo and a redo. The project is named to it in the

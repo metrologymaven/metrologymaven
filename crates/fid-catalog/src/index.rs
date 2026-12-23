@@ -119,7 +119,7 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
     // Also when a newer program took something else: this one does not know what its rows leave out.
     let indexed = p.indexed.filter(|_| known == Some(CONTENT));
     if known != Some(CONTENT) {
-        tx.execute("DELETE FROM entry WHERE project_id=?", [&pid])?;
+        forget(&tx, &pid)?;
         tx.execute("INSERT OR REPLACE INTO project_content (project_id,number) VALUES (?,?)", params![&pid, CONTENT])?;
     }
     let start = indexed.map_or(0, |h| h.0);
@@ -139,8 +139,7 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
                 Change::Other => {}
                 Change::Batch(batch) => pending.extend(batch.into_iter().rev().map(|c| (seq, hash, c))),
                 Change::Restart => {
-                    let gone = tx.execute("DELETE FROM entry WHERE project_id=?", [&pid])?;
-                    result.updated += gone as u64;
+                    result.updated += forget(&tx, &pid)?;
                 }
                 Change::At { position, hash, change } => pending.push((position, hash, *change)),
                 Change::Output { record, digest } => {
@@ -221,6 +220,12 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
     }
     tx.commit()?;
     Ok(result)
+}
+
+/// Removes everything that was taken from the journal of the project, before it is read again.
+fn forget(tx: &rusqlite::Transaction<'_>, pid: &str) -> Result<u64, CatalogError> {
+    // The other tables go with their entry.
+    Ok(tx.execute("DELETE FROM entry WHERE project_id=?", [pid])? as u64)
 }
 
 fn insert(
