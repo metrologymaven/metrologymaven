@@ -20,7 +20,8 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 function Say([string]$What) { "== $([int]$clock.Elapsed.TotalSeconds) s: $What" | Out-Host }
 $settings = Join-Path $env:ProgramFiles 'Fiducial\settings.json'
 if (Test-Path $settings) { throw "first-ten.ps1: $settings is there already" }
-$user = 'mm newcomer'
+# A name as people have them, which is the name of their folder too.
+$user = 'Zoë Müller 测量'
 $place = Join-Path $env:SystemDrive 'mm-first-ten'
 if (Test-Path $place) { throw "first-ten.ps1: $place is there already" }
 New-Item -ItemType Directory $place, "$place\old", "$place\new" | Out-Null
@@ -44,6 +45,9 @@ if ($server) {
 $password = ConvertTo-SecureString "Aa1!$([Guid]::NewGuid())" -AsPlainText -Force
 New-LocalUser $user -Password $password | Out-Null
 Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user -ErrorAction SilentlyContinue
+# Nothing of this needs a network, so this person has none.
+$sid = (Get-LocalUser $user).SID.Value
+New-NetFirewallRule -DisplayName 'mm-first-ten' -Direction Outbound -Action Block -LocalUser "D:(A;;CC;;;$sid)" | Out-Null
 $credential = [Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$user", $password)
 
 # Runs PowerShell text as that person in a new terminal: with the PATH that Windows gives one now.
@@ -57,7 +61,7 @@ $env:LOCALAPPDATA = "$env:USERPROFILE\AppData\Local"; $env:APPDATA = "$env:USERP
 $env:TEMP = $env:TMP = "$env:LOCALAPPDATA\Temp"
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 $env:PATH = [Environment]::GetEnvironmentVariable('PATH', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('PATH', 'User')
-$folder = "$env:USERPROFILE\metrology"
+$folder = "$env:USERPROFILE\Meßraum 1"
 function Must([string]$What) { if ($LASTEXITCODE -ne 0) { throw "$What`: exit code $LASTEXITCODE" } }
 function Msi([string[]]$Words) {
     $p = Start-Process msiexec.exe -ArgumentList ($Words + '/qn', '/norestart') -Wait -PassThru
@@ -82,6 +86,9 @@ function Ask { $env:FID_PROJECT = 'root:work/block'; fid project list-elements -
 try {
     $null = Newcomer @'
 whoami
+$client = [Net.Sockets.TcpClient]::new()
+$open = try { $client.ConnectAsync('github.com', 443).Wait(5000) -and $client.Connected } catch { $false }
+if ($open) { throw 'this person has a network' }
 if (Get-Command fid -ErrorAction SilentlyContinue) { throw 'fid is there before the installation' }
 New-Item -ItemType Directory -Force "$env:USERPROFILE\Downloads" | Out-Null
 $msi = "$env:USERPROFILE\Downloads\fid.msi"
@@ -95,8 +102,8 @@ Msi '/i', "`"$msi`""
     $before = Newcomer "(Get-Command fid).Source; fid --version; Must 'fid'; fid --version | Set-Content C:\mm-first-ten\version"
     if ($before -notmatch [regex]::Escape('\Programs\Fiducial\fid\bin\fid.exe')) { throw 'first-ten.ps1: a new terminal finds another fid' }
     Say 'a new terminal knows it'
-    $null = Newcomer '$env:USERPROFILE | Set-Content C:\mm-first-ten\profile'
-    $folder = Join-Path (Get-Content "$place\profile") 'metrology'
+    $null = Newcomer '$folder | Set-Content -Encoding utf8 C:\mm-first-ten\folder'
+    $folder = Get-Content -Encoding utf8 "$place\folder"
     # The one step for an administrator.
     & "$place\fid-xtask.exe" page-run --page "$place\first-report.md" --folder $folder --settings
     if ($LASTEXITCODE -ne 0) { throw 'first-ten.ps1: the settings were not written' }
@@ -107,10 +114,17 @@ if ((Get-Item "$folder\projects\block.pdf").Length -lt 1000) { throw 'no report'
 '@
     Say 'first report'
     $null = Newcomer @'
-Ask | Set-Content C:\mm-first-ten\before
+Ask | Set-Content -Encoding utf8 C:\mm-first-ten\before
 Msi '/i', 'C:\mm-first-ten\new\fid.msi'
-Ask | Set-Content C:\mm-first-ten\after
-if (Compare-Object (Get-Content C:\mm-first-ten\before) (Get-Content C:\mm-first-ten\after)) { throw 'the project is another one after the update' }
+Ask | Set-Content -Encoding utf8 C:\mm-first-ten\after
+if (Compare-Object (Get-Content -Encoding utf8 C:\mm-first-ten\before) (Get-Content -Encoding utf8 C:\mm-first-ten\after)) { throw 'the project is another one after the update' }
+# What was done with the old program: read it, report it again, undo the last step and redo it.
+$report = fid report apply-template --template tmpl:char-table --title Again --json; Must 'apply-template'
+if ("$report" -notmatch '"report_id":"([^"]+)"') { throw 'no second report' }
+fid report export-csv --root root:work --base again --resolved $Matches[1]; Must 'export-csv'
+if (-not (Select-String -SimpleMatch '60.14' "$folder\projects\again*.csv" -Quiet)) { throw 'the width of the old program is not in the new report' }
+fid journal undo; Must 'undo'
+fid journal redo; Must 'redo'
 fid project create-part --label 'After the update'; Must 'create-part'
 fid journal verify-chain; Must 'verify-chain'
 $new = fid --version
@@ -119,20 +133,21 @@ if ($new -eq (Get-Content C:\mm-first-ten\version)) { throw "still $new after th
 '@
     Say 'updated, and the project goes on'
     $null = Newcomer @'
-Files | Set-Content C:\mm-first-ten\files
+Files | Set-Content -Encoding utf8 C:\mm-first-ten\files
 if (@(Get-Content C:\mm-first-ten\files).Count -lt 4) { throw 'where is the project?' }
 $places = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\$sid\Products\*\InstallProperties"
 $entry = @(Get-ItemProperty $places -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Metrology Maven fid' })
 if ($entry.Count -lt 1) { throw 'the list of installed programs does not have it' }
 if ($entry[0].UninstallString -notmatch '(\{[0-9A-Fa-f-]+\})') { throw "no way to remove it: $($entry[0].UninstallString)" }
 Msi '/x', $Matches[1]
-if (Compare-Object (Get-Content C:\mm-first-ten\files) (Files)) { throw 'the removal touched the project' }
+if (Compare-Object (Get-Content -Encoding utf8 C:\mm-first-ten\files) (Files)) { throw 'the removal touched the project' }
 '@
     $null = Newcomer "if (Get-Command fid -ErrorAction SilentlyContinue) { throw 'fid is still there' }"
     if (-not (Test-Path $settings)) { throw 'first-ten.ps1: the settings are gone' }
     Say 'removed; the project and the settings are there'
 } finally {
     if ($server) { Remove-ItemProperty $policy -Name DisableMSI }
+    Get-NetFirewallRule -DisplayName 'mm-first-ten' | Remove-NetFirewallRule
     Remove-LocalUser $user
     if (Test-Path $settings) { Remove-Item $settings }
     $parent = Split-Path $settings

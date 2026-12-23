@@ -18,7 +18,7 @@ say() { echo "== $(($(date +%s) - start)) s: $1"; }
 
 if [ "${1:-}" = person ]; then
     # What Ada types, in the terminal that she has open since before the installation.
-    start=$3 page=/docs/cli/first-report.md folder=$HOME/metrology
+    start=$3 page=/docs/cli/first-report.md folder="$HOME/Meßraum 测量 1"
     # A terminal window opened later: a new shell that still has the environment of the session.
     window() { env -i HOME="$HOME" USER=ada LOGNAME=ada TERM=dumb PATH="$PATH" bash -ic "$1" 2>/dev/null; }
     # After logging out and in again.
@@ -46,7 +46,7 @@ if [ "${1:-}" = person ]; then
         say 'fid runs'
         ;;
     report)
-        session "/fid-xtask page-run --page $page --folder $folder"
+        session "/fid-xtask page-run --page '$page' --folder '$folder'"
         [ -s "$folder/projects/block.pdf" ] || fail 'no report'
         say 'first report'
         ;;
@@ -59,6 +59,13 @@ if [ "${1:-}" = person ]; then
         # Not every distribution has cmp.
         [ -s "$HOME/before" ] || fail 'the project did not answer'
         [ "$(cat "$HOME/before")" = "$(cat "$HOME/after")" ] || fail 'the project is another one after the update'
+        # What was done with the old program: read it, report it again, undo the last step and redo it.
+        report=$(session 'FID_PROJECT=root:work/block fid report apply-template --template tmpl:char-table --title Again --json' |
+            sed -n 's/.*"report_id":"\([^"]*\)".*/\1/p')
+        [ -n "$report" ] || fail 'no second report'
+        session "FID_PROJECT=root:work/block fid report export-csv --root root:work --base again --resolved $report"
+        grep -q '60[.]14' "$folder"/projects/again*.csv || fail 'the width of the old program is not in the new report'
+        session 'export FID_PROJECT=root:work/block; fid journal undo && fid journal redo'
         session 'FID_PROJECT=root:work/block fid project create-part --label "After the update"'
         session 'FID_PROJECT=root:work/block fid journal verify-chain --json' | grep -q '"ok":true'
         old=$(cat "$HOME/version") new=$(session 'fid --version')
@@ -99,7 +106,7 @@ ada() {
 admin useradd --create-home --shell /bin/bash ada
 ada install
 # The one step for an administrator.
-admin /fid-xtask page-run --page /docs/cli/first-report.md --folder /home/ada/metrology --settings
+admin /fid-xtask page-run --page /docs/cli/first-report.md --folder "/home/ada/Meßraum 测量 1" --settings
 say 'an administrator allowed the folders'
 ada report
 ada update

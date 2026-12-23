@@ -16,6 +16,12 @@ set -eu
     echo "usage: first-ten.sh <package dir> <next package dir> <fid-xtask program> <page> <folder>" >&2
     exit 2
 }
+# Nothing of this needs a network, so there is none.
+if [ -z "${MM_OFFLINE:-}" ]; then
+    MM_OFFLINE=1
+    export MM_OFFLINE
+    exec sandbox-exec -p '(version 1)(allow default)(deny network*)' "$0" "$@"
+fi
 old=$1 new=$2 xtask=$3 page=$4 folder=$5 start=$(date +%s)
 fail() {
     echo "first-ten.sh: $1" >&2
@@ -61,6 +67,13 @@ note old 'sh remove'
 note new sh
 window "$ask" >"$HOME/after"
 cmp "$HOME/before" "$HOME/after" || fail 'the project is another one after the update'
+# What was done with the old program: read it, report it again, undo the last step and redo it.
+report=$(window 'export FID_PROJECT=root:work/block; fid report apply-template --template tmpl:char-table --title Again --json' |
+    sed -n 's/.*"report_id":"\([^"]*\)".*/\1/p')
+[ -n "$report" ] || fail 'no second report'
+window "export FID_PROJECT=root:work/block; fid report export-csv --root root:work --base again --resolved $report"
+grep -q '60[.]14' "$folder"/projects/again*.csv || fail 'the width of the old program is not in the new report'
+window 'export FID_PROJECT=root:work/block; fid journal undo && fid journal redo'
 window 'export FID_PROJECT=root:work/block; fid project create-part --label "After the update" && fid journal verify-chain'
 after=$(window 'fid --version')
 [ "$before" != "$after" ] || fail "still $after after the update"
