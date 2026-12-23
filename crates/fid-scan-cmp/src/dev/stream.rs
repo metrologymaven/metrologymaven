@@ -4,6 +4,7 @@ use super::*;
 use fid_geo_frame::Transform;
 use fid_geo_index::PointTree;
 use fid_geo_types::{PointBuffer, PointCloud, PointSource};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 #[derive(Debug)]
 pub struct OrientedCloud {
@@ -11,6 +12,14 @@ pub struct OrientedCloud {
     points: PointBuffer,
     normals: Vec<V3>,
     index: Arc<PointTree>,
+    /// How far each point is from its fourth neighbour, squared, as bits; [`UNKNOWN`] until somebody asks. Whoever
+    /// works it out gets the same, so the order does not matter.
+    spacing: Vec<AtomicU64>,
+}
+/// No square of a distance: a NaN.
+const UNKNOWN: u64 = u64::MAX;
+fn unknown(n: usize) -> Vec<AtomicU64> {
+    (0..n).map(|_| AtomicU64::new(UNKNOWN)).collect()
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudError {
@@ -47,7 +56,7 @@ impl OrientedCloud {
         }
         let points = PointBuffer::from_points(&pts);
         let index = Arc::new(PointTree::build(&points, 1).map_err(|_| CloudError::Index)?);
-        Ok(Self { frame: cloud.frame(), points, normals, index })
+        Ok(Self { frame: cloud.frame(), spacing: unknown(normals.len()), points, normals, index })
     }
     /// As [`OrientedCloud::new`] for a cloud whose every point has a normal, with the index of its points
     /// that somebody built before. The answers are the same.
@@ -57,16 +66,21 @@ impl OrientedCloud {
         }
         let normals: Option<Vec<V3>> = (0..cloud.len()).map(|i| cloud.attributes().normal_at(i)).collect();
         let normals = normals.ok_or(CloudError::Missing)?;
-        Ok(Self { frame: cloud.frame(), points: cloud.buffer().clone(), normals, index })
+        let spacing = unknown(normals.len());
+        Ok(Self { frame: cloud.frame(), points: cloud.buffer().clone(), normals, index, spacing })
     }
-    /// Whether `p`, `height` above the tangent plane of its nearest neighbour, is beside the data.
-    pub(super) fn is_beside(&self, p: &V3, height: f64) -> Result<bool, PointError> {
-        let near = |q: V3, n: usize| self.index.knn(&self.points, q, n).map_err(|_| PointError::Inconsistent);
-        let hits = near(*p, 1)?;
-        let hit = hits.first().ok_or(PointError::Inconsistent)?;
-        let q = self.points.point(hit.index).ok_or(PointError::Inconsistent)?;
-        let spacing2 = near(q, 5)?.last().map_or(0.0, |r| r.dist2);
-        Ok(hit.dist2 - height * height > spacing2)
+    /// How far point `i` is from its fourth neighbour, squared.
+    fn spacing2(&self, i: u64) -> Result<f64, PointError> {
+        let known = self.spacing.get(i as usize).ok_or(PointError::Inconsistent)?;
+        let bits = known.load(Ordering::Relaxed);
+        if bits != UNKNOWN {
+            return Ok(f64::from_bits(bits));
+        }
+        let q = self.points.point(i).ok_or(PointError::Inconsistent)?;
+        let near = self.index.knn(&self.points, q, 5).map_err(|_| PointError::Inconsistent)?;
+        let far = near.last().map_or(0.0, |r| r.dist2);
+        known.store(far.to_bits(), Ordering::Relaxed);
+        Ok(far)
     }
     pub(super) fn compare(&self, p: &V3, normal: Option<&V3>, params: &DevParams) -> Result<AtFoot, PointError> {
         let hits = self.index.knn(&self.points, *p, 1).map_err(|_| PointError::Inconsistent)?;
@@ -77,7 +91,15 @@ impl OrientedCloud {
         }
         let q = self.points.point(hit.index).ok_or(PointError::Inconsistent)?;
         let n = *self.normals.get(hit.index as usize).ok_or(PointError::Inconsistent)?;
-        let foot = Foot { point: q, distance, side: Side::Normal(n) };
+        let mut side = Side::Normal(n);
+        if params.method == Method::Normal {
+            // The tangent plane of the nearest point says nothing further beside it than its neighbours are.
+            let height = dot(&sub(p, &q), &n);
+            if hit.dist2 - height * height > self.spacing2(hit.index)? {
+                side = Side::Border(n);
+            }
+        }
+        let foot = Foot { point: q, distance, side };
         at_foot(p, normal, &foot, params, || {
             Ok(if dot(&sub(p, &q), &n) < 0. { SignStatus::Inside } else { SignStatus::Outside })
         })

@@ -675,6 +675,27 @@ fn shortest_open_actual_mesh_uses_winding_on_the_edge_and_vertex() {
     }
 }
 
+/// The rim of a measured mesh is a part of it: right above it there is a value, beside it there is none, on an edge and
+/// at a corner. `shortest` keeps the distance to the rim, with the sign of the winding.
+#[test]
+fn normal_open_actual_mesh_ends_at_its_rim() {
+    let points = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    with_mesh(&points, &[[0, 1, 2]], |nominal| {
+        let NominalRef::Mesh(target) = nominal else { panic!() };
+        let actual = NominalRef::ActualMesh(target);
+        for z in [-0.00015, 0., 0.00015] {
+            for x in [0., 0.5] {
+                close(dev([x, 0., z], actual, Method::Normal), z, "above the rim");
+                for beside in [1e-7, 1e-5, 1e-3] {
+                    let p = [x - if x == 0. { beside } else { 0. }, -beside, z];
+                    assert_eq!(dev(p, actual, Method::Normal), DevResult::NoMatch(NoMatchReason::OffEdge), "{p:?}");
+                    assert!(matches!(dev(p, actual, Method::Shortest), DevResult::Valid(v) if v.abs() >= beside));
+                }
+            }
+        }
+    });
+}
+
 // ------------------------------------------------------------------ nearest points and lines (SCAN.CMP.CPT)
 
 /// A line meets a sphere where the closed form says, at the side that faces as the line does.

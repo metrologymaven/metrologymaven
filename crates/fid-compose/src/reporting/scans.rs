@@ -272,6 +272,14 @@ fn unsure(field: &DeviationField) -> Result<Vec<(&'static str, String)>, BusErro
         );
         out.push(("Points not judged", said));
     }
+    let beyond = field.beyond_edge();
+    if beyond > 0 {
+        let said = format!(
+            "{beyond} of the points without a match. They lie beyond the edge of the reference or over a hole in it, \
+             where there is nothing to compare with."
+        );
+        out.push(("Points beyond the edge", said));
+    }
     let loose = field.at_loose_edges();
     if let Some(most) = loose.iter().map(|x| x.1).max_by(f64::total_cmp) {
         let said = format!(
