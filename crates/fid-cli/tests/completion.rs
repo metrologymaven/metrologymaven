@@ -145,7 +145,7 @@ fn values_follow_the_declaration() {
         assert!(files.contains(&format!("'demo set-offset {flag}'")), "{flag}");
     }
     // The texts that the schema of the parameter lists.
-    assert!(bash.contains("'demo set-offset --mode') COMPREPLY=($(compgen -W 'exact fast' -- \"$cur\")); return 0 ;;"));
+    assert!(bash.contains("'demo set-offset --mode') COMPREPLY=($(compgen -W 'fast exact' -- \"$cur\")); return 0 ;;"));
     // `--params` takes `-` or a handle, never a path.
     assert!(!files.contains("--params"));
     assert!(bash.contains("'demo set-offset --params') COMPREPLY=($(compgen -W '-' -- \"$cur\")); return 0 ;;"));
