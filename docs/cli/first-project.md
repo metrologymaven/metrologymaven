@@ -138,7 +138,7 @@ fid report apply-template --template tmpl:deviation-summary --title "First scan"
 fid report export-pdf --resolved <report_id> --root root:work --name first-scan.pdf
 ```
 
-The PDF is in the folder of step 1. It names the places outside their limits first. The table `Places on scans` has the value, the limits, this statement and what speaks against the value. Each comparison has a picture in colours, with the largest deviation at `A` and the smallest at `B`. If the project has no colour map for the comparison, the report chooses the scale: the colours then show where the deviations are, not whether they are allowed. `--pictures false` leaves the pictures out.
+The PDF is in the folder of step 1. It names the places outside their limits first. The table `Places on scans` has the value, the limits, this statement and what speaks against the value. Each comparison has a picture in colours, with the highest deviation at `A` and the lowest at `B`. If the project has no colour map for the comparison, the report chooses the scale: the colours then show where the deviations are, not whether they are allowed. `--pictures false` leaves the pictures out.
 
 Results are in metres. `--help` after each command says what it needs and what to do with what it made.
 
