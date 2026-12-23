@@ -7,7 +7,8 @@
 //! probe qualification, `unc.contrib.stylus_radius@1.0.0`, see [`stylus`]) and
 //! `UNC.MODEL.CONTRIB.THERM` (the length deviation of a part and a scale away from 20 °C,
 //! `unc.contrib.thermal@1.0.0`, see [`thermal`]) and `UNC.MODEL.CONTRIB.LIN` (the weighted sum that joins a
-//! budget, `unc.op.linear@1.0.0`, see [`linear`]). [`operators`] makes them algorithms of the kernel table and
+//! budget, `unc.op.linear@1.0.0`, see [`linear`]) and `UNC.MODEL.CONTRIB.PROD` (products and quotients,
+//! `unc.op.product@1.0.0`, see [`product`]). [`operators`] makes them algorithms of the kernel table and
 //! says what a propagation has to know about each. The contributor data files and their
 //! expansion live in `fid-unc` (module `contrib`).
 //!
@@ -17,5 +18,6 @@
 
 pub mod linear;
 pub mod operators;
+pub mod product;
 pub mod stylus;
 pub mod thermal;

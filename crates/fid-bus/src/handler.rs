@@ -200,12 +200,16 @@ pub trait StateView {
 /// Parameters that passed schema validation (`CORE.BUS.PIPE.VALID`). Only this crate builds
 /// one (the validation stage lands in `fid-bus`); the handler reads it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ValidParams(CValue);
+pub struct ValidParams {
+    value: CValue,
+    /// The same as entered, when a value in it states its unit.
+    entered: Option<CValue>,
+}
 
 impl ValidParams {
     /// Wraps parameters the validation stage accepted (`validate`).
-    pub(crate) fn from_validated(value: CValue) -> Self {
-        ValidParams(value)
+    pub(crate) fn from_validated(value: CValue, entered: Option<CValue>) -> Self {
+        ValidParams { value, entered }
     }
 
     /// Test-only constructor for handler tests outside this crate; not part of the API.
@@ -214,12 +218,19 @@ impl ValidParams {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn for_tests(value: CValue) -> Self {
-        ValidParams(value)
+        ValidParams { value, entered: None }
     }
 
-    /// The parameters.
+    /// The parameters. A value that was entered with a unit is a number in the SI unit here, and does not show that
+    /// it had one.
     pub fn value(&self) -> &CValue {
-        &self.0
+        &self.value
+    }
+
+    /// The parameters as they were entered, with `{"value", "unit"}` where a value states its unit. For a command that
+    /// also takes a unit for its plain numbers: it has to know which ones are in SI units already.
+    pub fn entered(&self) -> &CValue {
+        self.entered.as_ref().unwrap_or(&self.value)
     }
 }
 
@@ -306,6 +317,7 @@ pub struct HandlerCtx {
     principal: Principal,
     review_branch: Option<fid_journal::branch::BranchName>,
     commit_branch: Option<String>,
+    before_request: bool,
     seed: u64,
     cancel: CancelToken,
     reservation: Arc<EntryReservation>,
@@ -330,6 +342,7 @@ impl HandlerCtx {
             cancel,
             review_branch: None,
             commit_branch: None,
+            before_request: false,
             reservation: Arc::default(),
             session: channel.session().number(),
         })
@@ -378,6 +391,18 @@ impl HandlerCtx {
     /// that is an agent branch its first entry has yet to create. `None` for a read.
     pub fn commit_branch(&self) -> Option<&str> {
         self.commit_branch.as_deref()
+    }
+
+    /// Whether the bus only wants to know if a person could approve this call (`Bus::check_before_filing`). It is a dry run, and its events and result are thrown away. The principal is the one who
+    /// asks, so a handler that allows only a person passes over that one check and makes every other. Never set when
+    /// something can be written.
+    pub fn before_request(&self) -> bool {
+        self.before_request
+    }
+
+    pub(crate) fn for_request(mut self) -> Self {
+        self.before_request = true;
+        self
     }
 
     pub(crate) fn with_commit_branch(mut self, branch: Option<&str>) -> Self {

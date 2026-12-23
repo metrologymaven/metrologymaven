@@ -84,6 +84,35 @@ fid project list-elements
 
 `--dry-run` shows what a command would do and writes nothing.
 
+### Compare a scan with its nominal
+
+Files are read only from a folder of kind `import`, so approve a second folder as in step 1, for example with the `id` `scans`. This version reads meshes as 3MF.
+
+```sh
+fid import mesh-3mf --source root:scans/nominal.3mf
+fid import mesh-3mf --source root:scans/scan.3mf
+fid project list-elements
+```
+
+The list shows both meshes with the name they have in their file, which can be the same. If you list the elements after each import, you see which one is new.
+
+```sh
+fid align run-prealign --measured <scan> --reference <nominal>
+fid align run-bestfit --measured <scan> --reference <nominal> --parent <alignment> --metric point_to_plane
+fid align set-active --alignment <best fit>
+```
+
+`run-prealign` brings the scan near the nominal. If its `status` in `fid align list-alignments` is `ambiguous`, the part fits in more than one way, as a box does. Run it again with `--candidate-index` and the `rank` of the candidate that is right.
+
+```sh
+fid compare surface-cad --actual <scan> --nominal <nominal> --method normal --max-distance 2mm --max-angle 45deg
+fid compare surface-bin --field <comparison> --bands -0.1mm,0.1mm --summary-only true
+fid compare extreme-search --field <comparison> --count 1 --separation 5mm
+fid compare point-add-labels-extremes --extremes <extremes>
+```
+
+Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. Results are in metres. `--help` after each command says what it needs and what to do with what it made.
+
 ## 4. Undo and check
 
 ```sh
@@ -145,3 +174,7 @@ If that computer no longer exists, if it is this one under an older name, or if 
 | `schema_invalid` | `fid` read the database, and it is damaged, was changed by another program or was not copied completely. | Copy the whole project again, or use an earlier copy. |
 
 The empty folders `tmp` and `kernels` may be missing after a copy. `fid` makes them again when it opens the project for writing. It says so for `kernels`: this version puts nothing there, but if a later version did, those files are missing after the copy.
+
+## 8. Next
+
+[first-program.md](first-program.md) records the steps of a measurement and runs them on the next part.

@@ -191,6 +191,9 @@ pub struct ParamSpec {
     /// The only texts it may have, when the schema lists them; empty otherwise.
     pub choices: Vec<String>,
     pub array_input: Option<ArrayInput>,
+    /// The property exactly as the registry declares it, for a surface that shows its texts and limits
+    /// (AUTO.MCP.PROJ); not part of [`Self::to_value`].
+    pub schema: CValue,
 }
 
 /// Help text of a command, from the definition's `title` and `description`.
@@ -493,6 +496,7 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
         let pat = format!("{at}.properties.{name}");
         let accepts = JsonTypes::of(p, schema);
         let choices = crate::value_types::choices(p, schema).unwrap_or_default();
+        let declared = p.clone();
         let CValue::Obj(p) = p else {
             return Err(parse_err(format!("{pat} must be an object")));
         };
@@ -550,6 +554,7 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             path_like,
             accepts,
             items,
+            schema: declared,
         });
     }
     Ok(out)

@@ -130,7 +130,8 @@ fn marks(
         for result in &characteristic.results {
             let old = resolve_for(rules, &characteristic, results.is_transcribed(result)?)?.rule.map(|(rule, _)| rule);
             if old.as_ref() != Some(rule) {
-                out.push((id.clone(), result.clone(), old));
+                let digests = results.digests(result)?.into_iter().collect();
+                out.push(Marked { characteristic: id.clone(), result: result.clone(), old_rule: old, digests });
             }
         }
     }

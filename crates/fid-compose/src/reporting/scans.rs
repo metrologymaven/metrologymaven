@@ -9,14 +9,18 @@ use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_project::{Tree, Uuid};
 use fid_scan_cmd::Element;
 use fid_scan_cmp::DeviationField;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What is known, and what it is.
 pub(super) type Facts = Vec<(String, String)>;
 
 /// Millimetres to 0.1 µm. `None` stands for a comparison without a compared point.
 fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
-    let Some(metres) = metres else { return Ok("none, because no point was compared".to_owned()) };
+    metres.map_or_else(|| Ok("none, because no point was compared".to_owned()), length)
+}
+
+/// Millimetres to 0.1 µm.
+pub(super) fn length(metres: f64) -> Result<String, BusError> {
     let spec = FormatSpec {
         formatter: FormatterId::LENGTH_V1,
         unit: Unit::Mm,
@@ -173,7 +177,17 @@ fn name(tree: &Tree, id: &Uuid, element: Option<&Element>) -> String {
         Some(Element::Cloud(_)) => "points calculated in this project",
         Some(Element::Mesh(_) | Element::DerivedMesh(_)) => "mesh calculated in this project",
         Some(Element::Cad { .. }) => "CAD model without a name",
-        Some(Element::Field { .. } | Element::Alignment { .. }) => "element without a name",
+        // None of these is the scan or the reference of a comparison.
+        Some(
+            Element::Field { .. }
+            | Element::Alignment { .. }
+            | Element::Section(_)
+            | Element::SectionComparison { .. }
+            | Element::Slice(_)
+            | Element::Thickness { .. }
+            | Element::Record(_)
+            | Element::Region(_),
+        ) => "element without a name",
         None if tree.element(id).is_some() => "element without a name",
         None => "not in the project any more",
     };
@@ -219,13 +233,18 @@ fn facts(
     Ok(what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect())
 }
 
-/// Every comparison at the head of `view`, in the order of their IDs.
+/// What the report of a run says of a scan.
+type Remark<'a> = &'a dyn Fn(&Uuid) -> Option<String>;
+
+/// Every comparison at the head of `view`, in the order of their IDs, or those among `only`.
 pub(super) fn read(
     host: &crate::scan::Host,
     poses: &Poses,
     view: &dyn StateView,
     ctx: &HandlerCtx,
     tree: &Tree,
+    only: Option<&BTreeSet<Uuid>>,
+    [remark, of_reference]: [Remark<'_>; 2],
 ) -> Result<Comparisons, BusError> {
     let told = |e: HandlerError| match e {
         HandlerError::Refused(e) => e,
@@ -234,7 +253,8 @@ pub(super) fn read(
     let state = host.snapshot(view, ctx.cancel()).map_err(told)?;
     let elements = &state.project.elements;
     let fields = || {
-        elements.iter().filter_map(|(id, element)| match element {
+        let of_run = elements.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id)));
+        of_run.filter_map(|(id, element)| match element {
             Element::Field { actual, field } => Some((id, actual, field)),
             _ => None,
         })
@@ -253,7 +273,18 @@ pub(super) fn read(
         };
         let doubts = doubts.into_iter().flatten().filter_map(|w| if let Str(w) = w { Some(w.clone()) } else { None });
         let applied = Applied { behind: behind.remove(id), doubts: doubts.collect() };
-        out.all.push(facts(actual, field, elements, tree, &applied)?);
+        let mut said = facts(actual, field, elements, tree, &applied)?;
+        // Right below the name of the scan, before any number.
+        if let Some(what) = remark(actual) {
+            said.insert(said.len().min(1), ("Remark on the scan".to_owned(), what));
+        }
+        let nominal = field.provenance().nominal_digest;
+        let reference = elements.iter().find(|(_, element)| element.digest() == nominal).map(|(id, _)| id);
+        if let Some(what) = reference.and_then(of_reference) {
+            let at = said.iter().position(|(what, _)| what == "Reference").map_or(said.len(), |at| at + 1);
+            said.insert(at, ("Remark on the reference".to_owned(), what));
+        }
+        out.all.push(said);
         let open = Open::of(&field.provenance().alignment_id, applied.behind.as_ref());
         out.open.extend(open.into_iter().map(|open| (open, out.all.len())));
     }

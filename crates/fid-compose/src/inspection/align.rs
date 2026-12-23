@@ -69,6 +69,7 @@ pub(super) fn refusal(e: &EditError) -> BusError {
         "invalid_params" | "bad_params" | "convention_unspecified" | "unit_unknown" | "invalid_metric" => {
             BusError::Validation(ValidationReason::Schema, detail)
         }
+        "adopter_not_human" => BusError::Policy(fid_bus::error::PolicyReason::HumanOnly, detail),
         _ => BusError::Precondition(PreconditionReason::False, detail),
     }
 }
@@ -438,7 +439,9 @@ impl Handler for Command {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let done = self.execute(view, params.value(), ctx);
+        // These take a unit for their plain numbers, so they have to know which values stated one of their own.
+        let with_unit = fid_align::WITH_UNIT.contains(&self.id.as_str());
+        let done = self.execute(view, if with_unit { params.entered() } else { params.value() }, ctx);
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }

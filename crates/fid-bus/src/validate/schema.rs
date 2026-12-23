@@ -984,8 +984,8 @@ impl Eval<'_> {
             if o.konst.as_ref().is_some_and(|k| *k != c) {
                 note(best, Fail::schema(ptr, "const", "value differs from the constant"));
             }
-            if o.enumeration.as_ref().is_some_and(|e| !e.contains(&c)) {
-                note(best, Fail::schema(ptr, "enum", "value is not one of the allowed values"));
+            if let Some(allowed) = o.enumeration.as_ref().filter(|e| !e.contains(&c)) {
+                note(best, Fail::schema(ptr, "enum", &super::allowed::message(allowed, &c)));
             }
         }
         if let CValue::Num(x) = inst {
@@ -1064,9 +1064,12 @@ impl Eval<'_> {
             if o.min_properties.is_some_and(|x| n < x) {
                 note(best, Fail::schema(ptr, "minProperties", "object has too few members"));
             }
-            if let Some(missing) = o.required.iter().find(|r| !m.contains_key(*r)) {
+            // All of them, so that nobody needs one call for each.
+            let missing: Vec<&str> = o.required.iter().filter(|r| !m.contains_key(*r)).map(String::as_str).collect();
+            if let Some(more) = missing.len().checked_sub(1) {
+                let what = if more == 0 { "a required member is missing" } else { "required members are missing" };
                 // The name is that of the schema, not of the instance.
-                note(best, Fail::schema(ptr, "required", &format!("a required member is missing: `{missing}`")));
+                note(best, Fail::schema(ptr, "required", &format!("{what}: `{}`", missing.join("`, `"))));
             }
             let dep_missing = o
                 .dependent_required

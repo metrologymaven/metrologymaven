@@ -95,8 +95,11 @@ class PromoteTest(unittest.TestCase):
 
         # Original authorship and messages preserved on extracted commits.
         authors = _git(out, "log", "--reverse", "--format=%an|%ae|%aI|%s", "HEAD~1").splitlines()
+        # Older versions of git write UTC as an offset.
+        authors = [a.replace("+00:00", "Z") for a in authors]
         self.assertEqual(len(authors), 5)
-        self.assertIn("Bob Lib|bob@example.invalid|2026-01-02T10:00:00Z|feat(fid-b): initial crate scaffold", authors[0])
+        self.assertIn("Bob Lib|bob@example.invalid|2026-01-02T10:00:00Z|feat(fid-b): initial crate scaffold",
+                      authors[0])
         self.assertIn("Carol Docs|carol@example.invalid|2026-01-06T10:00:00Z|docs(fid-b): document b()", authors[2])
 
         # Template commit did not overwrite any extracted library file (REQ-002).

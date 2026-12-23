@@ -224,6 +224,7 @@ fn make_surface_projection(
                 presets: vec![],
                 choices: vec![],
                 array_input: None,
+                schema: CValue::Null,
             })
             .collect(),
         result: "object".to_string(),

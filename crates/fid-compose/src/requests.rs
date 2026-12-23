@@ -1,106 +1,80 @@
-//! The handlers of `request.*` (`CORE.BUS.POL.PROJ`): what agents asked a person for.
+//! The requests of an open project (`CORE.BUS.POL.PROJ`): who asked a person for what, and what became of it.
 //!
-//! A request is filed on the branch of who asks, an agent's on its own, and decided on that of who decides.
-//! So the requests are those of all branches, folded from the whole journal at each call. Undo does not
-//! bring one back: it moves the head of a branch and changes no entry.
-//!
-//! `request.file_request@1` has no handler: the bus writes its entry itself.
+//! A command that needs a person files a request instead, also a step of a program run. The records are
+//! folded from the verified journal of the whole project ([`Seen::requests`]), since a run files them on a
+//! branch of its own. `fid-bus` has the rules: who sees which, and who may withdraw or reject one.
 
-use std::sync::Arc;
-
-use fid_bus::error::{BusError, Detail, InternalReason};
+use crate::seen::Seen;
+use crate::sources::{ProjectParts, NO_PROJECT_OPEN};
+use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::policy::projection::{
-    command_defs, list_requests, params_commitment, EntryOrigin, RejectHandler, RequestBook, WithdrawHandler,
-    LIST_REQUESTS, REJECT_REQUEST, WITHDRAW_REQUEST,
+    command_defs, list_requests, RejectHandler, WithdrawHandler, FILE_REQUEST, LIST_REQUESTS, REJECT_REQUEST,
 };
-use fid_bus::principal::{PrincipalId, PrincipalRef};
 use fid_canon::CValue;
-use fid_inbox::EntrySource;
-use fid_journal::{Field, HeaderBody, VerifiedEntry};
-use fid_types::CommandId;
+use std::sync::Arc;
 
-use crate::sources::ProjectParts;
+/// So that nobody waits: approving takes a proof that a person is there, which nothing here can give yet (D-072).
+const NOTE: &str = "A pending request cannot be approved in this version yet, so do not wait for it. Its command \
+                    needs a person whom this computer confirmed, and the command line cannot confirm anybody yet \
+                    either. The requester can withdraw the request.";
 
-/// What the events of a request are called, all four.
-const EVENTS: &str = "Request";
-
-fn malformed(what: &str) -> BusError {
-    BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("the entry of a request: {what}")))
-}
-
-/// Who committed the entry, for which command and with which parameters: what the journal says, not what the
-/// event says.
-fn origin(entry: &VerifiedEntry) -> Result<EntryOrigin, BusError> {
-    let HeaderBody::Command(command) = &entry.header.body else { return Err(malformed("it is not of a command")) };
-    let id = CommandId::parse(&format!("{}@{}", command.id, command.major)).map_err(|_| malformed("its command"))?;
-    let Some(CValue::Str(who)) = entry.payload.values.get(&Field::Identity) else {
-        return Err(malformed("it does not say whose it is"));
-    };
-    let who = PrincipalId::new(who).map_err(|_| malformed("whose it is"))?;
-    let who = PrincipalRef { kind: entry.header.principal.kind, id: who };
-    let args = entry.payload.values.get(&Field::Args).ok_or_else(|| malformed("it has no parameters"))?;
-    Ok(EntryOrigin::new(who, id, params_commitment(args)?))
-}
-
-fn book(entries: &dyn EntrySource) -> Result<RequestBook, BusError> {
-    let mut book = RequestBook::new();
-    entries.visit(&mut |entry: VerifiedEntry| {
-        let Some(CValue::Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(()) };
-        let mut of_requests = Vec::new();
-        for event in events {
-            let of_request = matches!(event, CValue::Obj(o)
-                if matches!(o.get("type"), Some(CValue::Str(kind)) if kind.starts_with(EVENTS)));
-            if of_request {
-                of_requests.push(Event::from_value(event.clone())?);
-            }
+/// The answer of the list, with [`NOTE`] if a request in it is pending.
+fn noted(mut listed: CValue) -> CValue {
+    let state = |r: &CValue| matches!(r, CValue::Obj(r) if r.get("state") == Some(&CValue::Str("pending".into())));
+    if let CValue::Obj(o) = &mut listed {
+        if matches!(o.get("requests"), Some(CValue::Arr(requests)) if requests.iter().any(state)) {
+            o.insert("note".to_owned(), CValue::Str(NOTE.to_owned()));
         }
-        if of_requests.is_empty() {
-            return Ok(());
-        }
-        book.apply_entry(&origin(&entry)?, &of_requests)
-    })?;
-    Ok(book)
+    }
+    listed
 }
 
 struct Requests {
-    entries: Arc<dyn EntrySource>,
-    /// The handler that decides about one request; none for the list.
-    decide: Option<Box<dyn Handler>>,
+    seen: Option<Arc<Seen>>,
+    /// What answers over the records; `None` lists them.
+    change: Option<Box<dyn Handler>>,
+}
+
+impl Requests {
+    fn book(&self) -> Result<Arc<fid_bus::policy::projection::RequestBook>, BusError> {
+        let none = || BusError::Precondition(PreconditionReason::False, Detail::new(NO_PROJECT_OPEN));
+        self.seen.as_ref().ok_or_else(none)?.requests()
+    }
 }
 
 impl Handler for Requests {
-    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    fn run(&self, view: &dyn StateView, p: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        match &self.change {
+            Some(change) => change.run(&self.book()?.view(view.head()), p, ctx),
+            None => Ok(Vec::new()),
+        }
     }
 
     fn run_with_result(
         &self,
         view: &dyn StateView,
-        params: &ValidParams,
+        p: &ValidParams,
         ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
-        let book = book(self.entries.as_ref())?;
-        if ctx.cancel().is_cancelled() {
-            return Err(HandlerError::Cancelled);
-        }
-        match &self.decide {
-            Some(handler) => handler.run(&book.view(view.head()), params, ctx).map(|events| (events, None)),
-            None => Ok((Vec::new(), Some(list_requests(&book, ctx.principal(), params.value())?))),
+        match &self.change {
+            Some(_) => self.run(view, p, ctx).map(|events| (events, Some(CValue::Obj(Default::default())))),
+            None => Ok((Vec::new(), Some(noted(list_requests(self.book()?.as_ref(), ctx.principal(), p.value())?)))),
         }
     }
 }
 
-pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    let defs = command_defs().map_err(|e| malformed(&e.to_string()))?;
-    let decisions: [(&str, Option<Box<dyn Handler>>); 3] = [
-        (LIST_REQUESTS, None),
-        (WITHDRAW_REQUEST, Some(Box::new(WithdrawHandler))),
-        (REJECT_REQUEST, Some(Box::new(RejectHandler))),
-    ];
-    for (name, decide) in decisions {
-        let handler = Requests { entries: Arc::clone(&parts.entries), decide };
-        set.register(crate::reads::definition(&defs, &format!("{name}@1"))?, Box::new(handler))?;
+/// The commands that list, withdraw and reject. `request.file_request@1` is the bus's own.
+pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    let bad = |e: String| BusError::Internal(InternalReason::InvariantViolated, Detail::new(&e));
+    for def in command_defs().map_err(|e| bad(e.to_string()))? {
+        let change: Option<Box<dyn Handler>> = match def.id.as_str() {
+            FILE_REQUEST => continue,
+            LIST_REQUESTS => None,
+            REJECT_REQUEST => Some(Box::new(RejectHandler)),
+            _ => Some(Box::new(WithdrawHandler)),
+        };
+        set.register(def, Box::new(Requests { seen: parts.seen.clone(), change }))?;
     }
     Ok(())
 }

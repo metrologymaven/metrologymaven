@@ -32,7 +32,18 @@ pub const TREE_MOVE_CMD: &str = "project.move_element@1";
 const LIST_CMD: &str = "project.list_elements@1";
 const DESCRIBE_CMD: &str = "project.describe_element@1";
 /// Types of which nothing is drawn.
-const NO_SHAPE: [&str; 3] = ["scan.field", "scan.alignment", "scan.cad"];
+pub const NO_SHAPE: [&str; 10] = [
+    "scan.field",
+    "scan.alignment",
+    "scan.cad",
+    "scan.section",
+    "scan.slice",
+    "scan.thickness",
+    "scan.selection",
+    "scan.label",
+    "scan.extremes",
+    "scan.result",
+];
 /// Most rows the panel holds.
 pub const MAX_TREE_ROWS: usize = 100_000;
 /// Longest filter text, in bytes.

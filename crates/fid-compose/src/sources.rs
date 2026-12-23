@@ -35,6 +35,7 @@ pub fn not_wired_detail(id: &str) -> String {
 /// An isolated, pinned document fold, including untouched imported geometry.
 pub struct Revision {
     pub view: Box<dyn StateView>,
+    pub tree: Arc<fid_project_cmd::tree::TreeState>,
     pub geometry: Arc<fid_geo_cmd::geometry::bus::GeometryState>,
 }
 
@@ -203,7 +204,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 43] = [
+pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -211,7 +212,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     },
     src("fid-agent", crate::proposals::agent),
     src("fid-align", crate::inspection::align::register),
-    src("fid-bus", crate::requests::project),
+    src("fid-bus", crate::requests::register),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dec", crate::decisions::register),
@@ -244,7 +245,6 @@ pub const HANDLER_SOURCES: [HandlerSource; 43] = [
     src("fid-report-out", crate::reporting::exports),
     src("fid-run", crate::programs::runs),
     src("fid-scan-cmd", crate::scan::commands),
-    src("fid-scan-mesh-cmd", none),
     src("fid-scan-preview", crate::scan::preview),
     src("fid-stats-cmd", none),
     HandlerSource { krate: "fid-store", project: crate::settings::project, free: Some(crate::settings::free) },
@@ -268,7 +268,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("geo.set_transform@1", "no handler in fid-geo-cmd"),
     ("job.cancel_job@1", "no command runs in the background yet, so there is no job to cancel"),
     ("journal.supersede_record@1", "no supersession adapter yet"),
-    ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
     ("project.set_recompute_mode@1", "nothing recomputes in this build, so the mode would change nothing"),
     ("report.add_balloon@1", "no handler in fid-report"),

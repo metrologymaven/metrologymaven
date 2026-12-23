@@ -11,11 +11,6 @@
             </UserDataXML>
           </AttributeUserData>
         </Attributes>
-        <MeasurementUncertainty>
-          <Unit>si:m</Unit>
-          <ExpandedUncertainty>3.0000000000000001e-06</ExpandedUncertainty>
-          <CoverageFactor>2</CoverageFactor>
-        </MeasurementUncertainty>
       </MeasurementResults>
     </MeasurementResultsSet>
   </Results>

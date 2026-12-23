@@ -8,10 +8,14 @@
 //! - [`query`] (`TRUST.PROFILE.GATE.QUERY`): the read-only [`ProfileQuery`] interface,
 //!   immutable `Arc`-shared [`ProfileSnapshot`], and deterministic [`GuiGates`] flags.
 //!
+//! - [`stamp`] (`TRUST.PROFILE.GATE.STAMP`): the active profile for packages and journal sessions, and what a journal
+//!   says of the profile at each entry.
+//!
 //! This crate links no CORE crate, so the verifier can read profile documents.
 
 pub mod defs;
 pub mod query;
+pub mod stamp;
 
 pub use defs::{
     instantiate, AgentWrites, CanonicalProfile, MeaningCode, Params, ProfileDoc, ProfileError, ProfileName,

@@ -28,6 +28,7 @@ pub use command::{
     DeclareResult, ExplainParams, ShowParams, StatementDocument, UecCtx, DECLARE_UNCERTAINTY, EXPLAIN_RESULT,
     SHOW_STATEMENT,
 };
+pub(crate) use declare::{is_open, not_evaluated};
 pub use declare::{replay, Declarations, DeclareEvent, Declared, InForce, MAX_EVENT_BYTES, MAX_SOURCE_CHARS};
 pub use explain::{fix_commands, ContributorRow, Explanation, FixAction, MethodFacts, DEFAULT_TOP, MAX_TOP};
 

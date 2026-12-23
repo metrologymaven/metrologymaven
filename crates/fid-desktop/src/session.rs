@@ -574,9 +574,8 @@ impl Session {
         self.unlit.clone_from(&mapped);
         let selected: Vec<CValue> = {
             let tree = lock(&self.tree);
-            // Fields and alignments have no shape to highlight.
-            let shape =
-                |id: &String| tree.row(id).is_some_and(|r| !matches!(r.kind.as_str(), "scan.field" | "scan.alignment"));
+            // Fields, alignments, sections and other results have no shape to highlight.
+            let shape = |id: &String| tree.row(id).is_some_and(|r| r.kind == "scan.cad" || !names::shapeless(&r.kind));
             let chosen = tree.selection().iter().filter(|id| !mapped.contains(*id) && shape(id));
             chosen.cloned().map(CValue::Str).collect()
         };

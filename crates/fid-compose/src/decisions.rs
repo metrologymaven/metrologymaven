@@ -36,7 +36,7 @@ use fid_types::Digest;
 use fid_unc::inputs::InputsError;
 use fid_unc::model_bind::{self, BindCtx, BindError, BindingEvent, ModelBindJournal, ModelBindings};
 use fid_unc::model_store::ModelStore;
-use fid_unc::propagate::{self, PropagateCtx, PropagateError};
+use fid_unc::propagate::{self, Attached, CommitEvent, CommitJournal, PropagateCtx, PropagateError, PROPAGATE_COMMIT};
 use fid_unc::results::{split_plan, to_si, Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
 use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, UecError, DECLARE_UNCERTAINTY};
 use std::cell::OnceCell;
@@ -109,6 +109,8 @@ struct Transcribed<'a> {
     catalogue: &'a Catalogue,
     /// A QIF plan is a large document, so it is read when a call needs it.
     planned: OnceCell<Result<Planned, String>>,
+    /// The uncertainties that were calculated here and attached.
+    attached: Attached,
     tree: &'a fid_project::Tree,
     view: &'a dyn StateView,
     ctx: &'a HandlerCtx,
@@ -147,6 +149,7 @@ impl<'a> Transcribed<'a> {
         tree: &'a fid_project::Tree,
         view: &'a dyn StateView,
         ctx: &'a HandlerCtx,
+        namespace: Uuid,
     ) -> Result<Transcribed<'a>, BusError> {
         let mut out = Transcribed {
             rows: Vec::new(),
@@ -155,14 +158,17 @@ impl<'a> Transcribed<'a> {
             plans: plans(tree, view)?,
             catalogue: catalogue()?,
             planned: OnceCell::new(),
+            attached: attached(view)?,
             tree,
             view,
             ctx,
         };
         let active = tree.active_stage();
+        // In a program run only its own results are there: an ID never finds one of the recorded part.
+        let own = crate::run_stage::own_run(view, namespace)?.map(|run| run.stage);
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == TRANSCRIBED) else { continue };
-            for (stage, slot) in element.slots() {
+            for (stage, slot) in element.slots().iter().filter(|(stage, _)| own.is_none_or(|own| own == **stage)) {
                 // The data of a removed stage stays in the project, but it is no result any more.
                 let (Some(digest), Some(plan)) = (slot.digest, out.plans.get(stage).copied()) else { continue };
                 let body = crate::interop::payload(view, &digest)?;
@@ -280,6 +286,20 @@ impl<'a> Transcribed<'a> {
         to_si(value.trim(), unit, quantity, self.catalogue).map(Some)
     }
 
+    /// The statement of a result: the one that was attached to it here, else the one that came with it.
+    fn statement_of(&self, row: &Row<'_>) -> Result<Option<UncertaintyStatement>, ResultsError> {
+        let is_stored = |id: &str, digest: &Digest| {
+            let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
+            let rows = place.map(|p| self.rows_at(&self.by_id, p)).unwrap_or_default();
+            rows.iter().any(|r| r.stage == row.stage && r.digest == *digest)
+        };
+        match self.attached.of(&wide(&row.plan, row.id), &row.stage.to_string(), &is_stored) {
+            Err(why) => Err(ResultsError::Host(format!("the uncertainty attached to {}: {why}", row.id))),
+            Ok(Some(attached)) => Ok(Some(attached.clone())),
+            Ok(None) => self.statement(row),
+        }
+    }
+
     /// The statement that came with a result.
     fn statement(&self, row: &Row<'_>) -> Result<Option<UncertaintyStatement>, ResultsError> {
         let broken = |e: &str| ResultsError::Host(format!("stored statement: {e}"));
@@ -287,7 +307,7 @@ impl<'a> Transcribed<'a> {
             None | Some(CValue::Null) => Ok(None),
             Some(v) => {
                 let bytes = to_canonical_bytes(v).map_err(|e| broken(&e.to_string()))?;
-                UncertaintyStatement::parse_canonical(&bytes).map(Some).map_err(|e| broken(e.code()))
+                UncertaintyStatement::parse_canonical(&bytes).map(Some).map_err(|e| broken(&e.to_string()))
             }
         }
     }
@@ -304,14 +324,41 @@ impl<'a> Transcribed<'a> {
         format!("{file}/{label}")
     }
 
+    /// The digest of what was measured, without who imported it, when and with which map. The ID of a result holds
+    /// the digest of the file, the characteristic and the part. The limits are not in it: with others there is another
+    /// decision, but no other measurement.
+    fn measured(row: &Row<'_>) -> Result<Digest, ResultsError> {
+        let value = member(row.body, &["value"]).cloned().unwrap_or(CValue::Null);
+        let of = CValue::Obj(BTreeMap::from([
+            ("result".to_owned(), CValue::Str(row.id.to_owned())),
+            ("value".to_owned(), value),
+        ]));
+        let bytes = to_canonical_bytes(&of).map_err(|e| ResultsError::Host(e.to_string()))?;
+        Ok(fid_project::value_digest(&bytes))
+    }
+
+    /// [`Results::digests`] of the rows with the ID and the measurement of `row`. Changes of a rule before that
+    /// digest was recorded named what was stored, so that is in it as well.
+    fn known_as(&self, row: &Row<'_>) -> Result<Vec<Digest>, ResultsError> {
+        let measured = Self::measured(row)?;
+        let mut out = vec![measured];
+        for other in self.rows_at(&self.by_id, (row.plan, row.id)) {
+            if Self::measured(other)? == measured {
+                out.push(other.digest);
+            }
+        }
+        Ok(out)
+    }
+
     fn facts(&self, row: &Row<'_>) -> Result<ResultFacts, ResultsError> {
-        let statement = self.statement(row)?;
+        let statement = self.statement_of(row)?;
         let limits = self
             .number(row, &["as_reported", "lower_limit"])
             .and_then(|lower| Ok((lower, self.number(row, &["as_reported", "upper_limit"])?)));
         Ok(ResultFacts {
             id: wide(&row.plan, row.id),
             digest: row.digest,
+            known_as: self.known_as(row)?,
             part: self.part(row),
             measurement: row.stage.to_string(),
             characteristic: self.characteristic(&wide(&row.plan, row.characteristic))?,
@@ -478,11 +525,24 @@ impl Results for Transcribed<'_> {
     }
 
     fn stored_statement(&self, digest: &Digest) -> Result<Option<UncertaintyStatement>, ResultsError> {
-        find_statement(self.rows.iter().map(|row| self.statement(row)), digest)
+        match self.attached.by_digest(digest) {
+            Some(attached) => Ok(Some(attached.clone())),
+            None => find_statement(self.rows.iter().map(|row| self.statement(row)), digest),
+        }
     }
 
     fn is_transcribed(&self, _: &str) -> Result<bool, ResultsError> {
         Ok(true)
+    }
+
+    fn digests(&self, id: &str) -> Result<Vec<Digest>, ResultsError> {
+        let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
+        let rows = self.rows_at(&self.by_id, place.ok_or(ResultsError::ResultNotFound)?);
+        let mut out = Vec::new();
+        for row in rows {
+            out.extend([row.digest, Self::measured(row)?]);
+        }
+        Ok(out)
     }
 }
 
@@ -573,6 +633,32 @@ fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
     }
 }
 
+fn attached(view: &dyn StateView) -> Result<Attached, BusError> {
+    let mut out = Attached::default();
+    for bytes in committed(view, |kind| kind == PROPAGATE_COMMIT)? {
+        let event = match CommitEvent::from_canonical_bytes(&bytes) {
+            Ok(event) => event,
+            // Only its own result has to do without.
+            Err(why) => {
+                let body = fid_canon::parse_with_limits(&bytes, bytes.len(), fid_canon::MAX_DEPTH).map_err(failed)?;
+                let (Some(result), Some(of)) = (text(&body, &["result"]), text(&body, &["measurement"])) else {
+                    return Err(propagate_error(&why));
+                };
+                out.restore_unreadable(result, of, why.to_string());
+                continue;
+            }
+        };
+        // The kernel of this build is known, so its number without the mark was changed by somebody.
+        if crate::unreleased::lacks_its_mark(&event.statement) {
+            let why = "this unreleased program calculated it, and its mark is missing".to_owned();
+            out.restore_unreadable(&event.result, &event.measurement, why);
+            continue;
+        }
+        out.restore(event);
+    }
+    Ok(out)
+}
+
 fn rules(view: &dyn StateView) -> Result<Rules, BusError> {
     let mut out = Rules::default();
     let writes = |k: &str| {
@@ -599,6 +685,13 @@ impl DeclareJournal for Pending {
 impl ModelBindJournal for Pending {
     fn commit(&mut self, event: &BindingEvent) -> Result<(), String> {
         self.0.push((event.command(), event.to_value()));
+        Ok(())
+    }
+}
+
+impl CommitJournal for Pending {
+    fn commit(&mut self, event: &CommitEvent) -> Result<(), String> {
+        self.0.push((PROPAGATE_COMMIT, event.to_value().map_err(|e| e.to_string())?));
         Ok(())
     }
 }
@@ -630,6 +723,7 @@ struct Adapter {
     tree: Option<TreeSnapshot>,
     inspection: Arc<crate::inspection::Inputs>,
     working: String,
+    namespace: Uuid,
     run: Run,
 }
 
@@ -645,7 +739,7 @@ impl Adapter {
             return Err(HandlerError::Cancelled);
         }
         let tree = self.tree.as_ref().ok_or_else(|| not_now("no project tree"))?(view)?;
-        let results = Transcribed::read(tree.tree(), view, ctx)?;
+        let results = Transcribed::read(tree.tree(), view, ctx, self.namespace)?;
         let call = Call {
             id: &self.id,
             view,
@@ -777,16 +871,25 @@ fn propagate_error(e: &PropagateError) -> BusError {
         | PropagateError::UnitDiffers { .. }
         | PropagateError::Estimates(_)
         | PropagateError::Engine(_)
-        | PropagateError::TrialFailures { .. } => not_now(e),
+        | PropagateError::TrialFailures { .. }
+        | PropagateError::NotConverged { .. }
+        | PropagateError::NoTrials { .. }
+        | PropagateError::Statement(_)
+        | PropagateError::AlreadyAttached => not_now(e),
+        PropagateError::StaleStatement { .. } => differs(e),
         // The adapter answers a cancelled call with the refusal of the bus.
-        PropagateError::Cancelled | PropagateError::Internal(_) => failed(e),
+        PropagateError::Cancelled
+        | PropagateError::Journal(_)
+        | PropagateError::BadEvent(_)
+        | PropagateError::Internal(_) => failed(e),
     }
 }
 
-/// `unc.propagate_lpu@1` and `unc.propagate_mcm@1`.
-fn propagation(call: &Call<'_>, params: &CValue, _: &mut Pending) -> Result<CValue, BusError> {
+/// The commands of `fid_unc::propagate`.
+fn propagation(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
     let blobs = Documents::default();
     let models = stored_models(call.view, &blobs)?;
+    let (kernel, release_manifest) = call.inputs.model_kernel();
     let mut ctx = PropagateCtx {
         principal: call.ctx.principal(),
         results: call.results,
@@ -794,9 +897,11 @@ fn propagation(call: &Call<'_>, params: &CValue, _: &mut Pending) -> Result<CVal
         models: &models,
         blobs: &blobs,
         bindings: &bindings(call, &models, &blobs)?,
-        kernel: call.inputs.running_kernel(),
-        release_manifest: call.inputs.manifest_source(),
+        kernel,
+        release_manifest,
         cancelled: &|| call.ctx.cancel().is_cancelled(),
+        branch: call.branch,
+        journal,
     };
     propagate::dispatch(&mut ctx, call.id, params).map_err(|e| propagate_error(&e))
 }
@@ -829,6 +934,7 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
             tree: parts.tree.clone(),
             inspection: Arc::clone(&parts.free.inspection),
             working: parts.branch.clone(),
+            namespace: parts.namespace,
             run,
         };
         set.register(def, Box::new(adapter))?;
@@ -836,7 +942,7 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
     Ok(())
 }
 
-/// The three commands of `fid_unc::uec`, the two of `fid_unc::model_bind` and the two of `fid_unc::propagate`.
+/// The three commands of `fid_unc::uec`, the two of `fid_unc::model_bind` and the five of `fid_unc::propagate`.
 pub(crate) fn uncertainties(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     wire(set, parts, model_bind::command_defs(), binding)?;
     wire(set, parts, propagate::command_defs(), propagation)?;
