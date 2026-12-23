@@ -157,7 +157,10 @@ Readable scan
 $kept = @(Get-ChildItem C:\mm-first-ten\scan\older -Filter *.tar.gz)
 if ($kept.Count -lt 1) { throw 'no older project' }
 foreach ($k in $kept) {
-    & "$env:SystemRoot\System32\tar.exe" -xzf $k.FullName -C "$folder\projects"; Must 'tar'
+    # From within the folder: the tar of Windows does not take every letter of its name as an argument.
+    Push-Location "$folder\projects"
+    & "$env:SystemRoot\System32\tar.exe" -xzf $k.FullName; Must 'tar'
+    Pop-Location
     $name = $k.Name -replace '\.tar\.gz$', ''
     Readable $name
     Again $name tmpl:deviation-summary '0.2500'
