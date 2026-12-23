@@ -50,7 +50,7 @@ Compares one measured data set against another (for example a part scan against 
 - **REQ-SCAN.CMP.ACT-005** The command shall record `nominal_kind: actual` and the sign rule used in the field's provenance.
 - **REQ-SCAN.CMP.ACT-006** The command shall be determinism class D0.
 - **REQ-SCAN.CMP.ACT-007** For method `normal`, a point whose foot lies on the rim of a mesh reference shall have a deviation only where it is right above the rim (within 1e-8 m beside it), and a point over a cloud reference only where it is no further beside its nearest reference point than that one is from its own fourth neighbour [unverified on real scans]; every other point beyond the edge or over a hole shall have none, whatever the maximum distance.
-- **REQ-SCAN.CMP.ACT-008** The report of a comparison shall give the number of points that have no deviation because they lie beyond the edge of what they are compared with, on its own and not among the points further away than the maximum distance.
+- **REQ-SCAN.CMP.ACT-008** The report of a comparison shall give the number of points that have no deviation because they lie beyond the edge of what they are compared with, on its own and not among the points further away than the maximum distance; for a cloud reference it shall say that the points of the reference can also be too uneven to judge there.
 
 ## Acceptance criteria
 
@@ -83,6 +83,7 @@ Compares one measured data set against another (for example a part scan against 
 ## Open questions
 
 - The sign rule for cloud references (along the reference normal) is the proposed convention from SCAN.CMP; confirm with users before freezing.
+- Open (2026-12-23, found by a reader): with a cloud as the reference and method `normal`, right values in the middle of the surface are left out where its points are uneven: 59 % of them for a line scan of 0.05 by 0.5 mm, all of them where every point is there five times, as in several scans put into one. No value is better than a false zero, so the rule stays and the report says so. The likely cure is to take the spacing from the sampling in all directions around a point, with points at the same place merged first.
 
 ## Children
 

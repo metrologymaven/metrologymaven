@@ -346,7 +346,7 @@ fn what_was_not_judged_is_said_by_its_reason() {
     let all =
         Unjudged { far: 1234, farthest_m: Some(0.004), least_m: 0.004, radius_m: 0.0001, unmatched: 1, no_answer: 0 };
     let far = "1 234 points not judged: no surface within 0.1 mm";
-    assert_eq!(all.notes(mm).unwrap(), [far, "1 point not judged: no matching surface there"]);
+    assert_eq!(all.notes(mm).unwrap(), [far, "1 point not judged: no match found there"]);
     assert_eq!(all.count(), 1235);
     let lost = Unjudged { far: 0, unmatched: 0, no_answer: 3, ..all };
     assert_eq!(

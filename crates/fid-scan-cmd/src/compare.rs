@@ -435,6 +435,21 @@ fn no_answer(field: &DeviationField, compared: u64, place: impl Fn(u64) -> Optio
     (sentence, told)
 }
 
+/// Why points beside what a scan is compared with have no deviation, as a sentence; `None` where there are none. A
+/// cloud has no edge that could be looked at: there it is told from the points around, and uneven ones look the same.
+pub fn beyond_edge(field: &DeviationField) -> Option<&'static str> {
+    if field.beyond_edge() == 0 {
+        return None;
+    }
+    Some(if field.provenance().nominal_kind == fid_geo_types::ElementKind::PointCloud {
+        "they lie beyond the edge of the reference, over a hole in it, or where its points are too uneven to judge, as \
+         in a line scan or in several scans put into one. A mesh as the reference avoids the last."
+    } else {
+        "they lie beyond the edge of what the scan is compared with, or over a hole in it, where there is nothing to \
+         compare with."
+    })
+}
+
 /// The same for deviations measured to edges that lie off their faces; `most` is the largest distance of any
 /// edge of the nominal.
 fn loose_edges(field: &DeviationField, most: Option<f64>) -> Option<(String, CValue)> {
@@ -666,14 +681,10 @@ pub(super) fn surface_field(
              import a sound one; `mesh check-defects` names the places"
         ));
     }
-    if field.beyond_edge() > 0 {
-        let of = if is_actual { "reference" } else { "nominal" };
-        let points = if field.beyond_edge() == 1 { "1 measured point lies" } else { "measured points lie" };
+    if let Some(where_) = beyond_edge(&field) {
+        let points = if field.beyond_edge() == 1 { "1 measured point has" } else { "measured points have" };
         let many = if field.beyond_edge() == 1 { String::new() } else { format!("{} ", field.beyond_edge()) };
-        let note = format!(
-            "{many}{points} beyond the edge of the {of}, or over a hole in it: there is nothing there to compare with. \
-             They have no deviation and are among no_match."
-        );
+        let note = format!("{many}{points} no deviation and count under no_match: {where_}");
         attention.push(note.clone());
         entries.push(("beyond_edge", obj([("count", num(field.beyond_edge())), ("note", text(&note))])));
     }

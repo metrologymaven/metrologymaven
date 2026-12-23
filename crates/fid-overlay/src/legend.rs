@@ -113,7 +113,7 @@ impl Unjudged {
             out.push(format!("{}: no surface within {radius} {}", points(self.far), unit.symbol()));
         }
         if self.unmatched > 0 {
-            out.push(format!("{}: no matching surface there", points(self.unmatched)));
+            out.push(format!("{}: no match found there", points(self.unmatched)));
         }
         if self.no_answer > 0 {
             out.push(format!("{}: deviation not found", points(self.no_answer)));
