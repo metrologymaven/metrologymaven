@@ -77,6 +77,7 @@ Synthetic fitted features (analytic, no noise) generated in-repo; CC0.
 - **Journal entry.** A record names the journal entry holding its event, which does not exist before the event is committed. So the command returns the value and the event, and `commit` finishes the record with the entry's hash. The event is not authority-bearing (no approval, sign-off or decision), so REQ-CORE.RPL.RECON.FOLD-008 does not apply; replay still takes the principal and entry hash from the entry, never the event body.
 - **D-045 pacing.** Diameter and radius are plain dimensions, not callouts of the first-review subset. This build does not claim or mark the leaf built; whether it counts as shared machinery was for `GDT.RES.PACE`, until D-052 lifted the pacing on 2026-11-22.
 - **A direction (2026-12-23).** For a cylinder of a few points the two commands take the optional `near`, as `GDT.FORM.CYL` describes; other features refuse it (`near_not_applicable`).
+- **A plane or an axis of the project as direction.** Waits for the connection of the checks to the project; what that needs is in `GDT.FORM.CYL`.
 
 ## Children
 
