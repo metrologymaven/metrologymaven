@@ -35,7 +35,11 @@ Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), the third option:
 3. Text of the project is escaped. Control characters, and characters that change the direction of text, are replaced with U+FFFD.
 4. Each page of the report is a section. A page number is the number of its section, because a browser has no fixed pages.
 5. The metadata record of the PDF export is in a `meta` element. The renderer has its own ID and version (`html`, `1.0.0`).
-6. The command follows REQ-RPT.OUTPUT-002, -003, -005, -007 and -008.
+6. A row can be copied out of the file without its table. So a table that has the notes of its signs for each row (`row_notes`) shows them in full in a last column.
+7. The command follows REQ-RPT.OUTPUT-002, -003, -005, -007 and -008.
+8. No line ends within a number, between a number and its unit, or within an identifier that a table gives as such, on a screen or on paper: half of a number reads as another number.
+9. The result of every export has `left_out` as that of `report.generate_report@1` does (REQ-RPT.MODEL.BIND.GEN-010), so a person who exports without looking first is told what is missing. A workbook has it as the sheet `Not in this report`, and a CSV export as the file `<base>-not-in-report.csv`, because a comment within a file of values would break its readers. The name has no number, so the next export with the same base replaces the file. When that export has nothing to say there, or fewer tables, it removes no file, and `leftovers` in its result names those of the earlier one.
+10. On paper nobody can scroll to the last columns. So the export measures each table for an A4 page, with the fonts of the PDF. Words are broken where that brings all columns onto the page, the longest first, and values never. If even that is not enough, a form is refused as in the PDF when the PDF refuses it, and any other table gives the warning `report.table_wide`: a browser may print the page smaller or without the last columns. In such a table no word of up to six characters is broken, and in no table one of a comparison with the limits or of a status in a file. Another font of the reader's computer can need up to about a tenth more room, for which the margins of the page have a reserve.
 
 ## Consequences
 

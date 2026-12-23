@@ -106,7 +106,9 @@ fn invalid() -> Error {
     Error::new("scan.mesh.invalid_parameter")
 }
 fn three(a: &Args, key: &str) -> Result<[f64; 3]> {
-    a.numbers(key).map_err(|_| invalid())?.try_into().map_err(|_| invalid())
+    a.numbers(key)?.try_into().map_err(|_| {
+        Error::with("scan.mesh.invalid_parameter", format!("--{} needs three numbers", key.replace('_', "-")))
+    })
 }
 
 pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
@@ -138,7 +140,12 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             let camera = match (a.string("projection")?, a.has("eye"), a.has("direction")) {
                 ("perspective", true, false) => select::Camera::Perspective { eye: three(a, "eye")? },
                 ("orthographic", false, true) => select::Camera::Orthographic { direction: three(a, "direction")? },
-                _ => return Err(invalid()),
+                _ => {
+                    return Err(Error::with(
+                        "scan.mesh.invalid_parameter",
+                        "--projection perspective needs --eye, orthographic needs --direction".into(),
+                    ))
+                }
             };
             select::visible(mesh, chosen, &camera)?
         }
@@ -161,7 +168,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
 fn on_surface(p: &Project, a: &Args, mesh: &Mesh, reference: Uuid) -> Result<Vec<bool>> {
     let distance = a.num("distance")?;
     if distance < 0. {
-        return Err(invalid());
+        return Err(Error::with("scan.mesh.invalid_parameter", "--distance is below 0".into()));
     }
     let faces = p.selection(a, "faces", reference, STALE, Rows::Faces)?;
     let failed = |code| MeshOpError::Op { code };

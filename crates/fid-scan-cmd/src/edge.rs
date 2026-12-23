@@ -19,7 +19,7 @@ pub const SPEC: Spec = Spec {
         ("face", "string"),
         ("edges", "string"),
         ("actual", "id"),
-        ("alignment?", "id"),
+        ("alignment?", "alignment|active"),
         ("spacing", "number"),
         ("search", "number"),
         ("method?", "string"),
@@ -99,8 +99,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     };
     let mut inputs = vec![nominal, handle];
     let (mut from, mut pose, mut alignment) = (frame_of(&actual)?, None, CValue::Null);
-    if a.has("alignment") {
-        let key = a.id("alignment")?;
+    if let Some(key) = a.alignment()? {
         let Some(el @ Element::Alignment { from: f, to, pose: rigid }) = p.elements.get(&key) else {
             return Err(bad());
         };

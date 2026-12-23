@@ -159,7 +159,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
                         selected.iter().enumerate().filter_map(|(i, &v)| v.then_some(i as u64)).collect::<Vec<_>>();
                     Which::Edge(vertices.try_into().map_err(|_| invalid())?)
                 }
-                _ => return Err(invalid()),
+                _ => return Err(Error::with("scan.mesh.invalid_parameter", "give either --loop or --edge".into())),
             }
         };
         let (out, holes) = fill(input, &Params { action: Action::Fill { which, shape }, selection })?;

@@ -45,7 +45,7 @@ Gathers the facts `fid doctor` reasons about: OS and version, architecture, CPU,
 ## Requirements
 
 - **REQ-PLAT.DOCTOR.PROBE-001** The probe set shall gather OS family and version, architecture, CPU model, physical core count, CPU instruction-set level, total and available RAM, free storage on the install volume and on the data volume, primary display resolution, and the `GpuSelection` (backend, adapter, driver version, fallback flag).
-- **REQ-PLAT.DOCTOR.PROBE-002** If a probe returns an error, exceeds its 2-second deadline or is unsupported on the OS, then its item shall be `unknown` with a reason code (`error`, `timeout`, `unsupported`, `no_display`, `not_built`) and the remaining probes shall still run.
+- **REQ-PLAT.DOCTOR.PROBE-002** If a probe returns an error, exceeds its deadline (2 seconds; 8 seconds for the display in `fid doctor`) or is unsupported on the OS, then its item shall be `unknown` with a reason code (`error`, `timeout`, `unsupported`, `no_display`, `not_built`) and the remaining probes shall still run.
 - **REQ-PLAT.DOCTOR.PROBE-003** The probes shall not read or return the user name, host name, machine serial numbers or MAC addresses.
 - **REQ-PLAT.DOCTOR.PROBE-004** The probes shall make no network request.
 - **REQ-PLAT.DOCTOR.PROBE-005** The fake `Env` shall load an `EnvSnapshot` from JSON so that every downstream test can run without real hardware.

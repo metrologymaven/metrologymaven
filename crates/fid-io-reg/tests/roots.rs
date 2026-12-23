@@ -381,7 +381,6 @@ fn ac7_human_raw_paths_are_allowed() {
 
 // ------------------------------------------------------------------ hard links (warn)
 
-#[cfg(unix)]
 #[test]
 fn hard_links_are_reported_not_refused() {
     let t = Tmp::with_part("hard");
