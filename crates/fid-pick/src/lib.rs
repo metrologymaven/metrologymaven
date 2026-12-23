@@ -2,6 +2,7 @@
 //! GEO's CPU selector operating on the original f64 document-frame geometry.
 mod commands;
 pub mod lasso;
+pub mod readout;
 pub mod selset;
 pub use commands::*;
 use fid_canon::CValue as V;
@@ -33,6 +34,8 @@ pub enum Error {
     Form,
     NotFeature,
     NoHit,
+    IndexOutOfRange,
+    UnknownFrame,
 }
 pub struct Target {
     pub geometry: GeometryElement,

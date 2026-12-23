@@ -3,15 +3,20 @@
 use super::*;
 use crate::inspection::align::Poses;
 use fid_geo_cmd::{geometry::bus::GeometryHost, TreeEntry};
+use fid_geo_frame::{Rigid, Transform};
 use fid_geo_types::GeometryElement;
 use fid_journal_cmd::BranchSource;
 use fid_overlay::cmap::shade::{Shade, NEIGHBOUR_COLOUR};
-use fid_pick::{Frame, Target, Targets};
+use fid_pick::{
+    readout::{About, Deviations},
+    Frame, Target, Targets,
+};
 use fid_render::{
     headless::{render_offscreen, Options},
     scene::idtab::{IdTable, Identity},
 };
 use fid_scan_cmd::Element;
+use fid_scan_cmp::DevStatus;
 use fid_view::{
     clip,
     draw::{opacity, Mesh, MeshDisplayMode, NominalLines, Paint, Scene, Sprite, Triangle, Vertex},
@@ -211,6 +216,71 @@ impl Interactive {
             .or_else(|| Digest::parse(source).ok())
             .map(Some)
             .ok_or_else(|| invalid("UnknownBranch"))
+    }
+
+    /// What a readout of one element needs: its geometry, its name, the frame and its deviations.
+    fn at_place(
+        &self,
+        state: &dyn StateView,
+        ctx: &HandlerCtx,
+        args: &BTreeMap<String, CValue>,
+    ) -> Result<fid_pick::Session, HandlerError> {
+        let id = |key: &str| match args.get(key) {
+            Some(CValue::Str(s)) => Some(Uuid::parse(s)),
+            _ => None,
+        };
+        let entity = id("entity").and_then(Result::ok).ok_or_else(|| invalid("UnknownEntity"))?;
+        let (mut elements, mapped, document) = self.read(state, ctx, None, &[])?;
+        let geometry = elements.remove(&entity).ok_or_else(|| invalid("UnknownEntity"))?;
+        let facts = document.facts();
+        let row = facts.iter().find(|f| f.id.to_string() == entity.to_string());
+        let frame = if args.get("frame") == Some(&CValue::Str("none".into())) {
+            None
+        } else {
+            let asked = id("frame").transpose().map_err(|_| invalid("UnknownFrame"))?;
+            let placed = self.poses.placed(state, ctx, asked, Some(entity))?;
+            if asked.is_some() && placed.is_none() {
+                return Err(invalid("UnknownFrame").into());
+            }
+            placed.map(|p| (p.id.to_string(), Transform::Rigid(p.pose)))
+        };
+        let asked = id("field").transpose().map_err(|_| invalid("UnknownField"))?;
+        let shown = || mapped.fields.iter().rfind(|f| f.element == entity).map(|f| f.field);
+        let mut deviations = None;
+        if let Some((field, host)) = asked.or_else(shown).zip(self.scan.as_ref()) {
+            let snapshot = host.snapshot(state, ctx.cancel())?;
+            let Some(Element::Field { actual, field: values }) = snapshot.project.elements.get(&field) else {
+                return Err(invalid("UnknownField").into());
+            };
+            if *actual != entity {
+                return Err(invalid("UnknownField").into());
+            }
+            let of = |(value, status): (&f64, &DevStatus)| match status {
+                DevStatus::Valid => Ok(*value),
+                DevStatus::NoMatch => Err("NO_MATCH"),
+                DevStatus::Excluded => Err("EXCLUDED"),
+            };
+            let limits = mapped.fields.iter().find(|f| f.field == field).map(|f| f.limits);
+            deviations = Some(Deviations {
+                field,
+                digest: values.digest().to_string(),
+                values: values.values().iter().zip(values.statuses()).map(of).collect(),
+                limits: limits.map_or([None; 2], |l| [l.lower, l.upper]),
+            });
+        }
+        let still = || ("none".to_string(), Transform::Rigid(Rigid::IDENTITY));
+        let about = About {
+            name: row.map(|r| r.name.to_string()).unwrap_or_default(),
+            kind: row.map(|r| r.kind.to_string()).unwrap_or_default(),
+            frame: frame.unwrap_or_else(still),
+            deviations,
+        };
+        let target = Target::new(geometry, false).map_err(|_| invalid("InvalidGeometry"))?;
+        Ok(fid_pick::Session {
+            targets: BTreeMap::from([(entity, target)]),
+            about: BTreeMap::from([(entity, about)]),
+            ..Default::default()
+        })
     }
 
     /// The drawable elements of a revision, their colours and the entities of its document.
@@ -469,6 +539,12 @@ impl Handler for Interactive {
                 }
                 let result = self.displays.publish((self.namespace, viewport), drawn, session, extras, p.value(), c)?;
                 Ok((vec![], Some(result)))
+            }
+            "view_get_readout" => {
+                let CValue::Obj(args) = p.value() else { return Err(invalid("InvalidParams").into()) };
+                let session = self.at_place(state, c, args)?;
+                let value = session.invoke_mcp(&self.tool, p.value()).map_err(|e| invalid(&format!("{e:?}")))?;
+                Ok((vec![], Some(value)))
             }
             _ => {
                 let (id, view) = view_state(&store, p.value())?;

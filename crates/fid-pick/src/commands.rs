@@ -17,6 +17,8 @@ pub struct Session {
     pub frames: BTreeMap<String, Frame>,
     pub saved_views: BTreeMap<String, ViewState>,
     pub targets: Targets,
+    /// What a readout says of an element beside its place.
+    pub about: BTreeMap<Uuid, readout::About>,
 }
 fn key<'a>(v: &'a V, k: &str) -> Option<&'a V> {
     if let V::Obj(o) = v {
@@ -54,7 +56,27 @@ impl Session {
     pub fn pick(&self, view: &str, x: u32, y: u32, area: Neighbourhood) -> Result<Option<PickHit>, Error> {
         self.frames.get(view).ok_or(Error::UnknownView)?.pick_point(&self.targets, x, y, area)
     }
+    fn readout(&self, p: &V) -> Result<V, Error> {
+        let id = Uuid::parse(text(key(p, "entity"))?).map_err(|_| Error::UnknownEntity)?;
+        let (target, about) = self.targets.get(&id).zip(self.about.get(&id)).ok_or(Error::UnknownEntity)?;
+        let at = match (key(p, "index"), key(p, "point_m")) {
+            (Some(i), None) => readout::At::Index(number(Some(i))?.into()),
+            (None, Some(V::Arr(xyz))) => {
+                let [V::Num(x), V::Num(y), V::Num(z)] = xyz.as_slice() else { return Err(Error::InvalidParams) };
+                readout::At::Point([*x, *y, *z])
+            }
+            _ => return Err(Error::InvalidParams),
+        };
+        if key(p, "frame").is_some_and(|f| *f != V::Str(about.frame.0.clone())) {
+            return Err(Error::UnknownFrame);
+        }
+        let unit = key(p, "unit").map_or(Ok("mm"), |u| text(Some(u)))?;
+        readout::readout(id, target, about, at, unit)
+    }
     pub fn invoke_mcp(&self, tool: &str, p: &V) -> Result<V, Error> {
+        if tool == "view_get_readout" {
+            return self.readout(p);
+        }
         let view = text(key(p, "view"))?;
         match tool {
             "view_pick_point" => {
@@ -152,9 +174,15 @@ impl Session {
             let key = flag.strip_prefix("--").ok_or(Error::InvalidParams)?;
             let raw = *it.next().ok_or(Error::InvalidParams)?;
             let v = match key {
-                "view" | "snap" | "mode" | "neighbourhood" | "shape" => V::Str(raw.into()),
-                "x" | "y" | "radius" => V::Num(raw.parse().map_err(|_| Error::InvalidParams)?),
+                "view" | "snap" | "mode" | "neighbourhood" | "shape" | "entity" | "frame" | "field" | "unit" => {
+                    V::Str(raw.into())
+                }
+                "x" | "y" | "radius" | "index" => V::Num(raw.parse().map_err(|_| Error::InvalidParams)?),
                 "targets" => V::Arr(raw.split(',').map(|s| V::Str(s.into())).collect()),
+                "point-m" => {
+                    let xyz: Result<_, _> = raw.split(',').map(|x| x.parse().map(V::Num)).collect();
+                    V::Arr(xyz.map_err(|_| Error::InvalidParams)?)
+                }
                 "polygon" if *cmd == "resolve-lasso" => {
                     // The generated CLI reads approved handles before dispatch.
                     // This in-memory adapter accepts inline JSON only.
@@ -162,7 +190,7 @@ impl Session {
                 }
                 _ => return Err(Error::InvalidParams),
             };
-            if o.insert(key.to_owned(), v).is_some() {
+            if o.insert(key.replace('-', "_"), v).is_some() {
                 return Err(Error::InvalidParams);
             }
         }
