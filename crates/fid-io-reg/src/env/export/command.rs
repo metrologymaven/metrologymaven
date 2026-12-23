@@ -12,7 +12,8 @@
 
 use super::{format_command_id, ExportError, ENTITY_ID_PATTERN, EXPORT_FILE, MAX_SOURCE_IDS, MAX_TARGET_BYTES};
 use crate::detect::{OriginFilter, Registry};
-use crate::report::{FormatId, MAX_LISTED, MAX_LOSSY};
+use crate::env::settings;
+use crate::report::{FormatId, MAX_LISTED, MAX_LOSSY, MAX_NOTES};
 use crate::roots::Direction;
 use fid_canon::CValue;
 use fid_registry::CommandDef;
@@ -60,8 +61,10 @@ fn export_extensions(reg: &Registry) -> Vec<String> {
     set.into_iter().cloned().collect()
 }
 
-/// The params schema; `format` is present (and required) for `export.file@1` only.
-pub fn params_schema(reg: &Registry, with_format: bool) -> Result<CValue, ExportError> {
+/// The params schema of `export.file@1`, or that of one format.
+pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue, ExportError> {
+    let with_format = format.is_none();
+    let own = format.and_then(|f| settings::of(reg, Direction::Export, f));
     let exts = export_extensions(reg);
     if exts.is_empty() {
         return Err(ExportError::BadParams("no export format declares an extension"));
@@ -124,7 +127,13 @@ pub fn params_schema(reg: &Registry, with_format: bool) -> Result<CValue, Export
         obj([
             ("type", text("object")),
             ("default", CValue::Obj(BTreeMap::new())),
-            ("description", text("Writer options, checked against the format's options schema.")),
+            (
+                "description",
+                own.map_or_else(
+                    || text("Settings of the format, as one JSON object. export.list_formats@1 names them."),
+                    |d| text(&settings::text(d)),
+                ),
+            ),
         ]),
     );
     props.insert("overwrite".into(), flag("Replace an existing regular file at the target."));
@@ -133,8 +142,8 @@ pub fn params_schema(reg: &Registry, with_format: bool) -> Result<CValue, Export
         flag("Write even if the target extension names another format. Human principals only."),
     );
     props.insert("dry_run".into(), flag("Serialise and report only; create no file."));
-    let ext = exts.first().map_or("", String::as_str);
     // A command that takes other parameters than these gives an example of its own ([`set_example`]).
+    let ext = own.map_or(exts.as_slice(), |d| d.extensions()).first().map_or("", String::as_str);
     let mut example = BTreeMap::from([
         ("source".to_string(), text("ELEMENT_ID")),
         ("target".to_string(), text(&format!("root:out/part.{ext}"))),
@@ -216,6 +225,15 @@ pub fn result_schema() -> CValue {
                     ]),
                 ),
                 (
+                    "notes",
+                    obj([
+                        ("type", text("array")),
+                        ("items", obj([("type", text("string"))])),
+                        ("maxItems", num(MAX_NOTES)),
+                        ("description", text("What the writer says of the file, such as the unit of its numbers.")),
+                    ]),
+                ),
+                (
                     "sha256",
                     obj([
                         ("type", text("string")),
@@ -266,7 +284,7 @@ pub fn export_file_def_value(reg: &Registry) -> Result<CValue, ExportError> {
         "Export to a file",
         "Serialises entities with the chosen format's writer into a file in an approved export root, \
          atomically and without overwriting unless asked, and journals the file's SHA-256.",
-        params_schema(reg, true)?,
+        params_schema(reg, None)?,
     ))
 }
 
@@ -287,7 +305,7 @@ pub fn format_def_value(reg: &Registry, format: &FormatId, taken: &[&str]) -> Re
              overwriting unless asked, and journals the file's SHA-256.",
             format.as_str()
         ),
-        params_schema(reg, false)?,
+        params_schema(reg, Some(format))?,
     ))
 }
 

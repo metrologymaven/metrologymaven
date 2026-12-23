@@ -93,13 +93,20 @@ pub(super) struct Package<'a> {
 }
 impl<'a> Package<'a> {
     pub fn open(data: &'a [u8], budget: &mut Budget) -> TmfResult<Self> {
-        let end = data.len().checked_sub(22).ok_or("malformed")?;
+        // The list of contents is at the end.
+        let cut = || {
+            fault(
+                "the end of the file is missing or damaged. It was cut off when it was saved or copied, or it is no \
+                 3MF file. Copy or export it again",
+            )
+        };
+        let end = data.len().checked_sub(22).ok_or_else(cut)?;
         let last = (end.saturating_sub(65535)..=end)
             .rev()
             .find(|&i| {
                 data.get(i..i + 4) == Some(b"PK\x05\x06") && u16_at(data, i + 20).is_ok_and(|n| i + n as usize == end)
             })
-            .ok_or("malformed")?;
+            .ok_or_else(cut)?;
         let (count, start, dir) = directory(data, last)?;
         if count > 10000 {
             return Err(Error::limit("entries"));

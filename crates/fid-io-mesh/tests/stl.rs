@@ -456,7 +456,7 @@ fn export_command_passes_shared_conformance_kit() {
     let default_opts = CValue::Obj(BTreeMap::new());
     let variants = vec![
         fid_canon::parse(b"{\"encoding\":\"ascii\"}").unwrap(),
-        fid_canon::parse(b"{\"unit\":\"mm\"}").unwrap(),
+        fid_canon::parse(b"{\"unit\":\"m\"}").unwrap(),
         fid_canon::parse(b"{\"encoding\":\"yaml\"}").unwrap(),
         fid_canon::parse(b"{\"unknown\":1}").unwrap(),
     ];
@@ -671,4 +671,30 @@ fn export_overflow_fails_atomically_in_binary_and_ascii() {
         );
         assert!(sink.0.is_empty(), "failed STL {encoding:?} export must write 0 bytes, wrote {}", sink.0.len());
     }
+}
+
+/// Text files as other programs write them: `nan` for the normal of a triangle without an area, a name in
+/// the alphabet of the writer's system, and a mark before the text.
+#[test]
+fn text_files_of_other_programs_are_read() {
+    let facet = |normal: &str| {
+        format!("facet normal {normal}\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n")
+    };
+    let body = [facet("nan nan nan"), facet("-nan(ind) 1.#QNAN 0"), "endsolid\n".into()].concat();
+    let read = |begin: &[u8]| {
+        let file = [begin, body.as_bytes()].concat();
+        assert_eq!(detect_stl_encoding(&file).unwrap(), StlEncoding::Ascii);
+        let streamed = read_stl_stream(&mut Cursor::new(&file), None, LengthUnit::Mm, frame0(), &mut default_budget());
+        let read = read_stl_bytes(&file, LengthUnit::Mm, frame0(), &mut default_budget()).unwrap();
+        assert_eq!(streamed.unwrap().header_text, read.header_text);
+        assert_eq!(read.built.counts.faces, 2);
+        read.header_text.as_display().to_string()
+    };
+    assert_eq!(read(b"solid Geh\xe4use\n"), "Geh\u{e4}use");
+    assert_eq!(read("solid Geh\u{e4}use\r\n".as_bytes()), "Geh\u{e4}use");
+    assert_eq!(read(b"\xEF\xBB\xBFsolid part\n"), "part");
+    // The place of a fault counts the mark.
+    let bad = b"\xEF\xBB\xBFsolid part\nfacet abnormal 0 0 1\n";
+    let e = read_stl_bytes(bad, LengthUnit::Mm, frame0(), &mut default_budget()).unwrap_err();
+    assert!(e.to_string().contains("byte 14 (line 2"), "{e}");
 }

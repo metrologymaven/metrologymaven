@@ -41,6 +41,7 @@
 
 pub mod command;
 pub mod conformance;
+pub mod unitless;
 
 use crate::detect::{extension_of, OriginFilter, Registry};
 use crate::error::{IoError, Position};
@@ -908,6 +909,8 @@ impl PreparedExport {
 struct Authority {
     force_allowed: bool,
     record_as: Principal,
+    /// The options are those of a record: complete, and not to be filled up with what is the default now.
+    recorded: bool,
 }
 
 /// True for a name holding `~` followed by a digit: the shape of a Windows 8.3 short-name
@@ -931,11 +934,13 @@ fn requested_components(target: &str) -> Vec<String> {
 }
 
 /// The record's report digest: SHA-256 of the canonical report without its `dry_run` flag,
-/// so a dry run's would-be record equals the real one.
+/// so a dry run's would-be record equals the real one, and without its notes, which only put the recorded
+/// options in words.
 fn report_digest(report: &ExportReport) -> Result<Digest, ExportError> {
     let mut v = report.to_cvalue();
     if let CValue::Obj(o) = &mut v {
         o.remove("dry_run");
+        o.remove("notes");
     }
     let bytes = fid_canon::to_canonical_bytes(&v).map_err(|_| ExportError::Internal("report is not canonical"))?;
     Ok(Digest::from_bytes(Sha256::digest(&bytes).into()))
@@ -1013,7 +1018,8 @@ fn prepare_with<W: Writer + ?Sized>(
     if env.registry.get(&format, Direction::Export).is_none() {
         return Err(IoError::FormatUnknown.into());
     }
-    let options = normalise(&writer.options(&params.options).map_err(ExportError::BadOptions)?)?;
+    let full = writer.options(&params.options).map_err(ExportError::BadOptions)?;
+    let options = normalise(if auth.recorded { &params.options } else { &full })?;
     if is_set(env.cancel) {
         return Err(ExportError::Cancelled);
     }
@@ -1100,7 +1106,7 @@ fn check_free(target: &ExportTarget, opts: WriteOptions) -> Result<(), ExportErr
 }
 
 fn caller(env: &ExportEnv<'_>) -> Authority {
-    Authority { force_allowed: env.principal == Principal::Human, record_as: env.principal }
+    Authority { force_allowed: env.principal == Principal::Human, record_as: env.principal, recorded: false }
 }
 
 /// Phase one of the skeleton (see the module documentation): everything but placing the
@@ -1177,7 +1183,8 @@ pub fn replay_export<W: Writer + ?Sized>(
     params.options = event.options.clone();
     params.overwrite = event.overwrite;
     params.force_extension = event.force_extension;
-    let auth = Authority { force_allowed: event.principal == Principal::Human, record_as: event.principal };
+    let force_allowed = event.principal == Principal::Human;
+    let auth = Authority { force_allowed, record_as: event.principal, recorded: true };
     let out = run_with(env, auth, command, writer, &params, source)?;
     // What was in the way then says nothing about what was written.
     let again = ExportEvent { replaced: event.replaced, ..out.event };

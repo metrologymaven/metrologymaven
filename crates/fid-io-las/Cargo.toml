@@ -14,7 +14,7 @@ fid-io-reg = { path = "../fid-io-reg" }
 # KNP-1 numerics (KRN.NUM): the correctly rounded sqrt behind u_quant = scale / sqrt(12)
 # (IO.CLOUD.LAS.QUANT); its seeded RNG drives the tests. Layer num, below services; zero dependencies of its own.
 fid-num = { path = "../fid-num" }
-# The codec of LAZ point records (IO.CLOUD.LAS.LAZ, D-120). Apache-2.0; without its feature `parallel`.
+# The codec of LAZ point records (IO.CLOUD.LAS.LAZ, D-139). Apache-2.0; without its feature `parallel`.
 laz = "0.14.0"
 
 [dev-dependencies]

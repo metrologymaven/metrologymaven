@@ -917,6 +917,13 @@ pub trait Handler: Send + Sync {
         self.run(view, params, ctx).map(|events| (events, None))
     }
 
+    /// Whether the result of a dry run is one that a person can be shown: it says what a real run would
+    /// answer, and every ID in it is one that exists already or that the real run would give too. The
+    /// bus drops the result of a dry run otherwise, which is the default.
+    fn answers_dry_run(&self) -> bool {
+        false
+    }
+
     /// Extended Stage 6 entry point carrying [`ExecCaps`] (`dry_run`, scoped [`NetPermit`],
     /// scoped [`HandshakePermit`]) and returning [`HandlerOutcome`] (including optional
     /// [`PreparedFile`] handles for `fs_effect: write_root` commands, `CORE.BUS.PIPE.STAGE`
@@ -1279,6 +1286,11 @@ impl HandlerSet {
     }
 
     /// Clones `(id, def, Arc<dyn Handler>)` for background job execution.
+    /// [`Handler::answers_dry_run`] of the command; false for an unknown one.
+    pub(crate) fn answers_dry_run(&self, id: &str) -> bool {
+        self.entry(id).is_ok_and(|entry| entry.handler.answers_dry_run())
+    }
+
     pub(crate) fn entry_cloned(&self, id: &str) -> Result<(CommandId, CommandDef, Arc<dyn Handler>), BusError> {
         let e = self.entry(id)?;
         Ok((e.id.clone(), e.def.clone(), Arc::clone(&e.handler)))

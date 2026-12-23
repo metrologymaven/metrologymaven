@@ -281,3 +281,79 @@ fn damaged_files_do_not_crash() {
         }
     }
 }
+
+/// What a file of a stranger may be: cut anywhere, a chunk table that is wrong or points elsewhere, counts that
+/// no file holds, noise, and 10,000 random changes. Each is an answer, with the limits of a person's import, in
+/// bounded memory.
+#[test]
+fn hostile_files_end_in_an_answer_and_little_memory() {
+    let mut s = Seeded(2_026);
+    let mut answers = [0u32; 2];
+    let mut read = |d: &[u8]| {
+        let whole = LasReader::open_laz(Cursor::new(d), ReaderOptions::default()).and_then(|mut file| {
+            let mut n = 0;
+            while let Some(b) = file.next_batch()? {
+                n += b.len() as u64;
+            }
+            assert!(n <= file.point_count());
+            Ok(n)
+        });
+        answers[usize::from(whole.is_err())] += 1;
+        whole
+    };
+    for name in ["format1.laz", "format3.laz", "format6.laz", "format8.laz", "chunks2.laz", "chunks6.laz"] {
+        let data = fixture(name);
+        let start = u32_at(&data, 96) as usize;
+        let table = u64_at(&data, start) as usize;
+        let record = data.windows(14).position(|w| w == b"laszip encoded").unwrap() + 52;
+        for i in 0..=100 {
+            let cut = data.len() * i / 101;
+            assert!(read(&data[..cut]).is_err(), "{name} cut at {cut}");
+        }
+        let mut put = |at: usize, bytes: &[u8]| {
+            let mut d = data.clone();
+            d[at..at + bytes.len()].copy_from_slice(bytes);
+            let _ = read(&d);
+        };
+        // Where the table is, how many chunks it names, and what it says about them.
+        for place in [0, 1, start as u64, start as u64 + 8, table as u64 - 1, data.len() as u64, 1 << 62, u64::MAX] {
+            put(start, &place.to_le_bytes());
+        }
+        for n in [0, 1, 1 << 20, 1 << 31, u32::MAX] {
+            put(table + 4, &n.to_le_bytes());
+            // The points of a chunk.
+            put(record + 12, &n.to_le_bytes());
+            put(107, &n.to_le_bytes());
+        }
+        if data[25] == 4 {
+            for n in [0, 1 << 32, 1 << 40, u64::MAX] {
+                put(247, &n.to_le_bytes());
+            }
+        }
+        for _ in 0..50 {
+            let noise = |s: &mut Seeded, n: usize| (0..n).map(|_| s.next() as u8).collect::<Vec<_>>();
+            let _ = read(&[&data[..table + 8], &noise(&mut s, data.len() - table - 8)].concat());
+            let _ = read(&[&data[..start], &noise(&mut s, data.len() - start)].concat());
+            let _ = read(&[&data[..start + 8], &noise(&mut s, table - start - 8), &data[table..]].concat());
+            let _ = read(&noise(&mut s, 5_000));
+        }
+    }
+    for round in 0..10_000 {
+        let name = ["format1.laz", "format3.laz", "format6.laz", "format8.laz"][round % 4];
+        let mut d = fixture(name);
+        let start = u32_at(&d, 96) as usize;
+        let from = if round % 3 == 0 { 0 } else { start };
+        for _ in 0..=s.next() % 6 {
+            let at = from + (s.next() as usize) % (d.len() - from);
+            d[at] = s.next() as u8;
+        }
+        let _ = read(&d);
+    }
+    println!("points {}, refused {}", answers[0], answers[1]);
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    if let Some(peak) = status.lines().find(|l| l.starts_with("VmHWM")) {
+        println!("{peak}");
+        let kib: u64 = peak.split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert!(kib < 256 << 10, "{peak}");
+    }
+}

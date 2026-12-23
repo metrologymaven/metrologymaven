@@ -33,7 +33,7 @@ use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
 use fid_geo_types::{is_unit_normal, FrameRef, PointSet};
 use fid_io_reg::detect::{FormatDescriptor, Matcher, Origin, Phase, Registry, Signature, VersionRange};
-use fid_io_reg::env::export::{self, ByteSink, ExportCommand, ExportError, Writer};
+use fid_io_reg::env::export::{self, unitless, ByteSink, ExportCommand, ExportError, Writer};
 use fid_io_reg::env::import::{self, Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{to_metres, ReaderId, ReaderInfo, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportPos, TypeName};
@@ -287,7 +287,7 @@ impl Default for PlyExportOptions {
         PlyExportOptions {
             encoding: PlyExportEncoding::BinaryLe,
             precision: PlyExportPrecision::Double,
-            unit: LengthUnit::M,
+            unit: unitless::DEFAULT,
             properties: Vec::new(),
         }
     }
@@ -413,7 +413,7 @@ pub fn parse_ply_header(bytes: &[u8]) -> Result<PlyHeader, IoError> {
             });
         }
         let at = Position::line_col(u64::try_from(line_start).unwrap_or(u64::MAX), line_no, 1);
-        let line = std::str::from_utf8(line_bytes).map_err(|_| IoError::Malformed { at, reason: "invalid_utf8" })?;
+        let line = crate::line_text(line_bytes);
         let trimmed = line.trim();
 
         if !saw_magic {
@@ -1659,17 +1659,7 @@ pub fn ply_export_descriptor() -> Result<FormatDescriptor, fid_io_reg::DetectErr
             ("type".to_string(), CValue::Str("string".to_string())),
         ])),
     );
-    props.insert(
-        "unit".to_string(),
-        CValue::Obj(BTreeMap::from([
-            ("default".to_string(), CValue::Str("m".to_string())),
-            (
-                "enum".to_string(),
-                CValue::Arr(LengthUnit::ALL.iter().map(|u| CValue::Str(u.symbol().to_string())).collect()),
-            ),
-            ("type".to_string(), CValue::Str("string".to_string())),
-        ])),
-    );
+    props.insert("unit".to_string(), unitless::schema());
     props.insert(
         "properties".to_string(),
         CValue::Obj(BTreeMap::from([
@@ -1926,6 +1916,7 @@ fn parse_export_opts(v: &CValue) -> Result<PlyExportOptions, &'static str> {
         Some(_) => return Err("precision must be a string"),
     };
     let unit = match o.get("unit") {
+        // Only an entry from before `unitless` has none.
         None => LengthUnit::M,
         Some(CValue::Str(s)) => parse_unit_symbol(s).ok_or("unknown length unit")?,
         Some(_) => return Err("unit must be a string"),
@@ -1968,10 +1959,7 @@ impl Writer for PlyWriter {
             ("precision".to_string(), CValue::Str(parsed.precision.as_str().to_string())),
             ("properties".to_string(), CValue::Arr(parsed.properties.into_iter().map(CValue::Str).collect())),
         ]);
-        // Without a unit the numbers are metres, and the report says so: see `unit_assumed`.
-        if let Some(unit) = crate::given_unit(given) {
-            all.insert("unit".to_string(), unit);
-        }
+        all.insert("unit".to_string(), unitless::chosen(given));
         Ok(CValue::Obj(all))
     }
 
@@ -1984,7 +1972,7 @@ impl Writer for PlyWriter {
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
-        crate::unit_assumed(opts, report);
+        unitless::say(opts, report);
         let summary = write_ply(src, &parsed, sink)?;
         for (name, ty) in &summary.omitted_columns {
             if let Ok(tn) = TypeName::new("ply.custom_column") {

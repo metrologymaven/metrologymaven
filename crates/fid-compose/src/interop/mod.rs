@@ -6,6 +6,7 @@ pub(crate) mod formats;
 mod forms;
 pub(crate) mod imports;
 pub(crate) mod records;
+mod refusals;
 use crate::ProjectParts;
 use fid_bus::{
     error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, ValidationReason},
@@ -215,6 +216,10 @@ impl Handler for Adapter {
         let tree = host.tree.as_ref().ok_or_else(|| missing("no project tree"))?(view)?;
         let values = fields(params.value())?;
         (self.1)(host, view, tree.tree(), ctx, values, caps.dry_run()).map_err(HandlerError::Refused)
+    }
+    /// The report of an import or export. An ID in it follows from the file, so a real run gives the same.
+    fn answers_dry_run(&self) -> bool {
+        ["import.", "export."].iter().any(|begin| self.0.id.starts_with(begin))
     }
 }
 pub(crate) fn register(

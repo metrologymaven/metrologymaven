@@ -220,7 +220,7 @@ fn ac6_an_export_reads_back_to_the_same_numbers() {
 
     let command = import_command().unwrap();
     let mut bench = Bench::new("ac6", &[&command]);
-    let (written, _) = export(&bench, &source, obj([]));
+    let (written, _) = export(&bench, &source, obj([("unit", text("m"))]));
     assert_eq!(written.lines().next(), Some("label,x,y,z,intensity"));
     bench.put("t.csv", written.as_bytes());
     let options = [("role", text("actual")), ("confirm_mapping", YES)];
@@ -231,7 +231,8 @@ fn ac6_an_export_reads_back_to_the_same_numbers() {
     assert_eq!(back.attributes().intensity, source.cloud.attributes().intensity);
     assert_eq!(labels, source.labels);
 
-    let chosen = [("digits", CValue::Num(3.0)), ("columns", text("z,x")), ("header", CValue::Bool(false))];
+    let chosen =
+        [("digits", CValue::Num(3.0)), ("columns", text("z,x")), ("header", CValue::Bool(false)), ("unit", text("m"))];
     let (written, journal) = export(&bench, &source, obj(chosen));
     assert!(journal.contains(r#""digits":3"#), "{journal}");
     let first = format!("{:.3},{:.3}", source.cloud.z()[0], source.cloud.x()[0]);
@@ -353,4 +354,18 @@ fn the_first_line_of_a_pts_file_is_the_number_of_points() {
 }
 fn text_of(s: &str) -> CValue {
     text(s)
+}
+
+/// A table of points does not say its unit either.
+#[test]
+fn a_table_is_in_millimetres_unless_another_unit_is_chosen() {
+    let bench = Bench::new("unitless", &[]);
+    let cloud = PointCloud::from_points(FrameRef::from_bytes([0; 16]), &[[0.0254, 0.5, 0.]]).unwrap();
+    let source = CloudExport { cloud, labels: None };
+    let empty = || CValue::Obj([].into());
+    let (table, journal) = export(&bench, &source, empty());
+    assert_eq!(table, "x,y,z\n25.4,500,0\n");
+    assert!(journal.contains(r#""unit":"mm""#), "{journal}");
+    let inches = CValue::Obj([("unit".to_string(), text("in"))].into());
+    assert!(export(&bench, &source, inches).0.starts_with("x,y,z\n1,"));
 }

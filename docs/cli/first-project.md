@@ -97,13 +97,15 @@ fid project list-elements
 
 ### Compare a scan with its nominal
 
-Files are read only from a folder of kind `import`, so approve a second folder as in step 1, for example with the `id` `scans`. This version reads meshes as 3MF.
+Files are read only from a folder of kind `import`, so approve a second folder as in step 1, for example with the `id` `scans`.
 
 ```sh
-fid import mesh-3mf --source root:scans/nominal.3mf
-fid import mesh-3mf --source root:scans/scan.3mf
+fid import file --source root:scans/nominal.stl --unit mm
+fid import file --source root:scans/scan.stl --unit mm
 fid project list-elements
 ```
+
+`import file` finds the format from the content of the file: STL, PLY, OBJ and 3MF for meshes, STEP for CAD parts, and E57, LAS, LAZ, PTX, PTS, XYZ and CSV for point clouds. A file that does not say its unit of length, such as an STL, needs `--unit`. A table of points also needs `--role actual` or `--role nominal`, and which column is which if it has no headings; the refusal says so with an example. `fid import list-formats` lists the formats, and each has a command of its own with its options, such as `fid import mesh-stl --help`.
 
 The list shows both meshes with the name they have in their file, which can be the same. If you list the elements after each import, you see which one is new.
 

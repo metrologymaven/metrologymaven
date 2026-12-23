@@ -21,7 +21,7 @@
 //! LAZ files (IO.CLOUD.LAS.LAZ) set the top bit of the point format byte. [`LasReader::open_with`]
 //! rejects them as `malformed{point_data_format}`; [`LasReader::open_laz`] reads them too, one chunk at
 //! a time, and [`LazWriter`] writes them. The codec is the crate `laz`
-//! ([D-120](../../../decisions/D-120-laz-codec-crate.md)).
+//! ([D-139](../../../decisions/D-139-laz-codec-crate.md)).
 
 mod bytes;
 mod compressed;

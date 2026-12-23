@@ -6,7 +6,7 @@
 
 use crate::exit::ExitCode;
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_surface::{valid_command_id, Envelope, ErrorCode};
+use fid_surface::{valid_command_id, Envelope, ErrorCode, Outcome};
 use std::collections::BTreeMap;
 use std::io::Write;
 
@@ -140,6 +140,12 @@ pub fn render_human(env: &Envelope) -> String {
     if let Some(r) = &env.request_id {
         s.push_str(&format!("request: {}\n", sanitize(r)));
     }
+    if env.outcome == Outcome::DryRun {
+        s.push_str("nothing was changed: this was a dry run\n");
+        if let Some(CValue::Obj(shown)) = &env.result {
+            shown.get("answer").into_iter().for_each(|answer| report_lines(answer, &mut s));
+        }
+    }
     if let Some(r) = env.result.as_ref().filter(|r| !file_lines(r, &mut s)) {
         for line in project_lines(r) {
             s.push_str(&format!("{}\n", sanitize(&line)));
@@ -179,6 +185,18 @@ fn report_lines(result: &CValue, out: &mut String) {
     if let Some(CValue::Obj(counts)) = report.get("entity_counts") {
         for (kind, n) in counts {
             out.push_str(&format!("{}: {}\n", sanitize(kind), text(Some(n))));
+        }
+    }
+    if let Some(CValue::Arr(notes)) = report.get("notes") {
+        for note in notes {
+            out.push_str(&format!("{}\n", text(Some(note))));
+        }
+    }
+    if let Some(CValue::Obj(known)) = report.get("metadata") {
+        for (key, said) in known.iter().take(MAX_WARNINGS) {
+            if let CValue::Obj(said) = said {
+                out.push_str(&format!("{}: {}\n", sanitize(&key.replace('_', " ")), text(said.get("text"))));
+            }
         }
     }
     if let Some(CValue::Arr(names)) = report.get("lossy") {

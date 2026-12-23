@@ -67,21 +67,11 @@ pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::Def
     Ok(defs)
 }
 
-/// The `unit` option of an export as the caller gave it.
-fn given_unit(options: &fid_canon::CValue) -> Option<fid_canon::CValue> {
-    match options {
-        fid_canon::CValue::Obj(o) => o.get("unit").cloned(),
-        _ => None,
-    }
-}
-
-/// These formats do not say what their numbers are. When the caller did not choose, they are metres,
-/// and the report says so. The recorded options stay as given, so that a replay reports the same.
-fn unit_assumed(options: &fid_canon::CValue, report: &mut fid_io_reg::report::ReportBuilder) {
-    if given_unit(options).is_none() {
-        if let Ok(code) = fid_io_reg::report::Code::new("unit_assumed") {
-            let what = "m: the file does not hold its unit, and none was chosen";
-            report.warn(&code, None, &fid_io_reg::UntrustedText::new(what));
-        }
+/// A line as text. Names and comments are written in the alphabet of the writer's system: what is no UTF-8 is
+/// taken as Latin-1, in which every byte is a character.
+fn line_text(line: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(line) {
+        Ok(text) => text.into(),
+        Err(_) => line.iter().map(|b| char::from(*b)).collect::<String>().into(),
     }
 }

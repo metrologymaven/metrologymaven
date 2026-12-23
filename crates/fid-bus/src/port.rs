@@ -434,9 +434,11 @@ fn reply(result: CommandResult, host: &SessionHost) -> ApiReply {
             ApiStage::Route,
         )),
         CommandResult::Pending { request_id, .. } => ApiReply::RequestFiled { request_id: request_id.to_string() },
-        CommandResult::DryRun { events } => {
+        CommandResult::DryRun { events, answer } => {
             let events = CValue::Arr(events.iter().map(Event::to_value).collect());
-            ApiReply::DryRun { result: CValue::Obj(BTreeMap::from([("events".to_string(), events)])) }
+            let mut shown = BTreeMap::from([("events".to_string(), events)]);
+            shown.extend(answer.map(|answer| ("answer".to_string(), answer)));
+            ApiReply::DryRun { result: CValue::Obj(shown) }
         }
         CommandResult::WouldFile { command } => ApiReply::DryRun {
             result: CValue::Obj(BTreeMap::from([("would_file".to_string(), CValue::Str(command.to_string()))])),
@@ -551,7 +553,7 @@ impl LocalPort {
         let channel = self.chan().map_err(session)?;
         let (view, roots) = self.bus.parts.inputs(channel).map_err(session)?;
         let mut inv = Invocation::new(call.command.clone(), call.params.clone());
-        inv.dry_run = call.dry_run;
+        inv.dry_run = call.dry_run || self.bus.bus.asks_for_dry_run(&inv);
         let table = self.host.read().map_err(session)?;
         let call = Call { sessions: &table, channel, view: &*view, roots: &*roots };
         *channel.canceller.slot() = Some(CancelSource::new());

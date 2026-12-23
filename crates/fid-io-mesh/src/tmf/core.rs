@@ -7,6 +7,7 @@ use fid_xml::{Element, EventKind, XmlReader};
 use std::sync::Arc;
 const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 const OPC: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const AGAIN: &str = "Export the file again";
 const REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
 
 /// The meshes that a file places may take this much for each byte of the file and of what it unpacks to, and
@@ -55,6 +56,8 @@ impl Item {
 pub struct Model {
     pub declared: LengthUnit,
     pub unit: LengthUnit,
+    /// Whether the file names its unit. Without a name it is the millimetre.
+    pub unit_given: bool,
     pub items: Vec<Item>,
     /// Foreign optional elements and attributes skipped by this core reader.
     pub ignored_extensions: u64,
@@ -78,6 +81,11 @@ fn build_error(error: crate::MeshBuildError) -> Error {
     match error {
         crate::MeshBuildError::Io(e) => e.into(),
         crate::MeshBuildError::AllocationFailed { .. } => Error::limit("alloc"),
+        crate::MeshBuildError::MalformedFace { face, vertex_index, vertex_count } => fault(format!(
+            "triangle {} of an object names the point {vertex_index}, and the object has {vertex_count} points, \
+             counted from 0. {AGAIN}",
+            face.saturating_add(1)
+        )),
         e => e.code().into(),
     }
 }
@@ -123,7 +131,10 @@ fn object_id(e: &Element, key: &str) -> TmfResult<u32> {
     Ok(value)
 }
 fn number(text: &str) -> TmfResult<f64> {
-    text.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| "malformed".into())
+    text.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| {
+        let text: String = text.chars().take(40).collect();
+        fault(format!("\"{text}\" stands where a number should be. {AGAIN}"))
+    })
 }
 fn component(e: &Element, unit: LengthUnit) -> TmfResult<Component> {
     let mut frame = IDENTITY;
@@ -187,6 +198,7 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
     let bytes = archive.part(&name, budget)?;
     let mut declared = LengthUnit::Mm;
     let mut unit = declared;
+    let mut unit_given = false;
     let mut stack = Vec::<String>::new();
     let mut objects = BTreeMap::<u32, Object>::new();
     let mut current = 0;
@@ -232,7 +244,9 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                         if attr(&e, "requiredextensions").is_some_and(|s| !s.is_empty()) {
                             return Err("unsupported_extension".into());
                         }
-                        declared = to_unit(attr(&e, "unit").unwrap_or("millimeter"))?;
+                        let given = attr(&e, "unit");
+                        unit_given = given.is_some();
+                        declared = to_unit(given.unwrap_or("millimeter"))?;
                         unit = resolve_unit(Some(declared), caller, replace)
                             .map_err(|e| Error {
                                 text: caller.map(|given| fid_io_reg::env::import::unit_differs(declared, given)),
@@ -300,7 +314,7 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                         .build_mesh(FrameRef::from_bytes([0; 16]), budget, at)
                         .map_err(build_error)?;
                     if mesh.counts.faces == 0 {
-                        return Err("malformed".into());
+                        return Err(fault("an object has no triangle. Take it out, then export the file again"));
                     }
                     objects.get_mut(&current).ok_or("malformed")?.mesh = Some(Arc::new(mesh));
                 }
@@ -318,7 +332,7 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
         Ok(())
     })?;
     if build.is_empty() {
-        return Err("malformed".into());
+        return Err(fault("the file places no object. Put the part on the build plate, then export it again"));
     }
     let mut items: Vec<Item> = Vec::new();
     let (mut placed, mut geometry) = (0, 0u64);
@@ -329,9 +343,10 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                 return Err(Error::limit("depth"));
             }
             if !visited.insert(link.object) {
-                return Err("malformed".into());
+                return Err(fault(format!("the object {} contains itself. Export the file again", link.object)));
             }
-            let obj = objects.get(&link.object).ok_or("malformed")?;
+            let missing = || fault(format!("the file places the object {}, which is not in it. {AGAIN}", link.object));
+            let obj = objects.get(&link.object).ok_or_else(missing)?;
             budget.charge_elements(1, Position::byte(0))?;
             frames.push(link.frame);
             if !obj.name.is_empty() {
@@ -360,7 +375,7 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
             }
         }
     }
-    Ok(Model { declared, unit, items, ignored_extensions })
+    Ok(Model { declared, unit, unit_given, items, ignored_extensions })
 }
 
 fn external(x: f64, unit: LengthUnit) -> TmfResult<f64> {

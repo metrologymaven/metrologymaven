@@ -1055,21 +1055,29 @@ fn an_export_replaces_a_file_only_when_asked() {
     fs::remove_dir_all(base).unwrap();
 }
 
-/// STL and OBJ hold no unit: a file written without a chosen one is in metres, and the report says so.
+/// STL, PLY, OBJ and a table of points hold no unit, and other programs take their numbers as millimetres:
+/// so they are written, and the answer says so, for a person too.
 #[test]
-fn an_export_without_a_unit_says_which_one_it_wrote() {
+fn an_export_without_a_unit_is_in_millimetres_and_says_so() {
     let base = start("export-unit");
     let (points, triangles) = block(SIZE, 1);
     fs::write(base.join("in/part.stl"), stl(&points, &triangles)).unwrap();
     let id = imported(&commit(&base, "import.mesh_stl@1", &[("source", s("root:src/part.stl")), ("unit", s("mm"))]));
+    let said = "written in millimetres; the format does not say its unit";
     for format in ["stl", "obj", "ply"] {
         let target = |name: &str| s(&format!("root:work/{name}.{format}"));
         let command = format!("export.mesh_{format}@1");
-        let assumed = commit(&base, &command, &[("source", s(&id)), ("target", target("assumed"))]);
-        assert!(format!("{assumed:?}").contains("unit_assumed"), "{format}: {assumed:?}");
+        let written = commit(&base, &command, &[("source", s(&id)), ("target", target("plain"))]);
+        assert_eq!(list(&written, "notes"), [s(said)], "{format}");
+        assert!(!format!("{written:?}").contains("unit_assumed"), "{format}: {written:?}");
         let unit = ("options", obj(&[("unit", s("mm"))]));
-        let chosen = commit(&base, &command, &[("source", s(&id)), ("target", target("chosen")), unit]);
-        assert!(!format!("{chosen:?}").contains("unit_assumed"), "{format}: {chosen:?}");
+        commit(&base, &command, &[("source", s(&id)), ("target", target("chosen")), unit]);
+        let read = |name: &str| fs::read(base.join(format!("{name}.{format}"))).unwrap();
+        assert!(read("plain") == read("chosen"), "{format}");
+        let unit = ("options", obj(&[("unit", s("in"))]));
+        let inches = commit(&base, &command, &[("source", s(&id)), ("target", target("inches")), unit]);
+        assert_eq!(list(&inches, "notes"), [s(&said.replace("millimetres", "inches"))], "{format}");
+        assert!(read("plain") != read("inches"), "{format}");
     }
     fs::remove_dir_all(base).unwrap();
 }
@@ -1286,5 +1294,111 @@ fn a_doubtful_file_or_unit_is_answered_in_words() {
     let said = refusal(call(&base, "import.cloud_ascii@1", &table));
     assert!(said.contains("nothing was imported yet") && said.contains("confirm_mapping"), "{said}");
     commit(&base, "import.mesh_3mf@1", &[("source", s("root:src/zip64.3mf"))]);
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// A dry run is the same request whether the surface asks for it or the parameters do. It answers with the
+/// report, and leaves the project, the store and the folder of an export as they are.
+#[test]
+fn a_dry_run_answers_with_the_report_and_changes_nothing() {
+    let base = start("dry-answer");
+    let (points, triangles) = block([30.0, 20.0, 10.0], 4);
+    fs::write(base.join("in/a.stl"), stl(&points, &triangles)).unwrap();
+    let kept = ("keep_source", V::Bool(true));
+    let import = |more: &[(&'static str, V)]| {
+        let mut params = vec![("source", s("root:src/a.stl")), ("unit", s("mm"))];
+        params.extend_from_slice(more);
+        params
+    };
+    let mesh = imported(&commit(&base, "import.mesh_stl@1", &import(&[("name", s("first"))])));
+    let out = |more: &[(&'static str, V)]| {
+        let mut params = vec![("source", s(&mesh)), ("target", s("root:work/out.stl"))];
+        params.extend_from_slice(more);
+        params
+    };
+    let files = || {
+        let mut all = Vec::new();
+        let mut open = vec![base.clone()];
+        while let Some(dir) = open.pop() {
+            for e in fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
+                match e.file_type().unwrap().is_dir() {
+                    true => open.push(e.path()),
+                    // The lock says who has the project open.
+                    false if !e.file_name().to_string_lossy().contains("lock") => {
+                        all.push((e.path(), fs::read(e.path()).unwrap()))
+                    }
+                    false => {}
+                }
+            }
+        }
+        all.sort();
+        all
+    };
+    // The index of a project is touched when it is opened, whatever is then asked. All else stays.
+    let (before, entries) = (files(), journal_headers(&base.join("p")).len());
+    let changed = || {
+        let now = files();
+        assert_eq!(now.len(), before.len());
+        now.into_iter().filter(|f| !before.contains(f)).map(|(path, _)| path).collect::<Vec<_>>()
+    };
+    assert_eq!(call(&base, "project.list_elements@1", &[]).outcome, Outcome::Computed);
+    let by_opening = changed();
+    let role = ("role", s("nominal"));
+    for (command, plain) in [
+        ("import.mesh_stl@1", import(&[role.clone(), kept.clone()])),
+        ("import.file@1", import(&[role, kept])),
+        ("export.mesh_stl@1", out(&[])),
+    ] {
+        let mut asked = plain.clone();
+        asked.push(("dry_run", V::Bool(true)));
+        let by_params = call(&base, command, &asked);
+        let id = CommandId::parse(command).unwrap();
+        let mut trial = session(&base);
+        let job = trial.submit_dry_run(id, obj(&plain), Duration::from_secs(60)).unwrap();
+        trial.pump(&mut ());
+        let by_surface = trial.take(job).unwrap().envelope;
+        for answer in [by_params, by_surface] {
+            assert_eq!(answer.outcome, Outcome::DryRun, "{command}: {answer:?}");
+            assert!(answer.journal_entry_hash.is_none());
+            let V::Obj(result) = answer.result.unwrap() else { panic!() };
+            assert!(number(&result["answer"], "warnings_total") >= 0.0, "{command}");
+        }
+        assert_eq!(changed(), by_opening, "{command}");
+        assert_eq!(journal_headers(&base.join("p")).len(), entries, "{command}");
+    }
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// Files that were cut off, changed or written with a decimal comma: the refusal names what is wrong and what
+/// to do, with the code once, also when only the ending says what the file is.
+#[test]
+fn a_damaged_file_says_what_to_do() {
+    let base = start("damaged");
+    let (points, triangles) = block([30.0, 20.0, 10.0], 1);
+    let good = stl(&points, &triangles);
+    let mut counted = good.clone();
+    counted[80] += 1;
+    let text =
+        "solid a\nfacet normal 0 0 1\nouter loop\nvertex 0,5 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n\
+                endsolid\n";
+    for (file, bytes, holds) in [
+        ("cut.stl", good[..good.len() - 20].to_vec(), "cut off when it was saved or copied"),
+        ("empty.stl", vec![], "the file is empty"),
+        ("counted.stl", counted, "cut off when it was saved or copied"),
+        ("longer.stl", [&good[..], b"xy"].concat(), "as long as the number of triangles in it says"),
+        ("comma.stl", text.into(), "decimal point"),
+        ("comma.obj", b"v 0,5 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec(), "decimal point"),
+        ("far.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\n".to_vec(), "names a point that is not in the file"),
+        ("cut.3mf", b"PK\x03\x04 and then nothing".to_vec(), "the end of the file is missing"),
+    ] {
+        fs::write(base.join("in").join(file), bytes).unwrap();
+        let params = [("source", s(&format!("root:src/{file}"))), ("unit", s("mm"))];
+        let own = format!("import.mesh_{}@1", file.rsplit('.').next().unwrap());
+        for command in ["import.file@1", &own] {
+            let said = refusal(call(&base, command, &params));
+            assert!(said.contains(holds) && said.contains("xport"), "{command} {file}: {said}");
+            assert_eq!(said.matches("malformed").count() + said.matches("truncated_file").count(), 1, "{file}: {said}");
+        }
+    }
     fs::remove_dir_all(base).unwrap();
 }
