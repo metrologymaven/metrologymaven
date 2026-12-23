@@ -28,15 +28,22 @@ pub const SPEC: Spec = Spec {
 /// The locks of a list such as `tz,rx,ry`.
 fn locks(names: &str) -> Result<DofLocks> {
     names.split(',').try_fold(DofLocks::NONE, |locks, name| {
-        Dof::ALL.into_iter().find(|d| d.name() == name).map(|d| locks.with(d)).ok_or_else(bad)
+        Dof::ALL
+            .into_iter()
+            .find(|d| d.name() == name)
+            .map(|d| locks.with(d))
+            .ok_or_else(|| wrong(format!("--dof-locks: {name} is not one of tx, ty, tz, rx, ry, rz")))
     })
 }
 
 pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     let placed = a.has("rotation") || a.has("translation");
     let ids = [a.id("moving")?, a.id("fixed")?];
-    if ids[0] == ids[1] || (placed && a.has("alignment")) {
-        return Err(bad());
+    if ids[0] == ids[1] {
+        return Err(wrong("--moving and --fixed are the same cloud"));
+    }
+    if placed && a.has("alignment") {
+        return Err(wrong("--alignment does not go with --rotation or --translation"));
     }
     let [moving, fixed] = [p.cloud(ids[0])?, p.cloud(ids[1])?];
     let mut inputs = ids.to_vec();
@@ -98,6 +105,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         ("leverage", out.leverage.map_or(CValue::Null, CValue::Num)),
         ("overlap_distance", CValue::Num(out.overlap_distance)),
         ("pose_uncertainty", out.pose_uncertainty.map_or(CValue::Null, CValue::Num)),
+        ("fit", cloud::fit(&out.report)),
         ("registration", registration),
         ("weakness", out.weakness.as_deref().map_or(CValue::Null, text)),
         ("first_run_warnings", CValue::Arr(out.first_run_warnings.iter().map(|w| text(w)).collect())),

@@ -86,17 +86,17 @@ pub fn cli(p: &mut Project, line: &str) -> Result<(Vec<Uuid>, V), Error> {
 }
 
 /// Members whose numbers are neither lengths nor angles.
-const PLAIN: &str = "above added_points added_triangles actual_points b below beside_or_behind bin bins boundary_edges cell \
+const PLAIN: &str = "above added_points added_triangles against actual_points b below beside_or_behind bin bins boundary_edges cell \
     components components_removed condition_number count created degenerate_triangles degenerates_removed \
     discarded duplicates_removed edge_limited edge_limited_count excluded fins_removed flipped fraction ids index \
     indices input_points invalid inverted_triangles inward kept labels layers left_out left_out_outside_limits leverage loop_id n negated_normals \
-    negative no_data_count no_match nonmanifold_edges normal of other_faces output_points outside_limits persistence point points \
-    points_far_from_mesh positive relocated removed removed_points removed_triangles rings scan_id scan_in_doubt share \
+    negative no_data_count no_match nonmanifold_edges normal of other_faces output_points outside_limits overlap persistence point points \
+    points_far_from_mesh positive relocated removed removed_points removed_triangles rings scan scan_id scan_in_doubt share \
     shared_scan_ids skipped_triangles t triangles triangles_after triangles_before triangles_removed u \
     unscored_cells v valid vertices vertices_split welded_vertices within within_limits";
 
 /// Whether the result of a command line has the members that its schema requires, and every number in it
-/// is a length by the schema, says its unit in its name, or is known to have none.
+/// is a length or an angle by the schema or is known to have no unit.
 pub fn quantities(defs: &[fid_registry::CommandDef], words: &[&str], result: &V) {
     let id = format!("{}.{}", words[0], words[1].replace('-', "_"));
     let named = |d: &&fid_registry::CommandDef| {
@@ -124,8 +124,8 @@ pub fn quantities(defs: &[fid_registry::CommandDef], words: &[&str], result: &V)
             }
             V::Arr(a) => a.iter().for_each(|v| walk(id, name, v, get(schema, "items").as_ref())),
             V::Num(x) => {
-                let said =
-                    get(schema, "x-quantity").is_some() || ["_m", "_m2", "_rad"].iter().any(|u| name.ends_with(u));
+                // An area has no quantity of its own in the registry; its name says the unit.
+                let said = get(schema, "x-quantity").is_some() || name.ends_with("_m2");
                 assert!(said || PLAIN.split_whitespace().any(|p| p == name), "{id}: what is {name} = {x}?");
             }
             _ => {}

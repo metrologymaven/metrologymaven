@@ -156,7 +156,7 @@ fn viewport_bins_match_a_cancellable_project_command_and_are_cached() {
     let (id, request) = snapshot.schedule_rebin(field, &mut viewport, &jobs, Default::default()).unwrap().unwrap();
     assert_eq!(jobs.wait(id, Duration::from_secs(30)).unwrap().state, JobState::Succeeded);
     let bins = jobs.take_result(id).unwrap();
-    let command = format!(r#"{{"field":"{key}","bands":[-0.0005,-0.0002,0.0002,0.0005]}}"#);
+    let command = format!(r#"{{"field":"{key}","bands":[-0.0005,-0.0002,0.0002,0.0005],"summary_only":false}}"#);
     let expected = snapshot.project.invoke_surface_bin(command.as_bytes(), &|| false).unwrap();
     let report = bins.canonical_json().unwrap();
     assert_eq!(fid_canon::parse_with_limits(&report, report.len(), 8).unwrap(), expected);

@@ -250,6 +250,10 @@ pub(crate) fn preview(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), 
 fn refused(reason: &str) -> HandlerError {
     BusError::Precondition(PreconditionReason::False, Detail::new(reason)).into()
 }
+/// A refusal of a scan command, with its sentence.
+fn told(e: &fid_scan_cmd::Error) -> HandlerError {
+    refused(&format!("{} {}", e.code, e.detail))
+}
 fn invalid() -> HandlerError {
     refused("scan.invalid_parameter")
 }
@@ -295,7 +299,7 @@ fn named(params: &V) -> Vec<&V> {
 /// Names the members that the reports of the scan commands have. Before the first release it changes
 /// whenever a member is added or changed; from then on such a change needs a new major of the command or
 /// a stated default, so that a saved project still opens (`SCAN.CMP.CPT`).
-const REPORTS: &str = "2026-12-22.6";
+const REPORTS: &str = "2026-12-23.1";
 
 /// Whether a command run again gave what the project recorded. An event of an earlier development version
 /// can differ although nothing is damaged.
@@ -628,7 +632,7 @@ impl Projection<'_> {
             COLORMAP => self.colormap(params, &raw),
             PREVIEW => self.preview(&raw, publish),
             fid_scan_cmd::SURFACE_BIN => {
-                self.project.invoke_surface_bin(&raw, &|| self.cancel.is_cancelled()).map_err(|e| refused(e.code))
+                self.project.invoke_surface_bin(&raw, &|| self.cancel.is_cancelled()).map_err(|e| told(&e))
             }
             _ => {
                 let input = id(params, "actual").or_else(|_| id(params, "cloud")).ok();
@@ -643,7 +647,7 @@ impl Projection<'_> {
                 } else {
                     self.project.invoke_mcp(&tool, &raw)
                 }
-                .map_err(|e| refused(&format!("{} {}", e.code, e.detail)))
+                .map_err(|e| told(&e))
             }
         };
         self.poll()?;
@@ -652,7 +656,7 @@ impl Projection<'_> {
 
     fn convert(&mut self, command: &str, params: &V, store: &Storage, manifest: Option<&V>) -> Result<V, HandlerError> {
         let source = id(params, "element")?;
-        let original = self.project.cloud(source).map_err(|e| refused(e.code))?.clone();
+        let original = self.project.cloud(source).map_err(|e| told(&e))?.clone();
         self.chunks.versions.entry(source).or_insert_with(|| Version::Memory(original.data.clone()));
         let mut disk = if command == BUILD_LOD && store.publish {
             Cache::for_project(store.store.location(), Default::default())

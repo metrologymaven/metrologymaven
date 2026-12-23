@@ -112,7 +112,7 @@ fn the_ball_takes_no_ray_options() {
     let f = thickness(&p, made[0]).clone();
     assert_eq!(f.edge_limited().iter().filter(|m| **m).count() as f64, marked);
     // A colour map has them in a class of their own.
-    let flags = format!("--field {} --bands 0.0025,0.0035", made[0]);
+    let flags = format!("--field {} --bands 0.0025,0.0035 --no-summary-only", made[0]);
     let bins = p.invoke_cli("compare", "surface-bin", &flags.split(' ').collect::<Vec<_>>()).unwrap();
     assert_eq!(num(field(&bins, "edge_limited_count")), marked);
     for (i, bin) in list(field(&bins, "bins")).iter().enumerate() {

@@ -148,6 +148,15 @@ fn the_fixture_scan_returns_to_its_place() {
     // The scans share 121 of the 187 lattice points of scan 1.
     assert_eq!(metres(field(pair, "overlap")), 121. / 187.);
     assert!(metres(field(pair, "rms")) < 1e-12 && metres(field(pair, "max_abs")) < 1e-12);
+    // The same in numbers that people can read: one scan was turned back by 2 degrees.
+    let fit = field(&report, "fit");
+    let read = &list(field(fit, "pairs"))[0];
+    assert_eq!(num(field(read, "overlap")), 121. / 187.);
+    assert_eq!(num(field(read, "rms")), metres(field(pair, "rms")));
+    assert_eq!(num(field(read, "max")), metres(field(pair, "max_abs")));
+    let mut turned: Vec<f64> = list(field(fit, "scans")).iter().map(|s| num(field(s, "turned"))).collect();
+    turned.sort_unstable_by(f64::total_cmp);
+    assert!(turned[0] == 0. && (turned[1] - 2f64.to_radians()).abs() < 1e-9, "{turned:?}");
     // Its shallow quadratic surface hardly fixes a shift that a tilt makes up for.
     assert!(num(field(&report, "condition_number")) > 1e5);
     let weak = fid_canon::CValue::Arr(vec![fid_canon::CValue::Str("weak_pose".into())]);

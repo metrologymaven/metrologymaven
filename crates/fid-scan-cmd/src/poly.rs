@@ -309,7 +309,11 @@ pub(super) fn reconstruct(
     let g = a.num("max_gap")?;
     let limit = a.num("max_deviation").unwrap_or(h / 2.);
     if !(0.0..=1.).contains(&max_invalid) || limit < 0. || c.is_empty() {
-        return Err(Error::new("scan.poly.invalid_parameter"));
+        return Err(Error::with(
+            "scan.poly.invalid_parameter",
+            "--max-invalid-normal-fraction is from 0 to 1, --max-deviation at least 0, and the cloud needs points"
+                .into(),
+        ));
     }
     let budget = Budget { bytes: a.int("memory_budget_bytes").unwrap_or(Budget::default().bytes), ..Budget::default() };
     let invalid = cloud

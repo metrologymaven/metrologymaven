@@ -105,7 +105,7 @@ fid align set-active --alignment <best fit>
 
 ```sh
 fid compare surface-cad --actual <scan> --nominal <nominal> --method normal --max-distance 2mm --max-angle 45deg
-fid compare surface-bin --field <comparison> --bands -0.1mm,0.1mm --summary-only true
+fid compare surface-bin --field <comparison> --bands -0.1mm,0.1mm
 fid compare extreme-search --field <comparison> --count 1 --separation 5mm
 fid compare point-add-labels-extremes --extremes <extremes>
 ```
