@@ -397,12 +397,14 @@ fn nobody_but_a_person_freezes() {
         ("result_digest", &digest),
         ("select", "root:in/sel.txt"),
     ];
-    for (kind, person, open) in
-        [(PortKind::Cli, false, true), (PortKind::Mcp, false, true), (PortKind::Cli, true, false)]
-    {
+    for (kind, person, open, code) in [
+        (PortKind::Cli, false, true, ErrorCode::PolicyRefused),
+        (PortKind::Mcp, false, true, ErrorCode::PolicyRefused),
+        (PortKind::Cli, true, false, ErrorCode::PreconditionFailed),
+    ] {
         let e = ask(&mut as_who(&base, kind, person, open), FREEZE, &params);
         assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
-        assert_eq!(e.error.unwrap().code, ErrorCode::PolicyRefused);
+        assert_eq!(e.error.unwrap().code, code);
     }
     assert!(freezes(&base).is_empty());
     std::fs::remove_dir_all(base).unwrap();
