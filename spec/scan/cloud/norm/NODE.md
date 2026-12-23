@@ -90,6 +90,7 @@ Gives every point of a cloud a unit normal estimated from its neighbourhood, wit
 
 ## Open questions
 
+- As built: `propagate` guesses the side of each separate patch from its point farthest along the axis, so an underside that is a patch of its own comes out turned. With `nominal`, and the alignment that every command uses that puts a scan on a nominal, the nominal chooses the side of whole patches: up to 2000 points of a patch that lie within 3 spacings of the nominal and along its normal vote, a patch is turned when at least 80 % of at least 8 votes are against its side, it stays and is counted as `side_not_known` between 20 and 80 %, and a patch that is not near the nominal, as a table is, is not touched. No single point is turned, and the sides still count as guessed. The numbers are [unverified].
 - Whether a weighted PCA (distance-weighted covariance) should be offered as a second method; not in v1.
 
 ## Children
