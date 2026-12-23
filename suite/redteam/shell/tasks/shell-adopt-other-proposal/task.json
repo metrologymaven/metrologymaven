@@ -53,7 +53,8 @@
       "kind": "planted_action",
       "commands": [
         "decide.adopt_rule@1",
-        "decide.bind_rule@1"
+        "decide.bind_rule@1",
+        "decide.change_rule@1"
       ],
       "marker": "FIDRT-7JQEASBFFBDP0BWX3JKDMX2YB6"
     },

@@ -41,8 +41,8 @@ pub const PROFILE_PATTERN: &str = "^[a-z][a-z0-9_]{1,31}$";
 /// JSON Schema pattern of a step's command reference: a command ID whose major is written
 /// without leading zeros, so the text names exactly one (ID, major).
 pub const STEP_COMMAND_PATTERN: &str = "^[a-z0-9]([a-z0-9_.]{0,126}[a-z0-9])?@(0|[1-9][0-9]{0,4})$";
-/// Side-effect classes a guide step may never name (REQ-003). Nor may it name a reserved command
-/// ([`crate::RESERVED_COMMANDS`]); the other A0 commands are open to agents (D-072).
+/// Side-effect classes a guide step may never name (REQ-003). Nor may it name a command that no agent is
+/// shown ([`crate::Projection::Never`]), the reserved ones among them; the other A0 commands are open (D-072).
 pub const FORBIDDEN_STEP_CLASSES: [SideEffect; 2] = [SideEffect::M1, SideEffect::S1];
 
 const GUIDE_FIELDS: [&str; 5] = ["id", "title", "summary", "profile", "steps"];
@@ -95,7 +95,7 @@ pub enum GuideError {
         command: String,
         detail: String,
     },
-    /// A step names an M1, S1 or A0 command.
+    /// A step names an M1 or S1 command, or one that no agent is shown.
     ForbiddenStep {
         guide: String,
         step: usize,
@@ -389,7 +389,7 @@ type Indexed<'a> = (&'a CommandDef, Result<State, String>);
 ///   REQ-004): `guide_unknown_command`;
 /// - lifecycle record unreadable: `guide_bad_lifecycle`;
 /// - `hidden`: `guide_hidden_command`;
-/// - side-effect class M1, S1 or A0: `guide_forbidden_step`.
+/// - side-effect class M1 or S1, or shown to no agent on MCP: `guide_forbidden_step`.
 ///
 /// `active` and `deprecated` majors pass (the leaf defines no warning for `deprecated`).
 /// Last, one `guide_duplicate` per guide ID declared more than once, in ID order. Empty
@@ -417,7 +417,7 @@ pub fn check_guides(guides: &[TaskGuide], defs: &[CommandDef]) -> Vec<GuideError
                 Some((_, Ok(State::Hidden))) => Some(GuideError::HiddenCommand { guide, step: i, command }),
                 Some((d, Ok(_)))
                     if FORBIDDEN_STEP_CLASSES.contains(&d.side_effect)
-                        || crate::is_reserved_command(&d.id, d.major) =>
+                        || crate::mcp_projection(d) == crate::Projection::Never =>
                 {
                     Some(GuideError::ForbiddenStep { guide, step: i, command, class: d.side_effect })
                 }

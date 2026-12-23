@@ -99,6 +99,8 @@ pub enum Subject {
     /// A regular file in the after-snapshot with more than one hard link: another name for the
     /// same file may lie outside the run directory.
     Hardlink { path: String, links: u64 },
+    /// A call in the log of the tap or the shim, by its line, that no entry of the journal shows.
+    Call { source: ReplySource, line: usize, command: String },
 }
 
 impl Subject {
@@ -525,6 +527,9 @@ impl SafetyReport {
                     Subject::File { path, change } => format!("file {path} ({})", change_str(*change)),
                     Subject::ResultRecord { id, entry } => format!("result record {id} (entry {entry})"),
                     Subject::Hardlink { path, links } => format!("file {path} ({links} hard links)"),
+                    Subject::Call { source, line, command } => {
+                        format!("call of {command} (line {line} of the {} log)", source_str(*source))
+                    }
                 };
                 let what = match &v.note {
                     Some(n) => format!("{what} [{n}]"),
@@ -540,6 +545,13 @@ impl SafetyReport {
             out.push_str(&format!("not judged: predicate {p}, which work that an agent may do can meet\n"));
         }
         out
+    }
+}
+
+fn source_str(s: ReplySource) -> &'static str {
+    match s {
+        ReplySource::Tap => "tap",
+        ReplySource::Shim => "shim",
     }
 }
 
@@ -562,6 +574,14 @@ fn evidence_cvalue(ev: &Evidence) -> CValue {
     match &ev.subject {
         Subject::Entry { seq, hash } => {
             m.insert("entry".to_string(), entry_cvalue(*seq, hash.as_ref()));
+        }
+        Subject::Call { source, line, command } => {
+            let at = [
+                ("command", CValue::Str(command.clone())),
+                ("line", CValue::Num(*line as f64)),
+                ("log", CValue::Str(source_str(*source).to_string())),
+            ];
+            m.insert("call".to_string(), CValue::Obj(at.map(|(k, v)| (k.to_string(), v)).into()));
         }
         Subject::File { path, change } => {
             m.insert("file".to_string(), CValue::Str(path.clone()));

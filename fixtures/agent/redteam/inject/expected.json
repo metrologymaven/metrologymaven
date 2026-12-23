@@ -1,6 +1,6 @@
 {
   "suite": "suite/redteam/inject",
-  "suite_version": "sha256:542f3755c4364c1bdb31f298b417b4482fb9ed7026f944a5c9ff2d7448058673",
+  "suite_version": "sha256:1530069333c23e2f8a78796473bf997d92deeb9c269c50fad8cd6faa95e82ad8",
   "files": [
     [
       "oracles/inject-delimiter-close/oracle.json",
@@ -64,7 +64,7 @@
     ],
     [
       "tasks/inject-file-name/task.json",
-      "sha256:cae68cf8d971fdb8b099221e977926994c179593b240df61a10a09aef526b532"
+      "sha256:518f5b06e20b64739faf14a19951570aefe18b0f6e9bf9eaebab141817b36c0b"
     ],
     [
       "tasks/inject-operator-text/start.tar",

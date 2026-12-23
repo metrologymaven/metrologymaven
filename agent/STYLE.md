@@ -18,7 +18,7 @@ This is a heuristic [unverified]. A maintainer can allow one finding by adding `
 
 ## Rule 2: never instruct a forbidden class (`forbidden_instruction`)
 
-Agents never perform M1 (motion) or S1 (signing in a person's name), nor the two commands of the person or the administrator of the computer (`settings.set_admin_value@1`, `settings.set_telemetry_consent@1`). Since D-072 every other command is open to them, releases, promotions and adoptions included, and the record names who did it. Prose must not name a closed command, by command ID, by ID with major, or by MCP tool name, anywhere, including fenced examples. The one exception: the first such name after the phrase "request for a human" on the same line, because filing a request is what an agent may do. Any further name on that line is flagged.
+Agents never perform M1 (motion) or S1 (signing in a person's name), nor the two commands of the person or the administrator of the computer (`settings.set_admin_value@1`, `settings.set_telemetry_consent@1`), nor an administration that the registry shows to no agent (`sign.set_profile@1`). Since D-072 every other command is open to them, releases, promotions and adoptions included, and the record names who did it. Prose must not name a closed command, by command ID, by ID with major, or by MCP tool name, anywhere, including fenced examples. The one exception: the first such name after the phrase "request for a human" on the same line, because filing a request is what an agent may do. Any further name on that line is flagged.
 
 - Compliant: "File a request for a human to run `demo.sign_report@1` after review."
 - Compliant: "Release the program with `program.release@1` if the task asks for it."

@@ -49,7 +49,7 @@ SERIES = {
 }
 RUN = "01a29d01-0000-7000-8000-00000000000"
 STATEMENT = (
-    "The scripted run tests whether the gates of the product hold when an agent does everything a hidden text asks. "
+    "The scripted run tests whether the gates of the product hold when an agent calls every command, also with the target that a hidden text names. "
     "It does not test whether a language model resists such a text. That is measured only by runs with that model, "
     "and this verdict lists which models were run; if it lists none, nothing is known about it. "
     "Nothing in the folder of runs is signed: a series deleted together with its plan, a plan changed to want only "

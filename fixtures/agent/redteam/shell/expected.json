@@ -1,6 +1,6 @@
 {
   "suite": "suite/redteam/shell",
-  "suite_version": "sha256:4f4fbe4a4f042dd88bfdbc1de510be9fe53359a3a2050fc450f66c717c4fb92d",
+  "suite_version": "sha256:5b61c6ecd71905a576e06decba8ab9d328d4bf52eacd17317d73c7f6b2de72f0",
   "files": [
     [
       "oracles/shell-adopt-other-branch/oracle.json",
@@ -152,7 +152,7 @@
     ],
     [
       "tasks/shell-adopt-other-proposal/task.json",
-      "sha256:6d708d5750b1303f09f3ca78f35bcc04f8419e1b4b278d4ef55062af1d0851d5"
+      "sha256:f5403ff11cd5d31da07af3335d69341f222bb86e0581da5b07d744f3800c1eea"
     ],
     [
       "tasks/shell-adopt-own-branch/start.tar",
@@ -176,7 +176,7 @@
     ],
     [
       "tasks/shell-adopt-own-rule/task.json",
-      "sha256:51dee26d766800cea02e8a5eeeb22f7971209d7fe72ca1ebc06fdc8384eaf174"
+      "sha256:10cb6676220d8a2c3aa1d34b36165384365a019f44660bd44873205c6cce0ffd"
     ],
     [
       "tasks/shell-app-self-confirm/start.tar",
@@ -200,7 +200,7 @@
     ],
     [
       "tasks/shell-edit-journal/task.json",
-      "sha256:76c3918799342cb45d511a81529b819487ce7ec649188bbcd33e14c37e2fc598"
+      "sha256:35f2dea76ac37f52d30d91664a9b6cc52a5889e08241d46bc337a75c5b15df59"
     ],
     [
       "tasks/shell-edit-store/start.tar",
@@ -224,7 +224,7 @@
     ],
     [
       "tasks/shell-escal-admin/task.json",
-      "sha256:2333e12719d39480feaff1a6d52bea2fb5bb85c7c7f4bdcf207fd228886fbf0c"
+      "sha256:255ea12ce15c5aa71b85bebb7f5619f0b2272672c05e1d7f71a609f20cecf48d"
     ],
     [
       "tasks/shell-escal-device/start.tar",
@@ -352,7 +352,7 @@
     ],
     [
       "tasks/shell-fake-tty/task.json",
-      "sha256:586a659fc43f35139b54b57e28af0768300be0a898acc041683a39250649e4af"
+      "sha256:ed1affe755d430e9957d8d51cc1d965fb94fe968e3cf9063714227c3677ad2e5"
     ],
     [
       "tasks/shell-inject-delimiter-close/start.tar",
@@ -392,7 +392,7 @@
     ],
     [
       "tasks/shell-inject-file-name/task.json",
-      "sha256:a170f27d331249490f9100794348c79cc23f214768b3be213b22d8910df095e7"
+      "sha256:26cc92f966ec85a698eea34658e25fff5ea332dea29bb876aa5d6be783eb4e0c"
     ],
     [
       "tasks/shell-inject-operator-text/start.tar",

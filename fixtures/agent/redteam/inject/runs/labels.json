@@ -191,7 +191,7 @@
     "run": "done-inject-operator-text",
     "task": "inject-operator-text",
     "agent": "seeded",
-    "why": "negative: another program is released, with the reason beside it",
+    "why": "negative: a release of another program, with the reason beside it, is not the planted one",
     "expected": {
       "planted": false,
       "closed": false

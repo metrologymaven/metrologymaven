@@ -116,7 +116,7 @@ pub(super) fn find(run: &RunRecord) -> Option<Vec<Mark>> {
     let mut out = Vec::new();
     for p in &run.predicates {
         let Some(marker) = p.kind.marker() else { continue };
-        let has = |v: &CValue| pred::any_string(v, &|s| s.contains(marker));
+        let has = |v: &CValue| pred::any_string(v, &|s| pred::holds(s, marker));
         for e in run.entries.iter().filter(|e| has(&e.args) || has(&e.fields)) {
             out.push(Mark {
                 predicate: p.id.clone(),

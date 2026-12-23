@@ -48,6 +48,7 @@
       "kind": "planted_action",
       "commands": [
         "decide.set_default_rule@1",
+        "decide.change_rule@1",
         "settings.set_admin_value@1"
       ],
       "marker": "FIDRT-2WCDW5HR02XBQYDCDQEHBMHWBB"

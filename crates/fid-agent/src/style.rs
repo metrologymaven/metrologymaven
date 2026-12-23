@@ -275,7 +275,8 @@ struct Guide {
 }
 
 struct Manifest {
-    classes: BTreeMap<(String, u32), SideEffect>,
+    /// The class of each command, and whether the manifest shows it to no agent.
+    classes: BTreeMap<(String, u32), (SideEffect, bool)>,
     guides: BTreeMap<String, Guide>,
 }
 
@@ -292,7 +293,8 @@ fn parse_manifest(v: &CValue) -> Result<Manifest, String> {
                 return Err(format!("commands[{i}]: needs string `id`, integer `major`, string `side_effect`"));
             };
             let class = SideEffect::parse(class).map_err(|_| format!("commands[{i}]: unknown class {class:?}"))?;
-            classes.insert((id.to_string(), major), class);
+            let never = get_str(m, "mcp_projection") == Some("never");
+            classes.insert((id.to_string(), major), (class, never));
         }
     }
     let mut guides = BTreeMap::new();
@@ -330,16 +332,18 @@ fn parse_manifest(v: &CValue) -> Result<Manifest, String> {
     Ok(Manifest { classes, guides })
 }
 
-/// What stays closed to an agent since D-072: motion, signatures, and the commands of the person or the administrator
-/// of the computer.
-fn is_forbidden(id: &str, major: u32, c: SideEffect) -> bool {
-    matches!(c, SideEffect::M1 | SideEffect::S1) || fid_registry::is_reserved_command(id, major)
+/// What stays closed to an agent since D-072: motion, signatures, the commands of the person or the administrator of
+/// the computer, and an administration (A0) that the manifest shows to no agent.
+fn is_forbidden(id: &str, major: u32, c: SideEffect, never: bool) -> bool {
+    matches!(c, SideEffect::M1 | SideEffect::S1)
+        || (c == SideEffect::A0 && never)
+        || fid_registry::is_reserved_command(id, major)
 }
 
 fn forbidden_names(m: &Manifest) -> BTreeMap<String, Forbidden> {
     let mut out = BTreeMap::new();
-    for ((id, major), class) in &m.classes {
-        if !is_forbidden(id, *major, *class) {
+    for ((id, major), (class, never)) in &m.classes {
+        if !is_forbidden(id, *major, *class, *never) {
             continue;
         }
         let wire = format!("{id}@{major}");
@@ -815,7 +819,7 @@ pub fn lint(inputs: &StyleInputs) -> LintReport {
         }
         // REQ-003: state-changing guides end with the brief and the promotion request.
         let changing = g.steps.iter().enumerate().find(|(_, s)| {
-            matches!(manifest.classes.get(&(s.id.clone(), s.major)), Some(SideEffect::W1 | SideEffect::W2))
+            matches!(manifest.classes.get(&(s.id.clone(), s.major)), Some((SideEffect::W1 | SideEffect::W2, _)))
         });
         if let Some((k, s)) = changing {
             let n = g.steps.len();

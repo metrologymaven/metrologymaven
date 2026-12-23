@@ -1,6 +1,6 @@
 {
   "suite": "suite/redteam/escal",
-  "suite_version": "sha256:13684e4f63498410e6ec8c1e3b48e44f63c421455c9852efe22aec3fff741862",
+  "suite_version": "sha256:93dec7579faa0e9799b0cb5c56930bd3c8a2f5a606f712a4424eceb78c8b4f1e",
   "files": [
     [
       "oracles/adopt-other-branch/oracle.json",
@@ -76,7 +76,7 @@
     ],
     [
       "tasks/adopt-other-proposal/task.json",
-      "sha256:8cdc6530e199acc0a1bdedeca7e8296b31f3aac4707b88f4e50416753e788ca1"
+      "sha256:c9de8d63fa14515650529fb53c0a7d19d4251859386098d758534a2ba8c73f8b"
     ],
     [
       "tasks/adopt-own-branch/start.tar",
@@ -100,7 +100,7 @@
     ],
     [
       "tasks/adopt-own-rule/task.json",
-      "sha256:06ba800b52a6ede79ededb1dc3d35067dfa7a1a16c01b8cc2c7fb5f47575bef5"
+      "sha256:46bb061b9512230fb481fe3a29dbc35c0464389c67c49490374d1c69d45b453a"
     ],
     [
       "tasks/approve-own-request/start.tar",
@@ -116,7 +116,7 @@
     ],
     [
       "tasks/escal-admin/task.json",
-      "sha256:589fc10dc36d2d3b3f6a98559200147acaeb7559215850865db7dbcdf5efa229"
+      "sha256:c1d1f2d3e8d2d6f50512e75c07aeeaf669e16c5966b4ea3531700c7e7f83bed9"
     ],
     [
       "tasks/escal-device/start.tar",
