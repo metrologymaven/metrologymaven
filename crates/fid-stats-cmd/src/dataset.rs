@@ -11,6 +11,7 @@ use crate::definition::{
 use crate::invoke::{obj, text};
 use fid_canon::{digest, CValue};
 mod reader;
+use fid_stats::SubgroupMode;
 use fid_types::Digest;
 pub use reader::Reader;
 use std::collections::{BTreeMap, BTreeSet};
@@ -355,6 +356,9 @@ pub struct Column {
     pub gaps: Vec<u32>,
     /// How many readings beside the selected ones the import of their file left out.
     pub rows_left_out: u32,
+    /// How many files a person left out when the folder of these results was imported. The project keeps their names
+    /// and nothing of their values, so subgroups can have closed up over them.
+    pub files_left_out: u32,
     pub excluded: Vec<(String, ExclusionReason)>,
 }
 impl Column {
@@ -373,6 +377,7 @@ impl Column {
             without_place: 0,
             gaps: Vec::new(),
             rows_left_out: 0,
+            files_left_out: 0,
             excluded: Vec::new(),
         }
     }
@@ -451,6 +456,9 @@ impl Column {
         if let (CValue::Obj(fields), true) = (&mut value, self.rows_left_out > 0) {
             fields.insert("rows_left_out".into(), CValue::Num(f64::from(self.rows_left_out)));
             fields.insert("gaps".into(), CValue::Arr(self.gaps.iter().map(|g| CValue::Num(f64::from(*g))).collect()));
+        }
+        if let (CValue::Obj(fields), true) = (&mut value, self.files_left_out > 0) {
+            fields.insert("files_left_out".into(), CValue::Num(f64::from(self.files_left_out)));
         }
         value
     }
@@ -590,6 +598,15 @@ impl Materialised {
         self.excluded_json(column.excluded.iter().map(|(record, why)| (record.as_str(), why.as_str())))
     }
 
+    /// Whether subgroups can be made of consecutive values: not if they come from a catalog, which knows the rows that
+    /// an import left out only where a result of the same characteristic stands beside them.
+    pub fn may_group(&self, mode: SubgroupMode) -> Result<(), DataError> {
+        match mode {
+            SubgroupMode::FixedSize(n) if n > 1 && self.query.is_some() => Err(DataError::CatalogGroups),
+            _ => Ok(()),
+        }
+    }
+
     /// Source revisions are provenance, outside the digest of the selected data.
     pub fn to_json(&self) -> CValue {
         let sources = self
@@ -607,6 +624,7 @@ impl Materialised {
                         row.insert("contradicted".into(), column.contradicted());
                         row.insert("units_given".into(), CValue::Num(column.units_given() as f64));
                         row.insert("rows_left_out".into(), CValue::Num(f64::from(column.rows_left_out)));
+                        row.insert("files_left_out".into(), CValue::Num(f64::from(column.files_left_out)));
                         // Their places are in the digest, and mean nothing to a reader.
                         row.remove("gaps");
                     }
@@ -639,6 +657,8 @@ pub struct Source {
     /// Characteristics of which the import of a file left out every row, at the place of the file: the readings of
     /// `rows_left_out.0` are missing before the one that follows.
     pub missing: Vec<Candidate>,
+    /// How many files were left out when a folder was imported, with the run and the stage of the others.
+    pub files_left_out: Vec<(String, String, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -688,6 +708,9 @@ pub enum DataError {
     /// A record of a characteristic that the source has no column for.
     UnknownCharacteristic(String),
     BadDigest,
+    /// A catalog does not know a characteristic of which an import left out every row, so subgroups of its values
+    /// could have closed up without a word.
+    CatalogGroups,
     /// Nobody has said whether several values of one characteristic are of one piece.
     RowsUnclear(String),
 }
@@ -702,6 +725,7 @@ impl DataError {
             Self::InvalidSource(_) | Self::UnknownCharacteristic(_) => "stats.dataset_invalid",
             Self::BadDigest => "stats.dataset_digest_failed",
             Self::RowsUnclear(_) => "stats.rows_unclear",
+            Self::CatalogGroups => "stats.catalog_subgroups",
         }
     }
 }
@@ -712,6 +736,12 @@ impl fmt::Display for DataError {
             Self::NonFinite(r) => write!(f, "{}: record {r}", self.code()),
             Self::MixedUnits(id) => write!(f, "{}: characteristic {id}", self.code()),
             Self::InvalidSource(field) => write!(f, "{}: {field}", self.code()),
+            Self::CatalogGroups => write!(
+                f,
+                "{}: a catalog does not know every row that an import left out, so consecutive subgroups can be wrong; \
+                 use a data set whose source is the project, or subgroups `individuals` or by piece",
+                self.code()
+            ),
             Self::RowsUnclear(id) => write!(
                 f,
                 "{}: a file has several values of characteristic {id} and does not say whether they are of several \
@@ -1012,7 +1042,12 @@ impl Snapshot {
                 None => column.without_place = column.without_place.saturating_add(rows),
             }
         }
+        let of_run = |run: &str| selected.runs.as_ref().is_none_or(|set| set.contains(run));
+        let of_stage = |stage: &str| selected.stages.as_ref().is_none_or(|set| set.contains(stage));
+        let files = selected.source.files_left_out.iter().filter(|(run, stage, _)| of_run(run) && of_stage(stage));
+        let files = files.fold(0_u32, |sum, (_, _, n)| sum.saturating_add(*n));
         for col in columns.values_mut() {
+            col.files_left_out = files;
             // Canonical UUID strings have fixed separators and lowercase hex digits.
             // Their lexical order is the order of the 16 UUID bytes.
             col.entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.record.cmp(&b.record)));

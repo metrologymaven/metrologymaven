@@ -112,6 +112,8 @@ pub struct ControlChart {
     pub without_place: u32,
     /// How many readings beside these the import of their file left out.
     pub rows_left_out: u32,
+    /// How many files were left out at the import of these.
+    pub files_left_out: u32,
     /// How many values have a unit that their source does not state.
     pub units_given: usize,
     pub location: ChartSeries,
@@ -380,6 +382,7 @@ pub fn build_control_chart(
         order: column.order_note(),
         without_place: column.without_place,
         rows_left_out: column.rows_left_out,
+        files_left_out: column.files_left_out,
         units_given: column.units_given(),
         location,
         dispersion,
@@ -419,6 +422,7 @@ pub(crate) fn control_value(chart: &ControlChart) -> Result<CValue, ControlError
         ("order", chart.order.map_or(CValue::Null, text)),
         ("without_place", CValue::Num(f64::from(chart.without_place))),
         ("rows_left_out", CValue::Num(f64::from(chart.rows_left_out))),
+        ("files_left_out", CValue::Num(f64::from(chart.files_left_out))),
         ("units_given", CValue::Num(chart.units_given as f64)),
         ("location", series_json(&chart.location)?),
         ("dispersion", series_json(&chart.dispersion)?),

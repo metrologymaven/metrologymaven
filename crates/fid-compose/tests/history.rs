@@ -131,9 +131,21 @@ fn every_faulty_file_is_named_and_can_be_left_out() {
     let answer = h.take(&[("skip_faulty", Bool(true))]);
     assert_eq!(files(&answer, "imported"), ["a.csv", "d.csv"]);
     assert_eq!(files(&answer, "faulty").iter().filter(|f| *f != "link.csv").count(), 2, "{answer:?}");
+    // The project keeps their names, and the statistics their number.
+    let left_out = || {
+        let set = text_at(&h.0.ok("stats.save_dataset@1", &[("name", s("n")), ("order", s("part-sequence"))]), &["id"]);
+        let data = h.0.ok("stats.compute_dataset@1", &[("dataset", s(&set.unwrap()))]);
+        match at(&data, &["chars", "0", "files_left_out"]) {
+            CValue::Num(n) => n.to_string(),
+            other => format!("{other:?}"),
+        }
+    };
+    let links = usize::from(cfg!(unix));
+    assert_eq!(left_out(), (2 + links).to_string());
     // The corrected file goes in on the next call; it was never in the project, so it is not "changed".
     h.write("b.csv", &table("P2", &["2"]));
     assert_eq!(files(&h.take(&[("skip_faulty", Bool(true))]), "imported"), ["b.csv"]);
+    assert_eq!(left_out(), (1 + links).to_string());
 }
 
 #[test]

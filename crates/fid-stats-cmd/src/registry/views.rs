@@ -229,8 +229,18 @@ fn dashboard_view() -> CValue {
             ("without_place", value_text()),
             ("units_given", value_text()),
             ("rows_left_out", value_text()),
+            ("files_left_out", value_text()),
         ],
-        &["estimator", "constants", "values", "order", "without_place", "units_given", "rows_left_out"],
+        &[
+            "estimator",
+            "constants",
+            "values",
+            "order",
+            "without_place",
+            "units_given",
+            "rows_left_out",
+            "files_left_out",
+        ],
     );
     let row = closed([("characteristic", label()), ("cells", cells), ("basis", basis)], &["basis"]);
     let not_shown = array(record([("characteristic", label()), ("status", source_id())]));
@@ -240,6 +250,7 @@ fn dashboard_view() -> CValue {
         ("without_place", value_text()),
         ("units_given", value_text()),
         ("rows_left_out", value_text()),
+        ("files_left_out", value_text()),
     ]));
     let body = vec![
         record([("table", array(row))]),
@@ -278,6 +289,7 @@ pub(super) fn definitions() -> Result<Vec<CommandDef>, DefError> {
         ("without_place", super::schema::count()),
         ("units_given", super::schema::count()),
         ("rows_left_out", super::schema::count()),
+        ("files_left_out", super::schema::count()),
         ("location", series(&["CONTROL_XBAR", "CONTROL_I"])),
         ("dispersion", series(&["CONTROL_R", "CONTROL_S", "CONTROL_MR"])),
         ("violations", violations(false)),

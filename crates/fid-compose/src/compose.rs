@@ -168,7 +168,8 @@ const PROJECT_OPERATIONS: &[&str] = &[
 ];
 
 /// What the project operations hold of `event`, if anything. Of an import of results that is its record
-/// alone, which tells the order of the imports; the values are in the element tree.
+/// with the files that were left out beside it, which tell the order of the imports; the values are in the element
+/// tree.
 fn operation(event: &Event) -> Result<Option<Event>, BusError> {
     let kind = event.type_id().as_str();
     if PROJECT_OPERATIONS.contains(&kind)
@@ -179,12 +180,13 @@ fn operation(event: &Event) -> Result<Option<Event>, BusError> {
         without_metadata(event)?;
         return Ok(Some(event.clone()));
     }
-    let record = match event.body() {
-        CValue::Obj(body) if crate::statistics::IMPORTS.contains(&kind) => body.get("record"),
-        _ => None,
-    };
-    let slim = |r: &CValue| CValue::Obj([("record".to_string(), r.clone())].into_iter().collect());
-    Ok(record.map(|r| Event::new(event.type_id().clone(), slim(r))))
+    let CValue::Obj(body) = event.body() else { return Ok(None) };
+    if !crate::statistics::IMPORTS.contains(&kind) || !body.contains_key("record") {
+        return Ok(None);
+    }
+    let kept = ["record", crate::statistics::FILES_LEFT_OUT].into_iter();
+    let slim = kept.filter_map(|key| Some((key.to_owned(), body.get(key)?.clone()))).collect();
+    Ok(Some(Event::new(event.type_id().clone(), CValue::Obj(slim))))
 }
 
 /// The events that change the element tree: its groups, its stages, the point sets and the

@@ -86,7 +86,7 @@
       "skip_faulty": {
         "type": "boolean",
         "default": false,
-        "description": "Import the other files even if some cannot be read, and list those. The project keeps nothing of them: subgroups in a statistic close up over the values that they hold. Without it nothing is imported until all files are good."
+        "description": "Import the other files even if some cannot be read, and list those. The project keeps their names, and the statistics say how many there are, because subgroups can close up over their values. Without it nothing is imported until all files are good."
       },
       "reading": {
         "type": "array",

@@ -459,6 +459,18 @@ fn a_saved_query_brings_the_results_of_two_projects() {
     assert_eq!((at(row, &["char"]), number(row, &["n"]), number(row, &["mean"])), (&s("Bore"), 30.0, 16.0));
     let diff = ask("stats.compare_parts@1", &[("dataset", s(&set)), ("a", s("B1")), ("b", s("A1"))]);
     assert_eq!(number(&diff, &["rows", "0", "value"]), 10.0);
+    // A catalog does not know every row that an import left out, so nothing is built on consecutive subgroups.
+    let grouped = [("dataset", s(&set)), ("subgroup", s("fixed:5"))];
+    let chart_of = [("char", s("Bore")), ("chart", s("xbar-r"))];
+    for (command, more) in [
+        ("stats.compute_capability@1", vec![("estimator", s("rbar_d2@1"))]),
+        ("stats.build_control_chart@1", chart_of.to_vec()),
+        ("stats.compute_limits@1", chart_of.to_vec()),
+        ("stats.freeze_limits@1", chart_of.to_vec()),
+    ] {
+        let message = reply(command, &[&grouped[..], &more].concat()).error.unwrap().message;
+        assert!(message.contains("stats.catalog_subgroups") && message.contains("source is the project"), "{message}");
+    }
     // Limits that were frozen for one query are not those of another.
     let part = |name: &str| {
         let part = at(&data, &["chars", "0", "entries"]);
@@ -787,7 +799,7 @@ fn the_unit_is_that_of_the_values_that_are_left() {
 fn a_value_that_cannot_be_read_stops_the_index() {
     let lab = Lab::new("stats-unreadable");
     let mut rows = Vec::new();
-    for (name, last) in [("NoUnit", "30;"), ("Endless", "1e999;mm"), ("Huge", "1e308;mm"), ("Good", "25.01;mm")] {
+    for (name, last) in [("NoUnit", "30;-"), ("Endless", "1e999;mm"), ("Huge", "1e308;mm"), ("Good", "25.01;mm")] {
         rows.extend((1..=30).map(|i| format!("P{i};{name};25.0{};mm;24;26;", i % 3)));
         rows.push(format!("P31;{name};{last};24;26;"));
     }
@@ -1160,7 +1172,7 @@ fn a_data_set_is_saved_with_plain_options() {
     refused(std::slice::from_ref(&name), &["stats.order_unknown"]);
     save(&[name.clone(), char("Timed")]);
     // A value that is left out for its unit counts too: once it is corrected, it has a place.
-    file("fault.csv", &[row("P1", "Fault", &hour(9)), row("P2", "Fault", "").replace(";mm;", ";;")]);
+    file("fault.csv", &[row("P1", "Fault", &hour(9)), row("P2", "Fault", "").replace(";mm;", ";-;")]);
     refused(&[name.clone(), char("Fault")], &["stats.order_unknown", "not every value"]);
     file("named.csv", &[row("P1", "all", &hour(9))]);
     refused(&[name.clone(), char("all")], &["has the name `all`"]);

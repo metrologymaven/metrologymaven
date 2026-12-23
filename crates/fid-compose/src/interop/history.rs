@@ -402,6 +402,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     }));
     let (mut duplicates, mut changed, mut imported, mut events) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut size, mut results, mut filled, mut left) = (0, 0, 0, 0);
+    let mut digests = BTreeMap::new();
     for name in &found.files {
         if ctx.cancel().is_cancelled() {
             return Err(BusError::Cancelled(CancelledReason::Requested, Detail::empty()));
@@ -415,6 +416,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             }
         };
         let content = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
+        digests.insert(name.clone(), content);
         match known.standing(&place, &content) {
             Standing::New => {}
             Standing::Duplicate(first) => {
@@ -522,7 +524,9 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     }
     faulty.sort_by(by_name_of);
     if !faulty.is_empty() && !flag("skip_faulty") {
-        return Err(refusal(&faulty));
+        let reasons = faulty.iter().map(|(_, why)| why.as_str()).filter(|why| why.contains(exchange::SAY));
+        let text = refusal(&faulty);
+        return Err(bad(readings::with_command(host, args, ("stats import-history", "folder"), text, reasons)));
     }
     let shows = !kinds.is_empty();
     let project = || host.project.as_ref().and_then(|p| project_handle(&host.roots, p));
@@ -542,6 +546,10 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let all = project().map(|handle| [again(args, "folder"), vec![("project".to_owned(), handle)]].concat());
         all.and_then(|all| command_line(&all)).map_or_else(same_again, Str)
     };
+    if let Some(first) = events.first_mut().filter(|_| !faulty.is_empty()) {
+        let room = LEFT_OUT_BYTES.min(imports::MAX_BODY.saturating_sub(size));
+        *first = with_left_out(first, &faulty, &place_of, &digests, room)?;
+    }
     let answer = obj([
         ("dry_run", Bool(dry || shows)),
         ("readings", Arr(kinds.into_iter().map(|k| k.answer()).collect())),
@@ -557,6 +565,29 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         ("next", next),
     ]);
     Ok(HandlerOutcome::with_result(events, Some(answer)))
+}
+
+/// The import with the files that were left out beside it, so that the statistics can say so later.
+fn with_left_out(
+    event: &Event,
+    faulty: &[(String, String)],
+    place_of: &dyn Fn(&str) -> String,
+    digests: &BTreeMap<String, Digest>,
+    room: usize,
+) -> Result<Event, BusError> {
+    let mut size = 0;
+    let one = |(name, why): &(String, String)| {
+        let digest = digests.get(name).map_or(CValue::Null, |d| Str(d.as_str().to_owned()));
+        let place = place_of(name);
+        let why: String = why.chars().take(250).collect();
+        size += place.len() + why.len() + 200;
+        (size < room).then(|| obj([("file", Str(place)), ("sha256", digest), ("reason", Str(why))]))
+    };
+    let files: Vec<CValue> = faulty.iter().take(LEFT_OUT).map_while(one).collect();
+    let mut body = fields(event.body())?.clone();
+    let left = obj([("count", count(faulty.len())), ("files", Arr(files))]);
+    body.insert(crate::statistics::FILES_LEFT_OUT.to_owned(), left);
+    Ok(Event::new(event.type_id().clone(), Obj(body)))
 }
 
 fn by_name_of(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
@@ -781,17 +812,21 @@ fn given_readings(args: &Fields) -> Result<Vec<Reading>, BusError> {
     all.iter().map(one).collect()
 }
 
+/// Files that were left out and are named in the journal, and the room that they take there at most.
+const LEFT_OUT: usize = 100;
+const LEFT_OUT_BYTES: usize = 40 << 10;
+
 /// Every faulty file with its reason, as far as a message can hold them.
-fn refusal(faulty: &[(String, String)]) -> BusError {
+fn refusal(faulty: &[(String, String)]) -> String {
     let shown: Vec<_> = faulty.iter().take(NAMED).map(|(name, why)| format!("{name}: {why}")).collect();
     let more = match faulty.len().saturating_sub(NAMED) {
         0 => String::new(),
         n => format!("; and {n} more"),
     };
-    bad(format!(
+    format!(
         "stats.import_faulty: nothing was imported, because {} of the files cannot be read; correct them or leave them \
          out with `skip_faulty`. {}{more}",
         faulty.len(),
         shown.join("; ")
-    ))
+    )
 }

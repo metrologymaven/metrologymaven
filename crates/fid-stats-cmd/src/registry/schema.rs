@@ -206,6 +206,7 @@ pub(super) fn dataset() -> CValue {
         ("contradicted", contradicted()),
         ("units_given", count()),
         ("rows_left_out", count()),
+        ("files_left_out", count()),
     ]);
     with_lost(record([
         ("def_digest", digest()),
@@ -385,6 +386,7 @@ pub(super) fn indices() -> CValue {
         ("without_status", count()),
         ("without_place", count()),
         ("rows_left_out", count()),
+        ("files_left_out", count()),
         ("contradicted", contradicted()),
     ]);
     let row = analysis_row([

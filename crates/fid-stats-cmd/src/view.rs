@@ -99,6 +99,9 @@ fn basis(r: &CapabilityIndex<'_>) -> TileResult<CValue> {
     if r.rows_left_out() > 0 {
         fields.insert("rows_left_out".into(), count(u64::from(r.rows_left_out()))?);
     }
+    if r.files_left_out() > 0 {
+        fields.insert("files_left_out".into(), count(u64::from(r.files_left_out()))?);
+    }
     if r.units_given() > 0 {
         fields.insert("units_given".into(), count(r.units_given() as u64)?);
     }
@@ -239,6 +242,7 @@ struct Plot {
     order: Option<&'static str>,
     without_place: u32,
     rows_left_out: u32,
+    files_left_out: u32,
     units_given: usize,
 }
 
@@ -295,6 +299,7 @@ fn evaluate(
             }
         }
         TileParams::CapabilityTable { subgroup, estimator, min_n } => {
+            data.may_group(*subgroup).map_err(|e| e.code())?;
             let indices = compute_capability(data, Some(*subgroup), Some(estimator.clone()), Some(*min_n))
                 .map_err(|e| e.code())?;
             for r in indices {
@@ -331,6 +336,7 @@ fn evaluate(
                         order: c.order_note(),
                         without_place: c.without_place,
                         rows_left_out: c.rows_left_out,
+                        files_left_out: c.files_left_out,
                         units_given: c.units_given(),
                     })
                 };
@@ -338,6 +344,7 @@ fn evaluate(
             }
         }
         TileParams::ControlChart { chart, subgroup, rules } => {
+            data.may_group(*subgroup).map_err(|e| e.code())?;
             for c in &data.chars {
                 let request = ComputeLimits {
                     dataset: &dashboard.dataset,
@@ -354,6 +361,7 @@ fn evaluate(
                         order: result.order,
                         without_place: result.without_place,
                         rows_left_out: result.rows_left_out,
+                        files_left_out: result.files_left_out,
                         units_given: result.units_given,
                         ..Plot::default()
                     };
@@ -389,7 +397,14 @@ fn evaluate(
     for (id, plot) in plots {
         match plot {
             Ok(plot) => {
-                notes.push((id, plot.order, plot.without_place, plot.units_given, plot.rows_left_out));
+                notes.push((
+                    id,
+                    plot.order,
+                    plot.without_place,
+                    plot.units_given,
+                    plot.rows_left_out,
+                    plot.files_left_out,
+                ));
                 characteristics.extend(plot.charts.iter().map(|_| text(id)));
                 charts.extend(plot.charts);
                 violations.extend(plot.violations);
@@ -411,15 +426,16 @@ fn evaluate(
     if let (true, Some((_, Some(order), ..))) = (same, notes.first()) {
         body.insert("order".to_owned(), text(order));
     }
-    if !same || notes.iter().any(|n| n.2 > 0 || n.3 > 0 || n.4 > 0) {
+    if !same || notes.iter().any(|n| n.2 > 0 || n.3 > 0 || n.4 > 0 || n.5 > 0) {
         let mut rows = Vec::with_capacity(notes.len());
-        for (id, order, without, given, left_out) in notes {
+        for (id, order, without, given, left_out, files) in notes {
             rows.push(obj([
                 ("characteristic", text(id)),
                 ("order", order.map_or(CValue::Null, text)),
                 ("without_place", count(u64::from(without))?),
                 ("units_given", count(given as u64)?),
                 ("rows_left_out", count(u64::from(left_out))?),
+                ("files_left_out", count(u64::from(files))?),
             ]));
         }
         body.insert("notes".to_owned(), CValue::Arr(rows));

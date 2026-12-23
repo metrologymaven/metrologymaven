@@ -201,6 +201,10 @@ impl<'a> CapabilityIndex<'a> {
         self.column.rows_left_out
     }
 
+    pub(crate) fn files_left_out(&self) -> u32 {
+        self.column.files_left_out
+    }
+
     pub(crate) fn order_note(&self) -> Option<&'static str> {
         self.column.order_note()
     }
@@ -424,6 +428,7 @@ fn source(column: &Column) -> CValue {
         ("without_status", CValue::Num(without as f64)),
         ("without_place", CValue::Num(f64::from(column.without_place))),
         ("rows_left_out", CValue::Num(f64::from(column.rows_left_out))),
+        ("files_left_out", CValue::Num(f64::from(column.files_left_out))),
         ("contradicted", column.contradicted()),
     ])
 }
