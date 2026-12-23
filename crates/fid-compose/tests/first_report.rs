@@ -1517,3 +1517,22 @@ fn the_guide_to_the_first_program_works_as_written() {
     assert_eq!((worked, refused), (9, 8));
     assert!(pc.base.join("work/bracket.pdf").exists() && pc.base.join("work/part1.dfq").exists());
 }
+
+/// The worst place of a part can be too far away for a comparison to judge it. The first page says so.
+#[test]
+fn points_beyond_the_search_distance_are_on_the_first_page() {
+    let pc = Computer::new("too-far");
+    let scan = wedge(&pc);
+    let mesh = elements(&pc).into_iter().find(|id| *id != scan).unwrap();
+    let below = "60 35 0; 62 35 0.01; 60 37 -5; 62 37 -3";
+    let below = ["geo", "create-point-set", "--name", "low", "--unit", "mm", "--coordinates", below];
+    let below = element(&pc, &below);
+    let compare = ["compare", "surface-actual", "--actual", &below, "--reference", &mesh, "--method", "normal"];
+    pc.done(&[&compare[..], &["--max-distance", "1 mm"]].concat());
+    let id = new_report(&pc);
+    pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "a.pdf"]);
+    let shown = pdf_pages(&std::fs::read(pc.base.join("out/a.pdf")).unwrap()).swap_remove(0);
+    let said = "2 measured points of scan comparison 1 were not judged, because the reference is more than 1.0000 mm \
+                away: the farthest is 5.0000 mm away.";
+    assert!(shown.contains(said), "{shown}");
+}
