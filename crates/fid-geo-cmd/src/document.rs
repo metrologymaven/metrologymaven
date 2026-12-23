@@ -29,6 +29,8 @@
 //! **A transformed mesh** is not stored again. Its value names the mesh it came from and the exact
 //! transform ([`mesh_recipe`]), and the digest it must have when it is built from them.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -39,7 +41,7 @@ use fid_bus::handler::{
 };
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_dep::{EdgeIndex, EdgesSet, ElementState, ElementStates, RecomputeMode};
-use fid_geo_frame::{transform_element, FrameId, Transform};
+use fid_geo_frame::{transform_element, FrameId, FrameTree, Transform};
 use fid_geo_index::{IndexCache, MemoryBudget};
 use fid_geo_sel::{Domain, IndexSet, Selection, SelectionBody};
 use fid_geo_types::{digest as element_digest, ElementDigest, FrameRef, GeometryElement, PointSet};
@@ -67,6 +69,7 @@ use crate::{
 };
 
 pub mod deleted;
+pub mod frames;
 pub mod query;
 
 /// The event of the commands that make a selection.
@@ -240,7 +243,7 @@ struct Scene<'a> {
 }
 
 struct Overlay<'a> {
-    frames: &'a fid_geo_frame::FrameTree,
+    frames: Cow<'a, FrameTree>,
     base: &'a BTreeMap<Uuid, TreeEntry>,
     more: BTreeMap<Uuid, TreeEntry>,
 }
@@ -252,7 +255,7 @@ impl ElementTree for Overlay<'_> {
 
     /// Through every frame up to the world.
     fn metres_per_unit(&self, frame: FrameRef) -> Result<f64, GeoCmdError> {
-        frame_cmds::metres_per_unit(self.frames, FrameId::from_bytes(frame.to_bytes()))
+        frame_cmds::metres_per_unit(&self.frames, FrameId::from_bytes(frame.to_bytes()))
     }
 
     fn insert(&mut self, id: Uuid, entry: TreeEntry) -> Result<(), GeoCmdError> {
@@ -270,7 +273,7 @@ impl ElementTree for Overlay<'_> {
 
 impl<'a> Scene<'a> {
     fn new(view: &'a dyn StateView, state: &'a GeometryState, decode: Decode) -> Scene<'a> {
-        let tree = Overlay { frames: &state.frames, base: &state.tree, more: BTreeMap::new() };
+        let tree = Overlay { frames: frames::all(state), base: &state.tree, more: BTreeMap::new() };
         Scene { view, state, decode, stages: None, loaded: BTreeMap::new(), tree, fresh: BTreeMap::new() }
     }
 
@@ -358,7 +361,7 @@ pub fn derive(state: &mut GeometryState, id: Uuid, mut inputs: Vec<Uuid>) -> Res
 
 /// How many metres of the part one unit of the coordinates in the frame `id` is.
 pub fn metres_per_unit(state: &GeometryState, id: &Uuid) -> Result<f64, BusError> {
-    frame_cmds::metres_per_unit(&state.frames, FrameId::from_bytes(*id.as_bytes())).map_err(|e| refusal(&e))
+    frame_cmds::metres_per_unit(&frames::all(state), FrameId::from_bytes(*id.as_bytes())).map_err(|e| refusal(&e))
 }
 
 // ------------------------------------------------------------------ selections
@@ -685,13 +688,20 @@ fn current_slots(scene: &mut Scene<'_>, element: &Uuid) -> Result<Fields, BusErr
     Ok(live.filter_map(|(stage, v)| Some((stage.clone(), digest(v)?))).collect())
 }
 
-fn frame(scene: &mut Scene<'_>, command: &str, params: &CValue, source: &SharedSource) -> Reply {
-    if command == APPLY_TRANSFORM {
-        return place(scene, params);
-    }
-    let o = fields(params)?;
+fn frame(
+    scene: &mut Scene<'_>,
+    command: &str,
+    params: &CValue,
+    source: &SharedSource,
+    replays: bool,
+    pose: &frames::Pose<'_>,
+) -> Reply {
     let state = scene.state;
-    let mut frames = state.frames.clone();
+    let found = frames::found(state, command, params, replays, pose)?;
+    let (o, mut frames) = (&found.params, found.frames.clone().into_owned());
+    if command == APPLY_TRANSFORM {
+        return place(scene, o, frames);
+    }
     let reads = matches!(command, RESOLVE_TRANSFORM | CONVERT_UNITS);
     let (mut edges, mut states) = match command {
         SET_TRANSFORM => (state.edges.clone(), state.states.clone()),
@@ -709,9 +719,11 @@ fn frame(scene: &mut Scene<'_>, command: &str, params: &CValue, source: &SharedS
     let (mut journal, mut log) = (Vec::new(), Vec::new());
     let tool = command.trim_end_matches("@1").replace('.', "_");
     let nobody = FramePrincipal::Human { id: String::new() };
-    let result = frame_cmds::dispatch(&mut frames, &mut tx, &Usage(state), &mut journal, &mut log, &nobody, &tool, o)
-        .map_err(|e| refusal(&e))?;
+    let mut result =
+        frame_cmds::dispatch(&mut frames, &mut tx, &Usage(state), &mut journal, &mut log, &nobody, &tool, o)
+            .map_err(|e| refusal(&e))?;
     if reads {
+        found.tell(&mut result);
         return Ok((Vec::new(), result));
     }
     let entry = journal.pop().ok_or_else(|| broken("a frame command without an entry"))?;
@@ -737,11 +749,9 @@ fn frame(scene: &mut Scene<'_>, command: &str, params: &CValue, source: &SharedS
 }
 
 /// `geo.apply_transform@1`: the new element, with its value.
-fn place(scene: &mut Scene<'_>, params: &CValue) -> Reply {
-    let o = fields(params)?;
+fn place(scene: &mut Scene<'_>, o: &Fields, mut frames: FrameTree) -> Reply {
     let source = given_id(o, "element").ok_or_else(|| refusal(&GeoCmdError::BadParams("bad element")))?;
     scene.load(&source)?;
-    let mut frames = scene.state.frames.clone();
     let (mut edges, mut states) = (EdgeIndex::new(), ElementStates::new());
     add_node(&mut edges, &mut states, source).map_err(broken)?;
     let mut none = ReplaySource::new(Vec::new());
@@ -772,8 +782,7 @@ fn place(scene: &mut Scene<'_>, params: &CValue) -> Reply {
             (framed_value(to, &points), points_type(&to))
         }
         _ => {
-            let transform =
-                scene.state.frames.resolve(FrameId::from_bytes(*from.as_bytes()), FrameId::from_bytes(*to.as_bytes()));
+            let transform = frames.resolve(FrameId::from_bytes(*from.as_bytes()), FrameId::from_bytes(*to.as_bytes()));
             let transform = transform.map_err(|e| broken(format!("{e:?}")))?;
             (mesh_recipe((&source_type, &source_value), &transform, to, g.facts.digest), FRAMED_MESH_TYPE)
         }
@@ -869,7 +878,7 @@ pub(crate) fn fold(state: &mut GeometryState, event: &Event) -> Result<(), BusEr
             let args = fields(get(o, "args")?)?;
             let (id, to) = (uuid(o, "id")?, uuid(args, "to")?);
             let inputs: BTreeSet<Uuid> = [uuid(args, "element")?, uuid(args, "from")?, to].into_iter().collect();
-            if state.frames.get(FrameId::from_bytes(*to.as_bytes())).is_none() {
+            if !frames::holds(state, &to) {
                 return Err(broken(format!("an element in the unknown frame {to}")));
             }
             check_placed(o, id, to)?;
@@ -1028,7 +1037,22 @@ impl Handler for Command {
         } else if index_cmds::COMMANDS.contains(&command) {
             (Vec::new(), neighbours(&mut scene, command, params.value(), &self.indexes)?)
         } else if frame_cmds::command_ids().contains(&command) {
-            frame(&mut scene, command, params.value(), &self.ids)?
+            // What is no refusal comes back as what it is.
+            let other = RefCell::new(None);
+            let pose = |id: &Uuid| {
+                self.host.aligned_pose(view, ctx, id).map_err(|e| match e {
+                    HandlerError::Refused(why) => why,
+                    e => {
+                        *other.borrow_mut() = Some(e);
+                        broken("the frame was not found out")
+                    }
+                })
+            };
+            let done = frame(&mut scene, command, params.value(), &self.ids, self.host.replays(), &pose);
+            if let Some(e) = other.take() {
+                return Err(e);
+            }
+            done?
         } else if query::COMMANDS.contains(&command) {
             match query::run(&mut scene, command, params.value(), &|| ctx.cancel().is_cancelled()) {
                 Err(_) if ctx.cancel().is_cancelled() => return Err(HandlerError::Cancelled),

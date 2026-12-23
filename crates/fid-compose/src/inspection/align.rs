@@ -22,12 +22,15 @@ use fid_bus::{
     handler::{EntityId, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams},
 };
 use fid_canon::{parse, to_canonical_bytes, Digest};
+use fid_geo_cmd::document::frames::{Aligned, Now, Parent};
+use fid_geo_cmd::geometry::bus::{GeometryHost, GeometryState};
 use fid_geo_frame::{Rigid, Transform};
 use fid_project::{uuid_v7, ObservationSource, SystemSource, Uuid};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// The entity kind an alignment has in the project view, as `x-ref` names it.
 pub(crate) const KIND: &str = "alignment";
+const CREATE_FRAME: &str = "align.create_frame@1";
 
 /// The alignments the events leave, by ID, with the data of the event that made each.
 pub(crate) fn entities(events: &[(Digest, Arc<Event>)]) -> BTreeMap<EntityId, V> {
@@ -191,10 +194,13 @@ impl Command {
                 self.outdated(view, &mut ws)?;
             }
             self.elements.clouds(view, ctx, &params, &mut ws)?;
-            let creates = matches!(command, "align.create_frame@1" | "align.create_group@1");
+            if let Some(name) = text(&params, "name").filter(|_| command == CREATE_FRAME) {
+                self.elements.no_frame_of_the_geometry(view, name)?;
+            }
+            let creates = matches!(command, CREATE_FRAME | "align.create_group@1");
             let id = if creates { Some(draw()?) } else { None };
             let mut result = ws.execute_by(command, id, &params, Some(&actor), &Default::default()).map_err(refused)?;
-            if let (Some(id), V::Obj(o), "align.create_frame@1") = (id, &mut result, command) {
+            if let (Some(id), V::Obj(o), CREATE_FRAME) = (id, &mut result, command) {
                 // The transform looks as good from an alignment that does not hold. The event cannot say it,
                 // because that an input changed is known at the head only.
                 let mut now = ws.clone();
@@ -253,6 +259,70 @@ pub(crate) struct Holder {
 const NOT_AN_INPUT: &str = "actual_not_an_input";
 /// The alignment was made from numbers only, so nothing says which part it belongs to.
 const NO_INPUTS: &str = "alignment_without_inputs";
+
+/// `v` without the sign of a zero, which a typed rotation can have and which moves nothing.
+fn plus_zero(v: &V) -> V {
+    match v {
+        V::F64Bits(x) | V::Num(x) => V::F64Bits(x + 0.0),
+        V::Str(s) if s == "0x8000000000000000" => V::F64Bits(0.0),
+        V::Arr(all) => V::Arr(all.iter().map(plus_zero).collect()),
+        V::Obj(o) => V::Obj(o.iter().map(|(k, v)| (k.clone(), plus_zero(v))).collect()),
+        _ => v.clone(),
+    }
+}
+
+/// The frame that an alignment event made, if it made one, as the geometry of the project knows it.
+pub(crate) fn frame_made(body: &V) -> Result<Option<(Uuid, Aligned)>, BusError> {
+    if text(body, "inspection") != Some(KIND) {
+        return Ok(None);
+    }
+    let data = super::field(body, "data")?;
+    if text(data, "command") != Some(CREATE_FRAME) {
+        return Ok(None);
+    }
+    let params = super::field(data, "params")?;
+    let id = |v: &V, key: &str| -> Result<Option<Uuid>, BusError> {
+        text(v, key).map(|s| Uuid::parse(s).map_err(invalid)).transpose()
+    };
+    let parent = match (id(params, "parent_alignment")?, id(params, "parent_frame")?) {
+        (Some(on), _) => Parent::Alignment(on),
+        (None, Some(up)) => Parent::Frame(up),
+        (None, None) => Parent::World,
+    };
+    let made = id(data, "entity")?.ok_or_else(|| invalid("a frame without an ID"))?;
+    let name = text(params, "name").ok_or_else(|| invalid("a frame without a name"))?.to_string();
+    let to_parent = super::field(data, "result").and_then(|r| super::field(r, "transform"))?;
+    let to_parent = fid_align::transform_from(&plus_zero(to_parent)).map_err(invalid)?;
+    Ok(Some((made, Aligned { name, parent, to_parent })))
+}
+
+/// The geometry of the project, with the places of the frames that hang on alignments.
+struct Frames {
+    geometry: Arc<dyn GeometryHost>,
+    poses: Poses,
+}
+
+impl GeometryHost for Frames {
+    fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError> {
+        self.geometry.snapshot(view)
+    }
+
+    fn aligned_pose(&self, view: &dyn StateView, ctx: &HandlerCtx, frame: &Uuid) -> Result<Now, HandlerError> {
+        let placed = self.poses.placed(view, ctx, Some(*frame), None)?;
+        let placed = placed.ok_or_else(|| invalid("the alignments do not have the frame"))?;
+        // What the alignment was made from does not matter here: nothing is placed.
+        let warnings = placed.warnings.iter().filter(|w| ![NO_INPUTS, NOT_AN_INPUT].contains(*w));
+        Ok(Now { at: Transform::Rigid(placed.pose), warnings: warnings.map(|w| (*w).to_string()).collect() })
+    }
+
+    fn replays(&self) -> bool {
+        self.geometry.replays()
+    }
+}
+
+pub(crate) fn frames(parts: &ProjectParts) -> Arc<dyn GeometryHost> {
+    Arc::new(Frames { geometry: Arc::clone(&parts.geometry), poses: Poses::of(parts) })
+}
 
 impl Placed {
     /// What a result says about it; `chosen` tells how it came to apply.

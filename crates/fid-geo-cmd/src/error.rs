@@ -54,6 +54,10 @@ pub enum GeoCmdError {
     FrameInUse { frame: Uuid, refs: Vec<Uuid> },
     /// Referenced coordinate frame does not exist in the frame tree (`GEO.FRAME.CMD`).
     UnknownFrame(String),
+    /// Two frames have the name, one of `geo.create_frame@1` and one of `align.create_frame@1`, as an old project can.
+    AmbiguousFrame(Vec<Uuid>),
+    /// A frame of `align.create_frame@1`, with which the command cannot do what it was asked for.
+    FrameOfAlignment { frame: Uuid, what: String },
     /// Reparenting would introduce a cycle in the frame tree (`GEO.FRAME.CMD`).
     Cycle(Vec<Uuid>),
     /// Rotation matrix or quaternion is not orthonormal / right-handed (`GEO.FRAME.CMD`).
@@ -115,6 +119,8 @@ impl GeoCmdError {
             GeoCmdError::BadQuantity(_) => "bad_quantity",
             GeoCmdError::FrameInUse { .. } => "frame_in_use",
             GeoCmdError::UnknownFrame(_) => "unknown_frame",
+            GeoCmdError::AmbiguousFrame(_) => "ambiguous_frame",
+            GeoCmdError::FrameOfAlignment { .. } => "frame_of_alignment",
             GeoCmdError::Cycle(_) => "cycle",
             GeoCmdError::NotOrthonormal(_) => "not_orthonormal",
             GeoCmdError::StaleSelection(_) => "stale_selection",
@@ -172,6 +178,8 @@ impl GeoCmdError {
             | GeoCmdError::KindMismatch { .. }
             | GeoCmdError::FrameMismatch { .. }
             | GeoCmdError::FrameInUse { .. }
+            | GeoCmdError::AmbiguousFrame(_)
+            | GeoCmdError::FrameOfAlignment { .. }
             | GeoCmdError::Cycle(_)
             | GeoCmdError::ElementMismatch(_)
             | GeoCmdError::DomainMismatch(_)
@@ -233,6 +241,13 @@ impl fmt::Display for GeoCmdError {
                 refs.iter().try_for_each(|id| write!(f, " {id}"))
             }
             GeoCmdError::UnknownFrame(s) => write!(f, ": {s}"),
+            GeoCmdError::AmbiguousFrame(ids) => {
+                write!(f, ": {} frames have this name; give the ID of one:", ids.len())?;
+                ids.iter().try_for_each(|id| write!(f, " {id}"))
+            }
+            GeoCmdError::FrameOfAlignment { frame, what } => {
+                write!(f, ": the frame {frame} was made by align.create_frame: {what}")
+            }
             GeoCmdError::Cycle(ids) => write!(f, ": cycle of length {}", ids.len()),
             GeoCmdError::NotOrthonormal(s)
             | GeoCmdError::ElementMismatch(s)

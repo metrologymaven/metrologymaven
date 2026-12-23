@@ -1244,6 +1244,8 @@ enum Step {
     Event(Event),
     /// A command of another crate made an element from others ([`crate::depend`]).
     Made(Uuid, Vec<Uuid>),
+    /// `align.create_frame@1` made a frame.
+    Frame(Uuid, document::frames::Aligned),
 }
 
 /// What the commands up to a state say about the project.
@@ -1270,6 +1272,7 @@ impl Folded {
             match step {
                 Step::Event(event) => geometry.apply(&event)?,
                 Step::Made(id, inputs) => document::derive(geometry, id, inputs)?,
+                Step::Frame(id, frame) => document::frames::note(geometry, id, frame),
             }
         }
         distinct(&self.containers, &tree, &geometry)?;
@@ -1335,6 +1338,9 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 out.identified = true;
             } else if PROJECT_OPERATIONS.contains(&kind) {
                 without_metadata(&event)?;
+                if let Some((id, frame)) = crate::inspection::frame_made(event.body())? {
+                    out.geometry.push(Step::Frame(id, frame));
+                }
                 out.operations.push((entry_hash(&hash)?, Arc::new(event)));
             } else if is_geometry_event(kind) {
                 without_metadata(&event)?;
@@ -1570,6 +1576,10 @@ impl Held {
                     }
                 }
                 tree.push(e.clone());
+            } else if PROJECT_OPERATIONS.contains(&kind) {
+                if let Some((id, frame)) = crate::inspection::frame_made(e.body())? {
+                    document::frames::note(Arc::make_mut(&mut self.geometry), id, frame);
+                }
             } else if crate::settings::EVENTS.contains(&kind) {
                 crate::settings::fold(Arc::make_mut(&mut self.settings), kind, e.body())?;
             } else if UNFOLDED_EVENTS.contains(&kind) {

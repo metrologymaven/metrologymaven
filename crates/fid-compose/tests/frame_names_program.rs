@@ -1,0 +1,188 @@
+//! A coordinate system has one name, whichever command made it (`GEO.FRAME.CMD` REQ-007 to REQ-009), with the
+//! real `fid` program.
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+mod computer;
+
+use common::text_at;
+use computer::Computer;
+use fid_canon::CValue;
+
+const WORLD: [&str; 2] = ["--parent", "world"];
+
+fn geo_frame(name: &str, x: &str) -> Vec<String> {
+    let place = format!("{x},0,0");
+    let all = [&["geo", "create-frame", "--name", name][..], &WORLD, &["--translation", &place]].concat();
+    all.into_iter().map(String::from).collect()
+}
+
+fn align_frame(name: &str, x: &str, more: &[&str]) -> Vec<String> {
+    let place = format!("{x},0,0");
+    let all = [&["align", "create-frame", "--name", name, "--mode", "nested", "--translate", &place][..], more];
+    all.concat().into_iter().map(String::from).collect()
+}
+
+fn of(args: &[String]) -> Vec<&str> {
+    args.iter().map(String::as_str).collect()
+}
+
+/// Where the origin of `from` is in the world, in metres.
+fn at(pc: &Computer, from: &str) -> f64 {
+    let answer = pc.run(&["geo", "resolve-transform", "--from", from, "--to", "world"]);
+    let CValue::Obj(o) = answer else { panic!() };
+    let Some(CValue::Arr(t)) = o.get("translation") else { panic!() };
+    let CValue::Num(x) = t[0] else { panic!() };
+    x
+}
+
+fn moved(pc: &Computer, x: &str) -> String {
+    let matrix = format!("1,0,0,{x},0,1,0,0,0,0,1,0,0,0,0,1");
+    let start = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+    let more = ["--direction", "data_to_reference", "--matrix", &matrix];
+    text_at(&pc.run(&[&start[..], &more].concat()), &["alignment"]).unwrap()
+}
+
+#[test]
+fn a_name_is_given_once() {
+    let pc = Computer::with_project("frame-names");
+    pc.run(&of(&geo_frame("FR", "10mm")));
+    let (_, why) = pc.no(&of(&align_frame("fr", "20mm", &[])));
+    assert!(why.contains("frame_name_exists") && why.contains("geo.create_frame"), "{why}");
+    pc.run(&of(&align_frame("Seat", "20mm", &[])));
+    let (_, why) = pc.no(&of(&geo_frame("seat", "10mm")));
+    assert!(why.contains("duplicate frame name"), "{why}");
+    assert_eq!((at(&pc, "FR"), at(&pc, "Seat")), (0.01, 0.02));
+}
+
+#[test]
+fn the_geometry_finds_the_frames_of_the_alignments() {
+    let pc = Computer::with_project("frame-found");
+    let seat = text_at(&pc.run(&of(&align_frame("Seat", "20mm", &[]))), &["id"]).unwrap();
+    pc.run(&of(&align_frame("Inner", "5mm", &["--parent-frame", &seat])));
+    assert_eq!(at(&pc, "Inner"), 0.025);
+    assert_eq!(at(&pc, &seat), 0.02);
+
+    // An element in it, and what measures it there.
+    let points = "0 0 0; 10 0 0; 0 10 0";
+    let points = ["geo", "create-point-set", "--name", "P", "--unit", "mm", "--coordinates", points];
+    // What is moved keeps its name, so the ID says which one.
+    let point_set = text_at(&pc.run(&points), &["element"]).unwrap();
+    let made = pc.run(&["geo", "apply-transform", "--element", &point_set, "--to", "Inner"]);
+    let there = text_at(&made, &["id"]).unwrap();
+    let near = |of: &str, x: &str| {
+        let answer = pc.read(&["geo", "query-knn", of, "--k", "1", "--points", &format!(r#"["{x}",0,0]"#), "--json"]);
+        let from = answer.split(r#""distance_m":"#).nth(1).unwrap();
+        from.split([',', '}']).next().unwrap().parse::<f64>().unwrap()
+    };
+    assert!(near(&point_set, "10mm") < 1e-12);
+    assert!(near(&there, "-15mm") < 1e-12);
+    // The other way, out of that frame.
+    let back = pc.run(&["geo", "apply-transform", "--element", &there, "--to", "world"]);
+    assert!(near(&text_at(&back, &["id"]).unwrap(), "10mm") < 1e-12);
+
+    // One that moves with an alignment.
+    let on = moved(&pc, "100");
+    pc.run(&of(&align_frame("Hung", "1mm", &["--parent-alignment", &on])));
+    assert_eq!(at(&pc, "Hung"), 0.101);
+    let (_, why) = pc.no(&["geo", "apply-transform", "--element", &point_set, "--to", "Hung"]);
+    assert!(why.contains("frame_of_alignment") && why.contains(&on) && why.contains("moves with it"), "{why}");
+
+    let told = pc.read(&["geo", "resolve-transform", "--from", "Hung", "--to", "Seat", "--json"]);
+    assert!(told.contains(&format!(r#""moves_with":[{{"alignment":"{on}","frame":"#)), "{told}");
+    assert!(!pc
+        .read(&["geo", "resolve-transform", "--from", "Inner", "--to", "Seat", "--json"])
+        .contains("moves_with"));
+    // What the refusal says to do instead.
+    assert!(why.contains(&format!("--mode from_alignment --source {on}")), "{why}");
+    let fixed = pc.run(&["align", "create-frame", "--name", "Fixed", "--mode", "from_alignment", "--source", &on]);
+    let fixed = text_at(&fixed, &["id"]).unwrap();
+    pc.run(&of(&align_frame("There", "1mm", &["--parent-frame", &fixed])));
+    assert_eq!(at(&pc, "There"), 0.101);
+    pc.run(&["geo", "apply-transform", "--element", &point_set, "--to", "There"]);
+
+    // What only the frames of the geometry can do.
+    let inside = ["geo", "create-frame", "--name", "X", "--parent", "Seat", "--translation", "1mm,0,0"];
+    let set = ["geo", "set-transform", "--frame", "Seat", "--translation", "1mm,0,0"];
+    for args in [&inside[..], &set, &["geo", "delete-frame", "Seat"]] {
+        let (_, why) = pc.no(args);
+        assert!(why.contains("frame_of_alignment") && why.contains(&seat), "{args:?}: {why}");
+    }
+    let (_, why) = pc.no(&["geo", "resolve-transform", "--from", "Nowhere", "--to", "world"]);
+    assert!(why.contains("unknown_frame"), "{why}");
+
+    // The journal gives the same project again.
+    let replay = pc.read(&["journal", "replay-exact", "--json"]);
+    assert!(!replay.contains("DIVERGENT"), "{replay}");
+}
+
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().is_dir() {
+            copy(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// A project from the time when both commands could give one name.
+#[test]
+fn an_old_project_with_the_name_twice_stays_what_it_was() {
+    let pc = Computer::new("frame-twice");
+    let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/geo/old_project/one_name_twice");
+    let here = pc.base.join("work/p");
+    copy(&old, &here);
+    for empty in ["kernels", "tmp"] {
+        std::fs::create_dir(here.join(empty)).unwrap();
+    }
+    pc.approve(&[("work", "export", &pc.base.join("work"))]);
+    let (own, aligned) = ("01a2a1bc-5945-773c-bc0f-a83d3c3b0cd4", "01a2a1bc-4d19-7e28-abb3-2ed7710b6abe");
+    // First the replay: there the name means the frame that it meant.
+    let replay = pc.read(&["journal", "replay-exact", "--json"]);
+    assert!(!replay.contains("DIVERGENT"), "{replay}");
+    assert!(replay.matches("IDENTICAL").count() >= 3, "{replay}");
+
+    for args in [
+        &["geo", "resolve-transform", "--from", "fr", "--to", "world"][..],
+        &["geo", "apply-transform", "--element", "01a2a1bc-65b5-7fa4-b58b-e50295a3e7d8", "--to", "FR"],
+        &["geo", "delete-frame", "FR"],
+    ] {
+        let (_, why) = pc.no(args);
+        assert!(why.contains("ambiguous_frame") && why.contains(own) && why.contains(aligned), "{args:?}: {why}");
+    }
+    assert_eq!((at(&pc, own), at(&pc, aligned)), (0.01, 0.02));
+    // Neither command gives it a third time.
+    pc.no(&of(&geo_frame("FR", "1mm")));
+    pc.no(&of(&align_frame("FR", "1mm", &[])));
+}
+
+/// A recording that uses a frame by its name: one that it makes itself, and one that was there before, which the
+/// next part would get without a word.
+#[test]
+fn a_recorded_program_knows_whose_frame_it_is() {
+    let pc = Computer::with_project("frame-recorded");
+    let entry = |args: &[&str]| {
+        let (envelope, result) = pc.done(Some("root:work/p"), args);
+        (envelope.journal_entry_hash.unwrap().to_string(), result)
+    };
+    let points = ["geo", "create-point-set", "--name", "P", "--unit", "mm", "--coordinates", "0 0 0; 10 0 0"];
+    entry(&of(&align_frame("Old", "20mm", &[])));
+    let (first, made) = entry(&points);
+    let element = text_at(&made, &["element"]).unwrap();
+    entry(&of(&align_frame("New", "5mm", &[])));
+    let (middle, _) = entry(&["geo", "apply-transform", "--element", &element, "--to", "New"]);
+    let (last, _) = entry(&["geo", "apply-transform", "--element", &element, "--to", "old"]);
+
+    let made = pc.run(&["program", "from-journal", "--from", &first, "--to", &middle]);
+    let program = text_at(&made, &["program_id"]).unwrap();
+    let shown = pc.read(&["program", "show", "--program", &program, "--json"]);
+    assert!(shown.contains("New") && !shown.contains("foreign_element"), "{shown}");
+
+    let (_, why) = pc.no(&["program", "from-journal", "--from", &first, "--to", &last]);
+    assert!(why.contains("old"), "{why}");
+    pc.run(&["program", "from-journal", "--from", &first, "--to", &last, "--shared", "old"]);
+}

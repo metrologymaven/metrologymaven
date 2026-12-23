@@ -1156,6 +1156,30 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("scale", scale_schema()),
                 ("to", uuid_schema()),
                 (
+                    "moves_with",
+                    obj([
+                        ("type", text("array")),
+                        (
+                            "items",
+                            obj([
+                                ("type", text("object")),
+                                ("additionalProperties", CValue::Bool(false)),
+                                ("required", strs(&["alignment", "frame"])),
+                                ("properties", obj([("alignment", uuid_schema()), ("frame", uuid_schema())])),
+                            ]),
+                        ),
+                        ("description", text("The frames of the two that hang on an alignment, and so move when that one changes: this answer is their place now. Left out if none does.")),
+                    ]),
+                ),
+                (
+                    "warnings",
+                    obj([
+                        ("type", text("array")),
+                        ("items", obj([("type", text("string"))])),
+                        ("description", text("What is doubtful about the alignment that a frame hangs on. Left out if nothing is.")),
+                    ]),
+                ),
+                (
                     "to_metres_per_unit",
                     obj([
                         ("type", text("string")),

@@ -140,6 +140,20 @@ impl Elements {
         self.tree.as_ref().ok_or_else(|| broken("no element tree"))?(view)
     }
 
+    /// Refuses the name of a frame that `geo.create_frame@1` made: a coordinate system has one name in the project.
+    pub(super) fn no_frame_of_the_geometry(&self, view: &dyn StateView, name: &str) -> Result<(), BusError> {
+        match self.geometry.snapshot(view)?.frames.find_by_name(name) {
+            Some(id) => Err(BusError::Precondition(
+                PreconditionReason::False,
+                Detail::new(&format!(
+                    "frame_name_exists: the frame {}, which geo.create_frame made, has this name",
+                    Uuid::from_bytes(id.to_bytes())
+                )),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// The digest of what an element is now, `None` when it is gone from the active stage.
     pub(super) fn digest(&self, view: &dyn StateView, id: &Uuid, host: &Sources) -> Option<Digest> {
         let tree = self.tree(view).ok()?;

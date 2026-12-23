@@ -157,7 +157,7 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     crate::scan::chunks(set, parts)?;
     fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
     fid_geo_cmd::nurbs_cmds::register(set)?;
-    fid_geo_cmd::document::register(set, &parts.ids, &parts.geometry, crate::geometry::decode)?;
+    fid_geo_cmd::document::register(set, &parts.ids, &crate::inspection::frames(parts), crate::geometry::decode)?;
     fid_geo_cmd::geometry::bus::register(set, parts.namespace, &parts.ids, &parts.branch, Arc::clone(&parts.geometry))
 }
 

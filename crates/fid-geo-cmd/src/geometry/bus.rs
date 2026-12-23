@@ -85,6 +85,8 @@ pub struct GeometryState {
     /// Frames of this geometry snapshot. The host supplies them at open
     /// together with the referenced elements and verified CAD sources.
     pub frames: fid_geo_frame::FrameTree,
+    /// The frames that `align.create_frame@1` made ([`crate::document::frames`]).
+    pub aligned: BTreeMap<Uuid, crate::document::frames::Aligned>,
     pub tree: BTreeMap<Uuid, TreeEntry>,
     /// The frame of every element that `geo.apply_transform@1` made.
     pub placed: BTreeMap<Uuid, fid_geo_types::FrameRef>,
@@ -115,6 +117,7 @@ impl GeometryState {
             entities: BTreeMap::new(),
             loaded: BTreeMap::new(),
             frames: fid_geo_frame::FrameTree::new(),
+            aligned: BTreeMap::new(),
             tree: BTreeMap::new(),
             placed: BTreeMap::new(),
             edges: EdgeIndex::new(),
@@ -209,6 +212,21 @@ impl GeometryState {
 /// A host cannot be used by the handler to publish speculative work.
 pub trait GeometryHost: Send + Sync {
     fn snapshot(&self, view: &dyn StateView) -> Result<Arc<GeometryState>, BusError>;
+
+    /// Where a frame that hangs on an alignment is now, in the world. Refused when that alignment does not hold.
+    fn aligned_pose(
+        &self,
+        _: &dyn StateView,
+        _: &HandlerCtx,
+        frame: &Uuid,
+    ) -> Result<crate::document::frames::Now, HandlerError> {
+        Err(invariant(format!("this host does not know where the frame {frame} is")).into())
+    }
+
+    /// Whether this is a replay of recorded calls, where a name means what it meant then.
+    fn replays(&self) -> bool {
+        false
+    }
 }
 
 impl GeometryHost for GeometryState {
