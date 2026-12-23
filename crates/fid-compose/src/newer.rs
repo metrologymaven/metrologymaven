@@ -1,22 +1,31 @@
 //! Whether a project cannot be read because a newer version of the program wrote in it
 //! (`CORE.JRN.ENTRY` REQ-022).
 
-use fid_bus::error::{BusError, Detail, PreconditionReason};
+use crate::compose::RECORD_STREAM;
+use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_canon::{parse_with_limits, MAX_DEPTH};
+use fid_journal::verify::damage_beside_newer;
 use fid_journal::{verify_header_value, EntryError, MAX_HEADER_BYTES};
 use fid_store::Store;
 
 /// What to say of `e`, which came up while the project in `store` was read. What a newer program wrote can
 /// fail in many ways, as with an event that nobody knows here, before its header is looked at. Only such a
-/// failure costs this second look, which reads each header once at most.
+/// failure costs this second look, which reads each header once at most. If there is an entry of a newer
+/// program, then the journal is checked up to it: what is damaged before it is named and not hidden by it.
 pub(crate) fn or(store: &Store, e: BusError) -> BusError {
-    if !matches!(e, BusError::Internal(..)) {
+    if !matches!(e, BusError::Internal(..) | BusError::Precondition(PreconditionReason::False, _)) {
         return e;
     }
-    match said(store) {
-        Some(newer) => BusError::Precondition(PreconditionReason::False, Detail::new(&newer)),
-        None => e,
-    }
+    about(store).unwrap_or(e)
+}
+
+/// What to say of the project in `store` if a newer version of the program wrote in it.
+pub(crate) fn about(store: &Store) -> Option<BusError> {
+    let newer = said(store)?;
+    Some(match damage_beside_newer(store, RECORD_STREAM) {
+        None => BusError::Precondition(PreconditionReason::False, Detail::new(&newer)),
+        Some(both) => BusError::Internal(InternalReason::InvariantViolated, Detail::new(&both)),
+    })
 }
 
 /// What to say of the last entry that a newer version of the program wrote, if there is one.

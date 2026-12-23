@@ -634,6 +634,70 @@ fn says_newer(report: &CValue) {
     }
 }
 
+/// JRN.CHAIN.VERIFY REQ-011, REQ-012: an entry of a newer program hides no damage before it, and nobody
+/// is told that a newer program would help.
+#[test]
+fn a_newer_entry_hides_no_damage() {
+    let base = lab("replay-life-newer-damage");
+    let (dir, headers) = two_entries(&base);
+    let last = append_as(&dir, &headers[0], As::Same, "main", 3, &at(&headers[1], &["hash"]));
+    append_as(&dir, &headers[1], As::NewerEvent, "main", 4, &last);
+    // The database refuses such a change of an entry, and whoever does it all the same goes round that.
+    let (location, lock) = fid_store::ProjectLocation::open(&dir, OpenMode::Write).unwrap();
+    let db = fid_store::schema::open_write(&location, &lock.unwrap()).unwrap();
+    let trigger = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entries'";
+    let triggers: Vec<(String, String)> = db
+        .connection()
+        .prepare(trigger)
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for (name, _) in &triggers {
+        db.connection().execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
+    }
+    db.connection().execute_batch("UPDATE entries SET header = CAST('{}' AS BLOB) WHERE seq = 1").unwrap();
+    for (_, sql) in &triggers {
+        db.connection().execute_batch(sql).unwrap();
+    }
+    drop(db);
+    for said in refusals(&base) {
+        assert!(said.contains("sequence 1") || said.contains("entry 1"), "{said}");
+        assert!(!said.contains("update the program"), "that would not help: {said}");
+    }
+    let report = worker(&dir, &base.join("fid-replay-0"), &[]).unwrap();
+    assert_eq!(at(&report, &["journal", "state"]), "damaged", "{report:?}");
+    assert_eq!(at(&report, &["journal", "seq"]), "1", "{report:?}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// JRN.CHAIN.VERIFY REQ-012: everybody can compute a hash, so an entry with a higher version and its own hash
+/// is damage where the entry before or after it does not fit.
+#[test]
+fn a_forged_version_is_damage() {
+    for before in [true, false] {
+        let base = lab(&format!("replay-life-forged-{before}"));
+        let (dir, headers) = two_entries(&base);
+        let hash = |h: &CValue| at(h, &["hash"]);
+        if before {
+            append_as(&dir, &headers[0], As::Newer, "main", 3, &hash(&headers[0]));
+        } else {
+            append_as(&dir, &headers[0], As::Newer, "main", 3, &hash(&headers[1]));
+            append_as(&dir, &headers[0], As::Same, "main", 4, &hash(&headers[1]));
+        }
+        let mut said = refusals(&base);
+        assert!(said.iter().all(|s| s.contains("sequence 3") || s.contains("entry 3")), "{said:?}");
+        assert!(!format!("{said:?}").contains("update the program"), "{said:?}");
+        let report = worker(&dir, &base.join("fid-replay-0"), &[]).unwrap();
+        assert_eq!(at(&report, &["journal", "state"]), "damaged", "{report:?}");
+        assert_eq!(at(&report, &["journal", "seq"]), "3", "{report:?}");
+        said.push(at(&report, &["journal", "reason"]));
+        assert!(said.last().unwrap().contains("broken"), "{said:?}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
 /// CORE.JRN.ENTRY REQ-022: a changed version number is damage and not a newer program.
 #[test]
 fn a_changed_version_number_is_damage() {

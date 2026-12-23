@@ -35,7 +35,9 @@
 //!   4. header bytes not exactly their RFC 8785 form: `hash/non_canonical`;
 //!   5. not an object, or `hash` missing or not a digest: `hash/schema`;
 //!   6. SHA-256 of the canonical header without `hash` != `hash`: `hash/hash_mismatch`;
-//!   7. `schema_version` is not the number 1, 2, 3, 4 or 5: `hash/unknown_version`;
+//!   7. `schema_version` is not the number 1, 2, 3, 4 or 5: `hash/unknown_version`. A higher one is
+//!      damage all the same where the entry does not follow from the one before it, or the one after
+//!      it not from the entry (`link/broken`), or its `hash` column is another (`hash/column_mismatch`);
 //!   8. the entry schema ([`crate::validate_header_value`]) fails: `hash/schema`;
 //!   9. `hash` column != header hash: `hash/column_mismatch`;
 //!   10. header `seq` != column `seq`: `sequence/header_seq`;
@@ -104,7 +106,9 @@
 pub(crate) mod store;
 
 #[cfg(feature = "store")]
-pub use store::{command_defs, list_store, verify_store, verify_store_with, LIST_ENTRIES, VERIFY_CHAIN};
+pub use store::{
+    command_defs, damage_beside_newer, list_store, verify_store, verify_store_with, LIST_ENTRIES, VERIFY_CHAIN,
+};
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
@@ -691,6 +695,13 @@ struct Found {
     detail: String,
 }
 
+impl Found {
+    /// Whether [`Failure::newer`] of it says something.
+    fn newer(&self) -> bool {
+        self.reason == "unknown_version" && self.detail.starts_with(crate::entry::NEWER_SAYS)
+    }
+}
+
 fn found(kind: FailureKind, reason: &'static str, detail: impl Into<String>) -> Found {
     Found { kind, reason, checkpoint: None, detail: detail.into() }
 }
@@ -824,6 +835,26 @@ fn check_row(row: &StoredEntry, seq: u64, stream: &str) -> Result<(Obj, Digest),
     Ok((o, hash))
 }
 
+/// What does not verify in `row`, where [`check_row`] found `f`. An entry of a newer version of the program is
+/// known by nothing but its own hash, which everybody can compute. So its place in the chain counts as well:
+/// one that does not follow the entry before it, whose hash is `prev`, is damage (REQ-011).
+fn placed(f: Found, row: &StoredEntry, prev: &Digest) -> Found {
+    if !f.newer() {
+        return f;
+    }
+    let header = parse_with_limits(&row.header, MAX_HEADER_BYTES, MAX_DEPTH);
+    let Ok(CValue::Obj(o)) = header else { return f };
+    let column = parse_digest(&row.hash);
+    if column.is_none() || column != parse_digest(header_text(&o, "hash")) {
+        return found(FailureKind::Hash, "column_mismatch", "hash column differs from the header hash");
+    }
+    let named = parse_digest(header_text(&o, "prev"));
+    if named != Some(*prev) || row.prev_hash.as_deref().and_then(parse_digest) != named {
+        return found(FailureKind::Link, "broken", format!("prev is not {}", digest_str(prev)));
+    }
+    f
+}
+
 /// Steps 1 to 14 on one row at position `p` of `stream` whose predecessor hashes to `prev`
 /// (the zero digest at sequence 1), for readers that use headers only (module `diff`): the
 /// same checks and the same located failures as [`verify_rows`], without the blob steps.
@@ -842,7 +873,7 @@ pub(crate) fn check_linked(row: &StoredEntry, p: u64, stream: &str, prev: &Diges
         let reason = if col.is_some_and(|c| c > p) { "gap" } else { "reorder" };
         return Err(at(found(FailureKind::Sequence, reason, format!("stored sequence {}", row.seq))));
     }
-    let (o, hash) = check_row(row, p, stream).map_err(at)?;
+    let (o, hash) = check_row(row, p, stream).map_err(|f| at(placed(f, row, prev)))?;
     let header_prev = parse_digest(header_text(&o, "prev"));
     if header_prev != Some(*prev) {
         let reason = if p == FIRST_SEQ { "genesis" } else { "broken" };
@@ -1206,7 +1237,8 @@ where
     let mut prev = start.prev;
     let mut walked: u64 = 0;
     let mut seen_blobs: BTreeSet<[u8; 32]> = BTreeSet::new();
-    for row in rows {
+    let mut rows = rows.into_iter();
+    while let Some(row) = rows.next() {
         if cancelled(opts) {
             return Err(ReadError::Cancelled);
         }
@@ -1235,6 +1267,16 @@ where
         let (o, hash) = match check_row(&row, p, stream) {
             Ok(x) => x,
             Err(f) => {
+                let mut f = placed(f, &row, &prev);
+                if f.newer() {
+                    // The entry after it names it, unless somebody has changed it.
+                    if let Some(next) = rows.next().transpose()? {
+                        if next.prev_hash.as_deref() != Some(row.hash.as_str()) {
+                            let detail = "the entry after it does not follow from it";
+                            f = found(FailureKind::Link, "broken", detail);
+                        }
+                    }
+                }
                 fail(&mut report, Some(p), f);
                 return Ok(report);
             }

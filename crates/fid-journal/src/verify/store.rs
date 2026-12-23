@@ -275,6 +275,17 @@ pub fn verify_store_with(
         .map_err(|e| storage("verify", e))?
 }
 
+/// What to say of the journal in `store`, which has an entry of a newer version of the program, if something is
+/// damaged as well or could not be checked: that entry must hide neither (REQ-012). `None` if everything up to
+/// it is sound.
+pub fn damage_beside_newer(store: &Store, stream: &str) -> Option<String> {
+    let damage = match verify_store(store, stream, &VerifyOptions::default()) {
+        Ok(report) => format!("the project is damaged: {}", report.failure.filter(|f| f.newer().is_none())?),
+        Err(why) => format!("the project could not be checked for damage: {why}"),
+    };
+    Some(format!("{damage}. Besides, an entry of it claims to be of a newer version of the program"))
+}
+
 /// One page of `journal.list_entries@1` over `stream` in `store` (module documentation;
 /// [`super::list_rows`]).
 pub fn list_store(store: &Store, stream: &str, q: &ListQuery) -> Result<ListPage, ReadError> {

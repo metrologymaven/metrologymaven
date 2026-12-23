@@ -1066,7 +1066,12 @@ impl OpenedProject {
         path: &Path,
     ) -> Result<OpenedProject, crate::HostError> {
         let id = location.folder_id().map_err(|e| crate::HostError::from_store(&e))?;
-        let journal = Journal::open(location, lock, RECORD_STREAM).map_err(|e| crate::HostError::from_journal(&e))?;
+        let journal = Journal::open(location, lock, RECORD_STREAM).map_err(|e| {
+            let newer = matches!(e, fid_journal::JournalError::Newer(_));
+            let store = newer.then(|| Store::open(path, OpenMode::Read).ok()).flatten();
+            let about = store.and_then(|store| crate::newer::about(&store));
+            about.map_or_else(|| crate::HostError::from_journal(&e), |e| crate::HostError::bus(&e))
+        })?;
         let lock_warnings = journal.lock_warnings().to_vec();
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
         // Commands ask for the head of their own branch only. A cache row that is wrong for a branch nobody

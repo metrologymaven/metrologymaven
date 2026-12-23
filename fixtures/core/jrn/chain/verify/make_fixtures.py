@@ -46,7 +46,10 @@ Then the entries in sequence order, position p = 1, 2, ... For each row:
  5. not an object, or `hash` missing or not a digest: `hash`/`schema`.
  6. SHA-256 of the canonical header without `hash` != header.hash: `hash`/`hash_mismatch`.
  7. schema_version is not the number 1, 2, 3, 4 or 5: `hash`/`unknown_version` (version 2, CORE.JRN.ENTRY
-    REQ-013..015, adds `agent_coedited` and `command.event_sources`).
+    REQ-013..015, adds `agent_coedited` and `command.event_sources`). A whole number above them is of a
+    newer program only where the entry has its place (VERIFY REQ-012). Else: hash column != header.hash is
+    `hash`/`column_mismatch`; header.prev != the hash of the entry before, prev_hash column != header.prev,
+    or prev_hash column of the entry after != header.hash is `link`/`broken`.
  8. header fails the entry schema: `hash`/`schema`.
  9. hash column != header.hash: `hash`/`column_mismatch`.
 10. header.seq != column seq: `sequence`/`header_seq`.
@@ -717,6 +720,19 @@ def check_row(r, p, stream):
     return h
 
 
+def of_newer_program(r):
+    """Whether steps 2 to 6 hold for row r and its version is a whole number above those known."""
+    try:
+        h = strict_parse(r["header"], MAX_HEADER)
+    except Malformed:
+        return False
+    if len(r["header"]) > MAX_HEADER or not is_canonical(r["header"], h) or not isinstance(h, dict):
+        return False
+    bare = {k: v for k, v in h.items() if k != "hash"}
+    sv = h.get("schema_version")
+    return h.get("hash") == sha(cbytes(bare)) and type(sv) in (int, float) and sv > 5 and sv == int(sv)
+
+
 def walk(m, stream, first, prev, trusted):
     cps = []
     for c in sorted(m["checkpoints"], key=lambda c: c["id"]):
@@ -733,6 +749,13 @@ def walk(m, stream, first, prev, trusted):
             raise Fail(p, "sequence", "extended")
         if r["seq"] != p:
             raise Fail(p, "sequence", "gap" if r["seq"] > p else "reorder")
+        if of_newer_program(r):
+            n = strict_parse(r["header"], MAX_HEADER)
+            after = [x["prev_hash"] for x in rows if x["seq"] > p][:1]
+            if r["hash"] != n["hash"]:
+                raise Fail(p, "hash", "column_mismatch")
+            if n.get("prev") != prev or r["prev_hash"] != prev or after not in ([], [n["hash"]]):
+                raise Fail(p, "link", "broken")
         h = check_row(r, p, stream)
         if h["prev"] != prev:
             raise Fail(p, "link", "genesis" if p == 1 else "broken")
@@ -939,6 +962,21 @@ def cases(good):
         h = rehash(h)
         add(name, [{"op": "set_header", "seq": 77, "header": canon(h)},
                    {"op": "set_column", "seq": 77, "column": "hash", "value": h["hash"]}])
+    # Of a newer program (REQ-012): the last entry, and the same where it does not follow from entry 499 or its
+    # column names another hash.
+    for name, edit, column in [
+        ("newer_last", lambda h: None, None),
+        ("newer_unknown_member", lambda h: h.__setitem__("later", "x"), None),
+        ("newer_not_linked", lambda h: h.__setitem__("prev", sha(b"another entry")), None),
+        ("newer_other_column", lambda h: None, sha(b"another entry")),
+    ]:
+        h = header_of(good, 500)
+        h["schema_version"] = 6
+        edit(h)
+        h = rehash(h)
+        add(name, [{"op": "set_header", "seq": 500, "header": canon(h)},
+                   {"op": "set_column", "seq": 500, "column": "prev_hash", "value": h["prev"]},
+                   {"op": "set_column", "seq": 500, "column": "hash", "value": column or h["hash"]}])
     # Versions 4 and 5, each well formed and not. After the well-formed v4 the next entry
     # links to another hash; that v5 commits to a replay record that its payload does not hold.
     def v4(h, profile=sha(b"lean")):

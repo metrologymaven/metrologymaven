@@ -24,7 +24,9 @@ use fid_journal::entry::{
     parse_digest, session_start, AiAssistance, CommandDraft, DraftBody, EntryDraft, EntryTime, Field, Manifests,
     OsSalts, OutputDigest, PrincipalDraft, RecordedSalts, SaltSource, SessionInfo, GENESIS_PREV,
 };
-use fid_journal::verify::{verify_store, verify_store_with, CancelFlag, VerifyOptions, VerifyReport, Walked};
+use fid_journal::verify::{
+    damage_beside_newer, verify_store, verify_store_with, CancelFlag, VerifyOptions, VerifyReport, Walked,
+};
 use fid_project::container::ID_PATTERN;
 use fid_project::id::{uuid_v7, ObservationSource};
 use fid_project::lifecycle::{
@@ -690,7 +692,13 @@ pub fn read_store_identity(store: &Store) -> Result<Identity, BusError> {
         entries.push(JournalEntry { header, payload, promoted_from });
     }
 
-    read_identity(entries, StoreRecordBlobs(blobs)).map_err(|e| identity_bus_error(&e))
+    read_identity(entries, StoreRecordBlobs(blobs)).map_err(|e| {
+        let newer = e.refusal == Refusal::Newer;
+        match newer.then(|| damage_beside_newer(store, RECORD_STREAM)).flatten() {
+            Some(damage) => BusError::Internal(InternalReason::InvariantViolated, d(damage)),
+            None => identity_bus_error(&e),
+        }
+    })
 }
 
 fn read_branches_and_head(store: &Store) -> Result<(Vec<String>, CanonDigest), BusError> {
