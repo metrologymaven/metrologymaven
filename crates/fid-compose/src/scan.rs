@@ -320,7 +320,9 @@ const REPORTS: &str = "2026-12-23.20";
 /// can differ although nothing is damaged.
 fn same_result(body: &V, result: &V) -> Result<(), HandlerError> {
     let outputs = member(body, "project_outputs").is_none_or(|saved| saved == &output_rows(result));
-    if outputs && member(body, "result_digest") == Some(&digest(result)?) {
+    // Of the same elements another version can say more or less.
+    let said = string(body, "reports").ok() != Some(REPORTS) || member(body, "result_digest") == Some(&digest(result)?);
+    if outputs && said {
         return Ok(());
     }
     Err(differs(body))
@@ -331,8 +333,8 @@ fn differs(body: &V) -> HandlerError {
         return mismatch();
     }
     refused(
-        "scan.earlier_version: an earlier development version computed it and reported it differently; the project is \
-         not damaged",
+        "scan.earlier_version: an earlier version of the program computed it, and this one computes something else; the \
+         project is not damaged",
     )
 }
 
@@ -618,9 +620,24 @@ impl Projection<'_> {
         }
         let params = member(body, "params").ok_or_else(mismatch)?;
         let result = self.apply(command, params, false, member(body, "manifest"))?;
-        same_result(body, &result)?;
+        if !self.first_labels(body) {
+            same_result(body, &result)?;
+        }
         self.keep_unjudged(&result);
         Ok(())
+    }
+
+    /// Whether the event made labels in the form of an earlier version; then they are what it recorded.
+    fn first_labels(&mut self, body: &V) -> bool {
+        if string(body, "reports").ok() == Some(REPORTS) {
+            return false;
+        }
+        let Some(V::Arr(rows)) = member(body, "project_outputs").filter(|v| *v != &V::Arr(Vec::new())) else {
+            return false;
+        };
+        let one = |row: &V| Some((id(row, "element").ok()?, Digest::parse(string(row, "digest").ok()?).ok()?));
+        let rows: Vec<_> = rows.iter().map(one).collect();
+        rows.into_iter().all(|row| row.is_some_and(|(i, digest)| self.project.as_first_recorded(i, digest)))
     }
 
     /// Computes the recorded scan commands again, with `call` those that it depends on. One that does not give
@@ -1318,8 +1335,12 @@ mod tests {
         };
         for reports in [None, Some("2026-01-01"), Some(REPORTS)] {
             assert!(same_result(&event(reports), &result(1.)).is_ok());
-            let refusal = format!("{:?}", same_result(&event(reports), &result(2.)).unwrap_err());
             let earlier = reports != Some(REPORTS);
+            // It may say more of the same elements, but not give others.
+            assert_eq!(same_result(&event(reports), &result(2.)).is_ok(), earlier);
+            let made = obj([("element", text("x")), ("digest", text("y"))]);
+            let other = obj([("outputs", V::Arr(vec![made])), ("report", obj([]))]);
+            let refusal = format!("{:?}", same_result(&event(reports), &other).unwrap_err());
             assert_eq!(refusal.contains("scan.earlier_version"), earlier, "{refusal}");
             assert_eq!(refusal.contains("not damaged"), earlier);
             assert_eq!(refusal.contains("scan.replay_mismatch"), !earlier);

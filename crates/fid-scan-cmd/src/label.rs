@@ -238,6 +238,32 @@ impl Project {
             judged: point.filter(|_| !stale).and_then(Judged::of),
         })
     }
+    /// Takes the label `id`, which was computed again, back to the form that it had until 2026-12-22, when that is what
+    /// was `recorded`: it stood at the place that was typed, and did not say how far that is from the point that was
+    /// read. Whether it did.
+    pub fn as_first_recorded(&mut self, id: Uuid, recorded: Digest) -> bool {
+        let Some(Element::Record(r)) = self.elements.get(&id).filter(|_| self.label(id).is_some()) else {
+            return false;
+        };
+        let mut value = r.value.clone();
+        let CValue::Obj(o) = &mut value else { return false };
+        let (asked, distance) = (o.remove("asked_at_m"), o.remove("asked_distance_m"));
+        if distance.is_none() {
+            return false;
+        }
+        if let Some(at @ CValue::Arr(_)) = asked {
+            o.insert("anchor".into(), at);
+        }
+        let Ok(first) = Record::element("label", r.source, value) else { return false };
+        if first.digest() != recorded {
+            return false;
+        }
+        self.elements.insert(id, first);
+        for (_, digest) in self.journal.iter_mut().flat_map(|e| &mut e.outputs).filter(|o| o.0 == id) {
+            *digest = recorded;
+        }
+        true
+    }
     /// Every label with its ID, in the order of the IDs.
     pub fn labels(&self) -> impl Iterator<Item = (Uuid, Label)> + '_ {
         self.elements.keys().filter_map(|id| Some((*id, self.label(*id)?)))
