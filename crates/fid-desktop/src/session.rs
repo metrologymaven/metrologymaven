@@ -345,7 +345,7 @@ pub struct Session {
     dock: DockHost,
     theme: ThemeRuntime,
     text: Arc<CatalogUiText>,
-    tree: Arc<Mutex<ElementTree>>,
+    pub(crate) tree: Arc<Mutex<ElementTree>>,
     results: Arc<Mutex<ResultsPanel>>,
     problems: Arc<Mutex<ProblemsPanel>>,
     /// What is said about the last action.
@@ -353,7 +353,7 @@ pub struct Session {
     notice_floats: bool,
     status: Arc<Mutex<StatusBar>>,
     chrome: Arc<Mutex<ViewportChrome>>,
-    frame: Option<Arc<DisplayFrame>>,
+    pub(crate) frame: Option<Arc<DisplayFrame>>,
     /// An alignment that was just made, until its result is told.
     fitted: Option<Uuid>,
     /// Where the picture moves each scan.
@@ -814,7 +814,12 @@ impl Session {
         let Some(rows) = &self.listed else { return };
         let (rows, labels) = self.with_view(rows.clone());
         let replaced = self.frame.as_ref().map(|f| fits::replaced(&f.fits, &f.made)).unwrap_or_default();
-        let behind = self.frame.as_ref().map(|f| fits::behind(f)).unwrap_or_default();
+        let has_shape = |kind: &str| {
+            matches!(kind, "scan.mesh" | "scan.cloud" | "scan.cad" | "element.point_set") || kind.starts_with("geo.")
+        };
+        let parts = rows.iter().filter(|r| has_shape(&r.kind)).filter_map(|r| Uuid::parse(&r.entity_id).ok());
+        let parts: Vec<Uuid> = parts.collect();
+        let behind = self.frame.as_ref().map(|f| fits::behind(f, &parts)).unwrap_or_default();
         let facts = fid_shell::RailFacts { replaced, behind };
         lock(&self.rail).update_with(&rows, &facts);
         let replaced = facts.replaced;
@@ -957,6 +962,7 @@ impl Session {
     /// read alike, the groups of the scan come before it, and then the coloured element after it. A coloured
     /// scan that another one keeps from being shown counts too: only one of the two is ever in the view.
     fn name_keys(&self) {
+        self.list_compared();
         let tree = lock(&self.tree);
         let keys = &mut lock(&self.chrome).keys;
         // The scan, the groups above it from the outside in, and the element itself.
@@ -2924,6 +2930,15 @@ impl Session {
             Err(e) => self.fail(e.code(), &e.to_string()),
         }
         Ok(())
+    }
+
+    /// Selects an element, and shows it where it is not in the view.
+    pub(crate) fn show_element(&mut self, id: &str) {
+        let is_shown = lock(&self.tree).row(id).is_none_or(|r| r.visible);
+        let shown = if is_shown { Ok(()) } else { self.press_tree(id, true, SelectMode::Replace) };
+        if let Err(e) = shown.and_then(|()| self.press_tree(id, false, SelectMode::Replace)) {
+            self.fail(e.code(), &e.to_string());
+        }
     }
 
     /// Hides everything in a group, or shows all of it, with what colours keep back.

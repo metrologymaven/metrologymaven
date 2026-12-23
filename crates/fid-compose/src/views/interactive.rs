@@ -339,6 +339,7 @@ impl Interactive {
         }
         colours.files = origin::files(state, self.namespace)?;
         colours.reports = crate::inspection::list_reports(state)?;
+        colours.saved = origin::saved_report(state);
         points::read(state, self.namespace, ctx, &mut elements)?;
         points::read_imported(state, self.namespace, ctx, &mut elements, &self.imported)?;
         let document = document::Document::read(state, self.namespace, ctx, &elements, views)?;
@@ -424,6 +425,7 @@ impl Interactive {
                 files,
                 reports,
                 facings,
+                saved: mapped.saved,
             },
         ))
     }

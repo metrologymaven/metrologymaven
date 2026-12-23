@@ -27,12 +27,16 @@ pub(crate) fn replaced(fits: &[Fit], made: &[Made]) -> BTreeSet<String> {
     fits.iter().enumerate().filter(is_old).map(|(_, f)| f.id.to_string()).collect()
 }
 
-/// What keeps the steps of the fit and of the comparison from being done although there is one of each. A scan that was
-/// moved roughly after its last fit is not fitted any more. A comparison is to do for a fitted scan without any, and out
-/// of date for one whose comparisons are all older than its place, or were made with a fit that has changed.
-pub(crate) fn behind(frame: &DisplayFrame) -> BTreeMap<String, StepState> {
+/// What keeps the steps of the bar from being done although there is something of each. Every part that was brought in
+/// counts, by what it began as: with one alone there is nothing to compare; one that is no target is a scan, which has
+/// to be fitted, and compared after its last fit. A scan that was moved roughly after its last fit is not fitted any
+/// more, and one that was compared as it lies needs no fit. A report is done when it is in a file, and out of date after
+/// a later comparison. `parts` are the elements of the project that have a surface or points.
+pub(crate) fn behind(frame: &DisplayFrame, parts: &[Uuid]) -> BTreeMap<String, StepState> {
     let from = beginnings(&frame.made);
     let start = |id: Uuid| from.get(&id).copied().unwrap_or(id);
+    let of = |id: &Uuid| start(*id);
+    let roots: BTreeSet<Uuid> = parts.iter().map(of).collect();
     // The last fit of each scan, and what moved it last.
     let mut last: BTreeMap<Uuid, (Option<&Fit>, &Fit)> = BTreeMap::new();
     let mut fits: Vec<&Fit> = frame.fits.iter().filter(|f| f.is_usable()).collect();
@@ -44,16 +48,23 @@ pub(crate) fn behind(frame: &DisplayFrame) -> BTreeMap<String, StepState> {
             known.1 = fit;
         }
     }
-    let state = |(scan, (fitted, fit)): (&Uuid, &(Option<&Fit>, &Fit))| {
-        (*fitted)?;
-        let is_of = |m: &&Made| {
-            m.kind == "scan.field"
-                && m.command.starts_with("compare.")
-                && m.from.first().is_some_and(|id| start(*id) == *scan)
+    let compared = || frame.made.iter().filter(|m| m.kind == "scan.field" && m.command.starts_with("compare."));
+    let is_of = |m: &Made, scan: &Uuid| m.from.first().map(of).as_ref() == Some(scan);
+    let measured: BTreeSet<Uuid> = compared().filter_map(|m| m.from.first().map(of)).collect();
+    let targets = frame.fits.iter().filter(|f| f.is_usable()).filter_map(|f| f.reference.as_ref());
+    let targets: BTreeSet<Uuid> = targets.chain(compared().filter_map(|m| m.from.get(1))).map(of).collect();
+    // A part that was a target only is no scan; without any target nobody knows yet which is which.
+    let is_scan = |id: &Uuid| last.contains_key(id) || measured.contains(id) || !targets.contains(id);
+    let scans: Vec<&Uuid> = roots.iter().filter(|id| !targets.is_empty() && is_scan(id)).collect();
+
+    let compare = scans.iter().filter_map(|scan| {
+        let Some((fitted, fit)) = last.get(scan) else {
+            return (!measured.contains(scan)).then_some(StepState::Todo);
         };
+        (*fitted)?;
         let is_later = |m: &Made| frame.fields.iter().any(|f| f.field == m.element && f.at > fit.at);
         let mut any = false;
-        for m in frame.made.iter().filter(is_of) {
+        for m in compared().filter(|m| is_of(m, scan)) {
             any = true;
             let applied = m.alignment.as_ref();
             let took_it = applied.is_some_and(|a| a.id == fit.id.to_string());
@@ -62,10 +73,19 @@ pub(crate) fn behind(frame: &DisplayFrame) -> BTreeMap<String, StepState> {
             }
         }
         Some(if any { StepState::Outdated } else { StepState::Todo })
-    };
-    let compare = last.iter().filter_map(state).max().map(|state| ("compare".to_string(), state));
+    });
+    let compare = compare.max();
     let moved = last.values().any(|(fitted, fit)| fitted.is_some() && fit.coarse);
-    compare.into_iter().chain(moved.then(|| ("fit".to_string(), StepState::Outdated))).collect()
+    let unfitted = scans.iter().any(|scan| !last.contains_key(scan) && !measured.contains(scan));
+    let fit = if moved { Some(StepState::Outdated) } else { unfitted.then_some(StepState::Todo) };
+    let alone = (roots.len() == 1).then_some(StepState::Todo);
+    let newest = frame.fields.iter().map(|f| f.at).max();
+    let report = match frame.saved {
+        None => Some(StepState::Todo),
+        Some(saved) => newest.filter(|at| *at > saved).map(|_| StepState::Outdated),
+    };
+    let steps = [("import", alone), ("surface", alone), ("fit", fit), ("compare", compare), ("report", report)];
+    steps.into_iter().filter_map(|(step, state)| Some((step.to_string(), state?))).collect()
 }
 
 /// The alignments that a form can offer.

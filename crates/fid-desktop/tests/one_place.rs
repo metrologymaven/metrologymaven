@@ -355,10 +355,11 @@ fn a_comparison_is_not_done_while_a_fitted_scan_has_none() {
     let by = fit(session, &a, &block);
     assert_eq!(step(session), (Todo, false));
     compare(session, &a, &block, &by);
-    assert_eq!(step(session), (Done, false));
-    // Another scan is fitted: there is a comparison, and this one has none.
+    // The other scan has neither a fit nor a comparison, and the bar says so of both.
+    let of_fit = |session: &Session| session.rail().statuses().get(2).map(|s| (s.state, s.partly)).unwrap();
+    assert_eq!((of_fit(session), step(session)), ((Todo, true), (Todo, true)));
     let by = fit(session, &b, &block);
-    assert_eq!(step(session), (Todo, true));
+    assert_eq!((of_fit(session), step(session)), ((Done, false), (Todo, true)));
     assert_eq!(said(session, "one-place-partly", "Partly done").len(), 1);
     compare(session, &b, &block, &by);
     assert_eq!(step(session), (Done, false));
@@ -572,4 +573,52 @@ fn a_comparison_without_a_fit_does_not_flatten_the_scale() {
     compare(session, &a, &block, &by);
     let fine = above(session, "one-place-flat-fine");
     assert!(fine.starts_with("Above 0.1000"), "{fine}");
+}
+
+/// With its target alone a job has just begun, and a scan that is compared as it lies needs no fit.
+#[test]
+fn one_part_alone_is_half_an_import() {
+    use fid_shell::StepState::{Done, Todo};
+    let folder = |folder: &Path| blocks(folder);
+    let (_project, mut session, [block]) = opened("one-place-alone", ["block"], folder);
+    let session = &mut session;
+    let steps =
+        |session: &Session| -> Vec<_> { session.rail().statuses().iter().map(|s| (s.state, s.partly)).collect() };
+    assert_eq!(steps(session)[..3], [(Todo, true), (Todo, true), (Todo, false)]);
+    commit(session, "import.mesh_3mf@1", &[("source", s("root:part/a.3mf"))]);
+    assert_eq!(steps(session)[..2], [(Done, false); 2]);
+    let a = {
+        let tree = session.tree();
+        let id = tree.rows().find(|r| r.entity_id != block).unwrap().entity_id.clone();
+        id
+    };
+    compare(session, &a, &block, "none");
+    assert_eq!(steps(session)[2..4], [(Todo, false), (Done, false)]);
+}
+
+/// Every comparison stands among the results with its numbers, also one that is not in the view, and leads to it.
+#[test]
+fn comparisons_are_results() {
+    let (_project, mut session, [block, a, b]) = opened("one-place-results", ["block", "a", "b"], blocks);
+    let session = &mut session;
+    compare(session, &a, &block, "none");
+    let lines = |session: &mut Session, name: &str| said(session, name, "");
+    let has = |all: &[String], line: &str| all.iter().filter(|l| l.starts_with(line)).count();
+    let all = lines(session, "one-place-results-first");
+    assert_eq!(has(&all, "a.3mf / Deviation from block.3mf"), 1, "{all:?}");
+    assert_eq!(has(&all, "Compared as it lies, without a fit"), 1);
+    assert_eq!(has(&all, "No results yet. A comparison"), 0);
+    for scan in [&a, &b] {
+        let by = fit(session, scan, &block);
+        compare(session, scan, &block, &by);
+    }
+    let all = lines(session, "one-place-results");
+    assert_eq!((has(&all, "Highest +0.19"), has(&all, "Highest +0.4")), (1, 1), "{all:?}");
+    assert_eq!(has(&all, "Fitted before, with 0.0"), 2);
+    assert_eq!(drawn(session, [&a, &b]), [false, true]);
+    // The first scan of the list is not in the view, and a press on its line shows it.
+    let at = all.iter().filter(|l| l.contains(" / Deviation from ")).position(|l| l.starts_with("a.3mf")).unwrap();
+    session.activate(&format!("viz.findings/compared_{at}"));
+    assert_eq!(drawn(session, [&a, &b]), [true, false]);
+    assert!(session.selection().contains(&a));
 }

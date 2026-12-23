@@ -180,8 +180,19 @@ enum Known {
     },
 }
 
+/// A comparison of the project, in the words of the window. Its numbers are those of its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Compared {
+    /// The scan, which a press selects and shows.
+    pub element: String,
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Findings {
+    /// The comparisons, the first ones first.
+    pub(crate) compared: Vec<Compared>,
     known: Known,
     /// The project could not be asked whether it is still the same.
     unsure: bool,
@@ -377,7 +388,20 @@ pub(crate) fn panel(findings: Arc<Mutex<Findings>>) -> Result<PanelDecl, Desktop
             let (soft, ground) = (UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
             ui.heading("title", title.clone(), None);
             let warn = UiStyleToken::StatusStale;
+            for (i, one) in findings.compared.iter().enumerate() {
+                ui.button(&format!("compared_{i}"), UntrustedText::from_content(&one.title), None, "enabled");
+                for (k, line) in one.lines.iter().enumerate() {
+                    ui.text(
+                        &format!("compared_{i}_{k}"),
+                        UntrustedText::from_content(line),
+                        UiStyleToken::TextPrimary,
+                        ground,
+                    );
+                }
+            }
             let (all, cut) = match &findings.known {
+                // The comparisons are the results that there are.
+                Known::NotListed if !findings.compared.is_empty() => return,
                 Known::NotListed => return ui.text("none", none.clone(), soft, ground),
                 Known::Unreadable => return ui.text("no_list", no_list.clone(), warn, ground),
                 Known::Changed => return ui.text("changed", changed.clone(), warn, ground),
@@ -594,7 +618,62 @@ impl Session {
         known
     }
 
+    /// Lists the comparisons of the project with their numbers.
+    pub(crate) fn list_compared(&self) {
+        let say = |id: &str, args: &Args| names::say(self.words(), id, args);
+        let tree = lock(&self.tree);
+        let frame = self.frame.as_deref();
+        let one = |f: &fid_compose::MappedField| {
+            let frame = frame?;
+            let end = |highest: bool| {
+                let values = f.extremes.iter().map(|e| e.value);
+                let value = values.reduce(|a, b| if (b > a) == highest { b } else { a })?;
+                Some(crate::place::signed(&f.text(value).ok()?))
+            };
+            let judged = i64::try_from(f.samples.saturating_sub(f.no_data)).unwrap_or(i64::MAX);
+            let args = Args::new().with_ui_number("count", UiNumber::Count(judged)).with_text("unit", f.unit());
+            let mut lines = vec![match (end(true), end(false)) {
+                (Some(highest), Some(lowest)) => {
+                    let args = args.with_text("highest", highest).with_text("lowest", lowest);
+                    say("desktop.findings.compared_ends", &args)
+                }
+                _ => say("desktop.findings.compared_nothing", &Args::new()),
+            }];
+            if f.no_data > 0 {
+                let count = UiNumber::Count(i64::try_from(f.no_data).unwrap_or(i64::MAX));
+                lines.push(say("desktop.findings.compared_no_value", &Args::new().with_ui_number("count", count)));
+            }
+            lines.push(match f.limits() {
+                Ok(Some([lower, upper])) => {
+                    let or = |side: Option<String>| side.unwrap_or_else(|| "...".into());
+                    let args = Args::new().with_text("lower", or(lower)).with_text("upper", or(upper));
+                    say("desktop.key.limits", &args)
+                }
+                _ => say("desktop.key.no_limits", &Args::new()),
+            });
+            let made = frame.made.iter().rfind(|m| m.element == f.field);
+            let by = made.and_then(|m| m.alignment.as_ref()).map(|a| a.id.clone());
+            let fit = by.as_ref().and_then(|id| frame.fits.iter().find(|fit| fit.id.to_string() == *id));
+            if made.is_some_and(|m| m.alignment.is_none()) {
+                lines.push(say("desktop.findings.compared_no_fit", &Args::new()));
+            } else if let Some(rms) = fit.and_then(|fit| fit.rms_m) {
+                let args = Args::new().with_text("rms", format!("{:.3}", rms * 1000.));
+                lines.push(say("desktop.findings.compared_fit", &args));
+            }
+            if frame.fits.iter().any(|fit| crate::fits::is_newer(frame, f, fit)) {
+                lines.push(say("desktop.findings.compared_older", &Args::new()));
+            }
+            Some(Compared { element: f.element.to_string(), title: names::path(&tree, &f.field.to_string())?, lines })
+        };
+        let all = frame.iter().flat_map(|f| f.fields.iter()).filter_map(one).collect();
+        lock(&self.findings).compared = all;
+    }
+
     pub(crate) fn press_findings(&mut self, widget: &str) {
+        if let Some(at) = widget.strip_prefix("compared_").and_then(|n| n.parse::<usize>().ok()) {
+            let element = lock(&self.findings).compared.get(at).map(|c| c.element.clone());
+            return element.iter().for_each(|id| self.show_element(id));
+        }
         let mut findings = lock(&self.findings);
         match widget {
             "more" => findings.more = findings.more.saturating_add(1),

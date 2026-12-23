@@ -110,6 +110,11 @@ pub(super) fn places(view: &dyn StateView) -> BTreeMap<Uuid, usize> {
     out
 }
 
+/// The place in the history of the project where a report was written into a file last.
+pub(super) fn saved_report(view: &dyn StateView) -> Option<usize> {
+    view.project_events().iter().rposition(|(_, event)| event.type_id().as_str().starts_with("report.export_"))
+}
+
 /// The file that each element of the project was read from, by its name.
 pub(super) fn files(view: &dyn StateView, namespace: Uuid) -> Result<BTreeMap<Uuid, String>, BusError> {
     let file = |id: &Uuid| match view.entity(&crate::interop::source_file_key(id).ok()?)?.body {

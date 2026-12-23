@@ -555,9 +555,11 @@ fn a_report_comes_out_without_an_id() {
     assert_eq!(entries, ["Report", "work", "Report.pdf"]);
     let rows: Vec<_> = ax.iter().filter(|n| n.id.panel_id() == "viz.tree").map(|n| &n.name).collect();
     assert!(rows.iter().any(|n| *n == "Report: Report"), "{rows:?}");
-    assert_eq!(step(&session), fid_shell::StepState::Done);
+    // It is done when it is in a file.
+    assert_eq!(step(&session), fid_shell::StepState::Todo);
     session.key(Key::Enter, Mods::default());
     let ax = see(&mut session, "report-saved");
+    assert_eq!(step(&session), fid_shell::StepState::Done);
     assert_eq!(session.dialog(), None, "{:?}", ax.iter().map(|n| &n.name).collect::<Vec<_>>());
     assert!(ax.iter().any(|n| n.name == "Saved as Report.pdf in the folder work"));
     let pdf = std::fs::read(project.0.join("Report.pdf")).unwrap();
